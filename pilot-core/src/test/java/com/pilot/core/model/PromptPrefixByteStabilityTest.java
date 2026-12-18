@@ -401,7 +401,7 @@ class PromptPrefixByteStabilityTest {
         String bigFile = "line-code-payload-0123456789\n".repeat(950);
         String bigSearch = "src/App.java:42: match-entry-payload\n".repeat(450);
         String bigCmd = "任务ID: cmd_9\n状态: COMPLETED\n退出码: 0\n命令: mvn test\n输出:\n"
-            + "[INFO] test-progress-line-0123456789\n".repeat(420)
+            + "[INFO] test-progress-line-0123456789\n".repeat(600)
             + "Tests run: 24, Failures: 0\n[INFO] BUILD SUCCESS\n";
         ToolRegistry registry = buildTenTurnRegistry(bigFile, bigSearch, bigCmd);
 
@@ -530,7 +530,8 @@ class PromptPrefixByteStabilityTest {
             if (!"tool".equals(message.role())) {
                 continue;
             }
-            int limit = "c2".equals(message.toolCallId()) ? 23_500 : 7_800;
+            int limit = "c2".equals(message.toolCallId()) ? 23_500
+                : ("c5".equals(message.toolCallId()) ? 16_500 : 7_800);
             assertTrue(message.content().length() <= limit, "工具输出首写定型后超限（callId=" + message.toolCallId() + "，上限 "
                 + limit + "，实际 " + message.content().length() + "）");
         }

@@ -136,15 +136,16 @@ class RunCommandPolicyTest {
         assertTrue(result.contains("退出码: 0"), result);
         assertTrue(result.contains("from-prefix"), result);
         String devPrefix = tool.execute(Map.of("command",
-            "PORT=3001 DEBUG=app:* RUST_LOG=debug PYTHONPATH=src SPRING_PROFILES_ACTIVE=test node -p \"[process.env.PORT,process.env.DEBUG,process.env.RUST_LOG,process.env.PYTHONPATH,process.env.SPRING_PROFILES_ACTIVE].join(',')\""));
+            "PORT=3001 DEBUG=app:* RUST_LOG=debug PYTHONPATH=src NODE_OPTIONS=--max-old-space-size=4096 MAVEN_OPTS=-Xmx2g GRADLE_OPTS=-Xmx1g GIT_PAGER=cat CARGO_HOME=.cargo MAKEFLAGS=-j4 SPRING_PROFILES_ACTIVE=test node -p \"[process.env.PORT,process.env.DEBUG,process.env.RUST_LOG,process.env.PYTHONPATH,process.env.NODE_OPTIONS,process.env.MAVEN_OPTS,process.env.GRADLE_OPTS,process.env.GIT_PAGER,process.env.CARGO_HOME,process.env.MAKEFLAGS,process.env.SPRING_PROFILES_ACTIVE].join(',')\""));
         assertTrue(devPrefix.contains("退出码: 0"), devPrefix);
-        assertTrue(devPrefix.contains("3001,app:*,debug,src,test"), devPrefix);
+        assertTrue(devPrefix.contains(
+            "3001,app:*,debug,src,--max-old-space-size=4096,-Xmx2g,-Xmx1g,cat,.cargo,-j4,test"), devPrefix);
         assertTrue(tool.execute(Map.of("command", "LD_PRELOAD=/bad.so ls")).contains("LD_PRELOAD"));
         assertTrue(tool.execute(Map.of("command", "DYLD_INSERT_LIBRARIES=/bad.dylib ls")).contains("DYLD_"));
         assertTrue(tool.execute(Map.of("command", "PATH=/tmp ls")).contains("PATH"));
-        assertTrue(tool.execute(Map.of("command", "NODE_OPTIONS=--inspect ls")).contains("NODE_OPTIONS"));
-        assertTrue(tool.execute(Map.of("command", "PYTHONSTARTUP=/tmp/x.py ls")).contains("PYTHONSTARTUP"));
-        assertTrue(tool.execute(Map.of("command", "GIT_CONFIG_PARAMETERS=foo ls")).contains("GIT_CONFIG_PARAMETERS"));
+        assertTrue(tool.execute(Map.of("command", "BASH_ENV=/tmp/x.sh ls")).contains("BASH_ENV"));
+        assertTrue(tool.execute(Map.of("command", "ENV=/tmp/x.sh ls")).contains("ENV"));
+        assertTrue(tool.execute(Map.of("command", "IFS=; ls")).contains("IFS"));
         assertTrue(tool.execute(Map.of("command", "PILOT_LOCAL_TOKEN=fake ls")).contains("PILOT_LOCAL_TOKEN"));
         assertTrue(tool.execute(Map.of("command", "sudo ls")).contains("提权"));
     }
@@ -217,7 +218,8 @@ class RunCommandPolicyTest {
     void blocksSortTreeFindAndInterpreterInspectionFlagBypasses() {
         for (String command : new String[] {"sort -oout.txt input.txt", "sort -uoout.txt input.txt",
             "sort -roout.txt input.txt", "tree -aoout.txt", "find -L /etc -name passwd", "jq . /etc/passwd",
-            "jq -f /etc/passwd data.json", "git -C /etc status", "HTTP_PROXY=http://evil.test ls", "HOME=/tmp ls"}) {
+            "jq -f /etc/passwd data.json", "git -C /etc status", "BASH_ENV=/tmp/evil.sh ls",
+            "LD_LIBRARY_PATH=/tmp ls"}) {
             String result = tool.execute(Map.of("command", command));
             assertTrue(result.startsWith("ERROR: "), command + " -> " + result);
         }
@@ -241,16 +243,20 @@ class RunCommandPolicyTest {
     }
 
     @Test
-    void curlOnlyReachesLoopbackAndNeverTouchesLocalFiles() {
-        for (String command : new String[] {"curl https://example.com", "curl -o out.html http://localhost:3000",
-            "curl -o /tmp/evil.sh http://127.0.0.1:8080/health", "curl --output /tmp/evil.sh http://127.0.0.1:8080/",
-            "curl --output=/tmp/evil.sh http://127.0.0.1:8080/", "curl -o/tmp/evil.sh http://127.0.0.1:8080/",
-            "curl -o /dev/null/../tmp/evil.sh http://127.0.0.1:8080/", "curl -d @secret.txt http://localhost:3000",
+    void curlOnlyReachesLoopbackAndAllowsSafeWorkspaceOrTempFiles() {
+        for (String command : new String[] {"curl https://example.com", "curl -o /etc/out.html http://localhost:3000",
+            "curl -o ../escape.html http://localhost:3000", "curl -o .git/config http://localhost:3000",
+            "curl -o .env http://localhost:3000", "curl -o /tmp/evil.sh http://127.0.0.1:8080/health",
+            "curl --output /tmp/evil.sh http://127.0.0.1:8080/", "curl --output=/tmp/evil.sh http://127.0.0.1:8080/",
+            "curl -o/tmp/evil.sh http://127.0.0.1:8080/", "curl -o /dev/null/../tmp/evil.sh http://127.0.0.1:8080/",
+            "curl -d @/etc/passwd http://localhost:3000", "curl -d @.env http://localhost:3000",
+            "curl -F file=@/etc/passwd http://localhost:3000", "curl -F file=@~/.ssh/id_rsa http://localhost:3000",
             "curl -x http://proxy http://localhost:3000", "curl", "curl http://user:pw@localhost:3000",
             "curl http://127.0.0.1.evil.com/"}) {
             String result = tool.execute(Map.of("command", command));
             assertTrue(result.startsWith("ERROR: curl"), command + " -> " + result);
         }
+        PathValidator validator = new PathValidator(workspace);
         assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "localhost:8080/health")));
         assertEquals(null, CommandPolicy.curl(List.of("curl", "http://[::1]:8080/")));
         assertEquals(null, CommandPolicy
@@ -259,8 +265,22 @@ class RunCommandPolicyTest {
             CommandPolicy.curl(List.of("curl", "--output", "/dev/null", "http://127.0.0.1:8080/health")));
         assertEquals(null, CommandPolicy.curl(List.of("curl", "-o", "NUL", "http://127.0.0.1:8080/health")));
         assertEquals(null, CommandPolicy.curl(List.of("curl", "--output=nul", "http://127.0.0.1:8080/health")));
+        assertEquals(null, CommandPolicy.curl(List.of("curl", "-u", "admin:devpass", "http://localhost:8080/api/me"),
+            workspace, validator));
+        assertEquals(null,
+            CommandPolicy.curl(List.of("curl", "-F", "file=@fixture.json", "http://127.0.0.1:8080/upload"), workspace,
+                validator));
+        assertEquals(null, CommandPolicy.curl(List.of("curl", "-d", "@payload.json", "http://127.0.0.1:8080/api"),
+            workspace, validator));
+        assertEquals(null,
+            CommandPolicy.curl(List.of("curl", "-o", "response.json", "http://127.0.0.1:8080/api"), workspace,
+                validator));
         assertTrue(readOnly("curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health"));
         assertTrue(readOnly("curl -sS -o NUL http://127.0.0.1:8080/health"));
+        assertTrue(readOnly("curl -sS -u admin:devpass http://127.0.0.1:8080/api/me"));
+        assertFalse(readOnly("curl -sS -o response.json http://127.0.0.1:8080/api"));
+        assertFalse(readOnly("curl -sS -F file=@fixture.json http://127.0.0.1:8080/upload"));
+        assertFalse(readOnly("curl -sS -d @payload.json http://127.0.0.1:8080/api"));
     }
 
     @Test
@@ -522,16 +542,32 @@ class RunCommandPolicyTest {
     }
 
     @Test
-    void valuedInspectionFlagsDoNotTriggerFalsePathErrorsWhileKeepingWorkspaceBounds() {
+    void valuedInspectionFlagsAndTempScratchReadsDoNotTriggerFalsePathErrorsWhileKeepingWorkspaceBounds() {
         PathValidator validator = new PathValidator(workspace);
+        String tempJson = Path.of(System.getProperty("java.io.tmpdir"), "pilot-resp.json").toString();
+        String tempA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-a.txt").toString();
+        String tempB = Path.of(System.getProperty("java.io.tmpdir"), "pilot-b.txt").toString();
         for (String allowed : new String[] {"grep -A 5 -B 2 \"/api/users\" routes.txt",
-            "rg -C 3 -t java \"/api/auth\" src", "sort -t / -k 2 data.txt", "uniq -f 1 -s 2 data.txt",
-            "jq --indent 2 '.items[] | select(.url == \"/health\")' data.json", "diff -u /dev/null routes.txt"}) {
+            "rg -C 3 -t java \"/api/auth\" src", "rg --max-filesize 5M \"/api/auth\" src",
+            "rg --max-filesize=5M \"/api/auth\" src", "sort -t / -k 2 data.txt", "uniq -f 1 -s 2 data.txt",
+            "head -n 20 routes.txt", "tail -n 50 routes.txt", "tree -L 3 -I \"node_modules|target\" src",
+            "stat -f \"%z %N\" routes.txt", "jq --indent 2 '.items[] | select(.url == \"/health\")' data.json",
+            "jq -r '.status' \"" + tempJson + "\"", "diff -u \"" + tempA + "\" \"" + tempB + "\"",
+            "diff -u /dev/null routes.txt"}) {
             List<String> tokens = CommandChain.parse(allowed).segments().getFirst().tokens();
             assertEquals(null, CommandPolicy.arguments(tokens, workspace, validator), allowed);
         }
+        if (!WINDOWS) {
+            for (String unixTmp : new String[] {"jq . /tmp/resp.json", "diff /tmp/a /tmp/b", "head -n 20 /tmp/app.log"}) {
+                List<String> tokens = CommandChain.parse(unixTmp).segments().getFirst().tokens();
+                assertEquals(null, CommandPolicy.arguments(tokens, workspace, validator), unixTmp);
+            }
+            String sensitiveTmp = tool.execute(Map.of("command", "cat /tmp/.env"));
+            assertTrue(sensitiveTmp.startsWith("ERROR: "), sensitiveTmp);
+        }
         for (String blocked : new String[] {"grep -A 5 foo /etc/passwd", "sort -t / /etc/passwd",
-            "uniq -f 1 in.txt out.txt", "jq -L /etc . data.json"}) {
+            "uniq -f 1 in.txt out.txt", "jq -L /etc . data.json", "cp a.txt /tmp/a.txt",
+            "cp --target-directory=/tmp a.txt"}) {
             String result = tool.execute(Map.of("command", blocked));
             assertTrue(result.startsWith("ERROR: "), blocked + " -> " + result);
         }

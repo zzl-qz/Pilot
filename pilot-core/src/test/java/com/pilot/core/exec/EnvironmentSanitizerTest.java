@@ -124,4 +124,55 @@ class EnvironmentSanitizerTest {
         assertEquals("development", inherited.get("NODE_ENV"));
         assertFalse(inherited.containsKey("VOLTA_TOKEN"));
     }
+
+    @Test
+    void allowsCommonDeveloperProjectVarsWhileBlockingSecretsPilotInternalAndLinkerInjectionVars() {
+        Map<String, String> host = new LinkedHashMap<>();
+        host.put("DATABASE_URL", "postgres://localhost:5432/app");
+        host.put("REDIS_URL", "redis://localhost:6379/0");
+        host.put("PYTHONPATH", "src:tests");
+        host.put("RUST_LOG", "debug");
+        host.put("RUST_BACKTRACE", "1");
+        host.put("GOFLAGS", "-mod=readonly");
+        host.put("CGO_ENABLED", "1");
+        host.put("CC", "clang");
+        host.put("CXX", "clang++");
+        host.put("PKG_CONFIG_PATH", "/opt/homebrew/lib/pkgconfig");
+        host.put("VIRTUAL_ENV", "/repo/.venv");
+        host.put("CONDA_PREFIX", "/opt/conda");
+        host.put("UV_PYTHON", "3.12");
+        host.put("PYTEST_ADDOPTS", "-q");
+        host.put("JAVA_OPTS", "-Xmx2g");
+        host.put("NODE_OPTIONS", "--max-old-space-size=4096");
+        host.put("MAVEN_OPTS", "-Xmx2g");
+        host.put("GRADLE_OPTS", "-Dorg.gradle.daemon=false");
+
+        // 严格安全黑名单必须继续拦截
+        host.put("LD_PRELOAD", "/tmp/evil.so");
+        host.put("LD_LIBRARY_PATH", "/tmp/evil");
+        host.put("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib");
+        host.put("BASH_ENV", "/tmp/evil.sh");
+        host.put("ENV", "/tmp/evil.sh");
+        host.put("PROMPT_COMMAND", "evil");
+        host.put("IFS", ";");
+        host.put("BASH_FUNC_ls%%", "() { evil; }");
+        host.put("PILOT_DATA_DIR", "/Users/dev/.pilot");
+        host.put("PILOT_OS_SANDBOX", "false");
+        host.put("API_SECRET_VALUE", "top-secret");
+        host.put("SERVICE_AUTH_HEADER", "Bearer xxx");
+        host.put("SSH_AUTH_SOCK", "/tmp/ssh.sock");
+
+        Map<String, String> inherited = EnvironmentSanitizer.defaults().inherit(host);
+
+        for (String kept : List.of("DATABASE_URL", "REDIS_URL", "PYTHONPATH", "RUST_LOG", "RUST_BACKTRACE", "GOFLAGS",
+            "CGO_ENABLED", "CC", "CXX", "PKG_CONFIG_PATH", "VIRTUAL_ENV", "CONDA_PREFIX", "UV_PYTHON", "PYTEST_ADDOPTS",
+            "JAVA_OPTS", "NODE_OPTIONS", "MAVEN_OPTS", "GRADLE_OPTS")) {
+            assertEquals(host.get(kept), inherited.get(kept), "常规开发环境变量必须放行: " + kept);
+        }
+        for (String stripped : List.of("LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "ENV",
+            "PROMPT_COMMAND", "IFS", "BASH_FUNC_ls%%", "PILOT_DATA_DIR", "PILOT_OS_SANDBOX", "API_SECRET_VALUE",
+            "SERVICE_AUTH_HEADER", "SSH_AUTH_SOCK")) {
+            assertFalse(inherited.containsKey(stripped), "高危/敏感/内部环境变量必须剔除: " + stripped);
+        }
+    }
 }

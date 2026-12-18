@@ -16,23 +16,23 @@ import com.pilot.core.message.ToolNames;
  * <p>统一将 {@code \r\n} / {@code \r} 规范化为 {@code \n}，确保 Windows / macOS / Linux 输出结构一致。
  */
 final class ToolOutputPresenter {
-    static final int COMPACT_TRIGGER_CHARS = 6_000;
-    static final int MAX_PRESENTED_CHARS = 6_500;
-    static final int COMMAND_LOGS_TRIGGER_CHARS = 8_192;
+    static final int COMPACT_TRIGGER_CHARS = 16_000;
+    static final int MAX_PRESENTED_CHARS = 16_500;
+    static final int COMMAND_LOGS_TRIGGER_CHARS = 16_000;
     static final int GENERAL_COMPACT_TRIGGER_CHARS = 8_000;
     static final int GENERAL_MAX_PRESENTED_CHARS = 7_800;
     static final int READ_FILE_COMPACT_TRIGGER_CHARS = 24_000;
     static final int READ_FILE_MAX_PRESENTED_CHARS = 23_500;
-    private static final int HEAD_CHARS = 1_400;
-    private static final int TAIL_CHARS = 1_400;
+    private static final int HEAD_CHARS = 4_000;
+    private static final int TAIL_CHARS = 6_000;
     private static final int GENERAL_HEAD_CHARS = 4_500;
     private static final int GENERAL_TAIL_CHARS = 2_200;
     private static final int READ_FILE_HEAD_CHARS = 15_000;
     private static final int READ_FILE_TAIL_CHARS = 7_500;
     private static final int LINE_SNAP_WINDOW = 260;
-    private static final int ERROR_SUMMARY_CHARS = 2_200;
-    private static final int MAX_HIGHLIGHT_LINE_CHARS = 600;
-    private static final int MAX_HEADER_CHARS = 700;
+    private static final int ERROR_SUMMARY_CHARS = 5_500;
+    private static final int MAX_HIGHLIGHT_LINE_CHARS = 1_000;
+    private static final int MAX_HEADER_CHARS = 1_000;
     private static final Set<String> COMMAND_STYLE_TOOLS =
         Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS, ToolNames.RUN_E2E_SPEC, ToolNames.MANAGE_SERVICE);
 
@@ -84,8 +84,8 @@ final class ToolOutputPresenter {
                 : compactGeneralOutput(safeRaw, ""));
         String preservedHook = !hookLine.isBlank() && !base.contains(hookLine.strip()) ? hookLine : "";
         String tailSuffix = preservedHook + spilloverLine + safeArchive;
-        int maxPresented = COMMAND_STYLE_TOOLS.contains(toolName) ? MAX_PRESENTED_CHARS
-            : (readFile ? READ_FILE_MAX_PRESENTED_CHARS : GENERAL_MAX_PRESENTED_CHARS);
+        int maxPresented = COMMAND_STYLE_TOOLS.contains(toolName) || ToolNames.COMMAND_LOGS.equals(toolName)
+            ? MAX_PRESENTED_CHARS : (readFile ? READ_FILE_MAX_PRESENTED_CHARS : GENERAL_MAX_PRESENTED_CHARS);
         if (base.length() + tailSuffix.length() > maxPresented) {
             int bodyBudget = Math.max(200, maxPresented - tailSuffix.length());
             base = tightenToBudget(base, bodyBudget);

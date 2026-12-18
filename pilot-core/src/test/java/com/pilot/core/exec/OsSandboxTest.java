@@ -857,9 +857,29 @@ class OsSandboxTest {
             assertTrue(roots.contains(fakeHome.resolve(".m2")), roots.toString());
             assertTrue(roots.contains(fakeHome.resolve(".npm")), roots.toString());
             assertTrue(roots.contains(fakeHome.resolve(".cargo")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve("Library/Caches")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve("Library/pnpm")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve("Library/Preferences/pnpm")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve(".pnpm-store")), roots.toString());
+            assertTrue(roots.contains(fakeHome.resolve(".local/share/pnpm")), roots.toString());
             if (linked) {
                 assertTrue(roots.contains(externalRepo), "符号链接指向工作区外仓库时应放行真实目标目录：" + roots);
             }
+            List<Path> linuxRoots = OsSandbox.writableRoots(workspace.toRealPath(), OsSandbox.Family.LINUX, List.of());
+            assertTrue(linuxRoots.contains(fakeHome.resolve(".pnpm-store")), linuxRoots.toString());
+            assertTrue(linuxRoots.contains(fakeHome.resolve(".local/share/pnpm")), linuxRoots.toString());
+            assertTrue(linuxRoots.contains(fakeHome.resolve(".yarn")), linuxRoots.toString());
+            assertTrue(linuxRoots.contains(fakeHome.resolve(".bun")), linuxRoots.toString());
+
+            // 敏感凭据目录（.ssh/.aws/.gnupg/.npmrc/Keychains/pilot.db）依然严格拒读
+            Path projectRoot = Files.createDirectories(workspace.resolve("isolated-project")).toRealPath();
+            List<Path> deniedReads = OsSandbox.protectedReads(List.of(projectRoot));
+            assertTrue(deniedReads.contains(fakeHome.resolve(".ssh")), deniedReads.toString());
+            assertTrue(deniedReads.contains(fakeHome.resolve(".aws")), deniedReads.toString());
+            assertTrue(deniedReads.contains(fakeHome.resolve(".gnupg")), deniedReads.toString());
+            assertTrue(deniedReads.contains(fakeHome.resolve(".npmrc")), deniedReads.toString());
+            assertTrue(deniedReads.contains(fakeHome.resolve("Library/Keychains")), deniedReads.toString());
+            assertTrue(deniedReads.contains(fakeHome.resolve(".pilot/pilot.db")), deniedReads.toString());
         } finally {
             restoreProperty("user.home", previousHome);
         }

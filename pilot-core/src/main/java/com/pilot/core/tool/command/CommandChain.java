@@ -19,7 +19,7 @@ import com.pilot.core.util.HostOs;
  * 所以变量、通配符、波浪号都不会被展开。
  */
 final class CommandChain {
-    static final int MAX_SEGMENTS = 8;
+    static final int MAX_SEGMENTS = 32;
     private static final int MAX_HEREDOC_CHARS = 256 * 1024;
     /** 无原生 AST 时允许在多行脚本中安全拆段执行的严格只读诊断/查看命令（禁止任何写、控制流、未知或可变命令）。 */
     private static final Set<String> SAFE_MULTILINE_READONLY_COMMANDS =
@@ -27,21 +27,32 @@ final class CommandChain {
             "grep", "head", "tail", "ss", "netstat", "df", "du", "env", "printenv", "curl");
 
     /**
-     * @param mergeStderr   该段带 {@code 2>&1}；受管命令本来就合并输出，多段脚本里需要原样保留
-     * @param discardStderr 该段带 {@code 2>/dev/null} 或 {@code 2> NUL}；丢弃标准错误而不写任何文件
-     * @param redirectTo    引号外的 {@code >} 或 {@code >>} 目标，尚未校验是否在工作区内
-     * @param append        {@code true} 表示 {@code >>}
-     * @param stdinText     安全单条命令字面量 heredoc（{@code <<'EOF' ... EOF}）内容，通过管道喂给 stdin，不经 shell 解释
+     * @param mergeStderr      该段带 {@code 2>&1}；受管命令本来就合并输出，多段脚本里需要原样保留
+     * @param discardStderr    该段带 {@code 2>/dev/null} 或 {@code 2> NUL}；丢弃标准错误而不写任何文件
+     * @param redirectTo       引号外的 {@code >} 或 {@code >>} 目标，尚未校验是否在工作区内
+     * @param append           {@code true} 表示 {@code >>}
+     * @param redirectFrom     引号外的 {@code <} 输入重定向源文件，尚未校验是否在工作区或临时目录内
+     * @param stderrRedirectTo 引号外的 {@code 2>} 或 {@code 2>>} 目标，尚未校验是否在工作区或临时目录内
+     * @param stderrAppend     {@code true} 表示 {@code 2>>}
+     * @param stdinText        安全单条命令字面量 heredoc（{@code <<'EOF' ... EOF}）内容，通过管道喂给 stdin，不经 shell 解释
      */
     record Segment(List<String> tokens, boolean mergeStderr, boolean discardStderr, String redirectTo, boolean append,
-        String stdinText) {
+        String redirectFrom, String stderrRedirectTo, boolean stderrAppend, String stdinText) {
         Segment(List<String> tokens, boolean mergeStderr) {
-            this(tokens, mergeStderr, false, null, false, null);
+            this(tokens, mergeStderr, false, null, false, null, null, false, null);
         }
 
         Segment(List<String> tokens, boolean mergeStderr, String redirectTo, boolean append) {
-            this(tokens, mergeStderr, false, redirectTo, append, null);
+            this(tokens, mergeStderr, false, redirectTo, append, null, null, false, null);
         }
+
+        Segment(List<String> tokens, boolean mergeStderr, boolean discardStderr, String redirectTo, boolean append,
+            String stdinText) {
+            this(tokens, mergeStderr, discardStderr, redirectTo, append, null, null, false, stdinText);
+        }
+    }
+
+    private record RedirectTarget(String target, int nextIndex, String error) {
     }
 
     record Parsed(List<Segment> segments, List<String> operators, String error) {
@@ -134,7 +145,9 @@ final class CommandChain {
             if (single.error() != null) {
                 return Parsed.error(rejectMsg);
             }
-            if (single.segments().stream().anyMatch(seg -> seg.redirectTo() != null)) {
+            if (single.segments().stream()
+                .anyMatch(seg -> seg.redirectTo() != null || seg.redirectFrom() != null
+                    || seg.stderrRedirectTo() != null)) {
                 return Parsed.error(rejectMsg);
             }
             if (!astVerified && !allSegmentsStrictReadonly(single.segments())) {
@@ -351,6 +364,9 @@ final class CommandChain {
         boolean discardStderr = false;
         String redirectTo = null;
         boolean append = false;
+        String redirectFrom = null;
+        String stderrRedirectTo = null;
+        boolean stderrAppend = false;
         char quote = 0;
         int length = raw.length();
         for (int i = 0; i < length; i++) {
@@ -383,9 +399,6 @@ final class CommandChain {
                 case '`' -> {
                     return Parsed.error("不支持反引号命令替换");
                 }
-                case '^' -> {
-                    return Parsed.error("命令包含不允许的字符 ^；需要时请加引号");
-                }
                 case '$' -> {
                     if (i + 1 < length && raw.charAt(i + 1) == '(') {
                         return Parsed.error("不支持 $( ) 命令替换");
@@ -397,7 +410,26 @@ final class CommandChain {
                     hasToken = true;
                 }
                 case '<' -> {
-                    return Parsed.error("不支持输入重定向 <；需要读文件请把路径作为参数");
+                    if (i + 1 < length && raw.charAt(i + 1) == '(') {
+                        return Parsed.error("命令包含进程替换（<(...) / >(...)），已拒绝执行");
+                    }
+                    if (i + 1 < length && raw.charAt(i + 1) == '<') {
+                        return Parsed.error("单行命令不支持 << / <<< 重定向；字面量 heredoc 请换行书写");
+                    }
+                    if (redirectFrom != null) {
+                        return Parsed.error("一条命令只支持一个输入重定向");
+                    }
+                    RedirectTarget parsedTarget = readRedirectTarget(raw, i + 1, length, "输入重定向缺少源文件");
+                    if (parsedTarget.error() != null) {
+                        return Parsed.error(parsedTarget.error());
+                    }
+                    if (hasToken) {
+                        tokens.add(current.toString());
+                        current.setLength(0);
+                        hasToken = false;
+                    }
+                    redirectFrom = parsedTarget.target();
+                    i = parsedTarget.nextIndex() - 1;
                 }
                 case '>' -> {
                     if (i + 1 < length && raw.charAt(i + 1) == '(') {
@@ -415,79 +447,45 @@ final class CommandChain {
                         break;
                     }
                     if (hasToken && current.toString().equals("2")) {
-                        // 允许跨平台丢弃标准错误：2>/dev/null、2> /dev/null、2> NUL / 2>nul
-                        int cursor = i + 1;
-                        while (cursor < length && (raw.charAt(cursor) == ' ' || raw.charAt(cursor) == '\t')) {
-                            cursor++;
+                        boolean errAppending = i + 1 < length && raw.charAt(i + 1) == '>';
+                        RedirectTarget parsedErr =
+                            readRedirectTarget(raw, i + (errAppending ? 2 : 1), length, "标准错误重定向缺少目标文件");
+                        if (parsedErr.error() != null) {
+                            return Parsed.error(parsedErr.error());
                         }
-                        int end = cursor;
-                        while (end < length && !Character.isWhitespace(raw.charAt(end))
-                            && "&|;<>".indexOf(raw.charAt(end)) < 0) {
-                            end++;
-                        }
-                        String stderrTarget = raw.substring(cursor, end);
-                        if ("/dev/null".equals(stderrTarget) || "nul".equalsIgnoreCase(stderrTarget)
-                            || "$null".equalsIgnoreCase(stderrTarget)) {
-                            current.setLength(0);
-                            hasToken = false;
+                        String stderrTarget = parsedErr.target();
+                        current.setLength(0);
+                        hasToken = false;
+                        if (!errAppending && ("/dev/null".equals(stderrTarget) || "nul".equalsIgnoreCase(stderrTarget)
+                            || "$null".equalsIgnoreCase(stderrTarget))) {
                             discardStderr = true;
-                            i = end - 1;
-                            break;
+                        } else {
+                            if (stderrRedirectTo != null) {
+                                return Parsed.error("一条命令只支持一个标准错误重定向");
+                            }
+                            stderrRedirectTo = stderrTarget;
+                            stderrAppend = errAppending;
                         }
-                        return Parsed.error("不支持把标准错误重定向到文件；只放行 2>&1 或 2>/dev/null");
+                        i = parsedErr.nextIndex() - 1;
+                        break;
                     }
                     if (redirectTo != null) {
                         return Parsed.error("一条命令只支持一个输出重定向");
                     }
                     boolean appending = i + 1 < length && raw.charAt(i + 1) == '>';
-                    int cursor = i + (appending ? 2 : 1);
-                    while (cursor < length && (raw.charAt(cursor) == ' ' || raw.charAt(cursor) == '\t')) {
-                        cursor++;
-                    }
-                    if (cursor >= length) {
-                        return Parsed.error("输出重定向缺少目标文件");
-                    }
-                    String target;
-                    if (raw.charAt(cursor) == '"' || raw.charAt(cursor) == '\'') {
-                        char mark = raw.charAt(cursor);
-                        StringBuilder targetBuf = new StringBuilder();
-                        int end = -1;
-                        for (int p = cursor + 1; p < length; p++) {
-                            char tc = raw.charAt(p);
-                            if (isDoubleQuoteEscape(mark, raw, p)) {
-                                targetBuf.append(raw.charAt(++p));
-                            } else if (tc == mark) {
-                                end = p;
-                                break;
-                            } else {
-                                targetBuf.append(tc);
-                            }
-                        }
-                        if (end < 0) {
-                            return Parsed.error("引号没有闭合");
-                        }
-                        target = targetBuf.toString();
-                        cursor = end + 1;
-                    } else {
-                        int end = cursor;
-                        while (end < length && !Character.isWhitespace(raw.charAt(end))
-                            && "&|;<>".indexOf(raw.charAt(end)) < 0) {
-                            end++;
-                        }
-                        target = raw.substring(cursor, end);
-                        cursor = end;
-                    }
-                    if (target.isBlank()) {
-                        return Parsed.error("输出重定向缺少目标文件");
+                    RedirectTarget parsedOut =
+                        readRedirectTarget(raw, i + (appending ? 2 : 1), length, "输出重定向缺少目标文件");
+                    if (parsedOut.error() != null) {
+                        return Parsed.error(parsedOut.error());
                     }
                     if (hasToken) {
                         tokens.add(current.toString());
                         current.setLength(0);
                         hasToken = false;
                     }
-                    redirectTo = target;
+                    redirectTo = parsedOut.target();
                     append = appending;
-                    i = cursor - 1;
+                    i = parsedOut.nextIndex() - 1;
                 }
                 case '&', '|', ';' -> {
                     String operator;
@@ -509,14 +507,17 @@ final class CommandChain {
                     if (tokens.isEmpty()) {
                         return Parsed.error("连接符 " + operator + " 前缺少命令");
                     }
-                    segments
-                        .add(new Segment(List.copyOf(tokens), mergeStderr, discardStderr, redirectTo, append, null));
+                    segments.add(new Segment(List.copyOf(tokens), mergeStderr, discardStderr, redirectTo, append,
+                        redirectFrom, stderrRedirectTo, stderrAppend, null));
                     operators.add(operator);
                     tokens = new ArrayList<>();
                     mergeStderr = false;
                     discardStderr = false;
                     redirectTo = null;
                     append = false;
+                    redirectFrom = null;
+                    stderrRedirectTo = null;
+                    stderrAppend = false;
                 }
                 default -> {
                     current.append(ch);
@@ -540,7 +541,8 @@ final class CommandChain {
             }
             operators.removeLast();
         } else {
-            segments.add(new Segment(List.copyOf(tokens), mergeStderr, discardStderr, redirectTo, append, null));
+            segments.add(new Segment(List.copyOf(tokens), mergeStderr, discardStderr, redirectTo, append, redirectFrom,
+                stderrRedirectTo, stderrAppend, null));
         }
         if (segments.size() > MAX_SEGMENTS) {
             return Parsed.error("单次最多 " + MAX_SEGMENTS + " 条命令串联，请拆开执行");
@@ -550,10 +552,56 @@ final class CommandChain {
                 return Parsed.error("heredoc 只支持单条命令，不能与管道或串联符混用");
             }
             Segment only = segments.getFirst();
+            if (only.redirectFrom() != null) {
+                return Parsed.error("heredoc 与输入重定向 < 不能混用");
+            }
             segments.set(0, new Segment(only.tokens(), only.mergeStderr(), only.discardStderr(), only.redirectTo(),
-                only.append(), heredocBody));
+                only.append(), null, only.stderrRedirectTo(), only.stderrAppend(), heredocBody));
         }
         return new Parsed(List.copyOf(segments), List.copyOf(operators), null);
+    }
+
+    private static RedirectTarget readRedirectTarget(String raw, int start, int length, String missingMessage) {
+        int cursor = start;
+        while (cursor < length && (raw.charAt(cursor) == ' ' || raw.charAt(cursor) == '\t')) {
+            cursor++;
+        }
+        if (cursor >= length) {
+            return new RedirectTarget(null, cursor, missingMessage);
+        }
+        String target;
+        if (raw.charAt(cursor) == '"' || raw.charAt(cursor) == '\'') {
+            char mark = raw.charAt(cursor);
+            StringBuilder targetBuf = new StringBuilder();
+            int end = -1;
+            for (int p = cursor + 1; p < length; p++) {
+                char tc = raw.charAt(p);
+                if (isDoubleQuoteEscape(mark, raw, p)) {
+                    targetBuf.append(raw.charAt(++p));
+                } else if (tc == mark) {
+                    end = p;
+                    break;
+                } else {
+                    targetBuf.append(tc);
+                }
+            }
+            if (end < 0) {
+                return new RedirectTarget(null, cursor, "引号没有闭合");
+            }
+            target = targetBuf.toString();
+            cursor = end + 1;
+        } else {
+            int end = cursor;
+            while (end < length && !Character.isWhitespace(raw.charAt(end)) && "&|;<>".indexOf(raw.charAt(end)) < 0) {
+                end++;
+            }
+            target = raw.substring(cursor, end);
+            cursor = end;
+        }
+        if (target.isBlank()) {
+            return new RedirectTarget(null, cursor, missingMessage);
+        }
+        return new RedirectTarget(target, cursor, null);
     }
 
     /** 双引号内仅将 {@code \"} 与 {@code \\} 视为转义，其余反斜杠按字面保留以兼容正则与 Windows 路径。 */

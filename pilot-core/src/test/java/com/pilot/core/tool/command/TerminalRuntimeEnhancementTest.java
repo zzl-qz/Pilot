@@ -82,8 +82,10 @@ class TerminalRuntimeEnhancementTest {
         assertNull(discardWin.error());
         assertTrue(discardWin.segments().getFirst().discardStderr());
 
-        // 2> 普通文件与裸多行命令依然拒绝
-        assertNotNull(CommandChain.parse("ls missing 2> err.log").error());
+        // 2> 普通文件支持解析；裸多行非只读命令依然拒绝
+        CommandChain.Parsed stderrFile = CommandChain.parse("ls missing 2> err.log");
+        assertNull(stderrFile.error());
+        assertEquals("err.log", stderrFile.segments().getFirst().stderrRedirectTo());
         assertNotNull(CommandChain.parse("echo a\necho b").error());
 
         // 字面量 heredoc 解析

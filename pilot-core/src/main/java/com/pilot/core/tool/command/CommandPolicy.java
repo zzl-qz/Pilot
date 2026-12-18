@@ -69,17 +69,11 @@ final class CommandPolicy {
         "full-upgrade", "update", "remove", "purge", "autoremove", "add", "del", "refresh", "dup", "in", "rm");
     private static final Set<String> PIPX_MUTATING = Set.of("install", "reinstall", "reinstall-all", "upgrade",
         "upgrade-all", "uninstall", "uninstall-all", "inject", "uninject");
-    private static final Set<String> BLOCKED_PREFIX_ENV = Set.of("PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE",
-        "HOMEPATH", "XDG_CONFIG_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE",
-        "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "IFS", "BASH_ENV", "ENV", "ZDOTDIR", "CDPATH", "FPATH", "SHELLOPTS",
-        "BASHOPTS", "PS4", "LD_PRELOAD", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS",
-        "GRADLE_OPTS", "NODE_OPTIONS", "NODE_PATH", "PYTHONSTARTUP", "PYTHONHOME", "CARGO_HOME", "RUSTC_WRAPPER",
-        "MAKEFLAGS", "PERL5OPT", "PERL5LIB", "RUBYOPT", "RUBYLIB", "PHPRC", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM",
-        "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR",
-        "GIT_EXTERNAL_DIFF", "GIT_PAGER", "GIT_ASKPASS", "SSH_ASKPASS", "EDITOR", "VISUAL", "BROWSER");
+    private static final Set<String> BLOCKED_PREFIX_ENV = Set.of("PATH", "PATHEXT", "IFS", "BASH_ENV", "ENV",
+        "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "PS4", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT");
 
     static boolean isBlockedPrefixEnv(String name) {
-        return name != null && BLOCKED_PREFIX_ENV.contains(name.strip().toUpperCase(Locale.ROOT));
+        return name != null && unsafeEnv(name.strip()) != null;
     }
 
     /** 要做路径检查的工具；echo / which / pwd 的参数不是路径。 */
@@ -95,14 +89,30 @@ final class CommandPolicy {
     private static final Set<String> SEARCH_NON_PATH_VALUED_FLAGS = Set.of("-A", "-B", "-C", "-m", "--max-count",
         "--after-context", "--before-context", "--context", "-g", "--glob", "--iglob", "-t", "--type", "-T",
         "--type-not", "--color", "--colors", "-j", "--threads", "-d", "--directories", "-D", "--devices", "--include",
-        "--exclude", "--exclude-dir", "--label", "-M", "--max-columns", "--max-depth");
+        "--exclude", "--exclude-dir", "--label", "-M", "--max-columns", "--max-depth", "--max-filesize", "--encoding",
+        "-E", "--engine", "--sort", "--sortr", "--type-add", "--type-clear", "--field-match-separator",
+        "--field-context-separator", "--context-separator", "--path-separator", "--binary-files");
+    private static final Set<String> RG_ONLY_NON_PATH_VALUED_FLAGS = Set.of("-r", "--replace");
     private static final Set<String> SORT_NON_PATH_VALUED_FLAGS =
         Set.of("-t", "--field-separator", "-k", "--key", "-S", "--buffer-size");
-    private static final Set<String> NON_PATH_LONG_OPTIONS =
-        Set.of("--color", "--colors", "--after-context", "--before-context", "--context", "--max-count", "--glob",
-            "--iglob", "--type", "--type-not", "--threads", "--directories", "--devices", "--include", "--exclude",
-            "--exclude-dir", "--label", "--max-columns", "--max-depth", "--field-separator", "--key", "--buffer-size",
-            "--indent", "--format", "--time-style", "--skip-fields", "--skip-chars", "--check-chars");
+    private static final Set<String> HEAD_TAIL_VALUED_FLAGS =
+        Set.of("-n", "--lines", "-c", "--bytes", "-s", "--sleep-interval", "--pid");
+    private static final Set<String> TREE_NON_PATH_VALUED_FLAGS =
+        Set.of("-L", "-P", "-I", "--charset", "--timefmt", "--sort", "--filelimit");
+    private static final Set<String> STAT_NON_PATH_VALUED_FLAGS = Set.of("-c", "--format", "--printf", "-f", "-t");
+    private static final Set<String> DU_NON_PATH_VALUED_FLAGS =
+        Set.of("-d", "--max-depth", "-B", "--block-size", "-t", "--threshold", "-I", "--exclude", "--time-style");
+    private static final Set<String> DIFF_NON_PATH_VALUED_FLAGS = Set.of("-U", "--unified", "-C", "--context", "-I",
+        "--ignore-matching-lines", "-x", "--exclude", "-S", "--starting-file", "-W", "--width", "--label", "-L",
+        "--tabsize", "--horizon-lines", "--color", "--palette");
+    private static final Set<String> LS_NON_PATH_VALUED_FLAGS = Set.of("-I", "--ignore", "--hide", "-w", "--width",
+        "-T", "--tabsize", "--block-size", "--time-style", "--sort", "--time", "--format", "--color", "--quoting-style",
+        "--indicator-style");
+    private static final Set<String> COPY_MOVE_NON_PATH_VALUED_FLAGS = Set.of("-S", "--suffix", "--backup");
+    /** {@code --flag=value} 形态下确实接收文件路径的长选项；其余长选项值不再误判为本地路径。 */
+    private static final Set<String> PATH_VALUED_LONG_OPTIONS =
+        Set.of("--target-directory", "--file", "--from-file", "--ignore-file", "--files-from", "--exclude-from",
+            "--temporary-directory", "--output", "--reference", "--magic-file");
 
     private CommandPolicy() {
     }
@@ -488,6 +498,7 @@ final class CommandPolicy {
         final boolean uniqTool;
         boolean patternPending;
         boolean pathValuePending;
+        boolean afterDoubleDash;
         int skipValues;
         boolean expression;
         boolean findSeenPath;
@@ -523,15 +534,21 @@ final class CommandPolicy {
                 }
                 continue;
             }
-            String optionResult = consumeToolOption(state, token, workdir, paths);
-            if (optionResult != null) {
-                return optionResult.isEmpty() ? null : optionResult;
-            }
-            if (state.skipValues > 0 || state.pathValuePending || isSkippedOptionToken(state, token)) {
+            if (!state.afterDoubleDash && "--".equals(token)) {
+                state.afterDoubleDash = true;
                 continue;
             }
-            String value = extractCandidatePath(token, state.patternPending);
-            if (!token.startsWith("-") && state.patternPending) {
+            if (!state.afterDoubleDash) {
+                String optionResult = consumeToolOption(state, token, workdir, paths);
+                if (optionResult != null) {
+                    return optionResult.isEmpty() ? null : optionResult;
+                }
+                if (state.skipValues > 0 || state.pathValuePending || isSkippedOptionToken(state, token)) {
+                    continue;
+                }
+            }
+            String value = extractCandidatePath(token, state.patternPending, state.afterDoubleDash);
+            if ((state.afterDoubleDash || !token.startsWith("-")) && state.patternPending) {
                 state.patternPending = false;
                 continue;
             }
@@ -549,11 +566,13 @@ final class CommandPolicy {
     /** 处理工具专属的带值/路径选项；返回非空错误文本表示拒绝，返回 null 表示继续常规路径提取。 */
     private static String consumeToolOption(PathScanState state, String token, Path workdir, PathValidator paths) {
         if (state.searchTool) {
-            if (token.equals("-e") || token.equals("--regexp") || SEARCH_NON_PATH_VALUED_FLAGS.contains(token)) {
+            if (token.equals("-e") || token.equals("--regexp") || SEARCH_NON_PATH_VALUED_FLAGS.contains(token)
+                || ("rg".equals(state.executable) && RG_ONLY_NON_PATH_VALUED_FLAGS.contains(token))) {
                 state.skipValues = 1;
                 return null;
             }
-            if (token.equals("-f") || token.equals("--file")) {
+            if (token.equals("-f") || token.equals("--file")
+                || ("rg".equals(state.executable) && token.equals("--ignore-file"))) {
                 state.pathValuePending = true;
                 return null;
             }
@@ -571,6 +590,42 @@ final class CommandPolicy {
         }
         if ("find".equals(state.executable)) {
             consumeFindOption(state, token);
+            return null;
+        }
+        if (("head".equals(state.executable) || "tail".equals(state.executable))
+            && HEAD_TAIL_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if ("tree".equals(state.executable) && TREE_NON_PATH_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if ("stat".equals(state.executable) && STAT_NON_PATH_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if ("du".equals(state.executable) && DU_NON_PATH_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if ("diff".equals(state.executable) && DIFF_NON_PATH_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if ("ls".equals(state.executable) && LS_NON_PATH_VALUED_FLAGS.contains(token)) {
+            state.skipValues = 1;
+            return null;
+        }
+        if ("cp".equals(state.executable) || "mv".equals(state.executable)) {
+            if ("-t".equals(token) || "--target-directory".equals(token)) {
+                state.pathValuePending = true;
+                return null;
+            }
+            if (COPY_MOVE_NON_PATH_VALUED_FLAGS.contains(token)) {
+                state.skipValues = 1;
+                return null;
+            }
         }
         return null;
     }
@@ -634,11 +689,14 @@ final class CommandPolicy {
         return token.equals("--indent") ? 1 : 0;
     }
 
-    private static String extractCandidatePath(String token, boolean patternPending) {
+    private static String extractCandidatePath(String token, boolean patternPending, boolean afterDoubleDash) {
+        if (afterDoubleDash) {
+            return patternPending ? null : token;
+        }
         if (token.startsWith("--") && token.contains("=")) {
             int eq = token.indexOf('=');
             String flagName = token.substring(0, eq);
-            return NON_PATH_LONG_OPTIONS.contains(flagName) ? null : token.substring(eq + 1);
+            return PATH_VALUED_LONG_OPTIONS.contains(flagName) ? token.substring(eq + 1) : null;
         }
         if (token.startsWith("-") && token.length() > 2 && token.charAt(1) != '-'
             && (token.charAt(2) == '/' || token.charAt(2) == '~')) {
@@ -651,8 +709,10 @@ final class CommandPolicy {
     }
 
     private static String validateCheckedPath(String executable, String value, Path workdir, PathValidator paths) {
-        if (INSPECTION.contains(executable) && ("/dev/null".equals(value) || "nul".equalsIgnoreCase(value))) {
-            return null;
+        if (INSPECTION.contains(executable)) {
+            if ("/dev/null".equals(value) || "nul".equalsIgnoreCase(value) || CurlCommandPolicy.isSafeTempFile(value)) {
+                return null;
+            }
         }
         try {
             paths.resolve(workdir.resolve(value).toString());
@@ -885,7 +945,7 @@ final class CommandPolicy {
     static String unsafeEnv(String name) {
         String upper = name.toUpperCase(Locale.ROOT);
         if (BLOCKED_PREFIX_ENV.contains(upper) || upper.startsWith("DYLD_") || upper.startsWith("LD_")
-            || upper.startsWith("GIT_CONFIG_") || upper.startsWith("BASH_FUNC_") || upper.startsWith("PILOT_")) {
+            || upper.startsWith("BASH_FUNC_") || upper.startsWith("PILOT_")) {
             return "禁止通过命令前缀覆盖或设置 " + name;
         }
         return null;

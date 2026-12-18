@@ -172,11 +172,20 @@ class CommandRuntimeEnvironmentTest {
     }
 
     @Test
-    void omitsCiEnvForManagedServiceModeWhileKeepingCiForNormalCommands() {
+    void doesNotForceCiOnNormalCommandsWhilePreservingExplicitCiAndOmittingCiForServices() {
         Map<String, String> normalEnv = new LinkedHashMap<>();
         normalEnv.put("PATH", workspace.toString());
         CommandRuntimeEnvironment.prepareEnvironment(normalEnv, "", isWindows(), false);
-        assertEquals("true", normalEnv.get("CI"));
+        assertNull(normalEnv.get("CI"), "普通命令不应被无条件强塞 CI=true");
+        assertEquals("cat", normalEnv.get("PAGER"));
+        assertEquals("cat", normalEnv.get("GIT_PAGER"));
+        assertEquals("0", normalEnv.get("GIT_TERMINAL_PROMPT"));
+
+        Map<String, String> explicitCi = new LinkedHashMap<>();
+        explicitCi.put("PATH", workspace.toString());
+        explicitCi.put("CI", "true");
+        CommandRuntimeEnvironment.prepareEnvironment(explicitCi, "", isWindows(), false);
+        assertEquals("true", explicitCi.get("CI"), "显式设置的 CI 应在普通命令中保留");
 
         Map<String, String> serviceEnv = new LinkedHashMap<>();
         serviceEnv.put("PATH", workspace.toString());
@@ -271,15 +280,19 @@ class CommandRuntimeEnvironmentTest {
         CommandRuntimeEnvironment.prepareEnvironment(pnpmEnv, pnpmRepo, pnpmRepo, "", false, false, false);
         assertEquals("false", pnpmEnv.get("npm_config_verify_deps_before_run"));
         assertEquals("false", pnpmEnv.get("pnpm_config_verify_deps_before_run"));
+        assertEquals("/dev/null", pnpmEnv.get("npm_config_userconfig"));
+        assertEquals("/dev/null", pnpmEnv.get("pnpm_config_userconfig"));
 
         // 调用方显式设置时必须尊重原值（含大小写变体），不得覆写
         Map<String, String> overridden = new LinkedHashMap<>();
         overridden.put("PATH", "/usr/bin");
         overridden.put("npm_config_verify_deps_before_run", "true");
         overridden.put("PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN", "true");
+        overridden.put("npm_config_userconfig", "/custom/.npmrc");
         CommandRuntimeEnvironment.prepareEnvironment(overridden, pnpmRepo, pnpmRepo, "", false, false, false);
         assertEquals("true", overridden.get("npm_config_verify_deps_before_run"));
         assertEquals("true", overridden.get("PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN"));
+        assertEquals("/custom/.npmrc", overridden.get("npm_config_userconfig"));
         assertNull(overridden.get("pnpm_config_verify_deps_before_run"));
 
         // package.json + node_modules 同样触发保护（含子目录 workdir 与 Windows）
@@ -292,6 +305,8 @@ class CommandRuntimeEnvironmentTest {
         CommandRuntimeEnvironment.prepareEnvironment(nodeEnv, nodeRepo, appDir, "", true, false, false);
         assertEquals("false", nodeEnv.get("npm_config_verify_deps_before_run"));
         assertEquals("false", nodeEnv.get("pnpm_config_verify_deps_before_run"));
+        assertEquals("NUL", nodeEnv.get("npm_config_userconfig"));
+        assertEquals("NUL", nodeEnv.get("pnpm_config_userconfig"));
 
         // 纯 Python 仓库不注入无关的 npm_config / pnpm_config 变量
         Path pyRepo = Files.createDirectories(workspace.resolve("py-only"));

@@ -515,14 +515,105 @@ class RunCommandToolTest {
     }
 
     @Test
-    void refusesToKillProcessesFromInsideTheAgent() {
+    void refusesToKillPilotSelfWhileAllowingChildProcessAndSignalScripts() {
         RunCommandTool tool = tool();
+        long selfPid = ProcessHandle.current().pid();
 
         String broad = tool.execute(Map.of("command", "taskkill /F /IM java.exe"));
-        String nested = tool.execute(Map.of("command", "node -e \"process.kill(process.pid)\""));
+        String nested = tool.execute(Map.of("command", "node -e \"process.kill(process.ppid)\""));
+        String directSelf = tool.execute(Map.of("command", "kill -9 " + selfPid));
 
         assertTrue(broad.contains("stop_command"), broad);
         assertTrue(nested.contains("stop_command"), nested);
+        assertTrue(directSelf.contains("stop_command"), directSelf);
+
+        if (nodeRuns()) {
+            String cp = tool.execute(
+                Map.of("command", "node -e \"const cp = require('child_process'); console.log(typeof cp.execSync)\""));
+            assertTrue(cp.contains("退出码: 0") && cp.contains("function"), cp);
+        }
+    }
+
+    @Test
+    void supportsGitAmendNoEditNonFirstCdRedirectsCaretAndHigherTokenCaps() throws Exception {
+        RunCommandTool tool = tool();
+        boolean win = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+
+        // 1. git commit --amend --no-edit 与 -am 放行，裸 git commit 仍要求消息
+        assertFalse(tool.hardBlocked(Map.of("command", "git commit --amend --no-edit")));
+        assertFalse(tool.hardBlocked(Map.of("command", "git commit -am \"fix /api/users and a/../b\"")));
+        assertTrue(tool.execute(Map.of("command", "git commit")).startsWith("ERROR: git commit 必须带 -m"));
+
+        // 2. 放宽参数上限至 512（100 个参数正常通过，超过 512 拒绝）
+        String manyArgs = "echo " + String.join(" ", java.util.Collections.nCopies(100, "x"));
+        assertFalse(tool.hardBlocked(Map.of("command", manyArgs)));
+        String tooManyArgs = "echo " + String.join(" ", java.util.Collections.nCopies(520, "x"));
+        assertTrue(tool.execute(Map.of("command", tooManyArgs)).contains("参数过多"));
+
+        // 3. 非首段 cd 仅允许在工作区内，越界仍被拒绝
+        Path sub = Files.createDirectories(workspace.resolve("sub"));
+        assertTrue(tool.execute(Map.of("command", "echo a && cd ../outside && echo b")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("command", "echo a && cd /etc && echo b")).startsWith("ERROR:"));
+
+        // 4. < 输入重定向、2> 标准错误重定向与未加引号的 ^
+        Files.writeString(workspace.resolve("fixture.json"), "{\"ok\":true}\n");
+        assertTrue(tool.execute(Map.of("command", "cat < /etc/passwd")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("command", "cat < ../outside.txt")).startsWith("ERROR:"));
+        assertTrue(tool.confirm(Map.of("command", "cat < .env")));
+        assertTrue(tool.execute(Map.of("command", "ls missing 2> /etc/pwn.log")).startsWith("ERROR:"));
+
+        if (!win) {
+            String nonFirstCd = tool.execute(Map.of("command", "echo start && cd sub && pwd"));
+            assertTrue(nonFirstCd.contains("退出码: 0") && nonFirstCd.contains(sub.toRealPath().toString()), nonFirstCd);
+
+            String createThenCd = tool.execute(Map.of("command", "mkdir -p nested/dir && cd nested/dir && pwd"));
+            assertTrue(createThenCd.contains("退出码: 0") && createThenCd.contains("nested/dir"), createThenCd);
+
+            String stdinRes = tool.execute(Map.of("command", "cat < fixture.json"));
+            assertTrue(stdinRes.contains("退出码: 0") && stdinRes.contains("{\"ok\":true}"), stdinRes);
+
+            String stderrRes = tool.execute(Map.of("command", "ls nonexistent-pilot-xyz 2> err.log || echo handled"));
+            assertTrue(stderrRes.contains("handled"), stderrRes);
+            assertTrue(Files.isRegularFile(workspace.resolve("err.log")));
+            assertFalse(Files.readString(workspace.resolve("err.log")).isBlank());
+
+            String caretRes = tool.execute(Map.of("command", "echo HEAD^"));
+            assertTrue(caretRes.contains("退出码: 0") && caretRes.contains("HEAD^"), caretRes);
+        }
+    }
+
+    @Test
+    void formatCompletedOutputInlinesUpTo16000CharsWithoutPaging() throws Exception {
+        Assumptions.assumeTrue(nodeRuns(), "需要 node 生成确定长度输出");
+        Path dataDir = Files.createDirectories(workspace.resolve(".test-output-data"));
+        try (CommandTaskManager tasks = new CommandTaskManager(dataDir, JsonMapper.builder().build())) {
+            RunCommandTool tool = new RunCommandTool(new PathValidator(workspace), tasks, "sess_large_out")
+                .withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+            String out10k = tool.execute(Map.of("command",
+                "node -e \"console.log('HEAD_MARK'); console.log('x'.repeat(10000)); console.log('TAIL_MARK')\""));
+            assertTrue(out10k.contains("HEAD_MARK") && out10k.contains("TAIL_MARK"), out10k);
+            assertFalse(out10k.contains("中间省略"), "10KB 输出应在 16,000 字符内完整保留: " + out10k);
+
+            String out20k = tool.execute(Map.of("command",
+                "node -e \"console.log('HEAD_20K'); console.log('y'.repeat(20000)); console.log('TAIL_20K')\""));
+            assertTrue(out20k.contains("HEAD_20K") && out20k.contains("TAIL_20K") && out20k.contains("中间省略"), out20k);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macSeatbeltRunsPnpmAndNpmWithoutNpmrcHostCacheDenial() throws Exception {
+        Assumptions.assumeTrue(CommandRuntimeEnvironment.resolveOnPath("pnpm", System.getenv("PATH"), false) != null,
+            "需要安装 pnpm");
+        Files.writeString(workspace.resolve("package.json"), "{\"name\":\"sandbox-smoke\"}\n");
+        Files.createDirectories(workspace.resolve("node_modules"));
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace))
+            .withSandboxMode(() -> SandboxMode.WORKSPACE_WRITE);
+        String out = tool.execute(Map.of("command", "pnpm config list", "timeoutSeconds", 30));
+        Assumptions.assumeFalse(out.contains("sandbox_apply: Operation not permitted"), "外层沙箱禁止嵌套 Seatbelt");
+        assertTrue(out.contains("退出码: 0"), out);
+        assertFalse(out.contains("EPERM"), "沙箱内 pnpm 不应因读取 ~/.npmrc 报 EPERM: " + out);
+        assertFalse(out.contains("[SANDBOX_DENIED]"), out);
     }
 
     @Test

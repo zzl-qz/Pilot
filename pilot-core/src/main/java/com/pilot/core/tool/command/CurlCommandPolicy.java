@@ -35,10 +35,10 @@ final class CurlCommandPolicy {
     private static final String BARE_SHORT_CHARS = "sSiIvfgGkN460";
     private static final Set<String> VALUED_FLAGS = Set.of("-m", "--max-time", "--connect-timeout", "-H", "--header",
         "-X", "--request", "-w", "--write-out", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
-        "--json", "-A", "--user-agent", "-e", "--referer");
-    private static final Set<String> AT_FILE_DISALLOWED_FLAGS =
-        Set.of("-d", "--data", "--data-raw", "--data-binary", "--json", "-H", "--header", "-w", "--write-out");
-    private static final String SHORT_VALUED_CHARS = "mHXwdAe";
+        "--json", "-A", "--user-agent", "-e", "--referer", "-u", "--user", "-F", "--form");
+    private static final Set<String> DATA_AT_FILE_FLAGS = Set.of("-d", "--data", "--data-binary", "--json");
+    private static final Set<String> DISALLOWED_AT_FILE_FLAGS = Set.of("-H", "--header", "-w", "--write-out");
+    private static final String SHORT_VALUED_CHARS = "mHXwdAeuF";
     private static final Set<String> PROTECTED_RELATIVE_SEGMENTS = Set.of(".git", ".pilot", ".mcp.json");
     /** 本机回环 curl -o 仅允许写入 OS 临时目录下的非敏感文本/数据调试文件，禁止落盘任意脚本或可执行文件。 */
     private static final Set<String> SAFE_TEMP_OUTPUT_EXTENSIONS =
@@ -97,11 +97,7 @@ final class CurlCommandPolicy {
             if (opt.error() != null) {
                 return new OptionStep(index, opt.error());
             }
-            if (!isNullDevice(opt.value()) && !isSafeTempOutputArtifact(opt.value())) {
-                return new OptionStep(index,
-                    "选项 " + token + " 仅允许丢弃到 /dev/null、NUL 或系统临时目录（如 /tmp/*.json）下的非敏感数据文件，禁止写入工作区或可执行文件：" + opt.value());
-            }
-            return new OptionStep(opt.nextIndex(), null);
+            return new OptionStep(opt.nextIndex(), validateOutputArtifactPath(opt.flag(), opt.value(), workdir, paths));
         }
         if (isCookieJarOption(token) || isDumpHeaderOption(token)) {
             String shortFlag = isCookieJarOption(token) ? "-c" : "-D";
@@ -125,7 +121,8 @@ final class CurlCommandPolicy {
             if (valued.error() != null) {
                 return new OptionStep(index, valued.error());
             }
-            return new OptionStep(valued.nextIndex(), validateValuedOptionPayload(valued.flag(), valued.value()));
+            return new OptionStep(valued.nextIndex(),
+                validateValuedOptionPayload(valued.flag(), valued.value(), workdir, paths));
         }
         return new OptionStep(index, "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写任意本地文件、跟随重定向或使用代理）");
     }
@@ -210,7 +207,8 @@ final class CurlCommandPolicy {
 
     private static boolean isMutatingDataFlag(String token) {
         return token.equals("-d") || token.startsWith("-d") || token.equals("--json") || token.startsWith("--json=")
-            || token.startsWith("--data");
+            || token.startsWith("--data") || token.equals("-F") || token.startsWith("-F") || token.equals("--form")
+            || token.startsWith("--form=");
     }
 
     private static OptionValue readOptionValue(String token, List<String> tokens, int index, String shortFlag,
@@ -250,12 +248,88 @@ final class CurlCommandPolicy {
         return null;
     }
 
-    private static String validateValuedOptionPayload(String flag, String value) {
-        if (AT_FILE_DISALLOWED_FLAGS.contains(flag) && value.startsWith("@")) {
+    private static String validateValuedOptionPayload(String flag, String value, Path workdir, PathValidator paths) {
+        if (DISALLOWED_AT_FILE_FLAGS.contains(flag) && value.startsWith("@")) {
             return "不允许用 @文件 作为 " + flag + " 参数值，请把内容直接写在参数里";
         }
+        if (DATA_AT_FILE_FLAGS.contains(flag) && value.startsWith("@")) {
+            String filePath = value.substring(1);
+            return "-".equals(filePath) ? null : validateLocalFilePath(flag, filePath, false, workdir, paths);
+        }
         if ("--data-urlencode".equals(flag) && isDataUrlEncodeFileSyntax(value)) {
-            return "不允许用 @文件 作为 --data-urlencode 参数值，请把内容直接写在参数里";
+            int at = value.indexOf('@');
+            String filePath = value.substring(at + 1);
+            return "-".equals(filePath) ? null : validateLocalFilePath(flag, filePath, false, workdir, paths);
+        }
+        if ("-F".equals(flag) || "--form".equals(flag)) {
+            return validateFormPayload(flag, value, workdir, paths);
+        }
+        return null;
+    }
+
+    /** 校验 {@code -F/--form} 中的文件引用（如 {@code file=@payload.json} 或 {@code body=<data.txt}）。 */
+    private static String validateFormPayload(String flag, String value, Path workdir, PathValidator paths) {
+        if (value == null || value.isBlank()) {
+            return flag + " 缺少表单参数";
+        }
+        int eq = value.indexOf('=');
+        if (eq < 0 || eq + 1 >= value.length()) {
+            return null;
+        }
+        String rhs = value.substring(eq + 1).strip();
+        if (!rhs.startsWith("@") && !rhs.startsWith("<")) {
+            return null;
+        }
+        String spec = rhs.substring(1);
+        String filePath = extractFormFilePath(spec);
+        if ("-".equals(filePath)) {
+            return null;
+        }
+        return validateLocalFilePath(flag, filePath, false, workdir, paths);
+    }
+
+    private static String extractFormFilePath(String spec) {
+        if (spec.isEmpty()) {
+            return "";
+        }
+        if (spec.charAt(0) == '"' || spec.charAt(0) == '\'') {
+            char q = spec.charAt(0);
+            int close = spec.indexOf(q, 1);
+            return close > 1 ? spec.substring(1, close) : spec.substring(1);
+        }
+        int semi = spec.indexOf(';');
+        return semi >= 0 ? spec.substring(0, semi) : spec;
+    }
+
+    /** 校验 {@code -o/--output} 目标：允许空设备、工作区内非敏感可写文件，或系统临时目录下的非敏感数据文件。 */
+    private static String validateOutputArtifactPath(String flag, String rawValue, Path workdir, PathValidator paths) {
+        if (isNullDevice(rawValue)) {
+            return null;
+        }
+        if (rawValue == null || rawValue.isBlank()) {
+            return flag + " 缺少路径参数";
+        }
+        String value = rawValue.strip();
+        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)) {
+            return "选项 " + flag + " 仅允许工作区内路径或系统临时目录（如 /tmp/*.json）下的非敏感文件：" + rawValue;
+        }
+        if (isSensitiveTarget(value)) {
+            return "选项 " + flag + " 禁止写入敏感凭据或密钥文件：" + rawValue;
+        }
+        if (isAbsoluteOrDrivePath(value)) {
+            if (isSafeTempOutputArtifact(value)) {
+                return null;
+            }
+            if (paths != null && workdir != null) {
+                return validateWorkspacePath(flag, value, true, workdir, paths);
+            }
+            return "选项 " + flag + " 仅允许工作区内路径或系统临时目录（如 /tmp/*.json）下的非敏感数据文件：" + rawValue;
+        }
+        if (paths != null && workdir != null) {
+            return validateWorkspacePath(flag, value, true, workdir, paths);
+        }
+        if (hasProtectedRelativeSegment(value)) {
+            return "选项 " + flag + " 禁止写入受保护的工作区元数据：" + rawValue;
         }
         return null;
     }
@@ -364,10 +438,18 @@ final class CurlCommandPolicy {
         return dot > 0 && SAFE_TEMP_OUTPUT_EXTENSIONS.contains(name.substring(dot));
     }
 
-    private static boolean isSafeTempFile(String rawValue) {
+    static boolean isSafeTempFile(String rawValue) {
+        if (rawValue == null || rawValue.isBlank()) {
+            return false;
+        }
+        String value = rawValue.strip();
+        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)
+            || !isAbsoluteOrDrivePath(value) || isSensitiveTarget(value)) {
+            return false;
+        }
         Path candidate;
         try {
-            candidate = Path.of(rawValue).toAbsolutePath().normalize();
+            candidate = Path.of(value).toAbsolutePath().normalize();
         } catch (InvalidPathException e) {
             return false;
         }

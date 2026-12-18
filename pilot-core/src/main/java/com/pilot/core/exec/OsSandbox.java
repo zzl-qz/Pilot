@@ -54,7 +54,17 @@ public final class OsSandbox {
     private static final long PRUNE_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
     private static final AtomicLong PROFILE_SEQ = new AtomicLong();
     private static final AtomicLong LAST_PROFILE_PRUNE_MS = new AtomicLong();
-    private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget");
+    private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget",
+        ".pnpm-store", ".pnpm-state", ".local/share/pnpm", ".local/state/pnpm", ".config/pnpm", ".yarn", ".bun",
+        ".deno", ".rustup", ".ivy2", ".sbt", ".pub-cache", "go/pkg");
+    private static final List<String> MAC_CACHE_DIRS =
+        List.of("Library/Caches", "Library/pnpm", "Library/Preferences/pnpm");
+    private static final List<String> WINDOWS_LOCAL_APPDATA_CACHE_DIRS =
+        List.of("pnpm", "pnpm-cache", "pnpm-store", "npm-cache", "Yarn", "pip", "uv");
+    private static final List<String> ENV_CACHE_KEYS = List.of("MAVEN_REPO", "GRADLE_USER_HOME", "NPM_CONFIG_CACHE",
+        "PNPM_HOME", "PNPM_STORE_DIR", "NPM_CONFIG_STORE_DIR", "PNPM_CONFIG_STORE_DIR", "YARN_CACHE_FOLDER",
+        "CARGO_HOME", "RUSTUP_HOME", "GOPATH", "GOMODCACHE", "GOCACHE", "PIP_CACHE_DIR", "UV_CACHE_DIR",
+        "POETRY_CACHE_DIR", "XDG_CACHE_HOME", "BUN_INSTALL", "DENO_DIR", "COREPACK_HOME");
     private static final List<String> SENSITIVE_HOME_SUBPATHS =
         List.of(".ssh", ".aws", ".gnupg", ".kube", ".docker/config.json", ".netrc", ".git-credentials", ".npmrc",
             ".pypirc", ".pgpass", ".config/gh", ".config/gcloud", ".azure", ".bash_history", ".zsh_history",
@@ -1030,10 +1040,30 @@ public final class OsSandbox {
             }
         }
         if (family == Family.MAC) {
-            roots.add(real(realHome.resolve("Library/Caches")));
+            for (String macCache : MAC_CACHE_DIRS) {
+                roots.add(real(realHome.resolve(macCache)));
+            }
         }
-        for (String envKey : List.of("MAVEN_REPO", "GRADLE_USER_HOME", "NPM_CONFIG_CACHE", "CARGO_HOME")) {
+        if (family == Family.WINDOWS) {
+            addWindowsAppDataCaches(roots, realHome);
+        }
+        for (String envKey : ENV_CACHE_KEYS) {
             addEnvCacheRoot(roots, System.getenv(envKey), realHome);
+        }
+    }
+
+    private static void addWindowsAppDataCaches(Set<Path> roots, Path realHome) {
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData == null || localAppData.isBlank()) {
+            return;
+        }
+        try {
+            Path base = real(Path.of(localAppData.strip()));
+            for (String sub : WINDOWS_LOCAL_APPDATA_CACHE_DIRS) {
+                addEnvCacheRoot(roots, base.resolve(sub).toString(), realHome);
+            }
+        } catch (InvalidPathException e) {
+            LOG.debug("跳过非法 LOCALAPPDATA 缓存路径 ({}): {}", localAppData, e.getMessage());
         }
     }
 
@@ -1048,7 +1078,8 @@ public final class OsSandbox {
             LOG.debug("跳过非法构建缓存环境变量路径 ({}): {}", rawPath, e.getMessage());
             return;
         }
-        if (!Files.isDirectory(candidate) || candidate.equals(realHome) || candidate.getNameCount() < 2) {
+        if (candidate.getParent() == null || candidate.equals(realHome) || candidate.getNameCount() < 2
+            || (Files.exists(candidate) && !Files.isDirectory(candidate))) {
             return;
         }
         for (String sensitive : SENSITIVE_HOME_SUBPATHS) {

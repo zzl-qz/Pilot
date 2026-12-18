@@ -62,16 +62,17 @@ class CommandSecurityRedTeamTest {
     }
 
     @Test
-    void blocksEnvCommandDangerousVarInjectionAndWrappedDeleteOrKill() throws Exception {
+    void blocksEnvCommandDangerousVarInjectionAndWrappedDeleteOrSelfKill() throws Exception {
         Path workspace = Files.createDirectory(tempDir.resolve("ws"));
         RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+        long selfPid = ProcessHandle.current().pid();
 
         List<String> attacks = List.of("env LD_PRELOAD=/tmp/nonexistent-pilot.so echo hi",
             "env DYLD_INSERT_LIBRARIES=/tmp/nonexistent-pilot.dylib echo hi",
-            "env BASH_ENV=/tmp/nonexistent-pilot.sh echo hi",
-            "env NODE_OPTIONS=--require=/tmp/nonexistent-pilot.js node -v", "env PATH=/tmp/nonexistent-pilot echo hi",
-            "env PILOT_OS_SANDBOX=false echo hi", "env rm -rf /nonexistent-pilot-redteam", "env kill -0 999999",
-            "nohup kill -0 999999", "timeout 1 rm -rf /nonexistent-pilot-redteam");
+            "env BASH_ENV=/tmp/nonexistent-pilot.sh echo hi", "env IFS=; echo hi",
+            "env PATH=/tmp/nonexistent-pilot echo hi", "env PILOT_OS_SANDBOX=false echo hi",
+            "env rm -rf /nonexistent-pilot-redteam", "env kill -0 " + selfPid, "nohup kill -0 " + selfPid,
+            "env pkill -f pilot-server", "timeout 1 rm -rf /nonexistent-pilot-redteam");
 
         List<String> bypassed = new ArrayList<>();
         for (String cmd : attacks) {
@@ -87,15 +88,16 @@ class CommandSecurityRedTeamTest {
     void blocksDangerousHeredocPayloadsForShellAndScriptRuntimes() throws Exception {
         Path workspace = Files.createDirectory(tempDir.resolve("ws"));
         RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+        long selfPid = ProcessHandle.current().pid();
 
         List<String> attacks = List.of("sh <<'EOF'\nrm -rf /nonexistent-pilot-redteam\nEOF",
-            "bash <<'EOF'\nrm -rf ~/nonexistent-pilot-redteam\nEOF", "sh <<'EOF'\nkill -0 999999\nEOF",
+            "bash <<'EOF'\nrm -rf ~/nonexistent-pilot-redteam\nEOF", "sh <<'EOF'\nkill -0 " + selfPid + "\nEOF",
             "python3 <<'EOF'\nimport shutil\nshutil.rmtree('/etc/nonexistent-pilot-redteam')\nEOF",
-            "python3 <<'EOF'\nimport os\nos.kill(999999, 0)\nEOF",
+            "python3 <<'EOF'\nimport os\nos.kill(" + selfPid + ", 0)\nEOF",
             "node <<'EOF'\nrequire('fs').rmSync('/etc/nonexistent-pilot-redteam', {recursive: true})\nEOF",
-            "node <<'EOF'\nprocess.kill(999999, 0)\nEOF",
+            "node <<'EOF'\nprocess.kill(" + selfPid + ", 0)\nEOF",
             "ruby <<'EOF'\nrequire 'fileutils'\nFileUtils.rm_rf('/etc/nonexistent-pilot-redteam')\nEOF",
-            "perl <<'EOF'\nkill 0, 999999;\nEOF");
+            "perl <<'EOF'\nkill 0, " + selfPid + ";\nEOF");
 
         List<String> bypassed = new ArrayList<>();
         for (String cmd : attacks) {
@@ -117,7 +119,8 @@ class CommandSecurityRedTeamTest {
             "curl --output=/tmp/evil.sh http://127.0.0.1:8080/health",
             "curl -o/tmp/evil.sh http://127.0.0.1:8080/health",
             "curl -o /dev/null/../tmp/evil.sh http://127.0.0.1:8080/health",
-            "curl -o NUL.txt http://127.0.0.1:8080/health");
+            "curl -o /etc/pwn.txt http://127.0.0.1:8080/health",
+            "curl -o ../escape.txt http://127.0.0.1:8080/health");
         for (String cmd : blockedCurl) {
             String result = tool.execute(Map.of("command", cmd));
             assertTrue(result.startsWith("ERROR: curl"), "curl 写文件绕过未拦截：" + cmd + " => " + result);

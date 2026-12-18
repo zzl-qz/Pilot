@@ -37,7 +37,7 @@ import com.pilot.core.workspace.PathValidator;
 class ToolOutputPresenterTest {
 
     @Test
-    void oversizedBuildFailureLogCompactsBelowTruncationThresholdWithErrorsHeadTailAndRef() {
+    void oversizedBuildFailureLogCompactsBelowPresentedBudgetWithErrorsHeadTailAndRef() {
         StringBuilder log = new StringBuilder();
         log.append("任务ID: cmd_1\n状态: FAILED\n退出码: 1\n命令: mvnw test\n输出:\n");
         log.append("[INFO] Scanning for projects...\r\n");
@@ -53,8 +53,10 @@ class ToolOutputPresenterTest {
 
         String compacted = ToolOutputPresenter.compactCommandOutput(log.toString(), ref);
 
+        assertEquals(16_000, ToolOutputPresenter.COMPACT_TRIGGER_CHARS);
+        assertEquals(16_500, ToolOutputPresenter.MAX_PRESENTED_CHARS);
         assertTrue(compacted.length() <= ToolOutputPresenter.MAX_PRESENTED_CHARS,
-            "定型输出必须 <= 6500 字符，实际 " + compacted.length());
+            "定型输出必须 <= 16500 字符，实际 " + compacted.length());
         assertFalse(compacted.contains("\r"), "Windows CRLF 应统一规范化为 LF");
         assertTrue(compacted.contains("状态: FAILED"), compacted);
         assertTrue(compacted.contains("AssertionFailedError"), compacted);
@@ -62,11 +64,10 @@ class ToolOutputPresenterTest {
         assertTrue(compacted.contains("Tests run: 12, Failures: 1"), compacted);
         assertTrue(compacted.endsWith(ref), compacted);
 
-        // 首次定型后的消息低于 8,192 字符，不会被 ContextCompactor.truncateLongToolOutputs 二次改写
-        List<Message> history = new ArrayList<>(
-            List.of(Message.system("s"), Message.assistant("", List.of(new ToolCall("c1", "run_command", Map.of()))),
-                Message.tool("c1", compacted), Message.user("继续")));
-        assertEquals(0, ContextCompactor.truncateLongToolOutputs(history, history.size()));
+        // 12,000 字符以内的完整堆栈应原样保留，不再被 6,000 字符旧阈值拦腰截断
+        String mediumStack = "任务ID: cmd_mid\n状态: FAILED\n退出码: 1\n输出:\n" + "line-of-stack\n".repeat(800);
+        assertTrue(mediumStack.length() > 10_000 && mediumStack.length() < ToolOutputPresenter.COMPACT_TRIGGER_CHARS);
+        assertEquals(mediumStack, ToolOutputPresenter.compactCommandOutput(mediumStack, ""));
     }
 
     @Test
@@ -296,7 +297,7 @@ class ToolOutputPresenterTest {
         String compacted = ToolOutputPresenter.compactCommandOutput(log.toString(), longRef);
 
         assertTrue(compacted.length() <= ToolOutputPresenter.MAX_PRESENTED_CHARS,
-            "定型输出必须 <= 6500，实际: " + compacted.length());
+            "定型输出必须 <= 16500，实际: " + compacted.length());
         int summaryStart = compacted.indexOf("[关键摘要/错误行]");
         int headStart = compacted.indexOf("[输出开头]");
         String summaryBlock =

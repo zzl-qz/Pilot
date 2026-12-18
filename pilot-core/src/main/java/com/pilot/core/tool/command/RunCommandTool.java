@@ -102,10 +102,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private static final int MISSING_COMMAND_ESCALATE_AT = 2;
     /** 连续缺失文件命令导致的启动失败次数；换成其他失败就清零。 */
     private int missingCommandFailures;
-    private static final int MAX_TOKENS = 64;
-    private static final int MAX_OUTPUT_CHARS = 12_000;
+    private static final int MAX_TOKENS = 512;
+    private static final int MAX_OUTPUT_CHARS = 16_000;
     private static final int MAX_SYNC_OUTPUT_BYTES = 1024 * 1024;
-    private static final int HEAD_CHARS = 4_000;
+    private static final int HEAD_CHARS = 6_000;
+    private static final long COMPLETED_INLINE_CHARS = 16_000L;
+    private static final int COMPLETED_HEAD_CHARS = 5_000;
+    private static final int COMPLETED_TAIL_CHARS = 9_000;
+    private static final Set<String> NODE_JS_TOOLS = Set.of("npm", "npx", "pnpm", "yarn", "bun", "corepack", "node");
     private static final long DEFAULT_TIMEOUT_MS = 120_000L;
     private static final long MAX_TIMEOUT_MS = 600_000L;
     /** 测试里改短，生产用 ForegroundPace 的默认值。 */
@@ -214,7 +218,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             String.join("/", CommandPolicy.GIT_READONLY.stream().sorted().toList()), "gitWrite",
             String.join("/", CommandPolicy.GIT_WRITE.stream().sorted().toList()), "backgroundHelp",
             commandTasks == null ? "本运行环境仅支持同步执行。"
-                : "构建与测试保持 background=false（前台超 2 分钟或普通命令 30 秒静默会自动转后台并返回任务 ID）；仅常驻服务或 interactive=true 才传 background=true。"
+                : "构建与测试保持 background=false（前台超 2 分钟或普通命令 60 秒静默会自动转后台并返回任务 ID）；仅常驻服务或 interactive=true 才传 background=true。"
                     + windowsFileCommandNote()))
             .strip();
     }
@@ -770,17 +774,30 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         boolean chained = segments.size() > 1;
         List<SegmentCheck> checks = new ArrayList<>(segments.size());
         List<List<String>> effectiveSegments = new ArrayList<>(segments.size());
+        List<Path> segmentWorkdirs = new ArrayList<>(segments.size());
         boolean readOnly = true;
         boolean trackChanges = false;
         String hostInstallReason = null;
         String firstConfirm = null;
-        for (CommandChain.Segment segment : segments) {
-            SegmentCheck check = checkSegment(segment, workdir, enforceScope);
-            if (check.error() != null) {
-                return Preparation.error("ERROR: " + check.error());
+        Path activeWorkdir = workdir;
+        for (int idx = 0; idx < segments.size(); idx++) {
+            CommandChain.Segment segment = segments.get(idx);
+            SegmentCheck check;
+            if (isStandaloneCdSegment(segment)) {
+                check = checkInlineCdSegment(segment, idx, segments.size(), operators, activeWorkdir);
+                if (check.error() != null) {
+                    return Preparation.error("ERROR: " + check.error());
+                }
+                activeWorkdir = check.cdTarget();
+            } else {
+                check = checkSegment(segment, activeWorkdir, enforceScope);
+                if (check.error() != null) {
+                    return Preparation.error("ERROR: " + check.error());
+                }
             }
             checks.add(check);
             effectiveSegments.add(check.effectiveTokens());
+            segmentWorkdirs.add(activeWorkdir);
             readOnly &= check.readOnly();
             trackChanges |= check.trackChanges();
             if (hostInstallReason == null) {
@@ -795,8 +812,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (confirmReason != null) {
             readOnly = false;
         }
-        boolean redirected = checks.stream().anyMatch(check -> check.redirect() != null)
-            || segments.stream().anyMatch(segment -> isNullDeviceRedirect(segment.redirectTo()));
+        boolean redirected = checks.stream()
+            .anyMatch(check -> check.redirect() != null || check.inputRedirect() != null
+                || check.stderrRedirect() != null)
+            || segments.stream().anyMatch(segment -> isNullDeviceRedirect(segment.redirectTo())
+                || isNullDeviceRedirect(segment.redirectFrom()));
 
         String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
         boolean unsandboxed = unsandboxedReason != null;
@@ -859,7 +879,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         List<List<String>> checked = checks.stream().map(SegmentCheck::tokens).toList();
         String display = String.join(" ", segmentsDisplay(checked, operators));
         if (WINDOWS) {
-            List<List<String>> resolved = withWrapperSegments(checked, workdir);
+            List<List<String>> resolved = withWrapperSegments(checked, segmentWorkdirs);
             Path shell = NativeShellResolver.resolveWindowsPowerShell().orElse(null);
             if (shell == null) {
                 return Preparation.error("ERROR: Windows 上执行命令需要 PowerShell（powershell.exe 或 pwsh.exe），当前都没找到");
@@ -871,17 +891,17 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 trackChanges, readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason,
                 confirmReason, false, stdinText, ""), null);
         }
-        String scriptText = script(withWrapperSegments(checked, workdir), checks, operators, segments);
+        String scriptText = script(withWrapperSegments(checked, segmentWorkdirs), checks, operators, segments);
         String posixShell = NativeShellResolver.resolvePosixBash();
         return new Preparation(new Prepared(List.of(posixShell, "-c", scriptText), List.of(display), workdir,
             background, timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of(posixShell)),
             unsandboxed, unsandboxedReason, confirmReason, false, stdinText, ""), null);
     }
 
-    private List<List<String>> withWrapperSegments(List<List<String>> checked, Path workdir) {
+    private List<List<String>> withWrapperSegments(List<List<String>> checked, List<Path> segmentWorkdirs) {
         List<List<String>> wrapped = new ArrayList<>(checked.size());
-        for (List<String> tokens : checked) {
-            wrapped.add(withWrapper(tokens, workdir));
+        for (int i = 0; i < checked.size(); i++) {
+            wrapped.add(withWrapper(checked.get(i), segmentWorkdirs.get(i)));
         }
         return wrapped;
     }
@@ -982,6 +1002,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private static String segmentScript(List<String> tokens, SegmentCheck check, CommandChain.Segment segment) {
+        if (check.cdTarget() != null) {
+            return WINDOWS ? "Set-Location -LiteralPath " + psQuote(check.cdTarget().toString())
+                : "cd " + CommandChain.quote(check.cdTarget().toString());
+        }
         if (isEnvironmentAssignment(tokens)) {
             return environmentAssignmentScript(tokens.get(0), check);
         }
@@ -991,6 +1015,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             out.append("& { ");
             check.env().forEach(
                 (name, value) -> out.append("$env:").append(name).append('=').append(psQuote(value)).append("; "));
+            if (check.inputRedirect() != null) {
+                out.append("Get-Content -Raw -LiteralPath ").append(psQuote(check.inputRedirect().toString()))
+                    .append(" | ");
+            } else if (isNullDeviceRedirect(segment.redirectFrom())) {
+                out.append("$null | ");
+            }
             out.append("& ").append(psQuote(tokens.get(0)));
         } else {
             check.env()
@@ -999,6 +1029,13 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         for (int j = 1; j < tokens.size(); j++) {
             out.append(' ').append(WINDOWS ? psQuote(tokens.get(j)) : CommandChain.quote(tokens.get(j)));
+        }
+        if (!WINDOWS) {
+            if (check.inputRedirect() != null) {
+                out.append(" < ").append(CommandChain.quote(check.inputRedirect().toString()));
+            } else if (isNullDeviceRedirect(segment.redirectFrom())) {
+                out.append(" < /dev/null");
+            }
         }
         if (check.redirect() != null) {
             out.append(check.append() ? " >> " : " > ");
@@ -1011,6 +1048,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             out.append(" 2>&1");
         } else if (segment.discardStderr()) {
             out.append(WINDOWS ? " 2>$null" : " 2>/dev/null");
+        } else if (check.stderrRedirect() != null) {
+            out.append(check.stderrAppend() ? " 2>> " : " 2> ");
+            out.append(WINDOWS ? psQuote(check.stderrRedirect().toString())
+                : CommandChain.quote(check.stderrRedirect().toString()));
         }
         if (WINDOWS) {
             out.append(" }");
@@ -1045,11 +1086,48 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private record SegmentCheck(List<String> tokens, List<String> effectiveTokens, Map<String, String> env,
-        boolean readOnly, boolean trackChanges, Path redirect, boolean append, String hostInstallReason,
-        String confirmReason, String error) {
+        boolean readOnly, boolean trackChanges, Path redirect, boolean append, Path inputRedirect, Path stderrRedirect,
+        boolean stderrAppend, Path cdTarget, String hostInstallReason, String confirmReason, String error) {
         static SegmentCheck error(String message) {
-            return new SegmentCheck(List.of(), List.of(), Map.of(), false, false, null, false, null, null, message);
+            return new SegmentCheck(List.of(), List.of(), Map.of(), false, false, null, false, null, null, false, null,
+                null, null, message);
         }
+    }
+
+    private static boolean isStandaloneCdSegment(CommandChain.Segment segment) {
+        return !segment.tokens().isEmpty() && "cd".equals(segment.tokens().getFirst());
+    }
+
+    /** 校验链式命令中的非首段 {@code cd <dir>}：目标必须严格落在工作区内且不与管道混用。 */
+    private SegmentCheck checkInlineCdSegment(CommandChain.Segment segment, int index, int totalSegments,
+        List<String> operators, Path activeWorkdir) {
+        List<String> tokens = segment.tokens();
+        if (tokens.size() != 2 || segment.redirectTo() != null || segment.redirectFrom() != null
+            || segment.stderrRedirectTo() != null) {
+            return SegmentCheck.error("cd 必须写成 \"cd 目录\"，不能带重定向或多余参数");
+        }
+        if ((index > 0 && "|".equals(operators.get(index - 1)))
+            || (index < operators.size() && "|".equals(operators.get(index)))) {
+            return SegmentCheck.error("cd 不能与管道 | 混用，请改用 && 或 ; 连接");
+        }
+        if (index == totalSegments - 1) {
+            return SegmentCheck.error("cd 不能放在命令末尾；目录不会保留到下一次调用");
+        }
+        String rawTarget = tokens.get(1);
+        if (rawTarget.isBlank() || "-".equals(rawTarget) || rawTarget.startsWith("~")) {
+            return SegmentCheck.error("cd 目标必须在工作区内：" + rawTarget);
+        }
+        Path resolved;
+        try {
+            resolved = paths.resolve(activeWorkdir.resolve(rawTarget).toString());
+        } catch (RuntimeException e) {
+            return SegmentCheck.error("cd 目标无效：" + e.getMessage());
+        }
+        if (Files.exists(resolved) && !Files.isDirectory(resolved)) {
+            return SegmentCheck.error("cd 目标不是目录：" + rawTarget);
+        }
+        return new SegmentCheck(tokens, tokens, Map.of(), true, false, null, false, null, null, false, resolved, null,
+            null, null);
     }
 
     /** 单个命令段的全部静态校验；通过后返回规范化的参数与「只读 / 是否需要追踪变更」。 */
@@ -1094,6 +1172,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             && SensitiveFileGuard.isSensitivePath(segment.redirectTo())) {
             confirmReason = "高危命令需二次确认：重定向输出目标属于疑似敏感凭据或密钥文件（" + segment.redirectTo() + "）";
         }
+        if (confirmReason == null && segment.redirectFrom() != null
+            && SensitiveFileGuard.isSensitivePath(segment.redirectFrom())) {
+            confirmReason = "高危命令需二次确认：输入重定向源文件属于疑似敏感凭据或密钥文件（" + segment.redirectFrom() + "）";
+        }
+        if (confirmReason == null && segment.stderrRedirectTo() != null
+            && SensitiveFileGuard.isSensitivePath(segment.stderrRedirectTo())) {
+            confirmReason = "高危命令需二次确认：标准错误重定向目标属于疑似敏感凭据或密钥文件（" + segment.stderrRedirectTo() + "）";
+        }
         if (confirmReason == null) {
             String forbidden = CommandPolicy.forbidden(effectiveTokens);
             if (forbidden != null) {
@@ -1102,8 +1188,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
 
         AgentScope scope = enforceScope ? paths.scope() : null;
-        if (scope != null && !scope.writable() && segment.redirectTo() != null
-            && !isNullDeviceRedirect(segment.redirectTo())) {
+        if (scope != null && !scope.writable()
+            && ((segment.redirectTo() != null && !isNullDeviceRedirect(segment.redirectTo()))
+                || segment.stderrRedirectTo() != null)) {
             return SegmentCheck.error("只读任务不允许输出重定向写文件");
         }
         if (scope != null && (!scope.allowsCommandArgs(tokens) || !scope.allowsCommandArgs(effectiveTokens))) {
@@ -1156,13 +1243,47 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             trackChanges = true;
         }
-        boolean segmentReadOnly = redirect == null && confirmReason == null && CommandPolicy.readOnly(tokens)
-            && CommandPolicy.readOnly(effectiveTokens);
+        Path inputRedirect = null;
+        if (segment.redirectFrom() != null && !isNullDeviceRedirect(segment.redirectFrom())) {
+            String rawInput = segment.redirectFrom();
+            if (CurlCommandPolicy.isSafeTempFile(rawInput)) {
+                inputRedirect = Path.of(rawInput.strip()).toAbsolutePath().normalize();
+            } else {
+                try {
+                    inputRedirect = paths.resolve(workdir.resolve(rawInput).toString());
+                } catch (RuntimeException e) {
+                    return SegmentCheck.error("输入重定向源文件必须在工作区或临时目录内：" + rawInput);
+                }
+            }
+            if (Files.isDirectory(inputRedirect)) {
+                return SegmentCheck.error("输入重定向源文件不能是目录：" + rawInput);
+            }
+        }
+        Path stderrRedirect = null;
+        if (segment.stderrRedirectTo() != null) {
+            String rawErr = segment.stderrRedirectTo();
+            if (CurlCommandPolicy.isSafeTempFile(rawErr)) {
+                stderrRedirect = Path.of(rawErr.strip()).toAbsolutePath().normalize();
+            } else {
+                try {
+                    stderrRedirect = paths.resolveWritable(workdir.resolve(rawErr).toString());
+                } catch (RuntimeException e) {
+                    return SegmentCheck.error("标准错误重定向目标必须在工作区或临时目录内：" + rawErr);
+                }
+                trackChanges = true;
+            }
+            if (Files.isDirectory(stderrRedirect)) {
+                return SegmentCheck.error("标准错误重定向目标不能是目录：" + rawErr);
+            }
+        }
+        boolean segmentReadOnly = redirect == null && stderrRedirect == null && confirmReason == null
+            && CommandPolicy.readOnly(tokens) && CommandPolicy.readOnly(effectiveTokens);
         if (segmentReadOnly) {
             trackChanges = false;
         }
         return new SegmentCheck(tokens, effectiveTokens, prefix.env(), segmentReadOnly, trackChanges, redirect,
-            segment.append(), hostInstallReason, confirmReason, null);
+            segment.append(), inputRedirect, stderrRedirect, segment.stderrAppend(), null, hostInstallReason,
+            confirmReason, null);
     }
 
     /** Package-manager directory selectors must stay inside the same workspace boundary as workdir. */
@@ -1207,13 +1328,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return null;
     }
 
-    /** 提交必须自带消息（否则会拉起编辑器卡到超时），且只允许操作工作区内的相对路径。 */
+    /** 提交必须自带消息或使用 --no-edit/--reuse-message（否则会拉起编辑器卡到超时），且只允许操作工作区内的相对路径。 */
     private static String checkGitWrite(List<String> tokens, String sub, int subIndex) {
         List<String> subArgs = tokens.subList(subIndex + 1, tokens.size());
-        boolean hasMessage = subArgs.stream().anyMatch(token -> token.equals("-m") || token.equals("--message")
-            || token.startsWith("--message=") || token.equals("-F") || token.equals("--file"));
+        boolean hasMessage = subArgs.stream().anyMatch(RunCommandTool::isGitCommitNonInteractiveMessageFlag);
         if ("commit".equals(sub) && !hasMessage) {
-            return "git commit 必须带 -m \"提交说明\"，否则会打开编辑器并卡住";
+            return "git commit 必须带 -m \"提交说明\"（或 --no-edit），否则会打开编辑器并卡住";
         }
         boolean skipNext = false;
         for (String token : subArgs) {
@@ -1221,7 +1341,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 skipNext = false;
                 continue;
             }
-            if (token.equals("-m") || token.equals("--message") || token.equals("-F") || token.equals("--file")) {
+            if (isGitValuedCommitFlag(token)) {
                 skipNext = true;
                 continue;
             }
@@ -1234,6 +1354,20 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
         }
         return null;
+    }
+
+    private static boolean isGitCommitNonInteractiveMessageFlag(String token) {
+        return token.equals("-m") || token.equals("--message") || token.startsWith("--message=") || token.equals("-F")
+            || token.equals("--file") || token.startsWith("--file=") || token.equals("--no-edit") || token.equals("-C")
+            || token.equals("--reuse-message") || token.startsWith("--reuse-message=")
+            || (token.startsWith("-") && !token.startsWith("--") && token.length() > 1 && token.indexOf('m', 1) > 0);
+    }
+
+    private static boolean isGitValuedCommitFlag(String token) {
+        return token.equals("-m") || token.equals("--message") || token.equals("-F") || token.equals("--file")
+            || token.equals("-C") || token.equals("--reuse-message") || token.equals("--author")
+            || token.equals("--date")
+            || (token.startsWith("-") && !token.startsWith("--") && token.endsWith("m"));
     }
 
     @Override
@@ -1394,12 +1528,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     /**
-     * 已结束命令的首次日志视图：短输出原样展示；超过 6,000 字符时直接同时展示开头与结尾（Maven/JUnit/Node 的
-     * 汇总与失败栈都在尾部），避免模型为了看结尾的 BUILD SUCCESS/FAILURE 连续翻多次 command_logs。
+     * 已结束命令的首次日志视图：短输出（<= 16,000 字符）原样展示；超过上限时直接同时展示开头与结尾（TypeScript/
+     * Maven/Cargo/pytest 的汇总与完整失败栈都在尾部），避免模型为了看结尾栈连续翻多次 command_logs。
      */
     private String formatCompletedOutput(String taskId) {
         long total = commandTasks.logLength(sessionId, taskId);
-        if (total <= 6_000L) {
+        if (total <= COMPLETED_INLINE_CHARS) {
             CommandTaskManager.LogChunk chunk = commandTasks.logs(sessionId, taskId, 0, MAX_OUTPUT_CHARS);
             if (chunk == null) {
                 return "";
@@ -1407,11 +1541,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return "\n输出:\n" + chunk.text()
                 + (chunk.truncated() || !chunk.eof() ? "\n… 后续日志使用 command_logs，offset=" + chunk.nextOffset() : "");
         }
-        int headLimit = 1_800;
-        int tailLimit = 2_400;
-        CommandTaskManager.LogChunk head = commandTasks.logs(sessionId, taskId, 0, headLimit);
-        long tailOffset = Math.max(headLimit, total - tailLimit);
-        CommandTaskManager.LogChunk tail = commandTasks.logs(sessionId, taskId, tailOffset, tailLimit + 200);
+        CommandTaskManager.LogChunk head = commandTasks.logs(sessionId, taskId, 0, COMPLETED_HEAD_CHARS);
+        long tailOffset = Math.max(COMPLETED_HEAD_CHARS, total - COMPLETED_TAIL_CHARS);
+        CommandTaskManager.LogChunk tail =
+            commandTasks.logs(sessionId, taskId, tailOffset, COMPLETED_TAIL_CHARS + 200);
         if (head == null && tail == null) {
             return "";
         }
@@ -1422,7 +1555,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         out.append("[输出开头]\n").append(headText);
         if (omitted > 0) {
             out.append("\n\n…（中间省略约 ").append(omitted).append(" 字符；如需查看中间日志请用 command_logs，offset=")
-                .append(head == null ? headLimit : head.nextOffset()).append("）…\n\n");
+                .append(head == null ? COMPLETED_HEAD_CHARS : head.nextOffset()).append("）…\n\n");
         } else {
             out.append('\n');
         }
@@ -1665,6 +1798,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         List<String> actualCommand;
         String label;
         Path profileFile = null;
+        boolean sandboxEnforced = false;
         if (unsandboxed) {
             actualCommand = command;
             label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
@@ -1690,6 +1824,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = sandbox.command();
             label = sandbox.label();
             profileFile = sandbox.profileFile();
+            sandboxEnforced = sandbox.enforced();
         }
         ProcessBuilder builder = new ProcessBuilder(actualCommand).directory(workdir.toFile());
         if (discardStderr) {
@@ -1699,6 +1834,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment(), paths.root(), workdir,
             this.managedServiceMode);
+        if (sandboxEnforced && referencesNodeJsTool(command)) {
+            CommandRuntimeEnvironment.applySandboxedNpmUserConfigGuard(builder.environment(), WINDOWS);
+        }
         BuildToolEnvironment.applyTo(builder.environment(), actualCommand, workdir);
         BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), actualCommand, workdir);
         // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
@@ -1716,6 +1854,26 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
         }
         return new CommandLaunch(builder, label, profileFile);
+    }
+
+    private static boolean referencesNodeJsTool(List<String> command) {
+        if (command == null || command.isEmpty()) {
+            return false;
+        }
+        for (String token : command) {
+            if (token == null || token.isBlank()) {
+                continue;
+            }
+            if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(token))) {
+                return true;
+            }
+            for (String part : token.split("[^A-Za-z0-9._-]+")) {
+                if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(part))) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /** 为受管本地服务构造带 OS 沙箱与受限环境变量的 ProcessBuilder。 */
@@ -1801,7 +1959,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     List<String> withWrapper(List<String> tokens, String pathEnv, Path workdir) {
-        if (isEnvironmentAssignment(tokens)) {
+        if (isEnvironmentAssignment(tokens) || (!tokens.isEmpty() && "cd".equals(tokens.get(0)))) {
             return tokens;
         }
         if (WINDOWS && isPowerShellBuiltin(tokens.get(0))) {

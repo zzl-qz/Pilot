@@ -340,9 +340,12 @@ class AcpAgentExecutionTest {
                     List.of(), null, Map.of("LD_PRELOAD", "/tmp/evil.so"), 0)));
 
             Map<String, String> sanitized = EnvironmentSanitizer.defaults().inherit(Map.of("PATH", "/usr/bin:/bin",
-                "PILOT_SAFE_ENV", "ok", "OPENAI_API_KEY", "sk-secret", "UNLISTED_VAR", "hidden"));
+                "PILOT_SAFE_ENV", "ok", "DATABASE_URL", "postgres://localhost/db", "OPENAI_API_KEY", "sk-secret",
+                "LD_PRELOAD", "/tmp/evil.so", "PILOT_DATA_DIR", "/tmp/.pilot"));
             assertFalse(sanitized.containsKey("OPENAI_API_KEY"));
-            assertFalse(sanitized.containsKey("UNLISTED_VAR"));
+            assertFalse(sanitized.containsKey("LD_PRELOAD"));
+            assertFalse(sanitized.containsKey("PILOT_DATA_DIR"));
+            assertEquals("postgres://localhost/db", sanitized.get("DATABASE_URL"));
             assertEquals("ok", sanitized.get("PILOT_SAFE_ENV"));
             assertEquals("/usr/bin:/bin", sanitized.get("PATH"));
 

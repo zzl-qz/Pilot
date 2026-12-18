@@ -85,12 +85,10 @@ final class CommandRuntimeEnvironment {
         }
 
         applyWorkspaceLocalBins(environment, workspace, workdir, pathKey, windows);
-        applyNodePnpmSandboxGuard(environment, workspace, workdir);
+        applyNodePnpmSandboxGuard(environment, workspace, workdir, windows);
 
         if (managedServiceMode) {
             removeIgnoreCase(environment, "CI");
-        } else {
-            environment.putIfAbsent("CI", "true");
         }
         environment.put("PAGER", "cat");
         environment.put("GIT_PAGER", "cat");
@@ -149,7 +147,8 @@ final class CommandRuntimeEnvironment {
         }
     }
 
-    private static void applyNodePnpmSandboxGuard(Map<String, String> environment, Path workspace, Path workdir) {
+    private static void applyNodePnpmSandboxGuard(Map<String, String> environment, Path workspace, Path workdir,
+        boolean windows) {
         if (!isNodePnpmWorkspace(workspace, workdir)) {
             return;
         }
@@ -159,6 +158,22 @@ final class CommandRuntimeEnvironment {
         }
         if (!containsKeyIgnoreCase(environment, "pnpm_config_verify_deps_before_run")) {
             environment.put("pnpm_config_verify_deps_before_run", "false");
+        }
+        applySandboxedNpmUserConfigGuard(environment, windows);
+    }
+
+    /**
+     * OS 沙箱禁止读取宿主 {@code ~/.npmrc} 以保护私仓令牌；将 {@code userconfig} 指向空设备（{@code /dev/null} / {@code NUL}）
+     * 可避免 {@code npm}/{@code npx}/{@code pnpm} 在启动时因读取 {@code ~/.npmrc} 触发 {@code EPERM} 与 {@code host-cache} 误报，
+     * 同时不放开任何宿主凭据文件。
+     */
+    static void applySandboxedNpmUserConfigGuard(Map<String, String> environment, boolean windows) {
+        String nullConfig = windows ? "NUL" : "/dev/null";
+        if (!containsKeyIgnoreCase(environment, "npm_config_userconfig")) {
+            environment.put("npm_config_userconfig", nullConfig);
+        }
+        if (!containsKeyIgnoreCase(environment, "pnpm_config_userconfig")) {
+            environment.put("pnpm_config_userconfig", nullConfig);
         }
     }
 

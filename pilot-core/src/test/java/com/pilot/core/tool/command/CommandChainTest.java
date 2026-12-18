@@ -36,7 +36,7 @@ class CommandChainTest {
     }
 
     @Test
-    void allowsMergingStderrOnly() {
+    void allowsStdoutStderrAndInputRedirects() {
         CommandChain.Parsed parsed = CommandChain.parse("mvn -q test 2>&1 | tail -5");
 
         assertNull(parsed.error());
@@ -49,8 +49,23 @@ class CommandChainTest {
         CommandChain.Parsed appended = CommandChain.parse("mvn test >> log.txt");
         assertNull(appended.error());
         assertTrue(appended.segments().getFirst().append());
-        assertNotNull(CommandChain.parse("mvn test 2> log.txt").error());
-        assertNotNull(CommandChain.parse("cat < in.txt").error());
+        CommandChain.Parsed stderrRedirect = CommandChain.parse("mvn test 2> err.log");
+        assertNull(stderrRedirect.error());
+        assertEquals("err.log", stderrRedirect.segments().getFirst().stderrRedirectTo());
+        assertFalse(stderrRedirect.segments().getFirst().stderrAppend());
+        CommandChain.Parsed stderrAppend = CommandChain.parse("mvn test 2>> err.log");
+        assertNull(stderrAppend.error());
+        assertEquals("err.log", stderrAppend.segments().getFirst().stderrRedirectTo());
+        assertTrue(stderrAppend.segments().getFirst().stderrAppend());
+        CommandChain.Parsed stdinRedirect = CommandChain.parse("python3 script.py < fixture.json");
+        assertNull(stdinRedirect.error());
+        assertEquals("fixture.json", stdinRedirect.segments().getFirst().redirectFrom());
+        assertEquals(List.of("python3", "script.py"), stdinRedirect.segments().getFirst().tokens());
+        CommandChain.Parsed caret = CommandChain.parse("git show HEAD^");
+        assertNull(caret.error());
+        assertEquals(List.of("git", "show", "HEAD^"), caret.segments().getFirst().tokens());
+        assertNotNull(CommandChain.parse("cat <").error());
+        assertNotNull(CommandChain.parse("mvn test 2>").error());
     }
 
     @Test
@@ -64,8 +79,11 @@ class CommandChainTest {
 
     @Test
     void limitsChainLength() {
-        String command = String.join(" && ", Collections.nCopies(CommandChain.MAX_SEGMENTS + 1, "ls"));
+        assertEquals(32, CommandChain.MAX_SEGMENTS);
+        String ok = String.join(" && ", Collections.nCopies(16, "ls"));
+        assertNull(CommandChain.parse(ok).error());
 
+        String command = String.join(" && ", Collections.nCopies(CommandChain.MAX_SEGMENTS + 1, "ls"));
         assertNotNull(CommandChain.parse(command).error());
     }
 
