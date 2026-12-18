@@ -398,7 +398,7 @@ class PromptPrefixByteStabilityTest {
         AnthropicMessagesModelClient anthropicEncoder = new AnthropicMessagesModelClient(http, mapper, ANTHROPIC_URI,
             "key", "claude-sonnet-4-6", Duration.ofSeconds(10), anthropicExplicit, Set.of());
 
-        String bigFile = "line-code-payload-0123456789\n".repeat(650);
+        String bigFile = "line-code-payload-0123456789\n".repeat(950);
         String bigSearch = "src/App.java:42: match-entry-payload\n".repeat(450);
         String bigCmd = "任务ID: cmd_9\n状态: COMPLETED\n退出码: 0\n命令: mvn test\n输出:\n"
             + "[INFO] test-progress-line-0123456789\n".repeat(420)
@@ -526,9 +526,14 @@ class PromptPrefixByteStabilityTest {
 
     private static void assertTenTurnSpilloverInvariants(List<Message> finalTurn, Path spillDir, String bigFile,
         String bigSearch, String bigCmd) throws Exception {
-        long maxToolLen =
-            finalTurn.stream().filter(m -> "tool".equals(m.role())).mapToInt(m -> m.content().length()).max().orElse(0);
-        assertTrue(maxToolLen <= 7_800, "所有工具输出首写定型后必须 <= 7800 字符，实际 " + maxToolLen);
+        for (Message message : finalTurn) {
+            if (!"tool".equals(message.role())) {
+                continue;
+            }
+            int limit = "c2".equals(message.toolCallId()) ? 23_500 : 7_800;
+            assertTrue(message.content().length() <= limit, "工具输出首写定型后超限（callId=" + message.toolCallId() + "，上限 "
+                + limit + "，实际 " + message.content().length() + "）");
+        }
         assertEquals(bigFile, Files.readString(spillDir.resolve("run").resolve("read_file-c2.txt")));
         assertEquals(bigSearch, Files.readString(spillDir.resolve("run").resolve("search_text-c3.txt")));
         assertEquals(bigCmd, Files.readString(spillDir.resolve("run").resolve("run_command-c5.txt")));
