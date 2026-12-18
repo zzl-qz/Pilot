@@ -226,15 +226,40 @@ final class ToolOutputPresenter {
         int bodyBudget = Math.max(200, MAX_PRESENTED_CHARS - suffix.length());
         String result = out.toString();
         if (result.length() > bodyBudget) {
-            int keepHead = Math.min(head.length(), bodyBudget / 2);
-            int keepTail = Math.max(0, bodyBudget - keepHead - 40);
-            String trimmedTail = tail.length() > keepTail ? tail.substring(tail.length() - keepTail) : tail;
-            result = result.substring(0, Math.min(result.length(), keepHead)) + "\n…（已收紧至定型上限）…\n" + trimmedTail;
-            if (result.length() > bodyBudget) {
-                result = result.substring(0, bodyBudget);
-            }
+            result = tightenCommandSections(header, highlights, body.length(), head, tail, bodyBudget);
         }
         return result + suffix;
+    }
+
+    /** 收紧命令视图时优先保住 [关键摘要/错误行] 与 [输出结尾]，避免把长异常签名从摘要中间截断。 */
+    private static String tightenCommandSections(String header, String highlights, int bodyLength, String head,
+        String tail, int bodyBudget) {
+        StringBuilder prefix = new StringBuilder();
+        if (!header.isEmpty()) {
+            prefix.append(header).append("\n输出（已按首尾+摘要定型，共 ").append(bodyLength).append(" 字符）:\n");
+        }
+        if (!highlights.isEmpty()) {
+            prefix.append("[关键摘要/错误行]\n").append(highlights).append("\n\n");
+        }
+        String marker = "\n…（已收紧至定型上限）…\n";
+        int maxPrefix = Math.max(120, bodyBudget - marker.length() - 320);
+        String keptPrefix = prefix.length() > maxPrefix ? prefix.substring(0, maxPrefix).stripTrailing()
+            : prefix.toString();
+        int remaining = Math.max(0, bodyBudget - keptPrefix.length() - marker.length());
+        int keepTail = Math.min(tail.length(), Math.max(remaining * 2 / 3, Math.min(remaining, 600)));
+        int keepHead = Math.min(head.length(), Math.max(0, remaining - keepTail));
+        StringBuilder out = new StringBuilder(bodyBudget);
+        out.append(keptPrefix);
+        if (keepHead > 0) {
+            out.append(head, 0, keepHead).append(marker);
+        } else if (!keptPrefix.isEmpty()) {
+            out.append(marker);
+        }
+        if (keepTail > 0) {
+            out.append(tail, tail.length() - keepTail, tail.length());
+        }
+        String tightened = out.toString();
+        return tightened.length() <= bodyBudget ? tightened : tightened.substring(0, bodyBudget);
     }
 
     static String normalizeLineEndings(String text) {
@@ -257,13 +282,15 @@ final class ToolOutputPresenter {
             if (line.isEmpty() || line.length() < 4 || !isHighlightLine(line, failed)) {
                 continue;
             }
-            String clipped =
-                line.length() > MAX_HIGHLIGHT_LINE_CHARS ? line.substring(0, MAX_HIGHLIGHT_LINE_CHARS) + "…" : line;
+            String clipped = clipHighlightLine(line, MAX_HIGHLIGHT_LINE_CHARS);
             if (picked.contains(clipped)) {
                 continue;
             }
             int add = clipped.length() + (picked.isEmpty() ? 0 : 1);
             if (used + add > maxChars) {
+                if (picked.isEmpty() && maxChars >= 80) {
+                    picked.add(clipHighlightLine(line, maxChars));
+                }
                 break;
             }
             picked.add(clipped);
@@ -276,20 +303,56 @@ final class ToolOutputPresenter {
         return String.join("\n", list);
     }
 
+    /** 单行超长异常/断言采用头尾保留，防止末尾方法签名、参数列表或 actual 值被硬截断。 */
+    private static String clipHighlightLine(String line, int maxChars) {
+        if (line.length() <= maxChars) {
+            return line;
+        }
+        String ellipsis = " … ";
+        if (maxChars <= ellipsis.length() + 20) {
+            return line.substring(0, Math.max(0, maxChars - 1)) + "…";
+        }
+        int available = maxChars - ellipsis.length();
+        int keepHead = (available * 3) / 5;
+        int keepTail = available - keepHead;
+        return line.substring(0, keepHead).stripTrailing() + ellipsis
+            + line.substring(line.length() - keepTail).stripLeading();
+    }
+
     private static boolean isHighlightLine(String line, boolean failed) {
+        if (isCompilerNoticeNoise(line)) {
+            return false;
+        }
+        if (isAlwaysHighlightLine(line)) {
+            return true;
+        }
+        if (line.startsWith("[INFO]") || line.startsWith("[WARNING]")) {
+            return false;
+        }
         String lower = line.toLowerCase(Locale.ROOT);
-        if (line.contains("Tests run:") || line.contains("BUILD SUCCESS") || line.contains("BUILD FAILURE")
-            || line.contains("[quality-gate]") || line.contains("<<< FAILURE") || line.contains("<<< ERROR")
-            || lower.startsWith("fail ") || lower.startsWith("pass ") || lower.contains("tests passed")
+        if (lower.startsWith("fail ") || lower.startsWith("pass ") || lower.contains("tests passed")
             || lower.contains("tests failed")) {
             return true;
         }
-        if (!failed) {
-            return false;
-        }
+        return failed && isFailedDiagnosticLine(line, lower);
+    }
+
+    private static boolean isAlwaysHighlightLine(String line) {
+        return line.contains("Tests run:") || line.contains("BUILD SUCCESS") || line.contains("BUILD FAILURE")
+            || line.contains("[quality-gate]") || line.contains("<<< FAILURE") || line.contains("<<< ERROR");
+    }
+
+    private static boolean isFailedDiagnosticLine(String line, String lower) {
         return line.startsWith("[ERROR]") || lower.startsWith("error:") || lower.contains("exception")
             || lower.contains("assertionfailederror") || lower.contains("assertionerror")
             || lower.contains("compilation error") || lower.contains("violation") || lower.contains("expected:");
+    }
+
+    private static boolean isCompilerNoticeNoise(String line) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        return line.contains("已过时的 API") || lower.contains("deprecated api")
+            || lower.contains("unchecked or unsafe operations") || lower.contains("-xlint:deprecation")
+            || lower.contains("-xlint:unchecked");
     }
 
     private static String clip(String text, int max) {

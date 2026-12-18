@@ -265,6 +265,49 @@ class ToolOutputPresenterTest {
         assertTrue(compacted.length() <= ToolOutputPresenter.MAX_PRESENTED_CHARS);
     }
 
+    @Test
+    void filtersMavenInfoDeprecationNoiseAndPreservesMockitoNpeSignatureTailUnderTightBudget() {
+        StringBuilder log = new StringBuilder();
+        log.append("任务ID: cmd_java\n状态: FAILED\n退出码: 1\n命令: ./mvnw -Dtest=CustomerShareReceptionLinkTest test\n输出:\n");
+        log.append("[INFO] /repo/src/test/java/ApiFailureFeedbackTest.java: 某些输入文件使用或覆盖了已过时的 API。\n");
+        log.append("[INFO] /repo/src/test/java/ApiExceptionTest.java: Recompile with -Xlint:deprecation for details.\n");
+        log.append("[WARNING] /repo/src/test/java/LegacyExceptionUtil.java: unchecked cast\n");
+        for (int i = 0; i < 350; i++) {
+            log.append("[INFO] Compiling java source entry ").append(i).append(" padding-padding-padding\n");
+        }
+        String npeTail = "java.util.List, boolean, boolean)\" is null";
+        String longNpe = "java.lang.NullPointerException: Cannot invoke \"com.rst.crm.reception.entity.Reception.getId()\" "
+            + "because the return value of \"com.rst.crm.reception.service.ReceptionService.assignHostsFromShare("
+            + "java.lang.Long, java.lang.Long, java.lang.Long, java.lang.String, java.lang.String, "
+            + "com.rst.crm.customer.model.ContactMaskMode, java.time.LocalDateTime, java.lang.String, "
+            + "com.rst.crm.reception.dto.ReceptionDelegationContext, java.lang.String, java.lang.String, "
+            + "java.lang.String, java.lang.String, java.lang.String, java.lang.String, " + npeTail;
+        log.append("[ERROR] ").append(longNpe).append('\n');
+        for (int i = 0; i < 200; i++) {
+            log.append("[INFO] Post-step log line ").append(i).append(" extra-padding-content-here\n");
+        }
+        log.append("[INFO] Tests run: 28, Failures: 0, Errors: 1, Skipped: 0\n");
+        log.append("[INFO] BUILD FAILURE\n");
+
+        // 附加较长存档引用触发 bodyBudget 二次收紧，验证 [关键摘要/错误行] 与 NPE 尾部签名均完整保留
+        String longRef = "\n[工具输出存档 run_id=r_long call_id=c_long " + "x".repeat(420) + "]";
+        String compacted = ToolOutputPresenter.compactCommandOutput(log.toString(), longRef);
+
+        assertTrue(compacted.length() <= ToolOutputPresenter.MAX_PRESENTED_CHARS,
+            "定型输出必须 <= 6500，实际: " + compacted.length());
+        int summaryStart = compacted.indexOf("[关键摘要/错误行]");
+        int headStart = compacted.indexOf("[输出开头]");
+        String summaryBlock = summaryStart >= 0 && headStart > summaryStart
+            ? compacted.substring(summaryStart, headStart) : compacted;
+        assertFalse(summaryBlock.contains("ApiFailureFeedbackTest.java"), "INFO 过时 API 提示不得混入关键错误摘要: " + summaryBlock);
+        assertFalse(summaryBlock.contains("ApiExceptionTest.java"), summaryBlock);
+        assertFalse(summaryBlock.contains("LegacyExceptionUtil.java"), summaryBlock);
+        assertTrue(summaryBlock.contains("NullPointerException"), summaryBlock);
+        assertTrue(summaryBlock.contains(npeTail), "超长 Mockito NPE 必须头尾保留尾部方法参数签名: " + summaryBlock);
+        assertTrue(summaryBlock.contains("Tests run: 28, Failures: 0, Errors: 1"), summaryBlock);
+        assertTrue(summaryBlock.contains("BUILD FAILURE"), summaryBlock);
+    }
+
     private static ToolCallJournal inMemoryJournal(Map<String, String> observations) {
         return new ToolCallJournal() {
             @Override

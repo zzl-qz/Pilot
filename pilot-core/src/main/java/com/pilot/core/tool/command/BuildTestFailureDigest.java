@@ -29,6 +29,9 @@ final class BuildTestFailureDigest {
     private static final Set<String> JS_DIRECT_TOOLS = Set.of("vitest", "jest", "mocha", "tsc");
     private static final Set<String> CARGO_SUBCOMMANDS = Set.of("test", "check", "build", "clippy");
     private static final Set<String> GO_SUBCOMMANDS = Set.of("test", "build", "vet");
+    private static final Set<String> PYTHON_WRAPPER_TOOLS = Set.of("uv", "poetry", "pipenv", "pdm");
+    private static final Set<String> PYTHON_WRAPPER_VALUED_FLAGS = Set.of("--with", "--without", "--python", "-p",
+        "--directory", "--project", "-c", "--group", "--extra", "--env-file");
 
     private BuildTestFailureDigest() {
     }
@@ -108,17 +111,58 @@ final class BuildTestFailureDigest {
             return Kind.NONE;
         }
         String exec = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
+        if (isPythonExecutable(exec)) {
+            return isPythonTestModule(tokens) ? Kind.PYTEST : Kind.NONE;
+        }
+        if (PYTHON_WRAPPER_TOOLS.contains(exec)) {
+            return isWrappedPytestCommand(tokens) ? Kind.PYTEST : Kind.NONE;
+        }
         return switch (exec) {
             case "mvn", "mvnw", "gradle", "gradlew" -> hasAnyToken(tokens, MAVEN_GOALS) ? Kind.MAVEN : Kind.NONE;
             case "vitest", "jest", "mocha", "tsc" -> Kind.JS;
             case "npm", "pnpm", "yarn", "bun", "npx" -> isJsTestOrBuild(tokens) ? Kind.JS : Kind.NONE;
             case "node" -> tokens.contains("--test") ? Kind.JS : Kind.NONE;
             case "pytest" -> Kind.PYTEST;
-            case "python", "python3" -> isPythonTestModule(tokens) ? Kind.PYTEST : Kind.NONE;
             case "cargo" -> hasAnyToken(tokens, CARGO_SUBCOMMANDS) ? Kind.CARGO : Kind.NONE;
             case "go" -> hasAnyToken(tokens, GO_SUBCOMMANDS) ? Kind.GO : Kind.NONE;
             default -> Kind.NONE;
         };
+    }
+
+    private static boolean isPythonExecutable(String exec) {
+        return "python".equals(exec) || "python3".equals(exec) || "py".equals(exec) || exec.startsWith("python3.");
+    }
+
+    private static boolean isWrappedPytestCommand(List<String> tokens) {
+        int runIdx = -1;
+        for (int i = 1; i < tokens.size(); i++) {
+            if ("run".equalsIgnoreCase(tokens.get(i))) {
+                runIdx = i;
+                break;
+            }
+        }
+        if (runIdx < 0 || runIdx + 1 >= tokens.size()) {
+            return false;
+        }
+        for (int i = runIdx + 1; i < tokens.size(); i++) {
+            String token = tokens.get(i);
+            if ("--".equals(token)) {
+                continue;
+            }
+            if (PYTHON_WRAPPER_VALUED_FLAGS.contains(token.toLowerCase(Locale.ROOT))) {
+                i++;
+                continue;
+            }
+            if (token.startsWith("-")) {
+                continue;
+            }
+            String leaf = CommandPolicy.leaf(token);
+            if ("pytest".equals(leaf)) {
+                return true;
+            }
+            return isPythonExecutable(leaf) && isPythonTestModule(tokens.subList(i, tokens.size()));
+        }
+        return false;
     }
 
     private static List<String> unwrapEffectiveTokens(List<String> rawTokens) {

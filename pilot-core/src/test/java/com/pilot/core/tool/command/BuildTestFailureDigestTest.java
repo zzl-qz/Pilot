@@ -82,6 +82,16 @@ class BuildTestFailureDigestTest {
         assertTrue(pyDigest.contains("FAILED tests/test_auth.py::TestAuth::test_login"), pyDigest);
         assertTrue(pyDigest.contains("1 failed, 8 passed"), pyDigest);
 
+        for (String wrappedCmd : new String[] {"uv run pytest -q", "uv run --no-sync --with pytest pytest tests/",
+            "poetry run pytest", "poetry run python -m pytest -q", ".venv/bin/pytest -q",
+            ".venv\\Scripts\\pytest.exe -q", ".venv/bin/python -m pytest", "python3.12 -m pytest"}) {
+            String wrappedDigest = BuildTestFailureDigest.format(wrappedCmd, 1, pytestOut);
+            assertTrue(wrappedDigest.contains("FAILED tests/test_auth.py::TestAuth::test_login"),
+                "应识别包装调用: " + wrappedCmd + " -> " + wrappedDigest);
+        }
+        assertEquals("", BuildTestFailureDigest.format("uv run --with pytest echo ok", 1, pytestOut),
+            "非 pytest 目标的 uv run 不应误判为 PYTEST");
+
         String cargoOut = """
             test auth::tests::verify_cookie ... FAILED
             thread 'auth::tests::verify_cookie' panicked at src/auth.rs:51:9:
