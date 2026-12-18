@@ -38,10 +38,15 @@ final class WorkflowToolRules {
     private static final Pattern NO_PLAN_REQUESTED =
         Pattern.compile("(?:无需|不用|不需要|不必|不要)(?:再)?(?:提交|列出|列|等我)?(?:确认|审批|计划|方案)"
             + "|\\b(?:without|no|skip) (?:a |my )?(?:plan|approval|confirmation)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern REVIEW_FIRST = Pattern.compile(
-        "计划|方案|审批|确认|同意|授权|只读|别(?:把|动|改|修)|不要|不改|禁止|能否|是否|[?？]|重构|跨模块|迁移|权限|鉴权|支付|部署|发布|推送"
-            + "|\\b(?:plan|approval|approve|confirm|review|before|wait|refactor|migration|auth|deploy|publish|push|don't|do not)\\b",
-        Pattern.CASE_INSENSITIVE);
+    /** 单文件免审批快车道（SCOPED_EDIT）的额外风险/疑问守卫，仅在显式开启审批工作流时生效。 */
+    private static final Pattern SINGLE_EDIT_SCOPE_GUARD =
+        Pattern.compile(
+            "计划|方案|审批|确认|同意|授权|只读|别(?:把|动|改|修)|不改|禁止|如何|怎么|能否|是否|跨模块|迁移|权限|鉴权|支付|部署|发布|推送"
+                + "|\\b(?:plan|approval|approve|confirm|migration|auth|deploy|publish|push)\\b",
+            Pattern.CASE_INSENSITIVE);
+    /** 高风险不可逆外部操作：即使启用 SIMPLE_EDIT 快车道仍建议先审批计划。 */
+    private static final Pattern HIGH_RISK_PLAN_REVIEW =
+        Pattern.compile("跨模块|迁移|部署|发布|推送|\\b(?:migration|deploy|publish|push)\\b", Pattern.CASE_INSENSITIVE);
     private static final Pattern EXPLICIT_PLAN_APPROVAL_REQUEST =
         Pattern.compile("(?:先(?:给|出|列|写|提交|制定|看)(?:个|一份|一下)?(?:实施)?(?:计划|方案|规划)" + "|先(?:做好|做个|做一份)?规划"
             + "|(?:计划|方案|规划)(?:确认|审批|批准)后(?:再|才)" + "|(?:先)?(?:等我|待我)(?:确认|审批|批准|同意)(?:后再|后|再)"
@@ -59,8 +64,8 @@ final class WorkflowToolRules {
     /** 只接纳原话中唯一、已有的工作区相对路径。不能把搜索命中、同名文件或软链目标当作用户指定的文件。 */
     static Path singleEditTarget(Path workspace, String goal) {
         String scope = NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ");
-        if (workspace == null || GoalIntent.isExplicitReadOnly(goal) || GoalIntent.looksLikeResearch(goal)
-            || REVIEW_FIRST.matcher(scope).find()) {
+        if (workspace == null || GoalIntent.isExplicitReadOnly(goal) || GoalIntent.isResearchOnly(goal)
+            || SINGLE_EDIT_SCOPE_GUARD.matcher(scope).find()) {
             return null;
         }
         var mentions = FILE_MENTION.matcher(goal);
@@ -123,9 +128,8 @@ final class WorkflowToolRules {
         return switch (current) {
             case CLASSIFYING -> "ERROR: [工作流硬门禁·入口分流] 当前尚未完成请求分类，严禁调用写入或修改工具（" + toolName
                 + "）。请先调用 classify_request 判断任务类型（PURE_QA / RESEARCH / NEEDS_CLARIFICATION / SIMPLE_EDIT / COMPLEX_CODING）。";
-            case READ_ONLY_ANSWER -> ToolNames.RUN_COMMAND.equals(toolName)
-                ? "ERROR: [工作流硬门禁·只读模式] 本任务已分类为 " + category
-                    + "（无需修改代码），禁止执行可能修改工作区的命令；仅放行安全只读诊断命令（如 which/where/command -v、--version/-V、pip list、git status/diff/log 等）。请改用只读诊断命令或只读文件工具完成排查。"
+            case READ_ONLY_ANSWER -> ToolNames.RUN_COMMAND.equals(toolName) ? "ERROR: [工作流硬门禁·只读模式] 本任务已分类为 " + category
+                + "（无需修改代码），禁止执行可能修改工作区的命令；仅放行安全只读诊断命令（如 which/where/command -v、--version/-V、pip list、git status/diff/log 等）。请改用只读诊断命令或只读文件工具完成排查。"
                 : "ERROR: [工作流硬门禁·只读模式] 本任务已分类为 " + category + "（无需修改代码），全程禁止调用写文件或修改命令（" + toolName
                     + "）。请直接基于只读查询结果回答用户。";
             case CLARIFYING -> "ERROR: [工作流硬门禁·待澄清] 本任务边界模糊（NEEDS_CLARIFICATION），严禁擅自修改文件或执行写命令（" + toolName
@@ -232,8 +236,12 @@ final class WorkflowToolRules {
     }
 
     static boolean requiresPlanReview(String goal) {
-        return goal != null && (GoalIntent.isExplicitReadOnly(goal)
-            || REVIEW_FIRST.matcher(NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ")).find());
+        if (goal == null || goal.isBlank()) {
+            return false;
+        }
+        String scope = NO_PLAN_REQUESTED.matcher(goal).replaceAll(" ");
+        return GoalIntent.isExplicitReadOnly(goal) || isExplicitPlanApprovalRequest(goal)
+            || HIGH_RISK_PLAN_REVIEW.matcher(scope).find();
     }
 
     static boolean isExplicitPlanApprovalRequest(String goal) {

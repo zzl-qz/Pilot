@@ -421,18 +421,13 @@ class GoalExecutionPolicyTest {
     }
 
     @Test
-    void repeatedInvestigationGetsOneActionNudge() {
-        GoalExecutionPolicy policy = policy((messages, tools) -> fail("model not expected"), 20);
+    void productiveDistinctFileExplorationDoesNotTriggerForcedEditInterrupt() {
+        GoalExecutionPolicy policy = policy((messages, tools) -> fail("model not expected"), 30);
         policy.beforeRequest(history);
-        for (int i = 0; i < 16; i++) {
-            observe(policy, "read_file", "File" + i + ".java", "content", null);
+        for (int i = 0; i < 24; i++) {
+            observe(policy, "read_file", "File" + i + ".java", "content " + i, null);
         }
-        String nudge = policy.requestGuidance();
-        assertNotNull(nudge);
-        assertTrue(nudge.startsWith(Message.RUNTIME_CHECKPOINT_MARKER), nudge);
-        assertTrue(nudge.contains("已读完 File0.java"), nudge);
-        assertTrue(nudge.contains("直接调用 apply_patch"), nudge);
-        assertNull(policy.requestGuidance());
+        assertNull(policy.requestGuidance(), "跨 24 个不同文件有效探索不应被强行打断催改代码");
     }
 
     @Test
@@ -1244,7 +1239,10 @@ class GoalExecutionPolicyTest {
         assertNotNull(nudge);
         assertTrue(nudge.startsWith(Message.RUNTIME_CHECKPOINT_MARKER), nudge);
         assertTrue(nudge.contains("已读完 Part1.java"), nudge);
-        assertTrue(nudge.contains("直接调用 apply_patch"), nudge);
+        assertFalse(nudge.contains("apply_patch"), nudge);
+        assertFalse(nudge.contains("现在必须停止只读查询"), nudge);
+        assertFalse(nudge.contains("当前为分析/只读任务"), nudge);
+        assertTrue(nudge.contains("推进修改"), nudge);
 
         // 用户 steering 纠正后重置调查窗口
         policy.onSteering();
@@ -2639,5 +2637,46 @@ class GoalExecutionPolicyTest {
             snapshots.finish();
             snapshots.clear();
         }
+    }
+
+    @Test
+    void vagueChineseBugReportsNeverEmitReadOnlyDirectiveEvenOnLowGainQueries() {
+        JsonMapper json = JsonMapper.builder().build();
+        for (String goal : List.of("排查一下顺便全修好", "客户共享手机脱敏好像不对，导出和接待单都有问题", "为什么接口报500，顺手处理")) {
+            String sid = "vague-" + Math.abs(goal.hashCode());
+            tasks.start(sid, goal, List.of(), List.of());
+            GoalExecutionPolicy p = new GoalExecutionPolicy((m, t) -> new ModelResponse("unused", List.of()), json,
+                tasks, sid, root, () -> false, 30).withAvailableTools(Set.of("read_file", "search_text", "edit_file"));
+            p.beforeRequest(history);
+            assertFalse(p.researchOnlyGoal(), "口语缺陷反馈不得被归类为只读: " + goal);
+
+            observe(p, ToolNames.READ_FILE, "src/ShareService.java", "1 | class ShareService {}", null);
+            observe(p, ToolNames.READ_FILE, "src/ExportService.java", "1 | class ExportService {}", null);
+            for (int i = 1; i <= 4; i++) {
+                observe(p, ToolNames.SEARCH_TEXT, "", "未找到匹配项: missing_" + i, null);
+            }
+            String guidance = p.requestGuidance();
+            assertNotNull(guidance);
+            assertFalse(guidance.contains("当前为分析/只读任务"), "自由文本绝不能注入只读任务指令: " + guidance);
+            assertFalse(guidance.contains("当前处于只读模式"), "可写会话绝不能注入只读模式指令: " + guidance);
+            assertFalse(guidance.contains("apply_patch"), guidance);
+        }
+
+        // 结构性 readOnlySession=true 时仍正确使用只读模式收束文案
+        tasks.start("s-struct-ro", "排查一下顺便全修好", List.of(), List.of());
+        GoalExecutionPolicy structuralRo = new GoalExecutionPolicy((m, t) -> new ModelResponse("unused", List.of()),
+            json, tasks, "s-struct-ro", root, () -> false, 30).withReadOnlySession(true);
+        structuralRo.beforeRequest(history);
+        assertTrue(structuralRo.researchOnlyGoal());
+        observe(structuralRo, ToolNames.READ_FILE, "src/A.java", "1 | class A {}", null);
+        observe(structuralRo, ToolNames.READ_FILE, "src/B.java", "1 | class B {}", null);
+        for (int i = 1; i <= 4; i++) {
+            observe(structuralRo, ToolNames.SEARCH_TEXT, "", "未找到匹配项: ro_" + i, null);
+        }
+        String roGuidance = structuralRo.requestGuidance();
+        assertNotNull(roGuidance);
+        assertTrue(roGuidance.contains("只读模式"), roGuidance);
+        assertTrue(roGuidance.contains("收束结论"), roGuidance);
+        assertFalse(roGuidance.contains("推进修改"), roGuidance);
     }
 }

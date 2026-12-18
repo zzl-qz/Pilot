@@ -74,6 +74,7 @@ import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
+import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
@@ -717,18 +718,35 @@ class AgentLoopTest {
     }
 
     @Test
-    void stopsAfterFourRoundsThatOnlyRepeatUnchangedObservations() {
-        CountingTool tool = new CountingTool("read_file", "文件未变化，沿用刚才读过的 a");
+    void idleDedupRemindsAtFourRoundsWithoutAbortingAndStopsAtHighSafetyFuse() {
+        CountingTool remindTool = new CountingTool("read_file", "文件未变化，沿用刚才读过的 a");
         ToolCall call = new ToolCall("r", "read_file", Map.of("path", "a.txt"));
-        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("", List.of(call)),
+        ScriptedModelClient remindClient = new ScriptedModelClient(new ModelResponse("", List.of(call)),
             new ModelResponse("", List.of(call)), new ModelResponse("", List.of(call)),
-            new ModelResponse("", List.of(call)), new ModelResponse("还要读", List.of()));
-        AgentLoop loop = new AgentLoop(client, registry(tool), readOnlyGate(), config(8, 3));
+            new ModelResponse("", List.of(call)), new ModelResponse("已根据上下文收尾。", List.of()));
+        AgentLoop remindLoop = new AgentLoop(remindClient, registry(remindTool), readOnlyGate(), config(12, 3));
 
-        AgentLoop.Result result = loop.run("再看一遍", List.of(), events::add);
+        AgentLoop.Result reminded = remindLoop.run("再看一遍", List.of(), events::add);
 
-        assertEquals("NO_PROGRESS", result.failureCode());
-        assertEquals(4, tool.executions.get());
+        assertNull(reminded.failureCode(), "连续 4 轮去重命中只应温和提醒，不得过早硬熔断 NO_PROGRESS");
+        assertEquals(4, remindTool.executions.get());
+        assertTrue(lastContent(remindClient.requests.get(4)).contains("命中未变化缓存"),
+            lastContent(remindClient.requests.get(4)));
+
+        // 连续达到高安全上限（IDLE_OBSERVATION_ABORT_AT=10）才触发 NO_PROGRESS 兜底熔断
+        events.clear();
+        CountingTool abortTool = new CountingTool("read_file", "文件未变化，沿用刚才读过的 a");
+        List<ModelResponse> responses = new ArrayList<>();
+        for (int i = 0; i < AgentLoop.IDLE_OBSERVATION_ABORT_AT + 1; i++) {
+            responses.add(new ModelResponse("", List.of(call)));
+        }
+        ScriptedModelClient abortClient = new ScriptedModelClient(responses.toArray(ModelResponse[]::new));
+        AgentLoop abortLoop = new AgentLoop(abortClient, registry(abortTool), readOnlyGate(), config(16, 15));
+
+        AgentLoop.Result aborted = abortLoop.run("再看一遍", List.of(), events::add);
+
+        assertEquals("NO_PROGRESS", aborted.failureCode());
+        assertEquals(AgentLoop.IDLE_OBSERVATION_ABORT_AT, abortTool.executions.get());
     }
 
     @Test
@@ -3149,8 +3167,8 @@ class AgentLoopTest {
             return "[内联诊断] 本次新增 1 处错误：\nsrc/App.java:1:20: cannot find symbol";
         };
         var editTool = new EditFileTool(validator, SnapshotSink.none(), reads, inlineDiagnostics);
-        List<PlanItem> plan = List.of(new PlanItem("修改 App.java", PlanItem.COMPLETED),
-            new PlanItem("补充单元测试", PlanItem.PENDING), new PlanItem("外网联调", PlanItem.BLOCKED, "本地无网络"));
+        List<PlanItem> plan =
+            List.of(new PlanItem("修改 App.java", PlanItem.COMPLETED), new PlanItem("补充单元测试", PlanItem.PENDING));
         ScriptedModelClient client = new ScriptedModelClient(
             new ModelResponse("",
                 List.of(new ToolCall("e1", "edit_file",
@@ -3976,6 +3994,57 @@ class AgentLoopTest {
         assertEquals(300, AgentLoop.verificationTimeoutSeconds(""));
         assertEquals(22, AgentLoop.verificationMaxWaits(600));
         assertEquals(12, AgentLoop.verificationMaxWaits(300));
+    }
+
+    @Test
+    void selfBlockingSolvableStepsInDefaultModeTriggersConstructiveContinuationAndNeverStampsCompleted() {
+        WritingTool edit = new WritingTool("edit_file", "src/Parser.rs", null);
+        WritingTool run = new WritingTool("run_command", null, "cargo test → exit 0");
+        List<PlanItem> blockedPlan =
+            List.of(new PlanItem("定位根因", PlanItem.COMPLETED), new PlanItem("完成剩余 10 行实现", PlanItem.BLOCKED, "尚未完成修改"),
+                new PlanItem("运行 cargo test", PlanItem.BLOCKED, "等待上一步完成"));
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/Parser.rs")))),
+            new ModelResponse("", List.of(new ToolCall("t1", "run_command", Map.of("command", "cargo test")))),
+            new ModelResponse("修复未完成，不能交付。", List.of()), new ModelResponse("仍无法完成剩余步骤。", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(edit, run), new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(10, 0, 3, "你是测试代理", () -> blockedPlan, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled());
+
+        AgentLoop.Result result = loop.run("排查一下顺便全修好", List.of(), events::add);
+
+        // 1. 首轮无外部阻塞却自标 blocked：建设性 1-shot 续推一次（总共 4 次模型请求）
+        assertEquals(4, client.requests.size(), "无外部阻塞自标 blocked 应触发一次建设性续推");
+        assertTrue(lastContent(client.requests.get(3)).contains("完成剩余 10 行实现"), lastContent(client.requests.get(3)));
+        // 2. 第二次仍带 blocked 步骤退出时，RunFinisher 绝不伪装成 RunCompleted，诚实标 PARTIAL/TASK_INCOMPLETE
+        assertEquals("TASK_INCOMPLETE", result.failureCode());
+        assertFalse(events.stream().anyMatch(RunCompleted.class::isInstance));
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunEnded ended && ended.outcome() == RunOutcome.PARTIAL
+            && ended.blockedSteps().contains("完成剩余 10 行实现")));
+    }
+
+    @Test
+    void readingTwentyFiveDistinctFilesInReadOnlyWorkflowNeverTriggersResearchConvergenceInterrupt(
+        @org.junit.jupiter.api.io.TempDir Path dir) {
+        WorkflowGuard guard = WorkflowGuard.startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER,
+            WorkflowGuard.RequestCategory.RESEARCH, dir, "ro-25", "梳理跨模块调用链", null, null);
+        Tool read = FakeTool.readOnly("read_file", args -> "content of " + args.get("path"));
+        List<ModelResponse> responses = new ArrayList<>();
+        for (int i = 1; i <= 25; i++) {
+            responses.add(new ModelResponse("",
+                List.of(new ToolCall("r" + i, "read_file", Map.of("path", "Mod" + i + ".java")))));
+        }
+        responses.add(new ModelResponse("已完整梳理全部 25 个模块。", List.of()));
+        ScriptedModelClient client = new ScriptedModelClient(responses.toArray(ModelResponse[]::new));
+        AgentLoop loop = new AgentLoop(client, registry(read), readOnlyGate(),
+            new AgentLoop.Config(40, 0, 5, "你是测试代理", List::of, 120_000, false)).withWorkflowGuard(guard)
+            .withReadOnlySession(true).withSelfReview(false);
+
+        AgentLoop.Result result = loop.run("梳理跨模块调用链", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertFalse(stuckLoopRequestsContain(client, "次工具查证"), "读取 25 个不同文件不得被固定阈值打断");
+        assertFalse(stuckLoopRequestsContain(client, "现在必须停止只读查询"));
     }
 
     private static boolean stuckLoopRequestsContain(ScriptedModelClient client, String needle) {

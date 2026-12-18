@@ -1279,17 +1279,22 @@ class CompletionGateTest {
         assertNull(
             gate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "接下来我会继续完成改动。"));
 
-        // 3. 明确结束、明确阻塞停止、向用户提问、或只读会话均不得误触发
+        // 3. 明确外部环境阻塞、向用户提问、或只读会话均不得误触发
         CompletionGate plainGate = new CompletionGate(false, "修复网关验签", LintGate.disabled(), false, false);
-        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "先做到这里。"));
         assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
             "由于缺少外部证书无法继续，当前还没有修改任何文件。"));
-        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
-            "本轮没有完成修复，目前尚未修改代码，需要架构重构后再处理。"));
         assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
             "我准备继续修改，是否继续执行？"));
         assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
             "当前还没有修改文件，请提供环境凭据后再处理。"));
+        // 未遇外部阻塞却零改动+未完成计划退出：建设性 1-shot 续推一次，第二次尊重模型回复放行
+        CompletionGate.Nudge unstartedOnce =
+            plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "先做到这里。");
+        assertNotNull(unstartedOnce, "零改动且存在未完成计划且无外部阻塞时应给一次建设性续推");
+        assertEquals(1, unstartedOnce.attempt());
+        assertEquals(1, unstartedOnce.max());
+        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "本轮没有完成修复，目前尚未修改代码，需要架构重构后再处理。"));
         CompletionGate readOnlyGate = new CompletionGate(false, "修复网关验签", LintGate.disabled(), true, false);
         assertNull(readOnlyGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
             "当前还没有修改文件；我会继续完成改动。"));
@@ -1477,5 +1482,41 @@ class CompletionGateTest {
         assertFalse(result.failed(), "修复语法并跑通验证后应顺利交付：" + result.failureCode());
         assertEquals(6, turn.get(), "第 1 次收尾应因语法错被拦截，第 2 次收尾应因未跑验证被拦截，验证通过后第 3 次放行");
         assertTrue(Files.readString(javaFile).contains("int v = 2;"));
+    }
+
+    @Test
+    void defaultModeNudgesUngroundedSelfBlockingOnceAndRespectsRealExternalBlocker() {
+        List<PlanItem> selfBlockedPlan = List.of(new PlanItem("定位解析器入口", PlanItem.COMPLETED),
+            new PlanItem("补齐 10 行剩余实现", PlanItem.BLOCKED, "尚未完成实现"),
+            new PlanItem("运行 cargo test", PlanItem.BLOCKED, "依赖上一步实现"));
+
+        // 1. 零外部阻塞却自标 blocked 退出 -> 建设性 1-shot 续推一次，第二次放行交由 RunFinisher 诚实标 PARTIAL
+        CompletionGate gate = new CompletionGate(false, "排查一下顺便全修好", LintGate.disabled(), false, false);
+        CompletionGate.Nudge nudge = gate.evaluate(Set.of("src/parser.rs"), List.of("cargo check → exit 0"),
+            selfBlockedPlan, List.of(), false, Map.of(), null, null, "修复未完成，不能交付。");
+        assertNotNull(nudge, "无外部阻塞却自标 blocked 时必须触发 1-shot 建设性续推");
+        assertFalse(nudge.halt());
+        assertEquals(1, nudge.attempt());
+        assertEquals(1, nudge.max());
+        assertTrue(nudge.prompt().contains("补齐 10 行剩余实现"), nudge.prompt());
+        assertTrue(nudge.prompt().contains("update_plan"), nudge.prompt());
+
+        assertNull(gate.evaluate(Set.of("src/parser.rs"), List.of("cargo check → exit 0"), selfBlockedPlan, List.of(),
+            false, Map.of(), null, null, "仍无法继续。"), "1-shot 续推后不再死循环");
+
+        // 2. 运行期间确实观测到外部权限/沙箱阻塞时，不强行续推
+        CompletionGate realBlockedGate = new CompletionGate(false, "排查一下顺便全修好", LintGate.disabled(), false, false);
+        realBlockedGate.recordExternalBlocker();
+        assertNull(realBlockedGate.evaluate(Set.of("src/parser.rs"), List.of(), selfBlockedPlan, List.of(), false,
+            Map.of(), null, null, "权限受限无法继续。"));
+
+        // 3. 含「为什么/哪些」的口语修复提示词在默认模式与严格模式下都不被 looksLikeResearch 抵消
+        CompletionGate compoundGate =
+            new CompletionGate(true, "为什么接口报500，查查在哪些模块顺手处理", LintGate.disabled(), false, false);
+        compoundGate.countToolCall();
+        compoundGate.countToolCall();
+        CompletionGate.Nudge actNudge = compoundGate.evaluate(Set.of(), List.of(), List.of(), List.of());
+        assertNotNull(actNudge, "复合口语修复目标不得因包含为什么/哪些而被当成纯只读调研");
+        assertTrue(actNudge.reason().contains("动手"), actNudge.reason());
     }
 }

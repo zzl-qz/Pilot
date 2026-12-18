@@ -383,7 +383,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (!allowEditNudge.getAsBoolean()) {
             return null;
         }
-        InvestigationTracker.Nudge nudge = investigation.nextNudge(researchOnlyGoal(), serviceOpsGoal());
+        // 仅在结构性只读会话（显式 readOnlySession 或工具集不含任何写工具）下才发出只读模式提示，绝不靠自由文本关键词把实现任务锁成只读。
+        InvestigationTracker.Nudge nudge = investigation.nextNudge(isStructuralReadOnly(), serviceOpsGoal());
         if (nudge == null) {
             return null;
         }
@@ -2065,12 +2066,14 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             + GoalEvidence.hash(evidence.result()) + "|" + evidence.endVersion();
     }
 
+    private boolean isStructuralReadOnly() {
+        return readOnlySession
+            || (availableTools != null && availableTools.stream().noneMatch(ToolNames.FILE_EDITS::contains));
+    }
+
     boolean researchOnlyGoal() {
         // 1. 结构性信号优先：只读会话或当前工具集不含任何写文件工具时，必然按只读/分析任务处理。
-        if (readOnlySession) {
-            return true;
-        }
-        if (availableTools != null && availableTools.stream().noneMatch(ToolNames.FILE_EDITS::contains)) {
+        if (isStructuralReadOnly()) {
             return true;
         }
         TaskControlService.TaskContract current = task();

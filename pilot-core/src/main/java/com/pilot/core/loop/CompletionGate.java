@@ -44,17 +44,29 @@ final class CompletionGate {
     private static final int MAX_EVIDENCE_PROMPTS = 1;
     private static final int MAX_SCRATCH_PROMPTS = 1;
     private static final int MAX_DEFERRED_PROMPTS = 2;
+    private static final int MAX_SELF_BLOCK_PROMPTS = 1;
+    private static final int MAX_UNSTARTED_DELIVERY_PROMPTS = 1;
     /** 识别模型未调用工具却口头承诺“接下来继续执行”的半途停顿文案。 */
     private static final Pattern PROMISE_TO_CONTINUE = Pattern.compile(
         "(?i)(?:(?:我将|我会|我准备|下面我|接下来(?:我|会|将|继续)|随后(?:我|会|将)|下一步(?:我|会|将)).{0,24}(?:继续|修改|改动|实现|编写|补|运行|验证|测试|处理|完成|落地|排查)"
             + "|\\b(?:i will|i'll|i am going to|i'm going to|next,?\\s*i(?:'ll| will)|let me now)\\s+(?:now\\s+)?(?:continue|proceed|implement|edit|modify|update|write|fix|run|verify|test)\\b)");
     /** 识别“尚未修改文件/尚未运行测试”的半途状态说明（若同时明确声明阻塞或停止，则不得误触发续推）。 */
     private static final Pattern UNSTARTED_STATUS = Pattern.compile("(?:当前|目前|暂时)?(?:还|尚)没有(?:修改|改动|开始|运行|执行)");
+    /** 识别明确声明“修复未完成/不能交付”等未完成交付状态（避免误匹配「无未完成项」）。 */
+    private static final Pattern UNFINISHED_DECLARATION =
+        Pattern.compile("(?i)(?:(?:修复|改动|修改|实现|任务|本轮|功能|代码|测试|验证)(?:仍|还|尚)?(?:未|没有|未能)(?:完成|修复|修改|实现|落地|通过)"
+            + "|(?:当前|目前|暂时)?(?:还|尚)没有(?:修改|改动|开始|运行|执行)" + "|(?:不能|无法|暂不能|暂无法)交付"
+            + "|\\b(?:not\\s+yet\\s+(?:fixed|implemented|modified|completed|done)|cannot\\s+deliver|unable\\s+to\\s+deliver|fix\\s+is\\s+incomplete|work\\s+is\\s+incomplete|left\\s+unimplemented)\\b)");
     private static final Pattern EXPLICIT_STOP_OR_BLOCK =
         Pattern.compile("(?i)(?:无法继续|不能继续|已阻塞|存在阻塞|外部阻塞|已停止|停止继续|不再继续|暂不修改|没有继续|没有完成修复|未完成修复|放弃修改"
             + "|\\b(?:cannot proceed|unable to proceed|blocked by|stopping here)\\b)");
-    private static final Pattern USER_CONFIRMATION_PROMPT =
-        Pattern.compile("(?i)(?:[?？]\\s*$|请确认|请告诉我|请提供|是否继续|请选择|需要你确认|please confirm|would you like)");
+    private static final Pattern EXTERNAL_ENV_BLOCKER_CLAIM =
+        Pattern.compile("(?i)(?:缺少(?:外部)?(?:证书|凭据|密钥|token|权限|环境|账号|密码)|没有(?:网络|外网|浏览器|权限|凭据|账号)|无(?:网络|外网|浏览器|权限)"
+            + "|外部(?:证书|凭据|依赖|服务|账号|权限)|权限(?:不足|受限|拒绝)|沙箱(?:限制|拒绝)|需要(?:人工|外部)(?:环境|介入|授权|凭据)"
+            + "|\\b(?:missing\\s+(?:credentials?|certificates?|tokens?|api\\s+keys?|permissions?)"
+            + "|no\\s+(?:network|internet|access|permission)|external\\s+(?:dependency|blocker|service|credentials?)|sandbox\\s+restriction)\\b)");
+    private static final Pattern USER_CONFIRMATION_PROMPT = Pattern.compile(
+        "(?i)(?:[?？]\\s*$|请确认|请告诉我|请提供|是否继续|请选择|需要你确认|请问|能否告知|请补充|please confirm|would you like|please clarify|could you clarify|please provide)");
 
     enum HaltKind {
         NONE, LINT_BLOCKED, LINT_STOP, VERIFICATION_FAILED, VERIFICATION_MISSING
@@ -94,9 +106,15 @@ final class CompletionGate {
     private int evidencePrompts;
     private int scratchPrompts;
     private int deferredPrompts;
+    private int selfBlockPrompts;
+    private int unstartedDeliveryPrompts;
+    /** 记录本轮是否观测到真实的权限/沙箱/缺失工具/网络等外部阻塞，区分“真实阻塞”与“无根据自我标阻塞”。 */
+    private boolean externalBlockerObserved;
     private boolean independentCodeReviewed;
     /** 当前运行是否具备可执行验证命令的工具（如 run_command）；用于默认模式下拦截未验证的代码交付。 */
     private boolean canVerifyWithCommand;
+    /** 当前运行是否具备写文件工具（直接单测默认 true，由 AgentLoop 按实际工具注册表注入）。 */
+    private boolean canEditFiles = true;
     /** 记录最近一次通过的构建/测试之后是否又改了代码，防止收尾重构改坏原有功能却漏跑验证。 */
     private boolean codeDirtySincePassingCheck;
     /** 记录最近一次源码修改后是否至少尝试执行过验证命令，防止 validation=skipped 被静默放行。 */
@@ -187,6 +205,11 @@ final class CompletionGate {
         return this;
     }
 
+    CompletionGate withFileEditingAvailable(boolean available) {
+        this.canEditFiles = available;
+        return this;
+    }
+
     /** 记录文件编辑工具回执中的快速语法诊断状态；未报语法错时按磁盘复检确认是否真正修复。 */
     void recordFileEditDiagnostics(Collection<String> changedPaths, String toolOutput, Path workspaceRoot) {
         syntaxGuard.recordFromToolResult(changedPaths, toolOutput, workspaceRoot);
@@ -199,6 +222,20 @@ final class CompletionGate {
     /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
     void markDirectCodeEdit() {
         editedCodeDirectly = true;
+    }
+
+    /** 记录本轮观测到真实权限拒绝、沙箱限制、缺少命令或网络不可用等外部阻塞。 */
+    synchronized void recordExternalBlocker() {
+        externalBlockerObserved = true;
+    }
+
+    /** 用户中途 steering 后重置本轮外部阻塞状态，避免旧阻塞掩盖新目标。 */
+    synchronized void clearExternalBlocker() {
+        externalBlockerObserved = false;
+    }
+
+    synchronized boolean hasExternalBlockerObserved() {
+        return externalBlockerObserved;
     }
 
     private boolean isPureRoutineVcsRun() {
@@ -522,7 +559,16 @@ final class CompletionGate {
             if (assertionGuard != null) {
                 return assertionGuard;
             }
-            return checkDeferredContinuation(changedFiles, openSteps, candidateAnswer);
+            Nudge selfBlock =
+                checkUngroundedSelfBlocking(changedFiles, plan, openSteps, independentReview, candidateAnswer);
+            if (selfBlock != null) {
+                return selfBlock;
+            }
+            Nudge deferred = checkDeferredContinuation(changedFiles, openSteps, independentReview, candidateAnswer);
+            if (deferred != null) {
+                return deferred;
+            }
+            return checkUnstartedDelivery(changedFiles, openSteps, independentReview, candidateAnswer);
         }
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
@@ -559,8 +605,7 @@ final class CompletionGate {
         assertionGuardPrompts++;
         String summary = findings.stream().map(DeliveryDiffGuard.Finding::describe).collect(Collectors.joining("\n"));
         String prompt = "[交付门禁：检测到测试断言被删除或放宽]\n以下既有测试文件的 git diff 存在断言净减少或宽松匹配替换：\n" + summary
-            + "\n\n请立即核对 `git diff`：\n1. 确认是否误删或放宽了原有回归断言（严禁靠删除/放宽断言让测试通过）；\n"
-            + "2. 若为误删或过度放宽，请恢复原断言并修复实现代码后重跑测试；\n"
+            + "\n\n请立即核对 `git diff`：\n1. 确认是否误删或放宽了原有回归断言（严禁靠删除/放宽断言让测试通过）；\n" + "2. 若为误删或过度放宽，请恢复原断言并修复实现代码后重跑测试；\n"
             + "3. 若确因需求变更需要调整断言，请核对全部用户诉求均已真实落地，并在最终回复中说明原因。";
         return new Nudge(prompt, "检测到既有测试断言净减少或被放宽，已要求核实", assertionGuardPrompts, MAX_ASSERTION_GUARD_PROMPTS);
     }
@@ -604,26 +649,84 @@ final class CompletionGate {
     }
 
     /**
+     * 默认模式下防范无根据的“自我标 blocked 并提前退出”（如未遇任何权限/沙箱/环境报错却将可写代码/测试步骤标为 blocked）：
+     * 有界 1-shot 建设性续推一次；若模型确实遇到外部环境限制再次收尾则放行给 RunFinisher 诚实标 PARTIAL。
+     */
+    private synchronized Nudge checkUngroundedSelfBlocking(Set<String> changedFiles, List<PlanItem> plan,
+        List<String> openSteps, boolean independentReview, String candidateAnswer) {
+        if (isReadOnlySession() || independentReview || externalBlockerObserved
+            || selfBlockPrompts >= MAX_SELF_BLOCK_PROMPTS || isUserConfirmationPrompt(candidateAnswer)) {
+            return null;
+        }
+        List<String> blockedSteps =
+            plan == null ? List.of() : plan.stream().filter(PlanItem::blocked).map(PlanItem::step).toList();
+        boolean hasBlocked = !blockedSteps.isEmpty();
+        boolean hasOpenWithPartialEdits =
+            changedFiles != null && !changedFiles.isEmpty() && openSteps != null && !openSteps.isEmpty()
+                && looksLikeUnfinishedOrDeferred(candidateAnswer) && !citesExternalEnvironmentBlocker(candidateAnswer);
+        if (!hasBlocked && !hasOpenWithPartialEdits) {
+            return null;
+        }
+        selfBlockPrompts++;
+        unstartedDeliveryPrompts = MAX_UNSTARTED_DELIVERY_PROMPTS;
+        if (hasBlocked) {
+            String prompt = "当前计划中仍有标记为 blocked 的步骤：\n" + bullets(blockedSteps)
+                + "\n但本轮工具执行并未遇到权限拒绝、沙箱限制或外部环境阻塞。请不要将仍可通过修改代码或运行测试解决的工作提前标为 blocked 后退出；"
+                + "请直接继续完成剩余实现与验证，并调用 update_plan 同步更新计划状态。若确属无法绕过的外部条件限制，请在核实并说明具体外部阻塞点后再收尾。";
+            return new Nudge(prompt, "未遇到外部阻塞却将计划步骤标为 blocked，继续完成剩余实现与验证", selfBlockPrompts, MAX_SELF_BLOCK_PROMPTS);
+        }
+        String prompt = "你已完成部分文件改动，但计划中仍有未完成步骤且本轮未遇到权限或外部环境阻塞：\n" + bullets(openSteps)
+            + "\n请不要半途停止；请直接继续完成剩余实现与验证，并调用 update_plan 同步更新计划状态。";
+        return new Nudge(prompt, "已有部分改动且未遇到外部阻塞，继续完成剩余计划步骤与验证", selfBlockPrompts, MAX_SELF_BLOCK_PROMPTS);
+    }
+
+    /**
      * 即便默认关闭严格收尾门禁，模型在有未完成计划或尚未改任何文件时仅输出“我会继续完成改动”却未调用工具，
-     * 也不应被误判为已完成交付；自动续推一轮促使其直接调用工具落地。
+     * 也不应被误判为已完成交付；自动续推促使其直接调用工具落地。
      */
     private synchronized Nudge checkDeferredContinuation(Set<String> changedFiles, List<String> openSteps,
-        String candidateAnswer) {
-        if (isReadOnlySession() || deferredPrompts >= MAX_DEFERRED_PROMPTS
-            || !looksLikeDeferredContinuation(candidateAnswer)) {
+        boolean independentReview, String candidateAnswer) {
+        if (isReadOnlySession() || independentReview || externalBlockerObserved
+            || deferredPrompts >= MAX_DEFERRED_PROMPTS || !looksLikeDeferredContinuation(candidateAnswer)) {
             return null;
         }
         boolean hasOpenPlan = openSteps != null && !openSteps.isEmpty();
-        boolean unstartedAction = (changedFiles == null || changedFiles.isEmpty()) && GoalIntent.looksLikeAction(goal)
-            && !GoalIntent.looksLikeResearch(goal);
+        boolean unstartedAction = (changedFiles == null || changedFiles.isEmpty()) && GoalIntent.looksLikeAction(goal);
         if (!hasOpenPlan && !unstartedAction) {
             return null;
         }
         deferredPrompts++;
+        unstartedDeliveryPrompts = MAX_UNSTARTED_DELIVERY_PROMPTS;
         String pendingNote = hasOpenPlan ? "\n当前仍有未完成计划步骤：\n" + bullets(openSteps) : "";
         return new Nudge("你刚才只输出了进度说明或后续打算，没有调用任何工具执行改动。" + pendingNote
             + "\n请不要只口头承诺「接下来继续」，请立即直接调用工具（如 edit_file / create_file / run_command）落地实现并完成验证；"
             + "若确有外部阻塞无法继续，请明确说明具体阻塞原因并停止承诺继续。", "模型仅输出了后续打算但未调用工具，自动继续执行", deferredPrompts, MAX_DEFERRED_PROMPTS);
+    }
+
+    /**
+     * 默认模式下防范“零改动 + 未完成计划 / 声明未完成状态”的未动手退出：
+     * 尊重显式只读会话、澄清提问与真实外部阻塞，其余场景建设性 1-shot 提醒落地实现与验证。
+     */
+    private synchronized Nudge checkUnstartedDelivery(Set<String> changedFiles, List<String> openSteps,
+        boolean independentReview, String candidateAnswer) {
+        if (isReadOnlySession() || independentReview || externalBlockerObserved
+            || unstartedDeliveryPrompts >= MAX_UNSTARTED_DELIVERY_PROMPTS
+            || (changedFiles != null && !changedFiles.isEmpty()) || isUserConfirmationPrompt(candidateAnswer)
+            || citesExternalEnvironmentBlocker(candidateAnswer)) {
+            return null;
+        }
+        boolean hasOpenPlan =
+            canEditFiles && openSteps != null && !openSteps.isEmpty() && !GoalIntent.isResearchOnly(goal);
+        boolean declaresUnfinished = looksLikeUnfinishedStatus(candidateAnswer);
+        if (!hasOpenPlan && !declaresUnfinished) {
+            return null;
+        }
+        unstartedDeliveryPrompts++;
+        String pendingNote = hasOpenPlan ? "\n当前仍有未完成计划步骤：\n" + bullets(openSteps) : "";
+        String prompt = "本轮尚未对工作区执行任何修改，且未遇到权限拒绝、沙箱限制或外部环境阻塞。" + pendingNote
+            + "\n请不要停留在未完成状态直接结束：请直接调用工具落地具体修改并运行相关验证；若确实需要用户澄清或查证后确认无需修改，请给出明确问题或完整结论后再结束。";
+        return new Nudge(prompt, "尚未执行任何修改且存在未完成计划或未完成声明，继续落地实现与验证", unstartedDeliveryPrompts,
+            MAX_UNSTARTED_DELIVERY_PROMPTS);
     }
 
     static boolean looksLikeDeferredContinuation(String text) {
@@ -631,13 +734,34 @@ final class CompletionGate {
             return false;
         }
         String trimmed = text.strip();
-        if (USER_CONFIRMATION_PROMPT.matcher(trimmed).find()) {
+        if (isUserConfirmationPrompt(trimmed)) {
             return false;
         }
         if (PROMISE_TO_CONTINUE.matcher(trimmed).find()) {
             return true;
         }
         return UNSTARTED_STATUS.matcher(trimmed).find() && !EXPLICIT_STOP_OR_BLOCK.matcher(trimmed).find();
+    }
+
+    private static boolean looksLikeUnfinishedOrDeferred(String text) {
+        return looksLikeDeferredContinuation(text) || looksLikeUnfinishedStatus(text);
+    }
+
+    static boolean looksLikeUnfinishedStatus(String text) {
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String trimmed = text.strip();
+        return !isUserConfirmationPrompt(trimmed) && UNFINISHED_DECLARATION.matcher(trimmed).find();
+    }
+
+    private static boolean isUserConfirmationPrompt(String text) {
+        return text != null && !text.isBlank() && USER_CONFIRMATION_PROMPT.matcher(text.strip()).find();
+    }
+
+    private static boolean citesExternalEnvironmentBlocker(String text) {
+        return text != null && !text.isBlank()
+            && (EXTERNAL_ENV_BLOCKER_CLAIM.matcher(text).find() || RuntimeGuidance.isExternalBlockerText(text));
     }
 
     /**
@@ -714,8 +838,8 @@ final class CompletionGate {
         if (openPlan != null) {
             return openPlan;
         }
-        // 只读任务没有改动，但「目标像调研、工具却只用了两三次」同样要核对覆盖范围
-        boolean researching = !ctx.changed() && toolCalls >= 2 && (readOnlyTask || GoalIntent.looksLikeResearch(goal));
+        // 只读任务没有改动，但「目标属纯调研、工具却只用了两三次」同样要核对覆盖范围
+        boolean researching = !ctx.changed() && toolCalls >= 2 && (readOnlyTask || GoalIntent.isResearchOnly(goal));
         Nudge noAction = checkNoAction(ctx, readOnlyTask, researching);
         if (noAction != null) {
             return noAction;
@@ -724,11 +848,11 @@ final class CompletionGate {
             return null;
         }
         boolean needsVerify = needsVerification(ctx.checks());
-        return firstNudge(List.of(() -> checkScratchFiles(ctx), () -> checkLint(ctx),
-            () -> checkVerification(ctx, needsVerify),
-            () -> checkTestAssertionWeakening(ctx.changedFiles(), ctx.workspace()),
-            () -> checkEvidence(ctx, readOnlyTask, needsVerify), () -> checkIndependentReview(ctx, needsVerify),
-            () -> checkSelfReview(ctx)));
+        return firstNudge(
+            List.of(() -> checkScratchFiles(ctx), () -> checkLint(ctx), () -> checkVerification(ctx, needsVerify),
+                () -> checkTestAssertionWeakening(ctx.changedFiles(), ctx.workspace()),
+                () -> checkEvidence(ctx, readOnlyTask, needsVerify), () -> checkIndependentReview(ctx, needsVerify),
+                () -> checkSelfReview(ctx)));
     }
 
     private static Nudge firstNudge(List<Supplier<Nudge>> checks) {
@@ -756,8 +880,8 @@ final class CompletionGate {
     private Nudge checkNoAction(GateContext ctx, boolean readOnlyTask, boolean researching) {
         // 实现类目标却一个文件都没改就想收尾，先温和提醒一次；若模型确认用户意在提问或无需改动而再次收尾，则尊重结论放行。
         // 具备独立目标核验（Goal 模式）时，是否满足目标条件交由 GoalExecutionPolicy 按 criteria 核验，不按动词启发式强制改仓库文件。
-        if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching || isPureRoutineVcsRun()
-            || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
+        if (readOnlyTask || externalBlockerObserved || ctx.review().independentReview() || ctx.changed() || researching
+            || isPureRoutineVcsRun() || !GoalIntent.looksLikeAction(goal)) {
             return null;
         }
         if (actionPrompts < MAX_ACTION_PROMPTS) {

@@ -59,22 +59,56 @@ final class RuntimeGuidance {
         return left.equals(right) || left.contains(right) ? left : left + "\n\n" + right;
     }
 
+    private static final Pattern EXTERNAL_BLOCKER_TEXT = Pattern.compile(
+        "(?i)(?:permission\\s+denied|operation\\s+not\\s+permitted|read-only\\s+file\\s+system|access\\s+is\\s+denied"
+            + "|sandbox|seatbelt|\\b(?:eacces|eperm|erofs|econnrefused|enotfound|etimedout)\\b"
+            + "|command\\s+not\\s+found|not\\s+recognized\\s+as\\s+an\\s+internal\\s+or\\s+external\\s+command"
+            + "|executable\\s+file\\s+not\\s+found|connection\\s+refused|could\\s+not\\s+resolve\\s+host"
+            + "|name\\s+or\\s+service\\s+not\\s+known|network\\s+is\\s+unreachable|certificate\\s+verify\\s+failed"
+            + "|401\\s+unauthorized|403\\s+forbidden|权限拒绝|权限不足|用户拒绝|沙箱拒绝|沙箱限制|只读文件系统|找不到命令|未安装|无网络|网络不可用|缺少凭据|缺少密钥)");
+
+    /** 判定单次工具执行是否遇到了真实的权限、沙箱、缺失环境或网络等外部阻塞（区别于普通编译/单测/补丁错误）。 */
+    static boolean isExternalBlocker(ToolExecutor.Outcome outcome) {
+        if (outcome == null) {
+            return false;
+        }
+        String raw = outcome.result() == null ? "" : outcome.result();
+        if (outcome.status() == ToolExecutor.OutcomeStatus.DENIED || ToolResults.isDenied(raw)
+            || ToolResults.isNestedSandboxFailure(raw)) {
+            return true;
+        }
+        boolean failed = ToolResults.isError(raw) || outcome.status() == ToolExecutor.OutcomeStatus.PERMANENT_FAILURE
+            || outcome.status() == ToolExecutor.OutcomeStatus.TRANSIENT_FAILURE;
+        return failed && isExternalBlockerText(raw);
+    }
+
+    static boolean isExternalBlockerText(String text) {
+        return text != null && !text.isBlank() && EXTERNAL_BLOCKER_TEXT.matcher(text).find();
+    }
+
     /**
      * 3-Strike 同错误熔断引导器：同一工具错误或验证失败签名连续出现 3 次时，
-     * 注入精简 2 行 {@code <system-update>} 强制停手重读原始错误日志并切换策略或汇报阻塞点。
+     * 注入精简 2 行 {@code <system-update>} 提醒停手重读原始错误并调整排查或实现思路。
      */
     static final class FailureCircuitBreaker {
         static final int STRIKE_THRESHOLD = 3;
         private static final Pattern TRANSIENT_TOKENS = Pattern.compile(
             "(?i)\\b\\d+(?:\\.\\d+)?\\s*(?:ms|s|sec|seconds?)\\b|:\\d+(?::\\d+)?\\b|\\b(?:0x)?[0-9a-f]{8,}\\b");
 
-        record StrikeAlert(String signature, String detail, int count) {
+        record StrikeAlert(String signature, String detail, int count, boolean externalBlocker) {
+            StrikeAlert(String signature, String detail, int count) {
+                this(signature, detail, count, false);
+            }
+
             String line1() {
                 return "同一错误已连续失败 " + count + " 次（" + Texts.oneLine(detail, 100) + "）：立即停止重复相同修改，重新通读原始错误与日志定位根因。";
             }
 
             String line2() {
-                return "请切换排查或实现策略；若属于环境、权限或外部依赖阻塞，直接向用户说明阻塞点，勿继续盲目试错。";
+                if (externalBlocker) {
+                    return "该错误涉及权限、沙箱或外部环境限制：请改用可用的替代路径，若确无可行替代再向用户说明具体阻塞点。";
+                }
+                return "请重读相关源码、核对类型与调用方约束并切换排查或实现思路，避免沿用同一无效改法。";
             }
         }
 
@@ -140,7 +174,7 @@ final class RuntimeGuidance {
             }
             if (verifyFailureStreak >= STRIKE_THRESHOLD && verifyFailureStreak % STRIKE_THRESHOLD == 0) {
                 String headline = firstErrorLine(outcome.failureDigest(), failing);
-                return Optional.of(new StrikeAlert(sig, headline, verifyFailureStreak));
+                return Optional.of(new StrikeAlert(sig, headline, verifyFailureStreak, isExternalBlocker(outcome)));
             }
             return Optional.empty();
         }
@@ -164,7 +198,7 @@ final class RuntimeGuidance {
                 toolErrorStreak = 1;
             }
             if (toolErrorStreak >= STRIKE_THRESHOLD && toolErrorStreak % STRIKE_THRESHOLD == 0) {
-                return Optional.of(new StrikeAlert(sig, headline, toolErrorStreak));
+                return Optional.of(new StrikeAlert(sig, headline, toolErrorStreak, isExternalBlocker(outcome)));
             }
             return Optional.empty();
         }

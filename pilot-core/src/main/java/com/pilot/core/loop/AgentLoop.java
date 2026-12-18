@@ -181,10 +181,11 @@ public final class AgentLoop {
     private static final int DEFAULT_CONTEXT_LIMIT = 120_000;
     /** 非失败类相同工具调用连续重复的兜底熔断下限，避免失控模型空转耗尽 maxSteps。 */
     private static final int MIN_NON_ERROR_REPEAT_ABORT = 12;
-    /** 连续多少轮仅调用只读查文件工具且命中重复缓存后提醒模型转向推进。 */
     private static final int MAX_EMPTY_BROWSER_SNAPSHOTS = 3;
-    /** 只读调研单轮工具调用软收敛阈值：超出后给出一次性温和收敛提示，防止无止境扩搜。 */
-    private static final int RESEARCH_CONVERGENCE_TOOL_THRESHOLD = 16;
+    /** 连续多少轮仅返回去重缓存结果时给出温和提醒，避免正常复核被误中断。 */
+    static final int IDLE_OBSERVATION_REMIND_AT = 4;
+    /** 连续多少轮纯去重零新观察后触发兜底熔断，避免失控模型无限空转。 */
+    static final int IDLE_OBSERVATION_ABORT_AT = 10;
     /** 阶段尾部候选提示默认存活的模型请求次数；进入探索或首次编辑后立即清退以保持前缀 append_only。 */
     static final int DEFAULT_PHASE_HINT_TURNS = 2;
     /** 纯文本草稿被完成门/审查打回撤回时，向下一轮明确告知用户未看到上一版，禁止引用「上一条」。 */
@@ -231,7 +232,6 @@ public final class AgentLoop {
     private String pendingInitialGuidance = "";
     private String adversarialNote = "";
     private Map<String, TextChange> adversarialChanges = Map.of();
-    private boolean researchConvergenceNudged;
     private boolean editedCodeDirectly;
     private String activeGoal = "";
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
@@ -725,7 +725,8 @@ public final class AgentLoop {
     private CompletionGate createCompletionGate(String goal) {
         CompletionGate gate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
             () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled)
-            .withCommandVerificationAvailable(tools.find(ToolNames.RUN_COMMAND).isPresent());
+            .withCommandVerificationAvailable(tools.find(ToolNames.RUN_COMMAND).isPresent())
+            .withFileEditingAvailable(tools.names().stream().anyMatch(ToolNames.FILE_EDITS::contains));
         if (configuredUnitConvergenceGuard != null || configuredE2eConvergenceGuard != null) {
             gate.withConvergenceGuards(configuredUnitConvergenceGuard, configuredE2eConvergenceGuard);
         } else if (isGoalActive()) {
@@ -843,10 +844,14 @@ public final class AgentLoop {
         adversarialChallengeRounds = 0;
         counterexample = null;
         adversarialNote = "";
-        researchConvergenceNudged = false;
         editedCodeDirectly = false;
+        idleDedupRounds = 0;
         verificationLoopTracker.reset();
         failureCircuitBreaker.reset();
+        idleDedupRounds = 0;
+        if (completionGate != null) {
+            completionGate.clearExternalBlocker();
+        }
 
         Result loopOutcome = null;
         try {
@@ -1126,7 +1131,6 @@ public final class AgentLoop {
             checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
             checkFailureCircuitBreaker(calls, batch.outcomes(), context);
             runMidCodingCheckpointIfDue(context);
-            nudgeResearchConvergenceIfDue(context);
         }
         return null;
     }
@@ -1138,7 +1142,7 @@ public final class AgentLoop {
                 context.messages()),
             correction -> applySteering(context.messages(), context.events(), correction), outcomes -> {
                 flushToolImages(context.messages());
-                stopIfObservationWentIdle(outcomes);
+                stopIfObservationWentIdle(outcomes, context);
             }, repeatState::reset, () -> stopForCancellation(context.messages(), context.events()));
         return new ToolTurn(new ToolTurn.Runtime(toolExecutor, cancellation, pendingInput, executionPolicy,
             this::parallelSafe, permissionGate.supportsParallelPrecheck(), callbacks), context);
@@ -1622,21 +1626,6 @@ public final class AgentLoop {
         return Math.max(7, (Math.max(0, timeoutSeconds) / 30) + 2);
     }
 
-    private void nudgeResearchConvergenceIfDue(LoopContext context) {
-        if (researchConvergenceNudged || !workflowGuard.enabled()
-            || workflowGuard.phase() != WorkflowGuard.Phase.READ_ONLY_ANSWER) {
-            return;
-        }
-        long runTools = contextFitter.runMessagesSlice(context.messages()).stream()
-            .filter(msg -> "tool".equals(msg.role())).count();
-        if (runTools < RESEARCH_CONVERGENCE_TOOL_THRESHOLD) {
-            return;
-        }
-        researchConvergenceNudged = true;
-        context.runtimeGuidance().add("当前为只读调研且已执行 " + runTools + " 次工具查证。若已掌握足以得出结论的一手证据，"
-            + "请立即收敛并直接向用户清晰作答；仅在存在决定结论的关键事实缺口时再定向补查 1–2 次，避免无止境扩搜。");
-    }
-
     private void runMidCodingCheckpointIfDue(LoopContext context) {
         if (!workflowGuard.enabled() || qualityWorkspace == null || cancellation.cancelled()
             || !workflowGuard.consumeMidCodingCheckpointDue()) {
@@ -1723,8 +1712,8 @@ public final class AgentLoop {
     }
 
     private RunFinisher finisher(LoopContext context, Message draft) {
-        return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure,
-            () -> config.completionChecks() && !isGoalActive(), this::emitFinalTextBlock, this::conversation,
+        return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure, config::completionChecks,
+            this::isGoalActive, this::emitFinalTextBlock, this::conversation,
             events -> rejectDraftForContinuation(context, draft, true),
             messages -> safeCheckpoint(context.checkpoint(), messages));
     }
@@ -1867,6 +1856,9 @@ public final class AgentLoop {
         if (!ToolResults.isSkipped(outcome.result())) {
             completionGate.recordTarget(call);
             completionGate.countToolCall();
+            if (RuntimeGuidance.isExternalBlocker(outcome)) {
+                completionGate.recordExternalBlocker();
+            }
             String rawResult = outcome.result();
             boolean envBlockedFailure = ToolResults.isNestedSandboxFailure(rawResult) || (!outcome.checks().isEmpty()
                 && outcome.checks().stream().allMatch(VerificationCheck::isFailing)
@@ -2010,8 +2002,8 @@ public final class AgentLoop {
         emptyBrowserSnapshots = 0;
     }
 
-    /** 连续多轮全都是「没变化」的短结果，说明没有新信息，停下来。 */
-    private void stopIfObservationWentIdle(List<ToolExecutor.Outcome> outcomes) {
+    /** 连续多轮全都是「没变化」的短结果时先温和提醒，持续空转达到高安全阈值再熔断。 */
+    private void stopIfObservationWentIdle(List<ToolExecutor.Outcome> outcomes, LoopContext context) {
         if (outcomes.isEmpty()) {
             return;
         }
@@ -2024,8 +2016,13 @@ public final class AgentLoop {
             return;
         }
         idleDedupRounds++;
-        Checks.isTrue(idleDedupRounds < 4, () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
-            "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。"));
+        Checks.isTrue(idleDedupRounds < IDLE_OBSERVATION_ABORT_AT,
+            () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
+                "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。"));
+        if (idleDedupRounds == IDLE_OBSERVATION_REMIND_AT) {
+            context.runtimeGuidance()
+                .add("最近连续 " + idleDedupRounds + " 轮只读查询均命中未变化缓存，没有获取新信息。请改查新的文件/行区间，或基于已有上下文直接推进修改、运行验证或给出明确答复。");
+        }
     }
 
     private Map<String, TextChange> qualityChanges(Set<String> changedFiles) {
@@ -2040,6 +2037,10 @@ public final class AgentLoop {
         workflowGuard.onSteering(input.content());
         verificationLoopTracker.reset();
         failureCircuitBreaker.reset();
+        idleDedupRounds = 0;
+        if (completionGate != null) {
+            completionGate.clearExternalBlocker();
+        }
         if (executionPolicy != null) {
             executionPolicy.onSteering();
         }

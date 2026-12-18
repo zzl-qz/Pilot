@@ -29,8 +29,8 @@ import com.pilot.core.util.Sha256;
 /**
  * 基于边际信息增益的调查有效度追踪器（无持久化、单次运行生命周期）。
  *
- * <p>不阻断任何只读工具，只在滑动窗口内边际新信息枯竭（空搜索、重叠重读、无新文件命中、重复报错）
- * 或实现类任务跨大量文件持续观察仍零编辑/验证时，给出带真实统计的温和收敛提醒。
+ * <p>不阻断任何只读工具，也不因跨大量不同文件/行区间的正常探索而强行催改代码；
+ * 仅在滑动窗口内边际新信息枯竭（空搜索、重叠重读、无新文件命中、重复报错）时，给出带真实统计的温和中性提醒。
  */
 final class InvestigationTracker {
     static final int WINDOW_SIZE = 6;
@@ -38,14 +38,7 @@ final class InvestigationTracker {
     static final int ZERO_GAIN_STREAK_AT = 4;
     static final int WINDOW_ZERO_GAIN_AT = 5;
     static final int LOW_GAIN_COOLDOWN = 4;
-    static final int BROAD_NUDGE_FIRST_AT = 14;
-    static final int BROAD_NUDGE_STEP = 6;
-    static final int BROAD_NUDGE_MIN_FILES = 8;
-    /** 即使只围绕少数核心文件，持续零编辑观察达到此值也应发出非阻断收敛检查点。 */
-    static final int PROLONGED_NO_EDIT_AT = 14;
     static final int NO_PROGRESS_STOP_AFTER_NUDGES = 3;
-    /** 同一文件在本阶段被反复读取/检索达到该次数，记为高频热点文件。 */
-    static final int HOTSPOT_FILE_OBS = 4;
     private static final int DISPLAY_HOTSPOT_MIN_OBS = 3;
     private static final int MAX_DISPLAY_HOTSPOTS = 3;
     private static final int MAX_DISPLAY_READ_FILES = 6;
@@ -83,7 +76,6 @@ final class InvestigationTracker {
     private int zeroGainStreak;
     private int consecutiveLowGainNudges;
     private int lastLowGainNudgeAt = -LOW_GAIN_COOLDOWN;
-    private int nextBroadNudgeAt = BROAD_NUDGE_FIRST_AT;
     private boolean sawServiceLifecycle;
     private boolean sawSubstantiveWrite;
 
@@ -99,7 +91,6 @@ final class InvestigationTracker {
         zeroGainStreak = 0;
         consecutiveLowGainNudges = 0;
         lastLowGainNudgeAt = -LOW_GAIN_COOLDOWN;
-        nextBroadNudgeAt = BROAD_NUDGE_FIRST_AT;
     }
 
     synchronized void observe(ToolCall call, ToolExecutor.Outcome outcome) {
@@ -149,81 +140,56 @@ final class InvestigationTracker {
         zeroGainStreak = entry.gained() ? 0 : zeroGainStreak + 1;
     }
 
-    synchronized Nudge nextNudge(boolean readOnlyOrResearch) {
-        return nextNudge(readOnlyOrResearch, false);
+    synchronized Nudge nextNudge(boolean explicitReadOnly) {
+        return nextNudge(explicitReadOnly, false);
     }
 
-    synchronized Nudge nextNudge(boolean readOnlyOrResearch, boolean serviceOpsTask) {
-        boolean opsMode = !readOnlyOrResearch && (serviceOpsTask || (sawServiceLifecycle && !sawSubstantiveWrite));
+    synchronized Nudge nextNudge(boolean explicitReadOnly, boolean serviceOpsTask) {
+        boolean opsMode = !explicitReadOnly && (serviceOpsTask || (sawServiceLifecycle && !sawSubstantiveWrite));
         long windowZero = window.stream().filter(entry -> !entry.gained()).count();
         boolean lowGainHit = phaseObservations >= MIN_OBSERVATIONS_FOR_LOW_GAIN
             && (zeroGainStreak >= ZERO_GAIN_STREAK_AT
                 || (window.size() >= WINDOW_SIZE && windowZero >= WINDOW_ZERO_GAIN_AT))
             && phaseObservations - lastLowGainNudgeAt >= LOW_GAIN_COOLDOWN;
         if (lowGainHit) {
-            return lowGainNudge(readOnlyOrResearch, opsMode, windowZero);
-        }
-        long hotspotCount = fileObservationCounts.values().stream().filter(c -> c >= HOTSPOT_FILE_OBS).count();
-        boolean broadOrProlonged = phaseObservations >= nextBroadNudgeAt && (readFiles.size() >= BROAD_NUDGE_MIN_FILES
-            || phaseObservations >= PROLONGED_NO_EDIT_AT || hotspotCount >= 2);
-        if (!readOnlyOrResearch && !opsMode && broadOrProlonged) {
-            nextBroadNudgeAt = phaseObservations + BROAD_NUDGE_STEP;
-            return implementationEditCheckpoint(false, "", formatHotspots());
+            return lowGainNudge(explicitReadOnly, opsMode, windowZero);
         }
         return null;
     }
 
-    private Nudge lowGainNudge(boolean readOnlyOrResearch, boolean opsMode, long windowZero) {
+    private Nudge lowGainNudge(boolean explicitReadOnly, boolean opsMode, long windowZero) {
         lastLowGainNudgeAt = phaseObservations;
         consecutiveLowGainNudges++;
         String breakdown = formatBreakdown();
         String hotspots = formatHotspots();
-        if (readOnlyOrResearch) {
-            String summary = lowGainSummary(windowZero, "未产生新文件或新线索", breakdown, hotspots);
-            String action = "当前为分析/只读任务：请先基于已有证据收束结论，或明确指出代码库中缺失的信息与核验缺口，不要继续重复同方向空搜。";
+        String readList = formatReadFiles();
+        String summary = lowGainSummary(windowZero, breakdown, readList, hotspots);
+        if (explicitReadOnly) {
+            String action = "当前处于只读模式：请基于已有证据收束结论，或明确指出代码库中缺失的信息与核验缺口，避免继续重复同方向空搜。";
             return new Nudge(summary, action, true, breakdown);
         }
         if (opsMode) {
-            String summary = lowGainSummary(windowZero, "未产生新线索", breakdown, hotspots);
-            String action =
-                "当前为本地构建/启动或运行态操作任务，无需修改源码：请直接执行构建命令或调用 manage_service(action=\"start\", ...) 启动并验证服务，不要继续重复空搜。";
+            String action = "最近多次查询未获取新线索：若属于本地构建、启动或运行态操作，可直接执行构建命令或调用 manage_service 启动并验证服务，避免继续重复空搜。";
             return new Nudge(summary, action, true, breakdown);
         }
-        if (readFiles.isEmpty()) {
-            String summary = "本阶段最近 " + window.size() + " 次只读查询中有 " + windowZero + " 次未产生新线索"
-                + (breakdown.isEmpty() ? "" : "（" + breakdown + "）") + "，尚未读取目标文件或开始修改。";
-            String action = "不要继续重复同方向空搜：请改换路径或关键词定位目标文件后立即开始修改，或直接运行最贴近的单测/复现命令获取真实报错堆栈。";
-            return new Nudge(summary, action, true, breakdown);
+        String action = readFiles.isEmpty() ? "最近多次查询未获取新信息：请改换路径或关键词精准定位目标文件，或直接运行相关验证/复现命令获取真实线索，避免继续重复空搜。"
+            : "最近多次查询未获取新信息：请调整查询方向，或基于已有证据直接推进修改、运行验证或收束结论给出明确答复，避免继续重复同方向空搜。";
+        return new Nudge(summary, action, true, breakdown);
+    }
+
+    private String lowGainSummary(long windowZero, String breakdown, String readList, String hotspots) {
+        StringBuilder out = new StringBuilder("本阶段最近 ");
+        out.append(window.size()).append(" 次查询中有 ").append(windowZero).append(" 次未获取新信息");
+        if (!breakdown.isEmpty()) {
+            out.append("（").append(breakdown).append("）");
         }
-        return implementationEditCheckpoint(true, breakdown, hotspots);
-    }
-
-    private String lowGainSummary(long windowZero, String reason, String breakdown, String hotspots) {
-        return "本阶段最近 " + window.size() + " 次只读查询中有 " + windowZero + " 次" + reason
-            + (breakdown.isEmpty() ? "" : "（" + breakdown + "）")
-            + (hotspots.isEmpty() ? "。" : "；高频反复查看：" + hotspots + "。");
-    }
-
-    private Nudge implementationEditCheckpoint(boolean lowGain, String breakdown, String hotspots) {
-        String readList = formatReadFiles();
-        StringBuilder scope = new StringBuilder();
-        if (!readFiles.isEmpty()) {
-            scope.append("跨 ").append(readFiles.size()).append(" 个文件");
-            if (!readList.isEmpty()) {
-                scope.append("，已读完 ").append(readList);
-            }
+        if (!readList.isEmpty()) {
+            out.append("；已读完 ").append(readList);
         }
         if (!hotspots.isEmpty()) {
-            if (!scope.isEmpty()) {
-                scope.append("；");
-            }
-            scope.append("高频反复查看：").append(hotspots);
+            out.append("；高频反复查看：").append(hotspots);
         }
-        String scopeClause = scope.isEmpty() ? "" : "（" + scope + "）";
-        String summary = "你已经连续做了 " + phaseObservations + " 次只读查询" + scopeClause + "，但还没有改过一行代码。";
-        String action =
-            "现在必须停止只读查询：下一步直接调用 apply_patch、edit_file 或 create_file 开始修改目标文件，改完后再通过跑单测验证边界和调用方（不要先猜完所有次要文件再动手）。";
-        return new Nudge(summary, action, lowGain, breakdown);
+        return out.append("。").toString();
     }
 
     synchronized int phaseObservations() {

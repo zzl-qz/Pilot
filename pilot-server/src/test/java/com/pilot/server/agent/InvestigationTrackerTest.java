@@ -57,7 +57,10 @@ class InvestigationTrackerTest {
         assertTrue(nudge.diagnostics().contains("重复/重叠读取 1 次"), nudge.diagnostics());
         assertTrue(nudge.diagnostics().contains("仅命中已知位置 1 次"), nudge.diagnostics());
         assertTrue(nudge.summary().contains("已读完 A.java、B.java"), nudge.summary());
-        assertTrue(nudge.action().contains("直接调用 apply_patch"), nudge.action());
+        assertFalse(nudge.action().contains("apply_patch"), "不得硬编码延迟工具名 apply_patch: " + nudge.action());
+        assertFalse(nudge.action().contains("现在必须停止只读查询"), nudge.action());
+        assertFalse(nudge.action().contains("当前为分析/只读任务"), nudge.action());
+        assertTrue(nudge.action().contains("推进修改") && nudge.action().contains("明确答复"), nudge.action());
 
         // 冷却期内不应立刻再次刷屏
         tracker.observe(new ToolCall("s4", ToolNames.SEARCH_TEXT, Map.of("pattern", "missing3")),
@@ -130,31 +133,20 @@ class InvestigationTrackerTest {
     }
 
     @Test
-    void broadExplorationNudgeOnlyFiresForImplementationNeverForResearch() {
+    void productiveBroadExplorationAcrossManyDistinctFilesNeverForcesPrematureEdit() {
         InvestigationTracker tracker = new InvestigationTracker();
-        for (int i = 1; i <= 16; i++) {
+        for (int i = 1; i <= 28; i++) {
             String path = "pkg/File" + i + ".java";
             tracker.observe(new ToolCall("r" + i, ToolNames.READ_FILE, Map.of("path", path)), new ToolExecutor.Outcome(
                 ToolNames.READ_FILE, "1 | class File" + i + " {}\n… 显示第 1 到第 100 行，文件共 100 行 …", null, null));
+            assertNull(tracker.nextNudge(false), "跨不同文件持续产生新信息不应在第 " + i + " 次强制催改");
+            assertNull(tracker.nextNudge(true), "结构性只读模式跨多文件有效阅读不应触发提醒");
         }
-
-        // 纯调研/只读模式绝不催改代码
-        assertNull(tracker.nextNudge(true), "纯调研模式跨多文件有效阅读不应触发催动手提醒");
-
-        // 实现模式达到阈值（>= 14 次且跨 >= 8 个文件）时发出非阻断编辑检查点
-        InvestigationTracker.Nudge broad = tracker.nextNudge(false);
-        assertNotNull(broad);
-        assertFalse(broad.lowGain());
-        assertTrue(broad.summary().contains("16 个文件"), broad.summary());
-        assertTrue(broad.summary().contains("已读完"), broad.summary());
-        assertTrue(broad.action().contains("直接调用 apply_patch"), broad.action());
-        assertNull(tracker.nextNudge(false), "下一轮未满步进不应重复提醒");
     }
 
     @Test
-    void detectsSmallFileSetHotspotRereadSpinAndNamesHotspotFiles() {
+    void nonOverlappingDeepPagingOfLargeFilesDoesNotTriggerFalseForcedEdit() {
         InvestigationTracker tracker = new InvestigationTracker();
-        // 围绕 4 个核心文件反复分页阅读 16 次（不满足 10 个文件的广度条件，但属于典型核心文件反复重读空转）
         String[] files = {"loop/AgentLoop.java", "loop/ContextCompactor.java", "loop/CacheContextTest.java",
             "model/ModelProfile.java"};
         for (int i = 0; i < 16; i++) {
@@ -165,19 +157,24 @@ class InvestigationTrackerTest {
                 ToolNames.READ_FILE, start + " | code\n… 显示第 " + start + " 到第 " + end + " 行，文件共 1200 行 …", null, null));
         }
 
-        // 纯调研模式仍保持静默，不催改代码
         assertNull(tracker.nextNudge(true));
+        assertNull(tracker.nextNudge(false), "不重叠分页深读大文件属于有效信息增益，不应强行打断要求写代码");
 
+        // 只有陷入重复重叠读取（零增益）时才触发温和中性提醒，且附带高频热点统计
+        for (int i = 0; i < 4; i++) {
+            tracker.observe(new ToolCall("dup" + i, ToolNames.READ_FILE, Map.of("path", "loop/AgentLoop.java")),
+                new ToolExecutor.Outcome(ToolNames.READ_FILE, "1 | code\n… 显示第 1 到第 150 行，文件共 1200 行 …", null, null));
+        }
         InvestigationTracker.Nudge nudge = tracker.nextNudge(false);
-        assertNotNull(nudge, "少数核心文件被反复读取 4 次以上且零编辑时必须提醒收敛");
-        assertFalse(nudge.lowGain());
-        assertTrue(nudge.summary().contains("AgentLoop.java 4次"), nudge.summary());
-        assertTrue(nudge.summary().contains("ContextCompactor.java 4次"), nudge.summary());
-        assertTrue(nudge.action().contains("直接调用 apply_patch"), nudge.action());
+        assertNotNull(nudge);
+        assertTrue(nudge.lowGain());
+        assertTrue(nudge.summary().contains("AgentLoop.java 8次"), nudge.summary());
+        assertFalse(nudge.action().contains("apply_patch"), nudge.action());
+        assertFalse(nudge.action().contains("现在必须停止只读查询"), nudge.action());
     }
 
     @Test
-    void researchModeLowGainNudgeNeverDemandsCodeEdits() {
+    void structuralReadOnlyLowGainNudgeNeverDemandsCodeEdits() {
         InvestigationTracker tracker = new InvestigationTracker();
         tracker.observe(new ToolCall("c1", CodeSymbolTool.NAME, Map.of("path", "A.java")),
             new ToolExecutor.Outcome(CodeSymbolTool.NAME, "A.java:1: class A", null, null));
@@ -190,8 +187,10 @@ class InvestigationTrackerTest {
 
         InvestigationTracker.Nudge nudge = tracker.nextNudge(true);
         assertNotNull(nudge);
+        assertTrue(nudge.action().contains("只读模式"), nudge.action());
         assertTrue(nudge.action().contains("收束结论"), nudge.action());
-        assertFalse(nudge.action().contains("最小可执行改动"), nudge.action());
+        assertFalse(nudge.action().contains("当前为分析/只读任务"), nudge.action());
+        assertFalse(nudge.action().contains("推进修改"), nudge.action());
     }
 
     @Test
@@ -238,24 +237,18 @@ class InvestigationTrackerTest {
     }
 
     @Test
-    void prolongedReadOnlyShellCommandsWithoutEditsTriggerEditCheckpoint() {
+    void productiveDistinctReadOnlyShellCommandsNeverForcePrematureEdit() {
         InvestigationTracker tracker = new InvestigationTracker();
-        for (int i = 1; i <= InvestigationTracker.PROLONGED_NO_EDIT_AT; i++) {
+        for (int i = 1; i <= 20; i++) {
             String cmd = "grep -rn symbol" + i + " src/";
             tracker.observe(new ToolCall("sh" + i, ToolNames.RUN_COMMAND, Map.of("command", cmd)),
                 new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\nsrc/File" + i + ".java:10: symbol" + i, List.of(),
                     List.of(cmd + " → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
         }
 
-        assertEquals(InvestigationTracker.PROLONGED_NO_EDIT_AT, tracker.phaseObservations());
-        assertNull(tracker.nextNudge(true), "只读调研任务不应催促改代码");
-
-        InvestigationTracker.Nudge nudge = tracker.nextNudge(false);
-        assertNotNull(nudge, "持续只读 shell 探查达上限且零编辑时必须发出收敛提醒");
-        assertFalse(nudge.lowGain());
-        assertTrue(nudge.summary().contains(InvestigationTracker.PROLONGED_NO_EDIT_AT + " 次只读查询"), nudge.summary());
-        assertFalse(nudge.summary().contains("跨 0 个文件"), nudge.summary());
-        assertTrue(nudge.action().contains("直接调用 apply_patch"), nudge.action());
+        assertEquals(20, tracker.phaseObservations());
+        assertNull(tracker.nextNudge(true), "只读模式有效命令探查不应催改代码");
+        assertNull(tracker.nextNudge(false), "每次都有新输出的只读探查不应在第 14/20 次强行中断要求写代码");
     }
 
     @Test

@@ -31,6 +31,7 @@ final class RunFinisher {
     private final Supplier<String> lintNote;
     private final BooleanSupplier stopsOnLintFailure;
     private final BooleanSupplier completionChecks;
+    private final BooleanSupplier goalVerified;
     private final FinalBlockEmitter finalBlock;
     private final UnaryOperator<List<Message>> conversation;
     private final Consumer<Consumer<SessionEvent>> rejectDraft;
@@ -39,9 +40,17 @@ final class RunFinisher {
     RunFinisher(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
         FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
         Consumer<Consumer<SessionEvent>> rejectDraft, Consumer<List<Message>> checkpoint) {
+        this(lintNote, stopsOnLintFailure, completionChecks, () -> false, finalBlock, conversation, rejectDraft,
+            checkpoint);
+    }
+
+    RunFinisher(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
+        BooleanSupplier goalVerified, FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
+        Consumer<Consumer<SessionEvent>> rejectDraft, Consumer<List<Message>> checkpoint) {
         this.lintNote = lintNote;
         this.stopsOnLintFailure = stopsOnLintFailure;
         this.completionChecks = completionChecks;
+        this.goalVerified = goalVerified == null ? () -> false : goalVerified;
         this.finalBlock = finalBlock;
         this.conversation = conversation;
         this.rejectDraft = rejectDraft;
@@ -82,12 +91,17 @@ final class RunFinisher {
         List<String> changed = List.copyOf(context.changedFiles());
         List<String> checksOut = List.copyOf(context.checks());
         boolean completionEnabled = completionChecks.getAsBoolean();
+        boolean verifiedByGoal = goalVerified.getAsBoolean();
         boolean hasBlocked = !planSummary.blockedSteps().isEmpty();
         boolean hasOpen = !planSummary.openSteps().isEmpty();
         String lintSummary = lintNote.get();
         boolean showLintNote =
             !changed.isEmpty() && lintSummary != null && !lintSummary.isBlank() && !stopsOnLintFailure.getAsBoolean();
-        if (completionEnabled && !readOnlySession && (hasBlocked || (hasOpen && !verifiedDelivery))) {
+        // 只要存在明确标记为 blocked 的计划步骤（非只读会话、且未经 Goal 独立核验通过），即使默认关闭严格收尾门禁也绝不伪装成 RunCompleted。
+        boolean blockedIncomplete = !readOnlySession && !verifiedByGoal && hasBlocked;
+        boolean openIncomplete =
+            completionEnabled && !readOnlySession && !verifiedByGoal && hasOpen && !verifiedDelivery;
+        if (blockedIncomplete || openIncomplete) {
             if (showLintNote) {
                 content = appendNoteBlock(content, List.of("代码规范检查提示（" + lintSummary + "），已记录并放行，可在后续按需处理。"));
             }
@@ -104,7 +118,7 @@ final class RunFinisher {
         if (showLintNote) {
             notes.add("代码规范检查提示（" + lintSummary + "），已记录并放行，可在后续按需处理。");
         }
-        if (completionEnabled && !readOnlySession && hasOpen && verifiedDelivery) {
+        if (completionEnabled && !verifiedByGoal && !readOnlySession && hasOpen && verifiedDelivery) {
             notes.add("核心改动已验证通过；任务计划中仍有未同步勾选的步骤（" + String.join("；", planSummary.openSteps()) + "），如需补充请直接告知。");
         }
         if (!notes.isEmpty()) {
@@ -113,7 +127,8 @@ final class RunFinisher {
             summary = content;
         }
         List<String> reportedOpenSteps =
-            completionEnabled && (readOnlySession || verifiedDelivery) ? List.of() : planSummary.openSteps();
+            (completionEnabled || verifiedByGoal) && (readOnlySession || verifiedDelivery || verifiedByGoal) ? List.of()
+                : planSummary.openSteps();
         finalBlock.emit(content.isBlank() ? "" : content, reasoning, events);
         events.accept(new RunCompleted(summary, changed, checksOut, planSummary.done(), planSummary.plan().size(),
             reportedOpenSteps));
