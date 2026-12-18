@@ -715,7 +715,7 @@ public class SubagentService {
 
         SubagentRecord existing = store.find(agentId).orElse(null);
         if (existing == null || !existing.parentSessionId().equals(ctx.parentSessionId())) {
-            return ToolResult.text("ERROR: 没有找到属于当前会话的子代理 " + agentId);
+            return ToolResult.text("ERROR: 没有找到属于当前会话的子代理 " + agentId + availableAgentsHint(ctx.parentSessionId()));
         }
         if (ctx.planMode() && "write".equals(existing.mode())) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，无法恢复可写子代理 " + agentId);
@@ -821,7 +821,8 @@ public class SubagentService {
             }
         }
         if (!unknownIds.isEmpty() && unknownIds.size() == targetIds.size()) {
-            return ToolResult.text("ERROR: 未找到以下子代理：" + String.join("、", unknownIds));
+            return ToolResult
+                .text("ERROR: 未找到以下子代理：" + String.join("、", unknownIds) + availableAgentsHint(ctx.parentSessionId()));
         }
 
         long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(clampedTimeout);
@@ -935,6 +936,34 @@ public class SubagentService {
             && parentRunId.equals(ctx.parentRunId());
     }
 
+    /** 拼写错误或误传子代理 ID 时返回当前会话可用候选，避免模型反复盲猜 agent_id。 */
+    private String availableAgentsHint(String parentSessionId) {
+        if (parentSessionId == null || parentSessionId.isBlank()) {
+            return "";
+        }
+        Map<String, String> candidates = new LinkedHashMap<>();
+        for (LiveAgent live : liveAgents.values()) {
+            if (parentSessionId.equals(live.parentSessionId)) {
+                String state = live.completion.isDone() ? "done" : "running";
+                String label = live.displayName == null || live.displayName.isBlank()
+                    ? live.agentId + " [" + state + "]" : live.agentId + " (" + live.displayName + ", " + state + ")";
+                candidates.put(live.agentId, label);
+            }
+        }
+        for (SubagentRecord record : store.listByParentSession(parentSessionId)) {
+            candidates.computeIfAbsent(record.agentId(),
+                ignored -> record.name().isBlank() ? record.agentId() + " [" + record.status() + "]"
+                    : record.agentId() + " (" + record.name() + ", " + record.status() + ")");
+            if (candidates.size() >= 8) {
+                break;
+            }
+        }
+        if (candidates.isEmpty()) {
+            return "";
+        }
+        return "；当前会话可用子代理：" + String.join("、", candidates.values());
+    }
+
     /** 停止运行中的子代理或关闭空闲子代理；可选择是否同时丢弃其未合入的 Worktree 分支。 */
     public ToolResult closeAgent(String parentSessionId, String rawAgentId, boolean discardWorktree) {
         String agentId = SubagentSupport.text(rawAgentId);
@@ -943,7 +972,7 @@ public class SubagentService {
         }
         SubagentRecord record = store.find(agentId).orElse(null);
         if (record == null || !record.parentSessionId().equals(parentSessionId)) {
-            return ToolResult.text("ERROR: 没有找到属于当前会话的子代理 " + agentId);
+            return ToolResult.text("ERROR: 没有找到属于当前会话的子代理 " + agentId + availableAgentsHint(parentSessionId));
         }
 
         LiveAgent live = liveAgents.get(agentId);

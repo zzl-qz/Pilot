@@ -386,8 +386,13 @@ class UnifiedSubagentIntegrationTest {
         String closed = closeTool.execute(Map.of("agent_id", agent2Id));
         assertTrue(closed.contains("已中止"), closed);
 
-        // wait_agents 回收 agent1 结论
+        // wait_agents 传错 agent_id 时必须列出当前会话可用子代理，避免模型反复盲猜
         WaitAgentsTool waitTool = new WaitAgentsTool(subagents, ctx1);
+        String missingHint = waitTool.execute(Map.of("agent_ids", List.of("agent_typo_999"), "timeout_seconds", 5));
+        assertTrue(missingHint.contains("未找到以下子代理：agent_typo_999"), missingHint);
+        assertTrue(missingHint.contains(agent1Id), "报错应提示当前会话真实可用的 agent_id：" + missingHint);
+
+        // wait_agents 回收 agent1 结论
         String waited = waitTool.execute(Map.of("agent_ids", List.of(agent1Id), "timeout_seconds", 10));
         assertTrue(waited.contains("已按实时纠偏完成调研"), waited);
         assertTrue(observedSteering.get().contains("改查 App.java"), "运行中的后台子代理必须收到实时纠偏消息");
