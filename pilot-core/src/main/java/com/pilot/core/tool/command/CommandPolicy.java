@@ -23,15 +23,20 @@ import com.pilot.core.workspace.PathValidator;
 final class CommandPolicy {
     /** 只读的查看类工具：不改任何文件。 */
     static final Set<String> INSPECTION = Set.of("ls", "cat", "head", "tail", "wc", "rg", "grep", "find", "tree", "pwd",
-        "stat", "file", "du", "diff", "sort", "uniq", "which", "echo", "jq", "ps", "dirname", "basename",
+        "stat", "file", "du", "diff", "sort", "uniq", "which", "echo", "jq", "ps", "dirname", "basename", "cut", "tr",
+        "uname", "nproc", "realpath", "md5sum", "shasum", "sha256sum",
         // 端口/进程观察：用于发现端口占用、确认自己启动的后台任务，不负责杀进程。
         "netstat", "lsof", "ss", "tasklist");
     /** 会写文件的基础工具：变更由命令前后快照追踪，路径同样限定在工作区内。 */
     static final Set<String> FILE_MUTATORS = Set.of("mkdir", "touch", "cp", "mv");
-    /** 构建、测试、运行时与本机服务探测。 */
-    static final Set<String> DEVELOPMENT = Set.of("mvn", "mvnw", "gradle", "gradlew", "git", "java", "javac", "node",
-        "npm", "npx", "pnpm", "yarn", "bun", "deno", "python", "python3", "pip", "pip3", "uv", "pytest", "ruby",
-        "bundle", "php", "composer", "dotnet", "go", "cargo", "rustc", "tsc", "make", "cmake", "ctest", "curl");
+    /** 构建、测试、运行时、移动/云原生/数据库调试与本机服务探测。 */
+    static final Set<String> DEVELOPMENT = Set.of("mvn", "mvnw", "gradle", "gradlew", "sbt", "bazel", "git", "gh",
+        "java", "javac", "ktlint", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "tsc", "biome", "eslint",
+        "vitest", "playwright", "turbo", "nx", "python", "python3", "pip", "pip3", "uv", "poetry", "pytest", "ruff",
+        "mypy", "ruby", "bundle", "php", "composer", "dotnet", "go", "cargo", "rustc", "make", "cmake", "ctest",
+        "meson", "ninja", "just", "gcc", "g++", "clang", "clang++", "swift", "swiftc", "xcodebuild", "xcrun", "flutter",
+        "dart", "adb", "docker", "kubectl", "helm", "terraform", "sqlite3", "psql", "mysql", "redis-cli", "grpcurl",
+        "protoc", "buf", "openssl", "fd", "curl");
 
     static final Set<String> GIT_READONLY = Set.of("status", "diff", "log", "show", "branch", "rev-parse", "ls-files",
         "describe", "blame", "remote", "shortlog", "ls-tree", "cat-file", "rev-list", "grep");
@@ -45,12 +50,16 @@ final class CommandPolicy {
     static final Set<String> INSPECTION_FLAGS =
         Set.of("-v", "--version", "-version", "version", "-h", "--help", "help");
     private static final Set<String> INSPECTION_FLAG_DASHED_TOOLS =
-        Set.of("git", "java", "javac", "mvn", "gradle", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python",
-            "python3", "pip", "pip3", "pipx", "uv", "pytest", "ruby", "bundle", "php", "composer", "dotnet", "go",
-            "cargo", "rustc", "tsc", "make", "cmake", "ctest", "brew", "winget", "choco", "scoop");
+        Set.of("git", "gh", "java", "javac", "mvn", "gradle", "sbt", "bazel", "node", "npm", "npx", "pnpm", "yarn",
+            "bun", "deno", "tsc", "biome", "eslint", "turbo", "nx", "python", "python3", "pip", "pip3", "pipx", "uv",
+            "poetry", "pytest", "ruff", "mypy", "ruby", "bundle", "php", "composer", "dotnet", "go", "cargo", "rustc",
+            "make", "cmake", "ctest", "meson", "ninja", "just", "gcc", "g++", "clang", "clang++", "swift", "swiftc",
+            "xcodebuild", "flutter", "dart", "adb", "docker", "kubectl", "helm", "terraform", "sqlite3", "psql",
+            "mysql", "redis-cli", "grpcurl", "protoc", "buf", "openssl", "brew", "winget", "choco", "scoop");
     private static final Set<String> INSPECTION_SUBCOMMAND_TOOLS =
-        Set.of("git", "mvn", "gradle", "npm", "pnpm", "yarn", "bun", "deno", "pip", "pip3", "pipx", "uv", "bundle",
-            "composer", "dotnet", "go", "cargo", "rustc", "brew", "winget", "choco", "scoop");
+        Set.of("git", "gh", "mvn", "gradle", "bazel", "npm", "pnpm", "yarn", "bun", "deno", "pip", "pip3", "pipx", "uv",
+            "poetry", "bundle", "composer", "dotnet", "go", "cargo", "rustc", "flutter", "dart", "docker", "kubectl",
+            "helm", "terraform", "buf", "openssl", "brew", "winget", "choco", "scoop");
     private static final Set<String> BREW_MUTATING = Set.of("install", "reinstall", "upgrade", "uninstall", "remove",
         "rm", "tap", "untap", "update", "link", "unlink", "cleanup", "services", "cask", "pin", "unpin");
     private static final Set<String> WINDOWS_PKG_MUTATING = Set.of("install", "upgrade", "uninstall", "remove",

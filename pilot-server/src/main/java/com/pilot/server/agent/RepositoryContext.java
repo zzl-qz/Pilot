@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.exec.ProjectToolchainResolver;
 import com.pilot.core.lint.ProjectLint;
 import com.pilot.core.message.Message;
 import com.pilot.core.nativebridge.PilotNativeGit;
@@ -390,27 +391,67 @@ final class RepositoryContext {
             childNodeProjects = "";
         }
         String nodeHint = childNodeProjects.isEmpty() ? ""
-            : "；Node 子项目：" + childNodeProjects + "（先读各自 package.json，运行 npm 命令时设置对应 workdir）";
+            : "；Node 子项目：" + childNodeProjects + "（先读各自 package.json，运行脚本时设置对应 workdir）";
+        String toolchainSuffix = detectToolchainAndRuleHint(root);
         if (Files.isRegularFile(root.resolve("pom.xml"))) {
-            return "Maven 项目：优先用工作区的 `mvnw`，不要依赖系统 maven" + nodeHint;
+            boolean hasWrapper =
+                Files.isRegularFile(root.resolve("mvnw")) || Files.isRegularFile(root.resolve("mvnw.cmd"));
+            String mavenHint = hasWrapper ? "Maven 项目：优先用工作区的 `mvnw`" : "Maven 项目：工作区无 `mvnw`，直接使用系统 `mvn`";
+            return mavenHint + toolchainSuffix + nodeHint;
         }
         if (Files.isRegularFile(root.resolve("build.gradle"))
             || Files.isRegularFile(root.resolve("build.gradle.kts"))) {
-            return "Gradle 项目：用工作区的 `gradlew`";
+            boolean hasWrapper =
+                Files.isRegularFile(root.resolve("gradlew")) || Files.isRegularFile(root.resolve("gradlew.bat"));
+            String gradleHint = hasWrapper ? "Gradle 项目：优先用工作区的 `gradlew`" : "Gradle 项目：工作区无 `gradlew`，直接使用系统 `gradle`";
+            return gradleHint + toolchainSuffix + nodeHint;
         }
         if (Files.isRegularFile(root.resolve("package.json"))) {
-            return "Node 项目：先看 package.json 的 scripts，再跑 `npm test` / `npm run build` 这类脚本" + nodeHint;
+            String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
+                : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
+                    : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
+                        ? "bun" : "npm";
+            return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
+                + toolchainSuffix + nodeHint;
         }
         if (Files.isRegularFile(root.resolve("pyproject.toml"))
             || Files.isRegularFile(root.resolve("requirements.txt"))) {
-            return "Python 项目：用 `pytest` 或项目里声明的命令";
+            String pyTool = Files.isRegularFile(root.resolve("uv.lock")) ? "uv run pytest"
+                : Files.isRegularFile(root.resolve("poetry.lock")) ? "poetry run pytest" : "pytest";
+            return "Python 项目：优先用 `" + pyTool + "` 或项目声明的测试命令" + toolchainSuffix;
         }
         if (Files.isRegularFile(root.resolve("Cargo.toml"))) {
-            return "Rust 项目：`cargo test` / `cargo build`";
+            return "Rust 项目：`cargo test` / `cargo build`" + toolchainSuffix;
         }
         if (Files.isRegularFile(root.resolve("go.mod"))) {
-            return "Go 项目：`go build ./...` / `go test ./...`";
+            return "Go 项目：`go build ./...` / `go test ./...`" + toolchainSuffix;
         }
-        return "未识别到根目录构建文件，改动后按项目实际情况验证" + nodeHint;
+        if (Files.isRegularFile(root.resolve("pubspec.yaml"))) {
+            return "Flutter/Dart 项目：`flutter test` / `dart test`" + toolchainSuffix;
+        }
+        if (Files.isRegularFile(root.resolve("Package.swift"))) {
+            return "Swift 项目：`swift test` / `swift build`" + toolchainSuffix;
+        }
+        if (Files.isRegularFile(root.resolve("BUILD.bazel")) || Files.isRegularFile(root.resolve("WORKSPACE"))
+            || Files.isRegularFile(root.resolve("MODULE.bazel"))) {
+            return "Bazel 项目：`bazel test //...` / `bazel build //...`" + toolchainSuffix;
+        }
+        if (Files.isRegularFile(root.resolve("CMakeLists.txt")) || Files.isRegularFile(root.resolve("Makefile"))) {
+            return "C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试" + toolchainSuffix + nodeHint;
+        }
+        return "未识别到根目录构建文件，改动后按项目实际情况验证" + toolchainSuffix + nodeHint;
+    }
+
+    private static String detectToolchainAndRuleHint(Path root) {
+        StringBuilder sb = new StringBuilder();
+        var requiredJava = ProjectToolchainResolver.detectRequiredJavaMajor(root);
+        if (requiredJava.isPresent()) {
+            sb.append("；声明目标 JDK ").append(requiredJava.getAsInt()).append("（命令运行期自动匹配本机同版本 JDK）");
+        }
+        String constraints = ProjectToolchainResolver.detectQualityConstraints(root);
+        if (!constraints.isEmpty()) {
+            sb.append("；静态约束：").append(constraints);
+        }
+        return sb.toString();
     }
 }

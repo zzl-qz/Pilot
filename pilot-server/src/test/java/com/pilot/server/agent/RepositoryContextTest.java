@@ -122,6 +122,45 @@ class RepositoryContextTest {
         }
     }
 
+    @Test
+    void truthfullyReflectsWrapperlessMavenJdkAndCheckstyleConstraints() throws Exception {
+        Path repoDir = Files.createDirectories(tempRoot.resolve("wrapperless-maven"));
+        Files.writeString(repoDir.resolve("pom.xml"), """
+            <project>
+              <properties>
+                <maven.compiler.release>17</maven.compiler.release>
+              </properties>
+            </project>
+            """);
+        Path csDir = Files.createDirectories(repoDir.resolve("config/checkstyle"));
+        Files.writeString(csDir.resolve("checkstyle.xml"), """
+            <module name="Checker">
+              <module name="FileLength"><property name="max" value="750"/></module>
+              <module name="LineLength"><property name="max" value="120"/></module>
+            </module>
+            """);
+        git(repoDir, "init");
+        git(repoDir, "config", "user.email", "test@example.com");
+        git(repoDir, "config", "user.name", "Test");
+        git(repoDir, "add", ".");
+        git(repoDir, "commit", "-m", "init");
+
+        Path cacheDir = Files.createDirectories(tempRoot.resolve("wrapperless-cache"));
+        AgentProperties properties = new AgentProperties(repoDir.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        try (WorkspaceToolFactory factory = new WorkspaceToolFactory(properties,
+            new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), JsonMapper.builder().build())) {
+            RepositoryContext context = new RepositoryContext(properties, factory, new RepositoryBriefCache(cacheDir));
+            List<Message> turn1 = context.withRepositoryBrief(List.of(), repoDir.toString(), "ses-wrap-1");
+            String brief = turn1.getFirst().content();
+            assertTrue(brief.contains("工作区无 `mvnw`，直接使用系统 `mvn`"), brief);
+            assertFalse(brief.contains("优先用工作区的 `mvnw`"), brief);
+            assertTrue(brief.contains("JDK 17"), brief);
+            assertTrue(brief.contains("750"), brief);
+            assertTrue(brief.contains("120"), brief);
+        }
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         String[] cmd = new String[args.length + 1];
         cmd[0] = "git";
