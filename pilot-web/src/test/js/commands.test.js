@@ -5,6 +5,7 @@ import {
   expandQuickCommand,
   filterPaletteActions,
   filterQuickCommands,
+  hasAnyLeadingComposableMode,
   hasLeadingComposableMode,
   parseSlashCommand,
   QUICK_COMMANDS,
@@ -111,6 +112,9 @@ test('parseSlashCommand 与 resolveActiveSlashMode 严格遵守词边界与大�
   assert.equal(hasLeadingComposableMode('/goal /boost 排查 bug', '/boost'), true);
   assert.equal(hasLeadingComposableMode('/swarm /goal: 跨模块重构', '/goal'), true);
   assert.equal(hasLeadingComposableMode('/goal 修复 /boost 路由问题', '/boost'), false);
+  assert.equal(hasAnyLeadingComposableMode('/goal /boost 排查 bug'), true);
+  assert.equal(hasAnyLeadingComposableMode('/effort high'), false);
+  assert.equal(hasAnyLeadingComposableMode('请使用 /goal'), false);
 
   assert.equal(resolveActiveSlashMode('/goalx 测试'), null);
   assert.equal(resolveActiveSlashMode('/planner 方案'), null);

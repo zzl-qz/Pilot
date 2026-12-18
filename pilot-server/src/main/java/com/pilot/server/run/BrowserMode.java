@@ -32,11 +32,11 @@ public record BrowserMode(boolean active, String prompt, boolean preferEgo) {
         if (EGO_SKILL.equalsIgnoreCase(requestedSkill == null ? "" : requestedSkill.strip())) {
             return new BrowserMode(true, input == null ? "" : input.strip(), true);
         }
-        String egoPrompt = SlashPrefix.rest(input, EGO_PREFIX, false);
+        String egoPrompt = SlashPrefix.composableRest(input, EGO_PREFIX);
         if (egoPrompt != null) {
             return new BrowserMode(true, egoPrompt, true);
         }
-        String prompt = SlashPrefix.rest(input, PREFIX, false);
+        String prompt = SlashPrefix.composableRest(input, PREFIX);
         return prompt == null ? new BrowserMode(false, "", false) : new BrowserMode(true, prompt, false);
     }
 }

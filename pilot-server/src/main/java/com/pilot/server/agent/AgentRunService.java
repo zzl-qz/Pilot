@@ -78,6 +78,7 @@ import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.run.ExecutionMode;
 import com.pilot.server.run.ExecutionPhase;
+import com.pilot.server.run.GoalMode;
 import com.pilot.server.run.PlanSlashMode;
 import com.pilot.server.run.ReviewMode;
 import com.pilot.server.run.RunRegistry;
@@ -2092,7 +2093,7 @@ public class AgentRunService implements RunStarter {
                     || RunFailureCode.MODEL_NETWORK.is(failed.code())) {
                     handle.transientModelError = true;
                 }
-                taskControls.status(sessionId, failureTaskStatus(failed.code()));
+                taskControls.status(sessionId, failureTaskStatus(sessionId, failed.code()));
                 taskControls.settleDirectRun(sessionId, RunOutcome.fromCode(failed.code()), failed.message());
             } else if (event instanceof RunEnded ended) {
                 // 部分交付/阻塞/等用户：任务状态由 outcome 派生，不再走 FAILED。
@@ -2227,14 +2228,26 @@ public class AgentRunService implements RunStarter {
         extensions.cancelQuestion(callId);
     }
 
-    private String failureTaskStatus(String code) {
-        if (RunFailureCode.MAX_STEPS.is(code) && properties.goalModeEnabledValue()) {
+    private String failureTaskStatus(String sessionId, String code) {
+        if (RunFailureCode.MAX_STEPS.is(code) && isGoalBudgetManaged(sessionId)) {
             return TaskControlStatus.BUDGET_LIMITED.name();
         }
         if (RunFailureCode.TASK_INCOMPLETE.is(code)) {
             return TaskControlStatus.AWAITING_REVIEW.name();
         }
         return preservedAsTaskStatus(code) ? code : TaskControlStatus.INTERRUPTED.name();
+    }
+
+    private boolean isGoalBudgetManaged(String sessionId) {
+        if (properties.goalModeEnabledValue()) {
+            return true;
+        }
+        TaskControlService.TaskContract task = taskControls.load(sessionId);
+        if (task == null) {
+            return false;
+        }
+        return task.automation() != null || GoalMode.parse(task.originalGoal()).active()
+            || (task.execution() != null && ExecutionMode.GOAL.is(task.execution().mode()));
     }
 
     private static boolean preservedAsTaskStatus(String code) {

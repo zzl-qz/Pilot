@@ -1216,6 +1216,23 @@ class AgentRunPreparationTest {
             assertTrue(goalTurn.inheritedDeferredTools().contains(ToolNames.PROMOTE_GOAL));
             assertTrue(goalTurn.inheritedDeferredTools().contains(ToolNames.WAIT_AGENTS));
             assertTrue(goalTurn.inheritedDeferredTools().contains(ToolNames.MERGE_AGENT_WORKTREE));
+
+            // 4. /goal /browser 组合与续跑（含空串 input 兜底）均保持 browserMode 与系统提示词字节稳定
+            var goalBrowserTurn = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_gb1",
+                "/goal /browser 验收控制台页面", null, false, List.of(), false, null, false, Set.of(), List.of()),
+                (items, explanation) -> {
+                }, ignored -> {
+                });
+            assertTrue(goalBrowserTurn.goalMode().active());
+            assertTrue(goalBrowserTurn.browserMode());
+            var goalBrowserCont =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_gb2", "   ", null, true,
+                    List.of(), false, "/goal /browser 验收控制台页面", false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    });
+            assertTrue(goalBrowserCont.goalMode().active());
+            assertTrue(goalBrowserCont.browserMode());
+            assertEquals(goalBrowserTurn.systemPrompt(), goalBrowserCont.systemPrompt());
         } finally {
             commandTasks.close();
         }

@@ -108,5 +108,17 @@ class GoalModeTest {
         String midSentence = "/goal 修复 /boost 路由解析问题";
         assertTrue(GoalMode.parse(midSentence).active());
         assertFalse(BoostMode.parse(midSentence).active(), "正文中间出现的 /boost 不应误触发 BoostMode");
+
+        String browserGoal = "/goal /browser 验证登录页";
+        assertTrue(GoalMode.parse(browserGoal).active());
+        assertTrue(BrowserMode.parse(browserGoal).active());
+        assertFalse(BrowserMode.parse(browserGoal).preferEgo());
+        assertEquals("验证登录页", BrowserMode.parse(browserGoal).prompt());
+
+        String egoBoost = "/boost /ego-browser: 排查回调报错";
+        assertTrue(BoostMode.parse(egoBoost).active());
+        assertTrue(BrowserMode.parse(egoBoost).active());
+        assertTrue(BrowserMode.parse(egoBoost).preferEgo());
+        assertEquals("排查回调报错", BrowserMode.parse(egoBoost).prompt());
     }
 }

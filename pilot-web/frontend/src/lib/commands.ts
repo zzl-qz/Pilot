@@ -282,6 +282,12 @@ export function hasLeadingComposableMode(text: unknown, targetMode: string): boo
   return false;
 }
 
+/** 是否以任意可组合执行模式前缀开头（如 `/goal`、`/boost`、`/swarm`、`/teamwork`、`/browser`、`/ego-browser`）。 */
+export function hasAnyLeadingComposableMode(text: unknown): boolean {
+  const parsed = parseSlashCommand(text);
+  return Boolean(parsed && COMPOSABLE_SLASH_MODES.has(parsed.command));
+}
+
 /** 识别草稿首词是否命中显式斜杠模式（词边界、忽略大小写）。 */
 export function resolveActiveSlashMode(text: unknown): ActiveSlashMode | null {
   const parsed = parseSlashCommand(text);

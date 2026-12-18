@@ -9,7 +9,7 @@ import { appendUserRow } from '../thread-reducer.js';
 import { rememberInput } from '../lib/input-history.js';
 import { dropDraft, readDraft } from '../lib/drafts.js';
 import { DEFAULT_SKILL_CONTENT, resolveSkillCommand, toSkillCommands } from '../lib/skills.js';
-import { hasLeadingComposableMode, parseSlashCommand } from '../lib/commands.js';
+import { hasAnyLeadingComposableMode, hasLeadingComposableMode, parseSlashCommand } from '../lib/commands.js';
 import { sameUserInput } from '../thread-utils.js';
 import { DRAFT_STORAGE } from '../lib/drafts.js';
 
@@ -200,6 +200,9 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         payloadContent = text;
       } else {
         payloadContent = messageTask ?? text;
+        if (!options?.mode && hasAnyLeadingComposableMode(payloadContent)) {
+          mode = 'act';
+        }
       }
       const body: InputMessage = { content: payloadContent, attachments: attachments || [], imagePositions: imagePositions || [], mode };
       const uiEffort = messageEffort ?? get().ui.reasoningEffort;

@@ -679,12 +679,13 @@ public final class AgentRunPreparation {
         List<Path> extraRoots = projectFolders(input.sessionId(), resolvedWorkspace, this.worktrees);
         PathValidator workspaceValidator = new PathValidator(resolvedWorkspace, extraRoots);
         String rawInput = input.unattended() ? input.automationGoal() : input.input();
-        String modeSource = rawInput != null ? rawInput : (input.continuation() ? input.automationGoal() : null);
+        String modeSource = (rawInput != null && !rawInput.isBlank()) ? rawInput
+            : (input.continuation() ? input.automationGoal() : null);
         ReviewMode review = ReviewMode.parse(rawInput);
         PlanSlashMode planSlash = PlanSlashMode.parse(rawInput);
         GrillMode grillMode = GrillMode.parse(rawInput, input.requestedSkill());
         BoostMode boostMode = BoostMode.parse(modeSource);
-        BrowserMode browserMode = BrowserMode.parse(rawInput, input.requestedSkill());
+        BrowserMode browserMode = BrowserMode.parse(modeSource, input.requestedSkill());
         TeamworkMode teamworkMode = TeamworkMode.parse(modeSource);
         SwarmMode swarmMode = SwarmMode.parse(modeSource);
         PipelineMode pipelineMode = PipelineMode.parse(rawInput);
