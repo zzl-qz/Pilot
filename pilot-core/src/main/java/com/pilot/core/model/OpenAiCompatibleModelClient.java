@@ -482,17 +482,17 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         Checks.isTrue(!message.isMissingNode(),
             () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody)));
         String rawContent = answerText(message.get("content"));
-        String explicitReasoning = reasoningText(message);
+        String explicitReasoning = InlineThoughtSplitter.normalizeReasoningMarkdown(reasoningText(message));
         String content;
         String reasoning;
-        if (rawContent.contains("<think>")) {
+        if (InlineThoughtSplitter.containsOpeningTag(rawContent)) {
             StringBuilder cleanContent = new StringBuilder();
             StringBuilder extractedReasoning = new StringBuilder(explicitReasoning);
-            ThinkSplit split = new ThinkSplit();
+            InlineThoughtSplitter split = new InlineThoughtSplitter();
             split.accept(rawContent, cleanContent::append, extractedReasoning::append);
             split.finish(cleanContent::append, extractedReasoning::append);
             content = cleanContent.toString();
-            reasoning = extractedReasoning.toString();
+            reasoning = InlineThoughtSplitter.normalizeReasoningMarkdown(extractedReasoning.toString());
         } else {
             content = rawContent;
             reasoning = explicitReasoning;
@@ -825,7 +825,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         private final Consumer<String> reasoningDelta;
         private final StringBuilder content = new StringBuilder();
         private final StringBuilder reasoning = new StringBuilder();
-        private final ThinkSplit thoughts = new ThinkSplit();
+        private final InlineThoughtSplitter thoughts = new InlineThoughtSplitter();
         private final LinkedHashMap<Integer, StreamToolPart> toolParts = new LinkedHashMap<>();
         private int nextToolIndex;
         private ModelUsage reportedUsage;
@@ -852,7 +852,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 finishReason = ModelResponse.FinishReason.fromWire(finish);
             }
             JsonNode delta = choices.get(0).path("delta");
-            String thought = reasoningText(delta);
+            String thought = InlineThoughtSplitter.normalizeReasoningMarkdown(reasoningText(delta));
             if (!thought.isEmpty()) {
                 reasoning.append(thought);
                 ModelHttp.emit(reasoningDelta, thought);
@@ -947,7 +947,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             ModelUsage finalUsage =
                 reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
             return new ModelResponse(content.toString(), calls, finalUsage, finishReason,
-                bindReasoning(reasoning.toString())).requireOutput();
+                bindReasoning(InlineThoughtSplitter.normalizeReasoningMarkdown(reasoning.toString()))).requireOutput();
         }
     }
 
@@ -1051,87 +1051,5 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     /** thinking 模式下历史思考的回传档位，按端点的拒绝反馈逐档升级。 */
     private enum ReasoningReplay {
         NONE, STORED
-    }
-
-    /**
-     * 正文里的 {@code <think>} 块改道到推理通道，避免和回答混在一起。
-     * 标签可能被拆在相邻的流式分片里，所以要留住末尾可能的半截标签。
-     */
-    private static final class ThinkSplit {
-        private static final String OPEN = "<think>";
-        private static final String CLOSE = "</think>";
-        private static final String FENCE = "```";
-        private boolean inside;
-        private boolean inFence;
-        private String held = "";
-
-        private void accept(String chunk, Consumer<String> answer, Consumer<String> reasoning) {
-            held += chunk == null ? "" : chunk;
-            while (!held.isEmpty()) {
-                if (inside) {
-                    int at = held.indexOf(CLOSE);
-                    if (at < 0) {
-                        int keep = unfinished(held, CLOSE);
-                        ModelHttp.emit(reasoning, held.substring(0, held.length() - keep));
-                        held = held.substring(held.length() - keep);
-                        return;
-                    }
-                    ModelHttp.emit(reasoning, held.substring(0, at));
-                    held = held.substring(at + CLOSE.length());
-                    inside = false;
-                    continue;
-                }
-                if (inFence) {
-                    int fenceAt = held.indexOf(FENCE);
-                    if (fenceAt < 0) {
-                        int keep = unfinished(held, FENCE);
-                        ModelHttp.emit(answer, held.substring(0, held.length() - keep));
-                        held = held.substring(held.length() - keep);
-                        return;
-                    }
-                    ModelHttp.emit(answer, held.substring(0, fenceAt + FENCE.length()));
-                    held = held.substring(fenceAt + FENCE.length());
-                    inFence = false;
-                    continue;
-                }
-                int fenceAt = held.indexOf(FENCE);
-                int openAt = held.indexOf(OPEN);
-                if (fenceAt < 0 && openAt < 0) {
-                    int keep = Math.max(unfinished(held, OPEN), unfinished(held, FENCE));
-                    ModelHttp.emit(answer, held.substring(0, held.length() - keep));
-                    held = held.substring(held.length() - keep);
-                    return;
-                }
-                if (fenceAt >= 0 && (openAt < 0 || fenceAt < openAt)) {
-                    ModelHttp.emit(answer, held.substring(0, fenceAt + FENCE.length()));
-                    held = held.substring(fenceAt + FENCE.length());
-                    inFence = true;
-                    continue;
-                }
-                if (openAt > 0 && held.charAt(openAt - 1) == '`') {
-                    ModelHttp.emit(answer, held.substring(0, openAt + OPEN.length()));
-                    held = held.substring(openAt + OPEN.length());
-                    continue;
-                }
-                ModelHttp.emit(answer, held.substring(0, openAt));
-                held = held.substring(openAt + OPEN.length());
-                inside = true;
-            }
-        }
-
-        private void finish(Consumer<String> answer, Consumer<String> reasoning) {
-            ModelHttp.emit(inside ? reasoning : answer, held);
-            held = "";
-        }
-
-        private static int unfinished(String text, String tag) {
-            int max = Math.min(text.length(), tag.length() - 1);
-            for (int length = max; length > 0; length--) {
-                if (tag.startsWith(text.substring(text.length() - length))) {
-                    return length;
-                }
-            }
-            return 0;
-        }
     }
 }

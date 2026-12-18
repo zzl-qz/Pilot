@@ -242,6 +242,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
     /** 整包、伪流及 SSE 都走同一条输出装配路径，顺序取自 output 数组而非事件到达时间。 */
     private final class ResponseOutput {
         private final StringBuilder text = new StringBuilder();
+        private final StringBuilder inlineReasoning = new StringBuilder();
         private final StringBuilder refusal = new StringBuilder();
         private final List<ToolCall> calls = new ArrayList<>();
         private final LinkedHashMap<String, String> citations = new LinkedHashMap<>();
@@ -303,7 +304,14 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             for (JsonNode part : item.path("content")) {
                 String partType = ModelHttp.text(part.get("type"));
                 if ("output_text".equals(partType)) {
-                    text.append(ModelHttp.text(part.get("text")));
+                    String raw = ModelHttp.text(part.get("text"));
+                    if (InlineThoughtSplitter.containsOpeningTag(raw)) {
+                        InlineThoughtSplitter split = new InlineThoughtSplitter();
+                        split.accept(raw, text::append, inlineReasoning::append);
+                        split.finish(text::append, inlineReasoning::append);
+                    } else {
+                        text.append(raw);
+                    }
                     collectCitations(part.path("annotations"), citations);
                 } else if ("refusal".equals(partType)) {
                     refusal.append(ModelHttp.text(part.get("refusal")));
@@ -318,6 +326,17 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         }
 
         ModelResponse result(JsonNode root) {
+            if (!inlineReasoning.isEmpty()
+                && items.stream().noneMatch(item -> "deepseek_reasoning".equals(item.get("type"))
+                    || (item.get("summary") instanceof List<?> parts && !parts.isEmpty()))) {
+                String normalized = InlineThoughtSplitter.normalizeReasoningMarkdown(inlineReasoning.toString());
+                items.addFirst(deepSeek
+                    ? Map.of("type", "deepseek_reasoning", "content",
+                        List.of(Map.of("type", "reasoning_text", "text", normalized)))
+                    : Map.of("type", "reasoning", "summary",
+                        List.of(Map.of("type", "summary_text", "text", normalized))));
+                preserve = true;
+            }
             ModelResponse.FinishReason finish = reason;
             if (text.isEmpty() && !refusal.isEmpty()) {
                 text.append(refusal);
@@ -356,7 +375,8 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         String code = errorNode == null ? "" : ModelHttp.text(errorNode.get("code"));
         String type = errorNode == null ? "" : ModelHttp.text(errorNode.get("type"));
         String message = errorNode == null ? "" : ModelHttp.text(errorNode.get("message"));
-        boolean explicitRetryable = errorNode != null && errorNode.isObject() && errorNode.path("retryable").asBoolean(false);
+        boolean explicitRetryable =
+            errorNode != null && errorNode.isObject() && errorNode.path("retryable").asBoolean(false);
         String rawDetail = (code + " " + type + " " + message).strip();
         if (rawDetail.isBlank()) {
             rawDetail = fallbackRaw == null ? "" : fallbackRaw;
@@ -698,6 +718,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         private final StringBuilder text = new StringBuilder();
         private final StringBuilder summary = new StringBuilder();
         private final StringBuilder refusal = new StringBuilder();
+        private final InlineThoughtSplitter thoughts = new InlineThoughtSplitter();
         private final List<StreamItem> items = new ArrayList<>();
         private final Map<Integer, StreamItem> byIndex = new HashMap<>();
         private final Map<String, StreamItem> byId = new HashMap<>();
@@ -842,8 +863,19 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                     piece = "\n" + piece;
                 }
             }
-            visible.append(piece);
-            ModelHttp.emit(reasoning ? reasoningDelta : textDelta, piece);
+            if (reasoning) {
+                String normalized = InlineThoughtSplitter.normalizeReasoningMarkdown(piece);
+                summary.append(normalized);
+                ModelHttp.emit(reasoningDelta, normalized);
+                return;
+            }
+            thoughts.accept(piece, chunk -> {
+                text.append(chunk);
+                ModelHttp.emit(textDelta, chunk);
+            }, chunk -> {
+                summary.append(chunk);
+                ModelHttp.emit(reasoningDelta, chunk);
+            });
         }
 
         /** 中转可能只给 item_id 或只给 output_index。两者都存在时必须指向同一输出项。 */
@@ -900,6 +932,13 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                     mergeItem(item, index++, true).inSnapshot = true;
                 }
             }
+            thoughts.finish(chunk -> {
+                text.append(chunk);
+                ModelHttp.emit(textDelta, chunk);
+            }, chunk -> {
+                summary.append(chunk);
+                ModelHttp.emit(reasoningDelta, chunk);
+            });
             items.sort(Comparator.comparingInt(item -> item.outputIndex < 0 ? Integer.MAX_VALUE : item.outputIndex));
             ResponseOutput output = new ResponseOutput(reason);
             output.citations.putAll(citations);
