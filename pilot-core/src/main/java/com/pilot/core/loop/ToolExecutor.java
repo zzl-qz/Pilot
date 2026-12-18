@@ -510,6 +510,7 @@ public final class ToolExecutor {
             return result;
         }
         if (succeeded(result)) {
+            editFailureStreaks.remove(name);
             for (String changed : changedPaths) {
                 editFailureStreaks.remove(changed);
             }
@@ -517,6 +518,10 @@ public final class ToolExecutor {
             if (path != null && !path.isEmpty()) {
                 editFailureStreaks.remove(path);
             }
+            return result;
+        }
+        // 参数缺失属于调用格式问题，不计入内容失配连击，避免误导模型去重复 read_file。
+        if (result != null && result.startsWith("ERROR: 缺少参数")) {
             return result;
         }
         String key = editTargetKey(call);

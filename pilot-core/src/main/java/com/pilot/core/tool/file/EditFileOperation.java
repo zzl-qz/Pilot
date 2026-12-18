@@ -85,7 +85,7 @@ abstract class EditFileOperation extends PromptedTool {
         }
         String rawPath = ToolSupport.stringArg(args, "path");
         if (rawPath == null) {
-            return ToolResult.text("ERROR: 缺少参数 path");
+            return ToolResult.text("ERROR: 缺少参数 path（单文件编辑需提供顶层 path，跨文件批量编辑请使用 files 数组）");
         }
         List<ExactEditBatch.Edit> edits;
         try {

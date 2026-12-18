@@ -24,8 +24,10 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.testing.FakeTool;
+import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.tool.runtime.ToolCallJournal;
@@ -205,6 +207,41 @@ class ToolOutputPresenterTest {
         assertFalse(middle.result().startsWith("文件未变化"), "读取中段行绝不能被已交付去重缓存误拦: " + middle.result());
         assertTrue(middle.result().contains("490 |     public void handler490()"), middle.result());
         assertTrue(middle.result().contains("610 |     public void handler610()"), middle.result());
+    }
+
+    @Test
+    void editFileMissingPathGivesActionableErrorWithoutMisleadingReadHint(@TempDir Path tempDir) throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("ws"));
+        Files.writeString(workspace.resolve("Demo.java"), "class Demo {}\n");
+
+        ReadTracker tracker = new ReadTracker();
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new EditFileTool(new PathValidator(workspace), SnapshotSink.none(), tracker));
+        ToolExecutor executor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, args, structured) -> CompletableFuture.completedFuture(true));
+
+        Map<String, Object> missingPathArgs =
+            Map.of("edits", List.of(Map.of("old_string", "Demo", "new_string", "Demo2")));
+        ToolExecutor.Outcome first = executor.execute(new ToolCall("e1", ToolNames.EDIT_FILE, missingPathArgs), e -> {
+        });
+        ToolExecutor.Outcome second = executor.execute(new ToolCall("e2", ToolNames.EDIT_FILE, missingPathArgs), e -> {
+        });
+
+        assertTrue(first.result().contains("缺少参数 path"), first.result());
+        assertTrue(first.result().contains("files"), first.result());
+        assertFalse(second.result().contains("不要继续猜原文"), "缺少 path 参数属于格式错误，不应追加误导性的重读文件自纠偏提示: " + second.result());
+
+        // 真正的内容失配连错 2 次仍应触发自纠偏提示
+        Path demoFile = workspace.resolve("Demo.java");
+        tracker.observedRead(demoFile, tracker.observationStamp(demoFile), 1, 1, 1);
+        Map<String, Object> mismatchArgs =
+            Map.of("path", "Demo.java", "old_string", "NotPresent", "new_string", "Other");
+        ToolExecutor.Outcome m1 = executor.execute(new ToolCall("e3", ToolNames.EDIT_FILE, mismatchArgs), e -> {
+        });
+        ToolExecutor.Outcome m2 = executor.execute(new ToolCall("e4", ToolNames.EDIT_FILE, mismatchArgs), e -> {
+        });
+        assertFalse(m1.result().contains("自纠偏提示"), m1.result());
+        assertTrue(m2.result().contains("自纠偏提示"), m2.result());
     }
 
     private static ToolCallJournal inMemoryJournal(Map<String, String> observations) {
