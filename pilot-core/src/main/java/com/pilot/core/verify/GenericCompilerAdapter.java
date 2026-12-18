@@ -37,6 +37,7 @@ public final class GenericCompilerAdapter implements VerifyAdapter {
         collectMatches(COLON_ERROR_PATTERN, output, diagnostics);
         collectMatches(MAVEN_JAVAC_ERROR_PATTERN, output, diagnostics);
         collectMatches(TSC_ERROR_PATTERN, output, diagnostics);
+        RustDiagnostics.collectCompilerErrors(output, diagnostics);
         boolean isPassed = exitCode == 0 && diagnostics.isEmpty();
         if (!isPassed && diagnostics.isEmpty()) {
             diagnostics.add(new TestFailureDetail("compiler", "", "", 0, "Command exited with code " + exitCode));

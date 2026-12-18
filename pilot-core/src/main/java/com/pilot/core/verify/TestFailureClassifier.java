@@ -23,9 +23,9 @@ public final class TestFailureClassifier {
         List.of("expected: <false> but was: <true>", "expected: <503> but was: <200>", "expected: <502> but was: <200>",
             "expected status 503", "expected status 502", "expected connection refused", "unexpectedly reachable",
             "already listening", "service already running", "already running on port", "expected unavailable");
-    private static final List<String> COMPILE_MARKERS =
-        List.of("compilation error", "cannot find symbol", "error ts", "syntaxerror:", "typeerror: failed to parse",
-            "failed to compile", "cannot resolve symbol", "incompatible types");
+    private static final List<String> COMPILE_MARKERS = List.of("compilation error", "cannot find symbol", "error ts",
+        "syntaxerror:", "typeerror: failed to parse", "failed to compile", "cannot resolve symbol",
+        "incompatible types", "error[e0", "could not compile `", "aborting due to");
     private static final List<String> ENV_DEP_MARKERS = List.of("could not resolve dependencies",
         "could not transfer artifact", "command not found", "enoent: missing binary", "no module named",
         "cannot find module", "permission denied", "operation not permitted", "cannot connect to the docker",

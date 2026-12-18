@@ -23,6 +23,7 @@ public final class VerificationFailureExtractor {
     private static final int MAX_ITEMS = 6;
     private static final int SIGNATURE_MSG_MAX_CHARS = 120;
     private static final double SLOW_TEST_WARN_SECONDS = 15.0;
+    private static final String COMMAND_FAILURE_HEADER = "error: 命令未成功完成";
     private static final Pattern EXIT_CODE_PATTERN = Pattern.compile("exit\\s+(-?\\d+)");
     private static final Pattern PYTEST_FAILED_PATTERN =
         Pattern.compile("(?m)^FAILED[ \\t]+([^\\s:]++(?:::\\S++)?)(?:[ \\t]+-[ \\t]+(.+))?$");
@@ -112,6 +113,7 @@ public final class VerificationFailureExtractor {
 
         collectRegexFailures(PYTEST_FAILED_PATTERN, text, "pytest", collected);
         collectRegexFailures(GO_FAIL_PATTERN, text, "go-test", collected);
+        RustDiagnostics.collectTestPanics(text, collected, MAX_ITEMS * 2);
         collectSurefireConsoleFailures(checkSummary, text, collected);
 
         if (collected.isEmpty() && workspace != null && shouldInspectMavenSurefire(checkSummary, text)
@@ -159,7 +161,8 @@ public final class VerificationFailureExtractor {
         }
     }
 
-    private static void collectSurefireConsoleFailures(String checkSummary, String text, List<TestFailureDetail> target) {
+    private static void collectSurefireConsoleFailures(String checkSummary, String text,
+        List<TestFailureDetail> target) {
         String suite = detectToolSuite(checkSummary, text);
         if (!"maven".equals(suite)) {
             collectTaggedErrorLines(text, suite, target);
@@ -354,6 +357,10 @@ public final class VerificationFailureExtractor {
         for (String line : text.lines().toList()) {
             String trimmed = line.strip();
             String lower = trimmed.toLowerCase(Locale.ROOT);
+            // run_command 的统一失败抬头对所有失败都相同，拿它兜底会让不同错误共享同一签名
+            if (lower.startsWith(COMMAND_FAILURE_HEADER)) {
+                continue;
+            }
             if (!trimmed.isEmpty() && (lower.contains("error") || lower.contains("exception")
                 || lower.contains("failed") || lower.contains("assertion"))) {
                 return trimmed.length() > 220 ? trimmed.substring(0, 220) + "…" : trimmed;
