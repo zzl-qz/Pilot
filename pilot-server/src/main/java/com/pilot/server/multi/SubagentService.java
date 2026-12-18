@@ -902,8 +902,10 @@ public class SubagentService {
         }
         String header = pendingCount == 0 ? "已回收 " + targetIds.size() + " 个子代理结果：\n\n"
             : "子代理等待返回（仍有 " + pendingCount + " 个在运行）：\n\n";
-        // 多子代理并发回收时，全文可能被首尾截断；把各子代理的状态与 preview_revision 置顶，避免中段 Diff 省略导致合入校验丢失 revision。
-        String summaryBlock = targetIds.size() > 1 && !indexSummary.isEmpty() ? "子代理总览：\n" + indexSummary + "\n" : "";
+        // 回收含 worktree 预览或并发多子代理时，将状态与 preview_revision 置顶，避免长 Diff 首尾截断导致合入校验丢失 revision。
+        boolean showIndex =
+            !indexSummary.isEmpty() && (targetIds.size() > 1 || indexSummary.indexOf("preview_revision=") >= 0);
+        String summaryBlock = showIndex ? "子代理总览：\n" + indexSummary + "\n" : "";
         String boardSummary = swarmBoard == null ? ""
             : swarmBoard.summaryLine(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()));
         String footer = boardSummary.isEmpty() ? "" : "\n\n" + boardSummary;
@@ -979,6 +981,9 @@ public class SubagentService {
                 record.summary().isBlank() ? "子代理已手动中止。" : record.summary(), record.changedFiles(), record.checks(),
                 record.workspace(), record.worktreePath(), record.worktreeBranch());
             store.save(stopped);
+            if (swarmBoard != null) {
+                swarmBoard.releaseOwnedTasks(parentSessionId, agentId, "子代理 " + agentId + " 已手动关闭，任务已自动释放回 open");
+            }
         }
         String prefix = wasRunning ? "已中止运行中的子代理 " + agentId : "已关闭子代理 " + agentId;
         return ToolResult.text(worktreeNote.isEmpty() ? prefix + "。" : prefix + "。" + worktreeNote);
@@ -1630,7 +1635,8 @@ public class SubagentService {
         if (plan.sharedWriterAcquired()) {
             releaseSharedWriter(rootSessionId, plan.agentId());
         }
-        if (swarmBoard != null && ("failed".equals(state.finalStatus) || "stopped".equals(state.finalStatus))) {
+        if (swarmBoard != null && ("failed".equals(state.finalStatus) || "stopped".equals(state.finalStatus)
+            || "partial".equals(state.finalStatus))) {
             swarmBoard.releaseOwnedTasks(rootSessionId, plan.agentId(), "子代理 " + plan.agentId() + " 已以 "
                 + state.finalStatus + " 退出（" + state.finalStopReason + "），任务已自动释放回 open");
         }

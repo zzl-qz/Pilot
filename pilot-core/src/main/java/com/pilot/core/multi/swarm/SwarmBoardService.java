@@ -183,7 +183,7 @@ public final class SwarmBoardService {
             if (STATUS_DONE.equals(existing.status())) {
                 return new ClaimOutcome(false, existing, "子任务 " + taskId + " 已由 " + existing.owner() + " 完成");
             }
-            if (STATUS_CLAIMED.equals(existing.status()) && !worker.equals(existing.owner())) {
+            if (STATUS_CLAIMED.equals(existing.status()) && !worker.equalsIgnoreCase(existing.owner())) {
                 return new ClaimOutcome(false, existing, "子任务 " + taskId + " 已被 " + existing.owner() + " 认领");
             }
             SwarmTask claimed = new SwarmTask(existing.id(), existing.title(), worker, STATUS_CLAIMED,
