@@ -16,24 +16,24 @@ public final class CoreToolExposure {
     public static final String EDIT_MODE_PROPERTY = "pilot.agent.edit-tool-mode";
     public static final String EDIT_MODE_ENV = "PILOT_AGENT_EDIT_TOOL_MODE";
 
-    /** 互斥的规范编辑工具组：默认/通用模型暴露 edit_file + create_file，补丁优先模型族可切至 apply_patch。 */
+    /** 互斥的规范编辑工具组：默认/通用模型暴露 edit_file + create_file + write_file，补丁优先模型族可切至 apply_patch。 */
     public enum EditMode {
         EDIT_AND_CREATE, PATCH_ONLY
     }
 
-    /** 跨模型恒定暴露的非编辑核心原语（manage_service、spawn_agent 及高频只读 git 工具始终首轮可见、绝不延迟）。 */
-    public static final Set<String> CORE_NON_EDIT_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.GLOB_FILES,
-        ToolNames.SEARCH_TEXT, ToolNames.RUN_COMMAND, ToolNames.MANAGE_SERVICE, ToolNames.COMMAND_STATUS,
-        ToolNames.ASK_USER, ToolNames.UPDATE_PLAN, "enable_tools", ToolNames.USE_SKILL, ToolNames.SPAWN_AGENT,
-        "git_status", "git_diff");
+    /** 跨模型恒定暴露的日常高频非编辑核心原语（manage_service、spawn_agent 及高频只读 git/文件工具始终首轮可见、绝不延迟）。 */
+    public static final Set<String> CORE_NON_EDIT_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
+        ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT, ToolNames.DELETE_FILE, ToolNames.MOVE_FILE,
+        ToolNames.RUN_COMMAND, ToolNames.MANAGE_SERVICE, ToolNames.COMMAND_STATUS, ToolNames.COMMAND_LOGS,
+        ToolNames.STOP_COMMAND, "code_diagnostics", "git_status", "git_diff", ToolNames.ASK_USER,
+        ToolNames.UPDATE_PLAN, "enable_tools", ToolNames.USE_SKILL, ToolNames.SPAWN_AGENT);
 
     private static final Set<String> ALL_EDIT_TOOLS = Set.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE,
         ToolNames.WRITE_FILE, ToolNames.APPLY_PATCH, ToolNames.ANCHORED_EDIT);
 
-    private static final Set<String> BASE_SESSION_DEFERRED = Set.of(ToolNames.DELETE_FILE, ToolNames.MOVE_FILE,
-        ToolNames.LIST_DIR, "code_diagnostics", "code_symbol", ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
-        "git_log", ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH, ToolNames.WEB_SEARCH,
-        ToolNames.WEB_FETCH);
+    private static final Set<String> BASE_SESSION_DEFERRED = Set.of("code_symbol", ToolNames.READ_SYMBOL,
+        ToolNames.IMPACT_RADIUS, "git_log", ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH,
+        ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
 
     private static final Set<String> DEFAULT_SESSION_DEFERRED = buildSessionDeferred(EditMode.EDIT_AND_CREATE);
     private static final Set<String> PATCH_ONLY_SESSION_DEFERRED = buildSessionDeferred(EditMode.PATCH_ONLY);
@@ -67,7 +67,7 @@ public final class CoreToolExposure {
     /** 返回指定编辑模式下允许首轮直接暴露的互斥编辑工具名集合。 */
     public static Set<String> canonicalEditTools(EditMode mode) {
         return mode == EditMode.PATCH_ONLY ? Set.of(ToolNames.APPLY_PATCH)
-            : Set.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE);
+            : Set.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.WRITE_FILE);
     }
 
     /** 判断工具名在指定编辑模式下是否应作为主会话首轮延迟工具登记。 */

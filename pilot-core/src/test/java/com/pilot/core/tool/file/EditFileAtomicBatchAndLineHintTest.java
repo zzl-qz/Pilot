@@ -297,11 +297,15 @@ class EditFileAtomicBatchAndLineHintTest {
             List.of(Map.of("path", "Two.java", "old_string", "int v = 20;", "new_string", "int v = 21;"))));
         assertTrue(withBlank.text().contains("已原子提交 1 个文件"), withBlank.text());
 
+        ToolResult withEmptyAndWinDot = tool.executeResult(Map.of("path", ".\\", "files",
+            List.of(Map.of("path", "Two.java", "old_string", "int v = 21;", "new_string", "int v = 22;"))));
+        assertTrue(withEmptyAndWinDot.text().contains("已原子提交 1 个文件"), withEmptyAndWinDot.text());
+
         ToolResult withRealPath = tool.executeResult(Map.of("path", "One.java", "files",
-            List.of(Map.of("path", "Two.java", "old_string", "int v = 21;", "new_string", "int v = 99;"))));
+            List.of(Map.of("path", "Two.java", "old_string", "int v = 22;", "new_string", "int v = 99;"))));
         assertTrue(withRealPath.text().contains("ERROR: files 与 path 不能同时提供"), withRealPath.text());
         assertTrue(withRealPath.text().contains("最小纠正示例"), withRealPath.text());
-        assertTrue(Files.readString(workspace.resolve("Two.java")).contains("int v = 21;"));
+        assertTrue(Files.readString(workspace.resolve("Two.java")).contains("int v = 22;"));
 
         ToolResult withMatchingSolePath = tool.executeResult(Map.of("path", "./One.java", "files",
             List.of(Map.of("path", "One.java", "old_string", "int v = 11;", "new_string", "int v = 12;"))));

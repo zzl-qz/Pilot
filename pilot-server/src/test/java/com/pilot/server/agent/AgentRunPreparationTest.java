@@ -369,7 +369,8 @@ class AgentRunPreparationTest {
     }
 
     @Test
-    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceToLeanOrthogonalPrimitives() {
+    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceToLeanOrthogonalPrimitives() throws IOException {
+        Files.createDirectory(workspace.resolve(".git"));
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("lean-tools", workspace.toString()).id();
@@ -394,16 +395,17 @@ class AgentRunPreparationTest {
                 }, ignored -> {
                 });
             List<String> coreNames = prepared.tools().definitions().stream().map(d -> d.name()).toList();
-            assertTrue(coreNames.size() >= 8 && coreNames.size() <= 11,
-                "首轮精简核心工具应收敛到 8–11 个正交原语，实际 " + coreNames.size() + " 个：" + coreNames);
-            for (String coreTool : List.of("read_file", "glob_files", "search_text", "edit_file", "create_file",
-                "run_command", "manage_service", "command_status", "update_plan", "enable_tools")) {
-                assertTrue(coreNames.contains(coreTool), "核心原语首轮必须直接暴露：" + coreTool);
+            for (String coreTool : List.of("read_file", "list_dir", "glob_files", "search_text", "edit_file",
+                "create_file", "write_file", "delete_file", "move_file", "run_command", "manage_service",
+                "command_status", "command_logs", "stop_command", "git_status", "git_diff", "update_plan",
+                "enable_tools")) {
+                assertTrue(coreNames.contains(coreTool), "日常高频核心工具首轮必须直接暴露：" + coreTool);
             }
+            assertFalse(prepared.tools().isDeferred("code_diagnostics"), "code_diagnostics 首轮不应延迟加载");
             // 低频/重叠延迟工具依然完整注册在 ToolRegistry 中，可随时通过 enable_tools 或直调激活
-            for (String deferred : List.of("apply_patch", "write_file", "delete_file", "move_file", "list_dir",
-                "command_logs", "stop_command", "command_tasks", "command_input", "git_branch", "git_commit",
-                "git_stash", "anchored_edit", "web_fetch", "read_task_history", "workspace_overview", "process_list")) {
+            for (String deferred : List.of("apply_patch", "anchored_edit", "command_tasks", "command_input",
+                "code_symbol", "read_symbol", "impact_radius", "git_log", "git_branch", "git_commit", "git_stash",
+                "web_search", "web_fetch", "read_task_history", "workspace_overview", "process_list")) {
                 assertTrue(prepared.tools().find(deferred).isPresent(), "延迟工具必须保持已注册：" + deferred);
                 assertFalse(coreNames.contains(deferred), "延迟工具首轮不应暴露：" + deferred);
             }
@@ -1195,7 +1197,7 @@ class AgentRunPreparationTest {
             assertTrue(swarmContinue.swarmMode(), "/swarm 续跑必须继续保持 swarmMode");
             assertEquals(swarmTurn1.systemPrompt(), swarmContinue.systemPrompt());
 
-            // 2. /boost 激活 boost/protocol.md、包含 record_hypothesis 与 command_logs，且不污染 swarm_board
+            // 2. /boost 激活 boost/protocol.md、包含 record_hypothesis，command_logs 已常驻核心且不污染 swarm_board
             var boostTurn =
                 preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_b1", "/boost: 排查流式请求体丢失",
                     null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
@@ -1205,7 +1207,8 @@ class AgentRunPreparationTest {
             assertFalse(boostTurn.swarmMode());
             assertTrue(boostTurn.systemPrompt().contains("/boost` 深度多假设排障与对抗复核协议"));
             assertTrue(boostTurn.availableTools().contains(ToolNames.RECORD_HYPOTHESIS));
-            assertTrue(boostTurn.inheritedDeferredTools().contains(ToolNames.COMMAND_LOGS));
+            assertTrue(boostTurn.tools().names().contains(ToolNames.COMMAND_LOGS));
+            assertFalse(boostTurn.tools().isDeferred(ToolNames.COMMAND_LOGS));
             assertFalse(boostTurn.inheritedDeferredTools().contains(ToolNames.SWARM_BOARD),
                 "/boost 不应默认把 swarm_board 混入工具表");
 

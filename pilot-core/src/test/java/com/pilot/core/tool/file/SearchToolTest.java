@@ -263,4 +263,53 @@ class SearchToolTest {
             assertTrue(result.contains("files_only=true"), result);
         }
     }
+
+    @Test
+    void includeIgnoredSearchesBuildDirsAndGitignoredFilesWhileStillBlockingGitAndSecrets() throws IOException {
+        Files.createDirectories(workspace.resolve("dist"));
+        Files.writeString(workspace.resolve("dist/types.d.ts"), "export interface IgnoredMarker { id: string; }\n");
+        Files.createDirectories(workspace.resolve("generated"));
+        Files.writeString(workspace.resolve("generated/schema.ts"), "export const IgnoredMarker = 1;\n");
+        Files.createDirectories(workspace.resolve(".git"));
+        Files.writeString(workspace.resolve(".git/config"), "# IgnoredMarker inside git internals\n");
+        Files.writeString(workspace.resolve(".gitignore"), "generated/\ndist/\n");
+        Files.writeString(workspace.resolve(".env"), "SECRET=IgnoredMarker-secret\n");
+        Files.createDirectories(workspace.resolve("vault"));
+        Files.writeString(workspace.resolve("vault/hidden.txt"), "IgnoredMarker-pilotignore\n");
+        Files.writeString(workspace.resolve(".pilotignore"), "vault/\n");
+
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            // 默认 include_ignored=false：跳过 dist/target/.gitignore
+            String defaultSearch = candidate.execute(Map.of("pattern", "IgnoredMarker"));
+            assertTrue(defaultSearch.startsWith("未找到匹配项"), defaultSearch);
+
+            // 开启 include_ignored=true：命中 dist 与 .gitignore 目录，但绝不泄露 .git、.env 或 .pilotignore
+            String included = candidate.execute(Map.of("pattern", "IgnoredMarker", "include_ignored", true));
+            assertTrue(included.contains("dist/types.d.ts:1:"), included);
+            assertTrue(included.contains("generated/schema.ts:1:"), included);
+            assertFalse(included.contains(".git"), "include_ignored=true 仍必须跳过 .git 内部文件: " + included);
+            assertFalse(included.contains(".env"), "include_ignored=true 仍必须执行 SensitiveFileGuard: " + included);
+            assertFalse(included.contains("vault/"), "include_ignored=true 仍必须遵守 .pilotignore: " + included);
+
+            // files_only=true + include_ignored=true 同样生效并保持安全边界
+            String filesOnly =
+                candidate.execute(Map.of("pattern", "IgnoredMarker", "files_only", true, "include_ignored", true));
+            assertTrue(filesOnly.contains("dist/types.d.ts (1 处匹配)"), filesOnly);
+            assertTrue(filesOnly.contains("generated/schema.ts (1 处匹配)"), filesOnly);
+            assertFalse(filesOnly.contains(".git") || filesOnly.contains(".env") || filesOnly.contains("vault/"),
+                filesOnly);
+
+            // 显式传 path=".git" 或 ".git/config" 同样不得泄露 .git 内部内容
+            String directGit =
+                candidate.execute(Map.of("pattern", "IgnoredMarker", "path", ".git", "include_ignored", true));
+            assertTrue(directGit.startsWith("未找到匹配项"), directGit);
+            String directGitFile =
+                candidate.execute(Map.of("pattern", "IgnoredMarker", "path", ".git/config", "include_ignored", true));
+            assertTrue(directGitFile.startsWith("未找到匹配项"), directGitFile);
+        }
+
+        // 非法布尔值返回清晰错误
+        assertTrue(tool.execute(Map.of("pattern", "alpha", "include_ignored", "yes")).startsWith("ERROR:"));
+    }
 }

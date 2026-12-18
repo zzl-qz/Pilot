@@ -49,9 +49,16 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         @Param(desc = "文件 glob，例如 *.java", required = false) String glob,
         @Param(desc = "为 true 时仅返回命中文件路径与匹配次数，适合宽搜摸清分布；会忽略 context_lines", required = false) Boolean files_only,
         @Param(desc = "每处命中前后附带的上文行数（0–5），常用于直接看清调用片段、省去二次 read_file", required = false, min = 0) Integer context_lines,
-        @Param(desc = "为 true 时按纯字面量精确搜索（自动转义正则元字符），适合搜含括号/花括号的代码片段", required = false) Boolean fixed_strings) {
+        @Param(desc = "为 true 时按纯字面量精确搜索（自动转义正则元字符），适合搜含括号/花括号的代码片段", required = false) Boolean fixed_strings,
+        @Param(desc = "为 true 时包含 .gitignore 忽略项及 dist/target/build/node_modules 等构建依赖目录（仍始终跳过 .git 并执行敏感文件守卫），默认 false",
+            required = false) Boolean include_ignored) {
         public Args(String pattern, String path, String glob, Boolean filesOnly, Integer contextLines) {
-            this(pattern, path, glob, filesOnly, contextLines, null);
+            this(pattern, path, glob, filesOnly, contextLines, null, null);
+        }
+
+        public Args(String pattern, String path, String glob, Boolean filesOnly, Integer contextLines,
+            Boolean fixedStrings) {
+            this(pattern, path, glob, filesOnly, contextLines, fixedStrings, null);
         }
     }
 
@@ -70,6 +77,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     /** 没有 rg 时最多看这么多个文件。依赖目录不进入，避免把 node_modules 整棵读一遍。 */
     private static final int FALLBACK_MAX_FILES = 4_000;
     private static final Pattern RG_LINE_MARKER = Pattern.compile("([:-])(\\d+)\\1");
+    /** 即使显式开启 include_ignored 也必须始终跳过的版本库内部目录，避免泄露 .git 对象与配置。 */
+    public static final Set<String> ALWAYS_SKIPPED_DIRECTORIES = Set.of(".git");
     public static final Set<String> SKIPPED_DIRECTORIES =
         Set.of(".git", ".idea", ".gradle", ".pilot", ".next", ".nuxt", ".turbo", ".cache", ".venv", "venv", "coverage",
             "__pycache__", "target", "build", "node_modules", "out", "dist");
@@ -132,6 +141,9 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         }
 
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        if (isInsideGitDir(paths.root(), base)) {
+            return "未找到匹配项: " + patternText;
+        }
         if (Files.isRegularFile(base)) {
             if (sensitiveGuard.checkFile(rawPath, base).blocked()) {
                 return "未找到匹配项: " + patternText;
@@ -142,9 +154,29 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         }
 
         String glob = args == null ? null : args.glob();
-        String result = filesOnly ? executeFilesOnly(base, effectiveRegex, patternText, pattern, glob, sensitiveGuard)
-            : executeContent(base, effectiveRegex, patternText, pattern, glob, contextLines, sensitiveGuard);
+        boolean includeIgnored = args != null && Boolean.TRUE.equals(args.include_ignored());
+        String result =
+            filesOnly ? executeFilesOnly(base, effectiveRegex, patternText, pattern, glob, includeIgnored, sensitiveGuard)
+                : executeContent(base, effectiveRegex, patternText, pattern, glob, contextLines, includeIgnored,
+                    sensitiveGuard);
         return literalFallback ? "(注：查询含非法正则语法，已自动按字面量搜索)\n" + result : result;
+    }
+
+    /** 检查目标路径是否位于 .git 等强制跳过目录内部（无论是否开启 include_ignored 均禁止进入）。 */
+    static boolean isInsideGitDir(Path root, Path target) {
+        if (target == null) {
+            return false;
+        }
+        Path normalizedTarget = target.toAbsolutePath().normalize();
+        Path normalizedRoot = root == null ? null : root.toAbsolutePath().normalize();
+        Path relative = normalizedRoot != null && normalizedTarget.startsWith(normalizedRoot)
+            ? normalizedRoot.relativize(normalizedTarget) : normalizedTarget;
+        for (Path segment : relative) {
+            if (ALWAYS_SKIPPED_DIRECTORIES.contains(segment.toString())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 将任意字符串转义为同时兼容 Java Pattern、ripgrep 与 Rust regex 的精确字面量正则。 */
@@ -161,17 +193,17 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     }
 
     private String executeFilesOnly(Path base, String regex, String displayPattern, Pattern pattern, String glob,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        boolean includeIgnored, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Optional<Map<String, Integer>> nativeCounts =
-            allowRipgrep ? runNativeCounts(base, regex, glob, sensitiveGuard) : Optional.empty();
+            allowRipgrep && !includeIgnored ? runNativeCounts(base, regex, glob, sensitiveGuard) : Optional.empty();
         Optional<Map<String, Integer>> ripgrep = nativeCounts.isPresent() ? nativeCounts
-            : (allowRipgrep ? runRipgrepCounts(base, regex, glob, sensitiveGuard) : Optional.empty());
+            : (allowRipgrep ? runRipgrepCounts(base, regex, glob, includeIgnored, sensitiveGuard) : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         Map<String, Integer> counts;
         if (ripgrep.isPresent()) {
             counts = ripgrep.get();
         } else {
-            FallbackCountsResult fallback = fallbackCounts(base, pattern, glob, sensitiveGuard);
+            FallbackCountsResult fallback = fallbackCounts(base, pattern, glob, includeIgnored, sensitiveGuard);
             counts = fallback.counts();
             fallbackStatus = fallback.status();
         }
@@ -202,18 +234,20 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     }
 
     private String executeContent(Path base, String regex, String displayPattern, Pattern pattern, String glob,
-        int contextLines, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        int contextLines, boolean includeIgnored, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
-        Optional<List<String>> nativeMatches =
-            allowRipgrep ? runNativeContent(base, regex, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
+        Optional<List<String>> nativeMatches = allowRipgrep && !includeIgnored
+            ? runNativeContent(base, regex, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
         Optional<List<String>> ripgrep = nativeMatches.isPresent() ? nativeMatches
-            : (allowRipgrep ? runRipgrep(base, regex, glob, contextLines, limit, sensitiveGuard) : Optional.empty());
+            : (allowRipgrep ? runRipgrep(base, regex, glob, contextLines, limit, includeIgnored, sensitiveGuard)
+                : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         List<String> matches;
         if (ripgrep.isPresent()) {
             matches = ripgrep.get();
         } else {
-            FallbackMatchesResult fallback = fallback(base, pattern, glob, contextLines, limit, sensitiveGuard);
+            FallbackMatchesResult fallback =
+                fallback(base, pattern, glob, contextLines, limit, includeIgnored, sensitiveGuard);
             matches = fallback.matches();
             fallbackStatus = fallback.status();
         }
@@ -407,10 +441,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
     /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */
     private Optional<Map<String, Integer>> runRipgrepCounts(Path base, String regex, String glob,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        boolean includeIgnored, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         ArrayList<String> command = new ArrayList<>(
             List.of("rg", "--count", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
-        appendRipgrepFilters(command, glob, regex, base);
+        appendRipgrepFilters(command, glob, regex, base, includeIgnored);
         String text = execRipgrep(base, command);
         if (text == null) {
             return Optional.empty();
@@ -432,7 +466,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             }
             String file = line.substring(0, sep);
             Path matched = Files.isDirectory(base) ? base.resolve(file) : base;
-            if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
+            if (!paths.allows(matched) || isInsideGitDir(paths.root(), matched)
+                || isSensitiveFile(sensitiveGuard, matched)) {
                 continue;
             }
             counts.merge(paths.display(matched), count, Integer::sum);
@@ -442,14 +477,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
     /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */
     private Optional<List<String>> runRipgrep(Path base, String regex, String glob, int contextLines, int limit,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        boolean includeIgnored, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         ArrayList<String> command = new ArrayList<>(
             List.of("rg", "--line-number", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
         if (contextLines > 0) {
             command.add("-C");
             command.add(Integer.toString(contextLines));
         }
-        appendRipgrepFilters(command, glob, regex, base);
+        appendRipgrepFilters(command, glob, regex, base, includeIgnored);
         String text = execRipgrep(base, command);
         if (text == null) {
             return Optional.empty();
@@ -470,8 +505,9 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 continue;
             }
             Path matched = isDir ? base.resolve(parsed.file()) : base;
-            // 命中结果也要按子 Agent 视图与敏感凭据守卫（含 .pilotignore）过滤：rg 会搜遍整棵树
-            if (!paths.allows(matched) || isSensitiveFile(sensitiveGuard, matched)) {
+            // 命中结果也要按子 Agent 视图、.git 边界与敏感凭据守卫（含 .pilotignore）过滤：rg 会搜遍整棵树
+            if (!paths.allows(matched) || isInsideGitDir(paths.root(), matched)
+                || isSensitiveFile(sensitiveGuard, matched)) {
                 continue;
             }
             if (pendingSeparator) {
@@ -491,8 +527,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return Optional.of(matches);
     }
 
-    private static void appendRipgrepFilters(List<String> command, String glob, String regex, Path base) {
-        for (String skipped : SKIPPED_DIRECTORIES) {
+    private static void appendRipgrepFilters(List<String> command, String glob, String regex, Path base,
+        boolean includeIgnored) {
+        if (includeIgnored) {
+            command.add("--no-ignore");
+            command.add("--hidden");
+        }
+        Set<String> skippedDirs = includeIgnored ? ALWAYS_SKIPPED_DIRECTORIES : SKIPPED_DIRECTORIES;
+        for (String skipped : skippedDirs) {
             command.add("--glob");
             command.add("!" + skipped + "/**");
         }
@@ -591,10 +633,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return true;
     }
 
-    private FallbackCountsResult fallbackCounts(Path base, Pattern pattern, String glob,
+    private FallbackCountsResult fallbackCounts(Path base, Pattern pattern, String glob, boolean includeIgnored,
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        WalkStatus status = walkFiles(base, glob, sensitiveGuard, file -> {
+        WalkStatus status = walkFiles(base, glob, includeIgnored, sensitiveGuard, file -> {
             int count = countFileMatches(file, pattern);
             if (count > 0) {
                 counts.put(paths.display(file), count);
@@ -608,26 +650,27 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
      * rg 不可用（或超时）时的兜底扫描。边遍历边匹配，到时间或文件预算即返回已有结果并附截断提示。
      */
     private FallbackMatchesResult fallback(Path base, Pattern pattern, String glob, int contextLines, int limit,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        boolean includeIgnored, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         ArrayList<String> matches = new ArrayList<>();
-        WalkStatus status = walkFiles(base, glob, sensitiveGuard,
+        WalkStatus status = walkFiles(base, glob, includeIgnored, sensitiveGuard,
             file -> matches.size() > limit || searchFile(file, pattern, contextLines, limit, matches));
         return new FallbackMatchesResult(matches, status);
     }
 
     /** 遍历匹配 {@code glob} 与白名单的普通文件；{@code stopAfter} 返回 {@code true} 时立即终止遍历。 */
-    private WalkStatus walkFiles(Path base, String glob, SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
-        Predicate<Path> stopAfter) {
+    private WalkStatus walkFiles(Path base, String glob, boolean includeIgnored,
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, Predicate<Path> stopAfter) {
         Pattern compiledGlob = glob == null ? null : compileGlobSafe(glob);
         boolean basenameOnly = glob != null && !glob.replace('\\', '/').contains("/");
         if (Files.isRegularFile(base)) {
-            if (!isSensitiveFile(sensitiveGuard, base)
+            if (!isInsideGitDir(paths.root(), base) && !isSensitiveFile(sensitiveGuard, base)
                 && (compiledGlob == null || compiledGlob.matcher(base.getFileName().toString()).matches())) {
                 stopAfter.test(base);
             }
             return WalkStatus.COMPLETE;
         }
-        IgnoreRules ignoreRules = IgnoreRules.load(paths.root());
+        Set<String> skippedDirs = includeIgnored ? ALWAYS_SKIPPED_DIRECTORIES : SKIPPED_DIRECTORIES;
+        IgnoreRules ignoreRules = includeIgnored ? IgnoreRules.EMPTY : IgnoreRules.load(paths.root());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(FALLBACK_BUDGET_SECONDS);
         int[] seen = {0};
         boolean[] timedOut = {false};
@@ -648,7 +691,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     if (!dir.equals(base)
-                        && (SKIPPED_DIRECTORIES.contains(dir.getFileName().toString()) || !paths.allowsDirectory(dir)
+                        && (skippedDirs.contains(dir.getFileName().toString()) || !paths.allowsDirectory(dir)
                             || sensitiveGuard.isDirectoryBlocked(dir) || ignoreRules.isIgnored(dir, true))) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
@@ -773,7 +816,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
     /** 轻量级 {@code .gitignore}/{@code .ignore} 规则匹配器（供 {@link GlobFilesTool} 与无 rg 兜底扫描复用）。 */
     static final class IgnoreRules {
-        private static final IgnoreRules EMPTY = new IgnoreRules(null, List.of());
+        static final IgnoreRules EMPTY = new IgnoreRules(null, List.of());
 
         private record Rule(boolean negated, boolean dirOnly, boolean anchored, Pattern pattern) {
             boolean matches(String relativePath, String basename, boolean directory) {

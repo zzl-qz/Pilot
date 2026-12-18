@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import com.pilot.core.util.Sha256;
 
@@ -28,11 +29,17 @@ public final class ReadTracker implements ReadGuard {
         }
     }
 
-    private record DeliveredState(String stamp, int totalLines, List<LineRange> ranges, int tinyReads) {
+    private record DeliveredSlice(LineRange range, long seq, int writeEpoch) {
+    }
+
+    private record DeliveredState(String stamp, int totalLines, List<LineRange> ranges, int tinyReads,
+        List<DeliveredSlice> recentSlices) {
     }
 
     /** 同一未变文件请求区间覆盖率达到该阈值即视为重复读取。 */
     public static final double OVERLAP_DEDUP_RATIO = 0.80;
+    /** 仅在最近若干次观察活动内且未发生写操作时才对高重叠重读去重，避免长会话中永久阻断重读导致盲改。 */
+    public static final int DEDUP_RECENT_ACTIVITY_WINDOW = 3;
     /** 单次读取不超过该行数且未到文件末尾视为小窗微读，用于给出增大 line_count 建议。 */
     public static final int TINY_READ_LINES = 100;
     /** 同一未变文件非重叠小窗微读累计达到该次数时附带软提示。 */
@@ -50,6 +57,8 @@ public final class ReadTracker implements ReadGuard {
     private final ConcurrentMap<Path, DeliveredState> deliveredViews = new ConcurrentHashMap<>();
     private final AtomicInteger revision = new AtomicInteger();
     private final AtomicInteger viewEpoch = new AtomicInteger();
+    private final AtomicLong activitySeq = new AtomicLong();
+    private final AtomicInteger writeEpoch = new AtomicInteger();
 
     @Override
     public void observed(Path file) {
@@ -191,8 +200,49 @@ public final class ReadTracker implements ReadGuard {
         if (resolvedEnd < resolvedStart) {
             return new ReadCoverage(0.0, 0, 0, state.ranges(), state.tinyReads());
         }
-        double ratio = LineRange.overlapRatio(state.ranges(), resolvedStart, resolvedEnd);
-        return new ReadCoverage(ratio, resolvedStart, resolvedEnd, state.ranges(), state.tinyReads());
+        List<LineRange> recent = freshRanges(state);
+        if (recent.isEmpty()) {
+            return new ReadCoverage(0.0, resolvedStart, resolvedEnd, List.of(), state.tinyReads());
+        }
+        double ratio = LineRange.overlapRatio(recent, resolvedStart, resolvedEnd);
+        return new ReadCoverage(ratio, resolvedStart, resolvedEnd, recent, state.tinyReads());
+    }
+
+    /**
+     * 判断显式指定起止行号的读取是否为「编辑前聚焦重读」：
+     * 请求区间被某个近期已交付区间完整包含、长度不超过其一半，且与刚交付的上一片段不完全相同。
+     */
+    public boolean isTargetedNarrowSlice(Path file, String stamp, int resolvedStart, int resolvedEnd) {
+        if (file == null || stamp == null || stamp.isBlank() || resolvedStart < 1 || resolvedEnd < resolvedStart) {
+            return false;
+        }
+        DeliveredState state = deliveredViews.get(normalize(file));
+        if (state == null || !stamp.equals(state.stamp()) || state.recentSlices().isEmpty()) {
+            return false;
+        }
+        LineRange last = state.recentSlices().getLast().range();
+        if (last.start() == resolvedStart && last.end() == resolvedEnd) {
+            return false;
+        }
+        int requestedLen = resolvedEnd - resolvedStart + 1;
+        for (LineRange range : freshRanges(state)) {
+            if (range.start() <= resolvedStart && range.end() >= resolvedEnd) {
+                return requestedLen * 2 <= range.length();
+            }
+        }
+        return false;
+    }
+
+    private List<LineRange> freshRanges(DeliveredState state) {
+        long nowSeq = activitySeq.get();
+        int nowWriteEpoch = writeEpoch.get();
+        List<LineRange> merged = List.of();
+        for (DeliveredSlice slice : state.recentSlices()) {
+            if (slice.writeEpoch() == nowWriteEpoch && nowSeq - slice.seq() < DEDUP_RECENT_ACTIVITY_WINDOW) {
+                merged = LineRange.merge(merged, slice.range());
+            }
+        }
+        return merged;
     }
 
     @Override
@@ -203,15 +253,25 @@ public final class ReadTracker implements ReadGuard {
         }
         LineRange added = new LineRange(startLine, endLine);
         boolean tiny = added.length() <= TINY_READ_LINES && endLine < totalLines;
+        long seq = activitySeq.incrementAndGet();
+        int currentWriteEpoch = writeEpoch.get();
+        DeliveredSlice nextSlice = new DeliveredSlice(added, seq, currentWriteEpoch);
         Path key = normalize(file);
         observedLines.compute(key, (ignored, current) -> LineRange.merge(current, added));
         deliveredViews.compute(key, (ignored, current) -> {
             if (current == null || !stamp.equals(current.stamp())) {
-                return new DeliveredState(stamp, totalLines, List.of(added), tiny ? 1 : 0);
+                return new DeliveredState(stamp, totalLines, List.of(added), tiny ? 1 : 0, List.of(nextSlice));
             }
             List<LineRange> merged = LineRange.merge(current.ranges(), added);
             int nextTiny = tiny ? current.tinyReads() + 1 : current.tinyReads();
-            return new DeliveredState(stamp, totalLines, merged, nextTiny);
+            List<DeliveredSlice> recent = new ArrayList<>(current.recentSlices().size() + 1);
+            for (DeliveredSlice existing : current.recentSlices()) {
+                if (existing.writeEpoch() == currentWriteEpoch && seq - existing.seq() < DEDUP_RECENT_ACTIVITY_WINDOW) {
+                    recent.add(existing);
+                }
+            }
+            recent.add(nextSlice);
+            return new DeliveredState(stamp, totalLines, merged, nextTiny, List.copyOf(recent));
         });
     }
 
@@ -251,9 +311,16 @@ public final class ReadTracker implements ReadGuard {
         if (file == null) {
             return;
         }
+        activitySeq.incrementAndGet();
         if (deliveredViews.remove(normalize(file)) != null) {
             viewEpoch.incrementAndGet();
         }
+    }
+
+    @Override
+    public void noteWrite() {
+        writeEpoch.incrementAndGet();
+        activitySeq.incrementAndGet();
     }
 
     @Override
@@ -290,6 +357,7 @@ public final class ReadTracker implements ReadGuard {
         if (file == null) {
             return;
         }
+        activitySeq.incrementAndGet();
         Path key = normalize(file);
         if (observed.containsKey(key)) {
             return;

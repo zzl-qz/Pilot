@@ -177,8 +177,11 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             String seen = target.attachment() ? "" : reads.observationStamp(file);
             ReadGuard.ReadCoverage coverage = seen.isEmpty() || showAnchors ? ReadGuard.ReadCoverage.NONE
                 : reads.checkDelivered(file, seen, startLine, lineCount);
+            boolean targetedNarrowReread = requestedStart != null && requestedCount != null
+                && reads instanceof ReadTracker tracker
+                && tracker.isTargetedNarrowSlice(file, seen, coverage.resolvedStart(), coverage.resolvedEnd());
             String reuse = "";
-            if (!seen.isEmpty() && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
+            if (!seen.isEmpty() && !targetedNarrowReread && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
                 int pct = (int)(coverage.overlapRatio() * 100);
                 String requested =
                     coverage.resolvedStart() == coverage.resolvedEnd() ? "第 " + coverage.resolvedStart() + " 行"

@@ -647,9 +647,6 @@ public final class AgentRunPreparation {
         if (goalModeActive && !combined.contains(ToolNames.PROMOTE_GOAL)) {
             combined.add(ToolNames.PROMOTE_GOAL);
         }
-        if ((boostModeActive || goalModeActive) && !combined.contains(ToolNames.COMMAND_LOGS)) {
-            combined.add(ToolNames.COMMAND_LOGS);
-        }
         if (pipelineModeActive && !combined.contains(ToolNames.RUN_PIPELINE)) {
             combined.add(ToolNames.RUN_PIPELINE);
         }

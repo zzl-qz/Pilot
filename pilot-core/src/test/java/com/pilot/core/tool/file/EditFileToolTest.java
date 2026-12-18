@@ -490,4 +490,55 @@ class EditFileToolTest {
             Map.of("explanation", "已定位缺陷", "plan", List.of(Map.of("step", "修复联系方式脱敏", "status", "in_progress"))));
         assertTrue(planErr.contains("update_plan"), planErr);
     }
+
+    @Test
+    void allowsEmptyOldStringToInitializeZeroByteFileAndGuidesInsertOnNonEmptyFile() throws IOException {
+        Path emptyInit = Files.createFile(workspace.resolve("__init__.py"));
+        Path existingNonEmpty = Files.writeString(workspace.resolve("app.py"), "x = 1\n");
+        PathValidator paths = new PathValidator(workspace);
+        ReadTracker reads = new ReadTracker();
+        ReadFileTool reader = new ReadFileTool(paths, reads);
+        EditFileTool editor = new EditFileTool(paths, SnapshotSink.none(), reads);
+
+        // 1. 先读 0 字节空文件再以 old_string="" 初始化内容，成功落盘且支持后续增量编辑
+        assertTrue(reader.execute(Map.of("path", "__init__.py")).contains("空文件"));
+        String initResult = editor.execute(
+            Map.of("path", "__init__.py", "old_string", "", "new_string", "from .core import run\n__all__ = ['run']\n"));
+        assertTrue(initResult.startsWith("已修改 "), initResult);
+        assertTrue(initResult.contains("L1-L2"), initResult);
+        assertEquals("from .core import run\n__all__ = ['run']\n", Files.readString(emptyInit));
+
+        String followUp = editor.execute(Map.of("path", "__init__.py", "old_string", "__all__ = ['run']",
+            "new_string", "__all__ = ['run', 'stop']"));
+        assertTrue(followUp.startsWith("已修改 "), followUp);
+        assertEquals("from .core import run\n__all__ = ['run', 'stop']\n", Files.readString(emptyInit));
+
+        // 2. 空文件上 old_string="" 且 new_string="" 仍作为空操作拒绝
+        Path stillEmpty = Files.createFile(workspace.resolve("blank.txt"));
+        String noOp = editor.execute(Map.of("path", "blank.txt", "old_string", "", "new_string", ""));
+        assertTrue(noOp.startsWith("ERROR:") && noOp.contains("完全相同"), noOp);
+        assertEquals("", Files.readString(stillEmpty));
+
+        // 3. 空文件上不允许在 edits 数组里放多个 old_string="" 项
+        String multiEmpty = editor.execute(Map.of("path", "blank.txt", "edits",
+            List.of(Map.of("old_string", "", "new_string", "a\n"), Map.of("old_string", "", "new_string", "b\n"))));
+        assertTrue(multiEmpty.startsWith("ERROR:") && multiEmpty.contains("单个 old_string=\"\""), multiEmpty);
+        assertEquals("", Files.readString(stillEmpty));
+
+        // 4. 非空文件上 old_string="" 返回明确可执行的锚点插入/write_file 提示，绝不修改磁盘
+        String nonEmptyErr =
+            editor.execute(Map.of("path", "app.py", "old_string", "", "new_string", "y = 2\n"));
+        assertTrue(nonEmptyErr.startsWith("ERROR:"), nonEmptyErr);
+        assertTrue(nonEmptyErr.contains("1–3 行上下文"), nonEmptyErr);
+        assertTrue(nonEmptyErr.contains("write_file"), nonEmptyErr);
+        assertEquals("x = 1\n", Files.readString(existingNonEmpty));
+
+        // 5. 跨文件 files 批量编辑同样支持初始化 0 字节文件并容忍空顶层 path=""
+        String batchInit = editor.execute(Map.of("path", "", "files",
+            List.of(Map.of("path", "blank.txt", "old_string", "", "new_string", "initialized\n"),
+                Map.of("path", "app.py", "old_string", "x = 1", "new_string", "x = 2"))));
+        assertTrue(batchInit.contains("已原子提交 2 个文件"), batchInit);
+        assertEquals("initialized\n", Files.readString(stillEmpty));
+        assertEquals("x = 2\n", Files.readString(existingNonEmpty));
+    }
 }

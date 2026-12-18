@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
@@ -37,14 +38,26 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
     public record Args(
         @Param(required = true, desc = "glob，相对 path；例如 **/*.java、src/**/*Test.java、docs/*.md") String pattern,
         @Param(required = false, desc = "起始目录，工作区内的相对路径，默认根目录") String path,
-        @Param(required = false, desc = "最多返回条数，默认 100，最大 1000", min = 1) Integer limit) {
+        @Param(required = false, desc = "最多返回条数，默认 100，最大 1000", min = 1) Integer limit,
+        @Param(required = false,
+            desc = "为 true 时包含 .gitignore 忽略项及 dist/target/build/node_modules 等构建依赖目录（仍始终跳过 .git 并执行敏感文件守卫），默认 false") Boolean include_ignored) {
+        public Args(String pattern, String path, Integer limit) {
+            this(pattern, path, limit, null);
+        }
     }
 
     private final PathValidator paths;
+    private final boolean allowAcceleratedSearch;
 
     public GlobFilesTool(PathValidator paths) {
+        this(paths, true);
+    }
+
+    /** 包级构造：测试可关闭原生库与 rg，强制验证纯 Java 遍历兜底路径。 */
+    GlobFilesTool(PathValidator paths, boolean allowAcceleratedSearch) {
         super(Args.class);
         this.paths = paths;
+        this.allowAcceleratedSearch = allowAcceleratedSearch;
     }
 
     @Override
@@ -80,24 +93,31 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         }
 
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        if (SearchTool.isInsideGitDir(paths.root(), base)) {
+            return "没有匹配的文件: " + pattern;
+        }
         if (!base.equals(paths.root()) && sensitiveGuard.checkDirectory(rawPath, base).blocked()) {
             return "没有匹配的文件: " + pattern;
         }
-        SearchTool.IgnoreRules ignoreRules = SearchTool.IgnoreRules.load(paths.root());
+        boolean includeIgnored = Boolean.TRUE.equals(args.include_ignored());
+        Set<String> skippedDirs =
+            includeIgnored ? SearchTool.ALWAYS_SKIPPED_DIRECTORIES : SearchTool.SKIPPED_DIRECTORIES;
+        SearchTool.IgnoreRules ignoreRules =
+            includeIgnored ? SearchTool.IgnoreRules.EMPTY : SearchTool.IgnoreRules.load(paths.root());
         List<Hit> hits = new ArrayList<>();
         int[] visited = {0};
         boolean[] nativeTruncated = {false};
-        boolean usedNative =
-            tryNativeGlobFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits, nativeTruncated);
-        boolean usedRipgrep =
-            usedNative || tryRipgrepFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits);
+        boolean usedNative = allowAcceleratedSearch && !includeIgnored
+            && tryNativeGlobFiles(base, normalized, compiled, ignoreRules, sensitiveGuard, hits, nativeTruncated);
+        boolean usedRipgrep = usedNative || (allowAcceleratedSearch
+            && tryRipgrepFiles(base, normalized, compiled, includeIgnored, ignoreRules, sensitiveGuard, hits));
         if (!usedRipgrep) {
             try {
                 Files.walkFileTree(base, new SimpleFileVisitor<>() {
                     @Override
                     public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
                         if (!dir.equals(base) && (attributes.isSymbolicLink()
-                            || SearchTool.SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
+                            || skippedDirs.contains(dir.getFileName().toString())
                             || !paths.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)
                             || ignoreRules.isIgnored(dir, true))) {
                             return FileVisitResult.SKIP_SUBTREE;
@@ -133,10 +153,10 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             }
         }
         if (hits.isEmpty()) {
-            String skippedSegment = findSkippedDirectorySegment(rawPath, normalized);
+            String skippedSegment = !includeIgnored ? findSkippedDirectorySegment(rawPath, normalized) : null;
             if (skippedSegment != null) {
                 return "没有匹配的文件: " + pattern + "（提示：glob_files 默认跳过 " + skippedSegment
-                    + " 等构建/依赖目录及 .gitignore 忽略项；如需检查构建产物或依赖，请直接用 list_dir 指定该目录或运行命令核对）";
+                    + " 等构建/依赖目录及 .gitignore 忽略项；如需检查构建产物或依赖，可传入 include_ignored=true，或直接用 list_dir 指定该目录）";
             }
             return "没有匹配的文件: " + pattern;
         }
@@ -207,8 +227,8 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         return true;
     }
 
-    private boolean tryRipgrepFiles(Path base, String globPattern, Pattern compiled, SearchTool.IgnoreRules ignoreRules,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
+    private boolean tryRipgrepFiles(Path base, String globPattern, Pattern compiled, boolean includeIgnored,
+        SearchTool.IgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
         String envPath = ExecutablePath.inherited(System.getenv());
         Path rgBinary = envPath == null || envPath.isBlank() ? null
             : ExecutablePath.executableCandidates(ExecutablePath.directories(envPath), "rg", HostOs.isWindows())
@@ -220,10 +240,15 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         command.add(rgBinary.toString());
         command.add("--files");
         command.add("--hidden");
+        if (includeIgnored) {
+            command.add("--no-ignore");
+        }
         command.add("--color");
         command.add("never");
         command.add("--no-messages");
-        for (String skipped : SearchTool.SKIPPED_DIRECTORIES) {
+        Set<String> skippedDirs =
+            includeIgnored ? SearchTool.ALWAYS_SKIPPED_DIRECTORIES : SearchTool.SKIPPED_DIRECTORIES;
+        for (String skipped : skippedDirs) {
             command.add("--glob");
             command.add("!" + skipped + "/**");
         }
@@ -258,7 +283,8 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
         }
         Path file = base.resolve(normalized).normalize();
         if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !compiled.matcher(normalized).matches()
-            || !paths.allows(file) || ignoreRules.isIgnored(file, false)) {
+            || !paths.allows(file) || SearchTool.isInsideGitDir(paths.root(), file)
+            || ignoreRules.isIgnored(file, false)) {
             return;
         }
         String display = paths.display(file);

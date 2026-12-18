@@ -98,12 +98,11 @@ final class ExactEditBatch {
         Object old = item.containsKey("old_string") ? item.get("old_string") : item.get("old_text");
         Object replacement = item.containsKey("new_string") ? item.get("new_string") : item.get("new_text");
         if (label == null) {
-            Checks.isTrue(old instanceof String && !((String)old).isEmpty(),
-                () -> new IllegalArgumentException("缺少参数 old_string（不能为空）或 edits"));
+            Checks.isTrue(old instanceof String, () -> new IllegalArgumentException("缺少参数 old_string 或 edits"));
             Checks.isTrue(replacement instanceof String, () -> new IllegalArgumentException("缺少参数 new_string"));
         } else {
-            Checks.isTrue(old instanceof String && !((String)old).isEmpty() && replacement instanceof String,
-                () -> new IllegalArgumentException(label + " 需要非空 old_string 和字符串 new_string"));
+            Checks.isTrue(old instanceof String && replacement instanceof String,
+                () -> new IllegalArgumentException(label + " 需要字符串 old_string 和 new_string"));
         }
         String oldStr = (String)old;
         String newStr = (String)replacement;
@@ -164,8 +163,6 @@ final class ExactEditBatch {
             Edit edit = edits.get(i);
             String search = normalize(edit.oldText());
             int index = i;
-            Checks.isTrue(!search.isEmpty(),
-                () -> new IllegalArgumentException("edits[" + index + "] 的 old_string 不能为空"));
             String replacement = normalize(edit.newText());
             String fileTag = displayPath == null || displayPath.isBlank() ? "" : "（文件 " + displayPath + "）";
             Checks.isTrue(!search.equals(replacement), () -> new IllegalArgumentException(
@@ -173,6 +170,17 @@ final class ExactEditBatch {
             String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(replacement, search);
             Checks.isTrue(placeholder == null, () -> new IllegalArgumentException(
                 OmissionPlaceholderGuard.formatError("edits[" + index + "]", placeholder)));
+            if (search.isEmpty()) {
+                if (!normalized.isEmpty()) {
+                    throw new IllegalArgumentException("edits[" + index + "]" + fileTag
+                        + " 的 old_string 不能为空（目标文件非空）。要在非空文件中插入内容，请在 old_string 中包含插入点相邻的 1–3 行上下文作为锚点，并在 new_string 中保留这些锚点行及新增内容；如需整文件重写，请改用 write_file。");
+                }
+                Checks.isTrue(edits.size() == 1, () -> new IllegalArgumentException(
+                    "空文件" + fileTag + "初始化仅支持单个 old_string=\"\" 编辑项，请将全部内容合并到一条 new_string（或改用 write_file）。"));
+                matches.add(new Match(0, 0, 1, 1, replacement, false));
+                newLines += (int)replacement.lines().count();
+                continue;
+            }
             List<Match> located = locateExact(normalized, search, replacement, edit, i);
             if (located.isEmpty()) {
                 if (spans == null) {

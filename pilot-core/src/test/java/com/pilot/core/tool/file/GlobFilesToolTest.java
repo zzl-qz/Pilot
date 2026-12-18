@@ -143,6 +143,7 @@ class GlobFilesToolTest {
 
         assertTrue(result.startsWith("没有匹配的文件: **/target/*.jar"), result);
         assertTrue(result.contains("默认跳过 target"), result);
+        assertTrue(result.contains("include_ignored=true"), result);
         assertTrue(result.contains("list_dir"), result);
     }
 
@@ -156,5 +157,43 @@ class GlobFilesToolTest {
         assertTrue(result.startsWith("ERROR: 不是目录: pilot-web/src"), result);
         assertTrue(result.contains("候选相似路径:"), result);
         assertTrue(result.contains("pilot-web/frontend/src"), result);
+    }
+
+    @Test
+    void includeIgnoredFindsBuildArtifactsAndGitignoredFilesWhileStillBlockingGitAndSecrets() throws IOException {
+        file("src/index.ts", 1_000);
+        file("dist/index.d.ts", 2_000);
+        file("generated/types.d.ts", 3_000);
+        file("node_modules/pkg/types.d.ts", 4_000);
+        file(".git/HEAD", 5_000);
+        file(".env", 6_000);
+        file("private/secret.d.ts", 7_000);
+        Files.writeString(workspace.resolve(".gitignore"), "generated/\ndist/\n");
+        Files.writeString(workspace.resolve(".pilotignore"), "private/\n");
+
+        GlobFilesTool accelerated = new GlobFilesTool(new PathValidator(workspace));
+        GlobFilesTool fallback = new GlobFilesTool(new PathValidator(workspace), false);
+
+        for (GlobFilesTool candidate : List.of(accelerated, fallback)) {
+            // 默认 include_ignored=false：跳过 dist / generated / node_modules
+            String defaultHits = candidate.execute(Map.of("pattern", "**/*.d.ts"));
+            assertEquals("没有匹配的文件: **/*.d.ts", defaultHits);
+
+            // 开启 include_ignored=true：命中 dist / generated / node_modules，仍跳过 .git / .env / .pilotignore
+            String included = candidate.execute(Map.of("pattern", "**/*.d.ts", "include_ignored", true));
+            assertTrue(included.contains("dist/index.d.ts"), included);
+            assertTrue(included.contains("generated/types.d.ts"), included);
+            assertTrue(included.contains("node_modules/pkg/types.d.ts"), included);
+            assertFalse(included.contains("private/secret.d.ts"), "include_ignored=true 仍必须遵守 .pilotignore: " + included);
+
+            String allFiles = candidate.execute(Map.of("pattern", "**/*", "include_ignored", true));
+            assertFalse(allFiles.contains(".git/HEAD"), "include_ignored=true 仍必须跳过 .git 内部文件: " + allFiles);
+            assertFalse(allFiles.contains(".env"), "include_ignored=true 仍必须执行 SensitiveFileGuard: " + allFiles);
+            assertFalse(allFiles.contains("private/secret.d.ts"), allFiles);
+
+            // 显式指定 path=".git" 时同样跳过
+            String gitPath = candidate.execute(Map.of("pattern", "**/*", "path", ".git", "include_ignored", true));
+            assertEquals("没有匹配的文件: **/*", gitPath);
+        }
     }
 }

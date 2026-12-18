@@ -163,4 +163,41 @@ class ReadTrackerTest {
         assertTrue(distant.contains("start_line=300, line_count=80"), distant);
         assertTrue(distant.contains("start_line=1150, line_count=80"), distant);
     }
+
+    @Test
+    void dedupExpiresAfterRecentActivityWindowOrAnyWriteAndRecognizesTargetedNarrowSlices() throws Exception {
+        Path target = directory.resolve("json.rs");
+        Path other1 = directory.resolve("a.rs");
+        Path other2 = directory.resolve("b.rs");
+        Path other3 = directory.resolve("c.rs");
+        Files.writeString(target, "line\n".repeat(900));
+        Files.writeString(other1, "a\n");
+        Files.writeString(other2, "b\n");
+        Files.writeString(other3, "c\n");
+
+        ReadTracker tracker = new ReadTracker();
+        String stamp = tracker.observationStamp(target);
+        tracker.recordDelivered(target, stamp, 401, 800, 900);
+
+        // 刚读完 401..800：同范围命中去重，但编辑前聚焦重读 720..799（80 行 <= 400/2）识别为 targeted narrow slice
+        assertEquals(1.0, tracker.checkDelivered(target, stamp, 401, 400).overlapRatio(), 0.001);
+        assertFalse(tracker.isTargetedNarrowSlice(target, stamp, 401, 800));
+        assertTrue(tracker.isTargetedNarrowSlice(target, stamp, 720, 799));
+
+        // 经过 3 次其他文件读取（达到 DEDUP_RECENT_ACTIVITY_WINDOW）后，旧区间去重自然过期
+        tracker.recordDelivered(other1, tracker.observationStamp(other1), 1, 1, 1);
+        tracker.recordDelivered(other2, tracker.observationStamp(other2), 1, 1, 1);
+        assertEquals(1.0, tracker.checkDelivered(target, stamp, 720, 80).overlapRatio(), 0.001);
+        tracker.recordDelivered(other3, tracker.observationStamp(other3), 1, 1, 1);
+        assertEquals(0.0, tracker.checkDelivered(target, stamp, 720, 80).overlapRatio(), 0.001);
+
+        // 重新交付后发生任意一次写操作（noteWrite）立即令未变文件的旧去重视图失效，但保留编辑观察安全态
+        tracker.observed(target);
+        tracker.recordDelivered(target, stamp, 720, 799, 900);
+        assertEquals(1.0, tracker.checkDelivered(target, stamp, 720, 80).overlapRatio(), 0.001);
+        tracker.noteWrite();
+        assertEquals(0.0, tracker.checkDelivered(target, stamp, 720, 80).overlapRatio(), 0.001);
+        assertTrue(tracker.isObserved(target));
+        assertTrue(tracker.isFresh(target));
+    }
 }

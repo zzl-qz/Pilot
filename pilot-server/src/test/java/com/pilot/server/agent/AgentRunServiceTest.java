@@ -2089,7 +2089,8 @@ class AgentRunServiceTest {
             assertFalse(firstTurn.contains("web_fetch"), "低频工具 web_fetch 首轮应延迟加载");
             assertTrue(firstTurn.contains("command_status"), "command_status 应常驻首轮核心原语避免 KV 失效");
             assertTrue(firstTurn.contains("manage_service"), "manage_service 应常驻首轮核心原语");
-            assertFalse(firstTurn.contains("command_logs"), "command_logs 首轮应延迟加载");
+            assertTrue(firstTurn.contains("command_logs"), "command_logs 应常驻首轮核心原语避免 KV 失效");
+            assertTrue(firstTurn.contains("stop_command"), "stop_command 应常驻首轮核心原语避免 KV 失效");
             List<String> secondTurn = seenToolNames.get(1);
             assertEquals(firstTurn, secondTurn.subList(0, firstTurn.size()), "直调延迟工具激活后，原有核心工具前缀顺序必须保持完全不变");
             assertEquals("command_tasks", secondTurn.getLast(), "直调 command_tasks 后应追加到工具定义末尾");

@@ -575,4 +575,49 @@ class ReadFileToolTest {
         assertTrue(anchored.contains(LineFingerprint.formatLine(1,
             "    public void methodNumber1() { /* realistic java source line padding payload 1 */ }")), anchored);
     }
+
+    @Test
+    void allowsTargetedNarrowRereadAndRereadAfterSeveralTurnsOrUnrelatedEdit() throws IOException {
+        StringBuilder jsonRs = new StringBuilder();
+        for (int i = 1; i <= 900; i++) {
+            jsonRs.append("fn line_").append(i).append("() {}\n");
+        }
+        Files.writeString(workspace.resolve("json.rs"), jsonRs.toString());
+        Files.writeString(workspace.resolve("other1.rs"), "pub const A: i32 = 1;\n");
+        Files.writeString(workspace.resolve("other2.rs"), "pub const B: i32 = 2;\n");
+        Files.writeString(workspace.resolve("other3.rs"), "pub const C: i32 = 3;\n");
+
+        PathValidator paths = new PathValidator(workspace);
+        ReadTracker tracker = new ReadTracker();
+        ReadFileTool tracked = new ReadFileTool(paths, tracker);
+        EditFileTool editor = new EditFileTool(paths, SnapshotSink.none(), tracker);
+
+        // 1. 复现 batch2-rust 场景：先大窗读取 401..800，随后编辑前聚焦重读 720..799，必须返回真实源码
+        String wide = tracked.execute(Map.of("path", "json.rs", "start_line", 401, "line_count", 400));
+        assertTrue(wide.contains("720 | fn line_720() {}"), wide);
+
+        String targeted = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));
+        assertFalse(targeted.startsWith("文件未变化"), "聚焦窄窗口重读绝不能被去重误拦: " + targeted);
+        assertTrue(targeted.contains("720 | fn line_720() {}") && targeted.contains("799 | fn line_799() {}"), targeted);
+
+        // 紧接着立刻重复完全相同的 720..799（无其他活动、无写操作），仍应去重避免背靠背刷屏
+        String immediateDup = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));
+        assertTrue(immediateDup.startsWith("文件未变化"), immediateDup);
+
+        // 2. 隔了 3 次其他文件观察后，再次重读完全相同的 720..799 必须返回新鲜源码
+        assertTrue(tracked.execute(Map.of("path", "other1.rs")).contains("pub const A"));
+        assertTrue(tracked.execute(Map.of("path", "other2.rs")).contains("pub const B"));
+        assertTrue(tracked.execute(Map.of("path", "other3.rs")).contains("pub const C"));
+        String afterTurns = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));
+        assertFalse(afterTurns.startsWith("文件未变化"), "多轮观察后重读必须返回新鲜源码: " + afterTurns);
+        assertTrue(afterTurns.contains("720 | fn line_720() {}"), afterTurns);
+
+        // 3. 刚重读完 json.rs 后修改了另一个文件 other1.rs，再次重读 json.rs 必须返回新鲜源码
+        String editedOther =
+            editor.execute(Map.of("path", "other1.rs", "old_string", "A: i32 = 1;", "new_string", "A: i32 = 10;"));
+        assertTrue(editedOther.startsWith("已修改 "), editedOther);
+        String afterOtherEdit = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));
+        assertFalse(afterOtherEdit.startsWith("文件未变化"), "发生任意编辑后重读必须返回新鲜源码: " + afterOtherEdit);
+        assertTrue(afterOtherEdit.contains("720 | fn line_720() {}"), afterOtherEdit);
+    }
 }

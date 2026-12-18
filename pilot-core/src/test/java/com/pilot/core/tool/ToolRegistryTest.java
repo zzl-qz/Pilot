@@ -348,48 +348,53 @@ class ToolRegistryTest {
     }
 
     @Test
-    void coreToolExposureKeepsManageServiceAlwaysCoreAndEnforcesMutuallyExclusiveEdits() {
+    void coreToolExposureKeepsManageServiceAndEverydayCodingToolsCoreWhileDeferringSpecializedTools() {
         assertFalse(
             CoreToolExposure.isSessionDeferred(ToolNames.MANAGE_SERVICE, CoreToolExposure.EditMode.EDIT_AND_CREATE));
         assertFalse(CoreToolExposure.isSessionDeferred(ToolNames.MANAGE_SERVICE, CoreToolExposure.EditMode.PATCH_ONLY));
         assertFalse(registry.isDeferred(ToolNames.MANAGE_SERVICE));
         assertFalse(registry.isDeferred(ToolNames.COMMAND_STATUS));
+        assertFalse(registry.isDeferred(ToolNames.COMMAND_LOGS));
+        assertFalse(registry.isDeferred(ToolNames.STOP_COMMAND));
         assertTrue(registry.isDeferred(ToolNames.RUN_E2E_SPEC));
         assertTrue(registry.isDeferred(ToolNames.PROMOTE_GOAL));
-        assertTrue(registry.isDeferred(ToolNames.COMMAND_LOGS));
-        assertTrue(registry.isDeferred(ToolNames.STOP_COMMAND));
+        assertTrue(registry.isDeferred("command_tasks"));
+        assertTrue(registry.isDeferred(ToolNames.COMMAND_INPUT));
 
-        // 默认模式：edit_file + create_file 为核心，apply_patch / write_file / anchored_edit 延迟
-        assertFalse(CoreToolExposure.isSessionDeferred(ToolNames.EDIT_FILE, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertFalse(
-            CoreToolExposure.isSessionDeferred(ToolNames.CREATE_FILE, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertTrue(
-            CoreToolExposure.isSessionDeferred(ToolNames.APPLY_PATCH, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertTrue(CoreToolExposure.isSessionDeferred(ToolNames.WRITE_FILE, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertTrue(
-            CoreToolExposure.isSessionDeferred(ToolNames.DELETE_FILE, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertTrue(CoreToolExposure.isSessionDeferred(ToolNames.LIST_DIR, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertFalse(
-            CoreToolExposure.isSessionDeferred(ToolNames.SPAWN_AGENT, CoreToolExposure.EditMode.EDIT_AND_CREATE));
+        // 默认模式：日常高频编码原语与 spawn_agent 首轮直接暴露（消除中途 enable_tools 导致的 KV Cache 失效）
+        for (String coreTool : List.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.WRITE_FILE,
+            ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.LIST_DIR, ToolNames.COMMAND_LOGS,
+            ToolNames.STOP_COMMAND, "code_diagnostics", "git_status", "git_diff", ToolNames.SPAWN_AGENT)) {
+            assertFalse(CoreToolExposure.isSessionDeferred(coreTool, CoreToolExposure.EditMode.EDIT_AND_CREATE),
+                "日常高频工具首轮不应延迟：" + coreTool);
+            assertFalse(registry.isDeferred(coreTool), "日常高频工具不应在全局 DEFERRED 中：" + coreTool);
+        }
         assertFalse(CoreToolExposure.isSessionDeferred(ToolNames.SPAWN_AGENT, CoreToolExposure.EditMode.PATCH_ONLY));
-        assertFalse(CoreToolExposure.isSessionDeferred("git_status", CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertFalse(CoreToolExposure.isSessionDeferred("git_diff", CoreToolExposure.EditMode.EDIT_AND_CREATE));
 
-        // 补丁优先模式：互斥切换为 apply_patch 核心，edit_file + create_file 延迟
+        // 重叠编辑工具与低频/专精工具仍保持延迟加载
+        for (String deferredTool : List.of(ToolNames.APPLY_PATCH, ToolNames.ANCHORED_EDIT, "code_symbol",
+            ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, "git_log", ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT,
+            ToolNames.GIT_STASH, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH)) {
+            assertTrue(CoreToolExposure.isSessionDeferred(deferredTool, CoreToolExposure.EditMode.EDIT_AND_CREATE),
+                "低频或重叠工具首轮应保持延迟：" + deferredTool);
+        }
+
+        // 补丁优先模式：互斥切换为 apply_patch 核心，edit_file + create_file + write_file 延迟
         assertFalse(CoreToolExposure.isSessionDeferred(ToolNames.APPLY_PATCH, CoreToolExposure.EditMode.PATCH_ONLY));
         assertTrue(CoreToolExposure.isSessionDeferred(ToolNames.EDIT_FILE, CoreToolExposure.EditMode.PATCH_ONLY));
         assertTrue(CoreToolExposure.isSessionDeferred(ToolNames.CREATE_FILE, CoreToolExposure.EditMode.PATCH_ONLY));
+        assertTrue(CoreToolExposure.isSessionDeferred(ToolNames.WRITE_FILE, CoreToolExposure.EditMode.PATCH_ONLY));
 
         ToolRegistry session = new ToolRegistry();
         session.register(tool(ToolNames.MANAGE_SERVICE, "管理本地服务"));
         session.registerDeferred(tool(ToolNames.BROWSER_AGENT, "委派浏览器子代理完成 UI 点击验收与截图"));
         session.registerDeferred(tool(ToolNames.APPLY_PATCH, "应用跨文件补丁"));
-        session.registerDeferred(tool(ToolNames.DELETE_FILE, "删除工作区文件"));
+        session.registerDeferred(tool(ToolNames.WEB_FETCH, "抓取网页内容"));
         session.register(tool(ToolNames.RUN_E2E_SPEC, "运行端到端验收契约"));
         String catalog = new EnableToolsTool(session).execute(Map.of("query", "*"));
         assertTrue(catalog.contains("- browser_agent："), catalog);
         assertTrue(catalog.contains("- apply_patch："), catalog);
-        assertTrue(catalog.contains("- delete_file："), catalog);
+        assertTrue(catalog.contains("- web_fetch："), catalog);
         assertTrue(catalog.contains("- run_e2e_spec："), catalog);
         assertFalse(new EnableToolsTool(session).description().contains("apply_patch"),
             "enable_tools 核心描述不应主动诱导模型从 edit_file 切到 apply_patch");
