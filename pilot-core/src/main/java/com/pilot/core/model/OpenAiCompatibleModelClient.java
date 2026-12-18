@@ -607,7 +607,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         } catch (IOException e) {
             // 流式响应读到一半断开（服务端重启、代理断连、本地网络抖动）也归网络类：
             // 上层会退避重连，而不是把这个任务判死。
-            throw ModelHttp.wrapIo(e, "流式模型请求失败（" + elapsedMs(startedAt) + " ms）：" + e.getMessage());
+            throw ModelHttp.wrapIo(e, "流式模型请求失败（" + elapsedMs(startedAt) + " ms）：" + ModelHttp.ioDetail(e));
         }
     }
 

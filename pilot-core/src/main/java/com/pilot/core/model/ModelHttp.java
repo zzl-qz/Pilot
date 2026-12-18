@@ -134,7 +134,17 @@ final class ModelHttp {
     }
 
     static ModelClientException wrapIo(IOException e) {
-        return wrapIo(e, "模型请求失败：" + e.getMessage());
+        return wrapIo(e, "模型请求失败：" + ioDetail(e));
+    }
+
+    static String ioDetail(IOException e) {
+        if (e == null) {
+            return "未知网络错误";
+        }
+        Throwable cause = e.getCause();
+        return e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage()
+            : cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()
+                ? cause.getClass().getSimpleName() + ": " + cause.getMessage() : e.getClass().getSimpleName();
     }
 
     static ModelClientException wrapIo(IOException e, String message) {

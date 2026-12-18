@@ -9,6 +9,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
+import java.nio.channels.ClosedChannelException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -294,6 +295,13 @@ class ModelTransportAcceptanceTest {
         ModelClientException thrown = assertThrows(ModelClientException.class,
             () -> ModelHttp.throwNativeHttpError(400, HttpHeaders.of(Map.of(), (a, b) -> true), longBody));
         assertEquals(ModelFailureKind.CONTEXT_OVERFLOW, thrown.kind());
+    }
+
+    @Test
+    void formatsIoExceptionWithoutMessageUsingCauseOrClassName() {
+        assertEquals("ClosedChannelException", ModelHttp.ioDetail(new ClosedChannelException()));
+        assertEquals("IOException: host down", ModelHttp.ioDetail(new IOException(null, new IOException("host down"))));
+        assertEquals("connection reset", ModelHttp.ioDetail(new IOException("connection reset")));
     }
 
     private static ModelClient client(Endpoint endpoint, String protocol, Duration timeout) {
