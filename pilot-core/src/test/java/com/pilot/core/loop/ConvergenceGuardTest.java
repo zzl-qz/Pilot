@@ -137,5 +137,17 @@ class ConvergenceGuardTest {
         ConvergenceGuard.Verdict laterStuck = guard.recordFailure("late-checkstyle-err-2");
         assertTrue(laterStuck.shouldHalt());
         assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, laterStuck.reason());
+
+        // 即使 JVM nanoTime 起点为负数（合法单调时钟值），墙钟上限仍须正常生效
+        AtomicLong negativeNanos = new AtomicLong(-TimeUnit.SECONDS.toNanos(100L));
+        ConvergenceGuard negGuard =
+            new ConvergenceGuard(ConvergenceGuard.Config.forGate(3, 20, 5_000L), negativeNanos::get);
+        negGuard.onCodeChanged("n-1");
+        assertFalse(negGuard.recordFailure("neg-err-1").shouldHalt());
+        negativeNanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(5_001L));
+        negGuard.onCodeChanged("n-2");
+        ConvergenceGuard.Verdict negTimeout = negGuard.recordFailure("neg-err-2");
+        assertTrue(negTimeout.shouldHalt());
+        assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, negTimeout.reason());
     }
 }

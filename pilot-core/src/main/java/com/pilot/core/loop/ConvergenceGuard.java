@@ -77,7 +77,8 @@ public final class ConvergenceGuard {
 
     private final Config config;
     private final LongSupplier nanosSource;
-    private long firstFailureNanos = -1L;
+    private boolean hasActiveFailureWindow;
+    private long firstFailureNanos;
 
     private final List<String> recentSignatures = new ArrayList<>();
     private String currentSourceFingerprint = "";
@@ -115,7 +116,8 @@ public final class ConvergenceGuard {
         sameSignatureStreak = 0;
         zeroEditSameFailureStreak = 0;
         totalAttempts = 0;
-        firstFailureNanos = -1L;
+        hasActiveFailureWindow = false;
+        firstFailureNanos = 0L;
         lastVerdict = Verdict.ok(0, 0, 0L);
     }
 
@@ -134,8 +136,9 @@ public final class ConvergenceGuard {
 
         totalAttempts++;
         lifetimeAttempts++;
-        if (firstFailureNanos < 0L) {
+        if (!hasActiveFailureWindow) {
             firstFailureNanos = nanosSource.getAsLong();
+            hasActiveFailureWindow = true;
         }
         long elapsedMs = elapsedMillis();
 
@@ -200,7 +203,7 @@ public final class ConvergenceGuard {
     }
 
     public synchronized long elapsedMillis() {
-        if (firstFailureNanos < 0L) {
+        if (!hasActiveFailureWindow) {
             return 0L;
         }
         return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(nanosSource.getAsLong() - firstFailureNanos));
