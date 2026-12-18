@@ -113,4 +113,29 @@ class ConvergenceGuardTest {
         assertTrue(timeout.shouldHalt());
         assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, timeout.reason());
     }
+
+    @Test
+    void passingVerificationResetsActiveFailureWallClockForLongGoalRuns() {
+        AtomicLong nanos = new AtomicLong(0L);
+        ConvergenceGuard guard = new ConvergenceGuard(ConvergenceGuard.Config.forGate(3, 20, 5_000L), nanos::get);
+
+        // 早期一次失败并迅速修通
+        guard.onCodeChanged("rev-1");
+        assertFalse(guard.recordFailure("early-err").shouldHalt());
+        guard.onCodeChanged("rev-2");
+        guard.recordPass();
+
+        // 随后长任务正常推进了远超 maxWallClockMs 的时间后，首次遇到新报错不得被早期旧计时器误杀
+        nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(60_000L));
+        guard.onCodeChanged("rev-3");
+        ConvergenceGuard.Verdict laterFirst = guard.recordFailure("late-checkstyle-err");
+        assertFalse(laterFirst.shouldHalt(), "验证通过后开启的新阶段首次失败不应继承旧失败段墙钟而误熔断");
+
+        // 若新阶段继续卡在同一失败段超过 maxWallClockMs，仍须正常触发 WALL_CLOCK_EXCEEDED
+        nanos.addAndGet(TimeUnit.MILLISECONDS.toNanos(5_001L));
+        guard.onCodeChanged("rev-4");
+        ConvergenceGuard.Verdict laterStuck = guard.recordFailure("late-checkstyle-err-2");
+        assertTrue(laterStuck.shouldHalt());
+        assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, laterStuck.reason());
+    }
 }

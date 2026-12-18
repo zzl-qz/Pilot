@@ -107,7 +107,7 @@ public final class ConvergenceGuard {
         currentSourceFingerprint = normalizeFingerprint(sourceFingerprint);
     }
 
-    /** 记录一次真实通过验证：清空当前失败连击与活跃窗口，但保留全生命周期计数与墙钟起点，防 pass-fail 交替活锁。 */
+    /** 记录一次真实通过验证：清空当前失败连击、活跃窗口与当前失败段墙钟起点，但保留全生命周期计数以防 pass-fail 交替活锁。 */
     public synchronized void recordPass() {
         recentSignatures.clear();
         lastSignature = "";
@@ -115,7 +115,8 @@ public final class ConvergenceGuard {
         sameSignatureStreak = 0;
         zeroEditSameFailureStreak = 0;
         totalAttempts = 0;
-        lastVerdict = Verdict.ok(0, 0, elapsedMillis());
+        firstFailureNanos = -1L;
+        lastVerdict = Verdict.ok(0, 0, 0L);
     }
 
     /** 记录一次验证/运行时失败并返回确定性收敛判定。 */
@@ -148,7 +149,7 @@ public final class ConvergenceGuard {
         lastFailureSourceFingerprint = fp;
         appendWindow(sig);
 
-        if (lifetimeAttempts >= 2 && elapsedMs >= config.maxWallClockMs()) {
+        if (totalAttempts >= 2 && elapsedMs >= config.maxWallClockMs()) {
             lastVerdict = new Verdict(Reason.WALL_CLOCK_EXCEEDED, totalAttempts, sameSignatureStreak, List.of(),
                 elapsedMs, "验证修复循环已超过墙钟时间硬上限（" + elapsedMs + "ms >= " + config.maxWallClockMs() + "ms），已自动熔断止损");
             return lastVerdict;
