@@ -445,4 +445,30 @@ class EditFileToolTest {
             "dispatchCompletelyDifferentPipeline(alpha, beta, () => { runOther(); });", "new_string", "y"));
         assertTrue(unrelatedBrace.contains("未找到高相似度片段"), "短行 }); 不得击穿相似度阈值导致胡乱推荐：" + unrelatedBrace);
     }
+
+    @Test
+    void acceptsPathAliasesMultiFileEditsArrayAndGuidesMisroutedPlanPayload() throws IOException {
+        Files.writeString(workspace.resolve("a.txt"), "alpha=1\n");
+        Files.writeString(workspace.resolve("b.txt"), "beta=1\n");
+
+        // 别名 targetFile / file
+        String aliasRes = tool.execute(Map.of("targetFile", "a.txt", "old_string", "alpha=1", "new_string", "alpha=2"));
+        assertTrue(aliasRes.contains("已修改"), aliasRes);
+        assertEquals("alpha=2\n", Files.readString(workspace.resolve("a.txt")));
+
+        // 跨文件放在 edits 数组且每项自带 path/file_path
+        Map<String, Object> multiFileEdits = Map.of("edits",
+            List.of(Map.of("file", "a.txt", "old_string", "alpha=2", "new_string", "alpha=3"),
+                Map.of("file_path", "b.txt", "old_string", "beta=1", "new_string", "beta=2")));
+        assertEquals(List.of("a.txt", "b.txt"), tool.writtenPaths(multiFileEdits));
+        String batchRes = tool.execute(multiFileEdits);
+        assertTrue(batchRes.contains("2 个文件") || batchRes.contains("已批量修改"), batchRes);
+        assertEquals("alpha=3\n", Files.readString(workspace.resolve("a.txt")));
+        assertEquals("beta=2\n", Files.readString(workspace.resolve("b.txt")));
+
+        // 复现 batch1-java 真实误路由载荷：将 update_plan 的 explanation/plan 误传给 edit_file
+        String planErr = tool.execute(Map.of("explanation", "已定位缺陷", "plan",
+            List.of(Map.of("step", "修复联系方式脱敏", "status", "in_progress"))));
+        assertTrue(planErr.contains("update_plan"), planErr);
+    }
 }

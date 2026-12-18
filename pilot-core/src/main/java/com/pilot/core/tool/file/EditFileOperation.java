@@ -71,23 +71,15 @@ abstract class EditFileOperation extends PromptedTool {
     @Override
     public final ToolResult executeResult(Map<String, Object> args) {
         if (args != null && args.get("files") != null) {
-            List<FileSpec> specs;
-            try {
-                specs = parseFiles(args);
-            } catch (IllegalArgumentException e) {
-                if (hasConcretePathArg(args.get("path"))) {
-                    return ToolResult.text(formatFilesPathConflict());
-                }
-                return ToolResult.text("ERROR: " + e.getMessage());
-            }
-            if (hasConcretePathArg(args.get("path")) && !matchesSoleFilePath(args.get("path"), specs)) {
-                return ToolResult.text(formatFilesPathConflict());
-            }
-            return editFiles(specs);
+            return executeFilesBatch(args);
         }
         String rawPath = resolveSinglePath(args);
         if (rawPath == null) {
-            return ToolResult.text("ERROR: 缺少参数 path（单文件编辑需提供顶层 path，跨文件批量编辑请使用 files 数组）");
+            List<FileSpec> inferredBatch = tryParseMultiFileEdits(args);
+            if (inferredBatch != null) {
+                return editFiles(inferredBatch);
+            }
+            return ToolResult.text(formatMissingPathError(args));
         }
         List<ExactEditBatch.Edit> edits;
         try {
@@ -102,6 +94,68 @@ abstract class EditFileOperation extends PromptedTool {
             return ToolResult.text("ERROR: " + e.getMessage());
         }
         return ToolResult.text(edit(file, rawPath, edits));
+    }
+
+    private ToolResult executeFilesBatch(Map<String, Object> args) {
+        List<FileSpec> specs;
+        String topPath = extractPathAlias(args);
+        try {
+            specs = parseFiles(args);
+        } catch (IllegalArgumentException e) {
+            if (hasConcretePathArg(topPath)) {
+                return ToolResult.text(formatFilesPathConflict());
+            }
+            return ToolResult.text("ERROR: " + e.getMessage());
+        }
+        if (hasConcretePathArg(topPath) && !matchesSoleFilePath(topPath, specs)) {
+            return ToolResult.text(formatFilesPathConflict());
+        }
+        return editFiles(specs);
+    }
+
+    private static List<FileSpec> tryParseMultiFileEdits(Map<String, Object> args) {
+        Object rawEdits = args == null ? null : args.get("edits");
+        if (!(rawEdits instanceof List<?> entries) || entries.size() < 2 || entries.size() > MAX_BATCH_FILES) {
+            return null;
+        }
+        Map<String, List<Map<String, Object>>> grouped = new LinkedHashMap<>();
+        for (Object item : entries) {
+            if (!(item instanceof Map<?, ?> map)) {
+                return null;
+            }
+            String path = extractPathAlias(map);
+            if (path == null) {
+                return null;
+            }
+            Map<String, Object> editItem = new LinkedHashMap<>();
+            for (Map.Entry<?, ?> kv : map.entrySet()) {
+                if (kv.getKey() instanceof String key) {
+                    editItem.put(key, kv.getValue());
+                }
+            }
+            grouped.computeIfAbsent(path, ignored -> new ArrayList<>()).add(editItem);
+        }
+        if (grouped.size() < 2) {
+            return null;
+        }
+        List<FileSpec> specs = new ArrayList<>(grouped.size());
+        for (Map.Entry<String, List<Map<String, Object>>> entry : grouped.entrySet()) {
+            try {
+                specs.add(
+                    new FileSpec(entry.getKey(), ExactEditBatch.parse(Map.of("edits", entry.getValue())), false, null));
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+        return List.copyOf(specs);
+    }
+
+    private static String formatMissingPathError(Map<String, Object> args) {
+        if (args != null && args.containsKey("plan") && !args.containsKey("edits") && !args.containsKey("old_string")
+            && !args.containsKey("old_text")) {
+            return "ERROR: 缺少参数 path，且传入参数包含 plan/explanation（看起来误调用了 edit_file，更新计划请改用 update_plan 工具）";
+        }
+        return "ERROR: 缺少参数 path（单文件编辑需提供顶层 path，跨文件批量编辑请使用 files 数组）";
     }
 
     private static boolean hasConcretePathArg(Object rawPath) {
@@ -187,7 +241,7 @@ abstract class EditFileOperation extends PromptedTool {
         if (map == null) {
             return null;
         }
-        for (String key : List.of("path", "file_path", "filePath", "target_file")) {
+        for (String key : List.of("path", "file_path", "filePath", "target_file", "targetFile", "file")) {
             Object raw = map.get(key);
             if (raw instanceof String text && !text.isBlank()) {
                 return text.strip();
@@ -260,14 +314,24 @@ abstract class EditFileOperation extends PromptedTool {
         if (args.get("files") instanceof List<?> rawFiles) {
             List<String> result = new ArrayList<>();
             for (Object item : rawFiles) {
-                if (item instanceof Map<?, ?> map && map.get("path") instanceof String value && !value.isBlank()) {
-                    result.add(value.strip());
+                if (item instanceof Map<?, ?> map) {
+                    String path = extractPathAlias(map);
+                    if (path != null) {
+                        result.add(path);
+                    }
                 }
             }
             return List.copyOf(result);
         }
-        Object path = args.get("path");
-        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
+        String single = resolveSinglePath(args);
+        if (single != null) {
+            return List.of(single);
+        }
+        List<FileSpec> inferredBatch = tryParseMultiFileEdits(args);
+        if (inferredBatch != null) {
+            return inferredBatch.stream().map(FileSpec::rawPath).toList();
+        }
+        return List.of();
     }
 
     @Override
