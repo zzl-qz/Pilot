@@ -49,7 +49,7 @@ public final class CoreWorkspaceTools {
         registry.register(new ReadFileTool(paths, reads));
         registry.register(new ListDirTool(paths));
         registry.register(new GlobFilesTool(paths));
-        registry.register(new SearchTool(paths));
+        registry.register(new SearchTool(paths, reads));
     }
 
     /** 写文件工具：编辑、创建、删除、移动与补丁。 */

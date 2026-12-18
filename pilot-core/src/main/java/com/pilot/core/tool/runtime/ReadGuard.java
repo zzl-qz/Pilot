@@ -155,8 +155,17 @@ public interface ReadGuard {
         observed(file);
     }
 
-    /** 该文件是否已在本运行观察过。 */
+    /** 该文件是否已在本运行观察过（用于 write_file / delete_file 等整文件操作）。 */
     boolean isObserved(Path file);
+
+    /** 记录一次来自 search_text / code_symbol 的内容片段观察，不授予整文件盲覆盖权限，但允许唯一锚点局部修改。 */
+    default void observedSnippet(Path file) {
+    }
+
+    /** 该文件是否已通过完整读取或内容片段搜索被观察过（供带唯一上下文锚点的 apply_patch / edit_file 校验）。 */
+    default boolean isObservedForTargetedEdit(Path file) {
+        return isObserved(file);
+    }
 
     /** 上次实际观察时保存的内容摘要。仅查询已有记录，不重新读盘。 */
     default String observedDigest(Path file) {

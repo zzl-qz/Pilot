@@ -24,11 +24,15 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.nativebridge.PilotNativeSearch;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
@@ -51,6 +55,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         }
     }
 
+    private static final Logger LOG = LoggerFactory.getLogger(SearchTool.class);
     private static final int MAX_MATCHES = 200;
     private static final int MAX_CONTEXT_LINES = 5;
     private static final int MAX_CONTEXT_OUTPUT_LINES = 300;
@@ -68,16 +73,26 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
     private final PathValidator paths;
     private final boolean allowRipgrep;
+    private final ReadGuard reads;
 
     public SearchTool(PathValidator paths) {
-        this(paths, true);
+        this(paths, true, null);
+    }
+
+    public SearchTool(PathValidator paths, ReadGuard reads) {
+        this(paths, true, reads);
     }
 
     /** 包级构造：测试可关闭 rg，强制验证无 rg 环境下的 Java 兜底路径。 */
     SearchTool(PathValidator paths, boolean allowRipgrep) {
+        this(paths, allowRipgrep, null);
+    }
+
+    SearchTool(PathValidator paths, boolean allowRipgrep, ReadGuard reads) {
         super(Args.class);
         this.paths = paths;
         this.allowRipgrep = allowRipgrep;
+        this.reads = reads;
     }
 
     @Override
@@ -210,6 +225,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             return fallbackStatus.incomplete() ? "未找到匹配项: " + displayPattern + "\n… " + fallbackStatus.notice()
                 : "未找到匹配项: " + displayPattern;
         }
+        observeMatchedFiles(matches);
         StringBuilder body = new StringBuilder(String.join("\n", matches));
         if (truncated) {
             body.append("\n… 结果已截断（上限 ").append(limit).append(" 行）");
@@ -218,6 +234,35 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             body.append("\n… ").append(fallbackStatus.notice());
         }
         return body.toString();
+    }
+
+    /** 将正文检索命中的文件登记为「片段已观察」，让多文件重构可直接 search_text -> apply_patch 而不削弱 write_file 整文件保护。 */
+    private void observeMatchedFiles(List<String> matches) {
+        if (reads == null || matches == null || matches.isEmpty()) {
+            return;
+        }
+        Set<String> seen = new HashSet<>();
+        for (String line : matches) {
+            if ("--".equals(line)) {
+                continue;
+            }
+            Matcher marker = RG_LINE_MARKER.matcher(line);
+            if (!marker.find() || marker.start() <= 0) {
+                continue;
+            }
+            String rel = line.substring(0, marker.start());
+            if (!seen.add(rel)) {
+                continue;
+            }
+            try {
+                Path file = paths.resolve(rel);
+                if (Files.isRegularFile(file)) {
+                    reads.observedSnippet(file);
+                }
+            } catch (RuntimeException e) {
+                LOG.debug("跳过非路径匹配行 {}: {}", rel, e.getMessage());
+            }
+        }
     }
 
     /** 优先使用进程内 Rust ripgrep 核心统计文件命中次数（零子进程开销，原生库不可用或启用 AgentScope 时回退）。 */

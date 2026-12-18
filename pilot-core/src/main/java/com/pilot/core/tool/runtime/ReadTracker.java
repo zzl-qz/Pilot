@@ -44,6 +44,7 @@ public final class ReadTracker implements ReadGuard {
     private static final int SUGGESTED_CONTEXT_PADDING = 10;
 
     private final ConcurrentMap<Path, FileStamp> observed = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Path, FileStamp> snippetObserved = new ConcurrentHashMap<>();
     // 失配重读和上下文压缩可以清除去重视图，但不能授予未读区域编辑权限。
     private final ConcurrentMap<Path, List<LineRange>> observedLines = new ConcurrentHashMap<>();
     private final ConcurrentMap<Path, DeliveredState> deliveredViews = new ConcurrentHashMap<>();
@@ -73,6 +74,7 @@ public final class ReadTracker implements ReadGuard {
     }
 
     private void remember(Path key, FileStamp next) {
+        snippetObserved.remove(key);
         FileStamp previous = observed.put(key, next);
         if (previous != null && !previous.equals(next)) {
             deliveredViews.remove(key);
@@ -284,12 +286,39 @@ public final class ReadTracker implements ReadGuard {
     }
 
     @Override
+    public void observedSnippet(Path file) {
+        if (file == null) {
+            return;
+        }
+        Path key = normalize(file);
+        if (observed.containsKey(key)) {
+            return;
+        }
+        FileStamp current = stamp(key);
+        if (current.modifiedMillis() >= 0) {
+            snippetObserved.put(key, current);
+        }
+    }
+
+    @Override
+    public boolean isObservedForTargetedEdit(Path file) {
+        if (file == null) {
+            return false;
+        }
+        Path key = normalize(file);
+        return observed.containsKey(key) || snippetObserved.containsKey(key);
+    }
+
+    @Override
     public boolean isFresh(Path file) {
         if (file == null) {
             return true;
         }
         Path key = normalize(file);
         FileStamp seen = observed.get(key);
+        if (seen == null) {
+            seen = snippetObserved.get(key);
+        }
         return seen == null || seen.equals(stamp(key));
     }
 
