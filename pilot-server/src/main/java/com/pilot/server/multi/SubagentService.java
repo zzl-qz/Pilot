@@ -852,7 +852,8 @@ public class SubagentService {
         for (String id : targetIds) {
             if (unknownIds.contains(id)) {
                 indexSummary.append("- ").append(id).append(" [missing]\n");
-                report.append("### ").append(id).append("（不存在）\n\n");
+                report.append("### ").append(id).append("（不存在）").append(availableAgentsHint(ctx.parentSessionId()))
+                    .append("\n\n");
                 continue;
             }
             LiveAgent live = tracked.getOrDefault(id, liveAgents.get(id));
@@ -936,7 +937,7 @@ public class SubagentService {
             && parentRunId.equals(ctx.parentRunId());
     }
 
-    /** 拼写错误或误传子代理 ID 时返回当前会话可用候选，避免模型反复盲猜 agent_id。 */
+    /** 拼写错误或误传子代理 ID 时返回当前会话可用候选（优先活跃与最新记录），避免模型反复盲猜 agent_id。 */
     private String availableAgentsHint(String parentSessionId) {
         if (parentSessionId == null || parentSessionId.isBlank()) {
             return "";
@@ -948,15 +949,17 @@ public class SubagentService {
                 String label = live.displayName == null || live.displayName.isBlank()
                     ? live.agentId + " [" + state + "]" : live.agentId + " (" + live.displayName + ", " + state + ")";
                 candidates.put(live.agentId, label);
+                if (candidates.size() >= 8) {
+                    break;
+                }
             }
         }
-        for (SubagentRecord record : store.listByParentSession(parentSessionId)) {
+        List<SubagentRecord> stored = store.listByParentSession(parentSessionId);
+        for (int i = stored.size() - 1; i >= 0 && candidates.size() < 8; i--) {
+            SubagentRecord record = stored.get(i);
             candidates.computeIfAbsent(record.agentId(),
                 ignored -> record.name().isBlank() ? record.agentId() + " [" + record.status() + "]"
                     : record.agentId() + " (" + record.name() + ", " + record.status() + ")");
-            if (candidates.size() >= 8) {
-                break;
-            }
         }
         if (candidates.isEmpty()) {
             return "";
@@ -1099,7 +1102,7 @@ public class SubagentService {
         String agentId = SubagentSupport.text(rawAgentId);
         String callId = SubagentSupport.text(rawCallId);
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
-            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
+            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId + availableAgentsHint(parentSessionId)));
         LiveAgent live = liveAgents.get(agentId);
         if (live == null || !parentSessionId.equals(live.parentSessionId)) {
             throw new NoSuchElementException("子代理 " + agentId + " 当前没有待审批项：" + callId);
@@ -1153,7 +1156,7 @@ public class SubagentService {
     MergeResult mergeWorktree(String parentSessionId, String agentId, boolean allowConflicts, boolean deleteBranch,
         String parentRunId, String expectedRevision, RunContext ctx) {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
-            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
+            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId + availableAgentsHint(parentSessionId)));
         LiveAgent live = liveAgents.get(agentId);
         Checks.isTrue(live == null || live.completion.isDone(),
             () -> new IllegalStateException("子代理仍在运行，请先等待完成或中止后再合入"));
@@ -1216,7 +1219,7 @@ public class SubagentService {
     /** 丢弃子代理独立 Worktree 与临时分支。 */
     public SubagentSummary discardWorktree(String parentSessionId, String agentId) {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
-            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
+            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId + availableAgentsHint(parentSessionId)));
         LiveAgent live = liveAgents.get(agentId);
         Checks.isTrue(live == null || live.completion.isDone(),
             () -> new IllegalStateException("子代理仍在运行，请先中止后再丢弃 Worktree"));
