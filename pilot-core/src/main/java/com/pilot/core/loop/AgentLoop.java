@@ -1712,8 +1712,9 @@ public final class AgentLoop {
     }
 
     private RunFinisher finisher(LoopContext context, Message draft) {
-        return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure, config::completionChecks,
-            this::isGoalActive, this::emitFinalTextBlock, this::conversation,
+        var policy = new RunFinisher.Policy(lintGate::releaseSummary, lintGate::stopsOnFailure,
+            config::completionChecks, this::isGoalActive);
+        return new RunFinisher(policy, this::emitFinalTextBlock, this::conversation,
             events -> rejectDraftForContinuation(context, draft, true),
             messages -> safeCheckpoint(context.checkpoint(), messages));
     }

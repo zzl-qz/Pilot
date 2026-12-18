@@ -28,6 +28,11 @@ final class RunFinisher {
         void emit(String content, String reasoning, Consumer<SessionEvent> events);
     }
 
+    /** 收尾阶段所需的门禁与提示状态信号。 */
+    record Policy(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
+        BooleanSupplier goalVerified) {
+    }
+
     private final Supplier<String> lintNote;
     private final BooleanSupplier stopsOnLintFailure;
     private final BooleanSupplier completionChecks;
@@ -40,17 +45,16 @@ final class RunFinisher {
     RunFinisher(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
         FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
         Consumer<Consumer<SessionEvent>> rejectDraft, Consumer<List<Message>> checkpoint) {
-        this(lintNote, stopsOnLintFailure, completionChecks, () -> false, finalBlock, conversation, rejectDraft,
-            checkpoint);
+        this(new Policy(lintNote, stopsOnLintFailure, completionChecks, () -> false), finalBlock, conversation,
+            rejectDraft, checkpoint);
     }
 
-    RunFinisher(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
-        BooleanSupplier goalVerified, FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
+    RunFinisher(Policy policy, FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
         Consumer<Consumer<SessionEvent>> rejectDraft, Consumer<List<Message>> checkpoint) {
-        this.lintNote = lintNote;
-        this.stopsOnLintFailure = stopsOnLintFailure;
-        this.completionChecks = completionChecks;
-        this.goalVerified = goalVerified == null ? () -> false : goalVerified;
+        this.lintNote = policy.lintNote();
+        this.stopsOnLintFailure = policy.stopsOnLintFailure();
+        this.completionChecks = policy.completionChecks();
+        this.goalVerified = policy.goalVerified() == null ? () -> false : policy.goalVerified();
         this.finalBlock = finalBlock;
         this.conversation = conversation;
         this.rejectDraft = rejectDraft;

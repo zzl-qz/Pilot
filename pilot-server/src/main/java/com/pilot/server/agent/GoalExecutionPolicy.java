@@ -1056,7 +1056,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private static GitRevertKind classifyGitSegment(String segment) {
-        List<String> tokens = tokenizeShellWords(segment);
+        List<String> tokens = Texts.splitQuotedWords(segment);
         int idx = skipEnvPrefix(tokens);
         if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
             return GitRevertKind.NONE;
@@ -1178,37 +1178,6 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         int slash = normalized.lastIndexOf('/');
         String base = (slash >= 0 ? normalized.substring(slash + 1) : normalized).toLowerCase(Locale.ROOT);
         return "git".equals(base) || "git.exe".equals(base);
-    }
-
-    private static List<String> tokenizeShellWords(String segment) {
-        List<String> words = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        char quote = 0;
-        for (int i = 0; i < segment.length(); i++) {
-            char ch = segment.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
-                continue;
-            }
-            if (ch == '\'' || ch == '"') {
-                quote = ch;
-            } else if (Character.isWhitespace(ch)) {
-                if (!current.isEmpty()) {
-                    words.add(current.toString());
-                    current.setLength(0);
-                }
-            } else {
-                current.append(ch);
-            }
-        }
-        if (!current.isEmpty()) {
-            words.add(current.toString());
-        }
-        return words;
     }
 
     private Optional<TaskControlService.Evidence> findLaunchedCommand(String taskId) {

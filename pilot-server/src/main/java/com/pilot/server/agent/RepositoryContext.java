@@ -7,13 +7,10 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -36,9 +33,6 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
-
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -50,19 +44,9 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 final class RepositoryContext {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
-    private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MAX_TREE_ENTRIES = 30;
     private static final int MAX_GIT_CHANGES = 12;
-    private static final int MAX_PACKAGE_SCRIPTS = 10;
-    private static final int MAX_CHILD_NODE_PROJECTS = 6;
-    private static final int MAX_SUBPROJECT_SCRIPTS = 6;
-    private static final int MAX_OTHER_SUBPROJECTS = 4;
-    private static final int MAX_PACKAGE_JSON_BYTES = 64 * 1024;
     private static final int COMPACT_REPO_MAP_CHARS = 2_000;
-    private static final Set<String> MONOREPO_CONTAINER_DIRS =
-        Set.of("apps", "packages", "services", "libs", "modules", "workspaces", "frontend", "backend", "web", "server");
-    private static final List<String> KEY_SCRIPT_PREFIXES =
-        List.of("test", "lint", "tsc", "typecheck", "type-check", "biome", "check", "build", "verify");
     private static final long GIT_TIMEOUT_MS = 2_000L;
     private static final String NON_GIT = "<no-git>";
     private static final String REPO_MAP_HEADER_PREFIX = "# Repo Map (";
@@ -460,9 +444,9 @@ final class RepositoryContext {
         }
         String primary = rootHints.isEmpty() ? "未识别到根目录构建文件，改动后按项目实际情况验证" : String.join("；", rootHints);
         String toolchainSuffix = detectToolchainAndRuleHint(root);
-        String nodeHint = formatChildNodeProjectsHint(root);
-        String otherSubHint =
-            formatOtherSubprojectsHint(root, hasRootMaven, hasRootGradle, hasRootPython, hasRootRust, hasRootGo);
+        String nodeHint = MonorepoWorkspaceScanner.formatChildNodeProjectsHint(root);
+        String otherSubHint = MonorepoWorkspaceScanner.formatOtherSubprojectsHint(root, hasRootMaven, hasRootGradle,
+            hasRootPython, hasRootRust, hasRootGo);
         return primary + toolchainSuffix + nodeHint + otherSubHint;
     }
 
@@ -487,317 +471,15 @@ final class RepositoryContext {
 
     /** 发现 monorepo（pnpm-workspace.yaml / package.json#workspaces）及浅层子目录中的 Node 子包并附带关键验证脚本。 */
     static List<Path> discoverNodeSubprojects(Path root) {
-        Path normalizedRoot = root.toAbsolutePath().normalize();
-        Set<String> relPaths = new TreeSet<>();
-        for (String pattern : readPnpmWorkspacePatterns(normalizedRoot)) {
-            collectMatchingNodePackages(normalizedRoot, pattern, relPaths);
-        }
-        for (String pattern : readPackageJsonWorkspaces(normalizedRoot)) {
-            collectMatchingNodePackages(normalizedRoot, pattern, relPaths);
-        }
-        scanBoundedNodeSubdirs(normalizedRoot, relPaths);
-        return relPaths.stream().limit(MAX_CHILD_NODE_PROJECTS).map(normalizedRoot::resolve).toList();
-    }
-
-    private static String formatChildNodeProjectsHint(Path root) {
-        Path normalizedRoot = root.toAbsolutePath().normalize();
-        List<Path> subprojects = discoverNodeSubprojects(normalizedRoot);
-        if (subprojects.isEmpty()) {
-            return "";
-        }
-        List<String> entries = new ArrayList<>(subprojects.size());
-        for (Path sub : subprojects) {
-            String rel = normalizedRoot.relativize(sub).toString().replace('\\', '/');
-            List<String> scripts = extractKeyPackageScripts(sub.resolve("package.json"), MAX_SUBPROJECT_SCRIPTS);
-            if (scripts.isEmpty()) {
-                entries.add(rel);
-            } else {
-                String joined = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-                entries.add(rel + "（" + joined + "）");
-            }
-        }
-        return "；Node 子项目：" + String.join("、", entries)
-            + "（在子项目 workdir 运行脚本；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化）";
-    }
-
-    private static String formatOtherSubprojectsHint(Path root, boolean hasRootMaven, boolean hasRootGradle,
-        boolean hasRootPython, boolean hasRootRust, boolean hasRootGo) {
-        Map<String, String> found = new LinkedHashMap<>();
-        try (Stream<Path> children = Files.list(root)) {
-            for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
-                .toList()) {
-                if (found.size() >= MAX_OTHER_SUBPROJECTS) {
-                    break;
-                }
-                String name = child.getFileName().toString();
-                if (IGNORED_ENTRIES.contains(name) || name.startsWith(".")) {
-                    continue;
-                }
-                if (!hasRootPython && (Files.isRegularFile(child.resolve("pyproject.toml"))
-                    || Files.isRegularFile(child.resolve("requirements.txt")))) {
-                    found.put(name, "Python");
-                } else if (!hasRootRust && Files.isRegularFile(child.resolve(CargoProjectHint.MANIFEST))) {
-                    found.put(name, "Rust");
-                } else if (!hasRootGo && Files.isRegularFile(child.resolve("go.mod"))) {
-                    found.put(name, "Go");
-                } else if (!hasRootMaven && Files.isRegularFile(child.resolve("pom.xml"))) {
-                    found.put(name, "Maven");
-                } else if (!hasRootGradle && (Files.isRegularFile(child.resolve("build.gradle"))
-                    || Files.isRegularFile(child.resolve("build.gradle.kts")))) {
-                    found.put(name, "Gradle");
-                }
-            }
-        } catch (IOException ignored) {
-            return "";
-        }
-        if (found.isEmpty()) {
-            return "";
-        }
-        String listed =
-            found.entrySet().stream().map(e -> e.getKey() + "(" + e.getValue() + ")").collect(Collectors.joining("、"));
-        return "；其他语言子项目：" + listed;
-    }
-
-    private static List<String> readPnpmWorkspacePatterns(Path root) {
-        Path yaml = root.resolve("pnpm-workspace.yaml");
-        if (!Files.isRegularFile(yaml, LinkOption.NOFOLLOW_LINKS)) {
-            return List.of();
-        }
-        List<String> patterns = new ArrayList<>();
-        try {
-            byte[] all = Files.readAllBytes(yaml);
-            String text = new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
-            boolean inPackages = false;
-            for (String rawLine : text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
-                String stripped = rawLine.strip();
-                if (stripped.isEmpty() || stripped.startsWith("#")) {
-                    continue;
-                }
-                int indent = leadingSpaces(rawLine);
-                if (indent == 0) {
-                    inPackages = stripped.equals("packages:") || stripped.startsWith("packages:");
-                    continue;
-                }
-                if (!inPackages || !stripped.startsWith("-")) {
-                    continue;
-                }
-                String item = stripYamlValue(stripped.substring(1));
-                if (!item.isEmpty() && !item.startsWith("!")) {
-                    patterns.add(item);
-                }
-            }
-        } catch (IOException ignored) {
-            return List.of();
-        }
-        return patterns;
-    }
-
-    private static List<String> readPackageJsonWorkspaces(Path root) {
-        Path manifest = root.resolve("package.json");
-        if (!Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
-            return List.of();
-        }
-        try {
-            byte[] all = Files.readAllBytes(manifest);
-            String raw = new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
-            JsonNode workspaces = JSON.readTree(raw).path("workspaces");
-            JsonNode array =
-                workspaces.isArray() ? workspaces : (workspaces.isObject() ? workspaces.path("packages") : null);
-            if (array == null || !array.isArray()) {
-                return List.of();
-            }
-            List<String> patterns = new ArrayList<>();
-            for (JsonNode item : array) {
-                String val = item.asString("").strip();
-                if (!val.isEmpty() && !val.startsWith("!")) {
-                    patterns.add(val);
-                }
-            }
-            return patterns;
-        } catch (IOException | RuntimeException ignored) {
-            return List.of();
-        }
-    }
-
-    private static void collectMatchingNodePackages(Path root, String rawPattern, Set<String> out) {
-        String pattern = rawPattern.replace('\\', '/').strip();
-        while (pattern.startsWith("./")) {
-            pattern = pattern.substring(2);
-        }
-        while (pattern.endsWith("/")) {
-            pattern = pattern.substring(0, pattern.length() - 1);
-        }
-        if (pattern.isEmpty() || pattern.contains("..")) {
-            return;
-        }
-        if (!pattern.contains("*")) {
-            addIfNodePackage(root, root.resolve(pattern), out);
-            return;
-        }
-        if (pattern.endsWith("/**")) {
-            String base = pattern.substring(0, pattern.length() - 3);
-            Path baseDir = base.isEmpty() ? root : root.resolve(base);
-            scanNodePackagesDepthTwo(root, baseDir, out);
-            return;
-        }
-        if (pattern.endsWith("/*")) {
-            String base = pattern.substring(0, pattern.length() - 2);
-            Path baseDir = base.isEmpty() ? root : root.resolve(base);
-            scanDirectChildNodePackages(root, baseDir, out);
-            return;
-        }
-        int starIdx = pattern.indexOf("/*/");
-        if (starIdx >= 0) {
-            String prefix = pattern.substring(0, starIdx);
-            String suffix = pattern.substring(starIdx + 3);
-            Path baseDir = prefix.isEmpty() ? root : root.resolve(prefix);
-            if (!Files.isDirectory(baseDir) || Files.isSymbolicLink(baseDir)) {
-                return;
-            }
-            try (Stream<Path> children = Files.list(baseDir)) {
-                for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
-                    .toList()) {
-                    if (!isSkippedSubdir(child)) {
-                        addIfNodePackage(root, child.resolve(suffix), out);
-                    }
-                }
-            } catch (IOException ignored) {
-                // 忽略不可读目录
-            }
-        }
-    }
-
-    private static void scanBoundedNodeSubdirs(Path root, Set<String> out) {
-        try (Stream<Path> children = Files.list(root)) {
-            for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
-                .toList()) {
-                if (isSkippedSubdir(child)) {
-                    continue;
-                }
-                addIfNodePackage(root, child, out);
-                if (MONOREPO_CONTAINER_DIRS.contains(child.getFileName().toString().toLowerCase(Locale.ROOT))) {
-                    scanDirectChildNodePackages(root, child, out);
-                }
-            }
-        } catch (IOException ignored) {
-            // 忽略不可读目录
-        }
-    }
-
-    private static void scanNodePackagesDepthTwo(Path root, Path baseDir, Set<String> out) {
-        if (!Files.isDirectory(baseDir) || Files.isSymbolicLink(baseDir)) {
-            return;
-        }
-        try (Stream<Path> level1 = Files.list(baseDir)) {
-            for (Path child : level1.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
-                .toList()) {
-                if (isSkippedSubdir(child)) {
-                    continue;
-                }
-                addIfNodePackage(root, child, out);
-                scanDirectChildNodePackages(root, child, out);
-            }
-        } catch (IOException ignored) {
-            // 忽略不可读目录
-        }
-    }
-
-    private static void scanDirectChildNodePackages(Path root, Path baseDir, Set<String> out) {
-        if (!Files.isDirectory(baseDir) || Files.isSymbolicLink(baseDir)) {
-            return;
-        }
-        try (Stream<Path> children = Files.list(baseDir)) {
-            for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
-                .toList()) {
-                if (!isSkippedSubdir(child)) {
-                    addIfNodePackage(root, child, out);
-                }
-            }
-        } catch (IOException ignored) {
-            // 忽略不可读目录
-        }
-    }
-
-    private static void addIfNodePackage(Path root, Path candidate, Set<String> out) {
-        Path normalized = candidate.toAbsolutePath().normalize();
-        if (normalized.equals(root) || !normalized.startsWith(root) || Files.isSymbolicLink(normalized)) {
-            return;
-        }
-        if (Files.isRegularFile(normalized.resolve("package.json"), LinkOption.NOFOLLOW_LINKS)) {
-            out.add(root.relativize(normalized).toString().replace('\\', '/'));
-        }
-    }
-
-    private static boolean isSkippedSubdir(Path dir) {
-        String name = dir.getFileName() == null ? "" : dir.getFileName().toString();
-        return name.isEmpty() || name.startsWith(".") || IGNORED_ENTRIES.contains(name);
-    }
-
-    private static int leadingSpaces(String line) {
-        int i = 0;
-        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
-            i++;
-        }
-        return i;
-    }
-
-    private static String stripYamlValue(String raw) {
-        String s = raw.strip();
-        if (s.isEmpty()) {
-            return "";
-        }
-        char first = s.charAt(0);
-        if (first == '\'' || first == '"') {
-            int end = s.indexOf(first, 1);
-            return end > 0 ? s.substring(1, end).strip() : s.substring(1).strip();
-        }
-        int comment = s.indexOf(" #");
-        return (comment >= 0 ? s.substring(0, comment) : s).strip();
+        return MonorepoWorkspaceScanner.discoverNodeSubprojects(root);
     }
 
     static List<String> extractKeyPackageScripts(Path packageJson) {
-        return extractKeyPackageScripts(packageJson, MAX_PACKAGE_SCRIPTS);
+        return MonorepoWorkspaceScanner.extractKeyPackageScripts(packageJson);
     }
 
     static List<String> extractKeyPackageScripts(Path packageJson, int maxCount) {
-        if (packageJson == null || !Files.isRegularFile(packageJson) || maxCount <= 0) {
-            return List.of();
-        }
-        try {
-            byte[] all = Files.readAllBytes(packageJson);
-            String raw = new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
-            JsonNode scripts = JSON.readTree(raw).path("scripts");
-            if (!scripts.isObject()) {
-                return List.of();
-            }
-            List<String> matched = new ArrayList<>();
-            for (String name : scripts.propertyNames()) {
-                if (isKeyNodeScript(name)) {
-                    matched.add(name);
-                    if (matched.size() >= maxCount) {
-                        break;
-                    }
-                }
-            }
-            return List.copyOf(matched);
-        } catch (IOException | RuntimeException e) {
-            log.debug("解析 package.json scripts 失败 ({}): {}", packageJson, e.getMessage());
-            return List.of();
-        }
-    }
-
-    private static boolean isKeyNodeScript(String name) {
-        if (name == null || name.isBlank()) {
-            return false;
-        }
-        String lower = name.strip().toLowerCase(Locale.ROOT);
-        for (String prefix : KEY_SCRIPT_PREFIXES) {
-            if (lower.equals(prefix) || lower.startsWith(prefix + ":") || lower.startsWith(prefix + "-")
-                || lower.startsWith(prefix + "_")) {
-                return true;
-            }
-        }
-        return false;
+        return MonorepoWorkspaceScanner.extractKeyPackageScripts(packageJson, maxCount);
     }
 
     private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists) {

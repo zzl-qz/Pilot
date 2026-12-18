@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.function.Predicate;
 
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.Texts;
 import com.pilot.kit.wire.Jsons;
 
 /**
@@ -136,7 +137,7 @@ public record ProjectLint(Status status, String command, String source, int time
         if (script == null || script.isBlank() || hasShellOperator(script) || isMutatingCommand(script)) {
             return false;
         }
-        List<String> tokens = stripEnvPrefix(tokenizeSimple(script));
+        List<String> tokens = stripEnvPrefix(Texts.splitQuotedWords(script));
         if (tokens.isEmpty()) {
             return false;
         }
@@ -161,7 +162,7 @@ public record ProjectLint(Status status, String command, String source, int time
             return false;
         }
         for (String segment : splitShellSegments(command)) {
-            List<String> tokens = stripEnvPrefix(tokenizeSimple(segment));
+            List<String> tokens = stripEnvPrefix(Texts.splitQuotedWords(segment));
             if (tokens.isEmpty()) {
                 continue;
             }
@@ -176,31 +177,37 @@ public record ProjectLint(Status status, String command, String source, int time
         String binary = bareExecutableName(tokens.getFirst());
         boolean hasCheckOrDiff = false;
         for (int i = 1; i < tokens.size(); i++) {
-            String lower = tokens.get(i).toLowerCase(Locale.ROOT);
-            if ("--check".equals(lower) || "--diff".equals(lower) || "-c".equals(lower)
-                || "--list-different".equals(lower)) {
+            String raw = tokens.get(i);
+            String lower = raw.toLowerCase(Locale.ROOT);
+            if (isCheckOnlyFlag(lower)) {
                 hasCheckOrDiff = true;
             }
-            if (MUTATING_FLAGS.contains(lower) || lower.startsWith("--write=")
-                || (lower.startsWith("--fix=") && !"--fix=false".equals(lower))) {
-                return true;
-            }
-            if ("prettier".equals(binary) && "-w".equals(lower)) {
-                return true;
-            }
-            if (("gofmt".equals(binary) || "goimports".equals(binary)) && "-w".equals(lower)) {
-                return true;
-            }
-            if ("rubocop".equals(binary) && ("-a".equals(tokens.get(i)) || "-A".equals(tokens.get(i)))) {
+            if (isMutatingFlag(binary, raw, lower)) {
                 return true;
             }
         }
-        String sub = firstSubcommand(tokens);
-        if (("ruff".equals(binary) && "format".equals(sub)) || "black".equals(binary) || "rustfmt".equals(binary)
-            || ("cargo".equals(binary) && "fmt".equals(sub))) {
-            return !hasCheckOrDiff;
+        return isDefaultMutatingFormatter(binary, firstSubcommand(tokens)) && !hasCheckOrDiff;
+    }
+
+    private static boolean isCheckOnlyFlag(String lower) {
+        return "--check".equals(lower) || "--diff".equals(lower) || "-c".equals(lower)
+            || "--list-different".equals(lower);
+    }
+
+    private static boolean isMutatingFlag(String binary, String raw, String lower) {
+        if (MUTATING_FLAGS.contains(lower) || lower.startsWith("--write=")
+            || (lower.startsWith("--fix=") && !"--fix=false".equals(lower))) {
+            return true;
         }
-        return false;
+        if ("-w".equals(lower) && ("prettier".equals(binary) || "gofmt".equals(binary) || "goimports".equals(binary))) {
+            return true;
+        }
+        return "rubocop".equals(binary) && ("-a".equals(raw) || "-A".equals(raw));
+    }
+
+    private static boolean isDefaultMutatingFormatter(String binary, String sub) {
+        return ("ruff".equals(binary) && "format".equals(sub)) || "black".equals(binary) || "rustfmt".equals(binary)
+            || ("cargo".equals(binary) && "fmt".equals(sub));
     }
 
     private static boolean hasShellOperator(String script) {
@@ -211,12 +218,11 @@ public record ProjectLint(Status status, String command, String source, int time
 
     private static List<String> splitShellSegments(String command) {
         List<String> segments = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
+        int start = 0;
         char quote = 0;
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
             if (quote != 0) {
-                current.append(ch);
                 if (ch == quote) {
                     quote = 0;
                 }
@@ -224,58 +230,22 @@ public record ProjectLint(Status status, String command, String source, int time
             }
             if (ch == '\'' || ch == '"') {
                 quote = ch;
-                current.append(ch);
                 continue;
             }
             if (ch == ';' || ch == '\n' || ch == '\r' || ch == '|' || ch == '&') {
-                if (!current.isEmpty()) {
-                    segments.add(current.toString());
-                    current.setLength(0);
+                if (i > start) {
+                    segments.add(command.substring(start, i));
                 }
                 if ((ch == '|' || ch == '&') && i + 1 < command.length() && command.charAt(i + 1) == ch) {
                     i++;
                 }
-                continue;
+                start = i + 1;
             }
-            current.append(ch);
         }
-        if (!current.isEmpty()) {
-            segments.add(current.toString());
+        if (start < command.length()) {
+            segments.add(command.substring(start));
         }
         return segments;
-    }
-
-    private static List<String> tokenizeSimple(String segment) {
-        List<String> tokens = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        char quote = 0;
-        for (int i = 0; i < segment.length(); i++) {
-            char ch = segment.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
-                continue;
-            }
-            if (ch == '\'' || ch == '"') {
-                quote = ch;
-                continue;
-            }
-            if (Character.isWhitespace(ch)) {
-                if (!current.isEmpty()) {
-                    tokens.add(current.toString());
-                    current.setLength(0);
-                }
-                continue;
-            }
-            current.append(ch);
-        }
-        if (!current.isEmpty()) {
-            tokens.add(current.toString());
-        }
-        return tokens;
     }
 
     private static List<String> stripEnvPrefix(List<String> tokens) {

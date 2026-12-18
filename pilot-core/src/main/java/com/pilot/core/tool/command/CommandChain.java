@@ -20,7 +20,6 @@ import com.pilot.core.util.HostOs;
  */
 final class CommandChain {
     static final int MAX_SEGMENTS = 32;
-    private static final int MAX_HEREDOC_CHARS = 256 * 1024;
     /** 无原生 AST 时允许在多行脚本中安全拆段执行的严格只读诊断/查看命令（禁止任何写、控制流、未知或可变命令）。 */
     private static final Set<String> SAFE_MULTILINE_READONLY_COMMANDS =
         Set.of("git", "ls", "ps", "lsof", "pwd", "which", "where", "uname", "id", "whoami", "wc", "stat", "file", "rg",
@@ -65,9 +64,6 @@ final class CommandChain {
         }
     }
 
-    private record HeredocSplit(String header, String body, String error) {
-    }
-
     private CommandChain() {
     }
 
@@ -84,7 +80,7 @@ final class CommandChain {
         String effective = raw;
         String heredocBody = null;
         if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
-            HeredocSplit split = tryExtractHeredoc(raw);
+            CommandHeredoc.Split split = CommandHeredoc.tryExtract(raw);
             if (split == null) {
                 return parseSafeMultilineReadonly(raw, precomputedAst);
             }
@@ -245,113 +241,6 @@ final class CommandChain {
             return "PowerShell 命令包含动态求值、调用运算符或命令替换（iex / Invoke-Expression / & / $(...)），已拒绝执行";
         }
         return null;
-    }
-
-    /** 仅识别显式单条命令的字面量 heredoc（{@code cmd <<'EOF'\n...\nEOF} 或 {@code cmd <<EOF\n...\nEOF}），不展开变量也不执行替换。 */
-    private static HeredocSplit tryExtractHeredoc(String raw) {
-        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
-        int firstNewline = normalized.indexOf('\n');
-        if (firstNewline < 0) {
-            return null;
-        }
-        String firstLine = normalized.substring(0, firstNewline);
-        int markerPos = findUnquotedHeredoc(firstLine);
-        if (markerPos < 0) {
-            return null;
-        }
-        int cursor = markerPos + 2;
-        if (cursor < firstLine.length() && firstLine.charAt(cursor) == '-') {
-            cursor++;
-        }
-        while (cursor < firstLine.length() && (firstLine.charAt(cursor) == ' ' || firstLine.charAt(cursor) == '\t')) {
-            cursor++;
-        }
-        if (cursor >= firstLine.length()) {
-            return new HeredocSplit(null, null, "heredoc 缺少结束标记（例如 <<'EOF'）");
-        }
-        char delimQuote = 0;
-        if (firstLine.charAt(cursor) == '\'' || firstLine.charAt(cursor) == '"') {
-            delimQuote = firstLine.charAt(cursor++);
-        }
-        int start = cursor;
-        while (cursor < firstLine.length()) {
-            char c = firstLine.charAt(cursor);
-            if (delimQuote != 0) {
-                if (c == delimQuote) {
-                    break;
-                }
-            } else if (Character.isWhitespace(c) || "&|;<>".indexOf(c) >= 0) {
-                break;
-            }
-            cursor++;
-        }
-        String delimiter = firstLine.substring(start, cursor);
-        if (delimQuote != 0) {
-            if (cursor >= firstLine.length() || firstLine.charAt(cursor) != delimQuote) {
-                return new HeredocSplit(null, null, "heredoc 标记引号没有闭合");
-            }
-            cursor++;
-        }
-        if (!delimiter.matches("[A-Za-z_][A-Za-z0-9_-]{0,63}")) {
-            return new HeredocSplit(null, null, "heredoc 结束标记只允许字母、数字、下划线或连字符：" + delimiter);
-        }
-        String header = (firstLine.substring(0, markerPos) + firstLine.substring(cursor)).strip();
-        if (header.isEmpty()) {
-            return new HeredocSplit(null, null, "heredoc 缺少主命令");
-        }
-        String rest = normalized.substring(firstNewline + 1);
-        String[] bodyLines = rest.split("\n", -1);
-        int closing = -1;
-        for (int idx = 0; idx < bodyLines.length; idx++) {
-            if (bodyLines[idx].strip().equals(delimiter)) {
-                closing = idx;
-                break;
-            }
-        }
-        if (closing < 0) {
-            return new HeredocSplit(null, null, "heredoc 缺少结束行：" + delimiter);
-        }
-        for (int after = closing + 1; after < bodyLines.length; after++) {
-            if (!bodyLines[after].isBlank()) {
-                return new HeredocSplit(null, null, "heredoc 结束标记后不能再跟其他命令，请分次调用");
-            }
-        }
-        StringBuilder body = new StringBuilder();
-        for (int idx = 0; idx < closing; idx++) {
-            if (idx > 0) {
-                body.append('\n');
-            }
-            body.append(bodyLines[idx]);
-        }
-        if (closing > 0) {
-            body.append('\n');
-        }
-        if (body.length() > MAX_HEREDOC_CHARS) {
-            return new HeredocSplit(null, null, "heredoc 内容超过上限（256 KiB）");
-        }
-        return new HeredocSplit(header, body.toString(), null);
-    }
-
-    private static int findUnquotedHeredoc(String line) {
-        char quote = 0;
-        for (int i = 0; i + 1 < line.length(); i++) {
-            char ch = line.charAt(i);
-            if (quote != 0) {
-                if (isDoubleQuoteEscape(quote, line, i)) {
-                    i++;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
-                continue;
-            }
-            if (ch == '\'' || ch == '"') {
-                quote = ch;
-            } else if (ch == '<' && line.charAt(i + 1) == '<'
-                && (i + 2 >= line.length() || line.charAt(i + 2) != '<')) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     private static Parsed parseSingleLine(String raw, String heredocBody) {

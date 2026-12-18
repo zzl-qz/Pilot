@@ -2,12 +2,9 @@ package com.pilot.core.verify;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -35,9 +32,6 @@ public final class ProjectTestDetector {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectTestDetector.class);
     private static final Pattern PACKAGE_SCRIPT = Pattern
         .compile("(?i)^(?:npm|pnpm|yarn|bun)(?:\\.cmd|\\.exe)?\\s+(?:run(?:-script)?\\s+)?([\\w:.-]+)(?:\\s+.*)?$");
-    private static final int MAX_SCAN_DEPTH = 16;
-    private static final Set<String> IGNORED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", "out",
-        ".idea", ".gradle", ".venv", "venv", "__pycache__", ".pilot");
 
     public record DetectedTestSuite(String ecosystem, String command, boolean hasExistingTests, String detail,
         Path workingDir) {
@@ -172,7 +166,7 @@ public final class ProjectTestDetector {
     }
 
     static boolean isIgnoredDir(String name) {
-        return IGNORED_DIRS.contains(name);
+        return ProjectTestFileScanner.IGNORED_DIRS.contains(name);
     }
 
     static String affectedEcosystem(Path directory, String path) {
@@ -231,7 +225,7 @@ public final class ProjectTestDetector {
         boolean skipFrontend = hasSkipFrontend && mavenModules.stream()
             .noneMatch(m -> Files.isRegularFile(root.resolve(m).resolve("frontend/package.json")));
         boolean hasTests = mavenModules.stream()
-            .anyMatch(mod -> hasMatchingFiles(root.resolve(mod), ProjectTestDetector::isJvmTestFile));
+            .anyMatch(mod -> hasMatchingFiles(root.resolve(mod), ProjectTestFileScanner::isJvmTestFile));
         String suffix = skipFrontend ? " -DskipFrontend=true" : "";
         // 避免直接跑 `-pl <mod> -am test` 触发全上游模块单测：先跳过测试安装上游依赖，再仅执行目标模块单测；
         // 若受影响模块尚无单元测试，则只编译校验（test-compile）。
@@ -289,8 +283,8 @@ public final class ProjectTestDetector {
             String pyBin = windows ? "python" : "python3";
             return new DetectedTestSuite("python", pyBin + " -m unittest discover", true, "检测到 Python 测试文件", root);
         }
-        if (hasDotnetProject(root)) {
-            boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isDotnetTestFile);
+        if (ProjectTestFileScanner.hasDotnetProject(root)) {
+            boolean hasTests = hasMatchingFiles(root, ProjectTestFileScanner::isDotnetTestFile);
             return new DetectedTestSuite("dotnet", "dotnet test", hasTests,
                 hasTests ? "检测到 .NET 工程与测试文件" : "检测到 .NET 工程，但尚无测试文件", root);
         }
@@ -340,14 +334,14 @@ public final class ProjectTestDetector {
 
     private static DetectedTestSuite detectMaven(Path root, boolean windows) {
         String cmd = mavenCommand(root, windows);
-        boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isJvmTestFile);
+        boolean hasTests = hasMatchingFiles(root, ProjectTestFileScanner::isJvmTestFile);
         return new DetectedTestSuite("maven", cmd, hasTests,
             hasTests ? "检测到 Maven 工程与单元测试文件" : "检测到 pom.xml，但 src/test 下尚无单元测试文件", root);
     }
 
     private static DetectedTestSuite detectGradle(Path root, boolean windows) {
         String cmd = gradleCommand(root, windows);
-        boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isJvmTestFile);
+        boolean hasTests = hasMatchingFiles(root, ProjectTestFileScanner::isJvmTestFile);
         return new DetectedTestSuite("gradle", cmd, hasTests,
             hasTests ? "检测到 Gradle 工程与单元测试文件" : "检测到 Gradle 构建文件，但 src/test 下尚无单元测试文件", root);
     }
@@ -359,30 +353,12 @@ public final class ProjectTestDetector {
     }
 
     private static DetectedTestSuite detectRust(Path root) {
-        boolean workspace = hasCargoWorkspaceSection(root.resolve("Cargo.toml"));
-        boolean hasTests =
-            hasMatchingFiles(root, ProjectTestDetector::isRustTestFile) || hasInlineRustTests(root, workspace);
+        boolean workspace = ProjectTestFileScanner.hasCargoWorkspaceSection(root.resolve("Cargo.toml"));
+        boolean hasTests = hasMatchingFiles(root, ProjectTestFileScanner::isRustTestFile)
+            || ProjectTestFileScanner.hasInlineRustTests(root, workspace);
         String cmd = workspace ? "cargo test --workspace" : "cargo test";
         return new DetectedTestSuite("rust", cmd, hasTests,
             hasTests ? "检测到 Cargo 工程与 Rust 测试用例" : "检测到 Cargo.toml，但尚无 tests/ 或 #[test] 测试用例", root);
-    }
-
-    private static boolean hasCargoWorkspaceSection(Path cargoToml) {
-        if (!Files.isRegularFile(cargoToml)) {
-            return false;
-        }
-        try {
-            for (String line : Files.readString(cargoToml, StandardCharsets.UTF_8).lines().toList()) {
-                String stripped = line.strip();
-                if (stripped.equals("[workspace]") || stripped.startsWith("[workspace.")
-                    || stripped.startsWith("[workspace ")) {
-                    return true;
-                }
-            }
-        } catch (IOException e) {
-            LOG.debug("读取 Cargo.toml 失败 ({}): {}", cargoToml, e.getMessage());
-        }
-        return false;
     }
 
     private static DetectedTestSuite detectPython(Path root, boolean windows) {
@@ -419,7 +395,8 @@ public final class ProjectTestDetector {
     private static DetectedTestSuite detectSingleSubproject(Path root, boolean windows) {
         try (Stream<Path> children = Files.list(root)) {
             List<Path> subdirs = children.filter(Files::isDirectory).filter(dir -> !Files.isSymbolicLink(dir))
-                .filter(dir -> !IGNORED_DIRS.contains(dir.getFileName().toString())).sorted().toList();
+                .filter(dir -> !ProjectTestFileScanner.IGNORED_DIRS.contains(dir.getFileName().toString())).sorted()
+                .toList();
             for (Path sub : subdirs) {
                 DetectedTestSuite nested = detectDirectory(sub, windows);
                 if (nested != null && nested.hasCommand()) {
@@ -518,111 +495,18 @@ public final class ProjectTestDetector {
     }
 
     static boolean hasPythonTestFiles(Path root) {
-        return hasMatchingFiles(root, path -> {
-            String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
-            return name.endsWith(".py") && (name.startsWith("test_") || name.endsWith("_test.py"));
-        });
+        return ProjectTestFileScanner.hasPythonTestFiles(root);
     }
 
     static boolean isNodeTestFile(Path path) {
-        String norm = path.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
-        String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
-        return name.contains(".test.") || name.contains(".spec.") || norm.contains("/__tests__/");
-    }
-
-    private static boolean isJvmTestFile(Path path) {
-        String norm = path.toString().replace('\\', '/');
-        String name = path.getFileName().toString();
-        boolean inTestDir = norm.contains("/src/test/");
-        return inTestDir && (name.endsWith("Test.java") || name.endsWith("Tests.java") || name.endsWith("IT.java")
-            || name.endsWith("Test.kt") || name.endsWith("Tests.kt") || name.endsWith("Spec.groovy"));
-    }
-
-    private static boolean isRustTestFile(Path path) {
-        String norm = path.toString().replace('\\', '/');
-        return norm.contains("/tests/") && norm.endsWith(".rs");
-    }
-
-    private static boolean hasDotnetProject(Path root) {
-        try (Stream<Path> children = Files.list(root)) {
-            return children.filter(Files::isRegularFile).anyMatch(path -> {
-                String lower = path.getFileName().toString().toLowerCase(Locale.ROOT);
-                return lower.endsWith(".csproj") || lower.endsWith(".sln") || lower.endsWith(".fsproj");
-            });
-        } catch (IOException e) {
-            LOG.debug("扫描 .NET 工程文件失败 ({}): {}", root, e.getMessage());
-            return false;
-        }
-    }
-
-    private static boolean isDotnetTestFile(Path path) {
-        String name = path.getFileName().toString();
-        return name.endsWith("Tests.cs") || name.endsWith("Test.cs") || name.endsWith("Spec.cs");
-    }
-
-    private static boolean hasInlineRustTests(Path root, boolean workspace) {
-        Path srcDir = root.resolve("src");
-        if (Files.isDirectory(srcDir)) {
-            try (Stream<Path> walk = Files.walk(srcDir, 4)) {
-                if (walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".rs"))
-                    .anyMatch(p -> fileContains(p, "#[test]") || fileContains(p, "#[cfg(test)]"))) {
-                    return true;
-                }
-            } catch (IOException e) {
-                LOG.debug("扫描 Rust 内联测试失败 ({}): {}", srcDir, e.getMessage());
-            }
-        }
-        if (!workspace) {
-            return false;
-        }
-        return hasMatchingFiles(root, path -> path.toString().endsWith(".rs")
-            && (fileContains(path, "#[test]") || fileContains(path, "#[cfg(test)]")));
+        return ProjectTestFileScanner.isNodeTestFile(path);
     }
 
     static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {
-        if (root == null || !Files.isDirectory(root)) {
-            return false;
-        }
-        boolean[] found = {false};
-        try {
-            Files.walkFileTree(root, Set.of(), MAX_SCAN_DEPTH, new SimpleFileVisitor<Path>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (!dir.equals(root) && IGNORED_DIRS.contains(dir.getFileName().toString())) {
-                        return FileVisitResult.SKIP_SUBTREE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (matcher.test(file)) {
-                        found[0] = true;
-                        return FileVisitResult.TERMINATE;
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            LOG.debug("扫描测试文件失败 ({}): {}", root, e.getMessage());
-        }
-        return found[0];
+        return ProjectTestFileScanner.hasMatchingFiles(root, matcher);
     }
 
     static boolean fileContains(Path file, String needle) {
-        if (!Files.isRegularFile(file)) {
-            return false;
-        }
-        try {
-            return Files.readString(file, StandardCharsets.UTF_8).contains(needle);
-        } catch (IOException e) {
-            LOG.debug("读取文件检测测试标记失败 ({}): {}", file, e.getMessage());
-            return false;
-        }
+        return ProjectTestFileScanner.fileContains(file, needle);
     }
 }

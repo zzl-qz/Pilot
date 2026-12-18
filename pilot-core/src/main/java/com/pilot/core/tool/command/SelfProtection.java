@@ -8,6 +8,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.util.Texts;
+
 /**
  * 命令层的自保护：仅禁止从工具里杀掉正在服务本次运行的 Pilot 进程及其祖先进程，或发广播信号误杀整组用户进程。
  *
@@ -239,7 +241,7 @@ final class SelfProtection {
                 while (!snippet.isEmpty() && ";|&`$(\n\r ".indexOf(snippet.charAt(0)) >= 0) {
                     snippet = snippet.substring(1).strip();
                 }
-                List<String> subTokens = splitSimpleWords(snippet);
+                List<String> subTokens = Texts.splitQuotedWords(snippet);
                 if (subTokens.isEmpty()) {
                     continue;
                 }
@@ -298,17 +300,20 @@ final class SelfProtection {
     private static boolean containsProtectedPidLiteral(String payload, Set<Long> protectedPids) {
         Matcher matcher = NUMERIC_ARG.matcher(payload);
         while (matcher.find()) {
-            try {
-                long value = Long.parseLong(matcher.group());
-                long abs = Math.abs(value);
-                if (protectedPids.contains(value) || protectedPids.contains(abs)) {
-                    return true;
-                }
-            } catch (NumberFormatException ignored) {
-                // Ignore numbers outside long range.
+            Long value = tryParseLong(matcher.group());
+            if (value != null && (protectedPids.contains(value) || protectedPids.contains(Math.abs(value)))) {
+                return true;
             }
         }
         return false;
+    }
+
+    private static Long tryParseLong(String raw) {
+        try {
+            return Long.parseLong(raw);
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     private static boolean isParentPidToken(String token) {
@@ -358,35 +363,6 @@ final class SelfProtection {
             }
         }
         return false;
-    }
-
-    private static List<String> splitSimpleWords(String text) {
-        List<String> words = new ArrayList<>();
-        StringBuilder current = new StringBuilder();
-        char quote = 0;
-        for (int i = 0; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
-            } else if (ch == '\'' || ch == '"') {
-                quote = ch;
-            } else if (Character.isWhitespace(ch)) {
-                if (!current.isEmpty()) {
-                    words.add(current.toString());
-                    current.setLength(0);
-                }
-            } else {
-                current.append(ch);
-            }
-        }
-        if (!current.isEmpty()) {
-            words.add(current.toString());
-        }
-        return words;
     }
 
     private static String selfKillError(String actor) {

@@ -1,5 +1,8 @@
 package com.pilot.core.util;
 
+import java.util.ArrayList;
+import java.util.List;
+
 /** Small text-boundary helpers: null-safe blank check, one-line summary, binary probe. */
 public final class Texts {
     /** Only inspect this many leading bytes when probing binary content. */
@@ -69,5 +72,38 @@ public final class Texts {
             }
         }
         return false;
+    }
+
+    /** 按空白切分命令行词元，尊重成对单引号与双引号（不解析 shell 变量或反斜杠转义）。 */
+    public static List<String> splitQuotedWords(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        List<String> words = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (quote != 0) {
+                if (ch == quote) {
+                    quote = 0;
+                } else {
+                    current.append(ch);
+                }
+            } else if (ch == '\'' || ch == '"') {
+                quote = ch;
+            } else if (Character.isWhitespace(ch)) {
+                if (!current.isEmpty()) {
+                    words.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                current.append(ch);
+            }
+        }
+        if (!current.isEmpty()) {
+            words.add(current.toString());
+        }
+        return words;
     }
 }

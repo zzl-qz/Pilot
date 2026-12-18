@@ -1,22 +1,13 @@
 package com.pilot.core.tool.command;
 
-import java.io.IOException;
-import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.exec.OsSandbox;
-import com.pilot.core.permission.SensitiveFileGuard;
-import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -26,8 +17,6 @@ import com.pilot.core.workspace.PathValidator;
  * 代理（{@code -x}/{@code --proxy}）、任意本地文件上传（{@code @file}）与非回环外发。
  */
 final class CurlCommandPolicy {
-    private static final Logger LOG = LoggerFactory.getLogger(CurlCommandPolicy.class);
-    private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
     private static final Set<String> BARE_FLAGS =
         Set.of("-s", "-S", "-i", "-I", "-v", "-f", "-g", "-G", "-k", "-N", "-4", "-6", "-0", "--silent", "--show-error",
             "--include", "--head", "--verbose", "--fail", "--compressed", "--fail-with-body", "--globoff", "--get",
@@ -39,7 +28,6 @@ final class CurlCommandPolicy {
     private static final Set<String> DATA_AT_FILE_FLAGS = Set.of("-d", "--data", "--data-binary", "--json");
     private static final Set<String> DISALLOWED_AT_FILE_FLAGS = Set.of("-H", "--header", "-w", "--write-out");
     private static final String SHORT_VALUED_CHARS = "mHXwdAeuF";
-    private static final Set<String> PROTECTED_RELATIVE_SEGMENTS = Set.of(".git", ".pilot", ".mcp.json");
     /** 本机回环 curl -o 仅允许写入 OS 临时目录下的非敏感文本/数据调试文件，禁止落盘任意脚本或可执行文件。 */
     private static final Set<String> SAFE_TEMP_OUTPUT_EXTENSIONS =
         Set.of(".json", ".txt", ".log", ".out", ".body", ".html", ".htm", ".xml", ".csv", ".yaml", ".yml", ".ndjson",
@@ -78,7 +66,7 @@ final class CurlCommandPolicy {
                 i = step.nextIndex();
                 continue;
             }
-            String urlErr = validateLoopbackUrl(token, protectedPorts);
+            String urlErr = CurlTargetValidator.validateLoopbackUrl(token, protectedPorts);
             if (urlErr != null) {
                 return urlErr;
             }
@@ -141,7 +129,7 @@ final class CurlCommandPolicy {
             }
             if (isOutputOption(token)) {
                 OptionValue opt = readOptionValue(token, tokens, i, "-o", "--output");
-                if (opt.error() != null || !isNullDevice(opt.value())) {
+                if (opt.error() != null || !CurlTargetValidator.isNullDevice(opt.value())) {
                     return false;
                 }
                 i = opt.nextIndex();
@@ -151,7 +139,7 @@ final class CurlCommandPolicy {
                 String shortFlag = isCookieJarOption(token) ? "-c" : "-D";
                 String longFlag = isCookieJarOption(token) ? "--cookie-jar" : "--dump-header";
                 OptionValue opt = readOptionValue(token, tokens, i, shortFlag, longFlag);
-                if (opt.error() != null || !isStdoutOrNull(opt.value())) {
+                if (opt.error() != null || !CurlTargetValidator.isStdoutOrNull(opt.value())) {
                     return false;
                 }
                 i = opt.nextIndex();
@@ -303,20 +291,21 @@ final class CurlCommandPolicy {
 
     /** 校验 {@code -o/--output} 目标：允许空设备、工作区内非敏感可写文件，或系统临时目录下的非敏感数据文件。 */
     private static String validateOutputArtifactPath(String flag, String rawValue, Path workdir, PathValidator paths) {
-        if (isNullDevice(rawValue)) {
+        if (CurlTargetValidator.isNullDevice(rawValue)) {
             return null;
         }
         if (rawValue == null || rawValue.isBlank()) {
             return flag + " 缺少路径参数";
         }
         String value = rawValue.strip();
-        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)) {
+        if (CurlTargetValidator.hasControlOrNullChar(value) || value.startsWith("~")
+            || CurlTargetValidator.hasParentTraversal(value)) {
             return "选项 " + flag + " 仅允许工作区内路径或系统临时目录（如 /tmp/*.json）下的非敏感文件：" + rawValue;
         }
-        if (isSensitiveTarget(value)) {
+        if (CurlTargetValidator.isSensitiveTarget(value)) {
             return "选项 " + flag + " 禁止写入敏感凭据或密钥文件：" + rawValue;
         }
-        if (isAbsoluteOrDrivePath(value)) {
+        if (CurlTargetValidator.isAbsoluteOrDrivePath(value)) {
             if (isSafeTempOutputArtifact(value)) {
                 return null;
             }
@@ -328,7 +317,7 @@ final class CurlCommandPolicy {
         if (paths != null && workdir != null) {
             return validateWorkspacePath(flag, value, true, workdir, paths);
         }
-        if (hasProtectedRelativeSegment(value)) {
+        if (CurlTargetValidator.hasProtectedRelativeSegment(value)) {
             return "选项 " + flag + " 禁止写入受保护的工作区元数据：" + rawValue;
         }
         return null;
@@ -351,7 +340,7 @@ final class CurlCommandPolicy {
     }
 
     private static String validateWritableArtifactPath(String flag, String value, Path workdir, PathValidator paths) {
-        if (isStdoutOrNull(value)) {
+        if (CurlTargetValidator.isStdoutOrNull(value)) {
             return null;
         }
         return validateLocalFilePath(flag, value, true, workdir, paths);
@@ -374,13 +363,14 @@ final class CurlCommandPolicy {
             return flag + " 缺少路径参数";
         }
         String value = rawValue.strip();
-        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)) {
+        if (CurlTargetValidator.hasControlOrNullChar(value) || value.startsWith("~")
+            || CurlTargetValidator.hasParentTraversal(value)) {
             return "选项 " + flag + " 仅允许工作区内相对路径或系统临时目录（如 /tmp/...）下的普通文件：" + rawValue;
         }
-        if (isSensitiveTarget(value)) {
+        if (CurlTargetValidator.isSensitiveTarget(value)) {
             return "选项 " + flag + " 禁止读写敏感凭据或密钥文件：" + rawValue;
         }
-        if (isAbsoluteOrDrivePath(value)) {
+        if (CurlTargetValidator.isAbsoluteOrDrivePath(value)) {
             if (isSafeTempFile(value)) {
                 return null;
             }
@@ -392,7 +382,7 @@ final class CurlCommandPolicy {
         if (paths != null && workdir != null) {
             return validateWorkspacePath(flag, value, write, workdir, paths);
         }
-        if (hasProtectedRelativeSegment(value)) {
+        if (CurlTargetValidator.hasProtectedRelativeSegment(value)) {
             return "选项 " + flag + " 禁止读写受保护的工作区元数据：" + rawValue;
         }
         return null;
@@ -406,7 +396,7 @@ final class CurlCommandPolicy {
             if (Files.isDirectory(resolved)) {
                 return "选项 " + flag + " 目标不能是目录：" + value;
             }
-            if (isSensitiveTarget(resolved.toString())) {
+            if (CurlTargetValidator.isSensitiveTarget(resolved.toString())) {
                 return "选项 " + flag + " 禁止读写敏感凭据或密钥文件：" + value;
             }
             return null;
@@ -420,8 +410,9 @@ final class CurlCommandPolicy {
             return false;
         }
         String value = rawValue.strip();
-        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)
-            || !isAbsoluteOrDrivePath(value) || isSensitiveTarget(value)) {
+        if (CurlTargetValidator.hasControlOrNullChar(value) || value.startsWith("~")
+            || CurlTargetValidator.hasParentTraversal(value) || !CurlTargetValidator.isAbsoluteOrDrivePath(value)
+            || CurlTargetValidator.isSensitiveTarget(value)) {
             return false;
         }
         if (!hasSafeTempOutputExtension(value)) {
@@ -443,8 +434,9 @@ final class CurlCommandPolicy {
             return false;
         }
         String value = rawValue.strip();
-        if (hasControlOrNullChar(value) || value.startsWith("~") || hasParentTraversal(value)
-            || !isAbsoluteOrDrivePath(value) || isSensitiveTarget(value)) {
+        if (CurlTargetValidator.hasControlOrNullChar(value) || value.startsWith("~")
+            || CurlTargetValidator.hasParentTraversal(value) || !CurlTargetValidator.isAbsoluteOrDrivePath(value)
+            || CurlTargetValidator.isSensitiveTarget(value)) {
             return false;
         }
         Path candidate;
@@ -456,168 +448,17 @@ final class CurlCommandPolicy {
         if (Files.isDirectory(candidate)) {
             return false;
         }
-        Path resolved = resolveNearestReal(candidate);
-        if (resolved == null || Files.isDirectory(resolved) || isSensitiveTarget(resolved.toString())) {
+        Path resolved = CurlTargetValidator.resolveNearestReal(candidate);
+        if (resolved == null || Files.isDirectory(resolved)
+            || CurlTargetValidator.isSensitiveTarget(resolved.toString())) {
             return false;
         }
-        for (Path root : allowedTempRoots()) {
-            Path realRoot = resolveNearestReal(root);
+        for (Path root : CurlTargetValidator.allowedTempRoots()) {
+            Path realRoot = CurlTargetValidator.resolveNearestReal(root);
             if (realRoot != null && resolved.startsWith(realRoot) && !resolved.equals(realRoot)) {
                 return true;
             }
         }
         return false;
-    }
-
-    private static List<Path> allowedTempRoots() {
-        Set<Path> roots = new LinkedHashSet<>();
-        String tmpProp = System.getProperty("java.io.tmpdir", "");
-        if (!tmpProp.isBlank()) {
-            addTempRoot(roots, tmpProp);
-        }
-        if (!HostOs.isWindows()) {
-            addTempRoot(roots, "/tmp");
-            addTempRoot(roots, "/private/tmp");
-        }
-        return List.copyOf(roots);
-    }
-
-    private static void addTempRoot(Set<Path> roots, String raw) {
-        try {
-            roots.add(Path.of(raw).toAbsolutePath().normalize());
-        } catch (InvalidPathException e) {
-            LOG.debug("忽略无效临时目录配置 ({}): {}", raw, e.getMessage());
-        }
-    }
-
-    private static Path resolveNearestReal(Path path) {
-        Path normalized = path.toAbsolutePath().normalize();
-        List<Path> tail = new ArrayList<>();
-        Path cursor = normalized;
-        while (cursor != null && !Files.exists(cursor)) {
-            Path name = cursor.getFileName();
-            if (name == null) {
-                return normalized;
-            }
-            tail.add(name);
-            cursor = cursor.getParent();
-        }
-        if (cursor == null) {
-            return normalized;
-        }
-        Path realBase;
-        try {
-            realBase = cursor.toRealPath();
-        } catch (IOException e) {
-            return null;
-        }
-        Path result = realBase;
-        for (int i = tail.size() - 1; i >= 0; i--) {
-            result = result.resolve(tail.get(i));
-        }
-        return result.normalize();
-    }
-
-    private static String validateLoopbackUrl(String token, Set<Integer> protectedPorts) {
-        if (hasControlOrNullChar(token)) {
-            return "URL 包含非法控制字符：" + token;
-        }
-        String candidate = token.contains("://") ? token : "http://" + token;
-        URI uri = parseUrl(candidate);
-        if (uri == null) {
-            return "URL 格式不合法：" + token;
-        }
-        if (uri.getUserInfo() != null) {
-            return "URL 不能带用户信息";
-        }
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (!"http".equals(scheme) && !"https".equals(scheme)) {
-            return "只支持 http/https";
-        }
-        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-        if (!LOOPBACK_HOSTS.contains(host)) {
-            return "只允许访问本机地址（localhost / 127.0.0.1 / [::1]），外部网页请用 web_fetch：" + token;
-        }
-        int port = uri.getPort() > 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
-        if (protectedPorts.contains(port)) {
-            return "禁止访问 Pilot 控制面或桌面调试端口（" + port + "）";
-        }
-        return null;
-    }
-
-    private static URI parseUrl(String candidate) {
-        try {
-            return URI.create(candidate);
-        } catch (IllegalArgumentException e) {
-            // 允许查询串包含未转义方括号（如 filter[status]=ok），但 scheme/authority 仍走严格 URI 解析。
-            int cut = findQueryOrFragmentStart(candidate);
-            if (cut <= 0) {
-                return null;
-            }
-            try {
-                return URI.create(candidate.substring(0, cut));
-            } catch (IllegalArgumentException invalidBase) {
-                return null;
-            }
-        }
-    }
-
-    private static int findQueryOrFragmentStart(String text) {
-        int q = text.indexOf('?');
-        int hash = text.indexOf('#');
-        if (q < 0) {
-            return hash;
-        }
-        return hash < 0 ? q : Math.min(q, hash);
-    }
-
-    private static boolean isNullDevice(String value) {
-        return "/dev/null".equals(value) || "nul".equalsIgnoreCase(value);
-    }
-
-    private static boolean isStdoutOrNull(String value) {
-        return "-".equals(value) || isNullDevice(value);
-    }
-
-    private static boolean hasControlOrNullChar(String value) {
-        for (int i = 0; i < value.length(); i++) {
-            char ch = value.charAt(i);
-            if (ch < 0x20 || ch == 0x7F) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasParentTraversal(String value) {
-        String normalized = value.replace('\\', '/');
-        for (String seg : normalized.split("/")) {
-            if ("..".equals(seg)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hasProtectedRelativeSegment(String value) {
-        String normalized = value.replace('\\', '/');
-        for (String seg : normalized.split("/")) {
-            if (PROTECTED_RELATIVE_SEGMENTS.contains(seg.toLowerCase(Locale.ROOT))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean isAbsoluteOrDrivePath(String value) {
-        if (value.startsWith("/") || value.startsWith("\\")) {
-            return true;
-        }
-        return value.length() >= 2 && Character.isLetter(value.charAt(0)) && value.charAt(1) == ':';
-    }
-
-    private static boolean isSensitiveTarget(String path) {
-        return SensitiveFileGuard.isSensitivePath(path) || SensitiveFileGuard.isSensitiveDirectory(path)
-            || CommandRiskGuard.referencesSecretOrSensitiveFile(path);
     }
 }
