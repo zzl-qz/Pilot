@@ -36,6 +36,9 @@ final class VerificationLoopTracker {
         Integer.getInteger("pilot.loop.verify.family-failure-abort", 12);
     private static final int DEFAULT_TOTAL_FAILURE_ABORT =
         Integer.getInteger("pilot.loop.verify.total-failure-abort", 16);
+    /** 跨文件深度编码时单次 LLM 推理可能耗时数十秒，运行级验证修复墙钟上限给足 30 分钟，避免正常推进被 10 分钟硬切误杀。 */
+    static final long DEFAULT_TRACKER_MAX_WALL_CLOCK_MS =
+        Long.getLong("pilot.loop.verify.max-wall-clock-ms", 30L * 60L * 1_000L);
     private static final long MILLIS_PER_SECOND = 1_000L;
 
     record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int totalFailureNudge1, int sameSignatureNudge2,
@@ -103,7 +106,7 @@ final class VerificationLoopTracker {
     }
 
     VerificationLoopTracker(Thresholds thresholds) {
-        this(thresholds, ConvergenceGuard.Config.DEFAULT_MAX_WALL_CLOCK_MS, System::nanoTime);
+        this(thresholds, DEFAULT_TRACKER_MAX_WALL_CLOCK_MS, System::nanoTime);
     }
 
     VerificationLoopTracker(Thresholds thresholds, long maxWallClockMs, LongSupplier nanosSource) {

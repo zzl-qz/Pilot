@@ -221,4 +221,10 @@ class VerificationLoopTrackerTest {
         }
         assertTrue(lifetimeHalted, "pass <-> fail 交替活锁必须在全生命周期硬上限内确定性中止");
     }
+
+    @Test
+    void defaultTrackerWallClockAllowsMultiFileCodingBeyondTenMinutes() {
+        assertTrue(VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS >= 30L * 60L * 1_000L,
+            "运行级默认墙钟上限应至少 30 分钟，避免慢推理模型跨文件编码仅 2-3 次编译报错即被误熔断");
+    }
 }
