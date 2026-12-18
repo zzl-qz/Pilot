@@ -53,7 +53,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     @Override
     String edit(Path file, String rawPath, List<ExactEditBatch.Edit> edits) {
         if (!Files.exists(file)) {
-            return "ERROR: 文件不存在: " + rawPath;
+            return "ERROR: 文件不存在: " + rawPath + WorkspacePathSuggester.formatHint(paths, rawPath, true);
         }
         if (!Files.isRegularFile(file)) {
             return "ERROR: 不是普通文件: " + rawPath;
@@ -181,7 +181,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     private String stageEditedFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized,
         Path file, FileSpec spec, String display) {
         if (!Files.exists(file)) {
-            return "ERROR: 文件不存在: " + spec.rawPath();
+            return "ERROR: 文件不存在: " + spec.rawPath() + WorkspacePathSuggester.formatHint(paths, spec.rawPath(), true);
         }
         if (!Files.isRegularFile(file)) {
             return "ERROR: 不是普通文件: " + spec.rawPath();

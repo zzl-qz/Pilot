@@ -287,4 +287,51 @@ class EditFileAtomicBatchAndLineHintTest {
         assertTrue(withRealPath.text().contains("ERROR: files 与 path 不能同时提供"), withRealPath.text());
         assertTrue(Files.readString(workspace.resolve("Two.java")).contains("int v = 21;"));
     }
+
+    @Test
+    void matchesAcrossBlankLineDriftInJavaWhilePreservingPythonStrictnessAndSyntaxContext() throws IOException {
+        Path javaFile = Files.createDirectories(workspace.resolve("src/pkg")).resolve("Flow.java");
+        Files.writeString(javaFile, """
+            class Flow {
+                int stepOne() {
+                    return 1;
+                }
+
+                int stepTwo() {
+                    return 2;
+                }
+            }
+            """);
+        Path pyFile = workspace.resolve("script.py");
+        Files.writeString(pyFile, "def a():\n    return 1\n\ndef b():\n    return 2\n");
+
+        EditFileTool tool = new EditFileTool(new PathValidator(workspace));
+        // 1. Java 文件中 old_string 漏掉方法间空行，仍应通过档位 6 非空行序列唯一匹配成功
+        String driftOk = tool.execute(Map.of("path", "src/pkg/Flow.java", "old_string",
+            "    int stepOne() {\n        return 1;\n    }\n    int stepTwo() {\n        return 2;\n    }",
+            "new_string",
+            "    int stepOne() {\n        return 10;\n    }\n\n    int stepTwo() {\n        return 20;\n    }"));
+        assertTrue(driftOk.startsWith("已修改"), driftOk);
+        assertTrue(Files.readString(javaFile).contains("return 10;"));
+        assertTrue(Files.readString(javaFile).contains("return 20;"));
+
+        // 2. Python 对缩进/空行敏感，不得启用空行忽略匹配
+        String pyStrict = tool.execute(Map.of("path", "script.py", "old_string",
+            "def a():\n    return 1\ndef b():\n    return 2", "new_string", "def a():\n    return 9"));
+        assertTrue(pyStrict.startsWith("ERROR:"), pyStrict);
+
+        // 3. 新引入语法错误时直接附带错误附近代码行号窗口（> 标记）
+        String broken = tool
+            .execute(Map.of("path", "src/pkg/Flow.java", "old_string", "return 20;", "new_string", "return 20; }}}"));
+        assertTrue(broken.contains("[语法诊断]"), broken);
+        assertTrue(broken.contains("错误附近代码（src/pkg/Flow.java"), broken);
+        assertTrue(broken.contains("> "), broken);
+
+        // 4. 猜错包路径时直接附带候选相似文件
+        String missing =
+            tool.execute(Map.of("path", "src/other/Flow.java", "old_string", "return 10;", "new_string", "return 11;"));
+        assertTrue(missing.startsWith("ERROR: 文件不存在"), missing);
+        assertTrue(missing.contains("候选相似文件:"), missing);
+        assertTrue(missing.contains("src/pkg/Flow.java"), missing);
+    }
 }

@@ -58,8 +58,10 @@ final class FastSyntaxDiagnostics {
     private static final Logger LOGGER = LoggerFactory.getLogger(FastSyntaxDiagnostics.class);
     private static final int MAX_CHECK_CHARS = 2 * 1024 * 1024;
     private static final int MAX_REPORTED_ERRORS = 5;
-    private static final int MAX_OUTPUT_CHARS = 900;
+    private static final int MAX_OUTPUT_CHARS = 1_300;
     private static final int MAX_MESSAGE_CHARS = 160;
+    private static final int ERROR_SNIPPET_RADIUS = 3;
+    private static final int MAX_SNIPPET_LINE_CHARS = 140;
     private static final ObjectMapper STRICT_JSON = JsonMapper.builder().build();
     private static final ObjectMapper LENIENT_JSONC =
         JsonMapper.builder().enable(JsonReadFeature.ALLOW_JAVA_COMMENTS, JsonReadFeature.ALLOW_TRAILING_COMMA).build();
@@ -105,6 +107,7 @@ final class FastSyntaxDiagnostics {
             return "";
         }
         List<SyntaxError> newlyIntroduced = new ArrayList<>();
+        Map<String, String> afterByPath = new LinkedHashMap<>();
         for (FileDelta delta : deltas) {
             if (delta == null || delta.afterText() == null || delta.afterText().length() > MAX_CHECK_CHARS) {
                 continue;
@@ -118,9 +121,47 @@ final class FastSyntaxDiagnostics {
             }
             List<SyntaxError> beforeErrors = delta.beforeText() == null || delta.beforeText().length() > MAX_CHECK_CHARS
                 ? List.of() : checkContent(delta.file(), delta.displayPath(), delta.beforeText());
-            newlyIntroduced.addAll(computeDelta(beforeErrors, afterErrors));
+            List<SyntaxError> added = computeDelta(beforeErrors, afterErrors);
+            if (!added.isEmpty()) {
+                newlyIntroduced.addAll(added);
+                afterByPath.putIfAbsent(delta.displayPath(), delta.afterText());
+            }
         }
-        return formatSummary(newlyIntroduced);
+        String summary = formatSummary(newlyIntroduced);
+        if (summary.isEmpty()) {
+            return "";
+        }
+        String snippet = formatErrorContextSnippet(newlyIntroduced.getFirst(), afterByPath);
+        return snippet.isEmpty() ? summary : summary + "\n" + snippet;
+    }
+
+    /** 围绕首处新增语法错误附带前后各 3 行带行号上下文，让模型无需额外 read_file 即可一轮修复。 */
+    private static String formatErrorContextSnippet(SyntaxError first, Map<String, String> afterByPath) {
+        if (first == null || first.line() < 1) {
+            return "";
+        }
+        String source = afterByPath.get(first.path());
+        if (source == null || source.isEmpty()) {
+            return "";
+        }
+        String[] lines = stripBom(source).replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        if (lines.length == 0) {
+            return "";
+        }
+        int target = Math.min(first.line(), lines.length);
+        int lo = Math.max(1, target - ERROR_SNIPPET_RADIUS);
+        int hi = Math.min(lines.length, target + ERROR_SNIPPET_RADIUS);
+        StringBuilder out = new StringBuilder();
+        out.append("错误附近代码（").append(first.path()).append(" L").append(lo).append("-L").append(hi).append("）：");
+        for (int ln = lo; ln <= hi; ln++) {
+            String marker = ln == target ? "> " : "  ";
+            String content = lines[ln - 1];
+            if (content.length() > MAX_SNIPPET_LINE_CHARS) {
+                content = content.substring(0, MAX_SNIPPET_LINE_CHARS) + "…";
+            }
+            out.append('\n').append(marker).append(ln).append(": ").append(content);
+        }
+        return out.toString();
     }
 
     static List<SyntaxError> checkContent(Path file, String displayPath, String content) {

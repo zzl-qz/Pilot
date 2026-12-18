@@ -332,8 +332,70 @@ final class ExactEditBatch {
         if (!trimmed.isEmpty()) {
             return trimmed;
         }
-        return locateByUnicodePunctuation(spans, needleLines, endsWithNewline, replacement, edit, editIndex,
-            displayPath);
+        List<Match> unicode =
+            locateByUnicodePunctuation(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+        if (!unicode.isEmpty()) {
+            return unicode;
+        }
+        return locateByNonBlankLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+    }
+
+    /** 档位 6：多行非空行序列唯一匹配（容忍空行增删漂移，对 Python/YAML 等缩进敏感文件禁用，至少 3 个非空行才启用）。 */
+    private static List<Match> locateByNonBlankLines(List<LineSpan> spans, String[] needleLines,
+        boolean endsWithNewline, String replacement, Edit edit, int editIndex, String displayPath) {
+        if (isIndentSensitivePath(displayPath)) {
+            return List.of();
+        }
+        List<String> needleNonBlank = new ArrayList<>();
+        for (String line : needleLines) {
+            String trimmed = line.strip();
+            if (!trimmed.isEmpty()) {
+                needleNonBlank.add(trimmed);
+            }
+        }
+        if (needleNonBlank.size() < 3) {
+            return List.of();
+        }
+        List<Integer> fileNonBlankIdx = new ArrayList<>();
+        List<String> fileNonBlankText = new ArrayList<>();
+        for (int i = 0; i < spans.size(); i++) {
+            String trimmed = spans.get(i).text().strip();
+            if (!trimmed.isEmpty()) {
+                fileNonBlankIdx.add(i);
+                fileNonBlankText.add(trimmed);
+            }
+        }
+        int need = needleNonBlank.size();
+        if (need > fileNonBlankText.size()) {
+            return List.of();
+        }
+        String searchIndent = firstNonBlankIndent(needleLines);
+        List<Match> candidates = new ArrayList<>();
+        for (int i = 0; i <= fileNonBlankText.size() - need; i++) {
+            if (!matchesNonBlankSeq(fileNonBlankText, i, needleNonBlank)) {
+                continue;
+            }
+            int firstSpan = fileNonBlankIdx.get(i);
+            int lastSpan = fileNonBlankIdx.get(i + need - 1);
+            int spanCount = lastSpan - firstSpan + 1;
+            if (endsWithNewline && !spans.get(lastSpan).hasNewline()) {
+                continue;
+            }
+            String aligned =
+                reindentReplacement(replacement, searchIndent, firstNonBlankIndent(spans, firstSpan, spanCount));
+            candidates.add(tolerantSpanMatch(spans, firstSpan, spanCount, endsWithNewline, aligned));
+        }
+        return resolveCandidates(candidates, edit,
+            new MatchContext(spanTexts(spans), editIndex, needleLines.length, "忽略空行差异后"));
+    }
+
+    private static boolean matchesNonBlankSeq(List<String> fileNonBlank, int start, List<String> needleNonBlank) {
+        for (int j = 0; j < needleNonBlank.size(); j++) {
+            if (!fileNonBlank.get(start + j).equals(needleNonBlank.get(j))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** 档位 2：逐行忽略行尾空白。 */
