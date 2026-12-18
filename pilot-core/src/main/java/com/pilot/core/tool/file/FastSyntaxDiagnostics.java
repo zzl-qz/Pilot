@@ -5,6 +5,7 @@ import java.io.StringReader;
 import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -51,10 +52,11 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 进程内毫秒级语法增量诊断器：覆盖 Java / JS / TS / JSON / YAML / XML，
- * 基于写前与写后内存文本差集，仅报告本次新引入的语法错误（零外部进程、Fail-Open）。
+ * 快速语法增量诊断器：覆盖 Java / Python / JS / TS / JSON / YAML / XML，
+ * 基于写前与写后内存文本差集，仅报告本次新引入的语法错误（Fail-Open）。
  */
-final class FastSyntaxDiagnostics {
+public final class FastSyntaxDiagnostics {
+    public static final String SYNTAX_DIAG_MARKER = "[语法诊断]";
     private static final Logger LOGGER = LoggerFactory.getLogger(FastSyntaxDiagnostics.class);
     private static final int MAX_CHECK_CHARS = 2 * 1024 * 1024;
     private static final int MAX_REPORTED_ERRORS = 5;
@@ -65,6 +67,7 @@ final class FastSyntaxDiagnostics {
     private static final ObjectMapper STRICT_JSON = JsonMapper.builder().build();
     private static final ObjectMapper LENIENT_JSONC =
         JsonMapper.builder().enable(JsonReadFeature.ALLOW_JAVA_COMMENTS, JsonReadFeature.ALLOW_TRAILING_COMMA).build();
+    private static final Set<String> PYTHON_EXTS = Set.of("py", "pyi");
     private static final Set<String> JS_STRICT_EXTS = Set.of("js", "mjs", "cjs", "ts", "mts", "cts");
     private static final Set<String> JSX_EXTS = Set.of("jsx", "tsx");
     private static final Set<String> YAML_EXTS = Set.of("yaml", "yml");
@@ -73,8 +76,8 @@ final class FastSyntaxDiagnostics {
     record FileDelta(Path file, String displayPath, String beforeText, String afterText) {
     }
 
-    record SyntaxError(String path, int line, int column, String message) {
-        String format() {
+    public record SyntaxError(String path, int line, int column, String message) {
+        public String format() {
             String summary = Texts.oneLine(message, MAX_MESSAGE_CHARS);
             return column > 0 ? path + ":" + line + ":" + column + ": " + summary : path + ":" + line + ": " + summary;
         }
@@ -164,6 +167,23 @@ final class FastSyntaxDiagnostics {
         return out.toString();
     }
 
+    /** 读取磁盘文件并执行快速语法检查（供交付门禁复检已记录的语法报错文件是否已修复；Fail-Open）。 */
+    public static List<SyntaxError> checkFile(Path file, String displayPath) {
+        if (file == null || !Files.isRegularFile(file)) {
+            return List.of();
+        }
+        try {
+            if (Files.size(file) > MAX_CHECK_CHARS) {
+                return List.of();
+            }
+            String content = Files.readString(file, StandardCharsets.UTF_8);
+            return checkContent(file, displayPath, content);
+        } catch (IOException | RuntimeException failure) {
+            LOGGER.debug("FastSyntaxDiagnostics.checkFile skipped {}: {}", displayPath, failure.getMessage());
+            return List.of();
+        }
+    }
+
     static List<SyntaxError> checkContent(Path file, String displayPath, String content) {
         if (file == null || content == null) {
             return List.of();
@@ -172,6 +192,9 @@ final class FastSyntaxDiagnostics {
         try {
             if ("java".equals(ext)) {
                 return checkJava(file, displayPath, content);
+            }
+            if (PYTHON_EXTS.contains(ext)) {
+                return PythonSyntaxChecker.check(file, displayPath, stripBom(content));
             }
             if ("json".equals(ext) || "jsonc".equals(ext)) {
                 return checkJson(displayPath, content, "jsonc".equals(ext) || isJsoncFile(file));
@@ -347,7 +370,7 @@ final class FastSyntaxDiagnostics {
         List<SyntaxError> deduped = new ArrayList<>(unique.values());
         int total = deduped.size();
         int limit = Math.min(total, MAX_REPORTED_ERRORS);
-        String prefix = "[语法诊断] 本次新增 ";
+        String prefix = SYNTAX_DIAG_MARKER + " 本次新增 ";
         int reservedHeaderLen = (prefix + total + " 处语法错误（显示前 " + limit + " 条）：").length();
         StringBuilder body = new StringBuilder();
         int shown = 0;

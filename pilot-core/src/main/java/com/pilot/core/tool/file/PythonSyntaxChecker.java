@@ -1,0 +1,245 @@
+package com.pilot.core.tool.file;
+
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 跨平台 Python 轻量语法诊断器：优先使用当前工作区 `.venv` / `venv` 中的 Python 解释器，
+ * 回退本机 PATH 上的 `python3` / `python`，通过 stdin + 内联 `ast.parse` 在短超时内精确检测
+ * `SyntaxError` / `IndentationError` / `TabError`；无可用环境或超时时 Fail-Open 静默跳过。
+ */
+final class PythonSyntaxChecker {
+    private static final Logger LOGGER = LoggerFactory.getLogger(PythonSyntaxChecker.class);
+    static final long DEFAULT_TIMEOUT_MS = 2_000L;
+    private static final int MAX_VENV_SEARCH_DEPTH = 12;
+    private static final int MAX_OUTPUT_BYTES = 16_384;
+    private static final List<String> VENV_DIR_NAMES = List.of(".venv", "venv");
+    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final String INLINE_AST_PARSE_SCRIPT = """
+        import ast, json, sys
+        src = sys.stdin.read()
+        try:
+            ast.parse(src, filename=sys.argv[1] if len(sys.argv) > 1 else '<string>')
+        except SyntaxError as exc:
+            print(json.dumps({
+                'type': type(exc).__name__,
+                'line': exc.lineno or 1,
+                'col': exc.offset or 0,
+                'msg': exc.msg or str(exc),
+            }, ensure_ascii=False))
+        """;
+
+    private static volatile String cachedSystemPython;
+    private static volatile boolean systemPythonLookedUp;
+
+    private PythonSyntaxChecker() {
+    }
+
+    static List<FastSyntaxDiagnostics.SyntaxError> check(Path file, String displayPath, String content) {
+        if (file == null || content == null || content.isBlank()) {
+            return List.of();
+        }
+        String executable = resolveExecutable(file);
+        if (executable == null) {
+            return List.of();
+        }
+        return runAstParse(executable, displayPath, content, DEFAULT_TIMEOUT_MS);
+    }
+
+    static List<FastSyntaxDiagnostics.SyntaxError> checkWithExecutable(String executable, String displayPath,
+        String content, long timeoutMs) {
+        if (executable == null || executable.isBlank() || content == null || content.isBlank()) {
+            return List.of();
+        }
+        return runAstParse(executable, displayPath, content, Math.max(100L, timeoutMs));
+    }
+
+    static String resolveExecutable(Path file) {
+        String venvPython = findWorkspaceVenvPython(file, isWindows());
+        if (venvPython != null) {
+            return venvPython;
+        }
+        return findSystemPython();
+    }
+
+    static String findWorkspaceVenvPython(Path file, boolean windows) {
+        if (file == null) {
+            return null;
+        }
+        Path dir = file.toAbsolutePath().normalize().getParent();
+        for (int depth = 0; depth < MAX_VENV_SEARCH_DEPTH && dir != null; depth++) {
+            for (String venvName : VENV_DIR_NAMES) {
+                Path venvDir = dir.resolve(venvName);
+                if (!Files.isDirectory(venvDir)) {
+                    continue;
+                }
+                for (String rel : venvCandidates(windows)) {
+                    Path candidate = venvDir.resolve(rel);
+                    if (isUsableExecutable(candidate, windows)) {
+                        return candidate.toString();
+                    }
+                }
+            }
+            dir = dir.getParent();
+        }
+        return null;
+    }
+
+    private static List<String> venvCandidates(boolean windows) {
+        return windows ? List.of("Scripts/python.exe", "Scripts/python", "bin/python3", "bin/python")
+            : List.of("bin/python3", "bin/python", "Scripts/python.exe");
+    }
+
+    private static String findSystemPython() {
+        if (systemPythonLookedUp) {
+            return cachedSystemPython;
+        }
+        String resolved = findPythonOnPath(System.getenv("PATH"), isWindows());
+        cachedSystemPython = resolved;
+        systemPythonLookedUp = true;
+        return resolved;
+    }
+
+    static String findPythonOnPath(String pathEnv, boolean windows) {
+        if (pathEnv == null || pathEnv.isBlank()) {
+            return null;
+        }
+        List<String> names =
+            windows ? List.of("python.exe", "python3.exe", "python", "python3") : List.of("python3", "python");
+        String separator = windows ? ";" : File.pathSeparator;
+        List<String> dirs = new ArrayList<>();
+        for (String entry : pathEnv.split(Pattern.quote(separator))) {
+            String trimmed = entry.strip();
+            if (!trimmed.isEmpty()) {
+                dirs.add(trimmed);
+            }
+        }
+        String windowsStoreFallback = null;
+        for (String name : names) {
+            for (String dir : dirs) {
+                Path candidate;
+                try {
+                    candidate = Path.of(dir, name);
+                } catch (InvalidPathException ignored) {
+                    continue;
+                }
+                if (!isUsableExecutable(candidate, windows)) {
+                    continue;
+                }
+                if (windows && isWindowsStoreAlias(candidate)) {
+                    if (windowsStoreFallback == null) {
+                        windowsStoreFallback = candidate.toString();
+                    }
+                    continue;
+                }
+                return candidate.toString();
+            }
+        }
+        return windowsStoreFallback;
+    }
+
+    private static boolean isUsableExecutable(Path candidate, boolean windows) {
+        if (!Files.isRegularFile(candidate)) {
+            return false;
+        }
+        return windows || Files.isExecutable(candidate);
+    }
+
+    private static boolean isWindowsStoreAlias(Path candidate) {
+        String normalized = candidate.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
+        return normalized.contains("/microsoft/windowsapps/");
+    }
+
+    private static boolean isWindows() {
+        String os = System.getProperty("os.name", "");
+        return os.toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    private static List<FastSyntaxDiagnostics.SyntaxError> runAstParse(String executable, String displayPath,
+        String content, long timeoutMs) {
+        String label = displayPath == null || displayPath.isBlank() ? "<string>" : displayPath;
+        ProcessBuilder pb = new ProcessBuilder(executable, "-c", INLINE_AST_PARSE_SCRIPT, label);
+        pb.environment().put("PYTHONIOENCODING", "utf-8");
+        pb.environment().put("PYTHONUTF8", "1");
+        pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process process = null;
+        try {
+            process = pb.start();
+            try (OutputStream stdin = process.getOutputStream()) {
+                stdin.write(content.getBytes(StandardCharsets.UTF_8));
+                stdin.flush();
+            } catch (IOException writeFailure) {
+                LOGGER.debug("Python stdin write interrupted for {}: {}", label, writeFailure.getMessage());
+            }
+            boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
+            if (!finished) {
+                LOGGER.debug("Python fast syntax check timed out after {}ms for {}", timeoutMs, label);
+                return List.of();
+            }
+            if (process.exitValue() != 0) {
+                LOGGER.debug("Python fast syntax check exited {} for {}", process.exitValue(), label);
+                return List.of();
+            }
+            String stdout = readBoundedStdout(process.getInputStream());
+            return parseDiagnosticJson(label, stdout);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (IOException | RuntimeException failure) {
+            LOGGER.debug("Python fast syntax check skipped for {}: {}", label, failure.getMessage());
+            return List.of();
+        } finally {
+            if (process != null && process.isAlive()) {
+                process.destroyForcibly();
+            }
+        }
+    }
+
+    private static String readBoundedStdout(InputStream in) throws IOException {
+        try (InputStream stream = in) {
+            byte[] bytes = stream.readNBytes(MAX_OUTPUT_BYTES);
+            return new String(bytes, StandardCharsets.UTF_8).strip();
+        }
+    }
+
+    static List<FastSyntaxDiagnostics.SyntaxError> parseDiagnosticJson(String displayPath, String stdout) {
+        if (stdout == null || stdout.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode node = JSON.readTree(stdout);
+            if (node == null || !node.isObject() || !node.has("msg")) {
+                return List.of();
+            }
+            String type = node.path("type").asString("SyntaxError").strip();
+            int line = Math.max(1, node.path("line").asInt(1));
+            int col = Math.max(0, node.path("col").asInt(0));
+            String msg = node.path("msg").asString("invalid syntax").strip();
+            String combined = type.isEmpty() ? msg : type + ": " + msg;
+            return List.of(new FastSyntaxDiagnostics.SyntaxError(displayPath, line, col, combined));
+        } catch (JacksonException failure) {
+            LOGGER.debug("Python fast syntax check returned non-JSON output for {}: {}", displayPath,
+                failure.getMessage());
+            return List.of();
+        }
+    }
+}

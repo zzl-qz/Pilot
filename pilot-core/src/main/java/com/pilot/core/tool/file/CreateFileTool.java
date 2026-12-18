@@ -72,7 +72,10 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             }
             return "ERROR: 创建失败: " + e.getMessage();
         }
-        return PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, List.of(file), diagBaseline);
+        String shown = paths.display(file);
+        FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(file, shown, null, content);
+        return FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, List.of(file), List.of(delta),
+            diagBaseline);
     }
 
     @Override

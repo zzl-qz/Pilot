@@ -71,6 +71,14 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         }
 
         String shown = paths.display(file);
+        String beforeText = null;
+        if (existed) {
+            try {
+                beforeText = Files.readString(file, StandardCharsets.UTF_8);
+            } catch (IOException ignored) {
+                beforeText = null;
+            }
+        }
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
         String baseResult;
         try {
@@ -85,9 +93,9 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         } catch (IOException e) {
             return ToolResult.text("ERROR: 写入失败: " + e.getMessage());
         }
-        return new ToolResult(
-            PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, List.of(file), diagBaseline),
-            List.of(shown), List.of());
+        FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(file, shown, beforeText, content);
+        return new ToolResult(FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, List.of(file),
+            List.of(delta), diagBaseline), List.of(shown), List.of());
     }
 
     @Override
