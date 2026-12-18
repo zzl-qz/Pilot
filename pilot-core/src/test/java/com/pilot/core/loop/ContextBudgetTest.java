@@ -22,6 +22,7 @@ import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionMode;
@@ -442,6 +443,59 @@ class ContextBudgetTest {
         LoopContextFitter smallFitter = new LoopContextFitter(client, tools, smallConfig, executor,
             new AtomicBoolean(false), new LoopContextFitter.Callbacks(Hooks::none, () -> "", (msgs, g) -> msgs));
         assertEquals(14_000, smallFitter.effectiveCharLimit());
+    }
+
+    @Test
+    void tokenScaleCalibratedByEndpointUsageAvoidsPrematureCacheInvalidation() {
+        List<Message> messages = toolHistory(16, 16_000);
+        List<Message> snapshot = List.copyOf(messages);
+        int rawTokens = ContextCompactor.estimateTokens(messages);
+        // 原始估算占预算 86%（高于 82% PRUNE_RATIO），但端点实测仅占估算的 80%（真实占比 68.8% < 82%）
+        int tokenBudget = (int)(rawTokens / 0.86);
+
+        ContextBudget calibrated = new ContextBudget((prefix, charBudget, tokBudget) -> notCompacted());
+        calibrated.setTokenScale(0.80);
+        calibrated.apply(messages, tokenBudget, 800_000, 0, ignored -> {
+        }, messages.size());
+        assertEquals(snapshot, messages, "端点实测校准后真实水位低于 82%，不应提前清理旧工具输出破坏 KV 缓存");
+
+        // 端点实际 token 高于估算（1.25x）时，真实水位 107.5% 应及时触发本地清理防超限
+        ContextBudget defensive = new ContextBudget((prefix, charBudget, tokBudget) -> notCompacted());
+        defensive.setTokenScale(1.25);
+        defensive.apply(messages, tokenBudget, 800_000, 0, ignored -> {
+        }, messages.size());
+        assertTrue(
+            messages.stream()
+                .anyMatch(message -> "tool".equals(message.role()) && message.content().startsWith("[旧工具输出已清理")),
+            "端点实测高于估算时应按校准后水位及时清理旧工具输出");
+    }
+
+    @Test
+    void fitterCalibratesTokenScaleFromExactUsageAndResetsOnNewRun() {
+        ModelClient client = (request, tools) -> new ModelResponse("ok", List.of());
+        ToolRegistry tools = new ToolRegistry();
+        ToolExecutor executor = new ToolExecutor(tools, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), (c, r, ms) -> {
+            }, Hooks.none());
+        AgentLoop.Config config = new AgentLoop.Config(60, 0, 3, "sys", List::of, 400_000, false);
+        LoopContextFitter fitter = new LoopContextFitter(client, tools, config, executor, new AtomicBoolean(true),
+            new LoopContextFitter.Callbacks(Hooks::none, () -> "", (msgs, g) -> msgs));
+
+        // 非精确或极小估算不校准
+        fitter.recordObservedUsage(10_000, new ModelUsage(8_000, 100, 0, 0, 0, false));
+        assertEquals(1.0, fitter.tokenScale(), 1e-6);
+        fitter.recordObservedUsage(500, new ModelUsage(400, 50, 0, 0, 0, true));
+        assertEquals(1.0, fitter.tokenScale(), 1e-6);
+
+        // 首次精确观测（真实 / 估算 = 0.80）直接生效，极端偏低值夹取至 MIN_TOKEN_SCALE (0.68)
+        fitter.recordObservedUsage(12_000, new ModelUsage(9_600, 120, 0, 0, 0, true));
+        assertEquals(0.80, fitter.tokenScale(), 1e-6);
+        fitter.recordObservedUsage(50_000, new ModelUsage(10_000, 120, 0, 0, 0, true));
+        assertTrue(fitter.tokenScale() >= ContextBudget.MIN_TOKEN_SCALE && fitter.tokenScale() < 0.80);
+
+        // 新一轮 seedObserved 重置校准系数
+        fitter.seedObserved(List.of(Message.system("sys"), Message.user("hi")), false);
+        assertEquals(1.0, fitter.tokenScale(), 1e-6);
     }
 
     /** 纯文本历史：prune / truncate 只处理 tool 消息，这里可以精确控制水位。 */

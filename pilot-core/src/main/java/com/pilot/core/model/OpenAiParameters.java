@@ -23,7 +23,8 @@ final class OpenAiParameters {
             case "gpt-5.2-codex", "gpt-5.3-codex" -> List.of("low", "medium", "high", "xhigh");
             case "gpt-5.2", "gpt-5.4", "gpt-5.4-mini", "gpt-5.4-nano", "gpt-5.5" ->
                 List.of("off", "low", "medium", "high", "xhigh");
-            case "gpt-5.6", "gpt-5.6-sol", "gpt-6-sol" -> List.of("off", "low", "medium", "high", "xhigh", "max");
+            case "gpt-5.6", "gpt-5.6-sol", "gpt-6-sol", "gpt-6.1", "gpt-6.1-sol" ->
+                List.of("off", "low", "medium", "high", "xhigh", "max");
             case "gpt-6.3-astra" -> List.of("low", "medium", "high", "xhigh", "max");
             default -> null;
         };

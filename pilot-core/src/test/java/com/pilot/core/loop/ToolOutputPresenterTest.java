@@ -270,18 +270,20 @@ class ToolOutputPresenterTest {
         StringBuilder log = new StringBuilder();
         log.append("任务ID: cmd_java\n状态: FAILED\n退出码: 1\n命令: ./mvnw -Dtest=CustomerShareReceptionLinkTest test\n输出:\n");
         log.append("[INFO] /repo/src/test/java/ApiFailureFeedbackTest.java: 某些输入文件使用或覆盖了已过时的 API。\n");
-        log.append("[INFO] /repo/src/test/java/ApiExceptionTest.java: Recompile with -Xlint:deprecation for details.\n");
+        log.append(
+            "[INFO] /repo/src/test/java/ApiExceptionTest.java: Recompile with -Xlint:deprecation for details.\n");
         log.append("[WARNING] /repo/src/test/java/LegacyExceptionUtil.java: unchecked cast\n");
         for (int i = 0; i < 350; i++) {
             log.append("[INFO] Compiling java source entry ").append(i).append(" padding-padding-padding\n");
         }
         String npeTail = "java.util.List, boolean, boolean)\" is null";
-        String longNpe = "java.lang.NullPointerException: Cannot invoke \"com.rst.crm.reception.entity.Reception.getId()\" "
-            + "because the return value of \"com.rst.crm.reception.service.ReceptionService.assignHostsFromShare("
-            + "java.lang.Long, java.lang.Long, java.lang.Long, java.lang.String, java.lang.String, "
-            + "com.rst.crm.customer.model.ContactMaskMode, java.time.LocalDateTime, java.lang.String, "
-            + "com.rst.crm.reception.dto.ReceptionDelegationContext, java.lang.String, java.lang.String, "
-            + "java.lang.String, java.lang.String, java.lang.String, java.lang.String, " + npeTail;
+        String longNpe =
+            "java.lang.NullPointerException: Cannot invoke \"com.rst.crm.reception.entity.Reception.getId()\" "
+                + "because the return value of \"com.rst.crm.reception.service.ReceptionService.assignHostsFromShare("
+                + "java.lang.Long, java.lang.Long, java.lang.Long, java.lang.String, java.lang.String, "
+                + "com.rst.crm.customer.model.ContactMaskMode, java.time.LocalDateTime, java.lang.String, "
+                + "com.rst.crm.reception.dto.ReceptionDelegationContext, java.lang.String, java.lang.String, "
+                + "java.lang.String, java.lang.String, java.lang.String, java.lang.String, " + npeTail;
         log.append("[ERROR] ").append(longNpe).append('\n');
         for (int i = 0; i < 200; i++) {
             log.append("[INFO] Post-step log line ").append(i).append(" extra-padding-content-here\n");
@@ -297,8 +299,8 @@ class ToolOutputPresenterTest {
             "定型输出必须 <= 6500，实际: " + compacted.length());
         int summaryStart = compacted.indexOf("[关键摘要/错误行]");
         int headStart = compacted.indexOf("[输出开头]");
-        String summaryBlock = summaryStart >= 0 && headStart > summaryStart
-            ? compacted.substring(summaryStart, headStart) : compacted;
+        String summaryBlock =
+            summaryStart >= 0 && headStart > summaryStart ? compacted.substring(summaryStart, headStart) : compacted;
         assertFalse(summaryBlock.contains("ApiFailureFeedbackTest.java"), "INFO 过时 API 提示不得混入关键错误摘要: " + summaryBlock);
         assertFalse(summaryBlock.contains("ApiExceptionTest.java"), summaryBlock);
         assertFalse(summaryBlock.contains("LegacyExceptionUtil.java"), summaryBlock);
@@ -306,6 +308,30 @@ class ToolOutputPresenterTest {
         assertTrue(summaryBlock.contains(npeTail), "超长 Mockito NPE 必须头尾保留尾部方法参数签名: " + summaryBlock);
         assertTrue(summaryBlock.contains("Tests run: 28, Failures: 0, Errors: 1"), summaryBlock);
         assertTrue(summaryBlock.contains("BUILD FAILURE"), summaryBlock);
+    }
+
+    @Test
+    void highlightsPrioritizeFailureDigestAndAssertionsOverVerboseTempDirCleanupErrors() {
+        StringBuilder log = new StringBuilder();
+        log.append("任务ID: cmd_10\n状态: FAILED\n退出码: 1\n命令: mvn -pl rover-gateway-core test\n输出:\n");
+        for (int i = 0; i < 12; i++) {
+            log.append("[ERROR]   GatewayRuntimeChangeTest.case").append(i)
+                .append(" » IO Failed to delete temp directory C:\\Temp\\junit-").append(i).append("-")
+                .append("x".repeat(260)).append("\n");
+        }
+        log.append("normal log\n".repeat(400));
+        log.append("[失败摘要]\n");
+        log.append("- InstanceCircuitBreakerAbandonTest.abandonedProbe:42 expected: <1> but was: <0>\n");
+        log.append("- Tests run: 120, Failures: 1, Errors: 12, Skipped: 0\n");
+        log.append("[INFO] BUILD FAILURE\n");
+
+        String compacted = ToolOutputPresenter.compactCommandOutput(log.toString(), "");
+        int summaryStart = compacted.indexOf("[关键摘要/错误行]");
+        int headStart = compacted.indexOf("[输出开头]");
+        String summaryBlock =
+            summaryStart >= 0 && headStart > summaryStart ? compacted.substring(summaryStart, headStart) : compacted;
+        assertTrue(summaryBlock.contains("InstanceCircuitBreakerAbandonTest.abandonedProbe:42"), summaryBlock);
+        assertTrue(summaryBlock.contains("Tests run: 120, Failures: 1, Errors: 12, Skipped: 0"), summaryBlock);
     }
 
     private static ToolCallJournal inMemoryJournal(Map<String, String> observations) {

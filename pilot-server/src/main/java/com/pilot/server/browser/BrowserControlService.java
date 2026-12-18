@@ -97,6 +97,21 @@ public class BrowserControlService implements BrowserEventListener {
         this.handoffs = handoffs;
         if (handoffs != null) {
             handoffs.addListener(this::onHandoffEvent);
+            handoffs.setInteractiveSessionCheck(this::hasActiveSubscribers);
+        }
+    }
+
+    /** 当前会话是否存在活跃的浏览器控制面板/状态流订阅者，用于区分交互运行与无人值守运行。 */
+    public boolean hasActiveSubscribers(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return false;
+        }
+        State state = states.get(sessionId.strip());
+        if (state == null) {
+            return false;
+        }
+        synchronized (state) {
+            return !state.subscribers.isEmpty();
         }
     }
 

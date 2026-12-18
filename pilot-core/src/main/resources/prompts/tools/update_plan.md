@@ -1,6 +1,3 @@
-维护多步骤任务计划。纯问答和已允许的单文件小改无需列清单。需审批的计划每一步都要填写 `verification`，写明如何检查和预期行为。
-同一时间最多一个步骤处于 in_progress；全部完成时把所有步骤置为 completed。
-标 completed 之前要确认这一步真的做完并通过该步骤的验证方式，不要为了收尾而批量勾选。
-按可独立验证的结果拆分，不凑步骤数。
-确实做不了的环境步骤标 blocked，并在 note 写明原因；用户同意跳过的标 skipped，也要写原因。
-更新清单不代表获批。处于 PLANNING 阶段时用 `request_plan_approval` 提交已有清单，获批后只需更新进度。
+维护多步骤任务计划（纯问答或单文件小改免用）。**调用 `update_plan` 须与同轮只读定位、编辑或验证并行发出，勿单独占一整轮空转**；需审批计划每步须填 `verification`。
+同一时间最多一个步骤为 `in_progress`；标 `completed` 前须已通过对应验证，全部完成时置为 `completed`；受阻标 `blocked` 或同意跳过标 `skipped` 并在 `note` 写明原因。
+处于 PLANNING 阶段时经 `request_plan_approval` 提交清单，获批后只需更新进度。

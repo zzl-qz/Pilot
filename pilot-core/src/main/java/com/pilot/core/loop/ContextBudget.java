@@ -7,6 +7,7 @@ import java.util.function.Consumer;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
+import com.pilot.core.model.ModelUsage;
 
 /**
  * 上下文预算：每次采样前按代价从低到高分四层收缩历史，并对 token 预算与字符内存上限解耦。
@@ -72,11 +73,49 @@ final class ContextBudget {
     private int nextPruneTokens;
     private int nextTruncateChars;
     private int nextTruncateTokens;
+    /** 端点精确 usage 校准系数安全边界：防过度低估也防过度高估过早清缓存。 */
+    static final double MIN_TOKEN_SCALE = 0.68;
+    static final double MAX_TOKEN_SCALE = 1.35;
+    private static final long MIN_CALIBRATION_ESTIMATE_TOKENS = 1_000L;
     private int lastTokenBudget;
     private int lastCharBudget;
+    private double tokenScale = 1.0;
+    private boolean tokenScaleCalibrated;
 
     ContextBudget(Compactor compactor) {
         this.compactor = compactor;
+    }
+
+    void setTokenScale(double scale) {
+        if (Double.isFinite(scale) && scale > 0.0) {
+            this.tokenScale = Math.clamp(scale, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
+        }
+    }
+
+    void resetTokenScale() {
+        this.tokenScale = 1.0;
+        this.tokenScaleCalibrated = false;
+    }
+
+    /** 用端点返回的精确 inputTokens 动态校准本地估算比例，减少高估导致过早清 KV 缓存或低估触发服务端超限。 */
+    void recordObservedUsage(long estimatedInputTokens, ModelUsage usage) {
+        if (usage == null || !usage.exact() || usage.inputTokens() <= 0
+            || estimatedInputTokens < MIN_CALIBRATION_ESTIMATE_TOKENS) {
+            return;
+        }
+        double ratio =
+            Math.clamp((double)usage.inputTokens() / (double)estimatedInputTokens, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
+        if (!tokenScaleCalibrated) {
+            tokenScale = ratio;
+            tokenScaleCalibrated = true;
+            return;
+        }
+        double alpha = ratio > tokenScale ? 0.7 : 0.5;
+        tokenScale = Math.clamp(tokenScale * (1.0 - alpha) + ratio * alpha, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
+    }
+
+    double tokenScale() {
+        return tokenScale;
     }
 
     /**
@@ -123,13 +162,13 @@ final class ContextBudget {
         // 单步大输出直接跨过预压线时，若后续要发摘要模型调用，先只读预演本地清理能否压回预压线以下：
         // 压不回去就不提前原地改写旧前缀，避免摘要请求白白击穿热前缀缓存；纯本地提取压缩则无需保前缀。
         boolean compactFirst = preservePrefixForModelCompaction && !compactCircuitOpen && !inBackoff(messages, overhead)
-            && usage(messages, charsLimit, tokensLimit, overhead) >= PRE_COMPACT_RATIO
+            && scaledUsage(messages, charsLimit, tokensLimit, overhead) >= PRE_COMPACT_RATIO
             && !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary);
         if (!compactFirst) {
             pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);
         }
 
-        double usage = usage(messages, charsLimit, tokensLimit, overhead);
+        double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
         if (usage < PRE_COMPACT_RATIO) {
             updateLowPressureState(usage);
             dropIfOverBudget(messages, charsLimit, tokensLimit, overhead, boundary);
@@ -178,7 +217,7 @@ final class ContextBudget {
         int boundary) {
         List<Message> probe = new ArrayList<>(messages);
         localCleanup(probe, tokensLimit, charsLimit, overhead, boundary, false);
-        return usage(probe, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO;
+        return scaledUsage(probe, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO;
     }
 
     /**
@@ -192,9 +231,9 @@ final class ContextBudget {
         int tokenStep = Math.max(1, (int)(tokensLimit * COOLDOWN_STEP_RATIO));
         // 这两层不花模型调用。仅越过滞回冷却步长或触及硬保护线（95%）才批量清理一次，
         // 低水位和冷却期严格 append_only。
-        double usage = usage(messages, charsLimit, tokensLimit, overhead);
+        double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
         int curChars = ContextCompactor.totalChars(messages);
-        int curTokens = ContextCompactor.estimateTokens(messages) + overhead;
+        int curTokens = scaledTokens(messages, overhead);
         int pruneCharsAt = nextPruneChars;
         int pruneTokensAt = nextPruneTokens;
         int truncateCharsAt = nextTruncateChars;
@@ -205,11 +244,12 @@ final class ContextBudget {
             int droppedToolImgs = ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
             int droppedUserImgs =
                 ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
-            int prunedOutputs = ContextCompactor.pruneToolOutputs(messages, tokensLimit, charsLimit, boundary);
+            int prunedOutputs =
+                ContextCompactor.pruneToolOutputs(messages, unscaleTokens(tokensLimit), charsLimit, boundary);
             prunedThisBoundary = droppedToolImgs > 0 || droppedUserImgs > 0 || prunedOutputs > 0;
             pruneCharsAt = ContextCompactor.totalChars(messages) + charStep;
-            pruneTokensAt = ContextCompactor.estimateTokens(messages) + overhead + tokenStep;
-            usage = usage(messages, charsLimit, tokensLimit, overhead);
+            pruneTokensAt = scaledTokens(messages, overhead) + tokenStep;
+            usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
             if (prunedThisBoundary && usage < TRUNCATE_RATIO) {
                 // 同一冷却窗口内已改写过前缀并把水位压回安全线：同步推进 Tier 2 冷却线，防止数轮后二次破缓存。
                 truncateCharsAt = Math.max(truncateCharsAt, pruneCharsAt);
@@ -217,12 +257,12 @@ final class ContextBudget {
             }
         }
         curChars = ContextCompactor.totalChars(messages);
-        curTokens = ContextCompactor.estimateTokens(messages) + overhead;
+        curTokens = scaledTokens(messages, overhead);
         if (usage >= TRUNCATE_RATIO && (prunedThisBoundary || usage >= HARD_PROTECT_RATIO
             || curTokens >= truncateTokensAt || curChars >= truncateCharsAt)) {
             ContextCompactor.truncateLongToolOutputs(messages, boundary);
             truncateCharsAt = ContextCompactor.totalChars(messages) + charStep;
-            truncateTokensAt = ContextCompactor.estimateTokens(messages) + overhead + tokenStep;
+            truncateTokensAt = scaledTokens(messages, overhead) + tokenStep;
         }
         if (!commit) {
             return;
@@ -253,7 +293,7 @@ final class ContextBudget {
     private boolean inBackoff(List<Message> messages, int overhead) {
         // 上一次摘要白跑了一趟模型：上下文再涨 5% 之前别再试
         int currentChars = ContextCompactor.totalChars(messages);
-        int currentTokens = ContextCompactor.estimateTokens(messages) + overhead;
+        int currentTokens = scaledTokens(messages, overhead);
         return (backoffUntilChars > 0 || backoffUntilTokens > 0) && currentChars < backoffUntilChars
             && currentTokens < backoffUntilTokens;
     }
@@ -262,7 +302,8 @@ final class ContextBudget {
         int boundary, double usage, Consumer<SessionEvent> events) {
         int rounds = usage >= FORCE_COMPACT_RATIO ? MAX_COMPACT_ROUNDS : 1;
         int targetChars = Math.max(1, (int)(charsLimit * TARGET_RATIO));
-        int targetTokens = Math.max(1, (int)(tokensLimit * TARGET_RATIO) - overhead);
+        int targetCalibrated = Math.max(1, (int)(tokensLimit * TARGET_RATIO) - scaledTokens(List.of(), overhead));
+        int targetTokens = Math.max(1, unscaleTokens(targetCalibrated));
         boolean reduced = false;
         int end = boundary;
         for (int round = 0; round < rounds; round++) {
@@ -275,7 +316,7 @@ final class ContextBudget {
             reduced = true;
             events.accept(new ContextCompacted(outcome.coveredMessages(), outcome.charactersBefore(),
                 outcome.charactersAfter(), outcome.summary()));
-            if (usage(messages, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO) {
+            if (scaledUsage(messages, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO) {
                 break;
             }
         }
@@ -292,7 +333,7 @@ final class ContextBudget {
             return;
         }
         int totalChars = ContextCompactor.totalChars(messages);
-        int totalTokens = ContextCompactor.estimateTokens(messages) + overhead;
+        int totalTokens = scaledTokens(messages, overhead);
         backoffUntilChars = (int)(totalChars * 1.05) + 1;
         backoffUntilTokens = (int)(totalTokens * 1.05) + 1;
         consecutiveCompactFailures++;
@@ -330,14 +371,36 @@ final class ContextBudget {
         return Math.max(byChars, byTokens);
     }
 
-    private static void dropIfOverBudget(List<Message> messages, int charBudget, int tokenBudget,
-        int fixedOverheadTokens, int boundary) {
-        if (usage(messages, charBudget, tokenBudget, fixedOverheadTokens) >= DROP_RATIO) {
+    private int scaledTokens(List<Message> messages, int overhead) {
+        long raw = (long)ContextCompactor.estimateTokens(messages) + Math.max(0, overhead);
+        if (raw <= 0) {
+            return 0;
+        }
+        return (int)Math.max(1L, Math.min(Integer.MAX_VALUE, Math.round(raw * tokenScale)));
+    }
+
+    private int unscaleTokens(int calibratedTokens) {
+        if (calibratedTokens <= 0) {
+            return 0;
+        }
+        return (int)Math.max(1L, Math.min(Integer.MAX_VALUE, Math.round(calibratedTokens / tokenScale)));
+    }
+
+    private double scaledUsage(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens) {
+        double byChars = ContextCompactor.totalChars(messages) / (double)Math.max(1, charBudget);
+        double byTokens = scaledTokens(messages, fixedOverheadTokens) / (double)Math.max(1, tokenBudget);
+        return Math.max(byChars, byTokens);
+    }
+
+    private void dropIfOverBudget(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens,
+        int boundary) {
+        if (scaledUsage(messages, charBudget, tokenBudget, fixedOverheadTokens) >= DROP_RATIO) {
             List<Message> tail = messages.subList(boundary, messages.size());
             int tailChars = ContextCompactor.totalChars(tail);
-            int tailTokens = ContextCompactor.estimateTokens(tail) + Math.max(0, fixedOverheadTokens);
+            int tailTokens = scaledTokens(tail, fixedOverheadTokens);
             int targetChars = Math.max(1, (int)(charBudget * DROP_TARGET_RATIO) - tailChars);
-            int targetTokens = Math.max(1, (int)(tokenBudget * DROP_TARGET_RATIO) - tailTokens);
+            int targetCalibrated = Math.max(1, (int)(tokenBudget * DROP_TARGET_RATIO) - tailTokens);
+            int targetTokens = Math.max(1, unscaleTokens(targetCalibrated));
             ContextCompactor.dropOldestGroups(messages.subList(0, boundary), targetChars, targetTokens);
         }
     }

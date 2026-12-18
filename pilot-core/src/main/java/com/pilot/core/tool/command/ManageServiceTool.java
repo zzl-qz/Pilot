@@ -34,25 +34,21 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
 
     public record Args(@Param(required = true, enumValues = {
         "start", "status", "logs", "stop", "stop_all", "list", "detect"},
-        desc = "要执行的动作：detect 只读探测可启动服务与建议参数、start 启动并就绪探活、status 查状态、logs 增量读日志、stop 停单个服务、stop_all 停当前会话全部服务、list 列出服务") String action,
-        @Param(required = false, desc = "服务名称（1-64 位字母数字._-，start / status / logs / stop 必填）") String name,
-        @Param(required = false, desc = "start 必填：启动服务的完整命令（受与 run_command 相同的安全策略与 OS 沙箱约束）") String command,
-        @Param(required = false, desc = "可选：工作区内相对目录，默认根目录") String workdir,
-        @Param(required = false, min = 1, max = 65535,
-            desc = "可选：首选监听端口；配 autoPort=true 时端口空闲优先绑定该端口，仅被占用时才自动改分配空闲回环端口") Integer port,
-        @Param(required = false,
-            desc = "可选：为 true 时优先使用空闲的 port（或探测到的默认端口），冲突或未指定时自动分配空闲回环端口并注入 portEnv（默认 PORT）") Boolean autoPort,
-        @Param(required = false, desc = "可选：端口注入的环境变量名，默认 PORT") String portEnv,
-        @Param(required = false, desc = "可选：附加环境变量键值映射（禁止覆盖 PATH/LD_*/DYLD_*/PILOT_* 等危险变量）") Map<String, String> env,
-        @Param(required = false,
-            desc = "可选：HTTP 就绪探活地址（仅限本机回环 127.0.0.1 / localhost / [::1]，支持 ${PORT} 占位符）") String readyUrl,
-        @Param(required = false, min = 1, max = 65535, desc = "可选：TCP 回环就绪探活端口") Integer readyPort,
-        @Param(required = false, desc = "可选：日志正则就绪匹配模式") String readyPattern,
+        desc = "动作：detect 探测、start 启动并探活、status 查状态、logs 读日志、stop/stop_all 停止、list 列表") String action,
+        @Param(required = false, desc = "服务名（start/status/logs/stop 必填）") String name,
+        @Param(required = false, desc = "start 必填：启动命令") String command,
+        @Param(required = false, desc = "工作区内相对目录，默认根目录") String workdir,
+        @Param(required = false, min = 1, max = 65535, desc = "首选端口（配 autoPort=true 时空闲优先绑定，冲突才避让）") Integer port,
+        @Param(required = false, desc = "true 时自动避让端口冲突并注入 portEnv（默认 PORT）") Boolean autoPort,
+        @Param(required = false, desc = "端口环境变量名，默认 PORT") String portEnv,
+        @Param(required = false, desc = "附加环境变量映射（禁覆盖 PATH/PILOT_* 等）") Map<String, String> env,
+        @Param(required = false, desc = "本机回环 HTTP 就绪探活 URL（支持 ${PORT}）") String readyUrl,
+        @Param(required = false, min = 1, max = 65535, desc = "TCP 回环就绪探活端口") Integer readyPort,
+        @Param(required = false, desc = "日志正则就绪模式") String readyPattern,
         @Param(required = false, min = 1, max = ServiceHarness.MAX_READY_TIMEOUT_SECONDS, clamp = true,
-            desc = "可选：就绪探活超时秒数，默认 30，硬上限 120") Integer readyTimeoutSeconds,
-        @Param(required = false, min = 0, desc = "logs 动作日志读取起始 offset，默认 0") Long offset,
-        @Param(required = false, min = 1, max = ServiceHarness.MAX_LOG_LIMIT, clamp = true,
-            desc = "logs 动作最多读取字符数，默认 8000，最大 32000") Integer limit){
+            desc = "探活超时秒数（默认 30，上限 120）") Integer readyTimeoutSeconds,
+        @Param(required = false, min = 0, desc = "logs 起始 offset，默认 0") Long offset, @Param(required = false, min = 1,
+            max = ServiceHarness.MAX_LOG_LIMIT, clamp = true, desc = "logs 读取字符上限，默认 8000") Integer limit){
     }
 
     private final ServiceHarness harness;
@@ -92,11 +88,9 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
 
     @Override
     public String description() {
-        return "管理本地开发/测试服务的完整生命周期（detect / start / status / logs / stop / stop_all / list）。"
-            + "面对陌生项目优先调用 action=\"detect\"（只读免审批）自动探测前后端/API 可启动服务及推荐启动参数；"
-            + "启动服务优先传 autoPort=true（自动分配空闲回环端口并注入 PORT 或 portEnv，readyUrl 支持 ${PORT} 占位符）并配置 readyUrl / readyPort / readyPattern 做有界就绪探活；"
-            + "readyUrl 严格仅允许本机回环地址（127.0.0.1 / localhost / [::1]）。进程在就绪前崩溃会立即返回退出码与日志尾部，同名再次 start 自动替换旧实例；"
-            + "每会话最多 6 个活跃服务，单 run 同名最多重启 5 次；服务跨运行保留，会话删除或应用退出时自动回收整棵进程树。";
+        return "管理本地开发/测试服务（detect / start / status / logs / stop / stop_all / list）。"
+            + "陌生项目先调 action=\"detect\" 探测服务与参数；start 建议传 autoPort=true 与回环 readyUrl/readyPort/readyPattern 探活（支持 ${PORT}），"
+            + "早退崩溃即返退出码与日志尾，同名重起自动替换；会话最多 6 个活跃服务，结束时自动回收进程树。";
     }
 
     @Override

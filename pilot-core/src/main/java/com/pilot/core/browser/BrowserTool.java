@@ -86,6 +86,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     /** 其余点击、输入等普通操作。 */
     private static final Duration ACTION_TIMEOUT = Duration.ofSeconds(25);
     private static final Duration HANDOFF_TIMEOUT = Duration.ofMinutes(10);
+    /** 无交互浏览器控制面板连接时的接管宽限时长；避免无人值守/API 会话白等 10 分钟。 */
+    private static final Duration UNATTENDED_HANDOFF_TIMEOUT = Duration.ofSeconds(15);
     /** 连续后端执行失败多少次时给出换路提示 / 触发防空转熔断。 */
     private static final int CONSECUTIVE_ERROR_HINT_AT = 3;
     private static final int CONSECUTIVE_ERROR_ABORT_AT = 5;
@@ -111,6 +113,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private volatile BrowserRuntimeHealth lastRuntimeHealth;
     private boolean allowEvaluate = true;
     private Duration handoffTimeout = HANDOFF_TIMEOUT;
+    private Duration unattendedHandoffTimeout = UNATTENDED_HANDOFF_TIMEOUT;
     private int consecutiveBackendErrors;
     private String lastPageStateDigest = "";
     private int stagnantPageStreak;
@@ -279,6 +282,13 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     BrowserTool withHandoffTimeout(Duration timeout) {
         if (timeout != null && !timeout.isNegative() && !timeout.isZero()) {
             this.handoffTimeout = timeout;
+        }
+        return this;
+    }
+
+    BrowserTool withUnattendedHandoffTimeout(Duration timeout) {
+        if (timeout != null && !timeout.isNegative() && !timeout.isZero()) {
+            this.unattendedHandoffTimeout = timeout;
         }
         return this;
     }
@@ -1053,8 +1063,27 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
                 parentSessionId, sessionId, agentId, kind, reason, currentUrl, Instant.now(), null);
         recordEvidence(source, "handoff", reason, null);
         try {
-            BrowserHandoffBroker.Resolution resolution =
-                handoffBroker.request(pending, handoffTimeout).get(handoffTimeout.toMillis(), TimeUnit.MILLISECONDS);
+            var pendingFuture = handoffBroker.request(pending, handoffTimeout);
+            boolean interactiveInitially = handoffBroker.hasInteractiveClient(parentSessionId);
+            Duration initialWait = interactiveInitially || unattendedHandoffTimeout.compareTo(handoffTimeout) >= 0
+                ? handoffTimeout : unattendedHandoffTimeout;
+            BrowserHandoffBroker.Resolution resolution;
+            try {
+                resolution = pendingFuture.get(initialWait.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException firstTimeout) {
+                if (initialWait.compareTo(handoffTimeout) < 0 && handoffBroker.hasInteractiveClient(parentSessionId)) {
+                    long remainingMs = Math.max(1L, handoffTimeout.toMillis() - initialWait.toMillis());
+                    resolution = pendingFuture.get(remainingMs, TimeUnit.MILLISECONDS);
+                } else if (!handoffBroker.hasInteractiveClient(parentSessionId)) {
+                    handoffBroker.cancel(sessionId, "无交互客户端连接");
+                    String note = "当前会话未连接交互式浏览器控制面板，无法进行人工接管（" + kind + "：" + reason
+                        + "）。请勿继续等待接管；请改用自动化测试或接口验证，或在最终答复中如实说明受阻点。";
+                    recordEvidence(source, "blocked", note, null);
+                    return ToolResult.text(note);
+                } else {
+                    throw firstTimeout;
+                }
+            }
             if (!resolution.completed()) {
                 String cancelled = "已取消浏览器接管" + (resolution.note().isBlank() ? "" : "：" + resolution.note())
                     + "。请向用户确认下一步计划，不要重复盲目发起接管。";

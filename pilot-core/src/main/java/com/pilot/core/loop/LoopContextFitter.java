@@ -19,6 +19,7 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelProfile;
+import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.Texts;
@@ -132,6 +133,7 @@ final class LoopContextFitter {
 
     void seedObserved(List<Message> messages, boolean resuming) {
         contextCeiling = 0;
+        budget.resetTokenScale();
         int end = messages.size();
         // 续跑时尾部的连续输入可能只写入了检查点，尚未成功发给模型。再向前排除待观察的整批工具结果。
         while (resuming && end > 1 && "user".equals(messages.get(end - 1).role())
@@ -147,6 +149,14 @@ final class LoopContextFitter {
 
     void markObserved(int size) {
         this.observedThroughIndex = size;
+    }
+
+    void recordObservedUsage(long estimatedInputTokens, ModelUsage usage) {
+        budget.recordObservedUsage(estimatedInputTokens, usage);
+    }
+
+    double tokenScale() {
+        return budget.tokenScale();
     }
 
     void applyStepBudget(List<Message> messages, Consumer<SessionEvent> events) {

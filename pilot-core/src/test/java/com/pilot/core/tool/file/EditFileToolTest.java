@@ -266,6 +266,25 @@ class EditFileToolTest {
     }
 
     @Test
+    void missingPathProvidesMinimalExamplesAndFilesAcceptsCommonPathAliases() throws IOException {
+        String missingPath = tool.execute(Map.of("old_string", "before", "new_string", "after"));
+        assertTrue(missingPath.contains("缺少参数 path"), missingPath);
+        assertTrue(missingPath.contains("\"path\"") && missingPath.contains("\"files\""), missingPath);
+
+        Files.writeString(workspace.resolve("a.txt"), "alpha\n");
+        Files.writeString(workspace.resolve("b.txt"), "beta\n");
+        String aliased = tool
+            .execute(Map.of("files", List.of(Map.of("filename", "a.txt", "old_string", "alpha", "new_string", "ALPHA"),
+                Map.of("relative_path", "b.txt", "old_string", "beta", "new_string", "BETA"))));
+        assertTrue(aliased.contains("2 个文件"), aliased);
+        assertEquals("ALPHA\n", Files.readString(workspace.resolve("a.txt")));
+        assertEquals("BETA\n", Files.readString(workspace.resolve("b.txt")));
+
+        String missingInBatch = tool.execute(Map.of("files", List.of(Map.of("old_string", "x", "new_string", "y"))));
+        assertTrue(missingInBatch.contains("files[0] 缺少非空 path") && missingInBatch.contains("edits"), missingInBatch);
+    }
+
+    @Test
     void rejectedBatchLeavesFileUntouched() throws IOException {
         Path file = workspace.resolve("sample.txt");
         String original = "header\nvalue\nfooter\n";
@@ -457,8 +476,8 @@ class EditFileToolTest {
         assertEquals("alpha=2\n", Files.readString(workspace.resolve("a.txt")));
 
         // 跨文件放在 edits 数组且每项自带 path/file_path
-        Map<String, Object> multiFileEdits = Map.of("edits",
-            List.of(Map.of("file", "a.txt", "old_string", "alpha=2", "new_string", "alpha=3"),
+        Map<String, Object> multiFileEdits =
+            Map.of("edits", List.of(Map.of("file", "a.txt", "old_string", "alpha=2", "new_string", "alpha=3"),
                 Map.of("file_path", "b.txt", "old_string", "beta=1", "new_string", "beta=2")));
         assertEquals(List.of("a.txt", "b.txt"), tool.writtenPaths(multiFileEdits));
         String batchRes = tool.execute(multiFileEdits);
@@ -467,8 +486,8 @@ class EditFileToolTest {
         assertEquals("beta=2\n", Files.readString(workspace.resolve("b.txt")));
 
         // 复现 batch1-java 真实误路由载荷：将 update_plan 的 explanation/plan 误传给 edit_file
-        String planErr = tool.execute(Map.of("explanation", "已定位缺陷", "plan",
-            List.of(Map.of("step", "修复联系方式脱敏", "status", "in_progress"))));
+        String planErr = tool.execute(
+            Map.of("explanation", "已定位缺陷", "plan", List.of(Map.of("step", "修复联系方式脱敏", "status", "in_progress"))));
         assertTrue(planErr.contains("update_plan"), planErr);
     }
 }

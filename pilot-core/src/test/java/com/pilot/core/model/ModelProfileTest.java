@@ -99,6 +99,7 @@ class ModelProfileTest {
         assertEquals("xhigh", OpenAiParameters.effectiveEffort("gpt-5.4", "max"));
         assertEquals("max", OpenAiParameters.effectiveEffort("gpt-5.6", "max"));
         assertEquals("max", OpenAiParameters.effectiveEffort("gpt-6-sol", "max"));
+        assertEquals("max", OpenAiParameters.effectiveEffort("gpt-6.1-sol", "max"));
         assertEquals("xhigh", OpenAiParameters.effectiveEffort("alias-gpt-5.6", "max"));
         assertEquals("https://api.groq.com/openai/v1/models",
             ModelCatalog.resolveModelsUri(URI.create("https://api.groq.com")).toString());

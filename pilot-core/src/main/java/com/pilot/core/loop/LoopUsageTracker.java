@@ -29,6 +29,7 @@ final class LoopUsageTracker {
     private long outputTokens;
     private long cachedInputTokens;
     private long pendingInput;
+    private long lastEstimatedInput;
     private int contextTokens;
     private int contextLimit = 1;
     private boolean allExact = true;
@@ -45,6 +46,7 @@ final class LoopUsageTracker {
 
     void start(List<Message> messages, int limit, List<ToolDefinition> tools) {
         pendingInput = RequestBudget.assessRequest(messages, tools, limit, capacity.get()).estimatedInputTokens();
+        lastEstimatedInput = pendingInput;
         contextTokens = (int)Math.min(Integer.MAX_VALUE, pendingInput);
         contextLimit = Math.max(1, limit);
         requests++;
@@ -82,6 +84,10 @@ final class LoopUsageTracker {
         pendingInput = 0;
         allExact = false;
         publish(false);
+    }
+
+    long lastEstimatedInput() {
+        return lastEstimatedInput;
     }
 
     private long estimateOutput(ModelResponse response) {

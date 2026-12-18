@@ -146,6 +146,7 @@ final class LoopModelCaller {
                 usage.start(request, fitter.admissionLimit(), tools.definitions());
                 ModelResponse response = streamModelResponse(request, events);
                 usage.finish(response);
+                fitter.recordObservedUsage(usage.lastEstimatedInput(), response == null ? null : response.usage());
                 fitter.markObserved(messages.size());
                 retryBudget.reset();
                 connectionFailures = 0;

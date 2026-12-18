@@ -11,6 +11,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 
 import com.pilot.core.util.ListenerList;
 import com.pilot.kit.util.Checks;
@@ -51,6 +52,7 @@ public final class BrowserHandoffBroker {
     private final Clock clock;
     private final ConcurrentMap<String, Entry> waiting = new ConcurrentHashMap<>();
     private final ListenerList<Consumer<PendingHandoffEvent>> listeners = new ListenerList<>();
+    private volatile Predicate<String> interactiveSessionCheck;
 
     public BrowserHandoffBroker() {
         this(Clock.systemUTC());
@@ -137,6 +139,21 @@ public final class BrowserHandoffBroker {
 
     public void removeListener(Consumer<PendingHandoffEvent> listener) {
         listeners.remove(listener);
+    }
+
+    /** 注册交互面板在线检测：无人值守/无前端连接时避免工具无限挂起等待人工接管。 */
+    public void setInteractiveSessionCheck(Predicate<String> check) {
+        this.interactiveSessionCheck = check;
+    }
+
+    /** 当前会话是否连接了可响应人工接管的交互客户端；未注册检测器时默认视为在线。 */
+    public boolean hasInteractiveClient(String sessionId) {
+        Predicate<String> check = this.interactiveSessionCheck;
+        if (check == null) {
+            return true;
+        }
+        String key = Copies.trimmed(sessionId);
+        return !key.isEmpty() && check.test(key);
     }
 
     private boolean resolve(String sessionOrBrowserSessionId, boolean completed, String note) {

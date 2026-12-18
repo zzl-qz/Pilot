@@ -50,16 +50,15 @@ abstract class EditFileOperation extends PromptedTool {
                 Map.entry("create", ToolSchemas.bool("可选，为 true 时与 content 配合原子新建文件")),
                 Map.entry("content", ToolSchemas.string("仅 create=true 时使用的新文件完整内容"))), List.of("path"));
         return ToolSchemas.object(
-            Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径（单文件编辑；与 files 二选一）")),
+            Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径（单文件编辑必填；与 files 二选一）")),
                 Map.entry("old_string", ToolSchemas.string("单处替换的原文，必须唯一匹配；与 edits 二选一")),
                 Map.entry("new_string", ToolSchemas.string("单处替换的新内容，可为空；与 edits 二选一")),
                 Map.entry("start_line", ToolSchemas.integer("可选起始行号提示（1-based），多处命中时消歧")),
                 Map.entry("end_line", ToolSchemas.integer("可选结束行号提示（1-based，含），与 start_line 配合限定匹配范围")),
                 Map.entry("replace_all", ToolSchemas.bool("可选，为 true 时替换全部命中（或指定行范围内的全部命中），默认 false")),
                 Map.entry("edits", editsArray),
-                Map.entry("files",
-                    Map.of("type", "array", "description",
-                        "跨文件原子批量编辑（整体成功或整体回滚；与 path 二选一），支持同时修改多个文件及 create=true 新建文件", "items", fileItem))),
+                Map.entry("files", Map.of("type", "array", "description",
+                    "跨文件原子批量编辑（整体成功或整体回滚；与 path 二选一，每项必须包含 path），支持同时修改多个文件及 create=true 新建文件", "items", fileItem))),
             List.of());
     }
 
@@ -155,7 +154,9 @@ abstract class EditFileOperation extends PromptedTool {
             && !args.containsKey("old_text")) {
             return "ERROR: 缺少参数 path，且传入参数包含 plan/explanation（看起来误调用了 edit_file，更新计划请改用 update_plan 工具）";
         }
-        return "ERROR: 缺少参数 path（单文件编辑需提供顶层 path，跨文件批量编辑请使用 files 数组）";
+        return "ERROR: 缺少参数 path（单文件编辑需提供顶层 path，跨文件批量编辑请使用 files 数组）。\n" + "最小纠正示例：\n"
+            + "- 单文件编辑：{\"path\": \"src/App.java\", \"old_string\": \"...\", \"new_string\": \"...\"}\n"
+            + "- 跨文件批量编辑：{\"files\": [{\"path\": \"src/A.java\", \"edits\": [{\"old_string\": \"...\", \"new_string\": \"...\"}]}]}";
     }
 
     private static boolean hasConcretePathArg(Object rawPath) {
@@ -241,7 +242,8 @@ abstract class EditFileOperation extends PromptedTool {
         if (map == null) {
             return null;
         }
-        for (String key : List.of("path", "file_path", "filePath", "target_file", "targetFile", "file")) {
+        for (String key : List.of("path", "file_path", "filePath", "target_file", "targetFile", "file", "filename",
+            "fileName", "relative_path", "relativePath")) {
             Object raw = map.get(key);
             if (raw instanceof String text && !text.isBlank()) {
                 return text.strip();
@@ -252,8 +254,8 @@ abstract class EditFileOperation extends PromptedTool {
 
     private static FileSpec parseFileEntry(Map<?, ?> entry, int index) {
         String rawPath = extractPathAlias(entry);
-        Checks.isTrue(rawPath != null && !rawPath.isBlank(),
-            () -> new IllegalArgumentException("files[" + index + "] 缺少非空 path"));
+        Checks.isTrue(rawPath != null && !rawPath.isBlank(), () -> new IllegalArgumentException(
+            "files[" + index + "] 缺少非空 path（files 数组每项代表一个文件且必须包含 path；同文件多处替换请放入该文件项的 edits 数组）"));
         Object createRaw = entry.get("create");
         Checks.isTrue(createRaw == null || createRaw instanceof Boolean,
             () -> new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值"));

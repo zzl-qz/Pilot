@@ -243,8 +243,8 @@ final class ToolOutputPresenter {
         }
         String marker = "\n…（已收紧至定型上限）…\n";
         int maxPrefix = Math.max(120, bodyBudget - marker.length() - 320);
-        String keptPrefix = prefix.length() > maxPrefix ? prefix.substring(0, maxPrefix).stripTrailing()
-            : prefix.toString();
+        String keptPrefix =
+            prefix.length() > maxPrefix ? prefix.substring(0, maxPrefix).stripTrailing() : prefix.toString();
         int remaining = Math.max(0, bodyBudget - keptPrefix.length() - marker.length());
         int keepTail = Math.min(tail.length(), Math.max(remaining * 2 / 3, Math.min(remaining, 600)));
         int keepHead = Math.min(head.length(), Math.max(0, remaining - keepTail));
@@ -275,32 +275,73 @@ final class ToolOutputPresenter {
 
     private static String extractHighlights(String body, boolean failed, int maxChars) {
         String[] lines = body.split("\n", -1);
-        LinkedHashSet<String> picked = new LinkedHashSet<>();
-        int used = 0;
+        List<String> priorityLines = new ArrayList<>();
+        List<String> secondaryLines = new ArrayList<>();
+        boolean inFailureDigest = false;
+        int tempDirCleanupCount = 0;
         for (String rawLine : lines) {
             String line = rawLine.strip();
-            if (line.isEmpty() || line.length() < 4 || !isHighlightLine(line, failed)) {
+            if (line.isEmpty()) {
+                inFailureDigest = false;
                 continue;
             }
+            if ("[失败摘要]".equals(line)) {
+                inFailureDigest = true;
+                continue;
+            }
+            if (inFailureDigest && line.startsWith("- ")) {
+                priorityLines.add(line);
+                continue;
+            }
+            inFailureDigest = false;
+            if (line.length() < 4 || !isHighlightLine(line, failed)) {
+                continue;
+            }
+            if (isHighSignalHighlightLine(line)) {
+                priorityLines.add(line);
+            } else {
+                if (isTempDirCleanupNoise(line) && ++tempDirCleanupCount > 2) {
+                    continue;
+                }
+                secondaryLines.add(line);
+            }
+        }
+        LinkedHashSet<String> picked = new LinkedHashSet<>();
+        int used = appendHighlights(picked, priorityLines, 0, maxChars);
+        appendHighlights(picked, secondaryLines, used, maxChars);
+        return picked.isEmpty() ? "" : String.join("\n", picked);
+    }
+
+    private static int appendHighlights(LinkedHashSet<String> picked, List<String> candidates, int used, int maxChars) {
+        int total = used;
+        for (String line : candidates) {
             String clipped = clipHighlightLine(line, MAX_HIGHLIGHT_LINE_CHARS);
             if (picked.contains(clipped)) {
                 continue;
             }
             int add = clipped.length() + (picked.isEmpty() ? 0 : 1);
-            if (used + add > maxChars) {
+            if (total + add > maxChars) {
                 if (picked.isEmpty() && maxChars >= 80) {
                     picked.add(clipHighlightLine(line, maxChars));
+                    total = maxChars;
                 }
                 break;
             }
             picked.add(clipped);
-            used += add;
+            total += add;
         }
-        if (picked.isEmpty()) {
-            return "";
-        }
-        List<String> list = new ArrayList<>(picked);
-        return String.join("\n", list);
+        return total;
+    }
+
+    private static boolean isHighSignalHighlightLine(String line) {
+        String lower = line.toLowerCase(Locale.ROOT);
+        return isAlwaysHighlightLine(line) || lower.contains("assertionfailederror") || lower.contains("assertionerror")
+            || lower.contains("expected:") || lower.contains("compilation error") || line.contains("找不到符号")
+            || line.contains("不兼容的类型");
+    }
+
+    private static boolean isTempDirCleanupNoise(String line) {
+        return line.contains("Failed to delete temp directory") || line.contains("另一个程序正在使用此文件");
     }
 
     /** 单行超长异常/断言采用头尾保留，防止末尾方法签名、参数列表或 actual 值被硬截断。 */

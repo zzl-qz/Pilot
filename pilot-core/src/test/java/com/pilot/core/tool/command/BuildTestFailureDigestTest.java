@@ -172,4 +172,30 @@ class BuildTestFailureDigestTest {
             assertTrue(managedResult.strip().endsWith("Shell: /bin/sh"), managedResult);
         }
     }
+
+    @Test
+    void mavenDigestPrioritizesAssertionFailuresAndSummaryOverRepeatedTempDirCleanupErrors() {
+        StringBuilder log = new StringBuilder();
+        for (int i = 0; i < 8; i++) {
+            log.append("[ERROR] GatewayRuntimeChangeTest.case").append(i)
+                .append(" <<< ERROR!\njava.io.IOException: Failed to delete temp directory C:\\Temp\\junit").append(i)
+                .append(" rollback.json.config-actions.db-wal\n");
+        }
+        log.append("[ERROR] Failures:\n");
+        log.append(
+            "[ERROR]   InstanceCircuitBreakerAbandonTest.abandonedProbeReturnsSlot:42 expected: <1> but was: <0>\n");
+        log.append("[ERROR] Errors:\n");
+        for (int i = 0; i < 8; i++) {
+            log.append("[ERROR]   GatewayRuntimeChangeTest.case").append(i)
+                .append(" » IO Failed to delete temp directory C:\\Temp\\junit").append(i).append("\n");
+        }
+        log.append("[ERROR] Tests run: 120, Failures: 1, Errors: 8, Skipped: 0\n");
+        log.append("[INFO] rover-gateway-core ................................. FAILURE [02:01 min]\n");
+
+        String digest = BuildTestFailureDigest.format("mvn -pl rover-gateway-core,rover-admin test", 1, log.toString());
+        assertTrue(digest.contains("InstanceCircuitBreakerAbandonTest.abandonedProbeReturnsSlot:42"), digest);
+        assertTrue(digest.contains("Tests run: 120, Failures: 1, Errors: 8, Skipped: 0"), digest);
+        assertTrue(digest.contains("GatewayRuntimeChangeTest: 同类错误另省略 5 条"), digest);
+        assertTrue(digest.contains("rover-gateway-core"), digest);
+    }
 }

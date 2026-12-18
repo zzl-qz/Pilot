@@ -1,9 +1,11 @@
 package com.pilot.core.tool.command;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import com.pilot.core.util.SecretScrubber;
@@ -15,9 +17,10 @@ import com.pilot.core.util.SecretScrubber;
  */
 final class BuildTestFailureDigest {
     static final String HEADER = "[失败摘要]";
-    private static final int MAX_ITEMS = 18;
+    private static final int MAX_ITEMS = 24;
+    private static final int MAX_ERRORS_PER_CLASS = 3;
     private static final int MAX_LINE_CHARS = 480;
-    private static final int MAX_DIGEST_CHARS = 3_200;
+    private static final int MAX_DIGEST_CHARS = 3_600;
     private static final int MAX_LOG_WINDOW_CHARS = 65_536;
 
     enum Kind {
@@ -225,51 +228,117 @@ final class BuildTestFailureDigest {
     }
 
     private static void extractMaven(List<String> lines, Set<String> items) {
-        boolean inFailureSummary = false;
+        // 三级优先级线性收集，绝不在扫到底部 Failures:/Errors:/Tests run: 汇总前因超条数提前中断，
+        // 避免大量同类 @TempDir 清理 IOException 把真实断言失败与模块汇总挤出摘要。
+        Set<String> critical = new LinkedHashSet<>();
+        List<String> errors = new ArrayList<>();
+        Set<String> inline = new LinkedHashSet<>();
+        int summaryKind = 0; // 0=none, 1=Failures, 2=Errors
         int followDetails = 0;
         for (String raw : lines) {
-            if (items.size() >= MAX_ITEMS) {
-                break;
-            }
             String trimmed = raw.strip();
             String body = stripMavenPrefix(trimmed);
             if (trimmed.isEmpty() || trimmed.startsWith("[INFO]")) {
-                inFailureSummary = false;
+                summaryKind = 0;
                 followDetails = 0;
+                if (isMavenReactorFailureLine(trimmed)) {
+                    critical.add(trimmed.substring("[INFO]".length()).strip());
+                }
                 continue;
             }
-            if ("[ERROR] Failures:".equals(trimmed) || "[ERROR] Errors:".equals(trimmed)) {
-                inFailureSummary = true;
+            if ("[ERROR] Failures:".equals(trimmed)) {
+                summaryKind = 1;
+                continue;
+            }
+            if ("[ERROR] Errors:".equals(trimmed)) {
+                summaryKind = 2;
                 continue;
             }
             if (body.startsWith("Tests run:") && hasNonZeroMavenFailureCount(body)) {
-                inFailureSummary = false;
-                items.add(body);
+                summaryKind = 0;
+                critical.add(body);
                 continue;
             }
-            if (inFailureSummary && trimmed.startsWith("[ERROR]") && !body.isEmpty()) {
-                items.add(body);
+            if (summaryKind == 1 && trimmed.startsWith("[ERROR]") && !body.isEmpty()) {
+                critical.add(body);
                 continue;
             }
-            if (body.contains("<<< FAILURE!") || body.contains("<<< ERROR!") || isGradleFailureLine(body)) {
-                items.add(body);
-                followDetails = 2;
+            if (summaryKind == 2 && trimmed.startsWith("[ERROR]") && !body.isEmpty()) {
+                errors.add(body);
                 continue;
             }
             if (isJavaCompilerError(body)) {
-                items.add(body);
+                critical.add(body);
+                followDetails = 2;
+                continue;
+            }
+            if (body.contains("<<< FAILURE!") || body.contains("<<< ERROR!") || isGradleFailureLine(body)) {
+                inline.add(body);
                 followDetails = 2;
                 continue;
             }
             if (followDetails > 0) {
                 if (isJavaDetailLine(body)) {
-                    items.add(body);
+                    (summaryKind == 0 && !critical.isEmpty() && isJavaSymbolDetail(body) ? critical : inline).add(body);
                     followDetails--;
                 } else {
                     followDetails = 0;
                 }
             }
         }
+        appendBounded(items, critical);
+        appendPerClassCapped(items, errors);
+        appendBounded(items, inline);
+    }
+
+    private static void appendBounded(Set<String> target, Iterable<String> source) {
+        for (String entry : source) {
+            if (target.size() >= MAX_ITEMS) {
+                return;
+            }
+            target.add(entry);
+        }
+    }
+
+    /** 同一测试类下同类错误最多保留 3 条并折叠计数，防止单类批量清理异常挤掉其他类真实失败。 */
+    private static void appendPerClassCapped(Set<String> target, List<String> errors) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        Map<String, Integer> omitted = new LinkedHashMap<>();
+        for (String entry : errors) {
+            String key = mavenErrorClassKey(entry);
+            int seen = counts.merge(key, 1, Integer::sum);
+            if (seen <= MAX_ERRORS_PER_CLASS) {
+                if (target.size() < MAX_ITEMS) {
+                    target.add(entry);
+                }
+            } else {
+                omitted.merge(key, 1, Integer::sum);
+            }
+        }
+        for (var pair : omitted.entrySet()) {
+            if (target.size() >= MAX_ITEMS) {
+                return;
+            }
+            target.add(pair.getKey() + ": 同类错误另省略 " + pair.getValue() + " 条");
+        }
+    }
+
+    private static String mavenErrorClassKey(String entry) {
+        int dot = entry.indexOf('.');
+        int space = entry.indexOf(' ');
+        if (dot > 0 && (space < 0 || dot < space)) {
+            return entry.substring(0, dot);
+        }
+        return space > 0 ? entry.substring(0, space) : entry;
+    }
+
+    private static boolean isMavenReactorFailureLine(String trimmed) {
+        return trimmed.startsWith("[INFO]") && trimmed.contains(" FAILURE [");
+    }
+
+    private static boolean isJavaSymbolDetail(String line) {
+        return line.startsWith("symbol:") || line.startsWith("location:") || line.startsWith("符号:")
+            || line.startsWith("位置:") || line.startsWith("需要:") || line.startsWith("找到:");
     }
 
     private static void extractJs(List<String> lines, Set<String> items) {
@@ -406,9 +475,9 @@ final class BuildTestFailureDigest {
         if (line.startsWith("at ")) {
             return false;
         }
-        return line.startsWith("symbol:") || line.startsWith("location:") || line.contains("Assertion")
-            || line.contains("Exception") || line.contains("Error:") || line.contains("expected:")
-            || line.contains("Expected") || line.contains("but was");
+        return isJavaSymbolDetail(line) || line.contains("Assertion") || line.contains("Exception")
+            || line.contains("Error:") || line.contains("expected:") || line.contains("Expected")
+            || line.contains("but was");
     }
 
     private static boolean isJsFailureHeader(String line) {

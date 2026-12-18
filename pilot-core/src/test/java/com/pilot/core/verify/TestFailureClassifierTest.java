@@ -69,5 +69,9 @@ class TestFailureClassifierTest {
         assertEquals(TestFailureClassifier.Category.CODE_REGRESSION, regression.category());
         assertFalse(regression.isEnvironmentConflict());
         assertTrue(regression.guidance().contains("完整模块测试"), regression.guidance());
+
+        var zhCompile = VerificationFailureExtractor.classify("mvn -pl rover-admin test → exit 1",
+            "[ERROR] /ws/AdminRouteHealthDigestTest.java:[50,31] 找不到符号\n[ERROR] 符号: 变量 digest");
+        assertEquals(TestFailureClassifier.Category.COMPILATION_OR_SYNTAX, zhCompile.category());
     }
 }

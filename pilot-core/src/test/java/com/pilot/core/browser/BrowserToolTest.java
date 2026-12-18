@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 
@@ -536,6 +537,49 @@ class BrowserToolTest {
         assertTrue(result.contains("超时"), result);
         assertFalse(backend.lastResume);
         assertFalse(backend.controlActive, "超时 handoff 必须释放智能体控制态");
+    }
+
+    @Test
+    void handoffFailsFastWhenNoInteractiveClientIsConnected() {
+        BrowserHandoffBroker broker = new BrowserHandoffBroker();
+        broker.setInteractiveSessionCheck(session -> false);
+        BrowserTool handoffTool = new BrowserTool(backend, "s1::browser::b1", new PathValidator(workspace))
+            .withRunContext("parent-s1", "run-1", "b1").withHandoffBroker(broker)
+            .withHandoffTimeout(Duration.ofSeconds(10)).withUnattendedHandoffTimeout(Duration.ofMillis(30));
+
+        long started = System.nanoTime();
+        String result = handoffTool.execute(Map.of("action", "handoff", "kind", "auth", "reason", "请登录"));
+        long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+
+        assertTrue(result.contains("未连接交互式浏览器控制面板"), result);
+        assertTrue(broker.pending("parent-s1").isEmpty(), "无人值守接管结束后应取消挂起记录");
+        assertTrue(elapsedMs < 3_000, "无人值守接管应按宽限超时快速返回，实际耗时 " + elapsedMs + "ms");
+    }
+
+    @Test
+    void handoffUpgradesToFullWaitWhenInteractiveClientConnectsDuringGraceWindow() {
+        AtomicBoolean connected = new AtomicBoolean(false);
+        BrowserHandoffBroker broker = new BrowserHandoffBroker();
+        broker.setInteractiveSessionCheck(session -> connected.get());
+        BrowserTool handoffTool = new BrowserTool(backend, "s1::browser::b2", new PathValidator(workspace))
+            .withRunContext("parent-s1", "run-1", "b2").withHandoffBroker(broker)
+            .withHandoffTimeout(Duration.ofSeconds(3)).withUnattendedHandoffTimeout(Duration.ofMillis(60));
+
+        Thread lateClient = new Thread(() -> {
+            try {
+                Thread.sleep(25);
+                connected.set(true);
+                Thread.sleep(90);
+                broker.resume("s1::browser::b2", "前端接入后已完成登录");
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        lateClient.start();
+
+        String result = handoffTool.execute(Map.of("action", "handoff", "kind", "auth", "reason", "请登录"));
+        assertTrue(result.contains("用户已完成浏览器接管"), result);
+        assertTrue(result.contains("前端接入后已完成登录"), result);
     }
 
     @Test

@@ -408,6 +408,24 @@ class BrowserControlServiceTest {
     }
 
     @Test
+    void handoffBrokerTracksInteractiveControlSubscribers() {
+        BrowserHandoffBroker broker = new BrowserHandoffBroker();
+        service.setHandoffs(broker);
+
+        Assertions.assertFalse(service.hasActiveSubscribers("s1"));
+        Assertions.assertFalse(broker.hasInteractiveClient("s1"));
+
+        SseEmitter emitter = mock(SseEmitter.class);
+        service.subscribeState("s1", emitter);
+        Assertions.assertTrue(service.hasActiveSubscribers("s1"));
+        Assertions.assertTrue(broker.hasInteractiveClient("s1"));
+
+        service.unsubscribe("s1", emitter);
+        Assertions.assertFalse(service.hasActiveSubscribers("s1"));
+        Assertions.assertFalse(broker.hasInteractiveClient("s1"));
+    }
+
+    @Test
     void controlEventsAndStopControlSyncStateAndResume() throws IOException {
         SseEmitter emitter = mock(SseEmitter.class);
         service.subscribe("s1", emitter);
