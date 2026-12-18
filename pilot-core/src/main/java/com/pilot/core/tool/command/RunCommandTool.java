@@ -1763,12 +1763,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String head = tokens.get(0).toLowerCase(Locale.ROOT);
         List<String> command = new ArrayList<>();
         Path wrapper = null;
+        String fallbackTool = null;
         // mvnw/gradlew 本身也映射到工作区 wrapper；若调用的是 mvn/gradle 且本地 wrapper 缺失配套 jar、
-        // 同时系统 PATH 上已有可用的 mvn/gradle，则保留系统命令避免离线环境因 ClassNotFoundException 崩溃。
+        // 同时系统 PATH 上已有可用的 mvn/gradle，则保留系统命令避免离线环境因 ClassNotFoundException 崩溃；
+        // 若工作区根本不存在 mvnw/gradlew 文件，自动回退到系统 PATH 上的 mvn/gradle，避免无 wrapper 仓库空耗重试。
         if ("mvn".equals(head) || "mvnw".equals(head)) {
             wrapper = resolveBuildWrapper(head, "mvn", "mvnw", pathEnv);
+            fallbackTool = "mvn";
         } else if ("gradle".equals(head) || "gradlew".equals(head)) {
             wrapper = resolveBuildWrapper(head, "gradle", "gradlew", pathEnv);
+            fallbackTool = "gradle";
         }
         if (wrapper != null) {
             // Git 检出或打包可能丢失执行位；只为已识别的构建 wrapper 加解释器，绝不执行 shell -c。
@@ -1779,6 +1783,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             command.add(wrapper.toAbsolutePath().toString());
         } else {
             Path resolved = CommandRuntimeEnvironment.resolveOnPath(tokens.get(0), pathEnv, WINDOWS);
+            if (resolved == null && fallbackTool != null && !fallbackTool.equals(head)) {
+                resolved = CommandRuntimeEnvironment.resolveOnPath(fallbackTool, pathEnv, WINDOWS);
+            }
             command.add(resolved == null ? tokens.get(0) : resolved.toAbsolutePath().toString());
         }
         command.addAll(tokens.subList(1, tokens.size()));

@@ -272,6 +272,14 @@ class RunCommandToolTest {
         Files.delete(workspace.resolve(".mvn/wrapper/maven-wrapper.jar"));
         List<String> noSystemMvn = tool.withWrapper(List.of("mvn", "test"), "");
         assertTrue(noSystemMvn.stream().anyMatch(part -> part.contains("mvnw")), noSystemMvn.toString());
+
+        // 5. 工作区完全不存在 mvnw 文件但系统 PATH 有 mvn 时，调用 mvnw 自动回退到系统 mvn
+        Files.delete(wrapper);
+        List<String> missingWrapperFallback = tool.withWrapper(List.of("mvnw", "test"), systemBin.toString());
+        assertTrue(missingWrapperFallback.stream().anyMatch(part -> part.endsWith(systemMvn.getFileName().toString())),
+            missingWrapperFallback.toString());
+        assertFalse(missingWrapperFallback.stream().anyMatch(part -> part.contains("mvnw")),
+            missingWrapperFallback.toString());
     }
 
     @Test
