@@ -1089,16 +1089,15 @@ public final class ContextCompactor {
     }
 
     /**
-     * 是否值得复用会话前缀做摘要：端点选了 {@code prefix}、是 DeepSeek 的自动前缀缓存端点，
-     * 或在非禁用缓存的端点上本轮已经看到缓存命中。
+     * 是否值得复用会话前缀做摘要：端点已解析为 {@code prefix} 压缩模式，
+     * 或在非禁用缓存的端点上本轮已经观测到缓存命中。
      *
-     * <p>最后一条同时覆盖 {@code explicit}（如 Anthropic）与 {@code implicit} 兼容网关：
-     * 一旦观测到 {@code cachedInputTokens > 0}，再送一遍相同前缀就能命中；
+     * <p>不再按厂商名硬编码覆盖 {@link ModelProfile#compactionMode()}，
+     * 以确保用户显式指定 {@code short} / {@code local} 或禁用缓存时配置严格生效；
      * 端点拒绝或超窗时仍静默回落 {@code short}，不会阻断压缩。
      */
     private boolean prefixEligible(ModelProfile profile) {
         return ModelProfile.COMPACTION_PREFIX.equals(profile.compactionMode())
-            || ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider())
             || (!ModelProfile.CACHE_NONE.equals(profile.cacheMode()) && observedCacheHit.getAsBoolean());
     }
 

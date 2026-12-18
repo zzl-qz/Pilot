@@ -1494,7 +1494,7 @@ public class AgentRunService implements RunStarter {
             new AgentRunPreparation.PreparationInput(sessionId, runId, input, handle.skill, continuation, history,
                 unattended, executionTask == null ? null : executionTask.originalGoal(),
                 executionTask != null && executionTask.automation() != null && executionTask.automation().fullAccess(),
-                nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments);
+                nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments, modelClient.profile());
         boolean effectivePlanMode = handle.planMode || PlanSlashMode.parse(input).active();
         AgentRunPreparation.PreparedRun prepared = preparation.prepare(preparationInput, planSink, tools -> {
             if (unattended && !effectivePlanMode) {

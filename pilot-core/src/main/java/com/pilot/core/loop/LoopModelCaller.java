@@ -15,7 +15,6 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelFailureSignals;
-import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.TextToolCallProtocol;
@@ -105,8 +104,8 @@ final class LoopModelCaller {
         this.retryPause = retryPause == null ? Thread::sleep : retryPause;
     }
 
-    private boolean isGenericProfile() {
-        return client.profile() != null && ModelProfile.PROVIDER_GENERIC.equals(client.profile().provider());
+    private boolean supportsTextToolFallback() {
+        return client.profile() != null && client.profile().supportsTextToolFallback();
     }
 
     /** 重置仅作用于单次运行的降级开关，避免通用模型文本工具协议跨轮污染。 */
@@ -300,7 +299,7 @@ final class LoopModelCaller {
             events.accept(new RunContinued(1, 1, "服务端拒绝原生工具，已自动恢复 Pilot 工具继续当前任务"));
             return null;
         }
-        if (isGenericProfile() && !textToolFallback && !tools.definitions().isEmpty()
+        if (supportsTextToolFallback() && !textToolFallback && !tools.definitions().isEmpty()
             && ModelFailureSignals.unsupportedToolCalling(e)) {
             textToolFallback = true;
             host.blockAssembler().onRetryOrAbort(events);
@@ -416,7 +415,7 @@ final class LoopModelCaller {
         CallState state) {
         state.malformedToolRetries++;
         host.blockAssembler().onRetryOrAbort(events);
-        if (isGenericProfile() && !textToolFallback && state.malformedToolRetries >= 2
+        if (supportsTextToolFallback() && !textToolFallback && state.malformedToolRetries >= 2
             && !tools.definitions().isEmpty()) {
             textToolFallback = true;
             events.accept(

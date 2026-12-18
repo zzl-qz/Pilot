@@ -444,8 +444,7 @@ public final class ModelRuntimeSettings {
         if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(wire)) {
             return "off".equals(options.thinkingMode()) ? "off" : "auto";
         }
-        if (ModelProtocols.ANTHROPIC_MESSAGES.equals(wire) && !ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider())
-            && !ModelProfile.PROVIDER_GLM.equals(adapter.provider())) {
+        if (ModelProtocols.ANTHROPIC_MESSAGES.equals(wire) && !adapter.usesProviderThinking()) {
             var actual = DiscoveredModelClient.resolveAnthropicThinking(model, options);
             if ("enabled".equals(actual.mode())) {
                 return "enabled";

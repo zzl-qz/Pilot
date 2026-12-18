@@ -71,6 +71,18 @@ public final class ModelFailureSignals {
         return false;
     }
 
+    /** 按端点厂商语义修正客户端异常分类（如智谱 429 套餐受限属于永久失败，不重连）。 */
+    public static ModelFailureKind classifyClientFailure(ModelClientException client, ModelProfile profile) {
+        if (client == null || client.kind() == null) {
+            return ModelFailureKind.PERMANENT;
+        }
+        if (client.kind() == ModelFailureKind.TRANSIENT && client.statusCode() == 429 && profile != null
+            && ModelProfile.PROVIDER_GLM.equals(profile.provider()) && glmSubscriptionBlocked(client.getMessage())) {
+            return ModelFailureKind.PERMANENT;
+        }
+        return client.kind();
+    }
+
     /** 仅由已确认的 GLM 端点在 HTTP 429 时调用。并发限流 1302 和临时过载 1305 仍可重试。 */
     public static boolean glmSubscriptionBlocked(String detail) {
         int start = detail == null ? -1 : detail.indexOf('{');
@@ -130,8 +142,9 @@ public final class ModelFailureSignals {
 
     /** 流式响应中（HTTP 200 建连后）服务端下发的错误帧是否属于可自动重试的瞬态上游/限流/过载故障。 */
     public static boolean transientStreamError(String code, String type, String detail, boolean explicitRetryable) {
-        String combined = ((code == null ? "" : code) + " " + (type == null ? "" : type) + " "
-            + (detail == null ? "" : detail)).strip();
+        String combined =
+            ((code == null ? "" : code) + " " + (type == null ? "" : type) + " " + (detail == null ? "" : detail))
+                .strip();
         if (combined.isEmpty() && !explicitRetryable) {
             return false;
         }

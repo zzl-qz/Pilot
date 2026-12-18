@@ -276,8 +276,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         List<Map<String, Object>> requestTools =
             buildRequestTools(definitions, !toolsDisabled || hasDefinitions, activeNative);
         int customToolsEnd = countCustomTools(definitions, activeNative);
-        boolean sendTools = !requestTools.isEmpty() && (!toolsDisabled || (hasDefinitions
-            && !ModelProfile.PROVIDER_GLM.equals(profile.provider()) && !parameters.disabled("tool_choice")));
+        var adapter = adapter();
+        boolean sendTools = !requestTools.isEmpty() && (!toolsDisabled
+            || (hasDefinitions && adapter.allowsToolChoiceNoneWithTools() && !parameters.disabled("tool_choice")));
 
         List<String> tailGuidance = new ArrayList<>();
         List<Map<String, Object>> conversation = encodeConversation(messages, tailGuidance, sendTools);
@@ -285,7 +286,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         int maxTokens = capacity.outputTokens();
-        var adapter = adapter();
         if (!adapter.providerThinking()) {
             applyThinkingConfig(body, maxTokens, toolsDisabled);
         }

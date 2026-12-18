@@ -506,30 +506,8 @@ public final class OpenAiResponsesModelClient implements ModelClient {
     }
 
     private void addReasoningOptions(Map<String, Object> body, ModelRequestScope.State scope) {
-        String selected = scope.reasoningEffort().isBlank() ? reasoningEffort : scope.reasoningEffort();
-        if (deepSeek) {
-            String effort = DeepSeekParameters.effectiveEffort(model, selected);
-            if (!effort.isBlank()) {
-                body.put("reasoning", Map.of("effort", "off".equals(effort) ? "none" : effort));
-            }
-            return;
-        }
-        boolean openAi = ModelProfile.PROVIDER_OPENAI.equals(profile.provider());
-        if (!openAi && ("off".equalsIgnoreCase(selected) || "none".equalsIgnoreCase(selected))) {
-            return;
-        }
-        String effort = openAi ? OpenAiParameters.effectiveEffort(model, selected)
-            : ModelRequestScope.resolveOpenAiEffort(scope.reasoningEffort(), reasoningEffort, VALID_EFFORTS);
-        if ("off".equals(effort)) {
-            body.put("reasoning", Map.of("effort", "none"));
-            return;
-        }
-        if ((openAi && isReasoningModel(model)) || !effort.isEmpty()) {
-            body.put("include", List.of("reasoning.encrypted_content"));
-        }
-        if (!effort.isEmpty()) {
-            body.put("reasoning", Map.of("effort", effort, "summary", "auto"));
-        }
+        ModelAdapter adapter = ModelAdapter.forRequest(profile, model, "openai-responses", reasoningEffort);
+        adapter.applyResponses(body, isReasoningModel(model), scope.reasoningEffort(), reasoningEffort, VALID_EFFORTS);
     }
 
     private void appendAssistant(List<Map<String, Object>> input, Message message) {

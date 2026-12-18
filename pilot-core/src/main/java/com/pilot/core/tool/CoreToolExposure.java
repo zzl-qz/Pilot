@@ -1,15 +1,21 @@
 package com.pilot.core.tool;
 
 import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Set;
 
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.ModelProfile;
 
 /**
  * 首轮精简核心工具暴露策略：控制主会话 Turn-1 的正交核心原语与互斥编辑集合，
  * 将其余低频或重叠工具收归延迟目录（由 {@code enable_tools} 或直调按需激活）。
  */
 public final class CoreToolExposure {
+    /** 覆盖主会话规范编辑工具模式的配置键（支持 auto / edit / patch，便于按模型族做 A/B 实测）。 */
+    public static final String EDIT_MODE_PROPERTY = "pilot.agent.edit-tool-mode";
+    public static final String EDIT_MODE_ENV = "PILOT_AGENT_EDIT_TOOL_MODE";
+
     /** 互斥的规范编辑工具组：默认/通用模型暴露 edit_file + create_file，补丁优先模型族可切至 apply_patch。 */
     public enum EditMode {
         EDIT_AND_CREATE, PATCH_ONLY
@@ -32,6 +38,24 @@ public final class CoreToolExposure {
     private static final Set<String> PATCH_ONLY_SESSION_DEFERRED = buildSessionDeferred(EditMode.PATCH_ONLY);
 
     private CoreToolExposure() {
+    }
+
+    /**
+     * 按模型画像与显式配置解析本轮规范编辑工具模式（{@code auto} / {@code edit} / {@code patch}）。
+     *
+     * <p>{@code auto} 默认走已验证基线 {@link EditMode#EDIT_AND_CREATE}，避免在缺乏 A/B 实测证据前盲目切换模型族默认工具；
+     * 显式传入 {@code patch} 时切至 {@link EditMode#PATCH_ONLY}，由同一套工具延迟与动态提示词链路同步生效。
+     */
+    public static EditMode resolveEditMode(ModelProfile profile, String configuredMode) {
+        String normalized = configuredMode == null ? "" : configuredMode.strip().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty() || "auto".equals(normalized)) {
+            return EditMode.EDIT_AND_CREATE;
+        }
+        return switch (normalized) {
+            case "edit", "edit_and_create", "edit-and-create" -> EditMode.EDIT_AND_CREATE;
+            case "patch", "patch_only", "patch-only", "apply_patch" -> EditMode.PATCH_ONLY;
+            default -> throw new IllegalArgumentException("不支持的编辑工具模式（" + configuredMode + "），仅支持 auto、edit 或 patch");
+        };
     }
 
     /** 返回指定编辑模式下主会话应延迟加载的工具集合（保证 manage_service 永不在其中）。 */

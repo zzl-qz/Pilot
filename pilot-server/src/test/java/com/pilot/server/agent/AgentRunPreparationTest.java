@@ -61,6 +61,8 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.Availability;
+import com.pilot.core.tool.CoreToolExposure;
+import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallScope;
 import com.pilot.core.tool.ToolRegistry;
@@ -68,8 +70,11 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.command.RunCommandTool;
+import com.pilot.core.tool.file.ApplyPatchTool;
+import com.pilot.core.tool.file.CreateFileTool;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
+import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.attachment.AttachmentLimits;
@@ -1235,6 +1240,53 @@ class AgentRunPreparationTest {
             assertEquals(goalBrowserTurn.systemPrompt(), goalBrowserCont.systemPrompt());
         } finally {
             commandTasks.close();
+        }
+    }
+
+    @Test
+    void editToolModePropertyWiresPatchOnlyExposureAndPromptGuidanceEndToEnd() {
+        String previous = System.getProperty(CoreToolExposure.EDIT_MODE_PROPERTY);
+        System.setProperty(CoreToolExposure.EDIT_MODE_PROPERTY, "patch");
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("patch-mode", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            PathValidator validator = new PathValidator(workspace);
+            reg.register(new ReadFileTool(validator));
+            reg.register(new EditFileTool(validator));
+            reg.register(new CreateFileTool(validator));
+            reg.register(new ApplyPatchTool(validator, SnapshotSink.none(), new ReadTracker()));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation =
+            new AgentRunPreparation(sessions, toolFactory, properties, new TaskControlService(mapper, dataDir),
+                commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, dataDir));
+        try {
+            var prepared = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_patch", "重构核心解析器",
+                null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                });
+            assertFalse(prepared.tools().isDeferred(ToolNames.APPLY_PATCH), "patch 模式首轮应直接暴露 apply_patch");
+            assertTrue(prepared.tools().isDeferred(ToolNames.EDIT_FILE), "patch 模式应延迟 edit_file");
+            assertTrue(prepared.tools().isDeferred(ToolNames.CREATE_FILE), "patch 模式应延迟 create_file");
+            assertTrue(prepared.systemPrompt().contains("统一用 `apply_patch` 完成文件增删改"),
+                "patch 模式系统提示词应同步切换为 apply_patch 指引");
+        } finally {
+            commandTasks.close();
+            if (previous == null) {
+                System.clearProperty(CoreToolExposure.EDIT_MODE_PROPERTY);
+            } else {
+                System.setProperty(CoreToolExposure.EDIT_MODE_PROPERTY, previous);
+            }
         }
     }
 }

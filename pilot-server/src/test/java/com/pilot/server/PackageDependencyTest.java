@@ -95,6 +95,24 @@ class PackageDependencyTest {
     }
 
     @Test
+    void loopPackageNeverHardcodesProviderIdentities() throws IOException {
+        // 厂商协议差异与能力判定必须收口在 com.pilot.core.model，循环控制层不得散落 PROVIDER_* 硬编码分支。
+        Path loopRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").resolve("pilot-core").resolve("src")
+            .resolve("main").resolve("java").resolve("com").resolve("pilot").resolve("core").resolve("loop");
+        List<String> violations = new ArrayList<>();
+        try (Stream<Path> walk = Files.walk(loopRoot)) {
+            for (Path file : walk.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String source = NOISE.matcher(Files.readString(file, StandardCharsets.UTF_8)).replaceAll(" ");
+                if (source.contains("PROVIDER_")) {
+                    violations.add(file.getFileName().toString());
+                }
+            }
+        }
+        assertTrue(violations.isEmpty(),
+            "com.pilot.core.loop 不应直接按厂商常量分支（请收敛到 ModelProfile/ModelAdapter）：" + violations);
+    }
+
+    @Test
     void everyCorePackageHasAOneLineCharter() throws IOException {
         Path coreRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").resolve("pilot-core").resolve("src")
             .resolve("main").resolve("java").resolve("com").resolve("pilot").resolve("core");

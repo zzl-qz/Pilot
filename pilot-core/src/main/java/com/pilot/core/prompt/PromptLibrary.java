@@ -41,7 +41,8 @@ import com.pilot.kit.util.Checks;
  * prompts/system/orchestration.md   证据与风险（对单 Agent 也成立的条款）
  * prompts/system/dispatch.md        多智能体调度（requires: dispatch_agents）
  * prompts/system/output.md          结论格式
- * prompts/model/deepseek-coding.md  DeepSeek 编码请求的固定补充指引
+ * prompts/model/deepseek-coding.md  DeepSeek 计划审批流编码请求的薄增量指引
+ * prompts/model/deepseek-direct.md  DeepSeek 直接编码请求的薄增量指引
  * prompts/context/repository.md     仓库快照（顶层结构 / git / 构建方式）
  * prompts/system/project-rules.md   项目约定（只认 AGENTS.md）
  * prompts/system/plan-context.md    计划注入（{{planItems}}）
@@ -84,6 +85,24 @@ public final class PromptLibrary {
         Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.CLASSIFY_REQUEST, ToolNames.REQUEST_PLAN_APPROVAL);
     private static final Set<String> DIRECT_CODING_TOOLS =
         Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND);
+
+    /**
+     * 按端点厂商与实际暴露工具集声明薄尾部增量指引（首条命中生效）。
+     * 主系统提示词跨模型保持统一精简，仅对经实测确认存在稳定家族偏差的端点挂接 3–5 行静态尾部补丁；
+     * 依赖具体工具（如 {@code edit_file}）的规则在工具未暴露时自动跳过，避免与当前编辑模式自相矛盾。
+     */
+    private static final List<ModelGuidanceRule> MODEL_GUIDANCE_RULES =
+        List.of(new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, CODING_WORKFLOW_TOOLS, "model/deepseek-coding"),
+            new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, DIRECT_CODING_TOOLS, "model/deepseek-direct"));
+
+    private static final Set<String> MODEL_GUIDANCE_PROVIDERS =
+        MODEL_GUIDANCE_RULES.stream().map(ModelGuidanceRule::provider).collect(Collectors.toUnmodifiableSet());
+
+    private record ModelGuidanceRule(String provider, Set<String> requiredTools, String section) {
+        boolean matches(ModelProfile profile, Set<String> toolNames) {
+            return provider.equals(profile.provider()) && toolNames.containsAll(requiredTools);
+        }
+    }
 
     /**
      * 系统提示词注册表：按 order 稀疏分配拼接顺序，requiresTools 声明依赖
@@ -154,23 +173,28 @@ public final class PromptLibrary {
         return systemParts(variables, availableTools).stream().map(Source::text).collect(Collectors.joining("\n\n"));
     }
 
-    /** 仅对当前路由的请求副本追加固定指引，历史和其他厂商始终沿用原系统提示。 */
+    /** 仅对当前路由的请求副本在尾部追加静态薄指引，历史和其他厂商始终沿用原系统提示以保护 KV 前缀缓存。 */
     public String withModelGuidance(String systemPrompt, ModelProfile profile, List<ToolDefinition> definitions) {
-        if (profile == null || !ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider()) || systemPrompt == null
+        if (profile == null || !MODEL_GUIDANCE_PROVIDERS.contains(profile.provider()) || systemPrompt == null
             || systemPrompt.isBlank() || definitions == null || definitions.isEmpty()) {
             return systemPrompt;
         }
         Set<String> names = definitions.stream().map(ToolDefinition::name).collect(Collectors.toSet());
-        String section;
-        if (names.containsAll(CODING_WORKFLOW_TOOLS)) {
-            section = "model/deepseek-coding";
-        } else if (names.containsAll(DIRECT_CODING_TOOLS)) {
-            section = "model/deepseek-direct";
-        } else {
+        String section = resolveModelGuidanceSection(profile, names);
+        if (section == null) {
             return systemPrompt;
         }
         String guidance = render(section, Map.of()).strip();
         return guidance.isEmpty() || systemPrompt.endsWith(guidance) ? systemPrompt : systemPrompt + "\n\n" + guidance;
+    }
+
+    private static String resolveModelGuidanceSection(ModelProfile profile, Set<String> toolNames) {
+        for (ModelGuidanceRule rule : MODEL_GUIDANCE_RULES) {
+            if (rule.matches(profile, toolNames)) {
+                return rule.section();
+            }
+        }
+        return null;
     }
 
     /** 同一份实际渲染结果供请求与上下文分项使用，避免 UI 猜测标题或重复计算。 */
@@ -257,8 +281,9 @@ public final class PromptLibrary {
         }
         List<String> clauses = new ArrayList<>(3);
         if (hasEdit) {
-            clauses.add("已有文件直接用 `edit_file` 完成单/多文件改动（同文件多处必合为单次 `edit_file(edits=[...])`，跨文件协同优先单次原子 `files=[...]` 或同轮并行发出"
-                + (hasPatch ? "" : "，无需再启用补丁工具") + "）");
+            clauses.add(
+                "已有文件直接用 `edit_file` 完成单/多文件改动（同文件多处必合为单次 `edit_file(edits=[...])`，跨文件协同优先单次原子 `files=[...]` 或同轮并行发出"
+                    + (hasPatch ? "" : "，无需再启用补丁工具") + "）");
         }
         if (hasCreate) {
             clauses.add("新建文件用 `create_file`");

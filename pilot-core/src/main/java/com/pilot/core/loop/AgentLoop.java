@@ -2083,8 +2083,7 @@ public final class AgentLoop {
             touched = List.copyOf(touchedPaths);
         }
         ModelProfile profile = client.profile();
-        if (profile != null && ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider()) && !messages.isEmpty()
-            && "system".equals(messages.getFirst().role())) {
+        if (profile != null && !messages.isEmpty() && "system".equals(messages.getFirst().role())) {
             String system = messages.getFirst().content();
             String projected = PromptLibrary.standard().withModelGuidance(system, profile, tools.definitions());
             if (!system.equals(projected)) {

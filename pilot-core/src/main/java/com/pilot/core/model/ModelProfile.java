@@ -68,8 +68,12 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     }
 
     public static boolean glmHost(URI endpoint) {
-        String host = endpoint == null ? null : endpoint.getHost();
-        return "api.z.ai".equalsIgnoreCase(host) || "open.bigmodel.cn".equalsIgnoreCase(host);
+        return PROVIDER_GLM.equals(ModelAdapter.detectProvider(endpoint));
+    }
+
+    /** 仅通用兼容端点允许自动降级到文本标签工具协议，避免覆盖官方端点的原生工具能力。 */
+    public boolean supportsTextToolFallback() {
+        return PROVIDER_GENERIC.equals(provider);
     }
 
     public static ModelProfile resolve(URI endpoint, String model, String provider, String cacheMode, String ttl,

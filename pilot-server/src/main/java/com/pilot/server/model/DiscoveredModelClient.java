@@ -9,6 +9,7 @@ import java.util.function.Consumer;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.model.AnthropicMessagesModelClient;
+import com.pilot.core.model.ModelAdapter;
 import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelParameterState;
@@ -153,10 +154,8 @@ final class DiscoveredModelClient implements ModelClient {
         } else if (messages) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.ANTHROPIC_MESSAGES);
             AnthropicMessagesModelClient.ThinkingConfig thinking =
-                (ModelProfile.PROVIDER_DEEPSEEK.equals(profile.provider())
-                    || ModelProfile.PROVIDER_GLM.equals(profile.provider()))
-                        ? AnthropicMessagesModelClient.ThinkingConfig.OFF
-                        : resolveAnthropicThinking(target.model(), runtimeOptions);
+                ModelAdapter.usesProviderThinking(profile.provider()) ? AnthropicMessagesModelClient.ThinkingConfig.OFF
+                    : resolveAnthropicThinking(target.model(), runtimeOptions);
             applied = new AnthropicMessagesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
                 profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity).withThinking(thinking)
                 .withReasoningEffort(requested).withParameterState(parameters);

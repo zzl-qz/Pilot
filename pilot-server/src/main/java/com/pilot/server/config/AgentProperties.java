@@ -15,6 +15,7 @@ import com.pilot.core.config.EngineConfig;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.ProcessLintRunner;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.tool.CoreToolExposure;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -286,6 +287,23 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     /** 网络临时断连的自动重连上限（默认 5，严格收敛在 [0, 10]）。 */
     public int networkAutoReconnectAttemptsValue() {
         return networkAutoReconnectAttempts;
+    }
+
+    /**
+     * 解析主会话规范编辑工具模式配置（优先系统属性 {@code pilot.agent.edit-tool-mode}，
+     * 其次环境变量 {@code PILOT_AGENT_EDIT_TOOL_MODE}，默认 {@code auto}）。
+     *
+     * <p>示例：{@code String mode = agentProperties.editToolMode();}
+     */
+    public String editToolMode() {
+        String raw = System.getProperty(CoreToolExposure.EDIT_MODE_PROPERTY, "").strip();
+        if (raw.isEmpty()) {
+            String env = System.getenv(CoreToolExposure.EDIT_MODE_ENV);
+            raw = env == null ? "" : env.strip();
+        }
+        String effective = raw.isEmpty() ? "auto" : raw;
+        CoreToolExposure.resolveEditMode(null, effective);
+        return effective;
     }
 
     /**

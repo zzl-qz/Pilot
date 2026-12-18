@@ -144,8 +144,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 () -> new IllegalArgumentException("Invalid chat output parameter"));
             return configured;
         }
-        return ModelProfile.PROVIDER_OPENAI.equals(profile.provider()) || isOpenAiReasoningModel(model)
-            ? "max_completion_tokens" : "max_tokens";
+        return adapter().preferredChatOutputParameter(isOpenAiReasoningModel(model));
     }
 
     static boolean isOpenAiReasoningModel(String modelName) {
@@ -175,7 +174,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         var adapter = adapter();
         boolean preserve = adapter.preservesThinking(definitions != null && !definitions.isEmpty());
         boolean disableThinking = false;
-        if (ModelProfile.PROVIDER_DEEPSEEK.equals(adapter.provider()) && hasAssistantWithoutReasoning(messages)) {
+        if (adapter.requiresStrictReasoningReplay() && hasAssistantWithoutReasoning(messages)) {
             int lastUser = Message.lastRealUserTurnIndex(messages);
             boolean missingAfterUser = false;
             for (int i = lastUser + 1; i < messages.size(); i++) {
@@ -323,7 +322,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     }
 
     private String bindReasoning(String reasoning) {
-        if ((reasoning == null || reasoning.isBlank()) && ModelProfile.PROVIDER_DEEPSEEK.equals(adapter().provider())) {
+        if ((reasoning == null || reasoning.isBlank()) && adapter().requiresStrictReasoningReplay()) {
             return ReasoningEnvelope.bindAttribution("", source);
         }
         return ReasoningEnvelope.bind(reasoning, source);
@@ -715,7 +714,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             String reasoning = storedReasoning(message);
             if (!reasoning.isBlank()) {
                 payload.put("reasoning_content", reasoning);
-            } else if ("assistant".equals(message.role()) && ModelProfile.PROVIDER_DEEPSEEK.equals(adapter().provider())
+            } else if ("assistant".equals(message.role()) && adapter().requiresStrictReasoningReplay()
                 && ReasoningEnvelope.sameSource(message.reasoningContent(), source)) {
                 payload.put("reasoning_content", "");
             }

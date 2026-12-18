@@ -106,6 +106,25 @@ class CompactionPrefixGateTest {
             compactor.prefixDecision(DEEPSEEK, history, instruction, 1_000, REAL_WIRE_BUDGET, 1_000));
     }
 
+    @Test
+    void explicitShortCompactionOnDeepSeekIsHonoredUnlessCacheHitObserved() {
+        ModelProfile deepSeekShort = ModelProfile.resolve(URI.create("https://api.deepseek.com"), "deepseek-chat", null,
+            null, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        ModelProfile deepSeekNoCache = ModelProfile.resolve(URI.create("https://api.deepseek.com"), "deepseek-chat",
+            null, ModelProfile.CACHE_NONE, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        List<Message> history = history(1_000);
+        ContextCompactor cold = new ContextCompactor(new RecordingClient(deepSeekShort));
+        assertEquals(ContextCompactor.PrefixDecision.MODE_SHORT,
+            cold.prefixDecision(deepSeekShort, history, "摘要指令", 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
+
+        ContextCompactor warm =
+            new ContextCompactor(new RecordingClient(deepSeekShort)).withObservedCacheHit(() -> true);
+        assertEquals(ContextCompactor.PrefixDecision.ELIGIBLE,
+            warm.prefixDecision(deepSeekShort, history, "摘要指令", 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
+        assertEquals(ContextCompactor.PrefixDecision.MODE_SHORT,
+            warm.prefixDecision(deepSeekNoCache, history, "摘要指令", 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
+    }
+
     /** 线上压缩请求的实际构成：system + tools + 一大段工具结果，中文一字约一 token。 */
     private static List<Message> history(int characters) {
         ArrayList<Message> messages = new ArrayList<>();

@@ -7,12 +7,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import com.pilot.core.message.Message;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -183,6 +188,80 @@ class ModelProfileTest {
         assertEquals(ModelProfile.PROVIDER_GENERIC, unknown.provider());
         assertFalse(unknown.streamUsage());
         assertEquals(ModelProfile.PROVIDER_GEMINI, auto("https://generativelanguage.googleapis.com/v1beta").provider());
+    }
+
+    @Test
+    void centralizedCapabilityPredicatesMatchProviderSemantics() {
+        assertTrue(ModelProfile.generic().supportsTextToolFallback());
+        assertFalse(auto("https://api.openai.com/v1/chat/completions").supportsTextToolFallback());
+        assertFalse(auto("https://api.deepseek.com/chat/completions").supportsTextToolFallback());
+        assertTrue(ModelAdapter.usesProviderThinking(ModelProfile.PROVIDER_DEEPSEEK));
+        assertTrue(ModelAdapter.usesProviderThinking(ModelProfile.PROVIDER_GLM));
+        assertFalse(ModelAdapter.usesProviderThinking(ModelProfile.PROVIDER_OPENAI));
+        assertFalse(ModelAdapter.usesProviderThinking(ModelProfile.PROVIDER_ANTHROPIC));
+        assertTrue(ModelProfile.glmHost(URI.create("https://api.z.ai/api/paas/v4")));
+        assertTrue(ModelProfile.glmHost(URI.create("https://open.bigmodel.cn/api/coding/paas/v4")));
+        assertFalse(ModelProfile.glmHost(URI.create("https://api.openai.com/v1")));
+
+        ModelProfile glm = auto("https://api.z.ai/api/paas/v4");
+        ModelProfile openai = auto("https://api.openai.com/v1/chat/completions");
+        var blocked429 = ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, 0,
+            "{\"error\":{\"code\":\"1113\",\"message\":\"quota\"}}");
+        var rateLimit429 = ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, 0,
+            "{\"error\":{\"code\":\"1302\",\"message\":\"concurrency\"}}");
+        assertEquals(ModelFailureKind.PERMANENT, ModelFailureSignals.classifyClientFailure(blocked429, glm));
+        assertEquals(ModelFailureKind.TRANSIENT, ModelFailureSignals.classifyClientFailure(blocked429, openai));
+        assertEquals(ModelFailureKind.TRANSIENT, ModelFailureSignals.classifyClientFailure(rateLimit429, glm));
+    }
+
+    @Test
+    void wireClientsDelegateProtocolCompatAndReasoningToModelAdapter() {
+        var http = HttpClient.newHttpClient();
+        var mapper = new JsonMapper();
+        var tool = new ToolDefinition("read_file", "read", Map.of("type", "object"));
+        var messages = List.of(Message.system("sys"), Message.user("hi"));
+
+        // 1. OpenAiResponsesModelClient 通过 ModelAdapter.applyResponses 投影 DeepSeek 与 OpenAI 思考参数
+        var dsResponses = new OpenAiResponsesModelClient(http, mapper, URI.create("https://api.deepseek.com/v1"), "k",
+            "deepseek-flash", Duration.ofSeconds(10), ModelProfile.resolve(URI.create("https://api.deepseek.com/v1"),
+                "deepseek-flash", null, null, "", null, null, null, null),
+            Set.of()).withReasoningEffort("max");
+        var dsBody = dsResponses.requestBody(messages, List.of(tool), false);
+        assertEquals(Map.of("effort", "max"), dsBody.get("reasoning"));
+        assertFalse(dsBody.containsKey("include"));
+
+        var openAiResponses = new OpenAiResponsesModelClient(
+            http, mapper, URI.create("https://api.openai.com/v1"), "k", "gpt-5.4", Duration.ofSeconds(10), ModelProfile
+                .resolve(URI.create("https://api.openai.com/v1"), "gpt-5.4", null, null, "", null, null, null, null),
+            Set.of()).withReasoningEffort("max");
+        var openAiBody = openAiResponses.requestBody(messages, List.of(tool), false);
+        assertEquals(Map.of("effort", "xhigh", "summary", "auto"), openAiBody.get("reasoning"));
+        assertEquals(List.of("reasoning.encrypted_content"), openAiBody.get("include"));
+
+        // 2. AnthropicMessagesModelClient 通过 ModelAdapter.allowsToolChoiceNoneWithTools 决定禁工具轮次是否保留 tools
+        var glmProfile = auto("https://api.z.ai/api/anthropic/v1/messages");
+        var claudeProfile = auto("https://api.anthropic.com/v1/messages");
+        var glmAnthropic =
+            new AnthropicMessagesModelClient(http, mapper, URI.create("https://api.z.ai/api/anthropic/v1/messages"),
+                "k", "glm-5.3", Duration.ofSeconds(10), glmProfile, Set.of());
+        var claudeAnthropic =
+            new AnthropicMessagesModelClient(http, mapper, URI.create("https://api.anthropic.com/v1/messages"), "k",
+                "claude-sonnet-4-6", Duration.ofSeconds(10), claudeProfile, Set.of());
+        var glmDisabled = ModelRequestScope.within("compaction", null, true,
+            () -> glmAnthropic.requestBody(messages, List.of(tool), false));
+        var claudeDisabled = ModelRequestScope.within("compaction", null, true,
+            () -> claudeAnthropic.requestBody(messages, List.of(tool), false));
+        assertFalse(glmDisabled.containsKey("tools"), "GLM 禁工具轮次应移除 tools");
+        assertTrue(claudeDisabled.containsKey("tools"), "Claude 禁工具轮次应保留 tools + tool_choice=none 维护缓存前缀");
+        assertEquals(Map.of("type", "none"), claudeDisabled.get("tool_choice"));
+
+        // 3. OpenAiCompatibleModelClient 通过 ModelAdapter.preferredChatOutputParameter 决定输出上限字段名
+        var genericChat = new OpenAiCompatibleModelClient(http, mapper, URI.create("https://llm.example.com/v1"), "k",
+            "custom-model");
+        var openAiChat =
+            new OpenAiCompatibleModelClient(http, mapper, URI.create("https://api.openai.com/v1"), "k", "gpt-5.4");
+        assertTrue(genericChat.requestBody(messages, List.of(tool), false).containsKey("max_tokens"));
+        assertTrue(openAiChat.requestBody(messages, List.of(tool), false).containsKey("max_completion_tokens"));
     }
 
     private static ModelProfile auto(String endpoint) {

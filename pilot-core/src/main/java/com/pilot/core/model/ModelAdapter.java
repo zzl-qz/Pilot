@@ -86,8 +86,34 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             scoped == null || scoped.isBlank() ? fallback : scoped);
     }
 
-    boolean providerThinking() {
+    /** 端点是否走厂商自管思考协议（DeepSeek / GLM），而非 Anthropic 原生思考配置。 */
+    public static boolean usesProviderThinking(String provider) {
         return ModelProfile.PROVIDER_DEEPSEEK.equals(provider) || ModelProfile.PROVIDER_GLM.equals(provider);
+    }
+
+    /** 当前适配器是否走厂商自管思考协议。 */
+    public boolean usesProviderThinking() {
+        return usesProviderThinking(provider);
+    }
+
+    boolean providerThinking() {
+        return usesProviderThinking();
+    }
+
+    /** Chat Completions 是否要求严格回传 reasoning_content（缺失时自动关思考并保留空归属）。 */
+    boolean requiresStrictReasoningReplay() {
+        return ModelProfile.PROVIDER_DEEPSEEK.equals(provider);
+    }
+
+    /** Anthropic Messages 在禁工具轮次是否允许保留 tools 定义并配 tool_choice=none 维持缓存前缀。 */
+    boolean allowsToolChoiceNoneWithTools() {
+        return !ModelProfile.PROVIDER_GLM.equals(provider);
+    }
+
+    /** Chat Completions 默认输出上限字段名（OpenAI 与推理模型走 max_completion_tokens）。 */
+    String preferredChatOutputParameter(boolean openAiReasoningModel) {
+        return ModelProfile.PROVIDER_OPENAI.equals(provider) || openAiReasoningModel ? "max_completion_tokens"
+            : "max_tokens";
     }
 
     boolean preservesThinking(boolean tools) {
@@ -176,6 +202,33 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             DeepSeekParameters.applyMessages(body, model, requested, toolsDisabled);
         } else if (ModelProfile.PROVIDER_GLM.equals(provider)) {
             GlmParameters.applyMessages(body, model, requested, toolsDisabled);
+        }
+    }
+
+    void applyResponses(Map<String, Object> body, boolean openAiReasoningModel, String scopedEffort,
+        String fallbackEffort, Set<String> fallbackEfforts) {
+        if (ModelProfile.PROVIDER_DEEPSEEK.equals(provider)) {
+            String effort = DeepSeekParameters.effectiveEffort(model, requested);
+            if (!effort.isBlank()) {
+                body.put("reasoning", Map.of("effort", "off".equals(effort) ? "none" : effort));
+            }
+            return;
+        }
+        boolean openAi = ModelProfile.PROVIDER_OPENAI.equals(provider);
+        if (!openAi && ("off".equals(requested) || "none".equals(requested))) {
+            return;
+        }
+        String effort = openAi ? OpenAiParameters.effectiveEffort(model, requested)
+            : ModelRequestScope.resolveOpenAiEffort(scopedEffort, fallbackEffort, fallbackEfforts);
+        if ("off".equals(effort)) {
+            body.put("reasoning", Map.of("effort", "none"));
+            return;
+        }
+        if ((openAi && openAiReasoningModel) || !effort.isEmpty()) {
+            body.put("include", List.of("reasoning.encrypted_content"));
+        }
+        if (!effort.isEmpty()) {
+            body.put("reasoning", Map.of("effort", effort, "summary", "auto"));
         }
     }
 

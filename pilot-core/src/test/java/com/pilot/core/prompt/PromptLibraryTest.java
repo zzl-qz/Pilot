@@ -81,6 +81,11 @@ class PromptLibraryTest {
 
         ModelProfile openai = ModelProfile.resolve(null, "gpt-5", "openai", null, null, null, null, null, null);
         assertEquals(base, prompts.withModelGuidance(base, openai, directTools));
+
+        // PATCH_ONLY 模式下未暴露 edit_file 时不注入引用 edit_file 的薄补丁，避免与当前编辑工具契约自相矛盾
+        var patchOnlyTools = List.of("read_file", "apply_patch", "run_command").stream()
+            .map(name -> new ToolDefinition(name, name, Map.of())).toList();
+        assertEquals(base, prompts.withModelGuidance(base, deepSeek, patchOnlyTools));
     }
 
     @Test

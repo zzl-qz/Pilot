@@ -121,12 +121,7 @@ public final class ModelRetryPolicy {
         }
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ModelClientException client && client.kind() != null) {
-                if (client.kind() == ModelFailureKind.TRANSIENT && client.statusCode() == 429 && profile != null
-                    && ModelProfile.PROVIDER_GLM.equals(profile.provider())
-                    && ModelFailureSignals.glmSubscriptionBlocked(client.getMessage())) {
-                    return ModelFailureKind.PERMANENT;
-                }
-                return client.kind();
+                return ModelFailureSignals.classifyClientFailure(client, profile);
             }
         }
         return classifyUnstructured(error);

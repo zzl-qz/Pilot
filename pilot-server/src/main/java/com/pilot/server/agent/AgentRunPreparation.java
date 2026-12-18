@@ -51,6 +51,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ContextComposition;
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.NativeCapability;
 import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.RequestReport;
@@ -74,6 +75,7 @@ import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.session.repository.PlanRepository;
 import com.pilot.core.skill.SkillCatalog;
+import com.pilot.core.tool.CoreToolExposure;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
@@ -704,8 +706,10 @@ public final class AgentRunPreparation {
         }
         boolean goalModeActive = parsedGoal.active() && !review.active() && !planMode;
         GoalMode goalMode = goalModeActive ? parsedGoal : new GoalMode(false, "");
+        CoreToolExposure.EditMode editMode = CoreToolExposure.resolveEditMode(input.modelProfile(),
+            properties == null ? "auto" : properties.editToolMode());
         ToolRegistry tools = review.active() ? reviewTools(workspace, extraRoots)
-            : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots);
+            : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots, editMode);
         bindSessionAttachmentRoot(tools, input.sessionId());
         List<String> inheritedDeferred = resolveModeDeferredTools(input, rawInput, review.active(), browserModeActive,
             teamworkModeActive || swarmModeActive, boostActive, goalModeActive, pipelineModeActive);
@@ -1625,7 +1629,7 @@ public final class AgentRunPreparation {
     }
 
     private ToolRegistry sessionTools(String sessionId, String runId, String workspace, PlanSink planSink,
-        List<Path> extraRoots) {
+        List<Path> extraRoots, CoreToolExposure.EditMode editMode) {
         ToolRegistry tools = new ToolRegistry();
         Path resolvedWorkspace = toolFactory.resolve(workspace);
         PathValidator.WriteGuard writeGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
@@ -1641,7 +1645,7 @@ public final class AgentRunPreparation {
             source.tools().stream()
                 .filter(tool -> !ToolNames.RUN_COMMAND.equals(tool.name()) && !EnableToolsTool.NAME.equals(tool.name()))
                 .forEach(tool -> {
-                    if (source.isDeferred(tool.name()) || ToolRegistry.SESSION_DEFERRED.contains(tool.name())) {
+                    if (source.isDeferred(tool.name()) || CoreToolExposure.isSessionDeferred(tool.name(), editMode)) {
                         tools.registerDeferred(tool);
                     } else {
                         tools.register(tool);
@@ -1743,7 +1747,8 @@ public final class AgentRunPreparation {
 
     public record PreparationInput(String sessionId, String runId, String input, String requestedSkill,
         boolean continuation, List<Message> history, boolean unattended, String automationGoal, boolean fullAccess,
-        Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot, boolean hasCurrentAttachments) {
+        Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot, boolean hasCurrentAttachments,
+        ModelProfile modelProfile) {
         public PreparationInput {
             history = List.copyOf(history);
             nativeCapabilities = Set.copyOf(nativeCapabilities);
@@ -1752,9 +1757,17 @@ public final class AgentRunPreparation {
 
         public PreparationInput(String sessionId, String runId, String input, String requestedSkill,
             boolean continuation, List<Message> history, boolean unattended, String automationGoal, boolean fullAccess,
+            Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot,
+            boolean hasCurrentAttachments) {
+            this(sessionId, runId, input, requestedSkill, continuation, history, unattended, automationGoal, fullAccess,
+                nativeCapabilities, deferredToolSnapshot, hasCurrentAttachments, null);
+        }
+
+        public PreparationInput(String sessionId, String runId, String input, String requestedSkill,
+            boolean continuation, List<Message> history, boolean unattended, String automationGoal, boolean fullAccess,
             Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot) {
             this(sessionId, runId, input, requestedSkill, continuation, history, unattended, automationGoal, fullAccess,
-                nativeCapabilities, deferredToolSnapshot, false);
+                nativeCapabilities, deferredToolSnapshot, false, null);
         }
     }
 

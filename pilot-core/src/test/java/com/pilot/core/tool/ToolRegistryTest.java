@@ -393,6 +393,16 @@ class ToolRegistryTest {
         String applyPatchFirstLine =
             PromptLibrary.classpathOnly().get("tools/apply_patch").lines().findFirst().orElse("");
         assertTrue(applyPatchFirstLine.contains("已有 edit_file 时通常无需启用"), applyPatchFirstLine);
+
+        // 编辑模式解析：auto/空默认保持已验证基线 EDIT_AND_CREATE，显式 patch 切至 PATCH_ONLY，非法值即时报错
+        assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(null, null));
+        assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(null, "auto"));
+        assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(null, "edit"));
+        assertEquals(CoreToolExposure.EditMode.PATCH_ONLY, CoreToolExposure.resolveEditMode(null, "patch"));
+        assertEquals(CoreToolExposure.EditMode.PATCH_ONLY, CoreToolExposure.resolveEditMode(null, "PATCH_ONLY"));
+        var invalid =
+            assertThrows(IllegalArgumentException.class, () -> CoreToolExposure.resolveEditMode(null, "unknown-mode"));
+        assertTrue(invalid.getMessage().contains("unknown-mode"), invalid.getMessage());
     }
 
     private static Tool tool(String name, String description, Availability availability) {
