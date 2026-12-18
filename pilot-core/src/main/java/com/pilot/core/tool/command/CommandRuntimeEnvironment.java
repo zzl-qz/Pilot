@@ -153,8 +153,12 @@ final class CommandRuntimeEnvironment {
         if (!isNodePnpmWorkspace(workspace, workdir)) {
             return;
         }
+        // pnpm v8/v9 读取 npm_config_*，pnpm v10/v11 改为读取 pnpm_config_*，双写以全版本护住本地 node_modules。
         if (!containsKeyIgnoreCase(environment, "npm_config_verify_deps_before_run")) {
             environment.put("npm_config_verify_deps_before_run", "false");
+        }
+        if (!containsKeyIgnoreCase(environment, "pnpm_config_verify_deps_before_run")) {
+            environment.put("pnpm_config_verify_deps_before_run", "false");
         }
     }
 

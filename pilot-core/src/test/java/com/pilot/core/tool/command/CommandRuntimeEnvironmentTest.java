@@ -270,15 +270,19 @@ class CommandRuntimeEnvironmentTest {
         pnpmEnv.put("PATH", "/usr/bin");
         CommandRuntimeEnvironment.prepareEnvironment(pnpmEnv, pnpmRepo, pnpmRepo, "", false, false, false);
         assertEquals("false", pnpmEnv.get("npm_config_verify_deps_before_run"));
+        assertEquals("false", pnpmEnv.get("pnpm_config_verify_deps_before_run"));
 
-        // 调用方显式设置时必须尊重原值，不得覆写
+        // 调用方显式设置时必须尊重原值（含大小写变体），不得覆写
         Map<String, String> overridden = new LinkedHashMap<>();
         overridden.put("PATH", "/usr/bin");
         overridden.put("npm_config_verify_deps_before_run", "true");
+        overridden.put("PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN", "true");
         CommandRuntimeEnvironment.prepareEnvironment(overridden, pnpmRepo, pnpmRepo, "", false, false, false);
         assertEquals("true", overridden.get("npm_config_verify_deps_before_run"));
+        assertEquals("true", overridden.get("PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN"));
+        assertNull(overridden.get("pnpm_config_verify_deps_before_run"));
 
-        // package.json + node_modules 同样触发保护（含子目录 workdir）
+        // package.json + node_modules 同样触发保护（含子目录 workdir 与 Windows）
         Path nodeRepo = Files.createDirectories(workspace.resolve("node-repo"));
         Path appDir = Files.createDirectories(nodeRepo.resolve("apps/crm_web"));
         Files.writeString(appDir.resolve("package.json"), "{\"name\":\"crm\"}\n");
@@ -287,14 +291,16 @@ class CommandRuntimeEnvironmentTest {
         nodeEnv.put("PATH", "/usr/bin");
         CommandRuntimeEnvironment.prepareEnvironment(nodeEnv, nodeRepo, appDir, "", true, false, false);
         assertEquals("false", nodeEnv.get("npm_config_verify_deps_before_run"));
+        assertEquals("false", nodeEnv.get("pnpm_config_verify_deps_before_run"));
 
-        // 纯 Python 仓库不注入无关的 npm_config 变量
+        // 纯 Python 仓库不注入无关的 npm_config / pnpm_config 变量
         Path pyRepo = Files.createDirectories(workspace.resolve("py-only"));
         Files.writeString(pyRepo.resolve("pyproject.toml"), "[project]\nname='demo'\n");
         Map<String, String> pyEnv = new LinkedHashMap<>();
         pyEnv.put("PATH", "/usr/bin");
         CommandRuntimeEnvironment.prepareEnvironment(pyEnv, pyRepo, pyRepo, "", false, false, false);
         assertNull(pyEnv.get("npm_config_verify_deps_before_run"));
+        assertNull(pyEnv.get("pnpm_config_verify_deps_before_run"));
     }
 
     private static boolean isWindows() {
