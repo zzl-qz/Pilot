@@ -1084,6 +1084,62 @@ class OpenAiCompatibleModelClientTest {
         }
     }
 
+    @Test
+    void streamingKeepaliveOnlyTriggersRetryableIdleTimeoutAndRecoversOnRetry() throws Exception {
+        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicReference<IOException> disconnectError = new AtomicReference<>();
+        HttpServer sseServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        sseServer.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        sseServer.createContext("/v1/chat/completions", exchange -> {
+            int attempt = attempts.incrementAndGet();
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                if (attempt == 1) {
+                    byte[] keepalive = ": keepalive\n\n".getBytes(StandardCharsets.UTF_8);
+                    for (int i = 0; i < 60; i++) {
+                        out.write(keepalive);
+                        out.flush();
+                        try {
+                            Thread.sleep(35);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                    return;
+                }
+                String okSse = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n"
+                    + "data: [DONE]\n\n";
+                out.write(okSse.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } catch (IOException e) {
+                disconnectError.set(e);
+            }
+        });
+        sseServer.start();
+        try {
+            OpenAiCompatibleModelClient raw = new OpenAiCompatibleModelClient(HttpClient.newHttpClient(),
+                JsonMapper.builder().build(),
+                URI.create("http://127.0.0.1:" + sseServer.getAddress().getPort() + "/v1/chat/completions"),
+                "test-key", "test-model", Duration.ofSeconds(5)).withIdleTimeout(Duration.ofMillis(250));
+            long start = System.nanoTime();
+            ModelClientException ex = assertThrows(ModelClientException.class,
+                () -> raw.chat(List.of(Message.user("hello")), List.of(), d -> {
+                }));
+            assertEquals(ModelFailureKind.NETWORK, ex.kind(), ex.getMessage());
+            assertTrue(ex.kind().retryable(), "流式空闲超时必须标记为可重试");
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 1500);
+
+            ModelResponse retried = raw.chat(List.of(Message.user("hello")), List.of(), d -> {
+            });
+            assertEquals("recovered", retried.content());
+            assertEquals(2, attempts.get());
+        } finally {
+            sseServer.stop(0);
+        }
+    }
+
     private static OpenAiCompatibleModelClient client(HttpServer server) {
         return new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "test-key",

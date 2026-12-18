@@ -523,8 +523,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             .header("Accept", "text/event-stream").build();
 
         long startedAt = System.nanoTime();
-        try (var response = BoundedHttp.open(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
+        try (var response = BoundedHttp.openEventStream(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                response.enableByteProgress();
                 try (InputStream stream = response.body()) {
                     String rawError = new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
                     RetryAction retry = classifyHttpFailure(response.statusCode(), response.headers(), rawError,
@@ -534,6 +535,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 }
             }
             if (SseReader.isHtmlContentType(response.headers())) {
+                response.enableByteProgress();
                 String snippet = ModelHttp
                     .snippet(new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8));
                 throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了 HTML 页面而非 SSE 数据：" + snippet);
@@ -552,6 +554,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                             () -> new ModelClientException(ModelFailureKind.PERMANENT,
                                 "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed)));
                         if (trimmed.startsWith("{")) {
+                            response.enableByteProgress();
                             String rest = SseReader.readLimitedRemaining(reader, BoundedHttp.SSE_LINE_CHARS,
                                 BoundedHttp.JSON_BYTES - trimmed.length() - 1);
                             String rawJson = rest.isEmpty() ? trimmed : trimmed + "\n" + rest;
@@ -573,6 +576,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                     if (data.isEmpty()) {
                         continue;
                     }
+                    response.recordProgress();
                     if (data.equals("[DONE]")) {
                         if (!sseData.isEmpty()) {
                             parseAndApplySseFrame(sseData.toString(), accumulator);

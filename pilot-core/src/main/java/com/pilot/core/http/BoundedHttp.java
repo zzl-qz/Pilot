@@ -60,11 +60,25 @@ public final class BoundedHttp {
 
     public static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
         throws IOException, InterruptedException {
+        return open(client, request, idleTimeout, maxBytes, true);
+    }
+
+    /**
+     * 打开 SSE 等事件流响应：响应体原始字节（如 keepalive 注释帧或空行）不会重置空闲超时，
+     * 仅在调用方收到有效业务事件并显式调用 {@link Exchange#recordProgress()} 时刷新空闲计时器。
+     */
+    public static Exchange openEventStream(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
+        throws IOException, InterruptedException {
+        return open(client, request, idleTimeout, maxBytes, false);
+    }
+
+    private static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes,
+        boolean trackByteProgress) throws IOException, InterruptedException {
         Duration timeout = request.timeout().orElseThrow(() -> new IllegalArgumentException("请求必须设置总超时"));
         Checks.isTrue(!idleTimeout.isNegative() && !idleTimeout.isZero() && maxBytes > 0,
             () -> new IllegalArgumentException("空闲超时和响应大小上限必须为正数"));
         Thread owner = Thread.currentThread();
-        var exchange = new Exchange(owner, idleTimeout.toNanos(), maxBytes);
+        var exchange = new Exchange(owner, idleTimeout.toNanos(), maxBytes, trackByteProgress);
         registerExchange(owner, exchange);
         try {
             exchange.start(client, request, timeout);
@@ -123,6 +137,7 @@ public final class BoundedHttp {
         private final Thread owner;
         private final long idleNanos;
         private final int maxBytes;
+        private boolean trackByteProgress;
         private long lastProgress = System.nanoTime();
         private boolean closed;
         private IOException failure;
@@ -132,10 +147,11 @@ public final class BoundedHttp {
         private ScheduledFuture<?> totalTimer;
         private ScheduledFuture<?> idleTimer;
 
-        private Exchange(Thread owner, long idleNanos, int maxBytes) {
+        private Exchange(Thread owner, long idleNanos, int maxBytes, boolean trackByteProgress) {
             this.owner = owner;
             this.idleNanos = idleNanos;
             this.maxBytes = maxBytes;
+            this.trackByteProgress = trackByteProgress;
         }
 
         private synchronized void start(HttpClient client, HttpRequest request, Duration total) {
@@ -211,7 +227,9 @@ public final class BoundedHttp {
                         checkFailure();
                         if (count > 0) {
                             received += count;
-                            progress();
+                            if (tracksByteProgress()) {
+                                progress();
+                            }
                             Checks.isTrue(received <= limit,
                                 () -> new ResponseLimitException("HTTP 响应超过 " + limit + " 字节上限"));
                         }
@@ -226,11 +244,27 @@ public final class BoundedHttp {
             Checks.isTrue(!closed, () -> new IOException("HTTP 请求已关闭"));
         }
 
+        private synchronized boolean tracksByteProgress() {
+            return trackByteProgress;
+        }
+
         private synchronized void progress() {
             lastProgress = System.nanoTime();
         }
 
+        /** 标记收到一条有效业务事件，刷新事件流空闲超时计时器。 */
+        public void recordProgress() {
+            progress();
+        }
+
+        /** 切换回按原始字节刷新空闲超时（用于非 SSE 错误体或完整 JSON 回退读取）。 */
+        public synchronized void enableByteProgress() {
+            trackByteProgress = true;
+            lastProgress = System.nanoTime();
+        }
+
         private void checkIdle() {
+            boolean eventStream;
             synchronized (this) {
                 if (closed) {
                     return;
@@ -240,8 +274,9 @@ public final class BoundedHttp {
                     idleTimer = DEADLINES.schedule(this::checkIdle, remaining, TimeUnit.NANOSECONDS);
                     return;
                 }
+                eventStream = !trackByteProgress;
             }
-            expire("HTTP 响应空闲超时");
+            expire(eventStream ? "HTTP SSE 流式响应空闲超时（未收到有效业务事件）" : "HTTP 响应空闲超时");
         }
 
         private void abortForCancel() {

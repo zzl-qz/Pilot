@@ -26,15 +26,22 @@ final class ProviderStreamSupport {
     static ModelResponse streamEventSse(HttpClient httpClient, HttpRequest request, Duration idleTimeout,
         Consumer<SseReader.Frame> onFrame, Function<String, ModelResponse> onBufferedJson,
         Supplier<ModelResponse> onEnd) {
-        try (var response = BoundedHttp.open(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
+        try (var response = BoundedHttp.openEventStream(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                response.enableByteProgress();
                 String raw = new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
                 ModelHttp.throwNativeHttpError(response.statusCode(), response.headers(), raw);
             }
             if (SseReader.isJsonContentType(response.headers())) {
+                response.enableByteProgress();
                 return onBufferedJson.apply(SseReader.readLimitedJson(response.body(), BoundedHttp.JSON_BYTES));
             }
-            return SseReader.readEventStream(response.body(), STREAM_LIMITS, onFrame, onBufferedJson, onEnd);
+            return SseReader.readEventStream(response.body(), STREAM_LIMITS, frame -> {
+                if (frame.data() != null && !frame.data().isBlank()) {
+                    response.recordProgress();
+                }
+                onFrame.accept(frame);
+            }, onBufferedJson, onEnd);
         } catch (InterruptedException e) {
             throw ModelHttp.wrapInterrupted(e);
         } catch (IOException e) {

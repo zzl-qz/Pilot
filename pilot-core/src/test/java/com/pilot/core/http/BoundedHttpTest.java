@@ -209,6 +209,72 @@ class BoundedHttpTest {
     }
 
     @Test
+    void eventStreamIdleTimeoutTriggersDespiteContinuousKeepaliveBytes() throws Exception {
+        AtomicReference<IOException> serverDisconnect = new AtomicReference<>();
+        try (Endpoint server = new Endpoint(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                byte[] heartbeat = ": keepalive\n\n".getBytes(StandardCharsets.UTF_8);
+                for (int i = 0; i < 80; i++) {
+                    out.write(heartbeat);
+                    out.flush();
+                    sleep(35);
+                }
+            } catch (IOException e) {
+                serverDisconnect.set(e);
+            }
+        })) {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.server.getAddress().getPort()))
+                .timeout(Duration.ofSeconds(4)).build();
+            long start = System.nanoTime();
+            var failure = assertThrows(HttpTimeoutException.class, () -> {
+                try (var exchange = BoundedHttp.openEventStream(server.client, request, Duration.ofMillis(250), 65536);
+                    var reader = new BufferedReader(
+                        new java.io.InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                    while (BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS) != null) {
+                        // 仅收到 keepalive 注释与空行，不调用 exchange.recordProgress()。
+                    }
+                }
+            });
+            assertTrue(failure.getMessage().contains("空闲超时"), failure.getMessage());
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 1500);
+        }
+    }
+
+    @Test
+    void eventStreamRecordProgressExtendsIdleDeadline() throws Exception {
+        try (Endpoint server = new Endpoint(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                for (int i = 0; i < 5; i++) {
+                    out.write(": keepalive\n".getBytes(StandardCharsets.UTF_8));
+                    out.write(("data: chunk-" + i + "\n\n").getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    sleep(90);
+                }
+            }
+        })) {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.server.getAddress().getPort()))
+                .timeout(Duration.ofSeconds(4)).build();
+            int events = 0;
+            try (var exchange = BoundedHttp.openEventStream(server.client, request, Duration.ofMillis(250), 65536);
+                var reader = new BufferedReader(
+                    new java.io.InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+                    if (line.startsWith("data:") && !line.substring(5).isBlank()) {
+                        exchange.recordProgress();
+                        events++;
+                    }
+                }
+            }
+            assertEquals(5, events);
+        }
+    }
+
+    @Test
     void successfulResponsesCancelTheirTimers() throws Exception {
         try (Endpoint server = new Endpoint(exchange -> {
             exchange.sendResponseHeaders(200, 2);
