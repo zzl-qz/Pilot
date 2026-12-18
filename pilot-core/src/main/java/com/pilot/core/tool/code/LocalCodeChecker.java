@@ -6,13 +6,17 @@ import java.io.InputStream;
 import java.io.Writer;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Predicate;
@@ -38,6 +42,7 @@ import com.sun.source.util.JavacTask;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -66,6 +71,10 @@ public final class LocalCodeChecker {
     private static final long FAST_TIMEOUT_SECONDS = 25;
     private static final long BUILD_TIMEOUT_SECONDS = 60;
     private static final long TIMEOUT_DRAIN_JOIN_MILLIS = 50;
+    private static final int INLINE_TS_MAX_SOURCE_FILES = 60;
+    private static final int INLINE_TS_MAX_SCAN_DEPTH = 10;
+    private static final List<String> PYTHON_VENV_DIRS = List.of(".venv", "venv");
+    private static final List<String> WINDOWS_BIN_SUFFIXES = List.of(".exe", ".cmd", ".bat");
     private static final String TIMEOUT_SENTINEL = "__PILOT_CHECKER_TIMEOUT__";
     private static final Set<String> SKIPPED_DIRS =
         Set.of(".git", "node_modules", "target", "build", "dist", ".idea", ".gradle", ".venv", "venv");
@@ -75,6 +84,7 @@ public final class LocalCodeChecker {
     private final Predicate<String> installed;
     private final BiFunction<Path, List<String>, String> runner;
     private final boolean customRunner;
+    private final Set<Path> timedOutInlineTsProjects = ConcurrentHashMap.newKeySet();
 
     public LocalCodeChecker(Path workspace, Predicate<String> installed,
         BiFunction<Path, List<String>, String> runner) {
@@ -203,7 +213,7 @@ public final class LocalCodeChecker {
         return resolvePlan(target);
     }
 
-    /** 供内联编辑诊断复用：仅为已知后缀的工作区内普通源码文件解析检查计划，非代码文件直接返回 null。 */
+    /** 供内联编辑诊断复用：仅为已知后缀的工作区内普通源码文件解析检查计划，非代码文件或超大型 TS 工程直接返回 null。 */
     CheckPlan resolvePlanForFile(Path file) {
         if (file == null || !Files.isRegularFile(file)) {
             return null;
@@ -216,7 +226,73 @@ public final class LocalCodeChecker {
         if (startDir == null || !startDir.startsWith(workspace)) {
             startDir = workspace;
         }
+        if (isTypeScriptFile(normalized)) {
+            Path tsDir = findAncestorWith(startDir, "tsconfig.json");
+            if (tsDir == null || isTooHeavyForInlineTypeScript(tsDir)) {
+                return null;
+            }
+            return buildTypeScriptPlan(tsDir);
+        }
         return resolveByFileHint(normalized, startDir);
+    }
+
+    private boolean isTooHeavyForInlineTypeScript(Path tsDir) {
+        Path key = tsDir.toAbsolutePath().normalize();
+        if (timedOutInlineTsProjects.contains(key)) {
+            return true;
+        }
+        // 带 references 的 solution tsconfig 或源码文件数较大的 TS 工程，冷启动整包 tsc 必然超过 3s 内联预算，
+        // 同步执行只会白烧 3s 且静默超时；改由后台热 LSP 与显式 code_diagnostics（25s 预算）负责。
+        return hasTsProjectReferences(tsDir) || exceedsInlineTsFileLimit(tsDir);
+    }
+
+    /** 仅用于单测验证项目级超时熔断行为。 */
+    void markInlineTypeScriptTimedOutForTest(Path projectDir) {
+        if (projectDir != null) {
+            timedOutInlineTsProjects.add(projectDir.toAbsolutePath().normalize());
+        }
+    }
+
+    private static boolean isTypeScriptFile(Path file) {
+        if (file == null || file.getFileName() == null) {
+            return false;
+        }
+        String lower = file.getFileName().toString().toLowerCase(Locale.ROOT);
+        return lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts");
+    }
+
+    private static boolean exceedsInlineTsFileLimit(Path projectDir) {
+        int[] count = {0};
+        try {
+            Files.walkFileTree(projectDir, Set.of(), INLINE_TS_MAX_SCAN_DEPTH, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (!dir.equals(projectDir) && dir.getFileName() != null) {
+                        String name = dir.getFileName().toString();
+                        if (SKIPPED_DIRS.contains(name) || name.startsWith(".")) {
+                            return FileVisitResult.SKIP_SUBTREE;
+                        }
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    if (isTypeScriptFile(file) && ++count[0] > INLINE_TS_MAX_SOURCE_FILES) {
+                        return FileVisitResult.TERMINATE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException ignored) {
+            return false;
+        }
+        return count[0] > INLINE_TS_MAX_SOURCE_FILES;
     }
 
     static boolean isJsonFile(Path file) {
@@ -317,6 +393,9 @@ public final class LocalCodeChecker {
         }
         ProcessOutcome outcome = executePlanMillis(plan, timeoutMillis);
         if (outcome.timedOut()) {
+            if (!customRunner && plan.kind == Kind.TYPESCRIPT && plan.workingDir != null) {
+                timedOutInlineTsProjects.add(plan.workingDir.toAbsolutePath().normalize());
+            }
             return new StructuredOutcome(List.of(), true, outcome.exitCode());
         }
         String output = outcome.output();
@@ -527,7 +606,7 @@ public final class LocalCodeChecker {
 
     private CheckPlan buildTypeScriptPlan(Path projectDir) {
         List<String> args = typeScriptArgs(projectDir);
-        Path localBin = NodeBinaries.inDirectory(projectDir, "tsc");
+        Path localBin = NodeBinaries.find(projectDir, workspace, "tsc");
         if (localBin != null) {
             List<String> cmd = buildExecutableCommand(localBin, args);
             return new CheckPlan(Kind.TYPESCRIPT, "tsc", projectDir, cmd, FAST_TIMEOUT_SECONDS);
@@ -539,22 +618,29 @@ public final class LocalCodeChecker {
         return null;
     }
 
-    /** Solution 风格 tsconfig.json（"files": [] 且含 "references"）用 -b --noEmit 或 tsconfig.app.json，避免空跑零校验。 */
+    /** 含非空 "references" 的 tsconfig.json（无论是否显式写 "files": []）统一走 -b --noEmit，避免空跑零校验。 */
     private static List<String> typeScriptArgs(Path projectDir) {
-        Path tsconfig = projectDir.resolve("tsconfig.json");
-        if (Files.isRegularFile(tsconfig)) {
-            try {
-                String content = Files.readString(tsconfig);
-                boolean hasReferences = content.contains("\"references\"");
-                boolean emptyFiles = Pattern.compile("\"files\"\\s*:\\s*\\[\\s*]").matcher(content).find();
-                if (hasReferences && emptyFiles) {
-                    return List.of("-b", "--noEmit", "--pretty", "false");
-                }
-            } catch (IOException ignored) {
-                // 回退默认 --noEmit
-            }
+        if (hasTsProjectReferences(projectDir)) {
+            return List.of("-b", "--noEmit", "--pretty", "false");
         }
         return List.of("--noEmit", "--pretty", "false");
+    }
+
+    static boolean hasTsProjectReferences(Path projectDir) {
+        Path tsconfig = projectDir.resolve("tsconfig.json");
+        if (!Files.isRegularFile(tsconfig)) {
+            return false;
+        }
+        try {
+            if (Files.size(tsconfig) > MAX_JSON_CHECK_BYTES) {
+                return false;
+            }
+            JsonNode root = LENIENT_JSONC.readTree(Files.readString(tsconfig));
+            JsonNode references = root == null ? null : root.path("references");
+            return references != null && references.isArray() && !references.isEmpty();
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
     }
 
     private CheckPlan buildGoPlan(Path moduleDir, Path target) {
@@ -577,17 +663,60 @@ public final class LocalCodeChecker {
         if (target != null && Files.isRegularFile(target) && target.startsWith(projectDir)) {
             targetArg = projectDir.relativize(target).toString().replace('\\', '/');
         }
+        List<String> pyrightArgs = targetArg == null ? List.of() : List.of(targetArg);
+        Path localPyright = findLocalPythonBinary(projectDir, "pyright", WINDOWS);
+        if (localPyright != null) {
+            return new CheckPlan(Kind.PYTHON, "pyright", projectDir, buildExecutableCommand(localPyright, pyrightArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
+        List<String> ruffArgs = new ArrayList<>(List.of("check", "--output-format", "concise"));
+        if (targetArg != null) {
+            ruffArgs.add(targetArg);
+        }
+        Path localRuff = findLocalPythonBinary(projectDir, "ruff", WINDOWS);
+        if (localRuff != null) {
+            return new CheckPlan(Kind.PYTHON, "ruff", projectDir, buildExecutableCommand(localRuff, ruffArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
         if (installed.test("pyright")) {
-            List<String> args = targetArg == null ? List.of() : List.of(targetArg);
-            return new CheckPlan(Kind.PYTHON, "pyright", projectDir, buildPathCommand("pyright", args),
+            return new CheckPlan(Kind.PYTHON, "pyright", projectDir, buildPathCommand("pyright", pyrightArgs),
                 FAST_TIMEOUT_SECONDS);
         }
         if (installed.test("ruff")) {
-            List<String> args = new ArrayList<>(List.of("check", "--output-format", "concise"));
-            if (targetArg != null) {
-                args.add(targetArg);
+            return new CheckPlan(Kind.PYTHON, "ruff", projectDir, buildPathCommand("ruff", ruffArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
+        return null;
+    }
+
+    /** 在工作区范围内优先查找 .venv / venv 内的工具可执行文件（支持 Windows Scripts/ 与 POSIX bin/）。 */
+    Path findLocalPythonBinary(Path startDir, String binary, boolean windows) {
+        Path cursor = startDir != null && startDir.startsWith(workspace) ? startDir : workspace;
+        String binDirName = windows ? "Scripts" : "bin";
+        while (cursor != null && cursor.startsWith(workspace)) {
+            for (String venvName : PYTHON_VENV_DIRS) {
+                Path binDir = cursor.resolve(venvName).resolve(binDirName);
+                if (!Files.isDirectory(binDir)) {
+                    continue;
+                }
+                if (windows) {
+                    for (String suffix : WINDOWS_BIN_SUFFIXES) {
+                        Path candidate = binDir.resolve(binary + suffix);
+                        if (Files.isRegularFile(candidate)) {
+                            return candidate;
+                        }
+                    }
+                } else {
+                    Path candidate = binDir.resolve(binary);
+                    if (Files.isRegularFile(candidate)) {
+                        return candidate;
+                    }
+                }
             }
-            return new CheckPlan(Kind.PYTHON, "ruff", projectDir, buildPathCommand("ruff", args), FAST_TIMEOUT_SECONDS);
+            if (cursor.equals(workspace)) {
+                break;
+            }
+            cursor = cursor.getParent();
         }
         return null;
     }

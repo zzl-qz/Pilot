@@ -1,3 +1,4 @@
 维护多步骤任务计划（纯问答或单文件小改免用）。**调用 `update_plan` 须与同轮只读定位、编辑或验证并行发出，勿单独占一整轮空转**；需审批计划每步须填 `verification`。
-同一时间最多一个步骤为 `in_progress`；标 `completed` 前须已通过对应验证，全部完成时置为 `completed`；受阻标 `blocked` 或同意跳过标 `skipped` 并在 `note` 写明原因。
+同一时间最多一个步骤为 `in_progress`；标 `completed` 前须已通过对应验证，全部完成时置为 `completed`；按可独立验证的结果拆分，不凑步骤数。
+仅当遇到真实外部依赖、环境缺失或权限拦截等无法自行解除的阻塞时才标 `blocked`（并在 `note` 写明原因），严禁把尚未写完的代码、未修复的报错或未补齐的测试标为 `blocked`；用户同意跳过的标 `skipped` 并写明原因。
 处于 PLANNING 阶段时经 `request_plan_approval` 提交清单，获批后只需更新进度。

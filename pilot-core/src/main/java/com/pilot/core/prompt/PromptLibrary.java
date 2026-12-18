@@ -316,7 +316,7 @@ public final class PromptLibrary {
             lines.add("- **进度**：≥3 步的复杂任务用 `update_plan` 同步进度，简单指令免用。");
         }
         if (hasTool(tools, "enable_tools", true)) {
-            lines.add("- **按需扩展**：Web UI 点击验收用 `browser_agent`，其余扩展（删除/移动文件、Git、E2E、联网检索等）用 `enable_tools` 检索开启或直调激活。");
+            lines.add("- **按需扩展**：需要未列出的扩展工具（如联网检索、办公文档、浏览器验收或 MCP）时，用 `enable_tools` 检索开启。");
         }
         if (hasTool(tools, ToolNames.REQUEST_PLAN_APPROVAL, false)) {
             lines.add("- **计划审批**：当前需先经 `request_plan_approval` 提交含每步 `verification` 的计划获批后再改代码。");

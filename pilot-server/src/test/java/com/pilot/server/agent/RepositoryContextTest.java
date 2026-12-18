@@ -232,6 +232,65 @@ class RepositoryContextTest {
         assertEquals(10, RepositoryContext.extractKeyPackageScripts(nodeRepo.resolve("package.json")).size());
     }
 
+    @Test
+    void discoversPnpmWorkspacePackageJsonWorkspacesSubpackageScriptsAndPolyglotRepos() throws Exception {
+        // 1. pnpm-workspace.yaml + apps/crm_web（含 tsc / biome:lint / check:mail / test）
+        Path mono = Files.createDirectories(tempRoot.resolve("rst_frontend"));
+        Files.writeString(mono.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Files.writeString(mono.resolve("pnpm-workspace.yaml"), """
+            packages:
+              - 'apps/*'
+              - "packages/*"
+              - '!**/fixtures/**'
+            """);
+        Files.writeString(mono.resolve("package.json"),
+            "{\"name\":\"root\",\"scripts\":{\"lint\":\"pnpm -r lint\"}}\n");
+        Path crmWeb = Files.createDirectories(mono.resolve("apps/crm_web"));
+        Files.writeString(crmWeb.resolve("package.json"), """
+            {
+              "name": "crm_web",
+              "scripts": {
+                "dev": "vite",
+                "tsc": "tsc --noEmit",
+                "biome:lint": "biome lint src",
+                "check:mail": "node scripts/check-mail.cjs",
+                "test": "vitest run"
+              }
+            }
+            """);
+        Path shared = Files.createDirectories(mono.resolve("packages/shared"));
+        Files.writeString(shared.resolve("package.json"),
+            "{\"name\":\"shared\",\"scripts\":{\"typecheck\":\"tsc --noEmit\"}}\n");
+
+        String monoHint = RepositoryContext.buildHint(mono, false, cmd -> false);
+        assertTrue(monoHint.contains("apps/crm_web"), monoHint);
+        assertTrue(monoHint.contains("`tsc`") && monoHint.contains("`biome:lint`") && monoHint.contains("`check:mail`")
+            && monoHint.contains("`test`"), monoHint);
+        assertTrue(monoHint.contains("packages/shared") && monoHint.contains("`typecheck`"), monoHint);
+        assertTrue(monoHint.contains("勿传文件路径参数") && monoHint.contains("--write"), monoHint);
+
+        // 2. package.json#workspaces（对象形态 {packages: [...]}）
+        Path yarnMono = Files.createDirectories(tempRoot.resolve("yarn-mono"));
+        Files.writeString(yarnMono.resolve("yarn.lock"), "");
+        Files.writeString(yarnMono.resolve("package.json"),
+            "{\"name\":\"yarn-root\",\"workspaces\":{\"packages\":[\"services/*\"]}}\n");
+        Path billing = Files.createDirectories(yarnMono.resolve("services/billing"));
+        Files.writeString(billing.resolve("package.json"), "{\"name\":\"billing\",\"scripts\":{\"test\":\"jest\"}}\n");
+        String yarnHint = RepositoryContext.buildHint(yarnMono, false, cmd -> false);
+        assertTrue(yarnHint.contains("services/billing") && yarnHint.contains("`test`"), yarnHint);
+
+        // 3. 多语言混排仓库（根目录 package.json + pyproject.toml + backend/go.mod）不得在第一个清单处短路隐藏其他技术栈
+        Path poly = Files.createDirectories(tempRoot.resolve("polyglot"));
+        Files.writeString(poly.resolve("package.json"), "{\"name\":\"poly\",\"scripts\":{\"build\":\"vite build\"}}\n");
+        Files.writeString(poly.resolve("pyproject.toml"), "[project]\nname='poly-py'\n");
+        Path goSub = Files.createDirectories(poly.resolve("backend"));
+        Files.writeString(goSub.resolve("go.mod"), "module example.com/backend\n");
+        String polyHint = RepositoryContext.buildHint(poly, false, cmd -> false);
+        assertTrue(polyHint.contains("Node 项目"), polyHint);
+        assertTrue(polyHint.contains("Python 项目"), polyHint);
+        assertTrue(polyHint.contains("backend(Go)"), polyHint);
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         String[] cmd = new String[args.length + 1];
         cmd[0] = "git";

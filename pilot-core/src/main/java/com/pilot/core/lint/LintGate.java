@@ -133,7 +133,7 @@ public final class LintGate {
             return retain(LintAssessment.clean());
         }
         LintAssessment merged;
-        if (frozen == null || !frozen.ready()) {
+        if (frozen == null || !frozen.ready() || frozen.isMutating()) {
             merged = shallowChecks ? withReuse(workspace, sources, builtin(workspace, sources))
                 : LintAssessment.unconfigured();
         } else {
@@ -161,7 +161,7 @@ public final class LintGate {
                 : LintAssessment.unconfigured();
             return builtin.needsFix() ? builtin.prompt() : "";
         }
-        if (!frozen.command().contains("{files}")) {
+        if (!frozen.command().contains("{files}") || frozen.isMutating()) {
             LintAssessment local =
                 shallowChecks ? account(withReuse(workspace, sources, LintAssessment.clean())) : LintAssessment.clean();
             return local.needsFix() ? local.prompt() : "";

@@ -7,11 +7,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
@@ -52,8 +54,13 @@ final class RepositoryContext {
     private static final int MAX_TREE_ENTRIES = 30;
     private static final int MAX_GIT_CHANGES = 12;
     private static final int MAX_PACKAGE_SCRIPTS = 10;
+    private static final int MAX_CHILD_NODE_PROJECTS = 6;
+    private static final int MAX_SUBPROJECT_SCRIPTS = 6;
+    private static final int MAX_OTHER_SUBPROJECTS = 4;
     private static final int MAX_PACKAGE_JSON_BYTES = 64 * 1024;
     private static final int COMPACT_REPO_MAP_CHARS = 2_000;
+    private static final Set<String> MONOREPO_CONTAINER_DIRS =
+        Set.of("apps", "packages", "services", "libs", "modules", "workspaces", "frontend", "backend", "web", "server");
     private static final List<String> KEY_SCRIPT_PREFIXES =
         List.of("test", "lint", "tsc", "typecheck", "type-check", "biome", "check", "build", "verify");
     private static final long GIT_TIMEOUT_MS = 2_000L;
@@ -262,6 +269,9 @@ final class RepositoryContext {
             try {
                 ProjectLint lint = ProjectLint.discover(root);
                 if (lint.ready()) {
+                    if (lint.isMutating()) {
+                        return lint.source() + "：`" + lint.command() + "`（含自动写入参数，勿对未改文件全仓执行，仅按需做只读检查）";
+                    }
                     return lint.source() + "：`" + lint.command() + "`（自动收尾门禁默认关闭，改代码后按需自跑）";
                 }
             } catch (RuntimeException ignored) {
@@ -274,6 +284,9 @@ final class RepositoryContext {
             if (!lint.ready()) {
                 return properties.shallowLintEnabledValue() ? "未发现仓库自己的 lint。将使用内置通用检查，只看裸数字和重复字符串"
                     : "未发现仓库自己的 lint（已开启严格收尾门禁，改代码后请跑测试或构建验证）";
+            }
+            if (lint.isMutating()) {
+                return lint.source() + "：`" + lint.command() + "`（含自动写入参数，自动门禁不执行改写，请仅做只读 lint/类型检查）";
             }
             return lint.source() + "：`" + lint.command() + "`。运行开始后命令和规则文件会被锁定，模型不能关闭或改掉。";
         } catch (RuntimeException e) {
@@ -400,80 +413,354 @@ final class RepositoryContext {
     }
 
     static String buildHint(Path root, boolean windows, Predicate<String> commandExists) {
-        String childNodeProjects;
-        try (Stream<Path> children = Files.list(root)) {
-            childNodeProjects =
-                children.filter(Files::isDirectory).filter(path -> Files.isRegularFile(path.resolve("package.json")))
-                    .map(path -> path.getFileName().toString()).sorted().limit(8).collect(Collectors.joining("、"));
-        } catch (IOException e) {
-            childNodeProjects = "";
-        }
-        String nodeHint = childNodeProjects.isEmpty() ? ""
-            : "；Node 子项目：" + childNodeProjects + "（先读各自 package.json，运行脚本时设置对应 workdir）";
-        String toolchainSuffix = detectToolchainAndRuleHint(root);
-        if (Files.isRegularFile(root.resolve("pom.xml"))) {
+        List<String> rootHints = new ArrayList<>();
+        boolean hasRootMaven = Files.isRegularFile(root.resolve("pom.xml"));
+        if (hasRootMaven) {
             boolean hasWrapper =
                 Files.isRegularFile(root.resolve("mvnw")) || Files.isRegularFile(root.resolve("mvnw.cmd"));
-            String mavenHint = hasWrapper ? "Maven 项目：优先用工作区的 `mvnw`" : "Maven 项目：工作区无 `mvnw`，直接使用系统 `mvn`";
-            return mavenHint + toolchainSuffix + nodeHint;
+            rootHints.add(hasWrapper ? "Maven 项目：优先用工作区的 `mvnw`" : "Maven 项目：工作区无 `mvnw`，直接使用系统 `mvn`");
         }
-        if (Files.isRegularFile(root.resolve("build.gradle"))
-            || Files.isRegularFile(root.resolve("build.gradle.kts"))) {
+        boolean hasRootGradle =
+            Files.isRegularFile(root.resolve("build.gradle")) || Files.isRegularFile(root.resolve("build.gradle.kts"));
+        if (hasRootGradle) {
             boolean hasWrapper =
                 Files.isRegularFile(root.resolve("gradlew")) || Files.isRegularFile(root.resolve("gradlew.bat"));
-            String gradleHint = hasWrapper ? "Gradle 项目：优先用工作区的 `gradlew`" : "Gradle 项目：工作区无 `gradlew`，直接使用系统 `gradle`";
-            return gradleHint + toolchainSuffix + nodeHint;
+            rootHints.add(hasWrapper ? "Gradle 项目：优先用工作区的 `gradlew`" : "Gradle 项目：工作区无 `gradlew`，直接使用系统 `gradle`");
         }
-        if (Files.isRegularFile(root.resolve("package.json"))) {
-            return buildNodeHint(root, toolchainSuffix, nodeHint);
+        boolean hasRootNode = Files.isRegularFile(root.resolve("package.json"));
+        if (hasRootNode) {
+            rootHints.add(buildNodeHint(root));
         }
-        if (Files.isRegularFile(root.resolve("pyproject.toml"))
-            || Files.isRegularFile(root.resolve("requirements.txt"))) {
-            return buildPythonHint(root, windows, commandExists, toolchainSuffix);
+        boolean hasRootPython = Files.isRegularFile(root.resolve("pyproject.toml"))
+            || Files.isRegularFile(root.resolve("requirements.txt"));
+        if (hasRootPython) {
+            rootHints.add(buildPythonHint(root, windows, commandExists));
         }
-        return buildOtherEcosystemHint(root, toolchainSuffix, nodeHint);
-    }
-
-    private static String buildOtherEcosystemHint(Path root, String toolchainSuffix, String nodeHint) {
-        if (Files.isRegularFile(root.resolve(CargoProjectHint.MANIFEST))) {
-            return CargoProjectHint.describe(root) + toolchainSuffix;
+        boolean hasRootRust = Files.isRegularFile(root.resolve(CargoProjectHint.MANIFEST));
+        if (hasRootRust) {
+            rootHints.add(CargoProjectHint.describe(root));
         }
-        if (Files.isRegularFile(root.resolve("go.mod"))) {
-            return "Go 项目：`go build ./...` / `go test ./...`" + toolchainSuffix;
+        boolean hasRootGo = Files.isRegularFile(root.resolve("go.mod"));
+        if (hasRootGo) {
+            rootHints.add("Go 项目：`go build ./...` / `go test ./...`");
         }
         if (Files.isRegularFile(root.resolve("pubspec.yaml"))) {
-            return "Flutter/Dart 项目：`flutter test` / `dart test`" + toolchainSuffix;
+            rootHints.add("Flutter/Dart 项目：`flutter test` / `dart test`");
         }
         if (Files.isRegularFile(root.resolve("Package.swift"))) {
-            return "Swift 项目：`swift test` / `swift build`" + toolchainSuffix;
+            rootHints.add("Swift 项目：`swift test` / `swift build`");
         }
         if (Files.isRegularFile(root.resolve("BUILD.bazel")) || Files.isRegularFile(root.resolve("WORKSPACE"))
             || Files.isRegularFile(root.resolve("MODULE.bazel"))) {
-            return "Bazel 项目：`bazel test //...` / `bazel build //...`" + toolchainSuffix;
+            rootHints.add("Bazel 项目：`bazel test //...` / `bazel build //...`");
         }
-        if (Files.isRegularFile(root.resolve("CMakeLists.txt")) || Files.isRegularFile(root.resolve("Makefile"))) {
-            return "C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试" + toolchainSuffix + nodeHint;
+        if (rootHints.isEmpty()
+            && (Files.isRegularFile(root.resolve("CMakeLists.txt")) || Files.isRegularFile(root.resolve("Makefile")))) {
+            rootHints.add("C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试");
         }
-        return "未识别到根目录构建文件，改动后按项目实际情况验证" + toolchainSuffix + nodeHint;
+        String primary = rootHints.isEmpty() ? "未识别到根目录构建文件，改动后按项目实际情况验证" : String.join("；", rootHints);
+        String toolchainSuffix = detectToolchainAndRuleHint(root);
+        String nodeHint = formatChildNodeProjectsHint(root);
+        String otherSubHint =
+            formatOtherSubprojectsHint(root, hasRootMaven, hasRootGradle, hasRootPython, hasRootRust, hasRootGo);
+        return primary + toolchainSuffix + nodeHint + otherSubHint;
     }
 
-    private static String buildNodeHint(Path root, String toolchainSuffix, String nodeHint) {
+    private static String buildNodeHint(Path root) {
         String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
             : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
                 : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
                     ? "bun" : "npm";
         List<String> scripts = extractKeyPackageScripts(root.resolve("package.json"));
+        boolean hasTsOrBiome = Files.isRegularFile(root.resolve("tsconfig.json"))
+            || Files.isRegularFile(root.resolve("biome.json")) || Files.isRegularFile(root.resolve("biome.jsonc"))
+            || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("biome"));
+        String safetyNote = hasTsOrBiome ? "；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化" : "";
         if (!scripts.isEmpty()) {
             String listed = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
             return "Node 项目（" + pm + "）：关键 scripts（" + listed + "），优先用 `" + pm
-                + " run <script>` 或 `npm run <script>`（避免盲跑 `" + pm + " exec`）" + toolchainSuffix + nodeHint;
+                + " run <script>` 或 `npm run <script>`（避免盲跑 `" + pm + " exec`" + safetyNote + "）";
         }
         return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
-            + toolchainSuffix + nodeHint;
+            + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");
+    }
+
+    /** 发现 monorepo（pnpm-workspace.yaml / package.json#workspaces）及浅层子目录中的 Node 子包并附带关键验证脚本。 */
+    static List<Path> discoverNodeSubprojects(Path root) {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        Set<String> relPaths = new TreeSet<>();
+        for (String pattern : readPnpmWorkspacePatterns(normalizedRoot)) {
+            collectMatchingNodePackages(normalizedRoot, pattern, relPaths);
+        }
+        for (String pattern : readPackageJsonWorkspaces(normalizedRoot)) {
+            collectMatchingNodePackages(normalizedRoot, pattern, relPaths);
+        }
+        scanBoundedNodeSubdirs(normalizedRoot, relPaths);
+        return relPaths.stream().limit(MAX_CHILD_NODE_PROJECTS).map(normalizedRoot::resolve).toList();
+    }
+
+    private static String formatChildNodeProjectsHint(Path root) {
+        Path normalizedRoot = root.toAbsolutePath().normalize();
+        List<Path> subprojects = discoverNodeSubprojects(normalizedRoot);
+        if (subprojects.isEmpty()) {
+            return "";
+        }
+        List<String> entries = new ArrayList<>(subprojects.size());
+        for (Path sub : subprojects) {
+            String rel = normalizedRoot.relativize(sub).toString().replace('\\', '/');
+            List<String> scripts = extractKeyPackageScripts(sub.resolve("package.json"), MAX_SUBPROJECT_SCRIPTS);
+            if (scripts.isEmpty()) {
+                entries.add(rel);
+            } else {
+                String joined = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+                entries.add(rel + "（" + joined + "）");
+            }
+        }
+        return "；Node 子项目：" + String.join("、", entries)
+            + "（在子项目 workdir 运行脚本；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化）";
+    }
+
+    private static String formatOtherSubprojectsHint(Path root, boolean hasRootMaven, boolean hasRootGradle,
+        boolean hasRootPython, boolean hasRootRust, boolean hasRootGo) {
+        Map<String, String> found = new LinkedHashMap<>();
+        try (Stream<Path> children = Files.list(root)) {
+            for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
+                .toList()) {
+                if (found.size() >= MAX_OTHER_SUBPROJECTS) {
+                    break;
+                }
+                String name = child.getFileName().toString();
+                if (IGNORED_ENTRIES.contains(name) || name.startsWith(".")) {
+                    continue;
+                }
+                if (!hasRootPython && (Files.isRegularFile(child.resolve("pyproject.toml"))
+                    || Files.isRegularFile(child.resolve("requirements.txt")))) {
+                    found.put(name, "Python");
+                } else if (!hasRootRust && Files.isRegularFile(child.resolve(CargoProjectHint.MANIFEST))) {
+                    found.put(name, "Rust");
+                } else if (!hasRootGo && Files.isRegularFile(child.resolve("go.mod"))) {
+                    found.put(name, "Go");
+                } else if (!hasRootMaven && Files.isRegularFile(child.resolve("pom.xml"))) {
+                    found.put(name, "Maven");
+                } else if (!hasRootGradle && (Files.isRegularFile(child.resolve("build.gradle"))
+                    || Files.isRegularFile(child.resolve("build.gradle.kts")))) {
+                    found.put(name, "Gradle");
+                }
+            }
+        } catch (IOException ignored) {
+            return "";
+        }
+        if (found.isEmpty()) {
+            return "";
+        }
+        String listed =
+            found.entrySet().stream().map(e -> e.getKey() + "(" + e.getValue() + ")").collect(Collectors.joining("、"));
+        return "；其他语言子项目：" + listed;
+    }
+
+    private static List<String> readPnpmWorkspacePatterns(Path root) {
+        Path yaml = root.resolve("pnpm-workspace.yaml");
+        if (!Files.isRegularFile(yaml, LinkOption.NOFOLLOW_LINKS)) {
+            return List.of();
+        }
+        List<String> patterns = new ArrayList<>();
+        try {
+            byte[] all = Files.readAllBytes(yaml);
+            String text = new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
+            boolean inPackages = false;
+            for (String rawLine : text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
+                String stripped = rawLine.strip();
+                if (stripped.isEmpty() || stripped.startsWith("#")) {
+                    continue;
+                }
+                int indent = leadingSpaces(rawLine);
+                if (indent == 0) {
+                    inPackages = stripped.equals("packages:") || stripped.startsWith("packages:");
+                    continue;
+                }
+                if (!inPackages || !stripped.startsWith("-")) {
+                    continue;
+                }
+                String item = stripYamlValue(stripped.substring(1));
+                if (!item.isEmpty() && !item.startsWith("!")) {
+                    patterns.add(item);
+                }
+            }
+        } catch (IOException ignored) {
+            return List.of();
+        }
+        return patterns;
+    }
+
+    private static List<String> readPackageJsonWorkspaces(Path root) {
+        Path manifest = root.resolve("package.json");
+        if (!Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) {
+            return List.of();
+        }
+        try {
+            byte[] all = Files.readAllBytes(manifest);
+            String raw = new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
+            JsonNode workspaces = JSON.readTree(raw).path("workspaces");
+            JsonNode array =
+                workspaces.isArray() ? workspaces : (workspaces.isObject() ? workspaces.path("packages") : null);
+            if (array == null || !array.isArray()) {
+                return List.of();
+            }
+            List<String> patterns = new ArrayList<>();
+            for (JsonNode item : array) {
+                String val = item.asString("").strip();
+                if (!val.isEmpty() && !val.startsWith("!")) {
+                    patterns.add(val);
+                }
+            }
+            return patterns;
+        } catch (IOException | RuntimeException ignored) {
+            return List.of();
+        }
+    }
+
+    private static void collectMatchingNodePackages(Path root, String rawPattern, Set<String> out) {
+        String pattern = rawPattern.replace('\\', '/').strip();
+        while (pattern.startsWith("./")) {
+            pattern = pattern.substring(2);
+        }
+        while (pattern.endsWith("/")) {
+            pattern = pattern.substring(0, pattern.length() - 1);
+        }
+        if (pattern.isEmpty() || pattern.contains("..")) {
+            return;
+        }
+        if (!pattern.contains("*")) {
+            addIfNodePackage(root, root.resolve(pattern), out);
+            return;
+        }
+        if (pattern.endsWith("/**")) {
+            String base = pattern.substring(0, pattern.length() - 3);
+            Path baseDir = base.isEmpty() ? root : root.resolve(base);
+            scanNodePackagesDepthTwo(root, baseDir, out);
+            return;
+        }
+        if (pattern.endsWith("/*")) {
+            String base = pattern.substring(0, pattern.length() - 2);
+            Path baseDir = base.isEmpty() ? root : root.resolve(base);
+            scanDirectChildNodePackages(root, baseDir, out);
+            return;
+        }
+        int starIdx = pattern.indexOf("/*/");
+        if (starIdx >= 0) {
+            String prefix = pattern.substring(0, starIdx);
+            String suffix = pattern.substring(starIdx + 3);
+            Path baseDir = prefix.isEmpty() ? root : root.resolve(prefix);
+            if (!Files.isDirectory(baseDir) || Files.isSymbolicLink(baseDir)) {
+                return;
+            }
+            try (Stream<Path> children = Files.list(baseDir)) {
+                for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
+                    .toList()) {
+                    if (!isSkippedSubdir(child)) {
+                        addIfNodePackage(root, child.resolve(suffix), out);
+                    }
+                }
+            } catch (IOException ignored) {
+                // 忽略不可读目录
+            }
+        }
+    }
+
+    private static void scanBoundedNodeSubdirs(Path root, Set<String> out) {
+        try (Stream<Path> children = Files.list(root)) {
+            for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
+                .toList()) {
+                if (isSkippedSubdir(child)) {
+                    continue;
+                }
+                addIfNodePackage(root, child, out);
+                if (MONOREPO_CONTAINER_DIRS.contains(child.getFileName().toString().toLowerCase(Locale.ROOT))) {
+                    scanDirectChildNodePackages(root, child, out);
+                }
+            }
+        } catch (IOException ignored) {
+            // 忽略不可读目录
+        }
+    }
+
+    private static void scanNodePackagesDepthTwo(Path root, Path baseDir, Set<String> out) {
+        if (!Files.isDirectory(baseDir) || Files.isSymbolicLink(baseDir)) {
+            return;
+        }
+        try (Stream<Path> level1 = Files.list(baseDir)) {
+            for (Path child : level1.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
+                .toList()) {
+                if (isSkippedSubdir(child)) {
+                    continue;
+                }
+                addIfNodePackage(root, child, out);
+                scanDirectChildNodePackages(root, child, out);
+            }
+        } catch (IOException ignored) {
+            // 忽略不可读目录
+        }
+    }
+
+    private static void scanDirectChildNodePackages(Path root, Path baseDir, Set<String> out) {
+        if (!Files.isDirectory(baseDir) || Files.isSymbolicLink(baseDir)) {
+            return;
+        }
+        try (Stream<Path> children = Files.list(baseDir)) {
+            for (Path child : children.filter(Files::isDirectory).filter(p -> !Files.isSymbolicLink(p)).sorted()
+                .toList()) {
+                if (!isSkippedSubdir(child)) {
+                    addIfNodePackage(root, child, out);
+                }
+            }
+        } catch (IOException ignored) {
+            // 忽略不可读目录
+        }
+    }
+
+    private static void addIfNodePackage(Path root, Path candidate, Set<String> out) {
+        Path normalized = candidate.toAbsolutePath().normalize();
+        if (normalized.equals(root) || !normalized.startsWith(root) || Files.isSymbolicLink(normalized)) {
+            return;
+        }
+        if (Files.isRegularFile(normalized.resolve("package.json"), LinkOption.NOFOLLOW_LINKS)) {
+            out.add(root.relativize(normalized).toString().replace('\\', '/'));
+        }
+    }
+
+    private static boolean isSkippedSubdir(Path dir) {
+        String name = dir.getFileName() == null ? "" : dir.getFileName().toString();
+        return name.isEmpty() || name.startsWith(".") || IGNORED_ENTRIES.contains(name);
+    }
+
+    private static int leadingSpaces(String line) {
+        int i = 0;
+        while (i < line.length() && (line.charAt(i) == ' ' || line.charAt(i) == '\t')) {
+            i++;
+        }
+        return i;
+    }
+
+    private static String stripYamlValue(String raw) {
+        String s = raw.strip();
+        if (s.isEmpty()) {
+            return "";
+        }
+        char first = s.charAt(0);
+        if (first == '\'' || first == '"') {
+            int end = s.indexOf(first, 1);
+            return end > 0 ? s.substring(1, end).strip() : s.substring(1).strip();
+        }
+        int comment = s.indexOf(" #");
+        return (comment >= 0 ? s.substring(0, comment) : s).strip();
     }
 
     static List<String> extractKeyPackageScripts(Path packageJson) {
-        if (packageJson == null || !Files.isRegularFile(packageJson)) {
+        return extractKeyPackageScripts(packageJson, MAX_PACKAGE_SCRIPTS);
+    }
+
+    static List<String> extractKeyPackageScripts(Path packageJson, int maxCount) {
+        if (packageJson == null || !Files.isRegularFile(packageJson) || maxCount <= 0) {
             return List.of();
         }
         try {
@@ -487,7 +774,7 @@ final class RepositoryContext {
             for (String name : scripts.propertyNames()) {
                 if (isKeyNodeScript(name)) {
                     matched.add(name);
-                    if (matched.size() >= MAX_PACKAGE_SCRIPTS) {
+                    if (matched.size() >= maxCount) {
                         break;
                     }
                 }
@@ -513,8 +800,7 @@ final class RepositoryContext {
         return false;
     }
 
-    private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists,
-        String toolchainSuffix) {
+    private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists) {
         boolean hasUvLock = Files.isRegularFile(root.resolve("uv.lock"));
         boolean uvInstalled = hasUvLock && commandExists.test("uv");
         boolean poetryInstalled = Files.isRegularFile(root.resolve("poetry.lock")) && commandExists.test("poetry");
@@ -550,7 +836,7 @@ final class RepositoryContext {
             notes.add("已检测到虚拟环境：" + String.join("、", venvBins));
         }
         String noteText = notes.isEmpty() ? "" : "（" + String.join("；", notes) + "）";
-        return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText + toolchainSuffix;
+        return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText;
     }
 
     private static boolean isCommandInstalled(String command) {

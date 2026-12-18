@@ -225,15 +225,20 @@ public final class ProjectTestDetector {
     }
 
     private static DetectedTestSuite buildScopedMavenSuite(Path root, Set<String> mavenModules, boolean windows) {
-        String baseCmd = mavenCommand(root, windows);
         String moduleList = String.join(",", mavenModules);
         boolean hasSkipFrontend = fileContains(root.resolve("pom.xml"), "<skipFrontend>")
             || mavenModules.stream().anyMatch(m -> fileContains(root.resolve(m).resolve("pom.xml"), "<skipFrontend>"));
         boolean skipFrontend = hasSkipFrontend && mavenModules.stream()
             .noneMatch(m -> Files.isRegularFile(root.resolve(m).resolve("frontend/package.json")));
-        String cmd = baseCmd + " -pl " + moduleList + " -am" + (skipFrontend ? " -DskipFrontend=true" : "");
         boolean hasTests = mavenModules.stream()
             .anyMatch(mod -> hasMatchingFiles(root.resolve(mod), ProjectTestDetector::isJvmTestFile));
+        String suffix = skipFrontend ? " -DskipFrontend=true" : "";
+        // 避免直接跑 `-pl <mod> -am test` 触发全上游模块单测：先跳过测试安装上游依赖，再仅执行目标模块单测；
+        // 若受影响模块尚无单元测试，则只编译校验（test-compile）。
+        String cmd = hasTests
+            ? mavenGoalCommand(root, "-pl " + moduleList + " -am -DskipTests install" + suffix, windows) + " && "
+                + mavenGoalCommand(root, "-pl " + moduleList + " test" + suffix, windows)
+            : mavenGoalCommand(root, "-pl " + moduleList + " -am test-compile" + suffix, windows);
         return new DetectedTestSuite("maven", cmd, hasTests,
             hasTests ? "检测到受影响 Maven 模块（" + moduleList + "）与单元测试" : "检测到 Maven 模块（" + moduleList + "），但尚无单元测试文件", root);
     }
@@ -354,9 +359,30 @@ public final class ProjectTestDetector {
     }
 
     private static DetectedTestSuite detectRust(Path root) {
-        boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isRustTestFile) || hasInlineRustTests(root);
-        return new DetectedTestSuite("rust", "cargo test", hasTests,
+        boolean workspace = hasCargoWorkspaceSection(root.resolve("Cargo.toml"));
+        boolean hasTests =
+            hasMatchingFiles(root, ProjectTestDetector::isRustTestFile) || hasInlineRustTests(root, workspace);
+        String cmd = workspace ? "cargo test --workspace" : "cargo test";
+        return new DetectedTestSuite("rust", cmd, hasTests,
             hasTests ? "检测到 Cargo 工程与 Rust 测试用例" : "检测到 Cargo.toml，但尚无 tests/ 或 #[test] 测试用例", root);
+    }
+
+    private static boolean hasCargoWorkspaceSection(Path cargoToml) {
+        if (!Files.isRegularFile(cargoToml)) {
+            return false;
+        }
+        try {
+            for (String line : Files.readString(cargoToml, StandardCharsets.UTF_8).lines().toList()) {
+                String stripped = line.strip();
+                if (stripped.equals("[workspace]") || stripped.startsWith("[workspace.")
+                    || stripped.startsWith("[workspace ")) {
+                    return true;
+                }
+            }
+        } catch (IOException e) {
+            LOG.debug("读取 Cargo.toml 失败 ({}): {}", cargoToml, e.getMessage());
+        }
+        return false;
     }
 
     private static DetectedTestSuite detectPython(Path root, boolean windows) {
@@ -371,9 +397,18 @@ public final class ProjectTestDetector {
     }
 
     private static String resolvePythonTestCommand(Path root, boolean windows, boolean pytestHint, boolean hasTests) {
-        Path venvPytest = windows ? root.resolve(".venv/Scripts/pytest.exe") : root.resolve(".venv/bin/pytest");
-        if (Files.isRegularFile(venvPytest)) {
-            return (windows ? ".venv\\Scripts\\pytest.exe" : ".venv/bin/pytest") + " -q";
+        for (String venvName : List.of(".venv", "venv")) {
+            Path venvPytest = windows ? root.resolve(venvName).resolve("Scripts").resolve("pytest.exe")
+                : root.resolve(venvName).resolve("bin").resolve("pytest");
+            if (Files.isRegularFile(venvPytest)) {
+                return (windows ? venvName + "\\Scripts\\pytest.exe" : venvName + "/bin/pytest") + " -q";
+            }
+        }
+        if (Files.isRegularFile(root.resolve("uv.lock"))) {
+            return "uv run pytest -q";
+        }
+        if (Files.isRegularFile(root.resolve("poetry.lock"))) {
+            return "poetry run pytest -q";
         }
         if (!pytestHint && hasTests && !Files.isRegularFile(root.resolve("pyproject.toml"))) {
             return (windows ? "python" : "python3") + " -m unittest discover";
@@ -525,18 +560,23 @@ public final class ProjectTestDetector {
         return name.endsWith("Tests.cs") || name.endsWith("Test.cs") || name.endsWith("Spec.cs");
     }
 
-    private static boolean hasInlineRustTests(Path root) {
+    private static boolean hasInlineRustTests(Path root, boolean workspace) {
         Path srcDir = root.resolve("src");
-        if (!Files.isDirectory(srcDir)) {
+        if (Files.isDirectory(srcDir)) {
+            try (Stream<Path> walk = Files.walk(srcDir, 4)) {
+                if (walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".rs"))
+                    .anyMatch(p -> fileContains(p, "#[test]") || fileContains(p, "#[cfg(test)]"))) {
+                    return true;
+                }
+            } catch (IOException e) {
+                LOG.debug("扫描 Rust 内联测试失败 ({}): {}", srcDir, e.getMessage());
+            }
+        }
+        if (!workspace) {
             return false;
         }
-        try (Stream<Path> walk = Files.walk(srcDir, 4)) {
-            return walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".rs"))
-                .anyMatch(p -> fileContains(p, "#[test]") || fileContains(p, "#[cfg(test)]"));
-        } catch (IOException e) {
-            LOG.debug("扫描 Rust 内联测试失败 ({}): {}", srcDir, e.getMessage());
-            return false;
-        }
+        return hasMatchingFiles(root, path -> path.toString().endsWith(".rs")
+            && (fileContains(path, "#[test]") || fileContains(path, "#[cfg(test)]")));
     }
 
     static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {

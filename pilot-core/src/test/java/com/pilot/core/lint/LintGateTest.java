@@ -83,9 +83,10 @@ class LintGateTest {
         Files.writeString(root.resolve("config/quality/rules.json"), "{}\n");
         assertEquals("node scripts/quality-gate.mjs {files}", ProjectLint.discover(root).command());
 
-        // 根 package.json 的 lint 脚本比所有清单标记都早：脚本正文在发现时就被展开并固定下来。
+        // 根 package.json 的 lint 脚本比所有清单标记都早：脚本正文在发现时就被展开并固定下来；
+        // 非内置白名单的自定义脚本不盲目追加 {files}，防止破坏不支持路径参数的命令。
         Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"custom-linter run\"}}");
-        assertEquals("custom-linter run {files}", ProjectLint.discover(root).command());
+        assertEquals("custom-linter run", ProjectLint.discover(root).command());
 
         // 只剩标记时，deno.json 是兜底项，不会被 eslint 之外的语言抢走。
         Files.delete(root.resolve("package.json"));
@@ -185,7 +186,7 @@ class LintGateTest {
         assertEquals("", gate.feedbackAfterEdit(root, List.of("src/app.js")));
         assertEquals(0, calls.get());
 
-        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");
+        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js {files}\"}}");
         LintGate scoped = new LintGate(true, runner);
         String first = scoped.feedbackAfterEdit(root, List.of("src/app.js"));
         assertTrue(first.contains("lint 修正指令"), first);
@@ -580,9 +581,79 @@ class LintGateTest {
         assertFalse(SuppressionScan.added("src/lib.rs", "", "#[allow(dead_code)]\n").isEmpty());
     }
 
+    @Test
+    void onlyAppendsFilesPlaceholderToSafeReadOnlyFileScopedLintersAndBlocksMutatingAutoRun() throws Exception {
+        // 1. 绝不可追加 {files} 的命令：workspace/monorepo 运行器、整仓编译器/类型检查器、复合脚本、委托脚本与写入型格式化器
+        List<String> mustNotAppendFiles = List.of("pnpm -r lint", "pnpm --filter crm_web lint",
+            "npm -w apps/web run lint", "npm --workspaces run lint", "yarn workspaces run lint", "turbo run lint",
+            "nx affected -t lint", "lerna run lint", "rush lint", "tsc --noEmit", "vue-tsc --noEmit", "svelte-check",
+            "astro check", "mypy .", "pyright", "cargo clippy -- -D warnings", "go vet ./...",
+            "golangci-lint run ./...", "mvn checkstyle:check", "gradle check", "next lint", "npm run lint:ts",
+            "pnpm run check", "yarn run lint", "bun run lint", "npm-run-all lint typecheck", "run-s lint typecheck",
+            "run-p lint test", "concurrently \"eslint .\" \"tsc --noEmit\"", "biome check --write .",
+            "biome check --apply .", "prettier --write .", "eslint --fix .", "ruff check --fix .", "ruff format .");
+        for (String script : mustNotAppendFiles) {
+            Files.writeString(root.resolve("package.json"),
+                "{\"scripts\":{\"lint\":\"" + script.replace("\"", "\\\"") + "\"}}");
+            ProjectLint lint = ProjectLint.discover(root);
+            assertEquals(script, lint.command(), "不得向该脚本追加 {files}: " + script);
+            assertFalse(lint.command().contains("{files}"), script);
+        }
+
+        // 2. 安全单包只读文件级 linter 才追加 {files}
+        List<String> safeFileLinters = List.of("eslint .", "eslint src", "biome check .", "biome lint src",
+            "biome ci .", "oxlint", "stylelint \"src/**/*.css\"", "ruff check", "prettier --check .", "deno lint");
+        for (String script : safeFileLinters) {
+            Files.writeString(root.resolve("package.json"),
+                "{\"scripts\":{\"lint\":\"" + script.replace("\"", "\\\"") + "\"}}");
+            ProjectLint lint = ProjectLint.discover(root);
+            assertEquals(script + " {files}", lint.command(), "安全单包只读 linter 应追加 {files}: " + script);
+            assertFalse(lint.isMutating(), script);
+        }
+
+        // 3. Go golangci-lint 标记必须走包级 ./...，绝不能传单个 .go 文件破坏同包符号解析
+        Files.delete(root.resolve("package.json"));
+        Files.writeString(root.resolve(".golangci.yml"), "run:\n  timeout: 2m\n");
+        ProjectLint goLint = ProjectLint.discover(root);
+        assertEquals("golangci-lint run ./...", goLint.command());
+        assertFalse(goLint.command().contains("{files}"));
+        Files.delete(root.resolve(".golangci.yml"));
+
+        // 4. 含 --write / --fix / --apply 的改写命令绝不在 feedbackAfterEdit 或 assess 中静默修改源码
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/app.ts"), "export const ok = 1;\n");
+        for (String mutating : List.of("biome check --write .", "prettier --write .", "eslint --fix .",
+            "biome check --apply .")) {
+            Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"" + mutating + "\"}}");
+            assertTrue(ProjectLint.discover(root).isMutating(), mutating);
+            AtomicInteger calls = new AtomicInteger();
+            LintGate gate = new LintGate(true, (ws, cmd, timeout) -> {
+                calls.incrementAndGet();
+                return new LintRunner.LintResult(0, "", false, true);
+            }).withShallowChecks(false);
+            assertEquals("", gate.feedbackAfterEdit(root, List.of("src/app.ts")), mutating);
+            assertEquals(LintGate.LintAssessment.Kind.UNCONFIGURED, gate.assess(root, List.of("src/app.ts")).kind(),
+                mutating);
+            assertEquals(0, calls.get(), "写入型格式化器不得自动执行: " + mutating);
+        }
+
+        // 即使 .pilot/settings.json 显式写了带 {files} 的 --write 命令，feedbackAfterEdit 也拒绝静默改写
+        Files.deleteIfExists(root.resolve("package.json"));
+        Files.createDirectories(root.resolve(".pilot"));
+        Files.writeString(root.resolve(".pilot/settings.json"),
+            "{\"quality\":{\"command\":\"biome check --write {files}\"}}");
+        AtomicInteger explicitCalls = new AtomicInteger();
+        LintGate explicitGate = new LintGate(true, (ws, cmd, timeout) -> {
+            explicitCalls.incrementAndGet();
+            return new LintRunner.LintResult(0, "", false, true);
+        }).withShallowChecks(false);
+        assertEquals("", explicitGate.feedbackAfterEdit(root, List.of("src/app.ts")));
+        assertEquals(0, explicitCalls.get());
+    }
+
     private void writeSample() throws Exception {
         Files.createDirectories(root.resolve("src"));
-        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");
+        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js {files}\"}}");
         Files.writeString(root.resolve("lint.js"), """
             const fs = require('fs');
             let failed = false;

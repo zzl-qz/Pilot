@@ -265,6 +265,97 @@ class LocalCodeCheckerTest {
         assertEquals(3, syntaxErrors.getFirst().line());
     }
 
+    @Test
+    void supportsMonorepoHoistedTscSolutionReferencesWithoutFilesKeyAndSkipsDoomedInlineTs() throws Exception {
+        // 1. monorepo 根目录提升安装的 node_modules/.bin/tsc 应能被子包 apps/crm_web 复用
+        Path rootBin = Files.createDirectories(workspace.resolve("node_modules/.bin"));
+        Files.writeString(rootBin.resolve(tscShim()), "#!/bin/sh\n");
+        Path crmWeb = Files.createDirectories(workspace.resolve("apps/crm_web/src"));
+        // 含 "references" 但没有显式 "files": [] 的 tsconfig.json（且带 JSONC 注释与尾逗号）也必须走 -b --noEmit
+        Files.writeString(workspace.resolve("apps/crm_web/tsconfig.json"), """
+            {
+              // solution config without explicit empty files array
+              "references": [{ "path": "./tsconfig.app.json" },],
+            }
+            """);
+        Path appFile = crmWeb.resolve("App.tsx");
+        Files.writeString(appFile, "export const x: number = 1;\n");
+
+        LocalCodeChecker checker = new LocalCodeChecker(workspace, name -> false, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan fullPlan = checker.resolvePlanForTest("apps/crm_web/src/App.tsx");
+        assertNotNull(fullPlan);
+        assertEquals(workspace.resolve("apps/crm_web").toAbsolutePath().normalize(), fullPlan.workingDir());
+        assertTrue(fullPlan.command().getFirst().replace('\\', '/').endsWith("node_modules/.bin/" + tscShim()),
+            fullPlan.command().toString());
+        assertEquals(List.of("-b", "--noEmit", "--pretty", "false"),
+            fullPlan.command().subList(fullPlan.command().size() - 4, fullPlan.command().size()));
+        // 内联 3s 快速路径跳过含 references 的 solution tsconfig，避免每次编辑白烧 3.07s 静默超时
+        assertEquals(null, checker.resolvePlanForFile(appFile));
+
+        // 2. 大型 TS 子包（>60 个 TS 源码文件）：内联 3s 路径直接跳过，但显式 code_diagnostics 仍完整执行
+        Path bigPkg = Files.createDirectories(workspace.resolve("apps/large_web/src"));
+        Files.writeString(workspace.resolve("apps/large_web/tsconfig.json"), "{\"compilerOptions\":{\"strict\":true}}");
+        for (int i = 0; i < 65; i++) {
+            Files.writeString(bigPkg.resolve("File" + i + ".tsx"), "export const v" + i + " = " + i + ";\n");
+        }
+        assertEquals(null, checker.resolvePlanForFile(bigPkg.resolve("File0.tsx")));
+        LocalCodeChecker.CheckPlan bigFullPlan = checker.resolvePlanForTest("apps/large_web/src/File0.tsx");
+        assertNotNull(bigFullPlan);
+        assertEquals(workspace.resolve("apps/large_web").toAbsolutePath().normalize(), bigFullPlan.workingDir());
+
+        // 3. 小型 TS 子包：正常走内联；一旦真实超时熔断则跳过同项目后续内联，但显式 code_diagnostics 仍可用
+        Path smallPkg = Files.createDirectories(workspace.resolve("apps/small_web/src"));
+        Files.writeString(workspace.resolve("apps/small_web/tsconfig.json"), "{}");
+        Path smallA = Files.writeString(smallPkg.resolve("a.ts"), "export const a = 1;\n");
+        Path smallB = Files.writeString(smallPkg.resolve("b.ts"), "export const b = 2;\n");
+        assertNotNull(checker.resolvePlanForFile(smallA));
+        checker.markInlineTypeScriptTimedOutForTest(workspace.resolve("apps/small_web"));
+        assertEquals(null, checker.resolvePlanForFile(smallB));
+        assertNotNull(checker.resolvePlanForTest("apps/small_web/src/b.ts"));
+    }
+
+    @Test
+    void prefersLocalDotVenvAndVenvPythonCheckersCrossPlatformBeforeGlobalPath() throws Exception {
+        // .venv 优先于全局 PATH
+        Path dotVenvProj = Files.createDirectories(workspace.resolve("py-dotvenv"));
+        Files.writeString(dotVenvProj.resolve("pyproject.toml"), "[project]\nname='a'\n");
+        Path appA = Files.writeString(dotVenvProj.resolve("app.py"), "x = 1\n");
+        Path posixBin = Files.createDirectories(dotVenvProj.resolve(".venv/bin"));
+        Path posixPyright = Files.writeString(posixBin.resolve("pyright"), "#!/bin/sh\n");
+        Path winBin = Files.createDirectories(dotVenvProj.resolve(".venv/Scripts"));
+        Path winPyright = Files.writeString(winBin.resolve("pyright.exe"), "exe");
+
+        LocalCodeChecker checkerA = new LocalCodeChecker(dotVenvProj, name -> true, (dir, cmd) -> "");
+        assertEquals(posixPyright.toAbsolutePath().normalize(),
+            checkerA.findLocalPythonBinary(dotVenvProj, "pyright", false).toAbsolutePath().normalize());
+        assertEquals(winPyright.toAbsolutePath().normalize(),
+            checkerA.findLocalPythonBinary(dotVenvProj, "pyright", true).toAbsolutePath().normalize());
+        LocalCodeChecker.CheckPlan planA = checkerA.resolvePlanForTest("app.py");
+        assertNotNull(planA);
+        assertEquals("pyright", planA.label());
+        assertTrue(planA.command().getFirst().replace('\\', '/').contains(".venv/"), planA.command().toString());
+        assertTrue(Files.isRegularFile(appA));
+
+        // venv/ 内的 ruff 也优先于全局 pyright/ruff
+        Path venvProj = Files.createDirectories(workspace.resolve("py-venv"));
+        Files.writeString(venvProj.resolve("pyproject.toml"), "[project]\nname='b'\n");
+        Files.writeString(venvProj.resolve("main.py"), "y = 2\n");
+        Path venvPosixBin = Files.createDirectories(venvProj.resolve("venv/bin"));
+        Path venvPosixRuff = Files.writeString(venvPosixBin.resolve("ruff"), "#!/bin/sh\n");
+        Path venvWinBin = Files.createDirectories(venvProj.resolve("venv/Scripts"));
+        Path venvWinRuff = Files.writeString(venvWinBin.resolve("ruff.exe"), "exe");
+
+        LocalCodeChecker checkerB = new LocalCodeChecker(venvProj, name -> true, (dir, cmd) -> "");
+        assertEquals(venvPosixRuff.toAbsolutePath().normalize(),
+            checkerB.findLocalPythonBinary(venvProj, "ruff", false).toAbsolutePath().normalize());
+        assertEquals(venvWinRuff.toAbsolutePath().normalize(),
+            checkerB.findLocalPythonBinary(venvProj, "ruff", true).toAbsolutePath().normalize());
+        LocalCodeChecker.CheckPlan planB = checkerB.resolvePlanForTest("main.py");
+        assertNotNull(planB);
+        assertEquals("ruff", planB.label());
+        assertTrue(planB.command().getFirst().replace('\\', '/').contains("venv/"), planB.command().toString());
+    }
+
     /** npm 在 Windows 上装的是 {@code tsc.cmd}；只写无后缀 sh 脚本时调度器认不到。 */
     private static String tscShim() {
         return HostOs.isWindows() ? "tsc.cmd" : "tsc";

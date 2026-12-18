@@ -320,13 +320,13 @@ class PromptLibraryTest {
         String rendered = prompts.system(VARS, leanCore);
 
         assertTrue(rendered.contains("manage_service(action=\"detect\")"), rendered);
-        assertTrue(rendered.contains("mvn -B -ntp -DskipTests install -pl <target-modules> -am"), rendered);
         assertTrue(rendered.contains("edit_file(edits=[...])"), rendered);
         assertTrue(rendered.contains("无需再启用补丁工具"), rendered);
-        assertTrue(rendered.contains("mvn -pl <module> test -Dtest=<TargetTestClass>"), rendered);
         assertTrue(rendered.contains("docker compose") && rendered.contains("本地源码构建"), rendered);
         assertTrue(rendered.contains("ask_user") && rendered.contains("(Recommended)"), rendered);
-        assertTrue(rendered.contains("browser_agent") && rendered.contains("ego-browser"), rendered);
+        assertFalse(rendered.contains("browser_agent"), "未注册 browser_agent 时不应注入浏览器子代理指引：" + rendered);
+        assertFalse(rendered.contains("ego-browser"), "系统提示词不得硬编码外部浏览器 CLI：" + rendered);
+        assertFalse(rendered.contains("mvn -pl"), "全局系统提示词不得硬编码 Maven 命令：" + rendered);
         assertFalse(rendered.contains("apply_patch"), "未启用 apply_patch 时不应注入补丁工具死规则");
         assertFalse(rendered.contains("request_plan_approval"), "默认直行模式不应注入计划审批死规则");
         assertFalse(rendered.contains("spawn_agent"), "未启用 spawn_agent 时不应注入子代理死规则");
@@ -342,6 +342,46 @@ class PromptLibraryTest {
         assertFalse(readOnly.contains("## 服务启动与进程安全"), readOnly);
         assertFalse(readOnly.contains("edit_file"), readOnly);
         assertFalse(readOnly.contains("manage_service"), readOnly);
+    }
+
+    @Test
+    void detoxedPromptsHaveNoRepoLeakageOrContradictionsAndKeepHealthyAutonomy() {
+        PromptLibrary prompts = PromptLibrary.classpathOnly();
+        String fullSystem = prompts.system(VARS);
+        String verify = prompts.get("completion/verify");
+        String updatePlan = prompts.get("tools/update_plan");
+        String readFile = prompts.get("tools/read_file");
+        String searchText = prompts.get("tools/search_text");
+        String editFile = prompts.get("tools/edit_file");
+        String commandStatus = prompts.get("tools/command_status");
+        String browserAgent = prompts.get("tools/browser_agent");
+
+        String combined = String.join("\n", fullSystem, verify, updatePlan, readFile, searchText, editFile,
+            commandStatus, browserAgent);
+        for (String forbidden : List.of("pilot-web", "sender_id", "receiver_id", "ego-browser", "MyBatis", "未经确认不静默推进",
+            "code_symbol", "read_symbol", "command_tasks", "mvnw")) {
+            assertFalse(combined.contains(forbidden), "提示词中残留泄漏或失效引用: " + forbidden);
+        }
+
+        // base.md 具备完成韧性与禁止整仓 --write 格式化底线
+        String base = prompts.get("system/base");
+        assertTrue(base.contains("半途而废") && base.contains("biome --write"), base);
+
+        // orchestration.md 采用按可逆性决定自主边界原则
+        String orchestration = prompts.get("system/orchestration");
+        assertTrue(orchestration.contains("可逆") && orchestration.contains("不可逆"), orchestration);
+
+        // verify.md 与 VerificationCheck 对齐：允许 && 串联，仍禁止管道 / || / ; 掩盖失败
+        assertTrue(verify.contains("&&") && verify.contains("cd pkg && npm test"), verify);
+        assertFalse(verify.contains("或 `&&`、`||`、`;` 的串联命令也不计为正式校验证据"), verify);
+
+        // update_plan.md 明确严禁把未完成代码/测试标为 blocked
+        assertTrue(updatePlan.contains("严禁把尚未写完的代码"), updatePlan);
+
+        // browser_agent.md 保持精炼高信噪比并保留所有参数与核验要点
+        assertTrue(browserAgent.length() < 900, "browser_agent.md 应保持精炼，实际：" + browserAgent.length());
+        assertTrue(browserAgent.contains("resume_agent_id") && browserAgent.contains("<browser_host_facts>"),
+            browserAgent);
     }
 
     @Test

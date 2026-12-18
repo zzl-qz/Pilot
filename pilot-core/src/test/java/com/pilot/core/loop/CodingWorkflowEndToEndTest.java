@@ -273,7 +273,9 @@ class CodingWorkflowEndToEndTest {
         assertTrue(scopedWin.command().contains("-DskipFrontend=true"), scopedWin.command());
 
         ProjectTestDetector.DetectedTestSuite scopedUnix = ProjectTestDetector.detect(repo, mixedChanged, false);
-        assertEquals("./mvnw test -pl pilot-core -am -DskipFrontend=true", scopedUnix.command());
+        assertEquals(
+            "./mvnw -pl pilot-core -am -DskipTests install -DskipFrontend=true && ./mvnw -pl pilot-core test -DskipFrontend=true",
+            scopedUnix.command());
 
         // 子模块 pom.xml 声明 <skipFrontend>（根 pom.xml 未声明）时，纯后端变更同样应跳过前端构建
         Path subRepo = Files.createDirectories(tempDir.resolve("submodule-skip-frontend"));
@@ -287,7 +289,9 @@ class CodingWorkflowEndToEndTest {
             "class ServerTest {}", StandardCharsets.UTF_8);
         ProjectTestDetector.DetectedTestSuite subScoped =
             ProjectTestDetector.detect(subRepo, List.of("pilot-server/src/main/java/App.java"), false);
-        assertEquals("./mvnw test -pl pilot-server -am -DskipFrontend=true", subScoped.command());
+        assertEquals(
+            "./mvnw -pl pilot-server -am -DskipTests install -DskipFrontend=true && ./mvnw -pl pilot-server test -DskipFrontend=true",
+            subScoped.command());
     }
 
     @Test

@@ -202,4 +202,67 @@ class ProjectTestDetectorTest {
         var docOnly = ProjectTestDetector.detectAll(workspace, List.of("README.md"), false);
         assertTrue(docOnly.stream().noneMatch(s -> "maven".equals(s.ecosystem())), docOnly.toString());
     }
+
+    @Test
+    void detectsPythonVenvUvPoetryRustWorkspaceAndScopedMavenWithoutUpstreamTests() throws IOException {
+        // 1. Python venv/（POSIX + Windows）
+        Path pyVenv = Files.createDirectories(workspace.resolve("py-venv"));
+        Files.writeString(pyVenv.resolve("pyproject.toml"), "[project]\nname='demo'\n");
+        Files.writeString(pyVenv.resolve("test_app.py"), "def test_ok(): assert True\n");
+        Files.createDirectories(pyVenv.resolve("venv/bin"));
+        Files.writeString(pyVenv.resolve("venv/bin/pytest"), "#!/bin/sh\n");
+        Files.createDirectories(pyVenv.resolve("venv/Scripts"));
+        Files.writeString(pyVenv.resolve("venv/Scripts/pytest.exe"), "exe");
+        assertEquals("venv/bin/pytest -q", ProjectTestDetector.detect(pyVenv, false).command());
+        assertEquals("venv\\Scripts\\pytest.exe -q", ProjectTestDetector.detect(pyVenv, true).command());
+
+        // 2. Python uv.lock & poetry.lock
+        Path pyUv = Files.createDirectories(workspace.resolve("py-uv"));
+        Files.writeString(pyUv.resolve("pyproject.toml"), "[project]\nname='uv-demo'\n");
+        Files.writeString(pyUv.resolve("uv.lock"), "version = 1\n");
+        Files.writeString(pyUv.resolve("test_uv.py"), "def test_uv(): assert True\n");
+        assertEquals("uv run pytest -q", ProjectTestDetector.detect(pyUv, false).command());
+
+        Path pyPoetry = Files.createDirectories(workspace.resolve("py-poetry"));
+        Files.writeString(pyPoetry.resolve("pyproject.toml"), "[tool.poetry]\nname='poetry-demo'\n");
+        Files.writeString(pyPoetry.resolve("poetry.lock"), "metadata = {}\n");
+        Files.writeString(pyPoetry.resolve("test_poetry.py"), "def test_poetry(): assert True\n");
+        assertEquals("poetry run pytest -q", ProjectTestDetector.detect(pyPoetry, false).command());
+
+        // 3. Rust 单 crate vs Cargo [workspace]
+        Path rustSingle = Files.createDirectories(workspace.resolve("rust-single"));
+        Files.writeString(rustSingle.resolve("Cargo.toml"), "[package]\nname = \"solo\"\n");
+        Files.createDirectories(rustSingle.resolve("src"));
+        Files.writeString(rustSingle.resolve("src/lib.rs"), "#[test]\nfn ok() {}\n");
+        assertEquals("cargo test", ProjectTestDetector.detect(rustSingle, false).command());
+        assertTrue(ProjectTestDetector.detect(rustSingle, false).hasExistingTests());
+
+        Path rustWs = Files.createDirectories(workspace.resolve("rust-ws"));
+        Files.writeString(rustWs.resolve("Cargo.toml"), "[workspace]\nmembers = [\"crates/core\"]\n");
+        Path memberSrc = Files.createDirectories(rustWs.resolve("crates/core/src"));
+        Files.writeString(rustWs.resolve("crates/core/Cargo.toml"), "[package]\nname = \"core\"\n");
+        Files.writeString(memberSrc.resolve("lib.rs"), "#[cfg(test)]\nmod tests {}\n");
+        var rustSuite = ProjectTestDetector.detect(rustWs, false);
+        assertEquals("cargo test --workspace", rustSuite.command());
+        assertTrue(rustSuite.hasExistingTests(), "workspace 成员 crate 内的 #[cfg(test)] 必须被识别");
+
+        // 4. 多模块 Maven：避免直接跑 `-am test` 触发全上游单测
+        Path mvnWs = Files.createDirectories(workspace.resolve("mvn-ws"));
+        Files.writeString(mvnWs.resolve("pom.xml"),
+            "<project><modules><module>api</module><module>empty</module></modules></project>\n");
+        Files.writeString(mvnWs.resolve("mvnw"), "#!/bin/sh\n");
+        Path apiTest = Files.createDirectories(mvnWs.resolve("api/src/test/java"));
+        Files.writeString(mvnWs.resolve("api/pom.xml"), "<project/>\n");
+        Files.writeString(apiTest.resolve("ApiTest.java"), "class ApiTest {}\n");
+        Path emptySrc = Files.createDirectories(mvnWs.resolve("empty/src/main/java"));
+        Files.writeString(mvnWs.resolve("empty/pom.xml"), "<project/>\n");
+        Files.writeString(emptySrc.resolve("Empty.java"), "class Empty {}\n");
+
+        var apiSuite = ProjectTestDetector.detect(mvnWs, List.of("api/src/main/java/Api.java"), false);
+        assertEquals("./mvnw -pl api -am -DskipTests install && ./mvnw -pl api test", apiSuite.command());
+        assertFalse(apiSuite.command().contains("-am test "), apiSuite.command());
+        var emptySuite = ProjectTestDetector.detect(mvnWs, List.of("empty/src/main/java/Empty.java"), false);
+        assertEquals("./mvnw -pl empty -am test-compile", emptySuite.command());
+        assertFalse(emptySuite.hasExistingTests());
+    }
 }
