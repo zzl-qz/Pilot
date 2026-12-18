@@ -156,4 +156,23 @@ class VerificationFailureExtractorTest {
             "mvnw -pl pilot-core test → exit 1", "[INFO] Running tests...", Instant.now().plusSeconds(30));
         assertFalse(staleMaven.formatted().contains("out of pty devices"), staleMaven.formatted());
     }
+
+    @Test
+    void classifiesMissingExecutableErrorsAsEnvironmentDependencyAcrossPlatforms() {
+        var macSeatbeltEnoent = VerificationFailureExtractor.classify("uv run pytest → exit 71",
+            "sandbox-exec: execvp() of 'uv' failed: No such file or directory");
+        assertEquals(TestFailureClassifier.Category.ENVIRONMENT_OR_DEPENDENCY, macSeatbeltEnoent.category());
+        assertTrue(macSeatbeltEnoent.guidance().contains(".venv"), macSeatbeltEnoent.guidance());
+
+        var posixExit127 = VerificationFailureExtractor.classify("pytest → exit 127", "/bin/sh: pytest: not found");
+        assertEquals(TestFailureClassifier.Category.ENVIRONMENT_OR_DEPENDENCY, posixExit127.category());
+
+        var winCmd = VerificationFailureExtractor.classify("uv run pytest → exit 1",
+            "'uv' is not recognized as an internal or external command");
+        assertEquals(TestFailureClassifier.Category.ENVIRONMENT_OR_DEPENDENCY, winCmd.category());
+
+        var winPwsh = VerificationFailureExtractor.classify("uv run pytest → exit 1",
+            "uv : The term 'uv' is not recognized as the name of a cmdlet, function, script file");
+        assertEquals(TestFailureClassifier.Category.ENVIRONMENT_OR_DEPENDENCY, winPwsh.category());
+    }
 }

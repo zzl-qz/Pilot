@@ -344,6 +344,21 @@ class RunCommandToolTest {
     }
 
     @Test
+    void withWrapperPrefersWorkspaceVenvOverGlobalPath() throws Exception {
+        boolean windows = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+        Path fakeGlobal = Files.createDirectories(workspace.resolve("fake-global-bin"));
+        String pyName = windows ? "python.exe" : "python3";
+        Files.writeString(fakeGlobal.resolve(pyName), "global");
+        Path venvBin = Files.createDirectories(workspace.resolve(windows ? ".venv/Scripts" : ".venv/bin"));
+        Path venvPython = Files.writeString(venvBin.resolve(pyName), "venv");
+
+        RunCommandTool tool = tool();
+        List<String> resolved = tool.withWrapper(List.of(windows ? "python" : "python3", "-m", "pytest"),
+            fakeGlobal.toString(), workspace);
+        assertEquals(venvPython.toRealPath(), Path.of(resolved.getFirst()).toRealPath());
+    }
+
+    @Test
     void runsBuildToolThroughWindowsShell() {
         RunCommandTool tool = tool();
 

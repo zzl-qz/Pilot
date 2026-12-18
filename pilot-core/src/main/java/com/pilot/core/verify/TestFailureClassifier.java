@@ -76,6 +76,11 @@ public final class TestFailureClassifier {
                     + "若确属外部环境限制无法释放端口，必须在最终交付中明确列出未通过用例名与冲突端口。",
                 ports);
         }
+        if (isMissingExecutableFailure(lower)) {
+            return new Classification(Category.ENVIRONMENT_OR_DEPENDENCY, "命令或可执行文件缺失（当前环境未安装或 PATH 未命中）",
+                "该失败属于命令/工具未安装或路径缺失而非业务代码回归，请先检查工作区本地工具链（如 .venv/bin、.venv\\Scripts、node_modules/.bin、mvnw/gradlew）或改用已安装命令，勿原样重试或误改业务代码。",
+                List.of());
+        }
         if (containsAny(lower, ENV_DEP_MARKERS)) {
             return new Classification(Category.ENVIRONMENT_OR_DEPENDENCY, "测试环境依赖、网络或权限受阻",
                 "该失败属于环境/依赖问题而非业务断言回归，请先检查依赖缓存、工具链或权限；勿盲目改动业务代码或伪造通过结论。", List.of());
@@ -118,6 +123,21 @@ public final class TestFailureClassifier {
             return true;
         }
         return containsAny(lower, LIVE_SERVICE_ADDRESS_MARKERS) && containsAny(lower, LIVE_SERVICE_COLLISION_MARKERS);
+    }
+
+    private static boolean isMissingExecutableFailure(String lower) {
+        if (lower.contains("command not found") || lower.contains("enoent: missing binary")
+            || lower.contains("is not recognized as an internal or external command")
+            || lower.contains("is not recognized as the name of a cmdlet")
+            || (lower.contains("execvp()") && lower.contains("no such file"))
+            || (lower.contains("spawn ") && lower.contains(" enoent"))) {
+            return true;
+        }
+        if (lower.contains("→ exit 127") || lower.contains("exit=127") || lower.contains("退出码: 127")) {
+            return true;
+        }
+        return (lower.contains("→ exit 71") || lower.contains("exit=71") || lower.contains("退出码: 71"))
+            && (lower.contains("execvp") || lower.contains("no such file"));
     }
 
     private static boolean containsAny(String haystack, List<String> needles) {

@@ -135,8 +135,9 @@ final class CommandRuntimeEnvironment {
         if (workspace == null) {
             return;
         }
-        for (Path nodeBin : ProjectToolchainResolver.detectLocalNodeBins(workspace, workdir)) {
-            prependPath(environment, pathKey, nodeBin.toString());
+        List<Path> nodeBins = ProjectToolchainResolver.detectLocalNodeBins(workspace, workdir);
+        for (int i = nodeBins.size() - 1; i >= 0; i--) {
+            prependPath(environment, pathKey, nodeBins.get(i).toString());
         }
         Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(workspace, windows);
         if (venv.isPresent()) {
@@ -197,12 +198,17 @@ final class CommandRuntimeEnvironment {
     }
 
     static Path resolveOnPath(String name, String path, boolean windows) {
+        return resolveOnPath(name, path, null, null, windows);
+    }
+
+    static Path resolveOnPath(String name, String path, Path workspace, Path workdir, boolean windows) {
         try {
             Map<String, String> environment = new HashMap<>();
             boolean hasPath = path != null && !path.isBlank();
             environment.put("PATH", hasPath ? path : "");
-            prepareEnvironment(environment, null, null, System.getProperty("java.home"), HostOs.isWindows(), false,
-                hasPath);
+            boolean hostWindows = HostOs.isWindows();
+            prepareEnvironment(environment, workspace, workdir, System.getProperty("java.home"), windows, false,
+                hasPath && windows == hostWindows);
 
             var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
             return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)

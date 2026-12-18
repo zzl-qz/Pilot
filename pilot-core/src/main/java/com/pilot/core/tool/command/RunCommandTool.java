@@ -628,7 +628,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (policyError != null) {
             return DirectArgvLaunch.error(policyError);
         }
-        List<String> actual = validatorTool.withWrapper(check.tokens());
+        List<String> actual = validatorTool.withWrapper(check.tokens(), resolvedWorkdir);
         CommandLaunch launch = validatorTool.launch(actual, resolvedWorkdir, check.env(), false, false);
         if (launch.builder() == null) {
             return DirectArgvLaunch.error(launch.label() == null ? "构造受限进程失败" : launch.label());
@@ -844,7 +844,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
         if (!chained && !redirected) {
             SegmentCheck only = checks.getFirst();
-            List<String> command = withWrapper(only.tokens());
+            List<String> command = withWrapper(only.tokens(), workdir);
             String ptyNote = "";
             if (pty) {
                 CommandPty.Wrapped wrapped = CommandPty.wrap(command);
@@ -859,7 +859,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         List<List<String>> checked = checks.stream().map(SegmentCheck::tokens).toList();
         String display = String.join(" ", segmentsDisplay(checked, operators));
         if (WINDOWS) {
-            List<List<String>> resolved = withWrapperSegments(checked);
+            List<List<String>> resolved = withWrapperSegments(checked, workdir);
             Path shell = NativeShellResolver.resolveWindowsPowerShell().orElse(null);
             if (shell == null) {
                 return Preparation.error("ERROR: Windows 上执行命令需要 PowerShell（powershell.exe 或 pwsh.exe），当前都没找到");
@@ -871,17 +871,17 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 trackChanges, readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason,
                 confirmReason, false, stdinText, ""), null);
         }
-        String scriptText = script(withWrapperSegments(checked), checks, operators, segments);
+        String scriptText = script(withWrapperSegments(checked, workdir), checks, operators, segments);
         String posixShell = NativeShellResolver.resolvePosixBash();
         return new Preparation(new Prepared(List.of(posixShell, "-c", scriptText), List.of(display), workdir,
             background, timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of(posixShell)),
             unsandboxed, unsandboxedReason, confirmReason, false, stdinText, ""), null);
     }
 
-    private List<List<String>> withWrapperSegments(List<List<String>> checked) {
+    private List<List<String>> withWrapperSegments(List<List<String>> checked, Path workdir) {
         List<List<String>> wrapped = new ArrayList<>(checked.size());
         for (List<String> tokens : checked) {
-            wrapped.add(withWrapper(tokens));
+            wrapped.add(withWrapper(tokens, workdir));
         }
         return wrapped;
     }
@@ -1750,12 +1750,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return out.toString();
     }
 
-    /** 优先使用工作区里的构建 wrapper；否则在 PATH 上解析真实可执行文件（Windows 上是 .cmd）。 */
-    private List<String> withWrapper(List<String> tokens) {
-        return withWrapper(tokens, System.getenv("PATH"));
+    /** 优先使用工作区里的构建 wrapper；否则优先在工作区工具链与 PATH 上解析真实可执行文件（Windows 上是 .cmd）。 */
+    private List<String> withWrapper(List<String> tokens, Path workdir) {
+        return withWrapper(tokens, System.getenv("PATH"), workdir);
     }
 
     List<String> withWrapper(List<String> tokens, String pathEnv) {
+        return withWrapper(tokens, pathEnv, paths.root());
+    }
+
+    List<String> withWrapper(List<String> tokens, String pathEnv, Path workdir) {
         if (isEnvironmentAssignment(tokens)) {
             return tokens;
         }
@@ -1770,10 +1774,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         // 同时系统 PATH 上已有可用的 mvn/gradle，则保留系统命令避免离线环境因 ClassNotFoundException 崩溃；
         // 若工作区根本不存在 mvnw/gradlew 文件，自动回退到系统 PATH 上的 mvn/gradle，避免无 wrapper 仓库空耗重试。
         if ("mvn".equals(head) || "mvnw".equals(head)) {
-            wrapper = resolveBuildWrapper(head, "mvn", "mvnw", pathEnv);
+            wrapper = resolveBuildWrapper(head, "mvn", "mvnw", pathEnv, workdir);
             fallbackTool = "mvn";
         } else if ("gradle".equals(head) || "gradlew".equals(head)) {
-            wrapper = resolveBuildWrapper(head, "gradle", "gradlew", pathEnv);
+            wrapper = resolveBuildWrapper(head, "gradle", "gradlew", pathEnv, workdir);
             fallbackTool = "gradle";
         }
         if (wrapper != null) {
@@ -1784,9 +1788,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             command.add(wrapper.toAbsolutePath().toString());
         } else {
-            Path resolved = CommandRuntimeEnvironment.resolveOnPath(tokens.get(0), pathEnv, WINDOWS);
+            Path resolved = CommandRuntimeEnvironment.resolveOnPath(tokens.get(0), pathEnv, paths.root(), workdir,
+                WINDOWS);
             if (resolved == null && fallbackTool != null && !fallbackTool.equals(head)) {
-                resolved = CommandRuntimeEnvironment.resolveOnPath(fallbackTool, pathEnv, WINDOWS);
+                resolved = CommandRuntimeEnvironment.resolveOnPath(fallbackTool, pathEnv, paths.root(), workdir,
+                    WINDOWS);
             }
             command.add(resolved == null ? tokens.get(0) : resolved.toAbsolutePath().toString());
         }
@@ -1794,10 +1800,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return needsShell(command.get(0)) ? withShell(command) : command;
     }
 
-    private Path resolveBuildWrapper(String head, String tool, String wrapperName, String pathEnv) {
+    private Path resolveBuildWrapper(String head, String tool, String wrapperName, String pathEnv, Path workdir) {
         Path wrapper = CommandRuntimeEnvironment.findWrapper(paths.root(), wrapperName, WINDOWS);
         if (tool.equals(head) && CommandRuntimeEnvironment.isWrapperMissingJar(paths.root(), wrapper, wrapperName)
-            && CommandRuntimeEnvironment.resolveOnPath(tool, pathEnv, WINDOWS) != null) {
+            && CommandRuntimeEnvironment.resolveOnPath(tool, pathEnv, paths.root(), workdir, WINDOWS) != null) {
             return null;
         }
         return wrapper;

@@ -120,11 +120,12 @@ public final class ProjectToolchainResolver {
             return Optional.empty();
         }
         String binDirName = windows ? "Scripts" : "bin";
-        String pyExe = windows ? "python.exe" : "python";
         for (String name : List.of(".venv", "venv")) {
             Path venv = workspace.resolve(name);
             Path bin = venv.resolve(binDirName);
-            if (Files.isDirectory(bin) && Files.isRegularFile(bin.resolve(pyExe))) {
+            boolean hasPython = windows ? Files.isRegularFile(bin.resolve("python.exe"))
+                : (Files.isRegularFile(bin.resolve("python")) || Files.isRegularFile(bin.resolve("python3")));
+            if (Files.isDirectory(bin) && hasPython) {
                 Path realBin = toRealOrNull(bin);
                 if (realBin != null && realBin.startsWith(realRoot)) {
                     return Optional.of(venv.toAbsolutePath().normalize());
