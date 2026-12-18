@@ -2103,4 +2103,49 @@ class GoalExecutionPolicyTest {
             "纯后端 API 改动通过当前版本集成测试后应允许 VERIFIED");
         assertEquals("VERIFIED", tasks.load("s").execution().phase());
     }
+
+    @Test
+    void goalReviewBlocksDownstreamMavenPlWithoutAlsoMakeUntilReverified() throws Exception {
+        Files.writeString(root.resolve("pom.xml"),
+            "<project><artifactId>rover-parent</artifactId><modules><module>rover-common</module><module>rover-gateway-core</module></modules></project>");
+        Files.createDirectories(root.resolve("rover-common/src/main/java/com/rover"));
+        Files.createDirectories(root.resolve("rover-gateway-core/src/test/java/com/rover"));
+        Files.writeString(root.resolve("rover-common/pom.xml"),
+            "<project><parent><artifactId>rover-parent</artifactId></parent><artifactId>rover-common</artifactId></project>");
+        Files.writeString(root.resolve("rover-gateway-core/pom.xml"),
+            "<project><parent><artifactId>rover-parent</artifactId></parent><artifactId>rover-gateway-core</artifactId>"
+                + "<dependencies><dependency><artifactId>rover-common</artifactId></dependency></dependencies></project>");
+        Files.writeString(root.resolve("rover-common/src/main/java/com/rover/DatabaseConfig.java"),
+            "class DatabaseConfig {}");
+        Files.writeString(root.resolve("rover-gateway-core/src/test/java/com/rover/GatewayStoreTest.java"),
+            "class GatewayStoreTest {}");
+
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            String latestId = tasks.load("s").execution().evidence().getLast().id();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(latestId)))));
+        }, 20).withExplicitGoal(true, "修复多模块数据库路径并补单测验证");
+        policy.beforeRequest(history);
+        observe(policy, "edit_file", "rover-common/src/main/java/com/rover/DatabaseConfig.java", "updated", null);
+        observe(policy, "edit_file", "rover-gateway-core/src/test/java/com/rover/GatewayStoreTest.java", "updated",
+            null);
+        check(policy, "mvn -pl rover-gateway-core -Dtest=GatewayStoreTest test", ".", 0);
+
+        String continuation = policy.review(history,
+            Set.of("rover-common/src/main/java/com/rover/DatabaseConfig.java",
+                "rover-gateway-core/src/test/java/com/rover/GatewayStoreTest.java"),
+            List.of());
+        assertNotNull(continuation, "未带 -am 的下游 -pl 测试可能命中 ~/.m2 旧快照，Goal 必须阻断 VERIFIED");
+        assertTrue(tasks.load("s").execution().gap().contains("-am"), tasks.load("s").execution().gap());
+        assertEquals("EXECUTING", tasks.load("s").execution().phase());
+
+        check(policy, "mvn -pl rover-gateway-core -am -Dtest=GatewayStoreTest test", ".", 0);
+        assertNull(
+            policy.review(history,
+                Set.of("rover-common/src/main/java/com/rover/DatabaseConfig.java",
+                    "rover-gateway-core/src/test/java/com/rover/GatewayStoreTest.java"),
+                List.of()),
+            "补跑 -pl rover-gateway-core -am 后应允许 VERIFIED");
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
 }

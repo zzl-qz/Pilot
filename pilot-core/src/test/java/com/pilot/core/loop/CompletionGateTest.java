@@ -1306,4 +1306,36 @@ class CompletionGateTest {
         assertEquals(2, turn.get(), "半途口头承诺继续执行必须自动续推进入第 2 轮");
         assertEquals("已完成修改并验证通过。", result.finalText());
     }
+
+    @Test
+    void blocksStaleDownstreamMavenPlWithoutAlsoMakeUntilReverified(@TempDir Path tempDir) throws Exception {
+        Files.writeString(tempDir.resolve("pom.xml"),
+            "<project><artifactId>parent</artifactId><modules><module>common</module><module>gateway</module></modules></project>");
+        Files.createDirectories(tempDir.resolve("common/src/main/java"));
+        Files.createDirectories(tempDir.resolve("gateway/src/test/java"));
+        Files.writeString(tempDir.resolve("common/pom.xml"),
+            "<project><parent><artifactId>parent</artifactId></parent><artifactId>common</artifactId></project>");
+        Files.writeString(tempDir.resolve("gateway/pom.xml"),
+            "<project><parent><artifactId>parent</artifactId></parent><artifactId>gateway</artifactId>"
+                + "<dependencies><dependency><artifactId>common</artifactId></dependency></dependencies></project>");
+
+        CompletionGate gate = new CompletionGate(true, "修复多模块数据库路径", LintGate.disabled(), false, false);
+        Set<String> changed =
+            Set.of("common/src/main/java/DatabaseConfig.java", "gateway/src/test/java/StoreTest.java");
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), List.of("mvn -pl gateway -Dtest=StoreTest test → exit 0"));
+
+        CompletionGate.Nudge nudge = gate.evaluate(changed, List.of("mvn -pl gateway -Dtest=StoreTest test → exit 0"),
+            List.of(), List.of(), false, Map.of(), tempDir, null);
+        assertNotNull(nudge, "修改上游 common 后仅运行 -pl gateway 而不带 -am 必须拦截");
+        assertTrue(nudge.prompt().contains("-am"), nudge.prompt());
+
+        gate.recordOutcome(List.of(), List.of("mvn -pl gateway -am -Dtest=StoreTest test → exit 0"));
+        assertNull(
+            gate.evaluate(changed,
+                List.of("mvn -pl gateway -Dtest=StoreTest test → exit 0",
+                    "mvn -pl gateway -am -Dtest=StoreTest test → exit 0"),
+                List.of(), List.of(), false, Map.of(), tempDir, null),
+            "补跑带 -am 的验证后应直接放行");
+    }
 }

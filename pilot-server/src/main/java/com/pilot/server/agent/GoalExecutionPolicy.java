@@ -1063,6 +1063,16 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             nextAction = "运行最贴近改动的测试或构建";
             expected = "当前源码版本对应的验证命令成功退出";
         }
+        if (complete && codeEvidence(state)) {
+            String reactorGap = mavenReactorCoverageGap(state, currentVersion);
+            if (reactorGap != null) {
+                decision = ReviewDecision.CONTINUE.name();
+                complete = false;
+                gap = reactorGap;
+                nextAction = "使用包含 -am / --also-make 或完整 reactor 的 Maven 命令重跑下游模块测试";
+                expected = "下游模块基于当前工作区最新上游源码编译并测试通过";
+            }
+        }
         if (complete && requiresUiWebApiRuntimeVerification(state)) {
             String e2eGap = uiWebApiVerificationGap(state, currentVersion);
             if (e2eGap != null) {
@@ -1569,6 +1579,15 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
 
     private boolean passingCurrentCheck(TaskControlService.Execution state) {
         return isAllGreenChecks(latestCurrentChecks(state), true);
+    }
+
+    private String mavenReactorCoverageGap(TaskControlService.Execution state, String currentVersion) {
+        List<String> currentPassingChecks = state.evidence().stream()
+            .filter(e -> currentVersion.equals(e.endVersion()) && !EvidenceStatus.STALE.is(e.status())
+                && GoalEvidence.isQualifyingVerification(e) && e.check() != null && !e.check().isBlank())
+            .map(TaskControlService.Evidence::check).toList();
+        return com.pilot.core.quality.MavenReactorCoverage.staleUpstreamGap(root, effectiveChangedPaths(state),
+            currentPassingChecks);
     }
 
     private Map<String, TaskControlService.Evidence> latestCurrentChecks(TaskControlService.Execution state) {

@@ -25,6 +25,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
+import com.pilot.core.quality.MavenReactorCoverage;
 import com.pilot.core.quality.RefactorEvidenceGate;
 import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
@@ -281,6 +282,8 @@ final class CompletionGate {
             if (key.isBlank()) {
                 continue;
             }
+            // 移除再插入，保证 currentChecks 按最近执行先后排序（便于判定 install 是否早于下游测试）
+            currentChecks.remove(key);
             currentChecks.put(key, line);
             if (VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST) {
                 currentTests.put(key, line);
@@ -548,9 +551,9 @@ final class CompletionGate {
             return null;
         }
         boolean pureVcsRun = isPureRoutineVcsRun();
+        Path workspace =
+            workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
         if (!pureVcsRun) {
-            Path workspace =
-                workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
             LintGate.LintAssessment lint = lintGate.assess(workspace, changedFiles, false);
             if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED) {
                 if (lint.integrityViolation()) {
@@ -572,6 +575,13 @@ final class CompletionGate {
             }
             if (!pureVcsRun) {
                 return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "上下文接近上限且改动尚未验证，已停止", MAX_VERIFY_PROMPTS,
+                    MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+            }
+        }
+        if (!pureVcsRun && touchesCode(changedFiles)) {
+            String reactorGap = mavenReactorGap(workspace, changedFiles, checks);
+            if (reactorGap != null) {
+                return new Nudge(reactorGap, "上下文接近上限且多模块 Maven 验证未覆盖上游改动，已停止", MAX_VERIFY_PROMPTS,
                     MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
             }
         }
@@ -692,9 +702,19 @@ final class CompletionGate {
 
     private Nudge checkVerification(GateContext ctx, boolean needsVerify) {
         boolean runtimeOrE2eFailed = hasRuntimeOrE2eFailure();
-        if (!runtimeOrE2eFailed && (!ctx.changed() || !touchesCode(ctx.changedFiles()) || !needsVerify
-            || (isPureRoutineVcsRun() && !hasCurrentVersionFailure(ctx.checks())))) {
+        String reactorGap = !runtimeOrE2eFailed && !needsVerify && ctx.changed() && touchesCode(ctx.changedFiles())
+            && !isPureRoutineVcsRun() ? mavenReactorGap(ctx.workspace(), ctx.changedFiles(), ctx.checks()) : null;
+        if (!runtimeOrE2eFailed && reactorGap == null && (!ctx.changed() || !touchesCode(ctx.changedFiles())
+            || !needsVerify || (isPureRoutineVcsRun() && !hasCurrentVersionFailure(ctx.checks())))) {
             return null;
+        }
+        if (reactorGap != null) {
+            if (verifyPrompts < MAX_VERIFY_PROMPTS) {
+                verifyPrompts++;
+                return new Nudge(reactorGap, "多模块 Maven 验证未联动编译上游模块，已要求补跑 -am 验证", verifyPrompts, MAX_VERIFY_PROMPTS);
+            }
+            return new Nudge(reactorGap, "达到验证提醒上限，多模块 Maven 验证仍未覆盖上游模块，已停止", MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS,
+                HaltKind.VERIFICATION_MISSING);
         }
         // 收敛守卫已判定停滞、震荡环、零改动空转或超限时立即硬停，绝不继续催办进入死循环。
         ConvergenceGuard.Verdict activeVerdict = activeConvergenceVerdict();
@@ -737,6 +757,17 @@ final class CompletionGate {
         }
         return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "达到验证提醒上限仍未验证，已停止", MAX_VERIFY_PROMPTS,
             MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+    }
+
+    private String mavenReactorGap(Path workspace, Set<String> changedFiles, List<String> fallbackChecks) {
+        if (workspace == null || changedFiles == null || changedFiles.isEmpty()) {
+            return null;
+        }
+        List<String> source = !currentChecks.isEmpty() ? List.copyOf(currentChecks.values())
+            : fallbackChecks == null ? List.of() : fallbackChecks;
+        List<String> passing =
+            source.stream().filter(line -> VerificationCheck.passingKind(line) != VerificationCheck.Kind.OTHER).toList();
+        return MavenReactorCoverage.staleUpstreamGap(workspace, changedFiles, passing);
     }
 
     private String describeChecksForVerify(List<String> checks) {
