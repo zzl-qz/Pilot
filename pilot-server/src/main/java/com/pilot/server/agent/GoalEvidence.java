@@ -17,6 +17,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Sha256;
+import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.TaskControlService;
@@ -32,6 +33,10 @@ final class GoalEvidence {
         Pattern.compile("布局审计|水平溢出|横向溢出|元素重叠|对比度不足|\\b(?:layout audit|horizontal overflow|low contrast)\\b");
     private static final String TEXT_MARKER = "(?:(不再|不|未|没有)(?:显示|出现)|显示|出现|看到|提示)\\s*";
     private static final Pattern TASK_ID = Pattern.compile("(?m)^任务ID: ([A-Za-z0-9_-]+)$");
+    private static final Set<String> COMMAND_OUTPUT_TOOLS =
+        Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS, ToolNames.COMMAND_LOGS);
+    private static final Pattern VERIFICATION_SUMMARY_LINE = Pattern.compile(
+        "(?i)(?:Tests run:\\s*\\d+|BUILD\\s+(?:SUCCESS|FAILURE)|Checkstyle violations|test result:\\s*(?:ok|FAILED)|\\b\\d+\\s+(?:passed|passing|failed|failing)\\b|^ok\\s+\\S+|^(?:PASS|FAIL)\\b)");
 
     private GoalEvidence() {
     }
@@ -403,6 +408,140 @@ final class GoalEvidence {
 
     static boolean isBrowserToolUnavailable(List<TaskControlService.Evidence> evidenceList) {
         return GoalE2eEvidence.isBrowserToolUnavailable(evidenceList);
+    }
+
+    /** 命令输出保留头部元信息与尾部测试/构建摘要，避免长日志只留开头扫描信息而丢掉 Tests run / BUILD SUCCESS。 */
+    static String clipStoredResult(String tool, String value, int max) {
+        String text = value == null ? "" : value;
+        if (text.length() <= max) {
+            return text;
+        }
+        if (COMMAND_OUTPUT_TOOLS.contains(tool) && max > 400) {
+            String marker = "\n...[中间输出已省略]...\n";
+            int head = Math.min(700, max / 4);
+            int tail = Math.max(120, max - head - marker.length());
+            return text.substring(0, head) + marker + text.substring(text.length() - tail);
+        }
+        return text.substring(0, max) + "\n[展示已截断，可按目标定向补查]";
+    }
+
+    /** 提取验证命令输出中的关键统计与终态行（如 Tests run / Checkstyle / BUILD SUCCESS），附着到 check 证据供独立核验器审阅。 */
+    static String verificationSummaryLine(String commandResult) {
+        if (commandResult == null || commandResult.isBlank()) {
+            return "";
+        }
+        List<String> matched = new ArrayList<>();
+        for (String raw : commandResult.lines().toList()) {
+            String line = raw.strip();
+            if (line.isEmpty() || line.startsWith("隔离：") || line.startsWith("任务ID:") || line.startsWith("命令:")
+                || line.startsWith("工作目录:") || line.startsWith("日志:")) {
+                continue;
+            }
+            if (VERIFICATION_SUMMARY_LINE.matcher(line).find()) {
+                matched.remove(line);
+                matched.add(line);
+            }
+        }
+        if (matched.isEmpty()) {
+            return "";
+        }
+        List<String> tail = matched.subList(Math.max(0, matched.size() - 3), matched.size());
+        return Texts.oneLine(String.join(" | ", tail), 260);
+    }
+
+    /** 为 Goal 独立核验账本生成高信息密度结果摘要：命令跳过沙箱头直出关键验证/尾部输出，文件读取跳过分隔线。 */
+    static String reviewResultPreview(TaskControlService.Evidence evidence) {
+        String result = Objects.toString(evidence == null ? null : evidence.result(), "");
+        if (result.isBlank()) {
+            return "";
+        }
+        String tool = evidence.tool();
+        if (COMMAND_OUTPUT_TOOLS.contains(tool)) {
+            if (evidence.check() != null && !evidence.check().isBlank()) {
+                return Texts.oneLine(result, 480);
+            }
+            String summary = compactCommandForReview(result);
+            return Texts.oneLine(summary.isBlank() ? result : summary, 480);
+        }
+        if (ToolNames.READ_FILE.equals(tool)) {
+            String cleaned = result.lines().filter(line -> !isDividerLine(line)).collect(Collectors.joining("\n"));
+            return Texts.oneLine(cleaned.isBlank() ? result : cleaned, 480);
+        }
+        return Texts.oneLine(result, 360);
+    }
+
+    private static final List<String> COMMAND_BOILERPLATE_PREFIXES =
+        List.of("隔离：", "任务ID:", "状态:", "工作目录:", "后台运行:", "超时秒数:", "PID:", "耗时:", "日志:");
+
+    private static String compactCommandForReview(String result) {
+        String command = "";
+        String exitCode = "";
+        List<String> bodyLines = new ArrayList<>();
+        boolean inOutput = false;
+        for (String raw : result.lines().toList()) {
+            String line = raw.strip();
+            if (line.isEmpty()) {
+                continue;
+            }
+            if (!inOutput) {
+                if (line.startsWith("命令:")) {
+                    command = line;
+                    continue;
+                }
+                if (line.startsWith("退出码:")) {
+                    exitCode = line;
+                    continue;
+                }
+                if (line.startsWith("输出:") || line.startsWith("输出（")) {
+                    inOutput = true;
+                    continue;
+                }
+                if (isCommandBoilerplate(line)) {
+                    continue;
+                }
+            }
+            bodyLines.add(line);
+        }
+        List<String> parts = new ArrayList<>();
+        if (!command.isEmpty()) {
+            parts.add(command);
+        }
+        if (!exitCode.isEmpty()) {
+            parts.add(exitCode);
+        }
+        String verifySummary = verificationSummaryLine(result);
+        if (!verifySummary.isEmpty()) {
+            parts.add(verifySummary);
+        } else if (!bodyLines.isEmpty()) {
+            List<String> tail = bodyLines.subList(Math.max(0, bodyLines.size() - 4), bodyLines.size());
+            parts.add(String.join(" | ", tail));
+        }
+        return String.join(" ; ", parts);
+    }
+
+    private static boolean isCommandBoilerplate(String line) {
+        return COMMAND_BOILERPLATE_PREFIXES.stream().anyMatch(line::startsWith);
+    }
+
+    private static boolean isDividerLine(String raw) {
+        String stripped = raw.strip();
+        int pipe = stripped.indexOf(" | ");
+        if (pipe > 0 && stripped.substring(0, pipe).chars().allMatch(Character::isDigit)) {
+            stripped = stripped.substring(pipe + 3).strip();
+        }
+        if (stripped.length() < 8) {
+            return false;
+        }
+        char first = stripped.charAt(0);
+        if (first != '-' && first != '=' && first != '*') {
+            return false;
+        }
+        for (int i = 1; i < stripped.length(); i++) {
+            if (stripped.charAt(i) != first) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static String hash(String text) {

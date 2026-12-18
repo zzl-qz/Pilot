@@ -14,6 +14,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
@@ -72,6 +73,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final int REVIEWER_RESERVED_REQUESTS = 2;
     private static final int MAX_CONSECUTIVE_RESEARCH_FAILURES = 3;
     private static final int MAX_REVIEW_HISTORY = 12;
+    private static final int MAX_REVERT_CYCLES_BEFORE_STOP = 3;
+    private static final Pattern GIT_REVERT_COMMAND =
+        Pattern.compile("(?i)\\bgit\\s+(?:checkout\\s+(?:--|HEAD\\b)|restore\\b|reset\\s+--hard\\b)");
     private static final Set<String> RESEARCH_TOOLS = Set.of(ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     /** 命令的发起与查询：两者的证据按同一条命令归并。 */
     private static final Set<String> COMMAND_TOOLS = Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS);
@@ -123,8 +127,14 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private GreenCheckpointManager greenCheckpoints = new GreenCheckpointManager();
     private final List<ReviewPoint> reviewHistory = new ArrayList<>();
     private GreenCheckpointManager.RollbackOutcome activeRollbackNotice;
+    private String initialSourceVersion;
+    private final Set<String> observedSourceVersions = new LinkedHashSet<>();
+    private boolean sawCodeEditSinceBaseline;
+    private int revertCycleCount;
+    private boolean pendingAntiRevertGuidance;
+    private boolean revertedSinceLastReview;
 
-    private record ReviewPoint(String sourceVersion, String gap, String nextAction) {
+    private record ReviewPoint(String sourceVersion, String progress, String gap, String nextAction) {
     }
 
     GoalExecutionPolicy(ModelClient model, ObjectMapper mapper, TaskControlService tasks, String session, Path root,
@@ -297,6 +307,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         attachments = history.stream().filter(Message::hasAttachments).reduce((a, b) -> b).map(Message::attachments)
             .orElse(List.of());
         ensureInitialized();
+        ensureBaselineVersion();
         Checks.isTrue(!(researchRouteUnavailable && needsResearch()),
             () -> new Stop(RunFailureCode.NEED_INPUT, "开源调研路径连续失败；请恢复网络或检索工具后继续，尚未跳过调研开始实现。"));
         Checks.isTrue(task() == null || !TaskControlStatus.WAITING.is(task().status()),
@@ -324,6 +335,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             return "本任务必须先参考开源产品。先用 web_search 查找相关仓库，再用 web_fetch 阅读源码或文档，"
                 + "然后调用 record_research 记录实际阅读的仓库链接、复用决定、许可证与不复用的原因。调研完成前不能修改文件、运行命令或派发子代理。";
         }
+        String antiRevert = antiRevertGuidance();
+        if (antiRevert != null) {
+            return antiRevert;
+        }
         String investigation = investigationGuidance(state);
         if (investigation != null) {
             return investigation;
@@ -338,6 +353,25 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         }
         issuedGuidanceSignature = signature;
         return continuationPrompt(state);
+    }
+
+    private synchronized String antiRevertGuidance() {
+        if (!pendingAntiRevertGuidance) {
+            return null;
+        }
+        pendingAntiRevertGuidance = false;
+        if (revertCycleCount >= MAX_REVERT_CYCLES_BEFORE_STOP) {
+            throw new Stop(RunFailureCode.NO_PROGRESS,
+                "连续 " + revertCycleCount + " 次修改代码后又撤销回退，工作区仍未保留可验证的新改动，已停止以避免空转。请在保留局部改动的基础上针对具体报错增量修正。");
+        }
+        if (revertCycleCount >= 2) {
+            return "【运行时防空转警告（第 " + revertCycleCount + " 次撤销回退）】你已连续 " + revertCycleCount
+                + " 次修改代码后又撤销回退，继续清空重来将在下一次直接触发 NO_PROGRESS 熔断停止。"
+                + "立即停止使用 git checkout --、git restore、git reset 或批量删除来清空进度；"
+                + "请保留当前局部改动，先修通目标模块编译与 lint，再用最贴近的定向测试逐点迭代。";
+        }
+        return "【运行时防空转提醒】检测到你刚撤销或清空了已修改的代码。" + "请勿使用 git checkout --、git restore、git reset 或删除未完工实现把工作区清回干净重来；"
+            + "遇到编译错误、Checkstyle/lint 规范或单测失败时，保留现有局部改动，针对具体报错逐点增量修正并用定向单测验证。";
     }
 
     private String investigationGuidance(TaskControlService.Execution state) {
@@ -602,7 +636,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 TaskControlService.Execution promoted =
                     stamp(state.withMode(ExecutionMode.GOAL.name(), reason, criteria, state.unknowns())
                         .withPhase(ExecutionPhase.EXECUTING.name(), "")
-                        .withReview(0, meaningfulProgress(state.evidence()), "", ""));
+                        .withReview(0, meaningfulProgress(state.evidence(), sourceVersion()), "", ""));
                 if (!tasks.executionForRequirements(session, task, promoted)) {
                     return "ERROR: 用户要求已更新，请重新核对后再升级";
                 }
@@ -741,8 +775,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     @Override
-    public void onSteering() {
+    public synchronized void onSteering() {
         investigation.reset();
+        revertCycleCount = 0;
+        pendingAntiRevertGuidance = false;
+        revertedSinceLastReview = false;
     }
 
     @Override
@@ -833,14 +870,16 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             }
         }
         appendedEvidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
-            ToolNames.RECORD_RESEARCH.equals(call.name()) ? result : clip(result, 3_000), endVersion, null,
-            evidenceStatus, startVersion, endVersion, System.currentTimeMillis(), operation));
+            ToolNames.RECORD_RESEARCH.equals(call.name()) ? result
+                : GoalEvidence.clipStoredResult(call.name(), result, 3_000),
+            endVersion, null, evidenceStatus, startVersion, endVersion, System.currentTimeMillis(), operation));
         if (captured != null && ToolNames.BROWSER_AGENT.equals(call.name()) && currentRequirements
             && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS && startVersion.equals(endVersion)) {
             appendedEvidence.addAll(GoalEvidence.browserObservations(session, appendedEvidence.getFirst(), captured));
         }
         // 结构化工具（例如 spawn_agent）可能汇总多次真实检查；从第 0 条起逐条入账。
         boolean nestedSandboxBlocked = ToolResults.isNestedSandboxFailure(outcome.result());
+        String verifySummary = GoalEvidence.verificationSummaryLine(outcome.result());
         for (int index = 0; index < outcome.checks().size(); index++) {
             String check = outcome.checks().get(index);
             EvidenceStatus status = !currentRequirements ? EvidenceStatus.STALE
@@ -848,6 +887,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                     : check.matches("(?s).+ → exit 0") ? EvidenceStatus.SUCCESS : EvidenceStatus.PERMANENT_FAILURE;
             String checkResult = ToolNames.COMMAND_STATUS.equals(call.name())
                 ? "任务ID: " + Objects.toString(call.args().get("taskId"), "") + "\n" + check : check;
+            if (!verifySummary.isEmpty() && status != EvidenceStatus.RUNNING) {
+                checkResult = checkResult + "\n" + verifySummary;
+            }
             if (nestedSandboxBlocked && status == EvidenceStatus.PERMANENT_FAILURE) {
                 checkResult = ToolResults.NESTED_SANDBOX_HINT_PREFIX + "\n" + checkResult;
             }
@@ -870,9 +912,56 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             return stamp(current.withPhase(ExecutionPhase.EXECUTING.name(), current.gap())
                 .withEvidence(GoalEvidence.trimEvidence(merged)));
         });
+        if (currentRequirements) {
+            trackWorkspaceRevert(call, outcome, path, actualCommand, startVersion, endVersion, deltaEntries);
+        }
         if (currentRequirements && goalActive()) {
             maybeRecordGreenCheckpoint(state());
         }
+    }
+
+    private synchronized void ensureBaselineVersion() {
+        if (initialSourceVersion == null) {
+            initialSourceVersion = sourceVersion();
+            observedSourceVersions.add(initialSourceVersion);
+        }
+    }
+
+    private void trackWorkspaceRevert(ToolCall call, ToolExecutor.Outcome outcome, String path, String actualCommand,
+        String startVersion, String endVersion, List<TaskControlService.Evidence> deltaEntries) {
+        if (initialSourceVersion == null) {
+            initialSourceVersion = startVersion;
+            observedSourceVersions.add(initialSourceVersion);
+        }
+        boolean passedOnNewVersion = !Objects.equals(endVersion, initialSourceVersion)
+            && deltaEntries.stream().anyMatch(GoalEvidence::isQualifyingVerification);
+        if (passedOnNewVersion) {
+            revertCycleCount = 0;
+            pendingAntiRevertGuidance = false;
+            revertedSinceLastReview = false;
+        }
+        boolean touchedCode = outcome.changedPaths().stream().anyMatch(GoalExecutionPolicy::isCodePath)
+            || (ToolNames.FILE_EDITS.contains(call.name()) && isCodePath(path));
+        boolean returnedToBaseline = Objects.equals(endVersion, initialSourceVersion);
+        boolean gitRevert = ToolNames.RUN_COMMAND.equals(call.name()) && isGitRevertCommand(actualCommand);
+        boolean versionChanged = !Objects.equals(startVersion, endVersion);
+        if (!researchOnlyGoal() && !serviceOpsGoal()) {
+            if (sawCodeEditSinceBaseline && (returnedToBaseline || (gitRevert && versionChanged))) {
+                revertCycleCount++;
+                pendingAntiRevertGuidance = true;
+                revertedSinceLastReview = true;
+                sawCodeEditSinceBaseline = false;
+                log.info("Detected edit-then-revert cycle: session={} count={} tool={} returnedToBaseline={}", session,
+                    revertCycleCount, call.name(), returnedToBaseline);
+            } else if (touchedCode && !returnedToBaseline) {
+                sawCodeEditSinceBaseline = true;
+            }
+        }
+        observedSourceVersions.add(endVersion);
+    }
+
+    private static boolean isGitRevertCommand(String command) {
+        return command != null && !command.isBlank() && GIT_REVERT_COMMAND.matcher(command).find();
     }
 
     private Optional<TaskControlService.Evidence> findLaunchedCommand(String taskId) {
@@ -1047,7 +1136,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         String gap = string(answer, "gap");
         String nextAction = string(answer, "next_action");
         String expected = string(answer, "expected_observation");
-        String progress = meaningfulProgress(state.evidence());
+        String progress = meaningfulProgress(state.evidence(), currentVersion);
         int idle = progress.equals(state.progress()) ? state.idleReviews() + 1 : 0;
         boolean complete = ReviewDecision.COMPLETE.is(decision) && coverageIssue == null;
         if (ReviewDecision.COMPLETE.is(decision) && !complete) {
@@ -1092,7 +1181,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         boolean hasFailingChecks = false;
         if (continueExecutable) {
             ReviewPoint reviewPoint =
-                new ReviewPoint(currentVersion, normalizeReviewKey(gap), normalizeReviewKey(nextAction));
+                new ReviewPoint(currentVersion, progress, normalizeReviewKey(gap), normalizeReviewKey(nextAction));
             oscillating = isReviewOscillating(reviewPoint);
             recordReviewPoint(reviewPoint);
             hasFailingChecks = hasFailingCurrentChecks(state, currentVersion);
@@ -1104,6 +1193,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                     greenCheckpoints.tryRollback(currentVersion, errorSignature, failedSummary);
                 if (rollback.rolledBack()) {
                     activeRollbackNotice = rollback;
+                    currentVersion = sourceVersion();
+                    progress = meaningfulProgress(state.evidence(), currentVersion);
+                    observedSourceVersions.add(currentVersion);
+                    sawCodeEditSinceBaseline = !Objects.equals(currentVersion, initialSourceVersion);
                     idle = Math.max(idle, 1);
                     oscillating = false;
                     log.info("Goal 会话 {} 已触发 Green Checkpoint 自动回滚与换路：{}", session, rollback.reason());
@@ -1169,9 +1262,20 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             e -> Map.of("id", e.id(), "tool", e.tool(), "status", e.status(), "result", Texts.oneLine(e.result(), 160)))
             .toList());
         contract.putAll(greenCheckpoints.continuationMetadata(activeRollbackNotice));
+        boolean includeAntiRevert = revertedSinceLastReview || revertCycleCount > 0;
+        revertedSinceLastReview = false;
+        if (includeAntiRevert) {
+            contract.put("anti_revert_directive",
+                "检测到此前改动被撤销/回退。请保留局部改动并针对具体报错增量修正、用定向单测迭代，严禁再次使用 git checkout -- / git restore 清空工作区重来。");
+        }
         String rendered =
             prompts.render("goal/continue", Map.of("contractJson", mapper.writeValueAsString(contract))).strip();
         String rollbackNotice = greenCheckpoints.rollbackPromptNotice(activeRollbackNotice);
+        if (includeAntiRevert) {
+            String antiRevertNote =
+                "【防撤销重来指令】上一轮存在编辑后又撤销回退的情况。本轮请保留有效改动并逐点修正具体报错（编译、Checkstyle/lint、单测），禁止再用 git checkout -- / git restore 清空工作区从头再来。";
+            rendered = rendered + "\n\n" + antiRevertNote;
+        }
         return rollbackNotice.isEmpty() ? rendered : rendered + "\n\n" + rollbackNotice;
     }
 
@@ -1307,11 +1411,16 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
 
     private boolean isReviewOscillating(ReviewPoint next) {
         int size = reviewHistory.size();
-        if (size < 2 || reviewHistory.get(size - 1).equals(next)) {
+        if (size < 2) {
+            return false;
+        }
+        ReviewPoint last = reviewHistory.get(size - 1);
+        if (last.equals(next) || last.progress().equals(next.progress())) {
             return false;
         }
         for (int i = 0; i < size - 1; i++) {
-            if (reviewHistory.get(i).equals(next)) {
+            ReviewPoint prior = reviewHistory.get(i);
+            if (prior.equals(next) || prior.progress().equals(next.progress())) {
                 return true;
             }
         }
@@ -1496,7 +1605,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             row.put("tool", e.tool());
             row.put("target", Texts.oneLine(e.target(), 160));
             row.put("status", e.status());
-            row.put("result", Texts.oneLine(e.result(), 250));
+            row.put("result", GoalEvidence.reviewResultPreview(e));
             row.put("check", Texts.oneLine(Objects.toString(e.check(), ""), 180));
             row.put("source_version", e.endVersion());
             row.put("evidence_scope", ToolNames.WAIT_UNTIL.equals(e.tool()) ? "historical_action"
@@ -1651,23 +1760,37 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             && com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(List.of(path));
     }
 
-    private boolean isProgressEvidence(TaskControlService.Evidence evidence, boolean researchOnly) {
-        if (!Objects.toString(evidence.startVersion(), "").isBlank()
-            && !Objects.equals(evidence.startVersion(), evidence.endVersion())) {
+    private boolean isNetProgressEvidence(TaskControlService.Evidence evidence, String currentVersion,
+        boolean researchOnly) {
+        if (GoalEvidence.successfulEvidence(evidence)
+            && (ToolNames.WEB_FETCH.equals(evidence.tool()) || ToolNames.RECORD_RESEARCH.equals(evidence.tool()))) {
             return true;
+        }
+        if (researchOnly && GoalEvidence.successfulEvidence(evidence) && ToolNames.READ_FILE.equals(evidence.tool())) {
+            return true;
+        }
+        if (!Objects.equals(currentVersion, evidence.endVersion()) || EvidenceStatus.STALE.is(evidence.status())) {
+            return false;
         }
         if (GoalEvidence.isQualifyingVerification(evidence)
             || GoalEvidence.isPassingBrowserRuntimeCheck(mapper, evidence)) {
             return true;
         }
-        if (GoalEvidence.successfulEvidence(evidence) && ToolNames.WEB_FETCH.equals(evidence.tool())) {
-            return true;
-        }
-        if (GoalEvidence.successfulEvidence(evidence) && ToolNames.READ_FILE.equals(evidence.tool()) && researchOnly) {
-            return true;
-        }
         return ToolNames.COMMAND_STATUS.equals(evidence.tool())
             && evidence.result().matches("(?is).*状态:\\s*(COMPLETED|FAILED|CANCELLED).*");
+    }
+
+    private static String progressFingerprint(TaskControlService.Evidence evidence) {
+        if (GoalEvidence.isQualifyingVerification(evidence)) {
+            return "check|" + Objects.toString(evidence.target(), "") + "|"
+                + VerificationCheck.commandKey(evidence.check()) + "|" + evidence.endVersion();
+        }
+        if (ToolNames.COMMAND_STATUS.equals(evidence.tool())) {
+            return "cmd|" + Objects.toString(evidence.operationKey(), "") + "|" + evidence.status() + "|"
+                + evidence.endVersion();
+        }
+        return evidence.tool() + "|" + Objects.toString(evidence.target(), "") + "|"
+            + GoalEvidence.hash(evidence.result()) + "|" + evidence.endVersion();
     }
 
     boolean researchOnlyGoal() {
@@ -1716,13 +1839,17 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         return GoalIntent.isServiceOpsGoal(current.originalGoal());
     }
 
-    private String meaningfulProgress(List<TaskControlService.Evidence> evidence) {
+    /** 基于当前净工作区状态与当前版本有效证据计算进展指纹，避免“改完又撤销”靠历史记录不断重置 idleReviews。 */
+    private String meaningfulProgress(List<TaskControlService.Evidence> evidence, String currentVersion) {
         boolean researchOnly = researchOnlyGoal();
-        String material =
-            evidence.stream().filter(GoalEvidence::keepEvidence).filter(item -> isProgressEvidence(item, researchOnly))
-                .map(e -> e.tool() + "|" + e.target() + "|" + GoalEvidence.hash(e.result()) + "|" + e.endVersion())
-                .distinct().sorted().collect(Collectors.joining("\n"));
-        return GoalEvidence.hash(material);
+        List<String> items = new ArrayList<>();
+        if (currentVersion != null && !currentVersion.isBlank()) {
+            items.add("workspace|" + currentVersion);
+        }
+        evidence.stream().filter(GoalEvidence::keepEvidence)
+            .filter(item -> isNetProgressEvidence(item, currentVersion, researchOnly))
+            .map(GoalExecutionPolicy::progressFingerprint).distinct().sorted().forEach(items::add);
+        return GoalEvidence.hash(String.join("\n", items));
     }
 
     /** 只哈希本任务实际净改动的文件；本轮新建后又删除或按原字节完全还原的路径不推进版本，但删除原有文件仍正常标脏。 */

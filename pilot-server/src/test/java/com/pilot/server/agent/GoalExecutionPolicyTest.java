@@ -2131,10 +2131,8 @@ class GoalExecutionPolicyTest {
             null);
         check(policy, "mvn -pl rover-gateway-core -Dtest=GatewayStoreTest test", ".", 0);
 
-        String continuation = policy.review(history,
-            Set.of("rover-common/src/main/java/com/rover/DatabaseConfig.java",
-                "rover-gateway-core/src/test/java/com/rover/GatewayStoreTest.java"),
-            List.of());
+        String continuation = policy.review(history, Set.of("rover-common/src/main/java/com/rover/DatabaseConfig.java",
+            "rover-gateway-core/src/test/java/com/rover/GatewayStoreTest.java"), List.of());
         assertNotNull(continuation, "未带 -am 的下游 -pl 测试可能命中 ~/.m2 旧快照，Goal 必须阻断 VERIFIED");
         assertTrue(tasks.load("s").execution().gap().contains("-am"), tasks.load("s").execution().gap());
         assertEquals("EXECUTING", tasks.load("s").execution().phase());
@@ -2147,5 +2145,181 @@ class GoalExecutionPolicyTest {
                 List.of()),
             "补跑 -pl rover-gateway-core -am 后应允许 VERIFIED");
         assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    private void editWithSnapshot(GoalExecutionPolicy policy, RunSnapshotService snapshots, Path file,
+        String relativePath, String content) throws Exception {
+        ToolCall edit = new ToolCall(UUID.randomUUID().toString(), "edit_file", Map.of("path", relativePath));
+        policy.beforeTool(edit);
+        snapshots.beforeWrite(file);
+        Files.writeString(file, content);
+        snapshots.afterWrite(file);
+        policy.observed(edit, new ToolExecutor.Outcome("edit_file", "updated:" + content, relativePath, null));
+    }
+
+    private void revertWithCommand(GoalExecutionPolicy policy, Path file, String originalContent, String command,
+        String cmdId) throws Exception {
+        ToolCall revert = new ToolCall(UUID.randomUUID().toString(), ToolNames.RUN_COMMAND, Map.of("command", command));
+        policy.beforeTool(revert);
+        Files.writeString(file, originalContent);
+        policy.observed(revert,
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "任务ID: " + cmdId + "\n状态: COMPLETED\n退出码: 0", List.of(),
+                List.of(command + " → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+    }
+
+    @Test
+    void editThenRevertToCleanDoesNotResetIdleReviewsAndStopsWithNoProgress() throws Exception {
+        Path file = root.resolve("Gateway.java");
+        Files.writeString(file, "v0");
+        RunSnapshotService snapshots = new RunSnapshotService(JsonMapper.builder().build(),
+            new PilotDataDir(root.resolve("snap-revert").toString()));
+        snapshots.bind("run-revert-loop", root);
+        try {
+            AtomicInteger round = new AtomicInteger();
+            GoalExecutionPolicy policy = policy((messages, tools) -> {
+                int n = round.incrementAndGet();
+                return decision(Map.of("decision", "CONTINUE", "gap", "第 " + n + " 轮核验：实现尚未完成且改动已撤销", "next_action",
+                    "第 " + n + " 轮直接完成修复并跑通单测", "expected_observation", "目标测试退出码 0", "coverage", List.of()));
+            }, 30).withExplicitGoal(true, "修复流式请求体问题").withRestoredPaths(snapshots::restoredPaths);
+            policy.beforeRequest(history);
+
+            // 第 1 轮：编辑后又 git checkout -- 回到干净工作区 -> Review 1 (idle=0)，下轮必须注入防撤销指令
+            editWithSnapshot(policy, snapshots, file, "Gateway.java", "attempt-1");
+            revertWithCommand(policy, file, "v0", "git checkout -- Gateway.java", "cmd_1");
+            String c1 = policy.review(history, Set.of(), List.of());
+            assertNotNull(c1);
+            assertEquals(0, tasks.load("s").execution().idleReviews());
+            assertTrue(c1.contains("防撤销重来指令"), c1);
+            assertTrue(c1.contains("anti_revert_directive"), c1);
+
+            // 第 2 轮：再次编辑后又 git checkout -- 回到干净工作区 -> 净工作区未变，idleReviews 必须递增到 1（绝不能被历史证据重置为 0）
+            editWithSnapshot(policy, snapshots, file, "Gateway.java", "attempt-2");
+            revertWithCommand(policy, file, "v0", "git checkout -- Gateway.java", "cmd_2");
+            assertNotNull(policy.review(history, Set.of(), List.of()));
+            assertEquals(1, tasks.load("s").execution().idleReviews(), "编辑后撤销回干净工作区不能重置 idleReviews");
+
+            // 第 3 轮：第三次编辑后又撤销回干净工作区 -> idleReviews 达 2，必须熔断为 NO_PROGRESS
+            editWithSnapshot(policy, snapshots, file, "Gateway.java", "attempt-3");
+            revertWithCommand(policy, file, "v0", "git checkout -- Gateway.java", "cmd_3");
+            ExecutionPolicy.Stop stop =
+                assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of(), List.of()));
+            assertEquals("NO_PROGRESS", stop.code());
+            assertEquals("NO_PROGRESS", tasks.load("s").execution().phase());
+        } finally {
+            snapshots.finish();
+            snapshots.clear();
+        }
+    }
+
+    @Test
+    void repeatedInRoundRevertsInjectAntiRevertGuidanceStopAtThirdAndResetOnPassingCheckOrSteering() throws Exception {
+        Path file = root.resolve("Pipe.java");
+        Path helper = root.resolve("Helper.java");
+        Files.writeString(file, "v0");
+        RunSnapshotService snapshots = new RunSnapshotService(JsonMapper.builder().build(),
+            new PilotDataDir(root.resolve("snap-inround").toString()));
+        snapshots.bind("run-inround-revert", root);
+        try {
+            GoalExecutionPolicy policy = policy((messages, tools) -> fail("reviewer not expected"), 30)
+                .withExplicitGoal(true, "修复管道缓冲").withRestoredPaths(snapshots::restoredPaths);
+            policy.beforeRequest(history);
+
+            // 周期 1：修改两个文件后 git checkout + delete_file（多步清理只能算 1 次周期）
+            editWithSnapshot(policy, snapshots, file, "Pipe.java", "v1");
+            editWithSnapshot(policy, snapshots, helper, "Helper.java", "class Helper {}");
+            revertWithCommand(policy, file, "v0", "git checkout -- Pipe.java", "c1");
+            String nudge1 = policy.requestGuidance();
+            assertNotNull(nudge1);
+            assertTrue(nudge1.contains("运行时防空转提醒"), nudge1);
+            assertNull(policy.requestGuidance(), "防空转提醒发出一次后应清空");
+
+            ToolCall delHelper = new ToolCall("del-h", "delete_file", Map.of("path", "Helper.java"));
+            policy.beforeTool(delHelper);
+            Files.deleteIfExists(helper);
+            policy.observed(delHelper, new ToolExecutor.Outcome("delete_file", "deleted", "Helper.java", null));
+            assertNull(policy.requestGuidance(), "同一次清理中紧随 git checkout 的 delete_file 不得重复计为第 2 次撤销周期");
+
+            // 若之后保留真实改动并跑通验证，计数清零，后续单次撤销回到温和提醒
+            editWithSnapshot(policy, snapshots, file, "Pipe.java", "v-good");
+            check(policy, "mvn test", ".", 0);
+
+            // 连续 3 次 edit -> revert，前两次发出提醒/警告，第 3 次直接 NO_PROGRESS 熔断
+            for (int cycle = 1; cycle <= 3; cycle++) {
+                editWithSnapshot(policy, snapshots, file, "Pipe.java", "try-" + cycle);
+                revertWithCommand(policy, file, "v0", "git restore Pipe.java", "rev-" + cycle);
+                if (cycle == 1) {
+                    assertTrue(policy.requestGuidance().contains("运行时防空转提醒"));
+                } else if (cycle == 2) {
+                    assertTrue(policy.requestGuidance().contains("第 2 次撤销回退"));
+                } else {
+                    ExecutionPolicy.Stop stop = assertThrows(ExecutionPolicy.Stop.class, policy::requestGuidance);
+                    assertEquals("NO_PROGRESS", stop.code());
+                    assertTrue(stop.getMessage().contains("连续 3 次"), stop.getMessage());
+                }
+            }
+            policy.onSteering();
+            assertNull(policy.requestGuidance());
+        } finally {
+            snapshots.finish();
+            snapshots.clear();
+        }
+    }
+
+    @Test
+    void reviewOscillationCatchesRewordedAbaWithoutFalsePositiveWhenNewTestPasses() throws Exception {
+        Path file = root.resolve("Flow.java");
+        Files.writeString(file, "v0");
+        AtomicInteger round = new AtomicInteger();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            int n = round.incrementAndGet();
+            return decision(Map.of("decision", "CONTINUE", "gap", "不同措辞缺口 #" + n, "next_action", "不同措辞动作 #" + n,
+                "expected_observation", "测试通过", "coverage", List.of()));
+        }, 30).withExplicitGoal(true, "修复流式调度");
+        policy.beforeRequest(history);
+
+        // v1 -> v2 -> v1 且新版本跑通了测试：有真实新进展，不应误判震荡
+        editFile(policy, file, "Flow.java", "v1");
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        editFile(policy, file, "Flow.java", "v2");
+        assertNotNull(policy.review(history, Set.of(), List.of()));
+        editFile(policy, file, "Flow.java", "v1");
+        check(policy, "mvn test -Dtest=FlowTest", ".", 0);
+        assertNotNull(policy.review(history, Set.of(), List.of()), "回到 v1 但新增了当前版本通过测试时不应误判乒乓震荡");
+
+        // 随后再次 v2 -> v1（无新测试进展），即使核验器换了措辞也必须识破乒乓震荡
+        editFile(policy, file, "Flow.java", "v2");
+        ExecutionPolicy.Stop stop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> policy.review(history, Set.of(), List.of()));
+        assertEquals("NO_PROGRESS", stop.code());
+        assertTrue(stop.getMessage().contains("乒乓震荡"), stop.getMessage());
+    }
+
+    @Test
+    void reviewLedgerRetainsCommandVerificationCountsAndSkipsSandboxBoilerplate() {
+        AtomicReference<String> reviewerLedger = new AtomicReference<>();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            reviewerLedger.set(messages.getLast().content());
+            return complete();
+        }, 20).withExplicitGoal(true, "扩展 JWT 认证能力并跑通单元测试");
+        policy.beforeRequest(history);
+
+        String longMavenOutput =
+            "隔离：已隔离，macOS Seatbelt（工作区可写，构建缓存可写，.git/.pilot 只读，敏感凭据拒读，网络允许）\n" + "任务ID: cmd_123456\n状态: COMPLETED\n"
+                + "命令: mvn -pl rover-gateway-core test\n工作目录: /tmp/repo\n后台运行: false\n超时秒数: 300\nPID: 42\n退出码: 0\n"
+                + "日志: command_logs(taskId=\"cmd_123456\", offset=0)\n输出:\n"
+                + "[INFO] Scanning for projects...\n".repeat(140) + "[INFO] You have 0 Checkstyle violations.\n"
+                + "[INFO] Tests run: 473, Failures: 0, Errors: 0, Skipped: 0\n" + "[INFO] BUILD SUCCESS\n";
+        ToolCall run =
+            new ToolCall("run-mvn", ToolNames.RUN_COMMAND, Map.of("command", "mvn -pl rover-gateway-core test"));
+        policy.beforeTool(run);
+        policy.observed(run, new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, longMavenOutput, List.of(),
+            List.of("mvn -pl rover-gateway-core test → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+
+        assertNull(policy.review(history, Set.of(), List.of()));
+        String ctx = reviewerLedger.get();
+        assertNotNull(ctx);
+        assertTrue(ctx.contains("Tests run: 473, Failures: 0, Errors: 0, Skipped: 0"), ctx);
+        assertTrue(ctx.contains("BUILD SUCCESS"), ctx);
+        assertTrue(ctx.contains("You have 0 Checkstyle violations"), ctx);
     }
 }
