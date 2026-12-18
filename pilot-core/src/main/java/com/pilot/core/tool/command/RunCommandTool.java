@@ -1660,7 +1660,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         } else {
             builder.redirectErrorStream(true);
         }
-        CommandRuntimeEnvironment.prepareEnvironment(builder.environment(), this.managedServiceMode);
+        CommandRuntimeEnvironment.prepareEnvironment(builder.environment(), paths.root(), workdir,
+            this.managedServiceMode);
         BuildToolEnvironment.applyTo(builder.environment(), actualCommand, workdir);
         BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), actualCommand, workdir);
         // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。

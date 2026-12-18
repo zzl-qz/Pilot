@@ -9,14 +9,21 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.ProjectToolchainResolver;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.util.HostOs;
 
 /** Prepares the environment and executable paths used to launch commands. */
 final class CommandRuntimeEnvironment {
+    private static final Logger LOG = LoggerFactory.getLogger(CommandRuntimeEnvironment.class);
     private static final int WRAPPER_INSPECT_BYTES = 16_384;
 
     private CommandRuntimeEnvironment() {
@@ -27,20 +34,27 @@ final class CommandRuntimeEnvironment {
     }
 
     static void prepareEnvironment(Map<String, String> environment, boolean managedServiceMode) {
-        prepareEnvironment(environment, System.getProperty("java.home"), HostOs.isWindows(), managedServiceMode);
+        prepareEnvironment(environment, null, null, System.getProperty("java.home"), HostOs.isWindows(),
+            managedServiceMode, true);
+    }
+
+    static void prepareEnvironment(Map<String, String> environment, Path workspace, Path workdir,
+        boolean managedServiceMode) {
+        prepareEnvironment(environment, workspace, workdir, System.getProperty("java.home"), HostOs.isWindows(),
+            managedServiceMode, true);
     }
 
     static void prepareEnvironment(Map<String, String> environment, String pilotJavaHome, boolean windows) {
-        prepareEnvironment(environment, pilotJavaHome, windows, false);
+        prepareEnvironment(environment, null, null, pilotJavaHome, windows, false, true);
     }
 
     static void prepareEnvironment(Map<String, String> environment, String pilotJavaHome, boolean windows,
         boolean managedServiceMode) {
-        prepareEnvironment(environment, pilotJavaHome, windows, managedServiceMode, true);
+        prepareEnvironment(environment, null, null, pilotJavaHome, windows, managedServiceMode, true);
     }
 
-    private static void prepareEnvironment(Map<String, String> environment, String pilotJavaHome, boolean windows,
-        boolean managedServiceMode, boolean augmentDeveloperPath) {
+    static void prepareEnvironment(Map<String, String> environment, Path workspace, Path workdir, String pilotJavaHome,
+        boolean windows, boolean managedServiceMode, boolean augmentDeveloperPath) {
         EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
         environment.keySet().removeIf(key -> !sanitizer.allowed(key));
 
@@ -55,8 +69,11 @@ final class CommandRuntimeEnvironment {
 
         String javaHomeKey = findKey(environment, "JAVA_HOME");
         String existingJavaHome = environment.get(javaHomeKey);
+        boolean matchedProjectJdk =
+            applyWorkspaceJdk(environment, workspace, javaHomeKey, pathKey, existingJavaHome, windows);
         // 已有有效 JAVA_HOME（如用户项目配置的 JDK 8/11/17）必须保留，避免被 Pilot 自身的 JDK 25 或 jlink 最小 JRE 劫持。
-        if (!isValidJavaHome(existingJavaHome, false, windows) && isValidJavaHome(pilotJavaHome, true, windows)) {
+        if (!matchedProjectJdk && !isValidJavaHome(existingJavaHome, false, windows)
+            && isValidJavaHome(pilotJavaHome, true, windows)) {
             String bin = Path.of(pilotJavaHome, "bin").toString();
             environment.put(javaHomeKey, pilotJavaHome);
             prependPath(environment, pathKey, bin);
@@ -67,6 +84,8 @@ final class CommandRuntimeEnvironment {
             prependPath(environment, pathKey, bundledBin);
         }
 
+        applyWorkspaceLocalBins(environment, workspace, workdir, pathKey, windows);
+
         if (managedServiceMode) {
             removeIgnoreCase(environment, "CI");
         } else {
@@ -75,6 +94,52 @@ final class CommandRuntimeEnvironment {
         environment.put("PAGER", "cat");
         environment.put("GIT_PAGER", "cat");
         environment.put("GIT_TERMINAL_PROMPT", "0");
+    }
+
+    private static boolean applyWorkspaceJdk(Map<String, String> environment, Path workspace, String javaHomeKey,
+        String pathKey, String existingJavaHome, boolean windows) {
+        if (workspace == null) {
+            return false;
+        }
+        OptionalInt requiredMajor = ProjectToolchainResolver.detectRequiredJavaMajor(workspace);
+        if (requiredMajor.isEmpty()) {
+            return false;
+        }
+        int target = requiredMajor.getAsInt();
+        if (isValidJavaHome(existingJavaHome, true, windows)) {
+            try {
+                if (ProjectToolchainResolver.readJdkMajor(Path.of(existingJavaHome.strip())) == target) {
+                    return true;
+                }
+            } catch (InvalidPathException e) {
+                LOG.debug("现有 JAVA_HOME 路径无效，改为按项目声明版本 {} 自动查找 JDK: {}", target, e.getMessage());
+            }
+        }
+        Optional<Path> matched = ProjectToolchainResolver.findInstalledJdk(target);
+        if (matched.isEmpty()) {
+            return false;
+        }
+        Path jdkHome = matched.get();
+        environment.put(javaHomeKey, jdkHome.toString());
+        prependPath(environment, pathKey, jdkHome.resolve("bin").toString());
+        return true;
+    }
+
+    private static void applyWorkspaceLocalBins(Map<String, String> environment, Path workspace, Path workdir,
+        String pathKey, boolean windows) {
+        if (workspace == null) {
+            return;
+        }
+        for (Path nodeBin : ProjectToolchainResolver.detectLocalNodeBins(workspace, workdir)) {
+            prependPath(environment, pathKey, nodeBin.toString());
+        }
+        Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(workspace, windows);
+        if (venv.isPresent()) {
+            Path venvRoot = venv.get();
+            String binDir = windows ? "Scripts" : "bin";
+            prependPath(environment, pathKey, venvRoot.resolve(binDir).toString());
+            environment.putIfAbsent("VIRTUAL_ENV", venvRoot.toString());
+        }
     }
 
     private static String resolveHomeDirectory(Map<String, String> environment, boolean windows) {
@@ -131,7 +196,8 @@ final class CommandRuntimeEnvironment {
             Map<String, String> environment = new HashMap<>();
             boolean hasPath = path != null && !path.isBlank();
             environment.put("PATH", hasPath ? path : "");
-            prepareEnvironment(environment, System.getProperty("java.home"), HostOs.isWindows(), false, hasPath);
+            prepareEnvironment(environment, null, null, System.getProperty("java.home"), HostOs.isWindows(), false,
+                hasPath);
 
             var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
             return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)

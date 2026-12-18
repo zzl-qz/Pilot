@@ -186,6 +186,37 @@ class CommandRuntimeEnvironmentTest {
         assertEquals("cat", serviceEnv.get("PAGER"));
     }
 
+    @Test
+    void injectsWorkspaceVenvAndNodeBinsAcrossPosixAndWindows() throws Exception {
+        Path repo = Files.createDirectories(workspace.resolve("polyglot"));
+        Path posixVenvBin = Files.createDirectories(repo.resolve(".venv/bin"));
+        Files.writeString(posixVenvBin.resolve("python"), "#!/bin/sh\n");
+        Path winVenvBin = Files.createDirectories(repo.resolve(".venv/Scripts"));
+        Files.writeString(winVenvBin.resolve("python.exe"), "exe");
+        Path rootNodeBin = Files.createDirectories(repo.resolve("node_modules/.bin"));
+        Path subDir = Files.createDirectories(repo.resolve("apps/web"));
+        Path subNodeBin = Files.createDirectories(subDir.resolve("node_modules/.bin"));
+
+        Map<String, String> posixEnv = new LinkedHashMap<>();
+        posixEnv.put("PATH", "/usr/bin");
+        CommandRuntimeEnvironment.prepareEnvironment(posixEnv, repo, subDir, "", false, false, false);
+        assertEquals(repo.resolve(".venv").toRealPath(), Path.of(posixEnv.get("VIRTUAL_ENV")).toRealPath());
+        String posixPath = posixEnv.get("PATH");
+        assertTrue(posixPath.contains(posixVenvBin.toAbsolutePath().normalize().toString())
+            || posixPath.contains(posixVenvBin.toRealPath().toString()), posixPath);
+        assertTrue(posixPath.contains(subNodeBin.toRealPath().toString()), posixPath);
+        assertTrue(posixPath.contains(rootNodeBin.toRealPath().toString()), posixPath);
+
+        Map<String, String> winEnv = new LinkedHashMap<>();
+        winEnv.put("Path", "C:\\Windows\\System32");
+        CommandRuntimeEnvironment.prepareEnvironment(winEnv, repo, subDir, "", true, false, false);
+        assertEquals(repo.resolve(".venv").toRealPath(), Path.of(winEnv.get("VIRTUAL_ENV")).toRealPath());
+        String winPath = winEnv.get("Path");
+        assertTrue(winPath.contains(winVenvBin.toAbsolutePath().normalize().toString())
+            || winPath.contains(winVenvBin.toRealPath().toString()), winPath);
+        assertTrue(winPath.contains(subNodeBin.toRealPath().toString()), winPath);
+    }
+
     private static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
     }
