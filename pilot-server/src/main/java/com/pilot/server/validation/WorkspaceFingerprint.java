@@ -2,10 +2,15 @@ package com.pilot.server.validation;
 
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.function.IntFunction;
 
+import com.pilot.core.exec.ProjectToolchainResolver;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 
@@ -56,6 +61,42 @@ public final class WorkspaceFingerprint {
 
     /** 当前运行环境指纹（操作系统 / CPU 架构 / JDK 主版本），用于绑定校验证据。 */
     public static String environmentFingerprint() {
-        return HostOs.name() + "|" + System.getProperty("os.arch", "") + "|java" + Runtime.version().feature();
+        return environmentFingerprint(null);
+    }
+
+    /** 优先记录工作区实际匹配的目标 JDK 版本（无匹配时回退宿主机 JVM），用于准确绑定校验证据。 */
+    public static String environmentFingerprint(Path workspace) {
+        return environmentFingerprint(workspace, ProjectToolchainResolver::findInstalledJdk, System.getenv("JAVA_HOME"));
+    }
+
+    static String environmentFingerprint(Path workspace, IntFunction<Optional<Path>> jdkFinder, String envJavaHome) {
+        int javaMajor = resolveEffectiveJavaMajor(workspace, jdkFinder, envJavaHome);
+        return HostOs.name() + "|" + System.getProperty("os.arch", "") + "|java" + javaMajor;
+    }
+
+    private static int resolveEffectiveJavaMajor(Path workspace, IntFunction<Optional<Path>> jdkFinder,
+        String envJavaHome) {
+        if (workspace != null) {
+            OptionalInt required = ProjectToolchainResolver.detectRequiredJavaMajor(workspace);
+            if (required.isPresent()) {
+                int target = required.getAsInt();
+                if (matchesJavaHome(envJavaHome, target)
+                    || (jdkFinder != null && jdkFinder.apply(target).isPresent())) {
+                    return target;
+                }
+            }
+        }
+        return Runtime.version().feature();
+    }
+
+    private static boolean matchesJavaHome(String envJavaHome, int targetMajor) {
+        if (envJavaHome == null || envJavaHome.isBlank()) {
+            return false;
+        }
+        try {
+            return ProjectToolchainResolver.readJdkMajor(Path.of(envJavaHome.strip())) == targetMajor;
+        } catch (InvalidPathException ignored) {
+            return false;
+        }
     }
 }

@@ -127,8 +127,8 @@ final class RunValidationRecorder {
         }
         if (!recordedCandidate.isBlank()) {
             validations.record(new ValidationEvidence("val_" + UUID.randomUUID(), ctx.sessionId(), ctx.runId(),
-                recordedCandidate, recordedFiles, ctx.checks(), status, WorkspaceFingerprint.environmentFingerprint(),
-                "run", Instant.now()));
+                recordedCandidate, recordedFiles, ctx.checks(), status,
+                WorkspaceFingerprint.environmentFingerprint(ctx.workspace()), "run", Instant.now()));
         }
     }
 

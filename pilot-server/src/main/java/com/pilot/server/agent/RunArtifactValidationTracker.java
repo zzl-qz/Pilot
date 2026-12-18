@@ -186,9 +186,10 @@ final class RunArtifactValidationTracker {
         if (validations == null) {
             return;
         }
-        validations
-            .record(new ValidationEvidence("val_" + UUID.randomUUID(), sessionId, runId, hash, List.of(relativePath),
-                List.of(checkSummary), status, WorkspaceFingerprint.environmentFingerprint(), "run", Instant.now()));
+        validations.record(
+            new ValidationEvidence("val_" + UUID.randomUUID(), sessionId, runId, hash, List.of(relativePath),
+                List.of(checkSummary), status, WorkspaceFingerprint.environmentFingerprint(workspace), "run",
+                Instant.now()));
     }
 
     private Set<String> collectArtifactCandidates(String command, String workdirPrefix) {
