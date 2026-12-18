@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -28,12 +30,14 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
     private static final Set<String> VALID_STATUSES = Set.of("OPEN", "TESTING", "CONFIRMED", "REFUTED");
     private static final Set<String> VERDICTS = Set.of("CONFIRMED", "REFUTED");
     private static final int MAX_OBSERVATION_CHARS = 4 * 1024 * 1024;
+    private static final Pattern COMMAND_OUTPUT_HEADER = Pattern.compile("(?m)^输出(?:（[^\\n]*）)?:\\n");
 
     public record Args(@Param(desc = "更新时指定已有编号，新建可留空自动分配", required = false) String hypothesisId,
         @Param(desc = "新建时必填的假设论断，更新时省略的字段沿用原值", required = false) String title,
         @Param(desc = "OPEN / TESTING / CONFIRMED / REFUTED", required = false) String status,
         @Param(desc = "哪种观察会推翻这个解释", required = false) String falsificationCriteria,
-        @Param(desc = "read_file 已交付的文件路径:行号，或 run_command / command_logs 输出中的一行原文", required = false) String evidence,
+        @Param(desc = "read_file 已交付的文件路径:行号，或 run_command / command_status / command_logs 输出中的一行原文",
+            required = false) String evidence,
         @Param(desc = "验证轮次，从 1 开始。重开或改判须增加轮次", min = 1, required = false) Integer round,
         @Param(desc = "证据对应的工具调用 ID。原文可唯一定位时可省略", required = false) String evidenceCallId,
         @Param(desc = "解释观察如何支持或推翻假设。重开或改判时须说明理由", required = false) String reason) {
@@ -47,11 +51,26 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
         int round, String evidenceCallId, int evidenceVersion, String reason) {
     }
 
+    private static String normalizePathText(String raw) {
+        String normalized = raw == null ? "" : raw.strip().replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        return normalized;
+    }
+
     private record Observation(String path, String digest, String output) {
         String match(String citation) {
             if (path.isEmpty()) {
-                return output.lines().map(String::strip).filter(citation::equals).findFirst().orElse("");
+                return output.lines().map(String::strip)
+                    .filter(line -> citation.equals(line) || citation.equals(stripLogLevelPrefix(line))).findFirst()
+                    .orElse("");
             }
+            String normalizedPath = normalizePathText(path);
+            String normalizedCitation = normalizePathText(citation);
+            int[] range = parseLineRange(normalizedPath, normalizedCitation);
+            String rangeStartBody = null;
+            boolean rangeEndFound = false;
             // 只认 read_file 实际交付的编号行，跳过总行数提示、重复读取提示等元数据。
             for (var lines = output.lines().iterator(); lines.hasNext();) {
                 String line = lines.next().strip();
@@ -59,13 +78,66 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
                 if (separator < 1 || !line.substring(0, separator).chars().allMatch(Character::isDigit)) {
                     continue;
                 }
-                String location = path + ":" + line.substring(0, separator);
-                String cited = location + " " + line.substring(separator + 3).strip();
-                if (citation.equals(location) || citation.equals(cited) || citation.equals(line)) {
+                String lineNum = line.substring(0, separator);
+                String body = line.substring(separator + 3).strip();
+                String location = path + ":" + lineNum;
+                String normalizedLocation = normalizedPath + ":" + lineNum;
+                String cited = location + " " + body;
+                String normalizedCited = normalizedLocation + " " + body;
+                String normalizedColonCited = normalizedLocation + ": " + body;
+                String normalizedTightColonCited = normalizedLocation + ":" + body;
+                if (citation.equals(location) || citation.equals(cited) || citation.equals(line)
+                    || normalizedCitation.equals(normalizedLocation) || normalizedCitation.equals(normalizedCited)
+                    || normalizedCitation.equals(normalizedColonCited)
+                    || normalizedCitation.equals(normalizedTightColonCited)) {
                     return cited;
                 }
+                if (range != null) {
+                    int parsed = parsePositiveInt(lineNum);
+                    if (parsed == range[0]) {
+                        rangeStartBody = body;
+                    }
+                    if (parsed == range[1]) {
+                        rangeEndFound = true;
+                    }
+                }
+            }
+            if (range != null && rangeStartBody != null && rangeEndFound) {
+                return path + ":" + range[0] + "-" + range[1] + " " + rangeStartBody;
             }
             return "";
+        }
+
+        private static int[] parseLineRange(String normalizedPath, String normalizedCitation) {
+            String prefix = normalizedPath + ":";
+            if (!normalizedCitation.startsWith(prefix)) {
+                return null;
+            }
+            String rest = normalizedCitation.substring(prefix.length());
+            int dash = rest.indexOf('-');
+            if (dash <= 0 || dash >= rest.length() - 1) {
+                return null;
+            }
+            int start = parsePositiveInt(rest.substring(0, dash));
+            int end = parsePositiveInt(rest.substring(dash + 1));
+            return start > 0 && end >= start ? new int[] {start, end} : null;
+        }
+
+        private static int parsePositiveInt(String text) {
+            if (text == null || text.isEmpty() || text.length() > 9 || !text.chars().allMatch(Character::isDigit)) {
+                return -1;
+            }
+            return Integer.parseInt(text);
+        }
+
+        private static String stripLogLevelPrefix(String line) {
+            for (String prefix : List.of("[INFO]", "[ERROR]", "[WARNING]", "[WARN]")) {
+                if (line.startsWith(prefix) && line.length() > prefix.length()
+                    && Character.isWhitespace(line.charAt(prefix.length()))) {
+                    return line.substring(prefix.length()).stripLeading();
+                }
+            }
+            return line;
         }
     }
 
@@ -99,10 +171,25 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
             // 允许重新取证，避免 read_file 的重叠读取提示把新一轮卡在旧视图上。
             reads.invalidateDeliveredViews();
         }
-        observations.clear();
-        observedIds.clear();
         commandTasks.clear();
-        observationChars = 0;
+        if (steering != null || resolvePath == null || reads == null) {
+            observations.clear();
+            observedIds.clear();
+            observationChars = 0;
+        } else {
+            // 仅由文件编辑触发的版本刷新：命令输出与被改动文件必须作废，但磁盘内容未变的已读文件观察仍可安全核对，
+            // 避免修改测试文件后引用未改动的生产文件行号时被误拒。
+            var it = observations.entrySet().iterator();
+            while (it.hasNext()) {
+                var entry = it.next();
+                Observation obs = entry.getValue();
+                if (obs.path().isEmpty() || !currentFile(obs)) {
+                    observationChars -= obs.output().length();
+                    it.remove();
+                }
+            }
+            observedIds.retainAll(observations.keySet());
+        }
         if (steering != null) {
             correction = ToolSupport.evidencePreview(steering, 400);
         }
@@ -128,7 +215,8 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
                     return;
                 }
             }
-        } else if (ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_LOGS.equals(call.name())) {
+        } else if (ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_LOGS.equals(call.name())
+            || ToolNames.COMMAND_STATUS.equals(call.name())) {
             result = commandOutput(call, result, running);
             if (result.isBlank()) {
                 return;
@@ -162,8 +250,11 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
             || !Copies.trimmed(ToolSupport.stringArg(call.args(), "ownerSessionId")).isEmpty()) {
             return "";
         }
-        int start = result.indexOf("\n输出:\n");
-        return running || start < 0 ? "" : result.substring(start + "\n输出:\n".length());
+        if (running) {
+            return "";
+        }
+        Matcher header = COMMAND_OUTPUT_HEADER.matcher(result);
+        return header.find() ? result.substring(header.end()) : "";
     }
 
     /** 分配、更新与发布共用同一把锁，确保并发写入的事件顺序与快照一致。 */
@@ -215,19 +306,27 @@ public final class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothe
             }
             String matched = "";
             String source = "";
+            Observation matchedObs = null;
             for (var item : observations.entrySet()) {
                 if (!callId.isEmpty() && !callId.equals(item.getKey())) {
                     continue;
                 }
-                String quote = item.getValue().match(evidence);
+                Observation candidate = item.getValue();
+                String quote = candidate.match(evidence);
                 if (quote.isEmpty()) {
                     continue;
                 }
                 if (!source.isEmpty()) {
-                    return "ERROR: 多次工具调用包含相同观察，请用 evidenceCallId 指定其中一次。";
+                    boolean sameUnchangedFile =
+                        matchedObs != null && !matchedObs.path().isEmpty() && matchedObs.path().equals(candidate.path())
+                            && matchedObs.digest().equals(candidate.digest()) && matched.equals(quote);
+                    if (!sameUnchangedFile) {
+                        return "ERROR: 多次工具调用包含相同观察，请用 evidenceCallId 指定其中一次。";
+                    }
                 }
                 source = item.getKey();
                 matched = quote;
+                matchedObs = candidate;
             }
             if (source.isEmpty()) {
                 return "ERROR: 无法在当前版本核对 evidence。引用已读的文件路径:行号或命令输出的一行原文，推断写在 reason。";

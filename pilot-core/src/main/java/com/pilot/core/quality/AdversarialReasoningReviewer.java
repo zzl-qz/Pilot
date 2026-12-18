@@ -1,5 +1,6 @@
 package com.pilot.core.quality;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -21,6 +22,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.multi.UnifiedDiff;
@@ -220,36 +222,87 @@ public final class AdversarialReasoningReviewer {
         return reviewAsync(packet, null);
     }
 
-    /** 允许调用方附带单次超时取消开关，超时后及时丢弃晚到响应。 */
+    /** 允许调用方附带单次超时取消开关，超时后及时丢弃晚到响应，并透传当前会话/运行作用域用于遥测归因。 */
     public CompletableFuture<ReviewOutcome> reviewAsync(EvidencePacket packet, BooleanSupplier extraCancelled) {
         BooleanSupplier isCancelled =
             extraCancelled == null ? cancelled : () -> cancelled.getAsBoolean() || extraCancelled.getAsBoolean();
         if (packet == null || isCancelled.getAsBoolean()) {
             return CompletableFuture.completedFuture(ReviewOutcome.skipped("cancelled_or_empty"));
         }
-        return CompletableFuture.supplyAsync(() -> review(packet, isCancelled), ASYNC_POOL);
+        ModelRequestScope.State callerScope = ModelRequestScope.current();
+        return CompletableFuture.supplyAsync(() -> review(packet, isCancelled, callerScope), ASYNC_POOL);
     }
 
     public ReviewOutcome review(EvidencePacket packet) {
-        return review(packet, cancelled);
+        return review(packet, cancelled, ModelRequestScope.current());
     }
 
-    private ReviewOutcome review(EvidencePacket packet, BooleanSupplier isCancelled) {
+    private ReviewOutcome review(EvidencePacket packet, BooleanSupplier isCancelled,
+        ModelRequestScope.State callerScope) {
         if (packet == null || isCancelled.getAsBoolean()) {
             return ReviewOutcome.skipped("cancelled_or_empty");
         }
-        try {
-            List<Message> cleanMessages = List.of(Message.system(SYSTEM_PROMPT), Message.user(renderPacket(packet)));
-            ModelResponse response = ModelRequestScope.within("adversarial-review", null, false,
-                () -> modelClient.chat(cleanMessages, List.of()));
+        List<Message> cleanMessages = List.of(Message.system(SYSTEM_PROMPT), Message.user(renderPacket(packet)));
+        String sessionId = callerScope == null ? "" : callerScope.sessionId();
+        String runId = callerScope == null ? "" : callerScope.runId();
+        String effort = resolveReviewerEffort(callerScope == null ? "" : callerScope.reasoningEffort());
+        RuntimeException lastError = null;
+        for (int attempt = 0; attempt < 2; attempt++) {
             if (isCancelled.getAsBoolean()) {
                 return ReviewOutcome.skipped("cancelled");
             }
-            return parseResponse(response == null ? "" : response.content());
-        } catch (RuntimeException e) {
-            LOGGER.warn("对抗性审查 Agent 调用失败，已安全放行: {}", e.getMessage());
-            return ReviewOutcome.failed(e.getMessage());
+            try {
+                ModelResponse response = ModelRequestScope.within("adversarial-review", null, false, sessionId, runId,
+                    effort, () -> modelClient.chat(cleanMessages, List.of()));
+                if (isCancelled.getAsBoolean()) {
+                    return ReviewOutcome.skipped("cancelled");
+                }
+                return parseResponse(response == null ? "" : response.content());
+            } catch (RuntimeException e) {
+                lastError = e;
+                if (attempt >= 1 || !isTransientReviewerFailure(e) || isCancelled.getAsBoolean()) {
+                    break;
+                }
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return ReviewOutcome.skipped("interrupted");
+                }
+            }
         }
+        LOGGER.warn("对抗性审查 Agent 调用失败，已安全放行: {}", lastError == null ? "unknown" : lastError.getMessage());
+        return ReviewOutcome.failed(lastError == null ? "unknown" : lastError.getMessage());
+    }
+
+    /** 审查模型只需要中等深度即可识别逻辑漏洞，避免继承 xhigh/max 后单次审查耗尽超时窗口。 */
+    private static String resolveReviewerEffort(String callerEffort) {
+        if (callerEffort == null || callerEffort.isBlank()) {
+            return "";
+        }
+        String lower = callerEffort.strip().toLowerCase(Locale.ROOT);
+        if ("high".equals(lower) || "xhigh".equals(lower) || "max".equals(lower)) {
+            return "medium";
+        }
+        return lower;
+    }
+
+    private static boolean isTransientReviewerFailure(RuntimeException error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ModelClientException client) {
+                if (client.kind().retryable()) {
+                    return true;
+                }
+                int status = client.statusCode();
+                if (status == 408 || status == 429 || status >= 500) {
+                    return true;
+                }
+            }
+            if (cause instanceof IOException) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static String renderPacket(EvidencePacket packet) {
@@ -320,10 +373,8 @@ public final class AdversarialReasoningReviewer {
             if (("CHALLENGE_REQUIRED".equals(verdictText) || "CHALLENGE".equals(verdictText)
                 || "REJECT".equals(verdictText) || "FAIL".equals(verdictText) || "FAILED".equals(verdictText))
                 && !challenges.isEmpty()) {
+                // 若附加的 experiment 字段不合规（如非测试命令或字段不完整），安全降级为纯逻辑质疑，绝不丢弃已识别的致命漏洞。
                 Experiment experiment = Experiment.parse(root.path("experiment"));
-                if (experiment == null && root.hasNonNull("experiment")) {
-                    return ReviewOutcome.failed("invalid_experiment");
-                }
                 return new ReviewOutcome(Verdict.CHALLENGE_REQUIRED, List.copyOf(challenges),
                     formatGuidance(challenges), "", experiment);
             }

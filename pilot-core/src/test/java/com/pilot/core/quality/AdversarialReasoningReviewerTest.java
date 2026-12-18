@@ -19,6 +19,8 @@ import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionMode;
@@ -360,6 +362,33 @@ class AdversarialReasoningReviewerTest {
             """);
         assertTrue(parsed.formattedGuidance().contains("完整、独立交付汇报"), parsed.formattedGuidance());
         assertTrue(parsed.formattedGuidance().contains("逐条回应"), parsed.formattedGuidance());
+    }
+
+    @Test
+    void invalidExperimentDegradesToLogicalChallengesAndTransientErrorRetriesOnce() {
+        var degraded = AdversarialReasoningReviewer.parseResponse("""
+            {"verdict":"CHALLENGE_REQUIRED","challenges":[{"fallacy":"忽略反证","claim":"已修复","challenge":"未验证边界空值",
+            "required_action":"补跑空值边界测试"}],"experiment":{"requirement":"校验","target":"A.java","trigger":"空值",
+            "expected":"抛异常","test_command":"echo not-a-test"}}
+            """);
+        assertEquals(AdversarialReasoningReviewer.Verdict.CHALLENGE_REQUIRED, degraded.verdict());
+        assertEquals(1, degraded.challenges().size());
+        assertEquals(null, degraded.experiment());
+
+        AtomicInteger attempts = new AtomicInteger();
+        ModelClient flaky = (msgs, defs) -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new ModelClientException(ModelFailureKind.TRANSIENT, "upstream busy");
+            }
+            return new ModelResponse("{\"verdict\":\"PASSED\",\"challenges\":[]}", List.of());
+        };
+        var reviewer = new AdversarialReasoningReviewer(flaky, () -> false);
+        var outcome = reviewer
+            .reviewAsync(
+                new AdversarialReasoningReviewer.EvidencePacket("排查根因", "结论", List.of("log"), List.of(), List.of()))
+            .join();
+        assertEquals(AdversarialReasoningReviewer.Verdict.PASSED, outcome.verdict());
+        assertEquals(2, attempts.get());
     }
 
     private static Tool fakeLogReaderTool() {

@@ -237,4 +237,81 @@ class RecordHypothesisToolTest {
         assertEquals("REFUTED", emitted.getFirst().status());
         assertTrue(emitted.getFirst().evidence().contains("clicks=1"));
     }
+
+    @Test
+    void observesTruncatedCommandOutputCommandStatusAndCrossPlatformReadCitations(@TempDir Path workspace)
+        throws IOException {
+        Path nested = Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(nested.resolve("App.java"), "int retries = 3;\nint timeoutMs = 5000;\n");
+        var guard = new ReadTracker();
+        var paths = new PathValidator(workspace);
+        var reader = new ReadFileTool(paths, guard);
+        var ledger = new RecordHypothesisTool(emitted::add, paths::resolve, guard);
+
+        var readCall = new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "src/App.java"));
+        ledger.observe(readCall, reader.execute(readCall.args()), false);
+        assertFalse(ledger.execute(Map.of("title", "重试次数为 3", "status", "CONFIRMED", "falsificationCriteria",
+            "重试次数不为 3", "evidence", "src\\App.java:1: int retries = 3;")).startsWith("ERROR:"));
+        assertFalse(ledger.execute(Map.of("title", "配置片段覆盖重试与超时", "status", "CONFIRMED", "falsificationCriteria",
+            "配置未定义超时", "evidence", "src/App.java:1-2")).startsWith("ERROR:"));
+        assertTrue(ledger.execute(Map.of("title", "越界行范围应被拒绝", "status", "CONFIRMED", "falsificationCriteria",
+            "无第 99 行", "evidence", "src/App.java:1-99")).startsWith("ERROR:"));
+
+        var truncatedCmd = new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "mvn test"));
+        ledger.observe(truncatedCmd,
+            "任务ID: cmd_9\n退出码: 1\n输出（已截断，仅展示首尾）:\nAssertionError: expected 1 but was 2\n[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0\n",
+            false);
+        assertFalse(ledger.execute(Map.of("title", "断言返回 2", "status", "CONFIRMED", "falsificationCriteria", "返回 1",
+            "evidence", "AssertionError: expected 1 but was 2")).startsWith("ERROR:"));
+        assertFalse(ledger.execute(Map.of("title", "Maven 测试通过", "status", "CONFIRMED", "falsificationCriteria",
+            "存在失败用例", "evidence", "Tests run: 5, Failures: 0, Errors: 0, Skipped: 0")).startsWith("ERROR:"));
+
+        var bgCmd = new ToolCall("c2", ToolNames.RUN_COMMAND, Map.of("command", "mvn verify"));
+        ledger.observe(bgCmd, "任务ID: cmd_bg\n状态: RUNNING", true);
+        var statusCall = new ToolCall("s1", ToolNames.COMMAND_STATUS, Map.of("taskId", "cmd_bg"));
+        ledger.observe(statusCall, "任务ID: cmd_bg\n状态: FAILED\n输出:\nNullPointerException at Pipe:42\n", false);
+        assertFalse(ledger.execute(Map.of("title", "后台空指针", "status", "CONFIRMED", "falsificationCriteria", "无空指针",
+            "evidence", "NullPointerException at Pipe:42")).startsWith("ERROR:"));
+
+        var foreignStatus = new ToolCall("s2", ToolNames.COMMAND_STATUS, Map.of("taskId", "unknown_task"));
+        ledger.observe(foreignStatus, "任务ID: unknown_task\n状态: COMPLETED\n输出:\nforeign=1\n", false);
+        assertTrue(ledger
+            .execute(
+                Map.of("title", "外部任务", "status", "CONFIRMED", "falsificationCriteria", "非 1", "evidence", "foreign=1"))
+            .startsWith("ERROR:"));
+    }
+
+    @Test
+    void unmodifiedFileReadSurvivesUnrelatedFileEditWhileEditedFileAndCommandsAreInvalidated(@TempDir Path workspace)
+        throws IOException {
+        Path prod = Files.writeString(workspace.resolve("Prod.java"), "return pipe.snapshotBytes();\n");
+        Path testFile = Files.writeString(workspace.resolve("ProdTest.java"), "assertEquals(1, 1);\n");
+        var guard = new ReadTracker();
+        var paths = new PathValidator(workspace);
+        var reader = new ReadFileTool(paths, guard);
+        var ledger = new RecordHypothesisTool(emitted::add, paths::resolve, guard);
+
+        var readProd = new ToolCall("r-prod", ToolNames.READ_FILE, Map.of("path", "Prod.java"));
+        var readTest = new ToolCall("r-test", ToolNames.READ_FILE, Map.of("path", "ProdTest.java"));
+        ledger.observe(readProd, reader.execute(readProd.args()), false);
+        ledger.observe(readTest, reader.execute(readTest.args()), false);
+        ledger.observe(new ToolCall("c-old", ToolNames.RUN_COMMAND, Map.of()), "退出码: 1\n输出:\nold_failure=true\n",
+            false);
+
+        // 只修改测试文件，再触发版本刷新：Prod.java 磁盘内容未变，引用仍应合法；ProdTest.java 与旧命令必须失效。
+        Files.writeString(testFile, "assertEquals(2, 2);\n");
+        ledger.invalidateObservations(null);
+
+        assertFalse(ledger.execute(Map.of("title", "生产文件引用仍有效", "status", "CONFIRMED", "falsificationCriteria",
+            "未使用 snapshotBytes", "evidence", "Prod.java:1")).startsWith("ERROR:"));
+        assertTrue(ledger.execute(Map.of("title", "已改测试文件应失效", "status", "CONFIRMED", "falsificationCriteria", "不是 1",
+            "evidence", "ProdTest.java:1")).startsWith("ERROR:"));
+        assertTrue(ledger.execute(Map.of("title", "旧命令应失效", "status", "CONFIRMED", "falsificationCriteria", "无旧失败",
+            "evidence", "old_failure=true")).startsWith("ERROR:"));
+
+        // 用户显式纠偏仍清空所有旧观察，包括未改动文件。
+        ledger.invalidateObservations("改查另一条链路");
+        assertTrue(ledger.execute(Map.of("title", "纠偏后必须重读", "status", "CONFIRMED", "falsificationCriteria",
+            "未使用 snapshotBytes", "evidence", "Prod.java:1")).startsWith("ERROR:"));
+    }
 }
