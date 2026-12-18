@@ -38,6 +38,7 @@ final class CompletionGate {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompletionGate.class);
     private static final int MAX_VERIFY_PROMPTS = 2;
     private static final int MAX_SYNTAX_PROMPTS = 2;
+    private static final int MAX_ASSERTION_GUARD_PROMPTS = 1;
     private static final int MAX_REVIEW_PROMPTS = 1;
     private static final int MAX_ACTION_PROMPTS = 1;
     private static final int MAX_EVIDENCE_PROMPTS = 1;
@@ -83,9 +84,11 @@ final class CompletionGate {
     private Set<String> baselineChecks = Set.of();
     private final LintGate lintGate;
     private final DeliverySyntaxGuard syntaxGuard = new DeliverySyntaxGuard();
+    private final DeliveryDiffGuard diffGuard = new DeliveryDiffGuard();
     private int planPrompts;
     private int verifyPrompts;
     private int syntaxPrompts;
+    private int assertionGuardPrompts;
     private int reviewPrompts;
     private int actionPrompts;
     private int evidencePrompts;
@@ -515,6 +518,10 @@ final class CompletionGate {
             if (unverified != null) {
                 return unverified;
             }
+            Nudge assertionGuard = checkTestAssertionWeakening(changedFiles, workspace);
+            if (assertionGuard != null) {
+                return assertionGuard;
+            }
             return checkDeferredContinuation(changedFiles, openSteps, candidateAnswer);
         }
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
@@ -537,6 +544,25 @@ final class CompletionGate {
         return new Nudge("以下已改动文件仍存在未修复语法错误，已停止交付：\n" + detail,
             "达到语法修复提醒上限，仍存在未修复语法错误（" + String.join(", ", syntaxGuard.unresolvedPaths()) + "），已停止", MAX_SYNTAX_PROMPTS,
             MAX_SYNTAX_PROMPTS, HaltKind.VERIFICATION_FAILED);
+    }
+
+    /** 拦截既有测试文件中删除或明显放宽断言的改动，最多提醒一次（绝不死循环）。 */
+    private synchronized Nudge checkTestAssertionWeakening(Set<String> changedFiles, Path workspace) {
+        if (isReadOnlySession() || assertionGuardPrompts >= MAX_ASSERTION_GUARD_PROMPTS || workspace == null
+            || changedFiles == null || changedFiles.isEmpty()) {
+            return null;
+        }
+        List<DeliveryDiffGuard.Finding> findings = diffGuard.inspectWorkspace(workspace, changedFiles);
+        if (findings.isEmpty()) {
+            return null;
+        }
+        assertionGuardPrompts++;
+        String summary = findings.stream().map(DeliveryDiffGuard.Finding::describe).collect(Collectors.joining("\n"));
+        String prompt = "[交付门禁：检测到测试断言被删除或放宽]\n以下既有测试文件的 git diff 存在断言净减少或宽松匹配替换：\n" + summary
+            + "\n\n请立即核对 `git diff`：\n1. 确认是否误删或放宽了原有回归断言（严禁靠删除/放宽断言让测试通过）；\n"
+            + "2. 若为误删或过度放宽，请恢复原断言并修复实现代码后重跑测试；\n"
+            + "3. 若确因需求变更需要调整断言，请核对全部用户诉求均已真实落地，并在最终回复中说明原因。";
+        return new Nudge(prompt, "检测到既有测试断言净减少或被放宽，已要求核实", assertionGuardPrompts, MAX_ASSERTION_GUARD_PROMPTS);
     }
 
     /** 默认模式下同样禁止“最后一次源码修改后从未运行任何验证命令（validation=skipped）”的静默放行，有界重试上限 2 次。 */
@@ -699,8 +725,10 @@ final class CompletionGate {
         }
         boolean needsVerify = needsVerification(ctx.checks());
         return firstNudge(List.of(() -> checkScratchFiles(ctx), () -> checkLint(ctx),
-            () -> checkVerification(ctx, needsVerify), () -> checkEvidence(ctx, readOnlyTask, needsVerify),
-            () -> checkIndependentReview(ctx, needsVerify), () -> checkSelfReview(ctx)));
+            () -> checkVerification(ctx, needsVerify),
+            () -> checkTestAssertionWeakening(ctx.changedFiles(), ctx.workspace()),
+            () -> checkEvidence(ctx, readOnlyTask, needsVerify), () -> checkIndependentReview(ctx, needsVerify),
+            () -> checkSelfReview(ctx)));
     }
 
     private static Nudge firstNudge(List<Supplier<Nudge>> checks) {
