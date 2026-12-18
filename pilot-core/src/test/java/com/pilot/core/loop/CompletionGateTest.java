@@ -1275,11 +1275,17 @@ class CompletionGateTest {
         assertNull(
             gate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "接下来我会继续完成改动。"));
 
-        // 3. 明确结束、向用户提问、或只读会话均不得误触发
+        // 3. 明确结束、明确阻塞停止、向用户提问、或只读会话均不得误触发
         CompletionGate plainGate = new CompletionGate(false, "修复网关验签", LintGate.disabled(), false, false);
         assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null, "先做到这里。"));
         assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "由于缺少外部证书无法继续，当前还没有修改任何文件。"));
+        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "本轮没有完成修复，目前尚未修改代码，需要架构重构后再处理。"));
+        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
             "我准备继续修改，是否继续执行？"));
+        assertNull(plainGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
+            "当前还没有修改文件，请提供环境凭据后再处理。"));
         CompletionGate readOnlyGate = new CompletionGate(false, "修复网关验签", LintGate.disabled(), true, false);
         assertNull(readOnlyGate.evaluate(Set.of(), List.of(), openPlan, openSteps, false, Map.of(), null, null,
             "当前还没有修改文件；我会继续完成改动。"));

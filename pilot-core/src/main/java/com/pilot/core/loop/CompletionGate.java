@@ -41,13 +41,17 @@ final class CompletionGate {
     private static final int MAX_EVIDENCE_PROMPTS = 1;
     private static final int MAX_SCRATCH_PROMPTS = 1;
     private static final int MAX_DEFERRED_PROMPTS = 2;
-    /** 识别模型未调用工具却口头承诺“接下来继续执行/尚未修改文件”的半途停顿文案。 */
-    private static final Pattern DEFERRED_CONTINUATION = Pattern.compile(
+    /** 识别模型未调用工具却口头承诺“接下来继续执行”的半途停顿文案。 */
+    private static final Pattern PROMISE_TO_CONTINUE = Pattern.compile(
         "(?i)(?:(?:我将|我会|我准备|下面我|接下来(?:我|会|将|继续)|随后(?:我|会|将)|下一步(?:我|会|将)).{0,24}(?:继续|修改|改动|实现|编写|补|运行|验证|测试|处理|完成|落地|排查)"
-            + "|(?:当前|目前|暂时)?(?:还|尚)没有(?:修改|改动|开始|运行|执行)"
             + "|\\b(?:i will|i'll|i am going to|i'm going to|next,?\\s*i(?:'ll| will)|let me now)\\s+(?:now\\s+)?(?:continue|proceed|implement|edit|modify|update|write|fix|run|verify|test)\\b)");
+    /** 识别“尚未修改文件/尚未运行测试”的半途状态说明（若同时明确声明阻塞或停止，则不得误触发续推）。 */
+    private static final Pattern UNSTARTED_STATUS = Pattern.compile("(?:当前|目前|暂时)?(?:还|尚)没有(?:修改|改动|开始|运行|执行)");
+    private static final Pattern EXPLICIT_STOP_OR_BLOCK =
+        Pattern.compile("(?i)(?:无法继续|不能继续|已阻塞|存在阻塞|外部阻塞|已停止|停止继续|不再继续|暂不修改|没有继续|没有完成修复|未完成修复|放弃修改"
+            + "|\\b(?:cannot proceed|unable to proceed|blocked by|stopping here)\\b)");
     private static final Pattern USER_CONFIRMATION_PROMPT =
-        Pattern.compile("(?i)(?:[?？]\\s*$|请确认|请告诉我|是否继续|请选择|需要你确认|please confirm|would you like)");
+        Pattern.compile("(?i)(?:[?？]\\s*$|请确认|请告诉我|请提供|是否继续|请选择|需要你确认|please confirm|would you like)");
 
     enum HaltKind {
         NONE, LINT_BLOCKED, LINT_STOP, VERIFICATION_FAILED, VERIFICATION_MISSING
@@ -516,7 +520,10 @@ final class CompletionGate {
         if (USER_CONFIRMATION_PROMPT.matcher(trimmed).find()) {
             return false;
         }
-        return DEFERRED_CONTINUATION.matcher(trimmed).find();
+        if (PROMISE_TO_CONTINUE.matcher(trimmed).find()) {
+            return true;
+        }
+        return UNSTARTED_STATUS.matcher(trimmed).find() && !EXPLICIT_STOP_OR_BLOCK.matcher(trimmed).find();
     }
 
     /**
