@@ -17,7 +17,7 @@ import com.pilot.kit.tool.ToolMeta;
  * 每次请求少带一整份用不到的 schema，长任务才不容易被固定底噪顶满。
  */
 @ToolMeta(name = EnableToolsTool.NAME,
-    description = "按需发现或开启延迟扩展工具。传 names 激活指定工具（browser_agent 用于 Web UI 点击验收、write_file、delete_file、move_file、list_dir、run_e2e_spec、git_*、command_logs/stop_command、spawn_agent、web_search/web_fetch、office、mcp_* 等），或传 query 检索（* 列全部）；直调也会自动激活。",
+    description = "仅用于按需发现或开启未在当前请求中展开的延迟扩展工具（如 browser_agent 用于 Web UI 点击验收、write_file、delete_file、move_file、list_dir、run_e2e_spec、git_*、command_logs/stop_command、spawn_agent、web_search/web_fetch、office、mcp_* 等），或传 query 检索（* 列全部）；已在工具列表中的内置核心工具（如 read_file、edit_file、create_file、search_text、glob_files、run_command、command_status、update_plan）默认已就绪，可直接调用，无需 enable_tools。",
     readOnly = true)
 public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
     public static final String NAME = "enable_tools";
@@ -48,7 +48,10 @@ public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Ar
             }
         }
         if (!result.alreadyCore().isEmpty()) {
-            lines.add("以下工具已在当前请求中可用（无需再次打开）：" + String.join("、", result.alreadyCore()) + "。");
+            lines.add("以下内置核心工具默认已就绪，可直接调用（无需再次 enable_tools）：" + String.join("、", result.alreadyCore()) + "。");
+            for (String core : result.alreadyCore()) {
+                registry.find(core).ifPresent(tool -> lines.add("- " + core + parameterSummary(tool)));
+            }
         }
         if (!result.unavailable().isEmpty()) {
             String details = result.unavailable().entrySet().stream().map(e -> e.getKey() + "（" + e.getValue() + "）")
@@ -68,8 +71,15 @@ public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Ar
     }
 
     private String searchResponse(String query) {
-        List<Tool> matches = registry.searchDeferred(query == null ? "*" : query);
+        String rawQuery = query == null ? "*" : query.strip();
+        List<Tool> matches = registry.searchDeferred(rawQuery);
         if (matches.isEmpty()) {
+            List<Tool> coreMatches = findMatchingCoreTools(rawQuery);
+            if (!coreMatches.isEmpty()) {
+                String listed = coreMatches.stream().map(tool -> "- " + tool.name() + parameterSummary(tool))
+                    .collect(Collectors.joining("\n"));
+                return "「" + rawQuery + "」对应的以下内置核心工具默认已就绪，可直接调用（无需 enable_tools）：\n" + listed;
+            }
             return "未找到匹配「" + (query == null ? "" : query.strip()) + "」的扩展工具。";
         }
         List<String> availableLines = new ArrayList<>();
@@ -94,6 +104,18 @@ public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Ar
             out.append("当前不可用的扩展工具：\n").append(String.join("\n", unavailableLines));
         }
         return out.toString();
+    }
+
+    private List<Tool> findMatchingCoreTools(String rawQuery) {
+        if (rawQuery == null || rawQuery.isBlank() || "*".equals(rawQuery)) {
+            return List.of();
+        }
+        String needle = rawQuery.toLowerCase(java.util.Locale.ROOT);
+        return registry.availableTools().stream()
+            .filter(tool -> !registry.isDeferred(tool.name())
+                && (tool.name().toLowerCase(java.util.Locale.ROOT).contains(needle)
+                    || String.valueOf(tool.description()).toLowerCase(java.util.Locale.ROOT).contains(needle)))
+            .toList();
     }
 
     private static String parameterSummary(Tool tool) {

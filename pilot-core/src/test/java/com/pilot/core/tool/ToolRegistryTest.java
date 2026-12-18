@@ -301,6 +301,15 @@ class ToolRegistryTest {
         assertTrue(okResp.contains("未找到以下工具：nonexistent_tool"), okResp);
         assertEquals(List.of("read_file", "mcp_linear_search"),
             registry.definitions().stream().map(ToolDefinition::name).toList());
+
+        // 请求已默认就绪的内置核心工具：返回清晰友好的已就绪提示而非报错，且 query 检索核心工具也能明确告知可直接调用
+        registry.register(tool("run_command", "运行命令"));
+        String coreReady = enableTool.execute(Map.of("names", List.of("run_command")));
+        assertFalse(coreReady.startsWith("ERROR:"), coreReady);
+        assertTrue(coreReady.contains("默认已就绪") && coreReady.contains("run_command"), coreReady);
+        String coreQuery = enableTool.execute(Map.of("query", "run_command"));
+        assertTrue(coreQuery.contains("默认已就绪") && coreQuery.contains("run_command"), coreQuery);
+        assertTrue(enableTool.description().contains("默认已就绪"), enableTool.description());
     }
 
     @Test
