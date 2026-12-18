@@ -8,11 +8,15 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -22,13 +26,17 @@ import com.pilot.core.lint.ProjectLint;
 import com.pilot.core.message.Message;
 import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.tool.code.RepoMapBuilder;
+import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 采集工作区状态，并在状态变化时把仓库快照注入运行历史。
@@ -39,9 +47,14 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 final class RepositoryContext {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+    private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MAX_TREE_ENTRIES = 30;
     private static final int MAX_GIT_CHANGES = 12;
+    private static final int MAX_PACKAGE_SCRIPTS = 10;
+    private static final int MAX_PACKAGE_JSON_BYTES = 64 * 1024;
     private static final int COMPACT_REPO_MAP_CHARS = 2_000;
+    private static final List<String> KEY_SCRIPT_PREFIXES =
+        List.of("test", "lint", "tsc", "typecheck", "type-check", "biome", "check", "build", "verify");
     private static final long GIT_TIMEOUT_MS = 2_000L;
     private static final String NON_GIT = "<no-git>";
     private static final String REPO_MAP_HEADER_PREFIX = "# Repo Map (";
@@ -382,6 +395,10 @@ final class RepositoryContext {
     }
 
     private static String buildHint(Path root) {
+        return buildHint(root, HostOs.isWindows(), RepositoryContext::isCommandInstalled);
+    }
+
+    static String buildHint(Path root, boolean windows, Predicate<String> commandExists) {
         String childNodeProjects;
         try (Stream<Path> children = Files.list(root)) {
             childNodeProjects =
@@ -407,19 +424,16 @@ final class RepositoryContext {
             return gradleHint + toolchainSuffix + nodeHint;
         }
         if (Files.isRegularFile(root.resolve("package.json"))) {
-            String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
-                : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
-                    : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
-                        ? "bun" : "npm";
-            return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
-                + toolchainSuffix + nodeHint;
+            return buildNodeHint(root, toolchainSuffix, nodeHint);
         }
         if (Files.isRegularFile(root.resolve("pyproject.toml"))
             || Files.isRegularFile(root.resolve("requirements.txt"))) {
-            String pyTool = Files.isRegularFile(root.resolve("uv.lock")) ? "uv run pytest"
-                : Files.isRegularFile(root.resolve("poetry.lock")) ? "poetry run pytest" : "pytest";
-            return "Python 项目：优先用 `" + pyTool + "` 或项目声明的测试命令" + toolchainSuffix;
+            return buildPythonHint(root, windows, commandExists, toolchainSuffix);
         }
+        return buildOtherEcosystemHint(root, toolchainSuffix, nodeHint);
+    }
+
+    private static String buildOtherEcosystemHint(Path root, String toolchainSuffix, String nodeHint) {
         if (Files.isRegularFile(root.resolve("Cargo.toml"))) {
             return "Rust 项目：`cargo test` / `cargo build`" + toolchainSuffix;
         }
@@ -440,6 +454,128 @@ final class RepositoryContext {
             return "C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试" + toolchainSuffix + nodeHint;
         }
         return "未识别到根目录构建文件，改动后按项目实际情况验证" + toolchainSuffix + nodeHint;
+    }
+
+    private static String buildNodeHint(Path root, String toolchainSuffix, String nodeHint) {
+        String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
+            : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
+                : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
+                    ? "bun" : "npm";
+        List<String> scripts = extractKeyPackageScripts(root.resolve("package.json"));
+        if (!scripts.isEmpty()) {
+            String listed = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+            return "Node 项目（" + pm + "）：关键 scripts（" + listed + "），优先用 `" + pm + " run <script>` 或 `npm run <script>`（避免盲跑 `"
+                + pm + " exec`）" + toolchainSuffix + nodeHint;
+        }
+        return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
+            + toolchainSuffix + nodeHint;
+    }
+
+    static List<String> extractKeyPackageScripts(Path packageJson) {
+        if (packageJson == null || !Files.isRegularFile(packageJson)) {
+            return List.of();
+        }
+        try {
+            byte[] all = Files.readAllBytes(packageJson);
+            String raw = new String(all, 0, Math.min(all.length, MAX_PACKAGE_JSON_BYTES), StandardCharsets.UTF_8);
+            JsonNode scripts = JSON.readTree(raw).path("scripts");
+            if (!scripts.isObject()) {
+                return List.of();
+            }
+            List<String> matched = new ArrayList<>();
+            for (String name : scripts.propertyNames()) {
+                if (isKeyNodeScript(name)) {
+                    matched.add(name);
+                    if (matched.size() >= MAX_PACKAGE_SCRIPTS) {
+                        break;
+                    }
+                }
+            }
+            return List.copyOf(matched);
+        } catch (IOException | RuntimeException e) {
+            log.debug("解析 package.json scripts 失败 ({}): {}", packageJson, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static boolean isKeyNodeScript(String name) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        String lower = name.strip().toLowerCase(Locale.ROOT);
+        for (String prefix : KEY_SCRIPT_PREFIXES) {
+            if (lower.equals(prefix) || lower.startsWith(prefix + ":") || lower.startsWith(prefix + "-")
+                || lower.startsWith(prefix + "_")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists,
+        String toolchainSuffix) {
+        boolean hasUvLock = Files.isRegularFile(root.resolve("uv.lock"));
+        boolean uvInstalled = hasUvLock && commandExists.test("uv");
+        boolean poetryInstalled = Files.isRegularFile(root.resolve("poetry.lock")) && commandExists.test("poetry");
+        Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(root, windows);
+        String venvPytest = null;
+        String venvPython = null;
+        List<String> venvBins = new ArrayList<>();
+        if (venv.isPresent()) {
+            String sep = windows ? "\\" : "/";
+            String binName = windows ? "Scripts" : "bin";
+            String venvRel = root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/',
+                windows ? '\\' : '/');
+            Path binDir = venv.get().resolve(binName);
+            String pytestExe = windows ? "pytest.exe" : "pytest";
+            if (Files.isRegularFile(binDir.resolve(pytestExe))) {
+                venvPytest = venvRel + sep + binName + sep + pytestExe;
+                venvBins.add("`" + venvPytest + "`");
+            }
+            String pyExe = windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
+            if (Files.isRegularFile(binDir.resolve(pyExe))) {
+                venvPython = venvRel + sep + binName + sep + pyExe;
+                venvBins.add("`" + venvPython + "`");
+            }
+        }
+        String primary = uvInstalled ? "uv run pytest"
+            : venvPytest != null ? venvPytest
+                : venvPython != null ? venvPython + " -m pytest" : poetryInstalled ? "poetry run pytest" : "pytest";
+        List<String> notes = new ArrayList<>();
+        if (hasUvLock && !uvInstalled) {
+            notes.add("检测到 uv.lock 但本机未安装 uv，勿执行 uv run");
+        }
+        if (!venvBins.isEmpty()) {
+            notes.add("已检测到虚拟环境：" + String.join("、", venvBins));
+        }
+        String noteText = notes.isEmpty() ? "" : "（" + String.join("；", notes) + "）";
+        return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText + toolchainSuffix;
+    }
+
+    private static boolean isCommandInstalled(String command) {
+        return isCommandOnPath(command, System.getenv("PATH"), System.getProperty("user.home", ""), HostOs.isWindows());
+    }
+
+    static boolean isCommandOnPath(String command, String pathEnv, String homeDir, boolean windows) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String augmented = ExecutablePath.augmentDeveloperPath(pathEnv, homeDir, windows);
+        List<Path> dirs = new ArrayList<>();
+        for (String entry : augmented.split(Pattern.quote(windows ? ";" : ":"))) {
+            String clean = entry.strip();
+            if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
+                clean = clean.substring(1, clean.length() - 1);
+            }
+            if (!clean.isEmpty()) {
+                try {
+                    dirs.add(Path.of(clean));
+                } catch (RuntimeException e) {
+                    log.debug("忽略非法 PATH 条目 ({}): {}", clean, e.getMessage());
+                }
+            }
+        }
+        return ExecutablePath.executableCandidates(dirs.stream(), command, windows).anyMatch(Files::isRegularFile);
     }
 
     private static String detectToolchainAndRuleHint(Path root) {

@@ -161,6 +161,77 @@ class RepositoryContextTest {
         }
     }
 
+    @Test
+    void pythonBriefChecksUvAvailabilityAndListsDetectedVenvExecutablesAcrossPlatforms() throws Exception {
+        Path pyRepo = Files.createDirectories(tempRoot.resolve("py-uv-venv"));
+        Files.writeString(pyRepo.resolve("pyproject.toml"), "[project]\nname='click'\n");
+        Files.writeString(pyRepo.resolve("uv.lock"), "version = 1\n");
+        Path posixBin = Files.createDirectories(pyRepo.resolve(".venv/bin"));
+        Files.writeString(posixBin.resolve("python"), "#!/bin/sh\n");
+        Files.writeString(posixBin.resolve("pytest"), "#!/bin/sh\n");
+        Path winBin = Files.createDirectories(pyRepo.resolve(".venv/Scripts"));
+        Files.writeString(winBin.resolve("python.exe"), "exe");
+        Files.writeString(winBin.resolve("pytest.exe"), "exe");
+
+        // uv 未安装时严禁推荐 uv run pytest，应直接指向 .venv/bin/pytest
+        String unixNoUv = RepositoryContext.buildHint(pyRepo, false, cmd -> false);
+        assertFalse(unixNoUv.contains("uv run pytest"), unixNoUv);
+        assertTrue(unixNoUv.contains("`.venv/bin/pytest`"), unixNoUv);
+        assertTrue(unixNoUv.contains("`.venv/bin/python`"), unixNoUv);
+        assertTrue(unixNoUv.contains("本机未安装 uv"), unixNoUv);
+
+        // Windows 模拟：输出 .venv\Scripts\pytest.exe 与 .venv\Scripts\python.exe
+        String winNoUv = RepositoryContext.buildHint(pyRepo, true, cmd -> false);
+        assertFalse(winNoUv.contains("uv run pytest"), winNoUv);
+        assertTrue(winNoUv.contains("`.venv\\Scripts\\pytest.exe`"), winNoUv);
+        assertTrue(winNoUv.contains("`.venv\\Scripts\\python.exe`"), winNoUv);
+
+        // uv 已安装时可正常推荐 uv run pytest，并仍列出 .venv 路径
+        String unixWithUv = RepositoryContext.buildHint(pyRepo, false, "uv"::equals);
+        assertTrue(unixWithUv.contains("`uv run pytest`"), unixWithUv);
+        assertTrue(unixWithUv.contains("`.venv/bin/pytest`"), unixWithUv);
+
+        // 跨平台 PATH 探测支持 uv 与 uv.exe
+        Path fakeBin = Files.createDirectories(tempRoot.resolve("fake-tools"));
+        Files.writeString(fakeBin.resolve("uv"), "#!/bin/sh\n");
+        Files.writeString(fakeBin.resolve("uv.exe"), "exe");
+        assertTrue(RepositoryContext.isCommandOnPath("uv", fakeBin.toString(), "", false));
+        assertTrue(RepositoryContext.isCommandOnPath("uv", fakeBin.toString(), "", true));
+        assertFalse(RepositoryContext.isCommandOnPath("nonexistent-tool-xyz", fakeBin.toString(), "", false));
+    }
+
+    @Test
+    void nodeBriefSurfacesKeyPackageScriptsCappedAtTen() throws Exception {
+        Path nodeRepo = Files.createDirectories(tempRoot.resolve("node-scripts"));
+        Files.writeString(nodeRepo.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Files.writeString(nodeRepo.resolve("package.json"), """
+            {
+              "name": "crm-web",
+              "scripts": {
+                "dev": "vite",
+                "test": "vitest run",
+                "test:unit": "vitest run unit",
+                "lint": "biome lint .",
+                "tsc": "tsc --noEmit",
+                "typecheck": "tsc --noEmit",
+                "biome:check": "biome check .",
+                "check:mail": "node scripts/check-mail.cjs",
+                "build": "vite build",
+                "verify": "npm run lint && npm run test",
+                "test:e2e": "playwright test",
+                "build:prod": "vite build --mode prod",
+                "check:extra": "node scripts/extra.cjs"
+              }
+            }
+            """);
+
+        String hint = RepositoryContext.buildHint(nodeRepo, false, cmd -> false);
+        assertTrue(hint.contains("`test`") && hint.contains("`biome:check`") && hint.contains("`check:mail`"), hint);
+        assertTrue(hint.contains("`tsc`") && hint.contains("`typecheck`") && hint.contains("`build`"), hint);
+        assertFalse(hint.contains("`dev`"), "非验证/构建脚本不应占用关键脚本位: " + hint);
+        assertEquals(10, RepositoryContext.extractKeyPackageScripts(nodeRepo.resolve("package.json")).size());
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         String[] cmd = new String[args.length + 1];
         cmd[0] = "git";
