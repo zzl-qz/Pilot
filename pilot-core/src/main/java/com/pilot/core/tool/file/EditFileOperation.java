@@ -71,14 +71,17 @@ abstract class EditFileOperation extends PromptedTool {
     @Override
     public final ToolResult executeResult(Map<String, Object> args) {
         if (args != null && args.get("files") != null) {
-            if (hasConcretePathArg(args.get("path"))) {
-                return ToolResult.text("ERROR: files 与 path 不能同时提供");
-            }
             List<FileSpec> specs;
             try {
                 specs = parseFiles(args);
             } catch (IllegalArgumentException e) {
+                if (hasConcretePathArg(args.get("path"))) {
+                    return ToolResult.text(formatFilesPathConflict());
+                }
                 return ToolResult.text("ERROR: " + e.getMessage());
+            }
+            if (hasConcretePathArg(args.get("path")) && !matchesSoleFilePath(args.get("path"), specs)) {
+                return ToolResult.text(formatFilesPathConflict());
             }
             return editFiles(specs);
         }
@@ -90,7 +93,7 @@ abstract class EditFileOperation extends PromptedTool {
         try {
             edits = ExactEditBatch.parse(args);
         } catch (IllegalArgumentException e) {
-            return ToolResult.text("ERROR: " + e.getMessage());
+            return ToolResult.text("ERROR: [" + rawPath + "] " + e.getMessage());
         }
         Path file;
         try {
@@ -107,6 +110,33 @@ abstract class EditFileOperation extends PromptedTool {
         }
         String text = String.valueOf(rawPath).strip().replace('\\', '/');
         return !text.isEmpty() && !".".equals(text) && !"./".equals(text);
+    }
+
+    private static boolean matchesSoleFilePath(Object rawTopPath, List<FileSpec> specs) {
+        if (specs == null || specs.size() != 1 || rawTopPath == null) {
+            return false;
+        }
+        String top = normalizeRelativePath(String.valueOf(rawTopPath));
+        String sole = normalizeRelativePath(specs.getFirst().rawPath());
+        return !top.isEmpty() && top.equals(sole);
+    }
+
+    private static String normalizeRelativePath(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String normalized = raw.strip().replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        return normalized;
+    }
+
+    private static String formatFilesPathConflict() {
+        return "ERROR: files 与 path 不能同时提供（files 与顶层 path 二选一）。\n" + "最小纠正示例：\n"
+            + "- 单文件编辑：{\"path\": \"src/App.java\", \"edits\": [{\"old_string\": \"...\", \"new_string\": \"...\"}]}\n"
+            + "- 跨文件原子批量编辑：{\"files\": [{\"path\": \"src/A.java\", \"old_string\": \"...\", \"new_string\": \"...\"}, "
+            + "{\"path\": \"src/B.java\", \"old_string\": \"...\", \"new_string\": \"...\"}]}";
     }
 
     static List<FileSpec> parseFiles(Map<String, Object> args) {

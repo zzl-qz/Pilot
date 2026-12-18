@@ -285,7 +285,50 @@ class EditFileAtomicBatchAndLineHintTest {
         ToolResult withRealPath = tool.executeResult(Map.of("path", "One.java", "files",
             List.of(Map.of("path", "Two.java", "old_string", "int v = 21;", "new_string", "int v = 99;"))));
         assertTrue(withRealPath.text().contains("ERROR: files 与 path 不能同时提供"), withRealPath.text());
+        assertTrue(withRealPath.text().contains("最小纠正示例"), withRealPath.text());
         assertTrue(Files.readString(workspace.resolve("Two.java")).contains("int v = 21;"));
+
+        ToolResult withMatchingSolePath = tool.executeResult(Map.of("path", "./One.java", "files",
+            List.of(Map.of("path", "One.java", "old_string", "int v = 11;", "new_string", "int v = 12;"))));
+        assertTrue(withMatchingSolePath.text().contains("已原子提交 1 个文件"), withMatchingSolePath.text());
+        assertTrue(Files.readString(workspace.resolve("One.java")).contains("int v = 12;"));
+    }
+
+    @Test
+    void rejectsNoOpEditsInSingleMultiEditAndMultiFileBatchesWithoutTouchingDisk() throws IOException {
+        Path mailFile = workspace.resolve("MailComposeDrawer.tsx");
+        Path guardFile = workspace.resolve("useMailComposeCloseGuard.tsx");
+        Files.writeString(mailFile, "const a = 1;\nawait onSubmitted?.(task);\nconst b = 2;\n");
+        Files.writeString(guardFile, "export const active = true;\n");
+        EditFileTool tool = new EditFileTool(new PathValidator(workspace));
+
+        // 1. 单文件单处空操作直接拒绝
+        String singleNoOp = tool.execute(Map.of("path", "MailComposeDrawer.tsx", "old_string",
+            "await onSubmitted?.(task);", "new_string", "await onSubmitted?.(task);"));
+        assertTrue(singleNoOp.startsWith("ERROR:"), singleNoOp);
+        assertTrue(singleNoOp.contains("MailComposeDrawer.tsx"), singleNoOp);
+        assertTrue(singleNoOp.contains("完全相同"), singleNoOp);
+
+        // 2. 同文件 edits 数组含空操作整批拒绝，不静默计入“替换 2 处”，且不落盘
+        String multiEditNoOp = tool.execute(Map.of("path", "MailComposeDrawer.tsx", "edits",
+            List.of(Map.of("old_string", "const a = 1;", "new_string", "const a = 10;"),
+                Map.of("old_string", "await onSubmitted?.(task);", "new_string", "await onSubmitted?.(task);"))));
+        assertTrue(multiEditNoOp.startsWith("ERROR:"), multiEditNoOp);
+        assertTrue(multiEditNoOp.contains("edits[1]"), multiEditNoOp);
+        assertTrue(multiEditNoOp.contains("MailComposeDrawer.tsx"), multiEditNoOp);
+        assertEquals("const a = 1;\nawait onSubmitted?.(task);\nconst b = 2;\n", Files.readString(mailFile));
+
+        // 3. 跨文件 files 批量含空操作整批拒绝，不修改前面文件
+        ToolResult batchNoOp = tool.executeResult(Map.of("files",
+            List.of(Map.of("path", "MailComposeDrawer.tsx", "old_string", "const a = 1;", "new_string", "const a = 9;"),
+                Map.of("path", "useMailComposeCloseGuard.tsx", "old_string", "export const active = true;",
+                    "new_string", "export const active = true;"))));
+        assertTrue(batchNoOp.text().startsWith("ERROR:"), batchNoOp.text());
+        assertTrue(batchNoOp.text().contains("files[1]"), batchNoOp.text());
+        assertTrue(batchNoOp.text().contains("useMailComposeCloseGuard.tsx"), batchNoOp.text());
+        assertTrue(batchNoOp.changedPaths().isEmpty());
+        assertEquals("const a = 1;\nawait onSubmitted?.(task);\nconst b = 2;\n", Files.readString(mailFile));
+        assertEquals("export const active = true;\n", Files.readString(guardFile));
     }
 
     @Test

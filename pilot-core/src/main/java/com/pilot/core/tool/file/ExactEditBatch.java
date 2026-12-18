@@ -105,6 +105,12 @@ final class ExactEditBatch {
             Checks.isTrue(old instanceof String && !((String)old).isEmpty() && replacement instanceof String,
                 () -> new IllegalArgumentException(label + " 需要非空 old_string 和字符串 new_string"));
         }
+        String oldStr = (String)old;
+        String newStr = (String)replacement;
+        Checks.isTrue(!normalize(oldStr).equals(normalize(newStr)),
+            () -> new IllegalArgumentException(
+                (label == null ? "old_string 与 new_string 完全相同（空操作，未产生任何实际改动），请检查是否遗漏修改内容。"
+                    : label + " 的 old_string 与 new_string 完全相同（空操作，未产生任何实际改动），请检查是否遗漏修改内容或移除该项。")));
         String prefix = label == null ? "" : label + " 的 ";
         Integer startLine = parseOptionalLine(item.get("start_line"), prefix + "start_line");
         Integer endLine = parseOptionalLine(item.get("end_line"), prefix + "end_line");
@@ -113,7 +119,7 @@ final class ExactEditBatch {
                 prefix + "end_line(" + endLine + ") 不能小于 start_line(" + startLine + ")"));
         }
         boolean replaceAll = parseOptionalBoolean(item.get("replace_all"), prefix + "replace_all");
-        return new Edit((String)old, (String)replacement, startLine, endLine, replaceAll);
+        return new Edit(oldStr, newStr, startLine, endLine, replaceAll);
     }
 
     private static Integer parseOptionalLine(Object raw, String field) {
@@ -161,6 +167,9 @@ final class ExactEditBatch {
             Checks.isTrue(!search.isEmpty(),
                 () -> new IllegalArgumentException("edits[" + index + "] 的 old_string 不能为空"));
             String replacement = normalize(edit.newText());
+            String fileTag = displayPath == null || displayPath.isBlank() ? "" : "（文件 " + displayPath + "）";
+            Checks.isTrue(!search.equals(replacement), () -> new IllegalArgumentException(
+                "edits[" + index + "]" + fileTag + " 的 old_string 与 new_string 完全相同（空操作，未产生任何实际改动），请检查是否遗漏修改内容或移除该项。"));
             String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(replacement, search);
             Checks.isTrue(placeholder == null, () -> new IllegalArgumentException(
                 OmissionPlaceholderGuard.formatError("edits[" + index + "]", placeholder)));
@@ -181,8 +190,12 @@ final class ExactEditBatch {
                 throw new IllegalArgumentException(
                     "edits[" + index + "] 未找到 old_string。最接近的文件片段：\n" + excerpt + "\n请基于该片段提供更精确的旧内容。");
             }
+            boolean anyEffectiveChange = false;
             int searchLineCount = (int)search.lines().count();
             for (Match item : located) {
+                if (!item.replacement().equals(normalized.substring(item.start(), item.end()))) {
+                    anyEffectiveChange = true;
+                }
                 if (item.tolerant()) {
                     tolerantMatches++;
                 }
@@ -190,6 +203,8 @@ final class ExactEditBatch {
                 oldLines += searchLineCount;
                 newLines += (int)item.replacement().lines().count();
             }
+            Checks.isTrue(anyEffectiveChange, () -> new IllegalArgumentException(
+                "edits[" + index + "]" + fileTag + " 替换后内容与原文件完全一致（空操作，未产生任何实际改动），请检查 new_string 是否漏改。"));
         }
         matches.sort(Comparator.comparingInt(Match::start));
         for (int i = 1; i < matches.size(); i++) {
