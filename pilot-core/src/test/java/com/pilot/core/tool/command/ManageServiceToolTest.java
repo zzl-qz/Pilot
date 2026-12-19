@@ -243,8 +243,7 @@ class ManageServiceToolTest {
                 tool.execute(Map.of("action", "start", "name", "demo-api", "command", "java ToolServiceFixture.java",
                     "autoPort", true, "readyUrl", "http://127.0.0.1:${PORT}/health", "readyTimeoutSeconds", 15));
             assertFalse(started.startsWith("ERROR:"), started);
-            assertTrue(Files.isRegularFile(RuntimeServiceRecipeStore.file(workspace)),
-                "成功启动的服务应持久化到 Pilot 数据目录");
+            assertTrue(Files.isRegularFile(RuntimeServiceRecipeStore.file(workspace)), "成功启动的服务应持久化到 Pilot 数据目录");
             assertTrue(RuntimeServiceRecipeStore.file(workspace).startsWith(data.toAbsolutePath()));
             assertFalse(Files.exists(workspace.resolve(".pilot")), "不能在用户项目中创建运行记录目录");
 

@@ -1556,14 +1556,12 @@ class AgentRunServiceTest {
             SkillService skills = new SkillService(new SkillProperties(true, null, builtinSkills), properties, dataDir);
             preparation = new AgentRunPreparation(sessions, factory, properties, taskControls, commandTasks, snapshots,
                 plans, mapper, skills);
-            modelSettings =
-                new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
-                    new InMemorySettingsStore());
+            modelSettings = new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
+                new InMemorySettingsStore());
             service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(mode),
-                ApprovalBroker.denyAll(), properties, modelSettings,
-                snapshots, new RunRegistry(), RunRepository.noop(), conversations, plans, mapper, dataDir,
-                new QueuedMessageRepository(), metrics, taskControls, commandTasks, preparation,
-                new DeferredToolRegistry(), null, null, null) {
+                ApprovalBroker.denyAll(), properties, modelSettings, snapshots, new RunRegistry(), RunRepository.noop(),
+                conversations, plans, mapper, dataDir, new QueuedMessageRepository(), metrics, taskControls,
+                commandTasks, preparation, new DeferredToolRegistry(), null, null, null) {
                 @Override
                 void prepareHook() {
                     prepareCalls.incrementAndGet();
@@ -2054,7 +2052,8 @@ class AgentRunServiceTest {
             assertFalse(forced.skipped());
             assertEquals("运行测试确认回归通过", forced.suggestion());
 
-            fixture.modelSettings.update("https://tokenmarket.cheap/v1/chat/completions", "gpt-6-sol", "sk-test", false);
+            fixture.modelSettings.update("https://tokenmarket.cheap/v1/chat/completions", "gpt-6-sol", "sk-test",
+                false);
             var relayAuto = fixture.service.suggestNextStep(fixture.sessionId, false);
             assertFalse(relayAuto.skipped());
             assertEquals("运行测试确认回归通过", relayAuto.suggestion());

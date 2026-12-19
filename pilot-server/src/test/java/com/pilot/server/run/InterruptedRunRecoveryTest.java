@@ -159,8 +159,8 @@ class InterruptedRunRecoveryTest {
             List.of(new InterruptedRun(goalRun2.runId(), goalSession.id()),
                 new InterruptedRun(directRun.runId(), directSession.id()),
                 new InterruptedRun(approvalRun.runId(), approvalSession.id())))
-            .withTaskControls(tasks).withResumeCircuitBreaker(breaker)
-            .withResumeLauncher(launchedEnabled::add).afterSingletonsInstantiated();
+            .withTaskControls(tasks).withResumeCircuitBreaker(breaker).withResumeLauncher(launchedEnabled::add)
+            .afterSingletonsInstantiated();
 
         assertEquals(List.of(goalSession.id()), launchedEnabled);
         assertEquals(1, breaker.state(goalSession.id()).resumeAttempts());

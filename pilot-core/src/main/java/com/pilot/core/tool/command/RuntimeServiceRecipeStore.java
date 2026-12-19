@@ -33,8 +33,7 @@ final class RuntimeServiceRecipeStore {
         try {
             Path file = file(workspace);
             Path dataRoot = PilotTemp.dataDir().toRealPath();
-            if (!Files.isRegularFile(file) || !file.toRealPath().startsWith(dataRoot)
-                || Files.size(file) > MAX_BYTES) {
+            if (!Files.isRegularFile(file) || !file.toRealPath().startsWith(dataRoot) || Files.size(file) > MAX_BYTES) {
                 return "";
             }
             return Files.readString(file, StandardCharsets.UTF_8);
@@ -61,8 +60,8 @@ final class RuntimeServiceRecipeStore {
                 }
             }
             services.put(name, recipe);
-            String json = Jsons.mapper().writerWithDefaultPrettyPrinter()
-                .writeValueAsString(Map.of("services", services)) + "\n";
+            String json =
+                Jsons.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(Map.of("services", services)) + "\n";
             Files.createDirectories(file.getParent());
             FileTrees.writeAtomic(file, json);
         } catch (IOException | RuntimeException e) {
