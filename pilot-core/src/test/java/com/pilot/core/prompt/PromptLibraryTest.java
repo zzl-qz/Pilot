@@ -212,6 +212,7 @@ class PromptLibraryTest {
 
         assertTrue(review.contains("required=false"));
         assertTrue(review.contains("空搜索"));
+        assertTrue(review.contains("[ENV_ONLY_SUITE_ERROR]"));
     }
 
     @Test

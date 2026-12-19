@@ -157,6 +157,25 @@ class BuildToolEnvironmentTest {
         assertEquals("-Dmaven.compiler.useIncrementalCompilation=false", guarded.get("MAVEN_ARGS"));
     }
 
+    @Test
+    void applyExplicitJavaHomeUpdatesCaseInsensitiveKeysAndPrependsBinToPath() throws IOException {
+        Path jdk17 = jdk("jdk-17-explicit", "17.0.10");
+        Map<String, String> environment = new LinkedHashMap<>();
+        environment.put("Java_Home", "/old/jdk25");
+        environment.put("Path", "/usr/bin");
+
+        BuildToolEnvironment.applyExplicitJavaHome(environment, jdk17.toString());
+
+        assertEquals(jdk17.toString(), environment.get("Java_Home"));
+        assertEquals(jdk17.resolve("bin") + File.pathSeparator + "/usr/bin", environment.get("Path"));
+
+        // 非存在目录时不破坏原 PATH，只写入 JAVA_HOME 供命令返回原始错误
+        Map<String, String> missing = environment("/old/jdk25");
+        BuildToolEnvironment.applyExplicitJavaHome(missing, workspace.resolve("missing-jdk").toString());
+        assertEquals(workspace.resolve("missing-jdk").toString(), missing.get("JAVA_HOME"));
+        assertEquals("/usr/bin", missing.get("PATH"));
+    }
+
     private static Map<String, String> environment(String javaHome) {
         Map<String, String> environment = new LinkedHashMap<>();
         environment.put("JAVA_HOME", javaHome);

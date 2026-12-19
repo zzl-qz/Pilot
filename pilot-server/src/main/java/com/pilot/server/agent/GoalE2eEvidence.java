@@ -47,8 +47,15 @@ final class GoalE2eEvidence {
             "(?:\\b(?:playwright|cypress|puppeteer|selenium|webdriver|wdio|testcafe|e2e|end-to-end)\\b"
                 + "|test:e2e|e2e[-_.]test|e2e\\.spec|[a-z0-9_]+e2e(?:test|tests|spec|it)\\b)",
             Pattern.CASE_INSENSITIVE);
+    static final String BACKEND_INTEGRATION_MARKER = "[BACKEND_INTEGRATION_TEST]";
     private static final Pattern INTEGRATION_COMMAND_PATTERN = Pattern.compile(
-        "(?:(?i:\\b(?:integration[-_.]?test|integrationtest|failsafe:integration-test|verify)\\b)|[A-Za-z0-9_]+(?:IntegrationTest|IT)\\b)");
+        "(?:(?i:\\b(?:integration[-_.]?test|integrationtest|failsafe:integration-test|verify)\\b)|[A-Za-z0-9_]+(?:IntegrationTest|WebTest|MvcTest|HttpTest|ApiTest|IT)\\b)");
+    private static final Pattern INTEGRATION_RESULT_CLASS = Pattern
+        .compile("(?:Running|-- in)\\s+[A-Za-z0-9_.$]*(?:IntegrationTest|WebTest|MvcTest|HttpTest|ApiTest|IT)\\b");
+    private static final Pattern NARROW_TEST_SELECTOR =
+        Pattern.compile("(?i)(?:-Dtest=|--tests\\b|--test-name-pattern\\b|(?:^|\\s)-k\\s|(?:^|\\s)-run\\s)");
+    /** 仅认真正的整包/类通配选择器（如 -Dtest=com.rover.admin.**），绝不放行多个普通单测类的逗号清单。 */
+    private static final Pattern BROAD_BACKEND_SELECTOR = Pattern.compile("(?i)(?:-Dtest=\\S*\\*|--tests\\s+\\S*\\*)");
     private static final Pattern BROWSER_RUNTIME_FAILURE_TEXT = Pattern.compile(
         "(?:浏览器布局检查未通过|DOM\\s*和运行时检查未通过" + "|(?:控制台错误|console\\s*errors?)\\s*[:：=]\\s*[1-9]\\d*"
             + "|(?:网络错误|失败请求|network\\s*errors?|failed\\s*requests?)\\s*[:：=]\\s*[1-9]\\d*"
@@ -113,7 +120,7 @@ final class GoalE2eEvidence {
             && UI_WEB_SUFFIXES.stream().anyMatch(normalized::endsWith);
     }
 
-    /** 当前源码版本是否存在已通过的后端集成测试（如 *IntegrationTest / *IT / mvn verify）且无未恢复失败。 */
+    /** 当前源码版本是否存在已通过的后端集成/全模块测试（如 *IntegrationTest / *WebTest / *IT / mvn verify / 整模块 test）且无未恢复真实失败。 */
     static boolean hasPassingCurrentIntegrationTest(List<TaskControlService.Evidence> evidenceList,
         String currentVersion) {
         if (evidenceList == null || evidenceList.isEmpty() || currentVersion == null || currentVersion.isBlank()) {
@@ -126,16 +133,41 @@ final class GoalE2eEvidence {
                 continue;
             }
             String key = VerificationCheck.commandKey(check.check());
-            if (key.isBlank() || !INTEGRATION_COMMAND_PATTERN.matcher(key).find()) {
+            String result = Objects.toString(check.result(), "");
+            boolean matchedResult =
+                result.contains(BACKEND_INTEGRATION_MARKER) || INTEGRATION_RESULT_CLASS.matcher(result).find();
+            if (key.isBlank() || (!isIntegrationOrFullModuleTest(key) && !matchedResult)) {
                 continue;
             }
             if (GoalEvidence.isQualifyingVerification(check)) {
                 hasPass = true;
-            } else if (!EvidenceStatus.RUNNING.is(check.status()) && !GoalEvidence.recovered(check, latest.values())) {
+            } else if (!EvidenceStatus.RUNNING.is(check.status()) && !GoalEvidence.recovered(check, latest.values())
+                && !GoalExecutionPolicy.isBroadEnvOnlySuiteFailure(check)) {
                 return false;
             }
         }
         return hasPass;
+    }
+
+    /** 基于完整未截断命令或实际 Surefire/JUnit 运行输出，识别真正跑过的后端集成/Web 测试（不受长 -Dtest= 省略号截断影响）。 */
+    static boolean isBackendIntegrationOutput(String actualCommand, String checkLine, String rawOutput) {
+        String key = VerificationCheck.commandKey(checkLine);
+        if (VerificationCheck.classifyCommand(key) != VerificationCheck.Kind.TEST
+            && VerificationCheck.classifyCommand(Objects.toString(actualCommand, "")) != VerificationCheck.Kind.TEST) {
+            return false;
+        }
+        if (actualCommand != null && INTEGRATION_COMMAND_PATTERN.matcher(actualCommand).find()) {
+            return true;
+        }
+        return rawOutput != null && INTEGRATION_RESULT_CLASS.matcher(rawOutput).find();
+    }
+
+    private static boolean isIntegrationOrFullModuleTest(String commandKey) {
+        if (INTEGRATION_COMMAND_PATTERN.matcher(commandKey).find()) {
+            return true;
+        }
+        return VerificationCheck.classifyCommand(commandKey) == VerificationCheck.Kind.TEST
+            && (!NARROW_TEST_SELECTOR.matcher(commandKey).find() || BROAD_BACKEND_SELECTOR.matcher(commandKey).find());
     }
 
     /** 判断验证命令是否属于 E2E 端到端测试（如 run_e2e_spec/Playwright/Cypress/Selenium/test:e2e/*E2ETest）。 */

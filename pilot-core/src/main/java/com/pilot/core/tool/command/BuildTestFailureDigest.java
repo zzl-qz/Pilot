@@ -267,9 +267,9 @@ final class BuildTestFailureDigest {
                 errors.add(body);
                 continue;
             }
-            if (isJavaCompilerError(body)) {
+            if (isJavaCompilerError(body) || isMavenStyleOrLintViolation(body)) {
                 critical.add(body);
-                followDetails = 2;
+                followDetails = isJavaCompilerError(body) ? 2 : 0;
                 continue;
             }
             if (body.contains("<<< FAILURE!") || body.contains("<<< ERROR!") || isGradleFailureLine(body)) {
@@ -440,10 +440,7 @@ final class BuildTestFailureDigest {
     }
 
     private static String stripMavenPrefix(String line) {
-        if (line.startsWith("[ERROR]")) {
-            return line.substring("[ERROR]".length()).strip();
-        }
-        return line;
+        return line.startsWith("[ERROR]") ? line.substring("[ERROR]".length()).strip() : line;
     }
 
     private static boolean hasNonZeroMavenFailureCount(String line) {
@@ -471,13 +468,15 @@ final class BuildTestFailureDigest {
             || (line.contains(".java:") && line.contains(": error:"));
     }
 
+    private static boolean isMavenStyleOrLintViolation(String line) {
+        return (line.contains(".java:") && line.endsWith("]") && line.lastIndexOf('[') > line.lastIndexOf(':'))
+            || line.contains("Checkstyle violation") || line.contains("The following files had format violations:");
+    }
+
     private static boolean isJavaDetailLine(String line) {
-        if (line.startsWith("at ")) {
-            return false;
-        }
-        return isJavaSymbolDetail(line) || line.contains("Assertion") || line.contains("Exception")
-            || line.contains("Error:") || line.contains("expected:") || line.contains("Expected")
-            || line.contains("but was");
+        return !line.startsWith("at ") && (isJavaSymbolDetail(line) || line.contains("Assertion")
+            || line.contains("Exception") || line.contains("Error:") || line.contains("expected:")
+            || line.contains("Expected") || line.contains("but was"));
     }
 
     private static boolean isJsFailureHeader(String line) {

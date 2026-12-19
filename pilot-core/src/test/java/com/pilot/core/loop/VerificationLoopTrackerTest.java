@@ -51,6 +51,29 @@ class VerificationLoopTrackerTest {
     }
 
     @Test
+    void repeatedSameFileEditsWithoutVerificationTriggersChurnNudgeAndResetsAfterVerify() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall edit = new ToolCall("e", "edit_file", Map.of("path", "src/AdminConfigService.java"));
+        ToolCall run = new ToolCall("r", "run_command", Map.of("command", "mvn test -Dtest=AdminTest"));
+
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action());
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action());
+        VerificationLoopTracker.Decision third =
+            tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L);
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, third.action());
+        assertTrue(third.guidance().contains("[同文件反复改写提醒]"), third.guidance());
+        assertTrue(third.guidance().contains("src/AdminConfigService.java"), third.guidance());
+
+        // 运行一次验证命令后同文件计数清零
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE, tracker
+            .observeBatch(List.of(run), List.of(passedTest("mvn test -Dtest=AdminTest → exit 0")), 300L).action());
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+            tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action());
+    }
+
+    @Test
     void sameSignatureAcrossEditsTriggersProgressiveNudgesAndEventualAbort() {
         VerificationLoopTracker tracker = new VerificationLoopTracker();
         ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "sh mvnw test"));

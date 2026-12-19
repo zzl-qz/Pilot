@@ -847,6 +847,20 @@ class ContextCompactorTest {
     }
 
     @Test
+    void pruningReadFileGuidesPartialRereadInsteadOfReadToolOutputSpillover() {
+        List<Message> messages = history(6, 3_000);
+        String ref = "[工具输出存档 run_id=r1 call_id=rf1；使用 read_tool_output 分页读取，禁止重放原操作]";
+        messages.add(1,
+            Message.assistant("", List.of(new ToolCall("rf1", "read_file", Map.of("path", "src/Big.java")))));
+        messages.add(2, Message.tool("rf1", "1 | class Big {\n" + "x".repeat(5_000) + "\n" + ref));
+
+        assertEquals(1, ContextCompactor.pruneToolOutputs(messages, 10_000));
+        String pruned = messages.get(2).content();
+        assertTrue(pruned.contains("start_line"), pruned);
+        assertFalse(pruned.contains("read_tool_output"), "read_file 清理后不应诱导整段 read_tool_output 回灌: " + pruned);
+    }
+
+    @Test
     void manualSummaryThenAutomaticAndHardCompactionKeepOnlyOriginalUserText() {
         List<Message> messages =
             new ArrayList<>(List.of(Message.system("sys"), Message.user("修复支付"), Message.user("取消导出功能。"),

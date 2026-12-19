@@ -198,4 +198,15 @@ class BuildTestFailureDigestTest {
         assertTrue(digest.contains("GatewayRuntimeChangeTest: 同类错误另省略 5 条"), digest);
         assertTrue(digest.contains("rover-gateway-core"), digest);
     }
+
+    @Test
+    void mavenDigestCapturesCheckstyleFileLengthAndSpotlessViolations() {
+        String out = "[INFO] --- checkstyle:3.5.0:check ---\n"
+            + "[ERROR] E:\\roverSuite\\rover-gateway-core\\src\\main\\java\\com\\rover\\GatewayRuntime.java:1: File length is 768 lines (max allowed is 750). [FileLength]\n"
+            + "[ERROR] You have 1 Checkstyle violation.\n"
+            + "[INFO] rover-gateway-core ................................. FAILURE [ 2.1 s]\n";
+        String digest = BuildTestFailureDigest.format("mvn -pl rover-gateway-core test", 1, out);
+        assertTrue(digest.contains("File length is 768 lines (max allowed is 750). [FileLength]"), digest);
+        assertTrue(digest.contains("You have 1 Checkstyle violation."), digest);
+    }
 }

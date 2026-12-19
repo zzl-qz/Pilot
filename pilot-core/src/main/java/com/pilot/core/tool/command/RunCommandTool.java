@@ -1675,7 +1675,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 if (key == null || entry.getValue() == null || CommandPolicy.isBlockedPrefixEnv(key)) {
                     continue;
                 }
-                builder.environment().put(key, entry.getValue());
+                if ("JAVA_HOME".equalsIgnoreCase(key)) {
+                    BuildToolEnvironment.applyExplicitJavaHome(builder.environment(), entry.getValue());
+                } else {
+                    builder.environment().put(key, entry.getValue());
+                }
             }
         }
         return new CommandLaunch(builder, label, profileFile);
@@ -1792,11 +1796,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             command.add(wrapper.toAbsolutePath().toString());
         } else {
-            Path resolved = CommandRuntimeEnvironment.resolveOnPath(tokens.get(0), pathEnv, paths.root(), workdir,
-                WINDOWS);
+            Path resolved =
+                CommandRuntimeEnvironment.resolveOnPath(tokens.get(0), pathEnv, paths.root(), workdir, WINDOWS);
             if (resolved == null && fallbackTool != null && !fallbackTool.equals(head)) {
-                resolved = CommandRuntimeEnvironment.resolveOnPath(fallbackTool, pathEnv, paths.root(), workdir,
-                    WINDOWS);
+                resolved =
+                    CommandRuntimeEnvironment.resolveOnPath(fallbackTool, pathEnv, paths.root(), workdir, WINDOWS);
             }
             command.add(resolved == null ? tokens.get(0) : resolved.toAbsolutePath().toString());
         }

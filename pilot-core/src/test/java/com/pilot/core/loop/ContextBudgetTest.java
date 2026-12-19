@@ -496,6 +496,21 @@ class ContextBudgetTest {
         // 新一轮 seedObserved 重置校准系数
         fitter.seedObserved(List.of(Message.system("sys"), Message.user("hi")), false);
         assertEquals(1.0, fitter.tokenScale(), 1e-6);
+
+        // 单次代理计费异常偏高（1.5x）时应从 1.0 平滑上调，不直接跃迁到上限压垮工作集
+        fitter.recordObservedUsage(20_000, new ModelUsage(30_000, 100, 0, 0, 0, true));
+        assertTrue(fitter.tokenScale() > 1.0 && fitter.tokenScale() <= 1.12, "单次偏高尖峰应平滑上调，实际 " + fitter.tokenScale());
+
+        // assessBudget 必须与 RequestBudget.enforce 保持严格同口径，防止放行后被发送前硬门禁直接抛 CONTEXT_TOO_LARGE
+        fitter.seedObserved(List.of(Message.system("sys"), Message.user("hi")), false);
+        fitter.recordObservedUsage(20_000, new ModelUsage(16_000, 100, 0, 0, 0, true));
+        assertEquals(0.80, fitter.tokenScale(), 1e-6);
+        List<Message> large = toolHistory(6, 12_000);
+        var admission = fitter.assessBudget(large);
+        var wireBudget =
+            RequestBudget.assessRequest(large, tools.definitions(), fitter.contextLimit(), client.capacity());
+        assertEquals(wireBudget.estimatedInputTokens(), admission.estimatedInputTokens(),
+            "assessBudget 必须与 RequestBudget 硬门禁保持同口径，避免放行后触发 BudgetExceeded");
     }
 
     /** 纯文本历史：prune / truncate 只处理 tool 消息，这里可以精确控制水位。 */

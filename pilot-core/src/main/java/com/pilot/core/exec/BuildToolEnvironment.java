@@ -78,6 +78,28 @@ public final class BuildToolEnvironment {
     }
 
     /**
+     * 显式 {@code JAVA_HOME=...} 前缀覆盖时同步把 {@code <JAVA_HOME>/bin} 前置到 {@code PATH}，
+     * 确保 Windows/macOS/Linux 下构建工具与子进程 {@code java}/{@code javac} 一致命中目标 JDK。
+     */
+    public static void applyExplicitJavaHome(Map<String, String> environment, String javaHome) {
+        if (environment == null || javaHome == null || javaHome.isBlank()) {
+            return;
+        }
+        String trimmed = javaHome.strip();
+        environment.put(findKey(environment, "JAVA_HOME"), trimmed);
+        try {
+            Path bin = Path.of(trimmed, "bin");
+            if (Files.isDirectory(bin)) {
+                String pathKey = findKey(environment, "PATH");
+                String current = environment.getOrDefault(pathKey, "");
+                environment.put(pathKey, current.isBlank() ? bin.toString() : bin + File.pathSeparator + current);
+            }
+        } catch (InvalidPathException ignored) {
+            // 非法路径时只写入 JAVA_HOME，让目标命令给出原始报错
+        }
+    }
+
+    /**
      * 命中「构建产物就是 Pilot 自己正在加载的类目录」时关掉 Maven 增量编译。
      *
      * <p>maven-compiler-plugin 增量编译会先删掉模块上一批 class 再全量重编；构建一旦失败或被打断，模块输出就被掏空，

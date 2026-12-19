@@ -96,9 +96,34 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
 
     @Override
     ToolResult editFiles(List<FileSpec> specs) {
+        List<FileSpec> mergedSpecs = new ArrayList<>(specs.size());
+        Map<Path, Integer> indexByPath = new LinkedHashMap<>();
+        for (FileSpec spec : specs) {
+            Path file;
+            try {
+                file = resolveTarget(spec.rawPath());
+            } catch (RuntimeException e) {
+                return ToolResult.text("ERROR: " + e.getMessage());
+            }
+            Path normalized = file.toAbsolutePath().normalize();
+            Integer existingIdx = indexByPath.get(normalized);
+            if (existingIdx == null) {
+                indexByPath.put(normalized, mergedSpecs.size());
+                mergedSpecs.add(spec);
+                continue;
+            }
+            FileSpec existing = mergedSpecs.get(existingIdx);
+            if (existing.create() || spec.create()) {
+                return ToolResult.text("ERROR: files 中同一文件出现多次且包含 create=true: " + paths.display(file) + "（请合并到同一项）");
+            }
+            List<ExactEditBatch.Edit> combined = new ArrayList<>(existing.edits().size() + spec.edits().size());
+            combined.addAll(existing.edits());
+            combined.addAll(spec.edits());
+            mergedSpecs.set(existingIdx, new FileSpec(existing.rawPath(), List.copyOf(combined), false, null));
+        }
         EditTransaction transaction = new EditTransaction();
         Map<Path, StagedFile> staged = new LinkedHashMap<>();
-        for (FileSpec spec : specs) {
+        for (FileSpec spec : mergedSpecs) {
             String error = stageFileSpec(transaction, staged, spec);
             if (error != null) {
                 return ToolResult.text(error);

@@ -88,6 +88,13 @@ public final class VerificationCheck {
     /** 只改这些后缀的文档或办公/PDF 交付物不算「改了代码」，不强制跑工程构建或单元测试。 */
     private static final Set<String> DOC_SUFFIXES =
         Set.of(".md", ".txt", ".rst", ".adoc", ".docx", ".xlsx", ".pptx", ".pdf");
+    private static final Pattern BROAD_ENV_ONLY_SUITE_ERROR =
+        Pattern.compile("(?i)(?:Failed to delete temp directory|DirectoryNotEmptyException|另一个程序正在使用此文件"
+            + "|Unix domain sockets|AbstractNioByteChannel|Address already in use"
+            + "|Cannot run program \"(?:python3?|docker|podman|bash|sh)\"|CreateProcess error=2)");
+    private static final Pattern REAL_SUITE_FAILURE =
+        Pattern.compile("(?i)(?:Failures:\\s*[1-9]\\d*|Assertion(?:Failed)?Error|COMPILATION ERROR|Checkstyle violation"
+            + "|The following files had format violations|找不到符号|不兼容的类型)");
     /** 独立文档/展示 HTML 后缀；位于文档或报告目录（或工作区根目录的独立展示页）时不触发仓库工程构建门禁。 */
     private static final Set<String> HTML_SUFFIXES = Set.of(".html", ".htm");
     /** 明确属于工程源码或模板视图的目录段；命中时其中的 HTML 仍按可验证代码处理。 */
@@ -1387,6 +1394,18 @@ public final class VerificationCheck {
             }
         }
         return value;
+    }
+
+    /**
+     * 判定宽范围全模块运行是否 0 断言/编译/Checkstyle 失败且仅因 OS 临时目录锁或 UDS 环境报错：
+     * 供 CompletionGate 与 GoalExecutionPolicy 共用，避免存量环境噪音污染当前版本定向通过状态。
+     */
+    public static boolean isBroadEnvOnlySuiteFailure(String checkCommand, String output) {
+        if (checkCommand == null || checkCommand.contains("-Dtest=") || checkCommand.contains("--test-name-pattern")) {
+            return false;
+        }
+        String text = output == null ? "" : output;
+        return BROAD_ENV_ONLY_SUITE_ERROR.matcher(text).find() && !REAL_SUITE_FAILURE.matcher(text).find();
     }
 
     private static String lastSegment(String task) {

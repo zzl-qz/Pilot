@@ -900,6 +900,13 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             if (nestedSandboxBlocked && status == EvidenceStatus.PERMANENT_FAILURE) {
                 checkResult = ToolResults.NESTED_SANDBOX_HINT_PREFIX + "\n" + checkResult;
             }
+            if (status == EvidenceStatus.PERMANENT_FAILURE && isBroadEnvOnlyOutput(check, outcome.result())) {
+                checkResult = ENV_ONLY_SUITE_MARKER + "\n" + checkResult;
+            }
+            if (status == EvidenceStatus.SUCCESS
+                && GoalE2eEvidence.isBackendIntegrationOutput(actualCommand, check, outcome.result())) {
+                checkResult = GoalE2eEvidence.BACKEND_INTEGRATION_MARKER + "\n" + checkResult;
+            }
             appendedEvidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
                 checkResult, endVersion, check, status.name(), startVersion, endVersion, System.currentTimeMillis(),
                 operation + ":check:" + index));
@@ -1549,6 +1556,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         return isAllGreenChecks(latest, false);
     }
 
+    private static final String ENV_ONLY_SUITE_MARKER = "[ENV_ONLY_SUITE_ERROR]";
+
     private static boolean isAllGreenChecks(Map<String, TaskControlService.Evidence> latest,
         boolean allowNestedSandboxFailure) {
         if (latest.isEmpty()) {
@@ -1563,16 +1572,31 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 hasPass = true;
             } else if (!GoalEvidence.recovered(check, latest.values())
                 && (!allowNestedSandboxFailure || !ToolResults.isNestedSandboxFailure(check.result()))) {
+                if (allowNestedSandboxFailure && isBroadEnvOnlySuiteFailure(check)) {
+                    continue;
+                }
                 return false;
             }
         }
         return hasPass;
     }
 
+    /** 仅当宽范围全模块运行 0 断言/编译/Checkstyle 失败且仅因 OS 临时目录锁/UDS 环境报错时，不阻断已有当前版本定向通过的核验。 */
+    static boolean isBroadEnvOnlySuiteFailure(TaskControlService.Evidence check) {
+        String cmd = Objects.toString(check.check(), "");
+        String result = Objects.toString(check.result(), "");
+        return result.contains(ENV_ONLY_SUITE_MARKER) || VerificationCheck.isBroadEnvOnlySuiteFailure(cmd, result);
+    }
+
+    private static boolean isBroadEnvOnlyOutput(String checkCmd, String rawOutput) {
+        return VerificationCheck.isBroadEnvOnlySuiteFailure(checkCmd, rawOutput);
+    }
+
     private boolean hasFailingCurrentChecks(TaskControlService.Execution state, String version) {
         Map<String, TaskControlService.Evidence> latest = latestCurrentChecks(state);
-        boolean checkFailed = latest.values().stream().anyMatch(e -> !EvidenceStatus.RUNNING.is(e.status())
-            && !GoalEvidence.isQualifyingVerification(e) && !GoalEvidence.recovered(e, latest.values()));
+        boolean checkFailed = latest.values().stream()
+            .anyMatch(e -> !EvidenceStatus.RUNNING.is(e.status()) && !GoalEvidence.isQualifyingVerification(e)
+                && !GoalEvidence.recovered(e, latest.values()) && !isBroadEnvOnlySuiteFailure(e));
         return checkFailed || hasUnrecoveredBrowserFailureAtVersion(state, version);
     }
 

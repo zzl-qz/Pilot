@@ -1,7 +1,9 @@
 package com.pilot.core.loop;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.LongSupplier;
 
@@ -40,6 +42,9 @@ final class VerificationLoopTracker {
     static final long DEFAULT_TRACKER_MAX_WALL_CLOCK_MS =
         Long.getLong("pilot.loop.verify.max-wall-clock-ms", 30L * 60L * 1_000L);
     private static final long MILLIS_PER_SECOND = 1_000L;
+    /** 连续修改同一文件未跑任何构建/测试验证的提醒档位，及时打断同文件来回删改/凑行数死循环。 */
+    private static final int SAME_FILE_CHURN_NUDGE_1 = 3;
+    private static final int SAME_FILE_CHURN_NUDGE_2 = 5;
 
     record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int totalFailureNudge1, int sameSignatureNudge2,
         int familyFailureNudge2, int totalFailureNudge2, int sameSignatureAbort, int familyFailureAbort,
@@ -88,6 +93,7 @@ final class VerificationLoopTracker {
 
     private final Thresholds thresholds;
     private final ConvergenceGuard convergenceGuard;
+    private final Map<String, Integer> sameFileEditsSinceVerify = new LinkedHashMap<>();
     private long editRevision;
     private int editsSinceLastFailure;
     private String lastCommandFamily = "";
@@ -156,6 +162,7 @@ final class VerificationLoopTracker {
         nudge2Issued = false;
         lastFailedCommand = "";
         lastFailureHeadline = "";
+        sameFileEditsSinceVerify.clear();
         convergenceGuard.recordPass();
     }
 
@@ -171,10 +178,23 @@ final class VerificationLoopTracker {
             return Decision.none();
         }
         Decision pending = Decision.none();
+        String churnPath = "";
+        int churnCount = 0;
         for (int i = 0; i < outcomes.size(); i++) {
             ToolExecutor.Outcome outcome = outcomes.get(i);
             if (!outcome.changedPaths().isEmpty()) {
                 observeEdit();
+                for (String raw : outcome.changedPaths()) {
+                    if (raw == null || raw.isBlank()) {
+                        continue;
+                    }
+                    String normalized = raw.strip().replace('\\', '/');
+                    int count = sameFileEditsSinceVerify.merge(normalized, 1, Integer::sum);
+                    if (count > churnCount) {
+                        churnCount = count;
+                        churnPath = normalized;
+                    }
+                }
             }
             ToolCall call = calls != null && i < calls.size() ? calls.get(i) : null;
             Decision decision = observeOutcome(call, outcome, batchElapsedMs);
@@ -184,6 +204,11 @@ final class VerificationLoopTracker {
             if (decision.hasGuidance()) {
                 pending = decision;
             }
+        }
+        if (!pending.hasGuidance() && !churnPath.isEmpty()
+            && (churnCount == SAME_FILE_CHURN_NUDGE_1 || churnCount == SAME_FILE_CHURN_NUDGE_2)) {
+            return Decision.nudge(buildSameFileChurnGuidance(churnPath, churnCount),
+                "同一文件 " + churnPath + " 未验证连续改写 " + churnCount + " 次，提醒合并修改并立即验证");
         }
         return pending;
     }
@@ -201,6 +226,7 @@ final class VerificationLoopTracker {
         if (qualifying.isEmpty()) {
             return Decision.none();
         }
+        sameFileEditsSinceVerify.clear();
         String failingCheck = qualifying.stream().filter(VerificationCheck::isFailing).findFirst().orElse(null);
         if (failingCheck == null) {
             if (qualifying.stream().allMatch(check -> VerificationCheck.passingKind(check).qualifies())) {
@@ -271,6 +297,13 @@ final class VerificationLoopTracker {
         return "<system-update>\n[调试收敛提示] 同一验证已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次（累计 "
             + totalFailuresSincePass + " 次，约 " + waitSec + "s）：请缩窄到单个失败用例（如 `-Dtest=Class#method`）并先通读原始报错与断言。\n"
             + "勿盲目重复整类重跑或调大超时；确认根因后再做最小修改。\n</system-update>";
+    }
+
+    private static String buildSameFileChurnGuidance(String path, int count) {
+        return "<system-update>\n[同文件反复改写提醒] 你已连续 " + count + " 次修改同一文件（" + path
+            + "）且期间未运行任何构建/测试验证。请立即停止在该文件上来回试探或新增又删回：\n" + "1. 若确需继续改写，想清最终结构后把全部修改合并为单次 edit_file 并立刻运行定向测试拿真反馈；\n"
+            + "2. 若因文件/方法长度超限反复凑行数，直接把新增逻辑抽离为独立协作类，严禁删改既有公共 API；\n"
+            + "3. 若核心测试已全部通过且需求已齐备，停止多余改写，直接运行最终跨模块验证并收尾。\n</system-update>";
     }
 
     private String buildStrategyResetGuidance(int editsBetween) {

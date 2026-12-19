@@ -1867,9 +1867,12 @@ public final class AgentLoop {
         if (!ToolResults.isSkipped(outcome.result())) {
             completionGate.recordTarget(call);
             completionGate.countToolCall();
-            completionGate.recordOutcome(outcome.changedPaths(), outcome.checks(),
-                ToolResults.isNestedSandboxFailure(outcome.result()));
-            if (!outcome.failureDigest().isBlank()) {
+            String rawResult = outcome.result();
+            boolean envBlockedFailure = ToolResults.isNestedSandboxFailure(rawResult) || (!outcome.checks().isEmpty()
+                && outcome.checks().stream().allMatch(VerificationCheck::isFailing)
+                && outcome.checks().stream().allMatch(c -> VerificationCheck.isBroadEnvOnlySuiteFailure(c, rawResult)));
+            completionGate.recordOutcome(outcome.changedPaths(), outcome.checks(), envBlockedFailure);
+            if (!envBlockedFailure && !outcome.failureDigest().isBlank()) {
                 completionGate.recordVerificationFailure(outcome.failureDigest(), outcome.failureSignature());
             }
             if (ToolNames.RUN_E2E_SPEC.equals(call.name())) {

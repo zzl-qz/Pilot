@@ -592,13 +592,22 @@ public final class ContextCompactor {
                 continue;
             }
             String target = Texts.oneLine(calls.getOrDefault(message.toolCallId(), "工具"), 240);
+            String toolName = toolNames.get(message.toolCallId());
             String hookTail = extractHookFeedback(message.content(), 1_200);
-            String spilloverHandle = ToolOutputSpillover.extractHandle(message.content());
-            String outcome = prunedOutcome(toolNames.get(message.toolCallId()), message.content());
-            messages.set(i,
-                Message.tool(message.toolCallId(), outcome + PRUNED_PREFIX + "：" + target + "，约 " + length + " 字符]"
-                    + (hookTail.isEmpty() ? "" : "\n" + hookTail)
+            String outcome = prunedOutcome(toolName, message.content());
+            if (ToolNames.READ_FILE.equals(toolName)) {
+                // read_file 清理后引导按行段局部重读，避免模型调用 read_tool_output 整段回灌触发连续清缓存死循环
+                messages.set(i,
+                    Message.tool(message.toolCallId(),
+                        outcome + PRUNED_PREFIX + "：" + target + "，约 " + length
+                            + " 字符；如需核对请用 read_file 指定 start_line 与较小 line_count 局部读取]"
+                            + (hookTail.isEmpty() ? "" : "\n" + hookTail)));
+            } else {
+                String spilloverHandle = ToolOutputSpillover.extractHandle(message.content());
+                messages.set(i, Message.tool(message.toolCallId(), outcome + PRUNED_PREFIX + "：" + target + "，约 "
+                    + length + " 字符]" + (hookTail.isEmpty() ? "" : "\n" + hookTail)
                     + (spilloverHandle.isEmpty() ? "" : "\n" + spilloverHandle) + archiveReference(message.content())));
+            }
             pruned++;
         }
         return pruned;

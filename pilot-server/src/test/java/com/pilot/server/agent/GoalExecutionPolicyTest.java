@@ -2102,6 +2102,188 @@ class GoalExecutionPolicyTest {
         assertNull(backendPolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
             "纯后端 API 改动通过当前版本集成测试后应允许 VERIFIED");
         assertEquals("VERIFIED", tasks.load("s").execution().phase());
+
+        GoalExecutionPolicy webTestPolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        webTestPolicy.beforeRequest(history);
+        observe(webTestPolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(webTestPolicy, "mvn test -Dtest=OrderControllerWebTest", ".", 0);
+        assertNull(webTestPolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "纯后端 Controller 通过 *WebTest 切片测试应允许 VERIFIED");
+
+        tasks.start("s", "修复订单接口校验", List.of(), List.of());
+        GoalExecutionPolicy moduleSuitePolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        moduleSuitePolicy.beforeRequest(history);
+        observe(moduleSuitePolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(moduleSuitePolicy, "mvn -pl rover-admin test", ".", 0);
+        assertNull(moduleSuitePolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "纯后端 Controller 通过完整模块测试套件（含 Web/Controller 测试）应允许 VERIFIED");
+
+        tasks.start("s", "修复订单接口校验", List.of(), List.of());
+        GoalExecutionPolicy wildcardPackagePolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        wildcardPackagePolicy.beforeRequest(history);
+        observe(wildcardPackagePolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(wildcardPackagePolicy, "mvn -pl rover-admin -am test -Dtest=com.rover.admin.**", ".", 0);
+        assertNull(
+            wildcardPackagePolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "纯后端 Controller 通过整包通配测试套件（-Dtest=pkg.**）应允许 VERIFIED");
+
+        // 正向回放（goal10）：长 -Dtest= 清单被摘要省略（… [hash]），但完整命令/Surefire 输出确实运行了 *WebTest -> 应放行 VERIFIED
+        tasks.start("s", "修复订单接口校验", List.of(), List.of());
+        GoalExecutionPolicy ellipsizedWebPolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        ellipsizedWebPolicy.beforeRequest(history);
+        observe(ellipsizedWebPolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        String fullLongCmd = "mvn -pl rover-common,rover-gateway-core,rover-admin -am test "
+            + "-Dtest=InstanceCircuitBreakerSnapshotTest,GatewayManageCircuitBreakersTest,AdminConfigControllerWebTest";
+        ToolCall longTestCall =
+            new ToolCall(UUID.randomUUID().toString(), "run_command", Map.of("command", fullLongCmd, "workdir", "."));
+        ellipsizedWebPolicy.beforeTool(longTestCall);
+        ellipsizedWebPolicy.observed(longTestCall, new ToolExecutor.Outcome("run_command",
+            "[INFO] Tests run: 17, Failures: 0, Errors: 0 -- in com.rover.admin.web.AdminConfigControllerWebTest", null,
+            "mvn -pl rover-common,rover-gateway-core,rover-admin -am test -Dtest=InstanceCircuitBreakerSnapshotTest,GatewayManage … [79dc72eb8ddf461f] → exit 0"));
+        assertNull(
+            ellipsizedWebPolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "长 -Dtest= 被省略号截断但实际跑通 *WebTest 时不应误杀");
+
+        // 反向门禁 1：3 个纯单测类（不含 Web/Integration 测试）绝不能绕过后端 API 集成门禁
+        tasks.start("s", "修复订单接口校验", List.of(), List.of());
+        GoalExecutionPolicy plainMultiUnitPolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "修复订单接口校验")
+                .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        plainMultiUnitPolicy.beforeRequest(history);
+        observe(plainMultiUnitPolicy, "edit_file", "src/main/java/com/demo/OrderController.java", "updated", null);
+        check(plainMultiUnitPolicy, "mvn -pl rover-admin -am test -Dtest=FooTest,BarTest,BazTest", ".", 0);
+        assertNotNull(
+            plainMultiUnitPolicy.review(history, Set.of("src/main/java/com/demo/OrderController.java"), List.of()),
+            "3 个纯单测类不得绕过后端 API 集成门禁");
+
+        // 反向门禁 2：改动前端 UI 文件时，即使通过整模块与 *WebTest 也必须继续要求真实浏览器或 E2E
+        Path uiDir = root.resolve("frontend/src");
+        Files.createDirectories(uiDir);
+        Files.writeString(uiDir.resolve("Checkout.tsx"), "export const Checkout = () => <button>Pay</button>;");
+        tasks.start("s", "优化结账按钮", List.of(), List.of());
+        GoalExecutionPolicy uiPolicy = policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "优化结账按钮")
+            .withAvailableTools(Set.of("read_file", "edit_file", "run_command", "browser_agent"));
+        uiPolicy.beforeRequest(history);
+        observe(uiPolicy, "edit_file", "frontend/src/Checkout.tsx", "updated", null);
+        check(uiPolicy, "mvn -pl rover-admin test", ".", 0);
+        check(uiPolicy, "mvn test -Dtest=OrderControllerWebTest", ".", 0);
+        assertNotNull(uiPolicy.review(history, Set.of("frontend/src/Checkout.tsx"), List.of()),
+            "触及前端 UI 时不得被后端整模块或 *WebTest 绕过真实浏览器/E2E 门禁");
+    }
+
+    @Test
+    void envOnlySuiteFailureNeverTriggersGreenCheckpointRollbackAndCheckstyleViolationStillBlocks() throws Exception {
+        Path svcDir = root.resolve("src/main/java/com/demo");
+        Files.createDirectories(svcDir);
+        Files.writeString(svcDir.resolve("CircuitService.java"), "class CircuitService {}");
+
+        AtomicInteger rollbackCalls = new AtomicInteger();
+        AtomicInteger snapshotSeq = new AtomicInteger();
+        AtomicInteger reviewCalls = new AtomicInteger();
+        GoalExecutionPolicy rollbackGuardPolicy = policy((messages, tools) -> {
+            if (reviewCalls.incrementAndGet() <= 2) {
+                return decision(Map.of("decision", "CONTINUE", "gap", "需补充说明", "next_action", "核对报告",
+                    "expected_observation", "确认环境失败范围", "coverage", List.of()));
+            }
+            return complete();
+        }, 20).withExplicitGoal(true, "实现熔断快照并跑单测验证")
+            .withGreenCheckpoints((v, c) -> Optional.of("gcp_" + snapshotSeq.incrementAndGet()), cp -> {
+                rollbackCalls.incrementAndGet();
+                return true;
+            });
+        rollbackGuardPolicy.beforeRequest(history);
+        observe(rollbackGuardPolicy, "edit_file", "src/main/java/com/demo/CircuitService.java", "v1", null);
+        check(rollbackGuardPolicy, "mvn -pl rover-gateway-core test -Dtest=CircuitServiceTest", ".", 0);
+
+        // 新增测试文件到 v2，再跑宽范围套件仅因 Windows @TempDir + 缺 python3 报错
+        Files.writeString(svcDir.resolve("CircuitServiceV2Test.java"), "class CircuitServiceV2Test {}");
+        observe(rollbackGuardPolicy, "create_file", "src/main/java/com/demo/CircuitServiceV2Test.java", "created",
+            null);
+        ToolCall broadEnvFail = new ToolCall(UUID.randomUUID().toString(), "run_command",
+            Map.of("command", "mvn -pl rover-common,rover-gateway-core,rover-admin test", "workdir", "."));
+        rollbackGuardPolicy.beforeTool(broadEnvFail);
+        rollbackGuardPolicy.observed(broadEnvFail,
+            new ToolExecutor.Outcome("run_command", "[ERROR] Tests run: 547, Failures: 0, Errors: 49, Skipped: 2\n"
+                + "IOException: Failed to delete temp directory\nCannot run program \"python3\": CreateProcess error=2",
+                null, "mvn -pl rover-common,rover-gateway-core,rover-admin test → exit 1"));
+        check(rollbackGuardPolicy, "mvn -pl rover-gateway-core test -Dtest=CircuitServiceV2Test", ".", 0);
+
+        // 连续两次核验 CONTINUE（触发 idle==1）时，因宽范围失败属纯环境报错，绝不能触发 GreenCheckpoint 自动回滚删文件
+        rollbackGuardPolicy.review(history, Set.of(), List.of());
+        rollbackGuardPolicy.review(history, Set.of(), List.of());
+        assertEquals(0, rollbackCalls.get(), "[ENV_ONLY_SUITE_ERROR] 不得触发 GreenCheckpoint 回滚删除新增文件");
+
+        // 反向门禁：混入 1 处 Checkstyle 违例时，即便同时出现 @TempDir 报错也必须严格拦截
+        tasks.start("s", "实现熔断快照并跑单测验证", List.of(), List.of());
+        GoalExecutionPolicy checkstyleFailPolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "实现熔断快照并跑单测验证");
+        checkstyleFailPolicy.beforeRequest(history);
+        observe(checkstyleFailPolicy, "edit_file", "src/main/java/com/demo/CircuitService.java", "updated", null);
+        ToolCall styleFail = new ToolCall(UUID.randomUUID().toString(), "run_command",
+            Map.of("command", "mvn -pl rover-gateway-core test", "workdir", "."));
+        checkstyleFailPolicy.beforeTool(styleFail);
+        checkstyleFailPolicy.observed(styleFail,
+            new ToolExecutor.Outcome("run_command",
+                "[ERROR] You have 1 Checkstyle violation.\nIOException: Failed to delete temp directory", null,
+                "mvn -pl rover-gateway-core test → exit 1"));
+        check(checkstyleFailPolicy, "mvn -pl rover-gateway-core test -Dtest=CircuitServiceTest", ".", 0);
+        assertNotNull(
+            checkstyleFailPolicy.review(history, Set.of("src/main/java/com/demo/CircuitService.java"), List.of()),
+            "存在 Checkstyle 违例时不得放行 VERIFIED");
+    }
+
+    @Test
+    void broadEnvOnlyTempDirFailureDoesNotBlockCompleteWhenTargetedTestsPassButRealAssertionStillBlocks()
+        throws Exception {
+        Path svcDir = root.resolve("src/main/java/com/demo");
+        Files.createDirectories(svcDir);
+        Files.writeString(svcDir.resolve("CircuitService.java"), "class CircuitService {}");
+
+        GoalExecutionPolicy envPolicy = policy((messages, tools) -> {
+            String passingId = tasks.load("s").execution().evidence().stream()
+                .filter(
+                    e -> "SUCCESS".equals(e.status()) && e.check() != null && e.check().contains("CircuitServiceTest"))
+                .reduce((a, b) -> b).orElseThrow().id();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(passingId)))));
+        }, 20).withExplicitGoal(true, "实现熔断快照并跑单测验证");
+        envPolicy.beforeRequest(history);
+        observe(envPolicy, "edit_file", "src/main/java/com/demo/CircuitService.java", "updated", null);
+        ToolCall envFailCall = new ToolCall(UUID.randomUUID().toString(), "run_command",
+            Map.of("command", "mvn -pl rover-gateway-core test", "workdir", "."));
+        envPolicy.beforeTool(envFailCall);
+        envPolicy.observed(envFailCall, new ToolExecutor.Outcome("run_command",
+            "[ERROR] GatewayRuntimeChangeTest.cleanup -- IOException: Failed to delete temp directory (另一个程序正在使用此文件)\n"
+                + "[ERROR] Tests run: 10, Failures: 0, Errors: 1, Skipped: 0",
+            null, "mvn -pl rover-gateway-core test → exit 1"));
+        check(envPolicy, "mvn -pl rover-gateway-core test -Dtest=CircuitServiceTest", ".", 0);
+        assertNull(envPolicy.review(history, Set.of("src/main/java/com/demo/CircuitService.java"), List.of()),
+            "定向测试通过且全模块仅因 Windows @TempDir 环境报错（0 断言失败）时不应阻断 COMPLETE");
+
+        GoalExecutionPolicy realFailurePolicy =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "实现熔断快照并跑单测验证");
+        realFailurePolicy.beforeRequest(history);
+        observe(realFailurePolicy, "edit_file", "src/main/java/com/demo/CircuitService.java", "updated", null);
+        ToolCall assertFailCall = new ToolCall(UUID.randomUUID().toString(), "run_command",
+            Map.of("command", "mvn -pl rover-gateway-core test", "workdir", "."));
+        realFailurePolicy.beforeTool(assertFailCall);
+        realFailurePolicy.observed(assertFailCall,
+            new ToolExecutor.Outcome("run_command",
+                "[ERROR] GatewayRuntimeChangeTest.assertRoute:42 AssertionFailedError: expected <1> but was <0>\n"
+                    + "[ERROR] Tests run: 10, Failures: 1, Errors: 0, Skipped: 0",
+                null, "mvn -pl rover-gateway-core test → exit 1"));
+        check(realFailurePolicy, "mvn -pl rover-gateway-core test -Dtest=CircuitServiceTest", ".", 0);
+        assertNotNull(
+            realFailurePolicy.review(history, Set.of("src/main/java/com/demo/CircuitService.java"), List.of()),
+            "全模块存在真实断言失败（Failures: 1）时必须继续阻断 COMPLETE");
     }
 
     @Test

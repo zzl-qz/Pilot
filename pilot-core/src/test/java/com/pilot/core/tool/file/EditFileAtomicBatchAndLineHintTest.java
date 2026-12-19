@@ -134,18 +134,33 @@ class EditFileAtomicBatchAndLineHintTest {
     }
 
     @Test
-    void multiFileBatchConfirmsSensitiveTargetsAndRejectsDuplicatePaths() throws IOException {
-        Files.writeString(workspace.resolve("a.txt"), "hello\n");
+    void multiFileBatchConfirmsSensitiveTargetsMergesDisjointDuplicatesAndRejectsCreateConflicts() throws IOException {
+        Files.writeString(workspace.resolve("a.txt"), "hello\nworld\n");
         EditFileTool tool = new EditFileTool(new PathValidator(workspace));
 
         Map<String, Object> sensitive =
             Map.of("files", List.of(Map.of("path", ".env", "create", true, "content", "SECRET=1\n")));
         assertTrue(tool.confirm(sensitive));
 
-        String duplicate =
+        // 同一文件互斥多处编辑分项传入时自动合并并原子提交
+        String merged =
             tool.execute(Map.of("files", List.of(Map.of("path", "a.txt", "old_string", "hello", "new_string", "hi"),
-                Map.of("path", "./a.txt", "old_string", "hello", "new_string", "yo"))));
-        assertTrue(duplicate.contains("同一文件出现多次"), duplicate);
+                Map.of("path", "./a.txt", "old_string", "world", "new_string", "pilot"))));
+        assertTrue(merged.contains("替换 2 处"), merged);
+        assertEquals("hi\npilot\n", Files.readString(workspace.resolve("a.txt")));
+
+        // 同一文件重叠编辑仍拒绝且不落盘
+        String overlap =
+            tool.execute(Map.of("files", List.of(Map.of("path", "a.txt", "old_string", "hi", "new_string", "yo"),
+                Map.of("path", "./a.txt", "old_string", "hi", "new_string", "hey"))));
+        assertTrue(overlap.contains("重叠或嵌套"), overlap);
+        assertEquals("hi\npilot\n", Files.readString(workspace.resolve("a.txt")));
+
+        // 含 create=true 的重复路径仍明确拒绝
+        String createConflict =
+            tool.execute(Map.of("files", List.of(Map.of("path", "new.txt", "create", true, "content", "v1\n"),
+                Map.of("path", "./new.txt", "old_string", "v1", "new_string", "v2"))));
+        assertTrue(createConflict.contains("同一文件出现多次"), createConflict);
     }
 
     @Test

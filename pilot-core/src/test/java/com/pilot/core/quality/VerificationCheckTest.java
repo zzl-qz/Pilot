@@ -397,4 +397,23 @@ class VerificationCheckTest {
         assertFalse(VerificationCheck.supersedes("cargo test", "cargo test --features tls"));
         assertFalse(VerificationCheck.supersedes("cargo test -p web", "cargo test -p core"));
     }
+
+    @Test
+    void broadEnvOnlySuiteFailureClassifiesHostEnvNoiseWithoutMaskingRealFailures() {
+        assertTrue(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core test",
+            "Tests run: 547, Failures: 0, Errors: 45\nIOException: Failed to delete temp directory"));
+        assertTrue(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core test",
+            "Tests run: 4, Failures: 0, Errors: 4\nCannot run program \"python3\": CreateProcess error=2"));
+        assertTrue(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn test",
+            "Tests run: 10, Failures: 0, Errors: 1\nUnix domain sockets are not supported"));
+        // 窄范围定向测试失败、真实断言失败、编译/Checkstyle 失败一律不得放行
+        assertFalse(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core -Dtest=FooTest test",
+            "Tests run: 1, Failures: 0, Errors: 1\nIOException: Failed to delete temp directory"));
+        assertFalse(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core test",
+            "Tests run: 547, Failures: 1, Errors: 45\nIOException: Failed to delete temp directory"));
+        assertFalse(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core test",
+            "[ERROR] COMPILATION ERROR\nFailed to delete temp directory"));
+        assertFalse(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core test",
+            "You have 1 Checkstyle violation.\nFailed to delete temp directory"));
+    }
 }

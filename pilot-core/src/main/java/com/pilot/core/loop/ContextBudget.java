@@ -73,12 +73,15 @@ final class ContextBudget {
     private int nextPruneTokens;
     private int nextTruncateChars;
     private int nextTruncateTokens;
-    /** 端点精确 usage 校准系数安全边界：防过度低估也防过度高估过早清缓存。 */
-    static final double MIN_TOKEN_SCALE = 0.68;
-    static final double MAX_TOKEN_SCALE = 1.35;
+    /** 连续两次第一层清理之间的最小步数间隔（非 95% 硬保护线时避免相邻回合反复击穿 KV Cache）。 */
+    private static final int MIN_PRUNE_GAP_APPLIES = 3;
+    /** 端点精确 usage 校准系数安全边界：防过度低估也防瞬时代理倍率尖峰过早压缩工作集。 */
+    static final double MIN_TOKEN_SCALE = 0.72;
+    static final double MAX_TOKEN_SCALE = 1.25;
     private static final long MIN_CALIBRATION_ESTIMATE_TOKENS = 1_000L;
     private int lastTokenBudget;
     private int lastCharBudget;
+    private int lastPruneApply = -MIN_PRUNE_GAP_APPLIES;
     private double tokenScale = 1.0;
     private boolean tokenScaleCalibrated;
 
@@ -106,11 +109,12 @@ final class ContextBudget {
         double ratio =
             Math.clamp((double)usage.inputTokens() / (double)estimatedInputTokens, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
         if (!tokenScaleCalibrated) {
-            tokenScale = ratio;
+            // 高估（ratio <= 1）直接校准以保护缓存；异常偏高（ratio > 1）从 1.0 平滑上调，防中转站单次计费抖动压垮保留窗
+            tokenScale = ratio <= 1.0 ? ratio : Math.clamp(1.0 * 0.6 + ratio * 0.4, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
             tokenScaleCalibrated = true;
             return;
         }
-        double alpha = ratio > tokenScale ? 0.7 : 0.5;
+        double alpha = 0.35;
         tokenScale = Math.clamp(tokenScale * (1.0 - alpha) + ratio * alpha, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
     }
 
@@ -239,8 +243,9 @@ final class ContextBudget {
         int truncateCharsAt = nextTruncateChars;
         int truncateTokensAt = nextTruncateTokens;
         boolean prunedThisBoundary = false;
-        if (usage >= PRUNE_RATIO
-            && (usage >= HARD_PROTECT_RATIO || curTokens >= nextPruneTokens || curChars >= nextPruneChars)) {
+        boolean pruneGapElapsed = applyIndex - lastPruneApply >= MIN_PRUNE_GAP_APPLIES;
+        if (usage >= PRUNE_RATIO && (usage >= HARD_PROTECT_RATIO
+            || (pruneGapElapsed && (curTokens >= nextPruneTokens || curChars >= nextPruneChars)))) {
             int droppedToolImgs = ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
             int droppedUserImgs =
                 ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
@@ -266,6 +271,9 @@ final class ContextBudget {
         }
         if (!commit) {
             return;
+        }
+        if (prunedThisBoundary) {
+            lastPruneApply = applyIndex;
         }
         nextPruneChars = pruneCharsAt;
         nextPruneTokens = pruneTokensAt;
