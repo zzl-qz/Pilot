@@ -291,6 +291,71 @@ class RepositoryContextTest {
         assertTrue(polyHint.contains("backend(Go)"), polyHint);
     }
 
+    @Test
+    void monorepoSubpackagePrioritizesHighSignalScriptsAndRaisesCapToTen() throws Exception {
+        Path mono = Files.createDirectories(tempRoot.resolve("rst_frontend_cap"));
+        Files.writeString(mono.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Files.writeString(mono.resolve("pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n  - 'packages/*'\n");
+        Files.writeString(mono.resolve("package.json"), "{\"name\":\"root\"}\n");
+
+        Path crmWeb = Files.createDirectories(mono.resolve("apps/crm_web"));
+        Files.writeString(crmWeb.resolve("package.json"), """
+            {
+              "name": "crm_web",
+              "scripts": {
+                "dev": "vite",
+                "build": "vite build",
+                "build:prod": "vite build --mode prod",
+                "test": "vitest run",
+                "test:e2e": "playwright test",
+                "lint": "eslint .",
+                "biome:lint": "biome lint src",
+                "check:a": "node scripts/a.cjs",
+                "check:b": "node scripts/b.cjs",
+                "check:c": "node scripts/c.cjs",
+                "check:d": "node scripts/d.cjs",
+                "tsc": "tsc --noEmit",
+                "check:mail": "node scripts/check-mail.cjs"
+              }
+            }
+            """);
+
+        Path uiPkg = Files.createDirectories(mono.resolve("packages/ui"));
+        Files.writeString(uiPkg.resolve("package.json"), """
+            {
+              "name": "ui",
+              "scripts": {
+                "check:runtime": "node scripts/runtime.cjs",
+                "build": "vite build",
+                "jest": "jest",
+                "vitest": "vitest run",
+                "eslint": "eslint src",
+                "vue-tsc": "vue-tsc --noEmit",
+                "check-types": "tsc --noEmit"
+              }
+            }
+            """);
+
+        String hint = RepositoryContext.buildHint(mono, false, cmd -> false);
+        assertTrue(hint.contains("apps/crm_web"), hint);
+        assertTrue(hint.contains("`tsc`"), "高信号类型检查脚本 tsc 不得被截断: " + hint);
+        assertTrue(hint.contains("`check:mail`"), "领域校验脚本 check:mail 在上限提升至 10 且优先排序后必须保留: " + hint);
+        assertTrue(hint.contains("`lint`") && hint.contains("`biome:lint`") && hint.contains("`test`")
+            && hint.contains("`build`"), hint);
+
+        // 验证排序优先级：typecheck > lint > test > build > domain check:*
+        List<String> crmScripts = RepositoryContext.extractKeyPackageScripts(crmWeb.resolve("package.json"));
+        assertEquals(10, crmScripts.size());
+        assertEquals(List.of("tsc", "lint", "biome:lint", "test", "build", "check:a", "check:b", "check:c", "check:d",
+            "check:mail"), crmScripts);
+
+        List<String> uiScripts = RepositoryContext.extractKeyPackageScripts(uiPkg.resolve("package.json"));
+        assertEquals(List.of("vue-tsc", "check-types", "eslint", "jest", "vitest", "build", "check:runtime"),
+            uiScripts);
+        assertTrue(hint.contains("`vue-tsc`") && hint.contains("`check-types`") && hint.contains("`eslint`")
+            && hint.contains("`vitest`"), hint);
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         String[] cmd = new String[args.length + 1];
         cmd[0] = "git";

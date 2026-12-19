@@ -458,7 +458,8 @@ final class RepositoryContext {
         List<String> scripts = extractKeyPackageScripts(root.resolve("package.json"));
         boolean hasTsOrBiome = Files.isRegularFile(root.resolve("tsconfig.json"))
             || Files.isRegularFile(root.resolve("biome.json")) || Files.isRegularFile(root.resolve("biome.jsonc"))
-            || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("biome"));
+            || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("type-check")
+                || s.contains("check-types") || s.contains("biome"));
         String safetyNote = hasTsOrBiome ? "；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化" : "";
         if (!scripts.isEmpty()) {
             String listed = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));

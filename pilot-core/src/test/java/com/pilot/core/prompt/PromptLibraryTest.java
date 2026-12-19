@@ -196,6 +196,9 @@ class PromptLibraryTest {
         assertTrue(workflow.contains("4 条扩展条件"));
         assertTrue(workflow.contains("全绿后直接收尾"));
         assertTrue(workflow.contains("重读未改或已改文件"));
+        assertTrue(workflow.contains("真实回归断言"));
+        assertTrue(workflow.contains("无空条件语法洞"));
+        assertTrue(workflow.contains("空行/缩进"));
         assertFalse(workflow.contains("缺一项就先搜索或读取确认"));
 
         String output = prompts.get("system/output");

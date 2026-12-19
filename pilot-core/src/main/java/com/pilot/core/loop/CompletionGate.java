@@ -46,6 +46,10 @@ final class CompletionGate {
     private static final int MAX_DEFERRED_PROMPTS = 2;
     private static final int MAX_SELF_BLOCK_PROMPTS = 1;
     private static final int MAX_UNSTARTED_DELIVERY_PROMPTS = 1;
+    private static final int MAX_CARGO_WORKSPACE_PROMPTS = 1;
+    private static final String CARGO_WORKSPACE_NUDGE_PROMPT =
+        "检测到当前为 Cargo Workspace 且修改了成员 crate 代码，但目前仅运行了局部 -p crate 测试，尚未覆盖根目录 tests/ 与跨 crate 集成回归。"
+            + "请运行 cargo test --workspace（或对应集成测试目标）确认全仓测试通过后再交付。";
     /** 识别模型未调用工具却口头承诺“接下来继续执行”的半途停顿文案。 */
     private static final Pattern PROMISE_TO_CONTINUE = Pattern.compile(
         "(?i)(?:(?:我将|我会|我准备|下面我|接下来(?:我|会|将|继续)|随后(?:我|会|将)|下一步(?:我|会|将)).{0,24}(?:继续|修改|改动|实现|编写|补|运行|验证|测试|处理|完成|落地|排查)"
@@ -108,6 +112,7 @@ final class CompletionGate {
     private int deferredPrompts;
     private int selfBlockPrompts;
     private int unstartedDeliveryPrompts;
+    private int cargoWorkspacePrompts;
     /** 记录本轮是否观测到真实的权限/沙箱/缺失工具/网络等外部阻塞，区分“真实阻塞”与“无根据自我标阻塞”。 */
     private boolean externalBlockerObserved;
     private boolean independentCodeReviewed;
@@ -551,24 +556,12 @@ final class CompletionGate {
             return syntaxNudge;
         }
         if (!enabled.getAsBoolean()) {
-            Nudge unverified = checkUnverifiedPostEditDelivery(changedFiles, checks, workspace);
-            if (unverified != null) {
-                return unverified;
-            }
-            Nudge assertionGuard = checkTestAssertionWeakening(changedFiles, workspace);
-            if (assertionGuard != null) {
-                return assertionGuard;
-            }
-            Nudge selfBlock =
-                checkUngroundedSelfBlocking(changedFiles, plan, openSteps, independentReview, candidateAnswer);
-            if (selfBlock != null) {
-                return selfBlock;
-            }
-            Nudge deferred = checkDeferredContinuation(changedFiles, openSteps, independentReview, candidateAnswer);
-            if (deferred != null) {
-                return deferred;
-            }
-            return checkUnstartedDelivery(changedFiles, openSteps, independentReview, candidateAnswer);
+            return firstNudge(List.of(() -> checkUnverifiedPostEditDelivery(changedFiles, checks, workspace),
+                () -> checkCargoWorkspaceCoverage(changedFiles, checks, workspace),
+                () -> checkTestAssertionWeakening(changedFiles, workspace),
+                () -> checkUngroundedSelfBlocking(changedFiles, plan, openSteps, independentReview, candidateAnswer),
+                () -> checkDeferredContinuation(changedFiles, openSteps, independentReview, candidateAnswer),
+                () -> checkUnstartedDelivery(changedFiles, openSteps, independentReview, candidateAnswer)));
         }
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
@@ -608,6 +601,33 @@ final class CompletionGate {
             + "\n\n请立即核对 `git diff`：\n1. 确认是否误删或放宽了原有回归断言（严禁靠删除/放宽断言让测试通过）；\n" + "2. 若为误删或过度放宽，请恢复原断言并修复实现代码后重跑测试；\n"
             + "3. 若确因需求变更需要调整断言，请核对全部用户诉求均已真实落地，并在最终回复中说明原因。";
         return new Nudge(prompt, "检测到既有测试断言净减少或被放宽，已要求核实", assertionGuardPrompts, MAX_ASSERTION_GUARD_PROMPTS);
+    }
+
+    /**
+     * Cargo Workspace 修改了成员 crate 源码却仅运行局部 {@code -p/--package} 测试时，
+     * 给出一次建设性续推提醒补跑 {@code cargo test --workspace} 或根集成测试（默认与严格模式均生效，最多 1 次绝不死循环）。
+     */
+    private synchronized Nudge checkCargoWorkspaceCoverage(Set<String> changedFiles, List<String> checks,
+        Path workspace) {
+        if (isReadOnlySession() || isPureRoutineVcsRun() || externalBlockerObserved
+            || cargoWorkspacePrompts >= MAX_CARGO_WORKSPACE_PROMPTS || workspace == null || changedFiles == null
+            || changedFiles.isEmpty()) {
+            return null;
+        }
+        List<String> safeChecks = checks == null ? List.of() : checks;
+        if (codeDirtySincePassingCheck || hasCurrentVersionFailure(safeChecks)) {
+            return null;
+        }
+        List<String> source = !currentChecks.isEmpty() ? List.copyOf(currentChecks.values())
+            : !currentTests.isEmpty() ? List.copyOf(currentTests.values()) : safeChecks;
+        List<String> passingTests =
+            source.stream().filter(line -> VerificationCheck.passingKind(line) == VerificationCheck.Kind.TEST).toList();
+        if (!CargoWorkspaceCoverage.hasScopedMemberTestGap(workspace, changedFiles, passingTests)) {
+            return null;
+        }
+        cargoWorkspacePrompts++;
+        return new Nudge(CARGO_WORKSPACE_NUDGE_PROMPT, "Cargo Workspace 修改了成员 crate 但仅运行了局部测试，要求补跑全仓或根集成测试",
+            cargoWorkspacePrompts, MAX_CARGO_WORKSPACE_PROMPTS);
     }
 
     /**
@@ -852,6 +872,7 @@ final class CompletionGate {
         boolean needsVerify = needsVerification(ctx.checks());
         return firstNudge(
             List.of(() -> checkScratchFiles(ctx), () -> checkLint(ctx), () -> checkVerification(ctx, needsVerify),
+                () -> checkCargoWorkspaceCoverage(ctx.changedFiles(), ctx.checks(), ctx.workspace()),
                 () -> checkTestAssertionWeakening(ctx.changedFiles(), ctx.workspace()),
                 () -> checkEvidence(ctx, readOnlyTask, needsVerify), () -> checkIndependentReview(ctx, needsVerify),
                 () -> checkSelfReview(ctx)));

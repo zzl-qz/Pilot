@@ -1391,9 +1391,8 @@ class CompletionGateTest {
     void blocksUnverifiedPostEditDeliveryInDefaultModeWithBoundedRetryAndHalt(@TempDir Path tempDir) {
         Set<String> changed = Set.of("src/click/_termui_impl.py");
         // 1. 默认模式（completionChecks=false）未曾跑过验证的首次编辑尊重关闭开关，不覆盖运行时开关
-        CompletionGate initialDefaultGate =
-            new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
-                .withCommandVerificationAvailable(true);
+        CompletionGate initialDefaultGate = new CompletionGate(false, "修复分页器参数透传", LintGate.disabled(), false, false)
+            .withCommandVerificationAvailable(true);
         initialDefaultGate.recordOutcome(changed, List.of());
         assertNull(initialDefaultGate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), tempDir, null,
             "改完了。"), "默认关闭严格收尾门禁时，未跑过验证的首次编辑应尊重开关直接放行");
@@ -1531,5 +1530,108 @@ class CompletionGateTest {
         CompletionGate.Nudge actNudge = compoundGate.evaluate(Set.of(), List.of(), List.of(), List.of());
         assertNotNull(actNudge, "复合口语修复目标不得因包含为什么/哪些而被当成纯只读调研");
         assertTrue(actNudge.reason().contains("动手"), actNudge.reason());
+    }
+
+    @Test
+    void cargoWorkspaceMemberEditWithScopedCrateTestNudgesOnceAcrossModesAndPlatforms(@TempDir Path tempDir)
+        throws Exception {
+        Path repo = Files.createDirectories(tempDir.resolve("ripgrep"));
+        Files.createDirectories(repo.resolve("tests"));
+        Files.writeString(repo.resolve("Cargo.toml"), """
+            [package]
+            name = "ripgrep"
+
+            [workspace]
+            members = [
+              "crates/printer",
+              "crates/cli",
+            ]
+            """);
+
+        // 1. 默认模式（enabled=false）下修改成员 crate 且仅跑 -p 局部测试：触发 1-shot 建设性续推，第二次放行不死循环
+        CompletionGate defaultGate = new CompletionGate(false, "修复 json 输出字段", LintGate.disabled(), false, false);
+        Set<String> memberChanged = Set.of("crates/printer/src/json.rs");
+        List<String> scopedOnly = List.of("cargo test -p grep-printer → exit 0");
+        defaultGate.recordOutcome(memberChanged, List.of());
+        defaultGate.recordOutcome(List.of(), scopedOnly);
+
+        CompletionGate.Nudge nudge =
+            defaultGate.evaluate(memberChanged, scopedOnly, List.of(), List.of(), false, Map.of(), repo, null, "已完成。");
+        assertNotNull(nudge, "Cargo Workspace 修改成员 crate 且仅跑 -p 测试时必须触发 1-shot 续推");
+        assertFalse(nudge.halt());
+        assertEquals(1, nudge.attempt());
+        assertEquals(1, nudge.max());
+        assertTrue(nudge.prompt().contains("cargo test --workspace"), nudge.prompt());
+        assertTrue(nudge.prompt().contains("tests/"), nudge.prompt());
+
+        assertNull(
+            defaultGate.evaluate(memberChanged, scopedOnly, List.of(), List.of(), false, Map.of(), repo, null, "已完成。"),
+            "1-shot 续推上限为 1 次，不得死循环");
+
+        // 2. Windows 反斜杠路径与 --package / 子目录 cd 局部测试同样命中
+        for (String scopedCmd : List.of("cargo test --package grep-printer → exit 0",
+            "cargo test --package=grep-printer → exit 0", "cd crates/printer && cargo test → exit 0",
+            "cargo.exe test -p grep-printer -- --nocapture → exit 0")) {
+            CompletionGate winGate = new CompletionGate(false, "修复 json 输出", LintGate.disabled(), false, false);
+            Set<String> winChanged = Set.of("crates\\printer\\src\\json.rs");
+            winGate.recordOutcome(winChanged, List.of());
+            winGate.recordOutcome(List.of(), List.of(scopedCmd));
+            CompletionGate.Nudge winNudge = winGate.evaluate(winChanged, List.of(scopedCmd), List.of(), List.of(),
+                false, Map.of(), repo, null, "已完成。");
+            assertNotNull(winNudge, "应拦截局部测试命令: " + scopedCmd);
+            assertEquals(1, winNudge.attempt());
+        }
+
+        // 3. 严格模式（enabled=true）下同样触发，补跑全仓或根集成测试后立即放行
+        for (String coveringCmd : List.of("cargo test --workspace → exit 0", "cargo test --all → exit 0",
+            "cargo test --test json → exit 0", "cargo test → exit 0")) {
+            CompletionGate strictGate = new CompletionGate(true, "修复 json 输出", LintGate.disabled(), false, false);
+            strictGate.recordOutcome(memberChanged, List.of());
+            strictGate.recordOutcome(List.of(), scopedOnly);
+            assertNotNull(strictGate.evaluate(memberChanged, scopedOnly, List.of(), List.of(), false, Map.of(), repo,
+                null, "已完成。"), "严格模式仅跑局部 -p 测试时应先提醒补跑全仓测试");
+
+            strictGate.recordOutcome(List.of(), List.of(coveringCmd));
+            assertNull(strictGate.evaluate(memberChanged, List.of(scopedOnly.getFirst(), coveringCmd), List.of(),
+                List.of(), false, Map.of(), repo, null, "已完成。"), "补跑覆盖命令后应直接放行: " + coveringCmd);
+        }
+    }
+
+    @Test
+    void cargoWorkspaceCoverageSkipsSingleCrateRootTestsOnlyAndRespectsGlobWorkspaces(@TempDir Path tempDir)
+        throws Exception {
+        // 1. 单 crate Rust 仓库（无 [workspace]，即便有 root tests/）绝不误触发
+        Path singleCrate = Files.createDirectories(tempDir.resolve("single-crate"));
+        Files.createDirectories(singleCrate.resolve("tests"));
+        Files.writeString(singleCrate.resolve("Cargo.toml"), "[package]\nname = \"demo\"\n");
+        CompletionGate singleGate = new CompletionGate(false, "修复解析", LintGate.disabled(), false, false);
+        singleGate.recordOutcome(Set.of("crates/sub/src/lib.rs"), List.of());
+        singleGate.recordOutcome(List.of(), List.of("cargo test -p demo → exit 0"));
+        assertNull(singleGate.evaluate(Set.of("crates/sub/src/lib.rs"), List.of("cargo test -p demo → exit 0"),
+            List.of(), List.of(), false, Map.of(), singleCrate, null, "已完成。"));
+
+        // 2. Cargo Workspace 仅修改根目录 tests/json.rs 时不触发成员 crate 跨回归提醒
+        Path multiMember = Files.createDirectories(tempDir.resolve("multi-member"));
+        Files.createDirectories(multiMember.resolve("crates/a"));
+        Files.createDirectories(multiMember.resolve("crates/b"));
+        Files.writeString(multiMember.resolve("Cargo.toml"), "[workspace]\nmembers = [\"crates/*\"]\n");
+        CompletionGate rootTestOnlyGate = new CompletionGate(false, "更新集成测试", LintGate.disabled(), false, false);
+        rootTestOnlyGate.recordOutcome(Set.of("tests/json.rs"), List.of());
+        rootTestOnlyGate.recordOutcome(List.of(), List.of("cargo test -p a → exit 0"));
+        assertNull(rootTestOnlyGate.evaluate(Set.of("tests/json.rs"), List.of("cargo test -p a → exit 0"), List.of(),
+            List.of(), false, Map.of(), multiMember, null, "已完成。"));
+
+        // 3. 无 root tests/ 但含多个通配符成员 crate 时，改成员 crate 且仅跑 -p 仍触发一次提醒
+        CompletionGate globGate = new CompletionGate(false, "修复共享库", LintGate.disabled(), false, false);
+        globGate.recordOutcome(Set.of("crates/a/src/lib.rs"), List.of());
+        globGate.recordOutcome(List.of(), List.of("cargo test -p a → exit 0"));
+        assertNotNull(globGate.evaluate(Set.of("crates/a/src/lib.rs"), List.of("cargo test -p a → exit 0"), List.of(),
+            List.of(), false, Map.of(), multiMember, null, "已完成。"));
+
+        // 4. 存在真实外部阻塞或只读会话时不触发
+        CompletionGate blockedGate = new CompletionGate(false, "修复共享库", LintGate.disabled(), false, false);
+        blockedGate.recordExternalBlocker();
+        assertNull(blockedGate.evaluate(Set.of("crates/a/src/lib.rs"), List.of("cargo test -p a → exit 0"), List.of(),
+            List.of(), false, Map.of(), multiMember, null, "权限受限。"));
     }
 }

@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -29,13 +30,29 @@ final class MonorepoWorkspaceScanner {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MAX_PACKAGE_SCRIPTS = 10;
     private static final int MAX_CHILD_NODE_PROJECTS = 6;
-    private static final int MAX_SUBPROJECT_SCRIPTS = 6;
+    private static final int MAX_SUBPROJECT_SCRIPTS = 10;
     private static final int MAX_OTHER_SUBPROJECTS = 4;
     private static final int MAX_PACKAGE_JSON_BYTES = 64 * 1024;
+    private static final int PRIORITY_TYPECHECK = 10;
+    private static final int PRIORITY_TYPECHECK_VARIANT = 15;
+    private static final int PRIORITY_LINT = 20;
+    private static final int PRIORITY_LINT_VARIANT = 25;
+    private static final int PRIORITY_TEST = 30;
+    private static final int PRIORITY_BUILD = 40;
+    private static final int PRIORITY_DOMAIN_CHECK = 50;
+    private static final int PRIORITY_OTHER_KEY = 60;
     private static final Set<String> MONOREPO_CONTAINER_DIRS =
         Set.of("apps", "packages", "services", "libs", "modules", "workspaces", "frontend", "backend", "web", "server");
-    private static final List<String> KEY_SCRIPT_PREFIXES =
-        List.of("test", "lint", "tsc", "typecheck", "type-check", "biome", "check", "build", "verify");
+    private static final List<String> KEY_SCRIPT_PREFIXES = List.of("test", "lint", "tsc", "typecheck", "type-check",
+        "vue-tsc", "eslint", "vitest", "jest", "biome", "check", "build", "verify");
+    private static final Set<String> TYPECHECK_SCRIPTS =
+        Set.of("tsc", "typecheck", "type-check", "check-types", "check:types", "vue-tsc");
+    private static final List<String> TYPECHECK_PREFIXES =
+        List.of("tsc", "typecheck", "type-check", "check-types", "vue-tsc");
+    private static final Set<String> LINT_SCRIPTS = Set.of("lint", "biome:lint", "biome:check", "eslint");
+    private static final List<String> LINT_PREFIXES = List.of("lint", "eslint");
+    private static final Set<String> TEST_SCRIPTS = Set.of("test", "test:unit", "vitest", "jest");
+    private static final Set<String> BUILD_SCRIPTS = Set.of("build");
     private static final Set<String> IGNORED_ENTRIES = Set.of(".git", ".pilot", ".idea", ".vscode", ".gradle", ".venv",
         "__pycache__", "node_modules", "target", "build", "dist", "out");
 
@@ -134,12 +151,10 @@ final class MonorepoWorkspaceScanner {
             for (String name : scripts.propertyNames()) {
                 if (isKeyNodeScript(name)) {
                     matched.add(name);
-                    if (matched.size() >= maxCount) {
-                        break;
-                    }
                 }
             }
-            return List.copyOf(matched);
+            return matched.stream().sorted(Comparator.comparingInt(MonorepoWorkspaceScanner::scriptPriority))
+                .limit(maxCount).toList();
         } catch (IOException | RuntimeException e) {
             log.debug("解析 package.json scripts 失败 ({}): {}", packageJson, e.getMessage());
             return List.of();
@@ -339,6 +354,41 @@ final class MonorepoWorkspaceScanner {
         }
         int comment = s.indexOf(" #");
         return (comment >= 0 ? s.substring(0, comment) : s).strip();
+    }
+
+    private static int scriptPriority(String name) {
+        String lower = name.strip().toLowerCase(Locale.ROOT);
+        if (TYPECHECK_SCRIPTS.contains(lower)) {
+            return PRIORITY_TYPECHECK;
+        }
+        if (matchesPrefixedVariant(lower, TYPECHECK_PREFIXES)) {
+            return PRIORITY_TYPECHECK_VARIANT;
+        }
+        if (LINT_SCRIPTS.contains(lower)) {
+            return PRIORITY_LINT;
+        }
+        if (matchesPrefixedVariant(lower, LINT_PREFIXES)) {
+            return PRIORITY_LINT_VARIANT;
+        }
+        if (TEST_SCRIPTS.contains(lower)) {
+            return PRIORITY_TEST;
+        }
+        if (BUILD_SCRIPTS.contains(lower)) {
+            return PRIORITY_BUILD;
+        }
+        if (lower.startsWith("check:") || lower.startsWith("check-") || lower.startsWith("check_")) {
+            return PRIORITY_DOMAIN_CHECK;
+        }
+        return PRIORITY_OTHER_KEY;
+    }
+
+    private static boolean matchesPrefixedVariant(String lower, List<String> prefixes) {
+        for (String prefix : prefixes) {
+            if (lower.startsWith(prefix + ":") || lower.startsWith(prefix + "-") || lower.startsWith(prefix + "_")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isKeyNodeScript(String name) {
