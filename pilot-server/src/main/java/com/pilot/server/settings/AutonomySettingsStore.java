@@ -21,7 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 /**
  * 无人值守与看门狗运行时设置存储：原子落盘至 {@code <dataDir>/autonomy-settings.json}。
  *
- * <p>磁盘尚未落盘时自动继承 Spring 配置默认值（确保默认 {@code autoResumeGoals=false}）；
+ * <p>磁盘尚未落盘时自动继承 Spring 配置默认值（默认 {@code autoResumeGoals=true}，并受崩溃环熔断保护）；
  * 所有数值参数在读写两端均执行硬钳制，避免非法配置导致巡检死循环或失控停滞阈值。
  */
 @Component
@@ -60,7 +60,7 @@ public class AutonomySettingsStore {
 
     @Autowired
     public AutonomySettingsStore(PilotDataDir dataDir, ObjectMapper mapper,
-        @Value("${pilot.recovery.auto-resume-goals:false}") boolean defaultAutoResumeGoals,
+        @Value("${pilot.recovery.auto-resume-goals:true}") boolean defaultAutoResumeGoals,
         @Value("${pilot.coordination.auto-wake-master:true}") boolean defaultAutoWakeMaster,
         @Value("${pilot.coordination.watchdog-enabled:true}") boolean defaultWatchdogEnabled,
         @Value("${pilot.coordination.watchdog-ms:15000}") long defaultWatchdogIntervalMs,
@@ -71,9 +71,9 @@ public class AutonomySettingsStore {
             defaultWatchdogIntervalMs, defaultStallTimeoutSeconds);
     }
 
-    /** 便于测试直接构造，默认 {@code autoResumeGoals=false}。 */
+    /** 便于测试直接构造，默认 {@code autoResumeGoals=true}。 */
     public AutonomySettingsStore(PilotDataDir dataDir, ObjectMapper mapper) {
-        this(dataDir, mapper, false, true, true, DEFAULT_WATCHDOG_INTERVAL_MS, DEFAULT_STALL_TIMEOUT_SECONDS);
+        this(dataDir, mapper, true, true, true, DEFAULT_WATCHDOG_INTERVAL_MS, DEFAULT_STALL_TIMEOUT_SECONDS);
     }
 
     /** 读取当前生效设置；若磁盘尚未落盘则返回 Spring 默认值。 */

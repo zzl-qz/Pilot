@@ -422,7 +422,7 @@ function AppearanceSettings() {
       )}
     </section>
     <section className="settings-group settings-row">
-      <div><h3>假设账本条</h3><p>在输入区上方展示代理假设跟踪状态；默认关闭以减少对话上方遮挡。</p></div>
+      <div><h3>假设账本条</h3><p>在输入区上方展示代理假设跟踪状态；默认开启，不需要时可关闭。</p></div>
       <SegmentedControl id="hypotheses-options" label="假设账本条" value={showHypotheses ? 'show' : 'hide'}
         onChange={value => useStore.getState().setShowHypotheses(value === 'show')}>
         <SegmentedControlItem value="hide" label="关闭" />
@@ -430,7 +430,7 @@ function AppearanceSettings() {
       </SegmentedControl>
     </section>
     <section className="settings-group settings-row">
-      <div><h3>下一步输入建议</h3><p>回复结束后在空输入框给出灰色下一步提示（Tab 或 → 采纳）；「智能」模式下通用与本地模型自动关闭，避免多打一轮请求。</p></div>
+      <div><h3>下一步输入建议</h3><p>回复结束后在空输入框给出灰色下一步提示（Tab 或 → 采纳）；「智能」模式下对远程模型与中转站默认开启，仅本机模型自动关闭。</p></div>
       <SegmentedControl id="next-step-suggestion-options" label="下一步输入建议" value={nextStepSuggestionMode}
         onChange={value => useStore.getState().setNextStepSuggestionMode(value === 'on' || value === 'off' ? value : 'auto')}>
         <SegmentedControlItem value="auto" label="智能（推荐）" />

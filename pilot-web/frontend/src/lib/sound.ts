@@ -18,8 +18,8 @@ export const DEFAULT_ALERT_PREFS: AlertPreferences = {
   taskbarAttention: true,
   desktopNotifyOnBackground: true,
   dndUntil: null,
-  keepAwake: false,
-  minimizeToTray: false,
+  keepAwake: true,
+  minimizeToTray: true,
   globalShortcut: '',
   sendKey: 'enter'
 };

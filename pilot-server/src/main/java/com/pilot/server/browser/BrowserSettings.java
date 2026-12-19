@@ -41,7 +41,7 @@ public class BrowserSettings {
 
     @Autowired
     public BrowserSettings(SettingsStore store, @Value("${pilot.browser.cdp-endpoint:}") String defaultCdpEndpoint,
-        @Value("${pilot.browser.persistent-profile:false}") boolean defaultPersistentProfile) {
+        @Value("${pilot.browser.persistent-profile:true}") boolean defaultPersistentProfile) {
         this.store = store;
         String restoredEndpoint = restore(defaultCdpEndpoint);
         this.cdpEndpoint = new AtomicReference<>(restoredEndpoint);
@@ -51,7 +51,7 @@ public class BrowserSettings {
     }
 
     public BrowserSettings(SettingsStore store, String defaultCdpEndpoint) {
-        this(store, defaultCdpEndpoint, false);
+        this(store, defaultCdpEndpoint, true);
     }
 
     /** 当前生效的已归一化外部 CDP 端点；空字符串表示使用内置 Chromium。 */

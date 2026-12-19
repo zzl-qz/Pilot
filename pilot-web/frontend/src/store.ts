@@ -85,7 +85,7 @@ export const initialUi = (): UiState => ({
   showTurnStats: localStore.getItem('pilot.showTurnStats') === '1',
   showChecksSummary: localStore.getItem('pilot.showChecksSummary') === '1',
   showPet: readPetEnabled(localStore),
-  showHypotheses: localStore.getItem('pilot.showHypotheses') === '1',
+  showHypotheses: localStore.getItem('pilot.showHypotheses') !== '0',
   threadDensity: (() => {
     const saved = localStore.getItem('pilot.threadDensity');
     return saved === 'thinking' || saved === 'verbose' ? saved : 'normal';

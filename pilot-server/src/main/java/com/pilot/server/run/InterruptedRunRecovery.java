@@ -72,7 +72,7 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
     private GoalResumeCircuitBreaker circuitBreaker;
     private AutonomySettingsStore autonomySettings;
     private Clock clock = Clock.systemUTC();
-    private boolean autoResumeGoals;
+    private boolean autoResumeGoals = true;
     private Boolean autoResumeOverride;
     private int maxAutoResumes = GoalResumeCircuitBreaker.DEFAULT_MAX_AUTO_RESUMES;
     private long rapidCrashWindowSeconds = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_WINDOW_SECONDS;
@@ -109,7 +109,7 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
     }
 
     @Autowired(required = false)
-    void configureAutoResume(@Value("${pilot.recovery.auto-resume-goals:false}") boolean autoResumeGoals,
+    void configureAutoResume(@Value("${pilot.recovery.auto-resume-goals:true}") boolean autoResumeGoals,
         @Value("${pilot.recovery.max-auto-resumes:3}") int maxAutoResumes,
         @Value("${pilot.recovery.rapid-crash-window-seconds:60}") long rapidCrashWindowSeconds,
         @Value("${pilot.recovery.rapid-crash-threshold:2}") int rapidCrashThreshold) {

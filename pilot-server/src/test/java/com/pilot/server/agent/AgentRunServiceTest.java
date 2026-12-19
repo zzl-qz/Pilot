@@ -1442,6 +1442,7 @@ class AgentRunServiceTest {
         final BlockingQueue<String> finished = new LinkedBlockingQueue<>();
         final String sessionId = sessions.createSession("test", workspace.toString()).id();
         final RunMetrics metrics;
+        final ModelSettings modelSettings;
         final AgentRunService service;
         final AgentRunPreparation preparation;
         final com.pilot.core.tool.command.CommandTaskManager commandTasks;
@@ -1555,10 +1556,11 @@ class AgentRunServiceTest {
             SkillService skills = new SkillService(new SkillProperties(true, null, builtinSkills), properties, dataDir);
             preparation = new AgentRunPreparation(sessions, factory, properties, taskControls, commandTasks, snapshots,
                 plans, mapper, skills);
-            service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(mode),
-                ApprovalBroker.denyAll(), properties,
+            modelSettings =
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
-                    new InMemorySettingsStore()),
+                    new InMemorySettingsStore());
+            service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(mode),
+                ApprovalBroker.denyAll(), properties, modelSettings,
                 snapshots, new RunRegistry(), RunRepository.noop(), conversations, plans, mapper, dataDir,
                 new QueuedMessageRepository(), metrics, taskControls, commandTasks, preparation,
                 new DeferredToolRegistry(), null, null, null) {
@@ -2042,7 +2044,8 @@ class AgentRunServiceTest {
             fixture.conversations.save(fixture.sessionId, List.of(Message.user("首轮"),
                 Message.assistant("首轮答复", List.of()), Message.user("次轮"), Message.assistant("次轮答复", List.of())));
 
-            // 默认 generic profile 在非 force 下跳过建议请求
+            // 本地回环端点在非 force 下跳过建议请求；远端/中转端点默认开启
+            fixture.modelSettings.update("http://127.0.0.1:11434/v1/chat/completions", "qwen2.5-coder", "", false);
             var skipped = fixture.service.suggestNextStep(fixture.sessionId, false);
             assertTrue(skipped.skipped());
             assertEquals("", skipped.suggestion());
@@ -2050,6 +2053,11 @@ class AgentRunServiceTest {
             var forced = fixture.service.suggestNextStep(fixture.sessionId, true);
             assertFalse(forced.skipped());
             assertEquals("运行测试确认回归通过", forced.suggestion());
+
+            fixture.modelSettings.update("https://tokenmarket.cheap/v1/chat/completions", "gpt-6-sol", "sk-test", false);
+            var relayAuto = fixture.service.suggestNextStep(fixture.sessionId, false);
+            assertFalse(relayAuto.skipped());
+            assertEquals("运行测试确认回归通过", relayAuto.suggestion());
 
             var summarized = fixture.service.summarizeFrom(fixture.sessionId, 2, null);
             assertTrue(summarized.compacted());

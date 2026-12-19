@@ -9,7 +9,7 @@ export const STALL_TIMEOUT_MIN_SECONDS = 30;
 export const STALL_TIMEOUT_MAX_SECONDS = 3600;
 
 export const DEFAULT_AUTONOMY_SETTINGS: AutonomySettingsPayload = {
-  autoResumeGoals: false,
+  autoResumeGoals: true,
   autoWakeMaster: true,
   watchdogEnabled: true,
   watchdogIntervalMs: 30_000,
@@ -57,7 +57,7 @@ export function normalizeAutonomySettings(payload: unknown): AutonomySettingsPay
     || typeof row.watchdogEnabled === 'boolean';
   if (!hasAnyBoolean) return null;
   return {
-    autoResumeGoals: row.autoResumeGoals === true,
+    autoResumeGoals: row.autoResumeGoals !== false,
     autoWakeMaster: row.autoWakeMaster !== false,
     watchdogEnabled: row.watchdogEnabled !== false,
     watchdogIntervalMs: clampInt(

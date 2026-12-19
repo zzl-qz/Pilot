@@ -52,7 +52,7 @@ class AutonomySettingsControllerTest {
     @Test
     void returnsSafeDefaultsMatchingFrontendContractBeforePersisting() throws Exception {
         MvcResult result = mvc.perform(get("/api/settings/autonomy")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.autoResumeGoals").value(false)).andExpect(jsonPath("$.autoWakeMaster").value(true))
+            .andExpect(jsonPath("$.autoResumeGoals").value(true)).andExpect(jsonPath("$.autoWakeMaster").value(true))
             .andExpect(jsonPath("$.watchdogEnabled").value(true))
             .andExpect(jsonPath("$.watchdogIntervalMs").value(15000))
             .andExpect(jsonPath("$.stallTimeoutSeconds").value(180)).andReturn();

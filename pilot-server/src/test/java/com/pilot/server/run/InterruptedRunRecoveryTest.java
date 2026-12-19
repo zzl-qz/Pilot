@@ -144,14 +144,14 @@ class InterruptedRunRecoveryTest {
         startGoal(tasks, approvalSession.id(), ExecutionPhase.EXECUTING.name());
         sessions.publish(approvalSession.id(), approvalRun.runId(), new ApprovalRequired("c1", "run_command", "需审批"));
 
-        // 默认开关关闭：绝不触发 resumeLauncher
-        List<String> launchedDefault = new ArrayList<>();
-        recovery(sessions, List.of(new InterruptedRun(goalRun.runId(), goalSession.id()))).withTaskControls(tasks)
-            .withResumeLauncher(launchedDefault::add).afterSingletonsInstantiated();
-        assertTrue(launchedDefault.isEmpty(), "默认关闭 pilot.recovery.auto-resume-goals 时不应自动续跑");
+        // 显式关闭开关：绝不触发 resumeLauncher
+        List<String> launchedOff = new ArrayList<>();
+        recovery(sessions, List.of(new InterruptedRun(goalRun.runId(), goalSession.id()))).withAutoResumeGoals(false)
+            .withTaskControls(tasks).withResumeLauncher(launchedOff::add).afterSingletonsInstantiated();
+        assertTrue(launchedOff.isEmpty(), "关闭 pilot.recovery.auto-resume-goals 时不应自动续跑");
         assertEquals(SessionStatus.INTERRUPTED, sessions.find(goalSession.id()).orElseThrow().status());
 
-        // 重新进入 RUNNING 后开启开关：仅活跃未完成 GOAL 会话触发续跑，DIRECT 与 WAITING_APPROVAL 均不触发
+        // 重新进入 RUNNING 后默认开启开关：仅活跃未完成 GOAL 会话触发续跑，DIRECT 与 WAITING_APPROVAL 均不触发
         Run goalRun2 = sessions.sendMessage(goalSession.id(), "继续 Goal");
         List<String> launchedEnabled = new ArrayList<>();
         GoalResumeCircuitBreaker breaker = new GoalResumeCircuitBreaker(dataDir, JsonMapper.builder().build());
@@ -159,7 +159,7 @@ class InterruptedRunRecoveryTest {
             List.of(new InterruptedRun(goalRun2.runId(), goalSession.id()),
                 new InterruptedRun(directRun.runId(), directSession.id()),
                 new InterruptedRun(approvalRun.runId(), approvalSession.id())))
-            .withAutoResumeGoals(true).withTaskControls(tasks).withResumeCircuitBreaker(breaker)
+            .withTaskControls(tasks).withResumeCircuitBreaker(breaker)
             .withResumeLauncher(launchedEnabled::add).afterSingletonsInstantiated();
 
         assertEquals(List.of(goalSession.id()), launchedEnabled);
@@ -269,10 +269,12 @@ class InterruptedRunRecoveryTest {
         Run run1 = sessions.sendMessage(goalSession.id(), "执行长程任务");
         startGoal(tasks, goalSession.id(), ExecutionPhase.EXECUTING.name());
 
+        // AutonomySettingsStore 默认开启 autoResumeGoals，动态关闭后立即停止触发
+        store.update(new AutonomySettingsUpdate(false, null, null, null, null));
         List<String> launchedOff = new ArrayList<>();
         recovery(sessions, List.of(new InterruptedRun(run1.runId(), goalSession.id()))).withAutonomySettings(store)
             .withTaskControls(tasks).withResumeLauncher(launchedOff::add).afterSingletonsInstantiated();
-        assertTrue(launchedOff.isEmpty(), "AutonomySettingsStore 默认 autoResumeGoals=false 不应触发续跑");
+        assertTrue(launchedOff.isEmpty(), "动态关闭 autoResumeGoals 后不应触发续跑");
 
         store.update(new AutonomySettingsUpdate(true, null, null, null, null));
         Run run2 = sessions.sendMessage(goalSession.id(), "继续执行长程任务");

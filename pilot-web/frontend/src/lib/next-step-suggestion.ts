@@ -2,13 +2,6 @@ export type NextStepSuggestionMode = 'auto' | 'on' | 'off';
 
 export const NEXT_STEP_SUGGESTION_KEY = 'pilot.nextStepSuggestion';
 
-const OFFICIAL_MODEL_HOSTS = new Set([
-  'api.openai.com',
-  'api.deepseek.com',
-  'api.anthropic.com',
-  'generativelanguage.googleapis.com'
-]);
-
 export interface SuggestionSettingsLike {
   model?: string | null;
   modelEndpoint?: string | null;
@@ -51,17 +44,19 @@ function isLoopbackOrLocalHost(host: string): boolean {
 
 export function isGenericOrLocalModel(settings?: SuggestionSettingsLike | null): boolean {
   const endpoint = String(settings?.modelEndpoint || '').trim();
-  const provider = String(settings?.modelProvider || '').trim().toLowerCase();
+  const model = String(settings?.model || '').trim();
   if (endpoint) {
     try {
-      const host = new URL(endpoint).hostname.toLowerCase();
-      if (isLoopbackOrLocalHost(host)) return true;
-      if (!provider || provider === 'auto') { return !OFFICIAL_MODEL_HOSTS.has(host); }
+      const parsed = new URL(endpoint);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
+      return isLoopbackOrLocalHost(parsed.hostname);
     } catch {
       return true;
     }
-  } else if (!provider || provider === 'auto') { return true; }
-  return provider === 'generic';
+  }
+  const provider = String(settings?.modelProvider || '').trim().toLowerCase();
+  if (provider && provider !== 'auto' && provider !== 'generic') return false;
+  return !model;
 }
 
 export function shouldFetchNextStepSuggestion(

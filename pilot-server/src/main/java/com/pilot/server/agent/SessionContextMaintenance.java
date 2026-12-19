@@ -18,7 +18,6 @@ import com.pilot.core.model.ContextComposition;
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
-import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.ToolDefinition;
@@ -189,12 +188,11 @@ final class SessionContextMaintenance {
             return new NextStepSuggestionResponse("", true, "running");
         }
         ModelSettings.Snapshot snapshot = modelSettings.snapshot();
-        ModelProfile profile = modelClient.profile();
-        boolean isGeneric = profile == null || profile.provider() == null || profile.provider().isBlank()
-            || ModelProfile.PROVIDER_GENERIC.equalsIgnoreCase(profile.provider());
-        if (!force && (isGeneric || snapshot.isLocalEndpoint())) {
+        boolean missingRemoteConfig = (snapshot.model() == null || snapshot.model().isBlank())
+            && (snapshot.endpoint() == null || snapshot.endpoint().isBlank());
+        if (!force && (snapshot.isLocalEndpoint() || missingRemoteConfig)) {
             return new NextStepSuggestionResponse("", true,
-                snapshot.isLocalEndpoint() ? "local_endpoint" : "generic_model");
+                snapshot.isLocalEndpoint() ? "local_endpoint" : "unconfigured_model");
         }
         return null;
     }
