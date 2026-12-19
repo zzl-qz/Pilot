@@ -647,8 +647,9 @@ class CacheContextTest {
                     return new ModelResponse("<summary>写缓存预热后的前缀摘要</summary>", List.of());
                 }
                 int turn = step.incrementAndGet();
-                ModelUsage usage = turn == 1 ? new ModelUsage(200, 10, 0, 0, 180, true, true, true)
-                    : new ModelUsage(200, 10, 0, 0, 0, true, true, true);
+                int promptTokens = turn == 1 ? 200 : turn * 6_000;
+                ModelUsage usage = turn == 1 ? new ModelUsage(promptTokens, 10, 0, 0, 180, true, true, true)
+                    : new ModelUsage(promptTokens, 10, 0, 0, 0, true, true, true);
                 if (turn <= 10) {
                     return new ModelResponse("分析" + "中".repeat(4_360),
                         List.of(new ToolCall("n" + turn, "noisy", Map.of())), usage,

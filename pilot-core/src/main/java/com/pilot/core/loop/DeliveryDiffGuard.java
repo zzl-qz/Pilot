@@ -8,7 +8,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 
 /**
@@ -20,8 +23,8 @@ final class DeliveryDiffGuard {
     private static final int MAX_GIT_DIFF_BYTES = 512 * 1024;
     private static final Pattern ASSERTION_CALL = Pattern.compile(
         "(?:\\b(?:assert[A-Z][A-Za-z0-9_]*|assertThat|expect|verify|verifyNoMoreInteractions)\\s*\\(|\\bassert\\s*\\.|\\bassert\\s+[^=\\s])");
-    private static final Pattern RELAXED_ASSERTION = Pattern
-        .compile("\\b(?:isNull|isTrue|any|anyString|anyLong|anyInt|toBeTruthy|toBeDefined)\\s*\\(\\s*\\)");
+    private static final Pattern RELAXED_ASSERTION =
+        Pattern.compile("\\b(?:isNull|isTrue|any|anyString|anyLong|anyInt|toBeTruthy|toBeDefined)\\s*\\(\\s*\\)");
 
     record Finding(String path, int removedAssertions, int addedAssertions, int relaxedAdded, int relaxedRemoved) {
         String describe() {
@@ -159,8 +162,19 @@ final class DeliveryDiffGuard {
         return header.substring(marker + 3).strip();
     }
 
+    private static boolean insideGitRepository(Path dir) {
+        Path current = dir.toAbsolutePath().normalize();
+        while (current != null) {
+            if (Files.exists(current.resolve(".git"))) {
+                return true;
+            }
+            current = current.getParent();
+        }
+        return false;
+    }
+
     private static String runGitDiff(Path workspaceRoot, List<String> testPaths) {
-        if (!Files.isDirectory(workspaceRoot)) {
+        if (!Files.isDirectory(workspaceRoot) || !insideGitRepository(workspaceRoot)) {
             return "";
         }
         List<String> command = new ArrayList<>();
@@ -172,17 +186,32 @@ final class DeliveryDiffGuard {
         command.addAll(testPaths);
         ProcessBuilder pb = new ProcessBuilder(command);
         pb.directory(workspaceRoot.toFile());
-        pb.redirectErrorStream(false);
+        // 丢弃 stderr 并禁用交互式凭据提示，防止 Windows/macOS/Linux 管道缓冲写满或挂起阻塞整个 Agent 线程。
+        pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+        pb.environment().put("GIT_TERMINAL_PROMPT", "0");
         Process process = null;
         try {
             process = pb.start();
-            byte[] stdout = process.getInputStream().readNBytes(MAX_GIT_DIFF_BYTES);
+            process.getOutputStream().close();
+            final Process started = process;
+            CompletableFuture<byte[]> reader = CompletableFuture.supplyAsync(() -> {
+                try (var in = started.getInputStream()) {
+                    return in.readNBytes(MAX_GIT_DIFF_BYTES);
+                } catch (IOException ignored) {
+                    return new byte[0];
+                }
+            });
             boolean finished = process.waitFor(GIT_DIFF_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!finished || process.exitValue() != 0) {
+            if (!finished) {
+                process.destroyForcibly();
+                return "";
+            }
+            byte[] stdout = reader.get(1, TimeUnit.SECONDS);
+            if (process.exitValue() != 0) {
                 return "";
             }
             return new String(stdout, StandardCharsets.UTF_8);
-        } catch (IOException | InterruptedException e) {
+        } catch (IOException | InterruptedException | ExecutionException | TimeoutException e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
