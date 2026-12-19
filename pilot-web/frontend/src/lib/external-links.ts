@@ -12,7 +12,7 @@ export interface OpenExternalResult {
 
 export interface OpenExternalDeps {
   readonly desktopOpen?: (url: string) => Promise<{ readonly ok: boolean; readonly error?: string }>;
-  readonly browserOpen?: (url: string, target: string, features: string) => unknown;
+  readonly browserOpen?: (url: string, target: string, features: string) => Window | null;
   readonly copyText?: (text: string) => Promise<boolean>;
 }
 
@@ -45,13 +45,13 @@ async function tryDesktopOpen(
   safeUrl: string,
   desktopOpen?: OpenExternalDeps['desktopOpen']
 ): Promise<boolean> {
-  const opener = desktopOpen ?? globalThis.window?.pilotDesktop?.openExternalUrl;
+  const opener = desktopOpen;
   if (typeof opener !== 'function') return false;
   try {
     const outcome = await opener(safeUrl);
     return outcome?.ok === true;
   } catch (bridgeError) {
-    console.debug('[external-links] 桌面桥打开外部链接失败，回退至浏览器打开', bridgeError);
+    console.debug('[external-links] 桌面桥打开外部链接失败', bridgeError);
     return false;
   }
 }
@@ -62,9 +62,20 @@ function tryBrowserWindowOpen(
 ): boolean {
   const opener = browserOpen ?? (typeof window !== 'undefined' ? window.open?.bind(window) : undefined);
   if (typeof opener !== 'function') return false;
+  let popup: Window | null = null;
   try {
-    return Boolean(opener(safeUrl, '_blank', 'noopener,noreferrer'));
+    // noopener 会让成功打开也返回 null；先打开同源空页并断开 opener，再跳转以保留拦截检测。
+    popup = opener('about:blank', '_blank', '');
+    if (!popup) return false;
+    popup.opener = null;
+    const referrer = popup.document.createElement('meta');
+    referrer.name = 'referrer';
+    referrer.content = 'no-referrer';
+    popup.document.head.append(referrer);
+    popup.location.replace(safeUrl);
+    return true;
   } catch (browserError) {
+    popup?.close();
     console.debug('[external-links] 浏览器 window.open 调用失败', browserError);
     return false;
   }
@@ -75,7 +86,12 @@ async function copyFallbackResult(
   deps: OpenExternalDeps
 ): Promise<OpenExternalResult> {
   const copyFn = deps.copyText ?? writeClipboard;
-  const copied = await copyFn(safeUrl);
+  let copied = false;
+  try {
+    copied = await copyFn(safeUrl);
+  } catch (copyError) {
+    console.debug('[external-links] 复制外链失败', copyError);
+  }
   const message = copied
     ? `未能直接唤起浏览器，已将链接复制到剪贴板：${safeUrl}`
     : `浏览器阻止了自动打开，请手动访问：${safeUrl}`;
@@ -83,7 +99,7 @@ async function copyFallbackResult(
 }
 
 /**
- * 安全打开外部网页链接：优先通过桌面端拉起系统默认浏览器，失败时尝试新标签页打开，受拦截时自动复制到剪贴板。
+ * 安全打开外部网页链接：桌面端使用系统浏览器，Web 端同步打开新标签；失败时复制链接并返回提示。
  *
  * @example
  * const result = await openExternalUrl(PILOT_GITHUB_URL);
@@ -96,10 +112,13 @@ export async function openExternalUrl(
   if (!safeUrl) {
     return { ok: false, copied: false, url: '', message: '仅支持打开 HTTP 或 HTTPS 网页链接' };
   }
-  if (await tryDesktopOpen(safeUrl, deps.desktopOpen)) {
-    return { ok: true, copied: false, url: safeUrl, message: '' };
-  }
-  if (tryBrowserWindowOpen(safeUrl, deps.browserOpen)) {
+  const desktopOpen = deps.desktopOpen ?? globalThis.window?.pilotDesktop?.openExternalUrl;
+  // Web 端不能先 await：Safari/WebView 可能因此丢失用户激活，导致弹窗被拦截。
+  // 桌面桥异步失败后同样不再尝试弹窗，避免重复打开或误报成功。
+  const opened = typeof desktopOpen === 'function'
+    ? await tryDesktopOpen(safeUrl, desktopOpen)
+    : tryBrowserWindowOpen(safeUrl, deps.browserOpen);
+  if (opened) {
     return { ok: true, copied: false, url: safeUrl, message: '' };
   }
   return copyFallbackResult(safeUrl, deps);

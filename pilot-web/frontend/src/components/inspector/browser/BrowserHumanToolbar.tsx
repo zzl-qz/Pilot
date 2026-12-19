@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { apiJson } from '../../../api.js';
 import { humanizeError } from '../../../lib/errors.js';
+import { openExternalUrl } from '../../../lib/external-links.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
 import { SelectField } from '../../ui/SelectField.js';
@@ -268,7 +269,9 @@ export function BrowserHumanToolbar({
   const handleOpenExternal = () => {
     if (!urlParts.origin) return;
     if (onOpenExternal) onOpenExternal(currentUrl);
-    else window.open(currentUrl, '_blank', 'noopener,noreferrer');
+    else void openExternalUrl(currentUrl).then((result) => {
+      if (!result.ok) notify(result.message, true);
+    });
     setOpenPop(null);
   };
 

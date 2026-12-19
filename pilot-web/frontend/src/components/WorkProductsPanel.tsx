@@ -157,7 +157,8 @@ function SessionProducts({ session }: { session: string }) {
   const pendingDrafts = drafts.filter((d) => d.status === 'PENDING').length;
 
   const openCompletionDoc = () => {
-    window.open(`/api/sessions/${encodeURIComponent(session)}/completion/markdown`, '_blank', 'noopener,noreferrer');
+    const url = new URL(`/api/sessions/${encodeURIComponent(session)}/completion/markdown`, window.location.href);
+    window.location.assign(url.href);
   };
 
   const generateWalkthrough = async () => {

@@ -37,21 +37,48 @@ test('openExternalUrl prefers desktop bridge and does not invoke browser window.
   assert.equal(browserCalled, false);
 });
 
-test('openExternalUrl falls back to browser window.open when desktop bridge fails', async () => {
+test('openExternalUrl opens synchronously from the user gesture and safely navigates the popup', async () => {
   let openedArgs = null;
+  let navigatedTo = '';
+  let disconnected = false;
+  const popup = {
+    opener: {},
+    document: {
+      createElement: () => ({ name: '', content: '' }),
+      head: { append: () => {} }
+    },
+    location: { replace: (url) => { navigatedTo = url; } },
+    close: () => {}
+  };
   const result = await openExternalUrl(PILOT_GITHUB_URL, {
-    desktopOpen: async () => ({ ok: false, error: 'ipc error' }),
     browserOpen: (url, target, features) => {
       openedArgs = [url, target, features];
-      return { closed: false };
+      return popup;
     },
     copyText: async () => true
   });
+  disconnected = popup.opener === null;
   assert.equal(result.ok, true);
-  assert.deepEqual(openedArgs, [PILOT_GITHUB_URL, '_blank', 'noopener,noreferrer']);
+  assert.deepEqual(openedArgs, ['about:blank', '_blank', '']);
+  assert.equal(disconnected, true);
+  assert.equal(navigatedTo, PILOT_GITHUB_URL);
 });
 
-test('openExternalUrl copies link to clipboard and warns user when browser blocks popup', async () => {
+test('openExternalUrl does not attempt a browser popup after asynchronous desktop bridge failure', async () => {
+  let browserCalled = false;
+  let copiedText = '';
+  const result = await openExternalUrl(PILOT_GITHUB_URL, {
+    desktopOpen: async () => ({ ok: false, error: 'ipc error' }),
+    browserOpen: () => { browserCalled = true; return null; },
+    copyText: async (text) => { copiedText = text; return true; }
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.copied, true);
+  assert.equal(browserCalled, false);
+  assert.equal(copiedText, PILOT_GITHUB_URL);
+});
+
+test('openExternalUrl reports popup blocking when browser refuses the synchronous window.open call', async () => {
   let copiedText = '';
   const result = await openExternalUrl(PILOT_GITHUB_URL, {
     desktopOpen: async () => { throw new Error('bridge unavailable'); },
