@@ -2256,12 +2256,16 @@ class AgentRunServiceTest {
         Files.writeString(workspace.resolve("package.json"), "{\"scripts\":{\"lint\":\"eslint .\"}}");
         CopyOnWriteArrayList<List<Message>> seenRequests = new CopyOnWriteArrayList<>();
         AtomicInteger turn = new AtomicInteger();
+        AtomicInteger edits = new AtomicInteger();
         ModelClient model = (messages, tools) -> {
             seenRequests.add(List.copyOf(messages));
             int step = turn.getAndIncrement();
-            if (step == 0 || step == 2) {
+            if (step == 0 || step == 3) {
                 return new ModelResponse("",
                     List.of(new ToolCall("e" + step, "edit_file", Map.of("path", "src/A.java"))));
+            }
+            if (step == 1) {
+                return new ModelResponse("", List.of(new ToolCall("v1", "verify_cmd", Map.of())));
             }
             return new ModelResponse("修改完成。", List.of());
         };
@@ -2299,14 +2303,46 @@ class AgentRunServiceTest {
 
                 @Override
                 public ToolResult executeResult(Map<String, Object> args) {
+                    edits.incrementAndGet();
                     return new ToolResult("ok", List.of("src/A.java"), List.of());
+                }
+            }, new Tool() {
+                @Override
+                public String name() {
+                    return "verify_cmd";
+                }
+
+                @Override
+                public String description() {
+                    return "verify";
+                }
+
+                @Override
+                public Map<String, Object> parameters() {
+                    return Map.of("type", "object");
+                }
+
+                @Override
+                public boolean readOnly() {
+                    return true;
+                }
+
+                @Override
+                public String execute(Map<String, Object> args) {
+                    return "ok";
+                }
+
+                @Override
+                public ToolResult executeResult(Map<String, Object> args) {
+                    return new ToolResult("ok", List.of(), List.of("mvnw test → exit 0"));
                 }
             });
 
-            // 第一次运行：默认关闭，改代码未跑测试直接 COMPLETED，仓库摘要提示默认关闭且给出按需自跑命令
+            // 验证必须晚于编辑，编辑回执携带的检查不能证明当前代码已通过验证。
             fixture.start();
             fixture.awaitFinished("COMPLETED");
-            assertEquals(2, turn.get(), "默认关闭时改完代码直接交付，不触发收尾催办");
+            assertEquals(3, turn.get(), "默认关闭时已验证改动直接交付，不触发严格收尾催办");
+            assertEquals(1, edits.get(), "首轮应执行一次改动并提供验证记录");
             String firstBrief = seenRequests.getFirst().stream().map(Message::content)
                 .filter(c -> c.contains("自动收尾门禁默认关闭")).findFirst().orElse("");
             assertTrue(firstBrief.contains("eslint ."), "关闭门禁时仍应简明提供仓库 lint 命令供按需自跑：" + firstBrief);
@@ -2316,8 +2352,8 @@ class AgentRunServiceTest {
             gateSettings.update(true);
             fixture.start();
             fixture.awaitFinished("TASK_INCOMPLETE");
-            assertTrue(turn.get() >= 5, "热开启后下一轮应立即触发验证催办与阻断，实际模型调用数：" + turn.get());
-            boolean refreshedBrief = seenRequests.stream().skip(2).flatMap(List::stream).map(Message::content)
+            assertTrue(turn.get() >= 6, "热开启后下一轮应立即触发验证催办与阻断，实际模型调用数：" + turn.get());
+            boolean refreshedBrief = seenRequests.stream().skip(3).flatMap(List::stream).map(Message::content)
                 .anyMatch(c -> c.contains("运行开始后命令和规则文件会被锁定"));
             assertTrue(refreshedBrief, "热切换严格收尾门禁后应刷新 RepositoryContext 摘要，不命中过期缓存");
         }
