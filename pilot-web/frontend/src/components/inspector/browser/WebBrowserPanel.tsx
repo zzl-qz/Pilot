@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import { humanizeError } from '../../../lib/errors.js';
+import { openExternalUrl } from '../../../lib/external-links.js';
 import { useStore } from '../../../store.js';
 import { api, type BrowserTabItem } from '../../../api.js';
 import { isModalBlockingShortcuts, isShortcutModifier, platformModifier } from '../../../lib/interaction.js';
@@ -39,6 +40,8 @@ import {
   WorkspaceEntryCards
 } from './shared.js';
 import './browser-panel.css';
+
+const handleOpenExternal = (url: string) => void openExternalUrl(url).then((result) => { if (!result.ok) useStore.getState().showNotice(result.message); });
 
 const WHEEL_BATCH_MS = 60;
 
@@ -1352,7 +1355,7 @@ export function WebBrowserPanel({
         id: 'open-external',
         label: '在系统浏览器打开',
         icon: <Icon name="chevron" />,
-        onClick: () => { window.open(externalUrl, '_blank', 'noopener,noreferrer'); }
+        onClick: () => { handleOpenExternal(externalUrl); }
       });
     }
     items.push({
@@ -1614,7 +1617,7 @@ export function WebBrowserPanel({
               kind: mirror.handoffs[0].kind,
               url: mirror.handoffs[0].url
             } : null}
-            onOpenExternal={(url) => { window.open(url, '_blank', 'noopener,noreferrer'); }}
+            onOpenExternal={handleOpenExternal}
             onOpenBackground={() => { void handleNewTab(); }}
             onHandoffResumed={() => { void useStore.getState().loadBrowserStatus(); }}
           />
@@ -1720,9 +1723,7 @@ export function WebBrowserPanel({
                     onClick={openBrowserSettings}
                   />
                   {externalUrl && (
-                    <a className="browser-ctrl-btn" href={externalUrl} target="_blank" rel="noreferrer">
-                      在系统浏览器打开
-                    </a>
+                    <ActionButton className="browser-ctrl-btn" label="在系统浏览器打开" onClick={() => handleOpenExternal(externalUrl)} />
                   )}
                 </div>
               </div>
