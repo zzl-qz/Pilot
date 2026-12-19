@@ -36,6 +36,8 @@ export function useThreadScroll(rows: ThreadRow[]) {
   const lastScrollTop = useRef(0);
   const lastScrollHeight = useRef(0);
   const lastViewportRef = useRef({ width: 0, height: 0 });
+  const lastTouchYRef = useRef<number | null>(null);
+  const userDetachedRef = useRef(false);
   const earlierPending = useRef(false);
   const pointerHeld = useRef(false);
   const navigationUntil = useRef(0);
@@ -94,9 +96,25 @@ export function useThreadScroll(rows: ThreadRow[]) {
   const hasEvents = eventCount > 0;
 
   const detachStickToBottom = useCallback(() => {
+    userDetachedRef.current = true;
     isAtBottomRef.current = false;
     stopScroll();
   }, [stopScroll]);
+
+  const followBottom = useCallback((options?: Parameters<typeof scrollToBottom>[0]) => {
+    userDetachedRef.current = false;
+    return scrollToBottom(options);
+  }, [scrollToBottom]);
+
+  // 防止 use-stick-to-bottom 在内容轻微收缩（如工具块收起）且距底 <= 70px 时擅自重新锁死贴底。
+  useEffect(() => {
+    if (!userDetachedRef.current || !isAtBottom) return;
+    const el = scrollRef.current;
+    if (el && el.scrollHeight - el.clientHeight - el.scrollTop > 8) {
+      isAtBottomRef.current = false;
+      stopScroll();
+    }
+  }, [isAtBottom, scrollRef, stopScroll]);
 
   const triggerEarlierAuto = useCallback(() => {
     const el = scrollRef.current;
@@ -285,9 +303,11 @@ export function useThreadScroll(rows: ThreadRow[]) {
     lastScrollTop.current = toTop;
     lastScrollHeight.current = height;
     lastViewportRef.current = { width: vw, height: vh };
-    // 流式输出期间 ResizeObserver 可能吞掉部分上滑事件；视口未变且内容未收缩时立即解绑贴底。
-    if (sameViewport && goingUp && height >= prevHeight - 2 && toBottom > 24 && isAtBottomRef.current) {
-      detachStickToBottom();
+    // 流式输出期间 ResizeObserver 可能吞掉部分上滑事件；视口未变且内容未收缩时，哪怕微小上滑也立即解绑贴底。
+    if (sameViewport && goingUp && height >= prevHeight - 2 && toBottom > 4) {
+      if (isAtBottomRef.current || !userDetachedRef.current) detachStickToBottom();
+    } else if (goingDown && toBottom <= 8) {
+      userDetachedRef.current = false;
     }
     if (earlierPending.current) capturePrependAnchor(el);
     if (performance.now() < navigationUntil.current) return;
@@ -317,8 +337,45 @@ export function useThreadScroll(rows: ThreadRow[]) {
   }, [scrollRef, scheduleEarlierFrame]);
 
   const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
-    if (event.deltaY < 0 && event.currentTarget.scrollTop <= 12) scheduleEarlierFrame();
-  }, [scheduleEarlierFrame]);
+    const el = event.currentTarget;
+    if (event.deltaY < 0) {
+      // 无论鼠标停在正文、代码块还是工具滚动区内，只要向上滚轮即立刻解除贴底，彻底避免与流式吐字抢滚。
+      if (el.scrollHeight > el.clientHeight + 2) detachStickToBottom();
+      if (el.scrollTop <= 12) scheduleEarlierFrame();
+    } else if (event.deltaY > 0 && el.scrollHeight - el.clientHeight - el.scrollTop <= 8) {
+      userDetachedRef.current = false;
+    }
+  }, [detachStickToBottom, scheduleEarlierFrame]);
+
+  const handleTouchStart = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    lastTouchYRef.current = event.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTouchMove = useCallback((event: React.TouchEvent<HTMLDivElement>) => {
+    const y = event.touches[0]?.clientY;
+    if (y == null) return;
+    const prev = lastTouchYRef.current;
+    lastTouchYRef.current = y;
+    const el = event.currentTarget;
+    // 手指下滑即内容向上翻看历史，立即解除贴底跟随。
+    if (prev != null && y > prev + 2 && el.scrollHeight > el.clientHeight + 2) {
+      detachStickToBottom();
+    }
+  }, [detachStickToBottom]);
+
+  const handleTouchEnd = useCallback(() => {
+    lastTouchYRef.current = null;
+  }, []);
+
+  const handleKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    if (el.scrollHeight <= el.clientHeight + 2) return;
+    const target = event.target as HTMLElement | null;
+    if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return;
+    if (event.key === 'PageUp' || event.key === 'Home' || event.key === 'ArrowUp') {
+      detachStickToBottom();
+    }
+  }, [detachStickToBottom]);
 
   const loadEarlierManually = useCallback(() => {
     stopScroll();
@@ -359,8 +416,8 @@ export function useThreadScroll(rows: ThreadRow[]) {
   useEffect(() => {
     if (bottomSignal === lastSignal.current) return;
     lastSignal.current = bottomSignal;
-    scrollToBottom({ animation: latestAnimation() });
-  }, [bottomSignal, scrollToBottom]);
+    followBottom({ animation: latestAnimation() });
+  }, [bottomSignal, followBottom]);
 
   return {
     history,
@@ -369,12 +426,16 @@ export function useThreadScroll(rows: ThreadRow[]) {
     contentRef,
     topSentinelRef,
     isAtBottom,
-    scrollToBottom,
-    stopScroll,
+    scrollToBottom: followBottom,
+    stopScroll: detachStickToBottom,
     beforeNavigation,
     handleScroll,
     handlePointerDown,
     handleWheel,
+    handleTouchStart,
+    handleTouchMove,
+    handleTouchEnd,
+    handleKeyDown,
     loadEarlierManually,
     requestLaterHistory
   };

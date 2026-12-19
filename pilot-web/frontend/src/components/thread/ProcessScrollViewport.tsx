@@ -100,6 +100,10 @@ export function ProcessScrollViewport({
     measureScroll();
   }, [measureScroll]);
 
+  const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < 0) following.current = false;
+  }, []);
+
   const handleThumbPointerDown = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const el = scrollRef.current;
     const track = trackRef.current;
@@ -149,7 +153,7 @@ export function ProcessScrollViewport({
 
   return (
     <div className="process-scroll-shell" data-fade={fade} data-scrollable={scrollable ? 'true' : 'false'}>
-      <div className={className} ref={scrollRef} tabIndex={tabIndex} onScroll={handleScroll}>
+      <div className={className} ref={scrollRef} tabIndex={tabIndex} onScroll={handleScroll} onWheel={handleWheel}>
         <div className="process-scroll-content" ref={innerRef}>
           {children}
         </div>

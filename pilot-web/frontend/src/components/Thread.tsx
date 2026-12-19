@@ -63,6 +63,10 @@ export function Thread() {
     handleScroll,
     handlePointerDown,
     handleWheel,
+    handleTouchStart,
+    handleTouchMove,
+    handleTouchEnd,
+    handleKeyDown,
     loadEarlierManually,
     requestLaterHistory
   } = useThreadScroll(rows);
@@ -109,6 +113,11 @@ export function Thread() {
         onPointerDownCapture={handlePointerDown}
         onScroll={handleScroll}
         onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+        onKeyDown={handleKeyDown}
       >
         <div className="thread-column" ref={contentRef}>
           {history.hasMore && (
