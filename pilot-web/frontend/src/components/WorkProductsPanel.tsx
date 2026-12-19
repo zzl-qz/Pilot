@@ -27,6 +27,7 @@ import { EmptyState } from './ui/EmptyState.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { PanelHeader } from './ui/PanelHeader.js';
 import { StatusPill, type StatusPillTone } from './ui/StatusPill.js';
+import { WorkProductSources } from './WorkProductSources.js';
 import './work-products.css';
 
 const STATUS: Record<string, string> = {
@@ -57,15 +58,6 @@ function VerificationBadge({ status }: { status: string | null | undefined }) {
 }
 
 const dateText = (value: string | null | undefined) => formatDateTime(value);
-
-function sourceHref(value: string) {
-  try {
-    const url = new URL(value);
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
-  } catch {
-    return null;
-  }
-}
 
 /** 无工作区落盘路径的成果按虚拟预览文件注入，置空 sha256 并显式标记 virtual，避免 PreviewPanel 触发磁盘接口 404。 */
 export function buildVirtualProductPreviewData(
@@ -520,17 +512,7 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
         onLocateComment={handleLocateComment}
         pendingPlanCallId={pendingPlanCallId}
       />
-      <h3>引用来源</h3>
-      {product.sources?.length ? (
-        <ul className="work-sources">
-          {product.sources.map((source) => (
-            <li key={source.url}>
-              {sourceHref(source.url) ? <a href={sourceHref(source.url) || undefined} target="_blank" rel="noreferrer">{source.url}</a> : <span>{source.url}</span>}
-              <small>{source.observedRead ? '有工具读取记录' : '未记录工具读取'}</small>
-            </li>
-          ))}
-        </ul>
-      ) : <p className="work-hint">此成果未附外部引用。</p>}
+      <WorkProductSources sources={product.sources} />
     </article>
   );
 }

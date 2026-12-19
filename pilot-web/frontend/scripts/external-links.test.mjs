@@ -1,11 +1,35 @@
 // 已遵守 Clean Code 规范版本：v1.0
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { WorkProductSources } from '../src/components/WorkProductSources.tsx';
 import {
   PILOT_GITHUB_URL,
   isSafeExternalHttpUrl,
   openExternalUrl
 } from '../src/lib/external-links.ts';
+
+test('WorkProductSources preserves safe links, read markers and empty state', () => {
+  const html = renderToStaticMarkup(React.createElement(WorkProductSources, {
+    sources: [
+      { url: 'https://example.com/docs', observedRead: true },
+      { url: 'http://example.com/extra', observedRead: false },
+      { url: 'javascript:alert(1)', observedRead: false },
+      { url: 'https://user@example.com/', observedRead: false },
+      { url: 'not-a-url', observedRead: false }
+    ]
+  }));
+  assert.equal((html.match(/<a /g) || []).length, 2);
+  assert.match(html, /href="https:\/\/example\.com\/docs" target="_blank" rel="noreferrer"/);
+  assert.match(html, /href="http:\/\/example\.com\/extra"/);
+  assert.match(html, /<span>javascript:alert\(1\)<\/span>/);
+  assert.match(html, /<span>https:\/\/user@example\.com\/<\/span>/);
+  assert.match(html, /<span>not-a-url<\/span>/);
+  assert.match(html, /有工具读取记录/);
+  assert.match(html, /未记录工具读取/);
+  assert.match(renderToStaticMarkup(React.createElement(WorkProductSources, { sources: [] })), /此成果未附外部引用/);
+});
 
 test('PILOT_GITHUB_URL and isSafeExternalHttpUrl enforce safe http/https URLs', () => {
   assert.equal(PILOT_GITHUB_URL, 'https://github.com/zzl-qz/Pilot');
