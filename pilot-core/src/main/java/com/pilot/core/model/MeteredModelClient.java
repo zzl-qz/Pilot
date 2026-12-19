@@ -177,14 +177,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
             status = "completed";
             return response;
         } finally {
-            ModelUsage usage =
-                response == null ? new ModelUsage(composition.totalTokens(), 0, 0, false) : response.usage();
-            if (usage == null) {
-                usage = new ModelUsage(composition.totalTokens(), 0, 0, false);
-            } else if (!usage.exact()) {
-                usage = new ModelUsage(Math.max(composition.totalTokens(), usage.inputTokens()), usage.outputTokens(),
-                    usage.reasoningTokens(), false);
-            }
+            ModelUsage usage = resolveReportedUsage(response, composition);
             String effectiveEffort = ModelRequestScope.current().reasoningEffort();
             String effectivePhase =
                 target instanceof PhaseRoutingModelClient phased ? phased.currentPhase().name() : actualPurpose;
@@ -199,6 +192,21 @@ public final class MeteredModelClient extends DelegatingModelClient {
                     "模型请求统计写入失败，未重放已完成的模型请求", failure);
             }
         }
+    }
+
+    private static ModelUsage resolveReportedUsage(ModelResponse response, ContextComposition composition) {
+        if (response == null) {
+            return ModelUsage.unknown();
+        }
+        ModelUsage usage = response.usage();
+        if (usage == null) {
+            return new ModelUsage(composition.totalTokens(), 0, 0, false);
+        }
+        if (!usage.exact()) {
+            return new ModelUsage(Math.max(composition.totalTokens(), usage.inputTokens()), usage.outputTokens(),
+                usage.reasoningTokens(), false);
+        }
+        return usage;
     }
 
     private RequestReport.Prefix inspect(ModelProfile profile, List<Message> messages, List<ToolDefinition> tools,

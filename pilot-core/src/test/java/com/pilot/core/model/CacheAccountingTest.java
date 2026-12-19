@@ -178,12 +178,15 @@ class CacheAccountingTest {
         assertThrows(ModelClientException.class, () -> client.chat(List.of(Message.user("fail")), List.of()));
         assertEquals(3, reports.size());
         assertEquals("failed", reports.getLast().status());
+        assertEquals(0, reports.getLast().usage().inputTokens());
         assertFalse(reports.getLast().usage().exact());
         assertNull(reports.getLast().cost().total());
         assertNull(reports.getFirst().firstTokenMs());
         RequestTotals total = new RequestTotals();
         reports.forEach(total::add);
-        assertEquals(3, total.summary().requests());
+        assertEquals(2, total.summary().requests());
+        assertEquals(2000, total.input());
+        assertTrue(total.summary().exact());
         assertEquals(2, total.summary().observedCacheRequests());
         assertEquals(2000, total.summary().observedCacheInputTokens());
         assertEquals(1600, total.summary().cacheReadTokens());

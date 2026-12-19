@@ -182,8 +182,8 @@ class VerificationFailureExtractorTest {
             [WARN] Issue while reading "/Users/smt/.npmrc". EPERM: operation not permitted
             [ERROR] Command failed with exit code 255: pnpm install
             """;
-        VerificationFailureExtractor.FailureDigest pnpm = VerificationFailureExtractor.extract(null,
-            "pnpm exec biome check src/App.tsx → exit 1", pnpmOutput);
+        VerificationFailureExtractor.FailureDigest pnpm =
+            VerificationFailureExtractor.extract(null, "pnpm exec biome check src/App.tsx → exit 1", pnpmOutput);
         assertTrue(pnpm.hasDetails());
         assertFalse(pnpm.formatted().contains("maven#"), "非 Maven 命令绝不能硬编码 maven# 标签: " + pnpm.formatted());
         assertTrue(pnpm.formatted().contains("pnpm: Command failed with exit code 255: pnpm install"),
@@ -200,9 +200,55 @@ class VerificationFailureExtractorTest {
         assertFalse(rust.formatted().contains("maven#"), rust.formatted());
         assertTrue(rust.formatted().contains("cargo: workspace metadata mismatch"), rust.formatted());
 
-        VerificationFailureExtractor.FailureDigest generic = VerificationFailureExtractor.extract(null,
-            "custom-tool --check → exit 2", "[ERROR] invalid config\n");
+        VerificationFailureExtractor.FailureDigest generic =
+            VerificationFailureExtractor.extract(null, "custom-tool --check → exit 2", "[ERROR] invalid config\n");
         assertFalse(generic.formatted().contains("maven#"), generic.formatted());
         assertTrue(generic.formatted().contains("command: invalid config"), generic.formatted());
+    }
+
+    @Test
+    void doesNotEmitSpuriousTimeoutSignalForSynchronousAssertionWithSleepInflatedElapsedTime() {
+        String sleepInflatedAssertion =
+            """
+                [ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 910.8 s <<< FAILURE! -- in com.srm.AuthFilterTest
+                [ERROR] com.srm.AuthFilterTest.rejectsInvalidToken -- Time elapsed: 910.8 s <<< FAILURE!
+                org.opentest4j.AssertionFailedError: expected: <401> but was: <200>
+                [ERROR] Failures:
+                [ERROR]   AuthFilterTest.rejectsInvalidToken:48 expected: <401> but was: <200>
+                """;
+        VerificationFailureExtractor.FailureDigest syncAssertion = VerificationFailureExtractor.extract(null,
+            "mvnw -Dtest=AuthFilterTest test → exit 1", sleepInflatedAssertion);
+        assertTrue(syncAssertion.hasDetails());
+        assertFalse(syncAssertion.formatted().contains("超时/空等信号"),
+            "同步 AssertionFailedError 不应因休眠拉长墙钟耗时而误报超时/空等信号：\n" + syncAssertion.formatted());
+
+        String sleepInflatedNpe = """
+            [ERROR] com.srm.OrderServiceTest.createsOrder -- Time elapsed: 320.5 s <<< ERROR!
+            java.lang.NullPointerException: Cannot invoke "User.id()" because "user" is null
+            """;
+        VerificationFailureExtractor.FailureDigest syncNpe =
+            VerificationFailureExtractor.extract(null, "mvnw -Dtest=OrderServiceTest test → exit 1", sleepInflatedNpe);
+        assertFalse(syncNpe.formatted().contains("超时/空等信号"),
+            "同步 NullPointerException 不应误报超时/空等信号：\n" + syncNpe.formatted());
+
+        // 真实超时异常（即使嵌套在断言/Awaitility 中）必须继续触发超时/空等信号
+        String realTimeout = """
+            [ERROR] com.srm.AsyncQueueTest.drainsEvents -- Time elapsed: 10.2 s <<< ERROR!
+            java.util.concurrent.TimeoutException: timed out waiting for event
+            """;
+        VerificationFailureExtractor.FailureDigest timeoutDigest =
+            VerificationFailureExtractor.extract(null, "mvnw -Dtest=AsyncQueueTest test → exit 1", realTimeout);
+        assertTrue(timeoutDigest.formatted().contains("超时/空等信号"),
+            "真实 TimeoutException 必须触发超时/空等信号：\n" + timeoutDigest.formatted());
+
+        String awaitilityTimeout =
+            """
+                [ERROR] com.srm.AsyncQueueTest.eventuallyConsistent -- Time elapsed: 12.1 s <<< FAILURE!
+                org.awaitility.core.ConditionTimeoutException: Assertion condition defined as a lambda expression expected: <true> but was: <false> within 10 seconds.
+                """;
+        VerificationFailureExtractor.FailureDigest awaitilityDigest =
+            VerificationFailureExtractor.extract(null, "mvnw -Dtest=AsyncQueueTest test → exit 1", awaitilityTimeout);
+        assertTrue(awaitilityDigest.formatted().contains("超时/空等信号"),
+            "真实 Awaitility ConditionTimeoutException 必须触发超时/空等信号：\n" + awaitilityDigest.formatted());
     }
 }

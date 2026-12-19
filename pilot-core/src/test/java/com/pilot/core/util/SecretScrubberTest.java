@@ -227,4 +227,52 @@ class SecretScrubberTest {
         assertTrue(scrubbed.text().contains("Authorization: Bearer ***"), scrubbed.text());
         assertTrue(scrubbed.text().contains("Authorization: Basic ***"), scrubbed.text());
     }
+
+    @Test
+    void scrubForOutboundAllowsBenignAuthTestFixturesWhileStrictlyRedactingRealSecrets() {
+        String benignFixtures = """
+            mockMvc.perform(get("/api/me").header("Authorization", "Bearer sso-secret-token"));
+            Authorization: Bearer sso-secret-token
+            Authorization: Bearer test-token
+            Authorization: Bearer fake-jwt-token
+            Authorization: Bearer dummy-auth-123
+            Authorization: Bearer example-token
+            Authorization: Bearer mock-jwt-123
+            Authorization: Bearer valid-jwt-token
+            Authorization: Bearer my-test-token
+            Authorization: Bearer <token>
+            Authorization: Bearer xxx
+            {"Authorization": "Bearer sso-secret-token"}
+            """;
+        SecretScrubber.OutboundScanResult safe = SecretScrubber.scrubForOutbound(benignFixtures);
+        assertEquals(0, safe.hitCount(), "鉴权测试夹具与占位令牌不得触发出站 DLP 误杀: " + safe);
+        assertEquals(benignFixtures, safe.text());
+
+        String realJwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzQyIn0.sig9876543210abcdef";
+        String realOpaque = "a8f9c2e1b4d7093f6e2a1c8b";
+        String realMixed = "Ab3dEf9gHi2jKl5mNo8pQrSt";
+        String realSecrets = """
+            Authorization: Bearer %s
+            Authorization: Bearer sk-proj-1234567890abcdef
+            Authorization: Bearer ghp_1234567890abcdef
+            Authorization: Bearer gho_abcdef1234567890
+            Authorization: Bearer AKIAIOSFODNN7EXAMPLE
+            Authorization: Bearer AIzaSyA1234567890abcdefghijk
+            Authorization: Bearer xoxb-1234567890-abcdef123456
+            Authorization: Bearer xoxp-1234567890-abcdef123456
+            Authorization: Bearer %s
+            Authorization: Bearer %s
+            -----BEGIN PRIVATE KEY-----
+            MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj
+            -----END PRIVATE KEY-----
+            """.formatted(realJwt, realOpaque, realMixed);
+        SecretScrubber.OutboundScanResult redacted = SecretScrubber.scrubForOutbound(realSecrets);
+        assertTrue(redacted.hitCount() >= 11, "所有真实密钥与高熵 Bearer 凭据都必须严格脱敏: " + redacted);
+        for (String secret : List.of(realJwt, "sk-proj-1234567890abcdef", "ghp_1234567890abcdef",
+            "gho_abcdef1234567890", "AKIAIOSFODNN7EXAMPLE", "AIzaSyA1234567890abcdefghijk",
+            "xoxb-1234567890-abcdef123456", "xoxp-1234567890-abcdef123456", realOpaque, realMixed,
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj")) {
+            assertFalse(redacted.text().contains(secret), "不得泄露真实凭据 " + secret + ":\n" + redacted.text());
+        }
+    }
 }

@@ -22,8 +22,15 @@ public final class RequestTotals {
     private final Map<String, BigDecimal> costs = new LinkedHashMap<>();
 
     public synchronized void add(RequestReport report) {
+        if (report == null) {
+            return;
+        }
+        ModelUsage usage = report.usage() == null ? ModelUsage.unknown() : report.usage();
+        // 传输层失败/重连等未完成且无服务端精确计费 usage 的尝试不计入累计用量，避免虚增 token 与破坏 exact。
+        if ("failed".equals(report.status()) && (!usage.exact() || !usage.present())) {
+            return;
+        }
         requests++;
-        ModelUsage usage = report.usage();
         inputTokens = saturatedAdd(inputTokens, usage.inputTokens());
         outputTokens = saturatedAdd(outputTokens, usage.outputTokens());
         cacheReadTokens = saturatedAdd(cacheReadTokens, usage.cacheReadObserved() ? usage.cachedInputTokens() : 0);
@@ -33,7 +40,7 @@ public final class RequestTotals {
             observedCacheRequests++;
             observedCacheInputTokens = saturatedAdd(observedCacheInputTokens, usage.inputTokens());
         }
-        if (report.cost().total() != null) {
+        if (report.cost() != null && report.cost().total() != null) {
             pricedRequests++;
             costs.merge(report.cost().currency(), report.cost().total(), BigDecimal::add);
         }

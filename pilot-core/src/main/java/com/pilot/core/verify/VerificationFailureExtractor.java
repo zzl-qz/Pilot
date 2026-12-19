@@ -40,9 +40,13 @@ public final class VerificationFailureExtractor {
             "After", "mvn", "Please", "There", "Total", "Finished", "Final");
     private static final Pattern SUREFIRE_ELAPSED_FAILURE =
         Pattern.compile("Time elapsed:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*s\\s*<<<\\s*(?:FAILURE|ERROR)!");
-    private static final Pattern TIMEOUT_MARKER =
-        Pattern.compile("(?i)(?:exceeded timeout of|test timed out|conditiontimeoutexception|wait timeout)");
+    private static final Pattern TIMEOUT_MARKER = Pattern.compile(
+        "(?i)(?:exceeded timeout of|timed out|timeoutexception|wait timeout|awaitility|interruptedexception|deadline exceeded)");
     private static final Pattern NULL_POLL_MISMATCH = Pattern.compile("expected:\\s*<[^>\n]+>\\s*but was:\\s*<null>");
+    private static final Pattern EXPECTED_BUT_WAS =
+        Pattern.compile("(?i)expected:\\s*<[^>\n]+>\\s*but was:\\s*<[^>\n]+>");
+    private static final List<String> SYNC_FAILURE_MARKERS = List.of("assertionfailederror", "assertionerror",
+        "comparisonfailure", "nullpointerexception", "illegalargumentexception", "illegalstateexception", "httpstatus");
     private static final Pattern DYNAMIC_UUID =
         Pattern.compile("\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b");
     private static final Pattern DYNAMIC_IDS = Pattern.compile("\\b(?:run|ses|call|cmd)_[A-Za-z0-9_-]+\\b");
@@ -430,13 +434,25 @@ public final class VerificationFailureExtractor {
         if (text == null || text.isBlank()) {
             return false;
         }
+        if (TIMEOUT_MARKER.matcher(text).find() || NULL_POLL_MISMATCH.matcher(text).find()) {
+            return true;
+        }
+        // 明确存在同步断言或业务异常失败且无超时特征时，不因墙钟耗时受休眠/慢启动拉长而误报超时/空等信号
+        if (hasSynchronousFailureMarker(text)) {
+            return false;
+        }
         Matcher elapsed = SUREFIRE_ELAPSED_FAILURE.matcher(text);
         while (elapsed.find()) {
             if (Double.parseDouble(elapsed.group(1)) >= SLOW_TEST_WARN_SECONDS) {
                 return true;
             }
         }
-        return TIMEOUT_MARKER.matcher(text).find() || NULL_POLL_MISMATCH.matcher(text).find();
+        return false;
+    }
+
+    private static boolean hasSynchronousFailureMarker(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        return containsAny(lower, SYNC_FAILURE_MARKERS) || EXPECTED_BUT_WAS.matcher(text).find();
     }
 
     private static String suggestNarrowRerun(String checkSummary, List<TestFailureDetail> failures) {

@@ -15,7 +15,7 @@ import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.ToolDefinition;
 
 /**
- * 一次 run 内累计模型用量：请求开始先推估算，响应回来后用端点 usage 校准，失败时保留已发出的估算。
+ * 一次 run 内累计模型用量：请求开始先推在途估算，响应回来后用端点 usage 校准，未完成失败则回滚在途估算。
  *
  * <p>所有对外的数字都通过 {@link RunUsageUpdated} 事件推送，界面只依赖事件，不读这里的字段。
  */
@@ -30,6 +30,7 @@ final class LoopUsageTracker {
     private long cachedInputTokens;
     private long pendingInput;
     private long lastEstimatedInput;
+    private boolean inFlight;
     private int contextTokens;
     private int contextLimit = 1;
     private boolean allExact = true;
@@ -49,11 +50,13 @@ final class LoopUsageTracker {
         lastEstimatedInput = pendingInput;
         contextTokens = (int)Math.min(Integer.MAX_VALUE, pendingInput);
         contextLimit = Math.max(1, limit);
-        requests++;
+        inFlight = true;
         publish(false);
     }
 
     void finish(ModelResponse response) {
+        requests++;
+        inFlight = false;
         ModelUsage reported = response == null ? ModelUsage.unknown() : response.usage();
         if (reported != null && reported.present()) {
             observer.accept(reported);
@@ -75,15 +78,14 @@ final class LoopUsageTracker {
     }
 
     void abort() {
-        if (pendingInput <= 0) {
+        if (!inFlight && pendingInput <= 0) {
             return;
         }
-        // 请求可能已经到达端点，但失败响应通常没有 usage；保留已发出的输入估算，
-        // 避免界面在失败/重试时先增长又倒退，并明确降为非精确值。
-        inputTokens += pendingInput;
+        // 请求在收到服务端计费响应前即失败（连接异常/EOF/流中断/取消），回滚在途估算，
+        // 避免向 run.usage 虚增未计费的 inputTokens 与 modelRequests、拉低缓存命中率或破坏 exact。
+        inFlight = false;
         pendingInput = 0;
-        allExact = false;
-        publish(false);
+        publish(requests > 0 && allExact);
     }
 
     long lastEstimatedInput() {
@@ -103,8 +105,9 @@ final class LoopUsageTracker {
     }
 
     private void publish(boolean exact) {
+        int visibleRequests = requests + (inFlight ? 1 : 0);
         long visibleInput = inputTokens + pendingInput;
-        events.accept(new RunUsageUpdated(requests, visibleInput, outputTokens, cachedInputTokens, contextTokens,
-            contextLimit, exact && pendingInput == 0));
+        events.accept(new RunUsageUpdated(visibleRequests, visibleInput, outputTokens, cachedInputTokens, contextTokens,
+            contextLimit, exact && !inFlight && pendingInput == 0));
     }
 }

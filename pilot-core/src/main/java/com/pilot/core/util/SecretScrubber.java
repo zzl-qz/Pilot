@@ -73,6 +73,14 @@ public final class SecretScrubber {
         "true", "false", "string", "number", "boolean", "object", "undefined", "empty", "default", "example", "sample",
         "changeme", "placeholder", "your_api_key", "your-api-key", "your_secret", "your-secret", "your_token",
         "your-token", "your_password", "your-password", "password", "secret", "token", "apikey", "api_key");
+    /** 测试夹具与占位令牌常见词：仅在不含高熵随机段、且非 JWT/已知服务商前缀时用于降低出站误杀。 */
+    private static final Set<String> DUMMY_TOKEN_WORDS = Set.of("test", "fake", "dummy", "mock", "example", "sample",
+        "placeholder", "stub", "fixture", "demo", "invalid", "expired", "malformed", "redacted", "changeme", "your",
+        "todo", "xxx", "foobar", "nonexistent", "missing");
+    private static final int MAX_PLACEHOLDER_DIGITS = 4;
+    private static final int MAX_PLACEHOLDER_WORD_LEN = 14;
+    private static final int MIN_OPAQUE_SEGMENT_LEN = 12;
+    private static final int MIN_OPAQUE_DISTINCT_CHARS = 6;
     private static final List<String> SAFE_VALUE_PREFIXES =
         List.of("${", "$", "process.env.", "System.get", "os.environ", "os.getenv");
 
@@ -265,40 +273,72 @@ public final class SecretScrubber {
     }
 
     private static boolean isOutboundAuthCredential(String input, int matchStart, String schemePrefix, String token) {
-        if (isSafeNonSecretValue(token)) {
+        if (isSimpleSafeValue(token)) {
             return false;
         }
         boolean isBasic = schemePrefix.regionMatches(true, 0, "basic", 0, 5);
-        if (isLikelyCredentialToken(token, isBasic)) {
+        if (isHighConfidenceAuthToken(token, isBasic)) {
             return true;
         }
-        return hasAuthorizationHeaderPrefix(input, matchStart) && !isPureLowercaseWord(token);
+        if (isBenignPlaceholderToken(token)) {
+            return false;
+        }
+        if (isLikelyCredentialToken(token)) {
+            return true;
+        }
+        return hasAuthorizationHeaderPrefix(input, matchStart) && looksLikeHeaderSecret(token);
     }
 
-    private static boolean isLikelyCredentialToken(String token, boolean isBasic) {
-        if (isBasic && isBasicUserPassBase64(token)) {
+    private static boolean isHighConfidenceAuthToken(String token, boolean isBasic) {
+        return (isBasic && isBasicUserPassBase64(token)) || JWT.matcher(token).matches()
+            || KNOWN_PREFIX.matcher(token).find();
+    }
+
+    private static boolean isBenignPlaceholderToken(String token) {
+        if (isPureLowercaseWord(token) || containsBase64Marker(token)) {
+            return isPureLowercaseWord(token);
+        }
+        TokenProfile profile = TokenProfile.analyze(token);
+        if (profile.hasHighEntropySegment) {
+            return false;
+        }
+        if (profile.hasDummyWord) {
             return true;
         }
-        if (JWT.matcher(token).matches()) {
+        return profile.segments >= 2 && !profile.hasMixedAlphaNumSegment && !profile.hasInternalUpper
+            && profile.allShortWords && profile.digits <= MAX_PLACEHOLDER_DIGITS;
+    }
+
+    private static boolean containsBase64Marker(String token) {
+        return token.indexOf('=') >= 0 || token.indexOf('+') >= 0 || token.indexOf('/') >= 0;
+    }
+
+    private static boolean isLikelyCredentialToken(String token) {
+        if (token.length() < 8) {
+            return false;
+        }
+        TokenProfile profile = TokenProfile.analyze(token);
+        if (profile.hasMixedAlphaNumSegment && profile.distinctChars >= 5) {
             return true;
         }
-        boolean hasUpper = false;
-        boolean hasLower = false;
-        boolean hasDigit = false;
-        for (int i = 0; i < token.length(); i++) {
-            char c = token.charAt(i);
-            if (c >= 'A' && c <= 'Z') {
-                hasUpper = true;
-            } else if (c >= 'a' && c <= 'z') {
-                hasLower = true;
-            } else if (c >= '0' && c <= '9') {
-                hasDigit = true;
-            }
-        }
-        if (hasDigit && (hasUpper || hasLower) && token.length() >= 8) {
+        if (token.endsWith("=") && profile.upper > 0 && profile.lower > 0) {
             return true;
         }
-        return token.endsWith("=") && token.length() >= 8 && hasUpper && hasLower;
+        return token.length() >= 20 && profile.upper >= 4 && profile.lower >= 4 && profile.distinctChars >= 12;
+    }
+
+    private static boolean looksLikeHeaderSecret(String token) {
+        if (token.length() < 8) {
+            return false;
+        }
+        TokenProfile profile = TokenProfile.analyze(token);
+        if (profile.digits > 0 && profile.distinctChars >= 5) {
+            return true;
+        }
+        if (token.endsWith("=") && profile.upper > 0 && profile.lower > 0) {
+            return true;
+        }
+        return token.length() >= 16 && profile.upper >= 4 && profile.lower >= 4 && profile.distinctChars >= 10;
     }
 
     private static boolean isBasicUserPassBase64(String token) {
@@ -348,6 +388,14 @@ public final class SecretScrubber {
             return true;
         }
         String stripped = stripOuterQuotes(rawValue.strip());
+        return isSimpleSafeValue(stripped) || isSafeAuthHeaderLiteral(stripped);
+    }
+
+    private static boolean isSimpleSafeValue(String value) {
+        if (value == null) {
+            return true;
+        }
+        String stripped = stripOuterQuotes(value.strip());
         if (stripped.length() < 4) {
             return true;
         }
@@ -360,6 +408,24 @@ public final class SecretScrubber {
             return true;
         }
         return lower.matches("x{3,}|\\*{3,}");
+    }
+
+    private static boolean isSafeAuthHeaderLiteral(String value) {
+        int space = value.indexOf(' ');
+        if (space <= 0 || space >= value.length() - 1) {
+            return false;
+        }
+        String scheme = value.substring(0, space);
+        boolean isBearer = "bearer".equalsIgnoreCase(scheme);
+        boolean isBasic = "basic".equalsIgnoreCase(scheme);
+        if (!isBearer && !isBasic) {
+            return false;
+        }
+        String token = value.substring(space + 1).strip();
+        if (token.isEmpty() || token.indexOf(' ') >= 0 || isHighConfidenceAuthToken(token, isBasic)) {
+            return false;
+        }
+        return isSimpleSafeValue(token) || isBenignPlaceholderToken(token);
     }
 
     private static String stripOuterQuotes(String value) {
@@ -384,5 +450,121 @@ public final class SecretScrubber {
             }
         }
         return false;
+    }
+
+    private static final class TokenProfile {
+        private static final int BIT_UPPER = 1;
+        private static final int BIT_LOWER = 2;
+        private static final int BIT_DIGIT = 4;
+        private static final int BIT_INTERNAL_UPPER = 8;
+
+        private int upper;
+        private int lower;
+        private int digits;
+        private int distinctChars;
+        private int segments;
+        private boolean hasDummyWord;
+        private boolean hasMixedAlphaNumSegment;
+        private boolean hasHighEntropySegment;
+        private boolean hasInternalUpper;
+        private boolean allShortWords = true;
+
+        private static TokenProfile analyze(String token) {
+            TokenProfile profile = new TokenProfile();
+            profile.distinctChars = countDistinctAscii(token);
+            int segStart = 0;
+            for (int i = 0; i <= token.length(); i++) {
+                boolean boundary = i == token.length() || isSegmentSeparator(token.charAt(i));
+                if (!boundary) {
+                    profile.recordChar(token.charAt(i));
+                    continue;
+                }
+                if (i > segStart) {
+                    profile.inspectSegment(token.substring(segStart, i));
+                }
+                segStart = i + 1;
+            }
+            return profile;
+        }
+
+        private void recordChar(char c) {
+            if (isAsciiUpper(c)) {
+                upper++;
+            } else if (isAsciiLower(c)) {
+                lower++;
+            } else if (isAsciiDigit(c)) {
+                digits++;
+            }
+        }
+
+        private void inspectSegment(String seg) {
+            segments++;
+            if (DUMMY_TOKEN_WORDS.contains(seg.toLowerCase(Locale.ROOT))) {
+                hasDummyWord = true;
+            }
+            int mask = classifySegmentChars(seg);
+            boolean segUpper = (mask & BIT_UPPER) != 0;
+            boolean segLower = (mask & BIT_LOWER) != 0;
+            boolean segDigit = (mask & BIT_DIGIT) != 0;
+            if ((mask & BIT_INTERNAL_UPPER) != 0) {
+                hasInternalUpper = true;
+            }
+            boolean segLetter = segUpper || segLower;
+            if (segLetter && segDigit) {
+                hasMixedAlphaNumSegment = true;
+            }
+            if (segLetter && seg.length() > MAX_PLACEHOLDER_WORD_LEN) {
+                allShortWords = false;
+            }
+            boolean mixedClasses = (segLetter && segDigit) || (segUpper && segLower);
+            if (mixedClasses && seg.length() >= MIN_OPAQUE_SEGMENT_LEN
+                && countDistinctAscii(seg) >= MIN_OPAQUE_DISTINCT_CHARS) {
+                hasHighEntropySegment = true;
+            }
+        }
+
+        private static int classifySegmentChars(String seg) {
+            int mask = 0;
+            for (int i = 0; i < seg.length(); i++) {
+                char c = seg.charAt(i);
+                if (isAsciiUpper(c)) {
+                    mask |= i > 0 ? (BIT_UPPER | BIT_INTERNAL_UPPER) : BIT_UPPER;
+                } else if (isAsciiLower(c)) {
+                    mask |= BIT_LOWER;
+                } else if (isAsciiDigit(c)) {
+                    mask |= BIT_DIGIT;
+                }
+            }
+            return mask;
+        }
+
+        private static int countDistinctAscii(String text) {
+            boolean[] seen = new boolean[128];
+            int count = 0;
+            for (int i = 0; i < text.length(); i++) {
+                char c = text.charAt(i);
+                if (c < seen.length && !seen[c]) {
+                    seen[c] = true;
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static boolean isAsciiUpper(char c) {
+            return c >= 'A' && c <= 'Z';
+        }
+
+        private static boolean isAsciiLower(char c) {
+            return c >= 'a' && c <= 'z';
+        }
+
+        private static boolean isAsciiDigit(char c) {
+            return c >= '0' && c <= '9';
+        }
+
+        private static boolean isSegmentSeparator(char c) {
+            return c == '-' || c == '_' || c == '.';
+        }
     }
 }

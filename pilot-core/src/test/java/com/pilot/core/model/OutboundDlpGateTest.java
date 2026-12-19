@@ -244,6 +244,41 @@ class OutboundDlpGateTest {
             OutboundDlpGate.Mode.BLOCK));
     }
 
+    @Test
+    void doesNotFalsePositiveOnBenignAuthTestFixturesWhileStillRedactingRealBearerSecrets() {
+        String javaTestCode = """
+            // AuthFilterAsyncCleanupTest.java
+            mockMvc.perform(get("/api/srm/me").header("Authorization", "Bearer sso-secret-token"))
+                .andExpect(status().isOk());
+            HttpHeaders headers = new HttpHeaders();
+            headers.set("Authorization", "Bearer test-token");
+            headers.set("Authorization", "Bearer mock-jwt-123");
+            // Authorization: Bearer sso-secret-token
+            // Authorization: Bearer valid-jwt-token
+            """;
+        Map<String, Object> benignBody =
+            Map.of("model", "gpt-5", "messages", List.of(Map.of("role", "user", "content", javaTestCode)));
+
+        OutboundDlpGate.GateResult benignResult =
+            OutboundDlpGate.evaluate(REMOTE_OPENAI, benignBody, OutboundDlpGate.Mode.REDACT);
+        assertFalse(benignResult.triggered(), "良性鉴权测试夹具不得触发出站 DLP 误报: " + benignResult);
+        assertEquals(0, benignResult.hitCount());
+        assertSame(benignBody, benignResult.payload());
+
+        String realBearer = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyMSJ9.realSig9876543210";
+        String realOpaque = "9f8e7d6c5b4a3210fedcba98";
+        Map<String, Object> secretBody = Map.of("model", "gpt-5", "messages", List.of(Map.of("role", "user", "content",
+            "Authorization: Bearer " + realBearer + "\nAuthorization: Bearer " + realOpaque)));
+        OutboundDlpGate.GateResult secretResult =
+            OutboundDlpGate.evaluate(REMOTE_OPENAI, secretBody, OutboundDlpGate.Mode.REDACT);
+        assertTrue(secretResult.triggered());
+        assertEquals(2, secretResult.hitCount());
+        assertTrue(secretResult.categories().contains("auth_header"));
+        String serialized = secretResult.payload().toString();
+        assertFalse(serialized.contains(realBearer), serialized);
+        assertFalse(serialized.contains(realOpaque), serialized);
+    }
+
     private static String readBody(HttpRequest request) throws Exception {
         HttpRequest.BodyPublisher publisher = request.bodyPublisher().orElseThrow();
         CompletableFuture<String> future = new CompletableFuture<>();

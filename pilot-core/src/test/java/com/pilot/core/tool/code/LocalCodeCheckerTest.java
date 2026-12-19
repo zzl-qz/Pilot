@@ -356,6 +356,79 @@ class LocalCodeCheckerTest {
         assertTrue(planB.command().getFirst().replace('\\', '/').contains("venv/"), planB.command().toString());
     }
 
+    @Test
+    void javaSyntaxCheckDetectsProjectReleaseAndNeverEmitsJdk25CompactSourceErrorForJava17() throws Exception {
+        // 1. 多模块 Maven 项目在父 pom.xml 中声明 <java.version>17</java.version>（含注释与属性间接引用）
+        Path srmRoot = Files.createDirectories(workspace.resolve("srm-api"));
+        Files.writeString(srmRoot.resolve("pom.xml"), """
+            <project>
+              <properties>
+                <!-- <java.version>11</java.version> -->
+                <java.version>17</java.version>
+                <maven.compiler.release>${java.version}</maven.compiler.release>
+              </properties>
+            </project>
+            """);
+        Path moduleSrc = Files.createDirectories(srmRoot.resolve("srm-auth/src/main/java/com/example/auth"));
+        Files.writeString(srmRoot.resolve("srm-auth/pom.xml"), "<project><parent/></project>");
+        // 模拟编辑中途出现多余闭合花括号（在 JDK 25 无 --release 时会误触发 JEP 512 compact source file 错误）
+        Path brokenJava17 = moduleSrc.resolve("AuthFilter.java");
+        Files.writeString(brokenJava17, """
+            package com.example.auth;
+
+            public class AuthFilter {
+                void init() {
+                }
+            }
+                void cleanup() {
+                }
+            }
+            """);
+
+        assertEquals(17, LocalCodeChecker.detectProjectJavaRelease(brokenJava17));
+        List<LocalCodeChecker.DiagnosticEntry> errors = LocalCodeChecker.checkJavaSyntax(brokenJava17,
+            "srm-api/srm-auth/src/main/java/com/example/auth/AuthFilter.java");
+        assertFalse(errors.isEmpty(), "真实语法错误（多余花括号）必须被检出");
+        assertTrue(errors.stream().noneMatch(e -> e.message().toLowerCase().contains("compact source file")),
+            "Java 17 项目绝不能报 JDK 25 JEP 512 的 compact source file 错误：" + errors);
+        assertTrue(errors.stream().noneMatch(e -> e.line() == 1), "错误应指向真正出错的行，而非第 1 行 package 声明：" + errors);
+
+        // Java 17 项目应按 --release 17 解析：正常 Java 17 文件无错，但 Java 22+ 未命名变量应被按 Java 17 语法拦截
+        Path validJava17 = Files.writeString(moduleSrc.resolve("Valid17.java"),
+            "package com.example.auth;\npublic record Valid17(String id) {}\n");
+        assertTrue(LocalCodeChecker.checkJavaSyntax(validJava17, "Valid17.java").isEmpty());
+        Path java22SyntaxIn17 = Files.writeString(moduleSrc.resolve("UnnamedVar.java"),
+            "package com.example.auth;\npublic class UnnamedVar { void f() { int _ = 1; } }\n");
+        assertFalse(LocalCodeChecker.checkJavaSyntax(java22SyntaxIn17, "UnnamedVar.java").isEmpty(),
+            "Java 17 项目启用 --release 17 后应拒绝 Java 22+ 未命名变量语法");
+
+        // 2. Maven <maven.compiler.source>1.8</maven.compiler.source> 应归一化为 8
+        Path java8Dir = Files.createDirectories(workspace.resolve("legacy-maven/src/main/java/com/legacy"));
+        Files.writeString(workspace.resolve("legacy-maven/pom.xml"),
+            "<project><properties><maven.compiler.source>1.8</maven.compiler.source></properties></project>");
+        Path legacyFile = Files.writeString(java8Dir.resolve("Legacy.java"), "package com.legacy;\nclass Legacy {}\n");
+        assertEquals(8, LocalCodeChecker.detectProjectJavaRelease(legacyFile));
+
+        // 3. Gradle Kotlin DSL / Groovy DSL 支持 JavaLanguageVersion.of / jvmToolchain / sourceCompatibility
+        Path gradleKts = Files.createDirectories(workspace.resolve("gradle-kts/src/main/java/com/g"));
+        Files.writeString(workspace.resolve("gradle-kts/build.gradle.kts"), """
+            // sourceCompatibility = JavaVersion.VERSION_11
+            java {
+                toolchain {
+                    languageVersion.set(JavaLanguageVersion.of(17))
+                }
+            }
+            """);
+        Path ktsJava = Files.writeString(gradleKts.resolve("App.java"), "package com.g;\nclass App {}\n");
+        assertEquals(17, LocalCodeChecker.detectProjectJavaRelease(ktsJava));
+
+        Path gradleGroovy = Files.createDirectories(workspace.resolve("gradle-groovy/src/main/java/com/g"));
+        Files.writeString(workspace.resolve("gradle-groovy/build.gradle"),
+            "sourceCompatibility = JavaVersion.VERSION_11\n");
+        Path groovyJava = Files.writeString(gradleGroovy.resolve("App.java"), "package com.g;\nclass App {}\n");
+        assertEquals(11, LocalCodeChecker.detectProjectJavaRelease(groovyJava));
+    }
+
     /** npm 在 Windows 上装的是 {@code tsc.cmd}；只写无后缀 sh 脚本时调度器认不到。 */
     private static String tscShim() {
         return HostOs.isWindows() ? "tsc.cmd" : "tsc";
