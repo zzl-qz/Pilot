@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { UserRow } from '../../types/thread.js';
+import { isImageAttachment, splitAttachmentMarkers } from '../../lib/attachments/attachments.js';
 import { useStore } from '../../store.js';
 import { Modal } from '../Modal.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
@@ -8,15 +9,28 @@ export interface RewindMenuEntry {
   sequence: number;
   text: string;
   steered?: boolean;
+  imageCount?: number;
+  fileCount?: number;
 }
 
 /** 提取可回退的用户消息列表（保留时间正序中的序号并倒序呈现最近条目）。 */
-export function extractRewindEntries(rows: readonly { type: string; sequence?: number | null; text?: string; steered?: boolean }[]): RewindMenuEntry[] {
+export function extractRewindEntries(rows: readonly { type: string; sequence?: number | null; text?: string; steered?: boolean; attachments?: UserRow['attachments'] }[]): RewindMenuEntry[] {
   const list: RewindMenuEntry[] = [];
   for (const row of rows) {
     if (row.type !== 'user' || row.sequence == null) continue;
-    const text = (row as UserRow).text?.trim() || '（仅附件或空文本）';
-    list.push({ sequence: row.sequence, text, steered: Boolean((row as UserRow).steered) });
+    const userRow = row as UserRow;
+    const spoken = splitAttachmentMarkers(userRow.text || '');
+    const attachments = Array.isArray(userRow.attachments) ? userRow.attachments : [];
+    const imageCount = attachments.filter(isImageAttachment).length;
+    const fileCount = attachments.filter((item) => !isImageAttachment(item)).length + spoken.files.length;
+    const text = spoken.body || (imageCount || fileCount ? '（仅附件消息）' : '（仅附件或空文本）');
+    list.push({
+      sequence: row.sequence,
+      text,
+      steered: Boolean(userRow.steered),
+      ...(imageCount > 0 ? { imageCount } : {}),
+      ...(fileCount > 0 ? { fileCount } : {})
+    });
   }
   return list.reverse();
 }
@@ -121,10 +135,14 @@ export function RewindMenuModal() {
           <p className="panel-empty">当前会话还没有可回退的用户消息。</p>
         ) : (
           <>
-            <p className="checkpoint-hint">选择你发过的一句话：可继续决定「代码和对话一起撤 / 只撤代码 / 只撤对话 / 另开分支」，或直接「从这里摘要」。</p>
+            <p className="checkpoint-hint">选择你发过的一句话（回车或双击直达）：回退对话时会自动把原正文、图片和文件放回输入框，方便改完重发。</p>
             <div className="rewind-menu-list" role="listbox" aria-label="已发送的用户消息">
               {entries.map((entry) => {
                 const selected = entry.sequence === activeEntry?.sequence;
+                const mediaBadge = [
+                  entry.imageCount ? `${entry.imageCount} 图` : '',
+                  entry.fileCount ? `${entry.fileCount} 附件` : ''
+                ].filter(Boolean).join(' · ');
                 return (
                   <ActionButton
                     key={entry.sequence}
@@ -136,9 +154,11 @@ export function RewindMenuModal() {
                     aria-selected={selected}
                     label={entry.text}
                     onClick={() => setSelectedSequence(entry.sequence)}
+                    onDoubleClick={() => { if (!busyAction) openCheckpointFor(entry.sequence); }}
                   >
                     <span className="rewind-menu-seq tabular-nums">#{entry.sequence}</span>
                     {entry.steered && <span className="rewind-menu-badge">纠正</span>}
+                    {mediaBadge && <span className="rewind-menu-badge">{mediaBadge}</span>}
                     <span className="rewind-menu-text">{entry.text}</span>
                   </ActionButton>
                 );

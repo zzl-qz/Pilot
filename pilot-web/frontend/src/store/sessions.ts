@@ -8,7 +8,8 @@ import { applySessionSnapshot, type SessionSnapshotPayload } from './session-sna
 import { initialThread } from '../thread-reducer.js';
 import { humanizeError } from '../lib/errors.js';
 import { loadInputHistory } from '../lib/input-history.js';
-import { DRAFT_STORAGE as localStore, readDraft, writeDraft, dropDraft, dropDraftSnapshot } from '../lib/drafts.js';
+import { DRAFT_STORAGE as localStore, dropDraft, dropDraftSnapshot, migrateNewSessionDraft } from '../lib/drafts.js';
+import { broadcastSessionsChanged } from '../lib/submission-ux.js';
 import { safeSessionStorage } from '../lib/safe-storage.js';
 import { normalizePermission } from '../lib/permission.js';
 import { sortSessions } from '../lib/project/sessions.js';
@@ -335,8 +336,8 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
           draft.workspace = created.workspace || draft.workspace;
           draft.sessionTitle = created.title || draft.sessionTitle;
         });
-        writeDraft(localStore, id, readDraft(localStore, null));
-        dropDraft(localStore, null);
+        migrateNewSessionDraft(localStore, id);
+        broadcastSessionsChanged();
         get().loadSessions();
         get().connectSse(id, 0);
         // 浏览器状态流改为按需连接（打开浏览器面板或收到浏览器工具事件时建立），节省 HTTP/1.1 并发连接槽。
@@ -504,6 +505,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
           if (row) Object.assign(row, response, {id, title: response?.title || normalized});
           if (draft.sessionId === id) draft.sessionTitle = response?.title || normalized;
         });
+        broadcastSessionsChanged();
         return true;
       } catch (error) {
         get().showNotice('重命名失败：' + humanizeError(error).message);
@@ -533,6 +535,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
           if (get().ui.splitCompareSessionId === id) get().setUi({ splitCompareSessionId: null });
         }
         await get().loadSessions();
+        broadcastSessionsChanged();
         if (archived && get().sessionId === id) {
           const next = get().sessions.find((session) => !session.archived);
           if (next) await get().activate(next.id);
@@ -575,18 +578,13 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       orphans.forEach((item) => { dropDraft(localStore, item.id); dropDraftSnapshot(localStore, item.id); api.deleteSession(item.id).catch(() => {}); });
         }
         get().showNotice('已删除对话');
+        broadcastSessionsChanged();
         const list = await get().loadSessions();
-        if (get().sessionId !== id) {
-          return true;
-        }
+        if (get().sessionId !== id) return true;
         const next = list.find(session => session.id !== id && !session.archived && !session.isBlank)
           || list.find(session => session.id !== id && !session.archived);
-        if (next) {
-          await get().activate(next.id);
-        } else {
-          // 删的是最后一个对话：回到「新任务」，别继续对着不存在的会话轮询
-          get().startNewSession();
-        }
+        if (next) await get().activate(next.id);
+        else get().startNewSession();
         return true;
       } catch (error) {
         get().showNotice('删除失败：' + humanizeError(error).message);

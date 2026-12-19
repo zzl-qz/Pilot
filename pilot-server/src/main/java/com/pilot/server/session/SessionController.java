@@ -115,10 +115,18 @@ public class SessionController {
         if (project != null) {
             Optional<Session> existingBlank = sessions.findBlank(projectId);
             if (existingBlank.isPresent()) {
-                Checks.isTrue(request.replaceBlank() != null && request.replaceBlank(),
-                    () -> new ResponseStatusException(HttpStatus.CONFLICT,
-                        "该项目已有未使用的空白对话（" + existingBlank.get().id() + "），请先归档它再新建，或者直接回到那条对话。"));
-                sessions.setArchived(existingBlank.get().id(), true);
+                String blankId = existingBlank.get().id();
+                boolean hasPendingWork =
+                    runStarter.activeRun(blankId).isPresent() || !runStarter.queuedMessages(blankId).isEmpty();
+                if (hasPendingWork) {
+                    // 已有运行中或排队任务的会话绝不能当作空壳归档
+                    sessions.markUsed(blankId, null);
+                } else {
+                    Checks.isTrue(request.replaceBlank() != null && request.replaceBlank(),
+                        () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                            "该项目已有未使用的空白对话（" + blankId + "），请先归档它再新建，或者直接回到那条对话。"));
+                    sessions.setArchived(blankId, true);
+                }
             }
         }
         Session session = sessions.createSession(title, workspaceOf(request, project), projectId, true);
@@ -555,11 +563,13 @@ public class SessionController {
      * 运行中不能改，免得和正在跑的那轮打架；还没轮到的话去队列里改。
      */
     @PostMapping("/{id}/resend")
-    public MessageResponse resend(@PathVariable String id, @RequestBody(required = false) ResendRequest request) {
-        requireSession(id);
+    public MessageResponse resend(@PathVariable String id, @RequestBody(required = false) ResendRequest request,
+        HttpServletRequest httpRequest) {
+        Session session = requireSession(id);
         Checks.isTrue(request != null && request.sequence() != null,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "sequence must not be null"));
-        Checks.isTrue(request.content() != null && !request.content().isBlank(),
+        boolean hasAttachments = request.attachments() != null && !request.attachments().isEmpty();
+        Checks.isTrue(hasAttachments || (request.content() != null && !request.content().isBlank()),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "content must not be blank"));
         requireContentWithinLimit(request.content());
         List<EventEnvelope> events = sessions.events(id);
@@ -573,21 +583,71 @@ public class SessionController {
             }
         }
         Checks.isTrue(original != null, () -> new ResponseStatusException(HttpStatus.CONFLICT, "只能改你发出去的那一句"));
-        String content = request.content().strip();
+        PreparedMessageRun prepared = prepareMessageRun(session,
+            new MessageInputSpec(request.content() == null ? "" : request.content().strip(), request.attachments(),
+                request.imagePositions(), request.skill(), request.mode(), request.reasoningEffort(), null,
+                request.boost(), null, null),
+            httpRequest);
         String rewindRunId = targetRunId;
         boolean rollbackCode = Boolean.TRUE.equals(request.rollbackCode());
         long historyRevision = sessions.historyRevision(id);
-        String runId = claimRun(id);
+        String runId = claimRun(id, prepared.options().mode());
         launch(runId, () -> {
             if (rollbackCode) {
                 rollbackRunsSince(id, request.sequence());
             }
             sessions.editHistory(id, request.sequence(), historyRevision,
                 () -> runStarter.rewindToRun(id, rewindRunId));
-            sessions.publish(id, runId, new RunStarted(content));
-            runStarter.start(id, runId, content);
+            sessions.publish(id, runId, new RunStarted(prepared.content(), prepared.options().attachments(),
+                prepared.options().imagePositions()));
+            runStarter.start(id, runId, prepared.content(), prepared.options());
         });
         return new MessageResponse(id, runId);
+    }
+
+    private record MessageInputSpec(String rawContent, List<AttachmentService.Inbound> attachments,
+        List<Integer> imagePositions, String skill, String mode, String reasoningEffort, String modelProfileId,
+        Boolean boost, TaskControlService.Requirements task, String conflictPolicy) {
+    }
+
+    private record PreparedMessageRun(String content, RunStarter.StartOptions options, String conflictPolicy) {
+    }
+
+    private PreparedMessageRun prepareMessageRun(Session session, MessageInputSpec input,
+        HttpServletRequest httpRequest) {
+        String skill = input.skill() == null || input.skill().isBlank() ? null : input.skill().strip();
+        String mode = normalizeMode(input.mode());
+        String reasoningEffort = normalizeReasoningEffort(input.reasoningEffort());
+        String modelProfileId =
+            input.modelProfileId() == null || input.modelProfileId().isBlank() ? null : input.modelProfileId().strip();
+        boolean boost = Boolean.TRUE.equals(input.boost());
+        String contentInput = input.rawContent();
+        EffortCommand parsedEffort = parseEffortPrefix(contentInput);
+        if (parsedEffort != null) {
+            reasoningEffort = parsedEffort.effort();
+            contentInput = parsedEffort.remainingContent();
+        }
+        if (skill != null) {
+            var catalog = skills.catalogFor(session.workspace());
+            Checks.isTrue(catalog.find(skill).isPresent(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "技能 " + skill + " 不可用：" + catalog.invalid().stream().filter(problem -> problem.name().equals(skill))
+                        .map(SkillProblem::reason).findFirst().orElse("未找到")));
+        }
+        AttachmentService.Prepared prepared;
+        try {
+            prepared = attachments.prepare(session.id(), contentInput, input.attachments(), input.imagePositions(),
+                httpRequest != null && httpRequest.getHeader("X-Pilot-Device-Id") != null);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        String conflictPolicy = normalizeConflictPolicy(input.conflictPolicy());
+        if ("plan".equals(conflictPolicy) || session.isSide() || GrillMode.parse(prepared.content(), skill).active()) {
+            mode = "plan";
+        }
+        var options = new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), input.task(),
+            skill, mode, false, reasoningEffort, modelProfileId, boost);
+        return new PreparedMessageRun(prepared.content(), options, conflictPolicy);
     }
 
     /** 当前计划清单：前端刷新后据此恢复 checklist。 */
@@ -664,46 +724,22 @@ public class SessionController {
             request != null && (hasAttachments || (request.content() != null && !request.content().isBlank())),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "content must not be blank"));
         requireContentWithinLimit(request.content());
-        String skill = request.skill() == null || request.skill().isBlank() ? null : request.skill().strip();
-        String mode = normalizeMode(request.mode());
-        String reasoningEffort = normalizeReasoningEffort(request.reasoningEffort());
-        String modelProfileId = request.modelProfileId() == null || request.modelProfileId().isBlank() ? null
-            : request.modelProfileId().strip();
-        boolean boost = Boolean.TRUE.equals(request.boost());
-        String rawContent = request.content();
-        EffortCommand parsedEffort = parseEffortPrefix(rawContent);
-        if (parsedEffort != null) {
-            reasoningEffort = parsedEffort.effort();
-            rawContent = parsedEffort.remainingContent();
-        }
-        if (skill != null) {
-            // 激活是启动期行为，排队消息无法携带；错误信息直接给出可行动的原因
-            var catalog = skills.catalogFor(session.workspace());
-            Checks.isTrue(catalog.find(skill).isPresent(),
-                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "技能 " + skill + " 不可用：" + catalog.invalid().stream().filter(problem -> problem.name().equals(skill))
-                        .map(SkillProblem::reason).findFirst().orElse("未找到")));
-        }
+        PreparedMessageRun preparedRun = prepareMessageRun(session,
+            new MessageInputSpec(request.content(), request.attachments(), request.imagePositions(), request.skill(),
+                request.mode(), request.reasoningEffort(), request.modelProfileId(), request.boost(), request.task(),
+                request.conflictPolicy()),
+            httpRequest);
         // 运行中的消息进队列，附件、约束/验收、模式与技能均随排队消息保存，等本轮结束后自动按序激活启动。
         String activeRun = runStarter.activeRun(id).orElse(null);
         RunStarter.QueueRequirements queuedRequirements =
             request.task() == null ? null : new RunStarter.QueueRequirements(request.task().constraints(),
                 request.task().acceptance().stream().map(TaskControlService.Acceptance::text).toList());
-        AttachmentService.Prepared prepared;
-        try {
-            prepared = attachments.prepare(id, rawContent, request.attachments(), request.imagePositions(),
-                httpRequest.getHeader("X-Pilot-Device-Id") != null);
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
-        String conflictPolicy = normalizeConflictPolicy(request.conflictPolicy());
-        if ("plan".equals(conflictPolicy) || session.isSide() || GrillMode.parse(prepared.content(), skill).active()) {
-            mode = "plan";
-        }
-        var options = new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), request.task(),
-            skill, mode, false, reasoningEffort, modelProfileId, boost);
-        var pending = new RunStarter.QueuedMessage(prepared.content(), options.attachments(), options.imagePositions(),
-            queuedRequirements, mode, skill, options.reasoningEffort(), options.modelProfileId(), options.boost());
+        String conflictPolicy = preparedRun.conflictPolicy();
+        var options = preparedRun.options();
+        String mode = options.mode();
+        var pending = new RunStarter.QueuedMessage(preparedRun.content(), options.attachments(),
+            options.imagePositions(), queuedRequirements, mode, options.skill(), options.reasoningEffort(),
+            options.modelProfileId(), options.boost());
         if (activeRun != null) {
             ResponseEntity<MessageResponse> queued = tryFollowup(id, activeRun, pending);
             if (queued != null) {
@@ -734,7 +770,7 @@ public class SessionController {
         String id = session.id();
         if ("queue".equals(policy)) {
             if (runStarter.enqueueWaitingForWorkspace(id, pending)) {
-                sessions.touch(id);
+                sessions.markUsed(id, pending.content());
                 return ResponseEntity.accepted().body(new MessageResponse(id, null));
             }
             // 对方恰好释放了锁：直接抢占启动
@@ -813,7 +849,7 @@ public class SessionController {
         if (!runStarter.followup(sessionId, pending)) {
             return null;
         }
-        sessions.touch(sessionId);
+        sessions.markUsed(sessionId, pending.content());
         String runId = activeRun != null ? activeRun : runStarter.activeRun(sessionId).orElse(null);
         return ResponseEntity.accepted().body(new MessageResponse(sessionId, runId));
     }
@@ -909,9 +945,15 @@ public class SessionController {
         }
     }
 
-    public record ResendRequest(Long sequence, String content, Boolean rollbackCode) {
+    public record ResendRequest(Long sequence, String content, Boolean rollbackCode,
+        List<AttachmentService.Inbound> attachments, List<Integer> imagePositions, String mode, String skill,
+        String reasoningEffort, Boolean boost) {
         public ResendRequest(Long sequence, String content) {
-            this(sequence, content, false);
+            this(sequence, content, false, null, List.of(), null, null, null, null);
+        }
+
+        public ResendRequest(Long sequence, String content, Boolean rollbackCode) {
+            this(sequence, content, rollbackCode, null, List.of(), null, null, null, null);
         }
     }
 

@@ -340,25 +340,38 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
         const prevEntries = [...queueEntries];
         const bridge = get().composerApi;
         const existingText = bridge ? bridge.getText() : '';
+        const prevAttachmentIds = new Set(bridge?.attachmentIds?.() || []);
         const skillCommand = formatSkillPrefix(entry.skill, get().skills);
         const nextText = buildTakeBackDraftText(existingText, restored.text, skillCommand);
         const prevExecutionMode = get().ui.executionMode;
 
-        // 0ms 乐观更新：先放回输入框并移出列表，后端仅发 1 次 DELETE 并直接消费返回的最新队列快照
+        // 0ms 乐观更新：先放回输入框（含斜杠芯片与附件快照落盘）并移出列表，后端仅发 1 次 DELETE 并直接消费最新队列快照
         set((draft) => {
           draft.queueBusy = true;
           draft.queueEntries.splice(index, 1);
           draft.queue.splice(index, 1);
+          if (draft.ui.queueEdit) draft.ui.queueEdit = null;
         });
+        const nextMode = entry.mode === 'plan' || entry.mode === 'act' ? entry.mode : undefined;
         if (bridge) {
-          if (nextText !== existingText) {
-            if (bridge.replaceText) bridge.replaceText(nextText);
-            else bridge.setText(nextText);
+          if (bridge.hydrateMessageDraft) {
+            bridge.hydrateMessageDraft({
+              text: nextText,
+              attachments: restored.files,
+              merge: false,
+              preserveAttachments: true,
+              executionMode: nextMode
+            });
+          } else {
+            if (nextText !== existingText) {
+              if (bridge.replaceText) bridge.replaceText(nextText);
+              else bridge.setText(nextText);
+            }
+            if (restored.files.length) bridge.insertAttachments?.(restored.files);
+            if (nextMode) get().setUi({ executionMode: nextMode });
+            writeDraft(DRAFT_STORAGE, sessionId, bridge.getText());
+            bridge.focus?.();
           }
-          if (restored.files.length) bridge.insertAttachments?.(restored.files);
-          if (entry.mode === 'plan' || entry.mode === 'act') get().setUi({ executionMode: entry.mode });
-          writeDraft(DRAFT_STORAGE, sessionId, bridge.getText());
-          bridge.focus?.();
         }
         try {
           const data = await api.deleteQueueItem(sessionId, index, queueRevision);
@@ -378,13 +391,18 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
         } catch (error) {
           if (!current()) return false;
           const stale = error instanceof ApiError && (error.status === 404 || error.status === 409);
-          // 若用户尚未继续改输入框，回滚乐观写入的文本与模式
-          if (bridge && bridge.getText() === nextText && nextText !== existingText) {
-            if (bridge.replaceText) bridge.replaceText(existingText);
-            else bridge.setText(existingText);
-            writeDraft(DRAFT_STORAGE, sessionId, existingText);
+          // 若用户尚未继续改输入框，回滚乐观写入的文本、附件与模式
+          const untouchedText = bridge && bridge.getText() === nextText;
+          if (bridge && untouchedText) {
+            if (!prevAttachmentIds.size && !existingText.trim()) {
+              bridge.clearIfMatching?.(nextText);
+            } else if (nextText !== existingText) {
+              if (bridge.replaceText) bridge.replaceText(existingText);
+              else bridge.setText(existingText);
+              writeDraft(DRAFT_STORAGE, sessionId, existingText);
+            }
           }
-          if (entry.mode === 'plan' || entry.mode === 'act') get().setUi({ executionMode: prevExecutionMode });
+          if (nextMode) get().setUi({ executionMode: prevExecutionMode });
           if (stale) {
             get().showNotice('这条排队消息已经开始或已被移除，已同步最新队列。');
             void get().loadQueue();

@@ -5,7 +5,9 @@ import { Dialog } from '@astryxdesign/core/Dialog';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { useStore } from '../../store.js';
 import { api, apiFetch } from '../../api.js';
+import { writeClipboard } from '../../lib/clipboard.js';
 import { errorInfo } from '../../lib/errors.js';
+import { fetchMessageDraft } from '../../lib/queue.js';
 import { messagePeek } from '../../lib/side-chat.js';
 import { formatTime } from '../../thread-utils.js';
 import { splitAttachmentMarkers, attachmentUrl, isImageAttachment, fileBadge, formatBytes } from '../../lib/attachments/attachments.js';
@@ -44,12 +46,20 @@ export function UserMessage({ row }: { row: UserRow }) {
   const actions = row.steered ? null : (
     <div className="msg-actions">
       <IconActionButton
+        className="message-action msg-copy-btn"
+        size="sm"
+        variant="ghost"
+        label="复制消息"
+        icon={<Icon name="copy" />}
+        onClick={() => void copyUserMessage(parts.body || text)}
+      />
+      <IconActionButton
         className="message-action msg-edit-btn"
         size="sm"
         variant="ghost"
         label="编辑并重新发送"
         icon={<Icon name="edit" />}
-        onClick={() => beginEdit(row)}
+        onClick={() => void beginEdit(row)}
       />
       {row.sequence != null && (
         <IconActionButton
@@ -123,21 +133,74 @@ function MessageTime({ at }: { at?: number }) {
   );
 }
 
-function beginEdit(row: UserRow) {
-  if (row.attachments?.length) {
-    useStore.getState().showNotice('带附件的历史消息请作为新消息补充要求，原附件仍保留在对话中。');
+async function copyUserMessage(content: string) {
+  const clean = String(content || '').trim();
+  if (!clean) {
+    useStore.getState().showNotice('这条消息没有可复制的文字。');
     return;
   }
-  const composerApi = useStore.getState().composerApi;
-  const plain = row.text || '';
-  if (composerApi?.getText().trim() || composerApi?.attachmentIds?.().length) {
-    useStore.getState().showNotice('输入框还有未发送的草稿，请先处理草稿再编辑历史消息。');
-    composerApi?.focus();
+  const ok = await writeClipboard(clean);
+  useStore.getState().showNotice(ok ? '已复制消息内容' : '复制失败，请手动选中文本复制。');
+}
+
+async function beginEdit(row: UserRow, forceReplace = false) {
+  const state = useStore.getState();
+  if (state.running) {
+    state.showNotice('当前任务正在运行，请先停止后再编辑历史消息。', {
+      label: '停止当前任务',
+      onAction: () => void useStore.getState().cancelRun()
+    });
     return;
   }
-  composerApi?.setText(plain);
-  composerApi?.focus();
+  const composerApi = state.composerApi;
+  if (!composerApi) return;
+  if (!forceReplace && (composerApi.getText().trim() || composerApi.attachmentIds?.().length)) {
+    state.showNotice('输入框还有未发送的草稿，可先处理或直接替换为这条历史消息。', {
+      label: '覆盖并编辑',
+      onAction: () => { void beginEdit(row, true); }
+    });
+    composerApi.focus();
+    return;
+  }
+  const sessionId = state.sessionId;
+  const epoch = state.sessionEpoch;
+  const spoken = splitAttachmentMarkers(row.text || '');
+  const hasMedia = Boolean(row.attachments?.length || spoken.files.length);
+  let draftText = spoken.body;
+  let draftFiles: import('../../types/input.js').DraftAttachment[] = [];
+  let failedNames: string[] = [];
+  if (hasMedia && sessionId) {
+    try {
+      const fetched = await fetchMessageDraft(
+        sessionId,
+        { text: row.text, attachments: row.attachments },
+        { allowPartial: true, idPrefix: 'edit' }
+      );
+      draftText = fetched.text;
+      draftFiles = fetched.files;
+      failedNames = fetched.failedNames;
+    } catch (error) {
+      useStore.getState().showNotice('读取原消息附件失败：' + errorInfo(error).message);
+      return;
+    }
+    const latest = useStore.getState();
+    if (latest.sessionId !== sessionId || latest.sessionEpoch !== epoch) return;
+  }
+  const activeComposer = useStore.getState().composerApi;
+  if (!activeComposer) return;
+  if (activeComposer.hydrateMessageDraft) {
+    activeComposer.hydrateMessageDraft({ text: draftText, attachments: draftFiles, merge: false });
+  } else {
+    activeComposer.setText(draftText);
+    if (draftFiles.length) activeComposer.insertAttachments?.(draftFiles);
+    activeComposer.focus();
+  }
   useStore.setState((draft) => { draft._editTarget = row.sequence ?? null; });
+  if (failedNames.length > 0) {
+    useStore.getState().showNotice(`已加载原消息，但有 ${failedNames.length} 个旧附件未能读取：${failedNames.join('、')}`);
+  } else if (draftFiles.length > 0) {
+    useStore.getState().showNotice(`已将原消息与 ${draftFiles.length} 个附件放回输入框，改完后发送将重新执行。`);
+  }
 }
 
 function renderMessageBody(

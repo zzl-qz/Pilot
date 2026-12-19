@@ -1,17 +1,23 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import { attachmentBatchError, requireAttachmentLimits } from '../lib/attachments/attachments.js';
-import type { InputMessage, WorkspaceConflictInfo } from '../types/api.js';
+import type { WorkspaceConflictInfo } from '../types/api.js';
 import { humanizeError } from '../lib/errors.js';
 import { EFFORT_LABELS, isModelConfigured } from '../lib/model-settings.js';
 import { submissions } from '../lib/submissions.js';
 import { api, apiFetch } from '../api.js';
 import { appendUserRow } from '../thread-reducer.js';
 import { rememberInput } from '../lib/input-history.js';
-import { dropDraft, readDraft } from '../lib/drafts.js';
-import { DEFAULT_SKILL_CONTENT, resolveSkillCommand, toSkillCommands } from '../lib/skills.js';
-import { hasAnyLeadingComposableMode, hasLeadingComposableMode, parseSlashCommand } from '../lib/commands.js';
+import { dropDraft, dropDraftSnapshot, readDraft, DRAFT_STORAGE } from '../lib/drafts.js';
+import {
+  broadcastSessionsChanged,
+  buildOutgoingMessagePayload,
+  dropUncertainRollback,
+  provisionalSessionTitle,
+  rememberUncertainRollback
+} from '../lib/submission-ux.js';
+import { resolveSkillCommand, toSkillCommands } from '../lib/skills.js';
+import { parseSlashCommand } from '../lib/commands.js';
 import { sameUserInput } from '../thread-utils.js';
-import { DRAFT_STORAGE } from '../lib/drafts.js';
 
 export function createInputActions({ set, get }: StoreContext): StoreSlice<'registerComposer' | 'modelReady' | 'submitInput' | 'composerApi'> {
   return {
@@ -162,6 +168,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       }
       if (get().sessionEpoch !== ownerEpoch) return false;
       // 草稿态：第一条消息触发创建会话，标题由服务端统一生成。
+      const startedFromDraft = !get().sessionId;
       let sessionId = get().sessionId;
       if (!sessionId) {
         try {
@@ -176,60 +183,64 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       }
       // 创建会话是异步的，期间可能开始切换模型；发送前再次确认配置已保存。
       if (!get().modelReady()) return false;
-      // /技能名 参数 → 服务端期望 content=参数 + skill=技能名；内置模式命令走对应路由
-      let payloadContent: string;
-      let mode = options?.mode ?? (get().ui.executionMode === 'plan' ? 'plan' : 'act');
-      if (skillCall) {
-        if (skillCall.skill.toLowerCase() === 'ego-browser') {
-          mode = options?.mode ?? 'act';
-        }
-        payloadContent = skillCall.args || DEFAULT_SKILL_CONTENT;
-      } else if (slashCall?.command === '/plan') {
-        get().setUi({ executionMode: 'plan' });
-        mode = options?.mode ?? 'plan';
-        payloadContent = slashCall.args;
-      } else if (slashCall?.command === '/schedule' && slashCall.args) {
-        payloadContent = `请帮我创建或规划以下定时任务，并在确认时间表达式、工作区与执行要求后完成配置：${slashCall.args}`;
-      } else if (slashCall?.command === '/grill-me') {
-        mode = options?.mode ?? 'plan';
-        payloadContent = text;
-      } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser'
-        || slashCall?.command === '/ego-browser' || slashCall?.command === '/boost'
-        || slashCall?.command === '/swarm' || slashCall?.command === '/teamwork') {
-        mode = options?.mode ?? 'act';
-        payloadContent = text;
-      } else {
-        payloadContent = messageTask ?? text;
-        if (!options?.mode && hasAnyLeadingComposableMode(payloadContent)) {
-          mode = 'act';
-        }
-      }
-      const body: InputMessage = { content: payloadContent, attachments: attachments || [], imagePositions: imagePositions || [], mode };
-      const uiEffort = messageEffort ?? get().ui.reasoningEffort;
-      if (uiEffort) {
-        body.reasoningEffort = uiEffort;
-      }
-      if (slashCall?.command === '/boost' || hasLeadingComposableMode(payloadContent, '/boost')) {
-        body.boost = true;
-      }
-      if (skillCall) {
-        body.skill = skillCall.skill;
-      }
-      if (options?.conflictPolicy) {
-        body.conflictPolicy = options.conflictPolicy;
-      }
-      const requestBudget = attachmentBudget?.maxRequestBytes;
-      if (requestBudget && new TextEncoder().encode(JSON.stringify(body)).length > requestBudget) {
-        get().showNotice('消息正文和附件合计超过请求预算，请减少内容后重试。');
+      if (slashCall?.command === '/plan') get().setUi({ executionMode: 'plan' });
+      const built = buildOutgoingMessagePayload({
+        text: messageTask ?? text,
+        attachments,
+        imagePositions,
+        skills: get().skills,
+        executionMode: get().ui.executionMode === 'plan' ? 'plan' : 'act',
+        overrideMode: options?.mode,
+        reasoningEffort: messageEffort ?? get().ui.reasoningEffort,
+        conflictPolicy: options?.conflictPolicy,
+        attachmentLimits: attachmentBudget,
+        allowScheduleRewrite: true
+      });
+      if (!built.ok) {
+        get().showNotice(built.notice);
         return false;
       }
+      const { body, mode } = built.value;
+      const payloadContent = body.content;
       const pendingKey = `pending:${Date.now()}:${Math.random()}`;
       const queueInstead = get().running || options?.conflictPolicy === 'queue';
       const optimisticQueueIndex = queueInstead ? get().queueEntries.length : -1;
       const remembered = rememberInput(DRAFT_STORAGE, sessionId, text);
+      const provisionalTitle = provisionalSessionTitle(payloadContent, hasAttachments);
+      let optimisticSessionCreated = false;
+      let previousSessionMeta: { isBlank?: boolean; archived?: boolean; title?: string } | null = null;
+      const markSessionVisible = (draft: ReturnType<typeof get>) => {
+        const listed = draft.sessions.find((item) => item.id === sessionId);
+        if (!listed) {
+          optimisticSessionCreated = true;
+          const nowIso = new Date().toISOString();
+          const title = draft.sessionTitle && draft.sessionTitle !== '新对话' ? draft.sessionTitle : provisionalTitle;
+          draft.sessions.unshift({
+            id: sessionId,
+            title,
+            workspace: draft.workspace || '',
+            projectId: draft.currentProjectId || null,
+            status: queueInstead ? 'idle' : 'running',
+            isBlank: false,
+            archived: false,
+            createdAt: nowIso,
+            updatedAt: nowIso
+          });
+          if (!draft.sessionTitle || draft.sessionTitle === '新对话') draft.sessionTitle = title;
+        } else if (listed.isBlank || listed.archived) {
+          previousSessionMeta = { isBlank: listed.isBlank, archived: listed.archived, title: listed.title };
+          listed.isBlank = false;
+          listed.archived = false;
+          if (!listed.title || listed.title === '新对话') {
+            listed.title = provisionalTitle;
+            if (!draft.sessionTitle || draft.sessionTitle === '新对话') draft.sessionTitle = provisionalTitle;
+          }
+        }
+      };
       // 0ms 乐观渲染：不等 /api/submissions/token 和 /messages 往返就先反馈到界面，失败时回滚
       if (!queueInstead) {
         set((draft) => {
+          markSessionVisible(draft);
           draft.pendingInputs.push(payloadContent);
           appendUserRow(draft, payloadContent, null, { attachments, imagePositions, pendingKey });
           draft.ui.bottomSignal += 1;
@@ -241,6 +252,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         });
       } else {
         set((draft) => {
+          markSessionVisible(draft);
           draft.queue.push(payloadContent);
           draft.queueEntries.push({
             content: payloadContent,
@@ -267,6 +279,16 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       const rollbackOptimistic = () => {
         if (get().sessionId !== sessionId || get().sessionEpoch !== ownerEpoch) return;
         set((draft) => {
+          if (optimisticSessionCreated) {
+            draft.sessions = draft.sessions.filter((item) => item.id !== sessionId);
+          } else if (previousSessionMeta) {
+            const listed = draft.sessions.find((item) => item.id === sessionId);
+            if (listed) {
+              listed.isBlank = previousSessionMeta.isBlank;
+              listed.archived = previousSessionMeta.archived;
+              if (previousSessionMeta.title !== undefined) listed.title = previousSessionMeta.title;
+            }
+          }
           if (!queueInstead) {
             const index = draft.thread.rows.findIndex(row => row.key === pendingKey && (!('sequence' in row) || row.sequence == null));
             if (index >= 0) {
@@ -285,6 +307,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         return get().sessionEpoch === ownerEpoch && get().sessionId === sessionId && get().modelReady();
       });
       if (result.state === 'accepted') {
+        dropUncertainRollback(sessionId);
         if (result.response?.workspace && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
           const nextWorkspace = result.response.workspace;
           const branch = result.response.worktreeBranch || '';
@@ -298,21 +321,32 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
           get().showNotice('已加入等待队列，待当前工作区空闲后自动开始');
         }
         // 接收结果已确定；列表与队列刷新走后台对账，不阻塞发送返回。
+        broadcastSessionsChanged();
         void get().loadSessions().catch(() => get().showNotice('消息已接收，会话列表刷新失败，请稍后刷新。'));
         if ((queueInstead || !result.response?.runId) && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
           void get().loadQueue().catch(() => get().showNotice('消息已接收，队列刷新失败，请稍后刷新。'));
         }
-        if (get().sessionId === sessionId && get().sessionEpoch === ownerEpoch && readDraft(DRAFT_STORAGE, sessionId) === text) {
+        const rawDraft = readDraft(DRAFT_STORAGE, sessionId);
+        const rawText = options?.rollback?.text ?? text;
+        if (rawDraft === text || rawDraft === rawText) {
           dropDraft(DRAFT_STORAGE, sessionId);
+          dropDraftSnapshot(DRAFT_STORAGE, sessionId);
+        }
+        if (startedFromDraft) {
+          dropDraft(DRAFT_STORAGE, null);
+          dropDraftSnapshot(DRAFT_STORAGE, null);
         }
         return true;
+      }
+      if (result.state === 'unknown') {
+        rememberUncertainRollback(sessionId, options?.rollback ?? { text, attachments });
       }
       if (result.state === 'rejected' || result.state === 'blocked') {
         rollbackOptimistic();
         if (result.state === 'rejected' && result.payload && result.payload.code === 'WORKSPACE_BUSY'
             && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
           const conflict = parseWorkspaceConflict(result.payload, result.message || '工作区正被其他会话写入');
-          get().setUi({ workspaceConflict: { conflict, text, attachments, imagePositions } });
+          get().setUi({ workspaceConflict: { conflict, text, attachments, imagePositions, rollback: options?.rollback } });
           return false;
         }
       }

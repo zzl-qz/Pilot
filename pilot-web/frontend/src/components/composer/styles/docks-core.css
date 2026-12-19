@@ -88,6 +88,29 @@ html[data-theme] .composer-wrap.conversation-composer .submission-notice .submis
   color: var(--status-warn-ink);
 }
 
+html[data-theme] .composer-wrap.conversation-composer .submission-notice .submission-pending > .submission-pending-main {
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .submission-notice .submission-pending-title {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .submission-notice .submission-pending-preview {
+  color: var(--ink-muted);
+  font-size: var(--text-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .submission-notice .submission-pending-actions {
+  align-items: center;
+}
+
 /* 6.2 Resume Bar (kill legacy glow dot) */
 html[data-theme] .composer-wrap.conversation-composer #task-resume-controls:not([hidden]) {
   display: flex;

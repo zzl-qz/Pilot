@@ -73,7 +73,7 @@ try {
   assert.equal(await page.evaluate(() => window.store.getState().queueHeld), true);
 
   // 暂停期间仍可编辑
-  await page.getByRole('button', { name: '改这条' }).first().click();
+  await page.getByRole('button', { name: '原地改' }).first().click();
   await page.getByRole('textbox', { name: '编辑排队消息' }).fill('暂停时改的任务一');
   await page.getByRole('button', { name: '保存' }).click();
   await page.waitForFunction(() => window.calls.some(call => call.body?.content === '暂停时改的任务一'));

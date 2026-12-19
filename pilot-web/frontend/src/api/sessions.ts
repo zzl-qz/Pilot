@@ -88,6 +88,13 @@ export const sessionsApi = {
     body: {
       sequence: number;
       content: string;
+      rollbackCode?: boolean;
+      attachments?: import('../types/api.js').InputMessage['attachments'];
+      imagePositions?: number[];
+      mode?: import('../types/api.js').ExecutionMode;
+      skill?: string;
+      reasoningEffort?: string;
+      boost?: boolean;
     },
     requestId: string,
   ) =>

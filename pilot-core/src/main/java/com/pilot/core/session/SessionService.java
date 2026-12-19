@@ -175,6 +175,31 @@ public final class SessionService implements AutoCloseable {
         return repository.touch(sessionId, clock.instant());
     }
 
+    /**
+     * 标记会话已承接真实用户消息（例如首条消息因工作区占用进入等待队列时）：
+     * 自动命名、清除空白标记并确保解除意外归档，避免新窗口提交的任务在侧栏消失或被并发 replaceBlank 归档。
+     */
+    public void markUsed(String sessionId, String firstInput) {
+        Object lock = lockFor(sessionId);
+        synchronized (lock) {
+            Session current = repository.find(sessionId).orElse(null);
+            if (current == null) {
+                return;
+            }
+            if (!current.titleManual() && (current.isBlank() || SessionTitles.placeholder(current.title()))
+                && firstInput != null && !firstInput.isBlank()) {
+                repository.autoRename(sessionId, SessionTitles.from(firstInput));
+            }
+            if (current.isBlank()) {
+                repository.markNotBlank(sessionId);
+            }
+            if (current.archived()) {
+                repository.setArchived(sessionId, false);
+            }
+            repository.touch(sessionId, clock.instant());
+        }
+    }
+
     /** 删除会话：先摘掉订阅者再删数据，避免删除后仍有推送。 */
     public boolean delete(String sessionId) {
         Object lock = lockFor(sessionId);
@@ -246,12 +271,15 @@ public final class SessionService implements AutoCloseable {
             });
             finishPreview(sessionId);
             SessionStatus status = nextStatus(current.status(), event);
-            // 发过第一条消息就不再是空白对话。放在 publish 里，发送、重新生成、改历史重跑都覆盖
+            // 发过第一条消息就不再是空白对话；若此前曾被并发 replaceBlank 意外归档，主动恢复可见避免任务消失。
             if (event.type() == EventType.RUN_STARTED) {
                 if (!current.titleManual() && (current.isBlank() || SessionTitles.placeholder(current.title()))) {
                     repository.autoRename(sessionId, SessionTitles.from(((RunStarted)event).input()));
                 }
                 repository.markNotBlank(sessionId);
+                if (current.archived()) {
+                    repository.setArchived(sessionId, false);
+                }
             }
             EventEnvelope envelope = repository.append(sessionId, runId, clock.instant(), event, status);
             transport.eventAppended(envelope, status.terminal());

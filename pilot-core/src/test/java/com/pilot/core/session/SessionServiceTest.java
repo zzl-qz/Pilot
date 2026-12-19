@@ -372,4 +372,36 @@ class SessionServiceTest {
 
         assertEquals(List.of("started:" + id, "stopped:" + id, "started:" + id), seen);
     }
+
+    @Test
+    void markUsedClearsBlankUnarchivesAndAutoRenames() {
+        Session created = sessions.createSession("新对话", "/tmp/ws", "prj_1", true);
+        assertTrue(created.isBlank());
+        sessions.setArchived(created.id(), true);
+        assertTrue(sessions.find(created.id()).orElseThrow().archived());
+
+        sessions.markUsed(created.id(), "/goal 修复点击跳转问题");
+        Session updated = sessions.find(created.id()).orElseThrow();
+        Assertions.assertFalse(updated.isBlank());
+        Assertions.assertFalse(updated.archived());
+        assertTrue(updated.title().contains("修复点击跳转问题"));
+
+        // 手动改名后再次 markUsed 不覆盖手动标题
+        sessions.rename(created.id(), "自定义标题");
+        sessions.markUsed(created.id(), "另一段消息");
+        assertEquals("自定义标题", sessions.find(created.id()).orElseThrow().title());
+    }
+
+    @Test
+    void runStartedOnArchivedBlankSessionRestoresVisibility() {
+        Session created = sessions.createSession("新对话", "/tmp/ws", "prj_1", true);
+        sessions.setArchived(created.id(), true);
+        assertTrue(sessions.find(created.id()).orElseThrow().archived());
+
+        sessions.sendMessage(created.id(), "窗口一发送的新任务");
+        Session restored = sessions.find(created.id()).orElseThrow();
+        Assertions.assertFalse(restored.archived());
+        Assertions.assertFalse(restored.isBlank());
+        assertTrue(restored.title().contains("窗口一发送的新任务"));
+    }
 }

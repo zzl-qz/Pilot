@@ -118,6 +118,16 @@ export function readDraftSnapshot(storage: Pick<Storage, 'getItem' | 'removeItem
   }
 }
 
+/** 将新建草稿槽（__new__）的正文与附件快照迁移到刚分配的真实会话 ID，并清空草稿槽。 */
+export function migrateNewSessionDraft(storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>, sessionId: string): void {
+  const pendingText = readDraft(storage, null);
+  if (pendingText) writeDraft(storage, sessionId, pendingText);
+  dropDraft(storage, null);
+  const pendingSnapshot = readDraftSnapshot(storage, null);
+  if (pendingSnapshot.snapshot) writeDraftSnapshot(storage, sessionId, pendingSnapshot.snapshot);
+  dropDraftSnapshot(storage, null);
+}
+
 /**
  * 保存草稿附件副本。文字草稿另存，这里只负责附件与图片位置。
  *

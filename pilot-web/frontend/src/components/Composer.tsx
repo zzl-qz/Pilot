@@ -1,5 +1,6 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
 import type { DraftAttachment } from '../types/input.js';
+import type { ComposerDraftRollback } from '../types/store.js';
 import type { ThreadRow } from '../types/thread.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
@@ -12,7 +13,8 @@ import { resolveComposerAction, resolveSteerEntry, shouldAltEnterSteer } from '.
 import { resolveActiveSlashMode, type ActiveSlashMode } from '../lib/commands.js';
 import { expandSmartContextMentions } from '../lib/mention.js';
 import { stepHistory } from '../lib/input-history.js';
-import { DRAFT_STORAGE as localStore, dropDraftSnapshot, writeDraft } from '../lib/drafts.js';
+import { DRAFT_STORAGE as localStore, dropDraft, dropDraftSnapshot, writeDraft } from '../lib/drafts.js';
+import { submissions } from '../lib/submissions.js';
 import { hasVisibleOverlay, modifierKey } from '../lib/interaction.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { SubmissionNotice } from './SubmissionNotice.jsx';
@@ -61,11 +63,13 @@ function DeferredChangesStrip() {
 function ComposerDocksHost({
   sessionId,
   editTarget,
-  onClearEditTarget
+  onClearEditTarget,
+  onCancelEdit
 }: {
   sessionId: string | null;
   editTarget: number | null | undefined;
   onClearEditTarget: () => void;
+  onCancelEdit: () => void;
 }) {
   const approvalCount = useStore((state) => Object.keys(state.pendingApprovals || {}).length);
   const questionCount = useStore((state) => Object.keys(state.pendingQuestions || {}).length);
@@ -143,13 +147,21 @@ function ComposerDocksHost({
       <SubmissionNotice key={sessionId || 'draft'} sessionId={sessionId} />
       {editTarget != null && (
         <div className="send-mode-label">
-          <span>正在编辑历史消息 · 发送将重新执行</span>
-          <ActionButton
-            size="xs"
-            variant="ghost"
-            label="作为新消息发送"
-            onClick={onClearEditTarget}
-          />
+          <span>正在编辑历史消息 · 发送将从此处重新执行（支持修改正文与附件）</span>
+          <div>
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              label="作为新消息发送"
+              onClick={onClearEditTarget}
+            />
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              label="取消编辑"
+              onClick={onCancelEdit}
+            />
+          </div>
         </div>
       )}
       {(activeKind === 'approval' || activeKind === 'question' || activeKind === 'handoff' || activeKind === 'resume') && (
@@ -363,7 +375,7 @@ export function Composer() {
     }
   }
 
-  const { clearSessionDraft, clearPersistedDraft } = useComposerDrafts({
+  const { clearSessionDraft, clearPersistedDraft, cancelDraftTimers } = useComposerDrafts({
     sessionId,
     flowRef,
     railRef,
@@ -393,37 +405,61 @@ export function Composer() {
     const state = useStore.getState();
     if (!text.trim() && !attachments.length) return;
     const outgoingText = expandSmartContextMentions(text, state);
-    const optimisticClear = Boolean(state.sessionId && state._editTarget == null && !attachments.length && state.modelReady());
+    const beforePendingIds = new Set(
+      state.sessionId ? submissions.pending(state.sessionId).map((item) => item.requestId) : []
+    );
+    const rollbackSnapshot: ComposerDraftRollback = {
+      html: input.root.innerHTML,
+      text,
+      attachments: [...attachments]
+    };
+    const optimisticClear = Boolean(state._editTarget == null && state.modelReady());
     submittingRef.current = true;
     submittingEpochRef.current = state.sessionEpoch;
-    // 已有会话的纯文本发送/排队走 0ms 乐观清空，不转圈也不把底栏图标变灰
+    // 发送与排队统一走 0ms 乐观清空（含新建会话与带附件消息），避免提交后内容滞留输入框；失败时原样回滚。
     if (!optimisticClear) setSubmitting(true);
     if (optimisticClear) {
+      draftFilesRef.current.clear();
       input.setText('');
+      cancelDraftTimers();
+      dropDraft(localStore, state.sessionId);
+      dropDraftSnapshot(localStore, state.sessionId);
+      if (!state.sessionId) {
+        dropDraft(localStore, null);
+        dropDraftSnapshot(localStore, null);
+      }
       syncDraftState();
     }
     let sent;
     try {
       if (state._editTarget != null) {
-        sent = await state.resendMessage(state._editTarget, outgoingText, attachments);
+        sent = await state.resendMessage(state._editTarget, outgoingText, attachments, imagePositions);
         if (sent) useStore.setState({ _editTarget: null });
       } else {
-        sent = await state.submitInput(outgoingText, attachments, imagePositions);
+        sent = await state.submitInput(outgoingText, attachments, imagePositions, { rollback: rollbackSnapshot });
       }
       const latest = useStore.getState();
       const sameSession = latest.sessionEpoch === state.sessionEpoch
         && (latest.sessionId === state.sessionId || !state.sessionId);
       if (sent !== true) {
-        if (optimisticClear && sameSession && !input.getText().trim()) {
-          input.setText(text);
-          syncDraftState();
+        if (latest.ui.workspaceConflict) return;
+        const newlyPending = Boolean(
+          latest.sessionId && submissions.pending(latest.sessionId).some((item) => !beforePendingIds.has(item.requestId))
+        );
+        if (newlyPending) return;
+        if (optimisticClear && sameSession) {
+          latest.composerApi?.restoreDraftSnapshot?.(rollbackSnapshot);
         }
         return;
       }
       if (sameSession) {
         if (!optimisticClear) {
-          if (input.getText() === text) input.setText('');
-          else input.restoreAttachments([]);
+          if (input.getText() === text) {
+            draftFilesRef.current.clear();
+            input.setText('');
+          } else {
+            input.restoreAttachments([]);
+          }
         }
         clearPersistedDraft(state.sessionId, latest.sessionId);
       } else {
@@ -545,8 +581,15 @@ export function Composer() {
       event.key === 'Escape'
       && !event.repeat && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey
     ) {
-      const emptyNow = !(inputRef.current?.getText() || '').trim() && (inputRef.current?.attachmentIds?.()?.length || 0) === 0;
       const modalOpen = hasVisibleOverlay();
+      if (editTarget != null && !modalOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        useStore.setState({ _editTarget: null });
+        useStore.getState().showNotice('已退出历史消息编辑，当前内容保留为草稿。');
+        return;
+      }
+      const emptyNow = !(inputRef.current?.getText() || '').trim() && (inputRef.current?.attachmentIds?.()?.length || 0) === 0;
       if (emptyNow && !running && editTarget == null && hasUserMessages && !modalOpen) {
         const now = Date.now();
         if (now - lastEmptyEscAtRef.current <= 450) {
@@ -626,6 +669,17 @@ export function Composer() {
         editTarget={editTarget}
         onClearEditTarget={() => {
           useStore.setState({ _editTarget: null });
+          inputRef.current?.focus();
+        }}
+        onCancelEdit={() => {
+          useStore.setState({ _editTarget: null });
+          const state = useStore.getState();
+          draftFilesRef.current.clear();
+          inputRef.current?.setText('');
+          cancelDraftTimers();
+          dropDraft(localStore, state.sessionId);
+          dropDraftSnapshot(localStore, state.sessionId);
+          syncDraftState();
           inputRef.current?.focus();
         }}
       />

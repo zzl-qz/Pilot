@@ -735,6 +735,91 @@ class SessionApiTest {
             .content(json.writeValueAsString(Map.of("projectId", projectId)))).andExpect(status().isOk());
     }
 
+    /** 新会话首条消息直接进入排队时，也必须立即摘掉空白标记并命名，避免侧栏隐藏或被后续新建归档。 */
+    @Test
+    void queuedFirstMessageClearsBlankFlagAndRenamesSession() throws Exception {
+        Path folder = Files.createDirectories(ATTACHMENT_ROOT.resolve("prj-queue-" + UUID.randomUUID()));
+        String projectId = "prj_" + UUID.randomUUID();
+        projectRepository.create(projectId, "排队项目", List.of(folder.toString()), Instant.now());
+
+        String body = mvc
+            .perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("projectId", projectId))))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String sessionId = json.readTree(body).get("id").asString();
+        assertTrue(sessions.find(sessionId).orElseThrow().isBlank());
+
+        runStarter.setRunning(true);
+        try {
+            mvc.perform(post("/api/sessions/{id}/messages", sessionId).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"请帮我排查按钮点击跳转失效\"}")).andExpect(status().isOk());
+        } finally {
+            runStarter.setRunning(false);
+        }
+
+        var updated = sessions.find(sessionId).orElseThrow();
+        assertFalse(updated.isBlank(), "首条排队消息也应解除空白状态");
+        assertFalse(updated.archived(), "首条排队消息的会话不能被归档");
+        assertTrue(updated.title().contains("排查按钮点击跳转失效"), "首条排队消息应自动命名会话，实际标题: " + updated.title());
+
+        // 另一窗口此时创建新对话（replaceBlank=true）不应误归档已有排队任务的会话
+        mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("projectId", projectId, "replaceBlank", true))))
+            .andExpect(status().isOk());
+        assertFalse(sessions.find(sessionId).orElseThrow().archived(), "后续新建不应归档已有任务的会话");
+    }
+
+    /** 多窗口并发新建时，若旧空白会话在发消息前被另一窗口 replaceBlank 归档，发消息后必须自动恢复可见。 */
+    @Test
+    void sendingMessageToArchivedBlankSessionUnarchivesAndMakesVisible() throws Exception {
+        Path folder = Files.createDirectories(ATTACHMENT_ROOT.resolve("prj-race-" + UUID.randomUUID()));
+        String projectId = "prj_" + UUID.randomUUID();
+        projectRepository.create(projectId, "并发窗口项目", List.of(folder.toString()), Instant.now());
+
+        String first = mvc
+            .perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(Map.of("projectId", projectId))))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        String firstId = json.readTree(first).get("id").asString();
+
+        // 模拟另一窗口抢先创建空白会话并归档旧空白会话
+        mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
+            .content(json.writeValueAsString(Map.of("projectId", projectId, "replaceBlank", true))))
+            .andExpect(status().isOk());
+        assertTrue(sessions.find(firstId).orElseThrow().archived());
+
+        // 窗口一随后提交第一条任务：必须自动取消归档并摘掉空白标记
+        mvc.perform(post("/api/sessions/{id}/messages", firstId).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"content\":\"窗口一提交的任务不能消失\"}")).andExpect(status().isOk());
+
+        var restored = sessions.find(firstId).orElseThrow();
+        assertFalse(restored.archived(), "向已归档空白会话发消息后应恢复未归档状态");
+        assertFalse(restored.isBlank(), "发消息后应摘掉空白标记");
+        assertTrue(restored.title().contains("窗口一提交的任务不能消失"));
+    }
+
+    /** 编辑并重发历史消息时，支持保留或替换图片/文件附件并正常启动新运行。 */
+    @Test
+    void resendSupportsAttachmentsAndReplacesHistory() throws Exception {
+        String sessionId = createSession();
+        mvc.perform(post("/api/sessions/{id}/messages", sessionId).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"content\":\"原始问题\"}")).andExpect(status().isOk());
+
+        long firstSeq = sessions.events(sessionId).stream().filter(event -> event.payload() instanceof RunStarted)
+            .findFirst().orElseThrow().sequence();
+        String base64 = Base64.getEncoder().encodeToString("hello-attachment".getBytes());
+        String payload = json.writeValueAsString(Map.of("sequence", firstSeq, "content", "修改后的问题", "attachments",
+            List.of(Map.of("name", "spec.txt", "mimeType", "text/plain", "dataBase64", base64))));
+        mvc.perform(
+            post("/api/sessions/{id}/resend", sessionId).contentType(MediaType.APPLICATION_JSON).content(payload))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").value(sessionId));
+
+        RunStarted latest = sessions.events(sessionId).stream().filter(event -> event.payload() instanceof RunStarted)
+            .map(event -> (RunStarted)event.payload()).reduce((a, b) -> b).orElseThrow();
+        assertTrue(latest.input().contains("修改后的问题"));
+        assertTrue(latest.input().contains("spec.txt"), "重发消息应携带并落盘新附件");
+    }
+
     /** 归档的对话不进主列表的「活跃」集，但接口还能读到；取消归档可以恢复。 */
     @Test
     void archivesAndRestoresAConversation() throws Exception {

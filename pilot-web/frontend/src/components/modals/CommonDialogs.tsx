@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Modal } from '../Modal.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { useStore } from '../../store.js';
+import { submissions } from '../../lib/submissions.js';
 import { altShortcut, shortcut } from '../../lib/interaction.js';
 import { formatIdeShortcut, formatShortcutSpec } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
@@ -36,14 +37,34 @@ export function ModalLoadError({ name, close }: { name: string; close: () => voi
 export function WorkspaceConflictModal() {
   const dialog = useStore((state) => state.ui.workspaceConflict);
   const [busy, setBusy] = useState(false);
-  const close = () => useStore.getState().setUi({ workspaceConflict: null });
+  const closeOnly = () => useStore.getState().setUi({ workspaceConflict: null });
   if (!dialog) return null;
-  const { conflict, text, attachments, imagePositions } = dialog;
+  const { conflict, text, attachments, imagePositions, rollback } = dialog;
+  const fallbackRollback = rollback ?? { text, attachments };
+  const cancel = () => {
+    closeOnly();
+    useStore.getState().composerApi?.restoreDraftSnapshot?.(fallbackRollback);
+  };
   const resolve = async (options: { conflictPolicy: 'worktree' | 'queue' | 'plan' | 'coordinate'; mode?: 'act' | 'plan' }) => {
     setBusy(true);
+    const currentSession = useStore.getState().sessionId;
+    const beforePendingIds = new Set(
+      currentSession ? submissions.pending(currentSession).map((item) => item.requestId) : []
+    );
     try {
-      close();
-      await useStore.getState().submitInput(text, attachments, imagePositions, options);
+      closeOnly();
+      const sent = await useStore.getState().submitInput(text, attachments, imagePositions, { ...options, rollback });
+      const latest = useStore.getState();
+      if (sent === true) {
+        latest.composerApi?.clearIfMatching?.(rollback?.text ?? text);
+      } else {
+        const newlyPending = Boolean(
+          latest.sessionId && submissions.pending(latest.sessionId).some((item) => !beforePendingIds.has(item.requestId))
+        );
+        if (!latest.ui.workspaceConflict && !newlyPending) {
+          latest.composerApi?.restoreDraftSnapshot?.(fallbackRollback);
+        }
+      }
     } finally {
       setBusy(false);
     }
@@ -53,11 +74,11 @@ export function WorkspaceConflictModal() {
       id="workspace-conflict-dialog"
       title="工作区正被其他会话写入"
       width={560}
-      onClose={close}
+      onClose={cancel}
       dismissible={!busy}
       footer={
         <>
-          <ActionButton variant="secondary" label="取消" disabled={busy} onClick={close} />
+          <ActionButton variant="secondary" label="取消" disabled={busy} onClick={cancel} />
           <ActionButton variant="secondary" label="只读 Plan" disabled={busy} onClick={() => void resolve({ conflictPolicy: 'plan', mode: 'plan' })} />
           <ActionButton variant="secondary" label="排队等待" disabled={busy} onClick={() => void resolve({ conflictPolicy: 'queue' })} />
           {!conflict.operation && (

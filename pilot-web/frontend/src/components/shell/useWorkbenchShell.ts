@@ -7,6 +7,7 @@ import { isImeComposing } from '../../lib/ime-guard.js';
 import type { IdeKeyEventLike, IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
+import { watchSessionsChanged } from '../../lib/submission-ux.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
 
 let sidebarOpenBeforeIde: boolean | null = null;
@@ -83,6 +84,10 @@ export function useWorkbenchBridge(ready: boolean) {
 
   useEffect(() => (
     ready ? watchWorkbench({ refresh: (options) => useStore.getState().refreshWorkbench(options) }) : undefined
+  ), [ready]);
+
+  useEffect(() => (
+    ready ? watchSessionsChanged(() => { void useStore.getState().loadSessions(); }) : undefined
   ), [ready]);
 
   useEffect(() => {

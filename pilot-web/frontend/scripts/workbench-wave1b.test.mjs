@@ -24,14 +24,15 @@ function memoryStorage(initial = {}) {
   };
 }
 
-test('next-step-suggestion: auto disables generic and local models, official models enable', () => {
-  assert.equal(isGenericOrLocalModel({ modelProvider: 'generic', modelEndpoint: 'https://example.com/v1/chat/completions' }), true);
-  assert.equal(isGenericOrLocalModel({ modelProvider: 'auto', modelEndpoint: 'https://openrouter.ai/api/v1/chat/completions' }), true);
+test('next-step-suggestion: auto enables remote/relay models and only skips local loopback endpoints', () => {
+  assert.equal(isGenericOrLocalModel({ modelProvider: 'generic', modelEndpoint: 'https://tokenmarket.cheap/v1/chat/completions' }), false);
+  assert.equal(isGenericOrLocalModel({ modelProvider: 'auto', modelEndpoint: 'https://openrouter.ai/api/v1/chat/completions' }), false);
   assert.equal(isGenericOrLocalModel({ modelProvider: 'openai', modelEndpoint: 'http://127.0.0.1:11434/v1/chat/completions' }), true);
   assert.equal(isGenericOrLocalModel({ modelProvider: 'anthropic', modelEndpoint: 'https://api.anthropic.com/v1/messages' }), false);
   assert.equal(isGenericOrLocalModel({ modelProvider: 'auto', modelEndpoint: 'https://api.openai.com/v1/responses' }), false);
 
-  assert.equal(shouldFetchNextStepSuggestion('auto', { modelProvider: 'generic', modelEndpoint: 'https://custom/v1' }), false);
+  assert.equal(shouldFetchNextStepSuggestion('auto', { modelProvider: 'generic', modelEndpoint: 'https://tokenmarket.cheap/v1' }), true);
+  assert.equal(shouldFetchNextStepSuggestion('auto', { modelProvider: 'generic', modelEndpoint: 'http://127.0.0.1:11434/v1' }), false);
   assert.equal(shouldFetchNextStepSuggestion('auto', { modelProvider: 'openai', modelEndpoint: 'https://api.openai.com/v1/responses' }), true);
   assert.equal(shouldFetchNextStepSuggestion('on', { modelProvider: 'generic', modelEndpoint: 'http://127.0.0.1:11434/v1' }), true);
   assert.equal(shouldFetchNextStepSuggestion('off', { modelProvider: 'openai', modelEndpoint: 'https://api.openai.com/v1/responses' }), false);

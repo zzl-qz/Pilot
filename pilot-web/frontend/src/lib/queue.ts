@@ -146,6 +146,117 @@ export function resumeBar({ running = false, needInput = false, resumable = fals
   };
 }
 
+export interface MessageDraftSource {
+  text?: string | null;
+  content?: string | null;
+  attachments?: readonly import('../types/runtime.js').MessageAttachment[] | null;
+}
+
+export interface FetchedMessageDraft {
+  text: string;
+  files: DraftAttachment[];
+  imagePositions: number[];
+  failedNames: string[];
+}
+
+/**
+ * 把历史消息或排队消息还原成可放进输入框的草稿：去掉内联文件标记，图片与文件都按附件芯片带回。
+ * - `allowPartial = false`（默认，用于排队收回）：任意附件读取失败即抛错，确保不误删排队项。
+ * - `allowPartial = true`（用于回退/编辑历史消息）：个别旧附件丢失时保留正文与其余可用附件，并回报失败文件名。
+ */
+export async function fetchMessageDraft(
+  sessionId: string,
+  entry: MessageDraftSource,
+  {
+    fetcher = fetch,
+    allowPartial = false,
+    idPrefix = 'restored'
+  }: { fetcher?: typeof fetch; allowPartial?: boolean; idPrefix?: string } = {}
+): Promise<FetchedMessageDraft> {
+  const spoken = splitAttachmentMarkers(entry.text ?? entry.content ?? '');
+  const seen = new Set<string>();
+  const sources: Array<{ name: string; mimeType?: string; size?: number; url: string; dataBase64?: string }> = [];
+  const pushSource = (item: { name: string; mimeType?: string; size?: number; url: string; dataBase64?: string; path?: string }) => {
+    const key = item.url || item.path || (item.dataBase64 ? `${item.name}:${item.dataBase64.slice(0, 64)}` : item.name);
+    if (!key || seen.has(key)) return;
+    seen.add(key);
+    sources.push(item);
+  };
+
+  let imageCount = 0;
+  for (const item of Array.isArray(entry.attachments) ? entry.attachments : []) {
+    if (!item) continue;
+    const isDataUri = typeof item.dataBase64 === 'string' && item.dataBase64.startsWith('data:');
+    const url = isDataUri ? '' : attachmentUrl(sessionId, item);
+    if (!isDataUri && !url) continue;
+    imageCount += 1;
+    pushSource({
+      name: item.name || '附件',
+      mimeType: item.mimeType,
+      size: item.size,
+      url,
+      path: item.path,
+      dataBase64: isDataUri ? item.dataBase64 : undefined
+    });
+  }
+  for (const file of spoken.files) {
+    const url = attachmentUrl(sessionId, { name: file.name, mimeType: file.mimeType, path: file.path || '' });
+    if (!url) continue;
+    pushSource({
+      name: file.name,
+      mimeType: file.mimeType,
+      url,
+      path: file.path
+    });
+  }
+
+  const files: DraftAttachment[] = [];
+  const failedNames: string[] = [];
+  for (const source of sources) {
+    if (source.dataBase64) {
+      const mimeType = source.mimeType || 'application/octet-stream';
+      files.push({
+        id: `${idPrefix}-${files.length}-${Date.now().toString(36)}-${source.name}`,
+        name: source.name,
+        mimeType,
+        size: source.size ?? Math.round((source.dataBase64.length * 3) / 4),
+        dataBase64: source.dataBase64
+      });
+      continue;
+    }
+    try {
+      const response = await fetcher(source.url);
+      if (!response.ok) {
+        throw new Error('读取附件「' + source.name + '」失败（' + response.status + '）');
+      }
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!bytes.length) {
+        throw new Error('附件「' + source.name + '」内容为空');
+      }
+      const headerMime = typeof response.headers?.get === 'function'
+        ? (response.headers.get('content-type') || '').split(';')[0].trim()
+        : '';
+      const mimeType = source.mimeType || headerMime || 'application/octet-stream';
+      files.push({
+        id: `${idPrefix}-${files.length}-${Date.now().toString(36)}-${source.name}`,
+        name: source.name,
+        mimeType,
+        size: bytes.length,
+        dataBase64: 'data:' + mimeType + ';base64,' + base64Of(bytes)
+      });
+    } catch (error) {
+      if (!allowPartial) throw error;
+      failedNames.push(source.name);
+    }
+  }
+  return {
+    text: spoken.body,
+    files,
+    imagePositions: Array.from({ length: imageCount }, () => Number.POSITIVE_INFINITY),
+    failedNames
+  };
+}
+
 /**
  * 把排队消息还原成可放进输入框的草稿：去掉内联文件标记，图片与文件都按附件芯片带回。
  * 内容通过会话附件接口读取；任何一条读取失败都抛错，调用方保留原队列。
@@ -155,39 +266,8 @@ export async function fetchQueuedDraft(
   entry: QueueEntry,
   fetcher: typeof fetch = fetch
 ): Promise<{ text: string; files: DraftAttachment[]; imagePositions: number[] }> {
-  const spoken = splitAttachmentMarkers(entry.text ?? entry.content ?? '');
-  const images = (Array.isArray(entry.attachments) ? entry.attachments : [])
-    .map(item => ({ name: item.name || '图片', mimeType: item.mimeType, url: attachmentUrl(sessionId, item) }));
-  const saved = spoken.files.map(file => ({
-    name: file.name,
-    mimeType: file.mimeType,
-    url: attachmentUrl(sessionId, { name: file.name, mimeType: file.mimeType, path: file.path || '' })
-  }));
-  const files: DraftAttachment[] = [];
-  for (const source of [...images, ...saved]) {
-    if (!source.url) continue;
-    const response = await fetcher(source.url);
-    if (!response.ok) {
-      throw new Error('读取附件「' + source.name + '」失败（' + response.status + '）');
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    if (!bytes.length) {
-      throw new Error('附件「' + source.name + '」内容为空');
-    }
-    const mimeType = source.mimeType || 'application/octet-stream';
-    files.push({
-      id: 'queued-' + files.length + '-' + source.name,
-      name: source.name,
-      mimeType,
-      size: bytes.length,
-      dataBase64: 'data:' + mimeType + ';base64,' + base64Of(bytes)
-    });
-  }
-  return {
-    text: spoken.body,
-    files,
-    imagePositions: images.map(() => Number.POSITIVE_INFINITY)
-  };
+  const result = await fetchMessageDraft(sessionId, entry, { fetcher, allowPartial: false, idPrefix: 'queued' });
+  return { text: result.text, files: result.files, imagePositions: result.imagePositions };
 }
 
 function base64Of(bytes: Uint8Array): string {

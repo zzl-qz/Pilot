@@ -59,7 +59,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   tab.on('pageerror', error => errors.push(error.message));
   await tab.goto(url);
 
-  await tab.getByRole('button', { name: '改这条' }).click();
+  await tab.getByRole('button', { name: '原地改' }).click();
   const editor = tab.locator('#queue-edit textarea[aria-label="编辑排队消息"]');
   await editor.fill('改后的正文');
 
@@ -96,7 +96,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   assert.equal(await tab.locator('#queue-edit').count(), 0, '保存成功后关闭编辑区');
   assert.ok(!(await tab.evaluate(() => window.notices)).some(text => /已发送、删除或修改/.test(text)));
   // 同一编辑区可填写这一条自己的约束与验收
-  await tab.getByRole('button', { name: '改这条' }).first().click();
+  await tab.getByRole('button', { name: '原地改' }).first().click();
   await tab.locator('#queue-edit textarea[aria-label="这条排队消息的约束"]').fill('别动 pom\n保留 API');
   await tab.locator('#queue-edit textarea[aria-label="这条排队消息的验收条件"]').fill('覆盖失败路径');
   await tab.getByRole('button', { name: '保存' }).click();
@@ -118,7 +118,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   assert.equal(await tab.locator('#queue-edit').count(), 0, '点正文只展开，不打开编辑区');
   assert.equal(await tab.locator('.queue-text.is-clamped').count(), 0, '展开后显示全文');
   assert.equal(await tab.locator('.queue-item').count(), 1, '展开后仍是同一条');
-  await tab.getByRole('button', { name: '改这条' }).click();
+  await tab.getByRole('button', { name: '原地改' }).click();
   await tab.locator('#queue-edit textarea[aria-label="编辑排队消息"]').waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS 队列编辑：目标消失时保留输入、不误改；目标移动后按指纹命中并使用最新版本');

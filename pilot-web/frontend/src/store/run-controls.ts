@@ -1,6 +1,7 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import { api } from '../api.js';
 import { errorInfo, humanizeError } from '../lib/errors.js';
+import { broadcastSessionsChanged, buildOutgoingMessagePayload } from '../lib/submission-ux.js';
 import { submissions, type SubmissionOperation } from '../lib/submissions.js';
 
 const CONTROL_RECONCILE_MS = 4000;
@@ -177,15 +178,41 @@ export function createRunControlActions({ set, get }: StoreContext): StoreSlice<
       }
     },
 
-    async resendMessage(sequence, text, attachments) {
+    async resendMessage(sequence, text, attachments, imagePositions) {
       if (!get().modelReady()) return false;
-      if (attachments?.length) {
-        get().showNotice('编辑历史消息暂不支持新增附件。附件已保留，可取消编辑后作为新消息发送。');
-        return false;
-      }
       const { sessionId } = get();
       if (!sessionId) return false;
-      return action(sessionId, text, requestId => api.resend(sessionId, { sequence, content: text }, requestId));
+      const trimmed = String(text || '').trim();
+      const hasAttachments = Boolean(attachments?.length);
+      if (!trimmed && !hasAttachments) return false;
+      let limits = get().settingsData?.attachmentLimits;
+      if (hasAttachments && !limits) {
+        try {
+          const settings = get().settingsData || await api.settings();
+          limits = settings?.attachmentLimits;
+        } catch (error) {
+          get().showNotice('无法发送附件：' + humanizeError(error).message);
+          return false;
+        }
+      }
+      const prepared = buildOutgoingMessagePayload({
+        text,
+        attachments,
+        imagePositions,
+        skills: get().skills,
+        executionMode: get().ui.executionMode === 'plan' ? 'plan' : 'act',
+        reasoningEffort: get().ui.reasoningEffort,
+        attachmentLimits: limits
+      });
+      if (!prepared.ok) {
+        get().showNotice(prepared.notice);
+        return false;
+      }
+      const { body } = prepared.value;
+      const payload = { sequence, ...body };
+      const ok = await action(sessionId, body.content || '附件消息', requestId => api.resend(sessionId, payload, requestId));
+      if (ok) broadcastSessionsChanged();
+      return ok;
     },
 
     async regenerate() {

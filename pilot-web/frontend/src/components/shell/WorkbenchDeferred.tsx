@@ -37,7 +37,7 @@ const clearDialogState = () => useStore.getState().setUi({
   settingsOpen: false, schedulesOpen: false, scheduleDraft: null, scheduleTarget: null, scheduleRepeat: false,
   searchOpen: false, resultsOpen: false, resultTarget: null, recurringOpen: false,
   ideasOpen: false, ideaSeed: null, notificationsOpen: false, projectEditor: null, picker: null,
-  exportCopy: null, paletteOpen: false, checkpointDialog: null, confirm: null, workspaceConflict: null,
+  exportCopy: null, paletteOpen: false, checkpointDialog: null, rewindMenuOpen: false, confirm: null, workspaceConflict: null,
   sandboxModal: null, shortcutsOpen: false, mobileConnectionOpen: false, agentManagerOpen: false, scratchModalOpen: false
 });
 
@@ -252,6 +252,7 @@ export function DeferredModals() {
     || state.ui.exportCopy != null
     || state.ui.paletteOpen
     || state.ui.checkpointDialog
+    || state.ui.rewindMenuOpen
     || state.ui.confirm
     || state.ui.workspaceConflict
     || state.ui.sandboxModal

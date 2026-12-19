@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildTakeBackDraftText, fetchQueuedDraft, queueEntryBadges, queueEntryKey } from '../src/lib/queue.js';
+import { buildTakeBackDraftText, fetchMessageDraft, fetchQueuedDraft, queueEntryBadges, queueEntryKey } from '../src/lib/queue.js';
 import { DEFAULT_SKILL_CONTENT, formatSkillPrefix, resolveSkillCommand, toSkillCommands } from '../src/lib/skills.js';
 import { attachmentUrl } from '../src/lib/attachments/attachments.js';
 
@@ -87,4 +87,25 @@ test('附件读取失败时抛错，调用方可以保留队列', async () => {
     }, fetcher({})),
     /读取附件「broken.png」失败/
   );
+});
+
+test('fetchMessageDraft 支持回退/编辑历史消息的容错回填、内存 base64 复用与去重', async () => {
+  const okUrl = '/api/sessions/s1/attachments/ok.png';
+  const missingUrl = '/api/sessions/s1/attachments/gone.png';
+  const calls = [];
+  const result = await fetchMessageDraft('s1', {
+    text: '/goal 按图修改',
+    attachments: [
+      { name: 'ok.png', mimeType: 'image/png', url: okUrl },
+      { name: 'ok.png', mimeType: 'image/png', url: okUrl },
+      { name: 'inline.png', mimeType: 'image/png', size: 4, dataBase64: 'data:image/png;base64,AAAA' },
+      { name: 'gone.png', mimeType: 'image/png', url: missingUrl }
+    ]
+  }, { fetcher: fetcher({ [okUrl]: bytes('ok-img') }, calls), allowPartial: true, idPrefix: 'rewind' });
+
+  assert.equal(result.text, '/goal 按图修改');
+  assert.deepEqual(result.files.map(item => item.name), ['ok.png', 'inline.png']);
+  assert.deepEqual(result.failedNames, ['gone.png']);
+  // 同一 url 去重，且 inline dataBase64 不发网络请求
+  assert.deepEqual(calls, [okUrl, missingUrl]);
 });

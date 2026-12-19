@@ -1,7 +1,10 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import type * as S from '../types/server.js';
+import type { ThreadRow, UserRow } from '../types/thread.js';
 import { api } from '../api.js';
+import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 import { errorInfo } from '../lib/errors.js';
+import { fetchMessageDraft, type FetchedMessageDraft } from '../lib/queue.js';
 import { resetFilePreview } from './sessions.js';
 import { requireData } from './shared.js';
 
@@ -10,12 +13,26 @@ function randomOperationId(): string | undefined {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-function restoreNoticeText(mode: string, force: boolean): string {
+function restoreNoticeText(mode: string, force: boolean, restoredFiles = 0, failedNames: readonly string[] = []): string {
   if (mode === 'code') {
     return force ? '代码已强制回退（已自动保存撤销点），对话保留' : '代码已回退，对话保留';
   }
-  if (mode === 'conversation') return '对话已回退，原消息已回填';
-  return force ? '代码与对话已回退（已自动保存撤销点），原消息已回填' : '代码与对话都已回退，原消息已回填';
+  let base = '代码与对话都已回退，原消息已回填到输入框';
+  if (mode === 'conversation') base = '对话已回退，原消息已回填到输入框';
+  else if (force) base = '代码与对话已回退（已自动保存撤销点），原消息已回填到输入框';
+  const extras: string[] = [];
+  if (restoredFiles > 0) extras.push(`含 ${restoredFiles} 个附件`);
+  if (failedNames.length > 0) extras.push(`另有 ${failedNames.length} 个旧附件未能读取：${failedNames.join('、')}`);
+  return extras.length ? `${base}（${extras.join('；')}）` : base;
+}
+
+function findCheckpointRow(rows: readonly ThreadRow[] | null | undefined, sequence: number): UserRow | null {
+  return (rows || []).find((item): item is UserRow => item.type === 'user' && item.sequence === sequence) || null;
+}
+
+function rowHasMedia(row: UserRow | null): boolean {
+  if (!row) return false;
+  return Boolean(row.attachments?.length || splitAttachmentMarkers(row.text || '').files.length);
 }
 
 export function createCheckpointWorktreeActions({ set, get }: StoreContext): StoreSlice<
@@ -81,6 +98,16 @@ export function createCheckpointWorktreeActions({ set, get }: StoreContext): Sto
       const pending = get().ui.checkpointDialog;
       const ownsDialog = () => current() && get().ui.checkpointDialog === pending;
       try {
+        // 仅当目标消息确实包含图片/文件时才先于回退预取附件；纯文本保持同步发起请求无额外微任务。
+        const targetRow = mode !== 'code' ? findCheckpointRow(get().thread.rows, sequence) : null;
+        const prefetched: FetchedMessageDraft | null = rowHasMedia(targetRow) && targetRow
+          ? await fetchMessageDraft(
+            sessionId,
+            { text: targetRow.text, attachments: targetRow.attachments },
+            { allowPartial: true, idPrefix: 'rewind' }
+          )
+          : null;
+        if (!ownsDialog()) return;
         const result = await api.restoreCheckpoint(sessionId, {
           sequence,
           mode,
@@ -102,7 +129,9 @@ export function createCheckpointWorktreeActions({ set, get }: StoreContext): Sto
           return;
         }
         set((draft) => { draft.ui.checkpointDialog = null; });
-        const noticeText = restoreNoticeText(mode, force);
+        const restoredFiles = prefetched?.files || [];
+        const failedNames = prefetched?.failedNames || [];
+        const noticeText = restoreNoticeText(mode, force, restoredFiles.length, failedNames);
         const undoToken = result.undoToken || undefined;
         get().showNotice(noticeText, undoToken ? {
           label: '撤销本次回退',
@@ -110,16 +139,21 @@ export function createCheckpointWorktreeActions({ set, get }: StoreContext): Sto
           onAction: () => void get().undoRestoreCheckpoint(undoToken),
         } : undefined);
         if (!await get().activate(sessionId)) return;
-        // 回退后把这条消息放回输入框，用户改一改就能重发（只撤代码时不动草稿）
-        if (mode !== 'code' && result.input) {
+        // 回退后把原消息（含斜杠指令胶囊、图片与文件附件）放回输入框，用户改一改就能重发（只撤代码时不动草稿）
+        if (mode !== 'code') {
+          const restoredText = prefetched ? prefetched.text : splitAttachmentMarkers(result.input || '').body;
           const composer = get().composerApi;
-          if (composer) {
-            if (composer.getText().trim()) {
-              composer.appendText(`\n\n${result.input}`);
+          if (composer && (restoredText || restoredFiles.length)) {
+            if (composer.hydrateMessageDraft) {
+              composer.hydrateMessageDraft({ text: restoredText, attachments: restoredFiles, merge: true });
             } else {
-              composer.setText(result.input);
+              if (restoredText) {
+                if (composer.getText().trim()) composer.appendText(`\n\n${restoredText}`);
+                else composer.setText(restoredText);
+              }
+              if (restoredFiles.length) composer.insertAttachments?.(restoredFiles);
+              composer.focus();
             }
-            composer.focus();
           }
         }
       } catch (error) {
@@ -152,19 +186,36 @@ export function createCheckpointWorktreeActions({ set, get }: StoreContext): Sto
       const pending = get().ui.checkpointDialog;
       const ownsDialog = () => current() && get().ui.checkpointDialog === pending;
       try {
+        const targetRow = findCheckpointRow(get().thread.rows, sequence);
+        const prefetched: FetchedMessageDraft | null = rowHasMedia(targetRow) && targetRow
+          ? await fetchMessageDraft(
+            sessionId,
+            { text: targetRow.text, attachments: targetRow.attachments },
+            { allowPartial: true, idPrefix: 'rewind' }
+          )
+          : null;
+        if (!ownsDialog()) return;
         const session = requireData(await api.forkCheckpoint(sessionId, { sequence, revision }));
         await get().loadSessions();
         if (!ownsDialog()) return;
         set((draft) => { draft.ui.checkpointDialog = null; });
         if (!await get().activate(session.sessionId)) return;
-        if (session.input) {
-          get().composerApi?.setText?.(session.input);
-          get().composerApi?.focus?.();
+        const restoredText = prefetched ? prefetched.text : splitAttachmentMarkers(session.input || '').body;
+        const restoredFiles = prefetched?.files || [];
+        const composer = get().composerApi;
+        if (composer && (restoredText || restoredFiles.length)) {
+          if (composer.hydrateMessageDraft) {
+            composer.hydrateMessageDraft({ text: restoredText, attachments: restoredFiles, merge: false });
+          } else {
+            if (restoredText) composer.setText?.(restoredText);
+            if (restoredFiles.length) composer.insertAttachments?.(restoredFiles);
+            composer.focus?.();
+          }
         }
         get().showNotice(
           session.worktreeBranch
-            ? `已创建独立分支 ${session.worktreeBranch}，原聊天与原目录均不受影响`
-            : '已创建对话分支，原聊天保留',
+            ? `已创建独立分支 ${session.worktreeBranch}，原聊天与原目录均不受影响${restoredFiles.length ? `（已回填 ${restoredFiles.length} 个附件）` : ''}`
+            : `已创建对话分支，原聊天保留${restoredFiles.length ? `（已回填 ${restoredFiles.length} 个附件）` : ''}`,
           {
             label: '并排对照原对话',
             onAction: () => get().setUi({ splitCompareSessionId: sessionId, ideMode: false }),

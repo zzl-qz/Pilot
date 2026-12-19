@@ -70,6 +70,12 @@ export interface MirrorState {
   index: number;
   key: string;
 }
+export interface ComposerDraftRollback {
+  html?: string;
+  text: string;
+  attachments?: DraftAttachment[];
+}
+export interface HydrateMessageDraftOptions { text: string; attachments?: DraftAttachment[]; merge?: boolean; preserveAttachments?: boolean; executionMode?: ExecutionMode }
 export interface ComposerBridge {
   setText(text: string): void;
   replaceText?(text: string): void;
@@ -84,6 +90,9 @@ export interface ComposerBridge {
   >['insertAttachments'];
   appendText(text: string): void;
   focus(): void;
+  clearIfMatching?(expectedText?: string): boolean;
+  restoreDraftSnapshot?(snapshot: ComposerDraftRollback): void;
+  hydrateMessageDraft?(options: HydrateMessageDraftOptions): void;
   prepareReload?(): {
     ok: boolean;
     reason?: string;
@@ -120,6 +129,7 @@ export interface WorkspaceConflictDialog {
   text: string;
   attachments?: DraftAttachment[];
   imagePositions?: number[];
+  rollback?: ComposerDraftRollback;
 }
 export type ThreadDensity = 'normal' | 'thinking' | 'verbose';
 export type NextStepSuggestionMode = 'auto' | 'on' | 'off';
@@ -425,13 +435,14 @@ export interface StoreActions {
     options?: {
       conflictPolicy?: ConflictPolicy;
       mode?: ExecutionMode;
+      rollback?: ComposerDraftRollback;
     },
   ): Promise<boolean>;
   steer(text: string, attachments?: DraftAttachment[]): Promise<boolean>;
   pauseRun(): Promise<void>;
   cancelRun(): Promise<void>;
   continueRun(): Promise<boolean>;
-  resendMessage(sequence: number, text: string, attachments?: DraftAttachment[]): Promise<boolean>;
+  resendMessage(sequence: number, text: string, attachments?: DraftAttachment[], imagePositions?: number[]): Promise<boolean>;
   resolveApproval(
     id: string,
     approved: boolean,

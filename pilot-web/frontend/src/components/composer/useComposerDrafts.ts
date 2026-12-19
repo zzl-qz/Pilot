@@ -6,12 +6,16 @@ import { saveWorkbenchView } from '../../lib/workbench-sync.js';
 import { createComposerInput } from '../../lib/composer-input.js';
 import {
   DRAFT_STORAGE as localStore,
+  dropDraft,
   dropDraftSnapshot,
   readDraft,
   readDraftSnapshot,
   writeDraft,
   writeDraftSnapshot
 } from '../../lib/drafts.js';
+import type { ComposerDraftRollback, HydrateMessageDraftOptions } from '../../types/store.js';
+import { resolveMessageSlashCommand } from '../../lib/message-slash-command.js';
+import { draftMatchesSubmission } from '../../lib/submission-ux.js';
 import type { ComposerInputHandle } from './useComposerAttachments.js';
 
 const MAX_SESSION_DRAFTS = 20;
@@ -120,6 +124,18 @@ export function useComposerDrafts({
     }, DRAFT_SAVE_DELAY_MS);
   }
 
+  /** 同时取消正文与附件快照防抖定时器，防止发送清空后旧快照延迟回写 localStorage。 */
+  function cancelDraftTimers() {
+    if (draftTimer.current) {
+      window.clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    if (snapshotTimer.current) {
+      window.clearTimeout(snapshotTimer.current);
+      snapshotTimer.current = null;
+    }
+  }
+
   /** 附件副本体积可能不小，输入时合并写入，避免每个按键都序列化图片。 */
   function scheduleSnapshot() {
     if (snapshotTimer.current) window.clearTimeout(snapshotTimer.current);
@@ -211,7 +227,103 @@ export function useComposerDrafts({
         insertMention: (path) => input.insertMention(path),
         openContext: () => openContextRef.current?.(),
         submit: () => submitRef.current?.(),
-        focus: () => input.focus()
+        focus: () => input.focus(),
+        clearIfMatching: (expectedText?: string) => {
+          if (!draftMatchesSubmission(input.getText(), input.attachmentIds().length, expectedText)) {
+            return false;
+          }
+          const currentSession = useStore.getState().sessionId;
+          draftFilesRef.current.clear();
+          hadAttachmentsRef.current = false;
+          input.setText('');
+          cancelDraftTimers();
+          sessionDraftsRef.current.delete(currentSession);
+          dropDraft(localStore, currentSession);
+          dropDraftSnapshot(localStore, currentSession);
+          if (!currentSession) {
+            sessionDraftsRef.current.delete(null);
+            dropDraft(localStore, null);
+            dropDraftSnapshot(localStore, null);
+          }
+          onDraftChangeRef.current();
+          return true;
+        },
+        restoreDraftSnapshot: (snapshot: ComposerDraftRollback) => {
+          if (!snapshot) return;
+          // 如果用户已经开始输入下一条消息或挂了新附件，不覆盖新内容。
+          if (input.getText().trim() || input.attachmentIds().length) return;
+          const files = snapshot.attachments ? [...snapshot.attachments] : [];
+          if (snapshot.html) {
+            input.root.innerHTML = snapshot.html;
+            if (files.length) {
+              draftFilesRef.current = new Map(files.map((item) => [item.id, item]));
+              hadAttachmentsRef.current = true;
+              input.restoreAttachments(files);
+            } else {
+              draftFilesRef.current.clear();
+              hadAttachmentsRef.current = false;
+              input.notifyChange();
+            }
+          } else if (files.length) {
+            draftFilesRef.current = new Map(files.map((item) => [item.id, item]));
+            hadAttachmentsRef.current = true;
+            input.restoreDraft(snapshot.text, files, []);
+          } else {
+            draftFilesRef.current.clear();
+            hadAttachmentsRef.current = false;
+            input.setText(snapshot.text);
+          }
+          onDraftChangeRef.current();
+        },
+        hydrateMessageDraft: ({ text, attachments, merge = false, preserveAttachments = false, executionMode }: HydrateMessageDraftOptions) => {
+          const state = useStore.getState();
+          const currentSession = state.sessionId;
+          const incomingFiles = attachments ? [...attachments] : [];
+          const existingText = input.getText();
+          const hasExistingText = Boolean(existingText.trim());
+          let finalText = text;
+          if (merge && hasExistingText) {
+            finalText = text.trim() ? `${existingText.replace(/\s+$/, '')}\n\n${text}` : existingText;
+          }
+          const lead = resolveMessageSlashCommand(finalText, state.quickCommands);
+          const slashChip = lead && (lead.kind === 'mode' || lead.kind === 'skill')
+            ? { command: lead.command, label: lead.label, summary: lead.summary, kind: lead.kind }
+            : null;
+          const keepExistingFiles = merge || preserveAttachments;
+          if (keepExistingFiles) {
+            if (finalText !== existingText) {
+              input.setRichText(finalText, slashChip, false);
+            }
+            if (incomingFiles.length) {
+              const existingFiles = currentDraftFilesRef.current(input);
+              const unique = incomingFiles.filter((item) => !existingFiles.some((cur) =>
+                cur.name === item.name && cur.size === item.size && cur.dataBase64 === item.dataBase64
+              ));
+              for (const item of unique) {
+                draftFilesRef.current.set(item.id, item);
+              }
+              if (unique.length) {
+                hadAttachmentsRef.current = true;
+                input.insertAttachments(unique);
+              }
+            }
+          } else {
+            draftFilesRef.current = new Map(incomingFiles.map((item) => [item.id, item]));
+            hadAttachmentsRef.current = incomingFiles.length > 0;
+            input.setRichText(finalText, slashChip, true);
+            if (incomingFiles.length) {
+              input.restoreAttachments(incomingFiles);
+            }
+          }
+          if (executionMode === 'plan' || executionMode === 'act') {
+            state.setUi({ executionMode });
+          }
+          cancelDraftTimers();
+          writeDraft(localStore, currentSession, input.getText());
+          persistSnapshot(currentSession);
+          onDraftChangeRef.current();
+          input.focusEnd();
+        }
       }
     });
     return () => {
@@ -296,21 +408,35 @@ export function useComposerDrafts({
 
   function clearSessionDraft(ownerSession: string | null) {
     sessionDraftsRef.current.delete(ownerSession);
+    dropDraft(localStore, ownerSession);
+    dropDraftSnapshot(localStore, ownerSession);
   }
 
   function clearPersistedDraft(ownerSession: string | null, currentSession: string | null) {
-    if (draftTimer.current) {
-      window.clearTimeout(draftTimer.current);
-      draftTimer.current = null;
-    }
-    hadAttachmentsRef.current = false;
-    draftFilesRef.current.clear();
+    cancelDraftTimers();
     sessionDraftsRef.current.delete(ownerSession);
+    if (ownerSession !== currentSession) {
+      dropDraft(localStore, ownerSession);
+      dropDraftSnapshot(localStore, ownerSession);
+    }
+    const input = inputRef.current;
+    const hasCurrentAttachments = Boolean(input?.attachmentIds().length);
+    if (!hasCurrentAttachments) {
+      hadAttachmentsRef.current = false;
+      draftFilesRef.current.clear();
+      dropDraftSnapshot(localStore, currentSession);
+    } else {
+      hadAttachmentsRef.current = true;
+      persistSnapshot(currentSession);
+    }
     // 回包时编辑框可能已有下一条消息，保留新输入。
-    writeDraft(localStore, currentSession, inputRef.current?.getText() || '');
-    dropDraftSnapshot(localStore, currentSession);
-    if (!ownerSession) dropDraftSnapshot(localStore, null);
+    writeDraft(localStore, currentSession, input?.getText() || '');
+    if (!ownerSession) {
+      sessionDraftsRef.current.delete(null);
+      dropDraft(localStore, null);
+      dropDraftSnapshot(localStore, null);
+    }
   }
 
-  return { clearSessionDraft, clearPersistedDraft };
+  return { clearSessionDraft, clearPersistedDraft, cancelDraftTimers };
 }

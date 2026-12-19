@@ -292,19 +292,21 @@ async function run(page, name) {
   await input.evaluate(el=>el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',isComposing:true,bubbles:true,cancelable:true})));
   assert.equal(await page.evaluate(()=>sent.length),before,'输入法不发送');
   await input.press('Shift+Enter'); await input.press('a'); assert.equal(await page.evaluate(()=>sent.length),before);
-  // 已接受但响应丢失：原草稿与凭据跨刷新保留，重复点击只提醒，核对只查询。
+  // 已接受但响应丢失：输入框乐观清空不再滞留重复消息；凭据跨刷新保留，期间阻止重复发送，核对只查询且不误删新写的无关草稿。
   await input.fill('断线后只执行一次');
   await page.evaluate(() => {
     api.sendMessage = async (id, body, requestId) => { sent.push({id,body,requestId}); throw TypeError('响应丢失'); };
     api.submissionResult = async () => ({state:'unknown'});
   });
   await page.locator('#send').click();
-  await page.waitForFunction(() => !document.querySelector('#send').disabled && document.querySelector('.submission-notice'));
+  await page.waitForFunction(() => Boolean(document.querySelector('.submission-notice')));
+  assert.equal((await input.innerText()).trim(), '', '未知结果不把已提交消息重复倒回输入框');
   const accepted = await page.evaluate(() => sent.length);
+  await input.fill('等待期间新写的草稿');
   await page.locator('#send').click();
   await page.waitForFunction(() => !document.querySelector('#send').disabled);
   assert.equal(await page.evaluate(() => sent.length), accepted, '未知结果不得重复提交');
-  assert.match(await input.innerText(), /断线后只执行一次/);
+  assert.match(await input.innerText(), /等待期间新写的草稿/, '被阻止时保留用户新草稿');
   await page.reload();
   await page.getByRole('button', {name:'查询提交结果', exact:true}).waitFor();
   assert.equal(await page.evaluate(() => sent.length), 0, '重开窗口不能自动重发');
@@ -312,7 +314,7 @@ async function run(page, name) {
   await page.getByRole('button', {name:'查询提交结果', exact:true}).click();
   await page.waitForFunction(() => !document.querySelector('.submission-notice'));
   assert.equal(await page.evaluate(() => sent.length), 0, '核对结果不能执行消息');
-  assert.match(await input.innerText(), /断线后只执行一次/, '核对不能擦掉用户草稿');
+  assert.match(await input.innerText(), /等待期间新写的草稿/, '核对不能擦掉用户新写的无关草稿');
   // + 工具菜单（含附件、快捷指令、推理力度、定时、通话）必须向上浮出，不能因为缺少定位样式把工具栏撑开
   const barHeightBefore = await page.locator('.composer-bar').evaluate(el => el.getBoundingClientRect().height);
   await page.locator('#composer-plus-chip').click();

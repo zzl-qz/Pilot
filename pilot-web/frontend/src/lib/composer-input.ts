@@ -377,6 +377,23 @@ export function createComposerInput(root: HTMLElement, { rail, onChange = () => 
       onChange();
     },
 
+    /** 按可选首部斜杠芯片（如 /goal、/skill）填充正文；clearAttachments 为 true 时同时清空附件托盘。 */
+    setRichText(text: unknown, slashChip?: SlashCommandChipOptions | null, clearAttachments = true) {
+      const value = String(text || '');
+      if (slashChip && value.startsWith(slashChip.command)) {
+        const rest = value.slice(slashChip.command.length).replace(/^[ \t]+/, '');
+        const nodes: Node[] = [slashCommandChip(slashChip), document.createTextNode(rest ? ` ${rest}` : ' ')];
+        root.replaceChildren(...nodes);
+      } else {
+        root.replaceChildren(...(value ? [document.createTextNode(value)] : []));
+      }
+      if (clearAttachments) {
+        tray.querySelectorAll('[data-chip="attachment"]').forEach((chip) => chip.remove());
+      }
+      refresh();
+      onChange();
+    },
+
     /**
      * 恢复草稿：正文回到输入框，附件按保存顺序回到 rail。
      * `imagePositions` 只为兼容旧草稿保留，附件不再嵌在正文里。

@@ -191,7 +191,10 @@ function QueueList({
     onChangeConstraints: setDraftConstraints,
     onChangeAcceptance: setDraftAcceptance,
     onSave: () => void commitEdit(),
-    onCancel: cancelEdit
+    onCancel: cancelEdit,
+    onTakeBackToComposer: !editOrphan && resolvedEditIndex >= 0
+      ? () => void useStore.getState().takeBackQueueItem(resolvedEditIndex)
+      : undefined
   };
 
   return (
@@ -331,7 +334,8 @@ function QueueEditForm({
   onChangeAcceptance,
   onSave,
   onCancel,
-  onMoveToComposer
+  onMoveToComposer,
+  onTakeBackToComposer
 }: {
   orphan: boolean;
   busy: boolean;
@@ -345,6 +349,7 @@ function QueueEditForm({
   onSave: () => void;
   onCancel: () => void;
   onMoveToComposer?: () => void;
+  onTakeBackToComposer?: () => void;
 }) {
   const canSave = !busy && !orphan && Boolean(draftText.trim() || allowEmptyText);
   return (
@@ -400,6 +405,15 @@ function QueueEditForm({
         </label>
       </div>
       <div className="queue-edit-actions">
+        {!orphan && onTakeBackToComposer && (
+          <ActionButton
+            size="xs"
+            variant="subtle"
+            label={allowEmptyText ? '放回输入框改附件' : '放回输入框'}
+            disabled={busy}
+            onClick={onTakeBackToComposer}
+          />
+        )}
         {orphan && onMoveToComposer && (
           <ActionButton
             size="xs"
@@ -544,24 +558,24 @@ function QueueRow({
           />
         )}
         <IconActionButton
-          className="queue-edit"
-          label="改这条"
-          title="原地编辑排队消息"
-          icon={<Icon name="edit" />}
-          variant="ghost"
-          size="xs"
-          disabled={busy || takingBack || editingAny}
-          onClick={onBeginEdit}
-        />
-        <IconActionButton
           className="queue-takeback"
-          label="收回"
-          title="放回输入框编辑"
-          icon={<Icon name="takeback" />}
+          label="编辑"
+          title="放回输入框编辑（含图片与附件）"
+          icon={<Icon name="edit" />}
           variant="ghost"
           size="xs"
           disabled={busy || takingBack}
           onClick={() => void useStore.getState().takeBackQueueItem(index)}
+        />
+        <IconActionButton
+          className="queue-edit"
+          label="原地改"
+          title="不改变排队顺序，原地修改文字、约束与验收"
+          icon={<Icon name="settings" />}
+          variant="ghost"
+          size="xs"
+          disabled={busy || takingBack || editingAny}
+          onClick={onBeginEdit}
         />
         <IconActionButton
           className="queue-delete"

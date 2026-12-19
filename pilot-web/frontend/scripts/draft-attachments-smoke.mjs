@@ -144,8 +144,11 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   await input.fill('第一条消息');
   await page.locator('#send').click();
   await page.waitForFunction(() => !!window.finishCreate);
-  // 等附件落盘时，先前较短的文本保存周期也已结束。
-  await page.waitForFunction(() => !!localStorage.getItem('pilot.draft.files.created'));
+  // 0ms 乐观清空应立即移走附件并取消防抖定时器，等超过 450ms 也不得回写到 __new__ 或新会话草稿槽。
+  await page.waitForFunction(() => document.querySelectorAll('[data-chip="attachment"]').length === 0);
+  await page.waitForTimeout(450);
+  assert.equal(await page.evaluate(() => localStorage.getItem('pilot.draft.files.created')), null, '已发送附件快照不应延迟回写到新会话');
+  assert.equal(await page.evaluate(() => localStorage.getItem('pilot.draft.__new__')), null, '已发送正文不应延迟回写到 __new__');
   await page.evaluate(() => window.finishCreate());
   await page.waitForFunction(() => document.querySelectorAll('[data-chip="attachment"]').length === 0);
   assert.equal(await page.evaluate(() => localStorage.getItem('pilot.draft.__new__')), null, '已发送正文不应在另一个新任务中复活');
