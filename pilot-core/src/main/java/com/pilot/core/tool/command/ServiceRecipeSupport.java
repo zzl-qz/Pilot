@@ -21,12 +21,9 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.pilot.core.util.FileTrees;
-import com.pilot.kit.wire.Jsons;
-
 /**
  * 服务探测与运行期配方协作器：负责 Node 脚本匹配、入口/配置端口与环境变量推断、
- * 动态分配端口后的 CLI 参数改写，以及成功启动配方写入 {@code .pilot/runtime-services.json}。
+ * 动态分配端口后的 CLI 参数改写，以及成功启动配方写入 Pilot 本机数据目录。
  */
 final class ServiceRecipeSupport {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceRecipeSupport.class);
@@ -255,25 +252,15 @@ final class ServiceRecipeSupport {
         return valid == null ? ServiceReadinessProbe.DEFAULT_PORT_ENV : valid;
     }
 
-    /** 将成功就绪的服务启动配方最佳努力写入工作区 {@code .pilot/runtime-services.json}，只读或异常时静默降级。 */
+    /** 自动学习的配方不写入项目，保留只读工作区不持久化的约束。 */
     static void persistVerifiedRecipe(ServiceHarness.StartRequest request, ServiceHarness.ServiceInfo info,
         String rawReadyUrl, String rawReadyPattern) {
         if (!canPersistRecipe(request, info)) {
             return;
         }
         Path root = request.paths().root();
-        Path file = root.resolve(RUNTIME_SERVICES_REL);
-        try {
-            Map<String, Object> services = readExistingRecipes(file);
-            services.put(info.name(), buildRecipeEntry(root, request, info, rawReadyUrl, rawReadyPattern));
-            Map<String, Object> payload = new LinkedHashMap<>();
-            payload.put("services", services);
-            String json = Jsons.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(payload) + "\n";
-            Files.createDirectories(file.getParent());
-            FileTrees.writeAtomic(file, json);
-        } catch (IOException | RuntimeException e) {
-            LOG.debug("持久化已验证服务配方失败 ({}): {}", file, e.getMessage());
-        }
+        RuntimeServiceRecipeStore.persist(root, info.name(),
+            buildRecipeEntry(root, request, info, rawReadyUrl, rawReadyPattern));
     }
 
     private static boolean canPersistRecipe(ServiceHarness.StartRequest request, ServiceHarness.ServiceInfo info) {
@@ -285,24 +272,6 @@ final class ServiceRecipeSupport {
         }
         Path root = request.paths().root();
         return root != null && Files.isDirectory(root);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> readExistingRecipes(Path file) throws IOException {
-        Map<String, Object> services = new LinkedHashMap<>();
-        if (!Files.isRegularFile(file) || Files.size(file) > MAX_INSPECT_BYTES) {
-            return services;
-        }
-        Map<String, Object> existing =
-            Jsons.mapper().readValue(Files.readString(file, StandardCharsets.UTF_8), Map.class);
-        if (existing != null && existing.get("services") instanceof Map<?, ?> existingMap) {
-            existingMap.forEach((k, v) -> {
-                if (k != null && v instanceof Map<?, ?>) {
-                    services.put(String.valueOf(k), v);
-                }
-            });
-        }
-        return services;
     }
 
     private static Map<String, Object> buildRecipeEntry(Path root, ServiceHarness.StartRequest request,

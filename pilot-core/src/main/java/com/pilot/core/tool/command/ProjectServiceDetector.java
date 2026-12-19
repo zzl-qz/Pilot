@@ -389,10 +389,11 @@ public final class ProjectServiceDetector {
     @SuppressWarnings("unchecked")
     private static List<DetectedService> readConfiguredServices(Path realRoot) {
         Map<String, DetectedService> merged = new LinkedHashMap<>();
-        // runtime-services.json 最低优先级，settings.json 次之，settings.local.json 最高优先级覆盖同名服务
-        for (String rel : List.of(ServiceRecipeSupport.RUNTIME_SERVICES_REL, ".pilot/settings.json",
-            ".pilot/settings.local.json")) {
-            String raw = readBoundedFile(realRoot, realRoot.resolve(rel));
+        // 旧项目记录只读兼容；本机新记录覆盖旧记录，显式项目配置仍然优先。
+        for (String rel : List.of(ServiceRecipeSupport.RUNTIME_SERVICES_REL, RuntimeServiceRecipeStore.SOURCE,
+            ".pilot/settings.json", ".pilot/settings.local.json")) {
+            String raw = RuntimeServiceRecipeStore.SOURCE.equals(rel) ? RuntimeServiceRecipeStore.read(realRoot)
+                : readBoundedFile(realRoot, realRoot.resolve(rel));
             if (raw.isBlank()) {
                 continue;
             }

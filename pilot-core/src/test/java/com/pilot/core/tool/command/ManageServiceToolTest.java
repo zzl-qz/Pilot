@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -33,8 +34,21 @@ class ManageServiceToolTest {
     @TempDir
     Path data;
 
+    private String previousDataDir;
+
+    @AfterEach
+    void restoreDataDir() {
+        if (previousDataDir == null) {
+            System.clearProperty("pilot.data.dir");
+        } else {
+            System.setProperty("pilot.data.dir", previousDataDir);
+        }
+    }
+
     @BeforeEach
     void writeFixture() throws Exception {
+        previousDataDir = System.getProperty("pilot.data.dir");
+        System.setProperty("pilot.data.dir", data.toString());
         Files.writeString(workspace.resolve("ToolServiceFixture.java"), """
             import com.sun.net.httpserver.HttpServer;
             import java.io.OutputStream;
@@ -229,14 +243,16 @@ class ManageServiceToolTest {
                 tool.execute(Map.of("action", "start", "name", "demo-api", "command", "java ToolServiceFixture.java",
                     "autoPort", true, "readyUrl", "http://127.0.0.1:${PORT}/health", "readyTimeoutSeconds", 15));
             assertFalse(started.startsWith("ERROR:"), started);
-            assertTrue(Files.isRegularFile(workspace.resolve(".pilot/runtime-services.json")),
-                "成功启动的服务应持久化到 .pilot/runtime-services.json");
+            assertTrue(Files.isRegularFile(RuntimeServiceRecipeStore.file(workspace)),
+                "成功启动的服务应持久化到 Pilot 数据目录");
+            assertTrue(RuntimeServiceRecipeStore.file(workspace).startsWith(data.toAbsolutePath()));
+            assertFalse(Files.exists(workspace.resolve(".pilot")), "不能在用户项目中创建运行记录目录");
 
             String detected = tool.execute(Map.of("action", "detect"));
             assertTrue(detected.contains("demo-api"), detected);
             assertTrue(detected.contains("java ToolServiceFixture.java"), detected);
             assertTrue(detected.contains("http://127.0.0.1:${PORT}/health"), detected);
-            assertTrue(detected.contains(".pilot/runtime-services.json"), detected);
+            assertTrue(detected.contains(RuntimeServiceRecipeStore.SOURCE), detected);
         }
     }
 
