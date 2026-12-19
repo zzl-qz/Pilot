@@ -16,6 +16,7 @@ import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.tool.runtime.EditOscillationTracker;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.workspace.PathValidator;
@@ -25,8 +26,11 @@ import com.pilot.core.workspace.PathValidator;
  * 的跨文件原子批量修改/新建（任意文件或 hunk 失败整体回滚，零半改状态）。
  */
 public final class EditFileTool extends EditFileOperation implements WritesFiles {
+    private static final int SMALL_FILE_WRITE_HINT_MAX_LINES = 150;
+
     private final SnapshotSink snapshots;
     private final PostEditDiagnostics diagnostics;
+    private final EditOscillationTracker oscillationTracker;
 
     private record StagedFile(Path file, String rawPath, String displayPath, boolean create, String summaryLine,
         ExactEditBatch.Applied applied, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
@@ -45,9 +49,16 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     }
 
     public EditFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads, PostEditDiagnostics diagnostics) {
+        this(paths, snapshots, reads, diagnostics, EditOscillationTracker.forGuard(reads));
+    }
+
+    public EditFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads, PostEditDiagnostics diagnostics,
+        EditOscillationTracker oscillationTracker) {
         super(paths, reads);
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
+        this.oscillationTracker =
+            oscillationTracker == null ? EditOscillationTracker.forGuard(reads) : oscillationTracker;
     }
 
     @Override
@@ -64,16 +75,19 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         }
         Object diagBaseline;
         String baseResult;
+        String display;
+        boolean oscillating;
         FastSyntaxDiagnostics.FileDelta syntaxDelta;
         try {
-            EditableText.DecodedText decoded;
+            EditableText.DecodedText decoded = null;
             ExactEditBatch.Applied applied;
             try {
                 decoded = EditableText.readDecodedForReplacement(file, rawPath);
                 applied = ExactEditBatch.apply(decoded.text(), edits, rawPath);
             } catch (IllegalArgumentException e) {
                 reads.invalidateDeliveredView(file);
-                return formatMatchFailure(null, e.getMessage());
+                int lineCount = decoded == null ? -1 : countLines(decoded.text());
+                return formatMatchFailure(null, e.getMessage(), lineCount);
             }
             diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
@@ -85,13 +99,17 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             snapshots.afterWrite(file);
             reads.observedEdit(file, applied.changes());
             reads.noteWrite();
-            String display = paths.display(file);
-            baseResult = formatSingleEditSummary(display, applied);
+            oscillating = oscillationTracker.recordEdit(file, decoded.text(), applied.content());
+            display = paths.display(file);
+            String summary = formatSingleEditSummary(display, applied);
+            String preview = ExactEditBatch.formatPostEditPreview(applied.content(), applied.postEditRanges());
+            baseResult = preview.isEmpty() ? summary : summary + "\n" + preview;
             syntaxDelta = new FastSyntaxDiagnostics.FileDelta(file, display, decoded.text(), applied.content());
         } catch (IOException e) {
             return "ERROR: 写入失败: " + e.getMessage();
         }
-        return appendAllDiagnostics(baseResult, List.of(file), List.of(syntaxDelta), diagBaseline);
+        String withDiagnostics = appendAllDiagnostics(baseResult, List.of(file), List.of(syntaxDelta), diagBaseline);
+        return oscillating ? withDiagnostics + "\n" + EditOscillationTracker.formatWarning(display) : withDiagnostics;
     }
 
     @Override
@@ -151,20 +169,31 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         List<String> changedPaths = new ArrayList<>(items.size());
         List<String> summaries = new ArrayList<>(items.size());
         List<FastSyntaxDiagnostics.FileDelta> deltas = new ArrayList<>(items.size());
+        List<ExactEditBatch.PreviewTarget> previewTargets = new ArrayList<>(items.size());
+        List<String> oscillatingPaths = new ArrayList<>();
         for (StagedFile item : items) {
             snapshots.afterWrite(item.file());
             if (item.create()) {
                 reads.observed(item.file());
             } else {
                 reads.observedEdit(item.file(), item.applied().changes());
+                if (oscillationTracker.recordEdit(item.file(), item.syntaxDelta().beforeText(),
+                    item.applied().content())) {
+                    oscillatingPaths.add(item.displayPath());
+                }
+                previewTargets.add(new ExactEditBatch.PreviewTarget(item.displayPath(), item.applied().content(),
+                    item.applied().postEditRanges()));
             }
             changedPaths.add(item.displayPath());
             summaries.add("- " + item.summaryLine());
             deltas.add(item.syntaxDelta());
         }
         reads.noteWrite();
-        String baseResult = "已原子提交 " + items.size() + " 个文件：\n" + String.join("\n", summaries);
+        String preview = ExactEditBatch.formatMultiFilePostEditPreview(previewTargets);
+        String baseResult = "已原子提交 " + items.size() + " 个文件：\n" + String.join("\n", summaries)
+            + (preview.isEmpty() ? "" : "\n" + preview);
         String finalResult = appendAllDiagnostics(baseResult, targetFiles, deltas, diagBaseline);
+        finalResult = appendOscillationWarnings(finalResult, oscillatingPaths);
         return new ToolResult(finalResult, List.copyOf(changedPaths), List.of());
     }
 
@@ -215,8 +244,9 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         if (guardError != null) {
             return guardError;
         }
+        EditableText.RawDecoded rawDecoded = null;
         try {
-            EditableText.RawDecoded rawDecoded = EditableText.readRawAndDecodeForReplacement(file, spec.rawPath());
+            rawDecoded = EditableText.readRawAndDecodeForReplacement(file, spec.rawPath());
             ExactEditBatch.Applied applied =
                 ExactEditBatch.apply(rawDecoded.decoded().text(), spec.edits(), spec.rawPath());
             byte[] encoded = rawDecoded.decoded().encode(applied.content());
@@ -228,7 +258,8 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             return null;
         } catch (IllegalArgumentException e) {
             reads.invalidateDeliveredView(file);
-            return formatMatchFailure(spec.rawPath(), e.getMessage());
+            int lineCount = rawDecoded == null ? -1 : countLines(rawDecoded.decoded().text());
+            return formatMatchFailure(spec.rawPath(), e.getMessage(), lineCount);
         } catch (IOException e) {
             return "ERROR: 读取 " + spec.rawPath() + " 失败: " + e.getMessage();
         }
@@ -246,12 +277,55 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             + applied.newLines() + " 行" + rangeNote + note + "）";
     }
 
-    private static String formatMatchFailure(String filePrefix, String rawMessage) {
+    private static String appendOscillationWarnings(String result, List<String> oscillatingPaths) {
+        if (oscillatingPaths.isEmpty()) {
+            return result;
+        }
+        StringBuilder out = new StringBuilder(result);
+        for (String path : oscillatingPaths) {
+            out.append('\n').append(EditOscillationTracker.formatWarning(path));
+        }
+        return out.toString();
+    }
+
+    private static String formatMatchFailure(String filePrefix, String rawMessage, int fileLineCount) {
         String message = String.valueOf(rawMessage);
         String prefix = filePrefix == null || filePrefix.isBlank() ? "" : "[" + filePrefix + "] ";
-        String hint =
-            message.contains("匹配") || message.contains("未找到") ? "\n提示：同一处 old_string 连续匹配失败时，改用 write_file 写完整文件。" : "";
+        String hint = "";
+        if (message.contains("匹配") || message.contains("未找到")) {
+            if (fileLineCount > SMALL_FILE_WRITE_HINT_MAX_LINES) {
+                hint = "\n提示：该文件共 " + fileLineCount + " 行，请先用 read_file 查看目标附近精确原文后再重试 edit_file，切勿猜原文。";
+            } else if (fileLineCount >= 0) {
+                hint = "\n提示：同一处 old_string 连续匹配失败时，可先 read_file 核对精确原文，或对小文件改用 write_file 写完整文件。";
+            } else {
+                hint = "\n提示：请先用 read_file 核对精确原文后再重试 edit_file。";
+            }
+        }
         return "ERROR: " + prefix + message + hint;
+    }
+
+    private static int countLines(String text) {
+        if (text == null || text.isEmpty()) {
+            return 0;
+        }
+        int lines = 0;
+        int len = text.length();
+        for (int i = 0; i < len; i++) {
+            char c = text.charAt(i);
+            if (c == '\r') {
+                lines++;
+                if (i + 1 < len && text.charAt(i + 1) == '\n') {
+                    i++;
+                }
+            } else if (c == '\n') {
+                lines++;
+            }
+        }
+        char last = text.charAt(len - 1);
+        if (last != '\n' && last != '\r') {
+            lines++;
+        }
+        return lines;
     }
 
     private static String formatCommitFailure(Throwable failure) {

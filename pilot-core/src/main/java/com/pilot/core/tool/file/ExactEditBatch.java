@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import com.pilot.core.tool.runtime.ReadGuard.LineChange;
+import com.pilot.core.tool.runtime.ReadGuard.LineRange;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
@@ -38,21 +39,42 @@ final class ExactEditBatch {
     private static final int LINE_HINT_PROXIMITY = 5;
     private static final int MAX_PREVIEW_LINE_CHARS = 100;
     private static final int MAX_TRIGRAM_CHARS = 160;
+    private static final int POST_EDIT_CONTEXT_RADIUS = 2;
+    private static final int MAX_POST_EDIT_LINES_PER_FILE = 24;
+    private static final int MAX_POST_EDIT_LINES_TOTAL = 32;
+    private static final int MAX_POST_EDIT_LINE_CHARS = 160;
+    private static final int HINT_WINDOW_RADIUS = 7;
+    private static final int HINT_WINDOW_MAX_LINES = 15;
 
-    record Edit(String oldText, String newText, Integer startLine, Integer endLine, boolean replaceAll) {
+    record Edit(String oldText, String newText, Integer startLine, Integer endLine, boolean replaceAll,
+        boolean indexed) {
         Edit(String oldText, String newText) {
-            this(oldText, newText, null, null, false);
+            this(oldText, newText, null, null, false, false);
+        }
+
+        Edit(String oldText, String newText, Integer startLine, Integer endLine, boolean replaceAll) {
+            this(oldText, newText, startLine, endLine, replaceAll, false);
         }
     }
 
-    record Applied(String content, int count, int oldLines, int newLines, int tolerantMatches, List<String> lineRanges,
-        List<LineChange> changes) {
+    record Applied(String content, int count, int oldLines, int newLines, int tolerantMatches,
+        List<LineRange> postEditRanges, List<LineChange> changes) {
+        List<String> lineRanges() {
+            return postEditRanges.stream()
+                .map(r -> r.start() == r.end() ? "L" + r.start() : "L" + r.start() + "-L" + r.end()).toList();
+        }
+    }
+
+    record PreviewTarget(String displayPath, String content, List<LineRange> ranges) {
+    }
+
+    private record PreviewChunk(String text, int linesRendered, boolean truncated) {
     }
 
     private record Match(int start, int end, int startLine, int endLine, String replacement, boolean tolerant) {
     }
 
-    private record MatchContext(List<String> sourceLines, int editIndex, int matchLines, String modeLabel) {
+    private record MatchContext(List<String> sourceLines, int editIndex, int matchLines, String modeLabel, Edit edit) {
     }
 
     private record LineSpan(int start, int end, String text, boolean hasNewline) {
@@ -74,17 +96,23 @@ final class ExactEditBatch {
         Checks.isTrue(batch == null || !legacy,
             () -> new IllegalArgumentException("edits 与 old_string/new_string 不能同时提供"));
         if (batch == null) {
-            return List.of(parseSingleEdit(args, null));
+            return List.of(parseSingleEdit(args, null, null, null));
         }
         Checks.isTrue(batch instanceof List<?> && !((List<?>)batch).isEmpty() && ((List<?>)batch).size() <= 64,
             () -> new IllegalArgumentException("edits 必须包含 1 到 64 个替换项"));
         List<?> entries = (List<?>)batch;
+        Integer topStart = entries.size() == 1 ? parseOptionalLine(args.get("start_line"), "start_line") : null;
+        Integer topEnd = entries.size() == 1 ? parseOptionalLine(args.get("end_line"), "end_line") : null;
+        if (topStart != null && topEnd != null) {
+            Checks.isTrue(topEnd >= topStart,
+                () -> new IllegalArgumentException("end_line(" + topEnd + ") 不能小于 start_line(" + topStart + ")"));
+        }
         List<Edit> edits = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
             int index = i;
             Checks.isTrue(entries.get(i) instanceof Map<?, ?>,
                 () -> new IllegalArgumentException("edits[" + index + "] 需要非空 old_string 和字符串 new_string"));
-            edits.add(parseSingleEdit((Map<?, ?>)entries.get(i), "edits[" + index + "]"));
+            edits.add(parseSingleEdit((Map<?, ?>)entries.get(i), "edits[" + index + "]", topStart, topEnd));
         }
         return List.copyOf(edits);
     }
@@ -94,7 +122,7 @@ final class ExactEditBatch {
             || map.containsKey("new_text");
     }
 
-    private static Edit parseSingleEdit(Map<?, ?> item, String label) {
+    private static Edit parseSingleEdit(Map<?, ?> item, String label, Integer fallbackStart, Integer fallbackEnd) {
         Object old = item.containsKey("old_string") ? item.get("old_string") : item.get("old_text");
         Object replacement = item.containsKey("new_string") ? item.get("new_string") : item.get("new_text");
         if (label == null) {
@@ -113,12 +141,18 @@ final class ExactEditBatch {
         String prefix = label == null ? "" : label + " 的 ";
         Integer startLine = parseOptionalLine(item.get("start_line"), prefix + "start_line");
         Integer endLine = parseOptionalLine(item.get("end_line"), prefix + "end_line");
+        if (startLine == null && endLine == null) {
+            startLine = fallbackStart;
+            endLine = fallbackEnd;
+        }
         if (startLine != null && endLine != null) {
-            Checks.isTrue(endLine >= startLine, () -> new IllegalArgumentException(
-                prefix + "end_line(" + endLine + ") 不能小于 start_line(" + startLine + ")"));
+            Integer resolvedStart = startLine;
+            Integer resolvedEnd = endLine;
+            Checks.isTrue(resolvedEnd >= resolvedStart, () -> new IllegalArgumentException(
+                prefix + "end_line(" + resolvedEnd + ") 不能小于 start_line(" + resolvedStart + ")"));
         }
         boolean replaceAll = parseOptionalBoolean(item.get("replace_all"), prefix + "replace_all");
-        return new Edit(oldStr, newStr, startLine, endLine, replaceAll);
+        return new Edit(oldStr, newStr, startLine, endLine, replaceAll, label != null);
     }
 
     private static Integer parseOptionalLine(Object raw, String field) {
@@ -190,13 +224,7 @@ final class ExactEditBatch {
             }
             if (located.isEmpty()) {
                 List<String> sourceLines = spanTexts(spans != null ? spans : splitLineSpans(normalized));
-                String excerpt = closestExcerpt(sourceLines, List.of(search.split("\n", -1)));
-                if (excerpt.isEmpty()) {
-                    throw new IllegalArgumentException(
-                        "edits[" + index + "] 未找到 old_string（文件内未找到高相似度片段，请确认目标文件或用 search_text / read_file 核对）。");
-                }
-                throw new IllegalArgumentException(
-                    "edits[" + index + "] 未找到 old_string。最接近的文件片段：\n" + excerpt + "\n请基于该片段提供更精确的旧内容。");
+                throw new IllegalArgumentException(formatNotFoundError(sourceLines, search, edit, index));
             }
             boolean anyEffectiveChange = false;
             int searchLineCount = (int)search.lines().count();
@@ -222,10 +250,24 @@ final class ExactEditBatch {
         return renderApplied(normalized, bom, eol, matches, oldLines, newLines, tolerantMatches);
     }
 
+    private static String formatNotFoundError(List<String> sourceLines, String search, Edit edit, int index) {
+        String hintExcerpt = formatLinesAroundHint(sourceLines, edit.startLine(), edit.endLine());
+        String excerpt = closestExcerpt(sourceLines, List.of(search.split("\n", -1)));
+        if (excerpt.isEmpty()) {
+            String base = "edits[" + index + "] 未找到 old_string（文件内未找到高相似度片段，请确认目标文件或用 search_text / read_file 核对）。";
+            return hintExcerpt.isEmpty() ? base : base + "\n" + hintExcerpt;
+        }
+        if (hintExcerpt.isEmpty()) {
+            return "edits[" + index + "] 未找到 old_string。最接近的文件片段：\n" + excerpt + "\n请基于该片段提供更精确的旧内容。";
+        }
+        return "edits[" + index + "] 未找到 old_string。\n" + hintExcerpt + "\n最接近的文件片段：\n" + excerpt
+            + "\n请基于该片段提供更精确的旧内容。";
+    }
+
     private static Applied renderApplied(String normalized, String bom, String eol, List<Match> matches, int oldLines,
         int newLines, int tolerantMatches) {
         StringBuilder updated = new StringBuilder(normalized.length());
-        List<String> lineRanges = new ArrayList<>(matches.size());
+        List<LineRange> postEditRanges = new ArrayList<>(matches.size());
         List<LineChange> changes = new ArrayList<>(matches.size());
         int cursor = 0;
         int lineNumber = 1;
@@ -246,13 +288,13 @@ final class ExactEditBatch {
             lineDelta += addedNewlines - removedNewlines;
             int endLine = repl.isEmpty() ? startLine
                 : startLine + Math.max(0, repl.endsWith("\n") ? addedNewlines - 1 : addedNewlines);
-            lineRanges.add(startLine == endLine ? "L" + startLine : "L" + startLine + "-L" + endLine);
+            postEditRanges.add(new LineRange(startLine, endLine));
             lineNumber += addedNewlines;
             cursor = match.end();
         }
         updated.append(normalized, cursor, normalized.length());
         String result = bom + updated.toString().replace("\n", eol);
-        return new Applied(result, matches.size(), oldLines, newLines, tolerantMatches, List.copyOf(lineRanges),
+        return new Applied(result, matches.size(), oldLines, newLines, tolerantMatches, List.copyOf(postEditRanges),
             List.copyOf(changes));
     }
 
@@ -315,8 +357,8 @@ final class ExactEditBatch {
             prevPos = pos;
             pos = normalized.indexOf(search, pos + Math.max(1, search.length()));
         }
-        List<String> sourceLines = List.of(normalized.split("\n", -1));
-        return resolveCandidates(candidates, edit, new MatchContext(sourceLines, editIndex, matchLines, ""));
+        List<String> sourceLines = splitNormalizedLines(normalized);
+        return resolveCandidates(candidates, edit, new MatchContext(sourceLines, editIndex, matchLines, "", edit));
     }
 
     private static int countNewlinesBetween(String text, int from, int to) {
@@ -409,7 +451,7 @@ final class ExactEditBatch {
             candidates.add(tolerantSpanMatch(spans, firstSpan, spanCount, endsWithNewline, aligned));
         }
         return resolveCandidates(candidates, edit,
-            new MatchContext(spanTexts(spans), editIndex, needleLines.length, "忽略空行差异后"));
+            new MatchContext(spanTexts(spans), editIndex, needleLines.length, "忽略空行差异后", edit));
     }
 
     private static boolean matchesNonBlankSeq(List<String> fileNonBlank, int start, List<String> needleNonBlank) {
@@ -435,7 +477,7 @@ final class ExactEditBatch {
             }
         }
         return resolveCandidates(candidates, edit,
-            new MatchContext(spanTexts(spans), editIndex, windowSize, "忽略行尾空白后"));
+            new MatchContext(spanTexts(spans), editIndex, windowSize, "忽略行尾空白后", edit));
     }
 
     /** 档位 3：整体缩进偏移（至少包含一行非空内容，相对缩进必须完全一致）。 */
@@ -462,7 +504,7 @@ final class ExactEditBatch {
             }
         }
         return resolveCandidates(candidates, edit,
-            new MatchContext(spanTexts(spans), editIndex, windowSize, "忽略整体缩进差异后"));
+            new MatchContext(spanTexts(spans), editIndex, windowSize, "忽略整体缩进差异后", edit));
     }
 
     /** 档位 4：逐行忽略首尾空白（对 Python/YAML 等缩进敏感文件禁用）。 */
@@ -485,7 +527,7 @@ final class ExactEditBatch {
             }
         }
         return resolveCandidates(candidates, edit,
-            new MatchContext(spanTexts(spans), editIndex, windowSize, "忽略首尾空白后"));
+            new MatchContext(spanTexts(spans), editIndex, windowSize, "忽略首尾空白后", edit));
     }
 
     /** 档位 5：Unicode 弯引号/破折号/不间断空格归一化 + 空白容错（与 Codex V4A 对齐）。 */
@@ -514,7 +556,7 @@ final class ExactEditBatch {
             }
         }
         return resolveCandidates(candidates, edit,
-            new MatchContext(spanTexts(spans), editIndex, windowSize, "归一化 Unicode 标点与空白后"));
+            new MatchContext(spanTexts(spans), editIndex, windowSize, "归一化 Unicode 标点与空白后", edit));
     }
 
     private static boolean matchesUnicodeNormalized(List<LineSpan> spans, int start, String[] normNeedle,
@@ -575,7 +617,7 @@ final class ExactEditBatch {
         if (edit.startLine() != null || edit.endLine() != null) {
             return disambiguateByLineHint(candidates, edit.startLine(), edit.endLine(), ctx);
         }
-        throw ambiguousMatchError(candidates, ctx, null);
+        throw ambiguousMatchError(candidates, ctx, null, false);
     }
 
     private static List<Match> selectForReplaceAll(List<Match> candidates, Edit edit, MatchContext ctx) {
@@ -588,7 +630,7 @@ final class ExactEditBatch {
         if (filtered.isEmpty()) {
             String rangeLabel = formatHintRange(edit.startLine(), edit.endLine());
             throw ambiguousMatchError(candidates, ctx,
-                "在指定行范围 " + rangeLabel + " 内未命中（文件其他位置共 " + candidates.size() + " 处命中）");
+                "在指定行范围 " + rangeLabel + " 内未命中（文件其他位置共 " + candidates.size() + " 处命中）", true);
         }
         return filtered;
     }
@@ -606,10 +648,10 @@ final class ExactEditBatch {
                 return near;
             }
             if (near.size() > 1) {
-                throw ambiguousMatchError(near, ctx, "在 start_line=" + startLine + " 附近仍匹配到多处");
+                throw ambiguousMatchError(near, ctx, "在 start_line=" + startLine + " 附近仍匹配到多处", false);
             }
             throw ambiguousMatchError(candidates, ctx,
-                "在 start_line=" + startLine + " 附近未命中（文件其他位置共 " + candidates.size() + " 处命中）");
+                "在 start_line=" + startLine + " 附近未命中（文件其他位置共 " + candidates.size() + " 处命中）", true);
         }
         int lo = startLine == null ? 1 : startLine;
         int hi = endLine == null ? Integer.MAX_VALUE : endLine;
@@ -627,10 +669,10 @@ final class ExactEditBatch {
         }
         String rangeLabel = formatHintRange(startLine, endLine);
         if (!overlaps.isEmpty()) {
-            throw ambiguousMatchError(overlaps, ctx, "在指定行范围 " + rangeLabel + " 内仍匹配到多处");
+            throw ambiguousMatchError(overlaps, ctx, "在指定行范围 " + rangeLabel + " 内仍匹配到多处", false);
         }
         throw ambiguousMatchError(candidates, ctx,
-            "在指定行范围 " + rangeLabel + " 内未命中（文件其他位置共 " + candidates.size() + " 处命中）");
+            "在指定行范围 " + rangeLabel + " 内未命中（文件其他位置共 " + candidates.size() + " 处命中）", true);
     }
 
     private static String formatHintRange(Integer startLine, Integer endLine) {
@@ -643,15 +685,175 @@ final class ExactEditBatch {
         return "L1-L" + endLine;
     }
 
-    private static IllegalArgumentException ambiguousMatchError(List<Match> hits, MatchContext ctx, String detail) {
+    private static IllegalArgumentException ambiguousMatchError(List<Match> hits, MatchContext ctx, String detail,
+        boolean showHintWindow) {
         List<Integer> oneBased = hits.stream().map(Match::startLine).toList();
         List<Integer> zeroBased = hits.stream().map(m -> m.startLine() - 1).toList();
         String modePart = ctx.modeLabel() == null || ctx.modeLabel().isEmpty() ? "" : "（" + ctx.modeLabel() + "）";
         String reason = detail != null ? detail : "匹配到多处";
         int firstLine = oneBased.getFirst();
-        return new IllegalArgumentException("edits[" + ctx.editIndex() + "] 的 old_string" + modePart + reason + "（第 "
-            + formatLineNumbers(oneBased) + " 行），无法唯一定位。请扩大上下文，或指定 start_line（例如 start_line: " + firstLine + "）：\n"
-            + formatAmbiguousMatches(ctx.sourceLines(), zeroBased, ctx.matchLines()));
+        String locationAdvice;
+        if (ctx.edit().indexed()) {
+            String itemPrefix = "edits[" + ctx.editIndex() + "]";
+            locationAdvice = "请扩大上下文，或在该项中指定 " + itemPrefix + ".start_line / " + itemPrefix + ".end_line（例如 "
+                + itemPrefix + ".start_line: " + firstLine + "）：";
+        } else {
+            locationAdvice = "请扩大上下文，或指定 start_line（例如 start_line: " + firstLine + "）：";
+        }
+        StringBuilder message = new StringBuilder();
+        message.append("edits[").append(ctx.editIndex()).append("] 的 old_string").append(modePart).append(reason)
+            .append("（第 ").append(formatLineNumbers(oneBased)).append(" 行），无法唯一定位。").append(locationAdvice);
+        if (showHintWindow) {
+            String actualWindow =
+                formatLinesAroundHint(ctx.sourceLines(), ctx.edit().startLine(), ctx.edit().endLine());
+            if (!actualWindow.isEmpty()) {
+                message.append('\n').append(actualWindow).append("\n文件其他位置的命中：");
+            }
+        }
+        message.append('\n').append(formatAmbiguousMatches(ctx.sourceLines(), zeroBased, ctx.matchLines()));
+        return new IllegalArgumentException(message.toString());
+    }
+
+    static String formatLinesAroundHint(List<String> sourceLines, Integer startLine, Integer endLine) {
+        if (sourceLines == null || sourceLines.isEmpty() || (startLine == null && endLine == null)) {
+            return "";
+        }
+        int total = sourceLines.size();
+        int requested = startLine != null ? startLine : endLine;
+        String label = startLine != null ? "start_line=" + startLine : "end_line=" + endLine;
+        int anchor = Math.max(1, Math.min(total, requested));
+        int maxLines = Math.min(total, HINT_WINDOW_MAX_LINES);
+        int from = Math.max(1, anchor - HINT_WINDOW_RADIUS);
+        int to = Math.min(total, from + maxLines - 1);
+        from = Math.max(1, to - maxLines + 1);
+        StringBuilder out = new StringBuilder();
+        out.append("当前文件第 ").append(from).append('-').append(to).append(" 行（").append(label);
+        if (requested > total) {
+            out.append(" 超出文件总行数 ").append(total).append("，以下为末尾实际内容）：");
+        } else {
+            out.append(" 附近实际内容）：");
+        }
+        for (int line = from; line <= to; line++) {
+            out.append(line == anchor && requested <= total ? "\n> " : "\n  ").append(line).append(": ")
+                .append(clipLine(sourceLines.get(line - 1), MAX_POST_EDIT_LINE_CHARS));
+        }
+        return out.toString();
+    }
+
+    static String formatPostEditPreview(String content, List<LineRange> editedRanges) {
+        PreviewChunk chunk = renderFilePreview(content, editedRanges, MAX_POST_EDIT_LINES_PER_FILE);
+        if (chunk.linesRendered() == 0) {
+            return "";
+        }
+        String suffix = chunk.truncated() ? "\n…（其余修改片段已省略，可用 read_file 查看）" : "";
+        return "修改后片段：\n" + chunk.text() + suffix;
+    }
+
+    static String formatMultiFilePostEditPreview(List<PreviewTarget> targets) {
+        if (targets == null || targets.isEmpty()) {
+            return "";
+        }
+        int remaining = MAX_POST_EDIT_LINES_TOTAL;
+        boolean omitted = false;
+        StringBuilder out = new StringBuilder();
+        for (PreviewTarget target : targets) {
+            if (target == null || target.content() == null || target.ranges() == null || target.ranges().isEmpty()) {
+                continue;
+            }
+            if (remaining <= 0) {
+                omitted = true;
+                continue;
+            }
+            int budget = Math.min(MAX_POST_EDIT_LINES_PER_FILE, remaining);
+            PreviewChunk chunk = renderFilePreview(target.content(), target.ranges(), budget);
+            if (chunk.linesRendered() == 0) {
+                continue;
+            }
+            if (!out.isEmpty()) {
+                out.append('\n');
+            }
+            out.append("修改后片段（").append(target.displayPath()).append("）：\n").append(chunk.text());
+            remaining -= chunk.linesRendered();
+            if (chunk.truncated()) {
+                omitted = true;
+            }
+        }
+        if (out.isEmpty()) {
+            return "";
+        }
+        if (omitted) {
+            out.append("\n…（其余修改片段已省略，可用 read_file 查看）");
+        }
+        return out.toString();
+    }
+
+    private static PreviewChunk renderFilePreview(String content, List<LineRange> editedRanges, int lineBudget) {
+        if (content == null || content.isEmpty() || editedRanges == null || editedRanges.isEmpty() || lineBudget <= 0) {
+            return new PreviewChunk("", 0, false);
+        }
+        List<String> lines = splitContentLines(content);
+        if (lines.isEmpty()) {
+            return new PreviewChunk("", 0, false);
+        }
+        List<LineRange> windows = expandAndMergePreviewWindows(editedRanges, lines.size());
+        StringBuilder out = new StringBuilder();
+        int rendered = 0;
+        boolean truncated = false;
+        for (int w = 0; w < windows.size(); w++) {
+            LineRange window = windows.get(w);
+            if (rendered >= lineBudget) {
+                truncated = true;
+                break;
+            }
+            if (w > 0) {
+                out.append("\n  ...");
+            }
+            for (int line = window.start(); line <= window.end(); line++) {
+                if (rendered >= lineBudget) {
+                    truncated = true;
+                    break;
+                }
+                if (!out.isEmpty()) {
+                    out.append('\n');
+                }
+                out.append(line).append(": ").append(clipLine(lines.get(line - 1), MAX_POST_EDIT_LINE_CHARS));
+                rendered++;
+            }
+        }
+        return new PreviewChunk(out.toString(), rendered, truncated);
+    }
+
+    private static List<LineRange> expandAndMergePreviewWindows(List<LineRange> editedRanges, int totalLines) {
+        List<LineRange> merged = List.of();
+        for (LineRange range : editedRanges) {
+            int clampedStart = Math.max(1, Math.min(totalLines, range.start()));
+            int clampedEnd = Math.max(clampedStart, Math.min(totalLines, range.end()));
+            int lo = Math.max(1, clampedStart - POST_EDIT_CONTEXT_RADIUS);
+            int hi = Math.min(totalLines, clampedEnd + POST_EDIT_CONTEXT_RADIUS);
+            merged = LineRange.merge(merged, new LineRange(lo, hi));
+        }
+        return merged;
+    }
+
+    private static List<String> splitContentLines(String content) {
+        String body = content.startsWith("\uFEFF") ? content.substring(1) : content;
+        return splitNormalizedLines(normalize(body));
+    }
+
+    private static List<String> splitNormalizedLines(String normalized) {
+        if (normalized == null || normalized.isEmpty()) {
+            return List.of();
+        }
+        String[] parts = normalized.split("\n", -1);
+        int len = normalized.endsWith("\n") ? parts.length - 1 : parts.length;
+        if (len <= 0) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>(len);
+        for (int i = 0; i < len; i++) {
+            result.add(parts[i]);
+        }
+        return result;
     }
 
     private static Match tolerantSpanMatch(List<LineSpan> spans, int matchStart, int windowSize,
@@ -898,13 +1100,17 @@ final class ExactEditBatch {
     }
 
     private static String clipPreviewLine(String line) {
+        return clipLine(line, MAX_PREVIEW_LINE_CHARS);
+    }
+
+    private static String clipLine(String line, int maxChars) {
         if (line == null) {
             return "";
         }
-        if (line.length() <= MAX_PREVIEW_LINE_CHARS) {
+        if (line.length() <= maxChars) {
             return line;
         }
-        return line.substring(0, MAX_PREVIEW_LINE_CHARS) + "…";
+        return line.substring(0, maxChars) + "…";
     }
 
     /** 多行滑动窗口打分：支持基于 3-gram Dice 的抗首词变化模糊锚点定位，低于阈值返回空串防止胡乱推荐。 */

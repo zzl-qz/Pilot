@@ -29,8 +29,10 @@ import com.pilot.core.tool.file.PatchParser.Hunk;
 import com.pilot.core.tool.file.PatchParser.Kind;
 import com.pilot.core.tool.file.PatchParser.Line;
 import com.pilot.core.tool.file.PatchParser.Operation;
+import com.pilot.core.tool.runtime.EditOscillationTracker;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.tool.runtime.ReadGuard.LineChange;
+import com.pilot.core.tool.runtime.ReadGuard.LineRange;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
@@ -68,6 +70,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private final SnapshotSink snapshots;
     private final ReadGuard reads;
     private final PostEditDiagnostics diagnostics;
+    private final EditOscillationTracker oscillationTracker;
 
     public ApplyPatchTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
         this(paths, snapshots, reads, PostEditDiagnostics.none());
@@ -75,11 +78,18 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     public ApplyPatchTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads,
         PostEditDiagnostics diagnostics) {
+        this(paths, snapshots, reads, diagnostics, EditOscillationTracker.forGuard(reads));
+    }
+
+    public ApplyPatchTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads, PostEditDiagnostics diagnostics,
+        EditOscillationTracker oscillationTracker) {
         super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
+        this.oscillationTracker =
+            oscillationTracker == null ? EditOscillationTracker.forGuard(reads) : oscillationTracker;
     }
 
     @Override
@@ -118,8 +128,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             } else if (step.kind() == Kind.UPDATE) {
                 writtenTargets.add(step.target() != null ? step.target() : step.file());
             }
-            if (step.syntaxDelta() != null) {
-                syntaxDeltas.add(step.syntaxDelta());
+            if (step.payload().syntaxDelta() != null) {
+                syntaxDeltas.add(step.payload().syntaxDelta());
             }
         }
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, writtenTargets);
@@ -143,10 +153,46 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。" + done + "；部分回滚失败（"
                 + String.join("；", rollbackErrors) + "）。请 read_file 核对当前状态后再继续。", List.copyOf(changed), List.of());
         }
-        String baseText = "已应用补丁（" + plan.size() + " 个文件）：\n" + String.join("\n", applied);
+        String text = finalizeCommitted(committed, applied, writtenTargets, syntaxDeltas, diagBaseline);
+        return new ToolResult(text, List.copyOf(changed), List.of());
+    }
+
+    private String finalizeCommitted(List<Planned> committed, List<String> applied, List<Path> writtenTargets,
+        List<FastSyntaxDiagnostics.FileDelta> syntaxDeltas, Object diagBaseline) {
+        List<ExactEditBatch.PreviewTarget> previewTargets = new ArrayList<>(committed.size());
+        List<String> oscillatingPaths = new ArrayList<>();
+        for (Planned step : committed) {
+            if (step.kind() == Kind.DELETE) {
+                oscillationTracker.clear(step.file());
+                continue;
+            }
+            if (step.kind() != Kind.UPDATE) {
+                continue;
+            }
+            FastSyntaxDiagnostics.FileDelta delta = step.payload().syntaxDelta();
+            if (delta == null) {
+                continue;
+            }
+            Path effectiveTarget = step.target() != null ? step.target() : step.file();
+            if (oscillationTracker.recordEdit(effectiveTarget, delta.beforeText(), delta.afterText())) {
+                oscillatingPaths.add(delta.displayPath());
+            }
+            previewTargets.add(new ExactEditBatch.PreviewTarget(delta.displayPath(), delta.afterText(),
+                step.payload().postEditRanges()));
+        }
+        String preview = ExactEditBatch.formatMultiFilePostEditPreview(previewTargets);
+        String baseText = "已应用补丁（" + committed.size() + " 个文件）：\n" + String.join("\n", applied)
+            + (preview.isEmpty() ? "" : "\n" + preview);
         String text =
             FastSyntaxDiagnostics.appendWithPostEdit(baseText, diagnostics, writtenTargets, syntaxDeltas, diagBaseline);
-        return new ToolResult(text, List.copyOf(changed), List.of());
+        if (oscillatingPaths.isEmpty()) {
+            return text;
+        }
+        StringBuilder out = new StringBuilder(text);
+        for (String path : oscillatingPaths) {
+            out.append('\n').append(EditOscillationTracker.formatWarning(path));
+        }
+        return out.toString();
     }
 
     @Override
@@ -167,8 +213,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         }
     }
 
-    private record Planned(Kind kind, Path file, Path target, byte[] originalBytes, byte[] encodedBytes, String summary,
-        List<String> changed, List<LineChange> changes, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
+    private record PatchPayload(byte[] originalBytes, byte[] encodedBytes, List<LineChange> changes,
+        List<LineRange> postEditRanges, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
+    }
+
+    private record Planned(Kind kind, Path file, Path target, String summary, List<String> changed,
+        PatchPayload payload) {
     }
 
     private List<Planned> plan(List<Operation> rawOperations) throws IOException {
@@ -189,14 +239,16 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
                     FastSyntaxDiagnostics.FileDelta delta =
                         new FastSyntaxDiagnostics.FileDelta(file, shown, null, content);
-                    plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
-                        "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown), List.of(), delta));
+                    PatchPayload payload =
+                        new PatchPayload(null, content.getBytes(StandardCharsets.UTF_8), List.of(), List.of(), delta);
+                    plan.add(new Planned(Kind.ADD, file, null, "新增 " + shown + "（" + op.addLines().size() + " 行）",
+                        List.of(shown), payload));
                 }
                 case DELETE -> {
                     requireExistingFile(file, shown);
                     requireObservedForDelete(file, shown);
-                    plan.add(new Planned(Kind.DELETE, file, null, Files.readAllBytes(file), null, "删除 " + shown,
-                        List.of(shown), List.of(), null));
+                    PatchPayload payload = new PatchPayload(Files.readAllBytes(file), null, List.of(), List.of(), null);
+                    plan.add(new Planned(Kind.DELETE, file, null, "删除 " + shown, List.of(shown), payload));
                 }
                 case UPDATE -> {
                     Planned update = planUpdate(op, file, shown);
@@ -301,8 +353,9 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             + updated.removed() + rangeNote + "）";
         FastSyntaxDiagnostics.FileDelta delta =
             new FastSyntaxDiagnostics.FileDelta(target, targetShown, decoded.text(), updated.text());
-        return new Planned(Kind.UPDATE, file, moved ? target : null, originalBytes, decoded.encode(updated.text()),
-            summary, changed, updated.changes(), delta);
+        PatchPayload payload = new PatchPayload(originalBytes, decoded.encode(updated.text()), updated.changes(),
+            updated.postEditRanges(), delta);
+        return new Planned(Kind.UPDATE, file, moved ? target : null, summary, changed, payload);
     }
 
     private static final java.util.regex.Pattern UNIFIED_HEADER =
@@ -314,7 +367,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         return "ERROR: " + message + sep + "补丁未应用，文件均未修改。";
     }
 
-    private record PatchedText(String text, int added, int removed, List<String> lineRanges, List<LineChange> changes) {
+    private record PatchedText(String text, int added, int removed, List<LineRange> postEditRanges,
+        List<LineChange> changes) {
+        List<String> lineRanges() {
+            return postEditRanges.stream()
+                .map(r -> r.start() == r.end() ? "L" + r.start() : "L" + r.start() + "-L" + r.end()).toList();
+        }
     }
 
     private record LocatedHunk(int position, String searchBaseIndent, String fileBaseIndent) {
@@ -352,7 +410,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         int cursor = 0;
         int added = 0;
         int removed = 0;
-        List<String> lineRanges = new ArrayList<>(hunks.size());
+        List<LineRange> postEditRanges = new ArrayList<>(hunks.size());
         List<LineChange> changes = new ArrayList<>(hunks.size());
         for (int i = 0; i < hunks.size(); i++) {
             Hunk hunk = hunks.get(i);
@@ -370,12 +428,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             changes.add(new LineChange(changedSpan[0], changedSpan[1], hunk.newLineCount() - oldCount));
             List<String> replacement = buildReplacement(lines, position, hunk, located);
             replaceLines(lines, position, oldCount, replacement);
-            lineRanges.add(formatLineRange(position, replacement.size()));
+            postEditRanges.add(toPostEditRange(position, replacement.size()));
             cursor = position + replacement.size();
             removed += oldCount;
             added += hunk.newLineCount();
         }
-        return finishPatchedText(lines, format, added, removed, lineRanges, changes);
+        return finishPatchedText(lines, format, added, removed, postEditRanges, changes);
     }
 
     private static HeaderScope resolveHunkScope(List<String> lines, Hunk hunk, int cursor, String shown, int number) {
@@ -437,7 +495,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         List<String> lines = new ArrayList<>(originalLines);
         int added = 0;
         int removed = 0;
-        List<String> lineRanges = new ArrayList<>(resolved.size());
+        List<LineRange> postEditRanges = new ArrayList<>(resolved.size());
         List<LineChange> changes = new ArrayList<>(resolved.size());
         for (ResolvedHunk item : resolved) {
             Hunk hunk = item.hunk();
@@ -447,11 +505,11 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             changes.add(new LineChange(changedSpan[0], changedSpan[1], hunk.newLineCount() - oldCount));
             List<String> replacement = buildReplacement(lines, position, hunk, item.located());
             replaceLines(lines, position, oldCount, replacement);
-            lineRanges.add(formatLineRange(position, replacement.size()));
+            postEditRanges.add(toPostEditRange(position, replacement.size()));
             removed += oldCount;
             added += hunk.newLineCount();
         }
-        return finishPatchedText(lines, format, added, removed, lineRanges, changes);
+        return finishPatchedText(lines, format, added, removed, postEditRanges, changes);
     }
 
     private static List<String> buildReplacement(List<String> lines, int position, Hunk hunk, LocatedHunk located) {
@@ -476,17 +534,17 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         lines.addAll(position, replacement);
     }
 
-    private static String formatLineRange(int position, int replacementSize) {
+    private static LineRange toPostEditRange(int position, int replacementSize) {
         int startLine = position + 1;
         int endLine = replacementSize == 0 ? startLine : position + replacementSize;
-        return startLine == endLine ? "L" + startLine : "L" + startLine + "-L" + endLine;
+        return new LineRange(startLine, endLine);
     }
 
     private static PatchedText finishPatchedText(List<String> lines, TextFormat format, int added, int removed,
-        List<String> lineRanges, List<LineChange> changes) {
+        List<LineRange> postEditRanges, List<LineChange> changes) {
         String text =
             format.bom() + String.join("\n", lines) + (format.trailingNewline() && !lines.isEmpty() ? "\n" : "");
-        return new PatchedText(text.replace("\n", format.eol()), added, removed, List.copyOf(lineRanges),
+        return new PatchedText(text.replace("\n", format.eol()), added, removed, List.copyOf(postEditRanges),
             List.copyOf(changes));
     }
 
@@ -891,6 +949,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private void write(Planned step) throws IOException {
+        PatchPayload payload = step.payload();
         switch (step.kind()) {
             case ADD -> {
                 Files.createDirectories(step.file().getParent());
@@ -900,7 +959,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 try (var out =
                     Files.newOutputStream(step.file(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                     created = true;
-                    out.write(step.encodedBytes());
+                    out.write(payload.encodedBytes());
                 } catch (IOException e) {
                     if (created) {
                         Files.deleteIfExists(step.file());
@@ -913,7 +972,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             }
             case DELETE -> {
                 snapshots.beforeWrite(step.file());
-                requireUnchanged(step.file(), step.originalBytes());
+                requireUnchanged(step.file(), payload.originalBytes());
                 Files.delete(step.file());
                 snapshots.afterWrite(step.file());
                 reads.noteWrite();
@@ -921,10 +980,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             case UPDATE -> {
                 if (step.target() == null) {
                     snapshots.beforeWrite(step.file());
-                    requireUnchanged(step.file(), step.originalBytes());
-                    FileTrees.writeAtomic(step.file(), step.encodedBytes());
+                    requireUnchanged(step.file(), payload.originalBytes());
+                    FileTrees.writeAtomic(step.file(), payload.encodedBytes());
                     snapshots.afterWrite(step.file());
-                    reads.observedEdit(step.file(), step.changes());
+                    reads.observedEdit(step.file(), payload.changes());
                     reads.noteWrite();
                 } else {
                     Files.createDirectories(step.target().getParent());
@@ -935,7 +994,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     try (var out =
                         Files.newOutputStream(step.target(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                         created = true;
-                        out.write(step.encodedBytes());
+                        out.write(payload.encodedBytes());
                     } catch (IOException e) {
                         if (created) {
                             Files.deleteIfExists(step.target());
@@ -943,10 +1002,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                         throw e;
                     }
                     try {
-                        requireUnchanged(step.file(), step.originalBytes());
+                        requireUnchanged(step.file(), payload.originalBytes());
                         Files.delete(step.file());
                     } catch (IOException | RuntimeException e) {
-                        requireUnchanged(step.target(), step.encodedBytes());
+                        requireUnchanged(step.target(), payload.encodedBytes());
                         Files.deleteIfExists(step.target());
                         throw e;
                     }
@@ -964,12 +1023,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         List<String> errors = new ArrayList<>();
         for (int i = committed.size() - 1; i >= 0; i--) {
             Planned step = committed.get(i);
+            PatchPayload payload = step.payload();
             try {
                 if (step.target() != null) {
                     requireUnchanged(step.file(), null);
-                    requireUnchanged(step.target(), step.encodedBytes());
+                    requireUnchanged(step.target(), payload.encodedBytes());
                 } else {
-                    requireUnchanged(step.file(), step.encodedBytes());
+                    requireUnchanged(step.file(), payload.encodedBytes());
                 }
                 switch (step.kind()) {
                     case ADD -> {
@@ -977,12 +1037,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                         snapshots.afterWrite(step.file());
                     }
                     case DELETE -> {
-                        FileTrees.writeAtomic(step.file(), step.originalBytes());
+                        FileTrees.writeAtomic(step.file(), payload.originalBytes());
                         snapshots.afterWrite(step.file());
                         reads.observed(step.file());
                     }
                     case UPDATE -> {
-                        FileTrees.writeAtomic(step.file(), step.originalBytes());
+                        FileTrees.writeAtomic(step.file(), payload.originalBytes());
                         snapshots.afterWrite(step.file());
                         reads.observed(step.file());
                         if (step.target() != null) {
