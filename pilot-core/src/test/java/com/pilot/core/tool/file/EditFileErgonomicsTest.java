@@ -237,6 +237,43 @@ class EditFileErgonomicsTest {
     }
 
     @Test
+    void emptyOldStringErrorRespectsFileSizeThreshold() throws IOException {
+        StringBuilder small = new StringBuilder();
+        for (int i = 1; i <= 150; i++) {
+            small.append("const s").append(i).append(" = ").append(i).append(";\n");
+        }
+        Files.writeString(workspace.resolve("Small150.ts"), small.toString());
+
+        StringBuilder boundaryLarge = new StringBuilder(small);
+        boundaryLarge.append("const s151 = 151;\n");
+        Files.writeString(workspace.resolve("Large151.ts"), boundaryLarge.toString());
+
+        EditFileTool editor = new EditFileTool(new PathValidator(workspace));
+
+        // <= 150 行：保留整文件重写可改用 write_file 的引导
+        String smallEmptyErr =
+            editor.execute(Map.of("path", "Small150.ts", "old_string", "", "new_string", "// header\n"));
+        assertTrue(smallEmptyErr.startsWith("ERROR:"), smallEmptyErr);
+        assertTrue(smallEmptyErr.contains("1–3 行上下文作为锚点"), smallEmptyErr);
+        assertTrue(smallEmptyErr.contains("如需整文件重写，请改用 write_file。"), smallEmptyErr);
+
+        // > 150 行（单文件与 files[] 批量）：只引导 read_file + 1-3 行锚点，绝不建议 write_file
+        String largeEmptyErr =
+            editor.execute(Map.of("path", "Large151.ts", "old_string", "", "new_string", "// header\n"));
+        assertTrue(largeEmptyErr.startsWith("ERROR:"), largeEmptyErr);
+        assertTrue(largeEmptyErr.contains("151 行"), largeEmptyErr);
+        assertTrue(largeEmptyErr.contains("read_file"), largeEmptyErr);
+        assertTrue(largeEmptyErr.contains("1–3 行上下文作为锚点"), largeEmptyErr);
+        assertFalse(largeEmptyErr.contains("write_file"),
+            "超过 150 行文件的空 old_string 报错绝不能建议 write_file：" + largeEmptyErr);
+
+        ToolResult batchLargeEmptyErr = editor.executeResult(
+            Map.of("files", List.of(Map.of("path", "Large151.ts", "old_string", "", "new_string", "// header\n"))));
+        assertTrue(batchLargeEmptyErr.text().contains("read_file"), batchLargeEmptyErr.text());
+        assertFalse(batchLargeEmptyErr.text().contains("write_file"), batchLargeEmptyErr.text());
+    }
+
+    @Test
     void detectsOscillationAcrossApplyPatchAndEditFileWithoutFalsePositivesOnFailedEdits() throws IOException {
         Path target = workspace.resolve("src/Filter.java");
         Files.createDirectories(target.getParent());

@@ -251,4 +251,48 @@ class VerificationFailureExtractorTest {
         assertTrue(awaitilityDigest.formatted().contains("超时/空等信号"),
             "真实 Awaitility ConditionTimeoutException 必须触发超时/空等信号：\n" + awaitilityDigest.formatted());
     }
+
+    @Test
+    void emitsActionableHintForSigkillAndHeapOomFailures() {
+        String expectedHint =
+            "进程被系统 SIGKILL/OOM 终止（常见于内存溢出或将大型 DOM/循环引用对象直接传入断言序列化），请先定位导致内存暴涨的用例或断言写法（如避免对大型对象直接 assert.equal），切勿盲目重复执行。";
+
+        // 1. exitCode=137 且 stdout/stderr 为空
+        VerificationFailureExtractor.FailureDigest emptyExit137 =
+            VerificationFailureExtractor.extract(null, "node --test test/dom.test.mjs → exit 137", "");
+        assertTrue(emptyExit137.hasDetails());
+        assertTrue(emptyExit137.formatted().contains(expectedHint), emptyExit137.formatted());
+
+        // 2. exitCode=-9 且输出为空
+        VerificationFailureExtractor.FailureDigest negativeNine =
+            VerificationFailureExtractor.extractForExitCode(null, "", -9);
+        assertTrue(negativeNine.hasDetails());
+        assertTrue(negativeNine.formatted().contains(expectedHint), negativeNine.formatted());
+
+        // 3. 输出包含 Killed: 9
+        VerificationFailureExtractor.FailureDigest killedNine =
+            VerificationFailureExtractor.extract(null, "node --test test/dom.test.mjs → exit 1", "Killed: 9\n");
+        assertTrue(killedNine.hasDetails());
+        assertTrue(killedNine.formatted().contains("Killed: 9"), killedNine.formatted());
+        assertTrue(killedNine.formatted().contains(expectedHint), killedNine.formatted());
+
+        // 4. 输出包含独立 SIGKILL 信号
+        VerificationFailureExtractor.FailureDigest sigkillSignal = VerificationFailureExtractor.extract(null,
+            "vitest run → exit 1", "Worker exited unexpectedly with signal SIGKILL\n");
+        assertTrue(sigkillSignal.formatted().contains(expectedHint), sigkillSignal.formatted());
+
+        // 5. V8 / Node JavaScript heap out of memory（常以 exit 134 退出）
+        VerificationFailureExtractor.FailureDigest jsHeapOom =
+            VerificationFailureExtractor.extract(null, "node --test test/dom.test.mjs → exit 134",
+                "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\n");
+        assertTrue(jsHeapOom.hasDetails());
+        assertTrue(jsHeapOom.formatted().contains(expectedHint), jsHeapOom.formatted());
+
+        // 6. 普通断言失败（即使测试名含 Sigkill 驼峰子串）绝不误报 SIGKILL/OOM
+        VerificationFailureExtractor.FailureDigest normalFail =
+            VerificationFailureExtractor.extract(null, "mvnw -Dtest=SelfProtectionTest test → exit 1",
+                "[ERROR] SelfProtectionTest.rejectsSigkillCommand:42 expected: <true> but was: <false>\n");
+        assertFalse(normalFail.formatted().contains("SIGKILL/OOM"),
+            "普通断言失败不应误报 SIGKILL/OOM：\n" + normalFail.formatted());
+    }
 }

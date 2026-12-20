@@ -23,7 +23,13 @@ public final class VerificationFailureExtractor {
     private static final int MAX_ITEMS = 6;
     private static final int SIGNATURE_MSG_MAX_CHARS = 120;
     private static final double SLOW_TEST_WARN_SECONDS = 15.0;
+    private static final int EXIT_SIGKILL_POSIX = 137;
+    private static final int EXIT_SIGKILL_NEGATIVE = -9;
     private static final String COMMAND_FAILURE_HEADER = "error: 命令未成功完成";
+    private static final List<String> SIGKILL_OOM_MARKERS =
+        List.of("killed: 9", "fatal error: reached heap limit", "javascript heap out of memory", "outofmemoryerror");
+    private static final String SIGKILL_OOM_HINT =
+        "进程被系统 SIGKILL/OOM 终止（常见于内存溢出或将大型 DOM/循环引用对象直接传入断言序列化），请先定位导致内存暴涨的用例或断言写法（如避免对大型对象直接 assert.equal），切勿盲目重复执行。";
     private static final Pattern EXIT_CODE_PATTERN = Pattern.compile("exit\\s+(-?\\d+)");
     private static final Pattern PYTEST_FAILED_PATTERN =
         Pattern.compile("(?m)^FAILED[ \\t]+([^\\s:]++(?:::\\S++)?)(?:[ \\t]+-[ \\t]+(.+))?$");
@@ -366,7 +372,7 @@ public final class VerificationFailureExtractor {
                 continue;
             }
             if (!trimmed.isEmpty() && (lower.contains("error") || lower.contains("exception")
-                || lower.contains("failed") || lower.contains("assertion"))) {
+                || lower.contains("failed") || lower.contains("assertion") || hasSigkillOrOomMarker(lower))) {
                 return trimmed.length() > 220 ? trimmed.substring(0, 220) + "…" : trimmed;
             }
         }
@@ -415,6 +421,9 @@ public final class VerificationFailureExtractor {
         }
         out.append("失败分类：").append(classification.category().name()).append("（").append(classification.reason())
             .append("）\n");
+        if (hasSigkillOrOomSignal(exitCode, rawOutput)) {
+            out.append("SIGKILL/OOM 信号：").append(SIGKILL_OOM_HINT).append('\n');
+        }
         if (hasTimeoutOrNullPollSignal(rawOutput)) {
             out.append("超时/空等信号：检测到慢测或等待返回 null，请先排查预期事件为何未触发或重试退避是否超出等待窗口，勿盲目调大超时。\n");
         }
@@ -428,6 +437,39 @@ public final class VerificationFailureExtractor {
             out.append("自修正指引：").append(classification.guidance());
         }
         return out.toString().strip();
+    }
+
+    private static boolean hasSigkillOrOomSignal(int exitCode, String text) {
+        if (exitCode == EXIT_SIGKILL_POSIX || exitCode == EXIT_SIGKILL_NEGATIVE) {
+            return true;
+        }
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        return hasSigkillOrOomMarker(text.toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean hasSigkillOrOomMarker(String lower) {
+        return containsAny(lower, SIGKILL_OOM_MARKERS) || containsStandaloneToken(lower, "sigkill");
+    }
+
+    private static boolean containsStandaloneToken(String text, String token) {
+        int len = token.length();
+        int from = 0;
+        while ((from = text.indexOf(token, from)) >= 0) {
+            boolean leftOk = from == 0 || !isWordChar(text.charAt(from - 1));
+            int end = from + len;
+            boolean rightOk = end == text.length() || !isWordChar(text.charAt(end));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            from = end;
+        }
+        return false;
+    }
+
+    private static boolean isWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
     }
 
     private static boolean hasTimeoutOrNullPollSignal(String text) {

@@ -206,8 +206,7 @@ final class ExactEditBatch {
                 OmissionPlaceholderGuard.formatError("edits[" + index + "]", placeholder)));
             if (search.isEmpty()) {
                 if (!normalized.isEmpty()) {
-                    throw new IllegalArgumentException("edits[" + index + "]" + fileTag
-                        + " 的 old_string 不能为空（目标文件非空）。要在非空文件中插入内容，请在 old_string 中包含插入点相邻的 1–3 行上下文作为锚点，并在 new_string 中保留这些锚点行及新增内容；如需整文件重写，请改用 write_file。");
+                    throw new IllegalArgumentException(formatEmptyOldStringError(index, fileTag, normalized));
                 }
                 Checks.isTrue(edits.size() == 1, () -> new IllegalArgumentException(
                     "空文件" + fileTag + "初始化仅支持单个 old_string=\"\" 编辑项，请将全部内容合并到一条 new_string（或改用 write_file）。"));
@@ -248,6 +247,16 @@ final class ExactEditBatch {
                 () -> new IllegalArgumentException("edits 包含重叠或嵌套的 old_string；请合并相邻修改"));
         }
         return renderApplied(normalized, bom, eol, matches, oldLines, newLines, tolerantMatches);
+    }
+
+    private static String formatEmptyOldStringError(int index, String fileTag, String normalized) {
+        long lineCount = normalized.lines().count();
+        if (lineCount > EditFileTool.SMALL_FILE_WRITE_HINT_MAX_LINES) {
+            return "edits[" + index + "]" + fileTag + " 的 old_string 不能为空（目标文件共 " + lineCount
+                + " 行）。请先用 read_file 查看目标插入位置附近原文，在 old_string 中提供相邻 1–3 行上下文作为锚点，并在 new_string 中保留这些锚点行及新增内容。";
+        }
+        return "edits[" + index + "]" + fileTag
+            + " 的 old_string 不能为空（目标文件非空）。要在非空文件中插入内容，请在 old_string 中包含插入点相邻的 1–3 行上下文作为锚点，并在 new_string 中保留这些锚点行及新增内容；如需整文件重写，请改用 write_file。";
     }
 
     private static String formatNotFoundError(List<String> sourceLines, String search, Edit edit, int index) {

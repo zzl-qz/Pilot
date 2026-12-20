@@ -26,7 +26,7 @@ import com.pilot.core.workspace.PathValidator;
  * 的跨文件原子批量修改/新建（任意文件或 hunk 失败整体回滚，零半改状态）。
  */
 public final class EditFileTool extends EditFileOperation implements WritesFiles {
-    private static final int SMALL_FILE_WRITE_HINT_MAX_LINES = 150;
+    static final int SMALL_FILE_WRITE_HINT_MAX_LINES = 150;
 
     private final SnapshotSink snapshots;
     private final PostEditDiagnostics diagnostics;
