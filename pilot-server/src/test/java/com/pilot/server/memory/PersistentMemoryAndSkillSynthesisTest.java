@@ -373,6 +373,33 @@ class PersistentMemoryAndSkillSynthesisTest {
             () -> failing.upsertMemory(workspace, "s1", MemoryIndexStore.TYPE_FINDING, "持续冲突", "正文", List.of()));
     }
 
+    @Test
+    void searchDecaysStalePitfallsSoFreshRelevantDecisionsRankFirst() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("repo-recency"));
+        ObjectMapper mapper = JsonMapper.builder().build();
+        AutomationStore autoStore = new AutomationStore(new SqliteStore(tempDir.resolve("recency.db")));
+        MemoryIndexStore indexStore = new MemoryIndexStore(autoStore, mapper);
+
+        // 先写入一条 120 天前的陈旧踩坑（仅弱命中单个短词），再写入一条新鲜的高相关决策
+        Instant now = Instant.parse("2026-12-20T00:00:00Z");
+        Instant staleTime = now.minus(java.time.Duration.ofDays(120));
+        String projectKey = MemoryStore.projectKey(workspace);
+        MemoryIndexStore.EpisodicMemory stalePitfall = new MemoryIndexStore.EpisodicMemory("mem_stale", projectKey,
+            "s_old", MemoryIndexStore.TYPE_PITFALL, "旧版构建缓存踩坑", "历史缓存目录异常", List.of("缓存"), 3, staleTime);
+        autoStore.put("episodic-memory", projectKey + "::mem_stale", 0L, mapper.writeValueAsString(stalePitfall));
+
+        MemoryIndexStore.EpisodicMemory freshDecision = new MemoryIndexStore.EpisodicMemory("mem_fresh", projectKey,
+            "s_new", MemoryIndexStore.TYPE_DECISION, "Prompt Cache 前缀缓存稳定策略",
+            "端点命中热前缀缓存时在 90% 预压线前禁止原地裁剪历史消息", List.of("cache", "prefix"), 1,
+            now.minus(java.time.Duration.ofDays(1)));
+        autoStore.put("episodic-memory", projectKey + "::mem_fresh", 0L, mapper.writeValueAsString(freshDecision));
+
+        List<MemoryIndexStore.MemoryHit> hits = indexStore.search(workspace, null, "前缀缓存 策略", 5, now);
+        assertEquals(2, hits.size(), hits.toString());
+        assertEquals("mem_fresh", hits.getFirst().id(), "新鲜高相关决策必须排在 120 天前的弱命中旧踩坑之前：" + hits);
+        assertTrue(hits.getFirst().score() > hits.get(1).score(), hits.toString());
+    }
+
     private static List<Message> buildFixAndTestConversation(String userPrompt, String filePath, String testCommand,
         String userConstraint, String failureOutput, String finalReply) {
         ArrayList<Message> messages = new ArrayList<>();

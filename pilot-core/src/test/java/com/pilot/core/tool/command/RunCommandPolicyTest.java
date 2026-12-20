@@ -536,4 +536,16 @@ class RunCommandPolicyTest {
             assertTrue(result.startsWith("ERROR: "), blocked + " -> " + result);
         }
     }
+
+    @Test
+    void readOnlyGitSubcommandsAllowInspectionWhileBlockingSymbolicRefMutation() {
+        assertTrue(readOnly("git merge-base --is-ancestor abc123 HEAD"));
+        assertTrue(readOnly("git show-ref --heads"));
+        assertTrue(readOnly("git for-each-ref refs/heads"));
+        assertTrue(readOnly("git symbolic-ref --short -q HEAD"));
+        assertTrue(readOnly("git diff-tree --no-commit-id --name-only -r HEAD"));
+        assertTrue(readOnly("git check-ignore -v target/app.jar"));
+        assertFalse(readOnly("git symbolic-ref HEAD refs/heads/other"));
+        assertFalse(readOnly("git symbolic-ref -d HEAD"));
+    }
 }

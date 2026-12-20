@@ -145,4 +145,16 @@ class GlobFilesToolTest {
         assertTrue(result.contains("默认跳过 target"), result);
         assertTrue(result.contains("list_dir"), result);
     }
+
+    @Test
+    void suggestsSimilarDirectoryWhenBasePathDoesNotExist() throws IOException {
+        file("pilot-web/frontend/src/App.tsx", 1_000);
+        GlobFilesTool tool = new GlobFilesTool(new PathValidator(workspace));
+
+        String result = tool.execute(Map.of("pattern", "**/*.tsx", "path", "pilot-web/src"));
+
+        assertTrue(result.startsWith("ERROR: 不是目录: pilot-web/src"), result);
+        assertTrue(result.contains("候选相似路径:"), result);
+        assertTrue(result.contains("pilot-web/frontend/src"), result);
+    }
 }

@@ -1,7 +1,11 @@
 package com.pilot.server.memory;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
@@ -203,21 +207,29 @@ public class MemoryIndexStore {
 
     /** 联合检索 SQLite 提炼记忆与外置 Markdown 记忆主题，按关键词相关性、踩坑权重与新近度排序。 */
     public List<MemoryHit> search(Path workspace, MemoryStore markdownStore, String query, int limit) {
+        return search(workspace, markdownStore, query, limit, Instant.now());
+    }
+
+    List<MemoryHit> search(Path workspace, MemoryStore markdownStore, String query, int limit, Instant now) {
         int cap = limit <= 0 ? 5 : Math.min(limit, 20);
+        Instant clock = now == null ? Instant.now() : now;
         List<String> terms = tokenizeQuery(query);
         List<MemoryHit> hits = new ArrayList<>();
 
         for (EpisodicMemory mem : listMemories(workspace)) {
-            int score = score(mem.title() + "\n" + mem.content() + "\n" + String.join(" ", mem.tags()), terms);
-            if (!terms.isEmpty() && score <= 0) {
+            int lexical = score(mem.title() + "\n" + mem.content() + "\n" + String.join(" ", mem.tags()), terms);
+            if (!terms.isEmpty() && lexical <= 0) {
                 continue;
             }
+            int total = lexical + recencyAdjustment(mem.updatedAt(), clock);
             if (TYPE_PITFALL.equals(mem.kind())) {
-                score += 6;
+                // 踩坑加权受词法相关性封顶，避免弱命中旧踩坑压过高相关的新鲜决策或规则。
+                total += terms.isEmpty() ? 4 : Math.min(4, lexical);
             }
-            score += Math.min(5, mem.occurrences());
+            total += Math.min(4, Math.max(0, mem.occurrences() - 1));
+            int bounded = !terms.isEmpty() ? Math.max(1, total) : total;
             hits.add(new MemoryHit(mem.id(), "episodic", mem.kind(), mem.title(), mem.content(),
-                mem.updatedAt().toString(), score));
+                mem.updatedAt().toString(), bounded));
         }
 
         if (markdownStore != null && workspace != null) {
@@ -225,18 +237,54 @@ public class MemoryIndexStore {
             entries.addAll(markdownStore.listEntries(workspace, MemoryStore.SCOPE_PROJECT));
             entries.addAll(markdownStore.listEntries(workspace, MemoryStore.SCOPE_USER));
             for (MemoryStore.Entry entry : entries) {
-                int score = score(entry.title() + "\n" + entry.description() + "\n" + entry.body(), terms);
-                if (!terms.isEmpty() && score <= 0) {
+                int lexical = score(entry.title() + "\n" + entry.description() + "\n" + entry.body(), terms);
+                if (!terms.isEmpty() && lexical <= 0) {
                     continue;
                 }
+                int total = lexical + 2 + recencyAdjustment(parseUpdatedTimestamp(entry.updated()), clock);
+                int bounded = !terms.isEmpty() ? Math.max(1, total) : total;
                 hits.add(new MemoryHit(entry.slug(), "markdown:" + entry.scope(), entry.type(), entry.title(),
-                    clip(entry.body(), 600), entry.updated(), score + 2));
+                    clip(entry.body(), 600), entry.updated(), bounded));
             }
         }
 
         hits.sort(Comparator.comparingInt(MemoryHit::score).reversed().thenComparing(MemoryHit::updatedAt,
             Comparator.reverseOrder()));
         return hits.size() <= cap ? List.copyOf(hits) : List.copyOf(hits.subList(0, cap));
+    }
+
+    /** 按新近度调整记忆排序分：7 天内加权，30 天以上逐步衰减，防止陈旧经验压过近期事实。 */
+    static int recencyAdjustment(Instant updatedAt, Instant now) {
+        if (updatedAt == null || now == null) {
+            return 0;
+        }
+        long ageDays = Math.max(0L, Duration.between(updatedAt, now).toDays());
+        if (ageDays <= 7L) {
+            return 3;
+        }
+        if (ageDays <= 30L) {
+            return 1;
+        }
+        if (ageDays <= 90L) {
+            return -2;
+        }
+        return -5;
+    }
+
+    private static Instant parseUpdatedTimestamp(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String text = raw.strip();
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException ignored) {
+            try {
+                return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant();
+            } catch (DateTimeParseException ignoredDate) {
+                return null;
+            }
+        }
     }
 
     private WorkflowPattern mergeWorkflow(String id, String projectKey, WorkflowPattern existing,

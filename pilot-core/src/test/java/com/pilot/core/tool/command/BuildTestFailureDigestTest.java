@@ -209,4 +209,21 @@ class BuildTestFailureDigestTest {
         assertTrue(digest.contains("File length is 768 lines (max allowed is 750). [FileLength]"), digest);
         assertTrue(digest.contains("You have 1 Checkstyle violation."), digest);
     }
+
+    @Test
+    void jsDigestCoversNodeQualityGateVerifyAndPlaywrightFailures() {
+        String gateOut = "Checking 3 files...\n"
+            + "[quality-gate] src/App.tsx:120 violation: max-lines exceeded\n"
+            + "Error: 质量门禁检查失败（1 项违规）\n";
+        String gateDigest = BuildTestFailureDigest.format("node scripts/quality-gate.mjs --changed", 1, gateOut);
+        assertTrue(gateDigest.contains("[quality-gate] src/App.tsx:120"), gateDigest);
+        assertTrue(gateDigest.contains("Error: 质量门禁检查失败"), gateDigest);
+
+        String pwOut = "Running 2 tests using 1 worker\n"
+            + "not ok 1 - composer submits cleanly\n"
+            + "TimeoutError: locator.click: Timeout 5000ms exceeded.\n";
+        String pwDigest = BuildTestFailureDigest.format("npx playwright test", 1, pwOut);
+        assertTrue(pwDigest.contains("not ok 1 - composer submits cleanly"), pwDigest);
+        assertTrue(pwDigest.contains("TimeoutError: locator.click"), pwDigest);
+    }
 }

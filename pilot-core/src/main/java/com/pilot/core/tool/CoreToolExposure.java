@@ -21,18 +21,19 @@ public final class CoreToolExposure {
         EDIT_AND_CREATE, PATCH_ONLY
     }
 
-    /** 跨模型恒定暴露的非编辑核心原语（manage_service 始终首轮可见、绝不延迟）。 */
+    /** 跨模型恒定暴露的非编辑核心原语（manage_service、spawn_agent 及高频只读 git 工具始终首轮可见、绝不延迟）。 */
     public static final Set<String> CORE_NON_EDIT_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.GLOB_FILES,
         ToolNames.SEARCH_TEXT, ToolNames.RUN_COMMAND, ToolNames.MANAGE_SERVICE, ToolNames.COMMAND_STATUS,
-        ToolNames.ASK_USER, ToolNames.UPDATE_PLAN, "enable_tools", ToolNames.USE_SKILL);
+        ToolNames.ASK_USER, ToolNames.UPDATE_PLAN, "enable_tools", ToolNames.USE_SKILL, ToolNames.SPAWN_AGENT,
+        "git_status", "git_diff");
 
     private static final Set<String> ALL_EDIT_TOOLS = Set.of(ToolNames.EDIT_FILE, ToolNames.CREATE_FILE,
         ToolNames.WRITE_FILE, ToolNames.APPLY_PATCH, ToolNames.ANCHORED_EDIT);
 
     private static final Set<String> BASE_SESSION_DEFERRED = Set.of(ToolNames.DELETE_FILE, ToolNames.MOVE_FILE,
         ToolNames.LIST_DIR, "code_diagnostics", "code_symbol", ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
-        "git_status", "git_diff", "git_log", ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH,
-        ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH, ToolNames.SPAWN_AGENT);
+        "git_log", ToolNames.GIT_BRANCH, ToolNames.GIT_COMMIT, ToolNames.GIT_STASH, ToolNames.WEB_SEARCH,
+        ToolNames.WEB_FETCH);
 
     private static final Set<String> DEFAULT_SESSION_DEFERRED = buildSessionDeferred(EditMode.EDIT_AND_CREATE);
     private static final Set<String> PATCH_ONLY_SESSION_DEFERRED = buildSessionDeferred(EditMode.PATCH_ONLY);

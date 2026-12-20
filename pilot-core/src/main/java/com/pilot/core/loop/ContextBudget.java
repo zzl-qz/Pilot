@@ -84,6 +84,7 @@ final class ContextBudget {
     private int lastPruneApply = -MIN_PRUNE_GAP_APPLIES;
     private double tokenScale = 1.0;
     private boolean tokenScaleCalibrated;
+    private boolean warmPrefixCache;
 
     ContextBudget(Compactor compactor) {
         this.compactor = compactor;
@@ -95,9 +96,15 @@ final class ContextBudget {
         }
     }
 
+    /** 标记端点是否已实测命中 KV 前缀缓存；命中时在 90% 预压线前保持严格只追加。 */
+    void setWarmPrefixCache(boolean warm) {
+        this.warmPrefixCache = warm;
+    }
+
     void resetTokenScale() {
         this.tokenScale = 1.0;
         this.tokenScaleCalibrated = false;
+        this.warmPrefixCache = false;
     }
 
     /** 用端点返回的精确 inputTokens 动态校准本地估算比例，减少高估导致过早清 KV 缓存或低估触发服务端超限。 */
@@ -164,11 +171,14 @@ final class ContextBudget {
         int overhead = Math.max(0, fixedOverheadTokens);
         resetCooldownIfBudgetChanged(tokensLimit, charsLimit);
         // 单步大输出直接跨过预压线时，若后续要发摘要模型调用，先只读预演本地清理能否压回预压线以下：
-        // 压不回去就不提前原地改写旧前缀，避免摘要请求白白击穿热前缀缓存；纯本地提取压缩则无需保前缀。
-        boolean compactFirst = preservePrefixForModelCompaction && !compactCircuitOpen && !inBackoff(messages, overhead)
-            && scaledUsage(messages, charsLimit, tokensLimit, overhead) >= PRE_COMPACT_RATIO
-            && !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary);
-        if (!compactFirst) {
+        // 压不回去就不提前原地改写旧前缀，避免摘要请求白白击穿热前缀缓存；若端点已实测命中热前缀缓存，
+        // 在熔断/退避之外直接保住只追加前缀直至 90% 一次摘要重置，杜绝 82%/87% 原地清理击穿数万已缓存 token。
+        double preUsage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
+        boolean canModelCompact = preservePrefixForModelCompaction && !compactCircuitOpen && !inBackoff(messages, overhead);
+        boolean deferLocalCleanupForWarmCache = warmPrefixCache && canModelCompact && preUsage < PRE_COMPACT_RATIO;
+        boolean compactFirst = canModelCompact && preUsage >= PRE_COMPACT_RATIO
+            && (warmPrefixCache || !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary));
+        if (!compactFirst && !deferLocalCleanupForWarmCache) {
             pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);
         }
 

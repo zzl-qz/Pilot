@@ -513,6 +513,36 @@ class ContextBudgetTest {
             "assessBudget 必须与 RequestBudget 硬门禁保持同口径，避免放行后触发 BudgetExceeded");
     }
 
+    @Test
+    void warmPrefixCacheStaysAppendOnlyBelowPreCompactLineAndCompactsCleanlyWithoutMidRunMutation() {
+        List<Message> messages = toolHistory(17, 18_000);
+        List<Message> snapshot = List.copyOf(messages);
+        AtomicInteger compactCalls = new AtomicInteger();
+        ContextBudget budget = new ContextBudget(recording(compactCalls, covered(6)));
+
+        // ~83% 占用（已越过 82% PRUNE_RATIO，但低于 90% PRE_COMPACT_RATIO）：热前缀缓存下必须严格保持只追加，禁止原地改写旧消息
+        budget.setWarmPrefixCache(true);
+        boolean compactedBelow = budget.apply(messages, 104_000, 400_000, 10_000, ignored -> {
+        }, messages.size(), true);
+        assertFalse(compactedBelow);
+        assertEquals(0, compactCalls.get());
+        assertEquals(snapshot, messages, "热前缀缓存命中时在 90% 预压线前严禁原地改写旧工具输出");
+
+        // 跨过 90% 预压线：直接走一次干净的摘要压缩，不在摘要前用本地清理先击穿前缀
+        int limitAt92 = (int)((ContextCompactor.estimateTokens(messages) + 10_000) / 0.92);
+        List<List<Message>> seenPrefix = new ArrayList<>();
+        ContextBudget compacting = new ContextBudget((prefix, charBudget, tokenBudget) -> {
+            seenPrefix.add(List.copyOf(prefix));
+            return covered(6);
+        });
+        compacting.setWarmPrefixCache(true);
+        boolean compacted = compacting.apply(messages, limitAt92, 400_000, 10_000, ignored -> {
+        }, messages.size(), true);
+        assertTrue(compacted);
+        assertEquals(1, seenPrefix.size());
+        assertEquals(snapshot, seenPrefix.getFirst(), "热前缀压缩必须把未改动的原始前缀交给摘要调用以复用 KV 缓存");
+    }
+
     /** 纯文本历史：prune / truncate 只处理 tool 消息，这里可以精确控制水位。 */
     private static List<Message> textHistory(int groups, int chars) {
         ArrayList<Message> messages = new ArrayList<Message>();

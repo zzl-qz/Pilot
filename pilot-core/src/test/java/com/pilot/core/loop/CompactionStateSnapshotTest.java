@@ -215,6 +215,8 @@ class CompactionStateSnapshotTest {
         assertTrue(xml.contains("command: maven-test"), xml);
         assertTrue(xml.contains("status: FAILED (passed=10, failed=1)"), xml);
         assertTrue(xml.contains("failure_fingerprint: MainTest#boom: NullPointerException"), xml);
+        assertTrue(xml.contains("recent_failures:"), xml);
+        assertTrue(xml.contains("[TEST_FAILED] NullPointerException at Main.java:42"), xml);
     }
 
     private record StubTool(String name, boolean readOnly,

@@ -51,6 +51,7 @@ final class LoopContextFitter {
     private final ToolRegistry tools;
     private final AgentLoop.Config config;
     private final ToolExecutor toolExecutor;
+    private final AtomicBoolean observedCacheHit;
     private final Callbacks callbacks;
     private final ContextBudget budget;
     private Consumer<SessionEvent> activeEvents = ignored -> {
@@ -73,6 +74,7 @@ final class LoopContextFitter {
         this.tools = tools;
         this.config = config;
         this.toolExecutor = toolExecutor;
+        this.observedCacheHit = observedCacheHit == null ? new AtomicBoolean(false) : observedCacheHit;
         this.callbacks = callbacks;
         ContextCompactor compactor = new ContextCompactor(client).withTools(tools::definitions)
             .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
@@ -165,9 +167,12 @@ final class LoopContextFitter {
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
         int tokenBudget = admissionLimit();
-        // 旧图淘汰与工具输出裁剪统一收口到 ContextBudget 的滞回冷却边界执行，避免中途逐条改写旧消息击穿 KV 前缀缓存。
+        boolean preservePrefix = preservePrefixForCompaction();
+        // 旧图淘汰与工具输出裁剪统一收口到 ContextBudget 的滞回冷却边界执行；若端点已实测命中热前缀缓存，
+        // 则在预压线前保持严格只追加，避免 82%/87% 原地清理击穿数万已缓存 token。
+        budget.setWarmPrefixCache(preservePrefix && observedCacheHit.get());
         budget.apply(messages, tokenBudget, effectiveCharLimit(tokenBudget), fixedOverheadTokens(messages), events,
-            observedThroughIndex, preservePrefixForCompaction());
+            observedThroughIndex, preservePrefix);
         shiftMessageBoundaries(beforeCompression, messages.size());
         if (ContextCompactor.totalChars(messages) < beforeChars) {
             notifyContextShrink();
@@ -227,6 +232,7 @@ final class LoopContextFitter {
         ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         if (overTarget(messages, targetChars, targetTokens)) {
             int beforeSize = messages.size();
+            budget.setWarmPrefixCache(false);
             budget.apply(messages, targetTokens, targetChars, fixedOverheadTokens(messages), events,
                 observedThroughIndex, preservePrefixForCompaction());
             shiftMessageBoundaries(beforeSize, messages.size());

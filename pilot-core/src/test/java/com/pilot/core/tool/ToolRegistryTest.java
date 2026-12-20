@@ -369,8 +369,11 @@ class ToolRegistryTest {
         assertTrue(
             CoreToolExposure.isSessionDeferred(ToolNames.DELETE_FILE, CoreToolExposure.EditMode.EDIT_AND_CREATE));
         assertTrue(CoreToolExposure.isSessionDeferred(ToolNames.LIST_DIR, CoreToolExposure.EditMode.EDIT_AND_CREATE));
-        assertTrue(
+        assertFalse(
             CoreToolExposure.isSessionDeferred(ToolNames.SPAWN_AGENT, CoreToolExposure.EditMode.EDIT_AND_CREATE));
+        assertFalse(CoreToolExposure.isSessionDeferred(ToolNames.SPAWN_AGENT, CoreToolExposure.EditMode.PATCH_ONLY));
+        assertFalse(CoreToolExposure.isSessionDeferred("git_status", CoreToolExposure.EditMode.EDIT_AND_CREATE));
+        assertFalse(CoreToolExposure.isSessionDeferred("git_diff", CoreToolExposure.EditMode.EDIT_AND_CREATE));
 
         // 补丁优先模式：互斥切换为 apply_patch 核心，edit_file + create_file 延迟
         assertFalse(CoreToolExposure.isSessionDeferred(ToolNames.APPLY_PATCH, CoreToolExposure.EditMode.PATCH_ONLY));

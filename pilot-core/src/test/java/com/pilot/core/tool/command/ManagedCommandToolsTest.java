@@ -481,6 +481,26 @@ class ManagedCommandToolsTest {
         }
     }
 
+    @Test
+    void compactForegroundSuccessOmitsMetadataBoilerplateWhileKeepingCheckSummaryAndToolNameHint() {
+        try (CommandTaskManager manager = manager()) {
+            RunCommandTool run = run(manager);
+            ToolCall okCall = new ToolCall("ok", "run_command", Map.of("command", "java -version"));
+            String ok = run.execute(okCall.args());
+            assertTrue(ok.contains("任务ID:"), ok);
+            assertTrue(ok.contains("状态: COMPLETED"), ok);
+            assertTrue(ok.contains("退出码: 0"), ok);
+            assertFalse(ok.contains("后台运行: false"), "前台成功短输出不应重复输出后台运行元数据：" + ok);
+            assertFalse(ok.contains("超时秒数:"), "前台成功短输出不应重复输出超时元数据：" + ok);
+            assertFalse(ok.contains("日志: command_logs"), "完整内联输出无需再附 command_logs 样板：" + ok);
+            assertEquals("java -version → exit 0", run.checkSummary(okCall, ok));
+
+            String badToolName = run.execute(Map.of("command", "git_diff"));
+            assertTrue(badToolName.contains("ERROR:"), badToolName);
+            assertTrue(badToolName.contains("git diff") && badToolName.contains("内置工具名"), badToolName);
+        }
+    }
+
     private CommandTaskManager manager() {
         return new CommandTaskManager(data, JsonMapper.builder().build());
     }

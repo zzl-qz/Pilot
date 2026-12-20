@@ -28,7 +28,8 @@ import tools.jackson.databind.JsonNode;
  * </ol>
  */
 public record CompactionStateSnapshot(String objective, String planPath, List<String> nonGoals,
-    List<String> modifiedFiles, List<ActiveService> activeServices, VerificationSummary latestVerification) {
+    List<String> modifiedFiles, List<ActiveService> activeServices, VerificationSummary latestVerification,
+    List<String> recentFailures) {
 
     public static final String START_TAG = "<state_snapshot>";
     public static final String END_TAG = "</state_snapshot>";
@@ -39,12 +40,19 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
     private static final int MAX_NON_GOAL_CHARS = 140;
     private static final int MAX_MODIFIED_FILES = 40;
     private static final int MAX_ACTIVE_SERVICES = 8;
+    private static final int MAX_RECENT_FAILURES = 5;
+    private static final int MAX_FAILURE_CHARS = 140;
     private static final int MAX_COMMAND_CHARS = 160;
     private static final int MAX_FINGERPRINT_CHARS = 180;
-    private static final int MAX_RENDERED_CHARS = 2_200;
+    private static final int MAX_RENDERED_CHARS = 2_400;
 
     private static final Pattern PIN_CHECK_PATTERN =
         Pattern.compile("^(?:(STALE)_)?(PASS|FAIL|INCOMPLETE)\\s+\\[([A-Z_]+)]\\s+(.+?)\\s+→\\s+(.+)$");
+
+    public CompactionStateSnapshot(String objective, String planPath, List<String> nonGoals,
+        List<String> modifiedFiles, List<ActiveService> activeServices, VerificationSummary latestVerification) {
+        this(objective, planPath, nonGoals, modifiedFiles, activeServices, latestVerification, List.of());
+    }
 
     public CompactionStateSnapshot {
         objective = sanitizeInline(objective, MAX_OBJECTIVE_CHARS);
@@ -54,6 +62,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         activeServices = activeServices == null ? List.of()
             : activeServices.stream().filter(s -> s != null && !s.name().isBlank()).limit(MAX_ACTIVE_SERVICES).toList();
         latestVerification = latestVerification != null && latestVerification.hasContent() ? latestVerification : null;
+        recentFailures = boundStrings(recentFailures, MAX_RECENT_FAILURES, MAX_FAILURE_CHARS);
     }
 
     /** 运行中受管服务快照（来自 {@link ServiceHarness} 实时状态）。 */
@@ -133,12 +142,12 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
     }
 
     public static CompactionStateSnapshot empty() {
-        return new CompactionStateSnapshot("", "", List.of(), List.of(), List.of(), null);
+        return new CompactionStateSnapshot("", "", List.of(), List.of(), List.of(), null, List.of());
     }
 
     public boolean hasContent() {
         return !objective.isBlank() || !planPath.isBlank() || !nonGoals.isEmpty() || !modifiedFiles.isEmpty()
-            || !activeServices.isEmpty() || latestVerification != null;
+            || !activeServices.isEmpty() || latestVerification != null || !recentFailures.isEmpty();
     }
 
     /** 合并主快照（实时运行时事实）与回退快照（压缩元数据/历史提取），活跃服务严格只采信实时状态不从旧文本复活。 */
@@ -154,8 +163,10 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         mergedFiles.addAll(fallback.modifiedFiles);
         List<ActiveService> mergedServices = !activeServices.isEmpty() ? activeServices : fallback.activeServices;
         VerificationSummary mergedVerification = mergeVerification(latestVerification, fallback.latestVerification);
+        LinkedHashSet<String> mergedFailures = new LinkedHashSet<>(recentFailures);
+        mergedFailures.addAll(fallback.recentFailures);
         return new CompactionStateSnapshot(mergedObjective, mergedPlanPath, List.copyOf(mergedNonGoals),
-            List.copyOf(mergedFiles), mergedServices, mergedVerification);
+            List.copyOf(mergedFiles), mergedServices, mergedVerification, List.copyOf(mergedFailures));
     }
 
     private static VerificationSummary mergeVerification(VerificationSummary primary, VerificationSummary fallback) {
@@ -179,6 +190,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         LinkedHashSet<String> constraints = new LinkedHashSet<>();
         LinkedHashSet<String> changed = new LinkedHashSet<>();
         VerificationSummary verification = activeFailure;
+        LinkedHashSet<String> failures = new LinkedHashSet<>();
         if (ledger != null) {
             List<LedgerEntry> entries = ledger.snapshotEntries();
             for (LedgerEntry entry : entries) {
@@ -190,12 +202,17 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
                 }
             }
             changed.addAll(ledger.collectChangedPaths());
+            List<ToolOutcome.FailureOutcome> ledgerFailures = ledger.collectFailures();
+            for (int i = ledgerFailures.size() - 1; i >= 0 && failures.size() < MAX_RECENT_FAILURES; i--) {
+                ToolOutcome.FailureOutcome item = ledgerFailures.get(i);
+                failures.add("[" + item.errorCode() + "] " + item.message());
+            }
             if (verification == null) {
                 verification = extractLedgerVerification(ledger);
             }
         }
         return new CompactionStateSnapshot(objective, "", List.copyOf(constraints), List.copyOf(changed), List.of(),
-            verification);
+            verification, List.copyOf(failures));
     }
 
     private static VerificationSummary extractLedgerVerification(RunLedger ledger) {
@@ -318,6 +335,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         appendModifiedFiles(out);
         appendActiveServices(out);
         appendVerification(out);
+        appendRecentFailures(out);
         if (out.length() + END_TAG.length() > MAX_RENDERED_CHARS) {
             int keep = Math.max(START_TAG.length() + 1, MAX_RENDERED_CHARS - END_TAG.length() - 24);
             out.setLength(keep);
@@ -367,6 +385,16 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
         if (!latestVerification.failureFingerprint().isBlank()) {
             out.append("  failure_fingerprint: ").append(latestVerification.failureFingerprint()).append('\n');
+        }
+    }
+
+    private void appendRecentFailures(StringBuilder out) {
+        if (recentFailures.isEmpty()) {
+            return;
+        }
+        out.append("recent_failures:\n");
+        for (String item : recentFailures) {
+            out.append("- ").append(item).append('\n');
         }
     }
 

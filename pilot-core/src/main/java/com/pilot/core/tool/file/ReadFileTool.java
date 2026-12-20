@@ -165,7 +165,9 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             return "ERROR: 文件不存在: " + rawPath + hint;
         }
         if (!Files.isRegularFile(file)) {
-            return "ERROR: 不是普通文件: " + rawPath;
+            String dirPreview = !target.attachment() && Files.isDirectory(file)
+                ? WorkspacePathSuggester.formatDirectoryPreview(paths, file) : "";
+            return "ERROR: 不是普通文件: " + rawPath + dirPreview;
         }
         try {
             if (looksBinary(file)) {

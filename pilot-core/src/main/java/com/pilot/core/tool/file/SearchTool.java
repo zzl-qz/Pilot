@@ -59,6 +59,9 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     private static final int MAX_MATCHES = 200;
     private static final int MAX_CONTEXT_LINES = 5;
     private static final int MAX_CONTEXT_OUTPUT_LINES = 300;
+    /** 正文检索单次返回总字符上限（严格低于 ToolOutputPresenter 8,000 字符通用定型线），保留省略分布摘要、避免盲目首尾掏空。 */
+    static final int MAX_CONTENT_CHARS = 7_200;
+    private static final int MAX_OMITTED_FILES_SUMMARY = 8;
     private static final long MAX_FILE_BYTES = 1024 * 1024;
     private static final int MAX_RG_OUTPUT_BYTES = 4 * 1024 * 1024;
     private static final int MAX_LINE_CHARS = 300;
@@ -225,15 +228,75 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             return fallbackStatus.incomplete() ? "未找到匹配项: " + displayPattern + "\n… " + fallbackStatus.notice()
                 : "未找到匹配项: " + displayPattern;
         }
-        observeMatchedFiles(matches);
-        StringBuilder body = new StringBuilder(String.join("\n", matches));
-        if (truncated) {
+        StringBuilder body = new StringBuilder();
+        List<String> shownMatches = new ArrayList<>(matches.size());
+        int omittedLines = 0;
+        Map<String, Integer> omittedByFile = new LinkedHashMap<>();
+        boolean charCapped = false;
+        for (String line : matches) {
+            int extra = (body.isEmpty() ? 0 : 1) + line.length();
+            if (!shownMatches.isEmpty() && body.length() + extra > MAX_CONTENT_CHARS) {
+                charCapped = true;
+                omittedLines++;
+                recordOmittedFile(line, omittedByFile);
+                continue;
+            }
+            if (!body.isEmpty()) {
+                body.append('\n');
+            }
+            body.append(line);
+            shownMatches.add(line);
+        }
+        observeMatchedFiles(shownMatches);
+        if (charCapped) {
+            body.append("\n… 结果已按 ").append(MAX_CONTENT_CHARS).append(" 字符上限截断（已展示 ").append(shownMatches.size())
+                .append(" 行，省略后 ").append(omittedLines).append(" 行");
+            if (truncated) {
+                body.append("，原始命中还超过 ").append(limit).append(" 行上限");
+            }
+            String distribution = formatOmittedDistribution(omittedByFile);
+            if (!distribution.isEmpty()) {
+                body.append("；其余主要分布：").append(distribution);
+            }
+            body.append("），请收窄 path / glob 或改用 files_only=true");
+        } else if (truncated) {
             body.append("\n… 结果已截断（上限 ").append(limit).append(" 行）");
         }
         if (fallbackStatus.incomplete()) {
             body.append("\n… ").append(fallbackStatus.notice());
         }
         return body.toString();
+    }
+
+    private static void recordOmittedFile(String line, Map<String, Integer> omittedByFile) {
+        if ("--".equals(line)) {
+            return;
+        }
+        Matcher marker = RG_LINE_MARKER.matcher(line);
+        if (marker.find() && marker.start() > 0) {
+            omittedByFile.merge(line.substring(0, marker.start()), 1, Integer::sum);
+        }
+    }
+
+    private static String formatOmittedDistribution(Map<String, Integer> omittedByFile) {
+        if (omittedByFile.isEmpty()) {
+            return "";
+        }
+        List<Map.Entry<String, Integer>> top = omittedByFile.entrySet().stream()
+            .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed()
+                .thenComparing(Map.Entry::getKey))
+            .limit(MAX_OMITTED_FILES_SUMMARY).toList();
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < top.size(); i++) {
+            if (i > 0) {
+                out.append("、");
+            }
+            out.append(top.get(i).getKey()).append(" (").append(top.get(i).getValue()).append(")");
+        }
+        if (omittedByFile.size() > MAX_OMITTED_FILES_SUMMARY) {
+            out.append(" 等 ").append(omittedByFile.size()).append(" 个文件");
+        }
+        return out.toString();
     }
 
     /** 将正文检索命中的文件登记为「片段已观察」，让多文件重构可直接 search_text -> apply_patch 而不削弱 write_file 整文件保护。 */

@@ -75,4 +75,29 @@ class MoveFileToolTest {
         assertEquals("v2-modified-externally", Files.readString(dst));
         assertFalse(Files.exists(src));
     }
+
+    @Test
+    void allowsNonDestructiveAndBinaryMovesWithoutPriorReadWhileGuardingObservedStaleSource() throws Exception {
+        Path dbFile = root.resolve("config/state.mv.db");
+        Files.createDirectories(dbFile.getParent());
+        Files.write(dbFile, new byte[] {0x48, 0x32, 0x00, 0x01, 0x02, 0x00});
+        Path note = Files.writeString(root.resolve("note.txt"), "hello");
+        PathValidator paths = new PathValidator(root);
+        ReadTracker reads = new ReadTracker();
+        MoveFileTool tool = new MoveFileTool(paths, SnapshotSink.none(), reads);
+
+        // 1. 非覆盖移动二进制文件（无法通过 read_file 读取）应直接成功
+        String movedDb = tool
+            .executeResult(Map.of("source", "config/state.mv.db", "destination", ".tmp/backup/state.mv.db")).text();
+        assertFalse(movedDb.startsWith("ERROR:"), movedDb);
+        assertTrue(Files.exists(root.resolve(".tmp/backup/state.mv.db")));
+        assertFalse(Files.exists(dbFile));
+
+        // 2. 已观察过的源文件若外部变更，非覆盖移动仍需阻止
+        reads.observed(note);
+        Files.writeString(note, "externally-changed");
+        String staleMove = tool.executeResult(Map.of("source", "note.txt", "destination", "note-moved.txt")).text();
+        assertTrue(staleMove.contains("已发生外部变更"), staleMove);
+        assertTrue(Files.exists(note));
+    }
 }

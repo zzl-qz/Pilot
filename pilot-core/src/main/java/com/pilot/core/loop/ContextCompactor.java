@@ -1264,8 +1264,44 @@ public final class ContextCompactor {
         collectTouchedFiles(messages, from, to, new LinkedHashSet<>(), historyModified, inheritedPlanPath);
         CompactionStateSnapshot fallback = CompactionStateSnapshot.fromPinsJson(ContextPins.parsedMetadata(pins),
             historyModified, inheritedPlanPath[0]);
+        List<String> foldedFailures = collectRecentToolFailures(messages, from, to);
+        if (!foldedFailures.isEmpty()) {
+            fallback = new CompactionStateSnapshot(fallback.objective(), fallback.planPath(), fallback.nonGoals(),
+                fallback.modifiedFiles(), fallback.activeServices(), fallback.latestVerification(), foldedFailures);
+        }
         String xml = runtime.merge(fallback).renderXml();
         return xml.isEmpty() ? "" : "\n\n" + xml;
+    }
+
+    /** 从被折叠历史中确定性提取最近 5 条去重工具错误摘要，避免压缩后重复走已知死路。 */
+    private static List<String> collectRecentToolFailures(List<Message> messages, int from, int to) {
+        Map<String, String> toolByCallId = new HashMap<>();
+        int start = Math.max(0, from);
+        int end = Math.min(messages.size(), to);
+        for (int i = start; i < end; i++) {
+            Message msg = messages.get(i);
+            if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) {
+                continue;
+            }
+            for (ToolCall call : msg.toolCalls()) {
+                if (call != null && call.callId() != null && call.name() != null) {
+                    toolByCallId.put(call.callId(), call.name());
+                }
+            }
+        }
+        LinkedHashSet<String> failures = new LinkedHashSet<>();
+        for (int i = end - 1; i >= start && failures.size() < 5; i--) {
+            Message msg = messages.get(i);
+            if (!"tool".equals(msg.role()) || !ToolResults.isError(msg.content())) {
+                continue;
+            }
+            String toolName = msg.toolCallId() == null ? "tool" : toolByCallId.getOrDefault(msg.toolCallId(), "tool");
+            String firstLine = Texts.oneLine(msg.content(), 120);
+            if (!firstLine.isBlank()) {
+                failures.add(toolName + ": " + firstLine);
+            }
+        }
+        return failures.isEmpty() ? List.of() : List.copyOf(failures);
     }
 
     private CompactionStateSnapshot safeRuntimeSnapshot() {

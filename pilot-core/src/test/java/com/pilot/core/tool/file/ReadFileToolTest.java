@@ -241,11 +241,18 @@ class ReadFileToolTest {
 
     @Test
     void rejectsDirectory() throws IOException {
-        Files.createDirectories(workspace.resolve("src"));
+        Files.createDirectories(workspace.resolve("src/sub"));
+        Files.createDirectories(workspace.resolve("src/target"));
+        Files.writeString(workspace.resolve("src/App.java"), "class App {}\n");
+        Files.writeString(workspace.resolve("src/.env"), "SECRET=1\n");
 
         String result = tool.execute(Map.of("path", "src"));
 
         assertTrue(result.startsWith("ERROR: 不是普通文件"), result);
+        assertTrue(result.contains("- sub/"), result);
+        assertTrue(result.contains("- App.java"), result);
+        assertFalse(result.contains(".env"), "目录预览不得泄露敏感文件：" + result);
+        assertFalse(result.contains("target/"), "目录预览应跳过构建目录：" + result);
     }
 
     @Test

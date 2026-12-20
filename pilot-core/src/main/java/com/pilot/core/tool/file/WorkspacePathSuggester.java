@@ -27,11 +27,57 @@ final class WorkspacePathSuggester {
     private static final Logger LOG = LoggerFactory.getLogger(WorkspacePathSuggester.class);
     private static final int MAX_VISITED_NODES = 6_000;
     private static final int MAX_SUGGESTIONS = 5;
+    private static final int MAX_DIR_PREVIEW_ENTRIES = 25;
 
     private record Candidate(String displayPath, int score) {
     }
 
     private WorkspacePathSuggester() {
+    }
+
+    /** 当模型误对目录调用 {@code read_file} 时，直接附带受控的一级子项预览，省去额外启用并调用 {@code list_dir}。 */
+    static String formatDirectoryPreview(PathValidator paths, Path dir) {
+        if (paths == null || dir == null || !Files.isDirectory(dir)) {
+            return "";
+        }
+        SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
+        List<String> entries = new ArrayList<>();
+        try (var stream = Files.list(dir)) {
+            for (Path child : stream.toList()) {
+                Path fn = child.getFileName();
+                if (fn == null) {
+                    continue;
+                }
+                String name = fn.toString();
+                boolean isDir = Files.isDirectory(child);
+                if (isDir && SearchTool.SKIPPED_DIRECTORIES.contains(name)) {
+                    continue;
+                }
+                if (!paths.allows(child)) {
+                    continue;
+                }
+                String rel = paths.display(child);
+                boolean blocked = isDir ? guard.checkDirectory(rel, child).blocked()
+                    : guard.checkFile(rel, child).blocked();
+                if (!blocked) {
+                    entries.add(isDir ? name + "/" : name);
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            LOG.debug("读取目录预览失败 {}: {}", dir, e.getMessage());
+            return "";
+        }
+        if (entries.isEmpty()) {
+            return "\n该路径是空目录。";
+        }
+        entries.sort(Comparator.<String, Boolean>comparing(name -> !name.endsWith("/")).thenComparing(String::compareTo));
+        int shown = Math.min(MAX_DIR_PREVIEW_ENTRIES, entries.size());
+        StringBuilder out = new StringBuilder("\n该路径是目录（直接展示前 ").append(shown).append(" 项，共 ").append(entries.size())
+            .append(" 项；如需递归查找请用 glob_files）：");
+        for (int i = 0; i < shown; i++) {
+            out.append("\n- ").append(entries.get(i));
+        }
+        return out.toString();
     }
 
     static String formatHint(PathValidator paths, String rawPath, boolean filesOnly) {

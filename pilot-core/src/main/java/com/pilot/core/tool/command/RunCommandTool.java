@@ -1355,7 +1355,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (task == null) {
             return new ManagedRun("ERROR: 命令记录已清理，无法确认最终结果：" + taskId, true);
         }
-        String rendered = quickFailure(task) + CommandToolSupport.render(task);
+        boolean compactSuccess = !CommandToolSupport.running(task) && CommandTaskStatus.COMPLETED.is(task.status())
+            && !task.background() && Integer.valueOf(0).equals(task.exitCode())
+            && (task.reason() == null || task.reason().isBlank());
+        String completedOutput = formatCompletedOutput(taskId);
+        boolean outputCompleteInline = !completedOutput.contains("command_logs");
+        String rendered = quickFailure(task) + (compactSuccess
+            ? CommandToolSupport.renderCompletedForeground(task, outputCompleteInline)
+            : CommandToolSupport.render(task));
         String sandboxHint = CommandToolSupport.nestedSandboxHint(commandTasks, task);
         if (!sandboxHint.isEmpty()) {
             rendered = sandboxHint + "\n" + rendered;
@@ -1370,12 +1377,20 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 rendered = dockerFallback + "\n" + rendered;
             }
         }
-        rendered += formatCompletedOutput(taskId);
+        rendered += completedOutput;
         String failureDigest = BuildTestFailureDigest.formatForTask(commandTasks, task, null);
         if (!failureDigest.isEmpty()) {
             rendered += failureDigest;
         }
-        return new ManagedRun(launch.label() + "\n" + rendered, true);
+        boolean omitDisabledSandboxLabel = compactSuccess && !unsandboxed && launch.label() != null
+            && launch.label().startsWith("隔离：已关闭");
+        if (task.reason() != null && task.reason().startsWith("命令启动失败：")) {
+            String hint = toolNameCommandHint(command);
+            if (!hint.isEmpty()) {
+                rendered = hint + "\n" + rendered;
+            }
+        }
+        return new ManagedRun(omitDisabledSandboxLabel ? rendered : launch.label() + "\n" + rendered, true);
     }
 
     /**
@@ -1542,9 +1557,27 @@ public final class RunCommandTool implements Tool, ProducesCheck {
      * <p>Windows 上没有 ls/cat/head/tail/find/dir 这些 Unix 文件命令，
      * 结果里直接给出替代工具，避免模型拿同一条命令反复重试。
      */
+    private static String toolNameCommandHint(List<String> command) {
+        if (command == null || command.isEmpty()) {
+            return "";
+        }
+        String executable = executableName(command.get(0));
+        if (executable.startsWith("git_") && executable.length() > 4) {
+            String sub = executable.substring(4).replace('_', '-');
+            return "提示：" + executable + " 是内置工具名，不是 shell 可执行文件；请直接调用 " + executable + " 工具，或改为运行 `git "
+                + sub + "`。";
+        }
+        return "";
+    }
+
     private String launchFailure(List<String> command, List<String> displayTokens, String message) {
         String headline = "ERROR: 无法启动命令 " + String.join(" ", displayTokens) + "：" + redact(message);
         String executable = command.isEmpty() ? "" : executableName(command.get(0));
+        String toolHint = toolNameCommandHint(command);
+        if (!toolHint.isEmpty()) {
+            missingCommandFailures = 0;
+            return headline + "\n" + toolHint;
+        }
         if (!missingFileCommand(executable, message)) {
             missingCommandFailures = 0;
             return headline;

@@ -81,20 +81,23 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         if (dest.getParent() == null) {
             return ToolResult.text("ERROR: 非法目标路径: " + rawDest);
         }
+        boolean overwritingExisting = !caseOnlyRename && overwrite && Files.exists(dest, LinkOption.NOFOLLOW_LINKS);
         if (reads != null) {
-            if (!reads.isObserved(source)) {
-                return ToolResult.text("ERROR: 移动前请先读取源文件: " + rawSource);
-            }
-            if (!reads.isFresh(source)) {
-                return ToolResult.text("ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource);
-            }
-            if (!caseOnlyRename && overwrite && Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
+            if (overwritingExisting) {
+                if (!reads.isObserved(source) && !isLikelyBinary(source)) {
+                    return ToolResult.text("ERROR: 移动前请先读取源文件: " + rawSource);
+                }
+                if (reads.isObserved(source) && !reads.isFresh(source)) {
+                    return ToolResult.text("ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource);
+                }
                 if (!reads.isObserved(dest)) {
                     return ToolResult.text("ERROR: 覆盖已有目标文件前请先读取: " + rawDest);
                 }
                 if (!reads.isFresh(dest)) {
                     return ToolResult.text("ERROR: 目标文件已发生外部变更，请重新读取后再覆盖: " + rawDest);
                 }
+            } else if (reads.isObserved(source) && !reads.isFresh(source)) {
+                return ToolResult.text("ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource);
             }
         }
         String srcShown = paths.display(source);
@@ -149,6 +152,21 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
             }
         }
         return paths;
+    }
+
+    private static boolean isLikelyBinary(Path file) {
+        try (var in = Files.newInputStream(file)) {
+            byte[] buf = new byte[4096];
+            int n = in.read(buf);
+            for (int i = 0; i < n; i++) {
+                if (buf[i] == 0) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
 }

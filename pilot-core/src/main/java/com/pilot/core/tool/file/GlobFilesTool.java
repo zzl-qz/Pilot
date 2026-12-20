@@ -30,14 +30,14 @@ import com.pilot.kit.tool.ToolMeta;
  */
 @ToolMeta(name = ToolNames.GLOB_FILES, parallelSafe = true)
 public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args> {
-    private static final int DEFAULT_LIMIT = 200;
+    private static final int DEFAULT_LIMIT = 100;
     private static final int MAX_LIMIT = 1000;
     private static final int MAX_VISITED = 8_000;
 
     public record Args(
         @Param(required = true, desc = "glob，相对 path；例如 **/*.java、src/**/*Test.java、docs/*.md") String pattern,
         @Param(required = false, desc = "起始目录，工作区内的相对路径，默认根目录") String path,
-        @Param(required = false, desc = "最多返回条数，默认 200，最大 1000", min = 1) Integer limit) {
+        @Param(required = false, desc = "最多返回条数，默认 100，最大 1000", min = 1) Integer limit) {
     }
 
     private final PathValidator paths;
@@ -67,7 +67,9 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
             return "ERROR: " + e.getMessage();
         }
         if (!Files.isDirectory(base)) {
-            return "ERROR: 不是目录: " + (rawPath == null ? "." : rawPath);
+            String target = rawPath == null ? "." : rawPath;
+            String hint = !Files.exists(base) ? WorkspacePathSuggester.formatHint(paths, target, false) : "";
+            return "ERROR: 不是目录: " + target + hint;
         }
 
         Pattern compiled;

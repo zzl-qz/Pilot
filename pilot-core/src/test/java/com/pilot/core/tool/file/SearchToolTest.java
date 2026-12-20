@@ -246,4 +246,21 @@ class SearchToolTest {
             assertTrue(direct.startsWith("未找到匹配项"), direct);
         }
     }
+
+    @Test
+    void capsOversizedContentOutputAndReportsOmittedFileDistribution() throws IOException {
+        String longPayload = "MATCH_TOKEN " + "x".repeat(220) + "\n";
+        Files.writeString(workspace.resolve("Alpha.java"), longPayload.repeat(40));
+        Files.writeString(workspace.resolve("Beta.java"), longPayload.repeat(40));
+
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            String result = candidate.execute(Map.of("pattern", "MATCH_TOKEN"));
+            assertTrue(result.length() < SearchTool.MAX_CONTENT_CHARS + 600,
+                "输出应严格受字符护栏约束，实际长度=" + result.length());
+            assertTrue(result.contains("字符上限截断"), result);
+            assertTrue(result.contains("其余主要分布："), result);
+            assertTrue(result.contains("files_only=true"), result);
+        }
+    }
 }

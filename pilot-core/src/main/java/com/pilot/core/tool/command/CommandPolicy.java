@@ -39,7 +39,8 @@ final class CommandPolicy {
         "protoc", "buf", "openssl", "fd", "curl");
 
     static final Set<String> GIT_READONLY = Set.of("status", "diff", "log", "show", "branch", "rev-parse", "ls-files",
-        "describe", "blame", "remote", "shortlog", "ls-tree", "cat-file", "rev-list", "grep");
+        "describe", "blame", "remote", "shortlog", "ls-tree", "cat-file", "rev-list", "grep", "merge-base", "show-ref",
+        "for-each-ref", "name-rev", "check-ignore", "symbolic-ref", "count-objects", "diff-tree", "diff-index");
     static final Set<String> GIT_WRITE = Set.of("add", "commit");
     /**
      * 会改仓库或远程，但按 Codex 不算危险命令。完全放行时直接执行；
@@ -807,8 +808,27 @@ final class CommandPolicy {
                         || args.contains("--merged") || args.contains("--no-merged"));
             case "remote" -> args.isEmpty() || args.equals(List.of("-v"))
                 || (args.size() == 2 && (args.getFirst().equals("show") || args.getFirst().equals("get-url")));
+            case "symbolic-ref" -> isGitSymbolicRefReadOnly(args);
             default -> true;
         };
+    }
+
+    /** {@code git symbolic-ref} 仅在不带删除/更新标志且至多一个位置参数（读取指针）时为只读。 */
+    private static boolean isGitSymbolicRefReadOnly(List<String> args) {
+        int positionals = 0;
+        for (String arg : args) {
+            if ("-d".equals(arg) || "--delete".equals(arg) || "-m".equals(arg) || arg.startsWith("--message")) {
+                return false;
+            }
+            if (arg.startsWith("-")) {
+                continue;
+            }
+            positionals++;
+            if (positionals > 1) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // ---- curl：只允许访问本机服务，用来验证开发服务器 ----

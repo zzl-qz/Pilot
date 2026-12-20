@@ -853,6 +853,15 @@ public class RunSnapshotService
         String beforeTree) {
         Optional<String> afterTreeOpt = shadowGit.captureTree(workspace);
         if (afterTreeOpt.isEmpty()) {
+            // 进程刚退出时 Windows/构建工具可能仍在短时释放句柄或刷盘；短暂退避后重试一次，避免把 exit 0 误判为快照失败。
+            try {
+                Thread.sleep(150L);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            afterTreeOpt = shadowGit.captureTree(workspace);
+        }
+        if (afterTreeOpt.isEmpty()) {
             return new CommandChangeTracker.Result(List.of(), false, "命令执行后捕获 Shadow Git 快照失败");
         }
         Optional<List<String>> diffOpt = shadowGit.diffNames(workspace, beforeTree, afterTreeOpt.get());

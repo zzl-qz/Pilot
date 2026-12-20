@@ -50,7 +50,8 @@ import lombok.extern.slf4j.Slf4j;
 public final class ShadowGitSnapshotStore {
     private static final long MAX_SNAPSHOT_BYTES = 8L * 1024 * 1024;
     private static final int MAX_SCAN_FILES = 100_000;
-    private static final long SCAN_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(2);
+    private static final long SCAN_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(6);
+    private static final int NESTED_GIT_PROBE_MAX_DEPTH = 4;
     private static final Duration GIT_COMMAND_TIMEOUT = Duration.ofSeconds(15);
     private static final Duration GIT_PROBE_TIMEOUT = Duration.ofSeconds(3);
     private static final int MAX_STDOUT_BYTES = 16 * 1024 * 1024;
@@ -278,7 +279,9 @@ public final class ShadowGitSnapshotStore {
                         excludes.add("/" + toPosix(workspace.relativize(dir)) + "/");
                         return FileVisitResult.SKIP_SUBTREE;
                     }
-                    if (Files.isSymbolicLink(dir) || Files.exists(dir.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
+                    int depth = dir.getNameCount() - workspace.getNameCount();
+                    if (Files.isSymbolicLink(dir) || (depth <= NESTED_GIT_PROBE_MAX_DEPTH
+                        && Files.exists(dir.resolve(".git"), LinkOption.NOFOLLOW_LINKS))) {
                         excludes.add("/" + toPosix(workspace.relativize(dir)) + "/");
                         return FileVisitResult.SKIP_SUBTREE;
                     }

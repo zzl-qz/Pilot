@@ -29,7 +29,7 @@ final class BuildTestFailureDigest {
 
     private static final Set<String> MAVEN_GOALS =
         Set.of("test", "verify", "compile", "test-compile", "package", "install", "check", "build", "integration-test");
-    private static final Set<String> JS_DIRECT_TOOLS = Set.of("vitest", "jest", "mocha", "tsc");
+    private static final Set<String> JS_DIRECT_TOOLS = Set.of("vitest", "jest", "mocha", "tsc", "playwright", "tsx");
     private static final Set<String> CARGO_SUBCOMMANDS = Set.of("test", "check", "build", "clippy");
     private static final Set<String> GO_SUBCOMMANDS = Set.of("test", "build", "vet");
     private static final Set<String> PYTHON_WRAPPER_TOOLS = Set.of("uv", "poetry", "pipenv", "pdm");
@@ -122,9 +122,9 @@ final class BuildTestFailureDigest {
         }
         return switch (exec) {
             case "mvn", "mvnw", "gradle", "gradlew" -> hasAnyToken(tokens, MAVEN_GOALS) ? Kind.MAVEN : Kind.NONE;
-            case "vitest", "jest", "mocha", "tsc" -> Kind.JS;
-            case "npm", "pnpm", "yarn", "bun", "npx" -> isJsTestOrBuild(tokens) ? Kind.JS : Kind.NONE;
-            case "node" -> tokens.contains("--test") ? Kind.JS : Kind.NONE;
+            case "vitest", "jest", "mocha", "tsc", "playwright" -> Kind.JS;
+            case "npm", "pnpm", "yarn", "bun", "npx", "tsx" -> isJsTestOrBuild(tokens) ? Kind.JS : Kind.NONE;
+            case "node" -> isNodeTestOrGateScript(tokens) ? Kind.JS : Kind.NONE;
             case "pytest" -> Kind.PYTEST;
             case "cargo" -> hasAnyToken(tokens, CARGO_SUBCOMMANDS) ? Kind.CARGO : Kind.NONE;
             case "go" -> hasAnyToken(tokens, GO_SUBCOMMANDS) ? Kind.GO : Kind.NONE;
@@ -177,11 +177,8 @@ final class BuildTestFailureDigest {
     private static boolean hasAnyToken(List<String> tokens, Set<String> targets) {
         for (int i = 1; i < tokens.size(); i++) {
             String lower = tokens.get(i).toLowerCase(Locale.ROOT);
-            if (targets.contains(lower)) {
-                return true;
-            }
             int colon = lower.lastIndexOf(':');
-            if (colon >= 0 && targets.contains(lower.substring(colon + 1))) {
+            if (targets.contains(lower) || (colon >= 0 && targets.contains(lower.substring(colon + 1)))) {
                 return true;
             }
         }
@@ -191,15 +188,25 @@ final class BuildTestFailureDigest {
     private static boolean isJsTestOrBuild(List<String> tokens) {
         for (int i = 1; i < tokens.size(); i++) {
             String lower = tokens.get(i).toLowerCase(Locale.ROOT);
-            if (lower.startsWith("-")) {
-                continue;
-            }
-            if (lower.equals("test") || lower.startsWith("test:") || lower.startsWith("test-") || lower.equals("build")
-                || lower.equals("typecheck") || lower.equals("check") || JS_DIRECT_TOOLS.contains(lower)) {
+            if (!lower.startsWith("-") && (lower.equals("test") || lower.startsWith("test:")
+                || lower.startsWith("test-") || lower.equals("build") || lower.equals("typecheck")
+                || lower.equals("check") || JS_DIRECT_TOOLS.contains(lower) || isJsScriptTarget(lower))) {
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean isNodeTestOrGateScript(List<String> tokens) {
+        return tokens.contains("--test") || tokens.stream().skip(1).map(t -> t.toLowerCase(Locale.ROOT))
+            .anyMatch(lower -> !lower.startsWith("-") && isJsScriptTarget(lower));
+    }
+
+    private static boolean isJsScriptTarget(String lower) {
+        boolean isScript = lower.endsWith(".mjs") || lower.endsWith(".cjs") || lower.endsWith(".js")
+            || lower.endsWith(".ts") || lower.endsWith(".tsx");
+        return isScript && (lower.contains(".test.") || lower.contains(".spec.") || lower.contains("smoke")
+            || lower.contains("verify") || lower.contains("quality-gate") || lower.contains("e2e"));
     }
 
     private static boolean isPythonTestModule(List<String> tokens) {
@@ -343,32 +350,19 @@ final class BuildTestFailureDigest {
 
     private static void extractJs(List<String> lines, Set<String> items) {
         for (String raw : lines) {
-            if (items.size() >= MAX_ITEMS) {
-                break;
-            }
+            if (items.size() >= MAX_ITEMS) { break; }
             String trimmed = raw.strip();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            if (isJsFailureHeader(trimmed) || isTypeScriptError(trimmed) || isJsSummaryLine(trimmed)
-                || isJsAssertionLine(trimmed)) {
-                items.add(trimmed);
-            }
+            if (!trimmed.isEmpty() && (isJsFailureHeader(trimmed) || isTypeScriptError(trimmed)
+                || isJsSummaryLine(trimmed) || isJsAssertionLine(trimmed))) { items.add(trimmed); }
         }
     }
 
     private static void extractPytest(List<String> lines, Set<String> items) {
         for (String raw : lines) {
-            if (items.size() >= MAX_ITEMS) {
-                break;
-            }
+            if (items.size() >= MAX_ITEMS) { break; }
             String trimmed = raw.strip();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            if (isPytestFailureLine(trimmed) || isPytestAssertionLine(trimmed) || isPytestSummaryLine(trimmed)) {
-                items.add(trimmed);
-            }
+            if (!trimmed.isEmpty() && (isPytestFailureLine(trimmed) || isPytestAssertionLine(trimmed)
+                || isPytestSummaryLine(trimmed))) { items.add(trimmed); }
         }
     }
 
@@ -490,9 +484,10 @@ final class BuildTestFailureDigest {
 
     private static boolean isJsAssertionLine(String line) {
         return line.startsWith("AssertionError:") || line.startsWith("TypeError:") || line.startsWith("ReferenceError:")
-            || line.startsWith("RangeError:") || line.startsWith("Error:") || line.startsWith("Expected:")
-            || line.startsWith("Received:") || line.startsWith("- Expected") || line.startsWith("+ Received")
-            || line.startsWith("expect(");
+            || line.startsWith("RangeError:") || line.startsWith("TimeoutError:") || line.startsWith("Error:")
+            || line.startsWith("Expected:") || line.startsWith("Received:") || line.startsWith("- Expected")
+            || line.startsWith("+ Received") || line.startsWith("expect(") || line.startsWith("locator.")
+            || line.startsWith("[quality-gate]") || line.contains("质量门禁") && line.contains("失败");
     }
 
     private static boolean isJsSummaryLine(String line) {
