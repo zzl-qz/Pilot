@@ -445,14 +445,26 @@ final class DelegationPatrolEngine {
         String targetBranch) {
         List<String> cmd = new ArrayList<>();
         if (runGit(masterTop, List.of("config", "--get", "user.name")).output().isBlank()) {
-            cmd.addAll(List.of("-c", "user.name=Pilot"));
+            String fallbackName = resolveFallbackAuthor(masterTop, "%an", System.getProperty("user.name", "local"));
+            cmd.addAll(List.of("-c", "user.name=" + fallbackName));
         }
         if (runGit(masterTop, List.of("config", "--get", "user.email")).output().isBlank()) {
-            cmd.addAll(List.of("-c", "user.email=pilot@local"));
+            String osUser = System.getProperty("user.name", "local").replaceAll("\\s+", "");
+            String fallbackEmail =
+                resolveFallbackAuthor(masterTop, "%ae", (osUser.isBlank() ? "local" : osUser) + "@localhost");
+            cmd.addAll(List.of("-c", "user.email=" + fallbackEmail));
         }
         cmd.addAll(List.of("merge", "--no-ff", "-m",
             "Merge delegation " + delegationId + " (" + workerBranch + ") into " + targetBranch, "--", workerBranch));
         return cmd;
+    }
+
+    private static String resolveFallbackAuthor(Path repoTop, String format, String defaultValue) {
+        GitExec head = runGit(repoTop, List.of("log", "-1", "--format=" + format));
+        if (head.exitCode() == 0 && !head.output().isBlank()) {
+            return head.output().strip();
+        }
+        return defaultValue.isBlank() ? "local" : defaultValue.strip();
     }
 
     private static String summarizeSuccessfulMerge(Path masterTop, String workerBranch, String targetBranch,

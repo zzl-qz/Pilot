@@ -398,6 +398,8 @@ class GitWorktreesTest {
         Path copy = Path.of(created.path());
 
         assertTrue(created.carriedUncommitted());
+        String baselineAuthor = gitOutput(copy, "log", "-1", "--format=%an <%ae>").strip();
+        assertEquals("test <t@example.com>", baselineAuthor, "worktree 基线提交必须沿用仓库真实用户身份，绝不写入 Pilot <pilot@local>");
         assertEquals("dirty-from-user\n", Files.readString(copy.resolve("A.txt")));
         assertEquals("draft\n", Files.readString(copy.resolve("local-draft.txt")));
         // 原目录的未提交内容保持原样

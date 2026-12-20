@@ -184,9 +184,36 @@ public class GitWorktrees {
         Exec applied = command(destination, Map.of(), dirtyDiff, "apply", "--binary", "--whitespace=nowarn");
         Checks.isTrue(applied.exit == 0, () -> new IllegalArgumentException("带入当前未提交改动失败：" + applied.output.strip()));
         checked(git(destination, "add", "--all", "--", "."));
-        checked(git(destination, "-c", "user.name=Pilot", "-c", "user.email=pilot@local", "commit", "--no-verify", "-m",
-            "pilot: worktree baseline from uncommitted changes"));
+        commitAsRepoUser(destination, "worktree baseline from uncommitted changes");
         return checked(git(destination, "rev-parse", "HEAD")).strip();
+    }
+
+    /**
+     * 严格沿用仓库/全局 Git 用户身份提交；仅在用户未配置 git user.name/user.email 时，
+     * 优先继承 HEAD 提交作者，其次回退到本机系统用户名，绝不把 Pilot 写入贡献者记录。
+     */
+    private static void commitAsRepoUser(Path directory, String message) {
+        List<String> args = new ArrayList<>();
+        if (git(directory, "config", "--get", "user.name").output.isBlank()) {
+            String fallbackName = resolveFallbackIdentity(directory, "%an", System.getProperty("user.name", "local"));
+            args.addAll(List.of("-c", "user.name=" + fallbackName));
+        }
+        if (git(directory, "config", "--get", "user.email").output.isBlank()) {
+            String osUser = System.getProperty("user.name", "local").replaceAll("\\s+", "");
+            String fallbackEmail =
+                resolveFallbackIdentity(directory, "%ae", (osUser.isBlank() ? "local" : osUser) + "@localhost");
+            args.addAll(List.of("-c", "user.email=" + fallbackEmail));
+        }
+        args.addAll(List.of("commit", "--no-verify", "-m", message));
+        checked(git(directory, args.toArray(String[]::new)));
+    }
+
+    private static String resolveFallbackIdentity(Path directory, String format, String defaultValue) {
+        Exec head = git(directory, "log", "-1", "--format=" + format);
+        if (head.exit == 0 && !head.output.isBlank()) {
+            return head.output.strip();
+        }
+        return defaultValue.isBlank() ? "local" : defaultValue.strip();
     }
 
     private String captureDirtyDiff(Path root, String baseCommit) {
