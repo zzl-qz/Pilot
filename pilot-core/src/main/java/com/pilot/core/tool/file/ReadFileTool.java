@@ -5,8 +5,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -177,11 +175,12 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             String seen = target.attachment() ? "" : reads.observationStamp(file);
             ReadGuard.ReadCoverage coverage = seen.isEmpty() || showAnchors ? ReadGuard.ReadCoverage.NONE
                 : reads.checkDelivered(file, seen, startLine, lineCount);
-            boolean targetedNarrowReread = requestedStart != null && requestedCount != null
-                && reads instanceof ReadTracker tracker
-                && tracker.isTargetedNarrowSlice(file, seen, coverage.resolvedStart(), coverage.resolvedEnd());
+            boolean targetedNarrowReread =
+                requestedStart != null && requestedCount != null && reads instanceof ReadTracker tracker
+                    && tracker.isTargetedNarrowSlice(file, seen, coverage.resolvedStart(), coverage.resolvedEnd());
             String reuse = "";
-            if (!seen.isEmpty() && !targetedNarrowReread && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
+            if (!seen.isEmpty() && !targetedNarrowReread
+                && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
                 int pct = (int)(coverage.overlapRatio() * 100);
                 String requested =
                     coverage.resolvedStart() == coverage.resolvedEnd() ? "第 " + coverage.resolvedStart() + " 行"
@@ -240,95 +239,9 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
             if (attachmentRoot == null) {
                 throw workspaceError;
             }
-            return new ResolvedTarget(resolveReadOnlyAttachment(rawPath, attachmentRoot, workspaceError), true);
+            return new ResolvedTarget(ReadOnlyAttachmentPathResolver.resolve(rawPath, attachmentRoot, workspaceError),
+                true);
         }
-    }
-
-    /**
-     * 解析当前会话专属的只读附件路径：
-     * 仅接受绝对路径，显式禁止 {@code ..} 路径段，禁止符号链接文件及目录软链逃逸，禁止越出当前会话目录。
-     */
-    private static Path resolveReadOnlyAttachment(String rawPath, Path attachmentRoot,
-        WorkspaceViolationException fallbackError) {
-        String trimmed = rawPath == null ? "" : rawPath.strip();
-        Path given = parseAbsoluteAttachmentPath(trimmed, attachmentRoot, fallbackError);
-        Path realRoot = resolveAttachmentRealRoot(attachmentRoot, fallbackError);
-        Path relative = relativizeUnderAttachmentRoot(given.normalize(), attachmentRoot, realRoot, fallbackError);
-        if (relative.getNameCount() == 0 || relative.toString().isEmpty()) {
-            return realRoot;
-        }
-        Path cursor = walkWithoutSymlinks(realRoot, relative, trimmed);
-        if (!Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
-            return cursor;
-        }
-        try {
-            Path realTarget = cursor.toRealPath();
-            if (!realTarget.startsWith(realRoot)) {
-                throw new WorkspaceViolationException("路径超出当前会话附件目录: " + trimmed);
-            }
-            return realTarget;
-        } catch (IOException e) {
-            throw new WorkspaceViolationException("无法验证会话附件路径: " + trimmed);
-        }
-    }
-
-    private static Path parseAbsoluteAttachmentPath(String trimmed, Path attachmentRoot,
-        WorkspaceViolationException fallbackError) {
-        if (trimmed.isEmpty()) {
-            throw fallbackError;
-        }
-        Path given;
-        try {
-            given = attachmentRoot.getFileSystem().getPath(trimmed);
-        } catch (InvalidPathException e) {
-            throw fallbackError;
-        }
-        if (!given.isAbsolute()) {
-            throw fallbackError;
-        }
-        for (int i = 0; i < given.getNameCount(); i++) {
-            if ("..".equals(given.getName(i).toString())) {
-                throw new WorkspaceViolationException("路径超出工作区或包含禁止的父目录穿越: " + trimmed);
-            }
-        }
-        return given;
-    }
-
-    private static Path resolveAttachmentRealRoot(Path attachmentRoot, WorkspaceViolationException fallbackError) {
-        if (!Files.isDirectory(attachmentRoot, LinkOption.NOFOLLOW_LINKS)) {
-            throw fallbackError;
-        }
-        try {
-            return attachmentRoot.toRealPath();
-        } catch (IOException e) {
-            throw fallbackError;
-        }
-    }
-
-    private static Path relativizeUnderAttachmentRoot(Path normalized, Path attachmentRoot, Path realRoot,
-        WorkspaceViolationException fallbackError) {
-        if (normalized.startsWith(realRoot)) {
-            return realRoot.relativize(normalized);
-        }
-        if (normalized.startsWith(attachmentRoot)) {
-            return attachmentRoot.relativize(normalized);
-        }
-        throw fallbackError;
-    }
-
-    private static Path walkWithoutSymlinks(Path realRoot, Path relative, String trimmed) {
-        Path cursor = realRoot;
-        for (int i = 0; i < relative.getNameCount(); i++) {
-            String segment = relative.getName(i).toString();
-            if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment)) {
-                throw new WorkspaceViolationException("路径超出工作区或包含禁止的父目录穿越: " + trimmed);
-            }
-            cursor = cursor.resolve(segment);
-            if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(cursor)) {
-                throw new WorkspaceViolationException("拒绝通过符号链接读取会话附件: " + trimmed);
-            }
-        }
-        return cursor;
     }
 
     private String deniedReadMessage(String rawPath, ResolvedTarget target) {
