@@ -1516,7 +1516,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         boolean omitDisabledSandboxLabel =
             compactSuccess && !unsandboxed && launch.label() != null && launch.label().startsWith("隔离：已关闭");
-        if (task.reason() != null && task.reason().startsWith("命令启动失败：")) {
+        boolean missingBinaryFailure = (task.reason() != null && task.reason().startsWith("命令启动失败："))
+            || Integer.valueOf(127).equals(task.exitCode())
+            || (Integer.valueOf(71).equals(task.exitCode()) && completedOutput.contains("No such file"));
+        if (missingBinaryFailure) {
             String hint = toolNameCommandHint(command);
             if (!hint.isEmpty()) {
                 rendered = hint + "\n" + rendered;

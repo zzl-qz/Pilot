@@ -1296,7 +1296,10 @@ public final class ContextCompactor {
                 continue;
             }
             String toolName = msg.toolCallId() == null ? "tool" : toolByCallId.getOrDefault(msg.toolCallId(), "tool");
-            String firstLine = Texts.oneLine(msg.content(), 120);
+            String rawContent = msg.content();
+            int prunedAt = rawContent.indexOf(PRUNED_PREFIX);
+            String effective = prunedAt >= 0 ? rawContent.substring(0, prunedAt) : rawContent;
+            String firstLine = Texts.oneLine(effective, 120);
             if (!firstLine.isBlank()) {
                 failures.add(toolName + ": " + firstLine);
             }
