@@ -28,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import javax.imageio.ImageIO;
 
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -265,6 +266,12 @@ class SessionApiTest {
 
     @Autowired
     private TestRunStarter runStarter;
+
+    @BeforeEach
+    void resetRunStarterState() {
+        runStarter.setRunning(false);
+        runStarter.setQueueHeld(null, false);
+    }
 
     @Autowired
     private ProjectRepository projectRepository;
@@ -752,7 +759,7 @@ class SessionApiTest {
         runStarter.setRunning(true);
         try {
             mvc.perform(post("/api/sessions/{id}/messages", sessionId).contentType(MediaType.APPLICATION_JSON)
-                .content("{\"content\":\"请帮我排查按钮点击跳转失效\"}")).andExpect(status().isOk());
+                .content("{\"content\":\"请帮我排查按钮点击跳转失效\"}")).andExpect(status().isAccepted());
         } finally {
             runStarter.setRunning(false);
         }

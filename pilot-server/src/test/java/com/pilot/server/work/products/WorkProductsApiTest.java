@@ -30,6 +30,7 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.tool.CoreToolExposure;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.server.agent.AgentRunPreparation;
 import com.pilot.server.security.LocalControlTestConfig;
@@ -66,7 +67,7 @@ class WorkProductsApiTest {
         PlanSink sink = (items, explanation) -> {
         };
         ToolRegistry main = ReflectionTestUtils.invokeMethod(preparation, "sessionTools", session, "run",
-            workspace.toString(), sink, List.of());
+            workspace.toString(), sink, List.of(), CoreToolExposure.EditMode.EDIT_AND_CREATE);
         ToolRegistry review =
             ReflectionTestUtils.invokeMethod(preparation, "reviewTools", workspace.toString(), List.of());
         assertTrue(main.find("publish_artifact").isPresent());
