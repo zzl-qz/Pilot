@@ -38,14 +38,12 @@ class SelfProtectionTest {
     @Test
     void blocksSelfKillAttemptsInsideScriptRuntimesAndNestedShells() {
         assertNotNull(SelfProtection.check(List.of("python3", "-c", "import os; os.kill(1, 9)"), null, PILOT_PIDS));
-        assertNotNull(
-            SelfProtection.check(List.of("python", "-c", "import signal, os; os.killpg(42424, signal.SIGKILL)"), null,
-                PILOT_PIDS));
+        assertNotNull(SelfProtection
+            .check(List.of("python", "-c", "import signal, os; os.killpg(42424, signal.SIGKILL)"), null, PILOT_PIDS));
         assertNotNull(
             SelfProtection.check(List.of("python3", "-c", "import os; os.kill(os.getppid(), 9)"), null, PILOT_PIDS));
-        assertNotNull(
-            SelfProtection.check(List.of("python3", "-c", "import psutil; psutil.Process(42424).kill()"), null,
-                PILOT_PIDS));
+        assertNotNull(SelfProtection.check(List.of("python3", "-c", "import psutil; psutil.Process(42424).kill()"),
+            null, PILOT_PIDS));
         assertNotNull(SelfProtection.check(List.of("node", "-e", "process.kill(42424, 'SIGKILL')"), null, PILOT_PIDS));
         assertNotNull(SelfProtection.check(List.of("node", "-e", "process.kill(process.ppid)"), null, PILOT_PIDS));
         assertNotNull(SelfProtection.check(List.of("node", "-e", "process.kill(-1, 'SIGKILL')"), null, PILOT_PIDS));
@@ -63,12 +61,11 @@ class SelfProtectionTest {
         assertNull(SelfProtection.check(
             List.of("node", "-e", "const { execSync } = require('child_process'); console.log(execSync('echo ok'))"),
             null, PILOT_PIDS));
-        assertNull(
-            SelfProtection.check(List.of("node", "-e", "process.kill(child.pid, 'SIGTERM')"), null, PILOT_PIDS));
-        assertNull(SelfProtection.check(
-            List.of("python3", "-c", "import signal; print(signal.SIGTERM, signal.SIGKILL)"), null, PILOT_PIDS));
-        assertNull(SelfProtection.check(
-            List.of("python3", "-c", "import os, signal; os.kill(999999, signal.SIGTERM)"), null, PILOT_PIDS));
+        assertNull(SelfProtection.check(List.of("node", "-e", "process.kill(child.pid, 'SIGTERM')"), null, PILOT_PIDS));
+        assertNull(SelfProtection
+            .check(List.of("python3", "-c", "import signal; print(signal.SIGTERM, signal.SIGKILL)"), null, PILOT_PIDS));
+        assertNull(SelfProtection.check(List.of("python3", "-c", "import os, signal; os.kill(999999, signal.SIGTERM)"),
+            null, PILOT_PIDS));
         assertNull(SelfProtection.check(List.of("python3", "-c", "import psutil; p = psutil.Process(999999)"), null,
             PILOT_PIDS));
         assertNull(SelfProtection.check(List.of("kill", "-15", "999999"), null, PILOT_PIDS));

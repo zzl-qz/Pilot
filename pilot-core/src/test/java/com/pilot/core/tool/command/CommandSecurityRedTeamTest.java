@@ -119,8 +119,7 @@ class CommandSecurityRedTeamTest {
             "curl --output=/tmp/evil.sh http://127.0.0.1:8080/health",
             "curl -o/tmp/evil.sh http://127.0.0.1:8080/health",
             "curl -o /dev/null/../tmp/evil.sh http://127.0.0.1:8080/health",
-            "curl -o /etc/pwn.txt http://127.0.0.1:8080/health",
-            "curl -o ../escape.txt http://127.0.0.1:8080/health");
+            "curl -o /etc/pwn.txt http://127.0.0.1:8080/health", "curl -o ../escape.txt http://127.0.0.1:8080/health");
         for (String cmd : blockedCurl) {
             String result = tool.execute(Map.of("command", cmd));
             assertTrue(result.startsWith("ERROR: curl"), "curl 写文件绕过未拦截：" + cmd + " => " + result);

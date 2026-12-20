@@ -33,24 +33,24 @@ abstract class EditFileOperation extends PromptedTool {
 
     @Override
     public Map<String, Object> parameters() {
-        Map<String,
-            Object> editItem = ToolSchemas.object(Map.of("old_string", ToolSchemas.string("唯一匹配的原文（空文件初始化时可为空字符串）"),
-                "new_string", ToolSchemas.string("替换后的内容，可为空"), "start_line",
-                ToolSchemas.integer("可选起始行号提示（1-based），用于多处命中时消歧"), "end_line",
-                ToolSchemas.integer("可选结束行号提示（1-based，含），与 start_line 配合限定窗口"), "replace_all",
+        Map<String, Object> editItem =
+            ToolSchemas.object(Map.of("old_string", ToolSchemas.string("唯一匹配的原文（空文件初始化时可为空字符串）"), "new_string",
+                ToolSchemas.string("替换后的内容，可为空"), "start_line", ToolSchemas.integer("可选起始行号提示（1-based），用于多处命中时消歧"),
+                "end_line", ToolSchemas.integer("可选结束行号提示（1-based，含），与 start_line 配合限定窗口"), "replace_all",
                 ToolSchemas.bool("可选，为 true 时替换全部命中，默认 false")), List.of("old_string", "new_string"));
         Map<String, Object> editsArray =
             Map.of("type", "array", "description", "同一文件内多处互不重叠的替换；均匹配原文件，整体成功或整体失败", "items", editItem);
         Map<String,
-            Object> fileItem = ToolSchemas.object(Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径")),
-                Map.entry("edits", editsArray),
-                Map.entry("old_string", ToolSchemas.string("单处替换原文（空文件初始化时可为空字符串）；与 edits 二选一")),
-                Map.entry("new_string", ToolSchemas.string("单处替换新内容，可为空")),
-                Map.entry("start_line", ToolSchemas.integer("可选起始行号提示（1-based）")),
-                Map.entry("end_line", ToolSchemas.integer("可选结束行号提示（1-based，含）")),
-                Map.entry("replace_all", ToolSchemas.bool("可选，为 true 时替换全部命中")),
-                Map.entry("create", ToolSchemas.bool("可选，为 true 时与 content 配合原子新建文件")),
-                Map.entry("content", ToolSchemas.string("仅 create=true 时使用的新文件完整内容"))), List.of("path"));
+            Object> fileItem = ToolSchemas.object(
+                Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径")), Map.entry("edits", editsArray),
+                    Map.entry("old_string", ToolSchemas.string("单处替换原文（空文件初始化时可为空字符串）；与 edits 二选一")),
+                    Map.entry("new_string", ToolSchemas.string("单处替换新内容，可为空")),
+                    Map.entry("start_line", ToolSchemas.integer("可选起始行号提示（1-based）")),
+                    Map.entry("end_line", ToolSchemas.integer("可选结束行号提示（1-based，含）")),
+                    Map.entry("replace_all", ToolSchemas.bool("可选，为 true 时替换全部命中")),
+                    Map.entry("create", ToolSchemas.bool("可选，为 true 时与 content 配合原子新建文件")),
+                    Map.entry("content", ToolSchemas.string("仅 create=true 时使用的新文件完整内容"))),
+                List.of("path"));
         return ToolSchemas.object(
             Map.ofEntries(Map.entry("path", ToolSchemas.string("工作区内的相对文件路径（单文件编辑必填；与 files 二选一）")),
                 Map.entry("old_string", ToolSchemas.string("单处替换的原文，必须唯一匹配（空文件初始化时可为空字符串）；与 edits 二选一")),

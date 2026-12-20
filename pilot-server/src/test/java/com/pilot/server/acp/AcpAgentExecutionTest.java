@@ -339,9 +339,11 @@ class AcpAgentExecutionTest {
                 () -> bridge.createTerminal("s1", workspace, new AcpSessionBridge.TerminalCreateRequest("echo ok",
                     List.of(), null, Map.of("LD_PRELOAD", "/tmp/evil.so"), 0)));
 
-            Map<String, String> sanitized = EnvironmentSanitizer.defaults().inherit(Map.of("PATH", "/usr/bin:/bin",
-                "PILOT_SAFE_ENV", "ok", "DATABASE_URL", "postgres://localhost/db", "OPENAI_API_KEY", "sk-secret",
-                "LD_PRELOAD", "/tmp/evil.so", "PILOT_DATA_DIR", "/tmp/.pilot"));
+            Map<String,
+                String> sanitized = EnvironmentSanitizer.defaults()
+                    .inherit(Map.of("PATH", "/usr/bin:/bin", "PILOT_SAFE_ENV", "ok", "DATABASE_URL",
+                        "postgres://localhost/db", "OPENAI_API_KEY", "sk-secret", "LD_PRELOAD", "/tmp/evil.so",
+                        "PILOT_DATA_DIR", "/tmp/.pilot"));
             assertFalse(sanitized.containsKey("OPENAI_API_KEY"));
             assertFalse(sanitized.containsKey("LD_PRELOAD"));
             assertFalse(sanitized.containsKey("PILOT_DATA_DIR"));

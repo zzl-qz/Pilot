@@ -530,8 +530,8 @@ class PromptPrefixByteStabilityTest {
             if (!"tool".equals(message.role())) {
                 continue;
             }
-            int limit = "c2".equals(message.toolCallId()) ? 23_500
-                : ("c5".equals(message.toolCallId()) ? 16_500 : 7_800);
+            int limit =
+                "c2".equals(message.toolCallId()) ? 23_500 : ("c5".equals(message.toolCallId()) ? 16_500 : 7_800);
             assertTrue(message.content().length() <= limit, "工具输出首写定型后超限（callId=" + message.toolCallId() + "，上限 "
                 + limit + "，实际 " + message.content().length() + "）");
         }

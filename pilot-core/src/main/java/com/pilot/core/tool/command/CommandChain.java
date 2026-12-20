@@ -141,9 +141,8 @@ final class CommandChain {
             if (single.error() != null) {
                 return Parsed.error(rejectMsg);
             }
-            if (single.segments().stream()
-                .anyMatch(seg -> seg.redirectTo() != null || seg.redirectFrom() != null
-                    || seg.stderrRedirectTo() != null)) {
+            if (single.segments().stream().anyMatch(
+                seg -> seg.redirectTo() != null || seg.redirectFrom() != null || seg.stderrRedirectTo() != null)) {
                 return Parsed.error(rejectMsg);
             }
             if (!astVerified && !allSegmentsStrictReadonly(single.segments())) {
@@ -362,8 +361,7 @@ final class CommandChain {
                         return Parsed.error("一条命令只支持一个输出重定向");
                     }
                     boolean appending = i + 1 < length && raw.charAt(i + 1) == '>';
-                    RedirectTarget parsedOut =
-                        readRedirectTarget(raw, i + (appending ? 2 : 1), length, "输出重定向缺少目标文件");
+                    RedirectTarget parsedOut = readRedirectTarget(raw, i + (appending ? 2 : 1), length, "输出重定向缺少目标文件");
                     if (parsedOut.error() != null) {
                         return Parsed.error(parsedOut.error());
                     }

@@ -161,8 +161,8 @@ final class CommandSensitiveArgumentGuard {
      * 或本地签发 JWT 误判为密钥外发，但仍拦截三方云/模型商密钥前缀、私钥块、敏感环境变量名与凭据文件。
      */
     static boolean referencesHighConfidenceSecretOrSensitiveFile(String token) {
-        return token != null && !token.isBlank() && (EXTERNAL_PROVIDER_SECRET.matcher(token).find()
-            || referencesEnvHeaderOrSensitivePath(token, false));
+        return token != null && !token.isBlank()
+            && (EXTERNAL_PROVIDER_SECRET.matcher(token).find() || referencesEnvHeaderOrSensitivePath(token, false));
     }
 
     private static boolean referencesEnvHeaderOrSensitivePath(String token, boolean includeAuthHeaders) {

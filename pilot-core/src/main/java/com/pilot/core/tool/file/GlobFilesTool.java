@@ -38,8 +38,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
     public record Args(
         @Param(required = true, desc = "glob，相对 path；例如 **/*.java、src/**/*Test.java、docs/*.md") String pattern,
         @Param(required = false, desc = "起始目录，工作区内的相对路径，默认根目录") String path,
-        @Param(required = false, desc = "最多返回条数，默认 100，最大 1000", min = 1) Integer limit,
-        @Param(required = false,
+        @Param(required = false, desc = "最多返回条数，默认 100，最大 1000", min = 1) Integer limit, @Param(required = false,
             desc = "为 true 时包含 .gitignore 忽略项及 dist/target/build/node_modules 等构建依赖目录（仍始终跳过 .git 并执行敏感文件守卫），默认 false") Boolean include_ignored) {
         public Args(String pattern, String path, Integer limit) {
             this(pattern, path, limit, null);
@@ -117,9 +116,8 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
                     @Override
                     public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
                         if (!dir.equals(base) && (attributes.isSymbolicLink()
-                            || skippedDirs.contains(dir.getFileName().toString())
-                            || !paths.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)
-                            || ignoreRules.isIgnored(dir, true))) {
+                            || skippedDirs.contains(dir.getFileName().toString()) || !paths.allowsDirectory(dir)
+                            || sensitiveGuard.isDirectoryBlocked(dir) || ignoreRules.isIgnored(dir, true))) {
                             return FileVisitResult.SKIP_SUBTREE;
                         }
                         return FileVisitResult.CONTINUE;

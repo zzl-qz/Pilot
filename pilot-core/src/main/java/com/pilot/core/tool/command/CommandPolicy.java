@@ -69,8 +69,8 @@ final class CommandPolicy {
         "full-upgrade", "update", "remove", "purge", "autoremove", "add", "del", "refresh", "dup", "in", "rm");
     private static final Set<String> PIPX_MUTATING = Set.of("install", "reinstall", "reinstall-all", "upgrade",
         "upgrade-all", "uninstall", "uninstall-all", "inject", "uninject");
-    private static final Set<String> BLOCKED_PREFIX_ENV = Set.of("PATH", "PATHEXT", "IFS", "BASH_ENV", "ENV",
-        "ZDOTDIR", "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "PS4", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT");
+    private static final Set<String> BLOCKED_PREFIX_ENV = Set.of("PATH", "PATHEXT", "IFS", "BASH_ENV", "ENV", "ZDOTDIR",
+        "PROMPT_COMMAND", "SHELLOPTS", "BASHOPTS", "PS4", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT");
 
     static boolean isBlockedPrefixEnv(String name) {
         return name != null && unsafeEnv(name.strip()) != null;
@@ -105,9 +105,9 @@ final class CommandPolicy {
     private static final Set<String> DIFF_NON_PATH_VALUED_FLAGS = Set.of("-U", "--unified", "-C", "--context", "-I",
         "--ignore-matching-lines", "-x", "--exclude", "-S", "--starting-file", "-W", "--width", "--label", "-L",
         "--tabsize", "--horizon-lines", "--color", "--palette");
-    private static final Set<String> LS_NON_PATH_VALUED_FLAGS = Set.of("-I", "--ignore", "--hide", "-w", "--width",
-        "-T", "--tabsize", "--block-size", "--time-style", "--sort", "--time", "--format", "--color", "--quoting-style",
-        "--indicator-style");
+    private static final Set<String> LS_NON_PATH_VALUED_FLAGS =
+        Set.of("-I", "--ignore", "--hide", "-w", "--width", "-T", "--tabsize", "--block-size", "--time-style", "--sort",
+            "--time", "--format", "--color", "--quoting-style", "--indicator-style");
     private static final Set<String> COPY_MOVE_NON_PATH_VALUED_FLAGS = Set.of("-S", "--suffix", "--backup");
     /** {@code --flag=value} 形态下确实接收文件路径的长选项；其余长选项值不再误判为本地路径。 */
     private static final Set<String> PATH_VALUED_LONG_OPTIONS =

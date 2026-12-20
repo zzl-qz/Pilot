@@ -372,9 +372,9 @@ final class ContextPins {
         String contentBody = firstNewline >= 0 ? body.substring(firstNewline + 1) : "";
         String detail = ToolOutputPresenter.firstDiagnosticLine(contentBody);
         if (detail.isEmpty()) {
-            detail = contentBody.lines().map(String::strip).filter(line -> !line.isBlank()
-                && !line.startsWith("[工具输出存档 ") && !line.equals("[关键摘要/错误行]") && !line.equals("[输出开头]"))
-                .findFirst().orElse("");
+            detail =
+                contentBody.lines().map(String::strip).filter(line -> !line.isBlank() && !line.startsWith("[工具输出存档 ")
+                    && !line.equals("[关键摘要/错误行]") && !line.equals("[输出开头]")).findFirst().orElse("");
         }
         return detail.isEmpty() ? reason : reason + " · " + detail;
     }

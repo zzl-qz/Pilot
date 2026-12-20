@@ -598,7 +598,8 @@ class ReadFileToolTest {
 
         String targeted = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));
         assertFalse(targeted.startsWith("文件未变化"), "聚焦窄窗口重读绝不能被去重误拦: " + targeted);
-        assertTrue(targeted.contains("720 | fn line_720() {}") && targeted.contains("799 | fn line_799() {}"), targeted);
+        assertTrue(targeted.contains("720 | fn line_720() {}") && targeted.contains("799 | fn line_799() {}"),
+            targeted);
 
         // 紧接着立刻重复完全相同的 720..799（无其他活动、无写操作），仍应去重避免背靠背刷屏
         String immediateDup = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));

@@ -502,14 +502,14 @@ class EditFileToolTest {
 
         // 1. 先读 0 字节空文件再以 old_string="" 初始化内容，成功落盘且支持后续增量编辑
         assertTrue(reader.execute(Map.of("path", "__init__.py")).contains("空文件"));
-        String initResult = editor.execute(
-            Map.of("path", "__init__.py", "old_string", "", "new_string", "from .core import run\n__all__ = ['run']\n"));
+        String initResult = editor.execute(Map.of("path", "__init__.py", "old_string", "", "new_string",
+            "from .core import run\n__all__ = ['run']\n"));
         assertTrue(initResult.startsWith("已修改 "), initResult);
         assertTrue(initResult.contains("L1-L2"), initResult);
         assertEquals("from .core import run\n__all__ = ['run']\n", Files.readString(emptyInit));
 
-        String followUp = editor.execute(Map.of("path", "__init__.py", "old_string", "__all__ = ['run']",
-            "new_string", "__all__ = ['run', 'stop']"));
+        String followUp = editor.execute(Map.of("path", "__init__.py", "old_string", "__all__ = ['run']", "new_string",
+            "__all__ = ['run', 'stop']"));
         assertTrue(followUp.startsWith("已修改 "), followUp);
         assertEquals("from .core import run\n__all__ = ['run', 'stop']\n", Files.readString(emptyInit));
 
@@ -526,8 +526,7 @@ class EditFileToolTest {
         assertEquals("", Files.readString(stillEmpty));
 
         // 4. 非空文件上 old_string="" 返回明确可执行的锚点插入/write_file 提示，绝不修改磁盘
-        String nonEmptyErr =
-            editor.execute(Map.of("path", "app.py", "old_string", "", "new_string", "y = 2\n"));
+        String nonEmptyErr = editor.execute(Map.of("path", "app.py", "old_string", "", "new_string", "y = 2\n"));
         assertTrue(nonEmptyErr.startsWith("ERROR:"), nonEmptyErr);
         assertTrue(nonEmptyErr.contains("1–3 行上下文"), nonEmptyErr);
         assertTrue(nonEmptyErr.contains("write_file"), nonEmptyErr);

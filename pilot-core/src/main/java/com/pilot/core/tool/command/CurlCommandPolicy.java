@@ -29,9 +29,8 @@ final class CurlCommandPolicy {
     private static final Set<String> DISALLOWED_AT_FILE_FLAGS = Set.of("-H", "--header", "-w", "--write-out");
     private static final String SHORT_VALUED_CHARS = "mHXwdAeuF";
     /** 本机回环 curl -o 仅允许写入 OS 临时目录下的非敏感文本/数据调试文件，禁止落盘任意脚本或可执行文件。 */
-    private static final Set<String> SAFE_TEMP_OUTPUT_EXTENSIONS =
-        Set.of(".json", ".txt", ".log", ".out", ".body", ".html", ".htm", ".xml", ".csv", ".yaml", ".yml", ".ndjson",
-            ".jsonl", ".tmp");
+    private static final Set<String> SAFE_TEMP_OUTPUT_EXTENSIONS = Set.of(".json", ".txt", ".log", ".out", ".body",
+        ".html", ".htm", ".xml", ".csv", ".yaml", ".yml", ".ndjson", ".jsonl", ".tmp");
 
     private record OptionValue(String flag, String value, int nextIndex, String error) {
     }

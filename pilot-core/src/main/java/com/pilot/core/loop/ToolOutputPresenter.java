@@ -351,8 +351,8 @@ final class ToolOutputPresenter {
         }
         for (String rawLine : body.split("\n", -1)) {
             String line = rawLine.strip();
-            if (line.length() < 4 || line.startsWith("[工具输出存档 ") || line.equals("[关键摘要/错误行]")
-                || line.equals("[输出开头]") || line.equals("[输出结尾]")) {
+            if (line.length() < 4 || line.startsWith("[工具输出存档 ") || line.equals("[关键摘要/错误行]") || line.equals("[输出开头]")
+                || line.equals("[输出结尾]")) {
                 continue;
             }
             if (isHighlightLine(line, true)) {

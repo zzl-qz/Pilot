@@ -138,8 +138,9 @@ class RunCommandPolicyTest {
         String devPrefix = tool.execute(Map.of("command",
             "PORT=3001 DEBUG=app:* RUST_LOG=debug PYTHONPATH=src NODE_OPTIONS=--max-old-space-size=4096 MAVEN_OPTS=-Xmx2g GRADLE_OPTS=-Xmx1g GIT_PAGER=cat CARGO_HOME=.cargo MAKEFLAGS=-j4 SPRING_PROFILES_ACTIVE=test node -p \"[process.env.PORT,process.env.DEBUG,process.env.RUST_LOG,process.env.PYTHONPATH,process.env.NODE_OPTIONS,process.env.MAVEN_OPTS,process.env.GRADLE_OPTS,process.env.GIT_PAGER,process.env.CARGO_HOME,process.env.MAKEFLAGS,process.env.SPRING_PROFILES_ACTIVE].join(',')\""));
         assertTrue(devPrefix.contains("退出码: 0"), devPrefix);
-        assertTrue(devPrefix.contains(
-            "3001,app:*,debug,src,--max-old-space-size=4096,-Xmx2g,-Xmx1g,cat,.cargo,-j4,test"), devPrefix);
+        assertTrue(
+            devPrefix.contains("3001,app:*,debug,src,--max-old-space-size=4096,-Xmx2g,-Xmx1g,cat,.cargo,-j4,test"),
+            devPrefix);
         assertTrue(tool.execute(Map.of("command", "LD_PRELOAD=/bad.so ls")).contains("LD_PRELOAD"));
         assertTrue(tool.execute(Map.of("command", "DYLD_INSERT_LIBRARIES=/bad.dylib ls")).contains("DYLD_"));
         assertTrue(tool.execute(Map.of("command", "PATH=/tmp ls")).contains("PATH"));
@@ -267,14 +268,12 @@ class RunCommandPolicyTest {
         assertEquals(null, CommandPolicy.curl(List.of("curl", "--output=nul", "http://127.0.0.1:8080/health")));
         assertEquals(null, CommandPolicy.curl(List.of("curl", "-u", "admin:devpass", "http://localhost:8080/api/me"),
             workspace, validator));
-        assertEquals(null,
-            CommandPolicy.curl(List.of("curl", "-F", "file=@fixture.json", "http://127.0.0.1:8080/upload"), workspace,
-                validator));
+        assertEquals(null, CommandPolicy
+            .curl(List.of("curl", "-F", "file=@fixture.json", "http://127.0.0.1:8080/upload"), workspace, validator));
         assertEquals(null, CommandPolicy.curl(List.of("curl", "-d", "@payload.json", "http://127.0.0.1:8080/api"),
             workspace, validator));
-        assertEquals(null,
-            CommandPolicy.curl(List.of("curl", "-o", "response.json", "http://127.0.0.1:8080/api"), workspace,
-                validator));
+        assertEquals(null, CommandPolicy.curl(List.of("curl", "-o", "response.json", "http://127.0.0.1:8080/api"),
+            workspace, validator));
         assertTrue(readOnly("curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health"));
         assertTrue(readOnly("curl -sS -o NUL http://127.0.0.1:8080/health"));
         assertTrue(readOnly("curl -sS -u admin:devpass http://127.0.0.1:8080/api/me"));
@@ -526,8 +525,9 @@ class RunCommandPolicyTest {
         if (!WINDOWS) {
             assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "-c", "/tmp/cookies", "-b", "/tmp/cookies",
                 "http://127.0.0.1:9090/api/auth/status"), workspace, validator));
-            assertEquals(null, CommandPolicy.curl(List.of("curl", "-sS", "-o", "/tmp/rover-admin-status.json",
-                "http://127.0.0.1:9090/api/auth/status"), workspace, validator));
+            assertEquals(null, CommandPolicy.curl(
+                List.of("curl", "-sS", "-o", "/tmp/rover-admin-status.json", "http://127.0.0.1:9090/api/auth/status"),
+                workspace, validator));
             assertFalse(readOnly("curl -sS -o /tmp/rover-admin-status.json http://127.0.0.1:9090/api/auth/status"));
             assertTrue(tool.execute(Map.of("command", "curl -sS -o /tmp/.env http://127.0.0.1:9090/api"))
                 .startsWith("ERROR: curl"));
@@ -558,7 +558,8 @@ class RunCommandPolicyTest {
             assertEquals(null, CommandPolicy.arguments(tokens, workspace, validator), allowed);
         }
         if (!WINDOWS) {
-            for (String unixTmp : new String[] {"jq . /tmp/resp.json", "diff /tmp/a /tmp/b", "head -n 20 /tmp/app.log"}) {
+            for (String unixTmp : new String[] {"jq . /tmp/resp.json", "diff /tmp/a /tmp/b",
+                "head -n 20 /tmp/app.log"}) {
                 List<String> tokens = CommandChain.parse(unixTmp).segments().getFirst().tokens();
                 assertEquals(null, CommandPolicy.arguments(tokens, workspace, validator), unixTmp);
             }

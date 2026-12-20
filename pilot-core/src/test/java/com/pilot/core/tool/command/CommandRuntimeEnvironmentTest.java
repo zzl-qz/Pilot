@@ -224,8 +224,9 @@ class CommandRuntimeEnvironmentTest {
         assertTrue(winPath.contains(winVenvBin.toAbsolutePath().normalize().toString())
             || winPath.contains(winVenvBin.toRealPath().toString()), winPath);
         assertTrue(winPath.contains(subNodeBin.toRealPath().toString()), winPath);
-        assertTrue(winPath.indexOf(subNodeBin.toRealPath().toString())
-            < winPath.indexOf(rootNodeBin.toRealPath().toString()), "子目录 node_modules/.bin 必须优先于根目录: " + winPath);
+        assertTrue(
+            winPath.indexOf(subNodeBin.toRealPath().toString()) < winPath.indexOf(rootNodeBin.toRealPath().toString()),
+            "子目录 node_modules/.bin 必须优先于根目录: " + winPath);
     }
 
     @Test
@@ -250,22 +251,17 @@ class CommandRuntimeEnvironmentTest {
         Path subNodeBin = Files.createDirectories(subApp.resolve("node_modules/.bin"));
         Path subBiome = Files.writeString(subNodeBin.resolve("biome"), "#!/bin/sh\n");
 
-        assertEquals(venvPython3.toAbsolutePath().normalize(),
-            CommandRuntimeEnvironment.resolveOnPath("python3", sysBin.toString(), repo, repo, false).toAbsolutePath()
-                .normalize());
-        assertEquals(venvPytest.toAbsolutePath().normalize(),
-            CommandRuntimeEnvironment.resolveOnPath("pytest", sysBin.toString(), repo, repo, false).toAbsolutePath()
-                .normalize());
-        assertEquals(sysPython.toAbsolutePath().normalize(),
-            CommandRuntimeEnvironment.resolveOnPath("python3", sysBin.toString(), null, null, false).toAbsolutePath()
-                .normalize());
+        assertEquals(venvPython3.toAbsolutePath().normalize(), CommandRuntimeEnvironment
+            .resolveOnPath("python3", sysBin.toString(), repo, repo, false).toAbsolutePath().normalize());
+        assertEquals(venvPytest.toAbsolutePath().normalize(), CommandRuntimeEnvironment
+            .resolveOnPath("pytest", sysBin.toString(), repo, repo, false).toAbsolutePath().normalize());
+        assertEquals(sysPython.toAbsolutePath().normalize(), CommandRuntimeEnvironment
+            .resolveOnPath("python3", sysBin.toString(), null, null, false).toAbsolutePath().normalize());
 
-        assertEquals(winVenvPython.toAbsolutePath().normalize(),
-            CommandRuntimeEnvironment.resolveOnPath("python", sysBin.toString(), repo, repo, true).toAbsolutePath()
-                .normalize());
-        assertEquals(winVenvPytest.toAbsolutePath().normalize(),
-            CommandRuntimeEnvironment.resolveOnPath("pytest", sysBin.toString(), repo, repo, true).toAbsolutePath()
-                .normalize());
+        assertEquals(winVenvPython.toAbsolutePath().normalize(), CommandRuntimeEnvironment
+            .resolveOnPath("python", sysBin.toString(), repo, repo, true).toAbsolutePath().normalize());
+        assertEquals(winVenvPytest.toAbsolutePath().normalize(), CommandRuntimeEnvironment
+            .resolveOnPath("pytest", sysBin.toString(), repo, repo, true).toAbsolutePath().normalize());
 
         assertEquals(subBiome.toRealPath(),
             CommandRuntimeEnvironment.resolveOnPath("biome", sysBin.toString(), repo, subApp, false).toRealPath());

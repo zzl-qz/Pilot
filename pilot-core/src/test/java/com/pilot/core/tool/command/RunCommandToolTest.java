@@ -12,6 +12,7 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -353,8 +354,8 @@ class RunCommandToolTest {
         Path venvPython = Files.writeString(venvBin.resolve(pyName), "venv");
 
         RunCommandTool tool = tool();
-        List<String> resolved = tool.withWrapper(List.of(windows ? "python" : "python3", "-m", "pytest"),
-            fakeGlobal.toString(), workspace);
+        List<String> resolved =
+            tool.withWrapper(List.of(windows ? "python" : "python3", "-m", "pytest"), fakeGlobal.toString(), workspace);
         assertEquals(venvPython.toRealPath(), Path.of(resolved.getFirst()).toRealPath());
     }
 
@@ -545,9 +546,9 @@ class RunCommandToolTest {
         assertTrue(tool.execute(Map.of("command", "git commit")).startsWith("ERROR: git commit 必须带 -m"));
 
         // 2. 放宽参数上限至 512（100 个参数正常通过，超过 512 拒绝）
-        String manyArgs = "echo " + String.join(" ", java.util.Collections.nCopies(100, "x"));
+        String manyArgs = "echo " + String.join(" ", Collections.nCopies(100, "x"));
         assertFalse(tool.hardBlocked(Map.of("command", manyArgs)));
-        String tooManyArgs = "echo " + String.join(" ", java.util.Collections.nCopies(520, "x"));
+        String tooManyArgs = "echo " + String.join(" ", Collections.nCopies(520, "x"));
         assertTrue(tool.execute(Map.of("command", tooManyArgs)).contains("参数过多"));
 
         // 3. 非首段 cd 仅允许在工作区内，越界仍被拒绝
@@ -607,8 +608,8 @@ class RunCommandToolTest {
             "需要安装 pnpm");
         Files.writeString(workspace.resolve("package.json"), "{\"name\":\"sandbox-smoke\"}\n");
         Files.createDirectories(workspace.resolve("node_modules"));
-        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace))
-            .withSandboxMode(() -> SandboxMode.WORKSPACE_WRITE);
+        RunCommandTool tool =
+            new RunCommandTool(new PathValidator(workspace)).withSandboxMode(() -> SandboxMode.WORKSPACE_WRITE);
         String out = tool.execute(Map.of("command", "pnpm config list", "timeoutSeconds", 30));
         Assumptions.assumeFalse(out.contains("sandbox_apply: Operation not permitted"), "外层沙箱禁止嵌套 Seatbelt");
         assertTrue(out.contains("退出码: 0"), out);

@@ -18,8 +18,8 @@ import com.pilot.core.util.Texts;
  */
 final class SelfProtection {
     private static final int MAX_ANCESTOR_DEPTH = 16;
-    private static final Set<String> DIRECT_KILL_BINARIES = Set.of("kill", "taskkill", "pkill", "killall",
-        "stop-process");
+    private static final Set<String> DIRECT_KILL_BINARIES =
+        Set.of("kill", "taskkill", "pkill", "killall", "stop-process");
     private static final Set<String> SCRIPT_RUNTIMES = Set.of("node", "python", "python3", "ruby", "php", "perl");
     private static final Set<String> SHELL_WRAPPERS =
         Set.of("sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh");
@@ -28,8 +28,8 @@ final class SelfProtection {
     private static final List<String> PILOT_IDENTITY_MARKERS =
         List.of("pilot-server", "pilot-desktop", "com.pilot", "pilot.jar");
     private static final Set<String> KILL_VALUED_FLAGS = Set.of("-s", "-n", "--signal");
-    private static final Set<String> PKILL_VALUED_FLAGS = Set.of("-u", "-U", "-G", "-g", "-P", "-s", "-t", "-F", "-o",
-        "-n", "--signal");
+    private static final Set<String> PKILL_VALUED_FLAGS =
+        Set.of("-u", "-U", "-G", "-g", "-P", "-s", "-t", "-F", "-o", "-n", "--signal");
 
     private static final Pattern SHELL_KILL_INVOCATION =
         Pattern.compile("(?i)(?:^|[;&|\\n`$(])\\s*(?:kill|pkill|killall|taskkill|stop-process)\\b[^;&|\\n]*");
@@ -40,8 +40,8 @@ final class SelfProtection {
         Pattern.compile("(?i)(?:\\bprocess\\.ppid\\b|\\bos\\.getppid\\s*\\(|\\bprocess\\.ppid\\b|"
             + "\\bposix_getppid\\s*\\(|\\bgetppid\\b|\\$\\{?ppid\\}?)");
     private static final Pattern NUMERIC_ARG = Pattern.compile("(?<![A-Za-z0-9_.])-?\\d+(?![A-Za-z0-9_.])");
-    private static final Pattern BROADCAST_OR_INIT_CALL = Pattern.compile(
-        "(?i)(?:(?:process\\.kill|os\\.kill(?:pg)?|posix_kill|psutil\\.process)\\s*\\(\\s*(?:-1|0|1)\\b|"
+    private static final Pattern BROADCAST_OR_INIT_CALL = Pattern
+        .compile("(?i)(?:(?:process\\.kill|os\\.kill(?:pg)?|posix_kill|psutil\\.process)\\s*\\(\\s*(?:-1|0|1)\\b|"
             + "\\bkill\\s*(?:\\(\\s*[^,)]+,\\s*(?:-1|0|1)\\b|\\s+[^,;]+,\\s*(?:-1|0|1)\\b))");
     private static final Pattern WINDOWS_JAVA_OR_PILOT_TARGET =
         Pattern.compile("(?i)(?:/im|\\-name|\\-processname)\\s*[:=]?\\s*['\"]?(?:java|javaw|pilot[^\\s'\"]*|\\*)");
@@ -263,8 +263,7 @@ final class SelfProtection {
                 continue;
             }
             if (PARENT_PID_REFERENCE.matcher(payload).find() || BROADCAST_OR_INIT_CALL.matcher(payload).find()
-                || WINDOWS_JAVA_OR_PILOT_TARGET.matcher(payload).find()
-                || mentionsPilotMarker(payload)
+                || WINDOWS_JAVA_OR_PILOT_TARGET.matcher(payload).find() || mentionsPilotMarker(payload)
                 || containsProtectedPidLiteral(payload, protectedPids)) {
                 return selfKillError(runtime);
             }

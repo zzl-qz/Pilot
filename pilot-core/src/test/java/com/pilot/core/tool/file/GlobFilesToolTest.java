@@ -184,7 +184,8 @@ class GlobFilesToolTest {
             assertTrue(included.contains("dist/index.d.ts"), included);
             assertTrue(included.contains("generated/types.d.ts"), included);
             assertTrue(included.contains("node_modules/pkg/types.d.ts"), included);
-            assertFalse(included.contains("private/secret.d.ts"), "include_ignored=true 仍必须遵守 .pilotignore: " + included);
+            assertFalse(included.contains("private/secret.d.ts"),
+                "include_ignored=true 仍必须遵守 .pilotignore: " + included);
 
             String allFiles = candidate.execute(Map.of("pattern", "**/*", "include_ignored", true));
             assertFalse(allFiles.contains(".git/HEAD"), "include_ignored=true 仍必须跳过 .git 内部文件: " + allFiles);

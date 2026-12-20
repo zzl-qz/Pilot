@@ -256,8 +256,7 @@ class SearchToolTest {
         SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
         for (SearchTool candidate : List.of(tool, fallback)) {
             String result = candidate.execute(Map.of("pattern", "MATCH_TOKEN"));
-            assertTrue(result.length() < SearchTool.MAX_CONTENT_CHARS + 600,
-                "输出应严格受字符护栏约束，实际长度=" + result.length());
+            assertTrue(result.length() < SearchTool.MAX_CONTENT_CHARS + 600, "输出应严格受字符护栏约束，实际长度=" + result.length());
             assertTrue(result.contains("字符上限截断"), result);
             assertTrue(result.contains("其余主要分布："), result);
             assertTrue(result.contains("files_only=true"), result);

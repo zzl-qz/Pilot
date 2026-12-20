@@ -812,11 +812,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (confirmReason != null) {
             readOnly = false;
         }
-        boolean redirected = checks.stream()
-            .anyMatch(check -> check.redirect() != null || check.inputRedirect() != null
-                || check.stderrRedirect() != null)
-            || segments.stream().anyMatch(segment -> isNullDeviceRedirect(segment.redirectTo())
-                || isNullDeviceRedirect(segment.redirectFrom()));
+        boolean redirected = checks.stream().anyMatch(
+            check -> check.redirect() != null || check.inputRedirect() != null || check.stderrRedirect() != null)
+            || segments.stream().anyMatch(
+                segment -> isNullDeviceRedirect(segment.redirectTo()) || isNullDeviceRedirect(segment.redirectFrom()));
 
         String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
         boolean unsandboxed = unsandboxedReason != null;
@@ -1366,8 +1365,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private static boolean isGitValuedCommitFlag(String token) {
         return token.equals("-m") || token.equals("--message") || token.equals("-F") || token.equals("--file")
             || token.equals("-C") || token.equals("--reuse-message") || token.equals("--author")
-            || token.equals("--date")
-            || (token.startsWith("-") && !token.startsWith("--") && token.endsWith("m"));
+            || token.equals("--date") || (token.startsWith("-") && !token.startsWith("--") && token.endsWith("m"));
     }
 
     @Override
@@ -1489,14 +1487,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (task == null) {
             return new ManagedRun("ERROR: 命令记录已清理，无法确认最终结果：" + taskId, true);
         }
-        boolean compactSuccess = !CommandToolSupport.running(task) && CommandTaskStatus.COMPLETED.is(task.status())
-            && !task.background() && Integer.valueOf(0).equals(task.exitCode())
-            && (task.reason() == null || task.reason().isBlank());
+        boolean compactSuccess =
+            !CommandToolSupport.running(task) && CommandTaskStatus.COMPLETED.is(task.status()) && !task.background()
+                && Integer.valueOf(0).equals(task.exitCode()) && (task.reason() == null || task.reason().isBlank());
         String completedOutput = formatCompletedOutput(taskId);
         boolean outputCompleteInline = !completedOutput.contains("command_logs");
-        String rendered = quickFailure(task) + (compactSuccess
-            ? CommandToolSupport.renderCompletedForeground(task, outputCompleteInline)
-            : CommandToolSupport.render(task));
+        String rendered = quickFailure(task)
+            + (compactSuccess ? CommandToolSupport.renderCompletedForeground(task, outputCompleteInline)
+                : CommandToolSupport.render(task));
         String sandboxHint = CommandToolSupport.nestedSandboxHint(commandTasks, task);
         if (!sandboxHint.isEmpty()) {
             rendered = sandboxHint + "\n" + rendered;
@@ -1516,8 +1514,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (!failureDigest.isEmpty()) {
             rendered += failureDigest;
         }
-        boolean omitDisabledSandboxLabel = compactSuccess && !unsandboxed && launch.label() != null
-            && launch.label().startsWith("隔离：已关闭");
+        boolean omitDisabledSandboxLabel =
+            compactSuccess && !unsandboxed && launch.label() != null && launch.label().startsWith("隔离：已关闭");
         if (task.reason() != null && task.reason().startsWith("命令启动失败：")) {
             String hint = toolNameCommandHint(command);
             if (!hint.isEmpty()) {
@@ -1543,8 +1541,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         CommandTaskManager.LogChunk head = commandTasks.logs(sessionId, taskId, 0, COMPLETED_HEAD_CHARS);
         long tailOffset = Math.max(COMPLETED_HEAD_CHARS, total - COMPLETED_TAIL_CHARS);
-        CommandTaskManager.LogChunk tail =
-            commandTasks.logs(sessionId, taskId, tailOffset, COMPLETED_TAIL_CHARS + 200);
+        CommandTaskManager.LogChunk tail = commandTasks.logs(sessionId, taskId, tailOffset, COMPLETED_TAIL_CHARS + 200);
         if (head == null && tail == null) {
             return "";
         }
@@ -1697,8 +1694,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String executable = executableName(command.get(0));
         if (executable.startsWith("git_") && executable.length() > 4) {
             String sub = executable.substring(4).replace('_', '-');
-            return "提示：" + executable + " 是内置工具名，不是 shell 可执行文件；请直接调用 " + executable + " 工具，或改为运行 `git "
-                + sub + "`。";
+            return "提示：" + executable + " 是内置工具名，不是 shell 可执行文件；请直接调用 " + executable + " 工具，或改为运行 `git " + sub + "`。";
         }
         return "";
     }

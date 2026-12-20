@@ -50,7 +50,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         @Param(desc = "为 true 时仅返回命中文件路径与匹配次数，适合宽搜摸清分布；会忽略 context_lines", required = false) Boolean files_only,
         @Param(desc = "每处命中前后附带的上文行数（0–5），常用于直接看清调用片段、省去二次 read_file", required = false, min = 0) Integer context_lines,
         @Param(desc = "为 true 时按纯字面量精确搜索（自动转义正则元字符），适合搜含括号/花括号的代码片段", required = false) Boolean fixed_strings,
-        @Param(desc = "为 true 时包含 .gitignore 忽略项及 dist/target/build/node_modules 等构建依赖目录（仍始终跳过 .git 并执行敏感文件守卫），默认 false",
+        @Param(
+            desc = "为 true 时包含 .gitignore 忽略项及 dist/target/build/node_modules 等构建依赖目录（仍始终跳过 .git 并执行敏感文件守卫），默认 false",
             required = false) Boolean include_ignored) {
         public Args(String pattern, String path, String glob, Boolean filesOnly, Integer contextLines) {
             this(pattern, path, glob, filesOnly, contextLines, null, null);
@@ -155,10 +156,10 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
         String glob = args == null ? null : args.glob();
         boolean includeIgnored = args != null && Boolean.TRUE.equals(args.include_ignored());
-        String result =
-            filesOnly ? executeFilesOnly(base, effectiveRegex, patternText, pattern, glob, includeIgnored, sensitiveGuard)
-                : executeContent(base, effectiveRegex, patternText, pattern, glob, contextLines, includeIgnored,
-                    sensitiveGuard);
+        String result = filesOnly
+            ? executeFilesOnly(base, effectiveRegex, patternText, pattern, glob, includeIgnored, sensitiveGuard)
+            : executeContent(base, effectiveRegex, patternText, pattern, glob, contextLines, includeIgnored,
+                sensitiveGuard);
         return literalFallback ? "(注：查询含非法正则语法，已自动按字面量搜索)\n" + result : result;
     }
 
@@ -238,9 +239,8 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
         Optional<List<String>> nativeMatches = allowRipgrep && !includeIgnored
             ? runNativeContent(base, regex, glob, contextLines, limit, sensitiveGuard) : Optional.empty();
-        Optional<List<String>> ripgrep = nativeMatches.isPresent() ? nativeMatches
-            : (allowRipgrep ? runRipgrep(base, regex, glob, contextLines, limit, includeIgnored, sensitiveGuard)
-                : Optional.empty());
+        Optional<List<String>> ripgrep = nativeMatches.isPresent() ? nativeMatches : (allowRipgrep
+            ? runRipgrep(base, regex, glob, contextLines, limit, includeIgnored, sensitiveGuard) : Optional.empty());
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         List<String> matches;
         if (ripgrep.isPresent()) {

@@ -21,8 +21,8 @@ import org.slf4j.LoggerFactory;
 final class ProjectTestFileScanner {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectTestFileScanner.class);
     private static final int MAX_SCAN_DEPTH = 16;
-    static final Set<String> IGNORED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", "out",
-        ".idea", ".gradle", ".venv", "venv", "__pycache__", ".pilot");
+    static final Set<String> IGNORED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", "out", ".idea",
+        ".gradle", ".venv", "venv", "__pycache__", ".pilot");
 
     private ProjectTestFileScanner() {
     }
