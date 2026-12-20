@@ -7,7 +7,6 @@ import { useStore } from '../store.js';
 import { shouldFetchNextStepSuggestion } from '../lib/next-step-suggestion.js';
 import { countChangeFiles } from '../lib/changes.js';
 import { latestRunResult } from '../lib/events.js';
-import { latestThreadChecks, stripView } from '../lib/verification/strip.js';
 import type { BlockingDockKind } from './composer/ComposerDocks.js';
 import { resolveComposerAction, resolveSteerEntry, shouldAltEnterSteer } from '../lib/composer-state.js';
 import { resolveActiveSlashMode, type ActiveSlashMode } from '../lib/commands.js';
@@ -18,7 +17,6 @@ import { submissions } from '../lib/submissions.js';
 import { hasVisibleOverlay, modifierKey } from '../lib/interaction.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { SubmissionNotice } from './SubmissionNotice.jsx';
-import { VerificationStrip } from './VerificationStrip.jsx';
 import { ActionButton } from './ui/index.js';
 import { useComposerAttachments, type ComposerInputHandle } from './composer/useComposerAttachments.js';
 import { useComposerDrafts } from './composer/useComposerDrafts.js';
@@ -37,7 +35,7 @@ const AgentDock = lazyPreloadable(() => import('./composer/ComposerDocks.js').th
 const BrowserControlDock = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.BrowserControlDock })), { idle: true });
 const ComposerChangesStrip = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerChangesStrip })), { idle: true });
 
-type SecondaryDockKind = 'queue' | 'agents' | 'browser' | 'verification' | 'changes';
+type SecondaryDockKind = 'queue' | 'agents' | 'browser' | 'changes';
 type ActiveDockKind = BlockingDockKind | SecondaryDockKind;
 
 function DeferredTopDocks({ activeKind }: { activeKind?: BlockingDockKind | null }) {
@@ -90,16 +88,6 @@ function ComposerDocksHost({
     const list = Object.values(state.agents || {});
     return list.length > 0 && Boolean(state.ui.agentsDockOpen || list.some((agent) => agent?.status === 'running'));
   });
-  const verificationActive = useStore((state) => {
-    if (state.running || state.lastOutcome === 'NEED_INPUT') return false;
-    const rows = state.thread?.rows;
-    const latest = latestRunResult(rows);
-    if (latest && !latest.continued && (latest.resumable || latest.tone === 'error')) return false;
-    const checks = state.hasRun && !state.validation?.report?.latest && (!state.validation?.report?.code || state.validation.report.code === 'no_evidence' || state.validation.report.code === 'not_covered')
-      ? latestThreadChecks(rows)
-      : [];
-    return stripView(state.validation, state.hasRun, state.running, checks).visible;
-  });
   const changesCount = useStore((state) => {
     if (state.ui.inspectorOpen) return 0;
     const files = state.changeReport?.files;
@@ -129,7 +117,6 @@ function ComposerDocksHost({
   }
   if (agentsActive) present.push({ kind: 'agents', label: `子代理 ${agentsCount}` });
   if (browserControlled) present.push({ kind: 'browser', label: '浏览器控制' });
-  if (verificationActive) present.push({ kind: 'verification', label: '验证结论' });
   if (changesCount > 0) present.push({ kind: 'changes', label: `变更 ${changesCount}` });
 
   const blockingWinner = present.find((item) => item.blocking)?.kind ?? null;
@@ -170,7 +157,6 @@ function ComposerDocksHost({
       {activeKind === 'queue' && <DeferredMessageQueue />}
       {activeKind === 'agents' && <DeferredAgentDock />}
       {activeKind === 'browser' && <DeferredBrowserControlDock />}
-      {activeKind === 'verification' && <VerificationStrip />}
       {activeKind === 'changes' && <DeferredChangesStrip />}
       {hiddenItems.length > 0 && (
         <div id="composer-dock-summary" className="composer-dock-summary" role="navigation" aria-label="其他待查看状态">

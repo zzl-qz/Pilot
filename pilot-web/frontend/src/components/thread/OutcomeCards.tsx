@@ -9,7 +9,7 @@ import { sumChangeLines } from '../../lib/changes.js';
 import { extractFileMeta } from '../../lib/tool-meta.js';
 import { planProgressLabel } from '../../lib/events.js';
 import { humanizeError } from '../../lib/errors.js';
-import { latestThreadChecks, partitionChecks, stripView, usesThreadChecks } from '../../lib/verification/strip.js';
+import { partitionChecks } from '../../lib/verification/strip.js';
 import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, CopyButton, StatusPill } from '../ui/index.js';
@@ -438,13 +438,6 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
     row.runIds.length > 0
     && state.thread.rows.some((r) => r.type === 'turn' && r.runIds.some((id) => row.runIds.includes(id)))
   ));
-  const validationShown = useStore((state) => {
-    if (!isLastResult || state.running || !state.hasRun) return false;
-    const latestChecks = usesThreadChecks(state.validation)
-      ? latestThreadChecks(state.thread?.rows)
-      : undefined;
-    return stripView(state.validation, state.hasRun, state.running, latestChecks).visible;
-  });
   const [copyFailed, setCopyFailed] = useState(false);
   const files = row.changedFiles || [];
   const rawChecks = row.checks || [];
@@ -494,6 +487,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
     state.composerApi?.focus();
   };
 
+  const checksAlreadyPassed = primaryChecks.length > 0 && primaryChecks.every((item) => item.status === 'passed');
   const showNextSteps = isLastResult && !running && !row.continued && !row.resumable;
   const nextSteps = showNextSteps ? (
     isError ? (
@@ -546,7 +540,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
       </div>
     ) : settled && files.length > 0 ? (
       <div className="result-next-steps" aria-label="快捷下一步">
-        {!validationShown && (
+        {!checksAlreadyPassed && (
           <ActionButton
             size="sm"
             variant="subtle"
