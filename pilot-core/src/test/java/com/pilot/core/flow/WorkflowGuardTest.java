@@ -208,6 +208,51 @@ class WorkflowGuardTest {
     }
 
     @Test
+    void midCodingCheckpointDeduplicatesEditedFilesAndHonorsHeavyCooldownAndRecentVerification() {
+        long[] now = {1_000_000L};
+        var guard =
+            WorkflowGuard.directExecution(workspace, "cp-guard", "修复业务逻辑并补测", null, null).withClock(() -> now[0]);
+
+        // 1. 同一文件连续编辑多次按路径去重，不误撞 3 文件阈值
+        guard.recordCodeEdit(List.of("src/OrderService.java"));
+        guard.recordCodeEdit(List.of("src\\OrderService.java"));
+        guard.recordCodeEdit(List.of("src/OrderService.java"));
+        assertFalse(guard.isMidCodingCheckpointDue(), "重复编辑同一文件不应触发 3 文件中途检查点");
+
+        guard.recordCodeEdit(List.of("src/OrderMapper.java"));
+        assertFalse(guard.isMidCodingCheckpointDue());
+        guard.recordCodeEdit(List.of("src/OrderController.java"));
+        assertTrue(guard.consumeMidCodingCheckpointDue(WorkflowGuard.HEAVY_CHECKPOINT_COOLDOWN_MS,
+            WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS));
+
+        // 2. 重型构建冷却期（90s）内再次修改 3 个文件或完成计划步时跳过检查点
+        now[0] += 30_000L;
+        guard.recordCodeEdit(List.of("src/A.java", "src/B.java", "src/C.java"));
+        assertFalse(guard.consumeMidCodingCheckpointDue(WorkflowGuard.HEAVY_CHECKPOINT_COOLDOWN_MS,
+            WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS), "90s 冷却期内不应重复触发重型检查点");
+
+        // 3. 冷却期满后恢复触发
+        now[0] += 65_000L;
+        guard.recordCodeEdit(List.of("src/D.java"));
+        guard.onPlanStepCompleted();
+        assertTrue(guard.consumeMidCodingCheckpointDue(WorkflowGuard.HEAVY_CHECKPOINT_COOLDOWN_MS,
+            WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS));
+
+        // 4. 模型在 60s 内主动跑过 BUILD/TEST 时避让自动中途检查点，过 60s 且过 90s 冷却后恢复
+        now[0] += 95_000L;
+        guard.recordVerificationActivity();
+        now[0] += 20_000L;
+        guard.recordCodeEdit(List.of("src/E.java", "src/F.java", "src/G.java"));
+        assertFalse(guard.consumeMidCodingCheckpointDue(WorkflowGuard.HEAVY_CHECKPOINT_COOLDOWN_MS,
+            WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS), "模型近期主动验证后 60s 内应避让自动检查点");
+
+        now[0] += 45_000L;
+        guard.recordCodeEdit(List.of("src/H.java", "src/I.java", "src/J.java"));
+        assertTrue(guard.consumeMidCodingCheckpointDue(WorkflowGuard.HEAVY_CHECKPOINT_COOLDOWN_MS,
+            WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS));
+    }
+
+    @Test
     void requiresExplicitPlanApprovalOnlyMatchesExplicitPlanRequests() {
         for (String explicit : List.of("先给计划，等我确认后再改", "先出个方案再改 PermissionSettings.tsx", "先规划一下再动手", "修改 A.java，先提交方案",
             "先等我确认再修改 A.java", "方案确认后再改", "Fix A.java after my approval", "Show me a plan before editing")) {
@@ -248,10 +293,11 @@ class WorkflowGuardTest {
         assertTrue(WorkflowGuard
             .startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace, "ro-start", "只读分析", null, null)
             .isConfirmedReadOnly());
-        var researchGuard = WorkflowGuard.startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace,
-            "ro-diag", "这是一次环境诊断，不要修改任何文件", null, null);
-        assertNull(researchGuard.checkToolCall(ToolNames.RUN_COMMAND, false, true,
-            Map.of("command", "pytest --version")), "RESEARCH 阶段应放行安全只读诊断命令");
+        var researchGuard = WorkflowGuard.startAt(WorkflowGuard.Phase.READ_ONLY_ANSWER, RESEARCH, workspace, "ro-diag",
+            "这是一次环境诊断，不要修改任何文件", null, null);
+        assertNull(
+            researchGuard.checkToolCall(ToolNames.RUN_COMMAND, false, true, Map.of("command", "pytest --version")),
+            "RESEARCH 阶段应放行安全只读诊断命令");
         String blockedMutation = researchGuard.checkToolCall(ToolNames.RUN_COMMAND, false, false,
             Map.of("command", "python3 -c \"print(1)\""));
         assertNotNull(blockedMutation);

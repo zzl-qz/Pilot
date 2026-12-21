@@ -1,5 +1,6 @@
 package com.pilot.core.loop;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -77,6 +78,7 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.agent.ReadToolOutputTool;
 import com.pilot.core.tool.agent.RecordHypothesisTool;
+import com.pilot.core.tool.code.CodeDiagnosticsTool;
 import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.tool.git.GitDiffTool;
 import com.pilot.core.tool.runtime.ToolCallJournal;
@@ -1653,7 +1655,13 @@ public final class AgentLoop {
 
     private void runMidCodingCheckpointIfDue(LoopContext context) {
         if (!workflowGuard.enabled() || qualityWorkspace == null || cancellation.cancelled()
-            || !workflowGuard.consumeMidCodingCheckpointDue()) {
+            || !workflowGuard.isMidCodingCheckpointDue()) {
+            return;
+        }
+        String target = latestVerifiableChangedFile(context.changedFiles());
+        long cooldownMs =
+            isHeavyBuildWorkspace(qualityWorkspace, target) ? WorkflowGuard.HEAVY_CHECKPOINT_COOLDOWN_MS : 0L;
+        if (!workflowGuard.consumeMidCodingCheckpointDue(cooldownMs, WorkflowGuard.RECENT_VERIFICATION_AVOIDANCE_MS)) {
             return;
         }
         try {
@@ -1661,8 +1669,11 @@ public final class AgentLoop {
             if (!checker.available()) {
                 return;
             }
-            String target = latestVerifiableChangedFile(context.changedFiles());
+            long started = System.nanoTime();
             String diagnostic = checker.diagnose(target);
+            long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+            LoggerFactory.getLogger(AgentLoop.class).info("Mid-coding checkpoint completed in {}ms (target={})",
+                elapsedMs, target);
             if (diagnostic != null && !diagnostic.isBlank() && !diagnostic.startsWith("ERROR: 没有可用")
                 && !diagnostic.startsWith("当前文件无诊断错误")) {
                 String bounded = diagnostic.length() > 1_200 ? diagnostic.substring(0, 1_200) + "\n…（已截断）" : diagnostic;
@@ -1671,6 +1682,24 @@ public final class AgentLoop {
         } catch (RuntimeException e) {
             LoggerFactory.getLogger(AgentLoop.class).debug("编码中途检查点跳过: {}", e.getMessage());
         }
+    }
+
+    private static boolean isHeavyBuildWorkspace(Path workspace, String target) {
+        if (workspace == null) {
+            return false;
+        }
+        if (Files.isRegularFile(workspace.resolve("pom.xml")) || Files.isRegularFile(workspace.resolve("Cargo.toml"))
+            || Files.isRegularFile(workspace.resolve("build.gradle"))
+            || Files.isRegularFile(workspace.resolve("build.gradle.kts"))
+            || Files.isRegularFile(workspace.resolve("settings.gradle"))
+            || Files.isRegularFile(workspace.resolve("settings.gradle.kts"))) {
+            return true;
+        }
+        if (target == null || target.isBlank()) {
+            return false;
+        }
+        String lower = target.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".java") || lower.endsWith(".kt") || lower.endsWith(".kts") || lower.endsWith(".rs");
     }
 
     private static String latestVerifiableChangedFile(Set<String> changedFiles) {
@@ -1972,10 +2001,18 @@ public final class AgentLoop {
         } else if (!ToolResults.isError(outcome.result()) && !ToolResults.isSkipped(outcome.result())) {
             clearPhaseHintIfExplored(call);
         }
+        boolean ranBuildOrTest = CodeDiagnosticsTool.NAME.equals(call.name());
         for (String check : outcome.checks()) {
             if (!checks.contains(check)) {
                 checks.add(check);
             }
+            VerificationCheck.Kind kind = VerificationCheck.classifySummary(check);
+            if (kind == VerificationCheck.Kind.BUILD || kind == VerificationCheck.Kind.TEST) {
+                ranBuildOrTest = true;
+            }
+        }
+        if (ranBuildOrTest) {
+            workflowGuard.recordVerificationActivity();
         }
         recordLedgerToolFact(call, outcome);
         messages.add(Message.tool(call.callId(), outcome.result()));

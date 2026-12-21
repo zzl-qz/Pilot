@@ -3,6 +3,7 @@ package com.pilot.core.flow;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -10,6 +11,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.plan.PlanItem;
@@ -30,6 +32,8 @@ import com.pilot.core.verify.CompletionVerificationChecklist;
  */
 public final class WorkflowGuard {
     public static final int MID_CODING_CHECKPOINT_FILES = 3;
+    public static final long HEAVY_CHECKPOINT_COOLDOWN_MS = 90_000L;
+    public static final long RECENT_VERIFICATION_AVOIDANCE_MS = 60_000L;
     private static final int MAX_STAGE_NUDGES = 2;
 
     public enum RequestCategory {
@@ -118,8 +122,11 @@ public final class WorkflowGuard {
     private volatile boolean writeAttemptedInTurn;
     private volatile int classifyNudges;
     private volatile int planNudges;
-    private volatile int editsSinceCheckpoint;
+    private final Set<String> editedFilesSinceCheckpoint = new LinkedHashSet<>();
     private volatile boolean checkpointDue;
+    private volatile LongSupplier clockMillis = System::currentTimeMillis;
+    private long lastCheckpointMillis = Long.MIN_VALUE;
+    private long lastVerificationMillis = Long.MIN_VALUE;
     private volatile CompletionVerificationChecklist.Result lastCompletionChecklist;
 
     private WorkflowGuard(boolean enabled, Phase initialPhase, Path workspace, String sessionId, String goal,
@@ -520,39 +527,71 @@ public final class WorkflowGuard {
             category, categoryReason, approvedSummary, approvedTestStrategy, latestPlan, "APPROVED", approvalFeedback));
     }
 
-    /** 编码中检查点追踪：记录已修改的可验证源码文件数。 */
+    /** 注入确定性毫秒时钟（供单测验证冷却与近期构建避让）。 */
+    public WorkflowGuard withClock(LongSupplier clock) {
+        this.clockMillis = clock == null ? System::currentTimeMillis : clock;
+        return this;
+    }
+
+    /** 编码中检查点追踪：按去重可验证源码路径累计，避免连续修改同一文件反复拉起重型编译。 */
     public synchronized void recordCodeEdit(Collection<String> changedPaths) {
         if (!enabled || phase != Phase.IMPLEMENTING || changedPaths == null || changedPaths.isEmpty()) {
             return;
         }
-        int verifiable = 0;
+        boolean added = false;
         for (String path : changedPaths) {
-            if (VerificationCheck.touchesVerifiableCode(List.of(path))) {
-                verifiable++;
+            if (path != null && !path.isBlank() && VerificationCheck.touchesVerifiableCode(List.of(path))) {
+                added |= editedFilesSinceCheckpoint.add(path.strip().replace('\\', '/'));
             }
         }
-        if (verifiable > 0) {
-            editsSinceCheckpoint += verifiable;
-            if (editsSinceCheckpoint >= MID_CODING_CHECKPOINT_FILES) {
-                checkpointDue = true;
-            }
-        }
-    }
-
-    /** 某个计划步骤标记为 completed 且本步期间修改过源码时，触发一次阶段检查点。 */
-    public synchronized void onPlanStepCompleted() {
-        if (enabled && phase == Phase.IMPLEMENTING && editsSinceCheckpoint > 0) {
+        if (added && editedFilesSinceCheckpoint.size() >= MID_CODING_CHECKPOINT_FILES) {
             checkpointDue = true;
         }
     }
 
+    /** 记录模型主动执行的构建/测试/诊断活动，抑制短期内重复拉起自动中途检查点。 */
+    public synchronized void recordVerificationActivity() {
+        if (!enabled) {
+            return;
+        }
+        lastVerificationMillis = clockMillis.getAsLong();
+        checkpointDue = false;
+        editedFilesSinceCheckpoint.clear();
+    }
+
+    /** 某个计划步骤标记为 completed 且本步期间修改过源码时，触发一次阶段检查点。 */
+    public synchronized void onPlanStepCompleted() {
+        if (enabled && phase == Phase.IMPLEMENTING && !editedFilesSinceCheckpoint.isEmpty()) {
+            checkpointDue = true;
+        }
+    }
+
+    public synchronized boolean isMidCodingCheckpointDue() {
+        return checkpointDue;
+    }
+
     /** 消费中途检查点触发标记并重置计数。 */
     public synchronized boolean consumeMidCodingCheckpointDue() {
+        return consumeMidCodingCheckpointDue(0L, RECENT_VERIFICATION_AVOIDANCE_MS);
+    }
+
+    /** 带冷却与近期手动验证避让的中途检查点消费：未达冷却期或模型近期已主动构建/测试时跳过本次自动检查点。 */
+    public synchronized boolean consumeMidCodingCheckpointDue(long cooldownMillis, long verificationAvoidanceMillis) {
         if (!checkpointDue) {
             return false;
         }
+        long now = clockMillis.getAsLong();
         checkpointDue = false;
-        editsSinceCheckpoint = 0;
+        editedFilesSinceCheckpoint.clear();
+        if (verificationAvoidanceMillis > 0L && lastVerificationMillis != Long.MIN_VALUE
+            && now - lastVerificationMillis < verificationAvoidanceMillis) {
+            return false;
+        }
+        if (cooldownMillis > 0L && lastCheckpointMillis != Long.MIN_VALUE
+            && now - lastCheckpointMillis < cooldownMillis) {
+            return false;
+        }
+        lastCheckpointMillis = now;
         return true;
     }
 
