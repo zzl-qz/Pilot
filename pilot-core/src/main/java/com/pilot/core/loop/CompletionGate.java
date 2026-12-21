@@ -47,9 +47,20 @@ final class CompletionGate {
     private static final int MAX_SELF_BLOCK_PROMPTS = 1;
     private static final int MAX_UNSTARTED_DELIVERY_PROMPTS = 1;
     private static final int MAX_CARGO_WORKSPACE_PROMPTS = 1;
+    private static final int MAX_REQUIREMENT_RECONCILE_PROMPTS = 1;
+    private static final int RECONCILE_GOAL_MAX_CHARS = 1_200;
+    private static final int MULTI_REQ_GOAL_MIN_LENGTH = 180;
     private static final String CARGO_WORKSPACE_NUDGE_PROMPT =
         "检测到当前为 Cargo Workspace 且修改了成员 crate 代码，但目前仅运行了局部 -p crate 测试，尚未覆盖根目录 tests/ 与跨 crate 集成回归。"
             + "请运行 cargo test --workspace（或对应集成测试目标）确认全仓测试通过后再交付。";
+    /** 识别带编号条款（如 1. / 2) / 一、）用于低成本判断多诉求任务。 */
+    private static final Pattern NUMBERED_CLAUSE_MARKER =
+        Pattern.compile("(?:^|[\\r\\n\\s(（])(?:[1-9]\\d?[.)）\\]、]|[一二三四五六七八九十]+、)");
+    /** 识别中英文常见多诉求并列连接词。 */
+    private static final Pattern MULTI_CLAUSE_CONNECTOR = Pattern
+        .compile("(?i)(?:同时|并且|以及|另外|此外|还要|并确保|\\b(?:additionally|furthermore|in\\s+addition|as\\s+well\\s+as)\\b)");
+    /** 识别英文分句分号（两侧均为字母，避免代码字面量误匹配）。 */
+    private static final Pattern CLAUSE_SEMICOLON = Pattern.compile("\\p{L};\\s+\\p{L}");
     /** 识别模型未调用工具却口头承诺“接下来继续执行”的半途停顿文案。 */
     private static final Pattern PROMISE_TO_CONTINUE = Pattern.compile(
         "(?i)(?:(?:我将|我会|我准备|下面我|接下来(?:我|会|将|继续)|随后(?:我|会|将)|下一步(?:我|会|将)).{0,24}(?:继续|修改|改动|实现|编写|补|运行|验证|测试|处理|完成|落地|排查)"
@@ -113,6 +124,7 @@ final class CompletionGate {
     private int selfBlockPrompts;
     private int unstartedDeliveryPrompts;
     private int cargoWorkspacePrompts;
+    private int requirementReconcilePrompts;
     /** 记录本轮是否观测到真实的权限/沙箱/缺失工具/网络等外部阻塞，区分“真实阻塞”与“无根据自我标阻塞”。 */
     private boolean externalBlockerObserved;
     private boolean independentCodeReviewed;
@@ -120,6 +132,8 @@ final class CompletionGate {
     private boolean canVerifyWithCommand;
     /** 当前运行是否具备写文件工具（直接单测默认 true，由 AgentLoop 按实际工具注册表注入）。 */
     private boolean canEditFiles = true;
+    /** 当前运行是否具备查看 git diff 的工具（git_diff 或 run_command；直接单测默认 true，由 AgentLoop 按实际工具注册表注入）。 */
+    private boolean canInspectDiff = true;
     /** 记录最近一次通过的构建/测试之后是否又改了代码，防止收尾重构改坏原有功能却漏跑验证。 */
     private boolean codeDirtySincePassingCheck;
     /** 记录最近一次源码修改后是否至少尝试执行过验证命令，防止 validation=skipped 被静默放行。 */
@@ -137,13 +151,12 @@ final class CompletionGate {
     /** 独立验证门禁确认当前目录无标准工程测试配置并已软放行（若无失败检查，则不因“未跑测试”无限催办）。 */
     private boolean assessedWithoutTestSuite;
     private String lastFailureDigest = "";
-    private String lastFailureSignature = "";
-    private int sameFailureSignatureCount;
-    private ConvergenceGuard convergenceGuard = new ConvergenceGuard();
+    private ConvergenceGuard convergenceGuard = defaultUnitConvergenceGuard();
     private ConvergenceGuard e2eConvergenceGuard = new ConvergenceGuard();
     private ConvergenceGuard.Verdict lastConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
     private ConvergenceGuard.Verdict lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
     private long codeRevision;
+    private boolean diffInspectedOnCurrentCode;
     private boolean browserHealthObservedOnCurrentCode;
     private int browserConsoleErrors;
     private int browserPageErrors;
@@ -198,11 +211,19 @@ final class CompletionGate {
     }
 
     CompletionGate withConvergenceGuards(ConvergenceGuard unitGuard, ConvergenceGuard e2eGuard) {
-        this.convergenceGuard = unitGuard == null ? new ConvergenceGuard() : unitGuard;
+        this.convergenceGuard = unitGuard == null ? defaultUnitConvergenceGuard() : unitGuard;
         this.e2eConvergenceGuard = e2eGuard == null ? new ConvergenceGuard() : e2eGuard;
         this.lastConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
         this.lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
         return this;
+    }
+
+    private static ConvergenceGuard defaultUnitConvergenceGuard() {
+        VerificationLoopTracker.Thresholds defaults = VerificationLoopTracker.Thresholds.defaults();
+        return new ConvergenceGuard(new ConvergenceGuard.Config(defaults.sameSignatureAbort(),
+            defaults.sameSignatureAbort(), ConvergenceGuard.Config.DEFAULT_MAX_CYCLE_LENGTH,
+            ConvergenceGuard.Config.DEFAULT_WINDOW_SIZE, defaults.totalFailureAbort(),
+            Math.max(defaults.totalFailureAbort() * 3, 24), VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS));
     }
 
     CompletionGate withCommandVerificationAvailable(boolean available) {
@@ -212,6 +233,11 @@ final class CompletionGate {
 
     CompletionGate withFileEditingAvailable(boolean available) {
         this.canEditFiles = available;
+        return this;
+    }
+
+    CompletionGate withDiffInspectionAvailable(boolean available) {
+        this.canInspectDiff = available;
         return this;
     }
 
@@ -227,6 +253,15 @@ final class CompletionGate {
     /** 标记本轮确实通过直接文件编辑工具改过可验证源码（区别于纯 Git 命令导致的暂存/检出工作区变化）。 */
     void markDirectCodeEdit() {
         editedCodeDirectly = true;
+    }
+
+    /** 标记当前代码版本已查看 git diff，用于零额外轮次放行多诉求交付核对。 */
+    synchronized void markDiffInspected() {
+        diffInspectedOnCurrentCode = true;
+    }
+
+    synchronized boolean isDiffInspectedOnCurrentCode() {
+        return diffInspectedOnCurrentCode;
     }
 
     /** 记录本轮观测到真实权限拒绝、沙箱限制、缺少命令或网络不可用等外部阻塞。 */
@@ -317,6 +352,7 @@ final class CompletionGate {
             latestCheckPassedByCommand.clear();
             clearCurrentRuntimeAndE2eState();
             codeRevision++;
+            diffInspectedOnCurrentCode = false;
             String fp = currentSourceFingerprint();
             convergenceGuard.onCodeChanged(fp);
             e2eConvergenceGuard.onCodeChanged(fp);
@@ -363,8 +399,6 @@ final class CompletionGate {
         codeDirtySincePassingCheck = false;
         failingCheckSinceLastCodeChange = false;
         lastFailureDigest = "";
-        lastFailureSignature = "";
-        sameFailureSignatureCount = 0;
         // 普通单测/构建通过仅重置单测通道收敛守卫，绝不清零 E2E/浏览器通道的震荡历史。
         convergenceGuard.recordPass();
         lastConvergenceVerdict = convergenceGuard.lastVerdict();
@@ -377,12 +411,6 @@ final class CompletionGate {
         }
         lastFailureDigest = digest.strip();
         String sig = signature == null ? "" : signature.strip();
-        if (!sig.isEmpty() && sig.equals(lastFailureSignature)) {
-            sameFailureSignatureCount++;
-        } else {
-            lastFailureSignature = sig;
-            sameFailureSignatureCount = sig.isEmpty() ? 0 : 1;
-        }
         String effectiveSig = sig.isEmpty() ? lastFailureDigest : sig;
         lastConvergenceVerdict = convergenceGuard.recordFailure(effectiveSig, currentSourceFingerprint());
     }
@@ -561,7 +589,8 @@ final class CompletionGate {
                 () -> checkTestAssertionWeakening(changedFiles, workspace),
                 () -> checkUngroundedSelfBlocking(changedFiles, plan, openSteps, independentReview, candidateAnswer),
                 () -> checkDeferredContinuation(changedFiles, openSteps, independentReview, candidateAnswer),
-                () -> checkUnstartedDelivery(changedFiles, openSteps, independentReview, candidateAnswer)));
+                () -> checkUnstartedDelivery(changedFiles, openSteps, independentReview, candidateAnswer),
+                () -> checkRequirementDiffReconciliation(changedFiles, openSteps, workspace)));
         }
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
@@ -720,9 +749,10 @@ final class CompletionGate {
         deferredPrompts++;
         unstartedDeliveryPrompts = MAX_UNSTARTED_DELIVERY_PROMPTS;
         String pendingNote = hasOpenPlan ? "\n当前仍有未完成计划步骤：\n" + bullets(openSteps) : "";
-        return new Nudge("你刚才只输出了进度说明或后续打算，没有调用任何工具执行改动。" + pendingNote
-            + "\n请不要只口头承诺「接下来继续」，请立即直接调用工具（如 edit_file / create_file / run_command）落地实现并完成验证；"
-            + "若确有外部阻塞无法继续，请明确说明具体阻塞原因并停止承诺继续。", "模型仅输出了后续打算但未调用工具，自动继续执行", deferredPrompts, MAX_DEFERRED_PROMPTS);
+        return new Nudge(
+            "你刚才只输出了进度说明或后续打算，没有调用任何工具执行改动。" + pendingNote
+                + "\n请不要只口头承诺「接下来继续」，请立即直接调用工具（如文件编辑工具或 run_command）落地实现并完成验证；" + "若确有外部阻塞无法继续，请明确说明具体阻塞原因并停止承诺继续。",
+            "模型仅输出了后续打算但未调用工具，自动继续执行", deferredPrompts, MAX_DEFERRED_PROMPTS);
     }
 
     /**
@@ -749,6 +779,117 @@ final class CompletionGate {
             + "\n请不要停留在未完成状态直接结束：请直接调用工具落地具体修改并运行相关验证；若确实需要用户澄清或查证后确认无需修改，请给出明确问题或完整结论后再结束。";
         return new Nudge(prompt, "尚未执行任何修改且存在未完成计划或未完成声明，继续落地实现与验证", unstartedDeliveryPrompts,
             MAX_UNSTARTED_DELIVERY_PROMPTS);
+    }
+
+    /**
+     * 轻量单次基于 Diff 的多诉求收尾核对（最多 1 次，非硬停）：
+     * 仅对多文件或复杂多诉求代码改动生效，跳过单文件小修；若最后一次改码后已查看 git_diff 且无未完成计划，则 0 额外轮次直接放行。
+     */
+    private synchronized Nudge checkRequirementDiffReconciliation(Set<String> changedFiles, List<String> openSteps,
+        Path workspace) {
+        if (!isReconciliationEligible(changedFiles, workspace)) {
+            return null;
+        }
+        List<String> substantiveCodeFiles = substantiveCodeFiles(changedFiles);
+        if (substantiveCodeFiles.isEmpty()) {
+            return null;
+        }
+        List<String> safeOpenSteps = openSteps == null ? List.of() : openSteps;
+        if (!requiresReconciliationForComplexity(substantiveCodeFiles.size(), safeOpenSteps)) {
+            return null;
+        }
+        boolean hasOpenSteps = !safeOpenSteps.isEmpty();
+        boolean missingDiff = !diffInspectedOnCurrentCode;
+        if (!hasOpenSteps && !missingDiff) {
+            return null;
+        }
+        requirementReconcilePrompts++;
+        return buildRequirementReconcileNudge(missingDiff, safeOpenSteps);
+    }
+
+    private boolean isReconciliationEligible(Set<String> changedFiles, Path workspace) {
+        return editedCodeDirectly && canInspectDiff && isGitWorkspace(workspace) && !isReadOnlySession()
+            && !isPureRoutineVcsRun() && !externalBlockerObserved
+            && requirementReconcilePrompts < MAX_REQUIREMENT_RECONCILE_PROMPTS && changedFiles != null
+            && !changedFiles.isEmpty();
+    }
+
+    private static List<String> substantiveCodeFiles(Set<String> changedFiles) {
+        return changedFiles.stream().filter(path -> path != null && !path.isBlank() && scratchToken(path) == null
+            && VerificationCheck.touchesVerifiableCode(List.of(path))).toList();
+    }
+
+    private boolean requiresReconciliationForComplexity(int substantiveCodeCount, List<String> openSteps) {
+        boolean hasUnnudgedOpenSteps = !openSteps.isEmpty() && planPrompts == 0;
+        return substantiveCodeCount >= 2 || hasMultiRequirementGoal(goal) || hasUnnudgedOpenSteps;
+    }
+
+    private Nudge buildRequirementReconcileNudge(boolean missingDiff, List<String> openSteps) {
+        boolean hasOpenSteps = !openSteps.isEmpty();
+        StringBuilder missing = new StringBuilder();
+        if (missingDiff) {
+            missing.append("- 最后一次改码后尚未查看 git_diff\n");
+        }
+        if (hasOpenSteps) {
+            missing.append("- 计划中仍有未完成步骤：\n").append(bullets(openSteps)).append('\n');
+        }
+        String goalText =
+            goal == null || goal.isBlank() ? "（见持久任务上下文）" : capText(goal.strip(), RECONCILE_GOAL_MAX_CHARS);
+        String prompt = "[交付前需求与 Diff 逐项核对]\n待补齐项：\n" + missing + "\n原始用户目标：\n" + goalText + "\n\n请执行以下一次性核对后再交付：\n"
+            + "1. 调用 `git_diff`（或 `run_command` 运行 `git diff`）查看最新全部代码改动；\n"
+            + "2. 对照原始目标逐条 1-to-1 核对每项需求、精确枚举/常量/字段名，以及是否误删或破坏非终态/边界分支；\n"
+            + "3. 如有遗漏或偏差，就地补齐修改并重跑相关验证；确认全部覆盖后调用 `update_plan` 将已完成步骤标为 `completed` 再交付。";
+        String reason = missingDiff && hasOpenSteps ? "最后一次改码后尚未查看 git_diff 且计划仍有未完成步骤，要求逐项核对"
+            : missingDiff ? "最后一次改码后尚未查看 git_diff，要求对照原始目标逐项核对" : "计划仍有未完成步骤，要求对照 git_diff 与原始目标逐项核对";
+        return new Nudge(prompt, reason, requirementReconcilePrompts, MAX_REQUIREMENT_RECONCILE_PROMPTS);
+    }
+
+    static boolean hasMultiRequirementGoal(String goal) {
+        if (goal == null || goal.isBlank()) {
+            return false;
+        }
+        String text = goal.strip();
+        if (text.length() >= MULTI_REQ_GOAL_MIN_LENGTH || text.indexOf('；') >= 0
+            || CLAUSE_SEMICOLON.matcher(text).find() || MULTI_CLAUSE_CONNECTOR.matcher(text).find()) {
+            return true;
+        }
+        var numbered = NUMBERED_CLAUSE_MARKER.matcher(text);
+        if (numbered.find() && numbered.find()) {
+            return true;
+        }
+        int bulletLines = 0;
+        for (String line : text.lines().toList()) {
+            String trimmed = line.stripLeading();
+            if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")
+                || trimmed.startsWith("· ")) {
+                bulletLines++;
+                if (bulletLines >= 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String capText(String text, int maxChars) {
+        if (text.length() <= maxChars) {
+            return text;
+        }
+        return text.substring(0, maxChars) + "…（已截断）";
+    }
+
+    private static boolean isGitWorkspace(Path workspace) {
+        if (workspace == null) {
+            return true;
+        }
+        Path current = workspace.toAbsolutePath().normalize();
+        while (current != null) {
+            if (Files.exists(current.resolve(".git"))) {
+                return true;
+            }
+            current = current.getParent();
+        }
+        return false;
     }
 
     static boolean looksLikeDeferredContinuation(String text) {
@@ -875,6 +1016,7 @@ final class CompletionGate {
                 () -> checkCargoWorkspaceCoverage(ctx.changedFiles(), ctx.checks(), ctx.workspace()),
                 () -> checkTestAssertionWeakening(ctx.changedFiles(), ctx.workspace()),
                 () -> checkEvidence(ctx, readOnlyTask, needsVerify), () -> checkIndependentReview(ctx, needsVerify),
+                () -> checkRequirementDiffReconciliation(ctx.changedFiles(), ctx.openSteps(), ctx.workspace()),
                 () -> checkSelfReview(ctx)));
     }
 
@@ -1046,8 +1188,9 @@ final class CompletionGate {
         }
         if (failingCheckSinceLastCodeChange && !lastFailureDigest.isBlank()) {
             base += "\n\n" + lastFailureDigest;
-            if (sameFailureSignatureCount >= 2) {
-                base += "\n（停滞预警：同一错误签名已连续出现 " + sameFailureSignatureCount + " 次，请勿重复相同补丁，先重读根因并更换修复方案。）";
+            int sameStreak = convergenceGuard.sameSignatureStreak();
+            if (sameStreak >= 2) {
+                base += "\n（停滞预警：同一错误签名已连续出现 " + sameStreak + " 次，请勿重复相同补丁，先重读根因并更换修复方案。）";
             }
         }
         if (hasRuntimeOrE2eFailure()) {
@@ -1109,6 +1252,7 @@ final class CompletionGate {
         if (outcome.verdict() == IndependentCodeReviewer.Verdict.REFACTOR_REQUIRED && outcome.guidance() != null
             && !outcome.guidance().isBlank()) {
             reviewPrompts = MAX_REVIEW_PROMPTS;
+            requirementReconcilePrompts = MAX_REQUIREMENT_RECONCILE_PROMPTS;
             return new Nudge(outcome.guidance(), "独立代码精简审查发现可安全收敛的重复逻辑或魔法值", 1, 1);
         }
         if (outcome.verdict() == IndependentCodeReviewer.Verdict.FAILED) {
@@ -1118,6 +1262,7 @@ final class CompletionGate {
         // 仅当独立审查真实返回 PASSED 且测试已通过、计划无剩余步骤时，才免去冗余自审；审查失败绝不跳过自审。
         if (outcome.verdict() == IndependentCodeReviewer.Verdict.PASSED && !needsVerify && ctx.openSteps().isEmpty()) {
             reviewPrompts = MAX_REVIEW_PROMPTS;
+            requirementReconcilePrompts = MAX_REQUIREMENT_RECONCILE_PROMPTS;
         }
         return null;
     }

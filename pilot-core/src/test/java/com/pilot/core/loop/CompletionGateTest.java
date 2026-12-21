@@ -1634,4 +1634,121 @@ class CompletionGateTest {
         assertNull(blockedGate.evaluate(Set.of("crates/a/src/lib.rs"), List.of("cargo test -p a → exit 0"), List.of(),
             List.of(), false, Map.of(), multiMember, null, "权限受限。"));
     }
+
+    @Test
+    void diffGroundedRequirementReconciliationZeroExtraTurnsWhenCleanAndSingleShotWhenSkipped(@TempDir Path tempDir)
+        throws Exception {
+        Path gitRepo = Files.createDirectories(tempDir.resolve("repo"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+        Path nonGitRepo = Files.createDirectories(tempDir.resolve("non-git"));
+        Path worktreeRepo = Files.createDirectories(tempDir.resolve("worktree"));
+        Files.writeString(worktreeRepo.resolve(".git"), "gitdir: /tmp/fake-gitdir\n");
+
+        // 1. 单文件小修（中英文短目标、无未完计划）不触发（反保姆过滤）
+        for (String simpleGoal : List.of("修复 UserService.java 里的拼写错误", "Fix typo in src/app.ts")) {
+            CompletionGate simpleGate = new CompletionGate(false, simpleGoal, LintGate.disabled(), false, false);
+            simpleGate.markDirectCodeEdit();
+            simpleGate.recordOutcome(Set.of("src/App.java"), List.of());
+            assertNull(simpleGate.evaluate(Set.of("src/App.java"), List.of(), List.of(), List.of(), false, Map.of(),
+                gitRepo, null, "已修复。"), "单文件小修不得触发多诉求核对: " + simpleGoal);
+        }
+
+        // 2. 多文件改动 + 未查看 git_diff：默认模式触发 1 次非硬停核对，第二次直接放行绝不死循环
+        String multiGoal = "1. 新增枚举值 ORDER_CANCELLED\n2. 保留 PENDING 非终态分支\n3. 补充回归测试";
+        CompletionGate gate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        gate.markDirectCodeEdit();
+        Set<String> multiFiles = Set.of("src/OrderStatus.java", "src/OrderService.java");
+        gate.recordOutcome(multiFiles, List.of());
+        CompletionGate.Nudge nudge = gate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(),
+            List.of("核对枚举与非终态分支"), false, Map.of(), gitRepo, null, "已完成。");
+        assertNotNull(nudge, "多文件改码未查 git_diff 时必须触发单次核对");
+        assertFalse(nudge.halt());
+        assertEquals(1, nudge.attempt());
+        assertEquals(1, nudge.max());
+        assertTrue(nudge.prompt().contains("最后一次改码后尚未查看 git_diff"), nudge.prompt());
+        assertTrue(nudge.prompt().contains("核对枚举与非终态分支"), nudge.prompt());
+        assertTrue(nudge.prompt().contains("ORDER_CANCELLED"), nudge.prompt());
+        assertTrue(nudge.prompt().contains("git_diff"), nudge.prompt());
+        assertNull(gate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of("核对枚举与非终态分支"), false,
+            Map.of(), gitRepo, null, "已核对。"), "单次核对上限为 1，第二次必须放行");
+
+        // 3. 干净路径 0 额外轮次：最后一次改码后已查看 git_diff 且关闭计划项 -> 触发 0 次；若随后又改码则重新标脏
+        CompletionGate cleanGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        cleanGate.markDirectCodeEdit();
+        cleanGate.recordOutcome(multiFiles, List.of());
+        cleanGate.markDiffInspected();
+        assertTrue(cleanGate.isDiffInspectedOnCurrentCode());
+        assertNull(cleanGate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of(), false, Map.of(),
+            gitRepo, null, "全部完成。"), "已查 git_diff 且计划已闭环必须 0 额外轮次");
+
+        cleanGate.recordOutcome(Set.of("src/OrderService.java"), List.of());
+        assertFalse(cleanGate.isDiffInspectedOnCurrentCode(), "再次改码必须清空 diffInspectedOnCurrentCode");
+        assertNotNull(cleanGate.evaluate(multiFiles, List.of(), List.of(), List.of(), false, Map.of(), worktreeRepo,
+            null, "二次改完。"), "git worktree 文件形式的 .git 也应正常识别并触发单次核对");
+
+        // 4. 非 git 目录、只读会话、外部阻塞、无 diff 工具均不误触发
+        CompletionGate nonGitGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        nonGitGate.markDirectCodeEdit();
+        nonGitGate.recordOutcome(multiFiles, List.of());
+        assertNull(
+            nonGitGate.evaluate(multiFiles, List.of(), List.of(), List.of(), false, Map.of(), nonGitRepo, null, "完成。"));
+
+        CompletionGate noToolGate =
+            new CompletionGate(false, multiGoal, LintGate.disabled(), false, false).withDiffInspectionAvailable(false);
+        noToolGate.markDirectCodeEdit();
+        noToolGate.recordOutcome(multiFiles, List.of());
+        assertNull(
+            noToolGate.evaluate(multiFiles, List.of(), List.of(), List.of(), false, Map.of(), gitRepo, null, "完成。"));
+    }
+
+    @Test
+    void diffGroundedRequirementReconciliationGoalHeuristicsAndGoalCapping(@TempDir Path tempDir) throws Exception {
+        Path gitRepo = Files.createDirectories(tempDir.resolve("repo-cap"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+
+        assertTrue(CompletionGate.hasMultiRequirementGoal("更新状态枚举；保留进行中分支"));
+        assertTrue(CompletionGate.hasMultiRequirementGoal("新增导出功能，同时兼容旧字段"));
+        assertTrue(CompletionGate.hasMultiRequirementGoal("- 第一项\n- 第二项"));
+        assertTrue(CompletionGate.hasMultiRequirementGoal("Update enum; preserve non-terminal branch"));
+        assertTrue(CompletionGate.hasMultiRequirementGoal("Add retry limit; additionally log error code"));
+        assertTrue(CompletionGate.hasMultiRequirementGoal("x".repeat(180)));
+        assertFalse(CompletionGate.hasMultiRequirementGoal("fix missing ; in app.js"));
+
+        String hugeGoal = "要求A_" + "长文本描述".repeat(400) + "_TAIL_TOKEN";
+        CompletionGate cappedGate = new CompletionGate(false, hugeGoal, LintGate.disabled(), false, false);
+        cappedGate.markDirectCodeEdit();
+        cappedGate.recordOutcome(Set.of("src/One.java"), List.of());
+        CompletionGate.Nudge cappedNudge = cappedGate.evaluate(Set.of("src/One.java"), List.of(), List.of(), List.of(),
+            false, Map.of(), gitRepo, null, "完成");
+        assertNotNull(cappedNudge);
+        assertTrue(cappedNudge.prompt().contains("…（已截断）"), cappedNudge.prompt());
+        assertFalse(cappedNudge.prompt().contains("_TAIL_TOKEN"));
+    }
+
+    @Test
+    void deferredContinuationIsToolAgnosticAndUnitConvergenceGuardAlignsWithVerificationTracker() {
+        CompletionGate deferredGate = new CompletionGate(false, "修复服务逻辑", LintGate.disabled(), false, false);
+        CompletionGate.Nudge deferred = deferredGate.evaluate(Set.of(), List.of(), List.of(), List.of("实现修复"), false,
+            Map.of(), null, null, "接下来我将继续修改代码并运行测试。");
+        assertNotNull(deferred);
+        assertTrue(deferred.prompt().contains("文件编辑工具或 run_command"), deferred.prompt());
+        assertFalse(deferred.prompt().contains("edit_file / create_file"), deferred.prompt());
+
+        // 默认单测 ConvergenceGuard 对齐 VerificationLoopTracker（8 次才硬停），第 2 次同错签名给出停滞预警而不提前硬停
+        CompletionGate verifyGate = new CompletionGate(true, "修复单测", LintGate.disabled(), false, false);
+        Set<String> changed = Set.of("src/Calc.java");
+        List<String> failed = List.of("mvn test → exit 1");
+        verifyGate.recordOutcome(changed, List.of());
+        verifyGate.recordOutcome(List.of(), failed);
+        verifyGate.recordVerificationFailure("AssertionError: expected 5 got 4", "sig:calc-5");
+        verifyGate.recordOutcome(changed, List.of());
+        verifyGate.recordOutcome(List.of(), failed);
+        verifyGate.recordVerificationFailure("AssertionError: expected 5 got 4", "sig:calc-5");
+
+        assertEquals(ConvergenceGuard.Reason.CONTINUE, verifyGate.lastConvergenceVerdict().reason());
+        CompletionGate.Nudge warn = verifyGate.evaluate(changed, failed, List.of(), List.of());
+        assertNotNull(warn);
+        assertFalse(warn.halt(), "第 2 次同签名失败不应被默认单测 ConvergenceGuard 提前硬停");
+        assertTrue(warn.prompt().contains("同一错误签名已连续出现 2 次"), warn.prompt());
+    }
 }

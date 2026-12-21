@@ -2371,6 +2371,7 @@ class GoalExecutionPolicyTest {
             assertEquals(0, tasks.load("s").execution().idleReviews());
             assertTrue(c1.contains("防撤销重来指令"), c1);
             assertTrue(c1.contains("anti_revert_directive"), c1);
+            assertEquals(c1.indexOf("防撤销重来指令"), c1.lastIndexOf("防撤销重来指令"), "防撤销重来指令应只在 JSON 合同内出现一次，禁止正文重复拼接：" + c1);
 
             // 第 2 轮：再次编辑后又 git checkout -- 回到干净工作区 -> 净工作区未变，idleReviews 必须递增到 1（绝不能被历史证据重置为 0）
             editWithSnapshot(policy, snapshots, file, "Gateway.java", "attempt-2");

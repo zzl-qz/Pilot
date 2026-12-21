@@ -23,6 +23,7 @@ import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.IntPredicate;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -76,6 +77,7 @@ import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.agent.ReadToolOutputTool;
 import com.pilot.core.tool.agent.RecordHypothesisTool;
 import com.pilot.core.tool.code.LocalCodeChecker;
+import com.pilot.core.tool.git.GitDiffTool;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.trace.TraceRecorder;
 import com.pilot.core.util.Sha256;
@@ -726,7 +728,9 @@ public final class AgentLoop {
         CompletionGate gate = new CompletionGate(this::strictCompletionChecks, goal, lintGate,
             () -> readOnlySession || workflowGuard.isConfirmedReadOnly(), selfReviewEnabled)
             .withCommandVerificationAvailable(tools.find(ToolNames.RUN_COMMAND).isPresent())
-            .withFileEditingAvailable(tools.names().stream().anyMatch(ToolNames.FILE_EDITS::contains));
+            .withFileEditingAvailable(tools.names().stream().anyMatch(ToolNames.FILE_EDITS::contains))
+            .withDiffInspectionAvailable(
+                tools.find(GitDiffTool.NAME).isPresent() || tools.find(ToolNames.RUN_COMMAND).isPresent());
         if (configuredUnitConvergenceGuard != null || configuredE2eConvergenceGuard != null) {
             gate.withConvergenceGuards(configuredUnitConvergenceGuard, configuredE2eConvergenceGuard);
         } else if (isGoalActive()) {
@@ -848,7 +852,6 @@ public final class AgentLoop {
         idleDedupRounds = 0;
         verificationLoopTracker.reset();
         failureCircuitBreaker.reset();
-        idleDedupRounds = 0;
         if (completionGate != null) {
             completionGate.clearExternalBlocker();
         }
@@ -1106,6 +1109,7 @@ public final class AgentLoop {
             planGate.observeToolTurn();
         }
         if (!batch.interrupted()) {
+            boolean repeatReminded = false;
             if (!awaitingDynamicObservation) {
                 int repeated = repeatState.record(signature, batch.outcomes());
                 boolean allFailed = !batch.outcomes().isEmpty() && batch.outcomes().stream()
@@ -1118,6 +1122,7 @@ public final class AgentLoop {
                         + " 次以相同参数返回相同" + (allFailed ? "错误" : "结果") + "，已熔断停止以避免空转消耗；请调整思路或补充缺失条件后继续。");
                 });
                 if (config.repeatRemindAt() > 0 && repeated >= config.repeatRemindAt()) {
+                    repeatReminded = true;
                     if (phaseRouter != null) {
                         phaseRouter.escalateToPlanner("执行阶段连续 " + repeated + " 次重复调用无进展");
                     }
@@ -1129,7 +1134,9 @@ public final class AgentLoop {
             }
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
             checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
-            checkFailureCircuitBreaker(calls, batch.outcomes(), context);
+            if (!repeatReminded) {
+                checkFailureCircuitBreaker(calls, batch.outcomes(), context);
+            }
             runMidCodingCheckpointIfDue(context);
         }
         return null;
@@ -1865,6 +1872,9 @@ public final class AgentLoop {
                 && outcome.checks().stream().allMatch(VerificationCheck::isFailing)
                 && outcome.checks().stream().allMatch(c -> VerificationCheck.isBroadEnvOnlySuiteFailure(c, rawResult)));
             completionGate.recordOutcome(outcome.changedPaths(), outcome.checks(), envBlockedFailure);
+            if (isSuccessfulDiffInspection(call, outcome)) {
+                completionGate.markDiffInspected();
+            }
             if (!envBlockedFailure && !outcome.failureDigest().isBlank()) {
                 completionGate.recordVerificationFailure(outcome.failureDigest(), outcome.failureSignature());
             }
@@ -2020,10 +2030,126 @@ public final class AgentLoop {
         Checks.isTrue(idleDedupRounds < IDLE_OBSERVATION_ABORT_AT,
             () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
                 "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。"));
-        if (idleDedupRounds == IDLE_OBSERVATION_REMIND_AT) {
+        if (executionPolicy == null && idleDedupRounds == IDLE_OBSERVATION_REMIND_AT) {
             context.runtimeGuidance()
                 .add("最近连续 " + idleDedupRounds + " 轮只读查询均命中未变化缓存，没有获取新信息。请改查新的文件/行区间，或基于已有上下文直接推进修改、运行验证或给出明确答复。");
         }
+    }
+
+    private static final Set<String> GIT_GLOBAL_VALUE_OPTIONS =
+        Set.of("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env");
+
+    private static boolean isSuccessfulDiffInspection(ToolCall call, ToolExecutor.Outcome outcome) {
+        if (call == null || outcome == null || !outcome.changedPaths().isEmpty()
+            || ToolResults.isError(outcome.result()) || ToolResults.isSkipped(outcome.result())) {
+            return false;
+        }
+        if (outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS
+            && outcome.status() != ToolExecutor.OutcomeStatus.EMPTY) {
+            return false;
+        }
+        if (GitDiffTool.NAME.equals(call.name())) {
+            return true;
+        }
+        if (!ToolNames.RUN_COMMAND.equals(call.name()) || call.args() == null) {
+            return false;
+        }
+        Object command = call.args().get("command");
+        return command != null && isGitDiffCommand(String.valueOf(command));
+    }
+
+    static boolean isGitDiffCommand(String command) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        for (String segment : splitCommandSegments(command)) {
+            if (isGitDiffSegment(segment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> splitCommandSegments(String command) {
+        return splitOutsideQuotes(command, true, ch -> ch == ';' || ch == '|' || ch == '&' || ch == '\n' || ch == '\r');
+    }
+
+    private static boolean isGitDiffSegment(String segment) {
+        List<String> tokens = splitOutsideQuotes(segment, false, Character::isWhitespace);
+        int idx = 0;
+        while (idx < tokens.size() && isEnvAssignment(tokens.get(idx))) {
+            idx++;
+        }
+        if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
+            return false;
+        }
+        idx++;
+        while (idx < tokens.size()) {
+            String token = tokens.get(idx);
+            if (GIT_GLOBAL_VALUE_OPTIONS.contains(token)) {
+                idx += 2;
+            } else if (token.startsWith("-")) {
+                idx++;
+            } else {
+                return "diff".equals(token);
+            }
+        }
+        return false;
+    }
+
+    private static List<String> splitOutsideQuotes(String text, boolean keepQuotes, IntPredicate delimiter) {
+        List<String> parts = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (quote != 0) {
+                char next = i + 1 < text.length() ? text.charAt(i + 1) : 0;
+                if (ch == '\\' && quote == '"' && (next == '"' || next == '\\')) {
+                    if (keepQuotes) {
+                        current.append(ch);
+                    }
+                    current.append(next);
+                    i++;
+                } else if (ch == quote) {
+                    if (keepQuotes) {
+                        current.append(ch);
+                    }
+                    quote = 0;
+                } else {
+                    current.append(ch);
+                }
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+                if (keepQuotes) {
+                    current.append(ch);
+                }
+            } else if (delimiter.test(ch)) {
+                if (!current.isEmpty()) {
+                    parts.add(current.toString());
+                    current.setLength(0);
+                }
+            } else {
+                current.append(ch);
+            }
+        }
+        if (!current.isEmpty()) {
+            parts.add(current.toString());
+        }
+        return parts;
+    }
+
+    private static boolean isEnvAssignment(String token) {
+        int eq = token.indexOf('=');
+        return eq > 0 && Character.isLetter(token.charAt(0));
+    }
+
+    private static boolean isGitExecutable(String token) {
+        int slash = Math.max(token.lastIndexOf('/'), token.lastIndexOf('\\'));
+        String base = (slash >= 0 ? token.substring(slash + 1) : token).toLowerCase(Locale.ROOT);
+        return "git".equals(base) || "git.exe".equals(base);
     }
 
     private Map<String, TextChange> qualityChanges(Set<String> changedFiles) {

@@ -87,8 +87,9 @@ final class RuntimeGuidance {
     }
 
     /**
-     * 3-Strike 同错误熔断引导器：同一工具错误或验证失败签名连续出现 3 次时，
+     * 3-Strike 同错误熔断引导器：同一非验证工具错误签名连续出现 3 次时，
      * 注入精简 2 行 {@code <system-update>} 提醒停手重读原始错误并调整排查或实现思路。
+     * （构建/测试验证失败连击统一交由 {@link VerificationLoopTracker} 单一状态机追踪，避免双重催办冲突。）
      */
     static final class FailureCircuitBreaker {
         static final int STRIKE_THRESHOLD = 3;
@@ -114,14 +115,10 @@ final class RuntimeGuidance {
 
         private String lastToolSignature = "";
         private int toolErrorStreak;
-        private String lastVerifySignature = "";
-        private int verifyFailureStreak;
 
         void reset() {
             lastToolSignature = "";
             toolErrorStreak = 0;
-            lastVerifySignature = "";
-            verifyFailureStreak = 0;
         }
 
         Optional<StrikeAlert> observeBatch(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes) {
@@ -132,16 +129,12 @@ final class RuntimeGuidance {
             for (int i = 0; i < outcomes.size(); i++) {
                 ToolExecutor.Outcome outcome = outcomes.get(i);
                 if (outcome == null || ToolResults.isSkipped(outcome.result())
-                    || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING) {
+                    || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING
+                    || hasQualifyingVerificationCheck(outcome)) {
                     continue;
                 }
                 String toolName = calls != null && i < calls.size() && calls.get(i) != null ? calls.get(i).name()
                     : outcome.toolName();
-                Optional<StrikeAlert> verifyAlert = observeVerification(outcome);
-                if (verifyAlert.isPresent()) {
-                    triggered = verifyAlert.get();
-                    continue;
-                }
                 Optional<StrikeAlert> toolAlert = observeToolError(toolName, outcome);
                 if (toolAlert.isPresent()) {
                     triggered = toolAlert.get();
@@ -150,33 +143,9 @@ final class RuntimeGuidance {
             return Optional.ofNullable(triggered);
         }
 
-        private Optional<StrikeAlert> observeVerification(ToolExecutor.Outcome outcome) {
-            List<String> qualifying = outcome.checks().stream().filter(c -> c != null && !c.contains("→ STALE"))
-                .filter(c -> VerificationCheck.classifyCommand(c).qualifies()).toList();
-            if (qualifying.isEmpty()) {
-                return Optional.empty();
-            }
-            String failing = qualifying.stream().filter(VerificationCheck::isFailing).findFirst().orElse(null);
-            if (failing == null) {
-                if (qualifying.stream().allMatch(c -> VerificationCheck.passingKind(c).qualifies())) {
-                    lastVerifySignature = "";
-                    verifyFailureStreak = 0;
-                }
-                return Optional.empty();
-            }
-            String sig = !outcome.failureSignature().isBlank() ? "verify:" + outcome.failureSignature()
-                : "verify:" + shortHash(normalizeText(failing));
-            if (sig.equals(lastVerifySignature)) {
-                verifyFailureStreak++;
-            } else {
-                lastVerifySignature = sig;
-                verifyFailureStreak = 1;
-            }
-            if (verifyFailureStreak >= STRIKE_THRESHOLD && verifyFailureStreak % STRIKE_THRESHOLD == 0) {
-                String headline = firstErrorLine(outcome.failureDigest(), failing);
-                return Optional.of(new StrikeAlert(sig, headline, verifyFailureStreak, isExternalBlocker(outcome)));
-            }
-            return Optional.empty();
+        private static boolean hasQualifyingVerificationCheck(ToolExecutor.Outcome outcome) {
+            return outcome.checks().stream().anyMatch(check -> check != null && !check.contains("→ STALE")
+                && VerificationCheck.classifyCommand(check).qualifies());
         }
 
         private Optional<StrikeAlert> observeToolError(String toolName, ToolExecutor.Outcome outcome) {

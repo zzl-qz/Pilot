@@ -199,12 +199,22 @@ class PromptLibraryTest {
         assertTrue(workflow.contains("真实回归断言"));
         assertTrue(workflow.contains("无空条件语法洞"));
         assertTrue(workflow.contains("空行/缩进"));
+        assertTrue(workflow.contains("git_diff"));
+        assertFalse(workflow.contains("edits=[...]"), "workflow.md 必须与编辑工具模式解耦，不得硬编码 edit_file 参数");
+        assertFalse(workflow.contains("files=[...]"), "workflow.md 必须与编辑工具模式解耦，不得硬编码 edit_file 参数");
         assertFalse(workflow.contains("缺一项就先搜索或读取确认"));
 
         String output = prompts.get("system/output");
         assertTrue(output.contains("严禁为补行号重读文件"));
         assertTrue(output.contains("不贴已写入的大段代码"));
+        assertTrue(output.contains("诉求 → 改动位置 → 验证结果"));
         assertTrue(prompts.get("system/orchestration").contains("不为凑行号重读"));
+
+        String patchOnlySystem =
+            prompts.system(VARS, Set.of("read_file", "glob_files", "search_text", "apply_patch", "run_command"));
+        assertTrue(patchOnlySystem.contains("apply_patch"), patchOnlySystem);
+        assertFalse(patchOnlySystem.contains("edits=[...]"), "PATCH_ONLY 模式下系统提示词不得残留 edit_file 语法冲突");
+        assertFalse(patchOnlySystem.contains("files=[...]"), "PATCH_ONLY 模式下系统提示词不得残留 edit_file 语法冲突");
     }
 
     @Test
@@ -383,12 +393,14 @@ class PromptLibraryTest {
         String orchestration = prompts.get("system/orchestration");
         assertTrue(orchestration.contains("可逆") && orchestration.contains("不可逆"), orchestration);
 
-        // verify.md 与 VerificationCheck 对齐：允许 && 串联，仍禁止管道 / || / ; 掩盖失败
+        // verify.md 与 VerificationCheck 对齐：允许 && 串联，仍禁止管道 / || / ; 掩盖失败，并提醒核对枚举/常量与非终态分支
         assertTrue(verify.contains("&&") && verify.contains("cd pkg && npm test"), verify);
+        assertTrue(verify.contains("枚举/常量/字段名") && verify.contains("非终态/边界分支"), verify);
         assertFalse(verify.contains("或 `&&`、`||`、`;` 的串联命令也不计为正式校验证据"), verify);
 
-        // update_plan.md 明确严禁把未完成代码/测试标为 blocked
+        // update_plan.md 明确严禁把未完成代码/测试标为 blocked，并指导多诉求按原子需求拆步与 diff+验证双确认
         assertTrue(updatePlan.contains("严禁把尚未写完的代码"), updatePlan);
+        assertTrue(updatePlan.contains("原子需求") && updatePlan.contains("代码 diff 与验证"), updatePlan);
 
         // browser_agent.md 保持精炼高信噪比并保留所有参数与核验要点
         assertTrue(browserAgent.length() < 900, "browser_agent.md 应保持精炼，实际：" + browserAgent.length());

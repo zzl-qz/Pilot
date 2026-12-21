@@ -4051,4 +4051,190 @@ class AgentLoopTest {
         return client.requests.stream().flatMap(List::stream)
             .anyMatch(msg -> msg.content() != null && msg.content().contains(needle));
     }
+
+    @Test
+    void diffInspectionViaGitDiffToolOrCrossPlatformRunCommandSatisfiesReconciliationWithoutExtraTurn(
+        @org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Files.createDirectories(dir.resolve(".git"));
+
+        // 1. 跨平台 git diff 命令识别（Windows/macOS/Linux、全局参数、串联命令与负例）
+        assertTrue(AgentLoop.isGitDiffCommand("git diff"));
+        assertTrue(AgentLoop.isGitDiffCommand("git diff --stat"));
+        assertTrue(AgentLoop.isGitDiffCommand("cd pilot-core && git --no-pager diff HEAD"));
+        assertTrue(AgentLoop.isGitDiffCommand("GIT_PAGER=cat git -C sub -c color.ui=false diff"));
+        assertTrue(AgentLoop.isGitDiffCommand("git.exe diff -- src\\App.java"));
+        assertTrue(AgentLoop.isGitDiffCommand("\"C:\\Program Files\\Git\\cmd\\git.exe\" diff"));
+        assertTrue(AgentLoop.isGitDiffCommand("/usr/bin/git diff"));
+        assertFalse(AgentLoop.isGitDiffCommand("git status"));
+        assertFalse(AgentLoop.isGitDiffCommand("git diff-index HEAD"));
+        assertFalse(AgentLoop.isGitDiffCommand("echo \"git diff\""));
+        assertFalse(AgentLoop.isGitDiffCommand("rg \"git diff\" src/"));
+        assertFalse(AgentLoop.isGitDiffCommand(""));
+
+        // 2. 多文件改码后未看 git_diff -> 触发 1 次核对提醒；调用 git_diff 后顺利交付
+        Tool gitDiff = FakeTool.readOnly("git_diff", args -> "diff --git a/src/a.js b/src/a.js\n+ok");
+        ScriptedModelClient nudgeClient = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")),
+                    new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")))),
+            new ModelResponse("已完成修改。", List.of()),
+            new ModelResponse("", List.of(new ToolCall("d1", "git_diff", Map.of()))),
+            new ModelResponse("已对照 git_diff 核对全部诉求后交付。", List.of()));
+        AgentLoop nudgeLoop = new AgentLoop(nudgeClient, registry(pathWritingTool(), gitDiff),
+            new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withQualityWorkspace(dir);
+
+        AgentLoop.Result nudged = nudgeLoop.run("1. 修改 a.js 枚举 2. 保留 b.js 非终态分支", List.of(), events::add);
+        assertNull(nudged.failureCode());
+        assertEquals(4, nudgeClient.requests.size());
+        assertTrue(lastContent(nudgeClient.requests.get(2)).contains("最后一次改码后尚未查看 git_diff"),
+            lastContent(nudgeClient.requests.get(2)));
+
+        // 3. 改码后在交付前主动通过 run_command 执行 git.exe diff -> 0 额外轮次直接放行
+        Tool runCmd = FakeTool.readOnly("run_command", args -> "diff --git a/src/a.js b/src/a.js");
+        ScriptedModelClient cleanClient = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")),
+                    new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")))),
+            new ModelResponse("", List.of(new ToolCall("d1", "run_command", Map.of("command", "git.exe diff")))),
+            new ModelResponse("已核对全部改动并交付。", List.of()));
+        AgentLoop cleanLoop = new AgentLoop(cleanClient, registry(pathWritingTool(), runCmd),
+            new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withQualityWorkspace(dir);
+
+        AgentLoop.Result clean = cleanLoop.run("1. 修改 a.js 枚举 2. 保留 b.js 非终态分支", List.of(), events::add);
+        assertNull(clean.failureCode());
+        assertEquals(3, cleanClient.requests.size(), "交付前已执行 git diff 必须 0 额外轮次直接放行");
+    }
+
+    @Test
+    void repeatReminderSuppressesOverlappingFailureCircuitBreakerAndVerificationTrackerIsSingleSourceOfTruth() {
+        // 1. 同一调用连续 3 次报错且 repeatRemindAt=3：本轮只注入 repeatReminder，不得叠加 FailureCircuitBreaker 双重提醒
+        Tool failingEdit = FakeTool.readOnly("edit_file", args -> "ERROR: old_string 未找到匹配项");
+        ToolCall sameCall = new ToolCall("e", "edit_file", Map.of("path", "src/App.java", "old_string", "foo"));
+        ScriptedModelClient repeatClient =
+            new ScriptedModelClient(new ModelResponse("", List.of(sameCall)), new ModelResponse("", List.of(sameCall)),
+                new ModelResponse("", List.of(sameCall)), new ModelResponse("收尾", List.of()));
+        AgentLoop repeatLoop = new AgentLoop(repeatClient, registry(failingEdit), readOnlyGate(),
+            new AgentLoop.Config(8, 3, 5, "你是测试代理", List::of, 120_000, false)).withSelfReview(false);
+
+        events.clear();
+        AgentLoop.Result repeatResult = repeatLoop.run("修改文件", List.of(), events::add);
+        assertNull(repeatResult.failureCode());
+        long continuedCount = events.stream().filter(RunContinued.class::isInstance).count();
+        assertEquals(1, continuedCount, "第 3 次相同失败调用只应发出 1 条重复提醒，不得与 FailureCircuitBreaker 双重叠加");
+        String turn4Guidance = lastContent(repeatClient.requests.get(3));
+        assertFalse(turn4Guidance.contains("同一错误已连续失败"),
+            "repeatReminder 已生效时应抑制同轮 FailureCircuitBreaker：" + turn4Guidance);
+
+        // 2. 参数不同但工具错误签名连续 3 次相同：FailureCircuitBreaker 仍正常触发一次
+        ScriptedModelClient variedClient = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "a.java", "old_string", "x1")))),
+            new ModelResponse("",
+                List.of(new ToolCall("e2", "edit_file", Map.of("path", "a.java", "old_string", "x2")))),
+            new ModelResponse("",
+                List.of(new ToolCall("e3", "edit_file", Map.of("path", "a.java", "old_string", "x3")))),
+            new ModelResponse("已换思路", List.of()));
+        AgentLoop variedLoop = new AgentLoop(variedClient, registry(failingEdit), readOnlyGate(),
+            new AgentLoop.Config(8, 3, 5, "你是测试代理", List::of, 120_000, false)).withSelfReview(false);
+
+        events.clear();
+        AgentLoop.Result variedResult = variedLoop.run("修改文件", List.of(), events::add);
+        assertNull(variedResult.failureCode());
+        assertTrue(lastContent(variedClient.requests.get(3)).contains("同一错误已连续失败 3 次"),
+            lastContent(variedClient.requests.get(3)));
+
+        // 3. 连续 3 次验证失败：仅由 VerificationLoopTracker 在第 2 次提醒，第 3 次不得再由 FailureCircuitBreaker 叠发提醒
+        ScriptedModelClient verifyClient = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("v1", "run_command", Map.of("command", "mvn test -Drun=1")))),
+            new ModelResponse("", List.of(new ToolCall("v2", "run_command", Map.of("command", "mvn test -Drun=2")))),
+            new ModelResponse("", List.of(new ToolCall("v3", "run_command", Map.of("command", "mvn test -Drun=3")))),
+            new ModelResponse("定位完毕", List.of()));
+        AgentLoop verifyLoop =
+            new AgentLoop(verifyClient, registry(failingVerifyTool()), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(8, 0, 5, "你是测试代理", List::of, 120_000, false)).withSelfReview(false);
+
+        events.clear();
+        AgentLoop.Result verifyResult = verifyLoop.run("跑单测", List.of(), events::add);
+        assertNull(verifyResult.failureCode());
+        assertEquals(1, events.stream().filter(RunContinued.class::isInstance).count(),
+            "连续 3 次验证失败只应由 VerificationLoopTracker 在第 2 次发 1 条提示，第 3 次不得由 FailureCircuitBreaker 重叠触发");
+        assertFalse(stuckLoopRequestsContain(verifyClient, "同一错误已连续失败"), "验证失败连击不得触发 FailureCircuitBreaker");
+    }
+
+    private static Tool failingVerifyTool() {
+        final class FailingVerifyTool implements Tool, ProducesCheck {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "failing test";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "ERROR: AssertionError: expected <200> but was <500>";
+            }
+
+            @Override
+            public String checkSummary(ToolCall call, String result) {
+                return "mvn test → exit 1";
+            }
+        }
+        return new FailingVerifyTool();
+    }
+
+    @Test
+    void idleDedupSuppressesRemindAtFourWhenExecutionPolicyPresentButKeepsHighSafetyFuse() {
+        ExecutionPolicy noopPolicy = new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+                return null;
+            }
+        };
+        CountingTool tool = new CountingTool("read_file", "文件未变化，沿用刚才读过的 a");
+        ToolCall call = new ToolCall("r", "read_file", Map.of("path", "a.txt"));
+        ScriptedModelClient fourClient = new ScriptedModelClient(new ModelResponse("", List.of(call)),
+            new ModelResponse("", List.of(call)), new ModelResponse("", List.of(call)),
+            new ModelResponse("", List.of(call)), new ModelResponse("完成。", List.of()));
+        AgentLoop fourLoop =
+            new AgentLoop(fourClient, registry(tool), readOnlyGate(), config(12, 5)).withExecutionPolicy(noopPolicy);
+
+        AgentLoop.Result fourResult = fourLoop.run("再看一遍", List.of(), events::add);
+        assertNull(fourResult.failureCode());
+        assertFalse(lastContent(fourClient.requests.get(4)).contains("命中未变化缓存"),
+            "存在 ExecutionPolicy 时第 4 轮去重提醒应交由 InvestigationTracker，AgentLoop 不得叠发");
+
+        // 达到高安全上限（10）仍触发 NO_PROGRESS 兜底熔断
+        CountingTool abortTool = new CountingTool("read_file", "文件未变化，沿用刚才读过的 a");
+        List<ModelResponse> responses = new ArrayList<>();
+        for (int i = 0; i < AgentLoop.IDLE_OBSERVATION_ABORT_AT + 1; i++) {
+            responses.add(new ModelResponse("", List.of(call)));
+        }
+        AgentLoop abortLoop = new AgentLoop(new ScriptedModelClient(responses.toArray(ModelResponse[]::new)),
+            registry(abortTool), readOnlyGate(), config(16, 15)).withExecutionPolicy(noopPolicy);
+        AgentLoop.Result aborted = abortLoop.run("再看一遍", List.of(), events::add);
+        assertEquals("NO_PROGRESS", aborted.failureCode());
+        assertEquals(AgentLoop.IDLE_OBSERVATION_ABORT_AT, abortTool.executions.get());
+    }
 }

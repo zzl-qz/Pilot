@@ -71,4 +71,18 @@ class RuntimeGuidanceTest {
         assertTrue(alert.get().externalBlocker());
         assertTrue(alert.get().line2().contains("环境限制") || alert.get().line2().contains("阻塞点"), alert.get().line2());
     }
+
+    @Test
+    void failureCircuitBreakerIgnoresQualifyingVerificationOutcomesSoVerificationTrackerOwnsThem() {
+        RuntimeGuidance.FailureCircuitBreaker breaker = new RuntimeGuidance.FailureCircuitBreaker();
+        ToolCall cmd = new ToolCall("v1", ToolNames.RUN_COMMAND, Map.of("command", "mvn test"));
+        ToolExecutor.Outcome verifyFail = new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+            "ERROR: AssertionError: expected <200> but was <500>", List.of(), List.of("mvn test → exit 1"),
+            ToolExecutor.OutcomeStatus.PERMANENT_FAILURE, List.of(), "AssertionError: expected 200", "sig:200");
+
+        for (int i = 0; i < 6; i++) {
+            assertTrue(breaker.observeBatch(List.of(cmd), List.of(verifyFail)).isEmpty(),
+                "合格验证失败连击由 VerificationLoopTracker 独占追踪，FailureCircuitBreaker 不得重复触发第 " + (i + 1) + " 次");
+        }
+    }
 }

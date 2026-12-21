@@ -1478,19 +1478,13 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             e -> Map.of("id", e.id(), "tool", e.tool(), "status", e.status(), "result", Texts.oneLine(e.result(), 160)))
             .toList());
         contract.putAll(greenCheckpoints.continuationMetadata(activeRollbackNotice));
-        boolean includeAntiRevert = consumeAntiRevertNotice();
-        if (includeAntiRevert) {
+        if (consumeAntiRevertNotice()) {
             contract.put("anti_revert_directive",
-                "检测到此前改动被撤销/回退。请保留局部改动并针对具体报错增量修正、用定向单测迭代，严禁再次使用 git checkout -- / git restore 清空工作区重来。");
+                "【防撤销重来指令】检测到此前改动被撤销/回退。请保留有效改动并逐点增量修正具体报错（编译、Checkstyle/lint、单测），严禁再次使用 git checkout -- / git restore 清空工作区重来。");
         }
         String rendered =
             prompts.render("goal/continue", Map.of("contractJson", mapper.writeValueAsString(contract))).strip();
         String rollbackNotice = greenCheckpoints.rollbackPromptNotice(activeRollbackNotice);
-        if (includeAntiRevert) {
-            String antiRevertNote =
-                "【防撤销重来指令】上一轮存在编辑后又撤销回退的情况。本轮请保留有效改动并逐点修正具体报错（编译、Checkstyle/lint、单测），禁止再用 git checkout -- / git restore 清空工作区从头再来。";
-            rendered = rendered + "\n\n" + antiRevertNote;
-        }
         return rollbackNotice.isEmpty() ? rendered : rendered + "\n\n" + rollbackNotice;
     }
 
