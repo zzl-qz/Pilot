@@ -71,31 +71,51 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         }
 
         String shown = paths.display(file);
+        EditableText.DecodedText existingDecoded = null;
         String beforeText = null;
         if (existed) {
             try {
-                beforeText = Files.readString(file, StandardCharsets.UTF_8);
-            } catch (IOException ignored) {
-                beforeText = null;
+                existingDecoded = EditableText.readDecodedForReplacement(file, shown);
+                beforeText = existingDecoded.text();
+            } catch (IllegalArgumentException e) {
+                return ToolResult.text("ERROR: " + e.getMessage());
+            } catch (IOException e) {
+                return ToolResult.text("ERROR: 读取原文件失败: " + e.getMessage());
             }
         }
+        String contentToWrite = preserveExistingEol(content, beforeText);
+        byte[] encodedBytes = existingDecoded != null ? existingDecoded.encode(contentToWrite)
+            : contentToWrite.getBytes(StandardCharsets.UTF_8);
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
         String baseResult;
         try {
             Files.createDirectories(file.getParent());
             snapshots.beforeWrite(file);
-            FileTrees.writeAtomic(file, content.getBytes(StandardCharsets.UTF_8));
+            FileTrees.writeAtomic(file, encodedBytes);
             snapshots.afterWrite(file);
             reads.observed(file);
             reads.noteWrite();
-            baseResult = "已写入 " + shown + "（" + content.getBytes(StandardCharsets.UTF_8).length + " 字节，"
-                + (int)content.lines().count() + " 行" + (existed ? "，整文件覆盖" : "，新建") + "）";
+            baseResult = "已写入 " + shown + "（" + encodedBytes.length + " 字节，" + (int)contentToWrite.lines().count()
+                + " 行" + (existed ? "，整文件覆盖" : "，新建") + "）";
         } catch (IOException e) {
             return ToolResult.text("ERROR: 写入失败: " + e.getMessage());
         }
-        FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(file, shown, beforeText, content);
+        FastSyntaxDiagnostics.FileDelta delta =
+            new FastSyntaxDiagnostics.FileDelta(file, shown, beforeText, contentToWrite);
         return new ToolResult(FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, List.of(file),
             List.of(delta), diagBaseline), List.of(shown), List.of());
+    }
+
+    private static String preserveExistingEol(String content, String beforeText) {
+        if (beforeText == null || (beforeText.indexOf('\n') < 0 && beforeText.indexOf('\r') < 0)) {
+            return content;
+        }
+        String body = beforeText.startsWith("\uFEFF") ? beforeText.substring(1) : beforeText;
+        String eol = ExactEditBatch.dominantEol(body);
+        if ("\n".equals(eol)) {
+            return content;
+        }
+        return content.replace("\r\n", "\n").replace('\r', '\n').replace("\n", eol);
     }
 
     @Override

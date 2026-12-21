@@ -3,6 +3,7 @@ package com.pilot.core.tool.file;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -45,6 +46,7 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     /** 单次返回切片的字符上限：严格低于 ToolOutputPresenter 的 read_file 首尾压缩阈值（24,000），避免中间被掏空后与已交付区间失真。 */
     static final int MAX_SLICE_CHARS = 20_000;
     private static final int MAX_TAIL_BUFFER = 10_000;
+    private static final long LARGE_FILE_FAST_COUNT_BYTES = 1024L * 1024;
 
     private final PathValidator paths;
     private final ReadGuard reads;
@@ -272,7 +274,24 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
 
     private static ReadResult readSlice(Path file, int startLine, int lineCount, boolean showAnchors)
         throws IOException {
-        Charset charset = EditableText.detectCharset(file);
+        Charset detected = EditableText.detectCharset(file);
+        try {
+            return readSliceWithCharset(file, detected, startLine, lineCount, showAnchors);
+        } catch (CharacterCodingException initialFailure) {
+            CharacterCodingException lastFailure = initialFailure;
+            for (Charset fallback : EditableText.fallbackCharsets(detected)) {
+                try {
+                    return readSliceWithCharset(file, fallback, startLine, lineCount, showAnchors);
+                } catch (CharacterCodingException nextFailure) {
+                    lastFailure = nextFailure;
+                }
+            }
+            throw lastFailure;
+        }
+    }
+
+    private static ReadResult readSliceWithCharset(Path file, Charset charset, int startLine, int lineCount,
+        boolean showAnchors) throws IOException {
         int lineOverhead = showAnchors ? 18 : 12;
         if (startLine < 0) {
             long tailKeep = -(long)startLine;
@@ -359,12 +378,14 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
 
     private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount, int lineOverhead)
         throws IOException {
+        long fileSize = Files.size(file);
+        List<String> window = new ArrayList<>();
+        int seen = 0;
+        int chars = 0;
+        boolean charCapped = false;
+        boolean fastCountRemaining = false;
         try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
-            List<String> window = new ArrayList<>();
-            int seen = 0;
-            int chars = 0;
-            boolean charCapped = false;
             while (true) {
                 LineChunk chunk = scan.readLine();
                 if (chunk == null) {
@@ -381,20 +402,18 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
                         chars += cost;
                     }
                 }
+                if ((window.size() >= lineCount || charCapped) && fileSize > LARGE_FILE_FAST_COUNT_BYTES) {
+                    fastCountRemaining = true;
+                    break;
+                }
             }
-            return new Slice(window, seen, charCapped);
         }
+        int total = fastCountRemaining ? EditableText.countLinesFast(file, charset) : seen;
+        return new Slice(window, total, charCapped);
     }
 
     private static int countLines(Path file, Charset charset) throws IOException {
-        try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
-            Scan scan = new Scan(reader);
-            int seen = 0;
-            while (scan.readLine() != null) {
-                seen++;
-            }
-            return seen;
-        }
+        return EditableText.countLinesFast(file, charset);
     }
 
     private static Slice collect(Path file, Charset charset, int startLine, int lineCount, int total, int lineOverhead)

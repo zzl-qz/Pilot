@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedWriter;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -620,5 +621,55 @@ class ReadFileToolTest {
         String afterOtherEdit = tracked.execute(Map.of("path", "json.rs", "start_line", 720, "line_count", 80));
         assertFalse(afterOtherEdit.startsWith("文件未变化"), "发生任意编辑后重读必须返回新鲜源码: " + afterOtherEdit);
         assertTrue(afterOtherEdit.contains("720 | fn line_720() {}"), afterOtherEdit);
+    }
+
+    @Test
+    void readsLargeTenMegabyteFileFastAndHandlesAsciiPrefixGb18030AndMalformedFallback() throws IOException {
+        // 1. 10MB 大文件读前 100 行：走 byte[] 快速计数，精确总行数且耗时远低于传统全文件逐字解码
+        Path tenMb = workspace.resolve("ten-mb.log");
+        String row = "A".repeat(100) + "\n";
+        int totalRows = 105_000; // ~10.6 MB
+        try (BufferedWriter writer = Files.newBufferedWriter(tenMb, StandardCharsets.UTF_8)) {
+            for (int i = 0; i < totalRows; i++) {
+                writer.write(row);
+            }
+        }
+        assertTrue(Files.size(tenMb) > 10L * 1024 * 1024);
+        // 预热一次消除测试冷启动抖动后再计时
+        String warm = tool.execute(Map.of("path", "ten-mb.log", "start_line", 1, "line_count", 100));
+        assertTrue(warm.contains("100 | " + "A".repeat(100)), warm);
+        assertTrue(warm.contains("文件共 " + totalRows + " 行"), warm);
+        long startNs = System.nanoTime();
+        String fast = tool.execute(Map.of("path", "ten-mb.log", "start_line", 1, "line_count", 100));
+        long elapsedMs = (System.nanoTime() - startNs) / 1_000_000L;
+        assertTrue(fast.contains("文件共 " + totalRows + " 行"), fast);
+        assertTrue(elapsedMs < 100, "10MB 文件读前 100 行耗时异常过高: " + elapsedMs + "ms");
+
+        // 2. 前 80KB 纯 ASCII + 尾部 GB18030 中文文件：detectCharset 正确识别 GB18030，无 MalformedInputException
+        Charset gb18030 = Charset.forName("GB18030");
+        Path gbLong = workspace.resolve("ascii-then-gb.txt");
+        StringBuilder gbBuilder = new StringBuilder();
+        for (int i = 1; i <= 1000; i++) {
+            gbBuilder.append("ascii-header-line-").append(i).append("-").append("x".repeat(65)).append('\n');
+        }
+        gbBuilder.append("尾部中文记录：编码探测成功\n");
+        Files.write(gbLong, gbBuilder.toString().getBytes(gb18030));
+        assertEquals(gb18030, EditableText.detectCharset(gbLong));
+        String tailChinese = tool.execute(Map.of("path", "ascii-then-gb.txt", "start_line", 1001, "line_count", 5));
+        assertTrue(tailChinese.contains("尾部中文记录：编码探测成功"), tailChinese);
+
+        // 3. 超过 1MB 纯 ASCII 前缀且中段含 GB18030 字节（即便初始探测回退 UTF-8），ReadFileTool 遇 MalformedInputException 自动回退 GB18030
+        Path deepMidGb = workspace.resolve("mid-gb.txt");
+        StringBuilder mid = new StringBuilder();
+        for (int i = 1; i <= 15_000; i++) {
+            mid.append("line-").append(i).append("-").append("a".repeat(80)).append('\n');
+        }
+        mid.append("中段中文回退成功\n");
+        for (int i = 1; i <= 1500; i++) {
+            mid.append("tail-").append(i).append("-").append("b".repeat(80)).append('\n');
+        }
+        Files.write(deepMidGb, mid.toString().getBytes(gb18030));
+        String midResult = tool.execute(Map.of("path", "mid-gb.txt", "start_line", 15_001, "line_count", 2));
+        assertTrue(midResult.contains("中段中文回退成功"), midResult);
     }
 }
