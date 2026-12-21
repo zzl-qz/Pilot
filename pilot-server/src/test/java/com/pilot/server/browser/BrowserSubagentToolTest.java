@@ -18,6 +18,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import javax.imageio.ImageIO;
@@ -191,26 +192,45 @@ class BrowserSubagentToolTest {
         Path workspace = Files.createDirectories(temp.resolve("workspace-2"));
         FakeBackend backend = new FakeBackend();
         List<String> promptsSeen = new ArrayList<>();
+        AtomicInteger step = new AtomicInteger();
         ModelClient client = (request, definitions) -> {
             promptsSeen.add(request.getLast().content());
+            int current = step.getAndIncrement();
+            if (current == 0 || current == 2) {
+                return new ModelResponse("",
+                    List.of(new ToolCall("nav_" + current, "browser", Map.of("action", "screenshot"))));
+            }
             return new ModelResponse("第 " + promptsSeen.size() + " 次完成", List.of());
         };
-        BrowserSubagentTool.Dependencies dependencies = new BrowserSubagentTool.Dependencies(backend, "ses_2", "run_2",
-            new PathValidator(workspace), client, new PolicyPermissionGate(PermissionMode.READ_ONLY),
-            ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "sys"), event -> {
-            }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null);
-        BrowserSubagentTool subagent = new BrowserSubagentTool(dependencies, new BrowserSubagentTool.Budget(8, 1, 2));
+        try {
+            BrowserSubagentTool.Dependencies dependencies = new BrowserSubagentTool.Dependencies(backend, "ses_2",
+                "run_2", new PathValidator(workspace), client, new PolicyPermissionGate(PermissionMode.READ_ONLY),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "sys"), event -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null);
+            BrowserSubagentTool subagent =
+                new BrowserSubagentTool(dependencies, new BrowserSubagentTool.Budget(8, 1, 2));
 
-        String first = subagent.execute(Map.of("task", "打开登录页"));
-        String agentId = first.lines().filter(l -> l.startsWith("agent_id: ")).findFirst().orElseThrow()
-            .substring("agent_id: ".length()).strip();
+            String first = subagent.execute(Map.of("task", "打开登录页"));
+            String agentId = extractAgentId(first);
+            assertEquals(1, backend.sessions.size());
+            String liveBrowserSessionId = backend.sessions.getFirst();
+            assertTrue(backend.closedSessions.isEmpty(), "正常完成并留存续跑上下文时不得提前关闭活跃页面");
+            assertEquals(List.of(liveBrowserSessionId), backend.releasedControlSessions, "完成后必须释放控制态");
 
-        String resumed = subagent.execute(Map.of("task", "点击继续", "resume_agent_id", agentId));
-        assertTrue(resumed.contains("agent_id: " + agentId), resumed);
-        assertTrue(promptsSeen.get(1).contains("继续同一浏览器子代理任务"));
+            String resumed = subagent.execute(Map.of("task", "点击继续", "resume_agent_id", agentId));
+            assertTrue(resumed.contains("agent_id: " + agentId), resumed);
+            assertTrue(promptsSeen.get(2).contains("继续同一浏览器子代理任务"));
+            assertEquals(List.of(liveBrowserSessionId, liveBrowserSessionId), backend.sessions,
+                "resume_agent_id 必须复用同一个未关闭的活跃 browserSessionId");
+            assertTrue(backend.closedSessions.isEmpty(), "续跑前后均不得提前关闭活跃页面与网络缓冲");
+            assertEquals(2, backend.releasedControlSessions.size());
 
-        String exceeded = subagent.execute(Map.of("task", "再开一个子代理"));
-        assertTrue(exceeded.startsWith("ERROR: 本轮浏览器子代理创建次数已达上限"), exceeded);
+            String exceeded = subagent.execute(Map.of("task", "再开一个子代理"));
+            assertTrue(exceeded.startsWith("ERROR: 本轮浏览器子代理创建次数已达上限"), exceeded);
+        } finally {
+            BrowserSubagentTool.clearSession("ses_2");
+        }
+        assertEquals(1, backend.closedSessions.size(), "父会话清理时必须关闭仍留存的活跃子代理浏览器会话");
     }
 
     @Test
@@ -291,23 +311,86 @@ class BrowserSubagentToolTest {
     }
 
     @Test
-    void closesBrowserSessionOnCompletionAndKeepsOpenWhenAwaitingHandoff() throws Exception {
+    void keepsResumableSessionOpenAndClosesOnLruEvictionAndSessionCleanup() throws Exception {
         Path workspace = Files.createDirectories(temp.resolve("workspace-close"));
         FakeBackend backend = new FakeBackend();
-        AtomicInteger turn = new AtomicInteger();
-        ModelClient client = (request, definitions) -> turn.getAndIncrement() == 0
-            ? new ModelResponse("", List.of(new ToolCall("c1", "browser", Map.of("action", "screenshot"))))
-            : new ModelResponse("检查完毕。", List.of());
+        ModelClient okClient = (request, definitions) -> new ModelResponse("检查完毕。", List.of());
 
-        BrowserSubagentTool subagent =
-            new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, "ses_close", "run_close",
-                new PathValidator(workspace), client, new PolicyPermissionGate(PermissionMode.ASK),
-                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
-                }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+        String sessionId = "ses_lifecycle_lru";
+        try {
+            BrowserSubagentTool subagent =
+                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, sessionId, "run_close",
+                    new PathValidator(workspace), okClient, new PolicyPermissionGate(PermissionMode.ASK),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                    }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null),
+                    new BrowserSubagentTool.Budget(6, 6, 3));
 
-        subagent.execute(Map.of("task", "截图后结束"));
-        assertEquals(1, backend.closedSessions.size(), "子代理完成后必须关闭临时浏览器页面/空间");
-        assertTrue(backend.closedSessions.getFirst().startsWith("ses_close::browser::bagent_"));
+            List<String> spawnedBrowserIds = new ArrayList<>();
+            for (int i = 1; i <= 3; i++) {
+                String out = subagent.execute(Map.of("task", "任务 " + i));
+                spawnedBrowserIds.add(sessionId + "::browser::" + extractAgentId(out));
+            }
+            assertTrue(backend.closedSessions.isEmpty(), "前 3 个可续跑子代理完成后应保留活跃页面不关闭");
+            assertEquals(spawnedBrowserIds, backend.releasedControlSessions, "每次正常完成后都必须释放控制态");
+
+            // 第 4 个子代理触发 LRU 淘汰第 1 个，立即关闭第 1 个的 browserSessionId
+            String fourthOut = subagent.execute(Map.of("task", "任务 4"));
+            spawnedBrowserIds.add(sessionId + "::browser::" + extractAgentId(fourthOut));
+            assertEquals(List.of(spawnedBrowserIds.getFirst()), backend.closedSessions,
+                "第 4 个子代理应仅淘汰并关闭第 1 个子代理的浏览器会话");
+
+            // 父会话清理时关闭其余 3 个保留中的活跃子代理会话
+            BrowserSubagentTool.clearSession(sessionId);
+            assertEquals(4, backend.closedSessions.size(), "父会话清理后 4 个子代理会话必须全部关闭");
+            assertTrue(backend.closedSessions.containsAll(spawnedBrowserIds), backend.closedSessions.toString());
+        } finally {
+            BrowserSubagentTool.clearSession(sessionId);
+        }
+    }
+
+    @Test
+    void closesBrowserSessionImmediatelyOnFailureOrCancellationWhileKeepingHandoffOpen() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace-close-err"));
+        ModelClient okClient = (request, definitions) -> new ModelResponse("检查完毕。", List.of());
+
+        // 失败（MODEL_ERROR）时立即关闭 browserSessionId 且不留存死上下文
+        FakeBackend failBackend = new FakeBackend();
+        ModelClient failClient = (request, definitions) -> {
+            throw new IllegalStateException("模型调用失败");
+        };
+        String failSession = "ses_lifecycle_fail";
+        try {
+            BrowserSubagentTool failSubagent =
+                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(failBackend, failSession, "run_fail",
+                    new PathValidator(workspace), failClient, new PolicyPermissionGate(PermissionMode.ASK),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                    }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+            String failOut = failSubagent.execute(Map.of("task", "触发模型失败"));
+            String failAgentId = extractAgentId(failOut);
+            assertEquals(1, failBackend.closedSessions.size(), "子代理失败时必须立即关闭浏览器会话");
+            assertEquals(failSession + "::browser::" + failAgentId, failBackend.closedSessions.getFirst());
+            String resumeFailed = failSubagent.execute(Map.of("task", "尝试续跑失败子代理", "resume_agent_id", failAgentId));
+            assertTrue(resumeFailed.startsWith("ERROR: 没有找到浏览器子代理"), resumeFailed);
+        } finally {
+            BrowserSubagentTool.clearSession(failSession);
+        }
+
+        // 取消（cancelled=true）时立即关闭 browserSessionId
+        FakeBackend cancelBackend = new FakeBackend();
+        AtomicBoolean cancelled = new AtomicBoolean(true);
+        String cancelSession = "ses_lifecycle_cancel";
+        try {
+            BrowserSubagentTool cancelSubagent =
+                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(cancelBackend, cancelSession, "run_cancel",
+                    new PathValidator(workspace), okClient, new PolicyPermissionGate(PermissionMode.ASK),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                    }, cancelled::get, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+            String cancelOut = cancelSubagent.execute(Map.of("task", "已被取消的任务"));
+            assertTrue(cancelOut.contains("已取消"), cancelOut);
+            assertEquals(1, cancelBackend.closedSessions.size(), "子代理取消时必须立即关闭浏览器会话");
+        } finally {
+            BrowserSubagentTool.clearSession(cancelSession);
+        }
 
         // 遇到 handoff（需用户接管登录）时保留浏览器页面，不提前关闭
         FakeBackend handoffBackend = new FakeBackend();
@@ -319,14 +402,19 @@ class BrowserSubagentToolTest {
                         List.of(new ToolCall("h1", "browser",
                             Map.of("action", "handoff", "kind", "auth", "reason", "请登录"))))
                     : new ModelResponse("等待用户登录。", List.of());
-        BrowserSubagentTool handoffSubagent =
-            new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(handoffBackend, "ses_handoff", "run_handoff",
-                new PathValidator(workspace), handoffClient, new PolicyPermissionGate(PermissionMode.ASK),
-                ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
-                }, () -> false, SpawnAgentTool.UsageSink.none(), null, null));
+        String handoffSession = "ses_handoff";
+        try {
+            BrowserSubagentTool handoffSubagent = new BrowserSubagentTool(
+                new BrowserSubagentTool.Dependencies(handoffBackend, handoffSession, "run_handoff",
+                    new PathValidator(workspace), handoffClient, new PolicyPermissionGate(PermissionMode.ASK),
+                    ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+                    }, () -> false, SpawnAgentTool.UsageSink.none(), null, null));
 
-        handoffSubagent.execute(Map.of("task", "登录后台"));
-        assertTrue(handoffBackend.closedSessions.isEmpty(), "等待用户 handoff 接管时应保留页面打开");
+            handoffSubagent.execute(Map.of("task", "登录后台"));
+            assertTrue(handoffBackend.closedSessions.isEmpty(), "等待用户 handoff 接管时应保留页面打开");
+        } finally {
+            BrowserSubagentTool.clearSession(handoffSession);
+        }
     }
 
     @Test
@@ -440,10 +528,16 @@ class BrowserSubagentToolTest {
             : new ModelResponse(conclusion, List.of());
     }
 
+    private static String extractAgentId(String output) {
+        return output.lines().filter(l -> l.startsWith("agent_id: ")).findFirst().orElseThrow()
+            .substring("agent_id: ".length()).strip();
+    }
+
     private static final class FakeBackend implements BrowserBackend {
         private final List<Map<String, Object>> commands = new ArrayList<>();
         private final List<String> sessions = new ArrayList<>();
         private final List<String> closedSessions = new CopyOnWriteArrayList<>();
+        private final List<String> releasedControlSessions = new CopyOnWriteArrayList<>();
         private final boolean recordSupported;
 
         private FakeBackend() {
@@ -495,6 +589,11 @@ class BrowserSubagentToolTest {
                 }
             }
             return new Reply("ok", null, Map.of("url", "http://127.0.0.1:5173/"));
+        }
+
+        @Override
+        public void releaseTurnControl(String sessionId) {
+            releasedControlSessions.add(sessionId);
         }
 
         @Override

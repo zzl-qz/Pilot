@@ -246,10 +246,12 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
         boolean slotHeld = false;
         boolean recordingStarted = false;
+        boolean retainedForResume = false;
         String routedModelName = "";
         try {
             slotHeld = acquireParallelSlot();
             if (!slotHeld) {
+                forgetIfNotHandedOff(agentId, captured);
                 return finishCancelledSlotWait(agentId);
             }
             recordingStarted = startProcessRecording(browserSessionId);
@@ -264,14 +266,23 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             String prompt = buildPrompt(task, url, invocation.background(), external, purpose, resumed != null);
             AgentLoop.Result result = ModelRequestScope.within("browser", null, false, () -> loop.run(prompt,
                 priorHistory, event -> SubagentSupport.forwardChildEvent(events, event, agentId, null, true)));
-            ToolResult completed =
-                completeSubagent(result, invocation, routedModelName, captured, localRecorder, recordingStarted);
+            if (recordingStarted) {
+                stopProcessRecording(browserSessionId, agentId, localRecorder, !captured.isEmpty());
+                recordingStarted = false;
+            }
+            if (!result.failed() && !cancelled.getAsBoolean()) {
+                retainedForResume = rememberContext(agentId, browserSessionId, invocation.label(), result);
+            } else {
+                forgetIfNotHandedOff(agentId, captured);
+            }
+            ToolResult completed = completeSubagent(result, invocation, routedModelName, captured);
             if (hostObservations != null && !parentCallId.isBlank() && !result.failed() && !cancelled.getAsBoolean()) {
                 hostObservations.accept(parentCallId, List.copyOf(captured));
             }
             return completed;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            forgetIfNotHandedOff(agentId, captured);
             String report = "ERROR: 浏览器子代理等待执行槽位时被中断";
             events.accept(new SubagentFinished(agentId, report, false, "INTERRUPTED", false));
             return ToolResult.text(report);
@@ -280,6 +291,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 stopProcessRecording(browserSessionId, agentId, localRecorder, !captured.isEmpty());
                 recordingStarted = false;
             }
+            forgetIfNotHandedOff(agentId, captured);
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             BrowserSubagentHostFacts.Report facts =
                 BrowserSubagentHostFacts.buildReport(agentId, browserSessionId, routedModelName, captured);
@@ -296,7 +308,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             } catch (RuntimeException releaseError) {
                 log.debug("释放浏览器子代理控制态失败（可能已关闭）: session={}", browserSessionId, releaseError);
             }
-            if (!needsUserHandoff(captured)) {
+            if (!retainedForResume && !needsUserHandoff(captured)) {
                 closeSubagentSession(browserSessionId);
             }
             if (slotHeld) {
@@ -352,13 +364,9 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     }
 
     private ToolResult completeSubagent(AgentLoop.Result result, Invocation invocation, String routedModelName,
-        List<BrowserEvidenceRecord> captured, BrowserEvidenceRecorder recorder, boolean recordingStarted) {
+        List<BrowserEvidenceRecord> captured) {
         String agentId = invocation.agentId();
         String browserSessionId = invocation.browserSessionId();
-        rememberContext(agentId, browserSessionId, invocation.label(), result);
-        if (recordingStarted) {
-            stopProcessRecording(browserSessionId, agentId, recorder, !captured.isEmpty());
-        }
         BrowserSubagentHostFacts.Report facts =
             BrowserSubagentHostFacts.buildReport(agentId, browserSessionId, routedModelName, captured);
         String screenshotSummary = facts.screenshotSummary();
@@ -442,16 +450,23 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             null, 0, "", usageSink);
     }
 
-    private void rememberContext(String agentId, String browserSessionId, String label, AgentLoop.Result result) {
+    private void forgetIfNotHandedOff(String agentId, List<BrowserEvidenceRecord> captured) {
+        if (!needsUserHandoff(captured)) {
+            sessionPool().remove(agentId);
+        }
+    }
+
+    private boolean rememberContext(String agentId, String browserSessionId, String label, AgentLoop.Result result) {
         if (result == null || result.conversation() == null || result.conversation().isEmpty()) {
-            return;
+            return false;
         }
         List<BrowserSubagentSessionPool.SubagentContext> evicted =
             sessionPool().remember(new BrowserSubagentSessionPool.SubagentContext(agentId, browserSessionId, label,
-                List.copyOf(result.conversation())));
+                List.copyOf(result.conversation()), () -> closeSubagentSession(browserSessionId)));
         for (BrowserSubagentSessionPool.SubagentContext removed : evicted) {
-            closeSubagentSession(removed.browserSessionId());
+            removed.closeSessionQuietly();
         }
+        return true;
     }
 
     private static String buildPrompt(String task, String url, String background, boolean external, String purpose,
