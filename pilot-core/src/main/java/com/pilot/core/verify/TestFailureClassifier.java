@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 
 import com.pilot.kit.util.Copies;
@@ -14,6 +15,7 @@ import com.pilot.kit.util.Copies;
  * 避免模型在遭遇环境端口冲突时仅跑单个无关用例而静默跳过整模块回归。
  */
 public final class TestFailureClassifier {
+    public static final String ENV_CONSTRAINT_TAG = "[ENV_CONSTRAINT]";
     private static final List<String> PORT_BIND_MARKERS = List.of("address already in use", "bindexception",
         "eaddrinuse", "port already in use", "was already in use", "failed to bind", "cannot bind",
         "only one usage of each socket address", "port is already allocated", "端口已被占用", "端口冲突");
@@ -35,6 +37,46 @@ public final class TestFailureClassifier {
         "conditiontimeoutexception", "wait timeout", "sockettimeoutexception", "read timed out", "timed out after");
     private static final List<String> PORT_PREFIXES =
         List.of("port ", "port=", "localhost:", "127.0.0.1:", "[::1]:", "0.0.0.0:");
+    private static final List<String> NESTED_SANDBOX_DIRECT_MARKERS = List.of("sandbox_apply: operation not permitted",
+        "sandbox_init: operation not permitted", "sandbox-exec: operation not permitted",
+        "sandbox initialization failed: operation not permitted", "the suid sandbox helper binary was found",
+        "no usable sandbox", "fatal:zygote_host_impl_linux", "chrome-sandbox");
+    private static final List<String> PTY_DIRECT_MARKERS =
+        List.of("pty allocation request failed", "failed to allocate pty", "cannot open pty", "out of pty devices",
+            "no more ptys", "pseudo-terminal will not be allocated");
+    private static final List<String> PTY_API_MARKERS =
+        List.of("posix_openpt", "openpty", "grantpt", "forkpty", "/dev/ptmx");
+    private static final List<String> PERMISSION_ERROR_MARKERS =
+        List.of("operation not permitted", "permission denied", "eacces", "eperm", "enoent", "failed");
+    private static final List<String> OFFLINE_DEP_DIRECT_MARKERS = List.of("the repository system is offline",
+        "has not been downloaded from it before", "err_pnpm_offline_no_cache", "npm err! code enocache",
+        "npm error code enocache", "cache mode is 'only-if-cached'", "in offline mirror", "no cached version of");
+    private static final List<String> JDK_MISMATCH_MARKERS = List.of("unsupportedclassversionerror",
+        "class file has wrong version", "has been compiled by a more recent version of the java runtime",
+        "invalid target release:", "invalid source release:", "不支持发行版本");
+    private static final List<String> NODE_MISMATCH_MARKERS = List.of("ebadengine", "err_pnpm_unsupported_engine",
+        "the engine \"node\" is incompatible with this module", "please upgrade your node", "requires a node version");
+    private static final List<String> NETWORK_ISOLATION_DIRECT_MARKERS =
+        List.of("deny(1) network-", "network is unreachable", "enetunreach", "ehostunreach", "no route to host",
+            "temporary failure in name resolution", "eai_again", "could not resolve host", "unknownhostexception",
+            "npm err! code enotfound", "npm error code enotfound", "proxyconnect",
+            "tunneling socket could not be established", "unable to access 'https://");
+    private static final List<String> REMOTE_OR_LAN_HOSTS = List.of("registry.npmjs.org", "repo.maven.apache.org",
+        "proxy", "192.168.", "10.", "172.16.", "172.17.", "172.18.", "172.19.", "172.20.", "172.21.", "172.22.",
+        "172.23.", "172.24.", "172.25.", "172.26.", "172.27.", "172.28.", "172.29.", "172.30.", "172.31.");
+
+    public record EnvironmentConstraint(String kind, String reason, String alternativeAction) {
+        public EnvironmentConstraint {
+            kind = Copies.trimmed(kind);
+            reason = Copies.trimmed(reason);
+            alternativeAction = Copies.trimmed(alternativeAction);
+        }
+
+        /** 格式化为附在命令/测试输出尾部的结构化环境约束提示块。 */
+        public String formatBlock() {
+            return ENV_CONSTRAINT_TAG + " kind=" + kind + " | " + reason + "\n替代动作: " + alternativeAction;
+        }
+    }
 
     public enum Category {
         PORT_OR_SERVICE_COLLISION, ENVIRONMENT_OR_DEPENDENCY, COMPILATION_OR_SYNTAX, TIMEOUT_OR_FLAKY_ASYNC,
@@ -65,10 +107,6 @@ public final class TestFailureClassifier {
         List<TestFailureDetail> failures) {
         String combined = buildCombinedText(checkSummary, rawOutput, failures);
         String lower = combined.toLowerCase(Locale.ROOT);
-        if (isCompilationFailure(adapter, lower)) {
-            return new Classification(Category.COMPILATION_OR_SYNTAX, "编译、类型或语法错误", "请先修复编译/类型/语法错误，再重新运行完整模块测试。",
-                List.of());
-        }
         if (isPortOrServiceCollision(lower)) {
             List<Integer> ports = extractPorts(lower);
             String portDesc = ports.isEmpty() ? "" : "（涉及端口：" + joinPorts(ports) + "）";
@@ -76,6 +114,16 @@ public final class TestFailureClassifier {
                 "严禁仅跑单个无关用例而静默跳过整模块回归：请先确认并暂停冲突的本机服务后重跑完整模块测试，确认零代码回归后再恢复服务；"
                     + "若确属外部环境限制无法释放端口，必须在最终交付中明确列出未通过用例名与冲突端口。",
                 ports);
+        }
+        Optional<EnvironmentConstraint> envConstraint = detectEnvironmentConstraintLower(lower);
+        if (envConstraint.isPresent()) {
+            EnvironmentConstraint constraint = envConstraint.get();
+            return new Classification(Category.ENVIRONMENT_OR_DEPENDENCY, constraint.reason(), constraint.formatBlock(),
+                List.of());
+        }
+        if (isCompilationFailure(adapter, lower)) {
+            return new Classification(Category.COMPILATION_OR_SYNTAX, "编译、类型或语法错误", "请先修复编译/类型/语法错误，再重新运行完整模块测试。",
+                List.of());
         }
         if (isMissingExecutableFailure(lower)) {
             return new Classification(Category.ENVIRONMENT_OR_DEPENDENCY, "命令或可执行文件缺失（当前环境未安装或 PATH 未命中）",
@@ -139,6 +187,122 @@ public final class TestFailureClassifier {
         }
         return (lower.contains("→ exit 71") || lower.contains("exit=71") || lower.contains("退出码: 71"))
             && (lower.contains("execvp") || lower.contains("no such file"));
+    }
+
+    /**
+     * 确定性识别高频环境限制（嵌套沙箱/Electron/PTY、离线缺包、JDK/Node 版本不匹配、LAN/网络隔离），
+     * 用于在命令与测试失败尾部输出 {@code [ENV_CONSTRAINT]} 与替代动作，切断无效重试死循环。
+     *
+     * <p>示例：{@code Optional<EnvironmentConstraint> c = TestFailureClassifier.detectEnvironmentConstraint(output);}
+     */
+    public static Optional<EnvironmentConstraint> detectEnvironmentConstraint(String rawOutput) {
+        if (rawOutput == null || rawOutput.isBlank()) {
+            return Optional.empty();
+        }
+        return detectEnvironmentConstraintLower(rawOutput.toLowerCase(Locale.ROOT));
+    }
+
+    private static Optional<EnvironmentConstraint> detectEnvironmentConstraintLower(String lower) {
+        if (isNestedSandboxOrPtyFailure(lower)) {
+            return Optional.of(new EnvironmentConstraint("nested-sandbox", "嵌套 OS 沙箱、Electron Helper 沙箱或 PTY 分配受限",
+                "禁止原样重试嵌套沙箱、Electron 或 PTY 命令；改跑无嵌套沙箱的定向单测、为 Electron/Chromium 附加 --no-sandbox 或改用非 PTY 批处理模式，并在交付中说明外层沙箱限制。"));
+        }
+        if (isOfflineDependencyMissing(lower)) {
+            return Optional.of(new EnvironmentConstraint("offline-dependency", "离线模式缺少本地依赖缓存（Maven -o / npm offline）",
+                "离线缓存缺少该依赖包，原样重跑离线构建不会恢复；请检查本机依赖缓存目录（~/.m2、pnpm/npm cache）、切回在线拉取或改跑已有缓存的定向模块测试，勿误改业务代码。"));
+        }
+        if (isRuntimeVersionMismatch(lower)) {
+            return Optional.of(new EnvironmentConstraint("runtime-version-mismatch", "JDK 或 Node 运行时版本与项目要求不匹配",
+                "该失败属于宿主机 JDK/Node 版本不匹配而非业务代码缺陷；请核对 java -version / JAVA_HOME 或 node -v，切换到项目要求的工具链版本后再验证，勿原样重试或误改业务代码。"));
+        }
+        if (isNetworkOrLanIsolated(lower)) {
+            return Optional.of(new EnvironmentConstraint("network-isolation", "LAN 或外网网络隔离受限",
+                "当前环境处于网络/LAN 隔离受限状态，原样重连不会恢复；请改用离线模式、本地镜像/Mock 或工作区内已有依赖验证，确需受控访问请说明受限地址与原因。"));
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isNestedSandboxOrPtyFailure(String lower) {
+        if (containsAny(lower, NESTED_SANDBOX_DIRECT_MARKERS) || containsAny(lower, PTY_DIRECT_MARKERS)) {
+            return true;
+        }
+        return isOsSandboxNestedBlocked(lower) || isElectronOrPtyBlocked(lower);
+    }
+
+    private static boolean isOsSandboxNestedBlocked(String lower) {
+        boolean seatbelt = lower.contains("sandbox-exec") && (lower.contains("operation not permitted")
+            || lower.contains("sandbox_apply") || lower.contains("sandbox_init"));
+        boolean bwrap = lower.contains("bwrap:")
+            && (lower.contains("operation not permitted") || lower.contains("no permissions to creating new namespace")
+                || lower.contains("setting up uid map") || lower.contains("permission denied"));
+        boolean chromium =
+            (lower.contains("failed to initialize sandbox") || lower.contains("failed to move to new namespace"))
+                && lower.contains("operation not permitted");
+        return seatbelt || bwrap || chromium;
+    }
+
+    private static boolean isElectronOrPtyBlocked(String lower) {
+        boolean electronHelper = lower.contains("electron") && lower.contains("helper") && (lower.contains("sandbox")
+            || lower.contains("operation not permitted") || lower.contains("sigtrap") || lower.contains("sigabrt"));
+        boolean ptyApi = containsAny(lower, PTY_API_MARKERS) && containsAny(lower, PERMISSION_ERROR_MARKERS);
+        return electronHelper || ptyApi;
+    }
+
+    private static boolean isOfflineDependencyMissing(String lower) {
+        if (containsAny(lower, OFFLINE_DEP_DIRECT_MARKERS)) {
+            return true;
+        }
+        if (lower.contains("in offline mode") && (lower.contains("cannot access") || lower.contains("artifact")
+            || lower.contains("could not resolve") || lower.contains("not available"))) {
+            return true;
+        }
+        return lower.contains("offline")
+            && (lower.contains("not in cache") || lower.contains("cannot update the crates.io index")
+                || lower.contains("requires an internet connection"));
+    }
+
+    private static boolean isRuntimeVersionMismatch(String lower) {
+        return isJdkVersionMismatch(lower) || isNodeVersionMismatch(lower);
+    }
+
+    private static boolean isJdkVersionMismatch(String lower) {
+        if (containsAny(lower, JDK_MISMATCH_MARKERS)) {
+            return true;
+        }
+        if (lower.contains("maven-enforcer-plugin") && lower.contains("requirejavaversion")) {
+            return true;
+        }
+        if (lower.contains("detected jdk version") && lower.contains("not in the allowed range")) {
+            return true;
+        }
+        if (lower.contains("release version") && lower.contains("not supported")) {
+            return true;
+        }
+        return (lower.contains("source option") || lower.contains("target option"))
+            && lower.contains("is no longer supported");
+    }
+
+    private static boolean isNodeVersionMismatch(String lower) {
+        if (containsAny(lower, NODE_MISMATCH_MARKERS)) {
+            return true;
+        }
+        if (lower.contains("unsupported engine")
+            && (lower.contains("node") || lower.contains("wanted:") || lower.contains("current:"))) {
+            return true;
+        }
+        return lower.contains("node.js version")
+            && (lower.contains("is not supported") || lower.contains("required") || lower.contains("expected"));
+    }
+
+    private static boolean isNetworkOrLanIsolated(String lower) {
+        if (containsAny(lower, NETWORK_ISOLATION_DIRECT_MARKERS)) {
+            return true;
+        }
+        boolean refusedRemote = (lower.contains("econnrefused") || lower.contains("connection refused"))
+            && containsAny(lower, REMOTE_OR_LAN_HOSTS);
+        boolean lanBlocked = lower.contains("lan") && (lower.contains("blocked") || lower.contains("isolated")
+            || lower.contains("restricted") || lower.contains("unreachable"));
+        return refusedRemote || lanBlocked;
     }
 
     private static boolean containsAny(String haystack, List<String> needles) {

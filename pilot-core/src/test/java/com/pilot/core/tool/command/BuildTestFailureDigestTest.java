@@ -212,18 +212,43 @@ class BuildTestFailureDigestTest {
 
     @Test
     void jsDigestCoversNodeQualityGateVerifyAndPlaywrightFailures() {
-        String gateOut = "Checking 3 files...\n"
-            + "[quality-gate] src/App.tsx:120 violation: max-lines exceeded\n"
+        String gateOut = "Checking 3 files...\n" + "[quality-gate] src/App.tsx:120 violation: max-lines exceeded\n"
             + "Error: 质量门禁检查失败（1 项违规）\n";
         String gateDigest = BuildTestFailureDigest.format("node scripts/quality-gate.mjs --changed", 1, gateOut);
         assertTrue(gateDigest.contains("[quality-gate] src/App.tsx:120"), gateDigest);
         assertTrue(gateDigest.contains("Error: 质量门禁检查失败"), gateDigest);
 
-        String pwOut = "Running 2 tests using 1 worker\n"
-            + "not ok 1 - composer submits cleanly\n"
+        String pwOut = "Running 2 tests using 1 worker\n" + "not ok 1 - composer submits cleanly\n"
             + "TimeoutError: locator.click: Timeout 5000ms exceeded.\n";
         String pwDigest = BuildTestFailureDigest.format("npx playwright test", 1, pwOut);
         assertTrue(pwDigest.contains("not ok 1 - composer submits cleanly"), pwDigest);
         assertTrue(pwDigest.contains("TimeoutError: locator.click"), pwDigest);
+    }
+
+    @Test
+    void appendsEnvConstraintFooterForOfflineMismatchSandboxAndNetworkFailures() {
+        String offlineOut =
+            "[ERROR] Failed to execute goal: The repository system is offline but the artifact demo:x:1.0 is not available in the local repository.\n";
+        String offlineDigest = BuildTestFailureDigest.format("mvn -o test", 1, offlineOut);
+        assertTrue(offlineDigest.contains("[ENV_CONSTRAINT] kind=offline-dependency"), offlineDigest);
+        assertTrue(offlineDigest.contains("替代动作:"), offlineDigest);
+
+        String versionOut = "npm error code EBADENGINE\nnpm error Unsupported engine wanted: node >= 22\n";
+        String versionDigest = BuildTestFailureDigest.format("npm run build", 1, versionOut);
+        assertTrue(versionDigest.contains("[ENV_CONSTRAINT] kind=runtime-version-mismatch"), versionDigest);
+
+        String ptyOut = "Error: failed to allocate pty: Operation not permitted\n";
+        String ptyDigest = BuildTestFailureDigest.format("python3 scripts/demo.py", 1, ptyOut);
+        assertTrue(ptyDigest.contains("[ENV_CONSTRAINT] kind=nested-sandbox"), ptyDigest);
+
+        String netOut =
+            "fatal: unable to access 'https://github.com/demo/repo.git/': Could not resolve host: github.com\n";
+        String netDigest = BuildTestFailureDigest.format("git fetch origin", 128, netOut);
+        assertTrue(netDigest.contains("[ENV_CONSTRAINT] kind=network-isolation"), netDigest);
+
+        // 普通测试断言失败不得误标 [ENV_CONSTRAINT]
+        String normalBug = "[ERROR] Failures:\n[ERROR]   DemoTest.calc:10 expected: <1> but was: <2>\n";
+        String normalDigest = BuildTestFailureDigest.format("mvn test", 1, normalBug);
+        assertFalse(normalDigest.contains("[ENV_CONSTRAINT]"), normalDigest);
     }
 }
