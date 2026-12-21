@@ -7,17 +7,21 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import java.io.IOException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.TimeoutException;
 
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.runtime.bootstrap.BootstrapPlatform;
+import com.pilot.core.util.HostOs;
 
 class ProcessSupportTest {
     @TempDir
@@ -120,6 +124,37 @@ class ProcessSupportTest {
             assertEquals(4096, echoed.output().length());
             assertEquals("0123456789abcdef".repeat(256), echoed.output());
         });
+    }
+
+    @Test
+    void terminateGracefullyReapsStubbornGrandchildEvenWhenParentExitsOnTerm() throws Exception {
+        Assumptions.assumeFalse(HostOs.isWindows(), "POSIX 孙进程防孤儿测试");
+        Path pidFile = directory.resolve("grandchild.pid");
+        // 子进程忽略 SIGTERM 后挂起，父 shell 收到 SIGTERM 立刻退出——验证 terminateGracefully 不会因父退出而放生孙进程
+        Process parent = new ProcessBuilder("/bin/sh", "-c",
+            "python3 -c \"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)\" & "
+                + "echo $! > \"" + pidFile + "\"; wait")
+            .start();
+        long deadline = System.currentTimeMillis() + 5_000L;
+        while ((!Files.exists(pidFile) || Files.readString(pidFile).isBlank())
+            && System.currentTimeMillis() < deadline) {
+            Thread.sleep(30);
+        }
+        long grandPid = Long.parseLong(Files.readString(pidFile).strip());
+        Optional<ProcessHandle> grandHandle = ProcessHandle.of(grandPid);
+        Assumptions.assumeTrue(grandHandle.isPresent() && grandHandle.get().isAlive());
+        try {
+            ProcessSupport.terminateGracefully(parent, Duration.ofMillis(250));
+            long waitDead = System.currentTimeMillis() + 3_000L;
+            while (grandHandle.get().isAlive() && System.currentTimeMillis() < waitDead) {
+                Thread.sleep(30);
+            }
+            Assertions.assertFalse(parent.isAlive(), "父进程必须已终止");
+            Assertions.assertFalse(grandHandle.get().isAlive(), "忽略 SIGTERM 的孙进程必须被强制回收，不得泄漏为孤儿");
+        } finally {
+            grandHandle.ifPresent(ProcessHandle::destroyForcibly);
+            parent.destroyForcibly();
+        }
     }
 
     private ProcessBuilder child(String mode) {

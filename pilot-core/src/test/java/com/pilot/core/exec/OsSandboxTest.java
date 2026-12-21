@@ -145,6 +145,7 @@ class OsSandboxTest {
 
         assertEquals(bwrap.toString(), argv.get(0));
         assertTrue(argv.contains("--die-with-parent"));
+        assertTrue(argv.contains("--new-session"), "Linux bwrap 必须默认开启 --new-session 防 TIOCSTI");
         assertTrue(argv.contains("--unshare-net"));
         assertTrue(argv.contains("--ro-bind"));
         assertTrue(argv.contains("--bind"));
@@ -882,6 +883,68 @@ class OsSandboxTest {
             assertTrue(deniedReads.contains(fakeHome.resolve(".pilot/pilot.db")), deniedReads.toString());
         } finally {
             restoreProperty("user.home", previousHome);
+        }
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void windowsProbeResultIsCachedAndPreservesTwentyPlusWriteRoots() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("win-probe-cache")).toRealPath();
+        Path probeLog = workspace.resolve("probe-calls.log");
+        Path runner = Files.writeString(workspace.resolve("counting-runner.sh"),
+            "#!/bin/sh\nif [ \"$1\" = \"--probe\" ]; then echo probe >> \"" + probeLog + "\"; fi\nexit 0\n");
+        assertTrue(runner.toFile().setExecutable(true));
+
+        List<Path> extraCaches = new ArrayList<>();
+        extraCaches.add(root);
+        for (int i = 0; i < 22; i++) {
+            extraCaches.add(Files.createDirectories(workspace.resolve("cache-" + i)).toRealPath());
+        }
+
+        String prevRunner = System.getProperty("pilot.windows.sandbox.runner");
+        String prevSmoke = System.getProperty("pilot.windows.sandbox.smoke");
+        System.setProperty("pilot.windows.sandbox.runner", runner.toString());
+        System.setProperty("pilot.windows.sandbox.smoke", "false");
+        try {
+            OsSandbox.Launch first = OsSandbox.windows(List.of("mvn", "-v"), root, extraCaches);
+            OsSandbox.Launch second = OsSandbox.windows(List.of("mvn", "-v"), root, extraCaches);
+            OsSandbox.Launch third = OsSandbox.windows(List.of("mvn", "-v"), root, extraCaches);
+            assertTrue(first.enforced() && second.enforced() && third.enforced());
+            assertEquals(22, first.command().stream().filter("--write"::equals).count(), "22 个可写缓存路径不得被截断");
+            List<String> lines = Files.readAllLines(probeLog);
+            assertEquals(1, lines.size(), "同一运行器多次调用 OsSandbox.windows 仅应执行 1 次 --probe，实际: " + lines.size());
+        } finally {
+            restoreRunner(prevRunner);
+            restoreProperty("pilot.windows.sandbox.smoke", prevSmoke);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macReadOnlySandboxAllocatesPrivateTempDirWhileKeepingWorkspaceReadOnly() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("mac-ro-ws")).toRealPath();
+        OsSandbox.Launch launch = OsSandbox.wrap(
+            List.of("/bin/sh", "-c",
+                "f=$(mktemp \"$TMPDIR/pilot.XXXXXX\") && echo ok > \"$f\" && rm -f \"$f\" && echo TEMP_OK "
+                    + "&& (echo bad > ws-write.txt 2>/dev/null || echo WS_DENIED)"),
+            root, List.of(), SandboxMode.READ_ONLY);
+        Assumptions.assumeTrue(launch.enforced(), launch.label());
+        assertTrue(launch.tempDir() != null && Files.isDirectory(launch.tempDir()), "macOS READ_ONLY 必须分配私有 tempDir");
+        try {
+            ProcessBuilder pb = new ProcessBuilder(launch.command()).directory(root.toFile()).redirectErrorStream(true);
+            pb.environment().put("TMPDIR", launch.tempDir().toString());
+            Process proc = pb.start();
+            String output = new String(proc.getInputStream().readAllBytes());
+            assertTrue(proc.waitFor(15, TimeUnit.SECONDS), output);
+            int exit = proc.exitValue();
+            Assumptions.assumeTrue(exit != 71 || !output.contains("sandbox_apply: Operation not permitted"),
+                "外层 Pilot 沙箱禁止嵌套 Seatbelt 执行");
+            assertEquals(0, exit, output);
+            assertTrue(output.contains("TEMP_OK"), "macOS READ_ONLY 下私有 tempDir 内 mktemp 应成功: " + output);
+            assertTrue(output.contains("WS_DENIED"), "macOS READ_ONLY 下工作区仍必须只读: " + output);
+            assertFalse(Files.exists(root.resolve("ws-write.txt")), output);
+        } finally {
+            launch.cleanup();
         }
     }
 

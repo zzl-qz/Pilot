@@ -2143,6 +2143,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         applyLaunchEnvironment(builder.environment(), effectiveCommand, sandbox.command(), toolHintTokens, workdir,
             sandbox.enforced(), extra);
+        if (sandbox.tempDir() != null) {
+            String isolatedTemp = sandbox.tempDir().toString();
+            builder.environment().put("TMPDIR", isolatedTemp);
+            builder.environment().put("TEMP", isolatedTemp);
+            builder.environment().put("TMP", isolatedTemp);
+        }
         return new CommandLaunch(builder, sandbox.label(), sandbox.profileFile(), tempScriptFile);
     }
 

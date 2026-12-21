@@ -77,6 +77,7 @@ public final class OsSandbox {
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
     private static final int MAX_CACHED_WINDOWS_KEYS = 256;
     private static final int WINDOWS_PREPARE_LOCK_STRIPES = 64;
+    private static final ConcurrentHashMap<String, Integer> WINDOWS_PROBE_RESULTS = new ConcurrentHashMap<>();
     private static final Set<String> WINDOWS_SMOKE_SUCCESSES = ConcurrentHashMap.newKeySet();
     private static final Set<String> WINDOWS_SMOKE_FAILURES = ConcurrentHashMap.newKeySet();
     private static final Set<String> WINDOWS_PREPARED_KEYS = ConcurrentHashMap.newKeySet();
@@ -369,9 +370,13 @@ public final class OsSandbox {
     }
 
     /** @param enforced 这次启动是否真的进了系统沙箱 */
-    public record Launch(List<String> command, String label, boolean enforced, Path profileFile) {
+    public record Launch(List<String> command, String label, boolean enforced, Path profileFile, Path tempDir) {
         public Launch(List<String> command, String label, boolean enforced) {
-            this(command, label, enforced, null);
+            this(command, label, enforced, null, null);
+        }
+
+        public Launch(List<String> command, String label, boolean enforced, Path profileFile) {
+            this(command, label, enforced, profileFile, null);
         }
 
         public void cleanup() {
@@ -536,12 +541,14 @@ public final class OsSandbox {
 
     private static Launch mac(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
         List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network, boolean readOnly) {
+        Path readOnlyTemp = readOnly ? ensureSandboxTempDirectory(workspace) : null;
         if (hasNativeExecSandboxFor(Family.MAC)) {
-            var spec = new PilotExecClient.SandboxSpec(readOnly ? null : workspace, null, null, writable, locked,
-                sensitiveReads, blockedPorts, network, readOnly, command);
+            var spec = new PilotExecClient.SandboxSpec(readOnly ? null : workspace, null, readOnlyTemp, writable,
+                locked, sensitiveReads, blockedPorts, network, readOnly, command);
             var nativeCmd = PilotExecClient.buildSandboxCommand(spec);
             if (nativeCmd.isPresent()) {
-                return new Launch(nativeCmd.get(), label("macOS Seatbelt (pilot-exec)", network, readOnly), true);
+                return new Launch(nativeCmd.get(), label("macOS Seatbelt (pilot-exec)", network, readOnly), true, null,
+                    readOnlyTemp);
             }
         }
         Path sandboxExec = Path.of("/usr/bin/sandbox-exec");
@@ -549,7 +556,9 @@ public final class OsSandbox {
             String reason = "隔离：未启用（找不到 /usr/bin/sandbox-exec" + (strictMode() ? "，严格沙箱模式下拒绝在本机裸跑）" : "，命令在本机执行）");
             return strictMode() ? refused(reason) : new Launch(List.copyOf(command), reason, false);
         }
-        String profile = seatbeltProfile(writable, locked, sensitiveReads, blockedPorts, network);
+        List<Path> effectiveWritable = readOnly && readOnlyTemp != null ? readOnlyWritableRoots(workspace, readOnlyTemp)
+            : writable;
+        String profile = seatbeltProfile(effectiveWritable, locked, sensitiveReads, blockedPorts, network);
         Path file;
         try {
             file = profileFile(profile);
@@ -564,7 +573,28 @@ public final class OsSandbox {
         argv.add(file.toString());
         argv.add("--");
         argv.addAll(command);
-        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network, readOnly), true, file);
+        return new Launch(List.copyOf(argv), label("macOS Seatbelt", network, readOnly), true, file, readOnlyTemp);
+    }
+
+    private static Path ensureSandboxTempDirectory(Path workspace) {
+        Path dir = sandboxTempDirectory(workspace);
+        try {
+            Files.createDirectories(dir);
+            return real(dir);
+        } catch (IOException e) {
+            LOG.debug("创建只读沙箱私有临时目录 {} 失败：{}", dir, e.getMessage());
+            return dir;
+        }
+    }
+
+    private static List<Path> readOnlyWritableRoots(Path workspace, Path canonicalTemp) {
+        Set<Path> roots = new LinkedHashSet<>();
+        roots.add(canonicalTemp);
+        Path rawTemp = sandboxTempDirectory(workspace);
+        if (rawTemp != null) {
+            roots.add(rawTemp);
+        }
+        return List.copyOf(roots);
     }
 
     /**
@@ -774,6 +804,22 @@ public final class OsSandbox {
     }
 
     private static int probe(Path runner) throws IOException {
+        String key = runnerFingerprint(runner);
+        Integer cached = WINDOWS_PROBE_RESULTS.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        int status = runProbe(runner);
+        if (status >= 0) {
+            if (WINDOWS_PROBE_RESULTS.size() >= MAX_CACHED_WINDOWS_KEYS) {
+                WINDOWS_PROBE_RESULTS.clear();
+            }
+            WINDOWS_PROBE_RESULTS.put(key, status);
+        }
+        return status;
+    }
+
+    private static int runProbe(Path runner) throws IOException {
         Process process = new ProcessBuilder(runner.toString(), "--probe").redirectErrorStream(true).start();
         try {
             if (!process.waitFor(5, TimeUnit.SECONDS)) {
@@ -929,6 +975,8 @@ public final class OsSandbox {
         List<String> argv = new ArrayList<>();
         argv.add(bwrap.toString());
         argv.add("--die-with-parent");
+        // 隔离终端控制会话，防范 TIOCSTI 终端按键注入。
+        argv.add("--new-session");
         argv.add("--ro-bind");
         argv.add("/");
         argv.add("/");

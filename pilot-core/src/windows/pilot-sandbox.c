@@ -26,8 +26,8 @@
 
 /* 路径缓冲够用即可：单帧占几百字节时，深目录递归才不会把栈吃穿。 */
 #define PILOT_PATH_CHARS 1024
-#define PILOT_MAX_WRITES 16
-#define PILOT_MAX_DENIES 64
+#define PILOT_MAX_WRITES 128
+#define PILOT_MAX_DENIES 128
 #define PILOT_MAX_COMMAND 32768
 #define PILOT_LOCK_BFS_CAP 2048
 #define PILOT_LOCK_MAX_ENTRIES 2000
@@ -1416,21 +1416,27 @@ int main(void) {
         } else if (wcscmp(argv[index], L"--temp") == 0) {
             absolute_path(value, temp_path);
             temp = temp_path;
-            if (write_count < PILOT_MAX_WRITES) {
-                writes[write_count++] = temp;
+            if (write_count >= PILOT_MAX_WRITES) {
+                fprintf(stderr, "pilot-sandbox: too many writable paths (limit %d)\n", PILOT_MAX_WRITES);
+                goto done;
             }
+            writes[write_count++] = temp;
         } else if (wcscmp(argv[index], L"--write") == 0) {
-            if (write_count < PILOT_MAX_WRITES) {
-                absolute_path(value, write_paths[write_count]);
-                writes[write_count] = write_paths[write_count];
-                ++write_count;
+            if (write_count >= PILOT_MAX_WRITES) {
+                fprintf(stderr, "pilot-sandbox: too many --write paths (limit %d): %ls\n", PILOT_MAX_WRITES, value);
+                goto done;
             }
+            absolute_path(value, write_paths[write_count]);
+            writes[write_count] = write_paths[write_count];
+            ++write_count;
         } else if (wcscmp(argv[index], L"--deny") == 0) {
-            if (deny_count < PILOT_MAX_DENIES) {
-                absolute_path(value, deny_paths[deny_count]);
-                denies[deny_count] = deny_paths[deny_count];
-                ++deny_count;
+            if (deny_count >= PILOT_MAX_DENIES) {
+                fprintf(stderr, "pilot-sandbox: too many --deny paths (limit %d): %ls\n", PILOT_MAX_DENIES, value);
+                goto done;
             }
+            absolute_path(value, deny_paths[deny_count]);
+            denies[deny_count] = deny_paths[deny_count];
+            ++deny_count;
         } else {
             fprintf(stderr, "pilot-sandbox: unknown option %ls\n", argv[index]);
             goto done;

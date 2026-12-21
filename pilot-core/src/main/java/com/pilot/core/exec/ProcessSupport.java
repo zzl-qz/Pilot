@@ -174,18 +174,14 @@ public final class ProcessSupport {
         }
     }
 
-    /** 强制终止进程及其全部后代进程（Windows 辅以 taskkill /T /F，POSIX 辅以独立进程组清理）；单条失败不阻断其余清理。 */
+    /** 强制终止进程及其全部后代进程（Windows 辅以 taskkill /T /F，POSIX 由深到浅清理子进程及其独立进程组）；单条失败不阻断其余清理。 */
     public static void terminate(Process process) {
         if (process == null) {
             return;
         }
         long pid = safePid(process);
-        List<ProcessHandle> descendants = List.of();
-        try {
-            descendants = process.descendants().toList();
-        } catch (RuntimeException ignored) {
-            // 受限环境或测试桩可能不支持 descendants
-        }
+        List<ProcessHandle> descendants = snapshotDescendants(process);
+        forceKillDescendants(descendants, pid);
         if (pid > 0) {
             if (WINDOWS) {
                 runBestEffort(List.of("taskkill", "/PID", Long.toString(pid), "/T", "/F"));
@@ -198,36 +194,34 @@ public final class ProcessSupport {
         } catch (RuntimeException ignored) {
             process.destroyForcibly();
         }
-        for (ProcessHandle handle : descendants) {
-            try {
-                handle.destroyForcibly();
-            } catch (RuntimeException ignored) {
-                // 子进程可能已退出
-            }
+        // 二次扫尾：防止信号竞态期间新派生的孙进程逃逸。
+        List<ProcessHandle> stragglers = snapshotDescendants(process);
+        if (!stragglers.isEmpty()) {
+            forceKillDescendants(stragglers, pid);
         }
     }
 
-    /** 先温和请求进程树退出并等待 {@code grace}，超时或中断再强制终止。 */
+    /** 先温和请求进程树（含后代独立进程组）退出并等待 {@code grace}，若主进程或任一后代仍存活则强制清零。 */
     public static void terminateGracefully(Process process, Duration grace) {
         if (process == null) {
             return;
         }
         long pid = safePid(process);
-        List<ProcessHandle> descendants = List.of();
-        try {
-            descendants = process.descendants().toList();
-        } catch (RuntimeException ignored) {
-            // 受限环境或测试桩可能不支持 descendants
-        }
-        if (!WINDOWS && pid > 0) {
-            signalPosixProcessGroupIfLeader(pid, "-TERM");
-        }
-        for (ProcessHandle handle : descendants) {
+        List<ProcessHandle> descendants = snapshotDescendants(process);
+        for (int i = descendants.size() - 1; i >= 0; i--) {
+            ProcessHandle handle = descendants.get(i);
+            long childPid = handle.pid();
+            if (!WINDOWS && childPid > 1 && childPid != pid) {
+                signalPosixProcessGroupIfLeader(childPid, "-TERM");
+            }
             try {
                 handle.destroy();
             } catch (RuntimeException ignored) {
                 // 子进程可能已退出
             }
+        }
+        if (!WINDOWS && pid > 0) {
+            signalPosixProcessGroupIfLeader(pid, "-TERM");
         }
         try {
             process.destroy();
@@ -235,8 +229,10 @@ public final class ProcessSupport {
             // 忽略已退出进程
         }
         if (grace != null && !grace.isNegative() && !grace.isZero()) {
+            long deadline = System.nanoTime() + grace.toNanos();
             try {
-                if (process.waitFor(grace)) {
+                boolean rootExited = process.waitFor(grace);
+                if (rootExited && waitDescendantsExit(descendants, process, deadline)) {
                     return;
                 }
             } catch (InterruptedException e) {
@@ -244,6 +240,50 @@ public final class ProcessSupport {
             }
         }
         terminate(process);
+        forceKillDescendants(descendants, pid);
+    }
+
+    private static List<ProcessHandle> snapshotDescendants(Process process) {
+        try {
+            return process.descendants().toList();
+        } catch (RuntimeException ignored) {
+            // 受限环境或测试桩可能不支持 descendants
+            return List.of();
+        }
+    }
+
+    private static void forceKillDescendants(List<ProcessHandle> descendants, long rootPid) {
+        for (int i = descendants.size() - 1; i >= 0; i--) {
+            ProcessHandle handle = descendants.get(i);
+            long childPid = handle.pid();
+            if (!WINDOWS && childPid > 1 && childPid != rootPid) {
+                signalPosixProcessGroupIfLeader(childPid, "-KILL");
+            }
+            try {
+                handle.destroyForcibly();
+            } catch (RuntimeException ignored) {
+                // 子进程可能已退出
+            }
+            if (WINDOWS && childPid > 0 && childPid != rootPid && handle.isAlive()) {
+                runBestEffort(List.of("taskkill", "/PID", Long.toString(childPid), "/T", "/F"));
+            }
+        }
+    }
+
+    private static boolean waitDescendantsExit(List<ProcessHandle> initial, Process process, long deadlineNanos)
+        throws InterruptedException {
+        while (true) {
+            boolean anyAlive = initial.stream().anyMatch(ProcessHandle::isAlive)
+                || snapshotDescendants(process).stream().anyMatch(ProcessHandle::isAlive);
+            if (!anyAlive) {
+                return true;
+            }
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (remainingMs <= 0) {
+                return false;
+            }
+            Thread.sleep(Math.min(25L, remainingMs));
+        }
     }
 
     /**
