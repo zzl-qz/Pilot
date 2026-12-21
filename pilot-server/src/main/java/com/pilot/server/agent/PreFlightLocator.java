@@ -48,8 +48,8 @@ import com.pilot.core.workspace.PathValidator;
  */
 final class PreFlightLocator {
     private static final Logger log = LoggerFactory.getLogger(PreFlightLocator.class);
-    static final long DEFAULT_SOFT_BUDGET_MS = 250L;
-    static final long DEFAULT_HARD_BUDGET_MS = 350L;
+    static final long DEFAULT_SOFT_BUDGET_MS = 500L;
+    static final long DEFAULT_HARD_BUDGET_MS = 750L;
     static final int DEFAULT_MAX_CANDIDATES = 6;
     static final int MAX_RENDER_CHARS = 1_200;
     static final int MAX_ANCHORS = 10;

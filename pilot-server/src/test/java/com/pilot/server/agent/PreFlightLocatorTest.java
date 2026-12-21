@@ -10,6 +10,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -637,6 +638,57 @@ class PreFlightLocatorTest {
         PreFlightLocator.Result recovered = fallbackOnNativeFailure.locate(workspace, validator, prompt, Set.of());
         assertTrue(recovered.candidatePaths().containsAll(List.of(alphaRel, betaRel)),
             "原生搜索失败时应无缝回退并找回目标文件: " + recovered);
+    }
+
+    @Test
+    void runsRareQuotedLiteralsBeforeDomainTermsAndPreservesStage2HitsWhenSlowDomainTermTimesOut() throws Exception {
+        assertEquals(500L, PreFlightLocator.DEFAULT_SOFT_BUDGET_MS);
+        assertEquals(750L, PreFlightLocator.DEFAULT_HARD_BUDGET_MS);
+
+        Path drawerPath = workspace.resolve("apps/crm_web/src/pages/mail/components/MailComposeDrawer.tsx");
+        Path guardPath = workspace.resolve("apps/crm_web/src/pages/mail/hooks/useMailComposeCloseGuard.tsx");
+        Files.createDirectories(drawerPath.getParent());
+        Files.createDirectories(guardPath.getParent());
+        Files.writeString(drawerPath, "export function MailComposeDrawer() { message.success('邮件已发送'); }\n");
+        Files.writeString(guardPath,
+            "export function useMailComposeCloseGuard() { const tip = '关闭窗口不会取消发送任务'; return tip; }\n");
+
+        String prompt = "CRM 写信窗口提交后既不弹“邮件已发送”也不自动关闭，结束后点关闭还弹“关闭窗口不会取消发送任务”，顺便核对定时发送、草稿锁定与轮询状态。";
+        List<String> executedPatterns = new CopyOnWriteArrayList<>();
+        PreFlightLocator locator = new PreFlightLocator(true, 90, 350, 6, spec -> {
+            String pattern = spec.pattern();
+            executedPatterns.add(pattern);
+            try {
+                if (pattern.contains("关闭窗口不会取消发送任务")) {
+                    return Optional.of(List.of(new PilotNativeSearch.FileCount(
+                        "apps/crm_web/src/pages/mail/hooks/useMailComposeCloseGuard.tsx", 1)));
+                }
+                if (pattern.contains("邮件已发送")) {
+                    return Optional.of(List.of(new PilotNativeSearch.FileCount(
+                        "apps/crm_web/src/pages/mail/components/MailComposeDrawer.tsx", 1)));
+                }
+                // 模拟大仓高频/泛领域词在 Stage1 超过 softDeadline
+                Thread.sleep(600L);
+                return Optional.of(List.of());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Optional.empty();
+            }
+        });
+
+        PreFlightLocator.Result result = locator.locate(workspace, new PathValidator(workspace), prompt, Set.of());
+        assertTrue(result.timedOut(), "慢领域词越过 softDeadline 时应记录 timedOut=true");
+        assertEquals("", result.skipReason(), "已完成稀缺字面量命中不得因慢词超时被弃权: " + result);
+        assertTrue(result.candidatePaths().contains("apps/crm_web/src/pages/mail/components/MailComposeDrawer.tsx"),
+            "Stage2 必须保留 softDeadline 前完成的“邮件已发送”命中: " + result.candidates());
+        assertTrue(result.candidatePaths().contains("apps/crm_web/src/pages/mail/hooks/useMailComposeCloseGuard.tsx"),
+            "Stage2 必须保留 softDeadline 前完成的“关闭窗口不会取消发送任务”命中: " + result.candidates());
+        assertTrue(executedPatterns.size() >= 2, executedPatterns.toString());
+        assertTrue(executedPatterns.subList(0, Math.min(4, executedPatterns.size())).stream()
+            .anyMatch(p -> p.contains("关闭窗口不会取消发送任务"))
+            && executedPatterns.subList(0, Math.min(4, executedPatterns.size())).stream()
+                .anyMatch(p -> p.contains("邮件已发送")),
+            "稀缺引号 LITERAL 锚点必须排在首批并发 Stage1 批次执行: " + executedPatterns);
     }
 
     private List<String> writeParallelOrderFixture() throws Exception {
