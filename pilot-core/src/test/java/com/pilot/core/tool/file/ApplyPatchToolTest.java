@@ -1162,4 +1162,85 @@ class ApplyPatchToolTest {
         assertFalse(Files.exists(workspace.resolve("src/Added.ts")));
         assertTrue(Files.exists(workspace.resolve("src/Renamed.ts")));
     }
+
+    @Test
+    void ambiguousErrorShowsActionableLineHeaderAndConsecutiveFailureWarningResetsOnSuccess() throws IOException {
+        StringBuilder appJs = new StringBuilder();
+        for (int i = 1; i <= 5; i++) {
+            appJs.append("function block").append(i).append("() {\n");
+            appJs.append("  const label = 'b").append(i).append("';\n");
+            appJs.append("  const orders = await fetchOrders();\n");
+            appJs.append("  renderOrders(orders);\n");
+            appJs.append("  logDone('b").append(i).append("');\n");
+            appJs.append("}\n\n");
+        }
+        Path file = write("public/app.js", appJs.toString());
+        Path other = write("public/other.js", "const x = 1;\n");
+
+        String bareAmbiguous = """
+            *** Begin Patch
+            *** Update File: public/app.js
+            @@
+            -  const orders = await fetchOrders();
+            -  renderOrders(orders);
+            +  const orders = await fetchOrders({ fresh: true });
+            +  renderOrders(orders);
+            *** End Patch
+            """;
+
+        // 1. 第 1 次歧义失败：展示最多 4 处候选、每处前后 2 行带行号上下文与 @@ -<line> @@ 示例，尚未触发连续失败提示
+        ToolResult firstFail = apply(bareAmbiguous);
+        assertTrue(firstFail.text().contains("匹配到多处"), firstFail.text());
+        assertTrue(firstFail.text().contains("@@ -3 @@"), firstFail.text());
+        assertTrue(firstFail.text().contains("前后 2–3 行唯一上下文"), firstFail.text());
+        assertTrue(firstFail.text().contains("[命中 1 @ L3]") && firstFail.text().contains("[命中 4 @ L24]"),
+            firstFail.text());
+        assertFalse(firstFail.text().contains("[命中 5 @"), "多处命中预览应最多展示 4 处：" + firstFail.text());
+        assertTrue(firstFail.text().contains("仅展示前 4 处上下文"), firstFail.text());
+        assertTrue(firstFail.text().contains("1: function block1() {")
+            && firstFail.text().contains("2:   const label = 'b1';"), firstFail.text());
+        assertTrue(firstFail.text().contains("5:   logDone('b1');") && firstFail.text().contains("6: }"),
+            firstFail.text());
+        assertFalse(firstFail.text().contains("[连续补丁失败提示]"), firstFail.text());
+
+        // 2. 第 2 次连续失败：触发 [连续补丁失败提示]，指引 read_file 或 @@ -<line> @@
+        ToolResult secondFail = apply(bareAmbiguous);
+        assertTrue(secondFail.text().contains("[连续补丁失败提示]"), secondFail.text());
+        assertTrue(secondFail.text().contains("已连续 2 次补丁失败"), secondFail.text());
+        assertTrue(secondFail.text().contains("read_file") && secondFail.text().contains("@@ -3 @@"),
+            secondFail.text());
+
+        // 3. 另一文件独立计数，首次失败不误报连续失败提示
+        ToolResult otherFirstFail = apply("""
+            *** Begin Patch
+            *** Update File: public/other.js
+            -const missing = 999;
+            +const missing = 0;
+            *** End Patch
+            """);
+        assertFalse(otherFirstFail.text().contains("[连续补丁失败提示]"), otherFirstFail.text());
+
+        // 4. 改用提示中的 @@ -10 @@ 行号头立即唯一定位成功，并清零连续失败计数
+        ToolResult resolvedByShortLineHeader = apply("""
+            *** Begin Patch
+            *** Update File: public/app.js
+            @@ -10 @@
+            -  const orders = await fetchOrders();
+            -  renderOrders(orders);
+            +  const orders = await fetchOrders({ fresh: true });
+            +  renderOrders(orders);
+            *** End Patch
+            """);
+        assertTrue(resolvedByShortLineHeader.text().startsWith("已应用补丁"), resolvedByShortLineHeader.text());
+        String updated = Files.readString(file);
+        assertTrue(updated.contains("const label = 'b2';\n  const orders = await fetchOrders({ fresh: true });"),
+            updated);
+        assertTrue(updated.contains("const label = 'b1';\n  const orders = await fetchOrders();"), updated);
+        assertEquals("const x = 1;\n", Files.readString(other));
+
+        // 5. 成功落盘后再次出现单次失败不应立即告警（计数已归零）
+        ToolResult freshSingleFail = apply(bareAmbiguous);
+        assertTrue(freshSingleFail.text().startsWith("ERROR:"), freshSingleFail.text());
+        assertFalse(freshSingleFail.text().contains("[连续补丁失败提示]"), "成功编辑后连续补丁失败计数必须归零：" + freshSingleFail.text());
+    }
 }

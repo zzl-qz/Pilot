@@ -1104,15 +1104,22 @@ final class ExactEditBatch {
     }
 
     /**
-     * 为多处命中生成前后各 1 行的最小区分上下文（最多展示前 5 处），
-     * 帮助模型无需重读大文件即可一次补足唯一锚点。
+     * 为多处命中生成前后最小区分上下文，帮助模型无需重读大文件即可一次补足唯一锚点。
      */
     static String formatAmbiguousMatches(List<String> sourceLines, List<Integer> zeroBasedStarts, int matchLineCount) {
+        return formatAmbiguousMatches(sourceLines, zeroBasedStarts, matchLineCount, MAX_AMBIGUOUS_PREVIEW,
+            AMBIGUOUS_CONTEXT_LINES);
+    }
+
+    static String formatAmbiguousMatches(List<String> sourceLines, List<Integer> zeroBasedStarts, int matchLineCount,
+        int maxPreview, int contextLines) {
         if (sourceLines == null || sourceLines.isEmpty() || zeroBasedStarts == null || zeroBasedStarts.isEmpty()) {
             return "";
         }
         int span = Math.max(1, matchLineCount);
-        int shown = Math.min(zeroBasedStarts.size(), MAX_AMBIGUOUS_PREVIEW);
+        int previewLimit = Math.max(1, maxPreview);
+        int ctx = Math.max(0, contextLines);
+        int shown = Math.min(zeroBasedStarts.size(), previewLimit);
         StringBuilder out = new StringBuilder();
         for (int idx = 0; idx < shown; idx++) {
             int start = zeroBasedStarts.get(idx);
@@ -1123,7 +1130,7 @@ final class ExactEditBatch {
                 out.append('\n');
             }
             out.append("[命中 ").append(idx + 1).append(" @ L").append(start + 1).append(']');
-            int beforeFrom = Math.max(0, start - AMBIGUOUS_CONTEXT_LINES);
+            int beforeFrom = Math.max(0, start - ctx);
             for (int b = beforeFrom; b < start; b++) {
                 out.append("\n  ").append(b + 1).append(": ").append(clipPreviewLine(sourceLines.get(b)));
             }
@@ -1135,7 +1142,7 @@ final class ExactEditBatch {
                 }
                 out.append("\n  ").append(endIdx + 1).append(": ").append(clipPreviewLine(sourceLines.get(endIdx)));
             }
-            int afterTo = Math.min(sourceLines.size(), endIdx + 1 + AMBIGUOUS_CONTEXT_LINES);
+            int afterTo = Math.min(sourceLines.size(), endIdx + 1 + ctx);
             for (int a = endIdx + 1; a < afterTo; a++) {
                 out.append("\n  ").append(a + 1).append(": ").append(clipPreviewLine(sourceLines.get(a)));
             }

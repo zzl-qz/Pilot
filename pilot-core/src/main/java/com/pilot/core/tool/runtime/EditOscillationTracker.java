@@ -21,6 +21,8 @@ import com.pilot.core.util.Sha256;
  */
 public final class EditOscillationTracker {
     public static final String OSCILLATION_MARKER = "[编辑振荡提示]";
+    public static final String PATCH_FAILURE_MARKER = "[连续补丁失败提示]";
+    public static final int PATCH_FAILURE_WARN_THRESHOLD = 2;
 
     private static final Logger LOGGER = LoggerFactory.getLogger(EditOscillationTracker.class);
     private static final int MAX_HISTORY_STATES = 12;
@@ -30,8 +32,10 @@ public final class EditOscillationTracker {
     private static final class FileHistory {
         private final Deque<String> states = new ArrayDeque<>(MAX_HISTORY_STATES + 1);
         private int consecutiveReverts;
+        private int consecutivePatchFailures;
 
         private boolean recordTransition(String beforeHash, String afterHash) {
+            consecutivePatchFailures = 0;
             if (states.isEmpty()) {
                 appendState(beforeHash);
                 appendState(afterHash);
@@ -43,6 +47,11 @@ public final class EditOscillationTracker {
             }
             advanceState(afterHash);
             return consecutiveReverts >= REVERT_THRESHOLD;
+        }
+
+        private int recordPatchFailure() {
+            consecutivePatchFailures++;
+            return consecutivePatchFailures;
         }
 
         private void advanceState(String hash) {
@@ -99,6 +108,24 @@ public final class EditOscillationTracker {
         return oscillating[0];
     }
 
+    /**
+     * 记录目标文件的一次补丁应用失败并返回该文件的连续失败次数；
+     * 当同一文件随后通过 {@link #recordEdit} 成功落盘或调用 {@link #clear} 时自动归零。
+     */
+    public int recordPatchFailure(Path file) {
+        if (file == null) {
+            return 0;
+        }
+        Path key = normalize(file);
+        int[] failures = {0};
+        histories.compute(key, (ignored, current) -> {
+            FileHistory history = current == null ? new FileHistory() : current;
+            failures[0] = history.recordPatchFailure();
+            return history;
+        });
+        return failures[0];
+    }
+
     /** 清理指定文件的历史记录（例如文件被删除后避免后续重建误报）。 */
     public void clear(Path file) {
         if (file == null) {
@@ -110,6 +137,15 @@ public final class EditOscillationTracker {
     public static String formatWarning(String displayPath) {
         return OSCILLATION_MARKER + " 文件 " + displayPath
             + " 的内容在最近几次编辑中反复在相同版本间来回切换（A→B→A→B）。请先用 git_diff 或 read_file 查看完整上下文与报错根因，切勿继续来回改写同一片段。";
+    }
+
+    public static String formatPatchFailureWarning(String displayPath, int consecutiveFailures, Integer hintLine) {
+        String pathLabel = displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
+        String actionHint = hintLine != null && hintLine > 0
+            ? "请立即调用 read_file 查看第 " + hintLine + " 行附近窗口，或改用 @@ -" + hintLine
+                + " @@ 并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。"
+            : "请立即调用 read_file 查看目标行附近窗口，或改用带行号的 @@ -<line> @@ 头并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。";
+        return PATCH_FAILURE_MARKER + " " + pathLabel + " 已连续 " + consecutiveFailures + " 次补丁失败。" + actionHint;
     }
 
     private static Path normalize(Path file) {

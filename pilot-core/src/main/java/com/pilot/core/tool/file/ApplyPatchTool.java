@@ -70,6 +70,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private static final int ANCHOR_WINDOW_RADIUS = 8;
     private static final int ANCHOR_LINE_MAX_CHARS = 160;
     private static final int NON_BLANK_DRIFT_MIN_LINES = 3;
+    private static final int MAX_AMBIGUOUS_PREVIEW_HITS = 4;
+    private static final int AMBIGUOUS_CONTEXT_LINES = 2;
 
     private final PathValidator paths;
     private final SnapshotSink snapshots;
@@ -117,7 +119,17 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         List<Planned> plan;
         try {
             plan = plan(operations);
-        } catch (IllegalArgumentException | PatchException e) {
+        } catch (PatchException e) {
+            String errorText = formatPlanError(e.getMessage());
+            if (e.failedFile != null) {
+                int failures = oscillationTracker.recordPatchFailure(e.failedFile);
+                if (failures >= EditOscillationTracker.PATCH_FAILURE_WARN_THRESHOLD) {
+                    errorText = errorText + "\n"
+                        + EditOscillationTracker.formatPatchFailureWarning(e.displayPath, failures, e.hintLine);
+                }
+            }
+            return ToolResult.text(errorText);
+        } catch (IllegalArgumentException e) {
             return ToolResult.text(formatPlanError(e.getMessage()));
         } catch (RuntimeException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
@@ -167,7 +179,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         List<ExactEditBatch.PreviewTarget> previewTargets = new ArrayList<>(committed.size());
         List<String> oscillatingPaths = new ArrayList<>();
         for (Planned step : committed) {
-            if (step.kind() == Kind.DELETE) {
+            if (step.kind() == Kind.DELETE || step.kind() == Kind.ADD) {
                 oscillationTracker.clear(step.file());
                 continue;
             }
@@ -177,6 +189,9 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             FastSyntaxDiagnostics.FileDelta delta = step.payload().syntaxDelta();
             if (delta == null) {
                 continue;
+            }
+            if (step.target() != null) {
+                oscillationTracker.clear(step.file());
             }
             Path effectiveTarget = step.target() != null ? step.target() : step.file();
             if (oscillationTracker.recordEdit(effectiveTarget, delta.beforeText(), delta.afterText())) {
@@ -213,8 +228,30 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     // ---- 校验与生成新内容（内存中，不落盘） ----
 
     private static final class PatchException extends RuntimeException {
+        private final Path failedFile;
+        private final String displayPath;
+        private final Integer hintLine;
+
         PatchException(String message) {
+            this(message, null, null, null);
+        }
+
+        PatchException(String message, Integer hintLine) {
+            this(message, null, null, hintLine);
+        }
+
+        PatchException(String message, Path failedFile, String displayPath, Integer hintLine) {
             super(message);
+            this.failedFile = failedFile;
+            this.displayPath = displayPath;
+            this.hintLine = hintLine;
+        }
+
+        PatchException withFile(Path file, String shown) {
+            if (this.failedFile != null) {
+                return this;
+            }
+            return new PatchException(getMessage(), file, shown, this.hintLine);
         }
     }
 
@@ -319,6 +356,14 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
 
     private Planned planUpdate(Operation op, Path file, String shown) throws IOException {
         requireExistingFile(file, shown);
+        try {
+            return planUpdateExisting(op, file, shown);
+        } catch (PatchException e) {
+            throw e.withFile(file, shown);
+        }
+    }
+
+    private Planned planUpdateExisting(Operation op, Path file, String shown) throws IOException {
         checkObservedForUpdate(op, file, shown);
         for (int i = 0; i < op.hunks().size(); i++) {
             Hunk hunk = op.hunks().get(i);
@@ -366,7 +411,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private static final java.util.regex.Pattern UNIFIED_HEADER =
-        java.util.regex.Pattern.compile("^-(\\d+)(?:,\\d+)?\\s+\\+\\d+(?:,\\d+)?(?:\\s*@@\\s*(.*))?$");
+        java.util.regex.Pattern.compile("^-(\\d+)(?:,\\d+)?(?:\\s+\\+\\d+(?:,\\d+)?)?(?:\\s*@@\\s*(.*))?$");
 
     private static String formatPlanError(String detail) {
         String message = detail == null ? "" : detail.strip();
@@ -680,12 +725,15 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         }
 
         String orderHint = "";
+        int earlier = -1;
         if (from > 0) {
-            int earlier = findEarlierMatch(lines, wanted, from);
+            earlier = findEarlierMatch(lines, wanted, from);
             if (earlier >= 0) {
                 orderHint = "\n注意：匹配内容实际出现在第 " + (earlier + 1) + " 行，位于当前 @@ 或上一 hunk 起点之前，请检查 hunk 顺序或 @@ 头。";
             }
         }
+        Integer hintLine = scope.preferredLine() > 0 ? Integer.valueOf(scope.preferredLine())
+            : earlier >= 0 ? Integer.valueOf(earlier + 1) : null;
         String anchorWindow = formatAnchorWindow(lines, hunk, scope);
         String anchorPart = anchorWindow.isEmpty() ? "" : "\n" + anchorWindow;
         String firstLine = wanted.getFirst();
@@ -693,12 +741,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         String headerMsg = shown + " 的 hunk " + number + " 没有找到对应原文";
         if (excerpt.isEmpty()) {
             throw new PatchException(headerMsg + "（文件内未找到高相似度片段，请先 read_file 核对；首行：" + Texts.oneLine(firstLine, 80)
-                + "）" + orderHint + anchorPart);
+                + "）" + orderHint + anchorPart, hintLine);
         }
         String prefix =
             anchorPart.isEmpty() ? headerMsg + "。最接近的文件片段：\n" : headerMsg + "。" + anchorPart + "\n最接近的文件片段：\n";
         throw new PatchException(
-            prefix + excerpt + orderHint + "\n请基于该片段重写 hunk（首行：" + Texts.oneLine(firstLine, 80) + "）");
+            prefix + excerpt + orderHint + "\n请基于该片段重写 hunk（首行：" + Texts.oneLine(firstLine, 80) + "）", hintLine);
     }
 
     /** 定位失败时若存在 @@ 行号头或 @@ 符号锚点，直接回显该锚点 ±8 行带行号原文，帮助模型 1 轮修正 hunk。 */
@@ -935,9 +983,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private static PatchException ambiguousHunk(List<String> lines, List<Integer> hits, int wantedSize, String shown,
         int number) {
         int firstLine = hits.getFirst() + 1;
+        String exampleHeader = hits.size() > 1 ? "@@ -" + firstLine + " @@ 或 @@ -" + (hits.get(1) + 1) + " @@"
+            : "@@ -" + firstLine + " @@";
         return new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 " + ExactEditBatch.formatZeroBasedLines(hits)
-            + " 行），无法唯一定位。请增加上下文行、用 @@ -" + firstLine + ",1 +" + firstLine + ",1 @@ 或 @@ 函数/类名 缩小范围：\n"
-            + ExactEditBatch.formatAmbiguousMatches(lines, hits, wantedSize));
+            + " 行），无法唯一定位。请改用带行号定位的 hunk 头（如 " + exampleHeader + "）或补足前后 2–3 行唯一上下文（也可用 @@ 函数/类名 缩小范围）：\n"
+            + ExactEditBatch.formatAmbiguousMatches(lines, hits, wantedSize, MAX_AMBIGUOUS_PREVIEW_HITS,
+                AMBIGUOUS_CONTEXT_LINES),
+            firstLine);
     }
 
     private static int findEarlierMatch(List<String> lines, List<String> wanted, int limitExclusive) {

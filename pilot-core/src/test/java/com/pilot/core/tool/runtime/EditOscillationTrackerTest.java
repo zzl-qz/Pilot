@@ -92,6 +92,34 @@ class EditOscillationTrackerTest {
     }
 
     @Test
+    void tracksPerFileConsecutivePatchFailuresAndResetsOnEditOrClear() throws Exception {
+        Path app = Files.writeString(workspace.resolve("app.js"), "v1\n");
+        Path other = Files.writeString(workspace.resolve("other.js"), "v1\n");
+        EditOscillationTracker tracker = new EditOscillationTracker();
+
+        assertEquals(0, tracker.recordPatchFailure(null));
+        assertEquals(1, tracker.recordPatchFailure(app));
+        assertEquals(2, tracker.recordPatchFailure(app));
+        assertEquals(1, tracker.recordPatchFailure(other));
+
+        // 成功编辑后连续失败计数归零
+        assertFalse(tracker.recordEdit(app, "v1\n", "v2\n"));
+        assertEquals(1, tracker.recordPatchFailure(app));
+
+        // clear 后计数同样归零
+        tracker.clear(other);
+        assertEquals(1, tracker.recordPatchFailure(other));
+
+        String withLine = EditOscillationTracker.formatPatchFailureWarning("public/app.js", 2, 94);
+        assertTrue(withLine.startsWith(EditOscillationTracker.PATCH_FAILURE_MARKER), withLine);
+        assertTrue(withLine.contains("public/app.js") && withLine.contains("连续 2 次") && withLine.contains("@@ -94 @@")
+            && withLine.contains("read_file"), withLine);
+
+        String withoutLine = EditOscillationTracker.formatPatchFailureWarning("public/app.js", 3, null);
+        assertTrue(withoutLine.contains("连续 3 次") && withoutLine.contains("@@ -<line> @@"), withoutLine);
+    }
+
+    @Test
     void forGuardSharesPerReadTrackerAndIsolatesAllowAll() {
         ReadTracker sessionOne = new ReadTracker();
         ReadTracker sessionTwo = new ReadTracker();
