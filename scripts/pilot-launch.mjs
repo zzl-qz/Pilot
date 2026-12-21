@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nativePlatformTriple } from './build-native.mjs';
 import { checkJdkMajor, isDirectRun, resolveJava } from './smoke-env.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,6 +31,7 @@ export function parseLaunchArgs(argv) {
     port: '',
     token: '',
     dataDir: process.env.PILOT_DATA_DIR || path.join(os.homedir(), '.pilot'),
+    nativeDir: '',
     dryRun: false,
     extraArgs: [],
   };
@@ -49,6 +51,7 @@ export function parseLaunchArgs(argv) {
     else if (arg === '--port') opts.port = argv[++i] || '';
     else if (arg === '--token') opts.token = argv[++i] || '';
     else if (arg === '--data-dir') opts.dataDir = path.resolve(argv[++i] || opts.dataDir);
+    else if (arg === '--native-dir') opts.nativeDir = path.resolve(argv[++i] || '');
     else if (arg === '--dry-run') opts.dryRun = true;
     else opts.extraArgs.push(arg);
   }
@@ -78,7 +81,41 @@ export function locateJavaBinary({ runtimeDir = '', javaHome = process.env.JAVA_
   return exe;
 }
 
-export function buildLaunchCommand(opts, { javaBin, hasCds = false, baseEnv = process.env } = {}) {
+export function detectNativeDir({
+  jarPath = '',
+  explicitDir = '',
+  baseEnv = process.env,
+  platform = process.platform,
+  arch = process.arch,
+  root = ROOT,
+  existsFn = fs.existsSync,
+} = {}) {
+  if (explicitDir) return explicitDir;
+  if (baseEnv?.PILOT_NATIVE_DIR) return baseEnv.PILOT_NATIVE_DIR;
+  const triple = nativePlatformTriple(platform, arch);
+  const candidates = [];
+  if (jarPath) {
+    const jarDir = path.dirname(jarPath);
+    const jarParent = path.dirname(jarDir);
+    candidates.push(
+      path.join(jarDir, 'native', triple),
+      path.join(jarParent, 'native', triple),
+      path.join(jarDir, 'native'),
+      path.join(jarParent, 'native'),
+    );
+  }
+  candidates.push(
+    path.join(root, '.pilot', 'native', triple),
+    path.join(root, 'pilot-native', 'target', 'release'),
+    path.join(root, 'pilot-native', 'target', 'debug'),
+  );
+  for (const dir of candidates) {
+    if (existsFn(dir)) return dir;
+  }
+  return '';
+}
+
+export function buildLaunchCommand(opts, { javaBin, hasCds = false, baseEnv = process.env, existsFn = fs.existsSync } = {}) {
   const jvmArgs = ['--enable-native-access=ALL-UNNAMED'];
   if (!opts.noCds && hasCds && opts.cds) {
     jvmArgs.push(`-XX:SharedArchiveFile=${opts.cds}`);
@@ -90,6 +127,15 @@ export function buildLaunchCommand(opts, { javaBin, hasCds = false, baseEnv = pr
     appArgs.push('--pilot.desktop.launch=false', '--pilot.desktop.provision=false');
   }
   const env = { ...baseEnv, PILOT_DATA_DIR: opts.dataDir };
+  const nativeDir = detectNativeDir({
+    jarPath: opts.jar,
+    explicitDir: opts.nativeDir || '',
+    baseEnv: env,
+    existsFn,
+  });
+  if (nativeDir) {
+    env.PILOT_NATIVE_DIR = nativeDir;
+  }
   const effectiveToken = String(opts.token || env.PILOT_SECURITY_TOKEN || '').trim();
   if (effectiveToken) {
     appArgs.push('--pilot.security.mode=token');

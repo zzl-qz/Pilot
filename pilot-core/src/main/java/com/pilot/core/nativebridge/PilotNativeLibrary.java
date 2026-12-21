@@ -9,6 +9,8 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.nio.file.Path;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +31,7 @@ public final class PilotNativeLibrary {
     private static final long MAX_C_STRING_BYTES = 64L * 1024L * 1024L;
     private static final int MAX_REQUEST_BYTES = 48 * 1024 * 1024;
     private static final Object INIT_LOCK = new Object();
+    private static final Set<Path> WARNED_LOAD_FAILURES = ConcurrentHashMap.newKeySet();
 
     private static volatile LoadAttempt cachedAttempt;
 
@@ -56,7 +59,9 @@ public final class PilotNativeLibrary {
     public static void resetForTests() {
         synchronized (INIT_LOCK) {
             cachedAttempt = null;
+            WARNED_LOAD_FAILURES.clear();
         }
+        PilotNativeLocator.resetForTests();
     }
 
     /**
@@ -211,7 +216,12 @@ public final class PilotNativeLibrary {
         } catch (VirtualMachineError e) {
             throw e;
         } catch (Throwable t) {
-            LOG.debug("无法加载原生加速库 {}，已记录负缓存并回退纯 Java 实现：{}", libraryPath, t.getMessage());
+            if (WARNED_LOAD_FAILURES.add(libraryPath)) {
+                LOG.warn("无法加载原生加速库 {}（平台 {}，已回退纯 Java 实现；请检查 --enable-native-access=ALL-UNNAMED、架构匹配或系统运行库）：{}",
+                    libraryPath, PilotNativeLocator.platformTriple(), t.getMessage());
+            } else {
+                LOG.debug("无法加载原生加速库 {}，已记录负缓存并回退纯 Java 实现：{}", libraryPath, t.getMessage());
+            }
             return null;
         }
     }

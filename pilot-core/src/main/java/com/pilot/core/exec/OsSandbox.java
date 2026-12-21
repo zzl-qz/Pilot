@@ -2,7 +2,6 @@ package com.pilot.core.exec;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -27,6 +26,7 @@ import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.nativebridge.CodeSourceLocator;
 import com.pilot.core.nativebridge.PilotExecClient;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
@@ -746,14 +746,9 @@ public final class OsSandbox {
         return candidates;
     }
 
-    /** 当前代码来源目录：源码态是 classes 目录，发行包是 jar 所在目录。 */
+    /** 当前代码来源目录：源码态是 classes 目录，发行包是 jar 所在目录（兼容 Spring Boot jar:nested: URI）。 */
     private static Path codeSourceDirectory() {
-        try {
-            Path location = Path.of(OsSandbox.class.getProtectionDomain().getCodeSource().getLocation().toURI());
-            return Files.isDirectory(location) ? location : location.getParent();
-        } catch (URISyntaxException | IllegalArgumentException | NullPointerException e) {
-            return null;
-        }
+        return CodeSourceLocator.resolveArchiveOrClassesDir(OsSandbox.class);
     }
 
     /** 数据目录：显式 pilot.data.dir / PILOT_DATA_DIR 优先，否则当前目录下的 .pilot。 */

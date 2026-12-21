@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   buildLaunchCommand,
+  detectNativeDir,
   launchChildProcess,
   locateJavaBinary,
   parseLaunchArgs,
@@ -45,6 +46,22 @@ test('buildLaunchCommand toggles AppCDS flag cleanly', () => {
 
   const withoutCds = buildLaunchCommand({ ...opts, noCds: true }, { javaBin: '/opt/jre/bin/java', hasCds: true });
   assert.ok(!withoutCds.args.some(a => a.startsWith('-XX:SharedArchiveFile=')));
+});
+
+test('detectNativeDir and buildLaunchCommand export PILOT_NATIVE_DIR automatically', () => {
+  const bundledNative = path.join('/opt/pilot', 'native', 'darwin-arm64');
+  const found = detectNativeDir({
+    jarPath: '/opt/pilot/app/pilot-server.jar',
+    baseEnv: {},
+    platform: 'darwin',
+    arch: 'arm64',
+    existsFn: (p) => p === bundledNative,
+  });
+  assert.equal(found, bundledNative);
+
+  const opts = parseLaunchArgs(['--jar', '/opt/pilot/app/pilot-server.jar', '--native-dir', '/custom/native']);
+  const cmd = buildLaunchCommand(opts, { javaBin: '/opt/jre/bin/java', baseEnv: {} });
+  assert.equal(cmd.env.PILOT_NATIVE_DIR, path.resolve('/custom/native'));
 });
 
 test('parseLaunchArgs and buildLaunchCommand pass security token via env instead of JVM argv', () => {

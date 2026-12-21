@@ -96,12 +96,20 @@ export function macInfoPlist(version = '0.1.0') {
 `;
 }
 
-export function macLauncherScript() {
+export function macLauncherScript(arch = '') {
+  const tripleDir = arch ? `$RESOURCES_DIR/native/darwin-${arch}` : '$RESOURCES_DIR/native';
   return `#!/bin/sh
 set -eu
 APP_MACOS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 RESOURCES_DIR=$(CDPATH= cd -- "$APP_MACOS_DIR/../Resources" && pwd)
 export PILOT_DATA_DIR="\${PILOT_DATA_DIR:-\$HOME/.pilot}"
+if [ -z "\${PILOT_NATIVE_DIR:-}" ]; then
+  if [ -d "${tripleDir}" ]; then
+    export PILOT_NATIVE_DIR="${tripleDir}"
+  elif [ -d "$RESOURCES_DIR/native" ]; then
+    export PILOT_NATIVE_DIR="$RESOURCES_DIR/native"
+  fi
+fi
 CDS_ARCHIVE="$RESOURCES_DIR/app/pilot-server.jsa"
 if [ -f "$CDS_ARCHIVE" ]; then
   exec "$RESOURCES_DIR/runtime/bin/java" \\
@@ -121,15 +129,26 @@ exec "$RESOURCES_DIR/runtime/bin/java" \\
 `;
 }
 
-export function windowsLauncherCmd() {
+export function windowsLauncherCmd(arch = '') {
+  const nativeLines = arch
+    ? [
+      `if "%PILOT_NATIVE_DIR%"=="" if exist "%PILOT_BUNDLE_DIR%native\\win32-${arch}" set "PILOT_NATIVE_DIR=%PILOT_BUNDLE_DIR%native\\win32-${arch}"`,
+      'if "%PILOT_NATIVE_DIR%"=="" if exist "%PILOT_BUNDLE_DIR%native" set "PILOT_NATIVE_DIR=%PILOT_BUNDLE_DIR%native"'
+    ]
+    : [
+      'if "%PILOT_NATIVE_DIR%"=="" if exist "%PILOT_BUNDLE_DIR%native" set "PILOT_NATIVE_DIR=%PILOT_BUNDLE_DIR%native"'
+    ];
   return [
     '@echo off',
     'setlocal',
     'set "PILOT_BUNDLE_DIR=%~dp0"',
     'if "%PILOT_DATA_DIR%"=="" set "PILOT_DATA_DIR=%USERPROFILE%\\.pilot"',
-    'set "PILOT_CDS_OPT="',
-    'if exist "%PILOT_BUNDLE_DIR%app\\pilot-server.jsa" set "PILOT_CDS_OPT=-XX:SharedArchiveFile=%PILOT_BUNDLE_DIR%app\\pilot-server.jsa"',
-    '"%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED %PILOT_CDS_OPT% -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 --pilot.security.local-control-strict=true %*',
+    ...nativeLines,
+    'if exist "%PILOT_BUNDLE_DIR%app\\pilot-server.jsa" (',
+    '  "%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED "-XX:SharedArchiveFile=%PILOT_BUNDLE_DIR%app\\pilot-server.jsa" -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 --pilot.security.local-control-strict=true %*',
+    ') else (',
+    '  "%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 --pilot.security.local-control-strict=true %*',
+    ')',
     ''
   ].join('\r\n');
 }
@@ -161,11 +180,19 @@ export function windowsNsisScript(arch = 'x64', version = '0.1.0') {
   ].join('\r\n');
 }
 
-export function linuxAppRunScript() {
+export function linuxAppRunScript(arch = '') {
+  const tripleDir = arch ? `$HERE/usr/lib/pilot/native/linux-${arch}` : '$HERE/usr/lib/pilot/native';
   return `#!/bin/sh
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export PILOT_DATA_DIR="\${PILOT_DATA_DIR:-\$HOME/.pilot}"
+if [ -z "\${PILOT_NATIVE_DIR:-}" ]; then
+  if [ -d "${tripleDir}" ]; then
+    export PILOT_NATIVE_DIR="${tripleDir}"
+  elif [ -d "$HERE/usr/lib/pilot/native" ]; then
+    export PILOT_NATIVE_DIR="$HERE/usr/lib/pilot/native"
+  fi
+fi
 CDS_ARCHIVE="$HERE/usr/lib/pilot/app/pilot-server.jsa"
 if [ -f "$CDS_ARCHIVE" ]; then
   exec "$HERE/usr/lib/pilot/runtime/bin/java" \\
@@ -333,10 +360,16 @@ async function commandExists(name) {
   }
 }
 
-async function verifyBundledRuntime(javaBin, jarPath) {
+async function verifyBundledRuntime(javaBin, jarPath, { nativeDir = '', expectNative = false } = {}) {
   const tempData = await mkdtemp(path.join(tmpdir(), 'pilot-release-verify-'));
   let child;
   try {
+    const childEnv = { ...process.env, PILOT_DATA_DIR: tempData };
+    if (nativeDir) {
+      childEnv.PILOT_NATIVE_DIR = nativeDir;
+    } else {
+      delete childEnv.PILOT_NATIVE_DIR;
+    }
     child = spawn(javaBin, [
       '--enable-native-access=ALL-UNNAMED',
       '-jar', jarPath,
@@ -344,7 +377,7 @@ async function verifyBundledRuntime(javaBin, jarPath) {
       '--server.port=0',
       '--pilot.desktop.launch=false'
     ], {
-      env: { ...process.env, PILOT_DATA_DIR: tempData },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
@@ -376,11 +409,20 @@ async function verifyBundledRuntime(javaBin, jarPath) {
         return null;
       }
     }, { timeoutMs: 5000, intervalMs: 250, message: `/api/health 无响应或未就绪（port=${port}）` });
+    const envRes = await fetch(`http://127.0.0.1:${port}/api/diagnostics/environment`);
+    if (!envRes.ok) throw new Error(`/api/diagnostics/environment 返回 ${envRes.status}`);
+    const envBody = await envRes.json();
+    if (expectNative && logs.includes('无法加载原生加速库')) {
+      throw new Error(`自检发现原生加速库加载失败。日志摘要：\n${logs.slice(-1200)}`);
+    }
+    if (expectNative && process.platform === 'darwin' && envBody?.sandboxSummary && !String(envBody.sandboxSummary).includes('pilot-exec')) {
+      throw new Error(`/api/diagnostics/environment 未检测到 macOS pilot-exec 原生沙箱就绪：${envBody.sandboxSummary}`);
+    }
     const diag = await fetch(`http://127.0.0.1:${port}/api/diagnostics/export`);
     if (!diag.ok) throw new Error(`/api/diagnostics/export 返回 ${diag.status}`);
     const bundle = await diag.json();
     if (!bundle?.sanitized) throw new Error('脱敏诊断包未包含 sanitized=true');
-    return { port, healthStatus: health.status, diagnosticsStatus: diag.status };
+    return { port, healthStatus: health.status, diagnosticsStatus: diag.status, environmentStatus: envRes.status };
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) {
       if (process.platform === 'win32' && child.pid) {
@@ -438,7 +480,7 @@ export async function packageRelease(rawOptions) {
       await cp(path.join(TAURI_ICONS_DIR, 'icon.icns'), path.join(resourcesDir, 'Pilot.icns'));
       await writeFile(path.join(appBundle, 'Contents/Info.plist'), macInfoPlist(options.version));
       const launcher = path.join(appBundle, 'Contents/MacOS/Pilot');
-      await writeFile(launcher, macLauncherScript());
+      await writeFile(launcher, macLauncherScript(options.arch));
       await chmod(launcher, 0o755);
       artifacts.push('Pilot.app');
     } else if (options.platform === 'win32') {
@@ -462,7 +504,7 @@ export async function packageRelease(rawOptions) {
       // bundle 里的图标随安装写入 $INSTDIR，供桌面/开始菜单快捷方式引用；stage 里的一份给 NSIS 编译器当安装器图标。
       await cp(iconIco, path.join(bundle, 'pilot.ico'));
       await cp(iconIco, path.join(stage, 'pilot.ico'));
-      await writeFile(path.join(bundle, 'Pilot.cmd'), windowsLauncherCmd());
+      await writeFile(path.join(bundle, 'Pilot.cmd'), windowsLauncherCmd(options.arch));
       await writeFile(path.join(stage, 'pilot-installer.nsi'), windowsNsisScript(options.arch, options.version));
       artifacts.push('bundle/Pilot.cmd', 'pilot-installer.nsi');
     } else if (options.platform === 'linux') {
@@ -471,7 +513,7 @@ export async function packageRelease(rawOptions) {
       appDir = path.join(appImageDir, 'usr/lib/pilot/app');
       await mkdir(appDir, { recursive: true });
       const appRun = path.join(appImageDir, 'AppRun');
-      await writeFile(appRun, linuxAppRunScript());
+      await writeFile(appRun, linuxAppRunScript(options.arch));
       await chmod(appRun, 0o755);
       await writeFile(path.join(appImageDir, 'Pilot.desktop'), linuxDesktopEntry());
       await cp(path.join(TAURI_ICONS_DIR, 'icon.png'), path.join(appImageDir, 'pilot.png'));
@@ -518,7 +560,10 @@ export async function packageRelease(rawOptions) {
       if (options.platform !== process.platform) {
         throw new Error(`--verify 只能在当前宿主机平台（${process.platform}）运行，不能直接执行 ${options.platform} 二进制`);
       }
-      verifyResult = await verifyBundledRuntime(bundledJava, bundledJar);
+      verifyResult = await verifyBundledRuntime(bundledJava, bundledJar, {
+        nativeDir: nativeRuntime.bundled ? nativeRuntime.targetDir : '',
+        expectNative: nativeRuntime.bundled && nativeRuntime.missing.length === 0
+      });
     }
 
     if (options.platform === 'darwin' && !options.skipDmg && process.platform === 'darwin' && await commandExists('hdiutil')) {

@@ -58,28 +58,36 @@ test('executableName appends .exe only on win32', () => {
 
 test('platform launchers bind localhost, enable strict local control, and enable native access cleanly', () => {
   const strictFlag = '--pilot.security.local-control-strict=true';
-  const mac = macLauncherScript();
+  const mac = macLauncherScript('arm64');
   assert.ok(mac.includes('runtime/bin/java'));
   assert.ok(mac.includes('--enable-native-access=ALL-UNNAMED'));
   assert.ok(mac.includes('--server.address=127.0.0.1'));
+  assert.ok(mac.includes('PILOT_NATIVE_DIR'));
+  assert.ok(mac.includes('native/darwin-arm64'));
   assert.equal(mac.split(strictFlag).length - 1, 2);
   assert.ok(macInfoPlist('1.2.3').includes('<string>1.2.3</string>'));
   assert.ok(macInfoPlist('1.2.3').includes('CFBundleIconFile'));
   assert.ok(macInfoPlist('1.2.3').includes('Pilot.icns'));
 
-  const win = windowsLauncherCmd();
+  const win = windowsLauncherCmd('x64');
   assert.ok(win.includes('\r\n'));
   assert.ok(win.includes('runtime\\bin\\java.exe'));
   assert.ok(win.includes('--server.address=127.0.0.1'));
   assert.ok(win.includes(strictFlag));
+  assert.ok(win.includes('PILOT_NATIVE_DIR'));
+  assert.ok(win.includes('native\\win32-x64'));
+  assert.ok(win.includes('"-XX:SharedArchiveFile=%PILOT_BUNDLE_DIR%app\\pilot-server.jsa"'), '含空格路径下必须为 SharedArchiveFile 参数加引号');
+  assert.ok(!win.includes('%PILOT_CDS_OPT%'), '不得通过未加引号变量拼接 -XX:SharedArchiveFile');
   const nsis = windowsNsisScript('x64', '1.2.3');
   assert.ok(nsis.includes('Pilot-Windows-x64-Setup.exe'));
   assert.ok(nsis.includes('Icon "pilot.ico"'));
   assert.ok(nsis.includes('$INSTDIR\\pilot.ico'));
 
-  const linux = linuxAppRunScript();
+  const linux = linuxAppRunScript('x64');
   assert.ok(linux.includes('usr/lib/pilot/runtime/bin/java'));
   assert.ok(linux.includes('--server.address=127.0.0.1'));
+  assert.ok(linux.includes('PILOT_NATIVE_DIR'));
+  assert.ok(linux.includes('native/linux-x64'));
   assert.equal(linux.split(strictFlag).length - 1, 2);
   assert.ok(linuxDesktopEntry().includes('Exec=AppRun'));
   assert.ok(linuxDesktopEntry().includes('Icon=pilot'));
