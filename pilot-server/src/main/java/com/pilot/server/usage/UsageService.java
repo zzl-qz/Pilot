@@ -57,11 +57,6 @@ public class UsageService {
     record UsageReport(int days, List<DayTotal> daily, List<SessionTotal> sessions, long totalRequests,
         long totalInputTokens, long totalOutputTokens, long totalCachedInputTokens, Summary details,
         List<ModelTotal> byModel) {
-        UsageReport(int days, List<DayTotal> daily, List<SessionTotal> sessions, long totalRequests,
-            long totalInputTokens, long totalOutputTokens, long totalCachedInputTokens, Summary details) {
-            this(days, daily, sessions, totalRequests, totalInputTokens, totalOutputTokens, totalCachedInputTokens,
-                details, List.of());
-        }
     }
 
     private static final int MAX_SESSION_ROWS = 10;

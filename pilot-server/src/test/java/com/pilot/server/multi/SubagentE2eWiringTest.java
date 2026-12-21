@@ -143,9 +143,9 @@ class SubagentE2eWiringTest {
             ManageServiceTool parentService =
                 new ManageServiceTool(env.harness, new PathValidator(workspace), "ses_parent").withRunId("run_parent")
                     .withSandboxEnabled(() -> false);
-            String parentStart =
-                parentService.execute(new ManageServiceTool.Args("start", "app", javaBin + " SubServer.java", null,
-                    null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 20, null, null));
+            String parentStart = parentService
+                .execute(new ManageServiceTool.Args("start", "app", javaBin + " SubServer.java", null, null, true,
+                    "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 20, null, null, null, null));
             assertTrue(parentStart.contains("状态: READY"), parentStart);
             long parentPid = extractLong(PID_PATTERN, parentStart);
 

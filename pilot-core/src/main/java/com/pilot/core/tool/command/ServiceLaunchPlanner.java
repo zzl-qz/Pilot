@@ -96,18 +96,17 @@ final class ServiceLaunchPlanner {
         if (configError != null) {
             return ValidatedStart.error(configError);
         }
-        Pattern readyPattern;
         try {
-            readyPattern = compileReadyPattern(request.readyPattern());
+            Pattern readyPattern = compileReadyPattern(request.readyPattern());
+            String rawReadyUrl =
+                request.readyUrl() == null || request.readyUrl().isBlank() ? null : request.readyUrl().strip();
+            int timeout = request.readyTimeoutSeconds() == null ? ServiceHarness.DEFAULT_READY_TIMEOUT_SECONDS
+                : Math.clamp(request.readyTimeoutSeconds(), 1, ServiceHarness.MAX_READY_TIMEOUT_SECONDS);
+            return new ValidatedStart(sessionId, ServiceReadinessProbe.normalizeRunId(request.runId()), name, launcher,
+                prep.prepared(), portEnv, rawReadyUrl, readyPattern, request.readyPattern(), timeout, request, null);
         } catch (IllegalArgumentException e) {
             return ValidatedStart.error(e.getMessage());
         }
-        String rawReadyUrl =
-            request.readyUrl() == null || request.readyUrl().isBlank() ? null : request.readyUrl().strip();
-        int timeout = request.readyTimeoutSeconds() == null ? ServiceHarness.DEFAULT_READY_TIMEOUT_SECONDS
-            : Math.clamp(request.readyTimeoutSeconds(), 1, ServiceHarness.MAX_READY_TIMEOUT_SECONDS);
-        return new ValidatedStart(sessionId, ServiceReadinessProbe.normalizeRunId(request.runId()), name, launcher,
-            prep.prepared(), portEnv, rawReadyUrl, readyPattern, request.readyPattern(), timeout, request, null);
     }
 
     static LaunchPlan prepare(ValidatedStart v) {
@@ -117,16 +116,12 @@ final class ServiceLaunchPlanner {
             : (v.request().autoPort() && inferred != null && inferred.defaultPort() > 0 ? inferred.defaultPort()
                 : null);
         Integer resolvedPort;
-        try {
-            resolvedPort = ServiceReadinessProbe.resolveServicePort(preferredPort, v.request().autoPort());
-        } catch (IOException | IllegalStateException e) {
-            return LaunchPlan.error(e.getMessage());
-        }
         ServiceReadinessProbe.ValidatedReadyUrl validatedReadyUrl;
         try {
+            resolvedPort = ServiceReadinessProbe.resolveServicePort(preferredPort, v.request().autoPort());
             validatedReadyUrl =
                 ServiceReadinessProbe.resolveRuntimeReadyUrl(v.rawReadyUrl(), v.portEnv(), resolvedPort);
-        } catch (IllegalArgumentException e) {
+        } catch (IOException | IllegalStateException | IllegalArgumentException e) {
             return LaunchPlan.error(e.getMessage());
         }
         Integer effectiveReadyPort = v.request().readyPort();
@@ -257,19 +252,12 @@ final class ServiceLaunchPlanner {
             return true;
         }
         if (MAVEN_COMMANDS.contains(head)) {
-            for (int i = start + 1; i < tokens.size(); i++) {
-                if (tokens.get(i).toLowerCase(Locale.ROOT).contains("spring-boot:run")) {
-                    return true;
-                }
-            }
+            return tokens.subList(start + 1, tokens.size()).stream()
+                .anyMatch(t -> t.toLowerCase(Locale.ROOT).contains("spring-boot:run"));
         }
         if (GRADLE_COMMANDS.contains(head)) {
-            for (int i = start + 1; i < tokens.size(); i++) {
-                String tok = tokens.get(i);
-                if ("bootRun".equals(tok) || tok.endsWith(":bootRun")) {
-                    return true;
-                }
-            }
+            return tokens.subList(start + 1, tokens.size()).stream()
+                .anyMatch(t -> "bootRun".equals(t) || t.endsWith(":bootRun"));
         }
         return false;
     }
@@ -281,26 +269,27 @@ final class ServiceLaunchPlanner {
         for (int i = 1; i < out.size(); i++) {
             String tok = out.get(i);
             if ("--server.port".equals(tok) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
-                out.set(i + 1, portStr);
+                out.set(++i, portStr);
                 changed = true;
-                i++;
-            } else if (tok.startsWith("--server.port=")
-                && tok.substring("--server.port=".length()).matches("\\d{2,5}")) {
+            } else if (hasNumericFlagValue(tok, "--server.port=")) {
                 out.set(i, "--server.port=" + portStr);
                 changed = true;
-            } else if (tok.startsWith("-Dserver.port=")
-                && tok.substring("-Dserver.port=".length()).matches("\\d{2,5}")) {
+            } else if (hasNumericFlagValue(tok, "-Dserver.port=")) {
                 out.set(i, "-Dserver.port=" + portStr);
                 changed = true;
             } else if (tok.startsWith("-Dspring-boot.run.arguments=") || tok.startsWith("--args=")) {
-                Matcher matcher = EMBEDDED_SERVER_PORT.matcher(tok);
-                if (matcher.find()) {
-                    out.set(i, matcher.replaceAll("$1" + portStr));
+                Matcher m = EMBEDDED_SERVER_PORT.matcher(tok);
+                if (m.find()) {
+                    out.set(i, m.replaceAll("$1" + portStr));
                     changed = true;
                 }
             }
         }
         return changed ? out : tokens;
+    }
+
+    private static boolean hasNumericFlagValue(String tok, String prefix) {
+        return tok.startsWith(prefix) && tok.substring(prefix.length()).matches("\\d{2,5}");
     }
 
     private static List<String> replaceOrAppendPortFlag(List<String> tokens, int port, boolean insertDoubleDash) {
@@ -334,13 +323,9 @@ final class ServiceLaunchPlanner {
         List<String> out = new ArrayList<>(tokens);
         for (int i = runserverIdx + 1; i < out.size(); i++) {
             String tok = out.get(i);
-            if (tok.startsWith("-")) {
-                continue;
-            }
-            Matcher m = HOST_PORT_TOKEN.matcher(tok);
-            if (m.matches()) {
-                String hostPrefix = m.group(1) == null ? "" : m.group(1);
-                out.set(i, hostPrefix + port);
+            Matcher m = tok.startsWith("-") ? null : HOST_PORT_TOKEN.matcher(tok);
+            if (m != null && m.matches()) {
+                out.set(i, (m.group(1) == null ? "" : m.group(1)) + port);
                 return out;
             }
         }
@@ -394,11 +379,11 @@ final class ServiceLaunchPlanner {
     }
 
     private static boolean isCmdShellWrapper(List<String> command) {
-        if (command.size() < 3) {
+        if (command.size() < 3 || !"/c".equalsIgnoreCase(command.get(1))) {
             return false;
         }
         String head = CommandPolicy.leaf(command.getFirst()).toLowerCase(Locale.ROOT);
-        return ("cmd".equals(head) || "cmd.exe".equals(head)) && "/c".equalsIgnoreCase(command.get(1));
+        return "cmd".equals(head) || "cmd.exe".equals(head);
     }
 
     private static boolean containsToken(List<String> tokens, String needle) {
@@ -407,8 +392,7 @@ final class ServiceLaunchPlanner {
 
     private static int indexOfToken(List<String> tokens, String needle) {
         for (int i = 0; i < tokens.size(); i++) {
-            String leaf = CommandPolicy.leaf(tokens.get(i)).toLowerCase(Locale.ROOT);
-            if (needle.equals(leaf)) {
+            if (needle.equals(CommandPolicy.leaf(tokens.get(i)).toLowerCase(Locale.ROOT))) {
                 return i;
             }
         }
@@ -429,11 +413,8 @@ final class ServiceLaunchPlanner {
             return new AdoptedPort(0, "", "", primary);
         }
         AdoptedPort adopted = probeActualBoundPort(probe, taskManager, sessionId, taskId, spec, remainingMs);
-        if (adopted != null && (adopted.result().state() != ServiceReadinessProbe.ProbeState.NOT_READY
-            || !adopted.result().reason().isBlank())) {
-            return adopted;
-        }
-        return new AdoptedPort(0, "", "", primary);
+        return adopted != null && (adopted.result().state() != ServiceReadinessProbe.ProbeState.NOT_READY
+            || !adopted.result().reason().isBlank()) ? adopted : new AdoptedPort(0, "", "", primary);
     }
 
     /** 在主探活未就绪时，从服务日志识别实际监听端口并动态探测（避免服务忽略 PORT 环境变量时白等超时）。 */
@@ -442,11 +423,8 @@ final class ServiceLaunchPlanner {
         if (spec.readyUrl() == null && spec.readyPort() == null) {
             return null;
         }
-        String tailText = readLogTail(taskManager, sessionId, taskId, ACTUAL_PORT_LOG_TAIL_CHARS, 0);
-        if (tailText.isBlank()) {
-            return null;
-        }
-        List<Integer> candidates = extractBoundPorts(tailText);
+        List<Integer> candidates =
+            extractBoundPorts(readLogTail(taskManager, sessionId, taskId, ACTUAL_PORT_LOG_TAIL_CHARS, 0));
         if (candidates.isEmpty()) {
             return null;
         }
@@ -457,12 +435,13 @@ final class ServiceLaunchPlanner {
                 continue;
             }
             AdoptedPort adopted = probeCandidatePort(probe, spec, actualPort, remainingMs);
-            if (adopted != null) {
-                if (adopted.result().state() != ServiceReadinessProbe.ProbeState.NOT_READY) {
-                    return adopted;
-                }
-                lastAlternate = adopted.result();
+            if (adopted == null) {
+                continue;
             }
+            if (adopted.result().state() != ServiceReadinessProbe.ProbeState.NOT_READY) {
+                return adopted;
+            }
+            lastAlternate = adopted.result();
         }
         return lastAlternate == null ? null : new AdoptedPort(0, "", "", lastAlternate);
     }
@@ -487,21 +466,18 @@ final class ServiceLaunchPlanner {
                 return null;
             }
             ServiceReadinessProbe.ProbeResult res = probe.probeHttpLoopback(rewritten, Math.max(100L, remainingMs));
-            if (res.state() == ServiceReadinessProbe.ProbeState.READY) {
-                var updatedSpec = new ServiceReadinessProbe.ProbeSpec(rewritten,
+            String check =
+                res.state() == ServiceReadinessProbe.ProbeState.READY ? new ServiceReadinessProbe.ProbeSpec(rewritten,
                     spec.readyPort() != null ? Integer.valueOf(actualPort) : null, spec.readyPattern(),
-                    spec.rawPattern());
-                return new AdoptedPort(actualPort, rewritten.uri().toString(), updatedSpec.describe(), res);
-            }
-            return new AdoptedPort(actualPort, rewritten.uri().toString(), spec.describe(), res);
+                    spec.rawPattern()).describe() : spec.describe();
+            return new AdoptedPort(actualPort, rewritten.uri().toString(), check, res);
         }
-        if (ServiceReadinessProbe.probeTcpLoopback(actualPort, Math.max(50L, remainingMs))) {
-            var updatedSpec =
-                new ServiceReadinessProbe.ProbeSpec(null, actualPort, spec.readyPattern(), spec.rawPattern());
-            return new AdoptedPort(actualPort, ServiceReadinessProbe.computeServiceUrl(null, actualPort),
-                updatedSpec.describe(), ServiceReadinessProbe.ProbeResult.READY);
+        if (!ServiceReadinessProbe.probeTcpLoopback(actualPort, Math.max(50L, remainingMs))) {
+            return null;
         }
-        return null;
+        var updatedSpec = new ServiceReadinessProbe.ProbeSpec(null, actualPort, spec.readyPattern(), spec.rawPattern());
+        return new AdoptedPort(actualPort, ServiceReadinessProbe.computeServiceUrl(null, actualPort),
+            updatedSpec.describe(), ServiceReadinessProbe.ProbeResult.READY);
     }
 
     static List<Integer> extractBoundPorts(String logText) {
@@ -550,10 +526,8 @@ final class ServiceLaunchPlanner {
         }
         String trimmed = text.strip();
         String[] lines = trimmed.split("\\R");
-        if (lines.length <= maxLines) {
-            return trimmed;
-        }
-        return String.join("\n", Arrays.copyOfRange(lines, lines.length - maxLines, lines.length));
+        return lines.length <= maxLines ? trimmed
+            : String.join("\n", Arrays.copyOfRange(lines, lines.length - maxLines, lines.length));
     }
 
     private static String validatePortsEnvAndReadyUrl(ServiceHarness.StartRequest request, String portEnv) {
@@ -561,17 +535,14 @@ final class ServiceLaunchPlanner {
         if (envError != null) {
             return envError;
         }
-        if (request.port() != null) {
-            String portError = validatePortNumber("port", request.port());
-            if (portError != null) {
-                return portError;
-            }
+        String portError = request.port() == null ? null : validatePortNumber("port", request.port());
+        if (portError != null) {
+            return portError;
         }
-        if (request.readyPort() != null) {
-            String readyPortError = validatePortNumber("readyPort", request.readyPort());
-            if (readyPortError != null) {
-                return readyPortError;
-            }
+        String readyPortError =
+            request.readyPort() == null ? null : validatePortNumber("readyPort", request.readyPort());
+        if (readyPortError != null) {
+            return readyPortError;
         }
         return ServiceReadinessProbe.validateStaticReadyUrl(request.readyUrl(), portEnv,
             request.port() != null || request.autoPort());
@@ -595,10 +566,7 @@ final class ServiceLaunchPlanner {
         if (port < 1 || port > 65535) {
             return field + " 必须在 1-65535 之间";
         }
-        if (OsSandbox.protectedLocalPorts().contains(port)) {
-            return field + " 禁止使用 Pilot 受保护控制端口（" + port + "）";
-        }
-        return null;
+        return OsSandbox.protectedLocalPorts().contains(port) ? field + " 禁止使用 Pilot 受保护控制端口（" + port + "）" : null;
     }
 
     private static String validateExtraEnv(Map<String, String> env) {
@@ -625,9 +593,6 @@ final class ServiceLaunchPlanner {
     }
 
     private static String stripErrorPrefix(String text) {
-        if (text == null) {
-            return "命令校验失败";
-        }
-        return text.startsWith("ERROR:") ? text.substring("ERROR:".length()).strip() : text;
+        return text == null ? "命令校验失败" : text.startsWith("ERROR:") ? text.substring("ERROR:".length()).strip() : text;
     }
 }

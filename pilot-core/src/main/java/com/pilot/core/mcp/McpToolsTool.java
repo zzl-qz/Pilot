@@ -504,15 +504,12 @@ public final class McpToolsTool implements Tool {
         StringBuilder out =
             new StringBuilder("服务器 ").append(server).append(" 的提示模板（").append(matched.size()).append(" 个）：\n");
         for (JsonNode item : matched.stream().limit(MAX_LISTED).toList()) {
-            out.append("- ").append(item.path("name").asString(""));
             String desc = item.path("description").asString("");
-            if (!desc.isBlank()) {
-                out.append("：").append(Texts.oneLine(desc, 140));
-            }
-            out.append('\n');
+            out.append("- ").append(item.path("name").asString(""))
+                .append(desc.isBlank() ? "" : "：" + Texts.oneLine(desc, 140)).append('\n');
         }
-        out.append("用 mcp_tools(server=\"").append(server).append("\", kind=\"prompts\", prompt=\"名字\") 获取模板内容。");
-        return out.toString();
+        return out.append("用 mcp_tools(server=\"").append(server).append("\", kind=\"prompts\", prompt=\"名字\") 获取模板内容。")
+            .toString();
     }
 
     private String listServers() {
@@ -520,10 +517,7 @@ public final class McpToolsTool implements Tool {
         if (servers.isEmpty()) {
             return "当前工作区没有配置 MCP 服务器（.mcp.json）。";
         }
-        List<String> lines = new ArrayList<>();
-        for (McpServerConfig config : servers.values()) {
-            lines.add("- " + config.name() + "：" + status(config));
-        }
+        List<String> lines = servers.values().stream().map(c -> "- " + c.name() + "：" + status(c)).toList();
         return "已配置的 MCP 服务器：\n" + String.join("\n", lines);
     }
 

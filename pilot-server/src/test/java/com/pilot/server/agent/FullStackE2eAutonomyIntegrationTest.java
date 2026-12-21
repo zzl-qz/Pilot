@@ -138,9 +138,9 @@ class FullStackE2eAutonomyIntegrationTest {
             ManageServiceTool manageService =
                 new ManageServiceTool(harness, paths, sessionId).withRunId(runId).withSandboxEnabled(() -> false);
             String javaBin = currentJavaBinary();
-            String startOut =
-                manageService.execute(new ManageServiceTool.Args("start", "demo-api", javaBin + " TestServer.java",
-                    null, null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 20, null, null));
+            String startOut = manageService
+                .execute(new ManageServiceTool.Args("start", "demo-api", javaBin + " TestServer.java", null, null, true,
+                    "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 20, null, null, null, null));
             assertFalse(startOut.startsWith("ERROR:"), startOut);
             assertTrue(startOut.contains("状态: READY"), startOut);
 

@@ -106,12 +106,16 @@ public final class McpNativeToolAdapter implements Tool {
      *   <li>保证最终 JSON Schema 总字节 ≤ 4KB，避免重型 MCP 工具撑爆每轮上下文。</li>
      * </ul>
      */
+    private record CleanSpec(Map<String, JsonNode> defs, Set<String> activeRefs, int descLimit, boolean dropExtras) {
+    }
+
     static Map<String, Object> normalizeSchema(JsonNode schema) {
         if (schema == null || !schema.isObject()) {
             return Map.of("type", "object", "properties", Map.of());
         }
         Map<String, JsonNode> defs = extractDefinitions(schema);
-        Object cleaned = cleanNode(schema, defs, new HashSet<>(), 0, 0, MAX_SCHEMA_DESCRIPTION_CHARS, false);
+        Object cleaned =
+            cleanNode(schema, new CleanSpec(defs, new HashSet<>(), MAX_SCHEMA_DESCRIPTION_CHARS, false), 0, 0);
         if (!(cleaned instanceof Map<?, ?> rawMap) || rawMap.isEmpty()) {
             return Map.of("type", "object", "properties", Map.of());
         }
@@ -123,14 +127,16 @@ public final class McpNativeToolAdapter implements Tool {
         }
         // Pass 1：压缩子字段描述至 60 字并去掉 title/default
         @SuppressWarnings("unchecked")
-        Map<String, Object> slim1 = (Map<String, Object>)cleanNode(schema, defs, new HashSet<>(), 0, 0, 60, true);
+        Map<String, Object> slim1 =
+            (Map<String, Object>)cleanNode(schema, new CleanSpec(defs, new HashSet<>(), 60, true), 0, 0);
         slim1.putIfAbsent("type", "object");
         if (utf8Size(slim1) <= MAX_SCHEMA_BYTES) {
             return slim1;
         }
         // Pass 2：移除所有描述，仅保留字段名、类型与 required 结构
         @SuppressWarnings("unchecked")
-        Map<String, Object> slim2 = (Map<String, Object>)cleanNode(schema, defs, new HashSet<>(), 0, 0, 0, true);
+        Map<String, Object> slim2 =
+            (Map<String, Object>)cleanNode(schema, new CleanSpec(defs, new HashSet<>(), 0, true), 0, 0);
         slim2.putIfAbsent("type", "object");
         if (utf8Size(slim2) <= MAX_SCHEMA_BYTES) {
             return slim2;
@@ -152,8 +158,7 @@ public final class McpNativeToolAdapter implements Tool {
         return defs;
     }
 
-    private static Object cleanNode(JsonNode node, Map<String, JsonNode> defs, Set<String> activeRefs, int depth,
-        int refDepth, int descLimit, boolean dropExtras) {
+    private static Object cleanNode(JsonNode node, CleanSpec spec, int depth, int refDepth) {
         if (node == null || node.isNull()) {
             return null;
         }
@@ -161,99 +166,122 @@ public final class McpNativeToolAdapter implements Tool {
             return Map.of("type", "object");
         }
         if (node.isObject()) {
-            JsonNode refNode = node.get("$ref");
-            if (refNode != null && refNode.isString() && refDepth < MAX_REF_DEPTH) {
-                String ref = refNode.asString("");
-                String defName = localDefinitionName(ref);
-                JsonNode target = defName == null ? null : defs.get(defName);
-                if (target != null && activeRefs.add(defName)) {
-                    try {
-                        Object resolved =
-                            cleanNode(target, defs, activeRefs, depth + 1, refDepth + 1, descLimit, dropExtras);
-                        if (resolved instanceof Map<?, ?> resolvedMap) {
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> merged = new LinkedHashMap<>((Map<String, Object>)resolvedMap);
-                            if (!merged.containsKey("description") && descLimit > 0) {
-                                JsonNode localDesc = node.get("description");
-                                if (localDesc != null && localDesc.isString()) {
-                                    String trimmed = trimDescription(localDesc.asString(""), descLimit);
-                                    if (!trimmed.isEmpty()) {
-                                        merged.put("description", trimmed);
-                                    }
-                                }
-                            }
-                            return merged;
-                        }
-                    } finally {
-                        activeRefs.remove(defName);
-                    }
-                }
-                return Map.of("type", "object");
-            }
-            Map<String, Object> out = new LinkedHashMap<>();
-            for (String key : node.propertyNames()) {
-                if (STRIPPED_KEYS.contains(key) || "$ref".equals(key)) {
-                    continue;
-                }
-                if (dropExtras && ("title".equals(key) || "default".equals(key))) {
-                    continue;
-                }
-                JsonNode val = node.get(key);
-                if ("description".equals(key)) {
-                    if (descLimit > 0 && val != null && val.isString()) {
-                        String trimmed = trimDescription(val.asString(""), descLimit);
-                        if (!trimmed.isEmpty()) {
-                            out.put(key, trimmed);
-                        }
-                    }
-                    continue;
-                }
-                if ("enum".equals(key) && val != null && val.isArray()) {
-                    List<Object> items = new ArrayList<>();
-                    int limit = Math.min(val.size(), MAX_ENUM_ITEMS);
-                    for (int i = 0; i < limit; i++) {
-                        items.add(
-                            primitiveOrClean(val.get(i), defs, activeRefs, depth + 1, refDepth, descLimit, dropExtras));
-                    }
-                    out.put(key, items);
-                    continue;
-                }
-                if ("properties".equals(key) && val != null && val.isObject()) {
-                    Map<String, Object> props = new LinkedHashMap<>();
-                    for (String propName : val.propertyNames()) {
-                        Object cleanedProp =
-                            cleanNode(val.get(propName), defs, activeRefs, depth + 1, refDepth, descLimit, dropExtras);
-                        if (cleanedProp != null) {
-                            props.put(propName, cleanedProp);
-                        }
-                    }
-                    out.put(key, props);
-                    continue;
-                }
-                Object cleanedVal = primitiveOrClean(val, defs, activeRefs, depth + 1, refDepth, descLimit, dropExtras);
-                if (cleanedVal != null) {
-                    out.put(key, cleanedVal);
-                }
-            }
-            return out;
+            return cleanObjectNode(node, spec, depth, refDepth);
         }
         if (node.isArray()) {
-            List<Object> list = new ArrayList<>(node.size());
-            for (JsonNode item : node) {
-                list.add(primitiveOrClean(item, defs, activeRefs, depth + 1, refDepth, descLimit, dropExtras));
-            }
-            return list;
+            return cleanArrayNode(node, spec, depth, refDepth);
         }
         return primitiveValue(node);
     }
 
-    private static Object primitiveOrClean(JsonNode node, Map<String, JsonNode> defs, Set<String> activeRefs, int depth,
-        int refDepth, int descLimit, boolean dropExtras) {
+    private static Object cleanObjectNode(JsonNode node, CleanSpec spec, int depth, int refDepth) {
+        JsonNode refNode = node.get("$ref");
+        if (refNode != null && refNode.isString() && refDepth < MAX_REF_DEPTH) {
+            return resolveLocalRef(node, refNode.asString(""), spec, depth, refDepth);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (String key : node.propertyNames()) {
+            if (isSkippedSchemaKey(key, spec.dropExtras())) {
+                continue;
+            }
+            putCleanedProperty(out, key, node.get(key), spec, depth, refDepth);
+        }
+        return out;
+    }
+
+    private static boolean isSkippedSchemaKey(String key, boolean dropExtras) {
+        return STRIPPED_KEYS.contains(key) || "$ref".equals(key)
+            || (dropExtras && ("title".equals(key) || "default".equals(key)));
+    }
+
+    private static void putCleanedProperty(Map<String, Object> out, String key, JsonNode val, CleanSpec spec, int depth,
+        int refDepth) {
+        if ("description".equals(key)) {
+            String trimmed = spec.descLimit() > 0 && val != null && val.isString()
+                ? trimDescription(val.asString(""), spec.descLimit()) : "";
+            if (!trimmed.isEmpty()) {
+                out.put(key, trimmed);
+            }
+            return;
+        }
+        if ("enum".equals(key) && val != null && val.isArray()) {
+            out.put(key, cleanEnumArray(val, spec, depth, refDepth));
+            return;
+        }
+        if ("properties".equals(key) && val != null && val.isObject()) {
+            out.put(key, cleanPropertiesObject(val, spec, depth, refDepth));
+            return;
+        }
+        Object cleanedVal = primitiveOrClean(val, spec, depth + 1, refDepth);
+        if (cleanedVal != null) {
+            out.put(key, cleanedVal);
+        }
+    }
+
+    private static Object resolveLocalRef(JsonNode node, String ref, CleanSpec spec, int depth, int refDepth) {
+        String defName = localDefinitionName(ref);
+        JsonNode target = defName == null ? null : spec.defs().get(defName);
+        if (target == null || !spec.activeRefs().add(defName)) {
+            return Map.of("type", "object");
+        }
+        try {
+            Object resolved = cleanNode(target, spec, depth + 1, refDepth + 1);
+            if (!(resolved instanceof Map<?, ?> resolvedMap)) {
+                return Map.of("type", "object");
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> merged = new LinkedHashMap<>((Map<String, Object>)resolvedMap);
+            copyLocalDescriptionIfAbsent(merged, node.get("description"), spec.descLimit());
+            return merged;
+        } finally {
+            spec.activeRefs().remove(defName);
+        }
+    }
+
+    private static void copyLocalDescriptionIfAbsent(Map<String, Object> merged, JsonNode localDesc, int descLimit) {
+        if (merged.containsKey("description") || descLimit <= 0 || localDesc == null || !localDesc.isString()) {
+            return;
+        }
+        String trimmed = trimDescription(localDesc.asString(""), descLimit);
+        if (!trimmed.isEmpty()) {
+            merged.put("description", trimmed);
+        }
+    }
+
+    private static List<Object> cleanEnumArray(JsonNode val, CleanSpec spec, int depth, int refDepth) {
+        int limit = Math.min(val.size(), MAX_ENUM_ITEMS);
+        List<Object> items = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            items.add(primitiveOrClean(val.get(i), spec, depth + 1, refDepth));
+        }
+        return items;
+    }
+
+    private static Map<String, Object> cleanPropertiesObject(JsonNode val, CleanSpec spec, int depth, int refDepth) {
+        Map<String, Object> props = new LinkedHashMap<>();
+        for (String propName : val.propertyNames()) {
+            Object cleanedProp = cleanNode(val.get(propName), spec, depth + 1, refDepth);
+            if (cleanedProp != null) {
+                props.put(propName, cleanedProp);
+            }
+        }
+        return props;
+    }
+
+    private static List<Object> cleanArrayNode(JsonNode node, CleanSpec spec, int depth, int refDepth) {
+        List<Object> list = new ArrayList<>(node.size());
+        for (JsonNode item : node) {
+            list.add(primitiveOrClean(item, spec, depth + 1, refDepth));
+        }
+        return list;
+    }
+
+    private static Object primitiveOrClean(JsonNode node, CleanSpec spec, int depth, int refDepth) {
         if (node == null || node.isNull()) {
             return null;
         }
         if (node.isObject() || node.isArray()) {
-            return cleanNode(node, defs, activeRefs, depth, refDepth, descLimit, dropExtras);
+            return cleanNode(node, spec, depth, refDepth);
         }
         return primitiveValue(node);
     }

@@ -231,7 +231,7 @@ class RealChromiumJourneyE2eTest {
         String javaBin =
             Path.of(System.getProperty("java.home"), "bin", HostOs.isWindows() ? "java.exe" : "java").toString();
         String out = manageService.execute(new ManageServiceTool.Args("start", "todo-live", javaBin + " " + sourceFile,
-            null, null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 25, null, null));
+            null, null, true, "PORT", null, "http://127.0.0.1:${PORT}/health", null, null, 25, null, null, null, null));
         assertFalse(out.startsWith("ERROR:"), out);
         assertTrue(out.contains("状态: READY"), out);
         int port = extractInt(PORT_LINE, out);
