@@ -275,6 +275,39 @@ class BrowserSubagentToolTest {
     }
 
     @Test
+    void skipsRecordingByDefaultWhenHeadlessWithoutMirrorAndTrimsHistoricalScreenshotsToLastTwo() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace-fast"));
+        FakeBackend backend = new FakeBackend(true);
+        AtomicInteger turn = new AtomicInteger();
+        List<Long> seenImagesPerTurn = new ArrayList<>();
+        List<Boolean> sawCollapsedPlaceholder = new ArrayList<>();
+        ModelClient client = (request, definitions) -> {
+            long imgCount = request.stream().flatMap(m -> m.attachments().stream()).filter(a -> a.image()).count();
+            seenImagesPerTurn.add(imgCount);
+            sawCollapsedPlaceholder.add(request.stream().anyMatch(m -> m.content().contains("[已省略历史截图:")));
+            int step = turn.getAndIncrement();
+            if (step < 4) {
+                return new ModelResponse("", List.of(new ToolCall("shot_" + step, "browser", Map.of("action", "screenshot"))));
+            }
+            return new ModelResponse("4 轮截图巡检完成。", List.of());
+        };
+
+        BrowserSubagentTool subagent = new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, "ses_fast",
+            "run_fast", new PathValidator(workspace), client, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(8, 4, "parent"), event -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null));
+
+        String output = subagent.execute(Map.of("task", "检查页面状态", "label", "快速巡检"));
+        assertTrue(output.contains("4 轮截图巡检完成"), output);
+        assertFalse(backend.commands.stream().anyMatch(c -> "record".equals(c.get("op"))),
+            "无头且无 UI mirror / 显式录屏请求时默认不应启动逐帧录屏");
+        assertTrue(seenImagesPerTurn.stream().allMatch(count -> count <= 2L),
+            "历史截图滑窗应严格限制每轮发给模型的图像块不超过 2 张: " + seenImagesPerTurn);
+        assertEquals(2L, seenImagesPerTurn.getLast(), "末轮应保留最近 2 张截图");
+        assertTrue(sawCollapsedPlaceholder.getLast(), "更早截图应降级为轻量文字占位");
+    }
+
+    @Test
     void namespacesChildBrowserApprovalsToAvoidCollisionAndDeadlock() throws Exception {
         FakeBackend backend = new FakeBackend();
         InMemoryApprovalBroker sharedApprovals = new InMemoryApprovalBroker(Duration.ofSeconds(10));

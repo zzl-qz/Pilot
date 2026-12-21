@@ -109,11 +109,11 @@ class BrowserTurboBatchTest {
         ScriptedBackend backend = new ScriptedBackend();
         BrowserTool tool = new BrowserTool(backend, "turbo-safe", new PathValidator(workspace));
 
-        List<Map<String, Object>> thirteenSteps = new ArrayList<>();
-        thirteenSteps.add(Map.of("action", "navigate", "url", "http://localhost:9090/"));
-        thirteenSteps.addAll(Collections.nCopies(12, Map.of("action", "wait", "ms", 10)));
-        String capErr = tool.execute(Map.of("action", "batch", "steps", thirteenSteps));
-        assertTrue(capErr.startsWith("ERROR:") && capErr.contains("最多包含 12 步"), capErr);
+        List<Map<String, Object>> twentyOneSteps = new ArrayList<>();
+        twentyOneSteps.add(Map.of("action", "navigate", "url", "http://localhost:9090/"));
+        twentyOneSteps.addAll(Collections.nCopies(20, Map.of("action", "wait", "ms", 10)));
+        String capErr = tool.execute(Map.of("action", "batch", "steps", twentyOneSteps));
+        assertTrue(capErr.startsWith("ERROR:") && capErr.contains("最多包含 20 步"), capErr);
 
         String externalErr = tool.execute(
             Map.of("action", "batch", "steps", List.of(Map.of("action", "navigate", "url", "https://example.com/"))));
@@ -185,6 +185,38 @@ class BrowserTurboBatchTest {
         }
     }
 
+    @Test
+    void supportsExpanded20StepsNewAssertionsUploadSwitchTabAndSingleControlRpc() throws Exception {
+        Path uploadFile = Files.writeString(workspace.resolve("report.txt"), "hello");
+        ScriptedBackend backend = new ScriptedBackend();
+        BrowserTool tool = new BrowserTool(backend, "turbo-20", new PathValidator(workspace));
+
+        List<Map<String, Object>> steps = List.of(
+            Map.of("action", "navigate", "url", "http://localhost:9090/form"),
+            Map.of("action", "upload", "selector", "#file", "files", List.of("report.txt")),
+            Map.of("action", "assert_value", "selector", "#title", "value", "草稿"),
+            Map.of("action", "assert_selector", "selector", ".item", "minCount", 1),
+            Map.of("action", "assert_url", "url", "/form"),
+            Map.of("action", "switch_tab", "tabId", "t2"),
+            Map.of("action", "assert_no_errors"));
+
+        assertTrue(tool.confirm(Map.of("action", "batch", "steps", steps)), "batch 含 upload 仍需审批保护");
+        String output = tool.execute(Map.of("action", "batch", "steps", steps));
+        assertFalse(output.startsWith("ERROR:"), output);
+        assertTrue(output.contains("已完成批量操作 7/7 步"), output);
+        assertTrue(output.contains("assert_url 通过"), output);
+        assertTrue(output.contains("assert_no_errors 通过"), output);
+        assertEquals(1, backend.controlUpdates, "turbo batch 应整批合并为 1 次 setAgentControl 调用而非逐条 RPC");
+        assertTrue(Files.exists(uploadFile));
+
+        // 验证 assert_no_errors 在存在 pageErrors 时准确报错
+        backend.pageErrors = 2;
+        String errOut = tool.execute(Map.of("action", "batch", "steps",
+            List.of(Map.of("action", "navigate", "url", "http://localhost:9090/broken"),
+                Map.of("action", "assert_no_errors"))));
+        assertTrue(errOut.contains("assert_no_errors 失败") && errOut.contains("pageErrors=2"), errOut);
+    }
+
     private static void restoreArtifactsProp(String previous) {
         if (previous == null) {
             System.clearProperty("pilot.artifacts.dir");
@@ -195,6 +227,8 @@ class BrowserTurboBatchTest {
 
     private static final class ScriptedBackend implements BrowserBackend {
         final List<String> ops = new ArrayList<>();
+        int controlUpdates;
+        int pageErrors;
         String currentUrl = "";
         String pageText = "Dashboard 运行状态正常";
         boolean paused;
@@ -216,6 +250,13 @@ class BrowserTurboBatchTest {
         }
 
         @Override
+        public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
+            if (active) {
+                controlUpdates++;
+            }
+        }
+
+        @Override
         public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
             String op = String.valueOf(command.get("op"));
             ops.add(op);
@@ -224,7 +265,8 @@ class BrowserTurboBatchTest {
                 if (pauseAfterFirstStep) {
                     paused = true;
                 }
-                return new Reply("已打开 " + currentUrl, null, Map.of("url", currentUrl, "title", "Admin", "tabId", "t1"));
+                return new Reply("已打开 " + currentUrl, null, Map.of("url", currentUrl, "title", "Admin", "tabId", "t1",
+                    "consoleErrors", 0, "pageErrors", pageErrors, "failedRequests", 0));
             }
             if ("fill_form".equals(op)) {
                 return new Reply("已填写表单（含输入 SuperSecret99!）", null,

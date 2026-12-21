@@ -28,7 +28,8 @@ export function createInteractHandlers(ctx) {
   const syncControlOverlay = (...a) => ctx.syncControlOverlay(...a);
   const toggleOnLocator = (...a) => ctx.toggleOnLocator(...a);
 
-  function smoothPointerOptions(current, page) {
+  function smoothPointerOptions(current, page, args = null) {
+    if (args?._fastBatch) return { instant: true, stepDelayMs: 0 };
     if (current?.agentControlled && shouldRenderPageOverlay(current)) {
       return {
         stepDelayMs: 5,
@@ -36,6 +37,10 @@ export function createInteractHandlers(ctx) {
       };
     }
     return { stepDelayMs: 4 };
+  }
+
+  function stepSettle(page, current, args) {
+    return args?._fastBatch ? settle(page, current, { budgetMs: 450, quietMs: 55 }) : settle(page, current);
   }
 
   return {
@@ -93,7 +98,8 @@ export function createInteractHandlers(ctx) {
 
   async click(args, current) {
     refuseOffAllowlist(current);
-    const baseline = await captureActionBaseline(current);
+    const fast = Boolean(args._fastBatch);
+    const baseline = fast ? null : await captureActionBaseline(current);
     const receiptTracker = createReceiptTracker(current, baseline);
     const button = args.button === 'right' ? 'right' : 'left';
     const clickCount = Number(args.clickCount) === 2 ? 2 : 1;
@@ -103,12 +109,12 @@ export function createInteractHandlers(ctx) {
       if (clickCount === 2) kind = 'dblclick';
       else if (button === 'right') kind = 'right_click';
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, kind);
-      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
+      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page, args)).catch(() => {});
       await stopIfPageGone(page, () => page.mouse.click(x, y, { button, clickCount }), current);
-      await settle(page, current);
+      await stepSettle(page, current, args);
       const diagAfter = sessionDiagnostics(current);
       const receipt = await receiptTracker.finish({ afterConsoleErrors: diagAfter.consoleErrors, afterFailedRequests: diagAfter.failedRequests });
-      const delta = await buildActionDelta(current, baseline);
+      const delta = fast ? '' : await buildActionDelta(current, baseline);
       return attachObserveAfter(current, args, {
         receipt,
         text: `已按坐标点击 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}${delta}${formatReceiptSummary(receipt)}`
@@ -116,7 +122,7 @@ export function createInteractHandlers(ctx) {
     }
     const { locator, page, hitPosition, recovered, reanchor, x, y } = await prepareTarget(current, args, 'click', { requireHitTest: true });
     if (Number.isFinite(x) && Number.isFinite(y)) {
-      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page)).catch(() => {});
+      await movePointerSmoothly(page, x, y, current, smoothPointerOptions(current, page, args)).catch(() => {});
     }
     const clickOpts = { timeout: ACTION_TIMEOUT_MS, button, clickCount };
     if (args.force === true) clickOpts.force = true;
@@ -127,7 +133,7 @@ export function createInteractHandlers(ctx) {
       await receiptTracker.finish().catch(() => {});
       throw await elementMissing(error, args);
     }
-    await settle(current.page && !current.page.isClosed() ? current.page : page, current);
+    await stepSettle(current.page && !current.page.isClosed() ? current.page : page, current, args);
     const state = current.page === page ? await locator.evaluate((el) => {
       if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
         return el.checked ? 'checked=true' : 'checked=false';
@@ -145,7 +151,7 @@ export function createInteractHandlers(ctx) {
       afterConsoleErrors: diagAfter.consoleErrors,
       afterFailedRequests: diagAfter.failedRequests
     });
-    const delta = await buildActionDelta(current, baseline);
+    const delta = fast ? '' : await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
       receipt,
       text: `已点击 ${targetName}${state ? `（${state}）` : ''}${healNote(recovered)}\n${await describePage(current)}${delta}${formatReceiptSummary(receipt)}`
@@ -178,7 +184,8 @@ export function createInteractHandlers(ctx) {
   async fill(args, current) {
     refuseOffAllowlist(current);
     if (typeof args.text !== 'string') throw new Error('fill 需要 text。');
-    const baseline = await captureActionBaseline(current);
+    const fast = Boolean(args._fastBatch);
+    const baseline = fast ? null : await captureActionBaseline(current);
     const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'fill');
     let meta;
     try {
@@ -187,7 +194,7 @@ export function createInteractHandlers(ctx) {
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    await settle(page, current);
+    await stepSettle(page, current, args);
     let verifyNote = '';
     if (meta.sensitive) {
       verifyNote = '（敏感值已遮挡）';
@@ -198,7 +205,7 @@ export function createInteractHandlers(ctx) {
       }
     }
     const targetName = args.ref || args.selector || args.targetText || args.role;
-    const delta = await buildActionDelta(current, baseline);
+    const delta = fast ? '' : await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
       text: `已填入 ${targetName}${args.submit ? '并提交' : ''}${verifyNote}${healNote(recovered)}\n${await describePage(current)}${delta}`
     });
@@ -289,8 +296,8 @@ export function createInteractHandlers(ctx) {
       submitNote = '并按 Enter 提交';
     }
 
-    await settle(pageOf(current), current);
-    const delta = await buildActionDelta(current, baseline);
+    await stepSettle(pageOf(current), current, args);
+    const delta = args._fastBatch ? '' : await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
       text: `已完成表单填写（${fields.length} 项${submitNote}）\n${summaries.join('\n')}\n${await describePage(current)}${delta}`
     });
@@ -334,8 +341,8 @@ export function createInteractHandlers(ctx) {
     if (!args.key) throw new Error('press 需要 key，例如 Enter、Escape、Control+A。');
     const baseline = await captureActionBaseline(current);
     await pageOf(current).keyboard.press(String(args.key));
-    await settle(pageOf(current), current);
-    const delta = await buildActionDelta(current, baseline);
+    await stepSettle(pageOf(current), current, args);
+    const delta = args._fastBatch ? '' : await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
       text: `已按下 ${args.key}\n${await describePage(current)}${delta}`
     });
@@ -367,15 +374,16 @@ export function createInteractHandlers(ctx) {
     refuseOffAllowlist(current);
     const values = Array.isArray(args.values) ? args.values.map(String) : [];
     if (values.length === 0) throw new Error('select 需要 values。');
-    const baseline = await captureActionBaseline(current);
+    const fast = Boolean(args._fastBatch);
+    const baseline = fast ? null : await captureActionBaseline(current);
     const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'select');
     try {
       const chosen = await selectOnLocator(current, page, locator, values, {
         hitPosition,
         frameScope: frameScopeFor(current, args)
       });
-      await settle(page, current);
-      const delta = await buildActionDelta(current, baseline);
+      await stepSettle(page, current, args);
+      const delta = fast ? '' : await buildActionDelta(current, baseline);
       return attachObserveAfter(current, args, {
         text: `已选择 ${JSON.stringify(chosen)}${healNote(recovered)}\n${await describePage(current)}${delta}`
       });
@@ -430,7 +438,7 @@ export function createInteractHandlers(ctx) {
       return { text: `已在 (${x}, ${y}) 处向 ${dir} 滚动 ${step}px\n${await describePage(current)}` };
     }
 
-    const smoothSteps = Math.max(1, Math.min(6, Math.round(Math.max(Math.abs(dx), Math.abs(dy)) / 90)));
+    const smoothSteps = args._fastBatch ? 1 : Math.max(1, Math.min(6, Math.round(Math.max(Math.abs(dx), Math.abs(dy)) / 90)));
     let pos = null;
     if (smoothSteps <= 1) {
       pos = await page.evaluate(({ dx: deltaX, dy: deltaY }) => {

@@ -12,6 +12,14 @@ import java.util.Set;
 
 import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.browser.BrowserEvidenceRecord;
+import com.pilot.core.message.Attachment;
+import com.pilot.core.message.Message;
+import com.pilot.core.model.ModelCapacity;
+import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelProfile;
+import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.ToolDefinition;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -63,6 +71,129 @@ final class BrowserSubagentHostFacts {
     static String build(String agentId, String browserSessionId, String routedModel,
         List<BrowserEvidenceRecord> records) {
         return buildReport(agentId, browserSessionId, routedModel, records).hostFacts();
+    }
+
+    /** 包装子代理 ModelClient，保留全部能力委托并对历史截图执行滑动窗口裁剪。 */
+    static ModelClient withScreenshotWindow(ModelClient delegate, int maxImages) {
+        return new ModelClient() {
+            @Override
+            public ModelClient snapshot() {
+                ModelClient snap = delegate.snapshot();
+                return snap == delegate ? this : withScreenshotWindow(snap, maxImages);
+            }
+
+            @Override
+            public ModelProfile profile() {
+                return delegate.profile();
+            }
+
+            @Override
+            public ModelCapacity capacity() {
+                return delegate.capacity();
+            }
+
+            @Override
+            public Set<NativeCapability> nativeCapabilities() {
+                return delegate.nativeCapabilities();
+            }
+
+            @Override
+            public boolean disableRejectedCache(Throwable failure) {
+                return delegate.disableRejectedCache(failure);
+            }
+
+            @Override
+            public boolean disableRejectedNativeTools(Throwable failure) {
+                return delegate.disableRejectedNativeTools(failure);
+            }
+
+            @Override
+            public String failover(Throwable failure) {
+                return delegate.failover(failure);
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return delegate.chat(trimHistoricalScreenshots(messages, maxImages), tools);
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools,
+                java.util.function.Consumer<String> textDelta, java.util.function.Consumer<String> reasoningDelta) {
+                return delegate.chat(trimHistoricalScreenshots(messages, maxImages), tools, textDelta, reasoningDelta);
+            }
+        };
+    }
+
+    /** 浏览器子代理历史截图滑动窗口：仅保留最近 {@code maxImages} 张为多模态图像块，更早截图降级为轻量文字占位以压低后期 TTFT。 */
+    static List<Message> trimHistoricalScreenshots(List<Message> messages, int maxImages) {
+        if (messages == null || messages.isEmpty() || maxImages < 0) {
+            return messages == null ? List.of() : messages;
+        }
+        long totalImages = messages.stream().flatMap(m -> m.attachments().stream()).filter(Attachment::image).count();
+        if (totalImages <= maxImages) {
+            return messages;
+        }
+        int remainingBudget = maxImages;
+        List<Message> trimmed = new ArrayList<>(messages);
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            Message msg = messages.get(i);
+            if (msg.attachments().isEmpty()) {
+                continue;
+            }
+            TrimmedMessage result = trimMessageImages(msg, remainingBudget);
+            remainingBudget = result.remainingBudget();
+            if (result.updated() != msg) {
+                trimmed.set(i, result.updated());
+            }
+        }
+        return List.copyOf(trimmed);
+    }
+
+    private record TrimmedMessage(Message updated, int remainingBudget) {
+    }
+
+    private static TrimmedMessage trimMessageImages(Message msg, int remainingBudget) {
+        List<Attachment> orig = msg.attachments();
+        boolean[] keepImage = new boolean[orig.size()];
+        int budget = remainingBudget;
+        for (int j = orig.size() - 1; j >= 0; j--) {
+            if (orig.get(j).image() && budget > 0) {
+                keepImage[j] = true;
+                budget--;
+            }
+        }
+        List<Attachment> kept = new ArrayList<>(orig.size());
+        List<Integer> keptPositions = new ArrayList<>();
+        List<String> droppedNotes = new ArrayList<>();
+        int imgIndex = 0;
+        for (int j = 0; j < orig.size(); j++) {
+            Attachment att = orig.get(j);
+            if (!att.image()) {
+                kept.add(att);
+                continue;
+            }
+            if (keepImage[j]) {
+                kept.add(att);
+                if (imgIndex < msg.imagePositions().size()) {
+                    keptPositions.add(msg.imagePositions().get(imgIndex));
+                }
+            } else {
+                String pathPart = att.path().isBlank() ? "" : " (" + att.path() + ")";
+                droppedNotes.add("[已省略历史截图: " + att.name() + pathPart + "]");
+            }
+            imgIndex++;
+        }
+        if (droppedNotes.isEmpty()) {
+            return new TrimmedMessage(msg, budget);
+        }
+        String prefix = msg.content().isBlank() ? "" : msg.content() + "\n";
+        String updatedContent = prefix + String.join("\n", droppedNotes);
+        List<Integer> finalPositions = keptPositions.size() == kept.stream().filter(Attachment::image).count()
+            ? keptPositions : List.of();
+        Message updated = new Message(msg.role(), updatedContent, msg.toolCalls(), msg.toolCallId(), kept,
+            finalPositions, msg.reasoningContent());
+        return new TrimmedMessage(updated, budget);
     }
 
     private static String resolveExistingFile(String rawPath) {

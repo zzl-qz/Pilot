@@ -2,58 +2,9 @@
 import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { movePointerSmoothly } from './input-clipboard.mjs';
 import { executePageFetch, runSandboxedBrowserScript } from './script-runner.mjs';
-import { resilientEvaluate } from './settle-engine.mjs';
+import { WAIT_TEXT_IN_ELEMENT_FN, WAIT_TEXT_MATCH_FN, buildDiagnosticTail, resilientEvaluate } from './settle-engine.mjs';
 import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
-import { ACTION_TIMEOUT_MS, controlStatusLabel, describeRequest, scopedDiagnosticEntries, sensitiveMessage } from './sidecar-helpers.mjs';
-import { COLLECT_VISIBLE_TEXT_DEEP_SOURCE, QUERY_ALL_DEEP_SOURCE } from './trimodal-anchor.mjs';
-
-const WAIT_TEXT_MATCH_FN = new Function('arg', `
-  const { needle, includeHidden } = arg;
-  ${QUERY_ALL_DEEP_SOURCE}
-  ${COLLECT_VISIBLE_TEXT_DEEP_SOURCE}
-  const SENSITIVE_RE = /password|token|csrf|secret|otp|card|cvv|cvc|security|ssn|one-time-code/i;
-  const isVisibleBox = (el) => {
-    if (!el || el.nodeType !== 1) return false;
-    if (el.hidden) return false;
-    if (el.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) return false;
-    if (typeof getComputedStyle === 'function') {
-      const st = getComputedStyle(el);
-      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
-    }
-    const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
-    if (r) return r.width > 0 && r.height > 0;
-    return el.offsetParent !== null;
-  };
-  for (const sel of queryAllDeep(document, 'select')) {
-    if (!includeHidden && !isVisibleBox(sel)) continue;
-    const selectedOpts = Array.from(sel.selectedOptions || []);
-    for (const opt of selectedOpts) {
-      const txt = String(opt?.textContent || opt?.label || '').trim();
-      if (txt.includes(needle)) return { matched: true, source: 'select_option', selected: true };
-    }
-    for (const opt of Array.from(sel.options || [])) {
-      const txt = String(opt?.textContent || opt?.label || '').trim();
-      if (txt.includes(needle)) return { matched: true, source: 'select_option', selected: Boolean(opt.selected) };
-    }
-  }
-  for (const field of queryAllDeep(document, 'input, textarea')) {
-    if (!includeHidden && !isVisibleBox(field)) continue;
-    const type = String(field.type || field.getAttribute?.('type') || '').toLowerCase();
-    if (type === 'password' || type === 'hidden' || field.hasAttribute?.('data-sensitive')) continue;
-    const meta = [field.autocomplete, field.name, field.id].filter(Boolean).join(' ');
-    if (SENSITIVE_RE.test(meta)) continue;
-    if (typeof field.value === 'string' && field.value.includes(needle)) {
-      return { matched: true, source: 'input_value' };
-    }
-  }
-  if (!includeHidden) {
-    const deepText = collectVisibleTextDeep(document.body || document.documentElement);
-    if (deepText && deepText.includes(needle)) return { matched: true, source: 'shadow_text' };
-  }
-  return { matched: false };
-`);
-
-const WAIT_TEXT_IN_ELEMENT_FN = new Function('_el', 'arg', `return (${WAIT_TEXT_MATCH_FN.toString()})(arg);`);
+import { ACTION_TIMEOUT_MS, SENSITIVE_FIELD_PATTERN_SOURCE, controlStatusLabel, describeRequest, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
 
 export function createAdvancedHandlers(ctx) {
   const handlers = new Proxy({}, { get: (_t, prop) => ctx.handlers[prop] });
@@ -205,6 +156,82 @@ export function createAdvancedHandlers(ctx) {
     return { text: `已等待 ${timeout || 1000}ms` };
   },
 
+  async assert_value(args, current) {
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏表单值校验');
+    if (blocked) throw new Error(blocked);
+    const expected = args.value !== undefined ? String(args.value) : String(args.expected ?? '');
+    const contains = Boolean(args.contains);
+    const absent = Boolean(args.absent);
+    const waitMs = Math.min(Math.max(Number(args.ms) || 0, 0), 15000);
+    const deadline = Date.now() + waitMs;
+    const readActual = async () => {
+      const { locator } = await resolveTargetLocator(current, args);
+      return locator.evaluate((el, patternSource) => {
+        const tag = String(el.tagName || '').toLowerCase();
+        const type = String(el.type || '').toLowerCase();
+        const sensitive = el.hasAttribute?.('data-sensitive') || type === 'password'
+          || new RegExp(patternSource, 'i').test([el.type, el.autocomplete, el.name, el.id].join(' '));
+        if (sensitive) return { sensitive: true, value: '', labels: [] };
+        if (tag === 'input' && (type === 'checkbox' || type === 'radio')) {
+          return { sensitive: false, value: String(Boolean(el.checked)), labels: [] };
+        }
+        if (tag === 'select') {
+          const selected = Array.from(el.selectedOptions || []);
+          const labels = selected.map((o) => String(o.textContent || o.label || '').trim()).filter(Boolean);
+          return { sensitive: false, value: String(el.value ?? ''), labels };
+        }
+        if (tag === 'input' || tag === 'textarea') {
+          return { sensitive: false, value: String(el.value ?? ''), labels: [] };
+        }
+        return { sensitive: false, value: String(el.textContent || '').trim(), labels: [] };
+      }, SENSITIVE_FIELD_PATTERN_SOURCE);
+    };
+    const matches = (info) => {
+      const candidates = [info.value, ...(info.labels || [])];
+      const hit = candidates.some((c) => (contains ? c.includes(expected) : c === expected));
+      return absent ? !hit : hit;
+    };
+    let info = await readActual();
+    if (info.sensitive) throw new Error('assert_value 禁止读取敏感字段值');
+    while (!matches(info) && Date.now() < deadline && !current.controlAborted && !page.isClosed()) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      info = await readActual();
+    }
+    if (!matches(info)) {
+      const shown = info.labels?.length ? `${info.value} (${info.labels.join(', ')})` : info.value;
+      throw new Error(`assert_value 失败：实际值 ${JSON.stringify(shown)}，预期${absent ? '不' : ''}${contains ? '包含' : '等于'} ${JSON.stringify(expected)}`);
+    }
+    return { text: `assert_value 通过：${args.ref || args.selector || args.targetText || '目标'} ${absent ? '不含' : '匹配'} ${JSON.stringify(expected)}` };
+  },
+
+  async assert_selector(args, current) {
+    const page = pageOf(current);
+    const selector = String(args.selector || '').trim();
+    if (!selector) throw new Error('assert_selector 需要 selector');
+    const state = ['hidden', 'attached', 'detached'].includes(args.state) ? args.state : 'visible';
+    const waitMs = Math.min(Math.max(Number(args.ms) || 0, 0), 15000);
+    const scope = frameScopeFor(current, args);
+    const locator = scope.locator(selector);
+    if (args.count != null || args.minCount != null) {
+      const deadline = Date.now() + waitMs;
+      let count = await locator.count();
+      const ok = () => (args.count != null ? count === Number(args.count) : count >= Number(args.minCount));
+      while (!ok() && Date.now() < deadline && !current.controlAborted && !page.isClosed()) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        count = await locator.count();
+      }
+      if (!ok()) {
+        const expectDesc = args.count != null ? `等于 ${args.count}` : `至少 ${args.minCount}`;
+        throw new Error(`assert_selector 失败：${selector} 匹配 ${count} 个，预期${expectDesc}`);
+      }
+      return { text: `assert_selector 通过：${selector} 匹配 ${count} 个` };
+    }
+    const target = state === 'visible' || state === 'hidden' ? locator.filter({ visible: true }).first() : locator.first();
+    await stopIfPageGone(page, () => target.waitFor({ state, timeout: waitMs || 3000 }), current);
+    return { text: `assert_selector 通过：${selector}（${state}）` };
+  },
+
   async batch(args, current) {
     refuseOffAllowlist(current);
     const steps = Array.isArray(args.steps) ? args.steps : [];
@@ -212,11 +239,15 @@ export function createAdvancedHandlers(ctx) {
       throw new Error('batch 的 steps 必须是 1–50 条动作数组。');
     }
     const allowed = new Set(['click', 'dblclick', 'right_click', 'hover', 'fill', 'type', 'press',
-      'select', 'check', 'uncheck', 'scroll', 'drag', 'wait', 'dialog']);
+      'select', 'check', 'uncheck', 'scroll', 'drag', 'wait', 'dialog', 'assert_value', 'assert_selector']);
     const stopOnError = args.stopOnError !== false;
     const delayMs = Math.min(1000, Math.max(0, Math.round(Number(args.delayMs) || 0)));
     pageOf(current);
     const summary = [];
+    if (current.agentControlled) {
+      current.controlStatus = `批量执行 ${steps.length} 步`;
+      await syncControlOverlay(current, pageOf(current));
+    }
 
     for (let i = 0; i < steps.length; i += 1) {
       if (current.controlAborted) {
@@ -227,7 +258,7 @@ export function createAdvancedHandlers(ctx) {
       if (!allowed.has(rawAction)) {
         throw new Error(`batch 第 ${i + 1} 步不支持动作：${rawAction || '(空)'}`);
       }
-      const stepArgs = { ...rawStep };
+      const stepArgs = { ...rawStep, _fastBatch: i + 1 < steps.length };
       let op = rawAction;
       if (rawAction === 'dblclick') {
         op = 'click';
@@ -235,10 +266,6 @@ export function createAdvancedHandlers(ctx) {
       } else if (rawAction === 'right_click') {
         op = 'click';
         stepArgs.button = 'right';
-      }
-      if (current.agentControlled) {
-        current.controlStatus = `批量 ${i + 1}/${steps.length}：${controlStatusLabel(op, stepArgs)}`;
-        await syncControlOverlay(current, pageOf(current));
       }
       try {
         const res = await handlers[op](stepArgs, current);
@@ -262,8 +289,13 @@ export function createAdvancedHandlers(ctx) {
         await stopIfPageGone(activePage, () => activePage.waitForTimeout(delayMs), current, { allowNavigate: true });
       }
     }
+    const diagTail = buildDiagnosticTail(current);
     const header = `已完成批量操作 ${steps.length} 步\n${await describePage(current)}`;
-    return attachObserveAfter(current, args, { text: `${header}\n${summary.join('\n')}` });
+    return attachObserveAfter(current, args, {
+      text: `${header}\n${summary.join('\n')}${diagTail.text}`,
+      diagnostics: diagTail.summary,
+      ...sessionDiagnostics(current)
+    });
   },
 
   async evaluate(args, current) {

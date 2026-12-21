@@ -9,6 +9,10 @@
  * 5. 未提交导航与失控脚本超时熔断（超时自动 Page.stopLoading 保持旧页可用，输出结构化自愈错误）。
  */
 
+import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
+import { activePageTabId, describeRequest, scopedDiagnosticEntries } from './sidecar-helpers.mjs';
+import { COLLECT_VISIBLE_TEXT_DEEP_SOURCE, QUERY_ALL_DEEP_SOURCE } from './trimodal-anchor.mjs';
+
 const TRACKER_OR_HEARTBEAT_RE = /(?:google-analytics\.com|googletagmanager\.com|doubleclick\.net|hm\.baidu\.com|sentry\.io|mixpanel\.com|segment\.io|amplitude\.com|\/__vite_ping|\/sockjs-node|\/hot-update\.|\/telemetry|\/analytics\/collect|\/beacon)/i;
 
 /** 判断一条在途请求是否属于需要等待的短周期业务请求。 */
@@ -258,4 +262,105 @@ export async function resilientEvaluate(page, fnOrExpr, arg, current = null, opt
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** 页内等待文本匹配器：穿透 open Shadow DOM 检查可见 <select> 选项、可见非敏感输入框值与可见文本。 */
+export const WAIT_TEXT_MATCH_FN = new Function('arg', `
+  const { needle, includeHidden } = arg;
+  ${QUERY_ALL_DEEP_SOURCE}
+  ${COLLECT_VISIBLE_TEXT_DEEP_SOURCE}
+  const SENSITIVE_RE = /password|token|csrf|secret|otp|card|cvv|cvc|security|ssn|one-time-code/i;
+  const isVisibleBox = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden) return false;
+    if (el.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) return false;
+    if (typeof getComputedStyle === 'function') {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+    }
+    const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (r) return r.width > 0 && r.height > 0;
+    return el.offsetParent !== null;
+  };
+  for (const sel of queryAllDeep(document, 'select')) {
+    if (!includeHidden && !isVisibleBox(sel)) continue;
+    const selectedOpts = Array.from(sel.selectedOptions || []);
+    for (const opt of selectedOpts) {
+      const txt = String(opt?.textContent || opt?.label || '').trim();
+      if (txt.includes(needle)) return { matched: true, source: 'select_option', selected: true };
+    }
+    for (const opt of Array.from(sel.options || [])) {
+      const txt = String(opt?.textContent || opt?.label || '').trim();
+      if (txt.includes(needle)) return { matched: true, source: 'select_option', selected: Boolean(opt.selected) };
+    }
+  }
+  for (const field of queryAllDeep(document, 'input, textarea')) {
+    if (!includeHidden && !isVisibleBox(field)) continue;
+    const type = String(field.type || field.getAttribute?.('type') || '').toLowerCase();
+    if (type === 'password' || type === 'hidden' || field.hasAttribute?.('data-sensitive')) continue;
+    const meta = [field.autocomplete, field.name, field.id].filter(Boolean).join(' ');
+    if (SENSITIVE_RE.test(meta)) continue;
+    if (typeof field.value === 'string' && field.value.includes(needle)) {
+      return { matched: true, source: 'input_value' };
+    }
+  }
+  if (!includeHidden) {
+    const deepText = collectVisibleTextDeep(document.body || document.documentElement);
+    if (deepText && deepText.includes(needle)) return { matched: true, source: 'shadow_text' };
+  }
+  return { matched: false };
+`);
+
+export const WAIT_TEXT_IN_ELEMENT_FN = new Function('_el', 'arg', `return (${WAIT_TEXT_MATCH_FN.toString()})(arg);`);
+
+/** 聚合精简诊断尾块（前 5 条 consoleErrors/pageErrors/failedRequests、活跃标签与最近弹窗），供 observe 与 batch 内嵌返回。 */
+export function buildDiagnosticTail(session, { maxItems = 5 } = {}) {
+  const empty = {
+    text: '',
+    summary: { consoleErrors: [], pageErrors: [], failedRequests: [], activeTabId: '', tabCount: 0, recentDialogs: [] }
+  };
+  if (!session) return empty;
+  const clip = (raw, max = 120) => {
+    const clean = sanitizeDiagnosticText(String(raw || '').replace(/\s+/g, ' ').trim());
+    return clean.length > max ? `${clean.slice(0, max)}…` : clean;
+  };
+  const consoleScoped = scopedDiagnosticEntries(session, session.console);
+  const consoleErrors = consoleScoped.filter((e) => e.type === 'error').slice(-maxItems).map((e) => clip(e.text));
+  const pageErrors = consoleScoped.filter((e) => e.type === 'pageerror').slice(-maxItems).map((e) => clip(e.text));
+  const failedRequests = scopedDiagnosticEntries(session, session.network)
+    .filter((e) => e.failure || (e.status && e.status >= 400))
+    .slice(-maxItems)
+    .map((e) => clip(describeRequest(e), 140));
+  const recentDialogs = scopedDiagnosticEntries(session, session.dialogs)
+    .slice(-3)
+    .map((d) => clip(`[${d.type}] ${d.handled}: ${d.message}`, 100));
+  const activeTabId = String(activePageTabId(session) || '');
+  let tabCount = 0;
+  if (session.tabs && typeof session.tabs.values === 'function') {
+    for (const p of session.tabs.values()) {
+      if (p && !p.isClosed?.()) tabCount += 1;
+    }
+  } else if (session.page && !session.page.isClosed?.()) {
+    tabCount = 1;
+  }
+  const lines = [];
+  if (tabCount > 1) {
+    lines.push(`标签: 活跃 ${activeTabId || '?'} / 共 ${tabCount} 个`);
+  }
+  if (consoleErrors.length) {
+    lines.push(`控制台错误(${consoleErrors.length}): ${consoleErrors.map((s) => JSON.stringify(s)).join(' | ')}`);
+  }
+  if (pageErrors.length) {
+    lines.push(`页面异常(${pageErrors.length}): ${pageErrors.map((s) => JSON.stringify(s)).join(' | ')}`);
+  }
+  if (failedRequests.length) {
+    lines.push(`失败请求(${failedRequests.length}): ${failedRequests.join(' | ')}`);
+  }
+  if (recentDialogs.length) {
+    lines.push(`最近弹窗: ${recentDialogs.join(' | ')}`);
+  }
+  return {
+    text: lines.length ? `\n[诊断摘要]\n${lines.map((l) => `- ${l}`).join('\n')}` : '',
+    summary: { consoleErrors, pageErrors, failedRequests, activeTabId, tabCount, recentDialogs }
+  };
 }

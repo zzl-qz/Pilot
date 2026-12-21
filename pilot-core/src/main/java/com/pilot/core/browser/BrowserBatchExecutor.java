@@ -26,11 +26,13 @@ final class BrowserBatchExecutor {
     private static final Logger LOGGER = LoggerFactory.getLogger(BrowserBatchExecutor.class);
     private static final int MAX_DIAGNOSTIC_SECTION_CHARS = 2400;
     private static final int MAX_OBSERVATION_TEXT_CHARS = 3200;
-    private static final Set<String> INTERACTIVE_OPS = Set.of("click", "dblclick", "right_click", "hover", "fill",
-        "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "emulate");
+    private static final Set<String> INTERACTIVE_OPS =
+        Set.of("click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select",
+            "check", "uncheck", "scroll", "drag", "dialog", "emulate", "upload", "switch_tab");
     private static final Set<String> PAUSE_BLOCKED_OPS =
         Set.of("navigate", "reload", "back", "forward", "resize", "click", "dblclick", "right_click", "hover", "fill",
-            "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "emulate");
+            "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "emulate",
+            "upload", "switch_tab");
     private static final Set<String> DIAGNOSTIC_OPS = Set.of("console", "network", "text", "snapshot", "observe");
     private static final List<String> SENSITIVE_FIELD_KEYWORDS =
         List.of("password", "passwd", "pwd", "passcode", "secret", "token", "otp", "cvv", "pin", "密码", "口令", "验证码");
@@ -79,6 +81,7 @@ final class BrowserBatchExecutor {
         state.lastUrl = firstNonBlank(ctx.backend().currentUrl(ctx.sessionId()), expectedUrl);
         collectSensitiveValues(steps, state.secrets);
 
+        ctx.backend().setAgentControl(ctx.sessionId(), true, "批量执行 " + steps.size() + " 步");
         for (int i = 0; i < steps.size(); i++) {
             Map<String, Object> step = steps.get(i);
             int stepNo = i + 1;
@@ -88,9 +91,10 @@ final class BrowserBatchExecutor {
             if (guardBlocked != null) {
                 return guardBlocked;
             }
-            ctx.backend().setAgentControl(ctx.sessionId(), true, "批量 " + stepNo + "/" + steps.size() + "：" + op);
+            boolean fastStep = i + 1 < steps.size() && INTERACTIVE_OPS.contains(op);
             try {
-                BrowserBackend.Reply reply = runSingleStep(ctx, step, op, approvedExternal, approvedHost, expectedUrl);
+                BrowserBackend.Reply reply = runScopedStep(ctx, state, step, op,
+                    new StepScope(approvedExternal, approvedHost, expectedUrl, fastStep));
                 recordStepSuccess(state, stepNo, op, reply);
             } catch (BrowserBackend.BrowserException failure) {
                 state.failedSteps++;
@@ -145,12 +149,24 @@ final class BrowserBatchExecutor {
         return null;
     }
 
-    private static BrowserBackend.Reply runSingleStep(Context ctx, Map<String, Object> step, String op,
-        boolean approvedExternal, String approvedHost, String expectedUrl) {
+    private record StepScope(boolean approvedExternal, String approvedHost, String expectedUrl, boolean fastStep) {
+    }
+
+    private static BrowserBackend.Reply runScopedStep(Context ctx, RunState state, Map<String, Object> step, String op,
+        StepScope scope) {
         if ("assert_text".equals(op)) {
             return executeAssertText(ctx, step);
         }
+        if ("assert_url".equals(op)) {
+            return executeAssertUrl(ctx, state, step);
+        }
+        if ("assert_no_errors".equals(op)) {
+            return executeAssertNoErrors(ctx, state, step);
+        }
         Map<String, Object> stepCmd = new LinkedHashMap<>(step);
+        if (scope.fastStep()) {
+            stepCmd.put("_fastBatch", true);
+        }
         Path workspaceOutput = null;
         if ("screenshot".equals(op)) {
             stepCmd.remove("outputPath");
@@ -163,30 +179,108 @@ final class BrowserBatchExecutor {
         if ("observe".equals(op) || "screenshot".equals(op)) {
             stepCmd.put("path", ctx.nextScreenshot().get().toString());
         }
-        if (approvedExternal) {
+        if (scope.approvedExternal()) {
             stepCmd.put("approvedExternal", true);
-            if (!approvedHost.isEmpty()) {
-                stepCmd.put("approvedHost", approvedHost);
+            if (!scope.approvedHost().isEmpty()) {
+                stepCmd.put("approvedHost", scope.approvedHost());
             }
-            if (!expectedUrl.isEmpty()) {
-                stepCmd.put("expected_url", expectedUrl);
+            if (!scope.expectedUrl().isEmpty()) {
+                stepCmd.put("expected_url", scope.expectedUrl());
             }
         }
         Duration stepTimeout = BrowserTool.timeout(op, step);
         BrowserBackend.Reply reply = ctx.backend().execute(ctx.sessionId(), stepCmd, stepTimeout);
         if (workspaceOutput != null) {
-            String saveError = BrowserTool.validateAndSaveWorkspaceScreenshot(reply.screenshot(), workspaceOutput);
-            if (saveError != null) {
-                throw new BrowserBackend.BrowserException(saveError);
-            }
-            String displayPath = ctx.paths() != null ? ctx.paths().display(workspaceOutput)
-                : workspaceOutput.toAbsolutePath().normalize().toString();
-            Map<String, Object> enrichedMeta = new LinkedHashMap<>(reply.metadata());
-            enrichedMeta.put("outputPath", displayPath);
-            String baseText = reply.text() == null ? "已截图" : reply.text();
-            return new BrowserBackend.Reply(baseText + "\n工作区截图: " + displayPath, reply.screenshot(), enrichedMeta);
+            return finalizeWorkspaceScreenshot(ctx, reply, workspaceOutput);
         }
         return reply;
+    }
+
+    private static BrowserBackend.Reply finalizeWorkspaceScreenshot(Context ctx, BrowserBackend.Reply reply,
+        Path workspaceOutput) {
+        String saveError = BrowserTool.validateAndSaveWorkspaceScreenshot(reply.screenshot(), workspaceOutput);
+        if (saveError != null) {
+            throw new BrowserBackend.BrowserException(saveError);
+        }
+        String displayPath = ctx.paths() != null ? ctx.paths().display(workspaceOutput)
+            : workspaceOutput.toAbsolutePath().normalize().toString();
+        Map<String, Object> enrichedMeta = new LinkedHashMap<>(reply.metadata());
+        enrichedMeta.put("outputPath", displayPath);
+        String baseText = reply.text() == null ? "已截图" : reply.text();
+        return new BrowserBackend.Reply(baseText + "\n工作区截图: " + displayPath, reply.screenshot(), enrichedMeta);
+    }
+
+    private static BrowserBackend.Reply executeAssertUrl(Context ctx, RunState state, Map<String, Object> step) {
+        String expected = str(step.get("url"));
+        boolean exact = Boolean.TRUE.equals(step.get("exact"));
+        boolean absent = Boolean.TRUE.equals(step.get("absent"));
+        long waitMs = step.get("ms") instanceof Number n ? Math.clamp(n.longValue(), 0L, 15_000L) : 0L;
+        if (waitMs > 0L && !absent) {
+            try {
+                ctx.backend().execute(ctx.sessionId(), Map.of("op", "wait", "url", expected, "ms", waitMs),
+                    Duration.ofSeconds(20));
+            } catch (BrowserBackend.BrowserException waitError) {
+                LOGGER.debug("assert_url 前置等待未达成，转入当前 URL 断言校验: {}", waitError.getMessage());
+            }
+        }
+        String liveUrl = firstNonBlank(ctx.backend().currentUrl(ctx.sessionId()), state.lastUrl);
+        boolean matched = exact ? liveUrl.equals(expected) : liveUrl.contains(expected);
+        if (!absent && !matched) {
+            throw new BrowserBackend.BrowserException(
+                "assert_url 失败：当前 URL \"" + liveUrl + "\" 未匹配预期 \"" + expected + "\"");
+        }
+        if (absent && matched) {
+            throw new BrowserBackend.BrowserException(
+                "assert_url 失败：当前 URL \"" + liveUrl + "\" 仍包含不应出现的 \"" + expected + "\"");
+        }
+        String verdict = absent ? "assert_url 通过：当前 URL 不含 \"" + expected + "\""
+            : "assert_url 通过：当前 URL 匹配 \"" + expected + "\"";
+        return new BrowserBackend.Reply(verdict, null, Map.of("url", liveUrl));
+    }
+
+    private static BrowserBackend.Reply executeAssertNoErrors(Context ctx, RunState state, Map<String, Object> step) {
+        Map<String, Object> diagMeta = state.lastMetadata;
+        if (!diagMeta.containsKey("consoleErrors") && !diagMeta.containsKey("failedRequests")) {
+            BrowserBackend.Reply probe = ctx.backend().execute(ctx.sessionId(), Map.of("op", "console"),
+                BrowserTool.timeout("console", Map.of()));
+            diagMeta = probe.metadata();
+        }
+        BrowserTool.BrowserRuntimeHealth health =
+            BrowserTool.BrowserRuntimeHealth.fromMetadata("assert_no_errors", state.lastUrl, diagMeta, "ok", "", false);
+        List<String> problems = new ArrayList<>();
+        if (!Boolean.TRUE.equals(step.get("allowConsoleErrors")) && health.consoleErrors() > 0) {
+            problems.add("consoleErrors=" + health.consoleErrors());
+        }
+        if (!Boolean.TRUE.equals(step.get("allowPageErrors")) && health.pageErrors() > 0) {
+            problems.add("pageErrors=" + health.pageErrors());
+        }
+        if (!Boolean.TRUE.equals(step.get("allowFailedRequests")) && health.failedRequests() > 0) {
+            problems.add("failedRequests=" + health.failedRequests());
+        }
+        if (!problems.isEmpty()) {
+            String tail = formatDiagnosticsTail(diagMeta);
+            throw new BrowserBackend.BrowserException("assert_no_errors 失败：" + String.join(", ", problems) + tail);
+        }
+        return new BrowserBackend.Reply("assert_no_errors 通过：无控制台错误、页面异常与失败请求", null, diagMeta);
+    }
+
+    private static String formatDiagnosticsTail(Map<String, Object> meta) {
+        if (meta == null || !(meta.get("diagnostics") instanceof Map<?, ?> diag)) {
+            return "";
+        }
+        List<String> parts = new ArrayList<>();
+        appendDiagList(parts, "控制台错误", diag.get("consoleErrors"));
+        appendDiagList(parts, "页面异常", diag.get("pageErrors"));
+        appendDiagList(parts, "失败请求", diag.get("failedRequests"));
+        appendDiagList(parts, "最近弹窗", diag.get("recentDialogs"));
+        return parts.isEmpty() ? "" : "\n[诊断摘要]\n- " + String.join("\n- ", parts);
+    }
+
+    private static void appendDiagList(List<String> out, String label, Object raw) {
+        if (raw instanceof List<?> list && !list.isEmpty()) {
+            out.add(label + "(" + list.size() + "): "
+                + list.stream().limit(5).map(String::valueOf).collect(java.util.stream.Collectors.joining(" | ")));
+        }
     }
 
     private static BrowserBackend.Reply executeAssertText(Context ctx, Map<String, Object> step) {
@@ -357,6 +451,11 @@ final class BrowserBatchExecutor {
         }
         if (!freshObservation.isBlank()) {
             out.append("\n\n[最新视口观测]\n").append(freshObservation);
+        } else {
+            String diagTail = formatDiagnosticsTail(state.lastMetadata);
+            if (!diagTail.isEmpty()) {
+                out.append(diagTail);
+            }
         }
         return out.toString();
     }

@@ -55,7 +55,7 @@ public final class BrowserCommand {
         Set.of("txt", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "svg", "md", "log", "xml", "yaml", "yml");
 
     private static final int MAX_BATCH_STEPS = 50;
-    static final int MAX_TURBO_BATCH_STEPS = 12;
+    static final int MAX_TURBO_BATCH_STEPS = 20;
     private static final int MAX_FILL_FORM_FIELDS = 40;
     private static final int MAX_SCRIPT_CHARS = 32_000;
     private static final int MAX_OWNERSHIP_ID_CHARS = 128;
@@ -69,7 +69,8 @@ public final class BrowserCommand {
     private static final Set<String> SIDECAR_BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill",
         "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
     private static final Set<String> TURBO_BATCH_EXTRA_ACTIONS =
-        Set.of("navigate", "reload", "back", "forward", "fill_form", "assert_text", "console", "network", "observe",
+        Set.of("navigate", "reload", "back", "forward", "fill_form", "assert_text", "assert_value", "assert_url",
+            "assert_selector", "assert_no_errors", "upload", "switch_tab", "console", "network", "observe",
             "screenshot", "snapshot", "text", "resize", "emulate");
     private static final Set<String> EXTERNAL_NO_EXPECTED_URL =
         Set.of("navigate", "new_tab", "open", "observe", "snapshot", "screenshot", "inspect", "console", "network",
@@ -803,6 +804,21 @@ public final class BrowserCommand {
         return List.copyOf(urls);
     }
 
+    /** 提取 batch 中所有 upload 子步骤参数，供审批与敏感文件校验使用。 */
+    static List<Map<String, Object>> batchUploadSteps(Map<String, Object> args) {
+        if (args == null || !(args.get("steps") instanceof List<?> list)) {
+            return List.of();
+        }
+        List<Map<String, Object>> uploads = new ArrayList<>();
+        for (Object item : list) {
+            Map<String, Object> step = toStringKeyMap(item);
+            if (step != null && "upload".equals(batchSubAction(step))) {
+                uploads.add(step);
+            }
+        }
+        return List.copyOf(uploads);
+    }
+
     private static Map<String, Object> toStringKeyMap(Object raw) {
         if (!(raw instanceof Map<?, ?> rawMap)) {
             return null;
@@ -832,6 +848,18 @@ public final class BrowserCommand {
         if ("assert_text".equals(lower)) {
             return assertText(stepArgs, subCmd);
         }
+        if ("assert_value".equals(lower)) {
+            return assertValue(stepArgs, subCmd);
+        }
+        if ("assert_url".equals(lower)) {
+            return assertUrl(stepArgs, subCmd);
+        }
+        if ("assert_selector".equals(lower)) {
+            return assertSelector(stepArgs, subCmd);
+        }
+        if ("assert_no_errors".equals(lower)) {
+            return assertNoErrors(stepArgs, subCmd);
+        }
         String problem = dispatch(lower, stepArgs, subCmd, paths);
         if (problem == null && "screenshot".equals(lower)) {
             copy(stepArgs, subCmd, "outputPath");
@@ -851,10 +879,87 @@ public final class BrowserCommand {
         copy(args, command, "frame");
         copyFlag(args, command, "absent");
         copyFlag(args, command, "caseSensitive");
+        copyWaitMs(args, command);
+        return null;
+    }
+
+    private static String assertValue(Map<String, Object> args, Map<String, Object> command) {
+        String targetProblem = target(args, command);
+        if (targetProblem != null) {
+            return "assert_value " + targetProblem;
+        }
+        Object rawValue = args.containsKey("value") ? args.get("value") : args.get("expected");
+        if (rawValue instanceof String s) {
+            command.put("value", s);
+        } else if (rawValue instanceof Boolean b) {
+            command.put("value", String.valueOf(b));
+        } else if (rawValue instanceof Number n && Double.isFinite(n.doubleValue())) {
+            command.put("value", String.valueOf(n));
+        } else {
+            return "assert_value 需要 value（文本、布尔或数字）";
+        }
+        copyFlag(args, command, "contains");
+        copyFlag(args, command, "absent");
+        copyWaitMs(args, command);
+        return null;
+    }
+
+    private static String assertUrl(Map<String, Object> args, Map<String, Object> command) {
+        String url = ToolSupport.stringArg(args, "url");
+        if (url == null) {
+            return "assert_url 需要非空 url";
+        }
+        command.put("url", url);
+        copyFlag(args, command, "exact");
+        copyFlag(args, command, "absent");
+        copyWaitMs(args, command);
+        return null;
+    }
+
+    private static String assertSelector(Map<String, Object> args, Map<String, Object> command) {
+        String selector = ToolSupport.stringArg(args, "selector");
+        if (selector == null) {
+            return "assert_selector 需要非空 selector";
+        }
+        command.put("selector", selector);
+        copy(args, command, "frame");
+        String state = ToolSupport.stringArg(args, "state");
+        if (state != null) {
+            String normalized = state.toLowerCase(Locale.ROOT);
+            if (!Set.of("visible", "hidden", "attached", "detached").contains(normalized)) {
+                return "assert_selector 的 state 必须是 visible、hidden、attached 或 detached";
+            }
+            command.put("state", normalized);
+        }
+        if (args.get("count") != null) {
+            Integer count = intInRange(args.get("count"), 0, 10_000);
+            if (count == null) {
+                return "assert_selector 的 count 必须是 0–10000 的整数";
+            }
+            command.put("count", count);
+        }
+        if (args.get("minCount") != null) {
+            Integer minCount = intInRange(args.get("minCount"), 0, 10_000);
+            if (minCount == null) {
+                return "assert_selector 的 minCount 必须是 0–10000 的整数";
+            }
+            command.put("minCount", minCount);
+        }
+        copyWaitMs(args, command);
+        return null;
+    }
+
+    private static String assertNoErrors(Map<String, Object> args, Map<String, Object> command) {
+        copyFlag(args, command, "allowConsoleErrors");
+        copyFlag(args, command, "allowPageErrors");
+        copyFlag(args, command, "allowFailedRequests");
+        return null;
+    }
+
+    private static void copyWaitMs(Map<String, Object> args, Map<String, Object> command) {
         if (args.get("ms") instanceof Number ms) {
             command.put("ms", Math.max(0, Math.min(15_000, ms.longValue())));
         }
-        return null;
     }
 
     static boolean sameBatchExternalHost(String candidateHost, String approvedHost) {

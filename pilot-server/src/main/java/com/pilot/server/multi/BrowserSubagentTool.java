@@ -68,12 +68,18 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         @Param(desc = "起始页面属于外网公开 HTTPS 时设为 true", required = false) Boolean external,
         @Param(desc = "外网浏览或交互的目的说明，便于用户审批与记录", required = false) String purpose,
         @Param(desc = "复用已有浏览器子代理（填入上次返回的 agent_id），继续其原页面与上下文", required = false) String resume_agent_id,
-        @Param(desc = "在界面浏览器泳道显示的简短名称，例如「移动端回归」", required = false) String label) {
+        @Param(desc = "在界面浏览器泳道显示的简短名称，例如「移动端回归」", required = false) String label,
+        @Param(desc = "是否显式开启过程录屏（无头且无 UI 观看时默认关闭以提速）", required = false) Boolean record) {
+        public Args(String task, String url, String background, Boolean external, String purpose,
+            String resumeAgentId, String label) {
+            this(task, url, background, external, purpose, resumeAgentId, label, null);
+        }
     }
 
     public static final int DEFAULT_MAX_STEPS = 20;
     public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 4;
     public static final int DEFAULT_MAX_CONCURRENT = 3;
+    static final int MAX_RETAINED_SCREENSHOTS = 2;
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final Pattern RAW_HTML_DOC =
         Pattern.compile("(?is)<!doctype\\s+html[^>]*>[\\s\\S]*|<html\\b[^>]*>[\\s\\S]*?</html>");
@@ -254,7 +260,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 forgetIfNotHandedOff(agentId, captured);
                 return finishCancelledSlotWait(agentId);
             }
-            recordingStarted = startProcessRecording(browserSessionId);
+            recordingStarted = shouldStartProcessRecording(invocation) && startProcessRecording(browserSessionId);
             ToolRegistry childTools = isolatedChildTools(browserSessionId, agentId, localRecorder);
             AgentLoop.Config childConfig = buildChildConfig();
             String requestedModel = childRoute.get();
@@ -388,25 +394,26 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
     private record Invocation(String task, String url, String background, boolean external, String purpose,
         BrowserSubagentSessionPool.SubagentContext resumed, String agentId, String browserSessionId, String label,
-        List<Message> priorHistory, String error) {
+        List<Message> priorHistory, Boolean record, String error) {
     }
 
     private Invocation invocation(Args args) {
         String task = args == null ? "" : args.task();
         if (task.isBlank()) {
-            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), "ERROR: task 不能为空");
+            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), null, "ERROR: task 不能为空");
         }
         String resumeId = args == null || args.resume_agent_id() == null ? "" : args.resume_agent_id();
         BrowserSubagentSessionPool.SubagentContext resumed = null;
         if (!resumeId.isBlank()) {
             resumed = sessionPool().find(resumeId);
             if (resumed == null) {
-                return new Invocation(task, "", "", false, "", null, "", "", "", List.of(),
+                return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), null,
                     "ERROR: 没有找到浏览器子代理 " + resumeId + " 的已有上下文，无法续跑");
             }
         } else if (runSpawns.incrementAndGet() > budget.maxSpawnsPerRun()) {
-            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), "ERROR: 本轮浏览器子代理创建次数已达上限 "
-                + budget.maxSpawnsPerRun() + " 次；请基于现有结果汇总交付，或传入 resume_agent_id 复用已有浏览器子代理。");
+            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), null,
+                "ERROR: 本轮浏览器子代理创建次数已达上限 " + budget.maxSpawnsPerRun()
+                    + " 次；请基于现有结果汇总交付，或传入 resume_agent_id 复用已有浏览器子代理。");
         }
         String agentId = resumed != null ? resumed.agentId() : "bagent_" + UUID.randomUUID().toString().substring(0, 8);
         String browserSessionId = resumed != null ? resumed.browserSessionId() : sessionId + "::browser::" + agentId;
@@ -420,7 +427,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String effectivePurpose = !requestedPurpose.isBlank() ? requestedPurpose : (isExternal ? task.strip() : "");
         return new Invocation(task, requestedUrl, args == null || args.background() == null ? "" : args.background(),
             isExternal, effectivePurpose, resumed, agentId, browserSessionId, label,
-            resumed == null ? List.of() : resumed.messages(), null);
+            resumed == null ? List.of() : resumed.messages(), args == null ? null : args.record(), null);
     }
 
     private void registerChildSession(String browserSessionId, String agentId, String label) {
@@ -446,8 +453,9 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
     private ModelClient boundedClient(ModelClient delegate) {
         int maxRequests = budget.maxSteps() + 1;
-        return SubagentSupport.boundedClient(delegate, maxRequests, "浏览器子代理已达到模型请求上限 " + maxRequests + "，返回已核实证据。",
-            null, 0, "", usageSink);
+        ModelClient bounded = SubagentSupport.boundedClient(delegate, maxRequests,
+            "浏览器子代理已达到模型请求上限 " + maxRequests + "，返回已核实证据。", null, 0, "", usageSink);
+        return BrowserSubagentHostFacts.withScreenshotWindow(bounded, MAX_RETAINED_SCREENSHOTS);
     }
 
     private void forgetIfNotHandedOff(String agentId, List<BrowserEvidenceRecord> captured) {
@@ -509,6 +517,32 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String cleaned = RAW_HTML_DOC.matcher(raw).replaceAll("[已省略原始 HTML 文档]");
         cleaned = RAW_DATA_IMAGE.matcher(cleaned).replaceAll("[已省略原始图片数据]");
         return cleaned.strip();
+    }
+
+    private boolean shouldStartProcessRecording(Invocation invocation) {
+        if (!backend.supportsProcessRecording() || Boolean.FALSE.equals(invocation.record())) {
+            return false;
+        }
+        if (Boolean.TRUE.equals(invocation.record())
+            || mentionsRecording(invocation.task(), invocation.label(), invocation.background())) {
+            return true;
+        }
+        BrowserRuntime runtime = BrowserRuntime.unwrap(backend);
+        return runtime != null && !runtime.headless();
+    }
+
+    private static boolean mentionsRecording(String... texts) {
+        for (String raw : texts) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String lower = raw.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("录屏") || lower.contains("录像") || lower.contains("录制") || lower.contains("record")
+                || lower.contains("replay") || lower.contains("video")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean startProcessRecording(String browserSessionId) {

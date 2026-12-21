@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { handlers } from '../../main/resources/browser/browser-sidecar.mjs';
 import { PAGE_TEXT_FN } from '../../main/resources/browser/control-overlay.mjs';
+import { buildDiagnosticTail } from '../../main/resources/browser/settle-engine.mjs';
 import { collectVisibleTextDeep, queryAllDeep } from '../../main/resources/browser/trimodal-anchor.mjs';
 
 function makeMockPage({
@@ -222,4 +223,75 @@ test('collectVisibleTextDeep 与 queryAllDeep 穿透 open Shadow DOM、采集可
   } finally {
     globalThis.document = prevDoc;
   }
+});
+
+test('buildDiagnosticTail 聚合前 5 条 consoleErrors/pageErrors/failedRequests、活跃 tab 与最近弹窗', () => {
+  const pageA = { isClosed: () => false };
+  const pageB = { isClosed: () => false };
+  const session = {
+    page: pageA,
+    activeTabId: 'tab-1',
+    tabs: new Map([['tab-1', pageA], ['tab-2', pageB]]),
+    console: [
+      ...Array.from({ length: 7 }, (_, i) => ({ type: 'error', text: `err-${i}`, page: pageA, ts: 100 + i })),
+      { type: 'pageerror', text: 'TypeError: boom', page: pageA, ts: 120 },
+      { type: 'error', text: 'other-tab-err', page: pageB, ts: 130 }
+    ],
+    network: [
+      { method: 'POST', url: 'http://127.0.0.1:5173/api/save', status: 500, page: pageA, ts: 125 },
+      { method: 'GET', url: 'http://127.0.0.1:5173/api/ok', status: 200, page: pageA, ts: 126 }
+    ],
+    dialogs: [
+      { type: 'confirm', handled: 'dismissed', message: '确认删除？', page: pageA, ts: 128 },
+      { type: 'alert', handled: 'accepted', message: '其他标签弹窗', page: pageB, ts: 129 }
+    ]
+  };
+
+  const tail = buildDiagnosticTail(session);
+  assert.equal(tail.summary.consoleErrors.length, 5);
+  assert.equal(tail.summary.consoleErrors[0], 'err-2');
+  assert.deepEqual(tail.summary.pageErrors, ['TypeError: boom']);
+  assert.equal(tail.summary.failedRequests.length, 1);
+  assert.equal(tail.summary.tabCount, 2);
+  assert.equal(tail.summary.recentDialogs.length, 1);
+  assert.match(tail.text, /\[诊断摘要\]/);
+  assert.match(tail.text, /控制台错误\(5\)/);
+  assert.match(tail.text, /页面异常\(1\)/);
+  assert.match(tail.text, /失败请求\(1\)/);
+  assert.match(tail.text, /最近弹窗/);
+  assert.doesNotMatch(tail.text, /other-tab-err|其他标签弹窗/);
+});
+
+test('assert_value 与 assert_selector 校验输入值、select 标签与元素计数并拦截敏感字段', async () => {
+  const page = {
+    url: () => 'http://127.0.0.1:5173/form',
+    isClosed: () => false,
+    once: () => {},
+    off: () => {},
+    locator: (sel) => {
+      const node = {
+        count: async () => (sel === '.row' ? 3 : 1),
+        evaluate: async () => {
+          if (sel === '#pwd') return { sensitive: true, value: '', labels: [] };
+          if (sel === '#region') return { sensitive: false, value: 'cn-east', labels: ['华东区'] };
+          return { sensitive: false, value: '草稿标题', labels: [] };
+        },
+        waitFor: async () => {}
+      };
+      return { ...node, first: () => node, filter: () => ({ first: () => node }) };
+    }
+  };
+  const session = { page, console: [], network: [] };
+
+  const okText = await handlers.assert_value({ selector: '#title', value: '草稿标题' }, session);
+  assert.match(okText.text, /assert_value 通过/);
+
+  const okSelectLabel = await handlers.assert_value({ selector: '#region', value: '华东区' }, session);
+  assert.match(okSelectLabel.text, /assert_value 通过/);
+
+  await assert.rejects(() => handlers.assert_value({ selector: '#pwd', value: 'secret' }, session), /敏感字段/);
+
+  const okCount = await handlers.assert_selector({ selector: '.row', count: 3 }, session);
+  assert.match(okCount.text, /匹配 3 个/);
+  await assert.rejects(() => handlers.assert_selector({ selector: '.row', count: 5 }, session), /匹配 3 个，预期等于 5/);
 });

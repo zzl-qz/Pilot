@@ -335,7 +335,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("accept", ToolSchemas.bool("dialog 预设下一次 confirm/prompt/alert 确认(true)或取消(false)"));
         properties.put("promptText", ToolSchemas.string("dialog 为 prompt 且 accept=true 时填入的文本"));
         properties.put("steps", Map.of("type", "array", "items", Map.of("type", "object"), "description",
-            "batch 批量子动作数组（含 navigate/fill_form/assert_text/console/network/observe/screenshot/snapshot 的验证链最多 12 步，纯微交互最多 50 步；每项含 action 与对应参数）"));
+            "batch 批量子动作数组（含 navigate/fill_form/assert_text/assert_value/assert_url/assert_selector/assert_no_errors/upload/switch_tab/console/network/observe/screenshot(支持outputPath)/snapshot 的验证链最多 20 步，纯微交互最多 50 步；每项含 action 与对应参数）"));
         properties.put("fields", Map.of("type", "array", "items", Map.of("type", "object"), "description",
             "fill_form 的表单字段数组（1–40 项），每项支持 ref / selector / targetText / role / label 与 value（文本或布尔）"));
         properties.put("submitRef", ToolSchemas.string("fill_form 填完后点击的提交按钮 ref"));
@@ -567,6 +567,12 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
             if (BrowserCommand.isAuthUrl(stepUrl) || BrowserCommand.isPaymentUrl(stepUrl)
                 || isNonAllowlistedExternalTarget(stepUrl)) {
+                return true;
+            }
+        }
+        String targetUrl = effectiveTargetUrl(args);
+        for (Map<String, Object> uploadStep : BrowserCommand.batchUploadSteps(args)) {
+            if (!autonomousLocalActionExempt("upload", uploadStep, targetUrl)) {
                 return true;
             }
         }

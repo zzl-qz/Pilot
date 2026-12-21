@@ -455,8 +455,8 @@ export function createSessionPageTools(ctx) {
     return countBusinessInflight(session?.inflightRequests, Date.now(), maxAgeMs);
   }
 
-  async function settle(page, current = null) {
-    await predictiveSettle(page, current);
+  async function settle(page, current = null, options = {}) {
+    await predictiveSettle(page, current, options);
   }
 
   async function describePage(current) {

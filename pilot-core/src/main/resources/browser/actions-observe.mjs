@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
 import { PAGE_TEXT_FN, TARGET_PROBE_FN } from './control-overlay.mjs';
 import { auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit } from './layout-audit.mjs';
+import { buildDiagnosticTail } from './settle-engine.mjs';
 import { AGENT_OVERLAY_STYLE, DEFAULT_VIEWPORT, MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_SCREENSHOT_BYTES, SENSITIVE_MASK_COLOR, activePageTabId, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
 
 export function createObserveHandlers(ctx) {
@@ -121,15 +122,18 @@ export function createObserveHandlers(ctx) {
     const somHint = drawMarks
       ? `\n[视觉标注] 截图已用彩色编号标出视口内 ${marks.length} 个可交互元素（e1..e${marks.length}），编号与下方 [ref=eN] 一一对应。`
       : '';
+    const scopedCurrent = { ...current, page };
+    const diagTail = sensitive ? { text: '', summary: null } : buildDiagnosticTail(scopedCurrent);
     return {
-      text: `${snapText}${somHint}${gate ? `\n门控提示：${gate.reason}` : ''}`,
+      text: `${snapText}${somHint}${gate ? `\n门控提示：${gate.reason}` : ''}${diagTail.text}`,
       screenshot: shotPath,
       tabId,
       url: page.url(),
       title: await pageTitle(page),
       sensitive,
       gate,
-      ...sessionDiagnostics({ ...current, page })
+      ...(diagTail.summary ? { diagnostics: diagTail.summary } : {}),
+      ...sessionDiagnostics(scopedCurrent)
     };
   },
 
