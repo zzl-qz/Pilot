@@ -1,6 +1,7 @@
 package com.pilot.server.multi;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -254,9 +255,10 @@ class CollaborationClosureIntegrationTest {
             // B 写无冲突文件 other.txt 畅通无阻
             guardB.checkWrite(otherFile);
 
-            // 4. 实时协作上下文应自动向 B 暴露 A 的占用信息
-            String peerBriefForB = preparation.currentTaskContext(sesB);
+            // 4. 实时协作上下文应通过瞬态 peerCoordinationBrief 向 B 暴露 A 的占用信息，同时保持静态 taskContext 前缀稳定
+            String peerBriefForB = preparation.peerCoordinationBrief(sesB);
             assertTrue(peerBriefForB.contains("并发会话协作态势") && peerBriefForB.contains("shared.txt"), peerBriefForB);
+            assertFalse(preparation.currentTaskContext(sesB).contains("并发会话协作态势"));
 
             // 5. coordinate_session：B -> A 发提醒成功并实时触发通知；A -> B 再回发构成互等环，必须立刻触发 DEADLOCK_PREVENTED
             List<String> deliveredNotices = new ArrayList<>();

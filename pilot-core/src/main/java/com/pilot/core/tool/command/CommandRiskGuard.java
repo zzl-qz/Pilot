@@ -61,7 +61,7 @@ final class CommandRiskGuard {
             + "~(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"'])|\\$\\{?home\\}?|\\$env:(?:home|userprofile)|%(?:userprofile|systemdrive)%|"
             + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"']))");
     private static final Pattern INLINE_SCRIPT_CMD_DEL_RD =
-        Pattern.compile("(?i)\\b(?:del|rd)\\s+(?:/[a-z]+\\s+)*(?:/[^\\s'\";&|]*|~|%(?:userprofile|systemdrive)%|"
+        Pattern.compile("(?i)\\b(?:del|rd)\\s+(?:/[a-z]++\\s++)*+(?:/[^\\s'\";&|]*|~|%(?:userprofile|systemdrive)%|"
             + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.[/\\\\][^\\s'\";&|]*)");
     private static final Pattern INLINE_URL = Pattern.compile("(?i)https?://[^\\s'\"`)\\]>,;]+");
     private static final Pattern INLINE_NON_HTTP_REMOTE_TOOL =

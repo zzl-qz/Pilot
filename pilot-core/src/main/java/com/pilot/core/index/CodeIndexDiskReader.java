@@ -10,9 +10,9 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 
-import com.pilot.core.tool.file.FastSyntaxDiagnostics;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;
+import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Copies;
 
 /**
@@ -35,7 +35,7 @@ final class CodeIndexDiskReader {
         if (existing != null && existing.contentSha256().equals(sha256)) {
             return null;
         }
-        String rawText = FastSyntaxDiagnostics.decodeText(rawBytes);
+        String rawText = Texts.decodeText(rawBytes);
         String ext = FileNames.extension(realFile);
         LanguageSymbolExtractor effectiveExtractor = extractor;
         if (extractor instanceof TreeSitterSymbolExtractor treeSitter) {

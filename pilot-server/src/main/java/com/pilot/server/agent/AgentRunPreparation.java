@@ -617,11 +617,11 @@ public final class AgentRunPreparation {
         }
         WorkflowGuard.Phase phase = guard.phase();
         if (phase == WorkflowGuard.Phase.CLASSIFYING && tools.find(ToolNames.CLASSIFY_REQUEST).isEmpty()) {
-            tools.register(new ClassifyRequestTool(guard));
+            tools.registerTail(new ClassifyRequestTool(guard));
         }
         if ((phase == WorkflowGuard.Phase.CLASSIFYING || phase == WorkflowGuard.Phase.PLAN_ONLY
             || phase == WorkflowGuard.Phase.PLANNING) && tools.find(ToolNames.REQUEST_PLAN_APPROVAL).isEmpty()) {
-            tools.register(new RequestPlanApprovalTool(guard, planSink, planSupplier));
+            tools.registerTail(new RequestPlanApprovalTool(guard, planSink, planSupplier));
         }
     }
 
@@ -1119,7 +1119,7 @@ public final class AgentRunPreparation {
      * 同工作区/项目存在其他并发会话、未合入 Worktree、活跃路径占用或发给本会话的协作请求时，
      * 注入精简实时协同态势；单会话独自工作时返回空串（零 Token 开销）。
      */
-    String peerCoordinationBrief(String sessionId) {
+    public String peerCoordinationBrief(String sessionId) {
         if (coordination == null || sessionId == null || sessionId.isBlank()) {
             return "";
         }
@@ -1128,58 +1128,75 @@ public final class AgentRunPreparation {
             Session self = sessions.find(sessionId).orElse(null);
             Path selfRoot = self == null ? null : toolFactory.resolve(self.workspace());
             List<CoordinationSessionView> activePeers = snap.sessions().stream()
-                .filter(peer -> !sessionId.equals(peer.sessionId()) && (peer.online()
-                    || "RUNNING".equalsIgnoreCase(peer.status()) || "WAITING_APPROVAL".equalsIgnoreCase(peer.status())))
-                .toList();
+                .filter(peer -> !sessionId.equals(peer.sessionId()) && isPeerActive(peer)).toList();
             List<CoordinationClaim> peerClaims =
                 snap.claims().stream().filter(claim -> !claim.ownedBy(sessionId)).toList();
             List<CoordinationRequest> incomingRequests = snap.requests().stream()
                 .filter(req -> req.status().open() && sessionId.equals(req.toSessionId())).toList();
-            List<WorkspaceOverviewService.WorktreeView> peerWorktrees = List.of();
-            if (workspaceOverview != null && selfRoot != null) {
-                try {
-                    peerWorktrees = workspaceOverview.overview(selfRoot.toString()).worktrees().stream()
-                        .filter(wt -> !sessionId.equals(wt.sessionId()) && !wt.changedFiles().isEmpty()).toList();
-                } catch (RuntimeException ignored) {
-                }
-            }
+            List<WorkspaceOverviewService.WorktreeView> peerWorktrees = peerWorktreesFor(sessionId, selfRoot);
             if (activePeers.isEmpty() && peerClaims.isEmpty() && incomingRequests.isEmpty()
                 && peerWorktrees.isEmpty()) {
                 return "";
             }
-            StringBuilder brief = new StringBuilder("[并发会话协作态势]\n");
-            if (selfRoot != null && runRegistry != null && runRegistry.hasConcurrentWriters(selfRoot)) {
-                brief.append("- 注意：当前目录正由多个会话协同编辑，系统已自动启用文件级原子认领；改文件前避免触碰他人负责范围，如需协调请调用 coordinate_session。\n");
-            }
-            if (!activePeers.isEmpty()) {
-                brief.append("- 其他活跃会话：");
-                brief.append(
-                    activePeers.stream().map(p -> "「" + p.title() + "」(" + p.sessionId() + ", " + p.status() + ")")
-                        .collect(Collectors.joining("；")))
-                    .append('\n');
-            }
-            if (!peerClaims.isEmpty()) {
-                brief.append("- 其他会话已占用的路径（禁止直接覆盖，需改请先 coordinate_session 协商）：");
-                brief.append(peerClaims.stream()
-                    .map(c -> relativeDisplay(selfRoot, c.path()) + " ← " + sessionTitleOf(c.sessionId()))
-                    .collect(Collectors.joining("；"))).append('\n');
-            }
-            if (!peerWorktrees.isEmpty()) {
-                brief.append("- 同仓库其他未合入 Worktree：");
-                brief.append(peerWorktrees.stream().map(wt -> wt.worktreeBranch() + "（" + wt.changedFiles() + "）")
-                    .collect(Collectors.joining("；"))).append('\n');
-            }
-            if (!incomingRequests.isEmpty()) {
-                brief.append("- 发给本会话的待处理协作请求（请尽快评估并用 coordinate_session respond 回应）：\n");
-                for (CoordinationRequest req : incomingRequests) {
-                    brief.append("  - [").append(req.id()).append("] 来自「").append(sessionTitleOf(req.fromSessionId()))
-                        .append("」：").append(req.reason()).append('\n');
-                }
-            }
-            return brief.toString().strip();
-        } catch (RuntimeException ignored) {
+            return formatPeerCoordinationBrief(selfRoot, activePeers, peerClaims, peerWorktrees, incomingRequests);
+        } catch (RuntimeException e) {
+            log.debug("生成并发会话协作态势跳过: {}", e.getMessage());
             return "";
         }
+    }
+
+    private static boolean isPeerActive(CoordinationSessionView peer) {
+        return peer.online() || "RUNNING".equalsIgnoreCase(peer.status())
+            || "WAITING_APPROVAL".equalsIgnoreCase(peer.status());
+    }
+
+    private List<WorkspaceOverviewService.WorktreeView> peerWorktreesFor(String sessionId, Path selfRoot) {
+        if (workspaceOverview == null || selfRoot == null) {
+            return List.of();
+        }
+        try {
+            return workspaceOverview.overview(selfRoot.toString()).worktrees().stream()
+                .filter(wt -> !sessionId.equals(wt.sessionId()) && !wt.changedFiles().isEmpty()).toList();
+        } catch (RuntimeException e) {
+            log.debug("读取其他 Worktree 变更列表跳过: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    private String formatPeerCoordinationBrief(Path selfRoot, List<CoordinationSessionView> activePeers,
+        List<CoordinationClaim> peerClaims, List<WorkspaceOverviewService.WorktreeView> peerWorktrees,
+        List<CoordinationRequest> incomingRequests) {
+        StringBuilder brief = new StringBuilder("[并发会话协作态势]\n");
+        if (selfRoot != null && runRegistry != null && runRegistry.hasConcurrentWriters(selfRoot)) {
+            brief.append("- 注意：当前目录正由多个会话协同编辑，系统已自动启用文件级原子认领；改文件前避免触碰他人负责范围，如需协调请调用 coordinate_session。\n");
+        }
+        if (!activePeers.isEmpty()) {
+            brief.append("- 其他活跃会话：")
+                .append(activePeers.stream().map(p -> "「" + p.title() + "」(" + p.sessionId() + ", " + p.status() + ")")
+                    .collect(Collectors.joining("；")))
+                .append('\n');
+        }
+        if (!peerClaims.isEmpty()) {
+            brief.append("- 其他会话已占用的路径（禁止直接覆盖，需改请先 coordinate_session 协商）：")
+                .append(peerClaims.stream()
+                    .map(c -> relativeDisplay(selfRoot, c.path()) + " ← " + sessionTitleOf(c.sessionId()))
+                    .collect(Collectors.joining("；")))
+                .append('\n');
+        }
+        if (!peerWorktrees.isEmpty()) {
+            brief
+                .append("- 同仓库其他未合入 Worktree：").append(peerWorktrees.stream()
+                    .map(wt -> wt.worktreeBranch() + "（" + wt.changedFiles() + "）").collect(Collectors.joining("；")))
+                .append('\n');
+        }
+        if (!incomingRequests.isEmpty()) {
+            brief.append("- 发给本会话的待处理协作请求（请尽快评估并用 coordinate_session respond 回应）：\n");
+            for (CoordinationRequest req : incomingRequests) {
+                brief.append("  - [").append(req.id()).append("] 来自「").append(sessionTitleOf(req.fromSessionId()))
+                    .append("」：").append(req.reason()).append('\n');
+            }
+        }
+        return brief.toString().strip();
     }
 
     /**

@@ -1695,7 +1695,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         Matcher matcher = EXIT_CODE.matcher(result);
         if (matcher.find()) {
             if ("0".equals(matcher.group(1))
-                && VerificationCheck.classifyCommand(command) == VerificationCheck.Kind.TEST) {
+                && VerificationCheck.classifyCommand(command, directory) == VerificationCheck.Kind.TEST) {
                 return VerifyCoordinator.testCheck(command, 0, result, null, directory, invocation);
             }
             return command + " → exit " + matcher.group(1);

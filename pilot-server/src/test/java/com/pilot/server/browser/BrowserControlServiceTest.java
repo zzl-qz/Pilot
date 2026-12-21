@@ -345,10 +345,10 @@ class BrowserControlServiceTest {
 
     @Test
     void takeoverFlagIsPreservedWhenTheLastSubscriberLeaves() {
+        when(runtime.interactionsPaused("s1")).thenReturn(true);
         SseEmitter emitter = mock(SseEmitter.class);
         service.subscribe("s1", emitter);
         service.setPaused("s1", true);
-        when(runtime.interactionsPaused("s1")).thenReturn(true);
 
         service.unsubscribe("s1", emitter);
 

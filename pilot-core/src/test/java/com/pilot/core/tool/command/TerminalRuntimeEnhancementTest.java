@@ -94,8 +94,13 @@ class TerminalRuntimeEnhancementTest {
         assertEquals(1, heredoc.segments().size());
         assertEquals("line1 $HOME $(whoami)\nline2\n", heredoc.segments().getFirst().stdinText());
 
-        // heredoc 不能与串联命令混用
-        assertNotNull(CommandChain.parse("cat <<'EOF' && echo after\nhello\nEOF").error());
+        // 多段字面量 heredoc 串联解析：前段接收字面量 stdin，后段正常串联执行
+        CommandChain.Parsed chainedHeredoc = CommandChain.parse("cat <<'EOF' && echo after\nhello\nEOF");
+        assertNull(chainedHeredoc.error(), String.valueOf(chainedHeredoc.error()));
+        assertEquals(2, chainedHeredoc.segments().size());
+        assertEquals(List.of("&&"), chainedHeredoc.operators());
+        assertEquals("hello\n", chainedHeredoc.segments().get(0).stdinText());
+        assertNull(chainedHeredoc.segments().get(1).stdinText());
 
         if (!WINDOWS) {
             RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));

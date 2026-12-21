@@ -45,7 +45,6 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
     private static final Logger LOGGER = LoggerFactory.getLogger(CodeSymbolTool.class);
     private static final Duration INDEX_COOLDOWN = Duration.ofSeconds(2);
     private static final int MAX_REFERENCE_LINES = 60;
-    private static final long MAX_REF_FILE_BYTES = 512L * 1024;
 
     public record Args(
         @Param(desc = "相对路径：单文件时输出结构大纲；目录或配合 query/mode=definition/mode=references/mode=map 时限定扫描范围",
@@ -179,9 +178,14 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             if (lspRefs != null) {
                 return lspRefs;
             }
-            String indexedRefs = searchIndexReferences(index, query, pathScope, glob);
-            if (indexedRefs != null) {
-                return indexedRefs;
+            if (glob.isEmpty()) {
+                Set<String> candidates = new LinkedHashSet<>(index.findFilesReferencing(query));
+                for (SymbolEntry def : index.findDefinitions(query)) {
+                    candidates.add(def.relativePath());
+                }
+                if (!candidates.isEmpty()) {
+                    return extractor.references(query, pathScope, glob, candidates);
+                }
             }
         }
         return extractor.references(query, pathScope, glob);
@@ -279,64 +283,6 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
         }
         return "引用与影响面（LSP 精确引用，query=\"" + query + "\"，涉及 " + refFiles.size() + " 个文件，" + lines.size() + " 处）：\n"
             + String.join("\n", lines);
-    }
-
-    private String searchIndexReferences(CodeIndex index, String query, String pathScope, String glob) {
-        List<String> candidateFiles = index.findFilesReferencing(query);
-        List<SymbolEntry> defs = index.findDefinitions(query);
-        if (candidateFiles.isEmpty() && defs.isEmpty()) {
-            return null;
-        }
-        PathMatcher matcher = compileGlob(glob);
-        List<String> defLines = new ArrayList<>();
-        for (SymbolEntry def : defs) {
-            if (matchesPathAndGlob(def.relativePath(), pathScope, matcher) && isAllowedRel(def.relativePath())) {
-                defLines.add(def.relativePath() + ":" + def.startLine() + " [" + def.kind() + "] " + def.name());
-            }
-        }
-        List<String> refLines = new ArrayList<>();
-        Set<String> refFiles = new LinkedHashSet<>();
-        for (String rel : candidateFiles) {
-            if (!matchesPathAndGlob(rel, pathScope, matcher) || !isAllowedRel(rel)) {
-                continue;
-            }
-            collectNonCommentRefLines(rel, query, refFiles, refLines);
-            if (refLines.size() >= MAX_REFERENCE_LINES) {
-                break;
-            }
-        }
-        if (defLines.isEmpty() && refLines.isEmpty()) {
-            return "未找到符号 \"" + query + "\" 的代码引用（已自动忽略注释与字符串字面量）。";
-        }
-        StringBuilder out = new StringBuilder("引用与影响面（query=\"").append(query).append("\"，定义 ").append(defLines.size())
-            .append(" 处，代码引用 ").append(refLines.size()).append(" 处，涉及 ").append(refFiles.size()).append(" 个文件）：");
-        for (String d : defLines) {
-            out.append("\n[def] ").append(d);
-        }
-        for (String r : refLines) {
-            out.append('\n').append(r);
-        }
-        return out.toString();
-    }
-
-    private void collectNonCommentRefLines(String rel, String query, Set<String> refFiles, List<String> refLines) {
-        try {
-            Path file = paths.resolve(rel);
-            if (!Files.isRegularFile(file) || Files.size(file) > MAX_REF_FILE_BYTES) {
-                return;
-            }
-            String content = FastSyntaxDiagnostics.decodeText(Files.readAllBytes(file));
-            List<String> rawLines = content.replace("\r\n", "\n").replace('\r', '\n').lines().toList();
-            List<String> masked = CodeIndex.stripCommentsAndStrings(rawLines, FileNames.extension(file));
-            for (int i = 0; i < masked.size() && refLines.size() < MAX_REFERENCE_LINES; i++) {
-                if (ImpactRadiusTool.containsIdentifier(masked.get(i), query)) {
-                    refFiles.add(rel);
-                    refLines.add(rel + ":" + (i + 1) + ": " + Texts.oneLine(rawLines.get(i).strip(), 120));
-                }
-            }
-        } catch (IOException | RuntimeException e) {
-            LOGGER.debug("读取引用文件 {} 失败: {}", rel, e.getMessage());
-        }
     }
 
     private int locateColumnZeroBased(Path file, int oneBasedLine, String symbol) {
@@ -457,14 +403,6 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             case 23 -> "struct";
             default -> "symbol";
         };
-    }
-
-    private boolean isAllowedRel(String relPath) {
-        try {
-            return paths.allows(paths.root().resolve(relPath).normalize());
-        } catch (RuntimeException e) {
-            return false;
-        }
     }
 
     private static boolean matchesPathAndGlob(String relPath, String pathScope, PathMatcher globMatcher) {

@@ -104,7 +104,9 @@ final class CommandToolSupport {
     }
 
     static String render(CommandTaskManager.Task task, boolean reportFailure) {
-        if (task == null) { return "ERROR: 当前会话没有该命令任务"; }
+        if (task == null) {
+            return "ERROR: 当前会话没有该命令任务";
+        }
         StringBuilder result = new StringBuilder();
         if (reportFailure && !running(task) && !CommandTaskStatus.COMPLETED.is(task.status())) {
             result.append("ERROR: 命令未成功完成（").append(task.status()).append("）\n");
@@ -113,15 +115,23 @@ final class CommandToolSupport {
             .append("命令: ").append(task.command()).append('\n').append("工作目录: ").append(task.workdir()).append('\n')
             .append("后台运行: ").append(task.background()).append('\n').append("超时秒数: ").append(task.timeoutSeconds())
             .append('\n');
-        if (task.pid() != null) { result.append("PID: ").append(task.pid()).append('\n'); }
-        if (!running(task) && task.exitCode() != null) { result.append("退出码: ").append(task.exitCode()).append('\n'); }
-        if (task.reason() != null && !task.reason().isBlank()) { result.append("原因: ").append(task.reason()).append('\n'); }
+        if (task.pid() != null) {
+            result.append("PID: ").append(task.pid()).append('\n');
+        }
+        if (!running(task) && task.exitCode() != null) {
+            result.append("退出码: ").append(task.exitCode()).append('\n');
+        }
+        if (task.reason() != null && !task.reason().isBlank()) {
+            result.append("原因: ").append(task.reason()).append('\n');
+        }
         return result.append("日志: command_logs(taskId=\"").append(task.taskId()).append("\", offset=0)").toString();
     }
 
     /** 前台成功结束（exit 0）命令的紧凑头部：保留验证解析所需的任务ID/状态/退出码，省去重复元数据样板。 */
     static String renderCompletedForeground(CommandTaskManager.Task task, boolean outputCompleteInline) {
-        if (task == null) { return "ERROR: 当前会话没有该命令任务"; }
+        if (task == null) {
+            return "ERROR: 当前会话没有该命令任务";
+        }
         String base = "任务ID: " + task.taskId() + "\n状态: " + task.status() + "\n退出码: " + task.exitCode();
         return outputCompleteInline ? base : base + "\n日志: command_logs(taskId=\"" + task.taskId() + "\", offset=0)";
     }
@@ -143,17 +153,17 @@ final class CommandToolSupport {
         if (task == null || running(task) || task.exitCode() == null || !task.status().equals(status.group(1))) {
             return null;
         }
-        String command =
-            VerificationCheck.scopedCommand(root, Path.of(task.workdir()), summarizeCommand(task.command()));
+        Path workdir = Path.of(task.workdir());
+        String command = VerificationCheck.scopedCommand(root, workdir, summarizeCommand(task.command()));
         if (ToolResults.isChangeTrackingIncomplete(result)) {
             return command + " → CHANGE_TRACKING_INCOMPLETE";
         }
         if (WireEnum.in(task.status(), CommandTaskStatus.COMPLETED, CommandTaskStatus.FAILED)) {
             if (task.exitCode() == 0
-                && VerificationCheck.classifyCommand(task.command()) == VerificationCheck.Kind.TEST) {
+                && VerificationCheck.classifyCommand(task.command(), workdir) == VerificationCheck.Kind.TEST) {
                 LogTail tail = readLogTail(manager, task, null, SANDBOX_LOG_TAIL_CHARS);
                 return VerifyCoordinator.testCheck(command, 0, tail == null ? result : tail.text(),
-                    manager.testReport(sessionId, task.taskId()), Path.of(task.workdir()), task.command());
+                    manager.testReport(sessionId, task.taskId()), workdir, task.command());
             }
             return command + " → exit " + task.exitCode();
         }
@@ -544,9 +554,8 @@ final class CommandToolSupport {
     }
 
     private static void collectTestReportDirs(Path moduleRoot, List<Path> found) {
-        for (Path candidate : List.of(moduleRoot.resolve("target").resolve("surefire-reports"),
-            moduleRoot.resolve("target").resolve("failsafe-reports"),
-            moduleRoot.resolve("build").resolve("test-results"))) {
+        for (String rel : List.of("target/surefire-reports", "target/failsafe-reports", "build/test-results")) {
+            Path candidate = moduleRoot.resolve(rel);
             if (Files.isDirectory(candidate)) {
                 found.add(candidate);
             }
@@ -554,20 +563,17 @@ final class CommandToolSupport {
     }
 
     private static boolean isIgnoredSubdir(Path name) {
-        if (name == null) {
-            return true;
-        }
-        String n = name.toString();
+        String n = name == null ? "." : name.toString();
         return n.startsWith(".") || "node_modules".equals(n) || "target".equals(n) || "build".equals(n);
     }
 
     private static List<Path> recentXmlReports(Path dir, long minMtime) {
         List<Path> files = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(dir, 2)) {
-            walk.filter(Files::isRegularFile).filter(p -> {
-                Path fn = p.getFileName();
-                return fn != null && fn.toString().startsWith("TEST-") && fn.toString().endsWith(".xml");
-            }).filter(p -> modifiedAtLeast(p, minMtime)).limit(MAX_REPORT_FILES).forEach(files::add);
+            walk.filter(Files::isRegularFile)
+                .filter(p -> p.getFileName() != null && p.getFileName().toString().startsWith("TEST-")
+                    && p.getFileName().toString().endsWith(".xml"))
+                .filter(p -> modifiedAtLeast(p, minMtime)).limit(MAX_REPORT_FILES).forEach(files::add);
         } catch (IOException | RuntimeException ignored) {
             return List.of();
         }
@@ -575,11 +581,8 @@ final class CommandToolSupport {
     }
 
     private static boolean modifiedAtLeast(Path file, long minMtime) {
-        if (minMtime <= 0L) {
-            return true;
-        }
         try {
-            return Files.getLastModifiedTime(file).toMillis() >= minMtime;
+            return minMtime <= 0L || Files.getLastModifiedTime(file).toMillis() >= minMtime;
         } catch (IOException ignored) {
             return false;
         }

@@ -439,9 +439,6 @@ public class AgentRunService implements RunStarter {
                 return size() > 256;
             }
         });
-    /** 按 runId 暂存外层 MeteredModelClient 内部包装的双模型阶段路由器，供 AgentLoop 与工作流阶段切换使用。 */
-    private final Map<String, com.pilot.core.model.PhaseRoutingModelClient> runPhaseRouters =
-        new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 续跑：不追加用户消息，用落盘的记忆与上次检查点的模式/技能/账本组/延迟工具接着跑。 */
     @Override
@@ -1605,21 +1602,13 @@ public class AgentRunService implements RunStarter {
                 enforceBudgetCap(runId, handle, runUsage, caps, todayPriorUsd);
             }
         };
-        AtomicReference<com.pilot.core.model.PhaseRoutingModelClient> phaseRouterRef = new AtomicReference<>();
         ModelClient measuredMain = preparation.meteredMainClient(prepared, modelClient, sessionId, runId, reports,
             new AgentRunPreparation.MainModelRouting(modelSettings, handle.modelProfileId,
-                phaseEvent -> publish(sessionId, runId, phaseEvent), phaseRouterRef::set));
-        if (phaseRouterRef.get() == null
-            && measuredMain instanceof com.pilot.core.model.PhaseRoutingModelClient directRouter) {
-            phaseRouterRef.set(directRouter);
-        }
-        if (phaseRouterRef.get() != null) {
-            runPhaseRouters.put(runId, phaseRouterRef.get());
-        }
+                phaseEvent -> publish(sessionId, runId, phaseEvent)));
         if (prepared.boostMode()
             && prepared.tools().find(com.pilot.core.message.ToolNames.RECORD_HYPOTHESIS).isEmpty()) {
             prepared.tools()
-                .register(new com.pilot.core.tool.agent.RecordHypothesisTool(
+                .registerTail(new com.pilot.core.tool.agent.RecordHypothesisTool(
                     entry -> sink.accept(new com.pilot.core.event.HypothesisUpdated(entry.hypothesisId(), entry.title(),
                         entry.status(), entry.falsificationCriteria(), entry.evidence(), entry.round(),
                         entry.evidenceCallId(), entry.evidenceVersion(), entry.reason())),
@@ -1747,13 +1736,15 @@ public class AgentRunService implements RunStarter {
         runContext.configurePreflight().accept(loop);
         activeLoopRef.set(loop);
 
-        com.pilot.core.model.PhaseRoutingModelClient phaseRouter = runPhaseRouters.get(runId);
+        com.pilot.core.model.PhaseRoutingModelClient phaseRouter =
+            com.pilot.core.model.PhaseRoutingModelClient.unwrap(measuredMain);
         if (phaseRouter != null) {
             loop.withPhaseRouter(phaseRouter);
         }
         if (goalPolicy != null) {
             loop.withExecutionPolicy(goalPolicy);
         }
+        loop.withParallelWorkerScope(() -> snapshots.attachToRun(runId));
         wireWorkflow(sessionId, runId, input, handle, execution, sessionApprovals, loop);
         if (!review.active()) {
             // 在 withToolJournal（注册 read_tool_output）与 wireWorkflow 之后刷新前缀工具快照，
@@ -1767,6 +1758,7 @@ public class AgentRunService implements RunStarter {
             loop.withOutcomeListener(artifactTracker::onToolOutcome);
         }
         snapshots.bind(runId, toolFactory.resolve(workspace), extraRoots);
+        AutoCloseable commandCompletionHook = attachCommandCompletionObserver(sessionId);
         try {
             // 工作区变了就在本步输入前补一份仓库快照（见 withRepositoryBrief），没变不重复注入；
             // 用户点名了技能时，指引作为独立 user 消息在用户输入之前注入（见 withSkillActivation）
@@ -1864,7 +1856,7 @@ public class AgentRunService implements RunStarter {
             fireNotificationHook(sessionId, runId, loop, failed);
             return TaskControlStatus.FAILED.name();
         } finally {
-            runPhaseRouters.remove(runId);
+            closeQuietly(commandCompletionHook);
             try {
                 if (!review.active()) {
                     List<String> enabledDeferred = tools.enabledDeferredTools();
@@ -1908,7 +1900,8 @@ public class AgentRunService implements RunStarter {
         handle.writesAllowed.set(guard::allowsWrites);
         preparation.registerWorkflowTools(prepared.tools(), guard, runContext.planSink(), () -> plans.load(sessionId));
         refreshPrefixTools(sessionId, prepared.tools().definitions());
-        com.pilot.core.model.PhaseRoutingModelClient phaseRouter = runPhaseRouters.get(runId);
+        com.pilot.core.model.PhaseRoutingModelClient phaseRouter =
+            com.pilot.core.model.PhaseRoutingModelClient.unwrap(execution.measuredMain());
         if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING && !guard.isDirectExecution()
             && phaseRouter != null) {
             phaseRouter.switchToExecution("已获批或续跑进入实施阶段，切换至执行模型");
@@ -2001,6 +1994,43 @@ public class AgentRunService implements RunStarter {
             });
         }
         return guard;
+    }
+
+    private AutoCloseable attachCommandCompletionObserver(String sessionId) {
+        if (commandTasks == null) {
+            return () -> {
+            };
+        }
+        return commandTasks.addCompletionListener(event -> {
+            if (event.task().background() && sessionId.equals(event.task().sessionId())) {
+                enqueueObservation(sessionId, formatBackgroundCommandCompletion(event));
+            }
+        });
+    }
+
+    private static String formatBackgroundCommandCompletion(CommandTaskManager.CompletionEvent event) {
+        CommandTaskManager.Task task = event.task();
+        StringBuilder notice =
+            new StringBuilder("[后台命令已完成] 任务ID: ").append(task.taskId()).append(" | 状态: ").append(task.status());
+        if (task.exitCode() != null) {
+            notice.append(" | 退出码: ").append(task.exitCode());
+        }
+        notice.append("\n命令: ").append(task.command());
+        if (!event.tailOutput().isBlank()) {
+            notice.append("\n尾部输出:\n").append(event.tailOutput().strip());
+        }
+        return notice.toString();
+    }
+
+    private static void closeQuietly(AutoCloseable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (Exception e) {
+            log.debug("注销运行期后台命令监听跳过: {}", e.getMessage());
+        }
     }
 
     private boolean enqueueObservation(String targetSessionId, String notice) {

@@ -13,6 +13,7 @@ import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.code.ImpactRadiusTool;
 import com.pilot.core.tool.code.InlineCodeDiagnostics;
 import com.pilot.core.tool.code.LocalCodeChecker;
+import com.pilot.core.tool.code.LspManager;
 import com.pilot.core.tool.code.ReadSymbolTool;
 import com.pilot.core.tool.command.CommandChangeTracker;
 import com.pilot.core.tool.command.RunCommandTool;
@@ -97,8 +98,14 @@ public final class CoreWorkspaceTools {
     /** 代码索引与影响半径工具（与指定增量索引共享缓存）。 */
     public static void registerCodeIndexTools(ToolRegistry registry, PathValidator paths, CodeIndex codeIndex,
         ReadTracker reads) {
+        registerCodeIndexTools(registry, paths, codeIndex, reads, null);
+    }
+
+    /** 代码索引与影响半径工具（复用增量索引与热 LSP 引用）。 */
+    public static void registerCodeIndexTools(ToolRegistry registry, PathValidator paths, CodeIndex codeIndex,
+        ReadTracker reads, LspManager lsp) {
         registry.register(new ReadSymbolTool(paths, codeIndex, reads));
-        registry.register(new ImpactRadiusTool(paths, codeIndex));
+        registry.register(new ImpactRadiusTool(paths, codeIndex, lsp));
     }
 
     /** {@code pilot exec} 使用的核心工具集：无 Web、MCP、浏览器与记忆等需要运行时配置的能力。 */

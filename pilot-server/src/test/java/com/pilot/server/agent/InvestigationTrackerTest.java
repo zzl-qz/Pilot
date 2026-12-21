@@ -328,4 +328,25 @@ class InvestigationTrackerTest {
                 ToolExecutor.OutcomeStatus.SUCCESS));
         assertEquals(0, tracker.phaseObservations(), "成功启动受管服务属于有效推进，应重置调查观察计数");
     }
+
+    @Test
+    void tracksExtendedPureObservationToolsAndDetectsRedundantLoops() {
+        InvestigationTracker tracker = new InvestigationTracker();
+        String[] tools =
+            {ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, "git_diff", "git_log", "git_status", "code_diagnostics"};
+        for (int i = 0; i < tools.length; i++) {
+            tracker.observe(new ToolCall("o" + i, tools[i], Map.of("path", "src/App.java")),
+                new ToolExecutor.Outcome(tools[i], "unique output " + i, null, null));
+        }
+        assertEquals(6, tracker.phaseObservations());
+        assertNull(tracker.nextNudge(false), "不同只读观测产生新结果时不应误报低增益");
+
+        for (int i = 0; i < 4; i++) {
+            tracker.observe(new ToolCall("dup-" + i, tools[i], Map.of("path", "src/App.java")),
+                new ToolExecutor.Outcome(tools[i], "unique output " + i, null, null));
+        }
+        InvestigationTracker.Nudge nudge = tracker.nextNudge(false);
+        assertNotNull(nudge, "重复执行相同只读观测工具连续 4 次零增益应触发收敛提醒");
+        assertTrue(nudge.lowGain());
+    }
 }

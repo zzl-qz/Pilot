@@ -71,6 +71,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final long DEFAULT_MAX_INPUT_TOKENS = 8_000_000L;
     private static final long DEFAULT_MAX_OUTPUT_TOKENS = 500_000L;
     private static final int REVIEWER_RESERVED_REQUESTS = 2;
+    private static final int MAX_REVIEW_TRANSIENT_RETRIES = 2;
+    private static final long DEFAULT_REVIEW_RETRY_BACKOFF_MS = 400L;
     private static final int MAX_CONSECUTIVE_RESEARCH_FAILURES = 3;
     private static final int MAX_REVIEW_HISTORY = 12;
     private static final int MAX_REVERT_CYCLES_BEFORE_STOP = 3;
@@ -1738,7 +1740,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private Map<String, Object> reviewDecision(String context) {
         String toolName = "submit_decision";
         RuntimeException lastFailure = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
+        int malformedAttempts = 0;
+        int transientRetries = 0;
+        while (malformedAttempts < 2) {
             try {
                 List<Message> messages = List.of(Message.system(prompts.render("goal/review", Map.of())),
                     Message.user(context, attachments));
@@ -1758,18 +1762,18 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                         return args;
                     }
                 }
+                malformedAttempts++;
             } catch (Stop stop) {
                 throw stop;
             } catch (RuntimeException failure) {
                 lastFailure = failure;
-                if (!ModelRetryPolicy.isTransient(failure) || attempt >= 1 || cancelled.getAsBoolean()) {
+                if (!ModelRetryPolicy.isTransient(failure) || transientRetries >= MAX_REVIEW_TRANSIENT_RETRIES
+                    || cancelled.getAsBoolean()) {
                     break;
                 }
-                try {
-                    Thread.sleep(ModelRetryPolicy.delayMs(1));
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    lastFailure = new RuntimeException("核验器重试等待被中断", interrupted);
+                transientRetries++;
+                if (!sleepReviewBackoff(transientRetries)) {
+                    lastFailure = new RuntimeException("核验器重试等待被中断", new InterruptedException());
                     break;
                 }
             }
@@ -1777,6 +1781,21 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         String reason = lastFailure == null ? "核验器重试后仍未返回有效结构" : Objects.toString(lastFailure.getMessage(), "未知错误");
         updatePhase(state(), ExecutionPhase.VERIFICATION_FAILED, reason);
         throw new Stop(RunFailureCode.VERIFICATION_FAILED, "收尾核验暂时不可用，现有结果保持为未核验状态：" + Texts.oneLine(reason, 180));
+    }
+
+    private static boolean sleepReviewBackoff(int retryAttempt) {
+        long base = Long.getLong("pilot.review.retry-backoff-ms", DEFAULT_REVIEW_RETRY_BACKOFF_MS);
+        long delayMs = Math.max(0L, base) * retryAttempt;
+        if (delayMs <= 0L) {
+            return true;
+        }
+        try {
+            Thread.sleep(delayMs);
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private static boolean validDecisionShape(Map<String, Object> args) {

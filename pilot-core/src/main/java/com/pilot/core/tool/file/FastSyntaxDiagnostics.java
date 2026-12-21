@@ -31,7 +31,6 @@ import org.yaml.snakeyaml.error.Mark;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
 import org.yaml.snakeyaml.error.YAMLException;
 
-import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 
@@ -213,8 +212,7 @@ public final class FastSyntaxDiagnostics {
     }
 
     private static List<SyntaxError> checkJava(Path file, String displayPath, String content) {
-        return LocalCodeChecker.checkJavaSyntaxContent(file, displayPath, content).stream()
-            .map(entry -> new SyntaxError(entry.path(), entry.line(), entry.column(), entry.message())).toList();
+        return JavaSyntaxChecker.check(file, displayPath, content);
     }
 
     private static List<SyntaxError> checkJson(String displayPath, String content, boolean lenient) {

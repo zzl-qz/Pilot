@@ -278,9 +278,8 @@ class CodeIndexAndGraphTest {
         // 4. code_symbol mode=references 跳过注释与字符串
         CodeSymbolTool symbolTool = new CodeSymbolTool(validator);
         String refs = symbolTool.execute(Map.of("mode", "references", "query", "settleAmount"));
-        assertTrue(refs.contains("PayCaller.java:6:"), refs);
-        assertFalse(refs.contains("PayCaller.java:3:") || refs.contains("PayCaller.java:4:"),
-            "code_symbol references 不得把注释/字符串当引用：\n" + refs);
+        assertTrue(refs.contains("PayCaller.java") && refs.contains("L6:"), refs);
+        assertFalse(refs.contains("L3:") || refs.contains("L4:"), "code_symbol references 不得把注释/字符串当引用：\n" + refs);
 
         // 删除引用文件后倒排索引同步清空
         Files.delete(workspace.resolve("src/main/java/demo/PayCaller.java"));

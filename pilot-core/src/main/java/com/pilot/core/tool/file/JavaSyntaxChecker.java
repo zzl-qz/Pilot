@@ -1,0 +1,276 @@
+package com.pilot.core.tool.file;
+
+import java.io.IOException;
+import java.io.Writer;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.sun.source.util.JavacTask;
+
+/**
+ * 进程内快速 Java 语法检查器（仅运行 {@link JavacTask#parse()}，自动对齐项目目标 {@code --release} 并过滤 JDK 25 JEP 512 级联伪错）。
+ *
+ * <p>位于 {@code com.pilot.core.tool.file} 包内，供 {@link FastSyntaxDiagnostics} 与上层 {@code LocalCodeChecker} 共同复用，
+ * 避免 {@code tool.file -> tool.code} 反向依赖环。
+ */
+public final class JavaSyntaxChecker {
+    private static final Logger LOGGER = LoggerFactory.getLogger(JavaSyntaxChecker.class);
+    private static final long MAX_BUILD_CONFIG_BYTES = 512L * 1024;
+    private static final int MIN_JAVA_RELEASE = 8;
+    private static final int JAVA_COMPACT_SOURCE_RELEASE = 25;
+    private static final int MAX_JAVA_ANCESTOR_DEPTH = 24;
+    private static final String COMPACT_SOURCE_PACKAGE_DIAG = "compact source file should not have package declaration";
+    private static final List<String> MAVEN_JAVA_VERSION_TAGS =
+        List.of("maven.compiler.release", "java.version", "maven.compiler.source", "release", "source");
+    private static final List<Pattern> GRADLE_JAVA_VERSION_PATTERNS =
+        List.of(Pattern.compile("JavaLanguageVersion\\s*\\.\\s*of\\s*\\(\\s*['\"]?([0-9]+(?:\\.[0-9]+)?)['\"]?\\s*\\)"),
+            Pattern.compile("\\bjvmToolchain\\s*\\(\\s*([0-9]+)\\s*\\)"),
+            Pattern.compile("\\boptions\\s*\\.\\s*release(?:\\s*\\.\\s*set\\s*\\(|\\s*=\\s*)([0-9]+)"), Pattern.compile(
+                "\\bsourceCompatibility\\s*=\\s*(?:JavaVersion\\.VERSION_)?['\"]?([0-9]+(?:[._][0-9]+)?)['\"]?"));
+
+    private JavaSyntaxChecker() {
+    }
+
+    /** 进程内解析 Java 内存文本，返回语法级错误（Fail-Open）。 */
+    public static List<FastSyntaxDiagnostics.SyntaxError> check(Path file, String displayPath, String content) {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null || file == null || content == null) {
+            return List.of();
+        }
+        try {
+            String text = content.startsWith("\uFEFF") ? content.substring(1) : content;
+            DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
+            JavaFileObject source = new InMemoryJavaSource(file, text);
+            int projectRelease = detectProjectJavaRelease(file);
+            try (StandardJavaFileManager fm =
+                compiler.getStandardFileManager(collector, Locale.ROOT, StandardCharsets.UTF_8)) {
+                JavaCompiler.CompilationTask task =
+                    createJavaSyntaxTask(compiler, fm, collector, source, projectRelease);
+                if (!(task instanceof JavacTask javacTask)) {
+                    return List.of();
+                }
+                javacTask.parse();
+            }
+            List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>();
+            for (Diagnostic<? extends JavaFileObject> diag : collector.getDiagnostics()) {
+                if (diag.getKind() != Diagnostic.Kind.ERROR) {
+                    continue;
+                }
+                int line = diag.getLineNumber() > 0 ? (int)diag.getLineNumber() : 1;
+                int col = diag.getColumnNumber() > 0 ? (int)diag.getColumnNumber() : 0;
+                String msg = diag.getMessage(Locale.ROOT);
+                String summary = msg == null || msg.isBlank() ? "Java syntax error" : msg.replace('\n', ' ').strip();
+                errors.add(new FastSyntaxDiagnostics.SyntaxError(displayPath, line, col, summary));
+            }
+            return filterJavaSyntaxDiagnostics(errors, projectRelease);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("JavaSyntaxChecker skipped {}: {}", displayPath, e.getMessage());
+            return List.of();
+        }
+    }
+
+    /** 沿源码目录向上探测最近的 Maven/Gradle 项目目标 Java 版本，供进程内 javac 传递 --release。 */
+    public static int detectProjectJavaRelease(Path javaFile) {
+        if (javaFile == null) {
+            return 0;
+        }
+        Path cursor = javaFile.toAbsolutePath().normalize().getParent();
+        for (int depth = 0; cursor != null && depth < MAX_JAVA_ANCESTOR_DEPTH; depth++) {
+            int release = detectJavaReleaseInDirectory(cursor);
+            if (release >= MIN_JAVA_RELEASE) {
+                return release;
+            }
+            cursor = cursor.getParent();
+        }
+        return 0;
+    }
+
+    private static List<FastSyntaxDiagnostics.SyntaxError>
+        filterJavaSyntaxDiagnostics(List<FastSyntaxDiagnostics.SyntaxError> errors, int projectRelease) {
+        if (errors.isEmpty()) {
+            return List.of();
+        }
+        if (projectRelease >= MIN_JAVA_RELEASE && projectRelease < JAVA_COMPACT_SOURCE_RELEASE && errors.size() > 1) {
+            List<FastSyntaxDiagnostics.SyntaxError> filtered = errors.stream()
+                .filter(e -> !e.message().toLowerCase(Locale.ROOT).contains(COMPACT_SOURCE_PACKAGE_DIAG)).toList();
+            if (!filtered.isEmpty()) {
+                return filtered;
+            }
+        }
+        return List.copyOf(errors);
+    }
+
+    private static JavaCompiler.CompilationTask createJavaSyntaxTask(JavaCompiler compiler, StandardJavaFileManager fm,
+        DiagnosticCollector<JavaFileObject> collector, JavaFileObject source, int projectRelease) {
+        int hostRelease = Runtime.version().feature();
+        if (projectRelease >= MIN_JAVA_RELEASE && projectRelease <= hostRelease) {
+            List<String> options = List.of("-proc:none", "--release", Integer.toString(projectRelease));
+            try {
+                return compiler.getTask(Writer.nullWriter(), fm, collector, options, null, List.of(source));
+            } catch (IllegalArgumentException unsupportedRelease) {
+                return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null,
+                    List.of(source));
+            }
+        }
+        return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
+    }
+
+    private static int detectJavaReleaseInDirectory(Path dir) {
+        int maven = readBuildFileRelease(dir.resolve("pom.xml"), true);
+        if (maven >= MIN_JAVA_RELEASE) {
+            return maven;
+        }
+        int gradleKts = readBuildFileRelease(dir.resolve("build.gradle.kts"), false);
+        if (gradleKts >= MIN_JAVA_RELEASE) {
+            return gradleKts;
+        }
+        return readBuildFileRelease(dir.resolve("build.gradle"), false);
+    }
+
+    private static int readBuildFileRelease(Path buildFile, boolean maven) {
+        try {
+            if (!Files.isRegularFile(buildFile) || Files.size(buildFile) > MAX_BUILD_CONFIG_BYTES) {
+                return 0;
+            }
+            String content = Files.readString(buildFile);
+            return maven ? extractMavenJavaRelease(content) : extractGradleJavaRelease(content);
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("读取构建文件 Java 版本跳过 {}: {}", buildFile, e.getMessage());
+            return 0;
+        }
+    }
+
+    private static int extractMavenJavaRelease(String xml) {
+        String stripped = stripXmlComments(xml);
+        for (String tag : MAVEN_JAVA_VERSION_TAGS) {
+            int version = findMavenTagVersion(stripped, tag);
+            if (version >= MIN_JAVA_RELEASE) {
+                return version;
+            }
+        }
+        return 0;
+    }
+
+    private static int findMavenTagVersion(String xml, String tag) {
+        String open = "<" + tag + ">";
+        String close = "</" + tag + ">";
+        int pos = 0;
+        while (pos < xml.length()) {
+            int start = xml.indexOf(open, pos);
+            if (start < 0) {
+                return 0;
+            }
+            int valueStart = start + open.length();
+            int end = xml.indexOf(close, valueStart);
+            if (end < 0) {
+                return 0;
+            }
+            int parsed = parseJavaReleaseVersion(xml.substring(valueStart, end));
+            if (parsed >= MIN_JAVA_RELEASE) {
+                return parsed;
+            }
+            pos = end + close.length();
+        }
+        return 0;
+    }
+
+    public static String stripXmlComments(String xml) {
+        int start = xml.indexOf("<!--");
+        if (start < 0) {
+            return xml;
+        }
+        StringBuilder out = new StringBuilder(xml.length());
+        int pos = 0;
+        while (start >= 0) {
+            out.append(xml, pos, start);
+            int end = xml.indexOf("-->", start + 4);
+            if (end < 0) {
+                return out.toString();
+            }
+            pos = end + 3;
+            start = xml.indexOf("<!--", pos);
+        }
+        out.append(xml, pos, xml.length());
+        return out.toString();
+    }
+
+    private static int extractGradleJavaRelease(String gradle) {
+        StringBuilder uncommented = new StringBuilder(gradle.length());
+        for (String line : gradle.lines().toList()) {
+            String trimmed = line.stripLeading();
+            if (!trimmed.startsWith("//")) {
+                uncommented.append(line).append('\n');
+            }
+        }
+        String text = uncommented.toString();
+        for (Pattern pattern : GRADLE_JAVA_VERSION_PATTERNS) {
+            Matcher matcher = pattern.matcher(text);
+            while (matcher.find()) {
+                int parsed = parseJavaReleaseVersion(matcher.group(1));
+                if (parsed >= MIN_JAVA_RELEASE) {
+                    return parsed;
+                }
+            }
+        }
+        return 0;
+    }
+
+    private static int parseJavaReleaseVersion(String raw) {
+        if (raw == null) {
+            return 0;
+        }
+        String cleaned = raw.strip();
+        if (cleaned.startsWith("1.") || cleaned.startsWith("1_")) {
+            cleaned = cleaned.substring(2);
+        }
+        if (cleaned.isEmpty() || cleaned.length() > 3) {
+            return 0;
+        }
+        for (int i = 0; i < cleaned.length(); i++) {
+            char c = cleaned.charAt(i);
+            if (c < '0' || c > '9') {
+                return 0;
+            }
+        }
+        int version = Integer.parseInt(cleaned);
+        return version >= MIN_JAVA_RELEASE && version <= Runtime.version().feature() ? version : 0;
+    }
+
+    private static final class InMemoryJavaSource extends SimpleJavaFileObject {
+        private final String code;
+
+        private InMemoryJavaSource(Path file, String code) {
+            super(toJavaUri(file), Kind.SOURCE);
+            this.code = code;
+        }
+
+        @Override
+        public CharSequence getCharContent(boolean ignoreEncodingErrors) {
+            return code;
+        }
+
+        private static URI toJavaUri(Path file) {
+            String name = file.getFileName() == null ? "Inline.java" : file.getFileName().toString();
+            String safeName = name.endsWith(".java") ? name : name + ".java";
+            return URI.create("string:///" + safeName.replaceAll("[^A-Za-z0-9._-]", "_"));
+        }
+    }
+}

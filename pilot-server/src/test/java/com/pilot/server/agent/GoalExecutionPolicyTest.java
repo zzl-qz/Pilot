@@ -1062,6 +1062,37 @@ class GoalExecutionPolicyTest {
     }
 
     @Test
+    void reviewerRetriesUpToTwoConsecutiveTransientErrorsWithShortBackoff() {
+        String previousBackoff = System.getProperty("pilot.review.retry-backoff-ms");
+        System.setProperty("pilot.review.retry-backoff-ms", "1");
+        try {
+            AtomicInteger calls = new AtomicInteger();
+            GoalExecutionPolicy policy = policy((messages, tools) -> {
+                int attempt = calls.getAndIncrement();
+                if (attempt == 0) {
+                    throw new ModelClientException("HTTP 502: bad gateway");
+                }
+                if (attempt == 1) {
+                    throw new ModelClientException("HTTP 429: rate limit exceeded");
+                }
+                return complete();
+            }, 20);
+            policy.beforeRequest(history);
+            policy.promotionTool().execute(Map.of("reason", "需要闭环", "completion_conditions", List.of("重连结果正确")));
+            observe(policy, "read_file", "A.java", "actual implementation", null);
+
+            assertNull(policy.review(history, Set.of(), List.of()));
+            assertEquals(3, calls.get());
+        } finally {
+            if (previousBackoff == null) {
+                System.clearProperty("pilot.review.retry-backoff-ms");
+            } else {
+                System.setProperty("pilot.review.retry-backoff-ms", previousBackoff);
+            }
+        }
+    }
+
+    @Test
     void reviewerHasTwoReservedRequestsAfterMainBudgetIsConsumed() {
         AtomicInteger calls = new AtomicInteger();
         GoalExecutionPolicy policy = policy((messages, tools) -> {

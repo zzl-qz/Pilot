@@ -22,7 +22,11 @@ import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.tool.code.CodeDiagnosticsTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
+import com.pilot.core.tool.git.GitDiffTool;
+import com.pilot.core.tool.git.GitLogTool;
+import com.pilot.core.tool.git.GitStatusTool;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.Sha256;
 
@@ -44,8 +48,10 @@ final class InvestigationTracker {
     private static final int MAX_DISPLAY_READ_FILES = 6;
     private static final double OVERLAP_ZERO_GAIN_RATIO = 0.50;
 
-    private static final Set<String> PURE_OBSERVATION_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.SEARCH_TEXT,
-        ToolNames.GLOB_FILES, ToolNames.LIST_DIR, CodeSymbolTool.NAME, ToolNames.READ_TOOL_OUTPUT);
+    private static final Set<String> PURE_OBSERVATION_TOOLS =
+        Set.of(ToolNames.READ_FILE, ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, ToolNames.LIST_DIR,
+            CodeSymbolTool.NAME, ToolNames.READ_TOOL_OUTPUT, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
+            GitDiffTool.NAME, GitLogTool.NAME, GitStatusTool.NAME, CodeDiagnosticsTool.NAME);
     private static final Pattern READ_FOOTER = Pattern.compile("显示第\\s+(\\d+)\\s+到第\\s+(\\d+)\\s+行");
     private static final Pattern SEARCH_FILES_ONLY = Pattern.compile("^(.+?)\\s+\\(\\d+\\s*处匹配\\)$");
     private static final Pattern SEARCH_CONTENT_LINE = Pattern.compile("^(.+?)[:-]\\d+[:-]\\s.*$");
@@ -305,6 +311,8 @@ final class InvestigationTracker {
             case ToolNames.GLOB_FILES -> classifyGlob(result);
             case ToolNames.LIST_DIR, CodeSymbolTool.NAME -> classifyTargetInspection(call);
             case ToolNames.READ_TOOL_OUTPUT -> classifyToolOutputRead(call);
+            case ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, GitDiffTool.NAME, GitLogTool.NAME, GitStatusTool.NAME,
+                CodeDiagnosticsTool.NAME -> classifyContentObservation(call, result);
             default -> readOnlyCommand ? classifyReadOnlyCommand(result) : new Entry(true, null);
         };
     }
@@ -328,6 +336,15 @@ final class InvestigationTracker {
     private Entry classifyToolOutputRead(ToolCall call) {
         String key = call.name() + ":" + arg(call, "run_id") + ":" + arg(call, "call_id") + ":" + arg(call, "offset");
         return inspectedTargets.add(key) ? new Entry(true, null) : new Entry(false, ZeroKind.REDUNDANT_HIT);
+    }
+
+    private Entry classifyContentObservation(ToolCall call, String result) {
+        String target = normalizePath(arg(call, "path"));
+        if (!target.isEmpty()) {
+            seenFiles.add(target);
+        }
+        String signature = Sha256.hex(call.name() + "\n" + result);
+        return commandOutputHashes.add(signature) ? new Entry(true, null) : new Entry(false, ZeroKind.REDUNDANT_HIT);
     }
 
     private Entry classifyReadOnlyCommand(String result) {

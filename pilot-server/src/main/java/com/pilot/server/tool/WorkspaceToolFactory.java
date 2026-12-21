@@ -412,12 +412,15 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         if (view.allowsTool(ToolNames.SEARCH_TEXT)) {
             registry.register(new SearchTool(validator));
         }
+        LspManager scopedLsp =
+            (view.allowsTool(CodeSymbolTool.NAME) || view.allowsTool(ImpactRadiusTool.NAME)) && cacheWorkspaceResources
+                ? existingLspManagerFor(validator.root()) : null;
         if (view.allowsTool(CodeSymbolTool.NAME)) {
-            LspManager scopedLsp = cacheWorkspaceResources ? existingLspManagerFor(validator.root()) : null;
             registry.register(new CodeSymbolTool(validator, scopedLsp));
         }
         if (view.allowsTool(ImpactRadiusTool.NAME)) {
-            registry.register(new ImpactRadiusTool(validator, codeIndexFor(validator.root(), cacheWorkspaceResources)));
+            registry.register(
+                new ImpactRadiusTool(validator, codeIndexFor(validator.root(), cacheWorkspaceResources), scopedLsp));
         }
         if (view.allowsTool(GitStatusTool.NAME)) {
             registry.register(new GitStatusTool(validator, view));
@@ -581,7 +584,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
         registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
         registry.register(new CodeSymbolTool(validator, lsp));
         CoreWorkspaceTools.registerCodeIndexTools(registry, validator,
-            codeIndexFor(validator.root(), cacheWorkspaceResources), reads);
+            codeIndexFor(validator.root(), cacheWorkspaceResources), reads, lsp);
         registry.register(new LspTool(validator, lsp));
         CoreWorkspaceTools.registerGitTools(registry, validator);
         if (questions != null) {

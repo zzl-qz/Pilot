@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,6 +26,7 @@ import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.core.index.CodeIndex;
 import com.pilot.core.index.TypeScriptSymbolExtractor;
 import com.pilot.core.nativebridge.PilotNativeAst;
 import com.pilot.core.permission.SensitiveFileGuard;
@@ -258,6 +261,11 @@ public final class FileOutline {
 
     /** 跨文件符号引用与影响面分析：无外部 LSP 时列出符号的精确定义位置、全部引用文件与行号以及影响面统计。 */
     public String references(String symbolName, String scopePath, String glob) {
+        return references(symbolName, scopePath, glob, null);
+    }
+
+    /** 可选复用 {@link CodeIndex} O(1) 倒排候选集跳过全盘遍历，输出格式与校验规则保持 100% 一致。 */
+    String references(String symbolName, String scopePath, String glob, Collection<String> indexedCandidates) {
         if (symbolName == null || symbolName.isBlank()) {
             return "ERROR: 缺少参数 query（请提供要分析引用影响面的符号名）";
         }
@@ -284,10 +292,54 @@ public final class FileOutline {
         List<FileReferences> refFiles = new ArrayList<>();
         AtomicInteger scannedFiles = new AtomicInteger();
         AtomicBoolean capped = new AtomicBoolean();
-        long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
-        walkFiles(rootsToScan, scannedFiles, capped, deadline,
-            file -> scanReferencesInFile(file, symbol, wordPattern, globFilter, definitions, refFiles, scannedFiles));
+        if (indexedCandidates != null && !indexedCandidates.isEmpty() && globFilter == null
+            && paths.roots().size() == 1) {
+            scanIndexedCandidates(indexedCandidates, rootsToScan, symbol, wordPattern, definitions, refFiles,
+                scannedFiles);
+        } else {
+            long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
+            walkFiles(rootsToScan, scannedFiles, capped, deadline, file -> scanReferencesInFile(file, symbol,
+                wordPattern, globFilter, definitions, refFiles, scannedFiles));
+        }
         return formatReferences(symbol, definitions, refFiles, scannedFiles.get(), capped.get());
+    }
+
+    private void scanIndexedCandidates(Collection<String> indexedCandidates, List<Path> rootsToScan, String symbol,
+        Pattern wordPattern, List<DefinitionHit> definitions, List<FileReferences> refFiles,
+        AtomicInteger scannedFiles) {
+        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
+        List<String> sorted = indexedCandidates.stream().filter(Objects::nonNull).distinct().sorted().toList();
+        for (String rel : sorted) {
+            Path file;
+            try {
+                file = paths.resolve(rel);
+            } catch (RuntimeException e) {
+                continue;
+            }
+            if (!isUnderAnyRoot(file, rootsToScan) || !paths.allows(file) || sensitiveGuard.isFileBlocked(file)) {
+                continue;
+            }
+            try {
+                BasicFileAttributes attrs =
+                    Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (!attrs.isRegularFile() || attrs.size() > MAX_SCAN_FILE_BYTES) {
+                    continue;
+                }
+            } catch (IOException e) {
+                continue;
+            }
+            scanReferencesInFile(file, symbol, wordPattern, null, definitions, refFiles, scannedFiles);
+        }
+    }
+
+    private static boolean isUnderAnyRoot(Path file, List<Path> roots) {
+        Path normalized = file.toAbsolutePath().normalize();
+        for (Path root : roots) {
+            if (normalized.startsWith(root.toAbsolutePath().normalize())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String resolveScanRoots(String scopePath, List<Path> rootsOut) {
@@ -505,72 +557,19 @@ public final class FileOutline {
     private static List<ReferenceLine> collectReferenceLines(String ext, String[] lines, Pattern wordPattern,
         Set<Integer> defLines) {
         List<ReferenceLine> hits = new ArrayList<>();
-        boolean python = "py".equals(ext) || "pyi".equals(ext);
-        boolean inBlockComment = false;
-        String tripleQuote = null;
+        String lang = "pyi".equals(ext) ? "py" : ext;
+        List<String> masked = CodeIndex.stripCommentsAndStrings(Arrays.asList(lines), lang);
         for (int i = 0; i < lines.length; i++) {
-            String trimmed = lines[i].strip();
-            String candidate = trimmed;
-            if (python) {
-                if (tripleQuote != null) {
-                    if (countTripleQuotes(trimmed, tripleQuote) % 2 == 1) {
-                        tripleQuote = null;
-                    }
-                    continue;
-                }
-                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
-                    continue;
-                }
-                String opened = openingTripleQuote(trimmed);
-                if (opened != null) {
-                    if (countTripleQuotes(trimmed, opened) % 2 == 1) {
-                        tripleQuote = opened;
-                    }
-                    continue;
-                }
-            } else {
-                if (inBlockComment) {
-                    int close = trimmed.indexOf("*/");
-                    if (close < 0) {
-                        continue;
-                    }
-                    inBlockComment = false;
-                    candidate = trimmed.substring(close + 2).strip();
-                }
-                while (candidate.startsWith("/*")) {
-                    int close = candidate.indexOf("*/", 2);
-                    if (close < 0) {
-                        inBlockComment = true;
-                        candidate = "";
-                        break;
-                    }
-                    candidate = candidate.substring(close + 2).strip();
-                }
-                if (isPureCommentLine(ext, candidate)) {
-                    continue;
-                }
-            }
             int lineNumber = i + 1;
             if (defLines.contains(lineNumber)) {
                 continue;
             }
-            if (wordPattern.matcher(candidate).find()) {
-                hits.add(new ReferenceLine(lineNumber, Texts.oneLine(trimmed, MAX_REF_LINE_CHARS)));
+            String candidate = i < masked.size() ? masked.get(i) : "";
+            if (!candidate.isBlank() && wordPattern.matcher(candidate).find()) {
+                hits.add(new ReferenceLine(lineNumber, Texts.oneLine(lines[i].strip(), MAX_REF_LINE_CHARS)));
             }
         }
         return hits;
-    }
-
-    private static boolean isPureCommentLine(String ext, String trimmed) {
-        if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.equals("*")
-            || trimmed.startsWith("* ") || trimmed.startsWith("*\t")) {
-            return true;
-        }
-        if ("rb".equals(ext) || "php".equals(ext) || "sh".equals(ext) || "bash".equals(ext) || "yml".equals(ext)
-            || "yaml".equals(ext) || "toml".equals(ext)) {
-            return trimmed.startsWith("#");
-        }
-        return trimmed.equals("#") || trimmed.startsWith("# ") || trimmed.startsWith("#\t");
     }
 
     private static String formatReferences(String symbol, List<DefinitionHit> definitions,

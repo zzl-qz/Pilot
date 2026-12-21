@@ -762,11 +762,27 @@ final class CompletionGate {
             || firstUnverifiedPrompts >= MAX_FIRST_UNVERIFIED_PROMPTS) {
             return false;
         }
-        if (changedFiles == null || changedFiles.isEmpty() || !touchesCode(changedFiles)) {
+        if (changedFiles == null || changedFiles.isEmpty() || !touchesCode(changedFiles)
+            || !touchesNonConfigSource(changedFiles)) {
             return false;
         }
         return !hasPassingCheck(safeChecks) && !verificationAttemptedSinceLastCodeChange
             && !hasCurrentVersionFailure(safeChecks) && hasAvailableTestCommand(workspace, changedFiles);
+    }
+
+    private static boolean touchesNonConfigSource(Set<String> changedFiles) {
+        for (String path : changedFiles) {
+            if (!VerificationCheck.isVerifiableFile(path)) {
+                continue;
+            }
+            String lower = path.strip().toLowerCase(Locale.ROOT);
+            if (!lower.endsWith(".yml") && !lower.endsWith(".yaml") && !lower.endsWith(".properties")
+                && !lower.endsWith(".ini") && !lower.endsWith(".conf") && !lower.endsWith(".cfg")
+                && !lower.endsWith(".env")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean hasAvailableTestCommand(Path workspace, Set<String> changedFiles) {
