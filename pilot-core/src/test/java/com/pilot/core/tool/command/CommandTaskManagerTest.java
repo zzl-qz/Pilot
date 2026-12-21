@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Stream;
@@ -31,6 +32,33 @@ class CommandTaskManagerTest {
     Path storage;
     @TempDir
     Path workspace;
+
+    @Test
+    void completionListenersReceiveBackgroundCompletionOnceWithTailOutput() throws Exception {
+        try (CommandTaskManager manager = manager()) {
+            assertTrue(new CommandStatusTool(manager, "session_a").parallelSafe());
+            assertTrue(new CommandLogsTool(manager, "session_a").parallelSafe());
+
+            CopyOnWriteArrayList<CommandTaskManager.CompletionEvent> events = new CopyOnWriteArrayList<>();
+            manager.setCompletionListener(event -> {
+                throw new IllegalStateException("broken listener must not break others");
+            });
+            try (AutoCloseable handle = manager.addCompletionListener(events::add)) {
+                CommandTaskManager.Task started = manager.start("session_a", "bg-done", process("done"), true, 10_000);
+                awaitDone(manager, "session_a", started.taskId());
+                waitUntil(() -> !events.isEmpty());
+                assertEquals(1, events.size());
+                assertEquals(started.taskId(), events.getFirst().task().taskId());
+                assertEquals("COMPLETED", events.getFirst().task().status());
+                assertTrue(events.getFirst().task().background());
+                assertEquals("done", events.getFirst().tailOutput());
+            }
+            // 移除监听后不再触发
+            CommandTaskManager.Task second = manager.start("session_a", "bg-done-2", process("done"), true, 10_000);
+            awaitDone(manager, "session_a", second.taskId());
+            assertEquals(1, events.size());
+        }
+    }
 
     @Test
     void managedTestUsesOnlyReportsWrittenForTheSelectedModule() throws Exception {

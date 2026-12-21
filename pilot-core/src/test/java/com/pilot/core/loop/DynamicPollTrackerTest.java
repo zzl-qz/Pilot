@@ -55,4 +55,45 @@ class DynamicPollTrackerTest {
             List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
         assertEquals(0, tracker.observe("sig", POLL, finished).unchangedCount());
     }
+
+    @Test
+    void stripsVolatileTimingLinesSoStalledCommandStillTripsRemindAndAbort() {
+        DynamicPollTracker tracker = new DynamicPollTracker(2, 4);
+        DynamicPollTracker.Decision last = DynamicPollTracker.Decision.NONE;
+        for (int poll = 1; poll <= 8; poll++) {
+            int quietSec = 10 + poll * 15;
+            String body = "任务ID: cmd_1\n状态: RUNNING\n已运行: " + quietSec + "s\n耗时: " + quietSec + "s\n静默无输出: " + quietSec
+                + "s\n提示：进程已连续静默 " + quietSec + "s 无新输出\n输出尾部:\nwaiting...";
+            List<ToolExecutor.Outcome> outcomes = List.of(new ToolExecutor.Outcome("command_status", body, List.of(),
+                List.of(), ToolExecutor.OutcomeStatus.RUNNING));
+            last = tracker.observe("sig-stalled", POLL, outcomes);
+            assertEquals(poll, last.unchangedCount());
+            assertEquals(poll == 2, last.remind());
+            assertEquals(poll >= 8, last.abort());
+        }
+        assertTrue(last.abort());
+    }
+
+    @Test
+    void tracksWaitAgentsAsDynamicPoll() {
+        DynamicPollTracker tracker = new DynamicPollTracker(2, 4);
+        List<ToolCall> waitCalls = List.of(new ToolCall("w1", "wait_agents", Map.of("agent_ids", List.of("a1"))));
+        List<ToolExecutor.Outcome> running1 = List.of(new ToolExecutor.Outcome("wait_agents",
+            "子代理 a1（仍在运行）\n- 状态：running\n已运行: 12s", List.of(), List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
+        List<ToolExecutor.Outcome> running2 = List.of(new ToolExecutor.Outcome("wait_agents",
+            "子代理 a1（仍在运行）\n- 状态：running\n已运行: 25s", List.of(), List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
+
+        DynamicPollTracker.Decision first = tracker.observe("wait-sig", waitCalls, running1);
+        assertEquals(1, first.unchangedCount());
+        assertTrue(tracker.canObserveAgain("wait-sig", waitCalls));
+
+        DynamicPollTracker.Decision second = tracker.observe("wait-sig", waitCalls, running2);
+        assertEquals(2, second.unchangedCount());
+        assertTrue(second.remind());
+
+        List<ToolExecutor.Outcome> done = List.of(new ToolExecutor.Outcome("wait_agents", "子代理 a1（已完成）\n- 状态：completed",
+            List.of(), List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
+        assertEquals(0, tracker.observe("wait-sig", waitCalls, done).unchangedCount());
+        assertFalse(tracker.canObserveAgain("wait-sig", waitCalls));
+    }
 }

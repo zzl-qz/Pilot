@@ -26,10 +26,13 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import com.pilot.core.exec.ProcessSupport;
@@ -67,8 +70,17 @@ public final class CommandTaskManager implements AutoCloseable {
     public record LogChunk(String taskId, long offset, long nextOffset, String text, boolean eof, boolean truncated) {
     }
 
+    /** 后台/前台命令进入终态时的完成通知载荷（供接入层向主循环注入一次性观察）。 */
+    public record CompletionEvent(Task task, String tailOutput) {
+        public CompletionEvent {
+            Objects.requireNonNull(task, "task must not be null");
+            tailOutput = tailOutput == null ? "" : tailOutput;
+        }
+    }
+
     private static final String REDACTED = "[REDACTED]";
     private static final long DEFAULT_OUTPUT_LIMIT = 10L * 1024 * 1024;
+    private static final int COMPLETION_TAIL_CHARS = 1_200;
     /** 单次写入标准输入的字符上限；一次写太多会挤满管道缓冲让写线程挂住。 */
     static final int MAX_INPUT_CHARS = 8192;
     private final Path storage;
@@ -78,6 +90,7 @@ public final class CommandTaskManager implements AutoCloseable {
     private final int retainedLimit;
     private final boolean rollingLogs;
     private final Map<String, Entry> entries = new ConcurrentHashMap<>();
+    private final CopyOnWriteArrayList<Consumer<CompletionEvent>> completionListeners = new CopyOnWriteArrayList<>();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean closed;
 
@@ -100,6 +113,21 @@ public final class CommandTaskManager implements AutoCloseable {
         this.retainedLimit = retainedLimit;
         this.rollingLogs = rollingLogs;
         recover();
+    }
+
+    /** 设置单一命令终态监听器；传 {@code null} 时清空现有监听。 */
+    public void setCompletionListener(Consumer<CompletionEvent> listener) {
+        completionListeners.clear();
+        if (listener != null) {
+            completionListeners.add(listener);
+        }
+    }
+
+    /** 注册一个命令终态监听器，返回可随时注销的句柄（供单次运行或服务层安全挂载）。 */
+    public AutoCloseable addCompletionListener(Consumer<CompletionEvent> listener) {
+        Objects.requireNonNull(listener, "listener must not be null");
+        completionListeners.add(listener);
+        return () -> completionListeners.remove(listener);
     }
 
     public synchronized Task start(String sessionId, String displayCommand, ProcessBuilder builder, boolean background,
@@ -195,6 +223,7 @@ public final class CommandTaskManager implements AutoCloseable {
             entry.task = failed;
             // 启动失败同样要可见：调用方拿到 FAILED 回执，list 也能查到，不会永远等一个不存在的任务。
             entries.putIfAbsent(id, entry);
+            notifyCompletion(entry, failed);
         }
         return entry.task;
     }
@@ -480,27 +509,36 @@ public final class CommandTaskManager implements AutoCloseable {
             if (exit == 0 && entry.stopStatus == null) {
                 entry.testReport = reports.get();
             }
+            Task terminal;
             synchronized (entry) {
                 CommandTaskStatus status = entry.stopStatus != null ? entry.stopStatus
                     : exit == 0 ? CommandTaskStatus.COMPLETED : CommandTaskStatus.FAILED;
                 String reason = entry.stopReason != null ? entry.stopReason : exit == 0 ? "" : "命令退出码 " + exit;
-                publish(entry, state(entry.task, status, entry.task.pid(), exit, Instant.now(), reason));
+                terminal = state(entry.task, status, entry.task.pid(), exit, Instant.now(), reason);
+                publish(entry, terminal);
             }
+            notifyCompletion(entry, terminal);
         } catch (InterruptedException e) {
             requestStop(entry, CommandTaskStatus.INTERRUPTED, "服务停止，命令已终止");
             forceTree(entry);
             awaitReader(entry);
+            Task terminal;
             synchronized (entry) {
-                publish(entry, state(entry.task, entry.stopStatus, entry.task.pid(),
-                    entry.process.isAlive() ? null : entry.process.exitValue(), Instant.now(), entry.stopReason));
+                terminal = state(entry.task, entry.stopStatus, entry.task.pid(),
+                    entry.process.isAlive() ? null : entry.process.exitValue(), Instant.now(), entry.stopReason);
+                publish(entry, terminal);
             }
+            notifyCompletion(entry, terminal);
             Thread.currentThread().interrupt();
         } catch (RuntimeException e) {
             forceTree(entry);
+            Task terminal;
             synchronized (entry) {
-                publish(entry, state(entry.task, CommandTaskStatus.FAILED, entry.task.pid(), null, Instant.now(),
-                    redact("命令监控失败：" + e.getMessage(), entry.secrets)));
+                terminal = state(entry.task, CommandTaskStatus.FAILED, entry.task.pid(), null, Instant.now(),
+                    redact("命令监控失败：" + e.getMessage(), entry.secrets));
+                publish(entry, terminal);
             }
+            notifyCompletion(entry, terminal);
         }
     }
 
@@ -859,6 +897,30 @@ public final class CommandTaskManager implements AutoCloseable {
         entry.task = next;
     }
 
+    private void notifyCompletion(Entry entry, Task terminal) {
+        if (terminal == null || running(terminal) || completionListeners.isEmpty()
+            || !entry.completionNotified.compareAndSet(false, true)) {
+            return;
+        }
+        String tailText = "";
+        try {
+            LogChunk tailChunk = tail(terminal.sessionId(), terminal.taskId(), COMPLETION_TAIL_CHARS, null);
+            if (tailChunk != null && tailChunk.text() != null) {
+                tailText = tailChunk.text();
+            }
+        } catch (RuntimeException e) {
+            log.debug("读取命令完成尾日志失败 {}（{}）", terminal.taskId(), e.getClass().getSimpleName());
+        }
+        CompletionEvent event = new CompletionEvent(terminal, tailText);
+        for (Consumer<CompletionEvent> listener : completionListeners) {
+            try {
+                listener.accept(event);
+            } catch (RuntimeException e) {
+                log.warn("命令完成监听器执行异常：{}（{}）", terminal.taskId(), e.toString());
+            }
+        }
+    }
+
     private void persist(Entry entry) {
         persist(entry, entry.task);
     }
@@ -983,6 +1045,7 @@ public final class CommandTaskManager implements AutoCloseable {
         private long lastRolledFlushNanos;
         private final long startedNanos = System.nanoTime();
         private long lastOutputNanos;
+        private final AtomicBoolean completionNotified = new AtomicBoolean(false);
         private Process process;
         private Future<?> reader;
         private boolean stdinOpen;
