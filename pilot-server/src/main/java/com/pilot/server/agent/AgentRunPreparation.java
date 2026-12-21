@@ -1386,8 +1386,15 @@ public final class AgentRunPreparation {
             return;
         }
         if (!preflight.hasCandidates()) {
-            log.debug("Pre-flight localization skipped run={}: elapsedMs={}, anchors={}, timedOut={}, reason={}", runId,
-                preflight.elapsedMs(), preflight.anchorCount(), preflight.timedOut(), preflight.skipReason());
+            String reason = preflight.skipReason();
+            if (PreFlightLocator.SKIP_TRIVIAL_INPUT.equals(reason)
+                || PreFlightLocator.SKIP_INVALID_WORKSPACE.equals(reason)) {
+                log.debug("Pre-flight localization skipped run={}: elapsedMs={}, anchors={}, timedOut={}, reason={}",
+                    runId, preflight.elapsedMs(), preflight.anchorCount(), preflight.timedOut(), reason);
+            } else {
+                log.info("Pre-flight localization skipped run={}: reason={}, anchors={}, elapsedMs={}", runId, reason,
+                    preflight.anchorCount(), preflight.elapsedMs());
+            }
             return;
         }
         Set<String> normalizedObserved = observedPaths.stream().filter(Objects::nonNull)

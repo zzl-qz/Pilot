@@ -17,9 +17,15 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -42,18 +48,26 @@ import com.pilot.core.workspace.PathValidator;
  */
 final class PreFlightLocator {
     private static final Logger log = LoggerFactory.getLogger(PreFlightLocator.class);
-    static final long DEFAULT_SOFT_BUDGET_MS = 120L;
-    static final long DEFAULT_HARD_BUDGET_MS = 150L;
+    static final long DEFAULT_SOFT_BUDGET_MS = 250L;
+    static final long DEFAULT_HARD_BUDGET_MS = 350L;
     static final int DEFAULT_MAX_CANDIDATES = 6;
     static final int MAX_RENDER_CHARS = 1_200;
-    static final int MAX_ANCHORS = 8;
-    static final int MAX_DOMAIN_TERMS = 6;
+    static final int MAX_ANCHORS = 10;
+    static final int MAX_DOMAIN_TERMS = 8;
     static final int MAX_FILES_PER_ANCHOR = 20;
     static final int MAX_FILES_PER_DOMAIN_TERM = 30;
     static final int MIN_SCORE = 50;
+    static final String SKIP_INVALID_WORKSPACE = "invalid_workspace";
+    static final String SKIP_TRIVIAL_INPUT = "trivial_input";
+    static final String SKIP_NO_ANCHORS = "no_anchors";
+    static final String SKIP_TIMEOUT = "timeout";
+    static final String SKIP_LOW_CONFIDENCE = "low_confidence";
+    static final String SKIP_BELOW_THRESHOLD = "below_threshold";
     private static final int STRONG_ASCII_THRESHOLD = 3;
     private static final int PURE_SEMANTIC_MIN_TOP_SCORE = 70;
     private static final int RARE_DF_THRESHOLD = 5;
+    private static final int MIN_RARE_LITERAL_LEN = 4;
+    private static final int RARE_LITERAL_BONUS = 20;
     private static final int CONCENTRATION_MAX_FILES = 8;
     private static final double CONCENTRATION_MARGIN = 1.2;
     private static final int COOCCURRENCE_FILE_BONUS = 20;
@@ -61,7 +75,10 @@ final class PreFlightLocator {
     private static final int MAX_DIR_COOCCURRENCE_BONUS = 24;
     private static final double STRUCTURAL_MULTIPLIER = 1.4;
     private static final int RARE_DOMAIN_STRUCTURAL_BONUS = 21;
-    private static final int MAX_STAGE1_NATIVE_ANCHORS = 6;
+    private static final int MAX_STAGE1_NATIVE_ANCHORS = 8;
+    private static final int STAGE1_NATIVE_CONCURRENCY = 4;
+    private static final Function<PilotNativeSearch.FilesSearchSpec,
+        Optional<List<PilotNativeSearch.FileCount>>> DEFAULT_NATIVE_FILE_SEARCHER = PilotNativeSearch::searchFiles;
     private static final int MAX_STAGE2_CANDIDATE_FILES = 15;
     private static final int PATH_WALK_LIMIT = 3_000;
     private static final int CONTENT_WALK_LIMIT = 1_500;
@@ -171,16 +188,25 @@ final class PreFlightLocator {
     private final long softBudgetMs;
     private final long hardBudgetMs;
     private final int maxCandidates;
+    private final Function<PilotNativeSearch.FilesSearchSpec,
+        Optional<List<PilotNativeSearch.FileCount>>> nativeFileSearcher;
 
     PreFlightLocator() {
-        this(true, DEFAULT_SOFT_BUDGET_MS, DEFAULT_HARD_BUDGET_MS, DEFAULT_MAX_CANDIDATES);
+        this(true, DEFAULT_SOFT_BUDGET_MS, DEFAULT_HARD_BUDGET_MS, DEFAULT_MAX_CANDIDATES,
+            DEFAULT_NATIVE_FILE_SEARCHER);
     }
 
     PreFlightLocator(boolean allowRipgrep, long softBudgetMs, long hardBudgetMs, int maxCandidates) {
+        this(allowRipgrep, softBudgetMs, hardBudgetMs, maxCandidates, DEFAULT_NATIVE_FILE_SEARCHER);
+    }
+
+    PreFlightLocator(boolean allowRipgrep, long softBudgetMs, long hardBudgetMs, int maxCandidates,
+        Function<PilotNativeSearch.FilesSearchSpec, Optional<List<PilotNativeSearch.FileCount>>> nativeFileSearcher) {
         this.allowRipgrep = allowRipgrep;
         this.softBudgetMs = Math.max(20L, softBudgetMs);
         this.hardBudgetMs = Math.max(this.softBudgetMs, hardBudgetMs);
         this.maxCandidates = Math.max(1, Math.min(8, maxCandidates));
+        this.nativeFileSearcher = nativeFileSearcher == null ? DEFAULT_NATIVE_FILE_SEARCHER : nativeFileSearcher;
     }
 
     private static final class ScanState {
@@ -197,15 +223,15 @@ final class PreFlightLocator {
     Result locate(Path workspaceRoot, PathValidator validator, String queryText, Set<String> excludePaths) {
         long startedNs = System.nanoTime();
         if (workspaceRoot == null || validator == null || !Files.isDirectory(validator.root())) {
-            return Result.empty(0L, 0, false, "invalid_workspace");
+            return Result.empty(0L, 0, false, SKIP_INVALID_WORKSPACE);
         }
         String query = queryText == null ? "" : queryText.strip();
         if (query.length() < 6 || TRIVIAL_INPUT.matcher(query).matches()) {
-            return Result.empty(elapsedMs(startedNs), 0, false, "trivial_input");
+            return Result.empty(elapsedMs(startedNs), 0, false, SKIP_TRIVIAL_INPUT);
         }
         List<Anchor> anchors = extractAnchors(query);
         if (anchors.isEmpty()) {
-            return Result.empty(elapsedMs(startedNs), 0, false, "no_anchors");
+            return Result.empty(elapsedMs(startedNs), 0, false, SKIP_NO_ANCHORS);
         }
         Path root = validator.root();
         Set<String> excluded = normalizeExcluded(excludePaths);
@@ -218,12 +244,13 @@ final class PreFlightLocator {
         int totalAnchors = anchors.size() + linked;
         if (!state.strongAnchorMatched && !passesPureSemanticGate(state.scores, excluded)) {
             return Result.empty(elapsedMs(startedNs), totalAnchors, state.timedOut,
-                state.timedOut ? "timeout" : "low_confidence");
+                state.timedOut ? SKIP_TIMEOUT : SKIP_LOW_CONFIDENCE);
         }
         List<Candidate> ranked = rankCandidates(state.scores, state.reasons, excluded, anchors);
         long elapsed = elapsedMs(startedNs);
         if (ranked.isEmpty()) {
-            return Result.empty(elapsed, totalAnchors, state.timedOut, state.timedOut ? "timeout" : "below_threshold");
+            return Result.empty(elapsed, totalAnchors, state.timedOut,
+                state.timedOut ? SKIP_TIMEOUT : SKIP_BELOW_THRESHOLD);
         }
         return new Result(ranked, elapsed, totalAnchors, state.timedOut, "");
     }
@@ -272,7 +299,7 @@ final class PreFlightLocator {
 
     private Map<String, AnchorHits> findContent(ScanContext base, List<Anchor> contentAnchors, long hardDeadline) {
         Map<String, AnchorHits> hitsByAnchor =
-            allowRipgrep && PilotNativeLibrary.isAvailable() && System.nanoTime() < hardDeadline
+            allowRipgrep && isNativeSearchAvailable() && System.nanoTime() < hardDeadline
                 ? runNativeTwoStageSearch(base, contentAnchors, hardDeadline) : null;
         if (hitsByAnchor == null && allowRipgrep && System.nanoTime() < hardDeadline) {
             hitsByAnchor = runRipgrepBatch(base.root(), base.validator(), contentAnchors, hardDeadline, base.state());
@@ -335,7 +362,7 @@ final class PreFlightLocator {
         }
         return found.values().stream()
             .sorted(Comparator.comparingInt(Anchor::weight).reversed()
-                .thenComparing(Comparator.comparingInt((Anchor a) -> a.text().length()).reversed()))
+                .thenComparingInt(a -> a.kind() == AnchorKind.DOMAIN_TERM ? 0 : -a.text().length()))
             .limit(MAX_ANCHORS).toList();
     }
 
@@ -714,10 +741,20 @@ final class PreFlightLocator {
         }
     }
 
+    private record Stage1Outcome(boolean available, Set<String> matched, int df) {
+        static Stage1Outcome unavailable() {
+            return new Stage1Outcome(false, Set.of(), 0);
+        }
+    }
+
+    private boolean isNativeSearchAvailable() {
+        return nativeFileSearcher != DEFAULT_NATIVE_FILE_SEARCHER || PilotNativeLibrary.isAvailable();
+    }
+
     /**
      * 两阶段 Rust 进程内检索：
-     * Stage 1 逐锚点调用无截断 {@link PilotNativeSearch#searchFiles} 获取精确 DF，先剔除高频噪声词；
-     * Stage 2 仅对初筛 Top 15 候选文件扫描匹配行与结构化上下文，彻底消除大 OR 正则截断悬崖。
+     * Stage 1 并发执行有界虚拟线程批次调用无截断 {@link PilotNativeSearch#searchFiles} 获取精确 DF，先剔除高频噪声词；
+     * Stage 2 仅对初筛 Top 15 候选文件扫描匹配行与结构化上下文，彻底消除大 OR 正则截断悬崖与串行预算饥饿。
      */
     private Map<String, AnchorHits> runNativeTwoStageSearch(ScanContext base, List<Anchor> anchors, long hardDeadline) {
         if (anchors.isEmpty()) {
@@ -728,37 +765,113 @@ final class PreFlightLocator {
         }
         List<Anchor> stage1Anchors =
             anchors.size() <= MAX_STAGE1_NATIVE_ANCHORS ? anchors : anchors.subList(0, MAX_STAGE1_NATIVE_ANCHORS);
+        AtomicReferenceArray<Stage1Outcome> outcomes = runStage1ParallelBatch(base, stage1Anchors);
+        if (outcomes == null) {
+            return Map.of();
+        }
         Map<Anchor, Set<String>> filesByAnchor = new LinkedHashMap<>();
         Map<Anchor, Integer> dfByAnchor = new LinkedHashMap<>();
         boolean nativeSucceeded = false;
-        for (Anchor anchor : stage1Anchors) {
-            if (System.nanoTime() >= base.deadline()) {
-                break;
+        boolean nativeFailed = false;
+        for (int i = 0; i < stage1Anchors.size(); i++) {
+            Stage1Outcome outcome = outcomes.get(i);
+            if (outcome == null) {
+                continue;
             }
-            var spec = new PilotNativeSearch.FilesSearchSpec(base.root(), base.root(),
-                escapeRustRegexLiteral(anchor.text()), null, SearchTool.SKIPPED_DIRECTORIES);
-            var nativeFiles = PilotNativeSearch.searchFiles(spec);
-            if (nativeFiles.isEmpty()) {
-                if (!nativeSucceeded) {
-                    return null;
-                }
+            if (!outcome.available()) {
+                nativeFailed = true;
                 continue;
             }
             nativeSucceeded = true;
-            Set<String> matched = filterValidNativeFiles(base.validator(), nativeFiles.get());
-            if (matched.isEmpty()) {
-                continue;
+            Anchor anchor = stage1Anchors.get(i);
+            if (!outcome.matched().isEmpty() && outcome.df() <= maxFilesForAnchor(anchor)) {
+                filesByAnchor.put(anchor, outcome.matched());
+                dfByAnchor.put(anchor, outcome.df());
             }
-            int df = effectiveDocumentFrequency(matched);
-            if (df <= maxFilesForAnchor(anchor)) {
-                filesByAnchor.put(anchor, matched);
-                dfByAnchor.put(anchor, df);
-            }
+        }
+        if (!nativeSucceeded && nativeFailed) {
+            return null;
         }
         if (filesByAnchor.isEmpty()) {
             return Map.of();
         }
         return scanStage2Candidates(base, filesByAnchor, dfByAnchor, hardDeadline);
+    }
+
+    private AtomicReferenceArray<Stage1Outcome> runStage1ParallelBatch(ScanContext base, List<Anchor> stage1Anchors) {
+        int count = stage1Anchors.size();
+        long softDeadline = base.deadline();
+        if (System.nanoTime() >= softDeadline) {
+            base.state().timedOut = true;
+            return new AtomicReferenceArray<>(count);
+        }
+        int concurrency = Math.min(count, STAGE1_NATIVE_CONCURRENCY);
+        AtomicReferenceArray<Stage1Outcome> outcomes = new AtomicReferenceArray<>(count);
+        AtomicInteger nextIndex = new AtomicInteger(0);
+        AtomicInteger completed = new AtomicInteger(0);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        CountDownLatch workersDone = new CountDownLatch(concurrency);
+        List<Thread> workers = new ArrayList<>(concurrency);
+        for (int w = 0; w < concurrency; w++) {
+            Thread worker = Thread.ofVirtual().name("preflight-stage1-", w).start(() -> {
+                try {
+                    while (!cancelled.get() && System.nanoTime() < softDeadline) {
+                        int idx = nextIndex.getAndIncrement();
+                        if (idx >= count) {
+                            break;
+                        }
+                        outcomes.set(idx, executeStage1Anchor(base, stage1Anchors.get(idx)));
+                        completed.incrementAndGet();
+                    }
+                } finally {
+                    workersDone.countDown();
+                }
+            });
+            workers.add(worker);
+        }
+        long remainingNs = softDeadline - System.nanoTime();
+        boolean finished = false;
+        if (remainingNs > 0L) {
+            try {
+                finished = workersDone.await(remainingNs, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                cancelled.set(true);
+                interruptWorkers(workers);
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        if (!finished || completed.get() < count) {
+            cancelled.set(true);
+            interruptWorkers(workers);
+            base.state().timedOut = true;
+        }
+        return outcomes;
+    }
+
+    private Stage1Outcome executeStage1Anchor(ScanContext base, Anchor anchor) {
+        try {
+            var spec = new PilotNativeSearch.FilesSearchSpec(base.root(), base.root(),
+                escapeRustRegexLiteral(anchor.text()), null, SearchTool.SKIPPED_DIRECTORIES);
+            Optional<List<PilotNativeSearch.FileCount>> nativeFiles = nativeFileSearcher.apply(spec);
+            if (nativeFiles == null || nativeFiles.isEmpty()) {
+                return Stage1Outcome.unavailable();
+            }
+            Set<String> matched = filterValidNativeFiles(base.validator(), nativeFiles.get());
+            if (matched.isEmpty()) {
+                return new Stage1Outcome(true, Set.of(), 0);
+            }
+            return new Stage1Outcome(true, Set.copyOf(matched), effectiveDocumentFrequency(matched));
+        } catch (RuntimeException e) {
+            log.debug("Stage1 原生锚点检索失败 {}: {}", anchor.text(), e.getMessage());
+            return Stage1Outcome.unavailable();
+        }
+    }
+
+    private static void interruptWorkers(List<Thread> workers) {
+        for (Thread worker : workers) {
+            worker.interrupt();
+        }
     }
 
     private Set<String> filterValidNativeFiles(PathValidator validator, List<PilotNativeSearch.FileCount> rawFiles) {
@@ -1101,7 +1214,8 @@ final class PreFlightLocator {
                 if (!hit.translationKey().isEmpty()) {
                     addAnchor(keys, hit.translationKey(), AnchorKind.IDENTIFIER, TIER_IDENTIFIER, null);
                 }
-                if (anchor.kind() == AnchorKind.IDENTIFIER) {
+                if (anchor.kind() == AnchorKind.IDENTIFIER
+                    || isRareCodeLiteral(anchor, path, anchorHits.documentFrequency())) {
                     base.state().strongAnchorMatched = true;
                 }
                 matchesByFile.computeIfAbsent(path, ignored -> new ArrayList<>())
@@ -1152,7 +1266,15 @@ final class PreFlightLocator {
             && match.df() <= RARE_DF_THRESHOLD) {
             score += RARE_DOMAIN_STRUCTURAL_BONUS;
         }
+        if (!isTest && isRareCodeLiteral(match.anchor(), path, match.df())) {
+            score += RARE_LITERAL_BONUS;
+        }
         return score;
+    }
+
+    private static boolean isRareCodeLiteral(Anchor anchor, String path, int df) {
+        return anchor.kind() == AnchorKind.LITERAL && anchor.text().length() >= MIN_RARE_LITERAL_LEN
+            && df <= RARE_DF_THRESHOLD && !isDocOrReportPath(path);
     }
 
     private static void applyDirectoryCooccurrenceBonus(Map<String, Integer> scores,

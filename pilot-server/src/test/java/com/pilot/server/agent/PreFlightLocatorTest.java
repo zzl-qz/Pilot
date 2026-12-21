@@ -8,12 +8,16 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.nativebridge.PilotNativeSearch;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 
@@ -448,5 +452,211 @@ class PreFlightLocatorTest {
             "同目录共现 (+8) 应将同包协作文件提拔进候选: " + result.candidates());
         assertTrue(result.candidatePaths().stream().noneMatch(p -> p.startsWith("src/main/java/com/other/")),
             "异目录非稀缺单命中文件不应被提拔: " + result.candidates());
+    }
+
+    @Test
+    void locatesLongChineseBackendPromptPastConversationalPreamble() throws Exception {
+        Path servicePath = workspace.resolve("src/main/java/com/crm/visit/VisitReceptionService.java");
+        Path mapperPath = workspace.resolve("src/main/resources/mapper/VisitReceptionMapper.xml");
+        Path noisePath = workspace.resolve("src/main/java/com/crm/common/SecurityAuditNote.java");
+        Files.createDirectories(servicePath.getParent());
+        Files.createDirectories(mapperPath.getParent());
+        Files.createDirectories(noisePath.getParent());
+        Files.writeString(servicePath, """
+            package com.crm.visit;
+            /**
+             * 拜访接待服务：控制联系方式脱敏与接待来宾婉拒状态下的可见性
+             */
+            @Tag(name = "拜访接待")
+            public class VisitReceptionService {
+                void maskContact() {
+                    // 接待来宾被婉拒后隐藏联系方式并执行脱敏
+                }
+            }
+            """);
+        Files.writeString(mapperPath, """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <mapper namespace="com.crm.visit.VisitReceptionMapper">
+                <!-- 拜访接待列表查询：联系方式脱敏、接待来宾婉拒过滤 -->
+                <select id="selectVisitReceptions">SELECT id FROM crm_visit_reception</select>
+            </mapper>
+            """);
+        Files.writeString(noisePath, """
+            package com.crm.common;
+            class SecurityAuditNote {
+                void note() {
+                    // 客户资料巡检记录
+                }
+            }
+            """);
+
+        String prompt =
+            "我们销售和接待这块客户资料有两个安全权限漏洞帮我全修好：" + "1. 拜访接待里联系方式脱敏没有生效，列表中依然能看到完整号码；" + "2. 接待来宾被婉拒后，销售还能查看对方联系方式和拜访接待详情。";
+        PathValidator validator = new PathValidator(workspace);
+        for (PreFlightLocator locator : List.of(new PreFlightLocator(), new PreFlightLocator(false, 250, 350, 6))) {
+            PreFlightLocator.Result result = locator.locate(workspace, validator, prompt, Set.of());
+            assertTrue(result.hasCandidates(), "长口语开场中文后端需求应命中目标文件: " + result);
+            assertTrue(result.candidatePaths().contains("src/main/java/com/crm/visit/VisitReceptionService.java"),
+                result.candidates().toString());
+            assertTrue(result.candidatePaths().contains("src/main/resources/mapper/VisitReceptionMapper.xml"),
+                result.candidates().toString());
+            assertFalse(result.candidatePaths().contains("src/main/java/com/crm/common/SecurityAuditNote.java"),
+                "仅被开场白弱提及的无关文件不应进入候选: " + result.candidates());
+        }
+    }
+
+    @Test
+    void locatesFrontendFilesFromRareQuotedChineseUiLiteralsWithoutAsciiSymbols() throws Exception {
+        Path drawerPath = workspace.resolve("src/pages/mail/MailComposeDrawer.tsx");
+        Path guardPath = workspace.resolve("src/pages/mail/useMailComposeCloseGuard.tsx");
+        Path docNoise = workspace.resolve("docs/mail-faq.md");
+        Files.createDirectories(drawerPath.getParent());
+        Files.createDirectories(docNoise.getParent());
+        Files.writeString(drawerPath, """
+            export function MailComposeDrawer() {
+              const notify = () => {
+                message.success('邮件已发送');
+              };
+              return <div />;
+            }
+            """);
+        Files.writeString(guardPath, """
+            export function useMailComposeCloseGuard() {
+              const tip = '关闭窗口不会取消发送任务';
+              return { tip };
+            }
+            """);
+        Files.writeString(docNoise, "说明文档仅提及“仅在文档出现的稀缺文案”用于排障参考。\n");
+
+        PathValidator validator = new PathValidator(workspace);
+        String frontendPrompt = "写信抽屉点发送后马上提示“邮件已发送”，如果这时候关闭抽屉还会弹出“关闭窗口不会取消发送任务”，帮我核对这两个交互时机是否一致。";
+        for (PreFlightLocator locator : List.of(new PreFlightLocator(), new PreFlightLocator(false, 250, 350, 6))) {
+            PreFlightLocator.Result result = locator.locate(workspace, validator, frontendPrompt, Set.of());
+            assertTrue(result.hasCandidates(), "稀缺引号中文 UI 文案应通过强锚点门禁: " + result);
+            assertTrue(result.candidatePaths().contains("src/pages/mail/MailComposeDrawer.tsx"),
+                result.candidates().toString());
+            assertTrue(result.candidatePaths().contains("src/pages/mail/useMailComposeCloseGuard.tsx"),
+                result.candidates().toString());
+        }
+
+        // 仅命中文档（docs/*.md）的稀缺引号字面量不得绕过纯语义门禁注入文档噪声
+        PreFlightLocator fallback = new PreFlightLocator(false, 250, 350, 6);
+        PreFlightLocator.Result docOnly = fallback.locate(workspace, validator, "帮我看一下“仅在文档出现的稀缺文案”这段说明", Set.of());
+        assertFalse(docOnly.hasCandidates(), "仅命中文档的字面量不应绕过门禁: " + docOnly);
+        assertEquals(PreFlightLocator.SKIP_LOW_CONFIDENCE, docOnly.skipReason());
+    }
+
+    @Test
+    void abstainsOnGenericNoisyArchitectureAndPerformanceChinesePrompt() throws Exception {
+        Path srcDir = Files.createDirectories(workspace.resolve("src/main/java/app"));
+        Files.writeString(srcDir.resolve("Bootstrap.java"),
+            "public class Bootstrap { /* 整体代码逻辑、架构和性能说明 */ void run() {} }\n");
+
+        PathValidator validator = new PathValidator(workspace);
+        String genericPrompt = "帮我看一下整体代码逻辑有没有什么问题，顺便检查一下架构和性能";
+        for (PreFlightLocator locator : List.of(new PreFlightLocator(), new PreFlightLocator(false, 250, 350, 6))) {
+            PreFlightLocator.Result result = locator.locate(workspace, validator, genericPrompt, Set.of());
+            assertFalse(result.hasCandidates(), "纯泛化工程提问必须零候选弃权: " + result);
+            assertEquals(PreFlightLocator.SKIP_NO_ANCHORS, result.skipReason());
+        }
+    }
+
+    @Test
+    void parallelStage1NativeSearchIsBoundedAndDeterministic() throws Exception {
+        List<String> targets = writeParallelOrderFixture();
+        String alphaRel = targets.get(0);
+        String betaRel = targets.get(1);
+        PathValidator validator = new PathValidator(workspace);
+        String prompt = "1. 订单清分与税率核算；2. 跨境核销；3. 退款对账；4. 分账打款；5. 滞纳金减免";
+
+        AtomicInteger inFlight = new AtomicInteger(0);
+        AtomicInteger maxInFlight = new AtomicInteger(0);
+        PreFlightLocator parallelLocator = new PreFlightLocator(true, 400, 600, 6, spec -> {
+            int active = inFlight.incrementAndGet();
+            maxInFlight.accumulateAndGet(active, Math::max);
+            try {
+                String pattern = spec.pattern();
+                long delayMs = pattern.contains("订单清分") ? 45L : pattern.contains("退款对账") ? 5L : 20L;
+                Thread.sleep(delayMs);
+                if (pattern.contains("订单清分") || pattern.contains("税率核算") || pattern.contains("跨境核销")) {
+                    return Optional.of(List.of(new PilotNativeSearch.FileCount(alphaRel, 1)));
+                }
+                if (pattern.contains("退款对账") || pattern.contains("分账打款") || pattern.contains("滞纳金减免")) {
+                    return Optional.of(List.of(new PilotNativeSearch.FileCount(betaRel, 1)));
+                }
+                return Optional.of(List.of());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Optional.empty();
+            } finally {
+                inFlight.decrementAndGet();
+            }
+        });
+        PreFlightLocator.Result parallelResult = parallelLocator.locate(workspace, validator, prompt, Set.of());
+        assertTrue(parallelResult.hasCandidates(), "并发 Stage1 应返回全部高置信候选: " + parallelResult);
+        assertEquals(List.of(alphaRel, betaRel),
+            parallelResult.candidates().stream().map(PreFlightLocator.Candidate::displayPath).toList(),
+            "乱序完成时仍应保持确定性候选排序");
+        assertTrue(maxInFlight.get() >= 2, "Stage1 应真实并发执行而非串行，实测并发峰值为 " + maxInFlight.get());
+        assertTrue(maxInFlight.get() <= 4, "Stage1 并发度不得超过有界上限 4，实测为 " + maxInFlight.get());
+    }
+
+    @Test
+    void parallelStage1NativeSearchEnforcesTimeoutAndFallsBackOnUnavailable() throws Exception {
+        List<String> targets = writeParallelOrderFixture();
+        String alphaRel = targets.get(0);
+        String betaRel = targets.get(1);
+        PathValidator validator = new PathValidator(workspace);
+        String prompt = "1. 订单清分与税率核算；2. 跨境核销；3. 退款对账；4. 分账打款；5. 滞纳金减免";
+
+        // 1. 慢锚点超时安全：单个挂起 2s 的锚点不得阻塞定位，快速完成的锚点仍能正常产出候选并按预算返回
+        PreFlightLocator stragglerLocator = new PreFlightLocator(true, 80, 200, 6, spec -> {
+            try {
+                if (spec.pattern().contains("滞纳金减免") || spec.pattern().contains("分账打款")) {
+                    Thread.sleep(2_000L);
+                    return Optional.of(List.of(new PilotNativeSearch.FileCount(betaRel, 1)));
+                }
+                if (spec.pattern().contains("订单清分") || spec.pattern().contains("税率核算")) {
+                    return Optional.of(List.of(new PilotNativeSearch.FileCount(alphaRel, 1)));
+                }
+                return Optional.of(List.of());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return Optional.empty();
+            }
+        });
+        long startedNs = System.nanoTime();
+        PreFlightLocator.Result stragglerResult = stragglerLocator.locate(workspace, validator, prompt, Set.of());
+        long wallMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs);
+        assertTrue(wallMs < 500L, "存在 2s 慢锚点时必须按预算及时返回，实际耗时 " + wallMs + "ms");
+        assertTrue(stragglerResult.timedOut(), "存在被截断的慢锚点时应标记 timedOut=true");
+        assertTrue(stragglerResult.candidatePaths().contains(alphaRel), "在预算内完成的快锚点仍应产出候选: " + stragglerResult);
+
+        // 2. 全部原生调用不可用（Optional.empty）时，应优雅回退到纯 Java / grep 检索而非直接报错
+        PreFlightLocator fallbackOnNativeFailure = new PreFlightLocator(true, 250, 350, 6, ignored -> Optional.empty());
+        PreFlightLocator.Result recovered = fallbackOnNativeFailure.locate(workspace, validator, prompt, Set.of());
+        assertTrue(recovered.candidatePaths().containsAll(List.of(alphaRel, betaRel)),
+            "原生搜索失败时应无缝回退并找回目标文件: " + recovered);
+    }
+
+    private List<String> writeParallelOrderFixture() throws Exception {
+        Files.createDirectories(workspace.resolve("src/main/java/com/order"));
+        String alphaRel = "src/main/java/com/order/AlphaSettlementService.java";
+        String betaRel = "src/main/java/com/order/BetaReconcileService.java";
+        Files.writeString(workspace.resolve(alphaRel), """
+            package com.order;
+            /** 订单清分与税率核算服务 */
+            public class AlphaSettlementService {
+                void settle() { String a = "订单清分"; String b = "税率核算"; String c = "跨境核销"; }
+            }
+            """);
+        Files.writeString(workspace.resolve(betaRel), """
+            package com.order;
+            /** 退款对账与分账打款服务 */
+            public class BetaReconcileService {
+                void reconcile() { String a = "退款对账"; String b = "分账打款"; String c = "滞纳金减免"; }
+            }
+            """);
+        return List.of(alphaRel, betaRel);
     }
 }
