@@ -13,6 +13,9 @@ final class CommandHeredoc {
     private record DelimiterParse(String delimiter, int nextCursor, String error) {
     }
 
+    private record MarkerLocation(int position, int segmentIndex) {
+    }
+
     private CommandHeredoc() {
     }
 
@@ -23,47 +26,19 @@ final class CommandHeredoc {
             return null;
         }
         String firstLine = normalized.substring(0, firstNewline);
-        int markerPos = findUnquotedHeredoc(firstLine);
-        if (markerPos < 0) {
+        MarkerLocation marker = findUnquotedHeredoc(firstLine);
+        if (marker == null) {
             return null;
         }
-        DelimiterParse parsed = parseDelimiter(firstLine, markerPos);
+        DelimiterParse parsed = parseDelimiter(firstLine, marker.position());
         if (parsed.error() != null) {
             return new Split(null, null, 0, parsed.error());
         }
-        String header = (firstLine.substring(0, markerPos) + firstLine.substring(parsed.nextCursor())).strip();
+        String header = (firstLine.substring(0, marker.position()) + firstLine.substring(parsed.nextCursor())).strip();
         if (header.isEmpty()) {
             return new Split(null, null, 0, "heredoc 缺少主命令");
         }
-        int segmentIndex = countOperatorsBefore(firstLine, markerPos);
-        return extractBody(normalized.substring(firstNewline + 1), header, parsed.delimiter(), segmentIndex);
-    }
-
-    private static int countOperatorsBefore(String line, int limit) {
-        int count = 0;
-        char quote = 0;
-        for (int i = 0; i < limit; i++) {
-            char ch = line.charAt(i);
-            if (quote != 0) {
-                if (CommandChain.isDoubleQuoteEscape(quote, line, i)) {
-                    i++;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
-                continue;
-            }
-            if (ch == '\'' || ch == '"') {
-                quote = ch;
-            } else if (ch == ';') {
-                count++;
-            } else if (ch == '&' || ch == '|') {
-                if (i + 1 < limit && line.charAt(i + 1) == ch) {
-                    i++;
-                }
-                count++;
-            }
-        }
-        return count;
+        return extractBody(normalized.substring(firstNewline + 1), header, parsed.delimiter(), marker.segmentIndex());
     }
 
     private static DelimiterParse parseDelimiter(String firstLine, int markerPos) {
@@ -139,25 +114,35 @@ final class CommandHeredoc {
         return new Split(header, body.toString(), segmentIndex, null);
     }
 
-    private static int findUnquotedHeredoc(String line) {
+    private static MarkerLocation findUnquotedHeredoc(String line) {
+        int segmentIndex = 0;
         char quote = 0;
         for (int i = 0; i + 1 < line.length(); i++) {
+            if (quote != 0 && CommandChain.isDoubleQuoteEscape(quote, line, i)) {
+                i++;
+                continue;
+            }
             char ch = line.charAt(i);
             if (quote != 0) {
-                if (CommandChain.isDoubleQuoteEscape(quote, line, i)) {
-                    i++;
-                } else if (ch == quote) {
+                if (ch == quote) {
                     quote = 0;
                 }
                 continue;
             }
             if (ch == '\'' || ch == '"') {
                 quote = ch;
+            } else if (ch == ';') {
+                segmentIndex++;
+            } else if (ch == '&' || ch == '|') {
+                if (i + 1 < line.length() && line.charAt(i + 1) == ch) {
+                    i++;
+                }
+                segmentIndex++;
             } else if (ch == '<' && line.charAt(i + 1) == '<'
                 && (i + 2 >= line.length() || line.charAt(i + 2) != '<')) {
-                return i;
+                return new MarkerLocation(i, segmentIndex);
             }
         }
-        return -1;
+        return null;
     }
 }

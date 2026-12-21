@@ -1,10 +1,8 @@
 package com.pilot.core.tool.command;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -27,7 +25,6 @@ import com.pilot.core.workspace.PathValidator;
 final class CommandRiskGuard {
     private static final Set<String> DELETE_COMMANDS =
         Set.of("rm", "rmdir", "del", "erase", "unlink", "rd", "remove-item", "ri");
-    private static final Set<String> POSIX_SHELL_WRAPPERS = Set.of("sh", "bash", "zsh", "dash", "fish");
     private static final Set<String> SHELL_WRAPPERS =
         Set.of("sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh");
     private static final Set<String> PROTECTED_BRANCHES =
@@ -52,11 +49,11 @@ final class CommandRiskGuard {
             + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"']))");
     private static final Pattern INLINE_PRIVILEGE_ESCALATION = Pattern.compile(
         "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|gsudo|su(?=[\\s;&|'\"]|$))(?=[\\s;&|'\"]|$)");
-    private static final Pattern INLINE_SCRIPT_SHELL_EXEC_CONTEXT = Pattern.compile(
-        "(?i)\\b(?:subprocess|os\\.system|os\\.popen|os\\.exec|execsync|execfilesync|spawnsync|child_process|"
+    private static final Pattern INLINE_SCRIPT_SHELL_EXEC_CONTEXT = Pattern
+        .compile("(?i)\\b(?:subprocess|os\\.system|os\\.popen|os\\.exec|execsync|execfilesync|spawnsync|child_process|"
             + "shell_exec|passthru|proc_open|system\\s*\\(|popen\\s*\\(|exec\\s*\\(|spawn\\s*\\(|cmd\\s+/c)\\b|`[^`]+`");
-    private static final Pattern INLINE_SCRIPT_EXPLICIT_ELEVATION = Pattern.compile(
-        "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|gsudo)(?=[\\s;&|'\"]|$)");
+    private static final Pattern INLINE_SCRIPT_EXPLICIT_ELEVATION = Pattern
+        .compile("(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|gsudo)(?=[\\s;&|'\"]|$)");
     private static final Pattern INLINE_SCRIPT_SU_COMMAND = Pattern.compile(
         "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?su(?:\\s+(?:-[a-z-]*|root\\b)|['\"]\\s*,\\s*['\"](?:-|-[a-z]|root))");
     private static final Pattern INLINE_SCRIPT_SHELL_DELETE =
@@ -153,7 +150,7 @@ final class CommandRiskGuard {
         if (!SHELL_WRAPPERS.contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
-        InlineShellExtract extracted = extractInlineShellScript(tokens);
+        CommandPolicy.InlineShellExtract extracted = CommandPolicy.extractInlineShellScript(tokens);
         if (extracted.invalidEncoded()) {
             return "禁止执行无法解码的 PowerShell EncodedCommand";
         }
@@ -181,7 +178,8 @@ final class CommandRiskGuard {
             .contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
-        String problem = checkRuntimeScript(inlineRuntimeScript(tokens));
+        CommandPolicy.InlineRuntimeMatch match = CommandPolicy.extractInlineRuntimeScript(tokens);
+        String problem = checkRuntimeScript(match == null ? null : match.script());
         return problem != null ? problem : checkRuntimeScript(stdinText);
     }
 
@@ -220,13 +218,13 @@ final class CommandRiskGuard {
             return sensitiveFileReason;
         }
         String executable = CommandPolicy.leaf(tokens.getFirst());
-        String script = inlineShellScript(tokens);
+        String script = CommandPolicy.extractInlineShellScript(tokens).script();
         if ((script != null && INLINE_FORCE_PUSH.matcher(script).find()) || (SHELL_WRAPPERS.contains(executable)
             && stdinText != null && INLINE_FORCE_PUSH.matcher(stdinText).find())) {
             return "高危命令需二次确认：嵌套 shell 试图执行强制推送";
         }
-        String runtimeScript = inlineRuntimeScript(tokens);
-        if ((runtimeScript != null && INLINE_FORCE_PUSH.matcher(runtimeScript).find())
+        CommandPolicy.InlineRuntimeMatch runtimeMatch = CommandPolicy.extractInlineRuntimeScript(tokens);
+        if ((runtimeMatch != null && INLINE_FORCE_PUSH.matcher(runtimeMatch.script()).find())
             || (SCRIPT_RUNTIMES.contains(executable) && stdinText != null
                 && INLINE_FORCE_PUSH.matcher(stdinText).find())) {
             return "高危命令需二次确认：内联脚本试图执行强制推送";
@@ -268,7 +266,8 @@ final class CommandRiskGuard {
 
     /** 检测单条 shell 命令直接读/写/删/复制敏感凭据或私钥文件（如 cat .env / rm .env / cp id_rsa）。 */
     private static String sensitiveFileAccessReason(List<String> tokens) {
-        return CommandSensitiveArgumentGuard.reason(tokens, inlineRuntimeScriptIndex(tokens));
+        CommandPolicy.InlineRuntimeMatch match = CommandPolicy.extractInlineRuntimeScript(tokens);
+        return CommandSensitiveArgumentGuard.reason(tokens, match == null ? -1 : match.tokenIndex());
     }
 
     private static String deleteTargetValue(List<String> tokens, int index) {
@@ -450,9 +449,9 @@ final class CommandRiskGuard {
         // 严格验证为纯本机回环 curl 或纯本机回环脚本联调（目标 URL 全部为 127.0.0.1/localhost/[::1] 且无外网地址）时，
         // 放行本地登录表单 password / CSRF X-XSRF-TOKEN / local JWT 调试载荷，仅在引用敏感文件、密钥环境变量或三方云密钥前缀时触发确认。
         boolean strictLoopback = isStrictLoopbackCurl(tokens) || isStrictLoopbackScript(tokens);
-        boolean matchedSecret = strictLoopback
-            ? tokens.stream().anyMatch(CommandRiskGuard::referencesHighConfidenceSecretOrSensitiveFile)
-            : tokens.stream().anyMatch(CommandRiskGuard::referencesSecretOrSensitiveFile);
+        boolean matchedSecret =
+            strictLoopback ? tokens.stream().anyMatch(CommandRiskGuard::referencesHighConfidenceSecretOrSensitiveFile)
+                : tokens.stream().anyMatch(CommandRiskGuard::referencesSecretOrSensitiveFile);
         if (!matchedSecret && scriptWithNetwork) {
             matchedSecret = tokens.stream().skip(1).anyMatch(t -> INLINE_SCRIPT_SENSITIVE_FILE.matcher(t).find());
         }
@@ -569,174 +568,6 @@ final class CommandRiskGuard {
 
     private static boolean referencesHighConfidenceSecretOrSensitiveFile(String token) {
         return CommandSensitiveArgumentGuard.referencesHighConfidenceSecretOrSensitiveFile(token);
-    }
-
-    private record InlineRuntimeMatch(int tokenIndex, String script) {
-    }
-
-    private record InlineShellExtract(String script, boolean invalidEncoded) {
-        static final InlineShellExtract EMPTY = new InlineShellExtract(null, false);
-    }
-
-    private static String inlineRuntimeScript(List<String> tokens) {
-        InlineRuntimeMatch match = extractInlineRuntimeScript(tokens);
-        return match == null ? null : match.script();
-    }
-
-    private static int inlineRuntimeScriptIndex(List<String> tokens) {
-        InlineRuntimeMatch match = extractInlineRuntimeScript(tokens);
-        return match == null ? -1 : match.tokenIndex();
-    }
-
-    private static InlineRuntimeMatch extractInlineRuntimeScript(List<String> tokens) {
-        if (tokens == null || tokens.size() < 2) {
-            return null;
-        }
-        String executable = CommandPolicy.leaf(tokens.getFirst());
-        Set<String> flags = switch (executable) {
-            case "python", "python3" -> Set.of("-c");
-            case "node" -> Set.of("-e", "--eval", "-p", "--print");
-            case "ruby", "perl" -> Set.of("-e", "-E");
-            case "php" -> Set.of("-r");
-            default -> Set.of();
-        };
-        if (flags.isEmpty()) {
-            return null;
-        }
-        for (int i = 1; i < tokens.size(); i++) {
-            String tok = tokens.get(i);
-            if ("--".equals(tok)) {
-                break;
-            }
-            if (flags.contains(tok)) {
-                return i + 1 < tokens.size() ? new InlineRuntimeMatch(i + 1, tokens.get(i + 1)) : null;
-            }
-            for (String flag : flags) {
-                if (flag.startsWith("--")) {
-                    String prefix = flag + "=";
-                    if (tok.startsWith(prefix)) {
-                        return new InlineRuntimeMatch(i, tok.substring(prefix.length()));
-                    }
-                } else if (tok.startsWith(flag) && tok.length() > flag.length()) {
-                    String rest = tok.substring(flag.length());
-                    if ("node".equals(executable) && rest.startsWith("=")) {
-                        rest = rest.substring(1);
-                    }
-                    return new InlineRuntimeMatch(i, rest);
-                }
-            }
-        }
-        return null;
-    }
-
-    private static String inlineShellScript(List<String> tokens) {
-        return extractInlineShellScript(tokens).script();
-    }
-
-    private static InlineShellExtract extractInlineShellScript(List<String> tokens) {
-        if (tokens == null || tokens.size() < 2) {
-            return InlineShellExtract.EMPTY;
-        }
-        String executable = CommandPolicy.leaf(tokens.getFirst());
-        if (!SHELL_WRAPPERS.contains(executable)) {
-            return InlineShellExtract.EMPTY;
-        }
-        if (POSIX_SHELL_WRAPPERS.contains(executable)) {
-            int i = 1;
-            boolean sawCommandFlag = false;
-            while (i < tokens.size()) {
-                String tok = tokens.get(i);
-                String lower = tok.toLowerCase(Locale.ROOT);
-                if ("--".equals(tok)) {
-                    i++;
-                    break;
-                }
-                if ("-o".equals(lower) || "+o".equals(lower)) {
-                    i += 2;
-                    continue;
-                }
-                if ("-c".equals(lower) || isPosixMergedCommandFlag(lower)) {
-                    sawCommandFlag = true;
-                    i++;
-                    continue;
-                }
-                if (tok.startsWith("-") || tok.startsWith("+")) {
-                    i++;
-                    continue;
-                }
-                break;
-            }
-            if (sawCommandFlag && i < tokens.size()) {
-                return new InlineShellExtract(tokens.get(i), false);
-            }
-            return InlineShellExtract.EMPTY;
-        }
-        if ("powershell".equals(executable) || "pwsh".equals(executable)) {
-            for (int i = 1; i < tokens.size(); i++) {
-                String flag = tokens.get(i).toLowerCase(Locale.ROOT);
-                if (isPowerShellCommandFlag(flag)) {
-                    return i + 1 < tokens.size() ? new InlineShellExtract(tokens.get(i + 1), false)
-                        : InlineShellExtract.EMPTY;
-                }
-                if (isPowerShellEncodedCommandFlag(flag)) {
-                    if (i + 1 >= tokens.size()) {
-                        return new InlineShellExtract(null, true);
-                    }
-                    String decoded = decodePowerShellEncodedCommand(tokens.get(i + 1));
-                    return decoded == null ? new InlineShellExtract(null, true)
-                        : new InlineShellExtract(decoded, false);
-                }
-            }
-            return InlineShellExtract.EMPTY;
-        }
-        for (int i = 1; i < tokens.size() - 1; i++) {
-            String flag = tokens.get(i).toLowerCase(Locale.ROOT);
-            if ("/c".equals(flag) || "/k".equals(flag)) {
-                return new InlineShellExtract(tokens.get(i + 1), false);
-            }
-        }
-        return InlineShellExtract.EMPTY;
-    }
-
-    private static boolean isPowerShellCommandFlag(String lower) {
-        return lower.length() >= 2 && "-command".startsWith(lower);
-    }
-
-    private static boolean isPowerShellEncodedCommandFlag(String lower) {
-        return "-ec".equals(lower) || (lower.length() >= 2 && "-encodedcommand".startsWith(lower));
-    }
-
-    static String decodePowerShellEncodedCommand(String encoded) {
-        if (encoded == null || encoded.isBlank()) {
-            return null;
-        }
-        String cleaned = stripQuotes(encoded).replaceAll("\\s+", "");
-        if (cleaned.isEmpty() || cleaned.length() % 4 != 0) {
-            return null;
-        }
-        try {
-            byte[] raw = Base64.getDecoder().decode(cleaned);
-            if (raw.length == 0 || raw.length % 2 != 0) {
-                return null;
-            }
-            String decoded = new String(raw, StandardCharsets.UTF_16LE);
-            return decoded.indexOf('\0') >= 0 ? null : decoded;
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-    }
-
-    private static boolean isPosixMergedCommandFlag(String flag) {
-        if (flag.length() < 3 || flag.charAt(0) != '-' || flag.charAt(1) == '-' || flag.indexOf('c', 1) < 0) {
-            return false;
-        }
-        for (int i = 1; i < flag.length(); i++) {
-            char ch = flag.charAt(i);
-            if (ch < 'a' || ch > 'z') {
-                return false;
-            }
-        }
-        return true;
     }
 
     private static Path userHomePath() {

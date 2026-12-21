@@ -96,7 +96,23 @@ final class CommandChain {
         if (astReject != null) {
             return Parsed.error(astReject);
         }
-        return parseSingleLine(effective, heredocBody, heredocSegmentIndex);
+        Parsed parsed = parseSingleLine(effective, null);
+        return heredocBody == null || parsed.error() != null ? parsed
+            : attachHeredoc(parsed, heredocBody, heredocSegmentIndex);
+    }
+
+    private static Parsed attachHeredoc(Parsed parsed, String heredocBody, int segmentIndex) {
+        if (segmentIndex < 0 || segmentIndex >= parsed.segments().size()) {
+            return Parsed.error("heredoc 无法定位所属命令段");
+        }
+        Segment target = parsed.segments().get(segmentIndex);
+        if (target.redirectFrom() != null) {
+            return Parsed.error("heredoc 与输入重定向 < 不能混用");
+        }
+        List<Segment> updated = new ArrayList<>(parsed.segments());
+        updated.set(segmentIndex, new Segment(target.tokens(), target.mergeStderr(), target.discardStderr(),
+            target.redirectTo(), target.append(), null, target.stderrRedirectTo(), target.stderrAppend(), heredocBody));
+        return new Parsed(List.copyOf(updated), parsed.operators(), null);
     }
 
     private static String defaultShellDialect() {
@@ -125,7 +141,7 @@ final class CommandChain {
         String collapsed = collapseLineContinuations(normalized);
         if (collapsed.indexOf('\n') < 0 && precomputedAst == null) {
             String astReject = checkNativeShellAst(collapsed, null);
-            return astReject != null ? Parsed.error(astReject) : parseSingleLine(collapsed, null, 0);
+            return astReject != null ? Parsed.error(astReject) : parseSingleLine(collapsed, null);
         }
         PilotNativeShell.ShellAstAnalysis ast = resolveAst(raw, precomputedAst);
         boolean astVerified = isSafeMultilineAst(ast);
@@ -139,7 +155,7 @@ final class CommandChain {
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 continue;
             }
-            Parsed single = parseSingleLine(trimmed, null, 0);
+            Parsed single = parseSingleLine(trimmed, null);
             if (single.error() != null) {
                 return Parsed.error(rejectMsg);
             }
@@ -244,7 +260,7 @@ final class CommandChain {
         return null;
     }
 
-    private static Parsed parseSingleLine(String raw, String heredocBody, int heredocSegmentIndex) {
+    private static Parsed parseSingleLine(String raw, String heredocBody) {
         List<Segment> segments = new ArrayList<>();
         List<String> operators = new ArrayList<>();
         List<String> tokens = new ArrayList<>();
@@ -437,16 +453,15 @@ final class CommandChain {
             return Parsed.error("单次最多 " + MAX_SEGMENTS + " 条命令串联，请拆开执行");
         }
         if (heredocBody != null) {
-            if (heredocSegmentIndex < 0 || heredocSegmentIndex >= segments.size()) {
-                return Parsed.error("heredoc 无法定位所属命令段");
+            if (segments.size() != 1) {
+                return Parsed.error("heredoc 只支持单条命令，不能与管道或串联符混用");
             }
-            Segment target = segments.get(heredocSegmentIndex);
-            if (target.redirectFrom() != null) {
+            Segment only = segments.getFirst();
+            if (only.redirectFrom() != null) {
                 return Parsed.error("heredoc 与输入重定向 < 不能混用");
             }
-            segments.set(heredocSegmentIndex,
-                new Segment(target.tokens(), target.mergeStderr(), target.discardStderr(), target.redirectTo(),
-                    target.append(), null, target.stderrRedirectTo(), target.stderrAppend(), heredocBody));
+            segments.set(0, new Segment(only.tokens(), only.mergeStderr(), only.discardStderr(), only.redirectTo(),
+                only.append(), null, only.stderrRedirectTo(), only.stderrAppend(), heredocBody));
         }
         return new Parsed(List.copyOf(segments), List.copyOf(operators), null);
     }

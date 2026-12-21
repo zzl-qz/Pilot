@@ -46,8 +46,8 @@ class CodeSourceLocatorTest {
             true));
         assertEquals("D:\\Program Files\\Pilot+Dev\\app", CodeSourceLocator
             .resolveDirectoryString("file:///D:/Program%20Files/Pilot+Dev/app/pilot-server.jar", true));
-        assertEquals("\\\\fileserver\\share\\Pilot\\app", CodeSourceLocator
-            .resolveDirectoryString("file://fileserver/share/Pilot/app/pilot-server.jar", true));
+        assertEquals("\\\\fileserver\\share\\Pilot\\app",
+            CodeSourceLocator.resolveDirectoryString("file://fileserver/share/Pilot/app/pilot-server.jar", true));
         assertNull(CodeSourceLocator.resolveDirectoryString("https://example.com/pilot.jar", false));
         assertNull(CodeSourceLocator.resolveDirectoryString("", false));
     }
@@ -107,14 +107,25 @@ class CodeSourceLocatorTest {
         Files.writeString(exec, "#!/bin/sh\nexit 0\n");
         Files.setPosixFilePermissions(exec, PosixFilePermissions.fromString("rwxr-xr-x"));
 
+        Path normalizedExec = exec.toAbsolutePath().normalize();
         String prevDir = System.getProperty(PilotNativeLocator.PROP_NATIVE_DIR);
         String prevExec = System.getProperty(PilotNativeLocator.PROP_NATIVE_EXEC);
         System.setProperty(PilotNativeLocator.PROP_NATIVE_DIR, dir.toString());
         System.clearProperty(PilotNativeLocator.PROP_NATIVE_EXEC);
         PilotNativeLocator.resetForTests();
         try {
-            assertEquals(Optional.of(exec.toAbsolutePath().normalize()), PilotNativeLocator.findExecBinary());
-            assertEquals(Optional.of(exec.toAbsolutePath().normalize()), PilotNativeLocator.findExecBinary());
+            assertEquals(Optional.of(normalizedExec), PilotNativeLocator.findExecBinary());
+            assertEquals(Optional.of(normalizedExec), PilotNativeLocator.findExecBinary());
+            Files.delete(exec);
+            assertFalse(Optional.of(normalizedExec).equals(PilotNativeLocator.findExecBinary()),
+                "删除缓存中的 pilot-exec 后必须自动失效而非返回已删路径");
+
+            // 显式指定 PROP_NATIVE_EXEC 时删除后应立即返回空
+            Files.writeString(exec, "#!/bin/sh\nexit 0\n");
+            Files.setPosixFilePermissions(exec, PosixFilePermissions.fromString("rwxr-xr-x"));
+            System.setProperty(PilotNativeLocator.PROP_NATIVE_EXEC, exec.toString());
+            PilotNativeLocator.resetForTests();
+            assertEquals(Optional.of(normalizedExec), PilotNativeLocator.findExecBinary());
             Files.delete(exec);
             assertTrue(PilotNativeLocator.findExecBinary().isEmpty());
         } finally {
@@ -130,16 +141,18 @@ class CodeSourceLocatorTest {
         Path counter = tempDir.resolve("probe-count");
         Path fakeExec = tempDir.resolve("fake-pilot-exec");
         // 首次超时（sleep 3），第二次输出 stderr 告警 + 合法 JSON stdout
-        Files.writeString(fakeExec, """
-            #!/bin/sh
-            if [ ! -f "%s" ]; then
-              echo 1 > "%s"
-              sleep 3
-              exit 0
-            fi
-            echo "dyld[123]: noisy warning on stderr" >&2
-            printf '{"version":"0.9.0","os":"macos","arch":"arm64","pty_supported":true,"sandbox_backend":"seatbelt","sandbox_available":true}\\n'
-            """.formatted(counter, counter));
+        Files.writeString(fakeExec,
+            """
+                #!/bin/sh
+                if [ ! -f "%s" ]; then
+                  echo 1 > "%s"
+                  sleep 3
+                  exit 0
+                fi
+                echo "dyld[123]: noisy warning on stderr" >&2
+                printf '{"version":"0.9.0","os":"macos","arch":"arm64","pty_supported":true,"sandbox_backend":"seatbelt","sandbox_available":true}\\n'
+                """
+                .formatted(counter, counter));
         Files.setPosixFilePermissions(fakeExec, PosixFilePermissions.fromString("rwxr-xr-x"));
 
         String prevExec = System.getProperty(PilotNativeLocator.PROP_NATIVE_EXEC);

@@ -10,7 +10,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.IntPredicate;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.exec.OsSandbox;
@@ -29,7 +28,6 @@ import com.pilot.core.workspace.PathValidator;
 final class ShellAstPolicyEvaluator {
     private static final int MAX_COMMANDS = 64;
     private static final int MAX_ARGV = 512;
-    private static final int MAX_EXPANDED = 32;
 
     private static final Set<String> EVAL_COMMANDS =
         Set.of("eval", "iex", "invoke-expression", "invoke-command", "icm", "invoke-scriptblock");
@@ -43,31 +41,6 @@ final class ShellAstPolicyEvaluator {
     private static final Set<String> CURL_INLINE_VALUE_FLAGS =
         Set.of("-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json", "-w",
             "--write-out", "-A", "--user-agent", "-e", "--referer", "-u", "--user");
-    private static final Set<String> SAFE_PATH_ENTRIES =
-        Set.of("$java_home/bin", "${java_home}/bin", "$home/.cargo/bin", "~/.cargo/bin", "$home/.local/bin",
-            "~/.local/bin", "$home/go/bin", "$gopath/bin", "$nvm_bin", "$pwd/node_modules/.bin",
-            "${pwd}/node_modules/.bin", "./node_modules/.bin", "node_modules/.bin", "$pwd/.venv/bin",
-            "${pwd}/.venv/bin", ".venv/bin", "./.venv/bin", ".venv/scripts", "./.venv/scripts", "venv/bin",
-            "./venv/bin", "$pwd/bin", "${pwd}/bin", "./bin", "$home/.pyenv/shims", "~/.pyenv/shims",
-            "$home/.mise/shims", "~/.mise/shims", "$home/.asdf/shims", "~/.asdf/shims", "$home/.volta/bin",
-            "~/.volta/bin", "$home/.fnm/current/bin", "~/.fnm/current/bin", "$home/.bun/bin", "~/.bun/bin",
-            "$home/.deno/bin", "~/.deno/bin", "$home/.pnpm", "~/.pnpm", "$home/.local/share/pnpm",
-            "~/.local/share/pnpm", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin",
-            "/usr/bin", "/bin");
-    private static final Pattern SAFE_TOOLCHAIN_PATH_PATTERN = Pattern.compile(
-        "^(?:/opt/homebrew/opt/[a-z0-9@._+-]+/s?bin|/usr/local/opt/[a-z0-9@._+-]+/s?bin|"
-            + "(?:~|\\$home|\\$\\{home\\})/\\.nvm/versions/node/[a-z0-9._-]+/bin|"
-            + "(?:~|\\$home|\\$\\{home\\})/\\.sdkman/candidates/[a-z0-9._-]+/[a-z0-9._-]+/bin|"
-            + "(?:~|\\$home|\\$\\{home\\})/\\.local/share/mise/installs/[a-z0-9._/-]+/bin|"
-            + "(?:~|\\$home|\\$\\{home\\})/\\.pyenv/versions/[a-z0-9._-]+/bin|"
-            + "(?:~|\\$home|\\$\\{home\\})/\\.rustup/toolchains/[a-z0-9._-]+/bin)$");
-    private static final Set<String> SEARCH_VALUE_FLAGS =
-        Set.of("-A", "-B", "-C", "-m", "--max-count", "--after-context", "--before-context", "--context", "-g",
-            "--glob", "--iglob", "-t", "--type", "-T", "--type-not");
-    private static final Set<String> CD_FLAGS = Set.of("-L", "-P", "-e", "-@");
-    private static final Set<String> PRESERVING_PATH_REFS = Set.of("$path", "${path}", "$env:path");
-    private static final Pattern SHELL_VAR_REF =
-        Pattern.compile("\\$(?:\\{([A-Za-z_][A-Za-z0-9_]*)\\}|([A-Za-z_][A-Za-z0-9_]*))");
     private static final Pattern NUMBER_TOKEN = Pattern.compile("\\b(\\d{1,5})\\b");
 
     enum SandboxTier {
@@ -210,7 +183,7 @@ final class ShellAstPolicyEvaluator {
                     return "禁止取消设置 PATH";
                 }
                 if (ctx.tier() == SandboxTier.UNSANDBOXED
-                    || !isSafePathUpdate(assign.value(), ctx.workdir(), ctx.paths())) {
+                    || !CommandPolicy.isSafePathUpdate(assign.value(), ctx.workdir(), ctx.paths())) {
                     return "禁止将 PATH 修改为非受信任目录：" + assign.value();
                 }
             } else {
@@ -224,56 +197,7 @@ final class ShellAstPolicyEvaluator {
     }
 
     static boolean isSafePathUpdate(String rawValue) {
-        return isSafePathUpdate(rawValue, null, null);
-    }
-
-    static boolean isSafePathUpdate(String rawValue, Path workdir, PathValidator paths) {
-        if (rawValue == null || rawValue.isBlank() || rawValue.contains("$(") || rawValue.contains("`")) {
-            return false;
-        }
-        String sep = rawValue.contains(";") && !rawValue.contains(":") ? ";" : ":";
-        boolean preservesPath = false;
-        for (String part : rawValue.split(Pattern.quote(sep), -1)) {
-            String rawEntry = CommandRiskGuard.stripQuotes(part);
-            String cleaned = rawEntry.replace('\\', '/').toLowerCase(Locale.ROOT);
-            while (cleaned.endsWith("/") && cleaned.length() > 1) {
-                cleaned = cleaned.substring(0, cleaned.length() - 1);
-            }
-            if (PRESERVING_PATH_REFS.contains(cleaned)) {
-                preservesPath = true;
-            } else if (cleaned.isEmpty() || (!SAFE_PATH_ENTRIES.contains(cleaned)
-                && !isSafeToolchainOrWorkspacePathEntry(rawEntry, cleaned, workdir, paths))) {
-                return false;
-            }
-        }
-        return preservesPath;
-    }
-
-    private static boolean isSafeToolchainOrWorkspacePathEntry(String rawEntry, String lowerNormalized, Path workdir,
-        PathValidator paths) {
-        if (lowerNormalized.contains("..")) {
-            return false;
-        }
-        if (SAFE_TOOLCHAIN_PATH_PATTERN.matcher(lowerNormalized).matches()) {
-            return true;
-        }
-        if (workdir == null || paths == null) {
-            return false;
-        }
-        String candidate = rawEntry;
-        if (candidate.startsWith("$PWD/")) {
-            candidate = candidate.substring("$PWD/".length());
-        } else if (candidate.startsWith("${PWD}/")) {
-            candidate = candidate.substring("${PWD}/".length());
-        } else if (candidate.indexOf('$') >= 0 || candidate.startsWith("~")) {
-            return false;
-        }
-        try {
-            paths.resolve(workdir.resolve(candidate).toString());
-            return true;
-        } catch (RuntimeException e) {
-            return false;
-        }
+        return CommandPolicy.isSafePathUpdate(rawValue, null, null);
     }
 
     private static Map<String, List<String>> collectStaticBindings(PilotNativeShell.ShellInspection ast) {
@@ -363,9 +287,8 @@ final class ShellAstPolicyEvaluator {
         int targetIndex = extractCdTargetIndex(cmd.argv());
         String rawTarget = targetIndex > 0 ? cmd.argv().get(targetIndex) : "";
         boolean hasExp = targetIndex > 0 && tokenHasExpansion(cmd, cmd.argv(), targetIndex);
-        List<String> targets = rawTarget.isBlank() ? null
-            : (hasExp && hasDynamicSyntax(rawTarget) ? expandStaticVars(rawTarget, state.bindings)
-                : List.of(rawTarget));
+        List<String> targets = rawTarget.isBlank() ? null : (hasExp && hasDynamicSyntax(rawTarget)
+            ? expandStaticVars(rawTarget, state.bindings) : List.of(rawTarget));
         if (targets == null || targets.isEmpty()) {
             return "cd 目标无效：目录必须落在工作区内（" + rawTarget + "）";
         }
@@ -392,23 +315,7 @@ final class ShellAstPolicyEvaluator {
     }
 
     static int extractCdTargetIndex(List<String> argv) {
-        if (argv == null || argv.size() < 2) {
-            return -1;
-        }
-        int i = 1;
-        while (i < argv.size()) {
-            String tok = argv.get(i);
-            if ("--".equals(tok)) {
-                i++;
-                break;
-            }
-            if (CD_FLAGS.contains(tok)) {
-                i++;
-                continue;
-            }
-            break;
-        }
-        return i == argv.size() - 1 ? i : -1;
+        return CommandPolicy.extractCdTargetIndex(argv);
     }
 
     private static String checkSingleCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd) {
@@ -422,8 +329,7 @@ final class ShellAstPolicyEvaluator {
             return chdir.error();
         }
         Path cmdWorkdir = chdir.workdir();
-        String xargsErr =
-            CommandPolicy.checkXargs(unwrapped, cmdWorkdir, state.ctx.paths(), state.effectiveTokensList);
+        String xargsErr = CommandPolicy.checkXargs(unwrapped, cmdWorkdir, state.ctx.paths(), state.effectiveTokensList);
         if (xargsErr != null) {
             return xargsErr;
         }
@@ -578,7 +484,7 @@ final class ShellAstPolicyEvaluator {
         }
         boolean allowSandboxDot =
             state.ctx.tier() == SandboxTier.FULL_SANDBOX && !CommandPolicy.FILE_MUTATORS.contains(leaf);
-        boolean[] nonPathExpr = nonPathExpressionMask(leaf, effective);
+        boolean[] nonPathExpr = CommandPolicy.nonPathExpressionMask(leaf, effective);
         IntPredicate skipIndex =
             i -> !tokenHasExpansion(cmd, effective, i) || (i < nonPathExpr.length && nonPathExpr[i]);
         List<List<String>> variants = expandTokenVariants(effective, skipIndex, state.bindings, allowSandboxDot);
@@ -608,140 +514,6 @@ final class ShellAstPolicyEvaluator {
         return idx >= 0 && idx < effective.size() && hasDynamicSyntax(effective.get(idx));
     }
 
-    /** 标记 grep/rg/jq/sed/awk 中属于正则、过滤表达式或内联变量值的非路径参数索引，避免误拦。 */
-    private static boolean[] nonPathExpressionMask(String leaf, List<String> tokens) {
-        boolean[] mask = new boolean[tokens.size()];
-        if (Set.of("grep", "egrep", "fgrep", "rg").contains(leaf)) {
-            boolean hasExplicitPattern = false;
-            int skipVal = 0;
-            for (int i = 1; i < tokens.size(); i++) {
-                String tok = tokens.get(i);
-                if (skipVal > 0) {
-                    mask[i] = true;
-                    skipVal--;
-                    continue;
-                }
-                if ("-e".equals(tok) || "--regexp".equals(tok)) {
-                    hasExplicitPattern = true;
-                    skipVal = 1;
-                } else if (tok.startsWith("--regexp=") || "-f".equals(tok) || tok.startsWith("--file")
-                    || "--files".equals(tok)) {
-                    hasExplicitPattern = true;
-                } else if (SEARCH_VALUE_FLAGS.contains(tok)) {
-                    skipVal = 1;
-                }
-            }
-            if (!hasExplicitPattern) {
-                int exprIdx = firstPositionalSkipping(tokens, SEARCH_VALUE_FLAGS, Set.of());
-                if (exprIdx > 0) {
-                    mask[exprIdx] = true;
-                }
-            }
-            return mask;
-        }
-        if ("jq".equals(leaf)) {
-            boolean hasFileFilter = false;
-            int skipVal = 0;
-            for (int i = 1; i < tokens.size(); i++) {
-                String tok = tokens.get(i);
-                if (skipVal > 0) {
-                    mask[i] = true;
-                    skipVal--;
-                    continue;
-                }
-                if ("--arg".equals(tok) || "--argjson".equals(tok)) {
-                    skipVal = 2;
-                } else if ("--indent".equals(tok)) {
-                    skipVal = 1;
-                } else if ("-f".equals(tok) || "--from-file".equals(tok) || tok.startsWith("--from-file=")) {
-                    hasFileFilter = true;
-                }
-            }
-            if (!hasFileFilter) {
-                int exprIdx = firstPositionalSkipping(tokens, Set.of("--indent", "-L"), Set.of("--arg", "--argjson"));
-                if (exprIdx > 0) {
-                    mask[exprIdx] = true;
-                }
-            }
-            return mask;
-        }
-        if ("sed".equals(leaf)) {
-            boolean hasExplicitScript = false;
-            int skipVal = 0;
-            for (int i = 1; i < tokens.size(); i++) {
-                String tok = tokens.get(i);
-                if (skipVal > 0) {
-                    mask[i] = true;
-                    skipVal--;
-                    continue;
-                }
-                if ("-e".equals(tok) || "--expression".equals(tok)) {
-                    hasExplicitScript = true;
-                    skipVal = 1;
-                } else if (tok.startsWith("--expression=") || "-f".equals(tok) || tok.startsWith("--file")) {
-                    hasExplicitScript = true;
-                }
-            }
-            if (!hasExplicitScript) {
-                int exprIdx = firstPositionalSkipping(tokens, Set.of(), Set.of());
-                if (exprIdx > 0) {
-                    mask[exprIdx] = true;
-                }
-            }
-            return mask;
-        }
-        if ("awk".equals(leaf)) {
-            boolean hasFileProg = false;
-            int skipVal = 0;
-            for (int i = 1; i < tokens.size(); i++) {
-                String tok = tokens.get(i);
-                if (skipVal > 0) {
-                    mask[i] = true;
-                    skipVal--;
-                    continue;
-                }
-                if ("-v".equals(tok) || "-F".equals(tok)) {
-                    skipVal = 1;
-                } else if ("-f".equals(tok) || tok.startsWith("--file")) {
-                    hasFileProg = true;
-                }
-            }
-            if (!hasFileProg) {
-                int exprIdx = firstPositionalSkipping(tokens, Set.of("-v", "-F"), Set.of());
-                if (exprIdx > 0) {
-                    mask[exprIdx] = true;
-                }
-            }
-        }
-        return mask;
-    }
-
-    private static int firstPositionalSkipping(List<String> tokens, Set<String> skipOne, Set<String> skipTwo) {
-        int skip = 0;
-        for (int i = 1; i < tokens.size(); i++) {
-            String tok = tokens.get(i);
-            if (skip > 0) {
-                skip--;
-                continue;
-            }
-            if ("--".equals(tok)) {
-                return i + 1 < tokens.size() ? i + 1 : -1;
-            }
-            if (skipTwo.contains(tok)) {
-                skip = 2;
-                continue;
-            }
-            if (skipOne.contains(tok)) {
-                skip = 1;
-                continue;
-            }
-            if (!tok.startsWith("-")) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     private static List<List<String>> expandTokenVariants(List<String> tokens, IntPredicate skipIndex,
         Map<String, List<String>> bindings, boolean allowUnboundDot) {
         List<List<String>> results = List.of(tokens);
@@ -766,7 +538,7 @@ final class ShellAstPolicyEvaluator {
         List<List<String>> next = new ArrayList<>();
         for (List<String> row : base) {
             for (String value : values) {
-                if (next.size() >= MAX_EXPANDED) {
+                if (next.size() >= CommandPolicy.MAX_STATIC_EXPANDED) {
                     return null;
                 }
                 List<String> copy = new ArrayList<>(row);
@@ -816,48 +588,10 @@ final class ShellAstPolicyEvaluator {
     }
 
     static List<String> expandStaticVars(String raw, Map<String, List<String>> bindings) {
-        if (raw == null || raw.contains("$(") || raw.contains("`")) {
-            return null;
-        }
-        Matcher matcher = SHELL_VAR_REF.matcher(raw);
-        List<String> current = List.of("");
-        int lastEnd = 0;
-        while (matcher.find()) {
-            List<String> values = bindings.get(matcher.group(1) != null ? matcher.group(1) : matcher.group(2));
-            if (values == null || values.isEmpty()) {
-                return null;
-            }
-            current = appendExpanded(current, raw.substring(lastEnd, matcher.start()), values);
-            if (current == null) {
-                return null;
-            }
-            lastEnd = matcher.end();
-        }
-        String tail = raw.substring(lastEnd);
-        List<String> done = new ArrayList<>(current.size());
-        for (String item : current) {
-            if (hasDynamicSyntax(item + tail)) {
-                return null;
-            }
-            done.add(item + tail);
-        }
-        return done;
-    }
-
-    private static List<String> appendExpanded(List<String> prefixes, String literal, List<String> values) {
-        List<String> next = new ArrayList<>();
-        for (String prefix : prefixes) {
-            for (String val : values) {
-                if (hasDynamicSyntax(val) || next.size() >= MAX_EXPANDED) {
-                    return null;
-                }
-                next.add(prefix + literal + val);
-            }
-        }
-        return next;
+        return CommandPolicy.expandStaticVars(raw, bindings);
     }
 
     private static boolean hasDynamicSyntax(String value) {
-        return value != null && (value.indexOf('$') >= 0 || value.indexOf('`') >= 0);
+        return CommandPolicy.hasDynamicSyntax(value);
     }
 }
