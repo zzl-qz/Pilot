@@ -208,6 +208,37 @@ class CommandChainTest {
             assertEquals(List.of("|"), pipedHeredoc.operators());
             assertEquals("{\"a\":1}\n", pipedHeredoc.segments().get(0).stdinText());
             assertNull(pipedHeredoc.segments().get(1).stdinText());
+
+            // 合法的单个工作区内 cd <dir> && <cmd> <<'EOF' 放行（含 2>&1 与 <<- 去 Tab）
+            CommandChain.Parsed cdHeredoc = CommandChain.parse("cd sub/nested && python3 - <<'EOF'\nprint(1)\nEOF");
+            assertNull(cdHeredoc.error(), String.valueOf(cdHeredoc.error()));
+            assertEquals(2, cdHeredoc.segments().size());
+            assertEquals(List.of("&&"), cdHeredoc.operators());
+            assertEquals(List.of("cd", "sub/nested"), cdHeredoc.segments().get(0).tokens());
+            assertEquals(List.of("python3", "-"), cdHeredoc.segments().get(1).tokens());
+            assertNull(cdHeredoc.segments().get(0).stdinText());
+            assertEquals("print(1)\n", cdHeredoc.segments().get(1).stdinText());
+
+            CommandChain.Parsed cdTabStrip = CommandChain.parse("cd ./sub && cat 2>&1 <<-'EOF'\n\tindented\n\tEOF");
+            assertNull(cdTabStrip.error(), String.valueOf(cdTabStrip.error()));
+            assertEquals("indented\n", cdTabStrip.segments().get(1).stdinText());
+            assertTrue(cdTabStrip.segments().get(1).mergeStderr());
+
+            CommandChain.Parsed cdNormalizedInside = CommandChain.parse("cd a/b/../c && cat <<'EOF'\nok\nEOF");
+            assertNull(cdNormalizedInside.error(), String.valueOf(cdNormalizedInside.error()));
+
+            // 严守红线：heredoc 结束标记后拼命令、cd 越出工作区、多级管道或喂入 shell/eval 一律拒绝
+            for (String blocked : List.of("cd sub && cat <<'EOF'\nhi\nEOF\necho injected",
+                "cd sub && cat <<'EOF'\nhi\nEOF && echo injected", "cd sub && cat <<'EOF'\nhi\nEOF; rm -rf /",
+                "cd .. && cat <<'EOF'\nhi\nEOF", "cd a/../../b && cat <<'EOF'\nhi\nEOF",
+                "cd /etc && cat <<'EOF'\nhi\nEOF", "cd ~ && cat <<'EOF'\nhi\nEOF",
+                "cd C:\\Windows && cat <<'EOF'\nhi\nEOF", "cd $HOME && cat <<'EOF'\nhi\nEOF",
+                "cd - && cat <<'EOF'\nhi\nEOF", "cd sub && cat <<'EOF' | grep hi | wc -l\nhi\nEOF",
+                "cd sub && cat <<'EOF' && echo extra\nhi\nEOF", "cd a && cd b && cat <<'EOF'\nhi\nEOF",
+                "cat <<'EOF' | bash\necho pwn\nEOF", "cat <<'EOF' | sh\necho pwn\nEOF",
+                "cat <<'EOF' | grep a | wc -l\na\nEOF")) {
+                assertNotNull(CommandChain.parse(blocked).error(), "危险 heredoc 组合必须拦截: " + blocked);
+            }
         } finally {
             if (previous == null) {
                 System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
