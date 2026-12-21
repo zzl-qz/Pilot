@@ -268,4 +268,53 @@ class EgoBrowserBackendTest {
         assertEquals(4, scripts.size());
         assertTrue(scripts.get(3).contains("\"op\":\"focus\""), "focusPage 应发送 focus 命令置前 Ego Lite 窗口");
     }
+
+    @Test
+    void enforcesRfc1918AllowlistApprovalAndHardBlocksMetadataPublicIpAndCredentialUrls(@TempDir Path tempDir)
+        throws Exception {
+        Path fakeBin = tempDir.resolve("ego-browser");
+        Files.writeString(fakeBin, "stub");
+        fakeBin.toFile().setExecutable(true);
+
+        List<String> scripts = new ArrayList<>();
+        EgoBrowserBackend.CommandRunner runner = (cmd, stdin, timeout) -> {
+            scripts.add(stdin);
+            return new EgoBrowserBackend.CommandOutput(0, EgoBrowserBackend.RESULT_MARKER
+                + "{\"ok\":true,\"text\":\"ok\",\"url\":\"http://192.168.1.130:8008\",\"title\":\"LAN\",\"spaceId\":101,\"activePageLabel\":\"p1\"}\n",
+                "");
+        };
+
+        // 1. 显式配置 RFC1918 白名单（含 CIDR）放行私网，deny 优先拦截
+        EgoBrowserBackend lanBackend = new EgoBrowserBackend(mapper, runner, fakeBin,
+            () -> new EgoBrowserBackend.HostPolicy("192.168.1.0/24, 10.0.0.5", "192.168.1.99"));
+        lanBackend.execute("s-lan", Map.of("op", "navigate", "url", "http://192.168.1.130:8008/login"),
+            Duration.ofSeconds(5));
+        lanBackend.execute("s-lan", Map.of("op", "navigate", "url", "https://10.0.0.5:8443/app"),
+            Duration.ofSeconds(5));
+        assertEquals(2, scripts.size());
+
+        assertThrows(BrowserBackend.BrowserException.class, () -> lanBackend.execute("s-lan",
+            Map.of("op", "navigate", "url", "http://192.168.1.99:8008/"), Duration.ofSeconds(5)));
+
+        // 2. 未加白名单的 RFC1918 需显式审批才放行；裸 * 不放行私有局域网
+        EgoBrowserBackend unrestricted =
+            new EgoBrowserBackend(mapper, runner, fakeBin, () -> new EgoBrowserBackend.HostPolicy("*", ""));
+        assertThrows(BrowserBackend.BrowserException.class, () -> unrestricted.execute("s-lan2",
+            Map.of("op", "navigate", "url", "http://192.168.1.130:8008/"), Duration.ofSeconds(5)));
+        unrestricted.execute("s-lan2", Map.of("op", "navigate", "url", "http://192.168.1.130:8008/", "approvedExternal",
+            true, "approvedHost", "192.168.1.130"), Duration.ofSeconds(5));
+        assertEquals(3, scripts.size());
+
+        // 3. 安全红线：云元数据、链路本地、IPv4 映射 IPv6、公网裸 IP、凭据 URL 始终硬拒绝
+        int beforeRedline = scripts.size();
+        for (String blocked : List.of("http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/",
+            "http://[::ffff:169.254.169.254]/", "http://93.184.216.34/", "https://8.8.8.8/",
+            "http://admin:pass@192.168.1.130:8008/", "file:///etc/passwd")) {
+            assertThrows(
+                BrowserBackend.BrowserException.class, () -> unrestricted.execute("s-red",
+                    Map.of("op", "navigate", "url", blocked, "approvedExternal", true), Duration.ofSeconds(5)),
+                "必须硬拒绝：" + blocked);
+        }
+        assertEquals(beforeRedline, scripts.size(), "被硬红线拦下的请求绝不得拉起 ego-browser");
+    }
 }

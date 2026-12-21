@@ -63,9 +63,9 @@ import com.pilot.core.workspace.PathValidator;
  */
 public final class BrowserTool extends PromptedTool implements LocalInteraction {
     private static final Logger LOGGER = LoggerFactory.getLogger(BrowserTool.class);
-    private static final Set<String> OBSERVATIONS =
-        Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "screenshot",
-            "console", "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
+    private static final Set<String> OBSERVATIONS = Set.of("navigate", "new_tab", "handoff", "reload", "back",
+        "forward", "observe", "snapshot", "screenshot", "console", "network", "network_detail", "wait", "close", "text",
+        "links", "tabs", "inspect", "inspect_element", "resize", "record");
     private static final Set<String> INTERACTIONS =
         Set.of("click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select",
             "check", "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download", "switch_tab",
@@ -73,12 +73,12 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     /** 用户接管（paused）时拦截的动作：交互类 + 会打断用户的导航/新标签/关闭/脚本。观察类与 handoff 放行。 */
     private static final Set<String> PAUSED_BLOCKS =
         union(INTERACTIONS, Set.of("navigate", "new_tab", "reload", "back", "forward", "close", "evaluate", "resize"));
-    private static final List<String> ACTIONS =
-        List.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "click",
-            "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select", "check",
-            "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download", "screenshot", "record",
-            "console", "network", "storage_state", "mock_route", "fetch", "cdp", "task_space", "text", "links", "tabs",
-            "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize", "emulate");
+    private static final List<String> ACTIONS = List.of("navigate", "new_tab", "handoff", "reload", "back", "forward",
+        "observe", "snapshot", "click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press",
+        "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download",
+        "screenshot", "record", "console", "network", "network_detail", "storage_state", "mock_route", "fetch", "cdp",
+        "task_space", "text", "links", "tabs", "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect",
+        "inspect_element", "resize", "emulate");
     private static final List<String> ACTIONS_NO_EVALUATE =
         ACTIONS.stream().filter(action -> !"evaluate".equals(action) && !"cdp".equals(action)).toList();
     private static final int MAX_SCREENSHOTS_KEPT = 40;
@@ -116,6 +116,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private BrowserHandoffBroker handoffBroker;
     private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
     private Predicate<String> domainAllowed = host -> false;
+    private String configuredAllowHosts = defaultEnv("PILOT_BROWSER_ALLOW_HOSTS");
+    private String configuredDenyHosts = defaultEnv("PILOT_BROWSER_DENY_HOSTS");
     private BooleanSupplier autoApprove = () -> false;
     private BooleanSupplier autonomousLocalFence = () -> false;
     private Consumer<BrowserRuntimeHealth> runtimeHealthListener;
@@ -170,6 +172,13 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
      */
     public BrowserTool withDomainAllowlist(Predicate<String> allowed) {
         this.domainAllowed = allowed == null ? host -> false : allowed;
+        return this;
+    }
+
+    /** 显式配置主机放行/拒绝清单（覆盖进程环境变量 {@code PILOT_BROWSER_ALLOW_HOSTS} / {@code PILOT_BROWSER_DENY_HOSTS}）。 */
+    public BrowserTool withHostPolicy(String allowHosts, String denyHosts) {
+        this.configuredAllowHosts = allowHosts == null ? "" : allowHosts.strip();
+        this.configuredDenyHosts = denyHosts == null ? "" : denyHosts.strip();
         return this;
     }
 
@@ -308,9 +317,10 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("action",
             Map.of("type", "string", "enum", allowEvaluate ? ACTIONS : ACTIONS_NO_EVALUATE, "description",
                 "要执行的动作；推荐 navigate 后直接 observe（一次拿到带编号标注的视觉截图 + 视口交互清单），再通过 ref / targetText / role / (x,y) 精准操作"));
-        properties.put("url",
-            ToolSchemas.string("navigate / new_tab 地址（默认回环；外网公开 HTTPS 需 external=true 和 purpose）；wait 时可作等待包含的 URL"));
-        properties.put("external", ToolSchemas.bool("打开公开 HTTPS 时设 true。完全放行直接打开；其他档位仍要确认。登录和验证码仍要用户在页面上完成"));
+        properties.put("url", ToolSchemas.string(
+            "navigate / new_tab 地址（默认回环；私有局域网 RFC1918 在白名单或 external=true 审批后支持 http/https；公网公开 HTTPS 需 external=true 和 purpose）；wait 时可作等待包含的 URL"));
+        properties.put("external",
+            ToolSchemas.bool("打开公开 HTTPS 或未加白名单的 RFC1918 私有局域网测试机时设 true。完全放行直接打开；其他档位仍要确认。登录和验证码仍要用户在页面上完成"));
         properties.put("expected_url", ToolSchemas.string("外网高影响交互的当前页面 URL，审批后页面变化则拒绝执行"));
         properties.put("purpose", ToolSchemas.string("外网操作的目标、最终提交内容和影响；提交申请/发送前明确列出对象与内容"));
         properties.put("ref", ToolSchemas.string("元素引用，形如 e3，来自最近一次 observe 或 snapshot；页面变化后旧 ref 可能失效"));
@@ -404,6 +414,10 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             "emulate 设备预设：desktop / tablet / mobile"));
         properties.put("expression", ToolSchemas.string("evaluate 在页面内执行的 JavaScript 表达式，返回值会以 JSON 返回"));
         properties.put("filter", ToolSchemas.string("network 按 URL 子串过滤"));
+        properties.put("requestId",
+            ToolSchemas.string("network / network_detail 要查询详情的单条网络请求 ID（如 req-1，来自 network 列表）"));
+        properties.put("maxBodyChars", Map.of("type", "integer", "minimum", 100, "maximum", 2000, "description",
+            "network / network_detail 响应正文片段最大字符数（100–2000，默认 1500，已强制脱敏）"));
         properties.put("failedOnly", ToolSchemas.bool("network 只看失败或 4xx/5xx 的请求"));
         properties.put("level", ToolSchemas.string("console 只看某一类：error、warning、log、pageerror 等"));
         properties.put("clear", ToolSchemas.bool("type 输入前是否清空原内容，或 console / network 读取后清空当前标签该类记录（含未匹配项）"));
@@ -561,7 +575,35 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return false;
         }
         String host = BrowserCommand.hostOf(targetUrl);
-        return !host.isEmpty() && !domainAllowed.test(host);
+        return !host.isEmpty() && !isDomainOrLanAllowed(host);
+    }
+
+    private boolean isDomainOrLanAllowed(String host) {
+        if (host == null || host.isBlank() || BrowserHostPolicy.isHardBlockedHost(host) || isHostDenied(host)) {
+            return false;
+        }
+        if (BrowserHostPolicy.isPrivateLanIpv4(host)) {
+            return domainAllowed.test(host)
+                || BrowserHostPolicy.isPrivateLanHostAllowedByRules(host, configuredAllowHosts, configuredDenyHosts);
+        }
+        return domainAllowed.test(host);
+    }
+
+    private boolean isPrivateLanHostAllowed(String host) {
+        if (!BrowserHostPolicy.isPrivateLanIpv4(host) || isHostDenied(host)) {
+            return false;
+        }
+        return domainAllowed.test(host)
+            || BrowserHostPolicy.isPrivateLanHostAllowedByRules(host, configuredAllowHosts, configuredDenyHosts);
+    }
+
+    private boolean isHostDenied(String host) {
+        return BrowserHostPolicy.matchesAnyPattern(configuredDenyHosts, host, true);
+    }
+
+    private static String defaultEnv(String key) {
+        String value = System.getenv(key);
+        return value == null ? "" : value.strip();
     }
 
     private boolean batchStepRequiresConfirmation(Map<String, Object> args) {
@@ -784,9 +826,23 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
     private ToolResult executeBrowserAction(String action, Map<String, Object> args) {
         String targetUrl = targetUrl(args);
+        if (("navigate".equals(action) || "new_tab".equals(action) || "open".equals(action)) && !targetUrl.isBlank()) {
+            String host = BrowserCommand.hostOf(targetUrl);
+            if (!host.isEmpty() && isHostDenied(host)) {
+                return ToolResult.text("ERROR: 主机 " + host + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
+            }
+        }
+        if ("batch".equals(action)) {
+            for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
+                String host = BrowserCommand.hostOf(stepUrl);
+                if (!host.isEmpty() && isHostDenied(host)) {
+                    return ToolResult.text("ERROR: 主机 " + host + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
+                }
+            }
+        }
         Map<String, Object> command = new LinkedHashMap<>();
         command.put("op", action);
-        String error = BrowserCommand.build(action, args, command, paths);
+        String error = BrowserCommand.build(action, args, command, paths, this::isPrivateLanHostAllowed);
         if (error != null) {
             return ToolResult.text("ERROR: " + error);
         }
@@ -1504,6 +1560,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             case "close_tab" -> "关闭标签";
             case "resize" -> "调整视口";
             case "emulate" -> "模拟设备/主题";
+            case "network_detail" -> "查询网络请求详情";
+            case "inspect_element" -> "检查元素几何与样式";
             default -> "正在执行 " + action;
         };
     }

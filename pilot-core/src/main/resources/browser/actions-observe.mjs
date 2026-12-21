@@ -3,6 +3,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { resolveBrowserDataDir, sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
 import { PAGE_TEXT_FN, TARGET_PROBE_FN } from './control-overlay.mjs';
+import { INSPECT_ELEMENT_FN, formatNetworkDetail, normalizeElementProbe } from './devtools-probes.mjs';
 import { auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit } from './layout-audit.mjs';
 import { buildDiagnosticTail } from './settle-engine.mjs';
 import { AGENT_OVERLAY_STYLE, DEFAULT_VIEWPORT, MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_SCREENSHOT_BYTES, SENSITIVE_MASK_COLOR, activePageTabId, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
@@ -179,8 +180,8 @@ export function createObserveHandlers(ctx) {
       const target = locatorFor(current, args);
       element = await target.evaluate(el => {
         const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
-        const properties = ['display', 'visibility', 'position', 'z-index', 'overflow-x', 'overflow-y',
-          'color', 'background-color', 'font-size', 'line-height', 'padding', 'margin', 'transform'];
+        const properties = ['display', 'visibility', 'position', 'z-index', 'overflow', 'overflow-x', 'overflow-y',
+          'text-overflow', 'color', 'background-color', 'font-size', 'line-height', 'padding', 'margin', 'transform'];
         return { tag: el.tagName.toLowerCase(), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
           focused: el.matches(':focus'), disabled: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true',
           style: Object.fromEntries(properties.map(key => [key, style.getPropertyValue(key)])) };
@@ -264,6 +265,36 @@ export function createObserveHandlers(ctx) {
       text: JSON.stringify(payload),
       url: cleanUrl,
       title: cleanTitle
+    };
+  },
+
+  async inspect_element(args, current) {
+    if (args?.expression !== undefined || args?.script !== undefined) {
+      throw new Error('inspect_element 为纯只读探针，不接受任意脚本参数（expression / script）。');
+    }
+    const page = pageOf(current);
+    const tabId = activePageTabId(current);
+    const initialUrl = page.url();
+    const blocked = sensitiveMessage(page, '已隐藏元素几何与样式信息');
+    if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(initialUrl), tabId, sensitive: true };
+    if (!args?.ref && !args?.selector && !args?.role && !args?.targetText) {
+      throw new Error('inspect_element 需要 ref（来自 snapshot）或 selector（也支持 targetText / role）。');
+    }
+    const target = locatorFor(current, args);
+    const raw = await target.evaluate(INSPECT_ELEMENT_FN);
+    const element = normalizeElementProbe(raw, { fallbackRef: args.ref || '' });
+    const hit = await target.evaluate(TARGET_PROBE_FN).catch(() => null);
+    const payload = {
+      ...element,
+      url: sanitizeDiagnosticUrl(initialUrl),
+      ...(hit && typeof hit === 'object' ? { hitTest: { ok: hit.ok === true, offscreen: Boolean(hit.offscreen), occludedBy: hit.occludedBy || '' } } : {})
+    };
+    return {
+      text: JSON.stringify(payload),
+      element,
+      tabId,
+      url: sanitizeDiagnosticUrl(initialUrl),
+      title: await pageTitle(page)
     };
   },
 
@@ -370,7 +401,36 @@ export function createObserveHandlers(ctx) {
     };
   },
 
+  async network_detail(args, current) {
+    const diag = sessionDiagnostics(current);
+    const page = current?.page && !current.page.isClosed?.() ? current.page : null;
+    if (page) {
+      const blocked = sensitiveMessage(page, '已隐藏网络请求详情');
+      if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(page.url()), sensitive: true, ...diag };
+    }
+    const requestId = String(args?.requestId || '').trim();
+    if (!requestId) {
+      throw new Error('network_detail 需要 requestId（如 req-1，来自 network 列表）。');
+    }
+    const scoped = scopedDiagnosticEntries(current, current.network, false);
+    let entry = scoped.find((item) => item && String(item.id || '') === requestId);
+    if (!entry && Array.isArray(current.network)) {
+      entry = current.network.find((item) => item && (!page || !item.page || item.page === page) && String(item.id || '') === requestId);
+    }
+    if (!entry) {
+      return { text: `未找到编号为 ${requestId} 的网络请求（请先调用 network 查看当前可用请求 ID）。`, ...diag };
+    }
+    if (entry.__bodyPromise) {
+      await Promise.race([entry.__bodyPromise, new Promise((resolve) => setTimeout(resolve, 300))]);
+    }
+    const { text, detail } = formatNetworkDetail(entry, { maxBodyChars: args?.maxBodyChars });
+    return { text, detail, ...diag };
+  },
+
   async network(args, current) {
+    if (args?.requestId) {
+      return this.network_detail(args, current);
+    }
     const diag = sessionDiagnostics(current);
     let entries = scopedDiagnosticEntries(current, current.network, args.clear);
     const method = String(args.method || '').trim().toUpperCase();
@@ -391,13 +451,14 @@ export function createObserveHandlers(ctx) {
       }
     }
     return {
-      text: `网络请求 ${entries.length} 条（显示最近 ${shown.length} 条）。完整日志: ${file}\n`
+      text: `网络请求 ${entries.length} 条（显示最近 ${shown.length} 条；可用 network_detail(requestId="...") 查看单条脱敏详情）。完整日志: ${file}\n`
         + shown.map((entry) => {
           const timing = entry.durationMs != null ? ` ${entry.durationMs}ms` : '';
           let status = entry.status;
           if (entry.failure) status = 'FAILED ' + sanitizeDiagnosticText(entry.failure);
           else if (entry.status === null) status = '(等待响应)';
-          const line = `${entry.method} ${sanitizeDiagnosticUrl(entry.url)} → ${status}${timing} [${entry.type}]`;
+          const idPrefix = entry.id ? `[${entry.id}] ` : '';
+          const line = `${idPrefix}${entry.method} ${sanitizeDiagnosticUrl(entry.url)} → ${status}${timing} [${entry.type}]`;
           return includeBody && entry.bodyPreview ? `${line}\n    body: ${entry.bodyPreview}` : line;
         }).join('\n'),
       ...diag

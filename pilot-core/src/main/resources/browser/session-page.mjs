@@ -3,6 +3,7 @@ import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { classifySensitivePage, hostDecision, loopbackOrigin, publicHttps, resolveBrowserDataDir, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
 import { StealthCdpSession } from './cdp-stealth-engine.mjs';
+import { MAX_NETWORK_DETAIL_BODY_CHARS, sanitizeNetworkHeaders } from './devtools-probes.mjs';
 import { countBusinessInflight, predictiveSettle, resilientGoto } from './settle-engine.mjs';
 import { QUERY_ALL_DEEP_SOURCE } from './trimodal-anchor.mjs';
 import {
@@ -229,14 +230,21 @@ export function createSessionPageTools(ctx) {
     page.on('request', (request) => {
       const resourceType = request.resourceType();
       const now = Date.now();
+      session.networkSeq = (session.networkSeq || 0) + 1;
+      const reqHeaders = typeof request.headers === 'function' ? request.headers() : {};
       const entry = {
+        id: `req-${session.networkSeq}`,
         method: request.method(),
         url: sanitizeDiagnosticUrl(request.url()),
         type: resourceType,
         startedAt: now,
         durationMs: null,
         contentType: '',
+        requestHeaders: sanitizeNetworkHeaders(reqHeaders),
+        responseHeaders: {},
         bodyPreview: '',
+        responseBody: '',
+        bodyTruncated: false,
         status: null,
         failure: null,
         page,
@@ -271,14 +279,18 @@ export function createSessionPageTools(ctx) {
         entry.status = response.status();
         entry.durationMs = entry.startedAt ? Math.max(0, Date.now() - entry.startedAt) : null;
         entry.contentType = contentType;
-        appendLog(session, `[network] ${entry.method} ${entry.url} → ${response.status()}`);
-        if ((entry.type === 'fetch' || entry.type === 'xhr')
-          && /(?:json|text|xml|javascript|problem)/i.test(contentType)
+        entry.responseHeaders = sanitizeNetworkHeaders(headers);
+        appendLog(session, `[network] [${entry.id}] ${entry.method} ${entry.url} → ${response.status()}`);
+        if ((entry.type === 'fetch' || entry.type === 'xhr' || entry.type === 'document')
+          && /(?:json|text|xml|javascript|problem|html|graphql|form-urlencoded)/i.test(contentType)
           && !sensitivePageUrl(page.url(), SENSITIVE_RULES)) {
           entry.__bodyPromise = response.text().then((rawBody) => {
             if (rawBody) {
               const clipped = rawBody.length > 1500 ? rawBody.slice(0, 1500) + '…' : rawBody;
               entry.bodyPreview = sanitizeDiagnosticText(clipped.replace(/\s+/g, ' ').trim());
+              entry.bodyTruncated = rawBody.length > MAX_NETWORK_DETAIL_BODY_CHARS;
+              const detailBody = entry.bodyTruncated ? rawBody.slice(0, MAX_NETWORK_DETAIL_BODY_CHARS) : rawBody;
+              entry.responseBody = sanitizeDiagnosticText(detailBody);
             }
           }).catch(() => {}).finally(() => { entry.__bodyPromise = null; });
         }

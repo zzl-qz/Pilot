@@ -129,6 +129,11 @@ class BrowserSettingsTest {
         assertEquals("ok-1.example.org,*.sub.test", BrowserSettings.normalizeAllowHosts(
             "https://evil.com foo/bar a.com:8080 *. ** *.*.com -bad.com bad-.com a..b.com <script> ok-1.example.org *.sub.test"));
 
+        // 支持 RFC1918 私有局域网 IP、CIDR 与前缀通配，同时剔除云元数据、过宽网段与公网裸 IP
+        assertEquals("192.168.1.130,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12,192.168.1.*",
+            BrowserSettings.normalizeAllowHosts(
+                "192.168.1.130 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.1.* 169.254.169.254 169.254.0.0/16 192.168.0.0/8 8.8.8.8"));
+
         // 最多保留 64 项
         StringBuilder many = new StringBuilder();
         for (int i = 0; i < 80; i++) {

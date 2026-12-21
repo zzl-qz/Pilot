@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.browser.BrowserCommand;
+import com.pilot.core.browser.BrowserHostPolicy;
 import com.pilot.server.store.SettingsStore;
 
 import lombok.extern.slf4j.Slf4j;
@@ -62,6 +63,9 @@ public class BrowserDomainTrustStore {
         }
         if (BrowserCommand.isLoopbackHost(host)) {
             return true;
+        }
+        if (BrowserHostPolicy.isHardBlockedHost(host)) {
+            return false;
         }
         String parent = normalizeSessionKey(sessionId);
         if (!parent.isEmpty()) {
@@ -160,26 +164,7 @@ public class BrowserDomainTrustStore {
     }
 
     private static boolean matchesAny(Iterable<String> patterns, String host) {
-        for (String pattern : patterns) {
-            if (hostMatches(pattern, host)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static boolean hostMatches(String pattern, String host) {
-        if (pattern == null || pattern.isEmpty() || host.isEmpty()) {
-            return false;
-        }
-        if ("*".equals(pattern)) {
-            return true;
-        }
-        if (pattern.startsWith("*.")) {
-            String base = pattern.substring(2);
-            return !base.isEmpty() && (host.equals(base) || host.endsWith("." + base));
-        }
-        return pattern.equals(host);
+        return BrowserHostPolicy.isAllowedByPatterns(patterns, host);
     }
 
     private static String normalizeSessionKey(String sessionId) {

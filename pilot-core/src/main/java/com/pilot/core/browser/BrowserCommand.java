@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
@@ -46,6 +47,7 @@ public final class BrowserCommand {
         "/(?:login|log-in|sign-?in|sign_in|oauth|authorize|sso|mfa|2fa|auth)(?:/|$)", Pattern.CASE_INSENSITIVE);
     private static final Pattern EXTENSION_TOKEN_PATTERN =
         Pattern.compile("\\.([a-z0-9]{2,10})(?=$|[\\s?&#\"')\\]>,;])", Pattern.CASE_INSENSITIVE);
+    private static final Pattern REQUEST_ID_PATTERN = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Set<String> SENSITIVE_DOWNLOAD_EXTENSIONS =
         Set.of("exe", "msi", "msp", "dmg", "pkg", "deb", "rpm", "apk", "app", "appimage", "sh", "bash", "zsh", "bat",
             "cmd", "ps1", "psm1", "js", "jse", "mjs", "vbs", "vbe", "jar", "scr", "dll", "sys", "iso", "img", "lnk",
@@ -68,12 +70,13 @@ public final class BrowserCommand {
     private static final Set<String> EMULATE_DEVICES = Set.of("desktop", "tablet", "mobile");
     private static final Set<String> SIDECAR_BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill",
         "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
-    private static final Set<String> TURBO_BATCH_EXTRA_ACTIONS = Set.of("navigate", "reload", "back", "forward",
-        "fill_form", "assert_text", "assert_value", "assert_url", "assert_selector", "assert_no_errors", "upload",
-        "switch_tab", "console", "network", "observe", "screenshot", "snapshot", "text", "resize", "emulate");
-    private static final Set<String> EXTERNAL_NO_EXPECTED_URL =
-        Set.of("navigate", "new_tab", "open", "observe", "snapshot", "screenshot", "inspect", "console", "network",
-            "text", "links", "tabs", "wait", "scroll", "hover", "close", "task_space", "stop_lane", "stop_tab");
+    private static final Set<String> TURBO_BATCH_EXTRA_ACTIONS =
+        Set.of("navigate", "reload", "back", "forward", "fill_form", "assert_text", "assert_value", "assert_url",
+            "assert_selector", "assert_no_errors", "upload", "switch_tab", "console", "network", "network_detail",
+            "observe", "screenshot", "snapshot", "inspect_element", "text", "resize", "emulate");
+    private static final Set<String> EXTERNAL_NO_EXPECTED_URL = Set.of("navigate", "new_tab", "open", "observe",
+        "snapshot", "screenshot", "inspect", "inspect_element", "console", "network", "network_detail", "text", "links",
+        "tabs", "wait", "scroll", "hover", "close", "task_space", "stop_lane", "stop_tab");
     private static final Set<String> OBSERVE_AFTER_ACTIONS =
         Set.of("navigate", "click", "dblclick", "right_click", "fill", "fill_form", "type", "press", "paste", "select",
             "check", "uncheck", "scroll", "drag", "batch", "emulate");
@@ -88,6 +91,12 @@ public final class BrowserCommand {
 
     /** 校验并拼装 sidecar 命令；返回非空表示参数错误。 */
     static String build(String action, Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+        return build(action, args, command, paths, host -> false);
+    }
+
+    /** 校验并拼装 sidecar 命令（支持私有局域网显式白名单回调）；返回非空表示参数错误。 */
+    static String build(String action, Map<String, Object> args, Map<String, Object> command, PathValidator paths,
+        Predicate<String> allowPrivateLanHost) {
         String problem = externalScope(action, args, command);
         if (problem != null) {
             return problem;
@@ -98,7 +107,7 @@ public final class BrowserCommand {
                 return problem;
             }
         }
-        String result = dispatch(action, args, command, paths);
+        String result = dispatch(action, args, command, paths, allowPrivateLanHost);
         if (result == null) {
             result = applyOwnership(args, command);
         }
@@ -207,7 +216,7 @@ public final class BrowserCommand {
     /** 必须先有 ref、selector 或语义目标的动作；screenshot / inspect / scroll / paste 只在显式指定目标时才要求。 */
     private static boolean needsTarget(String action, Map<String, Object> args) {
         return switch (action) {
-            case "download", "fill", "type", "select", "check", "uncheck", "upload" -> true;
+            case "download", "fill", "type", "select", "check", "uncheck", "upload", "inspect_element" -> true;
             case "screenshot", "inspect", "scroll", "paste" -> hasTargetArg(args);
             default -> false;
         };
@@ -220,10 +229,10 @@ public final class BrowserCommand {
 
     /** 按动作家族分派到各自的参数校验；返回非空表示参数错误。 */
     private static String dispatch(String action, Map<String, Object> args, Map<String, Object> command,
-        PathValidator paths) {
+        PathValidator paths, Predicate<String> allowPrivateLanHost) {
         return switch (action) {
-            case "navigate" -> navigateUrl(args, command, true);
-            case "new_tab", "open" -> navigateUrl(args, command, false);
+            case "navigate" -> navigateUrl(args, command, true, allowPrivateLanHost);
+            case "new_tab", "open" -> navigateUrl(args, command, false, allowPrivateLanHost);
             case "click", "dblclick", "right_click" -> click(action, args, command);
             case "hover" -> hover(args, command);
             case "switch_tab", "close_tab", "stop_tab", "press", "evaluate" -> requiredArgument(action, args, command);
@@ -239,7 +248,7 @@ public final class BrowserCommand {
             case "scroll" -> scroll(args, command);
             case "drag" -> drag(args, command);
             case "dialog" -> dialog(args, command);
-            case "batch" -> batch(args, command, paths);
+            case "batch" -> batch(args, command, paths, allowPrivateLanHost);
             case "record" -> record(args, command);
             case "storage_state" -> storageState(args, command);
             case "mock_route" -> mockRoute(args, command);
@@ -254,32 +263,69 @@ public final class BrowserCommand {
                 copyFlag(args, command, "layout");
                 yield null;
             }
-            case "console", "network" -> {
-                logs(action, args, command);
-                yield null;
-            }
+            case "inspect_element" -> inspectElement(args);
+            case "console", "network" -> logs(action, args, command);
+            case "network_detail" -> networkDetail(args, command);
             case "wait" -> waitFor(args, command);
             // reload / back / snapshot / check / uncheck / close 没有额外参数
             default -> null;
         };
     }
 
-    private static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required) {
-        return navigateUrl(args, command, required, Boolean.TRUE.equals(args.get("external")));
+    private static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required,
+        Predicate<String> allowPrivateLanHost) {
+        return navigateUrl(args, command, required, Boolean.TRUE.equals(args.get("external")), allowPrivateLanHost);
     }
 
     private static String navigateUrl(Map<String, Object> args, Map<String, Object> command, boolean required,
-        boolean external) {
+        boolean external, Predicate<String> allowPrivateLanHost) {
         copy(args, command, "tabId");
         String url = ToolSupport.stringArg(args, "url");
         if (url == null) {
             return required ? "navigate 需要 url" : null;
         }
-        String problem = external ? checkExternalUrl(url) : checkUrl(url);
+        String problem = external ? checkExternalUrl(url) : checkUrl(url, allowPrivateLanHost);
         if (problem != null) {
             return problem;
         }
         command.put("url", url);
+        if (!external) {
+            String host = hostOf(url);
+            if (BrowserHostPolicy.isPrivateLanIpv4(host)) {
+                command.put("approvedExternal", true);
+                command.put("approvedPrivateLan", true);
+                command.put("approvedHost", host);
+            }
+        }
+        return null;
+    }
+
+    private static String inspectElement(Map<String, Object> args) {
+        if (args.containsKey("expression") || args.containsKey("script")) {
+            return "inspect_element 为纯只读探针，不接受任意脚本参数（expression / script）";
+        }
+        return null;
+    }
+
+    private static String networkDetail(Map<String, Object> args, Map<String, Object> command) {
+        String requestId = ToolSupport.stringArg(args, "requestId");
+        if (requestId == null || !REQUEST_ID_PATTERN.matcher(requestId).matches()) {
+            return "network_detail 需要合法的 requestId（如 req-1，来自 network 列表）";
+        }
+        command.put("requestId", requestId);
+        return copyMaxBodyChars(args, command);
+    }
+
+    private static String copyMaxBodyChars(Map<String, Object> args, Map<String, Object> command) {
+        Object rawMax = args.get("maxBodyChars");
+        if (rawMax == null) {
+            return null;
+        }
+        Integer max = intInRange(rawMax, 100, 2000);
+        if (max == null) {
+            return "maxBodyChars 必须是 100–2000 的整数";
+        }
+        command.put("maxBodyChars", max);
         return null;
     }
 
@@ -703,33 +749,78 @@ public final class BrowserCommand {
         return null;
     }
 
-    private static String batch(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+    private static String batch(Map<String, Object> args, Map<String, Object> command, PathValidator paths,
+        Predicate<String> allowPrivateLanHost) {
         Object rawSteps = args.get("steps");
         if (!(rawSteps instanceof List<?> list) || list.isEmpty() || list.size() > MAX_BATCH_STEPS) {
             return "batch 的 steps 必须是包含 1–" + MAX_BATCH_STEPS + " 项动作对象的数组";
         }
         boolean batchExternal = Boolean.TRUE.equals(args.get("external"));
         String pinnedExternalHost = hostOf(ToolSupport.stringArg(args, "expected_url"));
+        String approvedPrivateLanHost = "";
         boolean hasTurboAction = false;
         List<Map<String, Object>> normalizedSteps = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) {
             Map<String, Object> subCmd = new LinkedHashMap<>();
-            String problem = validateBatchStep(i + 1, list.get(i), subCmd, paths, batchExternal, pinnedExternalHost);
+            String problem = validateBatchStep(i + 1, list.get(i), subCmd, paths, batchExternal, pinnedExternalHost,
+                allowPrivateLanHost);
             if (problem != null) {
                 return problem;
             }
             String op = String.valueOf(subCmd.get("op"));
-            if (TURBO_BATCH_EXTRA_ACTIONS.contains(op)) {
-                hasTurboAction = true;
+            hasTurboAction = hasTurboAction || TURBO_BATCH_EXTRA_ACTIONS.contains(op);
+            pinnedExternalHost = nextBatchPinnedHost(op, subCmd, batchExternal, pinnedExternalHost);
+            BatchLanBoundary lan = checkBatchPrivateLanStep(i + 1, op, subCmd, batchExternal, approvedPrivateLanHost);
+            if (lan.error() != null) {
+                return lan.error();
             }
-            if ("navigate".equals(op) && batchExternal && pinnedExternalHost.isEmpty()) {
-                pinnedExternalHost = hostOf(String.valueOf(subCmd.get("url")));
+            approvedPrivateLanHost = lan.approvedHost();
+            if (!approvedPrivateLanHost.isEmpty() && pinnedExternalHost.isEmpty()) {
+                pinnedExternalHost = approvedPrivateLanHost;
             }
             normalizedSteps.add(subCmd);
         }
         if (hasTurboAction && normalizedSteps.size() > MAX_TURBO_BATCH_STEPS) {
             return "含导航/表单/断言/观测的 turbo batch 最多包含 " + MAX_TURBO_BATCH_STEPS + " 步（当前 " + normalizedSteps.size()
                 + " 步）";
+        }
+        finalizeBatchCommand(args, command, normalizedSteps, batchExternal, approvedPrivateLanHost);
+        return null;
+    }
+
+    private record BatchLanBoundary(String approvedHost, String error) {
+    }
+
+    private static String nextBatchPinnedHost(String op, Map<String, Object> subCmd, boolean batchExternal,
+        String currentPinned) {
+        if ("navigate".equals(op) && batchExternal && currentPinned.isEmpty()) {
+            return hostOf(String.valueOf(subCmd.get("url")));
+        }
+        return currentPinned;
+    }
+
+    private static BatchLanBoundary checkBatchPrivateLanStep(int stepNo, String op, Map<String, Object> subCmd,
+        boolean batchExternal, String approvedLanHost) {
+        if (!"navigate".equals(op) || batchExternal || !Boolean.TRUE.equals(subCmd.get("approvedPrivateLan"))) {
+            return new BatchLanBoundary(approvedLanHost, null);
+        }
+        String lanHost = hostOf(String.valueOf(subCmd.get("url")));
+        if (approvedLanHost.isEmpty()) {
+            return new BatchLanBoundary(lanHost, null);
+        }
+        if (!sameBatchExternalHost(lanHost, approvedLanHost)) {
+            return new BatchLanBoundary(approvedLanHost,
+                "batch 第 " + stepNo + " 步越过已放行局域网主机边界：" + lanHost + "（预期：" + approvedLanHost + "）");
+        }
+        return new BatchLanBoundary(approvedLanHost, null);
+    }
+
+    private static void finalizeBatchCommand(Map<String, Object> args, Map<String, Object> command,
+        List<Map<String, Object>> normalizedSteps, boolean batchExternal, String approvedPrivateLanHost) {
+        if (!batchExternal && !approvedPrivateLanHost.isEmpty()) {
+            command.put("approvedExternal", true);
+            command.put("approvedPrivateLan", true);
+            command.put("approvedHost", approvedPrivateLanHost);
         }
         command.put("steps", List.copyOf(normalizedSteps));
         if (args.get("stopOnError") instanceof Boolean stopOnError) {
@@ -738,11 +829,10 @@ public final class BrowserCommand {
         if (args.get("delayMs") instanceof Number delayMs) {
             command.put("delayMs", Math.max(0, Math.min(1000, delayMs.intValue())));
         }
-        return null;
     }
 
     private static String validateBatchStep(int stepNumber, Object rawItem, Map<String, Object> subCmd,
-        PathValidator paths, boolean batchExternal, String pinnedExternalHost) {
+        PathValidator paths, boolean batchExternal, String pinnedExternalHost, Predicate<String> allowPrivateLanHost) {
         Map<String, Object> stepArgs = toStringKeyMap(rawItem);
         if (stepArgs == null) {
             return "batch 第 " + stepNumber + " 步必须是对象";
@@ -758,7 +848,7 @@ public final class BrowserCommand {
             return "batch 子步骤不允许单独设置 external";
         }
         subCmd.put("op", lower);
-        String stepProblem = buildBatchStep(lower, stepArgs, subCmd, paths, batchExternal);
+        String stepProblem = buildBatchStep(lower, stepArgs, subCmd, paths, batchExternal, allowPrivateLanHost);
         if (stepProblem != null) {
             return "batch 第 " + stepNumber + " 步参数错误：" + stepProblem;
         }
@@ -843,9 +933,9 @@ public final class BrowserCommand {
     }
 
     private static String buildBatchStep(String lower, Map<String, Object> stepArgs, Map<String, Object> subCmd,
-        PathValidator paths, boolean batchExternal) {
+        PathValidator paths, boolean batchExternal, Predicate<String> allowPrivateLanHost) {
         if ("navigate".equals(lower)) {
-            return navigateUrl(stepArgs, subCmd, true, batchExternal);
+            return navigateUrl(stepArgs, subCmd, true, batchExternal, allowPrivateLanHost);
         }
         if ("assert_text".equals(lower)) {
             return assertText(stepArgs, subCmd);
@@ -862,7 +952,7 @@ public final class BrowserCommand {
         if ("assert_no_errors".equals(lower)) {
             return assertNoErrors(stepArgs, subCmd);
         }
-        String problem = dispatch(lower, stepArgs, subCmd, paths);
+        String problem = dispatch(lower, stepArgs, subCmd, paths, allowPrivateLanHost);
         if (problem == null && "screenshot".equals(lower)) {
             copy(stepArgs, subCmd, "outputPath");
         }
@@ -968,8 +1058,11 @@ public final class BrowserCommand {
         if (candidateHost == null || candidateHost.isBlank() || approvedHost == null || approvedHost.isBlank()) {
             return false;
         }
-        String candidate = candidateHost.toLowerCase(Locale.ROOT);
-        String approved = approvedHost.toLowerCase(Locale.ROOT);
+        String candidate = BrowserHostPolicy.normalizeHost(candidateHost);
+        String approved = BrowserHostPolicy.normalizeHost(approvedHost);
+        if (BrowserHostPolicy.isBareIpAddress(approved)) {
+            return candidate.equals(approved);
+        }
         return candidate.equals(approved) || candidate.endsWith("." + approved);
     }
 
@@ -1242,17 +1335,29 @@ public final class BrowserCommand {
         return n.intValue();
     }
 
-    /** console / network：过滤条件随动作不同，clear 两者通用。 */
-    private static void logs(String action, Map<String, Object> args, Map<String, Object> command) {
+    /** console / network：过滤条件随动作不同，clear 两者通用；network 支持按 requestId 查单条详情。 */
+    private static String logs(String action, Map<String, Object> args, Map<String, Object> command) {
         if ("console".equals(action)) {
             copy(args, command, "level");
         } else {
+            if (args.get("requestId") != null) {
+                String requestId = ToolSupport.stringArg(args, "requestId");
+                if (requestId == null || !REQUEST_ID_PATTERN.matcher(requestId).matches()) {
+                    return "network 的 requestId 格式无效（应形如 req-1，来自 network 列表）";
+                }
+                command.put("requestId", requestId);
+            }
+            String maxErr = copyMaxBodyChars(args, command);
+            if (maxErr != null) {
+                return maxErr;
+            }
             copy(args, command, "filter");
             copy(args, command, "method");
             copyFlag(args, command, "failedOnly");
             copyFlag(args, command, "includeBody");
         }
         copyFlag(args, command, "clear");
+        return null;
     }
 
     /** wait：ms 收敛到 0–15000，支持 text / selector / url / responseUrl / loadState / frame 与 state(visible/hidden/attached/detached)。 */
@@ -1527,33 +1632,68 @@ public final class BrowserCommand {
         }
     }
 
-    private static String checkUrl(String url) {
+    private static String checkUrl(String url, Predicate<String> allowPrivateLanHost) {
         URI uri;
         try {
             uri = new URI(url);
         } catch (URISyntaxException e) {
             return "url 格式不正确: " + url;
         }
+        if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
+            return "url 不允许包含用户名或密码凭据: " + url;
+        }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         if (!scheme.equals("http") && !scheme.equals("https")) {
             return "url 只支持 http / https: " + url;
         }
-        if (!isLoopbackHost(uri.getHost())) {
-            return "browser 只能打开本机地址（localhost / 127.0.0.1 / [::1]）: " + url + "；外部网页内容请用 web_fetch";
+        String host = BrowserHostPolicy.normalizeHost(uri.getHost());
+        if (host.isEmpty()) {
+            return "url 缺少有效主机名: " + url;
         }
-        return null;
+        if (isLoopbackHost(host)) {
+            return null;
+        }
+        if (BrowserHostPolicy.isLinkLocalOrMetadataHost(host)) {
+            return "已拦截受保护的云元数据或链路本地地址: " + url;
+        }
+        if (BrowserHostPolicy.isPrivateLanIpv4(host)) {
+            if (allowPrivateLanHost != null && allowPrivateLanHost.test(host)) {
+                return null;
+            }
+            return "私有局域网地址 " + host + " 未在白名单（PILOT_BROWSER_ALLOW_HOSTS）中；请加入白名单，或传 external=true 与 purpose 申请审批后访问: "
+                + url;
+        }
+        return "browser 只能打开本机地址（localhost / 127.0.0.1 / [::1]）: " + url + "；外部网页内容请用 web_fetch";
     }
 
     private static String checkExternalUrl(String value) {
         try {
             URI uri = new URI(value);
-            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null) {
-                return "外网仅支持无用户名/密码的 HTTPS 地址";
+            if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
+                return "外网与局域网地址均不允许包含用户名/密码";
             }
-            String host = uri.getHost().toLowerCase(Locale.ROOT);
-            if (host.equals("localhost") || host.endsWith(".localhost") || host.matches("[0-9.]+")
-                || host.contains(":")) {
-                return "外网流程不接受本机或 IP 地址；请使用公开 HTTPS 域名";
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return "仅支持 http / https 地址";
+            }
+            String host = BrowserHostPolicy.normalizeHost(uri.getHost());
+            if (host.isEmpty()) {
+                return "外网 URL 无效";
+            }
+            if (BrowserHostPolicy.isLinkLocalOrMetadataHost(host)) {
+                return "已拦截受保护的云元数据或链路本地地址（禁止访问 169.254.0.0/16、fe80::/10 等）";
+            }
+            if (isLoopbackHost(host)) {
+                return "外网流程不接受本机或 IP 地址；请使用公开 HTTPS 域名或受控 RFC1918 私有局域网地址";
+            }
+            if (BrowserHostPolicy.isPrivateLanIpv4(host)) {
+                return null;
+            }
+            if (BrowserHostPolicy.isBareIpAddress(host)) {
+                return "外网流程不接受公网裸 IP 或未授权 IP 地址；请使用公开 HTTPS 域名或受控 RFC1918 私有局域网地址";
+            }
+            if (!"https".equals(scheme)) {
+                return "外网仅支持无用户名/密码的 HTTPS 地址";
             }
             return null;
         } catch (URISyntaxException e) {

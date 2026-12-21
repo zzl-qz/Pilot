@@ -1,5 +1,5 @@
 // 生命周期、导航、标签页、视口与控制面操作处理器（从 browser-sidecar 拆出）。
-import { hostDecision, loopbackOrigin, publicHttps, sameSiteHost, sanitizeDiagnosticUrl } from './browser-policy.mjs';
+import { allowedExternalUrl, hostDecision, loopbackOrigin, privateLanUrlAllowed, sameSiteHost, sanitizeDiagnosticUrl } from './browser-policy.mjs';
 import { INVALIDATE_REFS_FN } from './control-overlay.mjs';
 import { DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, invalidateSnapshot, sessionDiagnostics, syncExternalTabs } from './sidecar-helpers.mjs';
 
@@ -150,8 +150,11 @@ export function createLifecycleHandlers(ctx) {
       return isBg ? finishBackgroundNav(active, page, externalResponse, targetTabId) : finishNavigate(active, page, externalResponse, args);
     }
     const navHostRules = args._effectiveHostRules || HOST_RULES;
-    if (args.approvedExternal) {
-      if (!await publicHttps(args.url, undefined, navHostRules)) throw new Error(externalBlockedReason(args.url));
+    const lanOpts = { approvedHost: args.approvedHost };
+    if (args.approvedExternal || privateLanUrlAllowed(args.url, navHostRules, lanOpts)) {
+      if (!await allowedExternalUrl(args.url, undefined, navHostRules, lanOpts)) {
+        throw new Error(externalBlockedReason(args.url));
+      }
       const nextOrigin = new URL(args.url).origin;
       current.externalOrigin = nextOrigin;
       current.allowedExternalOrigins ||= new Set();

@@ -33,7 +33,8 @@ final class BrowserBatchExecutor {
     private static final Set<String> PAUSE_BLOCKED_OPS = Set.of("navigate", "reload", "back", "forward", "resize",
         "click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select", "check",
         "uncheck", "scroll", "drag", "dialog", "emulate", "upload", "switch_tab");
-    private static final Set<String> DIAGNOSTIC_OPS = Set.of("console", "network", "text", "snapshot", "observe");
+    private static final Set<String> DIAGNOSTIC_OPS =
+        Set.of("console", "network", "network_detail", "inspect_element", "text", "snapshot", "observe");
     private static final List<String> SENSITIVE_FIELD_KEYWORDS =
         List.of("password", "passwd", "pwd", "passcode", "secret", "token", "otp", "cvv", "pin", "密码", "口令", "验证码");
 
