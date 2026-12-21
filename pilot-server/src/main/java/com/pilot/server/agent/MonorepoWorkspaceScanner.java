@@ -493,7 +493,7 @@ final class MonorepoWorkspaceScanner {
     }
 
     private static String normalizePattern(String raw) {
-        String s = raw.replace('\\', '/').strip().replaceAll("^(?:\\./)+|/+$", "");
+        String s = raw.replace('\\', '/').strip().replaceAll("^(?:\\./)++|/++$", "");
         return s.contains("..") ? "" : s;
     }
 
