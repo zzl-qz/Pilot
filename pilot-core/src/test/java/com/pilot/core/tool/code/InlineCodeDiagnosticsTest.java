@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.index.CodeIndex;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.file.ApplyPatchTool;
@@ -525,6 +526,70 @@ class InlineCodeDiagnosticsTest {
         }
         byte[] body = in.readNBytes(length);
         return body.length < length ? null : MAPPER.readTree(body);
+    }
+
+    @Test
+    void reportsCodeGraphSemanticImpactDeltaOnSignatureChangeAndSkipsNoNoiseOrZeroBudget() throws Exception {
+        Path srcDir = Files.createDirectories(workspace.resolve("src/main/java/demo"));
+        Path testDir = Files.createDirectories(workspace.resolve("src/test/java/demo"));
+        Path service = srcDir.resolve("PriceService.java");
+        Path caller = srcDir.resolve("OrderController.java");
+        Path serviceTest = testDir.resolve("PriceServiceTest.java");
+
+        Files.writeString(service, """
+            package demo;
+            public class PriceService {
+                public int computeTotal(int qty) {
+                    return qty * 10;
+                }
+            }
+            """);
+        Files.writeString(caller, """
+            package demo;
+            public class OrderController {
+                int run(PriceService svc) {
+                    return svc.computeTotal(2);
+                }
+            }
+            """);
+        Files.writeString(serviceTest, """
+            package demo;
+            class PriceServiceTest {
+                void checksTotal() {
+                    new PriceService().computeTotal(3);
+                }
+            }
+            """);
+
+        try (CodeIndex index = new CodeIndex(workspace)) {
+            index.refreshWorkspace();
+            PathValidator paths = new PathValidator(workspace);
+            InlineCodeDiagnostics.SharedState state = new InlineCodeDiagnostics.SharedState();
+            InlineCodeDiagnostics inline = new InlineCodeDiagnostics(paths, null, null, state, index);
+            EditFileTool editor = new EditFileTool(paths, SnapshotSink.none(), ReadGuard.allowAll(), inline);
+
+            // 1. 纯方法体修改（签名未变）：零语义影响噪音
+            String bodyOnly = editor.execute(Map.of("path", "src/main/java/demo/PriceService.java", "old_string",
+                "return qty * 10;", "new_string", "return qty * 20;"));
+            assertFalse(bodyOnly.contains("[语义影响]"), "方法签名未变化时不应产生语义影响噪音：" + bodyOnly);
+
+            // 2. 更改方法签名：应立即返回受影响调用方与关联测试 Delta（不超过 5 行）
+            String sigChanged = editor.execute(Map.of("path", "src/main/java/demo/PriceService.java", "old_string",
+                "public int computeTotal(int qty)", "new_string", "public int computeTotal(int qty, int discount)"));
+            assertTrue(sigChanged.contains("[语义影响]"), sigChanged);
+            assertTrue(sigChanged.contains("computeTotal"), sigChanged);
+            assertTrue(sigChanged.contains("OrderController.java"), sigChanged);
+            assertTrue(sigChanged.contains("PriceServiceTest.java"), sigChanged);
+
+            // 3. 语义预算为 0ms 时优雅跳过，不报错不拖慢编辑
+            InlineCodeDiagnostics zeroBudget = new InlineCodeDiagnostics(paths, null, null,
+                new InlineCodeDiagnostics.SharedState(), index, new InlineCodeDiagnostics.Budgets(1_000L, 15_000L, 0L));
+            EditFileTool fastEditor = new EditFileTool(paths, SnapshotSink.none(), ReadGuard.allowAll(), zeroBudget);
+            String skipped = fastEditor.execute(Map.of("path", "src/main/java/demo/PriceService.java", "old_string",
+                "public int computeTotal(int qty, int discount)", "new_string", "public int computeTotal(int qty)"));
+            assertTrue(skipped.startsWith("已修改 "), skipped);
+            assertFalse(skipped.contains("[语义影响]"), "超预算/0 预算时应优雅跳过语义影响：" + skipped);
+        }
     }
 
     private static void writeFrame(OutputStream out, Object payload) throws IOException {
