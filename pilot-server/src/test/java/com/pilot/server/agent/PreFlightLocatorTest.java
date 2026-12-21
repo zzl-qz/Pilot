@@ -248,10 +248,205 @@ class PreFlightLocatorTest {
         String hugeUpperRun = "Aa" + "A".repeat(12_000) + "-";
         String deepPath = "a" + "/b".repeat(6_000) + ".java";
         String deepRoute = "/api" + "/seg".repeat(6_000);
+        String hugeChinese = "全公司客户查重公域邮箱社媒账号".repeat(1_500);
         Assertions.assertTimeoutPreemptively(Duration.ofSeconds(3), () -> {
             PreFlightLocator.extractAnchors(hugeUpperRun);
             PreFlightLocator.extractAnchors(deepPath);
             PreFlightLocator.extractAnchors(deepRoute);
+            PreFlightLocator.extractAnchors(hugeChinese);
         });
+    }
+
+    @Test
+    void locatesVagueChineseEnterprisePromptWithinBudgetAcrossNativeAndFallback() throws Exception {
+        Path servicePath = workspace.resolve("src/main/java/com/crm/customer/CustomerDuplicateSearchService.java");
+        Path mapperPath = workspace.resolve("src/main/resources/mapper/CustomerDuplicateSearchMapper.xml");
+        Path distractionPath = workspace.resolve("src/main/java/com/crm/other/AuditLogNote.java");
+        Files.createDirectories(servicePath.getParent());
+        Files.createDirectories(mapperPath.getParent());
+        Files.createDirectories(distractionPath.getParent());
+        Files.writeString(servicePath, """
+            package com.crm.customer;
+            /**
+             * 全公司客户查重服务：过滤公域邮箱并支持社交账号检索
+             */
+            @Tag(name = "客户查重")
+            public class CustomerDuplicateSearchService {
+                void search() {
+                    // 忽略公域邮箱，检索社交账号
+                }
+            }
+            """);
+        Files.writeString(mapperPath, """
+            <?xml version="1.0" encoding="UTF-8" ?>
+            <mapper namespace="com.crm.customer.CustomerDuplicateSearchMapper">
+                <!-- 全公司客户查重：排除公域邮箱，支持社媒账号检索 -->
+                <select id="searchDuplicates">SELECT id FROM crm_customer</select>
+            </mapper>
+            """);
+        Files.writeString(distractionPath, """
+            package com.crm.other;
+            class AuditLogNote {
+                void note() {
+                    // 客户查重日志占位
+                }
+            }
+            """);
+
+        String prompt = "销售团队反馈全公司客户查重功能有问题，公域邮箱会误匹配，社媒账号搜不到";
+        PathValidator validator = new PathValidator(workspace);
+        for (PreFlightLocator locator : List.of(new PreFlightLocator(), new PreFlightLocator(false, 120, 150, 6))) {
+            PreFlightLocator.Result result = locator.locate(workspace, validator, prompt, Set.of());
+            assertTrue(result.hasCandidates(), "模糊中文企业需求应命中高置信候选: " + result);
+            assertTrue(
+                result.candidatePaths().contains("src/main/java/com/crm/customer/CustomerDuplicateSearchService.java"),
+                result.candidates().toString());
+            assertTrue(result.candidatePaths().contains("src/main/resources/mapper/CustomerDuplicateSearchMapper.xml"),
+                result.candidates().toString());
+            assertFalse(result.candidatePaths().contains("src/main/java/com/crm/other/AuditLogNote.java"),
+                "单处非结构化提及的干扰文件不应进入候选: " + result.candidates());
+            assertTrue(result.elapsedMs() <= 150L, "中文预定位耗时应控制在 150ms 内，实际: " + result.elapsedMs() + "ms");
+            assertTrue(result.renderBlock().startsWith("<candidate-targets status=\"unverified-hypothesis\">"),
+                result.renderBlock());
+        }
+    }
+
+    @Test
+    void abstainsWithLowConfidenceOnNoisyOrDiffuseChinesePrompts() throws Exception {
+        Path srcDir = Files.createDirectories(workspace.resolve("src/main/java/demo"));
+        // 1. 单文件仅普通注释命中单语义组（含子词“查重”也不得伪造双词共现）
+        Files.writeString(srcDir.resolve("SingleNote.java"), "class SingleNote { /* 普通说明 */ String s = \"客户查重\"; }\n");
+        PathValidator validator = new PathValidator(workspace);
+        PreFlightLocator locator = new PreFlightLocator(false, 120, 150, 6);
+
+        PreFlightLocator.Result vague = locator.locate(workspace, validator, "销售团队反馈这个模块整体有点问题，帮我排查一下", Set.of());
+        assertFalse(vague.hasCandidates(), "无具体领域词的泛化中文提问不应注入候选: " + vague);
+
+        PreFlightLocator.Result singleWeak = locator.locate(workspace, validator, "帮忙看下全公司客户查重情况", Set.of());
+        assertFalse(singleWeak.hasCandidates(), "单个非结构化领域词（含其子词）不得伪造共现突破门禁: " + singleWeak);
+        assertEquals("low_confidence", singleWeak.skipReason());
+
+        // 2. 弥散命中：12 个文件以完全相同得分命中同一组词，集中度边际不足 (< 1.2x) 必须弃权
+        Path diffuseDir = Files.createDirectories(workspace.resolve("src/main/java/diffuse"));
+        for (int i = 1; i <= 12; i++) {
+            Files.writeString(diffuseDir.resolve("Module" + i + ".java"),
+                "class Module" + i + " { String a = \"渠道对账\"; String b = \"分润结算\"; }\n");
+        }
+        PreFlightLocator.Result diffuse = locator.locate(workspace, validator, "排查渠道对账与分润结算逻辑", Set.of());
+        assertFalse(diffuse.hasCandidates(), "多文件均摊命中的弥散结果必须弃权: " + diffuse);
+        assertEquals("low_confidence", diffuse.skipReason());
+    }
+
+    @Test
+    void filtersHighFrequencyChineseDomainTermWithoutTruncationCliff() throws Exception {
+        Path noiseDir = Files.createDirectories(workspace.resolve("src/main/java/noise"));
+        for (int i = 1; i <= 35; i++) {
+            StringBuilder body = new StringBuilder("class Noise" + i + " {\n");
+            for (int line = 0; line < 45; line++) {
+                body.append("    String k").append(line).append(" = \"批量导出\";\n");
+            }
+            body.append("}\n");
+            Files.writeString(noiseDir.resolve("Noise" + i + ".java"), body.toString());
+        }
+        Path targetService = workspace.resolve("src/main/java/com/fin/InvoiceRedFlushService.java");
+        Path targetMapper = workspace.resolve("src/main/resources/mapper/InvoiceRedFlushMapper.xml");
+        Files.createDirectories(targetService.getParent());
+        Files.createDirectories(targetMapper.getParent());
+        Files.writeString(targetService, """
+            package com.fin;
+            /**
+             * 红字发票冲红服务：校验冲红税额
+             */
+            @Tag(name = "红字发票")
+            public class InvoiceRedFlushService {
+                void flush() { // 批量导出后执行红字发票冲红
+                }
+            }
+            """);
+        Files.writeString(targetMapper, """
+            <mapper namespace="com.fin.InvoiceRedFlushMapper">
+                <!-- 红字发票冲红 SQL -->
+                <select id="selectRedInvoice">SELECT 1</select>
+            </mapper>
+            """);
+
+        PathValidator validator = new PathValidator(workspace);
+        String prompt = "财务同事反馈批量导出之后，红字发票冲红税额对不上";
+        for (PreFlightLocator locator : List.of(new PreFlightLocator(), new PreFlightLocator(false, 120, 150, 6))) {
+            PreFlightLocator.Result result = locator.locate(workspace, validator, prompt, Set.of());
+            assertTrue(result.hasCandidates(), "高频词应被 Stage1 过滤而不拖垮低频领域词命中: " + result);
+            assertTrue(result.candidatePaths().contains("src/main/java/com/fin/InvoiceRedFlushService.java"),
+                result.candidates().toString());
+            assertTrue(result.candidatePaths().contains("src/main/resources/mapper/InvoiceRedFlushMapper.xml"),
+                result.candidates().toString());
+            assertTrue(result.candidatePaths().stream().noneMatch(p -> p.startsWith("src/main/java/noise/")),
+                "df > 30 的高频噪声文件不得混入候选: " + result.candidates());
+            assertTrue(result.elapsedMs() <= 150L, "高频词过滤不应触发截断回退超时，实际: " + result.elapsedMs() + "ms");
+        }
+    }
+
+    @Test
+    void rareStructuralChineseHitPassesWhileNonRareStructuralAbstains() throws Exception {
+        Path dir = Files.createDirectories(workspace.resolve("src/main/java/customs"));
+        Files.writeString(dir.resolve("CustomsClearanceController.java"), """
+            package customs;
+            class CustomsClearanceController {
+                @Operation(summary = "跨境清关")
+                void submit() {}
+            }
+            """);
+        Path commonDir = Files.createDirectories(workspace.resolve("src/main/java/common"));
+        for (int i = 1; i <= 7; i++) {
+            Files.writeString(commonDir.resolve("Approval" + i + "Controller.java"),
+                "class Approval" + i + "Controller { @Operation(summary = \"通用审批\") void run() {} }\n");
+        }
+
+        PathValidator validator = new PathValidator(workspace);
+        PreFlightLocator locator = new PreFlightLocator(false, 120, 150, 6);
+
+        PreFlightLocator.Result rareHit = locator.locate(workspace, validator, "排查跨境清关逻辑", Set.of());
+        assertEquals(Set.of("src/main/java/customs/CustomsClearanceController.java"), rareHit.candidatePaths(),
+            "df <= 5 的结构化注解单锚点应通过门禁");
+
+        PreFlightLocator.Result nonRareHit = locator.locate(workspace, validator, "排查通用审批逻辑", Set.of());
+        assertFalse(nonRareHit.hasCandidates(), "df > 5 的单领域词即使在注解行也应弃权: " + nonRareHit);
+        assertEquals("low_confidence", nonRareHit.skipReason());
+    }
+
+    @Test
+    void directoryCooccurrenceBoostsSiblingModuleFiles() throws Exception {
+        Path pkg = Files.createDirectories(workspace.resolve("src/main/java/com/crm/dup"));
+        Files.writeString(pkg.resolve("DupCheckService.java"), """
+            package com.crm.dup;
+            @Tag(name = "客户查重")
+            public class DupCheckService {
+                /** 过滤公域邮箱 */
+                void filter() {}
+            }
+            """);
+        // 制造 6 个命中“社媒账号”的注解文件，使 df = 6 (> 5)，单结构化命中仅 49 分 (< 50)，
+        // 仅当与同目录 DupCheckService 触发目录共现 (+8 -> 57) 时才晋级候选
+        Files.writeString(pkg.resolve("DupSocialHelper.java"), """
+            package com.crm.dup;
+            public class DupSocialHelper {
+                @Schema(description = "社媒账号")
+                String handle;
+            }
+            """);
+        Path other = Files.createDirectories(workspace.resolve("src/main/java/com/other"));
+        for (int i = 1; i <= 5; i++) {
+            Files.writeString(other.resolve("OtherSocial" + i + ".java"),
+                "class OtherSocial" + i + " { @Schema(description = \"社媒账号\") String h; }\n");
+        }
+
+        PreFlightLocator locator = new PreFlightLocator(false, 120, 150, 6);
+        PreFlightLocator.Result result =
+            locator.locate(workspace, new PathValidator(workspace), "排查全公司客户查重、公域邮箱与社媒账号逻辑", Set.of());
+        assertTrue(result.candidatePaths().contains("src/main/java/com/crm/dup/DupCheckService.java"),
+            result.candidates().toString());
+        assertTrue(result.candidatePaths().contains("src/main/java/com/crm/dup/DupSocialHelper.java"),
+            "同目录共现 (+8) 应将同包协作文件提拔进候选: " + result.candidates());
+        assertTrue(result.candidatePaths().stream().noneMatch(p -> p.startsWith("src/main/java/com/other/")),
+            "异目录非稀缺单命中文件不应被提拔: " + result.candidates());
     }
 }

@@ -1347,9 +1347,14 @@ public final class AgentRunPreparation {
         if (preflight.hasCandidates()) {
             loop.withInitialPhaseHint(preflight.renderBlock(), preflight.candidatePaths());
         }
-        loop.withSteeringHintProvider(text -> preFlightLocator
-            .locate(prepared.resolvedWorkspace(), prepared.workspaceValidator(), text, loop.observedPathsSnapshot())
-            .renderBlock());
+        loop.withSteeringHintProvider(text -> {
+            if (text == null || text.isBlank()) {
+                return "";
+            }
+            PreFlightLocator.Result steering = preFlightLocator.locate(prepared.resolvedWorkspace(),
+                prepared.workspaceValidator(), text, loop.observedPathsSnapshot());
+            return steering.hasCandidates() ? steering.renderBlock() : "";
+        });
         return preflight;
     }
 

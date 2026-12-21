@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,6 +41,7 @@ import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.exec.SandboxMode;
+import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
@@ -1290,6 +1292,79 @@ class AgentRunPreparationTest {
             } else {
                 System.setProperty(CoreToolExposure.EDIT_MODE_PROPERTY, previous);
             }
+        }
+    }
+
+    @Test
+    void configurePreflightWiresInitialAndSteeringHintsConsistentlyForChineseDomainPrompts() throws IOException {
+        Path crmDir = Files.createDirectories(workspace.resolve("src/main/java/com/crm"));
+        Path finDir = Files.createDirectories(workspace.resolve("src/main/java/com/fin"));
+        Files.writeString(crmDir.resolve("CustomerDuplicateSearchService.java"), """
+            package com.crm;
+            /** 全公司客户查重：过滤公域邮箱并检索社交账号 */
+            @Tag(name = "客户查重")
+            public class CustomerDuplicateSearchService {}
+            """);
+        Files.writeString(finDir.resolve("InvoiceRedFlushService.java"), """
+            package com.fin;
+            /** 红字发票冲红与税额核销 */
+            @Tag(name = "红字发票")
+            public class InvoiceRedFlushService {}
+            """);
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("preflight-steering", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation =
+            new AgentRunPreparation(sessions, toolFactory, properties, new TaskControlService(mapper, dataDir),
+                commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+                new SkillService(new SkillProperties(false, null), properties, dataDir));
+        try {
+            var prepared = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_pf",
+                "销售团队反馈全公司客户查重功能有问题，公域邮箱会误匹配，社媒账号搜不到", null, false, List.of(), false, null, false, Set.of(), List.of()),
+                (items, explanation) -> {
+                }, ignored -> {
+                });
+            AgentLoop loop = mock(AgentLoop.class);
+            AtomicReference<String> initialBlock = new AtomicReference<>();
+            AtomicReference<Set<String>> initialPaths = new AtomicReference<>();
+            AtomicReference<Function<String, String>> steeringProvider = new AtomicReference<>();
+            when(loop.observedPathsSnapshot()).thenReturn(Set.of());
+            doAnswer(inv -> {
+                initialBlock.set(inv.getArgument(0));
+                initialPaths.set(inv.getArgument(1));
+                return loop;
+            }).when(loop).withInitialPhaseHint(anyString(), any());
+            doAnswer(inv -> {
+                steeringProvider.set(inv.getArgument(0));
+                return loop;
+            }).when(loop).withSteeringHintProvider(any());
+
+            PreFlightLocator.Result result =
+                preparation.configurePreflight(loop, prepared, "销售团队反馈全公司客户查重功能有问题，公域邮箱会误匹配，社媒账号搜不到", false);
+            assertTrue(result != null && result.hasCandidates());
+            assertTrue(initialBlock.get().contains("CustomerDuplicateSearchService.java"), initialBlock.get());
+            assertEquals(result.candidatePaths(), initialPaths.get());
+
+            Function<String, String> provider = steeringProvider.get();
+            assertEquals("", provider.apply(""));
+            assertEquals("", provider.apply("   "));
+            assertEquals("", provider.apply("帮我随便看看这个项目"));
+            String steered = provider.apply("顺便排查红字发票冲红税额核销问题");
+            assertTrue(steered.contains("InvoiceRedFlushService.java"), steered);
+
+            when(loop.observedPathsSnapshot()).thenReturn(Set.of("src/main/java/com/fin/InvoiceRedFlushService.java"));
+            assertEquals("", provider.apply("顺便排查红字发票冲红税额核销问题"), "已读取文件在 steering 重定位时应被排除");
+        } finally {
+            commandTasks.close();
         }
     }
 }
