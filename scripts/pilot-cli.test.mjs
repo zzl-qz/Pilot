@@ -319,3 +319,120 @@ test('pilot daemon start / status / stop 支持无头常驻实例、远程自动
     await fs.rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test('pilot exec 支持 after 游标、Last-Event-ID 断线重连、stream.event 拉取与 --model/--effort/--permission-mode', async () => {
+  const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'pilot-cli-reconnect-'));
+  const parsed = parseCliArgs(
+    ['exec', '--model=gpt-5', '--effort', 'high', '--permission-mode', 'auto_edit', '--session', 'ses_re_1', '继续任务'],
+    { cwd: workspace, env: {} },
+  );
+  assert.equal(parsed.model, 'gpt-5');
+  assert.equal(parsed.effort, 'high');
+  assert.equal(parsed.permissionMode, 'AUTO_EDIT');
+  assert.equal(parsed.sessionId, 'ses_re_1');
+  assert.throws(() => parseCliArgs(['exec', '--effort', 'invalid', 'hi'], { cwd: workspace, env: {} }), /无效 --effort/);
+  assert.throws(() => parseCliArgs(['exec', '--permission-mode', 'root', 'hi'], { cwd: workspace, env: {} }), /无效 --permission-mode/);
+
+  let permModeBody = null;
+  let msgBody = null;
+  const eventRequests = [];
+  let streamAttempts = 0;
+  let fetchedLargeEvent = false;
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url, 'http://127.0.0.1');
+    if (reqUrl.pathname === '/api/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    if (reqUrl.pathname === '/api/submissions/token') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ requestId: 'req_re_1' }));
+      return;
+    }
+    if (req.method === 'PUT' && reqUrl.pathname === '/api/sessions/ses_re_1/permission-mode') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      permModeBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sessionId: 'ses_re_1', permissionMode: permModeBody.mode }));
+      return;
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/sessions/ses_re_1/history') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ historyRevision: 3, events: [{ sequence: 10 }] }));
+      return;
+    }
+    if (req.method === 'POST' && reqUrl.pathname === '/api/sessions/ses_re_1/messages') {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      msgBody = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ runId: 'run_re_1' }));
+      return;
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/sessions/ses_re_1/events/12') {
+      fetchedLargeEvent = reqUrl.searchParams.get('revision') === '3';
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        historyRevision: 3,
+        event: {
+          sequence: 12,
+          type: 'assistant.block',
+          runId: 'run_re_1',
+          payload: { blockId: 'b_large', kind: 'text', text: '重连后拉取到的超大块结果' },
+        },
+      }));
+      return;
+    }
+    if (req.method === 'GET' && reqUrl.pathname === '/api/sessions/ses_re_1/events') {
+      streamAttempts += 1;
+      eventRequests.push({
+        after: reqUrl.searchParams.get('after'),
+        cursor: reqUrl.searchParams.get('cursor'),
+        lastEventId: req.headers['last-event-id'] || '',
+      });
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      if (streamAttempts === 1) {
+        res.write(`event: stream.ready\ndata: ${JSON.stringify({ type: 'stream.ready', payload: { historyRevision: 3 } })}\n\n`);
+        res.write(`id: 11\nevent: tool.started\ndata: ${JSON.stringify({ sequence: 11, type: 'tool.started', runId: 'run_re_1', payload: { tool: 'read_file' } })}\n\n`);
+        // 模拟中途断流（未发 run.completed）
+        res.end();
+        return;
+      }
+      // 重连后发 stream.event 引用帧 + 结束帧
+      res.write(`event: stream.event\ndata: ${JSON.stringify({ type: 'stream.event', payload: { sequence: 12, historyRevision: 3 } })}\n\n`);
+      res.write(`id: 13\nevent: run.completed\ndata: ${JSON.stringify({ sequence: 13, type: 'run.completed', runId: 'run_re_1', payload: {} })}\n\n`);
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  try {
+    const out = captureStream();
+    const err = captureStream();
+    const code = await runCli(
+      ['exec', '--session', 'ses_re_1', '--model', 'gpt-5', '--effort', 'high', '--permission-mode', 'auto_edit', '-C', workspace, '--port', String(port), '继续任务'],
+      { stdout: out.stream, stderr: err.stream, stdin: emptyTtyStdin(), reconnectDelayMs: 10 },
+    );
+    assert.equal(code, 0, err.text());
+    assert.deepEqual(permModeBody, { mode: 'AUTO_EDIT' });
+    assert.equal(msgBody.modelProfileId, 'gpt-5');
+    assert.equal(msgBody.reasoningEffort, 'high');
+    assert.equal(eventRequests.length, 2, '断流后应按 Last-Event-ID 自动重连');
+    assert.equal(eventRequests[0].cursor, null, '不应再传无效的 cursor 参数');
+    assert.equal(eventRequests[0].after, '10', '复用会话应从历史最新序号 after=10 订阅');
+    assert.equal(eventRequests[1].after, '11', '重连应从最后收到的事件序号 11 续传');
+    assert.equal(eventRequests[1].lastEventId, '11', '重连请求头应携带 Last-Event-ID');
+    assert.equal(fetchedLargeEvent, true, '收到 stream.event 后应二次拉取超大事件');
+    assert.equal(out.text().trim(), '重连后拉取到的超大块结果');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    await fs.rm(workspace, { recursive: true, force: true });
+  }
+});

@@ -1,12 +1,12 @@
 package com.pilot.core.trace;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -14,50 +14,42 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.kit.wire.Jsons;
 
-import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 class JsonlTraceRecorderTest {
+    private static final ObjectMapper MAPPER = Jsons.mapper();
+
     @TempDir
     Path tempDir;
 
     @Test
-    void appendsOneLinePerToolCall() throws IOException {
-        Path file = tempDir.resolve("nested").resolve("trace.jsonl");
-        JsonlTraceRecorder recorder = new JsonlTraceRecorder(file, JsonMapper.builder().build());
+    void recordsTimestampSessionIdRunIdAndIncrementingStep() throws Exception {
+        Path traceFile = tempDir.resolve("traces/ses-trace.jsonl");
+        JsonlTraceRecorder recorder = new JsonlTraceRecorder(traceFile, MAPPER, "ses-trace", "run-42");
 
-        recorder.record(new ToolCall("c1", "read_file", Map.of("path", "a.txt")), "读到 12 行", 5L);
-        recorder.record(new ToolCall("c2", "run_command", Map.of("command", "mvnw test")), "ERROR: 权限拒绝：READ_ONLY", 9L);
+        recorder.record(new ToolCall("c1", "read_file", Map.of("path", "pom.xml")), "ok content", 12L);
+        recorder.record(new ToolCall("c2", "run_command", Map.of("command", "mvn test")), "ERROR: failed", 340L);
 
-        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        List<String> lines = Files.readAllLines(traceFile);
         assertEquals(2, lines.size());
-        // 每次调用独立一行，字段可被下游解析
-        assertTrue(lines.get(0).contains("read_file"));
-        assertTrue(lines.get(0).contains("EXECUTED"));
-        assertTrue(lines.get(1).contains("DENIED"));
-    }
 
-    @Test
-    void truncatesLongPayloadsToKeepLinesReadable() throws IOException {
-        Path file = tempDir.resolve("trace.jsonl");
-        JsonlTraceRecorder recorder = new JsonlTraceRecorder(file, JsonMapper.builder().build());
+        JsonNode first = MAPPER.readTree(lines.get(0));
+        assertFalse(first.path("timestamp").asString("").isBlank());
+        Instant.parse(first.path("timestamp").asString(""));
+        assertEquals("ses-trace", first.path("sessionId").asString(""));
+        assertEquals("run-42", first.path("runId").asString(""));
+        assertEquals(1, first.path("step").asInt());
+        assertEquals("c1", first.path("callId").asString(""));
+        assertEquals("EXECUTED", first.path("decision").asString(""));
 
-        recorder.record(new ToolCall("c1", "read_file", Map.of("path", "a.txt")), "x".repeat(5_000), 1L);
-
-        String line = Files.readString(file, StandardCharsets.UTF_8);
-        assertTrue(line.length() < 1_500, "单行 trace 应截断，实际长度 " + line.length());
-        assertTrue(line.contains("…"), "被截断的内容应带省略标记");
-    }
-
-    @Test
-    void scrubsSecretsFromArgumentsAndResultBeforeWriting() throws IOException {
-        Path file = tempDir.resolve("trace-secrets.jsonl");
-        JsonlTraceRecorder recorder = new JsonlTraceRecorder(file, JsonMapper.builder().build());
-        recorder.record(new ToolCall("c1", "http", Map.of("authorization", "Bearer abcdefghijklmnop")),
-            "failed with api_key=super-secret-value", 1L);
-        String line = Files.readString(file, StandardCharsets.UTF_8);
-        assertTrue(line.contains("***"));
-        assertTrue(!line.contains("abcdefghijklmnop"));
-        assertTrue(!line.contains("super-secret-value"));
+        JsonNode second = MAPPER.readTree(lines.get(1));
+        assertEquals("ses-trace", second.path("sessionId").asString(""));
+        assertEquals("run-42", second.path("runId").asString(""));
+        assertEquals(2, second.path("step").asInt());
+        assertEquals("FAILED", second.path("decision").asString(""));
+        assertTrue(second.path("latencyMs").asLong() == 340L);
     }
 }

@@ -1694,7 +1694,7 @@ public class AgentRunService implements RunStarter {
                 : prepared.workspaceValidator().roots().subList(1, prepared.workspaceValidator().roots().size());
         // 与会话数据库、快照保持一致，统一落在数据目录（默认项目下的 .pilot）
         JsonlTraceRecorder traceRecorder =
-            new JsonlTraceRecorder(dataDir.file("traces", sessionId + ".jsonl"), objectMapper);
+            new JsonlTraceRecorder(dataDir.file("traces", sessionId + ".jsonl"), objectMapper, sessionId, runId);
         ApprovalBroker sessionApprovals = ApprovalBroker.forSession(approvals, sessionId);
         AgentLoop loop = new AgentLoop(executionClient, tools, sessionGate, sessionApprovals, config,
             () -> handle.cancelled.get() || runStates != null && runStates.leaseLost(runId), () -> null, traceRecorder)

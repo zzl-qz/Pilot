@@ -14,7 +14,10 @@ import org.springframework.stereotype.Service;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.EventType;
+import com.pilot.core.event.ModelRequestCompleted;
 import com.pilot.core.event.RunUsageUpdated;
+import com.pilot.core.model.ModelUsage;
+import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
@@ -47,8 +50,18 @@ public class UsageService {
         long cachedInputTokens, Summary details) {
     }
 
+    record ModelTotal(String model, String provider, int requests, long inputTokens, long outputTokens,
+        long cachedInputTokens, long cacheWriteTokens, Map<String, BigDecimal> costs) {
+    }
+
     record UsageReport(int days, List<DayTotal> daily, List<SessionTotal> sessions, long totalRequests,
-        long totalInputTokens, long totalOutputTokens, long totalCachedInputTokens, Summary details) {
+        long totalInputTokens, long totalOutputTokens, long totalCachedInputTokens, Summary details,
+        List<ModelTotal> byModel) {
+        UsageReport(int days, List<DayTotal> daily, List<SessionTotal> sessions, long totalRequests,
+            long totalInputTokens, long totalOutputTokens, long totalCachedInputTokens, Summary details) {
+            this(days, daily, sessions, totalRequests, totalInputTokens, totalOutputTokens, totalCachedInputTokens,
+                details, List.of());
+        }
     }
 
     private static final int MAX_SESSION_ROWS = 10;
@@ -89,8 +102,31 @@ public class UsageService {
                     total.requestCount(), total.input, total.output, total.cached, total.details());
             }).toList();
 
+        List<ModelTotal> byModel = aggregateByModel(since);
+
         return new UsageReport(window, daily, sessionTotals, all.requests, all.input, all.output, all.cached,
-            all.details());
+            all.details(), byModel);
+    }
+
+    private List<ModelTotal> aggregateByModel(Instant since) {
+        List<EventEnvelope> events = repository.eventsOfType(EventType.MODEL_REQUEST_COMPLETED.wireName(), since);
+        if (events == null || events.isEmpty()) {
+            return List.of();
+        }
+        Map<String, ModelTotals> acc = new LinkedHashMap<>();
+        for (EventEnvelope event : events) {
+            if (!(event.payload() instanceof ModelRequestCompleted completed) || completed.report() == null) {
+                continue;
+            }
+            RequestReport report = completed.report();
+            String model = report.model() == null || report.model().isBlank() ? "unknown" : report.model().strip();
+            String provider =
+                report.provider() == null || report.provider().isBlank() ? "unknown" : report.provider().strip();
+            String key = provider + "\0" + model;
+            acc.computeIfAbsent(key, ignored -> new ModelTotals(model, provider)).add(report);
+        }
+        return acc.values().stream().sorted(Comparator.comparingLong((ModelTotals t) -> t.input + t.output).reversed()
+            .thenComparingInt(t -> -t.requests).thenComparing(t -> t.model)).map(ModelTotals::toRecord).toList();
     }
 
     /** 今日预算和用量面板按同一规则去重，日期边界使用系统本地时区。 */
@@ -157,6 +193,40 @@ public class UsageService {
         Summary details() {
             return new Summary(requestCount(), observedRequests, observedInput, observedCached, writes, pricedRequests,
                 Map.copyOf(costs), exact);
+        }
+    }
+
+    private static final class ModelTotals {
+        final String model;
+        final String provider;
+        int requests;
+        long input;
+        long output;
+        long cached;
+        long cacheWrite;
+        final Map<String, BigDecimal> costs = new LinkedHashMap<>();
+
+        private ModelTotals(String model, String provider) {
+            this.model = model;
+            this.provider = provider;
+        }
+
+        void add(RequestReport report) {
+            requests++;
+            ModelUsage usage = report.usage();
+            if (usage != null) {
+                input += Math.max(0L, usage.inputTokens());
+                output += Math.max(0L, usage.outputTokens());
+                cached += Math.max(0L, usage.cachedInputTokens());
+                cacheWrite += Math.max(0L, usage.cacheWriteTokens());
+            }
+            if (report.cost() != null && report.cost().currency() != null && report.cost().total() != null) {
+                costs.merge(report.cost().currency(), report.cost().total(), BigDecimal::add);
+            }
+        }
+
+        ModelTotal toRecord() {
+            return new ModelTotal(model, provider, requests, input, output, cached, cacheWrite, Map.copyOf(costs));
         }
     }
 }

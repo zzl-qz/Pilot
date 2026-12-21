@@ -16,6 +16,9 @@ import { runDaemonCommand } from './pilot-daemon.mjs';
 const DEFAULT_PORT = 9999;
 const DEFAULT_TIMEOUT_SECONDS = 600;
 const HEALTH_TIMEOUT_MS = 2500;
+const MAX_SSE_RECONNECTS = 5;
+const VALID_EFFORTS = new Set(['low', 'medium', 'high', 'max', 'minimal', 'none']);
+const VALID_PERMISSION_MODES = new Set(['READ_ONLY', 'ASK', 'AUTO_EDIT', 'AUTO']);
 
 export function usageText() {
   return [
@@ -45,6 +48,9 @@ export function usageText() {
     '  --session <id>                     复用已有会话 ID（默认新建会话）',
     '  --plan                             以只读规划模式（plan）执行',
     '  --act                              以执行模式（act，默认）执行',
+    '  --model <profileId>                单次运行覆盖模型预设 ID',
+    '  --effort <level>                   单次运行推理强度（low / medium / high / max）',
+    '  --permission-mode <mode>           覆盖会话权限模式（read_only / ask / auto_edit / auto）',
     '  --timeout <seconds>                单次任务等待超时秒数（默认 600）',
     '  --json                             以 NDJSON 输出原始事件与最终汇总',
     '  -q, --quiet                        静默进度日志，仅在 stdout 输出助手正文',
@@ -80,6 +86,9 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
   let workspace = '';
   let sessionId = '';
   let mode = 'act';
+  let model = '';
+  let effort = '';
+  let permissionMode = '';
   let timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
   let json = false;
   let quiet = false;
@@ -93,22 +102,38 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
       positional.push(...args.slice(i + 1));
       break;
     }
-    if (arg === '-h' || arg === '--help') help = true;
-    else if (arg === '--url') url = args[++i] ?? '';
-    else if (arg === '--host') host = args[++i] ?? '';
-    else if (arg === '--port') port = args[++i] ?? '';
-    else if (arg === '--token') token = args[++i] ?? '';
-    else if (arg === '--data-dir') dataDir = args[++i] ?? '';
-    else if (arg === '--jar') jar = args[++i] ?? '';
-    else if (arg === '-C' || arg === '--workspace') workspace = args[++i] ?? '';
-    else if (arg === '--session') sessionId = args[++i] ?? '';
-    else if (arg === '--plan') mode = 'plan';
-    else if (arg === '--act') mode = 'act';
-    else if (arg === '--json') json = true;
-    else if (arg === '-q' || arg === '--quiet') quiet = true;
-    else if (arg === '--print-url') printUrl = true;
-    else if (arg === '--timeout') {
-      const val = Number(args[++i]);
+    const eqIdx = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    const flag = eqIdx > 0 ? arg.slice(0, eqIdx) : arg;
+    const takeValue = () => (eqIdx > 0 ? arg.slice(eqIdx + 1) : (args[++i] ?? ''));
+    if (flag === '-h' || flag === '--help') help = true;
+    else if (flag === '--url') url = takeValue();
+    else if (flag === '--host') host = takeValue();
+    else if (flag === '--port') port = takeValue();
+    else if (flag === '--token') token = takeValue();
+    else if (flag === '--data-dir') dataDir = takeValue();
+    else if (flag === '--jar') jar = takeValue();
+    else if (flag === '-C' || flag === '--workspace') workspace = takeValue();
+    else if (flag === '--session') sessionId = takeValue();
+    else if (flag === '--model') model = takeValue();
+    else if (flag === '--effort') {
+      const raw = takeValue().trim().toLowerCase();
+      if (!VALID_EFFORTS.has(raw)) {
+        throw new Error(`无效 --effort：${raw}（支持 low / medium / high / max）`);
+      }
+      effort = raw;
+    } else if (flag === '--permission-mode') {
+      const raw = takeValue().trim().toUpperCase().replaceAll('-', '_');
+      if (!VALID_PERMISSION_MODES.has(raw)) {
+        throw new Error(`无效 --permission-mode：${raw}（支持 read_only / ask / auto_edit / auto）`);
+      }
+      permissionMode = raw;
+    } else if (flag === '--plan') mode = 'plan';
+    else if (flag === '--act') mode = 'act';
+    else if (flag === '--json') json = true;
+    else if (flag === '-q' || flag === '--quiet') quiet = true;
+    else if (flag === '--print-url') printUrl = true;
+    else if (flag === '--timeout') {
+      const val = Number(takeValue());
       if (!Number.isFinite(val) || val < 1) throw new Error('无效 --timeout 秒数，必须为正数');
       timeoutSeconds = Math.round(val);
     } else if (arg.startsWith('-')) {
@@ -146,6 +171,9 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
     workspace: targetDir,
     sessionId: sessionId.trim(),
     mode,
+    model: model.trim(),
+    effort,
+    permissionMode,
     timeoutSeconds,
     json,
     quiet,
@@ -232,25 +260,29 @@ async function readStdinText(stdin = process.stdin) {
   return Buffer.concat(chunks).toString('utf8').trim();
 }
 
-/** 增量解析 SSE 流，每完整事件调用一次 onEvent({ event, data })。 */
+/** 增量解析 SSE 流，每完整事件调用一次 onEvent({ id, event, data })（支持异步回调）。 */
 export async function consumeSseStream(response, onEvent) {
   const reader = response.body?.getReader();
   if (!reader) return;
   const decoder = new TextDecoder();
   let buffer = '';
   let eventName = '';
+  let eventId = '';
   let dataLines = [];
 
-  const flush = () => {
+  const flush = async () => {
     if (!dataLines.length) {
       eventName = '';
+      eventId = '';
       return false;
     }
     const rawData = dataLines.join('\n');
     const name = eventName || 'message';
+    const id = eventId;
     eventName = '';
+    eventId = '';
     dataLines = [];
-    return onEvent({ event: name, data: rawData }) === false;
+    return (await onEvent({ id, event: name, data: rawData })) === false;
   };
 
   while (true) {
@@ -262,18 +294,56 @@ export async function consumeSseStream(response, onEvent) {
       const line = buffer.slice(0, idx).replace(/\r$/, '');
       buffer = buffer.slice(idx + 1);
       if (line === '') {
-        if (flush()) {
+        if (await flush()) {
           try { await reader.cancel(); } catch {}
           return;
         }
         continue;
       }
       if (line.startsWith(':')) continue;
-      if (line.startsWith('event:')) eventName = line.slice(6).trim();
+      if (line.startsWith('id:')) eventId = line.slice(3).trim();
+      else if (line.startsWith('event:')) eventName = line.slice(6).trim();
       else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart());
     }
   }
-  flush();
+  await flush();
+}
+
+function sleepAbortable(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error('aborted'));
+      return;
+    }
+    const t = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(new Error('aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function resolveInitialCursor(baseUrl, sessionId, token, signal) {
+  try {
+    const hist = await fetchJson(
+      `${baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/history?limit=1`,
+      { token, timeoutMs: 5000, signal },
+    );
+    let maxSeq = Number(hist?.latestSequence ?? hist?.lastSequence ?? 0) || 0;
+    const events = Array.isArray(hist?.events) ? hist.events : [];
+    for (const ev of events) {
+      const seq = Number(ev?.sequence ?? 0);
+      if (Number.isFinite(seq) && seq > maxSeq) maxSeq = seq;
+    }
+    const revision = Number(hist?.historyRevision ?? 0) || 0;
+    return { cursor: maxSeq, revision };
+  } catch {
+    return { cursor: 0, revision: 0 };
+  }
 }
 
 export async function runCli(argv, io = {}) {
@@ -419,17 +489,48 @@ export async function runCli(argv, io = {}) {
   process.once('SIGTERM', onSigTerm);
 
   try {
-    const eventsUrl = `${opts.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/events?cursor=0`;
-    const ssePromise = fetch(eventsUrl, {
-      headers: authHeaders(opts.token, { Accept: 'text/event-stream' }),
-      signal: abortController.signal,
-    });
+    if (opts.permissionMode) {
+      await fetchJson(`${opts.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/permission-mode`, {
+        method: 'PUT',
+        token: opts.token,
+        body: { mode: opts.permissionMode },
+        timeoutMs: 10000,
+        signal: abortController.signal,
+      });
+    }
+
+    let lastSeq = 0;
+    let historyRevision = 0;
+    if (opts.sessionId) {
+      const initial = await resolveInitialCursor(opts.baseUrl, sessionId, opts.token, abortController.signal);
+      lastSeq = initial.cursor;
+      historyRevision = initial.revision;
+    }
+    let lastEventId = lastSeq > 0 ? String(lastSeq) : '';
+
+    const openEventsStream = () => {
+      const params = new URLSearchParams({ after: String(lastSeq) });
+      if (historyRevision > 0) params.set('revision', String(historyRevision));
+      const eventsUrl = `${opts.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/events?${params.toString()}`;
+      const extraHeaders = { Accept: 'text/event-stream' };
+      if (lastEventId) extraHeaders['Last-Event-ID'] = lastEventId;
+      return fetch(eventsUrl, {
+        headers: authHeaders(opts.token, extraHeaders),
+        signal: abortController.signal,
+      });
+    };
+
+    const ssePromise = openEventsStream();
+
+    const messageBody = { content: promptText, mode: opts.mode };
+    if (opts.model) messageBody.modelProfileId = opts.model;
+    if (opts.effort) messageBody.reasoningEffort = opts.effort;
 
     const sent = await fetchJson(`${opts.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
       method: 'POST',
       token: opts.token,
       headers: { 'X-Pilot-Request-Id': requestId },
-      body: { content: promptText, mode: opts.mode },
+      body: messageBody,
       timeoutMs: 120000,
       signal: abortController.signal,
     });
@@ -438,21 +539,26 @@ export async function runCli(argv, io = {}) {
       stderr.write(`[pilot] session=${sessionId}${activeRunId ? ` run=${activeRunId}` : ''} mode=${opts.mode}\n`);
     }
 
-    const sseRes = await ssePromise;
+    let sseRes = await ssePromise;
     if (!sseRes.ok) {
       stderr.write(`订阅事件流失败：HTTP ${sseRes.status}\n`);
       return 1;
     }
 
-    await consumeSseStream(sseRes, ({ event, data }) => {
-      let envelope = null;
-      try { envelope = JSON.parse(data); } catch { return true; }
-      const type = envelope?.type || event;
-      const payload = envelope?.payload || envelope || {};
-      if (activeRunId && envelope?.runId && envelope.runId !== activeRunId) {
+    const dispatchEnvelope = (envelope, fallbackEvent) => {
+      if (!envelope || typeof envelope !== 'object') return true;
+      const seq = Number(envelope.sequence ?? 0);
+      if (Number.isFinite(seq) && seq > 0) {
+        if (seq <= lastSeq) return true;
+        lastSeq = seq;
+        lastEventId = String(seq);
+      }
+      const type = envelope.type || fallbackEvent;
+      const payload = envelope.payload || envelope || {};
+      if (activeRunId && envelope.runId && envelope.runId !== activeRunId) {
         return true;
       }
-      if (!activeRunId && envelope?.runId) {
+      if (!activeRunId && envelope.runId) {
         activeRunId = envelope.runId;
       }
       if (opts.json) {
@@ -526,7 +632,93 @@ export async function runCli(argv, io = {}) {
         return false;
       }
       return true;
-    });
+    };
+
+    const handleSseFrame = async ({ id, event, data }) => {
+      if (id) {
+        const parsedId = Number(id);
+        if (Number.isFinite(parsedId) && parsedId > lastSeq) {
+          lastEventId = id;
+        }
+      }
+      let parsed = null;
+      try { parsed = JSON.parse(data); } catch { return true; }
+      const type = parsed?.type || event;
+      const payload = parsed?.payload || parsed || {};
+      if (type === 'stream.ready' || type === 'stream.reset') {
+        const rev = Number(payload?.historyRevision ?? 0);
+        if (Number.isFinite(rev) && rev > 0) historyRevision = rev;
+        return true;
+      }
+      if (type === 'stream.error') {
+        if (!opts.json) {
+          stderr.write(`[pilot] 事件流错误：${payload?.message || '未知错误'}\n`);
+        }
+        return true;
+      }
+      if (type === 'stream.event') {
+        const seq = Number(payload?.sequence ?? 0);
+        const rev = Number(payload?.historyRevision ?? historyRevision);
+        if (Number.isFinite(rev) && rev > 0) historyRevision = rev;
+        if (Number.isFinite(seq) && seq > lastSeq) {
+          const revQuery = historyRevision > 0 ? `?revision=${encodeURIComponent(String(historyRevision))}` : '';
+          const fetched = await fetchJson(
+            `${opts.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/events/${seq}${revQuery}`,
+            { token: opts.token, timeoutMs: 15000, signal: abortController.signal },
+          );
+          const fullEnvelope = fetched?.event || fetched;
+          if (fullEnvelope && typeof fullEnvelope === 'object') {
+            if (!fullEnvelope.sequence) fullEnvelope.sequence = seq;
+            return dispatchEnvelope(fullEnvelope, fullEnvelope.type || 'message');
+          }
+        }
+        return true;
+      }
+      const result = dispatchEnvelope(parsed, event);
+      if (id) {
+        const parsedId = Number(id);
+        if (Number.isFinite(parsedId) && parsedId > lastSeq) {
+          lastSeq = parsedId;
+          lastEventId = id;
+        }
+      }
+      return result;
+    };
+
+    const maxReconnects = Number.isInteger(io.maxReconnects) ? io.maxReconnects : MAX_SSE_RECONNECTS;
+    const baseReconnectMs = Number.isFinite(io.reconnectDelayMs) ? io.reconnectDelayMs : 200;
+
+    for (let attempt = 0; attempt <= maxReconnects; attempt++) {
+      try {
+        await consumeSseStream(sseRes, handleSseFrame);
+      } catch (streamError) {
+        if (finished || timedOut || abortController.signal.aborted || exitCode !== 0) {
+          throw streamError;
+        }
+        if (attempt >= maxReconnects) {
+          throw streamError;
+        }
+      }
+      if (finished || timedOut || abortController.signal.aborted || exitCode !== 0) {
+        break;
+      }
+      if (attempt >= maxReconnects) {
+        break;
+      }
+      const delayMs = Math.min(2000, baseReconnectMs * (2 ** attempt));
+      if (!opts.quiet && !opts.json) {
+        stderr.write(`[pilot] 事件流中断，${delayMs}ms 后按 Last-Event-ID=${lastEventId || lastSeq} 自动重连 (${attempt + 1}/${maxReconnects})...\n`);
+      }
+      await sleepAbortable(delayMs, abortController.signal);
+      sseRes = await openEventsStream();
+      if (!sseRes.ok) {
+        if (attempt >= maxReconnects - 1) {
+          stderr.write(`重连事件流失败：HTTP ${sseRes.status}\n`);
+          exitCode = 1;
+          break;
+        }
+      }
+    }
 
     if (!finished && !timedOut && exitCode === 0) {
       stderr.write('[pilot] 事件流提前关闭，未收到任务结束事件\n');

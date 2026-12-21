@@ -9,11 +9,13 @@ import java.util.stream.Stream;
 import jakarta.servlet.http.HttpServletRequest;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.nativebridge.PilotNativeLibrary;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.HostOs;
@@ -22,10 +24,11 @@ import com.pilot.server.frontend.FrontendStartup;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.runtime.SourceLayout;
+import com.pilot.server.store.SqliteStore;
 
 import lombok.RequiredArgsConstructor;
 
-/** 运行状态：当前模型、权限档位和可用工具。 */
+/** 运行状态：当前模型、权限档位、可用工具、原生引擎状态、存储健康度与活跃运行数。 */
 @RestController
 @RequestMapping("/api/health")
 @RequiredArgsConstructor
@@ -36,6 +39,12 @@ public class HealthController {
     private final ModelSettings modelSettings;
     private final PermissionSettings permissionSettings;
     private final ObjectProvider<ToolRegistry> toolRegistry;
+    private ObjectProvider<SqliteStore> sqliteStore;
+
+    @Autowired(required = false)
+    void setSqliteStore(ObjectProvider<SqliteStore> sqliteStore) {
+        this.sqliteStore = sqliteStore;
+    }
 
     @GetMapping
     public HealthResponse health(HttpServletRequest request) {
@@ -45,8 +54,28 @@ public class HealthController {
         if (request != null && !isLoopback(request.getRemoteAddr())) {
             workspace = "";
         }
+        StorageSnapshot storage = probeStorage();
         return new HealthResponse("ok", modelSettings.snapshot().model(), tools, permissionSettings.mode().name(),
-            workspace, frontendStale(), sandboxStatus());
+            workspace, frontendStale(), sandboxStatus(), nativeEngineStatus(), storage.healthy(), storage.activeRuns());
+    }
+
+    private StorageSnapshot probeStorage() {
+        SqliteStore store = sqliteStore == null ? null : sqliteStore.getIfAvailable();
+        if (store == null) {
+            return new StorageSnapshot(true, 0);
+        }
+        try {
+            int activeRuns = store.activeRunIds().size();
+            return new StorageSnapshot(true, activeRuns);
+        } catch (RuntimeException ignored) {
+            return new StorageSnapshot(false, 0);
+        }
+    }
+
+    private static NativeEngineStatus nativeEngineStatus() {
+        boolean available = PilotNativeLibrary.isAvailable();
+        String version = available ? PilotNativeLibrary.version() : "";
+        return new NativeEngineStatus(available, available ? "native" : "fallback", version);
     }
 
     /**
@@ -116,8 +145,20 @@ public class HealthController {
         }
     }
 
+    private record StorageSnapshot(boolean healthy, int activeRuns) {
+    }
+
+    public record NativeEngineStatus(boolean available, String mode, String version) {
+    }
+
     public record HealthResponse(String status, String model, List<String> tools, String permissionMode,
-        String workspace, boolean frontendStale, SandboxStatus sandbox) {
+        String workspace, boolean frontendStale, SandboxStatus sandbox, NativeEngineStatus nativeEngine,
+        boolean storageHealthy, int activeRuns) {
+        public HealthResponse(String status, String model, List<String> tools, String permissionMode, String workspace,
+            boolean frontendStale, SandboxStatus sandbox) {
+            this(status, model, tools, permissionMode, workspace, frontendStale, sandbox, nativeEngineStatus(), true,
+                0);
+        }
     }
 
     /**

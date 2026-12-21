@@ -13,7 +13,11 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.ModelRequestCompleted;
 import com.pilot.core.event.RunUsageUpdated;
+import com.pilot.core.model.ModelPricing.Cost;
+import com.pilot.core.model.ModelUsage;
+import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
@@ -113,6 +117,45 @@ class UsageServiceTest {
         assertEquals("已删除的会话", report.sessions().getFirst().title());
     }
 
+    @Test
+    void aggregatesByModelAcrossProvidersWithCostsAndCacheTokens() {
+        Instant now = Instant.now();
+        var r1 = new RequestReport("req-1", "main", "gpt-5", "openai", now.toEpochMilli(), 500L, 120L, "completed",
+            new ModelUsage(1_000, 200, 0, 800, 100, true, true, true), null, new Cost("USD", new BigDecimal("0.04"),
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "test", ""),
+            null, "high", "PLANNING");
+        var r2 = new RequestReport("req-2", "main", "gpt-5", "openai", now.toEpochMilli(), 400L, 100L, "completed",
+            new ModelUsage(2_000, 300, 0, 1_500, 0, true, true, false), null, new Cost("USD", new BigDecimal("0.06"),
+                BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "test", ""),
+            null, "high", "REPLAN");
+        var r3 = new RequestReport("req-3", "main", "claude-sonnet-4", "anthropic", now.toEpochMilli(), 300L, 80L,
+            "completed", new ModelUsage(500, 100, 0, 200, 50, true, true, true), null, new Cost("USD",
+                new BigDecimal("0.02"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "test", ""),
+            null, null, "EXECUTION");
+
+        UsageRepository repository = new UsageRepository(List.of(envelope("s1", "run_1", now, 3, 3_500, 600)),
+            List.of(new EventEnvelope(1, now, "model.request", "s1", "run_1", new ModelRequestCompleted(r1)),
+                new EventEnvelope(2, now, "model.request", "s1", "run_1", new ModelRequestCompleted(r2)),
+                new EventEnvelope(3, now, "model.request", "s1", "run_1", new ModelRequestCompleted(r3))));
+
+        UsageService.UsageReport report = new UsageService(repository, sessions(repository)).report(7);
+        assertEquals(2, report.byModel().size());
+        var top = report.byModel().getFirst();
+        assertEquals("gpt-5", top.model());
+        assertEquals("openai", top.provider());
+        assertEquals(2, top.requests());
+        assertEquals(3_000, top.inputTokens());
+        assertEquals(500, top.outputTokens());
+        assertEquals(2_300, top.cachedInputTokens());
+        assertEquals(100, top.cacheWriteTokens());
+        assertEquals(new BigDecimal("0.10"), top.costs().get("USD"));
+
+        var second = report.byModel().get(1);
+        assertEquals("claude-sonnet-4", second.model());
+        assertEquals(1, second.requests());
+        assertEquals(new BigDecimal("0.02"), second.costs().get("USD"));
+    }
+
     private static SessionService sessions(UsageRepository repository) {
         return new SessionService(Clock.systemUTC(), repository);
     }
@@ -132,14 +175,20 @@ class UsageServiceTest {
     /** 测试只关心用量事件，不把 Mockito 桩到接口默认方法上。 */
     private static final class UsageRepository extends InMemorySessionRepository {
         private final List<EventEnvelope> usage;
+        private final List<EventEnvelope> modelRequests;
 
         private UsageRepository(List<EventEnvelope> usage) {
+            this(usage, List.of());
+        }
+
+        private UsageRepository(List<EventEnvelope> usage, List<EventEnvelope> modelRequests) {
             this.usage = usage;
+            this.modelRequests = modelRequests;
         }
 
         @Override
         public List<EventEnvelope> eventsOfType(String type, Instant since) {
-            return usage;
+            return "model.request".equals(type) ? modelRequests : usage;
         }
     }
 }
