@@ -12,6 +12,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.LongSupplier;
 
+import com.pilot.core.util.Sha256;
+
 /**
  * 已打开文档的版本管理与生命周期通知（LSP 3.17）。
  *
@@ -64,7 +66,7 @@ final class LspDocumentSync {
         synchronized (lock) {
             String text =
                 contentOverride != null ? contentOverride : Files.readString(normalized, StandardCharsets.UTF_8);
-            String hash = Integer.toHexString(text.hashCode()) + ":" + text.length();
+            String hash = Sha256.hex(text.getBytes(StandardCharsets.UTF_8));
             DocumentState previous = openedDocuments.get(uriKey);
             if (previous == null) {
                 long baselineSeq = diagnosticSequence.getAsLong();

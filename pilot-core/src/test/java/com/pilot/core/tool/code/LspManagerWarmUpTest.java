@@ -20,12 +20,14 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -171,6 +173,87 @@ class LspManagerWarmUpTest {
             assertTrue(failingManager.warmUpAsync(pyFile));
             waitUntil(() -> crashStarts.get() == 2, 2_000L);
         }
+    }
+
+    @Test
+    void supportsMonorepoProjectRootInstancesLombokJavaAgentHandshakeTimeoutsAndRapidCrashCircuitBreaker()
+        throws Exception {
+        // 1. Monorepo 子工程根解析与独立 (langKey, projectRoot) 实例
+        Path rustWs = Files.createDirectories(workspace.resolve("pilot-native"));
+        Files.writeString(rustWs.resolve("Cargo.toml"), "[workspace]\nmembers = [\"crates/ast\"]\n");
+        Path rustFile = Files.createDirectories(rustWs.resolve("crates/ast/src")).resolve("lib.rs");
+        Files.writeString(rustWs.resolve("crates/ast/Cargo.toml"), "[package]\nname = \"ast\"\n");
+        Files.writeString(rustFile, "pub fn ok() {}\n");
+
+        Path webA = Files.createDirectories(workspace.resolve("apps/web-a/src"));
+        Files.writeString(workspace.resolve("apps/web-a/tsconfig.json"), "{}");
+        Path fileA = Files.writeString(webA.resolve("index.ts"), "export const a = 1;\n");
+
+        Path webB = Files.createDirectories(workspace.resolve("apps/web-b/src"));
+        Files.writeString(workspace.resolve("apps/web-b/tsconfig.json"), "{}");
+        Path fileB = Files.writeString(webB.resolve("index.ts"), "export const b = 2;\n");
+
+        List<Path> startedRoots = new CopyOnWriteArrayList<>();
+        AtomicLong now = new AtomicLong(10_000L);
+        try (LspManager manager =
+            new LspManager(workspace, lang -> List.of("mock-" + lang), Duration.ofSeconds(10), (root, spec, t) -> {
+                startedRoots.add(root);
+                PipedOutputStream c2s = new PipedOutputStream();
+                PipedInputStream sIn = new PipedInputStream(c2s, 16384);
+                PipedOutputStream s2c = new PipedOutputStream();
+                PipedInputStream cIn = new PipedInputStream(s2c, 16384);
+                Thread.ofVirtual().start(() -> runJavaMockServer(sIn, s2c, fileA.toUri().toString()));
+                return LspClient.connectStreams(root, cIn, c2s, Duration.ofSeconds(3));
+            }, now::get, 60_000L, 15_000L)) {
+            assertEquals(rustWs.toAbsolutePath().normalize(), manager.resolveProjectRoot("rust", rustFile));
+            assertEquals(workspace.resolve("apps/web-a").toAbsolutePath().normalize(),
+                manager.resolveProjectRoot("typescript", fileA));
+            assertEquals(workspace.resolve("apps/web-b").toAbsolutePath().normalize(),
+                manager.resolveProjectRoot("typescript", fileB));
+
+            LspClient clientA = manager.clientFor(manager.detectForFile(fileA));
+            LspClient clientB = manager.clientFor(manager.detectForFile(fileB));
+            assertTrue(clientA != clientB, "同语言不同子工程应拥有独立 LSP 实例");
+            assertEquals(2, startedRoots.size());
+            assertEquals(workspace.resolve("apps/web-a").toAbsolutePath().normalize(), startedRoots.get(0));
+            assertEquals(workspace.resolve("apps/web-b").toAbsolutePath().normalize(), startedRoots.get(1));
+
+            // 2. 冷启动握手超时区分（jdtls 45s、rust-analyzer 35s）
+            assertEquals(Duration.ofSeconds(45), LspManager.handshakeTimeoutFor("java", Duration.ofSeconds(10)));
+            assertEquals(Duration.ofSeconds(35), LspManager.handshakeTimeoutFor("rust", Duration.ofSeconds(10)));
+
+            // 3. 连续 2 次握手后秒崩触发熔断冷却，不再反复拉起第 3 次
+            clientA.close();
+            now.addAndGet(500L);
+            LspClient clientA2 = manager.clientFor(manager.detectForFile(fileA));
+            assertEquals(3, startedRoots.size());
+            clientA2.close();
+            now.addAndGet(500L);
+            Assertions.assertThrows(IOException.class, () -> manager.clientFor(manager.detectForFile(fileA)));
+            assertEquals(3, startedRoots.size(), "连续秒崩 2 次后应触发熔断，绝不拉起第 3 次");
+            assertTrue(manager.isWarmUpCoolingDown("typescript"));
+        }
+
+        // 4. jdtls 自动探测 ~/.m2 与 ~/.gradle 中的 Lombok jar 注入 --jvm-arg=-javaagent
+        Path javaProj = Files.createDirectories(workspace.resolve("java-lombok"));
+        Files.writeString(javaProj.resolve("pom.xml"),
+            "<project><properties><lombok.version>1.18.38</lombok.version></properties>"
+                + "<dependencies><dependency><groupId>org.projectlombok</groupId>"
+                + "<artifactId>lombok</artifactId></dependency></dependencies></project>");
+        Path fakeM2 = Files.createDirectories(workspace.resolve("m2/org/projectlombok/lombok/1.18.38"));
+        Path m2Jar = Files.writeString(fakeM2.resolve("lombok-1.18.38.jar"), "jar");
+        Path detectedM2 = LspManager.findLombokJar(javaProj, workspace.resolve("m2"), workspace.resolve("gradle"));
+        assertEquals(m2Jar, detectedM2);
+        List<String> jdtlsCmd = LspManager.buildJdtlsCommand(javaProj, workspace.resolve("jdtls"), detectedM2);
+        assertTrue(jdtlsCmd.contains("--jvm-arg=-javaagent:" + m2Jar.toAbsolutePath().normalize()),
+            jdtlsCmd.toString());
+
+        Path fakeGradle = Files
+            .createDirectories(workspace.resolve("gradle/modules-2/files-2.1/org.projectlombok/lombok/1.18.38/abc"));
+        Path gradleJar = Files.writeString(fakeGradle.resolve("lombok-1.18.38.jar"), "jar");
+        Path detectedGradle =
+            LspManager.findLombokJar(javaProj, workspace.resolve("empty-m2"), workspace.resolve("gradle"));
+        assertEquals(gradleJar, detectedGradle);
     }
 
     private static void waitUntil(BooleanSupplier condition, long timeoutMs) throws InterruptedException {

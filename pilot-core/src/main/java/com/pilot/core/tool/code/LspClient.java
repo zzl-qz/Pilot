@@ -24,6 +24,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.kit.util.Checks;
 
@@ -57,21 +58,27 @@ public final class LspClient implements AutoCloseable {
     private final AtomicBoolean closing = new AtomicBoolean(false);
     private final AtomicBoolean readerStopped = new AtomicBoolean(false);
     private final Thread readerThread;
-    /** 服务端在 initialize 结果里声明的能力；缺失或未握手时为 null（按「未知」处理，不提前降级）。 */
     private volatile JsonNode serverCapabilities;
 
     public static LspClient startProcess(Path workspace, List<String> command, Duration timeout) throws IOException {
+        return startProcess(workspace, command, timeout, timeout);
+    }
+
+    public static LspClient startProcess(Path workspace, List<String> command, Duration handshakeTimeout,
+        Duration requestTimeout) throws IOException {
         Objects.requireNonNull(workspace, "workspace must not be null");
         Checks.isTrue(command != null && !command.isEmpty(),
             () -> new IllegalArgumentException("LSP command must not be empty"));
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
+        BuildToolEnvironment.alignProjectJdk(builder.environment(), workspace);
         Process process = builder.start();
-        // 持续排空 stderr，防止子进程写满缓冲区卡死
         Thread.ofVirtual().name("lsp-stderr-drain").start(() -> LspClientIo.drainQuietly(process.getErrorStream()));
-        LspClient client = new LspClient(workspace, process, process.getInputStream(), process.getOutputStream(),
-            timeout == null ? DEFAULT_TIMEOUT : timeout);
+        Duration reqTimeout = requestTimeout == null ? DEFAULT_TIMEOUT : requestTimeout;
+        Duration initTimeout = handshakeTimeout == null ? reqTimeout : handshakeTimeout;
+        LspClient client =
+            new LspClient(workspace, process, process.getInputStream(), process.getOutputStream(), reqTimeout);
         try {
-            client.initialize();
+            client.initialize(initTimeout);
             return client;
         } catch (IOException | RuntimeException e) {
             client.close();
@@ -82,9 +89,10 @@ public final class LspClient implements AutoCloseable {
     /** 供测试注入内存管道流，不依赖外部真实语言服务器二进制。 */
     static LspClient connectStreams(Path workspace, InputStream in, OutputStream out, Duration timeout)
         throws IOException {
-        LspClient client = new LspClient(workspace, null, in, out, timeout == null ? DEFAULT_TIMEOUT : timeout);
+        Duration effective = timeout == null ? DEFAULT_TIMEOUT : timeout;
+        LspClient client = new LspClient(workspace, null, in, out, effective);
         try {
-            client.initialize();
+            client.initialize(effective);
             return client;
         } catch (IOException | RuntimeException e) {
             client.close();
@@ -109,7 +117,7 @@ public final class LspClient implements AutoCloseable {
         return process == null || process.isAlive();
     }
 
-    private void initialize() throws IOException {
+    private void initialize(Duration initTimeout) throws IOException {
         String rootUri = workspace.toUri().toString();
         Map<String, Object> textDocument = new LinkedHashMap<>();
         textDocument.put("definition", Map.of("linkSupport", true));
@@ -131,7 +139,7 @@ public final class LspClient implements AutoCloseable {
         params.put("capabilities", capabilities);
         params.put("workspaceFolders", List.of(Map.of("uri", rootUri, "name",
             workspace.getFileName() == null ? "workspace" : workspace.getFileName().toString())));
-        JsonNode initializeResult = request("initialize", params);
+        JsonNode initializeResult = request("initialize", params, initTimeout == null ? timeout : initTimeout);
         JsonNode capabilitiesNode = initializeResult == null ? null : initializeResult.get("capabilities");
         this.serverCapabilities = capabilitiesNode != null && capabilitiesNode.isObject() ? capabilitiesNode : null;
         notify("initialized", Map.of());
@@ -173,27 +181,22 @@ public final class LspClient implements AutoCloseable {
     public static final int FILE_CHANGED = LspDocumentSync.FILE_CHANGED;
     public static final int FILE_DELETED = LspDocumentSync.FILE_DELETED;
 
-    /** 已打开文档的版本与生命周期通知：{@code didOpen/item/didSave/didClose} 与 watched files。 */
     public LspDocumentSync documents() {
         return documentSync;
     }
 
-    /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。 */
     public void syncDocument(Path file, String languageId) throws IOException {
         documentSync.syncDocument(file, languageId);
     }
 
-    /** 同步未保存的编辑器草稿到语言服务器，支持实时输入态诊断、悬停与快速修复。 */
     public void syncDocument(Path file, String languageId, String contentOverride) throws IOException {
         documentSync.syncDocument(file, languageId, contentOverride);
     }
 
-    /** 通知语言服务器文档已落盘保存（触发增量重新校验）。 */
     public void didSave(Path file, String text) throws IOException {
         documentSync.didSave(file, text);
     }
 
-    /** 通知语言服务器文件系统上的变化；删除必须给对 {@code type}，否则服务器会按「修改」处理已删除文件。 */
     public void didChangeWatchedFiles(Path file, int changeType) throws IOException {
         documentSync.didChangeWatchedFiles(file, changeType);
     }
@@ -202,12 +205,10 @@ public final class LspClient implements AutoCloseable {
         documentSync.didChangeWatchedFiles(file);
     }
 
-    /** 文档是否已经 {@code didOpen}：未打开的文档不允许发 {@code didSave}（LSP 3.17 要求先同步）。 */
     public boolean isDocumentOpen(Path file) {
         return documentSync.isDocumentOpen(file);
     }
 
-    /** 通知语言服务器文档已关闭并清理客户端打开状态。 */
     public void didClose(Path file) throws IOException {
         documentSync.didClose(file);
     }

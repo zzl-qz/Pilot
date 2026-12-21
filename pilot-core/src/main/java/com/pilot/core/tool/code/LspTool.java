@@ -42,6 +42,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
 
     public static final String NAME = "lsp";
     private static final int MAX_RESULTS = 60;
+    private static final java.time.Duration DIAGNOSTICS_WAIT_BUDGET = java.time.Duration.ofMillis(2500);
 
     private final PathValidator paths;
     private final LspManager manager;
@@ -95,7 +96,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             return "ERROR: " + spec.installHint();
         }
         // LSP 正在后台预热时，结构导航动作直接走 <30ms 本地结构索引兜底，绝不阻塞等待重型语言服务器启动
-        if (manager.runningClientFor(file) == null && manager.isWarming(spec.languageKey())) {
+        if (manager.runningClientFor(file) == null && manager.isWarming(file)) {
             String fallback = structuralFallback(normalized, rawPath, file, args);
             if (fallback != null) {
                 return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + fallback;
@@ -143,7 +144,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
                     yield missing != null ? missing : formatCallHierarchy(client, file, spec, pos, direction(args));
                 }
                 case "diagnostics" -> formatDiagnostics(paths.display(file),
-                    client.diagnostics(file, spec.languageId(), java.time.Duration.ofMillis(300)));
+                    client.diagnostics(file, spec.languageId(), DIAGNOSTICS_WAIT_BUDGET));
                 default -> "ERROR: 未知 action：" + action;
             };
         } catch (IllegalArgumentException e) {
@@ -223,7 +224,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             if (spec.command().isEmpty()) {
                 return "ERROR: " + spec.installHint();
             }
-            if (manager.runningClientFor(file) == null && manager.isWarming(spec.languageKey()) && !query.isEmpty()) {
+            if (manager.runningClientFor(file) == null && manager.isWarming(file) && !query.isEmpty()) {
                 return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + structural.search(query, "", "", "");
             }
             try {

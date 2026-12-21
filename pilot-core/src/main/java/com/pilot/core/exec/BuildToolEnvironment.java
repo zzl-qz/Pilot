@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import com.pilot.core.util.HostOs;
 
@@ -36,6 +38,11 @@ public final class BuildToolEnvironment {
     private static final Pattern LEADING_VERSION = Pattern.compile("^\\d+");
     private static final String VERSION_KEY = "JAVA_VERSION=";
     private static final int MAX_JDK_DETECT_DEPTH = 8;
+    private static final long MAX_BUILD_MANIFEST_BYTES = 256L * 1024;
+    private static final Pattern POM_LOMBOK_VERSION =
+        Pattern.compile("<lombok\\.version>\\s*([0-9][0-9A-Za-z._-]*)\\s*</lombok\\.version>");
+    private static final Pattern GRADLE_LOMBOK_VERSION =
+        Pattern.compile("org\\.projectlombok:lombok:([0-9][0-9A-Za-z._-]*)");
 
     /** 项目 JDK 对齐结果：便于调用方感知目标版本是否已对齐或本机缺失。 */
     public record JdkAlignment(int requiredMajor, int effectiveMajor, boolean aligned, Path resolvedHome) {
@@ -325,6 +332,96 @@ public final class BuildToolEnvironment {
         String normalized = version.startsWith("1.") ? version.substring(2) : version;
         Matcher matcher = LEADING_VERSION.matcher(normalized);
         return matcher.find() ? Integer.parseInt(matcher.group()) : 0;
+    }
+
+    /** 探测 Java 项目是否依赖 Lombok，并从 ~/.m2 或 ~/.gradle 缓存定位 lombok-*.jar 供 jdtls 注入 -javaagent。 */
+    public static Path findLombokJar(Path projectRoot) {
+        String home = System.getProperty("user.home", "");
+        if (home.isBlank()) {
+            return null;
+        }
+        try {
+            Path userHome = Path.of(home);
+            return findLombokJar(projectRoot, userHome.resolve(".m2/repository"), userHome.resolve(".gradle/caches"));
+        } catch (InvalidPathException ignored) {
+            return null;
+        }
+    }
+
+    public static Path findLombokJar(Path projectRoot, Path m2Repo, Path gradleCache) {
+        String version = detectProjectLombokVersion(projectRoot);
+        if (version == null) {
+            return null;
+        }
+        if (m2Repo != null) {
+            Path base = m2Repo.resolve("org/projectlombok/lombok");
+            Path exact = version.isEmpty() ? null : base.resolve(version).resolve("lombok-" + version + ".jar");
+            if (exact != null && Files.isRegularFile(exact)) {
+                return exact;
+            }
+            Path latestM2 = findLatestLombokJarInDir(base, 2);
+            if (latestM2 != null) {
+                return latestM2;
+            }
+        }
+        if (gradleCache != null) {
+            Path base = gradleCache.resolve("modules-2/files-2.1/org.projectlombok/lombok");
+            Path exact = version.isEmpty() ? null : findLatestLombokJarInDir(base.resolve(version), 2);
+            return exact != null ? exact : findLatestLombokJarInDir(base, 3);
+        }
+        return null;
+    }
+
+    private static String detectProjectLombokVersion(Path projectRoot) {
+        if (projectRoot == null || !Files.isDirectory(projectRoot)) {
+            return null;
+        }
+        boolean found = false;
+        for (String name : List.of("pom.xml", "build.gradle.kts", "build.gradle")) {
+            String text = readManifestBounded(projectRoot.resolve(name));
+            if (text.isEmpty() || (!text.contains("org.projectlombok") && !text.contains("lombok"))) {
+                continue;
+            }
+            found = true;
+            Matcher m = (name.equals("pom.xml") ? POM_LOMBOK_VERSION : GRADLE_LOMBOK_VERSION).matcher(text);
+            if (m.find()) {
+                return m.group(1).strip();
+            }
+            int idx = text.indexOf("<artifactId>lombok</artifactId>");
+            int vStart = idx >= 0 ? text.indexOf("<version>", idx) : -1;
+            int vEnd = vStart >= 0 ? text.indexOf("</version>", vStart + 9) : -1;
+            if (vStart >= 0 && vEnd > vStart && vStart - idx < 200) {
+                String ver = text.substring(vStart + 9, vEnd).strip();
+                if (!ver.isEmpty() && !ver.startsWith("${")) {
+                    return ver;
+                }
+            }
+        }
+        return found ? "" : null;
+    }
+
+    private static Path findLatestLombokJarInDir(Path dir, int maxDepth) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return null;
+        }
+        try (Stream<Path> walk = Files.walk(dir, maxDepth)) {
+            return walk.filter(Files::isRegularFile).filter(p -> {
+                String n = p.getFileName().toString();
+                return n.startsWith("lombok-") && n.endsWith(".jar") && !n.endsWith("-sources.jar")
+                    && !n.endsWith("-javadoc.jar");
+            }).max(Comparator.comparing(p -> p.getFileName().toString())).orElse(null);
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static String readManifestBounded(Path file) {
+        try {
+            return Files.isRegularFile(file) && Files.size(file) <= MAX_BUILD_MANIFEST_BYTES
+                ? Files.readString(file, StandardCharsets.UTF_8) : "";
+        } catch (IOException | RuntimeException ignored) {
+            return "";
+        }
     }
 
     private static String findKey(Map<String, String> environment, String fallback) {
