@@ -43,13 +43,15 @@ public final class ModelFailureSignals {
             "does not support function calling", "do not support function calling", "function calling is not supported",
             "tool calling is not supported", "tool_choice is not supported", "unsupported parameter: 'tools'",
             "unsupported parameter: \"tools\"", "unknown field `tools`", "不支持工具调用", "不支持函数调用");
-    private static final List<String> CLIENT_AUTH_MARKERS =
-        List.of("invalid_api_key", "incorrect api key", "invalid api key", "authentication_error", "invalid x-api-key",
-            "missing api key", "api key not valid", "expired api key", "api_key_invalid");
+    private static final List<String> CLIENT_AUTH_MARKERS = List.of("invalid_api_key", "incorrect api key",
+        "invalid api key", "authentication_error", "invalid x-api-key", "missing api key", "api key not valid",
+        "expired api key", "api_key_invalid", "invalid_token", "invalid token", "令牌无效", "密钥无效");
     private static final List<String> TRANSIENT_UPSTREAM_RELAY_MARKERS = List.of("upstream access forbidden",
         "upstream service", "upstream error", "upstream_error", "upstream unavailable", "upstream timeout",
         "upstream request failed", "upstream closed", "bad gateway", "service unavailable", "gateway timeout",
-        "temporarily unavailable", "temporarily overloaded", "connection reset", "unexpected eof");
+        "temporarily unavailable", "temporarily overloaded", "connection reset", "unexpected eof",
+        "no available channel", "no available distributor", "rate_limit_exceeded", "rate_limit", "too many requests",
+        "overloaded", "channel is saturated", "server is busy", "上游负载", "负载过高", "系统繁忙");
     private static final List<String> TRANSIENT_STREAM_CODES = List.of("rate_limit_exceeded", "rate_limit_error",
         "server_error", "internal_error", "overloaded", "overloaded_error", "timeout", "upstream_error",
         "service_unavailable", "bad_gateway", "gateway_timeout", "api_error");
@@ -118,8 +120,8 @@ public final class ModelFailureSignals {
         if (invalidImage(statusCode, body)) {
             return ModelFailureKind.INVALID_IMAGE;
         }
-        // 中转网关在已鉴权请求上因上游节点池抖动返回的明确 upstream 故障（非客户端 API Key 401/403）属于可重试临时错误
-        if (statusCode == 403 && transientUpstreamRelay(body)) {
+        // 中转网关在已鉴权请求上因上游节点池抖动/无可用渠道/限流过载返回的 400/403/404 瞬态故障属于可重试错误
+        if ((statusCode == 400 || statusCode == 403 || statusCode == 404) && transientUpstreamRelay(body)) {
             return ModelFailureKind.TRANSIENT;
         }
         return statusCode == 408 || statusCode == 429 || statusCode >= 500 ? ModelFailureKind.TRANSIENT

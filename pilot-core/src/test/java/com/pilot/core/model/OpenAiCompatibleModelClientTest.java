@@ -656,7 +656,7 @@ class OpenAiCompatibleModelClientTest {
         }
     }
 
-    /** 流式半截 JSON 帧归为 INCOMPLETE 可重试；SSE error 帧与 200 HTML 网关页立即归为 PERMANENT 停重试。 */
+    /** 流式半截 JSON 帧归为 INCOMPLETE 可重试；SSE 鉴权 error 帧归为 PERMANENT；200 HTML 网关页归为 TRANSIENT 有界重试。 */
     @Test
     void classifiesTruncatedJsonFrameErrorFrameAndHtmlGatewayPage() throws IOException {
         HttpServer truncated =
@@ -691,7 +691,7 @@ class OpenAiCompatibleModelClientTest {
             ModelClientException e = assertThrows(ModelClientException.class,
                 () -> client(htmlPage).chat(List.of(Message.user("hi")), List.of(), ignored -> {
                 }));
-            assertEquals(ModelFailureKind.PERMANENT, e.kind());
+            assertEquals(ModelFailureKind.TRANSIENT, e.kind());
             assertTrue(e.getMessage().contains("HTML"));
         } finally {
             htmlPage.stop(0);

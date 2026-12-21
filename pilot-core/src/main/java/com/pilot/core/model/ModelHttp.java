@@ -2,6 +2,7 @@ package com.pilot.core.model;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
@@ -118,10 +119,26 @@ final class ModelHttp {
         return builder;
     }
 
+    static boolean looksLikeHtml(String body) {
+        if (body == null || body.isBlank()) {
+            return false;
+        }
+        String lower = body.stripLeading().toLowerCase(Locale.ROOT);
+        return lower.startsWith("<!doctype html") || lower.startsWith("<html") || lower.startsWith("<head")
+            || lower.startsWith("<body") || lower.startsWith("<title");
+    }
+
     static JsonNode parseJson(ObjectMapper mapper, String body) {
         try {
             return mapper.readTree(body);
         } catch (RuntimeException e) {
+            if (looksLikeHtml(body)) {
+                throw new ModelClientException(ModelFailureKind.TRANSIENT, "模型端点返回了 HTML 代理错误页：" + snippet(body), e);
+            }
+            String trimmed = body == null ? "" : body.stripLeading();
+            if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应 JSON 截断或不完整：" + snippet(body), e);
+            }
             throw new ModelClientException(ModelFailureKind.PERMANENT, "模型响应不是合法 JSON：" + snippet(body), e);
         }
     }
@@ -148,7 +165,8 @@ final class ModelHttp {
     static ModelClientException wrapIo(IOException e, String message) {
         boolean limitHit =
             e instanceof BoundedHttp.ResponseLimitException || e instanceof SseReader.LimitExceededException;
-        boolean interrupted = Thread.currentThread().isInterrupted() || e instanceof InterruptedIOException;
+        boolean interrupted = Thread.currentThread().isInterrupted()
+            || (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException));
         ModelFailureKind kind = interrupted ? ModelFailureKind.INTERRUPTED
             : limitHit ? ModelFailureKind.PERMANENT : ModelFailureKind.NETWORK;
         return new ModelClientException(kind, message, e);

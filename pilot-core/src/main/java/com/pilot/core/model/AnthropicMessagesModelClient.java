@@ -200,7 +200,10 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     }
 
     private ModelResponse parseJsonResponse(JsonNode root) {
-        Checks.isTrue(root.path("content").isArray(), () -> new ModelClientException(ModelFailureKind.PERMANENT,
+        if (root.hasNonNull("error")) {
+            throw classifyAnthropicError(root);
+        }
+        Checks.isTrue(root.path("content").isArray(), () -> new ModelClientException(ModelFailureKind.INCOMPLETE,
             "模型响应缺少 content：" + ModelHttp.snippet(root.toString())));
         ModelResponse.FinishReason reason = finishReason(ModelHttp.text(root.get("stop_reason")));
         StringBuilder text = new StringBuilder();
@@ -251,6 +254,37 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             ReasoningEnvelope.encodeAnthropicOutput(mapper, thinkingBlocks, text.toString(), calls, source);
         return new ModelResponse(text.toString(), calls, ModelUsageParser.parse(root.get("usage")), reason, reasoning)
             .requireOutput();
+    }
+
+    private static ModelClientException classifyAnthropicError(JsonNode root) {
+        JsonNode error = root.path("error");
+        String errType = ModelHttp.text(error.get("type"));
+        String message = ModelHttp.text(error.get("message"));
+        String rawDetail = errType.isBlank() ? root.toString() : errType + ": " + message;
+        String detail = ModelHttp.snippet(rawDetail);
+        Checks.isTrue(!NativeToolRejectedException.rejected(400, rawDetail),
+            () -> new NativeToolRejectedException("服务端拒绝原生工具或协议"));
+        if ("rate_limit_error".equals(errType)) {
+            return ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L, "模型流返回限流错误：" + detail);
+        }
+        if ("overloaded_error".equals(errType) || "api_error".equals(errType)) {
+            int status = "overloaded_error".equals(errType) ? 529 : 500;
+            return ModelClientException.httpError(ModelFailureKind.TRANSIENT, status, -1L, "模型流返回临时错误：" + detail);
+        }
+        if ("request_too_large".equals(errType)) {
+            return ModelClientException.httpError(ModelFailureSignals.statusKind(413, rawDetail), 413, -1L,
+                "模型流返回请求过大：" + detail);
+        }
+        boolean explicitRetryable = error.isObject() && error.path("retryable").asBoolean(false);
+        if (ModelFailureSignals.transientStreamError(ModelHttp.text(error.get("code")), errType, rawDetail,
+            explicitRetryable)) {
+            return ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "模型流返回临时错误：" + detail);
+        }
+        ModelFailureKind kind = "invalid_request_error".equals(errType) ? ModelFailureSignals.statusKind(400, rawDetail)
+            : (ModelFailureSignals.contextOverflow(400, rawDetail) ? ModelFailureKind.CONTEXT_OVERFLOW
+                : (ModelFailureSignals.invalidImage(400, rawDetail) ? ModelFailureKind.INVALID_IMAGE
+                    : ModelFailureKind.PERMANENT));
+        return new ModelClientException(kind, "模型流返回错误：" + detail);
     }
 
     private static ModelResponse.FinishReason finishReason(String stopReason) {
@@ -850,35 +884,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         }
 
         private void onErrorEvent(JsonNode root) {
-            JsonNode error = root.path("error");
-            String errType = ModelHttp.text(error.get("type"));
-            String message = ModelHttp.text(error.get("message"));
-            String rawDetail = errType.isBlank() ? root.toString() : errType + ": " + message;
-            String detail = ModelHttp.snippet(rawDetail);
-            Checks.isTrue(!NativeToolRejectedException.rejected(400, rawDetail),
-                () -> new NativeToolRejectedException("服务端拒绝原生工具或协议"));
-            if ("rate_limit_error".equals(errType)) {
-                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L, "模型流返回限流错误：" + detail);
-            }
-            if ("overloaded_error".equals(errType) || "api_error".equals(errType)) {
-                int status = "overloaded_error".equals(errType) ? 529 : 500;
-                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, status, -1L, "模型流返回临时错误：" + detail);
-            }
-            if ("request_too_large".equals(errType)) {
-                throw ModelClientException.httpError(ModelFailureSignals.statusKind(413, rawDetail), 413, -1L,
-                    "模型流返回请求过大：" + detail);
-            }
-            boolean explicitRetryable = error.isObject() && error.path("retryable").asBoolean(false);
-            if (ModelFailureSignals.transientStreamError(ModelHttp.text(error.get("code")), errType, rawDetail,
-                explicitRetryable)) {
-                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "模型流返回临时错误：" + detail);
-            }
-            ModelFailureKind kind =
-                "invalid_request_error".equals(errType) ? ModelFailureSignals.statusKind(400, rawDetail)
-                    : (ModelFailureSignals.contextOverflow(400, rawDetail) ? ModelFailureKind.CONTEXT_OVERFLOW
-                        : (ModelFailureSignals.invalidImage(400, rawDetail) ? ModelFailureKind.INVALID_IMAGE
-                            : ModelFailureKind.PERMANENT));
-            throw new ModelClientException(kind, "模型流返回错误：" + detail);
+            throw classifyAnthropicError(root);
         }
 
         private void mergeUsage(JsonNode node) {

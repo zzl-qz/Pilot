@@ -231,7 +231,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         Checks.isTrue(!"failed".equals(root.path("status").asString()) && !root.hasNonNull("error"),
             () -> classifyResponsesFailure(root.get("error"), rawBody));
         Checks.isTrue(root.path("output").isArray(),
-            () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 output：" + ModelHttp.snippet(rawBody)));
+            () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应缺少 output：" + ModelHttp.snippet(rawBody)));
         ResponseOutput output = new ResponseOutput(finishReasonOf(root));
         for (JsonNode item : distinctOutput(root.path("output"))) {
             output.accept(item);

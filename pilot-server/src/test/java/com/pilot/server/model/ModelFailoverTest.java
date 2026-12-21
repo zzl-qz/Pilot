@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -268,5 +269,41 @@ class ModelFailoverTest {
         } finally {
             ModelCapacity.activate(null);
         }
+    }
+
+    @Test
+    void multiLevelFallbackChainStepsThroughBackupsAndAllowsSocketTimeoutFailover() {
+        SettingsStore store = memoryStore();
+        ModelSettings settings = new ModelSettings(
+            new ModelProperties("sk-primary", "https://primary.example/v1", "primary-model", List.of()), store);
+        var backup1 = new ModelProfileStore.FallbackTarget("b1", "备用一号",
+            new ModelSettings.Snapshot("https://b1.example/v1", "backup-1", "k1", null, null, ""));
+        var backup2 = new ModelProfileStore.FallbackTarget("b2", "备用二号",
+            new ModelSettings.Snapshot("https://b2.example/v1", "backup-2", "k2", null, null, ""));
+
+        ModelClientProvider provider = new ModelClientProvider(settings, snap -> new ModelClient() {
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return new ModelResponse("served-by-" + snap.model(), List.of(), ModelUsage.unknown(),
+                    ModelResponse.FinishReason.STOP);
+            }
+        }).withFallbackChain(ignored -> List.of(backup1, backup2));
+
+        ModelClient runClient = provider.forRun();
+        // SocketTimeoutException 映射为 NETWORK，必须允许自动 failover
+        ModelClientException socketTimeout = new ModelClientException(ModelFailureKind.NETWORK, "socket timeout",
+            new SocketTimeoutException("Read timed out"));
+        assertTrue(ModelClientProvider.isFailoverEligible(socketTimeout));
+        assertEquals("备用一号（backup-1）", runClient.failover(socketTimeout));
+        assertEquals("served-by-backup-1", runClient.chat(List.of(Message.user("1")), List.of()).content());
+
+        // 第一级备用也失败时继续切到第二级备用
+        assertEquals("备用二号（backup-2）",
+            runClient.failover(ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "overloaded")));
+        assertEquals("served-by-backup-2", runClient.chat(List.of(Message.user("2")), List.of()).content());
+
+        // 备用链耗尽后返回空字符串且不循环
+        assertEquals("",
+            runClient.failover(ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "overloaded")));
     }
 }

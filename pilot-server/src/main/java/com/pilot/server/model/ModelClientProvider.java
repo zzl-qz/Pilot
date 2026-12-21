@@ -2,6 +2,8 @@ package com.pilot.server.model;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -37,8 +39,8 @@ public final class ModelClientProvider implements ModelClient {
     private final ModelSettings settings;
     private final Function<ModelSettings.Snapshot, ModelClient> factory;
     private final java.util.function.Supplier<String> revision;
-    private volatile Function<ModelSettings.Snapshot, Optional<ModelProfileStore.FallbackTarget>> fallbackResolver =
-        ignored -> Optional.empty();
+    private volatile Function<ModelSettings.Snapshot, List<ModelProfileStore.FallbackTarget>> fallbackChainResolver =
+        ignored -> List.of();
     private volatile Function<String, Optional<ModelSettings.Snapshot>> profileResolver = ignored -> Optional.empty();
     private volatile Clock clock = Clock.systemUTC();
     private volatile Duration failbackCooldown = DEFAULT_FAILBACK_COOLDOWN;
@@ -110,7 +112,18 @@ public final class ModelClientProvider implements ModelClient {
 
     public ModelClientProvider
         withFallback(Function<ModelSettings.Snapshot, Optional<ModelProfileStore.FallbackTarget>> resolver) {
-        this.fallbackResolver = resolver == null ? ignored -> Optional.empty() : resolver;
+        if (resolver == null) {
+            this.fallbackChainResolver = ignored -> List.of();
+        } else {
+            this.fallbackChainResolver = snap -> resolver.apply(snap).map(List::of).orElseGet(List::of);
+        }
+        return this;
+    }
+
+    /** 配置多级备用预设链：前一级备用预设也不可用时按顺序逐级降级，自动去重防止循环。 */
+    public ModelClientProvider
+        withFallbackChain(Function<ModelSettings.Snapshot, List<ModelProfileStore.FallbackTarget>> resolver) {
+        this.fallbackChainResolver = resolver == null ? ignored -> List.of() : resolver;
         return this;
     }
 
@@ -161,17 +174,26 @@ public final class ModelClientProvider implements ModelClient {
     }
 
     static boolean isFailoverEligible(Throwable failure) {
+        return isFailoverEligible(failure, null);
+    }
+
+    private static final Set<ModelFailureKind> NON_FAILOVER_KINDS = Set.of(ModelFailureKind.INTERRUPTED,
+        ModelFailureKind.CONTEXT_OVERFLOW, ModelFailureKind.INVALID_IMAGE, ModelFailureKind.MALFORMED_TOOL_CALL);
+    private static final Set<ModelFailureKind> RETRYABLE_FAILOVER_KINDS =
+        Set.of(ModelFailureKind.NETWORK, ModelFailureKind.TRANSIENT, ModelFailureKind.INCOMPLETE);
+    private static final Set<Integer> FAILOVER_HTTP_STATUSES = Set.of(401, 402, 403, 404, 408, 429);
+
+    static boolean isFailoverEligible(Throwable failure, ModelProfile profile) {
         if (failure == null) {
             return false;
         }
         RuntimeException runtimeFailure = failure instanceof RuntimeException re ? re : new RuntimeException(failure);
-        ModelFailureKind kind = ModelRetryPolicy.classify(runtimeFailure);
-        if (kind == ModelFailureKind.INTERRUPTED || kind == ModelFailureKind.CONTEXT_OVERFLOW
-            || kind == ModelFailureKind.INVALID_IMAGE || kind == ModelFailureKind.MALFORMED_TOOL_CALL) {
+        ModelFailureKind kind = failure instanceof ModelClientException mce
+            ? ModelFailureSignals.classifyClientFailure(mce, profile) : ModelRetryPolicy.classify(runtimeFailure);
+        if (NON_FAILOVER_KINDS.contains(kind)) {
             return false;
         }
-        if (kind == ModelFailureKind.NETWORK || kind == ModelFailureKind.TRANSIENT
-            || kind == ModelFailureKind.INCOMPLETE) {
+        if (RETRYABLE_FAILOVER_KINDS.contains(kind)) {
             return true;
         }
         if (failure instanceof ModelClientException mce) {
@@ -179,8 +201,7 @@ public final class ModelClientProvider implements ModelClient {
             if (status == 400 || status == 422) {
                 return false;
             }
-            if (status == 401 || status == 402 || status == 403 || status == 404 || status == 408 || status == 429
-                || status >= 500) {
+            if (FAILOVER_HTTP_STATUSES.contains(status) || status >= 500) {
                 return true;
             }
         }
@@ -188,7 +209,7 @@ public final class ModelClientProvider implements ModelClient {
     }
 
     /** 仅临时故障（429/5xx/网络/超时）允许冷却后自动探测回切；认证/余额/模型不存在等永久故障不反复撞墙。 */
-    private static boolean isTransientFailbackEligible(Throwable failure) {
+    private static boolean isTransientFailbackEligible(Throwable failure, ModelProfile profile) {
         if (failure == null || ModelFailureSignals.billingOrQuota(failure.getMessage())) {
             return false;
         }
@@ -199,14 +220,26 @@ public final class ModelClientProvider implements ModelClient {
             }
         }
         RuntimeException runtimeFailure = failure instanceof RuntimeException re ? re : new RuntimeException(failure);
-        ModelFailureKind kind = ModelRetryPolicy.classify(runtimeFailure);
+        ModelFailureKind kind = failure instanceof ModelClientException mce
+            ? ModelFailureSignals.classifyClientFailure(mce, profile) : ModelRetryPolicy.classify(runtimeFailure);
         return kind == ModelFailureKind.TRANSIENT || kind == ModelFailureKind.NETWORK
             || kind == ModelFailureKind.INCOMPLETE;
     }
 
+    private static String targetKey(ModelSettings.Snapshot snap) {
+        if (snap == null) {
+            return "";
+        }
+        String ep = snap.endpoint() == null ? "" : snap.endpoint().strip();
+        String mdl = snap.model() == null ? "" : snap.model().strip();
+        return ep + "\n" + mdl;
+    }
+
     private final class RunFailoverClient implements ModelClient {
         private final Supplier<ModelClient> primarySupplier;
+        private final Set<String> triedTargets = new LinkedHashSet<>();
         private volatile ModelClient backup;
+        private volatile ModelSettings.Snapshot activeTargetSnapshot;
         private volatile boolean allowFailback;
         private volatile long nextFailbackProbeMs;
 
@@ -249,20 +282,49 @@ public final class ModelClientProvider implements ModelClient {
 
         @Override
         public synchronized String failover(Throwable failure) {
-            if (backup != null || !isFailoverEligible(failure)) {
+            ModelProfile activeProfile = snapshot().profile();
+            if (!isFailoverEligible(failure, activeProfile)) {
                 return "";
             }
-            Optional<ModelProfileStore.FallbackTarget> resolved = fallbackResolver.apply(settings.snapshot());
-            if (resolved.isEmpty()) {
+            ModelSettings.Snapshot primarySnap = settings.snapshot();
+            String primaryKey = targetKey(primarySnap);
+            List<ModelProfileStore.FallbackTarget> candidates = new ArrayList<>();
+            List<ModelProfileStore.FallbackTarget> fromPrimary = fallbackChainResolver.apply(primarySnap);
+            if (fromPrimary != null) {
+                candidates.addAll(fromPrimary);
+            }
+            if (activeTargetSnapshot != null) {
+                List<ModelProfileStore.FallbackTarget> fromActive = fallbackChainResolver.apply(activeTargetSnapshot);
+                if (fromActive != null) {
+                    candidates.addAll(fromActive);
+                }
+            }
+            ModelProfileStore.FallbackTarget next = null;
+            for (ModelProfileStore.FallbackTarget candidate : candidates) {
+                if (candidate == null || candidate.snapshot() == null) {
+                    continue;
+                }
+                String key = targetKey(candidate.snapshot());
+                if (key.isEmpty() || key.equals(primaryKey) || triedTargets.contains(key)) {
+                    continue;
+                }
+                next = candidate;
+                break;
+            }
+            if (next == null) {
                 return "";
             }
-            ModelProfileStore.FallbackTarget target = resolved.get();
-            backup = factory.apply(target.snapshot());
-            allowFailback = isTransientFailbackEligible(failure);
+            boolean firstHop = backup == null;
+            triedTargets.add(targetKey(next.snapshot()));
+            activeTargetSnapshot = next.snapshot();
+            backup = factory.apply(next.snapshot());
+            if (firstHop) {
+                allowFailback = isTransientFailbackEligible(failure, activeProfile);
+            }
             nextFailbackProbeMs = clock.millis() + Math.max(0L, failbackCooldown.toMillis());
-            log.warn("主模型调用失败，本次运行自动故障转移至备用预设：name={} model={} endpoint={} allowFailback={}", target.name(),
-                target.snapshot().model(), target.snapshot().endpoint(), allowFailback);
-            return target.name() + "（" + target.snapshot().model() + "）";
+            log.warn("模型调用失败，本次运行自动故障转移至备用预设（第 {} 级）：name={} model={} endpoint={} allowFailback={}",
+                triedTargets.size(), next.name(), next.snapshot().model(), next.snapshot().endpoint(), allowFailback);
+            return next.name() + "（" + next.snapshot().model() + "）";
         }
 
         @Override
@@ -313,19 +375,22 @@ public final class ModelClientProvider implements ModelClient {
                     synchronized (this) {
                         if (backup == activeBackup) {
                             backup = null;
+                            activeTargetSnapshot = null;
+                            triedTargets.clear();
                             allowFailback = false;
                             log.info("主模型已恢复健康，本次运行自动切回主模型");
                         }
                     }
                     return recovered;
                 } catch (RuntimeException probeFailure) {
+                    ModelProfile primaryProfile = primary.profile();
                     // 主模型回探已流出局部增量后绝不再改用备模型重放，避免前后两段流式输出拼接串台
-                    if ((emitted != null && emitted.get()) || !isFailoverEligible(probeFailure)) {
+                    if ((emitted != null && emitted.get()) || !isFailoverEligible(probeFailure, primaryProfile)) {
                         throw probeFailure;
                     }
                     synchronized (this) {
                         if (backup == activeBackup) {
-                            allowFailback = isTransientFailbackEligible(probeFailure);
+                            allowFailback = isTransientFailbackEligible(probeFailure, primaryProfile);
                             nextFailbackProbeMs = clock.millis() + Math.max(0L, failbackCooldown.toMillis());
                         }
                     }

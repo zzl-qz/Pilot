@@ -488,11 +488,15 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private ModelResponse parseChatCompletion(JsonNode root, List<Message> messages, String rawBody) {
         JsonNode choices = root.path("choices");
-        Checks.isTrue(choices.isArray() && !choices.isEmpty(),
-            () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 choices：" + ModelHttp.snippet(rawBody)));
+        if (!choices.isArray() || choices.isEmpty()) {
+            JsonNode error = root.get("error");
+            ModelFailureKind kind =
+                error != null && !error.isNull() ? streamError(error, rawBody).kind() : ModelFailureKind.INCOMPLETE;
+            throw new ModelClientException(kind, "模型响应缺少 choices：" + ModelHttp.snippet(rawBody));
+        }
         JsonNode message = choices.get(0).path("message");
-        Checks.isTrue(!message.isMissingNode(),
-            () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody)));
+        Checks.isTrue(!message.isMissingNode(), () -> new ModelClientException(ModelFailureKind.INCOMPLETE,
+            "模型响应缺少 message：" + ModelHttp.snippet(rawBody)));
         String rawContent = answerText(message.get("content"));
         String explicitReasoning = InlineThoughtSplitter.normalizeReasoningMarkdown(reasoningText(message));
         String content;
@@ -554,7 +558,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 response.enableByteProgress();
                 String snippet = ModelHttp
                     .snippet(new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8));
-                throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了 HTML 页面而非 SSE 数据：" + snippet);
+                throw new ModelClientException(ModelFailureKind.TRANSIENT, "流式模型端点返回了 HTML 页面而非 SSE 数据：" + snippet);
             }
             StreamAccumulator accumulator = new StreamAccumulator(textDelta, reasoningDelta);
             StringBuilder sseData = new StringBuilder();
@@ -565,9 +569,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 while ((line = SseReader.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
                     if (!sawEvent) {
                         String trimmed = line.stripLeading();
-                        String lower = trimmed.toLowerCase(Locale.ROOT);
-                        Checks.isTrue(!lower.startsWith("<html") && !lower.startsWith("<!doctype html"),
-                            () -> new ModelClientException(ModelFailureKind.PERMANENT,
+                        Checks.isTrue(!ModelHttp.looksLikeHtml(trimmed),
+                            () -> new ModelClientException(ModelFailureKind.TRANSIENT,
                                 "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed)));
                         if (trimmed.startsWith("{")) {
                             response.enableByteProgress();
@@ -660,8 +663,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         JsonNode root;
         try {
             root = objectMapper.readTree(raw);
-        } catch (RuntimeException ignored) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw));
+        } catch (RuntimeException e) {
+            ModelFailureKind kind =
+                ModelHttp.looksLikeHtml(raw) ? ModelFailureKind.TRANSIENT : ModelFailureKind.INCOMPLETE;
+            throw new ModelClientException(kind, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw), e);
         }
         if (root != null) {
             JsonNode error = root.get("error");
@@ -674,7 +679,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 return parsed;
             }
         }
-        throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw));
+        throw new ModelClientException(ModelFailureKind.INCOMPLETE,
+            "流式模型端点返回了空 choices 或非 SSE 响应：" + ModelHttp.snippet(raw));
     }
 
     private static boolean usable(ModelResponse.FinishReason reason) {
