@@ -67,9 +67,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final long DEFAULT_DIRECT_MAX_INPUT_TOKENS = 8_000_000L;
     private static final long DEFAULT_DIRECT_MAX_OUTPUT_TOKENS = 500_000L;
     private static final long DEFAULT_DIRECT_MAX_ACTIVE_MILLIS = 2 * 60 * 60_000L;
+    static final int DEFAULT_GOAL_MAX_REQUESTS = 240;
     private static final long DEFAULT_MAX_ACTIVE_MILLIS = 4 * 60 * 60_000L;
-    private static final long DEFAULT_MAX_INPUT_TOKENS = 8_000_000L;
-    private static final long DEFAULT_MAX_OUTPUT_TOKENS = 500_000L;
+    static final long DEFAULT_MAX_INPUT_TOKENS = 60_000_000L;
+    static final long DEFAULT_MAX_EFFECTIVE_INPUT_TOKENS = 12_000_000L;
+    static final long DEFAULT_MAX_OUTPUT_TOKENS = 1_200_000L;
+    private static final long CACHED_INPUT_WEIGHT_DIVISOR = 10L;
     private static final int REVIEWER_RESERVED_REQUESTS = 2;
     private static final int MAX_REVIEW_TRANSIENT_RETRIES = 2;
     private static final long DEFAULT_REVIEW_RETRY_BACKOFF_MS = 400L;
@@ -101,6 +104,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private final long directMaxOutputTokens;
     private final long directMaxActiveMillis;
     private final long maxInputTokens;
+    private long maxEffectiveInputTokens;
     private final long maxOutputTokens;
     private final long maxActiveMillis;
     private final PromptLibrary prompts = PromptLibrary.standard();
@@ -144,6 +148,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     GoalExecutionPolicy(ModelClient model, ObjectMapper mapper, TaskControlService tasks, String session, Path root,
+        BooleanSupplier cancelled) {
+        this(model, mapper, tasks, session, root, cancelled, DEFAULT_GOAL_MAX_REQUESTS);
+    }
+
+    GoalExecutionPolicy(ModelClient model, ObjectMapper mapper, TaskControlService tasks, String session, Path root,
         BooleanSupplier cancelled, int requestBudget) {
         this(model, mapper, tasks, session, root, cancelled, requestBudget, DEFAULT_MAX_INPUT_TOKENS,
             DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MAX_ACTIVE_MILLIS);
@@ -166,12 +175,13 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         this.session = Objects.requireNonNull(session);
         this.root = Objects.requireNonNull(root).toAbsolutePath().normalize();
         this.cancelled = Objects.requireNonNull(cancelled);
-        this.requestBudget = Math.max(1, requestBudget);
+        this.requestBudget = requestBudget <= 0 ? DEFAULT_GOAL_MAX_REQUESTS : requestBudget;
         this.directMaxRequests = Math.max(4, Math.min(this.requestBudget, directMaxRequests));
         this.directMaxInputTokens = Math.max(50_000L, directMaxInputTokens);
         this.directMaxOutputTokens = Math.max(5_000L, directMaxOutputTokens);
         this.directMaxActiveMillis = Math.max(60_000L, directMaxActiveMillis);
         this.maxInputTokens = Math.max(10_000L, maxInputTokens);
+        this.maxEffectiveInputTokens = Math.min(this.maxInputTokens, DEFAULT_MAX_EFFECTIVE_INPUT_TOKENS);
         this.maxOutputTokens = Math.max(1_000L, maxOutputTokens);
         this.maxActiveMillis = Math.max(60_000L, maxActiveMillis);
         TaskControlService.TaskContract task = task();
@@ -181,6 +191,18 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 .map(TaskControlService.Evidence::target).filter(p -> !p.isBlank()).forEach(changedPaths::add);
         }
         this.inheritedChangedPaths = Set.copyOf(changedPaths);
+    }
+
+    /** 覆盖 Goal 模式有效非缓存加权输入上限（测试或自定义配额使用）。 */
+    GoalExecutionPolicy withMaxEffectiveInputTokens(long maxEffectiveInputTokens) {
+        this.maxEffectiveInputTokens = Math.max(10_000L, maxEffectiveInputTokens);
+        return this;
+    }
+
+    static long effectiveInputTokens(long inputTokens, long cachedInputTokens) {
+        long total = Math.max(0L, inputTokens);
+        long cached = Math.clamp(cachedInputTokens, 0L, total);
+        return (total - cached) + cached / CACHED_INPUT_WEIGHT_DIVISOR;
     }
 
     GoalExecutionPolicy withUpdates(java.util.function.Consumer<TaskControlService.Execution> updates) {
@@ -433,31 +455,31 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         boolean goal = ExecutionMode.GOAL.is(state.mode());
         long requests = state.requests() - state.requestAllowance();
         long active = state.activeMillis() - state.timeAllowanceMillis();
-        long input = usage.inputTokens() - usage.inputAllowance();
-        long output = usage.outputTokens() - usage.outputAllowance();
+        long input = Math.max(0L, usage.inputTokens() - usage.inputAllowance());
+        long cachedInput =
+            Math.clamp(usage.cache().cachedInputTokens() - usage.cache().cachedInputAllowance(), 0L, input);
+        long effectiveInput = effectiveInputTokens(input, cachedInput);
+        long output = Math.max(0L, usage.outputTokens() - usage.outputAllowance());
         long requestLimit = goal ? requestBudget : directMaxRequests;
         long activeLimit = goal ? maxActiveMillis : directMaxActiveMillis;
         long inputLimit = goal ? maxInputTokens : directMaxInputTokens;
         long outputLimit = goal ? maxOutputTokens : directMaxOutputTokens;
         String mode = goal ? "Goal" : "普通执行";
-        String metric = requests >= requestLimit ? "模型请求" : active >= activeLimit ? "模型活跃时间(ms)"
-            : input >= inputLimit ? "累计输入 token" : output >= outputLimit ? "累计输出 token" : null;
-        if (metric == null) {
-            return;
+        if (requests >= requestLimit) {
+            throw budgetStop(mode, "模型请求", requests, requestLimit);
         }
-        long actual = switch (metric) {
-            case "模型请求" -> requests;
-            case "模型活跃时间(ms)" -> active;
-            case "累计输入 token" -> input;
-            default -> output;
-        };
-        long limit = switch (metric) {
-            case "模型请求" -> requestLimit;
-            case "模型活跃时间(ms)" -> activeLimit;
-            case "累计输入 token" -> inputLimit;
-            default -> outputLimit;
-        };
-        throw budgetStop(mode, metric, actual, limit);
+        if (active >= activeLimit) {
+            throw budgetStop(mode, "模型活跃时间(ms)", active, activeLimit);
+        }
+        if (goal && effectiveInput >= maxEffectiveInputTokens && maxEffectiveInputTokens < inputLimit) {
+            throw budgetStop(mode, "累计有效输入 token", effectiveInput, maxEffectiveInputTokens);
+        }
+        if (input >= inputLimit) {
+            throw budgetStop(mode, "累计输入 token", input, inputLimit);
+        }
+        if (output >= outputLimit) {
+            throw budgetStop(mode, "累计输出 token", output, outputLimit);
+        }
     }
 
     private Stop budgetStop(String mode, String metric, long actual, long limit) {
@@ -539,11 +561,14 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
 
     private synchronized void addUsage(long elapsedMillis, ModelUsage delta) {
         ModelUsage usage = delta == null ? ModelUsage.unknown() : delta;
+        long cachedDelta = usage.cacheReadObserved() ? usage.cachedInputTokens() : 0L;
         commitExecution(current -> {
             TaskControlService.Usage old = current.usage();
+            TaskControlService.CacheUsage nextCache = new TaskControlService.CacheUsage(
+                old.cache().cachedInputTokens() + cachedDelta, old.cache().cachedInputAllowance());
             TaskControlService.Usage next = new TaskControlService.Usage(old.inputTokens() + usage.inputTokens(),
                 old.outputTokens() + usage.outputTokens(), old.reasoningTokens() + usage.reasoningTokens(),
-                old.inputAllowance(), old.outputAllowance(), old.continuationRounds());
+                old.inputAllowance(), old.outputAllowance(), old.continuationRounds(), nextCache);
             return stamp(current.withUsage(current.activeMillis() + elapsedMillis, next));
         });
     }
@@ -1430,7 +1455,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         TaskControlService.Usage usage = state.usage();
         if (ReviewDecision.CONTINUE.is(decision) && !stopForOscillation && !stopForIdle) {
             usage = new TaskControlService.Usage(usage.inputTokens(), usage.outputTokens(), usage.reasoningTokens(),
-                usage.inputAllowance(), usage.outputAllowance(), usage.continuationRounds() + 1);
+                usage.inputAllowance(), usage.outputAllowance(), usage.continuationRounds() + 1, usage.cache());
         }
         // 让任务停下的结论原样记为阶段，两边名字相同
         String phase = complete ? ExecutionPhase.VERIFIED.name() : ReviewDecision.stops(decision) ? decision

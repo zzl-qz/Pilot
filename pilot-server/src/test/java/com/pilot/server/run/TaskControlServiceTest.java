@@ -125,9 +125,10 @@ class TaskControlServiceTest {
     @Test
     void budgetExtensionPreservesResumeContractAndStallStateAcrossRestart() {
         TaskControlService.TaskContract task = tasks.start("session", "修复重连", List.of(), List.of());
-        TaskControlService.Execution execution = new TaskControlService.Execution("GOAL", "需要跨轮闭环",
-            List.of(new TaskControlService.Criterion("重连行为通过", "集成测试")), List.of(), 12, 4_000, List.of(), "EXECUTING",
-            "缺少集成证据", 1, "progress-hash", 0, 0L, 4, new TaskControlService.Usage(100_000L, 2_000L, 1_000L, 0L, 0L, 3),
+        TaskControlService.Execution execution = new TaskControlService.Execution(
+            "GOAL", "需要跨轮闭环", List.of(new TaskControlService.Criterion("重连行为通过", "集成测试")), List.of(), 12, 4_000,
+            List.of(), "EXECUTING", "缺少集成证据", 1, "progress-hash", 0, 0L, 4, new TaskControlService.Usage(100_000L,
+                2_000L, 1_000L, 0L, 0L, 3, new TaskControlService.CacheUsage(85_000L, 0L)),
             List.of("B.java", "A.java"), "运行定向集成测试", "测试成功退出", 2);
         assertTrue(tasks.execution("session", task, execution));
         tasks.status("session", "BUDGET_LIMITED");
@@ -145,6 +146,8 @@ class TaskControlServiceTest {
         assertEquals(3, resumed.budgetSegments());
         assertEquals(12, resumed.requestAllowance());
         assertEquals(100_000L, resumed.usage().inputAllowance());
+        assertEquals(85_000L, resumed.usage().cache().cachedInputTokens());
+        assertEquals(85_000L, resumed.usage().cache().cachedInputAllowance());
         assertTrue(reopened.prompt("session").contains("\"next_action\":\"运行定向集成测试\""));
     }
 
@@ -182,6 +185,8 @@ class TaskControlServiceTest {
         assertEquals("", legacy.nextAction());
         assertEquals("", legacy.expectedObservation());
         assertEquals(0, legacy.budgetSegments());
+        assertEquals(0L, legacy.usage().cache().cachedInputTokens());
+        assertEquals(0L, legacy.usage().cache().cachedInputAllowance());
     }
 
     @Test

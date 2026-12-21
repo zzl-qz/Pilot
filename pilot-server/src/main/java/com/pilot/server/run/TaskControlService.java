@@ -90,19 +90,34 @@ public class TaskControlService {
         }
     }
 
+    public record CacheUsage(Long cachedInputTokens, Long cachedInputAllowance) {
+        public static final CacheUsage EMPTY = new CacheUsage(0L, 0L);
+
+        public CacheUsage {
+            cachedInputTokens = nonNeg(cachedInputTokens);
+            cachedInputAllowance = nonNeg(cachedInputAllowance);
+        }
+    }
+
     public record Usage(Long inputTokens, Long outputTokens, Long reasoningTokens, Long inputAllowance,
-        Long outputAllowance, Integer continuationRounds) {
+        Long outputAllowance, Integer continuationRounds, CacheUsage cache) {
+        public Usage(Long inputTokens, Long outputTokens, Long reasoningTokens, Long inputAllowance,
+            Long outputAllowance, Integer continuationRounds) {
+            this(inputTokens, outputTokens, reasoningTokens, inputAllowance, outputAllowance, continuationRounds, null);
+        }
+
         public Usage {
-            inputTokens = inputTokens == null ? 0L : Math.max(0L, inputTokens);
-            outputTokens = outputTokens == null ? 0L : Math.max(0L, outputTokens);
-            reasoningTokens = reasoningTokens == null ? 0L : Math.max(0L, reasoningTokens);
-            inputAllowance = inputAllowance == null ? 0L : Math.max(0L, inputAllowance);
-            outputAllowance = outputAllowance == null ? 0L : Math.max(0L, outputAllowance);
+            inputTokens = nonNeg(inputTokens);
+            outputTokens = nonNeg(outputTokens);
+            reasoningTokens = nonNeg(reasoningTokens);
+            inputAllowance = nonNeg(inputAllowance);
+            outputAllowance = nonNeg(outputAllowance);
             continuationRounds = continuationRounds == null ? 0 : Math.max(0, continuationRounds);
+            cache = cache == null ? CacheUsage.EMPTY : cache;
         }
 
         public static Usage empty() {
-            return new Usage(0L, 0L, 0L, 0L, 0L, 0);
+            return new Usage(0L, 0L, 0L, 0L, 0L, 0, CacheUsage.EMPTY);
         }
     }
 
@@ -269,10 +284,7 @@ public class TaskControlService {
         }
         TaskContract updated = new TaskContract(task.taskId(), task.originalGoal(), requirements.constraints(),
             requirements.acceptance(), task.corrections(), status,
-            task.constraints().equals(requirements.constraints()) && task.acceptance().stream().map(Acceptance::text)
-                .toList().equals(requirements.acceptance().stream().map(Acceptance::text).toList()) ? task.execution()
-                    : invalidate(task.execution()),
-            task.automation());
+            changed ? invalidate(task.execution()) : task.execution(), task.automation());
         save(sessionId, updated);
         return updated;
     }
@@ -333,15 +345,7 @@ public class TaskControlService {
         return task == null ? null : status(sessionId, reviewedStatus(task.acceptance()));
     }
 
-    /**
-     * 校验证据过期后撤销人工验收勾选。
-     *
-     * <p>勾选记录的是「我看过并认可这份结果」。产物随后被改动，那份认可就不再指向当前内容；
-     * 如果还显示成已验收，界面等于在替模型担保。这里与 {@link #correct} 保持一致：
-     * 保留原验收文字和证据供回看，只把勾选撤下，需要用户重新核对。
-     *
-     * @return 实际被撤销的勾选数；没有勾选或没有任务时返回 0，且不写盘
-     */
+    /** 校验证据过期后撤销人工验收勾选，保留原验收文字和证据供回看；无勾选或无任务时返回 0 且不写盘。 */
     public synchronized int revokeAcceptanceForStaleEvidence(String sessionId) {
         TaskContract task = load(sessionId);
         if (task == null || task.acceptance().stream().noneMatch(item -> Boolean.TRUE.equals(item.checked()))) {
@@ -382,7 +386,8 @@ public class TaskControlService {
                 s.evidence(), ExecutionPhase.EXECUTING.name(), s.gap(), s.idleReviews(), s.progress(), s.requests(),
                 s.activeMillis(), s.assessmentVersion(),
                 new Usage(usage.inputTokens(), usage.outputTokens(), usage.reasoningTokens(), usage.inputTokens(),
-                    usage.outputTokens(), usage.continuationRounds()),
+                    usage.outputTokens(), usage.continuationRounds(),
+                    new CacheUsage(usage.cache().cachedInputTokens(), usage.cache().cachedInputTokens())),
                 s.changedPaths(), s.nextAction(), s.expectedObservation(), s.budgetSegments() + 1));
     }
 
@@ -553,6 +558,10 @@ public class TaskControlService {
 
     private static boolean allChecked(List<Acceptance> acceptance) {
         return acceptance.stream().allMatch(item -> item.checked() && !item.evidence().isBlank());
+    }
+
+    private static long nonNeg(Long value) {
+        return value == null ? 0L : Math.max(0L, value);
     }
 
     private static List<String> normalizeConstraints(List<String> constraints) {

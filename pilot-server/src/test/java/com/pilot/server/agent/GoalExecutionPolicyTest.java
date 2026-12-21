@@ -2711,4 +2711,93 @@ class GoalExecutionPolicyTest {
         assertTrue(roGuidance.contains("收束结论"), roGuidance);
         assertFalse(roGuidance.contains("推进修改"), roGuidance);
     }
+
+    @Test
+    void goalCacheAwareBudgetSustains150HighCacheRoundsAndStopsUncachedBurn() {
+        assertEquals(240, GoalExecutionPolicy.DEFAULT_GOAL_MAX_REQUESTS);
+        assertEquals(60_000_000L, GoalExecutionPolicy.DEFAULT_MAX_INPUT_TOKENS);
+        assertEquals(12_000_000L, GoalExecutionPolicy.DEFAULT_MAX_EFFECTIVE_INPUT_TOKENS);
+        assertEquals(1_200_000L, GoalExecutionPolicy.DEFAULT_MAX_OUTPUT_TOKENS);
+        assertEquals(47_000L, GoalExecutionPolicy.effectiveInputTokens(200_000L, 170_000L));
+
+        // 1. 150 轮高缓存命中（85% KV Cache，每轮 200k 输入 / 170k 缓存 -> 累计 30M 总输入、7.05M 有效输入）应平稳通过
+        JsonMapper json = JsonMapper.builder().build();
+        GoalExecutionPolicy longGoal = new GoalExecutionPolicy((messages, tools) -> new ModelResponse("ok", List.of(),
+            new ModelUsage(200_000, 2_000, 0, 170_000, 0, true)), json, tasks, "s", root, () -> false)
+            .withExplicitGoal(true, "完成大型企业模块改造");
+        for (int round = 0; round < 150; round++) {
+            longGoal.beforeRequest(history);
+            longGoal.budgetedClient().chat(history, List.of());
+        }
+        assertDoesNotThrow(() -> longGoal.beforeRequest(history));
+        TaskControlService.Execution highCacheState = tasks.load("s").execution();
+        assertEquals(30_000_000L, highCacheState.usage().inputTokens());
+        assertEquals(25_500_000L, highCacheState.usage().cache().cachedInputTokens());
+
+        // 2. 无缓存死循环（每轮 200k 无缓存输入）：60 轮即触及 12M 有效输入熔断，不放任烧满 60M
+        tasks.start("s-uncached", "无缓存死循环测试", List.of(), List.of());
+        GoalExecutionPolicy uncachedGoal = new GoalExecutionPolicy(
+            (messages, tools) -> new ModelResponse("ok", List.of(), new ModelUsage(200_000, 1_000, 0, true)), json,
+            tasks, "s-uncached", root, () -> false).withExplicitGoal(true, "无缓存死循环测试");
+        for (int round = 0; round < 60; round++) {
+            uncachedGoal.beforeRequest(history);
+            uncachedGoal.budgetedClient().chat(history, List.of());
+        }
+        ExecutionPolicy.Stop effectiveStop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> uncachedGoal.beforeRequest(history));
+        assertEquals("BUDGET_LIMITED", effectiveStop.code());
+        assertTrue(effectiveStop.getMessage().contains("累计有效输入 token"), effectiveStop.getMessage());
+
+        // 3. 显式扩展预算后，新执行段有效输入与缓存基线清零，可继续执行
+        tasks.status("s-uncached", "BUDGET_LIMITED");
+        tasks.extendBudget("s-uncached");
+        tasks.status("s-uncached", "ACTIVE");
+        assertDoesNotThrow(() -> uncachedGoal.beforeRequest(history));
+    }
+
+    @Test
+    void goalRawInputOutputCapsExplicitRequestsAndDirectBudgetRemainEnforced() {
+        JsonMapper json = JsonMapper.builder().build();
+
+        // 1. 极高缓存（95% 命中）时仍受 60M 总输入硬顶保护（200 轮 * 300k = 60M 总输入、有效输入仅 8.7M）
+        tasks.start("s-rawcap", "高缓存总输入上限", List.of(), List.of());
+        GoalExecutionPolicy rawCap = new GoalExecutionPolicy((messages, tools) -> new ModelResponse("ok", List.of(),
+            new ModelUsage(300_000, 1_000, 0, 285_000, 0, true)), json, tasks, "s-rawcap", root, () -> false)
+            .withExplicitGoal(true, "高缓存总输入上限");
+        for (int i = 0; i < 200; i++) {
+            rawCap.beforeRequest(history);
+            rawCap.budgetedClient().chat(history, List.of());
+        }
+        ExecutionPolicy.Stop rawStop = assertThrows(ExecutionPolicy.Stop.class, () -> rawCap.beforeRequest(history));
+        assertEquals("BUDGET_LIMITED", rawStop.code());
+        assertTrue(rawStop.getMessage().contains("累计输入 token"), rawStop.getMessage());
+
+        // 2. 显式传入构造器 requestBudget 与自定义有效输入上限均生效
+        tasks.start("s-explicit", "自定义请求上限", List.of(), List.of());
+        GoalExecutionPolicy explicitReq = new GoalExecutionPolicy(
+            (messages, tools) -> new ModelResponse("ok", List.of(), new ModelUsage(20_000, 100, 0, 18_000, 0, true)),
+            json, tasks, "s-explicit", root, () -> false, 5).withExplicitGoal(true, "自定义请求上限")
+            .withMaxEffectiveInputTokens(50_000L);
+        for (int i = 0; i < 5; i++) {
+            explicitReq.beforeRequest(history);
+            explicitReq.budgetedClient().chat(history, List.of());
+        }
+        ExecutionPolicy.Stop reqStop =
+            assertThrows(ExecutionPolicy.Stop.class, () -> explicitReq.beforeRequest(history));
+        assertEquals("BUDGET_LIMITED", reqStop.code());
+        assertTrue(reqStop.getMessage().contains("5/5"), reqStop.getMessage());
+
+        // 3. 普通 DIRECT 模式仍严格保留原 8M 总输入上限（不启用 Goal 缓存折算）
+        tasks.start("s-direct", "普通模式预算", List.of(), List.of());
+        GoalExecutionPolicy direct = new GoalExecutionPolicy((messages, tools) -> new ModelResponse("ok", List.of(),
+            new ModelUsage(2_000_000, 100, 0, 1_900_000, 0, true)), json, tasks, "s-direct", root, () -> false);
+        for (int i = 0; i < 4; i++) {
+            direct.beforeRequest(history);
+            direct.budgetedClient().chat(history, List.of());
+        }
+        ExecutionPolicy.Stop directStop = assertThrows(ExecutionPolicy.Stop.class, () -> direct.beforeRequest(history));
+        assertEquals("BUDGET_LIMITED", directStop.code());
+        assertTrue(directStop.getMessage().contains("普通执行"), directStop.getMessage());
+        assertTrue(directStop.getMessage().contains("8000000/8000000"), directStop.getMessage());
+    }
 }
