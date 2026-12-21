@@ -307,6 +307,21 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     }
 
     /**
+     * 解析独立对抗代码审阅专用模型或预设名（优先系统属性 {@code pilot.agent.review-model}，
+     * 其次环境变量 {@code PILOT_AGENT_REVIEW_MODEL}，未配置时返回空串）。
+     *
+     * <p>示例：{@code String reviewModel = agentProperties.reviewModel();}
+     */
+    public String reviewModel() {
+        String raw = System.getProperty("pilot.agent.review-model", "").strip();
+        if (raw.isEmpty()) {
+            String env = System.getenv("PILOT_AGENT_REVIEW_MODEL");
+            raw = env == null ? "" : env.strip();
+        }
+        return raw;
+    }
+
+    /**
      * 解析受控的外部只读参考目录清单（优先系统属性 {@code pilot.agent.read-only-roots}，其次环境变量
      * {@code PILOT_AGENT_READ_ONLY_ROOTS}，以分号、逗号或换行分隔以兼容 Windows 盘符路径）。
      *

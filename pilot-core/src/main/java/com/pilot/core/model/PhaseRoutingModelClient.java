@@ -2,6 +2,7 @@ package com.pilot.core.model;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -43,6 +44,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
 
     private final ModelClient plannerClient;
     private final ModelClient executorClient;
+    private volatile ModelClient reviewClient;
     private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.PLANNING);
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
     private final AtomicInteger plannerTurnsRemaining = new AtomicInteger();
@@ -53,8 +55,14 @@ public final class PhaseRoutingModelClient implements ModelClient {
     private volatile String previousModel;
 
     public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient) {
+        this(plannerClient, executorClient, null);
+    }
+
+    /** 创建支持独立异构审阅模型的阶段路由客户端。示例：{@code new PhaseRoutingModelClient(planner, executor, reviewer);} */
+    public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient, ModelClient reviewClient) {
         this.plannerClient = Objects.requireNonNull(plannerClient, "plannerClient must not be null");
         this.executorClient = Objects.requireNonNull(executorClient, "executorClient must not be null");
+        this.reviewClient = reviewClient;
     }
 
     /** 从任意 {@link DelegatingModelClient} 包装链（如外层 {@link MeteredModelClient}）中解包出阶段路由器。 */
@@ -69,6 +77,90 @@ public final class PhaseRoutingModelClient implements ModelClient {
     public PhaseRoutingModelClient withTransitionListener(Consumer<Transition> listener) {
         this.transitionListener = listener;
         return this;
+    }
+
+    /** 绑定专用异构独立代码审阅客户端（可选）。示例：{@code router.withReviewClient(claudeClient);} */
+    public PhaseRoutingModelClient withReviewClient(ModelClient reviewClient) {
+        this.reviewClient = reviewClient;
+        return this;
+    }
+
+    /** 返回显式配置的独立审阅客户端（未配置时为 {@code null}）。示例：{@code ModelClient client = router.reviewClient();} */
+    public ModelClient reviewClient() {
+        return reviewClient;
+    }
+
+    /**
+     * 选择最适合执行独立对抗 Diff 审阅的客户端：优先显式 {@code reviewClient}，其次跨家族异构的
+     * {@code plannerClient} / {@code executorClient}，最后回落 {@code plannerClient}。
+     *
+     * <p>示例：{@code ModelClient reviewer = router.selectReviewClient(executor);}
+     */
+    public ModelClient selectReviewClient(ModelClient authorClient) {
+        if (reviewClient != null) {
+            return reviewClient;
+        }
+        ModelProfile authorProfile = authorClient == null ? null : authorClient.profile();
+        if (authorProfile != null && isHeterogeneous(authorProfile, plannerClient.profile())) {
+            return plannerClient;
+        }
+        if (authorProfile != null && isHeterogeneous(authorProfile, executorClient.profile())) {
+            return executorClient;
+        }
+        return plannerClient;
+    }
+
+    /**
+     * 判断作者模型与审阅模型是否属于不同模型家族（跨家族对抗审阅），避免同族盲区。
+     *
+     * <p>示例：{@code boolean crossFamily = PhaseRoutingModelClient.isHeterogeneous(gptProfile, claudeProfile);}
+     */
+    public static boolean isHeterogeneous(ModelProfile authorProfile, ModelProfile reviewerProfile) {
+        if (authorProfile == null || reviewerProfile == null) {
+            return false;
+        }
+        String authorGroup = canonicalFamilyGroup(authorProfile);
+        String reviewerGroup = canonicalFamilyGroup(reviewerProfile);
+        if (!authorGroup.isEmpty() && !reviewerGroup.isEmpty()) {
+            return !authorGroup.equals(reviewerGroup);
+        }
+        String authorProvider = canonicalProvider(authorProfile.provider());
+        String reviewerProvider = canonicalProvider(reviewerProfile.provider());
+        if (!authorProvider.isEmpty() && !reviewerProvider.isEmpty() && !authorProvider.equals(reviewerProvider)) {
+            return true;
+        }
+        String authorModel =
+            authorProfile.model() == null ? "" : authorProfile.model().strip().toLowerCase(Locale.ROOT);
+        String reviewerModel =
+            reviewerProfile.model() == null ? "" : reviewerProfile.model().strip().toLowerCase(Locale.ROOT);
+        return !authorModel.isEmpty() && !reviewerModel.isEmpty() && !authorModel.equals(reviewerModel);
+    }
+
+    private static String canonicalFamilyGroup(ModelProfile profile) {
+        String family = profile.modelFamily();
+        if (ModelProfile.FAMILY_GPT_5.equals(family) || ModelProfile.FAMILY_GPT_6.equals(family)
+            || ModelProfile.FAMILY_CODEX.equals(family) || ModelProfile.supportsOpenAiCacheKey(profile.model())) {
+            return ModelProfile.PROVIDER_OPENAI;
+        }
+        if (!ModelProfile.FAMILY_UNKNOWN.equals(family)) {
+            return family;
+        }
+        return canonicalProvider(profile.provider());
+    }
+
+    private static String canonicalProvider(String provider) {
+        if (provider == null || provider.isBlank()) {
+            return "";
+        }
+        String normalized = provider.strip().toLowerCase(Locale.ROOT);
+        if (ModelProfile.PROVIDER_ANTHROPIC_COMPATIBLE.equals(normalized)) {
+            return ModelProfile.PROVIDER_ANTHROPIC;
+        }
+        if (ModelProfile.PROVIDER_GENERIC.equals(normalized) || ModelProfile.PROVIDER_OPENROUTER.equals(normalized)
+            || ModelProfile.AUTO.equals(normalized)) {
+            return "";
+        }
+        return normalized;
     }
 
     public Phase currentPhase() {

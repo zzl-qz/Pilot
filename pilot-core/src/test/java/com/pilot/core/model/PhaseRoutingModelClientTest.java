@@ -180,4 +180,45 @@ class PhaseRoutingModelClientTest {
         assertEquals(List.of("PLANNING", "EXECUTION", "REPLAN"),
             reports.stream().map(RequestReport::modelPhase).toList());
     }
+
+    @Test
+    void selectsHeterogeneousReviewClientAndDetectsCrossFamilyPairs() {
+        ModelProfile gpt5 =
+            ModelProfile.resolve(null, "gpt-5.4", ModelProfile.PROVIDER_OPENAI, null, null, null, null, null, null);
+        ModelProfile gpt6 =
+            ModelProfile.resolve(null, "gpt-6-sol", ModelProfile.PROVIDER_OPENAI, null, null, null, null, null, null);
+        ModelProfile claude = ModelProfile.resolve(null, "claude-sonnet-4-6", ModelProfile.PROVIDER_ANTHROPIC, null,
+            null, null, null, null, null);
+        ModelProfile gemini = ModelProfile.resolve(null, "google/gemini-3-pro", ModelProfile.PROVIDER_GENERIC, null,
+            null, null, null, null, null);
+
+        assertTrue(PhaseRoutingModelClient.isHeterogeneous(gpt5, claude));
+        assertTrue(PhaseRoutingModelClient.isHeterogeneous(gpt5, gemini));
+        assertTrue(PhaseRoutingModelClient.isHeterogeneous(claude, gemini));
+        assertEquals(false, PhaseRoutingModelClient.isHeterogeneous(gpt5, gpt6), "同属 OpenAI 家族不视为异构");
+
+        ModelClient planner = stubClient(claude);
+        ModelClient executor = stubClient(gpt5);
+        ModelClient dedicatedReviewer = stubClient(gemini);
+
+        PhaseRoutingModelClient withoutDedicated = new PhaseRoutingModelClient(planner, executor);
+        assertSame(planner, withoutDedicated.selectReviewClient(executor));
+
+        PhaseRoutingModelClient withDedicated = new PhaseRoutingModelClient(planner, executor, dedicatedReviewer);
+        assertSame(dedicatedReviewer, withDedicated.selectReviewClient(executor));
+    }
+
+    private static ModelClient stubClient(ModelProfile profile) {
+        return new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return profile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return new ModelResponse("ok", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+            }
+        };
+    }
 }

@@ -490,7 +490,10 @@ public final class AgentRunPreparation {
                 if (!prepared.review().active() && !prepared.planMode() && snap.hasDualModelRouting()) {
                     ModelClient planner = provider.forRunModel(snap.effectivePlanningModel());
                     ModelClient executor = provider.forRunModel(snap.effectiveExecutionModel());
-                    PhaseRoutingModelClient router = new PhaseRoutingModelClient(planner, executor);
+                    String configuredReview = resolveConfiguredReviewModel(modelSettings);
+                    ModelClient reviewClient =
+                        configuredReview.isEmpty() ? null : provider.forRunModel(configuredReview);
+                    PhaseRoutingModelClient router = new PhaseRoutingModelClient(planner, executor, reviewClient);
                     if (phaseListener != null) {
                         router.withTransitionListener(transition -> {
                             String activeModel = router.profile() != null ? router.profile().model() : "";
@@ -512,6 +515,51 @@ public final class AgentRunPreparation {
         }
         return new MeteredModelClient(delegate, sessionId, "main", prepared.promptSources(), reports)
             .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
+    }
+
+    /**
+     * 为独立对抗 Diff 审阅解析异构模型客户端：
+     * 优先显式 {@code reviewModel}（设置项或 {@code pilot.agent.review-model}），其次阶段路由器中跨家族的规划/审阅模型，
+     * 再其次备用预设链中首个不同家族/供应商的异构客户端；均未命中时回退至当前执行客户端。
+     *
+     * <p>示例：{@code ModelClient reviewer = preparation.meteredReviewClient(modelClient, executionClient,
+     * modelSettings, sessionId, runId, reports);}
+     */
+    public ModelClient meteredReviewClient(ModelClient configuredDelegate, ModelClient executionClient,
+        ModelSettings modelSettings, String sessionId, String runId, Consumer<RequestReport> reports) {
+        String configuredReview = resolveConfiguredReviewModel(modelSettings);
+        if (!configuredReview.isEmpty() && configuredDelegate instanceof ModelClientProvider provider) {
+            return new MeteredModelClient(provider.forRunModel(configuredReview),
+                sessionId + ":code-review:" + configuredReview, "code-review", List.of(), reports)
+                .withRunContext(sessionId, runId);
+        }
+        PhaseRoutingModelClient router = PhaseRoutingModelClient.unwrap(executionClient);
+        if (router != null) {
+            ModelClient selected = router.selectReviewClient(executionClient);
+            if (selected != null && (router.reviewClient() == selected
+                || PhaseRoutingModelClient.isHeterogeneous(executionClient.profile(), selected.profile()))) {
+                return new MeteredModelClient(selected, sessionId + ":code-review:phase", "code-review", List.of(),
+                    reports).withRunContext(sessionId, runId);
+            }
+        }
+        if (configuredDelegate instanceof ModelClientProvider provider && executionClient != null) {
+            var crossProvider = provider.heterogeneousFallbackFor(executionClient.profile());
+            if (crossProvider.isPresent()) {
+                return new MeteredModelClient(crossProvider.get(), sessionId + ":code-review:fallback", "code-review",
+                    List.of(), reports).withRunContext(sessionId, runId);
+            }
+        }
+        return executionClient;
+    }
+
+    private String resolveConfiguredReviewModel(ModelSettings modelSettings) {
+        if (modelSettings != null) {
+            String configured = modelSettings.reviewModel();
+            if (configured != null && !configured.isBlank()) {
+                return configured.strip();
+            }
+        }
+        return properties == null ? "" : properties.reviewModel();
     }
 
     /**

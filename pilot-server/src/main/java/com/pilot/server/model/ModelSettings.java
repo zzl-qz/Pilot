@@ -40,6 +40,7 @@ public class ModelSettings {
     private static final String KEY_BROWSER = "model.browser-name";
     private static final String KEY_PLANNING = "model.planning-name";
     private static final String KEY_EXECUTION = "model.execution-name";
+    private static final String KEY_REVIEW = "model.review-name";
 
     public record Snapshot(String endpoint, String model, String apiKey, Long contextTokens, Integer maxOutputTokens,
         String childModel, String browserModel, String planningModel, String executionModel) {
@@ -145,6 +146,7 @@ public class ModelSettings {
     private final SettingsStore store;
     private final List<String> options;
     private volatile Snapshot current;
+    private volatile String reviewModel = "";
     private final List<Consumer<Snapshot>> listeners = new CopyOnWriteArrayList<>();
 
     public void onChange(Consumer<Snapshot> listener) {
@@ -273,6 +275,22 @@ public class ModelSettings {
         return next;
     }
 
+    /** 返回独立代码审阅专用模型或预设名（未配置时为空串）。示例：{@code String review = settings.reviewModel();} */
+    public String reviewModel() {
+        return reviewModel;
+    }
+
+    /** 空白表示清除独立代码审阅专用模型（回退到异构备用预设或主模型）。null 保持原值。示例：{@code settings.updateReviewModel("claude");} */
+    public synchronized String updateReviewModel(String nextReviewModel) {
+        if (nextReviewModel == null) {
+            return reviewModel;
+        }
+        String trimmed = nextReviewModel.strip();
+        reviewModel = trimmed;
+        store.save(KEY_REVIEW, trimmed);
+        return trimmed;
+    }
+
     /** 原子切换整套模型配置（供多模型预设一键切换使用），统一落盘并触发能力刷新。 */
     public synchronized Snapshot applySnapshot(Snapshot target) {
         Checks.isNotNull(target, () -> new IllegalArgumentException("模型配置不能为空"));
@@ -319,6 +337,7 @@ public class ModelSettings {
         values.put(KEY_BROWSER, next.browserModel() == null ? "" : next.browserModel());
         values.put(KEY_PLANNING, next.planningModel() == null ? "" : next.planningModel());
         values.put(KEY_EXECUTION, next.executionModel() == null ? "" : next.executionModel());
+        values.put(KEY_REVIEW, reviewModel == null ? "" : reviewModel);
         store.saveAll(values);
     }
 
@@ -330,6 +349,7 @@ public class ModelSettings {
         String browser = store.find(KEY_BROWSER).orElse("").strip();
         String planning = store.find(KEY_PLANNING).orElse("").strip();
         String execution = store.find(KEY_EXECUTION).orElse("").strip();
+        reviewModel = store.find(KEY_REVIEW).orElse("").strip();
         Snapshot restored = new Snapshot(endpoint, model, apiKey == null ? "" : apiKey, number(store.find(KEY_CONTEXT)),
             integer(store.find(KEY_OUTPUT)), child, browser, planning, execution);
         ModelCapacity.activate(restored.capacity());

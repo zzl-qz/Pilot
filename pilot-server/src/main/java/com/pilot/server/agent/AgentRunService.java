@@ -175,6 +175,13 @@ public class AgentRunService implements RunStarter {
     private UsageService usageService;
     private ContextMentionResolver contextMentions;
     private com.pilot.core.hook.HookTrustStore hookTrustStore;
+    private com.pilot.server.permission.GuardianApprovalService guardianApprovalService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void
+        setGuardianApprovalService(com.pilot.server.permission.GuardianApprovalService guardianApprovalService) {
+        this.guardianApprovalService = guardianApprovalService;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setHookTrustStore(com.pilot.core.hook.HookTrustStore hookTrustStore) {
@@ -225,6 +232,33 @@ public class AgentRunService implements RunStarter {
 
     public void setCompletionGateSettings(CompletionGateSettings completionGateSettings) {
         this.extensions.setCompletionGateSettings(completionGateSettings);
+    }
+
+    private ApprovalBroker wrapWithGuardian(String sessionId, ApprovalBroker base, ToolRegistry tools,
+        java.util.function.Supplier<List<Message>> historySupplier, Consumer<SessionEvent> sink) {
+        if (guardianApprovalService == null) {
+            return base;
+        }
+        return guardianApprovalService.wrap(base,
+            new com.pilot.server.permission.GuardianApprovalService.WrapContext(sessionId, tools, historySupplier,
+                sink));
+    }
+
+    private IndependentCodeReviewer buildIndependentCodeReviewer(ModelClient executionClient, Path resolvedWorkspace,
+        RunHandle handle, String sessionId, String runId, Consumer<RequestReport> reports) {
+        ModelClient reviewClient =
+            preparation.meteredReviewClient(modelClient, executionClient, modelSettings, sessionId, runId, reports);
+        ModelClient fallback = reviewClient == executionClient ? null : executionClient;
+        return new IndependentCodeReviewer(reviewClient, fallback, resolvedWorkspace, handle.cancelled::get)
+            .withAuthorProfile(executionClient.profile());
+    }
+
+    private boolean isWorktreeSubagentSupported(ToolRegistry tools, Path resolvedWorkspace) {
+        if (tools == null || resolvedWorkspace == null
+            || tools.find(com.pilot.core.message.ToolNames.SPAWN_AGENT).isEmpty()) {
+            return false;
+        }
+        return Files.exists(resolvedWorkspace.resolve(".git"));
     }
 
     private boolean effectiveLintGateEnabled() {
@@ -1641,7 +1675,8 @@ public class AgentRunService implements RunStarter {
         ModelClient executionClient = goalPolicy == null ? measuredMain : goalPolicy.budgetedClient();
         SpawnAgentTool.UsageSink childUsage = childUsageSink(goalPolicy, runUsage, sessionId, runId);
         var profiles = preparation.profilesFor(workspace);
-        ApprovalBroker sessionApprovals = ApprovalBroker.forSession(approvals, sessionId);
+        ApprovalBroker sessionApprovals = wrapWithGuardian(sessionId, ApprovalBroker.forSession(approvals, sessionId),
+            prepared.tools(), runContext::activatedHistory, sink);
         preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy,
             sessionId, runId, workspace, unattended, executionTask, measuredChild, routedChild,
             runContext.sessionGate(), config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations,
@@ -1684,7 +1719,8 @@ public class AgentRunService implements RunStarter {
         // 与会话数据库、快照保持一致，统一落在数据目录（默认项目下的 .pilot）
         JsonlTraceRecorder traceRecorder =
             new JsonlTraceRecorder(dataDir.file("traces", sessionId + ".jsonl"), objectMapper, sessionId, runId);
-        ApprovalBroker sessionApprovals = ApprovalBroker.forSession(approvals, sessionId);
+        ApprovalBroker sessionApprovals = wrapWithGuardian(sessionId, ApprovalBroker.forSession(approvals, sessionId),
+            tools, runContext::activatedHistory, sink);
         AgentLoop loop = new AgentLoop(executionClient, tools, sessionGate, sessionApprovals, config,
             () -> handle.cancelled.get() || runStates != null && runStates.leaseLost(runId), () -> null, traceRecorder)
             .withReadOnlySession(prepared.planMode() || review.active()
@@ -1708,7 +1744,8 @@ public class AgentRunService implements RunStarter {
                 return scoped.isEmpty() ? peer : scoped + "\n\n" + peer;
             })
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
-                : new IndependentCodeReviewer(executionClient, resolvedWorkspace, handle.cancelled::get))
+                : buildIndependentCodeReviewer(executionClient, resolvedWorkspace, handle, sessionId, runId,
+                    report -> publish(sessionId, runId, new ModelRequestCompleted(report))))
             .withAdversarialReviewer(
                 review.active() || (!properties.adversarialReviewEnabledValue() && !prepared.boostMode()) ? null
                     : new com.pilot.core.quality.AdversarialReasoningReviewer(executionClient, handle.cancelled::get))
@@ -1746,6 +1783,7 @@ public class AgentRunService implements RunStarter {
         }
         loop.withParallelWorkerScope(() -> snapshots.attachToRun(runId));
         wireWorkflow(sessionId, runId, input, handle, execution, sessionApprovals, loop);
+        loop.withWorktreeSubagentSupported(isWorktreeSubagentSupported(tools, resolvedWorkspace));
         if (!review.active()) {
             // 在 withToolJournal（注册 read_tool_output）与 wireWorkflow 之后刷新前缀工具快照，
             // 即使关闭工作流开关也确保压缩请求与主循环 tools 前缀逐字节对齐。

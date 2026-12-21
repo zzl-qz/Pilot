@@ -22,6 +22,7 @@ import com.pilot.core.model.ModelFailureSignals;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.ToolDefinition;
 
 import lombok.extern.slf4j.Slf4j;
@@ -171,6 +172,37 @@ public final class ModelClientProvider implements ModelClient {
             return client();
         }
         return factory.apply(current.withChildModel(key));
+    }
+
+    /**
+     * 在已配置的备用模型预设链中挑选首个与作者模型属于不同家族/供应商的异构客户端，供独立对抗代码审阅复用。
+     *
+     * <p>示例：{@code Optional<ModelClient> crossFamily = provider.heterogeneousFallbackFor(authorClient.profile());}
+     */
+    public Optional<ModelClient> heterogeneousFallbackFor(ModelProfile authorProfile) {
+        if (authorProfile == null) {
+            return Optional.empty();
+        }
+        ModelSettings.Snapshot primarySnap = settings.snapshot();
+        List<ModelProfileStore.FallbackTarget> candidates = fallbackChainResolver.apply(primarySnap);
+        if (candidates == null || candidates.isEmpty()) {
+            return Optional.empty();
+        }
+        String primaryKey = targetKey(primarySnap);
+        for (ModelProfileStore.FallbackTarget candidate : candidates) {
+            if (candidate == null || candidate.snapshot() == null) {
+                continue;
+            }
+            String candidateKey = targetKey(candidate.snapshot());
+            if (candidateKey.isEmpty() || candidateKey.equals(primaryKey)) {
+                continue;
+            }
+            ModelClient built = factory.apply(candidate.snapshot());
+            if (PhaseRoutingModelClient.isHeterogeneous(authorProfile, built.profile())) {
+                return Optional.of(built);
+            }
+        }
+        return Optional.empty();
     }
 
     static boolean isFailoverEligible(Throwable failure) {

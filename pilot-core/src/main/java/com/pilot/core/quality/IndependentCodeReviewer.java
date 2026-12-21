@@ -28,7 +28,9 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.multi.UnifiedDiff;
@@ -172,23 +174,35 @@ public final class IndependentCodeReviewer {
     }
 
     private final ModelClient model;
+    private final ModelClient fallbackModel;
+    private final ModelProfile authorProfile;
     private final Path workspaceRoot;
     private final PromptLibrary prompts;
     private final BooleanSupplier cancelled;
     private final Supplier<ReviewEvidence> evidenceSupplier;
 
     public IndependentCodeReviewer(ModelClient model, Path workspaceRoot, BooleanSupplier cancelled) {
-        this(model, workspaceRoot, PromptLibrary.standard(), cancelled, () -> ReviewEvidence.EMPTY);
+        this(model, null, null, workspaceRoot, PromptLibrary.standard(), cancelled, () -> ReviewEvidence.EMPTY);
+    }
+
+    /** 创建带异构主审阅模型与兜底审阅模型的独立代码审查器。示例：{@code new IndependentCodeReviewer(claude, gpt, root, () -> false);} */
+    public IndependentCodeReviewer(ModelClient model, ModelClient fallbackModel, Path workspaceRoot,
+        BooleanSupplier cancelled) {
+        this(model, fallbackModel, null, workspaceRoot, PromptLibrary.standard(), cancelled,
+            () -> ReviewEvidence.EMPTY);
     }
 
     public IndependentCodeReviewer(ModelClient model, Path workspaceRoot, PromptLibrary prompts,
         BooleanSupplier cancelled) {
-        this(model, workspaceRoot, prompts, cancelled, () -> ReviewEvidence.EMPTY);
+        this(model, null, null, workspaceRoot, prompts, cancelled, () -> ReviewEvidence.EMPTY);
     }
 
-    private IndependentCodeReviewer(ModelClient model, Path workspaceRoot, PromptLibrary prompts,
-        BooleanSupplier cancelled, Supplier<ReviewEvidence> evidenceSupplier) {
+    private IndependentCodeReviewer(ModelClient model, ModelClient fallbackModel, ModelProfile authorProfile,
+        Path workspaceRoot, PromptLibrary prompts, BooleanSupplier cancelled,
+        Supplier<ReviewEvidence> evidenceSupplier) {
         this.model = Objects.requireNonNull(model, "model must not be null");
+        this.fallbackModel = fallbackModel;
+        this.authorProfile = authorProfile;
         this.workspaceRoot = workspaceRoot;
         this.prompts = Objects.requireNonNull(prompts, "prompts must not be null");
         this.cancelled = cancelled == null ? () -> false : cancelled;
@@ -199,15 +213,34 @@ public final class IndependentCodeReviewer {
         return workspaceRoot;
     }
 
+    /** 返回绑定兜底审阅模型的不可变派生审查器（当异构主审阅端点不可用时自动降级）。示例：{@code reviewer.withFallbackModel(backup);} */
+    public IndependentCodeReviewer withFallbackModel(ModelClient fallback) {
+        return new IndependentCodeReviewer(model, fallback, authorProfile, workspaceRoot, prompts, cancelled,
+            evidenceSupplier);
+    }
+
+    /** 返回绑定作者模型画像的不可变派生审查器，用于识别跨家族对抗审阅。示例：{@code reviewer.withAuthorProfile(author.profile());} */
+    public IndependentCodeReviewer withAuthorProfile(ModelProfile author) {
+        return new IndependentCodeReviewer(model, fallbackModel, author, workspaceRoot, prompts, cancelled,
+            evidenceSupplier);
+    }
+
+    /** 判断当前主审阅模型与代码作者模型是否构成跨模型家族异构对抗审阅。示例：{@code boolean cross = reviewer.isHeterogeneousReview();} */
+    public boolean isHeterogeneousReview() {
+        return PhaseRoutingModelClient.isHeterogeneous(authorProfile, model.profile());
+    }
+
     /** 返回绑定本次客观证据包的不可变派生审查器（不影响原实例，线程安全）。 */
     public IndependentCodeReviewer withEvidence(ReviewEvidence reviewEvidence) {
         ReviewEvidence safe = reviewEvidence == null ? ReviewEvidence.EMPTY : reviewEvidence;
-        return new IndependentCodeReviewer(model, workspaceRoot, prompts, cancelled, () -> safe);
+        return new IndependentCodeReviewer(model, fallbackModel, authorProfile, workspaceRoot, prompts, cancelled,
+            () -> safe);
     }
 
     /** 返回惰性求值客观证据包的不可变派生审查器：仅当确实发起独立审查时才扫描历史，避免未达触发条件时的无谓开销。 */
     public IndependentCodeReviewer withEvidence(Supplier<ReviewEvidence> supplier) {
-        return new IndependentCodeReviewer(model, workspaceRoot, prompts, cancelled, supplier);
+        return new IndependentCodeReviewer(model, fallbackModel, authorProfile, workspaceRoot, prompts, cancelled,
+            supplier);
     }
 
     /** 判断本轮代码变更规模是否值得触发独立审查：按规范化路径去重、过滤纯空白改动，并捕获单文件等行数大改。 */
@@ -315,13 +348,31 @@ public final class IndependentCodeReviewer {
     }
 
     private ModelResponse invokeModelWithRetry(List<Message> messages, List<ToolDefinition> tools) {
+        ModelProfile reviewerProfile = model.profile();
+        LOGGER.info("Invoking independent code review: reviewerModel={} heterogeneous={}",
+            reviewerProfile == null ? "" : reviewerProfile.model(), isHeterogeneousReview());
+        try {
+            return invokeClientWithRetry(model, messages, tools);
+        } catch (RuntimeException primaryError) {
+            if (fallbackModel == null || fallbackModel == model || cancelled.getAsBoolean()) {
+                throw primaryError;
+            }
+            ModelProfile fallbackProfile = fallbackModel.profile();
+            LOGGER.warn("Primary independent review model failed ({}); falling back to model={}",
+                primaryError.getMessage(), fallbackProfile == null ? "" : fallbackProfile.model(), primaryError);
+            return invokeClientWithRetry(fallbackModel, messages, tools);
+        }
+    }
+
+    private ModelResponse invokeClientWithRetry(ModelClient target, List<Message> messages,
+        List<ToolDefinition> tools) {
         RuntimeException lastError = null;
         for (int attempt = 0; attempt <= MAX_REVIEW_RETRIES; attempt++) {
             if (cancelled.getAsBoolean()) {
                 return null;
             }
             try {
-                return ModelRequestScope.within("code-review", null, false, () -> model.chat(messages, tools));
+                return ModelRequestScope.within("code-review", null, false, () -> target.chat(messages, tools));
             } catch (RuntimeException error) {
                 lastError = error;
                 if (cancelled.getAsBoolean() || attempt >= MAX_REVIEW_RETRIES || !isRetryableReviewError(error)) {

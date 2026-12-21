@@ -25,7 +25,9 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ToolDefinition;
 
 class IndependentCodeReviewerTest {
     @TempDir
@@ -438,6 +440,57 @@ class IndependentCodeReviewerTest {
         } finally {
             System.clearProperty("pilot.review.retry-backoff-ms");
         }
+    }
+
+    @Test
+    void detectsHeterogeneousCrossFamilyReviewAndFallsBackWhenPrimaryReviewerFails() {
+        ModelProfile authorGpt =
+            ModelProfile.resolve(null, "gpt-5.4", ModelProfile.PROVIDER_OPENAI, null, null, null, null, null, null);
+        ModelProfile reviewerClaude = ModelProfile.resolve(null, "claude-sonnet-4-6", ModelProfile.PROVIDER_ANTHROPIC,
+            null, null, null, null, null, null);
+        ModelProfile fallbackGemini = ModelProfile.resolve(null, "google/gemini-3-pro", ModelProfile.PROVIDER_GENERIC,
+            null, null, null, null, null, null);
+
+        AtomicInteger primaryCalls = new AtomicInteger();
+        AtomicInteger fallbackCalls = new AtomicInteger();
+        ModelClient primary = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return reviewerClaude;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                primaryCalls.incrementAndGet();
+                throw new IllegalStateException("anthropic endpoint unavailable");
+            }
+        };
+        ModelClient fallback = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return fallbackGemini;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                fallbackCalls.incrementAndGet();
+                return new ModelResponse("", List.of(new ToolCall("c_fb", "submit_code_review",
+                    Map.of("verdict", "REFACTOR", "issues", List.of("src/main/A.java:1 缺少空值保护 -> 增加判空")))));
+            }
+        };
+
+        IndependentCodeReviewer reviewer =
+            new IndependentCodeReviewer(primary, fallback, workspace, () -> false).withAuthorProfile(authorGpt);
+        assertTrue(reviewer.isHeterogeneousReview(), "GPT 作者 + Claude 审阅应识别为跨家族异构对抗审阅");
+        assertFalse(reviewer.withAuthorProfile(reviewerClaude).isHeterogeneousReview(), "同家族审阅不应标记为异构");
+
+        Map<String, TextChange> multiFile = Map.of("src/main/A.java", new TextChange(null, "class A { void a() {} }\n"),
+            "src/main/B.java", new TextChange(null, "class B { void b() {} }\n"));
+        IndependentCodeReviewer.ReviewOutcome outcome = reviewer.reviewDetailed("多文件异构审阅", multiFile);
+        assertEquals(IndependentCodeReviewer.Verdict.REFACTOR_REQUIRED, outcome.verdict());
+        assertEquals(1, primaryCalls.get());
+        assertEquals(1, fallbackCalls.get());
+        assertTrue(outcome.guidance().contains("缺少空值保护"), outcome.guidance());
     }
 
     private static String extractTag(String payload, String tag) {
