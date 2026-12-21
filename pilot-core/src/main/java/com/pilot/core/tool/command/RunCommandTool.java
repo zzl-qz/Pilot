@@ -993,7 +993,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             CommandChain.Segment segment = segments.get(idx);
             SegmentCheck check = isStandaloneCdSegment(segment)
                 ? checkInlineCdSegment(segment, idx, segments.size(), operators, activeWorkdir)
-                : checkSegment(segment, activeWorkdir, enforceScope);
+                : checkSegment(segment, activeWorkdir, enforceScope, effectiveSegments);
             if (check.error() != null) {
                 return new FallbackCheckSummary(List.of(), List.of(), false, false, null, null, false,
                     "ERROR: " + check.error());
@@ -1331,6 +1331,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     /** 单个命令段的全部静态校验；通过后返回规范化的参数与「只读 / 是否需要追踪变更」。 */
     private SegmentCheck checkSegment(CommandChain.Segment segment, Path workdir, boolean enforceScope) {
+        return checkSegment(segment, workdir, enforceScope, List.of());
+    }
+
+    private SegmentCheck checkSegment(CommandChain.Segment segment, Path workdir, boolean enforceScope,
+        List<List<String>> priorSegments) {
         CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
         if (prefix.error() != null) {
             return SegmentCheck.error(prefix.error());
@@ -1353,11 +1358,24 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (unwrapped.error() != null) {
             return SegmentCheck.error(unwrapped.error());
         }
+        CommandPolicy.ChdirResolution chdir =
+            CommandPolicy.resolveEnvChdirs(unwrapped.chdirs(), workdir, paths, Map.of());
+        if (chdir.error() != null) {
+            return SegmentCheck.error(chdir.error());
+        }
+        Path effectiveWorkdir = chdir.workdir();
+        String xargsError = CommandPolicy.checkXargs(unwrapped, effectiveWorkdir, paths, priorSegments);
+        if (xargsError != null) {
+            return SegmentCheck.error(xargsError);
+        }
         List<String> effectiveTokens = unwrapped.tokens().isEmpty() ? tokens : unwrapped.tokens();
         String effectiveExecutable = CommandPolicy.leaf(effectiveTokens.getFirst());
+        if (Set.of("eval", "source", ".").contains(effectiveExecutable)) {
+            return SegmentCheck.error("禁止通过 " + effectiveExecutable + " 动态求值或加载脚本");
+        }
         String stdinText = segment.stdinText();
 
-        String blocked = CommandPolicy.blocked(effectiveTokens, workdir, paths, stdinText);
+        String blocked = CommandPolicy.blocked(effectiveTokens, effectiveWorkdir, paths, stdinText);
         if (blocked != null) {
             return SegmentCheck.error(blocked);
         }
@@ -1395,11 +1413,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (scope != null && (!scope.allowsCommandArgs(tokens) || !scope.allowsCommandArgs(effectiveTokens))) {
             return SegmentCheck.error(scope.commandHint(String.join(" ", tokens)));
         }
-        String selectorProblem = packageDirectoryProblem(effectiveTokens, workdir);
+        String selectorProblem = packageDirectoryProblem(effectiveTokens, effectiveWorkdir);
         if (selectorProblem != null) {
             return SegmentCheck.error(selectorProblem);
         }
-        String argumentProblem = CommandPolicy.arguments(effectiveTokens, workdir, paths);
+        String argumentProblem = CommandPolicy.arguments(effectiveTokens, effectiveWorkdir, paths);
         if (argumentProblem != null) {
             return SegmentCheck.error(argumentProblem);
         }

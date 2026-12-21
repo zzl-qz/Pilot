@@ -27,8 +27,8 @@ public final class PilotNativeShell {
     }
 
     public record ExtractedCommand(String name, boolean dynamicName, List<String> argv, List<String> rawArgv,
-        boolean hasExpansion, List<EnvAssignment> envAssignments, String heredocBody, boolean heredocQuoted,
-        boolean inSubstitution) {
+        boolean hasExpansion, String evalKind, List<EnvAssignment> envAssignments, String heredocBody,
+        boolean heredocQuoted, boolean inSubstitution) {
     }
 
     public record ExtractedRedirect(String operator, String target, boolean dynamicTarget, String kind,
@@ -139,8 +139,9 @@ public final class PilotNativeShell {
             String hdBody = hdNode == null || hdNode.isNull() ? null : hdNode.asString(null);
             out.add(new ExtractedCommand(n.path("name").asString(""), n.path("dynamic_name").asBoolean(false),
                 readStringList(n.path("argv")), readStringList(n.path("raw_argv")),
-                n.path("has_expansion").asBoolean(false), parseAssignments(n.path("env_assignments")), hdBody,
-                n.path("heredoc_quoted").asBoolean(false), n.path("in_substitution").asBoolean(false)));
+                n.path("has_expansion").asBoolean(false), n.path("eval_kind").asString(""),
+                parseAssignments(n.path("env_assignments")), hdBody, n.path("heredoc_quoted").asBoolean(false),
+                n.path("in_substitution").asBoolean(false)));
         }
         return List.copyOf(out);
     }

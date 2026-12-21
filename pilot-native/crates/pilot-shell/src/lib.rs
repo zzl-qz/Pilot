@@ -40,6 +40,7 @@ pub struct ExtractedCommand {
     pub argv: Vec<String>,
     pub raw_argv: Vec<String>,
     pub has_expansion: bool,
+    pub eval_kind: String,
     pub env_assignments: Vec<EnvAssignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heredoc_body: Option<String>,
@@ -504,6 +505,32 @@ fn walk_bash(node: Node<'_>, src: &[u8], out: &mut Findings, depth: usize) {
                     if matches!(leaf, "command" | "builtin") {
                         inspect_command_wrapper(node, src, leaf, out);
                     }
+                    if matches!(
+                        leaf,
+                        "xargs" | "env" | "nohup" | "exec" | "command" | "builtin" | "nice" | "timeout"
+                            | "gtimeout" | "time" | "stdbuf"
+                    ) {
+                        let mut full_argv = Vec::with_capacity(args.len() + 1);
+                        full_argv.push(normalized.clone());
+                        full_argv.extend(args.iter().cloned());
+                        let unwrapped = unwrap_shell_wrapper_argv(&full_argv);
+                        if let Some(inner_head) = unwrapped.first() {
+                            if unwrapped.len() != full_argv.len() {
+                                if is_eval_or_source_name(inner_head) {
+                                    out.has_eval_or_source = true;
+                                }
+                                let inner_leaf = inner_head.rsplit(['/', '\\']).next().unwrap_or(inner_head);
+                                let inner_args = &unwrapped[1..];
+                                if is_bash_write_or_elevation(inner_leaf, inner_args) {
+                                    out.has_write_or_elevation = true;
+                                }
+                                if !is_bash_readonly_command(inner_leaf, inner_args) {
+                                    out.has_non_readonly_command = true;
+                                }
+                                out.command_names.insert(inner_head.clone());
+                            }
+                        }
+                    }
                     out.command_names.insert(normalized);
                 } else {
                     out.has_non_readonly_command = true;
@@ -912,6 +939,58 @@ fn extract_heredoc_info(node: Node<'_>, src: &[u8]) -> (Option<String>, bool, St
     (body, quoted, op)
 }
 
+fn skip_xargs_options(argv: &[String]) -> usize {
+    let mut i = 1;
+    while i < argv.len() {
+        let t = argv[i].as_str();
+        if t == "--" {
+            i += 1;
+            break;
+        }
+        if t.starts_with("--") {
+            if matches!(
+                t,
+                "--max-args"
+                    | "--max-procs"
+                    | "--max-lines"
+                    | "--replace"
+                    | "--delimiter"
+                    | "--eof"
+                    | "--max-chars"
+                    | "--arg-file"
+                    | "--process-slot-var"
+            ) {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if t.starts_with('-') && t.len() > 1 {
+            let bytes = &t.as_bytes()[1..];
+            let mut consumes_next = false;
+            for (pos, &b) in bytes.iter().enumerate() {
+                if matches!(
+                    b,
+                    b'n' | b'P' | b'L' | b'I' | b'J' | b'd' | b'E' | b's' | b'a' | b'R' | b'S'
+                ) {
+                    if pos + 1 == bytes.len() {
+                        consumes_next = true;
+                    }
+                    break;
+                }
+                if b == b'e' {
+                    break;
+                }
+            }
+            i += if consumes_next { 2 } else { 1 };
+            continue;
+        }
+        break;
+    }
+    i
+}
+
 fn unwrap_shell_wrapper_argv<'a>(argv: &'a [String]) -> &'a [String] {
     let mut current = argv;
     for _ in 0..8 {
@@ -950,13 +1029,14 @@ fn unwrap_shell_wrapper_argv<'a>(argv: &'a [String]) -> &'a [String] {
                 }
                 i
             }
-            "nohup" | "exec" => {
+            "nohup" | "exec" | "builtin" => {
                 if current.get(1).is_some_and(|s| s == "--") {
                     2
                 } else {
                     1
                 }
             }
+            "xargs" => skip_xargs_options(current),
             "command" => {
                 let mut i = 1;
                 let mut query_only = false;
@@ -1055,6 +1135,48 @@ fn unwrap_shell_wrapper_argv<'a>(argv: &'a [String]) -> &'a [String] {
     current
 }
 
+fn classify_bash_eval_kind(argv: &[String]) -> &'static str {
+    let mut saw_exec = false;
+    let mut current = argv;
+    for _ in 0..8 {
+        let Some(head) = current.first() else {
+            break;
+        };
+        let leaf = head
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(head);
+        if leaf == "eval" {
+            return "eval";
+        }
+        if leaf == "source" || leaf == "." {
+            return "source";
+        }
+        if leaf == "exec" {
+            saw_exec = true;
+        }
+        let next = unwrap_shell_wrapper_argv(&current[..]);
+        if std::ptr::eq(next.as_ptr(), current.as_ptr()) && next.len() == current.len() {
+            break;
+        }
+        current = next;
+    }
+    if let Some(head) = current.first() {
+        let leaf = head.rsplit(['/', '\\']).next().unwrap_or(head);
+        if leaf == "eval" {
+            return "eval";
+        }
+        if leaf == "source" || leaf == "." {
+            return "source";
+        }
+    }
+    if saw_exec {
+        "exec"
+    } else {
+        ""
+    }
+}
+
 fn is_posix_merged_c_flag(flag: &str) -> bool {
     flag.len() >= 2
         && flag.starts_with('-')
@@ -1063,7 +1185,72 @@ fn is_posix_merged_c_flag(flag: &str) -> bool {
         && flag[1..].contains('c')
 }
 
-fn extract_inline_shell_script(argv: &[String]) -> Option<(&'static str, String)> {
+fn is_ps_command_flag(lower: &str) -> bool {
+    lower.len() >= 2 && "-command".starts_with(lower)
+}
+
+fn is_ps_encoded_command_flag(lower: &str) -> bool {
+    lower == "-ec" || (lower.len() >= 2 && "-encodedcommand".starts_with(lower))
+}
+
+fn decode_base64_utf16le(encoded: &str) -> Option<String> {
+    let cleaned: Vec<u8> = encoded
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    if cleaned.is_empty() || cleaned.len() % 4 != 0 {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity((cleaned.len() / 4) * 3);
+    for chunk in cleaned.chunks_exact(4) {
+        let v0 = b64_val(chunk[0])?;
+        let v1 = b64_val(chunk[1])?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if pad2 && !pad3 {
+            return None;
+        }
+        let v2 = if pad2 { 0 } else { b64_val(chunk[2])? };
+        let v3 = if pad3 { 0 } else { b64_val(chunk[3])? };
+        bytes.push((v0 << 2) | (v1 >> 4));
+        if !pad2 {
+            bytes.push((v1 << 4) | (v2 >> 2));
+        }
+        if !pad3 {
+            bytes.push((v2 << 6) | v3);
+        }
+    }
+    if bytes.is_empty() || bytes.len() % 2 != 0 {
+        return None;
+    }
+    let u16s: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect();
+    let decoded = String::from_utf16(&u16s).ok()?;
+    if decoded.contains('\0') {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+enum InlineShellExtract {
+    Script(&'static str, String),
+    InvalidEncoded,
+}
+
+fn extract_inline_shell_script(argv: &[String]) -> Option<InlineShellExtract> {
     let effective = unwrap_shell_wrapper_argv(argv);
     let head = effective.first()?;
     let leaf = head
@@ -1077,11 +1264,13 @@ fn extract_inline_shell_script(argv: &[String]) -> Option<(&'static str, String)
         .or_else(|| leaf.strip_suffix(".bat"))
         .unwrap_or(&leaf);
 
-    if matches!(bare, "sh" | "bash" | "zsh" | "dash") {
+    if matches!(bare, "sh" | "bash" | "zsh" | "dash" | "fish") {
         let mut i = 1;
-        while i + 1 < effective.len() {
+        let mut saw_c = false;
+        while i < effective.len() {
             let f = effective[i].as_str();
             if f == "--" {
+                i += 1;
                 break;
             }
             if f == "-o" || f == "+o" {
@@ -1089,21 +1278,35 @@ fn extract_inline_shell_script(argv: &[String]) -> Option<(&'static str, String)
                 continue;
             }
             if f == "-c" || is_posix_merged_c_flag(f) {
-                return Some(("bash", effective[i + 1].clone()));
+                saw_c = true;
+                i += 1;
+                continue;
             }
-            if !f.starts_with('-') && !f.starts_with('+') {
-                break;
+            if f.starts_with('-') || f.starts_with('+') {
+                i += 1;
+                continue;
             }
-            i += 1;
+            break;
+        }
+        if saw_c && i < effective.len() {
+            return Some(InlineShellExtract::Script("bash", effective[i].clone()));
         }
         return None;
     }
     if matches!(bare, "powershell" | "pwsh") {
         let mut i = 1;
-        while i + 1 < effective.len() {
+        while i < effective.len() {
             let f = effective[i].to_ascii_lowercase();
-            if matches!(f.as_str(), "-c" | "-command") {
-                return Some(("powershell", effective[i + 1].clone()));
+            if is_ps_command_flag(&f) {
+                return effective
+                    .get(i + 1)
+                    .map(|s| InlineShellExtract::Script("powershell", s.clone()));
+            }
+            if is_ps_encoded_command_flag(&f) {
+                return match effective.get(i + 1).and_then(|s| decode_base64_utf16le(s)) {
+                    Some(decoded) => Some(InlineShellExtract::Script("powershell", decoded)),
+                    None => Some(InlineShellExtract::InvalidEncoded),
+                };
             }
             i += 1;
         }
@@ -1409,8 +1612,19 @@ fn walk_bash_inspect(
                     None => (None, false),
                 };
 
-                if let Some(inline) = extract_inline_shell_script(&argv) {
-                    recursive_scripts.push(inline);
+                let eval_kind = classify_bash_eval_kind(&argv);
+                if !eval_kind.is_empty() {
+                    out.has_eval_or_source = true;
+                }
+
+                match extract_inline_shell_script(&argv) {
+                    Some(InlineShellExtract::Script(dialect, script)) => {
+                        recursive_scripts.push((dialect, script));
+                    }
+                    Some(InlineShellExtract::InvalidEncoded) => {
+                        out.has_syntax_error = true;
+                    }
+                    None => {}
                 }
                 if let Some(ref body) = heredoc_body {
                     if !body.trim().is_empty() && is_posix_shell_name(&argv) {
@@ -1424,6 +1638,7 @@ fn walk_bash_inspect(
                     argv,
                     raw_argv,
                     has_expansion,
+                    eval_kind: eval_kind.to_string(),
                     env_assignments: prefix_env,
                     heredoc_body,
                     heredoc_quoted,
@@ -1569,8 +1784,14 @@ pub fn inspect(req: &ShellAnalyzeRequest) -> ShellInspectResponse {
     if shell == "powershell" {
         let mut nested: Vec<(&'static str, String, bool)> = Vec::new();
         for cmd in &state.commands {
-            if let Some((dialect, script)) = extract_inline_shell_script(&cmd.argv) {
-                nested.push((dialect, script, cmd.in_substitution));
+            match extract_inline_shell_script(&cmd.argv) {
+                Some(InlineShellExtract::Script(dialect, script)) => {
+                    nested.push((dialect, script, cmd.in_substitution));
+                }
+                Some(InlineShellExtract::InvalidEncoded) => {
+                    state.has_syntax_error = true;
+                }
+                None => {}
             }
         }
         let prev_features = state.has_shell_features;
@@ -2108,5 +2329,45 @@ mod tests {
         assert_eq!(v["ok"], true);
         assert_eq!(v["data"]["parsed"], true);
         assert_eq!(v["data"]["has_shell_features"], true);
+    }
+
+    #[test]
+    fn inspect_handles_xargs_builtin_eval_kind_bash_double_dash_and_powershell_encoded_command() {
+        // 1. xargs unwrapping
+        let xargs_rm = analyze(&bash_req("echo / | xargs -0 -n 1 rm -rf"));
+        assert!(xargs_rm.has_write_or_elevation);
+        assert!(xargs_rm.command_names.iter().any(|c| c == "rm"));
+
+        let xargs_eval = inspect(&bash_req("echo id | xargs -I{} eval {}"));
+        assert!(xargs_eval.has_eval_or_source);
+        assert!(xargs_eval.commands.iter().any(|c| c.eval_kind == "eval"));
+
+        // 2. Per-command eval_kind: exec true; builtin eval "id"
+        let mixed = inspect(&bash_req(r#"exec true; builtin eval "rm -rf /""#));
+        assert!(mixed.has_eval_or_source);
+        assert_eq!(mixed.commands.len(), 2);
+        assert_eq!(mixed.commands[0].eval_kind, "exec");
+        assert_eq!(mixed.commands[1].eval_kind, "eval");
+
+        // 3. bash -c -- 'sudo id' skips optional --
+        let bash_dd = inspect(&bash_req("bash -c -- 'sudo id'"));
+        assert!(bash_dd.commands.iter().any(|c| c.name == "sudo"));
+
+        let sh_lc_dd = inspect(&bash_req("sh -lc -- 'rm -rf /'"));
+        assert!(sh_lc_dd.commands.iter().any(|c| c.name == "rm"));
+
+        // 4. PowerShell -enc / -ec / -e UTF-16LE Base64 ("Invoke-Expression $x")
+        // UTF-16LE of "Invoke-Expression $x":
+        let encoded_iex = "SQBuAHYAbwBrAGUALQBFAHgAcAByAGUAcwBzAGkAbwBuACAAJAB4AA==";
+        let ps_enc = inspect(&bash_req(&format!("powershell -enc {encoded_iex}")));
+        assert!(ps_enc.has_eval_or_source);
+        assert!(ps_enc.commands.iter().any(|c| c.eval_kind == "eval"));
+
+        let ps_ec = inspect(&ps_req(&format!("pwsh -ec {encoded_iex}")));
+        assert!(ps_ec.has_eval_or_source);
+        assert!(ps_ec.commands.iter().any(|c| c.eval_kind == "eval"));
+
+        let ps_bad_b64 = inspect(&bash_req("powershell -e NOT_VALID_BASE64!!!"));
+        assert!(ps_bad_b64.has_syntax_error);
     }
 }

@@ -1,8 +1,10 @@
 package com.pilot.core.tool.command;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -130,7 +132,11 @@ final class CommandRiskGuard {
         if (!SHELL_WRAPPERS.contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
-        String problem = checkShellScript(inlineShellScript(tokens));
+        InlineShellExtract extracted = extractInlineShellScript(tokens);
+        if (extracted.invalidEncoded()) {
+            return "禁止执行无法解码的 PowerShell EncodedCommand";
+        }
+        String problem = checkShellScript(extracted.script());
         return problem != null ? problem : checkShellScript(stdinText);
     }
 
@@ -517,14 +523,26 @@ final class CommandRiskGuard {
         return CommandSensitiveArgumentGuard.referencesHighConfidenceSecretOrSensitiveFile(token);
     }
 
+    private record InlineRuntimeMatch(int tokenIndex, String script) {
+    }
+
+    private record InlineShellExtract(String script, boolean invalidEncoded) {
+        static final InlineShellExtract EMPTY = new InlineShellExtract(null, false);
+    }
+
     private static String inlineRuntimeScript(List<String> tokens) {
-        int idx = inlineRuntimeScriptIndex(tokens);
-        return idx < 0 ? null : tokens.get(idx);
+        InlineRuntimeMatch match = extractInlineRuntimeScript(tokens);
+        return match == null ? null : match.script();
     }
 
     private static int inlineRuntimeScriptIndex(List<String> tokens) {
-        if (tokens.size() < 3) {
-            return -1;
+        InlineRuntimeMatch match = extractInlineRuntimeScript(tokens);
+        return match == null ? -1 : match.tokenIndex();
+    }
+
+    private static InlineRuntimeMatch extractInlineRuntimeScript(List<String> tokens) {
+        if (tokens == null || tokens.size() < 2) {
+            return null;
         }
         String executable = CommandPolicy.leaf(tokens.getFirst());
         Set<String> flags = switch (executable) {
@@ -535,33 +553,129 @@ final class CommandRiskGuard {
             default -> Set.of();
         };
         if (flags.isEmpty()) {
-            return -1;
+            return null;
         }
-        for (int i = 1; i < tokens.size() - 1; i++) {
-            if (flags.contains(tokens.get(i))) {
-                return i + 1;
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if ("--".equals(tok)) {
+                break;
             }
-        }
-        return -1;
-    }
-
-    private static String inlineShellScript(List<String> tokens) {
-        if (tokens.size() < 3) {
-            return null;
-        }
-        String executable = CommandPolicy.leaf(tokens.getFirst());
-        if (!SHELL_WRAPPERS.contains(executable)) {
-            return null;
-        }
-        boolean posixShell = POSIX_SHELL_WRAPPERS.contains(executable);
-        for (int i = 1; i < tokens.size() - 1; i++) {
-            String flag = tokens.get(i).toLowerCase(Locale.ROOT);
-            if (Set.of("-c", "-lc", "/c", "/k", "-command", "-encodedcommand", "-enc").contains(flag)
-                || (posixShell && isPosixMergedCommandFlag(flag))) {
-                return tokens.get(i + 1);
+            if (flags.contains(tok)) {
+                return i + 1 < tokens.size() ? new InlineRuntimeMatch(i + 1, tokens.get(i + 1)) : null;
+            }
+            for (String flag : flags) {
+                if (flag.startsWith("--")) {
+                    String prefix = flag + "=";
+                    if (tok.startsWith(prefix)) {
+                        return new InlineRuntimeMatch(i, tok.substring(prefix.length()));
+                    }
+                } else if (tok.startsWith(flag) && tok.length() > flag.length()) {
+                    String rest = tok.substring(flag.length());
+                    if ("node".equals(executable) && rest.startsWith("=")) {
+                        rest = rest.substring(1);
+                    }
+                    return new InlineRuntimeMatch(i, rest);
+                }
             }
         }
         return null;
+    }
+
+    private static String inlineShellScript(List<String> tokens) {
+        return extractInlineShellScript(tokens).script();
+    }
+
+    private static InlineShellExtract extractInlineShellScript(List<String> tokens) {
+        if (tokens == null || tokens.size() < 2) {
+            return InlineShellExtract.EMPTY;
+        }
+        String executable = CommandPolicy.leaf(tokens.getFirst());
+        if (!SHELL_WRAPPERS.contains(executable)) {
+            return InlineShellExtract.EMPTY;
+        }
+        if (POSIX_SHELL_WRAPPERS.contains(executable)) {
+            int i = 1;
+            boolean sawCommandFlag = false;
+            while (i < tokens.size()) {
+                String tok = tokens.get(i);
+                String lower = tok.toLowerCase(Locale.ROOT);
+                if ("--".equals(tok)) {
+                    i++;
+                    break;
+                }
+                if ("-o".equals(lower) || "+o".equals(lower)) {
+                    i += 2;
+                    continue;
+                }
+                if ("-c".equals(lower) || isPosixMergedCommandFlag(lower)) {
+                    sawCommandFlag = true;
+                    i++;
+                    continue;
+                }
+                if (tok.startsWith("-") || tok.startsWith("+")) {
+                    i++;
+                    continue;
+                }
+                break;
+            }
+            if (sawCommandFlag && i < tokens.size()) {
+                return new InlineShellExtract(tokens.get(i), false);
+            }
+            return InlineShellExtract.EMPTY;
+        }
+        if ("powershell".equals(executable) || "pwsh".equals(executable)) {
+            for (int i = 1; i < tokens.size(); i++) {
+                String flag = tokens.get(i).toLowerCase(Locale.ROOT);
+                if (isPowerShellCommandFlag(flag)) {
+                    return i + 1 < tokens.size() ? new InlineShellExtract(tokens.get(i + 1), false)
+                        : InlineShellExtract.EMPTY;
+                }
+                if (isPowerShellEncodedCommandFlag(flag)) {
+                    if (i + 1 >= tokens.size()) {
+                        return new InlineShellExtract(null, true);
+                    }
+                    String decoded = decodePowerShellEncodedCommand(tokens.get(i + 1));
+                    return decoded == null ? new InlineShellExtract(null, true)
+                        : new InlineShellExtract(decoded, false);
+                }
+            }
+            return InlineShellExtract.EMPTY;
+        }
+        for (int i = 1; i < tokens.size() - 1; i++) {
+            String flag = tokens.get(i).toLowerCase(Locale.ROOT);
+            if ("/c".equals(flag) || "/k".equals(flag)) {
+                return new InlineShellExtract(tokens.get(i + 1), false);
+            }
+        }
+        return InlineShellExtract.EMPTY;
+    }
+
+    private static boolean isPowerShellCommandFlag(String lower) {
+        return lower.length() >= 2 && "-command".startsWith(lower);
+    }
+
+    private static boolean isPowerShellEncodedCommandFlag(String lower) {
+        return "-ec".equals(lower) || (lower.length() >= 2 && "-encodedcommand".startsWith(lower));
+    }
+
+    static String decodePowerShellEncodedCommand(String encoded) {
+        if (encoded == null || encoded.isBlank()) {
+            return null;
+        }
+        String cleaned = stripQuotes(encoded).replaceAll("\\s+", "");
+        if (cleaned.isEmpty() || cleaned.length() % 4 != 0) {
+            return null;
+        }
+        try {
+            byte[] raw = Base64.getDecoder().decode(cleaned);
+            if (raw.length == 0 || raw.length % 2 != 0) {
+                return null;
+            }
+            String decoded = new String(raw, StandardCharsets.UTF_16LE);
+            return decoded.indexOf('\0') >= 0 ? null : decoded;
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private static boolean isPosixMergedCommandFlag(String flag) {

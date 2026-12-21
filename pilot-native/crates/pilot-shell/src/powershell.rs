@@ -813,6 +813,7 @@ fn walk_ps_inspect(
             let mut raw_name = String::new();
             let mut name_text = String::new();
             let mut dynamic_name = false;
+            let mut dot_sourced = false;
             let mut raw_argv = Vec::new();
             let mut argv = Vec::new();
             let mut has_expansion = false;
@@ -839,6 +840,7 @@ fn walk_ps_inspect(
                         let op = node_text(child, src).trim();
                         out.has_shell_features = true;
                         if op == "." {
+                            dot_sourced = true;
                             out.has_eval_or_source = true;
                         }
                     }
@@ -893,12 +895,24 @@ fn walk_ps_inspect(
                 let mut full_raw = Vec::with_capacity(raw_argv.len() + 1);
                 full_raw.push(raw_name);
                 full_raw.extend(raw_argv);
+                let eval_kind = if is_ps_eval_or_source(&lower) {
+                    if lower == "." {
+                        "source"
+                    } else {
+                        "eval"
+                    }
+                } else if dot_sourced {
+                    "source"
+                } else {
+                    ""
+                };
                 out.commands.push(ExtractedCommand {
                     name: name_text,
                     dynamic_name,
                     argv: full_argv,
                     raw_argv: full_raw,
                     has_expansion,
+                    eval_kind: eval_kind.to_string(),
                     env_assignments: Vec::new(),
                     heredoc_body: None,
                     heredoc_quoted: false,

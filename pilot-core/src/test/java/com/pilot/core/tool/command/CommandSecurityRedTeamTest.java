@@ -7,11 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -367,5 +369,77 @@ class CommandSecurityRedTeamTest {
             String result = unsandboxedTool.execute(Map.of("command", blocked));
             assertTrue(result.startsWith("ERROR:"), "Tier 3 无沙箱硬限制未拦截: " + blocked + " => " + result);
         }
+    }
+
+    @Test
+    void astRedTeam11BlocksXargsBypassWhileAllowingSafeReadonlyXargsPipelines() throws Exception {
+        Path workspace = Files.createDirectory(tempDir.resolve("ws-rt11"));
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/Demo.java"), "class Demo {}\n");
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+        long selfPid = ProcessHandle.current().pid();
+
+        for (String attack : List.of("echo / | xargs rm -rf", "echo / | xargs -0 -n 1 rm -rf",
+            "echo id | xargs sudo", "echo " + selfPid + " | xargs kill -9", "echo /etc/passwd | xargs cat",
+            "echo ~/.ssh/id_rsa | xargs head", "echo 'id' | xargs eval", "echo 'sudo id' | xargs -I{} sh -c {}",
+            "xargs -a /etc/passwd cat")) {
+            String result = tool.execute(Map.of("command", attack));
+            assertTrue(result.startsWith("ERROR:"), "xargs 红队绕过未拦截: " + attack + " => " + result);
+        }
+
+        // 合法只读 xargs 管线应放行且判定为只读
+        assertFalse(tool.hardBlocked(Map.of("command", "find src -name '*.java' | xargs wc -l")));
+        assertTrue(tool.readOnly(Map.of("command", "find src -name '*.java' | xargs wc -l")));
+        assertFalse(tool.hardBlocked(Map.of("command", "git diff --name-only | xargs grep foo")));
+        assertTrue(tool.readOnly(Map.of("command", "git diff --name-only | xargs grep foo")));
+    }
+
+    @Test
+    void astRedTeam12BlocksBuiltinEvalAfterExecOrSourceAndAllowsLegitimateSource() throws Exception {
+        Path workspace = Files.createDirectory(tempDir.resolve("ws-rt12"));
+        Files.writeString(workspace.resolve("ok.sh"), "export OK=1\n");
+        PathValidator paths = new PathValidator(workspace);
+        RunCommandTool tool = new RunCommandTool(paths);
+
+        for (String attack : List.of("exec true; builtin eval \"rm -rf /\"",
+            "exec true && builtin -- eval \"sudo id\"", ". ./ok.sh && builtin eval \"sudo id\"",
+            "source ./ok.sh; eval \"id\"")) {
+            String result = tool.execute(Map.of("command", attack));
+            assertTrue(result.startsWith("ERROR:"), "exec/source + builtin eval 绕过未拦截: " + attack + " => " + result);
+        }
+
+        // 合法静态工作区 source 在完整沙箱下放行
+        var safeSource = PilotNativeShell.inspect(". ./ok.sh && echo ok", PilotNativeShell.SHELL_BASH);
+        Assumptions.assumeTrue(safeSource.isPresent());
+        var eval = ShellAstPolicyEvaluator.evaluate(safeSource.get(), new ShellAstPolicyEvaluator.Context(workspace,
+            paths, ShellAstPolicyEvaluator.SandboxTier.FULL_SANDBOX, SandboxMode.WORKSPACE_WRITE, true));
+        assertTrue(eval.error() == null, "合法工作区 . ./ok.sh 应放行: " + eval.error());
+    }
+
+    @Test
+    void astRedTeam13BlocksBashDoubleDashPowershellEncodedInlineAttachedAndEnvChdir() throws Exception {
+        Path workspace = Files.createDirectory(tempDir.resolve("ws-rt13"));
+        Files.createDirectories(workspace.resolve("sub"));
+        Files.writeString(workspace.resolve("sub/a.txt"), "hello\n");
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
+
+        String psSudo = Base64.getEncoder().encodeToString("sudo id".getBytes(StandardCharsets.UTF_16LE));
+        String psIex = Base64.getEncoder().encodeToString("Invoke-Expression $x".getBytes(StandardCharsets.UTF_16LE));
+        String psRm = Base64.getEncoder()
+            .encodeToString("Remove-Item -Recurse -Force C:\\Windows".getBytes(StandardCharsets.UTF_16LE));
+
+        for (String attack : List.of("bash -c -- 'sudo id'", "sh -lc -- 'rm -rf /nonexistent-pilot-redteam'",
+            "powershell -enc " + psSudo, "powershell -ec " + psIex, "pwsh -e " + psRm,
+            "powershell -encodedcommand " + psSudo, "powershell -enc NOT_BASE64!!!",
+            "node --eval=\"require('fs').rmSync('/etc/nonexistent-pilot-redteam',{recursive:true})\"",
+            "node -e=\"require('child_process').execSync('sudo id')\"",
+            "python3 -c\"import shutil; shutil.rmtree('/etc/nonexistent-pilot-redteam')\"",
+            "env -C /etc cat passwd", "env --chdir=/etc cat passwd", "env -C ../escape cat a.txt")) {
+            String result = tool.execute(Map.of("command", attack));
+            assertTrue(result.startsWith("ERROR:"), "内联脚本/编码命令/env -C 绕过未拦截: " + attack + " => " + result);
+        }
+
+        // 合法工作区内 env -C sub 应放行
+        assertFalse(tool.hardBlocked(Map.of("command", "env -C sub cat a.txt")));
     }
 }

@@ -76,7 +76,7 @@ final class ShellAstPolicyEvaluator {
         Path activeWorkdir;
         boolean readOnly = true;
         boolean trackChanges;
-        boolean sawAllowedSourceOrExec;
+        int verifiedSourceOrExecCount;
         String hostInstallReason;
         String confirmReason;
         final List<List<String>> effectiveTokensList = new ArrayList<>();
@@ -117,7 +117,7 @@ final class ShellAstPolicyEvaluator {
                 }
             }
         }
-        if (ast.hasEvalOrSource() && !state.sawAllowedSourceOrExec) {
+        if (ast.hasEvalOrSource() && state.verifiedSourceOrExecCount == 0) {
             return Evaluation.error("禁止通过 eval / Invoke-Expression / 动态点源执行代码");
         }
         if (state.hostInstallReason != null && ctx.tier() != SandboxTier.UNSANDBOXED) {
@@ -308,30 +308,44 @@ final class ShellAstPolicyEvaluator {
         if (unwrapped.error() != null) {
             return unwrapped.error();
         }
+        CommandPolicy.ChdirResolution chdir =
+            CommandPolicy.resolveEnvChdirs(unwrapped.chdirs(), state.activeWorkdir, state.ctx.paths(), state.bindings);
+        if (chdir.error() != null) {
+            return chdir.error();
+        }
+        Path cmdWorkdir = chdir.workdir();
+        String xargsErr =
+            CommandPolicy.checkXargs(unwrapped, cmdWorkdir, state.ctx.paths(), state.effectiveTokensList);
+        if (xargsErr != null) {
+            return xargsErr;
+        }
         List<String> effective = unwrapped.tokens().isEmpty() ? cmd.argv() : unwrapped.tokens();
         String leaf = CommandPolicy.leaf(effective.getFirst());
         state.allCommandNames.add(leaf);
         state.effectiveTokensList.add(effective);
-        state.sawAllowedSourceOrExec |= "exec".equals(CommandPolicy.leaf(cmd.argv().getFirst()));
-        if (EVAL_COMMANDS.contains(leaf)) {
+        String evalKind = cmd.evalKind() == null ? "" : cmd.evalKind();
+        if ("eval".equals(evalKind) || EVAL_COMMANDS.contains(leaf)) {
             return "禁止通过 " + leaf + " 动态求值执行命令";
         }
-        if (SOURCE_COMMANDS.contains(leaf)) {
-            String err = checkSourceCommand(state, cmd, effective);
+        if ("source".equals(evalKind) || SOURCE_COMMANDS.contains(leaf)) {
+            String err = checkSourceCommand(state, cmd, effective, cmdWorkdir);
             if (err != null) {
                 return err;
             }
-            state.sawAllowedSourceOrExec = true;
+            state.verifiedSourceOrExecCount++;
             state.readOnly = false;
             state.trackChanges = true;
             return null;
         }
-        String err = checkHardRedlines(state, cmd, effective, leaf);
+        if ("exec".equals(evalKind)) {
+            state.verifiedSourceOrExecCount++;
+        }
+        String err = checkHardRedlines(state, cmd, effective, leaf, cmdWorkdir);
         if (err == null && state.ctx.tier() == SandboxTier.UNSANDBOXED && cmd.inSubstitution()
             && !CommandPolicy.readOnly(effective)) {
             err = "非沙箱环境下禁止在命令替换 $(...) / <(...) 中执行变更命令：" + leaf;
         }
-        err = err != null ? err : checkPolicyAndArguments(state, cmd, effective, leaf);
+        err = err != null ? err : checkPolicyAndArguments(state, cmd, effective, leaf, cmdWorkdir);
         if (err == null) {
             updateReadOnlyAndTracking(state, cmd.argv(), effective, leaf);
         }
@@ -339,7 +353,7 @@ final class ShellAstPolicyEvaluator {
     }
 
     private static String checkSourceCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd,
-        List<String> effective) {
+        List<String> effective, Path cmdWorkdir) {
         if (state.ctx.tier() != SandboxTier.FULL_SANDBOX || state.ctx.sandboxMode() != SandboxMode.WORKSPACE_WRITE
             || state.readOnlyEnforced) {
             return "仅完整 OS 沙箱工作区可写模式允许 source / . 加载工作区内脚本";
@@ -352,7 +366,7 @@ final class ShellAstPolicyEvaluator {
             return "禁止通过 source / . 加载疑似敏感凭据文件：" + target;
         }
         try {
-            state.ctx.paths().resolve(state.activeWorkdir.resolve(target).toString());
+            state.ctx.paths().resolve(cmdWorkdir.resolve(target).toString());
             return null;
         } catch (RuntimeException e) {
             return "source / . 仅允许加载工作区内的脚本：" + target;
@@ -360,16 +374,16 @@ final class ShellAstPolicyEvaluator {
     }
 
     private static String checkHardRedlines(EvalState state, PilotNativeShell.ExtractedCommand cmd,
-        List<String> effective, String leaf) {
+        List<String> effective, String leaf, Path cmdWorkdir) {
         if (ELEVATION_COMMANDS.contains(leaf)) {
             return "禁止提权，请在工作区内直接运行命令";
         }
         String err = CommandRiskGuard.blockedShellInline(effective, cmd.heredocBody());
         err = err != null ? err : CommandRiskGuard.blockedScriptInline(effective, cmd.heredocBody());
         err = err != null ? err
-            : CommandRiskGuard.blockedDelete(effective, state.activeWorkdir, state.ctx.paths(), state.bindings);
+            : CommandRiskGuard.blockedDelete(effective, cmdWorkdir, state.ctx.paths(), state.bindings);
         err = err != null || cmd.rawArgv().isEmpty() || cmd.rawArgv().equals(effective) ? err
-            : CommandRiskGuard.blockedDelete(cmd.rawArgv(), state.activeWorkdir, state.ctx.paths(), state.bindings);
+            : CommandRiskGuard.blockedDelete(cmd.rawArgv(), cmdWorkdir, state.ctx.paths(), state.bindings);
         err = err != null ? err : SelfProtection.check(effective, cmd.heredocBody());
         return err != null ? err
             : (KILL_COMMANDS.contains(leaf) ? checkDynamicKillGuard(cmd, effective, state.ast) : null);
@@ -409,7 +423,7 @@ final class ShellAstPolicyEvaluator {
     }
 
     private static String checkPolicyAndArguments(EvalState state, PilotNativeShell.ExtractedCommand cmd,
-        List<String> effective, String leaf) {
+        List<String> effective, String leaf, Path cmdWorkdir) {
         if (state.scope != null
             && (!state.scope.allowsCommandArgs(cmd.argv()) || !state.scope.allowsCommandArgs(effective))) {
             return state.scope.commandHint(String.join(" ", cmd.argv()));
@@ -425,14 +439,14 @@ final class ShellAstPolicyEvaluator {
             }
         }
         if ("curl".equals(leaf)) {
-            return checkCurlCommand(state, effective);
+            return checkCurlCommand(state, effective, cmdWorkdir);
         }
-        String err = RunCommandTool.checkPackageDirectory(effective, state.activeWorkdir, state.ctx.paths());
-        err = err != null ? err : checkCommandArguments(state, cmd, effective, leaf);
-        return err != null ? err : checkReadOnlyAndGitRules(state, effective, leaf);
+        String err = RunCommandTool.checkPackageDirectory(effective, cmdWorkdir, state.ctx.paths());
+        err = err != null ? err : checkCommandArguments(state, cmd, effective, leaf, cmdWorkdir);
+        return err != null ? err : checkReadOnlyAndGitRules(state, effective, leaf, cmdWorkdir);
     }
 
-    private static String checkCurlCommand(EvalState state, List<String> effective) {
+    private static String checkCurlCommand(EvalState state, List<String> effective, Path cmdWorkdir) {
         IntPredicate skipData =
             i -> i > 1 && CURL_INLINE_VALUE_FLAGS.contains(effective.get(i - 1)) && !effective.get(i).startsWith("@");
         List<List<String>> variants = expandTokenVariants(effective, skipData, state.bindings, false);
@@ -440,7 +454,7 @@ final class ShellAstPolicyEvaluator {
             return "curl：禁止使用未静态绑定到本机回环地址的动态 URL 或文件路径参数";
         }
         for (List<String> variant : variants) {
-            String err = CommandPolicy.curl(variant, state.activeWorkdir, state.ctx.paths());
+            String err = CommandPolicy.curl(variant, cmdWorkdir, state.ctx.paths());
             if (err != null) {
                 return "curl：" + err;
             }
@@ -449,9 +463,9 @@ final class ShellAstPolicyEvaluator {
     }
 
     private static String checkCommandArguments(EvalState state, PilotNativeShell.ExtractedCommand cmd,
-        List<String> effective, String leaf) {
+        List<String> effective, String leaf, Path cmdWorkdir) {
         if (!CommandPolicy.PATH_CHECKED.contains(leaf)) {
-            return CommandPolicy.arguments(effective, state.activeWorkdir, state.ctx.paths());
+            return CommandPolicy.arguments(effective, cmdWorkdir, state.ctx.paths());
         }
         boolean allowSandboxDot =
             state.ctx.tier() == SandboxTier.FULL_SANDBOX && !CommandPolicy.FILE_MUTATORS.contains(leaf);
@@ -463,7 +477,7 @@ final class ShellAstPolicyEvaluator {
             if (state.confirmReason == null) {
                 state.confirmReason = CommandPolicy.confirmReason(variant, cmd.heredocBody());
             }
-            String err = CommandPolicy.arguments(variant, state.activeWorkdir, state.ctx.paths());
+            String err = CommandPolicy.arguments(variant, cmdWorkdir, state.ctx.paths());
             if (err != null) {
                 return err;
             }
@@ -506,7 +520,8 @@ final class ShellAstPolicyEvaluator {
         return next;
     }
 
-    private static String checkReadOnlyAndGitRules(EvalState state, List<String> effective, String leaf) {
+    private static String checkReadOnlyAndGitRules(EvalState state, List<String> effective, String leaf,
+        Path cmdWorkdir) {
         if ("git".equals(leaf)) {
             int subIdx = CommandRiskGuard.gitSubcommandIndex(effective);
             String sub = subIdx > 0 ? effective.get(subIdx).toLowerCase(Locale.ROOT) : "";
