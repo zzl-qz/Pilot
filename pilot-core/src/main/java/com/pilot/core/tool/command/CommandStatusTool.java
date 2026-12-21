@@ -18,8 +18,9 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 /** 查询当前会话的命令，允许有界等待，不重启命令。 */
-@ToolMeta(name = ToolNames.COMMAND_STATUS, readOnly = true)
-public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusTool.Args> implements ProducesCheck {
+@ToolMeta(name = ToolNames.COMMAND_STATUS, readOnly = true, parallelSafe = true)
+public final class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusTool.Args>
+    implements ProducesCheck {
     public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
         @Param(required = false, min = 0, max = 180,
             desc = "最多等待多少秒再返回，默认 0，最大 180。长测试一次等 60–120 秒，命令提前结束会立刻返回") Integer waitSeconds,

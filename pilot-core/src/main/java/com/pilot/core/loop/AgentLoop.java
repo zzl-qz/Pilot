@@ -66,6 +66,7 @@ import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.permission.PermissionGate;
+import com.pilot.core.permission.PermissionTier;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.AdversarialReasoningReviewer;
@@ -348,6 +349,16 @@ public final class AgentLoop {
     private Path qualityWorkspace;
     private LintGate lintGate = LintGate.enabled();
     private IndependentCodeReviewer independentCodeReviewer;
+
+    private Supplier<AutoCloseable> parallelWorkerScope = () -> () -> {
+    };
+
+    /** 绑定并行工具虚拟线程的运行期上下文（如快照作用域），由接入层按需配置。 */
+    public AgentLoop withParallelWorkerScope(Supplier<AutoCloseable> scope) {
+        this.parallelWorkerScope = scope == null ? () -> () -> {
+        } : scope;
+        return this;
+    }
 
     /** 接入层用本轮写前快照确认已经还原的路径；历史调用记录仍保留。 */
     public AgentLoop withRestoredPaths(Supplier<Set<String>> paths) {
@@ -1151,8 +1162,11 @@ public final class AgentLoop {
                 flushToolImages(context.messages());
                 stopIfObservationWentIdle(outcomes, context);
             }, repeatState::reset, () -> stopForCancellation(context.messages(), context.events()));
-        return new ToolTurn(new ToolTurn.Runtime(toolExecutor, cancellation, pendingInput, executionPolicy,
-            this::parallelSafe, permissionGate.supportsParallelPrecheck(), callbacks), context);
+        ToolTurn.ParallelPolicy parallelPolicy = new ToolTurn.ParallelPolicy(permissionGate.supportsParallelPrecheck(),
+            this::parallelSafe, this::parallelWriteTargets, parallelWorkerScope);
+        return new ToolTurn(
+            new ToolTurn.Runtime(toolExecutor, cancellation, pendingInput, executionPolicy, parallelPolicy, callbacks),
+            context);
     }
 
     private static void checkDynamicPolls(DynamicPollTracker dynamicPolls, String signature, List<ToolCall> calls,
@@ -1849,6 +1863,33 @@ public final class AgentLoop {
     private boolean parallelSafe(ToolCall call) {
         return tools.find(call.name())
             .map(tool -> tool.parallelSafe(call.args()) && permissionGate.check(call, tool).isAllowed()).orElse(false);
+    }
+
+    private Set<String> parallelWriteTargets(ToolCall call) {
+        if (!ToolNames.FILE_EDITS.contains(call.name())) {
+            return Set.of();
+        }
+        return tools.find(call.name()).map(tool -> {
+            if (tool.hardBlocked(call.args()) || tool.confirm(call.args())) {
+                return Set.<String>of();
+            }
+            var permission = permissionGate.check(call, tool);
+            if (!permission.isAllowed() || permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
+                return Set.<String>of();
+            }
+            List<String> targets = tool.writtenPaths(call.args());
+            if (targets == null || targets.isEmpty()) {
+                return Set.<String>of();
+            }
+            Set<String> out = new LinkedHashSet<>();
+            for (String target : targets) {
+                if (target == null || target.isBlank()) {
+                    return Set.<String>of();
+                }
+                out.add(target.strip());
+            }
+            return Set.copyOf(out);
+        }).orElse(Set.of());
     }
 
     /** 工具产出的图片；等本批 tool 结果全部落进历史后再统一作为一条 user 消息发出。 */

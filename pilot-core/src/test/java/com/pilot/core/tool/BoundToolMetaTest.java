@@ -78,6 +78,26 @@ class BoundToolMetaTest {
         assertEquals("string", query.get("type"));
     }
 
+    @ToolMeta(name = "demo_meta_parallel", description = "仅靠注解声明并行安全", parallelSafe = true)
+    private static final class MetaOnlyParallelTool extends BoundTool<BoundTool.EmptyArgs> {
+        MetaOnlyParallelTool() {
+            super(EmptyArgs.class);
+        }
+
+        @Override
+        public String execute(EmptyArgs args) {
+            return "ok";
+        }
+    }
+
+    @Test
+    void boundToolHonorsToolMetaParallelSafe() {
+        MetaOnlyParallelTool parallel = new MetaOnlyParallelTool();
+        assertTrue(parallel.parallelSafe());
+        assertTrue(parallel.readOnly());
+        assertFalse(new DynamicDescriptionTool().parallelSafe());
+    }
+
     @Test
     void failsFastWhenSingleArgConstructorLacksToolMeta() {
         assertThrows(IllegalStateException.class, MissingMetaTool::new);

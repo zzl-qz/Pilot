@@ -28,6 +28,7 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
     private final String name;
     private final String description;
     private final boolean readOnly;
+    private final boolean parallelSafe;
     private final Class<T> argsType;
     private final Map<String, Object> schema;
 
@@ -38,6 +39,7 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
         this.name = meta.name();
         this.description = meta.description();
         this.readOnly = meta.readOnly() || meta.parallelSafe();
+        this.parallelSafe = meta.parallelSafe();
         this.argsType = Objects.requireNonNull(argsType, "argsType must not be null");
         this.schema = SchemaGen.of(argsType);
     }
@@ -92,6 +94,11 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
     @Override
     public boolean readOnly() {
         return readOnly;
+    }
+
+    @Override
+    public boolean parallelSafe() {
+        return parallelSafe;
     }
 
     @Override

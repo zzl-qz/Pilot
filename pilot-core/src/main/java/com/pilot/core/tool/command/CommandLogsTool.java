@@ -8,8 +8,8 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 /** 日志游标由管理器产生，每次只读取有界文本。 */
-@ToolMeta(name = ToolNames.COMMAND_LOGS, readOnly = true)
-public final class CommandLogsTool extends BoundTool.ReadOnly<CommandLogsTool.Args> {
+@ToolMeta(name = ToolNames.COMMAND_LOGS, readOnly = true, parallelSafe = true)
+public final class CommandLogsTool extends BoundTool.ParallelReadOnly<CommandLogsTool.Args> {
     public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
         @Param(required = false, min = 0, desc = "首次传 0，之后原样传上次 nextOffset") Long offset,
         @Param(required = false, min = 1, max = 32000, desc = "最多读取字符数，默认 12000，最大 32000") Integer limit,
