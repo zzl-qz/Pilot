@@ -3,7 +3,6 @@ package com.pilot.core.index;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -11,6 +10,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Set;
 
+import com.pilot.core.tool.file.FastSyntaxDiagnostics;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Copies;
@@ -35,7 +35,7 @@ final class CodeIndexDiskReader {
         if (existing != null && existing.contentSha256().equals(sha256)) {
             return null;
         }
-        String rawText = new String(rawBytes, StandardCharsets.UTF_8);
+        String rawText = FastSyntaxDiagnostics.decodeText(rawBytes);
         String ext = FileNames.extension(realFile);
         LanguageSymbolExtractor effectiveExtractor = extractor;
         if (extractor instanceof TreeSitterSymbolExtractor treeSitter) {

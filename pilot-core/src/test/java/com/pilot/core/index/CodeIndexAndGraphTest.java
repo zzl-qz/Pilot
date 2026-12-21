@@ -7,16 +7,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.code.ImpactRadiusTool;
 import com.pilot.core.tool.code.ReadSymbolTool;
 import com.pilot.core.tool.runtime.ReadGuard.LineRange;
@@ -208,5 +211,80 @@ class CodeIndexAndGraphTest {
         writeFile(".pilotignore", "private/\nsrc/PublicApi.java\n");
         assertEquals(1, index.refreshFile(workspace.resolve("src/PublicApi.java")));
         assertTrue(index.findDefinitions("PublicApi").isEmpty());
+    }
+
+    @Test
+    void supportsInvertedReferenceIndexFileLevelImpactMultiDefBatchReadGb18030AndCommentSafeRefs() throws IOException {
+        writeFile("pom.xml", "<project/>");
+        writeFile("src/main/java/demo/PayEngine.java", """
+            package demo;
+            public class PayEngine {
+              public int settleAmount(int base) { return base; }
+            }
+            """);
+        writeFile("src/main/java/demo/PayCaller.java", """
+            package demo;
+            public class PayCaller {
+              // settleAmount in comment should be ignored
+              String note = "settleAmount in string";
+              int invoke(PayEngine engine) {
+                return engine.settleAmount(10);
+              }
+            }
+            """);
+        writeFile("src/test/java/demo/PayCallerTest.java", """
+            package demo;
+            class PayCallerTest {
+              void checks() { new PayCaller(); }
+            }
+            """);
+        // 同名多定义 + GB18030 文件解码
+        writeFile("src/main/java/demo/AlphaService.java",
+            "package demo;\npublic class AlphaService {\n  void handle() {}\n}\n");
+        writeFile("src/main/java/demo/BetaService.java",
+            "package demo;\npublic class BetaService {\n  void handle() {}\n}\n");
+        Path gbFile = workspace.resolve("src/main/java/demo/GbService.java");
+        Files.createDirectories(gbFile.getParent());
+        Files.write(gbFile,
+            "package demo;\n// 中文 GB18030 注释\npublic class GbService {\n  int greetGb() { return 1; }\n}\n"
+                .getBytes(Charset.forName("GB18030")));
+
+        PathValidator validator = new PathValidator(workspace);
+        CodeIndex index = new CodeIndex(validator.root());
+        index.refreshWorkspace();
+
+        // 1. O(1) 倒排索引 + 文件修改/删除同步清理
+        assertTrue(index.findFilesReferencing("settleAmount").contains("src/main/java/demo/PayCaller.java"));
+        assertEquals(1, index.findDefinitions("greetGb").size(), "GB18030 源文件应被 CodeIndexDiskReader 无错索引");
+
+        // 2. impact_radius 支持 path（文件级影响半径）+ 行号调用点 + 推荐增量测试命令
+        ImpactRadiusTool impactTool = new ImpactRadiusTool(validator, index);
+        String fileImpact = impactTool.execute(new ImpactRadiusTool.Args(null, "src/main/java/demo/PayEngine.java"));
+        assertTrue(fileImpact.contains("PayCaller.java (L5, L6)"), "应包含跳过注释/字符串的真实调用行 L5/L6：\n" + fileImpact);
+        assertFalse(fileImpact.contains("L3") || fileImpact.contains("L4"), "注释和字符串里的标识符不得计入调用点：\n" + fileImpact);
+        assertTrue(fileImpact.contains("PayCallerTest.java"), fileImpact);
+        assertTrue(fileImpact.contains("Recommended test commands") && fileImpact.contains("-Dtest=PayCallerTest"),
+            fileImpact);
+
+        // 3. read_symbol 同名多定义返回候选列表 + 批量 symbols + GB18030 解码
+        ReadSymbolTool readTool = new ReadSymbolTool(validator, index, new ReadTracker());
+        String multiDef = readTool.execute(new ReadSymbolTool.Args("handle", null, 0, null));
+        assertTrue(multiDef.contains("Other definitions (1):"), multiDef);
+        assertTrue(multiDef.contains("BetaService.java"), multiDef);
+
+        String batch = readTool.execute(new ReadSymbolTool.Args(null, null, 0, List.of("settleAmount", "greetGb")));
+        assertTrue(batch.contains("settleAmount") && batch.contains("greetGb") && batch.contains("---"), batch);
+
+        // 4. code_symbol mode=references 跳过注释与字符串
+        CodeSymbolTool symbolTool = new CodeSymbolTool(validator);
+        String refs = symbolTool.execute(Map.of("mode", "references", "query", "settleAmount"));
+        assertTrue(refs.contains("PayCaller.java:6:"), refs);
+        assertFalse(refs.contains("PayCaller.java:3:") || refs.contains("PayCaller.java:4:"),
+            "code_symbol references 不得把注释/字符串当引用：\n" + refs);
+
+        // 删除引用文件后倒排索引同步清空
+        Files.delete(workspace.resolve("src/main/java/demo/PayCaller.java"));
+        index.refreshFile(workspace.resolve("src/main/java/demo/PayCaller.java"));
+        assertFalse(index.findFilesReferencing("settleAmount").contains("src/main/java/demo/PayCaller.java"));
     }
 }

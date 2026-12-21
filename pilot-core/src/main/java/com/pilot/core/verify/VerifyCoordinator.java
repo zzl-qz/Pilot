@@ -216,27 +216,49 @@ public final class VerifyCoordinator implements AutoCloseable {
             return List.of();
         }
         Path root = workspace.toAbsolutePath().normalize();
-        Set<String> commands = new LinkedHashSet<>();
-        Set<Path> nodeProjects = new LinkedHashSet<>();
-        for (String raw : changedFiles) {
-            Path project = ProjectTestDetector.projectForFile(root, raw);
-            if (project != null && Files.isRegularFile(project.resolve("package.json"))) {
-                nodeProjects.add(project);
-            }
+        List<String> relatedTests = suggestIncrementalTests(root, changedFiles, DEFAULT_MAX_SUGGESTED_TESTS);
+        return recommendCommandsForTests(root, changedFiles, relatedTests, windows);
+    }
+
+    /** 已知受影响测试文件清单时直接翻译为跨生态可执行定向命令，避免重复构造工作区代码索引。 */
+    public static List<String> recommendCommandsForTests(Path workspace, Collection<String> changedFiles,
+        Collection<String> relatedTests) {
+        return recommendCommandsForTests(workspace, changedFiles, relatedTests, HostOs.isWindows());
+    }
+
+    public static List<String> recommendCommandsForTests(Path workspace, Collection<String> changedFiles,
+        Collection<String> relatedTests, boolean windows) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            return List.of();
         }
-        for (Path project : nodeProjects) {
-            for (String cmd : ProjectTestDetector.findTargetedNodeScripts(project, changedFiles, windows)) {
-                commands.add(VerificationCheck.scopedCommand(root, project, cmd));
-                if (commands.size() >= DEFAULT_MAX_SUGGESTED_TESTS) {
-                    return List.copyOf(commands);
+        Path root = workspace.toAbsolutePath().normalize();
+        Set<String> commands = new LinkedHashSet<>();
+        if (changedFiles != null && !changedFiles.isEmpty()) {
+            Set<Path> nodeProjects = new LinkedHashSet<>();
+            for (String raw : changedFiles) {
+                Path project = ProjectTestDetector.projectForFile(root, raw);
+                if (project != null && Files.isRegularFile(project.resolve("package.json"))) {
+                    nodeProjects.add(project);
+                }
+            }
+            for (Path project : nodeProjects) {
+                for (String cmd : ProjectTestDetector.findTargetedNodeScripts(project, changedFiles, windows)) {
+                    commands.add(VerificationCheck.scopedCommand(root, project, cmd));
+                    if (commands.size() >= DEFAULT_MAX_SUGGESTED_TESTS) {
+                        return List.copyOf(commands);
+                    }
                 }
             }
         }
-        List<String> relatedTests = suggestIncrementalTests(root, changedFiles, DEFAULT_MAX_SUGGESTED_TESTS);
-        Set<String> candidateTests = new LinkedHashSet<>(relatedTests);
-        for (String raw : changedFiles) {
-            if (!Texts.isBlank(raw) && CodeGraph.isTestPath(raw)) {
-                candidateTests.add(raw.strip().replace('\\', '/'));
+        Set<String> candidateTests = new LinkedHashSet<>();
+        if (relatedTests != null) {
+            candidateTests.addAll(relatedTests);
+        }
+        if (changedFiles != null) {
+            for (String raw : changedFiles) {
+                if (!Texts.isBlank(raw) && CodeGraph.isTestPath(raw)) {
+                    candidateTests.add(raw.strip().replace('\\', '/'));
+                }
             }
         }
         for (String testRel : candidateTests) {

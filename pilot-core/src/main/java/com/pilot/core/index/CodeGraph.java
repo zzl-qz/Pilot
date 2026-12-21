@@ -61,6 +61,13 @@ public final class CodeGraph {
      */
     public Optional<SymbolEntry> locateDefinition(String symbolName, String preferredPath,
         Predicate<String> isPathVisible) {
+        List<SymbolEntry> definitions = locateDefinitions(symbolName, preferredPath, isPathVisible);
+        return definitions.isEmpty() ? Optional.empty() : Optional.of(definitions.getFirst());
+    }
+
+    /** 按优先级返回全部可见同名定义列表（便于同名多定义时展示候选清单）。 */
+    public List<SymbolEntry> locateDefinitions(String symbolName, String preferredPath,
+        Predicate<String> isPathVisible) {
         Predicate<String> visibility = isPathVisible == null ? ALLOW_ALL_PATHS : isPathVisible;
         List<SymbolEntry> definitions = new ArrayList<>();
         for (SymbolEntry entry : codeIndex.findDefinitions(symbolName)) {
@@ -69,11 +76,10 @@ public final class CodeGraph {
             }
         }
         if (definitions.isEmpty()) {
-            return Optional.empty();
+            return List.of();
         }
-        String normalizedHint = normalizeHintPath(preferredPath);
-        definitions.sort(buildDefinitionComparator(normalizedHint));
-        return Optional.of(definitions.getFirst());
+        definitions.sort(buildDefinitionComparator(normalizeHintPath(preferredPath)));
+        return List.copyOf(definitions);
     }
 
     private static String normalizeHintPath(String preferredPath) {
@@ -109,6 +115,31 @@ public final class CodeGraph {
         collectTransitiveTests(definitionFiles, visibility, collector.affectedTests);
         collectTransitiveTests(collector.productionCallers, visibility, collector.affectedTests);
         return new ImpactReport(target, definitions, sortPaths(collector.productionCallers),
+            sortPaths(collector.affectedTests));
+    }
+
+    /** 按文件相对路径聚合文件内所有符号的影响半径（定义、生产调用方与关联测试文件）。 */
+    public ImpactReport analyzeFileImpactRadius(String relativePath, Predicate<String> isPathVisible) {
+        String normalized = Checks
+            .isNotBlank(relativePath,
+                () -> new IllegalArgumentException(
+                    "File path \"" + relativePath + "\" is invalid: expected non-blank relative path"))
+            .replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        Predicate<String> visibility = isPathVisible == null ? ALLOW_ALL_PATHS : isPathVisible;
+        List<SymbolEntry> definitions =
+            visibility.test(normalized) ? codeIndex.findSymbolsInFile(normalized) : List.of();
+        ImpactCollector collector = new ImpactCollector();
+        for (SymbolEntry symbol : definitions) {
+            classifyVisibleReferences(symbol.name(), List.of(symbol), visibility, collector);
+        }
+        collector.productionCallers.remove(normalized);
+        addConventionMatchedTests(normalized, collector.affectedTests);
+        collector.affectedTests.removeIf(path -> !visibility.test(path));
+        collectTransitiveTests(collector.productionCallers, visibility, collector.affectedTests);
+        return new ImpactReport(normalized, definitions, sortPaths(collector.productionCallers),
             sortPaths(collector.affectedTests));
     }
 

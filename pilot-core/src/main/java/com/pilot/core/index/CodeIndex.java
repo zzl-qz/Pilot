@@ -36,6 +36,7 @@ public final class CodeIndex implements AutoCloseable {
     private final List<LanguageSymbolExtractor> extractors;
     private final Map<String, FileIndexSnapshot> snapshots = new ConcurrentHashMap<>();
     private final Map<String, List<SymbolEntry>> symbolsByName = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> filesByIdentifier = new ConcurrentHashMap<>();
     private final Object refreshLock = new Object();
     private volatile long lastRefreshNanos;
     private PilotNativeWatcher nativeWatcher;
@@ -247,7 +248,7 @@ public final class CodeIndex implements AutoCloseable {
     }
 
     /**
-     * 反查引用了目标标识符的全部文件相对路径（按字典序稳定返回）。
+     * 反查引用了目标标识符的全部文件相对路径（基于倒排索引 O(1) 查找并按字典序稳定返回）。
      *
      * <p>示例：{@code List<String> callers = index.findFilesReferencing("calculateTotal");}
      */
@@ -255,15 +256,18 @@ public final class CodeIndex implements AutoCloseable {
         if (Texts.isBlank(identifier)) {
             return List.of();
         }
-        String target = identifier.strip();
-        List<String> files = new ArrayList<>();
-        for (FileIndexSnapshot snapshot : snapshots.values()) {
-            if (snapshot.referencedIdentifiers().contains(target)) {
-                files.add(snapshot.relativePath());
-            }
+        Set<String> indexed = filesByIdentifier.get(identifier.strip());
+        if (indexed == null || indexed.isEmpty()) {
+            return List.of();
         }
+        List<String> files = new ArrayList<>(indexed);
         files.sort(Comparator.naturalOrder());
         return List.copyOf(files);
+    }
+
+    /** 供同仓代码导航工具复用词法剥离能力，跳过注释与字符串字面量误报。 */
+    public static List<String> stripCommentsAndStrings(List<String> lines, String extension) {
+        return BraceBlockSupport.stripCommentsAndStrings(lines, extension);
     }
 
     /**
@@ -386,6 +390,9 @@ public final class CodeIndex implements AutoCloseable {
                 return List.copyOf(next);
             });
         }
+        for (String identifier : updated.referencedIdentifiers()) {
+            filesByIdentifier.computeIfAbsent(identifier, ignored -> ConcurrentHashMap.newKeySet()).add(relativePath);
+        }
     }
 
     private boolean removeSnapshotLocked(String relativePath) {
@@ -407,6 +414,12 @@ public final class CodeIndex implements AutoCloseable {
                 List<SymbolEntry> kept =
                     current.stream().filter(item -> !targetPath.equals(item.relativePath())).toList();
                 return kept.isEmpty() ? null : kept;
+            });
+        }
+        for (String identifier : previous.referencedIdentifiers()) {
+            filesByIdentifier.computeIfPresent(identifier, (ignored, files) -> {
+                files.remove(targetPath);
+                return files.isEmpty() ? null : files;
             });
         }
     }
