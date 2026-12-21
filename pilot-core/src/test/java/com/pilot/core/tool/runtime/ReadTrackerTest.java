@@ -200,4 +200,41 @@ class ReadTrackerTest {
         assertTrue(tracker.isObserved(target));
         assertTrue(tracker.isFresh(target));
     }
+
+    @Test
+    void softensAdjacentThreeLineBoundaryWhileBlockingUnreadFilesFarEditsInteriorGapsAndDriftedHashes()
+        throws Exception {
+        Path file = directory.resolve("Controller.java");
+        Files.writeString(file, "line\n".repeat(120));
+        ReadTracker tracker = new ReadTracker();
+
+        // 1. 完全未读文件必须继续硬拦截
+        String completelyUnread = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(1, 3, 0)));
+        assertTrue(completelyUnread.contains("尚未读取"), completelyUnread);
+
+        // 2. 读取 [20, 40]：紧邻后边界 +1..+3 行（41..43）与前边界 -1..-3 行（17..19）均直接放行
+        String stamp = tracker.observationStamp(file);
+        assertTrue(tracker.observedRead(file, stamp, 20, 40, 120));
+        assertEquals("", tracker.checkEdit(file, List.of(new ReadGuard.LineChange(41, 41, 0))));
+        assertEquals("", tracker.checkEdit(file, List.of(new ReadGuard.LineChange(38, 43, 1))));
+        assertEquals("", tracker.checkEdit(file, List.of(new ReadGuard.LineChange(17, 22, 0))));
+
+        // 3. 超出 ±3 行边界（44 或 16）以及远距离跨大段盲改（90..95）必须继续拦截
+        String beyondTrailing = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(39, 44, 0)));
+        assertTrue(beyondTrailing.contains("尚未读取"), beyondTrailing);
+        String beyondLeading = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(16, 21, 0)));
+        assertTrue(beyondLeading.contains("尚未读取"), beyondLeading);
+        String farBlind = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(90, 95, 0)));
+        assertTrue(farBlind.contains("start_line=90"), farBlind);
+
+        // 4. 跨越两段已读区间之间的未读中段（例如读了 20..40 与 42..60，却试图整体替换 40..42 覆盖未读第 41 行）仍严格拦截
+        assertTrue(tracker.observedRead(file, stamp, 42, 60, 120));
+        String interiorGap = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(40, 42, 0)));
+        assertTrue(interiorGap.contains("start_line=41"), interiorGap);
+
+        // 5. 文件在磁盘上被外部改写（哈希漂移）后，边界柔化失效，即使仅差 1 行也不再放行
+        Files.writeString(file, "modified\n".repeat(120));
+        String afterExternalDrift = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(61, 61, 0)));
+        assertTrue(afterExternalDrift.contains("尚未读取"), afterExternalDrift);
+    }
 }

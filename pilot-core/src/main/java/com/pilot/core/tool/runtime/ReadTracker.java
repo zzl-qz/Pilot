@@ -44,6 +44,8 @@ public final class ReadTracker implements ReadGuard {
     public static final int TINY_READ_LINES = 100;
     /** 同一未变文件非重叠小窗微读累计达到该次数时附带软提示。 */
     public static final int TINY_READ_HINT_AT = 2;
+    /** 已读区间紧邻边缘的柔化容差行数：文件哈希未漂移且未跨越中间未读空洞时，边缘 ±3 行内免强迫补读 1 行。 */
+    public static final int BOUNDARY_TOLERANCE_LINES = 3;
     /** 未读拦截合并相近缺失区间的最大行距，避免多 hunk 补丁逐个报错。 */
     private static final int MISSING_MERGE_GAP_LINES = 150;
     /** 未读拦截建议单次补读的最小行数与前后上下文余量，避免反向诱导 line_count=1 微读。 */
@@ -96,11 +98,20 @@ public final class ReadTracker implements ReadGuard {
 
     @Override
     public String checkEdit(Path file, List<LineChange> changes) {
-        List<LineRange> ranges = observedLines.get(normalize(file));
-        if (ranges == null || changes == null || changes.isEmpty()) {
+        if (file == null || changes == null || changes.isEmpty()) {
             return "";
         }
-        List<LineRange> missingSpans = collectMissingSpans(ranges, changes);
+        Path key = normalize(file);
+        List<LineRange> ranges = observedLines.get(key);
+        if (ranges == null) {
+            if (!observed.containsKey(key) && !snippetObserved.containsKey(key)) {
+                return file.getFileName() + " 尚未读取，请先 read_file(start_line=1, line_count=" + MIN_SUGGESTED_READ_LINES
+                    + ") 核对，再提交修改。";
+            }
+            return "";
+        }
+        boolean allowBoundaryGrace = isUnmodifiedOnDisk(key);
+        List<LineRange> missingSpans = collectMissingSpans(ranges, changes, allowBoundaryGrace);
         if (missingSpans.isEmpty()) {
             return "";
         }
@@ -116,24 +127,71 @@ public final class ReadTracker implements ReadGuard {
         return file.getFileName() + " 的替换涉及尚未读取的原文，" + hint;
     }
 
-    private static List<LineRange> collectMissingSpans(List<LineRange> observed, List<LineChange> changes) {
+    private boolean isUnmodifiedOnDisk(Path key) {
+        FileStamp seen = observed.get(key);
+        if (seen != null) {
+            return seen.equals(stamp(key));
+        }
+        DeliveredState delivered = deliveredViews.get(key);
+        if (delivered != null) {
+            return delivered.stamp().equals(stamp(key).token());
+        }
+        FileStamp snippet = snippetObserved.get(key);
+        return snippet == null || snippet.equals(stamp(key));
+    }
+
+    private static List<LineRange> collectMissingSpans(List<LineRange> observed, List<LineChange> changes,
+        boolean allowBoundaryGrace) {
         List<LineRange> missing = new ArrayList<>();
         for (LineChange change : changes) {
-            int cursor = change.start();
-            for (LineRange range : observed) {
-                if (range.start() > cursor || cursor > change.end()) {
-                    break;
+            for (LineRange uncovered : collectUncoveredSubSpans(observed, change)) {
+                if (!allowBoundaryGrace || !isWithinAdjacentBoundary(observed, change, uncovered)) {
+                    missing.add(uncovered);
                 }
-                if (range.end() >= cursor) {
-                    cursor = range.end() + 1;
-                }
-            }
-            if (cursor <= change.end()) {
-                missing.add(new LineRange(cursor, change.end()));
             }
         }
         missing.sort((a, b) -> Integer.compare(a.start(), b.start()));
         return missing;
+    }
+
+    private static List<LineRange> collectUncoveredSubSpans(List<LineRange> observed, LineChange change) {
+        List<LineRange> uncovered = new ArrayList<>();
+        int cursor = change.start();
+        for (LineRange range : observed) {
+            if (range.end() < cursor) {
+                continue;
+            }
+            if (range.start() > change.end()) {
+                break;
+            }
+            if (range.start() > cursor) {
+                uncovered.add(new LineRange(cursor, range.start() - 1));
+            }
+            cursor = Math.max(cursor, range.end() + 1);
+            if (cursor > change.end()) {
+                break;
+            }
+        }
+        if (cursor <= change.end()) {
+            uncovered.add(new LineRange(cursor, change.end()));
+        }
+        return uncovered;
+    }
+
+    private static boolean isWithinAdjacentBoundary(List<LineRange> observed, LineChange change, LineRange uncovered) {
+        // 严禁跨过两段已读区间之间的未读中段（例如只读 L1 与 L3 却替换 L1..L3）
+        if (uncovered.start() > change.start() && uncovered.end() < change.end()) {
+            return false;
+        }
+        for (LineRange range : observed) {
+            if (uncovered.start() > range.end() && uncovered.end() <= range.end() + BOUNDARY_TOLERANCE_LINES) {
+                return true;
+            }
+            if (uncovered.end() < range.start() && uncovered.start() >= range.start() - BOUNDARY_TOLERANCE_LINES) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static List<LineRange> mergeNearbySpans(List<LineRange> spans) {
