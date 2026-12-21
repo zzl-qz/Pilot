@@ -79,6 +79,7 @@ final class CommandChain {
     private static Parsed parseInternal(String raw, PilotNativeShell.ShellAstAnalysis precomputedAst) {
         String effective = raw;
         String heredocBody = null;
+        int heredocSegmentIndex = 0;
         if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
             CommandHeredoc.Split split = CommandHeredoc.tryExtract(raw);
             if (split == null) {
@@ -89,12 +90,13 @@ final class CommandChain {
             }
             effective = split.header();
             heredocBody = split.body();
+            heredocSegmentIndex = split.segmentIndex();
         }
         String astReject = checkNativeShellAst(effective, precomputedAst);
         if (astReject != null) {
             return Parsed.error(astReject);
         }
-        return parseSingleLine(effective, heredocBody);
+        return parseSingleLine(effective, heredocBody, heredocSegmentIndex);
     }
 
     private static String defaultShellDialect() {
@@ -123,7 +125,7 @@ final class CommandChain {
         String collapsed = collapseLineContinuations(normalized);
         if (collapsed.indexOf('\n') < 0 && precomputedAst == null) {
             String astReject = checkNativeShellAst(collapsed, null);
-            return astReject != null ? Parsed.error(astReject) : parseSingleLine(collapsed, null);
+            return astReject != null ? Parsed.error(astReject) : parseSingleLine(collapsed, null, 0);
         }
         PilotNativeShell.ShellAstAnalysis ast = resolveAst(raw, precomputedAst);
         boolean astVerified = isSafeMultilineAst(ast);
@@ -137,7 +139,7 @@ final class CommandChain {
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 continue;
             }
-            Parsed single = parseSingleLine(trimmed, null);
+            Parsed single = parseSingleLine(trimmed, null, 0);
             if (single.error() != null) {
                 return Parsed.error(rejectMsg);
             }
@@ -242,7 +244,7 @@ final class CommandChain {
         return null;
     }
 
-    private static Parsed parseSingleLine(String raw, String heredocBody) {
+    private static Parsed parseSingleLine(String raw, String heredocBody, int heredocSegmentIndex) {
         List<Segment> segments = new ArrayList<>();
         List<String> operators = new ArrayList<>();
         List<String> tokens = new ArrayList<>();
@@ -435,15 +437,16 @@ final class CommandChain {
             return Parsed.error("单次最多 " + MAX_SEGMENTS + " 条命令串联，请拆开执行");
         }
         if (heredocBody != null) {
-            if (segments.size() != 1) {
-                return Parsed.error("heredoc 只支持单条命令，不能与管道或串联符混用");
+            if (heredocSegmentIndex < 0 || heredocSegmentIndex >= segments.size()) {
+                return Parsed.error("heredoc 无法定位所属命令段");
             }
-            Segment only = segments.getFirst();
-            if (only.redirectFrom() != null) {
+            Segment target = segments.get(heredocSegmentIndex);
+            if (target.redirectFrom() != null) {
                 return Parsed.error("heredoc 与输入重定向 < 不能混用");
             }
-            segments.set(0, new Segment(only.tokens(), only.mergeStderr(), only.discardStderr(), only.redirectTo(),
-                only.append(), null, only.stderrRedirectTo(), only.stderrAppend(), heredocBody));
+            segments.set(heredocSegmentIndex,
+                new Segment(target.tokens(), target.mergeStderr(), target.discardStderr(), target.redirectTo(),
+                    target.append(), null, target.stderrRedirectTo(), target.stderrAppend(), heredocBody));
         }
         return new Parsed(List.copyOf(segments), List.copyOf(operators), null);
     }

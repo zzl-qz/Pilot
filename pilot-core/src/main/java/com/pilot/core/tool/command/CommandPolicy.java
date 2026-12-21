@@ -790,6 +790,24 @@ final class CommandPolicy {
         }
     }
 
+    private static final Set<String> SAFE_GIT_READONLY_CONFIG_KEYS = Set.of("core.quotepath", "core.abbrev",
+        "color.ui", "color.diff", "color.status", "color.branch", "color.log", "color.grep", "i18n.logoutputencoding",
+        "i18n.commitencoding", "advice.detachedhead", "status.showuntrackedfiles", "status.short", "status.branch",
+        "log.date", "log.decorate", "log.abbrevcommit", "diff.algorithm", "diff.noprefix", "diff.renames",
+        "diff.mnemonicprefix", "diff.colormoved", "diff.statgraphwidth", "grep.linenumber", "grep.patterntype");
+
+    static boolean isSafeReadOnlyGitConfig(String entry) {
+        if (entry == null) {
+            return false;
+        }
+        int eq = entry.indexOf('=');
+        if (eq <= 0) {
+            return false;
+        }
+        String key = entry.substring(0, eq).strip().toLowerCase(Locale.ROOT);
+        return SAFE_GIT_READONLY_CONFIG_KEYS.contains(key);
+    }
+
     /** 命令段是否只读：不改文件、不改仓库状态、不触发网络写入或高危外发。 */
     static boolean readOnly(List<String> tokens) {
         if (confirms(tokens)) {
@@ -822,10 +840,22 @@ final class CommandPolicy {
             }
             for (int i = 1; i < subIndex; i++) {
                 String globalFlag = tokens.get(i);
-                if (globalFlag.equals("-c") || globalFlag.equals("--config-env")
-                    || globalFlag.startsWith("--config-env=") || globalFlag.equals("--exec-path")
-                    || globalFlag.startsWith("--exec-path=") || globalFlag.equals("-p")
-                    || globalFlag.equals("--paginate")) {
+                if (globalFlag.equals("-c")) {
+                    if (i + 1 >= subIndex || !isSafeReadOnlyGitConfig(tokens.get(i + 1))) {
+                        return false;
+                    }
+                    i++;
+                    continue;
+                }
+                if (globalFlag.startsWith("-c") && globalFlag.length() > 2) {
+                    if (!isSafeReadOnlyGitConfig(globalFlag.substring(2))) {
+                        return false;
+                    }
+                    continue;
+                }
+                if (globalFlag.equals("--config-env") || globalFlag.startsWith("--config-env=")
+                    || globalFlag.equals("--exec-path") || globalFlag.startsWith("--exec-path=")
+                    || globalFlag.equals("-p") || globalFlag.equals("--paginate")) {
                     return false;
                 }
             }

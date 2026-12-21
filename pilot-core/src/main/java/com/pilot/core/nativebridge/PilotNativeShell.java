@@ -27,8 +27,8 @@ public final class PilotNativeShell {
     }
 
     public record ExtractedCommand(String name, boolean dynamicName, List<String> argv, List<String> rawArgv,
-        boolean hasExpansion, String evalKind, List<EnvAssignment> envAssignments, String heredocBody,
-        boolean heredocQuoted, boolean inSubstitution) {
+        List<Boolean> argHasExpansion, boolean hasExpansion, String evalKind, List<Integer> subshellScope,
+        List<EnvAssignment> envAssignments, String heredocBody, boolean heredocQuoted, boolean inSubstitution) {
     }
 
     public record ExtractedRedirect(String operator, String target, boolean dynamicTarget, String kind,
@@ -139,7 +139,8 @@ public final class PilotNativeShell {
             String hdBody = hdNode == null || hdNode.isNull() ? null : hdNode.asString(null);
             out.add(new ExtractedCommand(n.path("name").asString(""), n.path("dynamic_name").asBoolean(false),
                 readStringList(n.path("argv")), readStringList(n.path("raw_argv")),
-                n.path("has_expansion").asBoolean(false), n.path("eval_kind").asString(""),
+                readBooleanList(n.path("arg_has_expansion")), n.path("has_expansion").asBoolean(false),
+                n.path("eval_kind").asString(""), readIntList(n.path("subshell_scope")),
                 parseAssignments(n.path("env_assignments")), hdBody, n.path("heredoc_quoted").asBoolean(false),
                 n.path("in_substitution").asBoolean(false)));
         }
@@ -190,6 +191,28 @@ public final class PilotNativeShell {
         List<String> out = new ArrayList<>();
         for (JsonNode n : arr) {
             out.add(n.asString(""));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<Boolean> readBooleanList(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<Boolean> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            out.add(n.asBoolean(false));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<Integer> readIntList(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<Integer> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            out.add(n.asInt(0));
         }
         return List.copyOf(out);
     }

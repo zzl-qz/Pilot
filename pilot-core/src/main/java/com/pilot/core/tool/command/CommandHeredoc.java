@@ -7,7 +7,7 @@ package com.pilot.core.tool.command;
 final class CommandHeredoc {
     private static final int MAX_HEREDOC_CHARS = 256 * 1024;
 
-    record Split(String header, String body, String error) {
+    record Split(String header, String body, int segmentIndex, String error) {
     }
 
     private record DelimiterParse(String delimiter, int nextCursor, String error) {
@@ -29,13 +29,41 @@ final class CommandHeredoc {
         }
         DelimiterParse parsed = parseDelimiter(firstLine, markerPos);
         if (parsed.error() != null) {
-            return new Split(null, null, parsed.error());
+            return new Split(null, null, 0, parsed.error());
         }
         String header = (firstLine.substring(0, markerPos) + firstLine.substring(parsed.nextCursor())).strip();
         if (header.isEmpty()) {
-            return new Split(null, null, "heredoc 缺少主命令");
+            return new Split(null, null, 0, "heredoc 缺少主命令");
         }
-        return extractBody(normalized.substring(firstNewline + 1), header, parsed.delimiter());
+        int segmentIndex = countOperatorsBefore(firstLine, markerPos);
+        return extractBody(normalized.substring(firstNewline + 1), header, parsed.delimiter(), segmentIndex);
+    }
+
+    private static int countOperatorsBefore(String line, int limit) {
+        int count = 0;
+        char quote = 0;
+        for (int i = 0; i < limit; i++) {
+            char ch = line.charAt(i);
+            if (quote != 0) {
+                if (CommandChain.isDoubleQuoteEscape(quote, line, i)) {
+                    i++;
+                } else if (ch == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+            } else if (ch == ';') {
+                count++;
+            } else if (ch == '&' || ch == '|') {
+                if (i + 1 < limit && line.charAt(i + 1) == ch) {
+                    i++;
+                }
+                count++;
+            }
+        }
+        return count;
     }
 
     private static DelimiterParse parseDelimiter(String firstLine, int markerPos) {
@@ -78,7 +106,7 @@ final class CommandHeredoc {
         return new DelimiterParse(delimiter, cursor, null);
     }
 
-    private static Split extractBody(String rest, String header, String delimiter) {
+    private static Split extractBody(String rest, String header, String delimiter, int segmentIndex) {
         String[] bodyLines = rest.split("\n", -1);
         int closing = -1;
         for (int idx = 0; idx < bodyLines.length; idx++) {
@@ -88,11 +116,11 @@ final class CommandHeredoc {
             }
         }
         if (closing < 0) {
-            return new Split(null, null, "heredoc 缺少结束行：" + delimiter);
+            return new Split(null, null, 0, "heredoc 缺少结束行：" + delimiter);
         }
         for (int after = closing + 1; after < bodyLines.length; after++) {
             if (!bodyLines[after].isBlank()) {
-                return new Split(null, null, "heredoc 结束标记后不能再跟其他命令，请分次调用");
+                return new Split(null, null, 0, "heredoc 结束标记后不能再跟其他命令，请分次调用");
             }
         }
         StringBuilder body = new StringBuilder();
@@ -106,9 +134,9 @@ final class CommandHeredoc {
             body.append('\n');
         }
         if (body.length() > MAX_HEREDOC_CHARS) {
-            return new Split(null, null, "heredoc 内容超过上限（256 KiB）");
+            return new Split(null, null, 0, "heredoc 内容超过上限（256 KiB）");
         }
-        return new Split(header, body.toString(), null);
+        return new Split(header, body.toString(), segmentIndex, null);
     }
 
     private static int findUnquotedHeredoc(String line) {

@@ -200,6 +200,14 @@ class CommandChainTest {
             assertNotNull(CommandChain.parse("git status\nrm -rf target").error());
             assertNotNull(CommandChain.parse("ls\necho $(whoami)").error());
             assertNotNull(CommandChain.parse("git status > out.txt\nls").error());
+
+            // 回退链支持 heredoc 管线（如 cat <<'EOF' | jq .）
+            CommandChain.Parsed pipedHeredoc = CommandChain.parse("cat <<'EOF' | jq .\n{\"a\":1}\nEOF");
+            assertNull(pipedHeredoc.error(), String.valueOf(pipedHeredoc.error()));
+            assertEquals(2, pipedHeredoc.segments().size());
+            assertEquals(List.of("|"), pipedHeredoc.operators());
+            assertEquals("{\"a\":1}\n", pipedHeredoc.segments().get(0).stdinText());
+            assertNull(pipedHeredoc.segments().get(1).stdinText());
         } finally {
             if (previous == null) {
                 System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);

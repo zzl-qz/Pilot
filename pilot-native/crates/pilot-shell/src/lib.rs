@@ -39,8 +39,10 @@ pub struct ExtractedCommand {
     pub dynamic_name: bool,
     pub argv: Vec<String>,
     pub raw_argv: Vec<String>,
+    pub arg_has_expansion: Vec<bool>,
     pub has_expansion: bool,
     pub eval_kind: String,
+    pub subshell_scope: Vec<u32>,
     pub env_assignments: Vec<EnvAssignment>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heredoc_body: Option<String>,
@@ -299,6 +301,40 @@ fn is_bash_write_or_elevation(leaf: &str, args: &[String]) -> bool {
     false
 }
 
+fn is_safe_readonly_git_config_entry(entry: &str) -> bool {
+    let Some((key, _)) = entry.split_once('=') else {
+        return false;
+    };
+    matches!(
+        key.trim().to_ascii_lowercase().as_str(),
+        "core.quotepath"
+            | "core.abbrev"
+            | "color.ui"
+            | "color.diff"
+            | "color.status"
+            | "color.branch"
+            | "color.log"
+            | "color.grep"
+            | "i18n.logoutputencoding"
+            | "i18n.commitencoding"
+            | "advice.detachedhead"
+            | "status.showuntrackedfiles"
+            | "status.short"
+            | "status.branch"
+            | "log.date"
+            | "log.decorate"
+            | "log.abbrevcommit"
+            | "diff.algorithm"
+            | "diff.noprefix"
+            | "diff.renames"
+            | "diff.mnemonicprefix"
+            | "diff.colormoved"
+            | "diff.statgraphwidth"
+            | "grep.linenumber"
+            | "grep.patterntype"
+    )
+}
+
 pub(crate) fn is_readonly_git_args(args: &[String]) -> bool {
     let mut i = 0usize;
     while i < args.len() {
@@ -311,12 +347,26 @@ pub(crate) fn is_readonly_git_args(args: &[String]) -> bool {
             i += 2;
             continue;
         }
+        if a == "-c" {
+            if i + 1 >= args.len() || !is_safe_readonly_git_config_entry(&args[i + 1]) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(attached) = a.strip_prefix("-c") {
+            if !attached.is_empty() && is_safe_readonly_git_config_entry(attached) {
+                i += 1;
+                continue;
+            }
+            return false;
+        }
         if a == "--no-pager" {
             i += 1;
             continue;
         }
         if a.starts_with('-') {
-            // Reject `-c`, `-c<k>=<v>`, `--paginate`, `--exec-path`, `--git-dir`, `--work-tree`, etc.
+            // Reject unsafe `-c`, `--paginate`, `--exec-path`, `--git-dir`, `--work-tree`, etc.
             return false;
         }
         let sub = a;
@@ -1364,6 +1414,8 @@ fn walk_bash_inspect(
     depth: usize,
     recursion_depth: usize,
     in_substitution: bool,
+    scope_stack: &mut Vec<u32>,
+    next_scope_id: &mut u32,
     pending_heredoc: Option<PendingHeredoc>,
 ) {
     out.visited_nodes += 1;
@@ -1390,6 +1442,27 @@ fn walk_bash_inspect(
         "subshell" => {
             out.has_subshell = true;
             out.has_shell_features = true;
+            *next_scope_id += 1;
+            scope_stack.push(*next_scope_id);
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if out.depth_exceeded {
+                    break;
+                }
+                walk_bash_inspect(
+                    child,
+                    src,
+                    out,
+                    depth + 1,
+                    recursion_depth,
+                    next_in_sub,
+                    scope_stack,
+                    next_scope_id,
+                    None,
+                );
+            }
+            scope_stack.pop();
+            return;
         }
         "ansi_c_string" => {
             out.has_ansi_c_string = true;
@@ -1462,10 +1535,22 @@ fn walk_bash_inspect(
                         depth + 1,
                         recursion_depth,
                         next_in_sub,
+                        scope_stack,
+                        next_scope_id,
                         attached.take(),
                     );
                 } else {
-                    walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                    walk_bash_inspect(
+                        child,
+                        src,
+                        out,
+                        depth + 1,
+                        recursion_depth,
+                        next_in_sub,
+                        scope_stack,
+                        next_scope_id,
+                        None,
+                    );
                 }
             }
             return;
@@ -1521,10 +1606,30 @@ fn walk_bash_inspect(
                         out.assignments.push(assign);
                     }
                     if let Some(val) = child.child_by_field_name("value") {
-                        walk_bash_inspect(val, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                        walk_bash_inspect(
+                            val,
+                            src,
+                            out,
+                            depth + 1,
+                            recursion_depth,
+                            next_in_sub,
+                            scope_stack,
+                            next_scope_id,
+                            None,
+                        );
                     }
                 } else {
-                    walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                    walk_bash_inspect(
+                        child,
+                        src,
+                        out,
+                        depth + 1,
+                        recursion_depth,
+                        next_in_sub,
+                        scope_stack,
+                        next_scope_id,
+                        None,
+                    );
                 }
             }
             return;
@@ -1550,7 +1655,17 @@ fn walk_bash_inspect(
                 out.assignments.push(assign);
             }
             if let Some(val) = node.child_by_field_name("value") {
-                walk_bash_inspect(val, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                walk_bash_inspect(
+                    val,
+                    src,
+                    out,
+                    depth + 1,
+                    recursion_depth,
+                    next_in_sub,
+                    scope_stack,
+                    next_scope_id,
+                    None,
+                );
             }
             return;
         }
@@ -1595,16 +1710,19 @@ fn walk_bash_inspect(
 
                 let mut argv = vec![normalized.clone()];
                 let mut raw_argv = vec![raw_name];
+                let mut arg_has_expansion = vec![dynamic_name];
                 let mut has_expansion = dynamic_name;
                 let mut arg_cursor = node.walk();
                 for arg_node in node.children_by_field_name("argument", &mut arg_cursor) {
                     let raw_arg = node_text(arg_node, src).trim().to_string();
+                    let arg_exp = bash_node_has_expansion(arg_node, src);
                     if bash_arg_has_unquoted_shell_feature(arg_node, src, true) {
                         has_expansion = true;
                         out.has_shell_features = true;
                     }
                     argv.push(unquote_shell_word(&raw_arg));
                     raw_argv.push(raw_arg);
+                    arg_has_expansion.push(arg_exp);
                 }
 
                 let (heredoc_body, heredoc_quoted) = match direct_heredoc {
@@ -1637,8 +1755,10 @@ fn walk_bash_inspect(
                     dynamic_name,
                     argv,
                     raw_argv,
+                    arg_has_expansion,
                     has_expansion,
                     eval_kind: eval_kind.to_string(),
+                    subshell_scope: scope_stack.clone(),
                     env_assignments: prefix_env,
                     heredoc_body,
                     heredoc_quoted,
@@ -1655,10 +1775,30 @@ fn walk_bash_inspect(
                 }
                 if child.kind() == "variable_assignment" {
                     if let Some(val) = child.child_by_field_name("value") {
-                        walk_bash_inspect(val, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                        walk_bash_inspect(
+                            val,
+                            src,
+                            out,
+                            depth + 1,
+                            recursion_depth,
+                            next_in_sub,
+                            scope_stack,
+                            next_scope_id,
+                            None,
+                        );
                     }
                 } else {
-                    walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                    walk_bash_inspect(
+                        child,
+                        src,
+                        out,
+                        depth + 1,
+                        recursion_depth,
+                        next_in_sub,
+                        scope_stack,
+                        next_scope_id,
+                        None,
+                    );
                 }
             }
 
@@ -1683,7 +1823,10 @@ fn walk_bash_inspect(
                         None => out.has_syntax_error = true,
                     }
                 } else {
-                    inspect_bash_script(&script, out, recursion_depth + 1, in_substitution);
+                    *next_scope_id += 1;
+                    scope_stack.push(*next_scope_id);
+                    inspect_bash_script(&script, out, recursion_depth + 1, in_substitution, scope_stack, next_scope_id);
+                    scope_stack.pop();
                 }
                 // Preserve outer has_shell_features unless the inner script itself triggered hazards.
                 out.has_shell_features = prev_features;
@@ -1717,7 +1860,17 @@ fn walk_bash_inspect(
         if out.depth_exceeded {
             return;
         }
-        walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+        walk_bash_inspect(
+            child,
+            src,
+            out,
+            depth + 1,
+            recursion_depth,
+            next_in_sub,
+            scope_stack,
+            next_scope_id,
+            None,
+        );
     }
 }
 
@@ -1726,6 +1879,8 @@ fn inspect_bash_script(
     out: &mut InspectState,
     recursion_depth: usize,
     in_substitution: bool,
+    scope_stack: &mut Vec<u32>,
+    next_scope_id: &mut u32,
 ) -> bool {
     let mut parser = Parser::new();
     let lang: tree_sitter::Language = tree_sitter_bash::LANGUAGE.into();
@@ -1748,6 +1903,8 @@ fn inspect_bash_script(
         0,
         recursion_depth,
         in_substitution,
+        scope_stack,
+        next_scope_id,
         None,
     );
     true
@@ -1762,6 +1919,8 @@ pub fn inspect(req: &ShellAnalyzeRequest) -> ShellInspectResponse {
     }
 
     let mut state = InspectState::default();
+    let mut scope_stack = Vec::new();
+    let mut next_scope_id = 0u32;
     let parsed = if shell == "powershell" {
         match powershell::inspect_powershell_into(&req.command, &mut state, false) {
             Some(has_err) => {
@@ -1773,7 +1932,14 @@ pub fn inspect(req: &ShellAnalyzeRequest) -> ShellInspectResponse {
             None => false,
         }
     } else {
-        inspect_bash_script(&req.command, &mut state, 0, false)
+        inspect_bash_script(
+            &req.command,
+            &mut state,
+            0,
+            false,
+            &mut scope_stack,
+            &mut next_scope_id,
+        )
     };
 
     if !parsed {
@@ -1801,7 +1967,10 @@ pub fn inspect(req: &ShellAnalyzeRequest) -> ShellInspectResponse {
                 break;
             }
             if dialect == "bash" {
-                inspect_bash_script(&script, &mut state, 1, in_sub);
+                next_scope_id += 1;
+                scope_stack.push(next_scope_id);
+                inspect_bash_script(&script, &mut state, 1, in_sub, &mut scope_stack, &mut next_scope_id);
+                scope_stack.pop();
             } else if let Some(has_err) = powershell::inspect_powershell_into(&script, &mut state, in_sub) {
                 if has_err {
                     state.has_syntax_error = true;
@@ -2369,5 +2538,41 @@ mod tests {
 
         let ps_bad_b64 = inspect(&bash_req("powershell -e NOT_VALID_BASE64!!!"));
         assert!(ps_bad_b64.has_syntax_error);
+    }
+
+    #[test]
+    fn inspect_tracks_per_arg_expansion_subshell_scopes_and_safe_git_config() {
+        // 1. Single-quoted $ has arg_has_expansion = false, double-quoted $VAR has true
+        let rg = inspect(&bash_req("rg 'export default$' src/"));
+        assert_eq!(rg.commands.len(), 1);
+        assert_eq!(rg.commands[0].arg_has_expansion, vec![false, false, false]);
+
+        let jq = inspect(&bash_req("jq --arg k v '.[] | select(.id == $k)' data.json"));
+        assert_eq!(jq.commands.len(), 1);
+        assert_eq!(
+            jq.commands[0].arg_has_expansion,
+            vec![false, false, false, false, false, false]
+        );
+
+        let dyn_rg = inspect(&bash_req(r#"rg 'foo$' "$OUTSIDE""#));
+        assert_eq!(dyn_rg.commands[0].arg_has_expansion, vec![false, false, true]);
+
+        // 2. Subshell scope stack isolates (cd a && ...) && (cd b && ...)
+        let sub = inspect(&bash_req("(cd apps/web && echo web) && (cd apps/api && echo api) && pwd"));
+        assert_eq!(sub.commands.len(), 5);
+        assert_eq!(sub.commands[0].subshell_scope, vec![1]);
+        assert_eq!(sub.commands[1].subshell_scope, vec![1]);
+        assert_eq!(sub.commands[2].subshell_scope, vec![2]);
+        assert_eq!(sub.commands[3].subshell_scope, vec![2]);
+        assert!(sub.commands[4].subshell_scope.is_empty());
+
+        // 3. Safe git -c read-only keys vs dangerous core.fsmonitor
+        let safe_git = analyze(&bash_req("git -c core.quotepath=false -c color.ui=never status"));
+        assert!(safe_git.safe_multiline_readonly);
+        assert!(!safe_git.has_write_or_elevation);
+
+        let unsafe_git = analyze(&bash_req("git -c core.fsmonitor=evil status"));
+        assert!(!unsafe_git.safe_multiline_readonly);
+        assert!(unsafe_git.has_write_or_elevation);
     }
 }

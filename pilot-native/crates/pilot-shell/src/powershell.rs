@@ -816,6 +816,7 @@ fn walk_ps_inspect(
             let mut dot_sourced = false;
             let mut raw_argv = Vec::new();
             let mut argv = Vec::new();
+            let mut arg_expansions = Vec::new();
             let mut has_expansion = false;
             let mut cursor = node.walk();
             for child in node.children(&mut cursor) {
@@ -864,12 +865,14 @@ fn walk_ps_inspect(
                                     continue;
                                 }
                             }
-                            if ps_node_has_expansion(elem, src) || ps_raw_has_unquoted_glob(&raw_arg) {
+                            let elem_exp = ps_node_has_expansion(elem, src);
+                            if elem_exp || ps_raw_has_unquoted_glob(&raw_arg) {
                                 has_expansion = true;
                                 out.has_shell_features = true;
                             }
                             argv.push(unquote_ps_word(&raw_arg));
                             raw_argv.push(raw_arg);
+                            arg_expansions.push(elem_exp);
                         }
                     }
                     _ => {}
@@ -906,13 +909,18 @@ fn walk_ps_inspect(
                 } else {
                     ""
                 };
+                let mut full_arg_exp = Vec::with_capacity(arg_expansions.len() + 1);
+                full_arg_exp.push(dynamic_name);
+                full_arg_exp.extend(arg_expansions);
                 out.commands.push(ExtractedCommand {
                     name: name_text,
                     dynamic_name,
                     argv: full_argv,
                     raw_argv: full_raw,
+                    arg_has_expansion: full_arg_exp,
                     has_expansion,
                     eval_kind: eval_kind.to_string(),
+                    subshell_scope: Vec::new(),
                     env_assignments: Vec::new(),
                     heredoc_body: None,
                     heredoc_quoted: false,

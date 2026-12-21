@@ -52,6 +52,27 @@ final class CommandRiskGuard {
             + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"']))");
     private static final Pattern INLINE_PRIVILEGE_ESCALATION = Pattern.compile(
         "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|gsudo|su(?=[\\s;&|'\"]|$))(?=[\\s;&|'\"]|$)");
+    private static final Pattern INLINE_SCRIPT_SHELL_EXEC_CONTEXT = Pattern.compile(
+        "(?i)\\b(?:subprocess|os\\.system|os\\.popen|os\\.exec|execsync|execfilesync|spawnsync|child_process|"
+            + "shell_exec|passthru|proc_open|system\\s*\\(|popen\\s*\\(|exec\\s*\\(|spawn\\s*\\(|cmd\\s+/c)\\b|`[^`]+`");
+    private static final Pattern INLINE_SCRIPT_EXPLICIT_ELEVATION = Pattern.compile(
+        "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|gsudo)(?=[\\s;&|'\"]|$)");
+    private static final Pattern INLINE_SCRIPT_SU_COMMAND = Pattern.compile(
+        "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?su(?:\\s+(?:-[a-z-]*|root\\b)|['\"]\\s*,\\s*['\"](?:-|-[a-z]|root))");
+    private static final Pattern INLINE_SCRIPT_SHELL_DELETE =
+        Pattern.compile("(?i)\\b(?:rm|rmdir|erase|remove-item)\\b[^;&|\\n]*(?:\\s|/)(?:/[^\\s'\";&|]*|"
+            + "~(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"'])|\\$\\{?home\\}?|\\$env:(?:home|userprofile)|%(?:userprofile|systemdrive)%|"
+            + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"']))");
+    private static final Pattern INLINE_SCRIPT_CMD_DEL_RD =
+        Pattern.compile("(?i)\\b(?:del|rd)\\s+(?:/[a-z]+\\s+)*(?:/[^\\s'\";&|]*|~|%(?:userprofile|systemdrive)%|"
+            + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.[/\\\\][^\\s'\";&|]*)");
+    private static final Pattern INLINE_URL = Pattern.compile("(?i)https?://[^\\s'\"`)\\]>,;]+");
+    private static final Pattern INLINE_NON_HTTP_REMOTE_TOOL =
+        Pattern.compile("(?i)\\b(?:curl|wget|nc|ncat|socat|scp|rsync|ssh|sftp)\\b");
+    private static final Pattern INLINE_SCRIPT_SENSITIVE_FILE = Pattern.compile(
+        "(?i)['\"](?:[^'\"\\r\\n]*/)?(?:\\.env(?:\\.(?!example\\b|sample\\b|template\\b|dist\\b)[a-z0-9._-]+)?|"
+            + "id_(?:rsa|ed25519|ecdsa|dsa)|credentials(?:\\.json)?|secrets\\.(?:json|ya?ml)|"
+            + "\\.ssh/[^'\"]+|\\.aws/credentials|\\.kube/config|\\.netrc|\\.npmrc|\\.pypirc|\\.git-credentials|pilot\\.db)['\"]");
     private static final Pattern INLINE_SCRIPT_DESTRUCTIVE_FS =
         Pattern.compile("(?i)(?:shutil\\.rmtree|os\\.remove|os\\.unlink|pathlib\\.path\\([^)]*\\)\\.(?:unlink|rmdir)|"
             + "(?:fs|require\\s*\\(\\s*['\"](?:node:)?fs(?:/promises)?['\"]\\s*\\))\\.(?:rm|rmdir|unlink)(?:sync)?|"
@@ -168,10 +189,13 @@ final class CommandRiskGuard {
         if (script == null || script.isBlank()) {
             return null;
         }
-        if (INLINE_PRIVILEGE_ESCALATION.matcher(script).find()) {
+        boolean hasShellExec = INLINE_SCRIPT_SHELL_EXEC_CONTEXT.matcher(script).find();
+        if (INLINE_SCRIPT_EXPLICIT_ELEVATION.matcher(script).find()
+            || (hasShellExec && INLINE_SCRIPT_SU_COMMAND.matcher(script).find())) {
             return "禁止通过内联脚本（python/node/ruby/perl/php）执行提权命令";
         }
-        if (INLINE_DESTRUCTIVE_DELETE.matcher(script).find() || INLINE_SCRIPT_DESTRUCTIVE_FS.matcher(script).find()) {
+        if (INLINE_SCRIPT_DESTRUCTIVE_FS.matcher(script).find() || INLINE_SCRIPT_SHELL_DELETE.matcher(script).find()
+            || (hasShellExec && INLINE_SCRIPT_CMD_DEL_RD.matcher(script).find())) {
             return "禁止通过内联脚本（python/node/ruby/perl/php）删除根目录、家目录或工作区外的文件";
         }
         return null;
@@ -231,7 +255,7 @@ final class CommandRiskGuard {
             }
             if (canExfiltrateOverNetwork(tokens)) {
                 sendsNetwork = true;
-                if (!isStrictLoopbackCurl(tokens)) {
+                if (!isStrictLoopbackCurl(tokens) && !isStrictLoopbackScript(tokens)) {
                     sendsNonLoopbackNetwork = true;
                 }
             }
@@ -423,12 +447,15 @@ final class CommandRiskGuard {
         if (!networkTool && !scriptWithNetwork) {
             return null;
         }
-        // 严格验证为纯本机回环 curl（无 -L 重定向/无代理/目标仅限 127.0.0.1/localhost/[::1]）时，
-        // 放行本地登录表单 password / CSRF X-XSRF-TOKEN / cookie 调试载荷，仅在引用敏感文件、密钥环境变量或高置信令牌时触发确认。
-        boolean strictLoopbackCurl = isStrictLoopbackCurl(tokens);
-        boolean matchedSecret = strictLoopbackCurl
+        // 严格验证为纯本机回环 curl 或纯本机回环脚本联调（目标 URL 全部为 127.0.0.1/localhost/[::1] 且无外网地址）时，
+        // 放行本地登录表单 password / CSRF X-XSRF-TOKEN / local JWT 调试载荷，仅在引用敏感文件、密钥环境变量或三方云密钥前缀时触发确认。
+        boolean strictLoopback = isStrictLoopbackCurl(tokens) || isStrictLoopbackScript(tokens);
+        boolean matchedSecret = strictLoopback
             ? tokens.stream().anyMatch(CommandRiskGuard::referencesHighConfidenceSecretOrSensitiveFile)
             : tokens.stream().anyMatch(CommandRiskGuard::referencesSecretOrSensitiveFile);
+        if (!matchedSecret && scriptWithNetwork) {
+            matchedSecret = tokens.stream().skip(1).anyMatch(t -> INLINE_SCRIPT_SENSITIVE_FILE.matcher(t).find());
+        }
         if (matchedSecret) {
             return "高危命令需二次确认：检测到网络命令可能外发敏感凭证或密钥文件";
         }
@@ -441,6 +468,27 @@ final class CommandRiskGuard {
     private static boolean isStrictLoopbackCurl(List<String> tokens) {
         return tokens != null && !tokens.isEmpty() && "curl".equals(CommandPolicy.leaf(tokens.getFirst()))
             && CurlCommandPolicy.validate(tokens) == null;
+    }
+
+    private static boolean isStrictLoopbackScript(List<String> tokens) {
+        if (tokens == null || tokens.isEmpty() || !SCRIPT_RUNTIMES.contains(CommandPolicy.leaf(tokens.getFirst()))) {
+            return false;
+        }
+        boolean foundUrl = false;
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if (INLINE_NON_HTTP_REMOTE_TOOL.matcher(tok).find()) {
+                return false;
+            }
+            var matcher = INLINE_URL.matcher(tok);
+            while (matcher.find()) {
+                foundUrl = true;
+                if (!isLoopbackToken(matcher.group())) {
+                    return false;
+                }
+            }
+        }
+        return foundUrl;
     }
 
     private static boolean isNonLoopbackUpload(String executable, List<String> tokens) {

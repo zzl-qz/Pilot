@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -131,5 +132,74 @@ class ShellAstPolicyEvaluatorTest {
         assertNull(mvnEval.error());
         assertTrue(mvnEval.allCommandNames().contains("mvn"));
         assertEquals(List.of("mvn", "mvn"), mvnEval.allCommandNames());
+    }
+
+    @Test
+    void allowsSingleQuotedDollarExpressionsSubshellCdSafePathAndGitConfigWhileBlockingRealEscapes() throws Exception {
+        Assumptions.assumeTrue(PilotNativeShell.inspect("echo ok", PilotNativeShell.SHELL_BASH).isPresent());
+        Files.createDirectories(workspace.resolve("apps/web"));
+        Files.createDirectories(workspace.resolve("apps/api"));
+        Files.createDirectories(workspace.resolve("shared"));
+        Files.writeString(workspace.resolve("apps/web/a.txt"), "web");
+        Files.writeString(workspace.resolve("apps/api/b.txt"), "api");
+        Files.writeString(workspace.resolve("shared/util.ts"), "export const x = 1;\n");
+        PathValidator paths = new PathValidator(workspace);
+
+        // 1. 单引号 $ 在 PARTIAL_SANDBOX 与 UNSANDBOXED 下均放行，真实动态路径逃逸仍拒绝
+        for (ShellAstPolicyEvaluator.SandboxTier tier : List.of(ShellAstPolicyEvaluator.SandboxTier.FULL_SANDBOX,
+            ShellAstPolicyEvaluator.SandboxTier.PARTIAL_SANDBOX, ShellAstPolicyEvaluator.SandboxTier.UNSANDBOXED)) {
+            ShellAstPolicyEvaluator.Context ctx =
+                new ShellAstPolicyEvaluator.Context(workspace, paths, tier, SandboxMode.WORKSPACE_WRITE, true);
+            for (String okCmd : List.of("rg 'export default$' apps/", "grep '^foo$' apps/web/a.txt",
+                "jq --arg k v '.[] | select(.id == $k)' apps/web/a.txt")) {
+                var ast = PilotNativeShell.inspect(okCmd, PilotNativeShell.SHELL_BASH).orElseThrow();
+                var eval = ShellAstPolicyEvaluator.evaluate(ast, ctx);
+                assertNull(eval.error(), "tier=" + tier + " 不应误拦合法单引号 $: " + okCmd + " -> " + eval.error());
+            }
+            if (tier != ShellAstPolicyEvaluator.SandboxTier.FULL_SANDBOX) {
+                var escapeAst =
+                    PilotNativeShell.inspect("rg 'foo$' \"$OUTSIDE\"", PilotNativeShell.SHELL_BASH).orElseThrow();
+                assertNotNull(ShellAstPolicyEvaluator.evaluate(escapeAst, ctx).error(),
+                    "真实未绑定动态路径变量在 " + tier + " 仍必须拦截");
+            }
+        }
+
+        // 2. 子 shell 作用域隔离 + cd -- / -P / -L
+        ShellAstPolicyEvaluator.Context fullCtx = new ShellAstPolicyEvaluator.Context(workspace, paths,
+            ShellAstPolicyEvaluator.SandboxTier.FULL_SANDBOX, SandboxMode.WORKSPACE_WRITE, true);
+        var subshellCd = PilotNativeShell
+            .inspect("(cd apps/web && cat a.txt) && (cd -- apps/api && cat b.txt) && (cd -P apps/web && cat a.txt)",
+                PilotNativeShell.SHELL_BASH)
+            .orElseThrow();
+        var subEval = ShellAstPolicyEvaluator.evaluate(subshellCd, fullCtx);
+        assertNull(subEval.error(), "子 shell cd 隔离与 cd --/-P 应放行: " + subEval.error());
+
+        // 3. 扩充 SAFE_PATH_ENTRIES 与命令前缀安全 PATH
+        var prefixPath = PilotNativeShell
+            .inspect("PATH=\"$PWD/node_modules/.bin:/opt/homebrew/opt/node@22/bin:~/.mise/shims:$PATH\" echo ok",
+                PilotNativeShell.SHELL_BASH)
+            .orElseThrow();
+        assertNull(ShellAstPolicyEvaluator.evaluate(prefixPath, fullCtx).error());
+        assertTrue(ShellAstPolicyEvaluator.isSafePathUpdate("~/.pyenv/shims:~/.sdkman/candidates/java/25/bin:$PATH"));
+        assertFalse(ShellAstPolicyEvaluator.isSafePathUpdate("/tmp/evil:$PATH"));
+
+        // 4. git -c 安全只读键放行、危险键拒判只读；checkGitWrite 允许工作区内 .. 规范化，拦截越界 ..
+        RunCommandTool tool = new RunCommandTool(paths);
+        assertTrue(tool.readOnly(Map.of("command", "git -c core.quotepath=false status")));
+        assertTrue(tool.readOnly(Map.of("command", "git -c color.ui=never diff")));
+        assertFalse(tool.readOnly(Map.of("command", "git -c core.fsmonitor=evil status")));
+        assertFalse(tool.hardBlocked(Map.of("command", "git add ../../shared/util.ts", "workdir", "apps/web")));
+        assertTrue(tool.hardBlocked(Map.of("command", "git add ../../../outside.txt", "workdir", "apps/web")));
+
+        // 5. RunCommandTool.parallelSafe 与 prepare 轻量缓存
+        Map<String, Object> readOnlyArgs = Map.of("command", "git status");
+        tool.prepareComputeCountForTests.set(0);
+        assertTrue(tool.parallelSafe(readOnlyArgs));
+        assertTrue(tool.readOnly(readOnlyArgs));
+        assertFalse(tool.confirm(readOnlyArgs));
+        assertFalse(tool.hardBlocked(readOnlyArgs));
+        assertEquals(1, tool.prepareComputeCountForTests.get(), "单次调用重复检查应命中 prepare 缓存只解析 1 次 AST");
+        assertFalse(tool.parallelSafe(Map.of("command", "mvn test")));
+        assertFalse(tool.parallelSafe(Map.of("command", "git push --force origin main")));
     }
 }

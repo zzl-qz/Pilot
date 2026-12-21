@@ -17,7 +17,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -32,6 +34,7 @@ import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.nativebridge.PilotNativeLibrary;
 import com.pilot.core.nativebridge.PilotNativeShell;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.prompt.PromptLibrary;
@@ -141,6 +144,20 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private record CachedReadOnly(int revision, long at) {
     }
+
+    private static final long PREPARE_CACHE_TTL_NANOS = TimeUnit.MILLISECONDS.toNanos(1_500L);
+    private static final int MAX_PREPARE_CACHE_ENTRIES = 32;
+
+    private record PrepCacheKey(CommandArgs args, boolean enforceScope, EffectiveSandbox sandbox,
+        boolean nativeAvailable, int readsRevision, int protectedPortsHash, boolean enforceDedicatedTools,
+        boolean managedServiceMode) {
+    }
+
+    private record CachedPreparation(Preparation preparation, long expiresAtNanos) {
+    }
+
+    private final Map<PrepCacheKey, CachedPreparation> prepareCache = new ConcurrentHashMap<>();
+    final AtomicInteger prepareComputeCountForTests = new AtomicInteger();
 
     private boolean enforceDedicatedTools;
     private boolean managedServiceMode;
@@ -276,6 +293,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         // 后台任务会常驻进程、出沙箱命令会直接访问宿主机，哪怕命令本身是查看类也要走审批。
         return !preparation.prepared().background() && !preparation.prepared().unsandboxed()
             && preparation.prepared().readOnly();
+    }
+
+    @Override
+    public boolean parallelSafe(Map<String, Object> args) {
+        return readOnly(args) && !confirm(args);
     }
 
     @Override
@@ -766,6 +788,29 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (raw == null) {
             return Preparation.error("ERROR: 缺少参数 command");
         }
+        EffectiveSandbox effectiveSandbox = resolveEffectiveSandbox(requestedUnsandboxed(args));
+        boolean effectiveEnforceScope = enforceScope && paths.scope() != null;
+        PrepCacheKey cacheKey = new PrepCacheKey(args, effectiveEnforceScope, effectiveSandbox,
+            PilotNativeLibrary.isAvailable(), reads.revision(), OsSandbox.protectedLocalPorts().hashCode(),
+            enforceDedicatedTools, managedServiceMode);
+        long now = System.nanoTime();
+        CachedPreparation cached = prepareCache.get(cacheKey);
+        if (cached != null && now < cached.expiresAtNanos()) {
+            return cached.preparation();
+        }
+        prepareComputeCountForTests.incrementAndGet();
+        Preparation computed = computePreparation(args, raw, effectiveEnforceScope, effectiveSandbox);
+        if (computed.error() == null || !computed.error().contains("不是现有目录")) {
+            if (prepareCache.size() >= MAX_PREPARE_CACHE_ENTRIES) {
+                prepareCache.clear();
+            }
+            prepareCache.put(cacheKey, new CachedPreparation(computed, System.nanoTime() + PREPARE_CACHE_TTL_NANOS));
+        }
+        return computed;
+    }
+
+    private Preparation computePreparation(CommandArgs args, String raw, boolean enforceScope,
+        EffectiveSandbox effectiveSandbox) {
         if (enforceDedicatedTools) {
             String dedicatedRedirect = DedicatedToolGuard.check(raw);
             if (dedicatedRedirect != null) {
@@ -786,7 +831,6 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         boolean interactive = Boolean.TRUE.equals(args.interactive());
         boolean pty = Boolean.TRUE.equals(args.pty());
-        EffectiveSandbox effectiveSandbox = resolveEffectiveSandbox(requestedUnsandboxed(args));
         if (!interactive && !pty) {
             String dialect = WINDOWS ? PilotNativeShell.SHELL_POWERSHELL : PilotNativeShell.SHELL_BASH;
             Optional<PilotNativeShell.ShellInspection> inspected = PilotNativeShell.inspect(raw, dialect);
@@ -947,7 +991,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (background && commandTasks == null && !managedServiceMode) {
             return Preparation.error("ERROR: 当前运行环境不支持后台命令");
         }
-        String stdinText = segments.size() == 1 ? segments.getFirst().stdinText() : null;
+        String stdinText = segments.stream().map(CommandChain.Segment::stdinText).filter(Objects::nonNull).findFirst()
+            .orElse(null);
         String modeErr =
             validateInteractiveAndPty(args, background, segments.size() > 1, summary.redirected(), stdinText);
         if (modeErr != null) {
@@ -960,18 +1005,20 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         Path current = workdir;
         while (!segments.isEmpty() && segments.getFirst().tokens().getFirst().equals("cd")) {
             List<String> cd = segments.getFirst().tokens();
-            if (segments.size() == 1 || cd.size() != 2
+            int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(cd);
+            if (segments.size() == 1 || targetIdx < 0
                 || !(operators.getFirst().equals("&&") || operators.getFirst().equals(";"))) {
                 return new LeadingCdResult(current,
                     "ERROR: cd 只能写成命令开头的 \"cd 目录 && 命令\"；" + "目录不会保留到下一次调用，请改用 workdir 参数");
             }
+            String cdTarget = cd.get(targetIdx);
             try {
-                current = paths.resolve(current.resolve(cd.get(1)).toString());
+                current = paths.resolve(current.resolve(cdTarget).toString());
             } catch (RuntimeException e) {
                 return new LeadingCdResult(current, "ERROR: cd 目标无效：" + e.getMessage());
             }
             if (!Files.isDirectory(current)) {
-                return new LeadingCdResult(current, "ERROR: cd 目标不是现有目录：" + cd.get(1));
+                return new LeadingCdResult(current, "ERROR: cd 目标不是现有目录：" + cdTarget);
             }
             segments.removeFirst();
             operators.removeFirst();
@@ -1209,12 +1256,17 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return environmentAssignmentScript(tokens.get(0), check);
         }
         StringBuilder out = new StringBuilder();
+        boolean inlineHeredoc = segment.stdinText() != null;
         if (WINDOWS) {
             // 脚本块把环境变量限制在这一段，避免前缀泄漏到后面的命令。
             out.append("& { ");
             check.env().forEach(
                 (name, value) -> out.append("$env:").append(name).append('=').append(psQuote(value)).append("; "));
-            if (check.inputRedirect() != null) {
+            if (inlineHeredoc) {
+                String encodedBody = Base64.getEncoder().encodeToString(segment.stdinText().getBytes(StandardCharsets.UTF_8));
+                out.append("[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('")
+                    .append(encodedBody).append("')) | ");
+            } else if (check.inputRedirect() != null) {
                 out.append("Get-Content -Raw -LiteralPath ").append(psQuote(check.inputRedirect().toString()))
                     .append(" | ");
             } else if (isNullDeviceRedirect(segment.redirectFrom())) {
@@ -1222,6 +1274,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             out.append("& ").append(psQuote(tokens.get(0)));
         } else {
+            if (inlineHeredoc) {
+                out.append("{ printf '%s' ").append(CommandChain.quote(segment.stdinText())).append(" | ");
+            }
             check.env()
                 .forEach((name, value) -> out.append(name).append('=').append(CommandChain.quote(value)).append(' '));
             out.append(CommandChain.quote(tokens.get(0)));
@@ -1229,7 +1284,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         for (int j = 1; j < tokens.size(); j++) {
             out.append(' ').append(WINDOWS ? psQuote(tokens.get(j)) : CommandChain.quote(tokens.get(j)));
         }
-        if (!WINDOWS) {
+        if (!WINDOWS && !inlineHeredoc) {
             if (check.inputRedirect() != null) {
                 out.append(" < ").append(CommandChain.quote(check.inputRedirect().toString()));
             } else if (isNullDeviceRedirect(segment.redirectFrom())) {
@@ -1254,6 +1309,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         if (WINDOWS) {
             out.append(" }");
+        } else if (inlineHeredoc) {
+            out.append("; }");
         }
         return out.toString();
     }
@@ -1301,7 +1358,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private SegmentCheck checkInlineCdSegment(CommandChain.Segment segment, int index, int totalSegments,
         List<String> operators, Path activeWorkdir) {
         List<String> tokens = segment.tokens();
-        if (tokens.size() != 2 || segment.redirectTo() != null || segment.redirectFrom() != null
+        int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(tokens);
+        if (targetIdx < 0 || segment.redirectTo() != null || segment.redirectFrom() != null
             || segment.stderrRedirectTo() != null) {
             return SegmentCheck.error("cd 必须写成 \"cd 目录\"，不能带重定向或多余参数");
         }
@@ -1312,7 +1370,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (index == totalSegments - 1) {
             return SegmentCheck.error("cd 不能放在命令末尾；目录不会保留到下一次调用");
         }
-        String rawTarget = tokens.get(1);
+        String rawTarget = tokens.get(targetIdx);
         if (rawTarget.isBlank() || "-".equals(rawTarget) || rawTarget.startsWith("~")) {
             return SegmentCheck.error("cd 目标必须在工作区内：" + rawTarget);
         }
@@ -1437,7 +1495,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                     return SegmentCheck.error("只读任务不允许 git " + sub + "，改动请通过沙箱写工具提交");
                 }
                 if (CommandPolicy.GIT_WRITE.contains(sub)) {
-                    String problem = checkGitWrite(effectiveTokens, sub, subIndex);
+                    String problem = checkGitWrite(effectiveTokens, sub, subIndex, effectiveWorkdir, paths);
                     if (problem != null) {
                         return SegmentCheck.error(problem);
                     }
@@ -1549,8 +1607,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return null;
     }
 
-    /** 提交必须自带消息或使用 --no-edit/--reuse-message（否则会拉起编辑器卡到超时），且只允许操作工作区内的相对路径。 */
-    static String checkGitWrite(List<String> tokens, String sub, int subIndex) {
+    /** 提交必须自带消息或使用 --no-edit/--reuse-message（否则会拉起编辑器卡到超时），且路径规范化后必须落在工作区内。 */
+    static String checkGitWrite(List<String> tokens, String sub, int subIndex, Path workdir, PathValidator paths) {
         List<String> subArgs = tokens.subList(subIndex + 1, tokens.size());
         boolean hasMessage = subArgs.stream().anyMatch(RunCommandTool::isGitCommitNonInteractiveMessageFlag);
         if ("commit".equals(sub) && !hasMessage) {
@@ -1571,7 +1629,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             boolean absolute = token.startsWith("/") || token.startsWith("\\") || token.matches("^[A-Za-z]:.*");
             if (absolute || token.contains("..")) {
-                return "git " + sub + " 只允许工作区内的相对路径: " + token;
+                if (workdir == null || paths == null) {
+                    return "git " + sub + " 只允许工作区内的相对路径: " + token;
+                }
+                try {
+                    paths.resolveWritable(workdir.resolve(token).toString());
+                } catch (RuntimeException e) {
+                    return "git " + sub + " 只允许工作区内的相对路径: " + token;
+                }
             }
         }
         return null;

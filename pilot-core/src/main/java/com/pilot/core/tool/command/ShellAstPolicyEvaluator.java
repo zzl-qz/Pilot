@@ -45,9 +45,26 @@ final class ShellAstPolicyEvaluator {
             "--write-out", "-A", "--user-agent", "-e", "--referer", "-u", "--user");
     private static final Set<String> SAFE_PATH_ENTRIES =
         Set.of("$java_home/bin", "${java_home}/bin", "$home/.cargo/bin", "~/.cargo/bin", "$home/.local/bin",
-            "~/.local/bin", "$home/go/bin", "$gopath/bin", "$nvm_bin", "./node_modules/.bin", "node_modules/.bin",
-            ".venv/bin", "./.venv/bin", ".venv/scripts", "./.venv/scripts", "venv/bin", "./venv/bin", "./bin",
-            "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin");
+            "~/.local/bin", "$home/go/bin", "$gopath/bin", "$nvm_bin", "$pwd/node_modules/.bin",
+            "${pwd}/node_modules/.bin", "./node_modules/.bin", "node_modules/.bin", "$pwd/.venv/bin",
+            "${pwd}/.venv/bin", ".venv/bin", "./.venv/bin", ".venv/scripts", "./.venv/scripts", "venv/bin",
+            "./venv/bin", "$pwd/bin", "${pwd}/bin", "./bin", "$home/.pyenv/shims", "~/.pyenv/shims",
+            "$home/.mise/shims", "~/.mise/shims", "$home/.asdf/shims", "~/.asdf/shims", "$home/.volta/bin",
+            "~/.volta/bin", "$home/.fnm/current/bin", "~/.fnm/current/bin", "$home/.bun/bin", "~/.bun/bin",
+            "$home/.deno/bin", "~/.deno/bin", "$home/.pnpm", "~/.pnpm", "$home/.local/share/pnpm",
+            "~/.local/share/pnpm", "/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin",
+            "/usr/bin", "/bin");
+    private static final Pattern SAFE_TOOLCHAIN_PATH_PATTERN = Pattern.compile(
+        "^(?:/opt/homebrew/opt/[a-z0-9@._+-]+/s?bin|/usr/local/opt/[a-z0-9@._+-]+/s?bin|"
+            + "(?:~|\\$home|\\$\\{home\\})/\\.nvm/versions/node/[a-z0-9._-]+/bin|"
+            + "(?:~|\\$home|\\$\\{home\\})/\\.sdkman/candidates/[a-z0-9._-]+/[a-z0-9._-]+/bin|"
+            + "(?:~|\\$home|\\$\\{home\\})/\\.local/share/mise/installs/[a-z0-9._/-]+/bin|"
+            + "(?:~|\\$home|\\$\\{home\\})/\\.pyenv/versions/[a-z0-9._-]+/bin|"
+            + "(?:~|\\$home|\\$\\{home\\})/\\.rustup/toolchains/[a-z0-9._-]+/bin)$");
+    private static final Set<String> SEARCH_VALUE_FLAGS =
+        Set.of("-A", "-B", "-C", "-m", "--max-count", "--after-context", "--before-context", "--context", "-g",
+            "--glob", "--iglob", "-t", "--type", "-T", "--type-not");
+    private static final Set<String> CD_FLAGS = Set.of("-L", "-P", "-e", "-@");
     private static final Set<String> PRESERVING_PATH_REFS = Set.of("$path", "${path}", "$env:path");
     private static final Pattern SHELL_VAR_REF =
         Pattern.compile("\\$(?:\\{([A-Za-z_][A-Za-z0-9_]*)\\}|([A-Za-z_][A-Za-z0-9_]*))");
@@ -67,12 +84,17 @@ final class ShellAstPolicyEvaluator {
         }
     }
 
+    private record ScopeFrame(int scopeId, Path workdir) {
+    }
+
     private static final class EvalState {
         final PilotNativeShell.ShellInspection ast;
         final Context ctx;
         final Map<String, List<String>> bindings;
         final AgentScope scope;
         final boolean readOnlyEnforced;
+        final List<ScopeFrame> scopeStack = new ArrayList<>();
+        Path rootWorkdir;
         Path activeWorkdir;
         boolean readOnly = true;
         boolean trackChanges;
@@ -88,7 +110,35 @@ final class ShellAstPolicyEvaluator {
             this.bindings = collectStaticBindings(ast);
             this.scope = ctx.enforceScope() ? ctx.paths().scope() : null;
             this.readOnlyEnforced = ctx.sandboxMode() == SandboxMode.READ_ONLY || (scope != null && !scope.writable());
+            this.rootWorkdir = ctx.workdir();
             this.activeWorkdir = ctx.workdir();
+        }
+
+        void syncSubshellScope(List<Integer> targetScope) {
+            List<Integer> desired = targetScope == null ? List.of() : targetScope;
+            int common = 0;
+            while (common < scopeStack.size() && common < desired.size()
+                && scopeStack.get(common).scopeId() == desired.get(common)) {
+                common++;
+            }
+            while (scopeStack.size() > common) {
+                scopeStack.removeLast();
+            }
+            Path base = scopeStack.isEmpty() ? rootWorkdir : scopeStack.getLast().workdir();
+            for (int i = common; i < desired.size(); i++) {
+                scopeStack.add(new ScopeFrame(desired.get(i), base));
+            }
+            activeWorkdir = scopeStack.isEmpty() ? rootWorkdir : scopeStack.getLast().workdir();
+        }
+
+        void setCurrentWorkdir(Path nextDir) {
+            activeWorkdir = nextDir;
+            if (scopeStack.isEmpty()) {
+                rootWorkdir = nextDir;
+            } else {
+                int last = scopeStack.size() - 1;
+                scopeStack.set(last, new ScopeFrame(scopeStack.get(last).scopeId(), nextDir));
+            }
         }
     }
 
@@ -97,7 +147,7 @@ final class ShellAstPolicyEvaluator {
 
     static Evaluation evaluate(PilotNativeShell.ShellInspection ast, Context ctx) {
         String err = checkStructuralInvariants(ast);
-        err = err != null ? err : checkAssignments(ast.assignments(), ctx.tier());
+        err = err != null ? err : checkAssignments(ast.assignments(), ctx);
         if (err != null) {
             return Evaluation.error(err);
         }
@@ -108,6 +158,7 @@ final class ShellAstPolicyEvaluator {
         }
         for (PilotNativeShell.ExtractedCommand cmd : state.ast.commands()) {
             if (!cmd.argv().isEmpty()) {
+                state.syncSubshellScope(cmd.subshellScope());
                 String rawLeaf = CommandPolicy.leaf(cmd.argv().getFirst());
                 state.allCommandNames.add(rawLeaf);
                 err = "cd".equals(rawLeaf) ? handleCdCommand(state, cmd, state.ast.commands().size() == 1)
@@ -148,17 +199,18 @@ final class ShellAstPolicyEvaluator {
         return ast.commands().stream().anyMatch(c -> c.argv().size() > MAX_ARGV) ? "参数过多（上限 " + MAX_ARGV + " 个）" : null;
     }
 
-    private static String checkAssignments(List<PilotNativeShell.EnvAssignment> assignments, SandboxTier tier) {
+    private static String checkAssignments(List<PilotNativeShell.EnvAssignment> assignments, Context ctx) {
         for (PilotNativeShell.EnvAssignment assign : assignments) {
             String name = assign.name() == null ? "" : assign.name().strip();
             if (name.isEmpty()) {
                 continue;
             }
             if ("PATH".equalsIgnoreCase(name)) {
-                if ("prefix".equals(assign.scope()) || "unset".equals(assign.scope())) {
-                    return "禁止通过命令前缀覆盖或取消设置 PATH";
+                if ("unset".equals(assign.scope())) {
+                    return "禁止取消设置 PATH";
                 }
-                if (tier == SandboxTier.UNSANDBOXED || !isSafePathUpdate(assign.value())) {
+                if (ctx.tier() == SandboxTier.UNSANDBOXED
+                    || !isSafePathUpdate(assign.value(), ctx.workdir(), ctx.paths())) {
                     return "禁止将 PATH 修改为非受信任目录：" + assign.value();
                 }
             } else {
@@ -172,23 +224,56 @@ final class ShellAstPolicyEvaluator {
     }
 
     static boolean isSafePathUpdate(String rawValue) {
+        return isSafePathUpdate(rawValue, null, null);
+    }
+
+    static boolean isSafePathUpdate(String rawValue, Path workdir, PathValidator paths) {
         if (rawValue == null || rawValue.isBlank() || rawValue.contains("$(") || rawValue.contains("`")) {
             return false;
         }
         String sep = rawValue.contains(";") && !rawValue.contains(":") ? ";" : ":";
         boolean preservesPath = false;
         for (String part : rawValue.split(Pattern.quote(sep), -1)) {
-            String cleaned = CommandRiskGuard.stripQuotes(part).replace('\\', '/').toLowerCase(Locale.ROOT);
+            String rawEntry = CommandRiskGuard.stripQuotes(part);
+            String cleaned = rawEntry.replace('\\', '/').toLowerCase(Locale.ROOT);
             while (cleaned.endsWith("/") && cleaned.length() > 1) {
                 cleaned = cleaned.substring(0, cleaned.length() - 1);
             }
             if (PRESERVING_PATH_REFS.contains(cleaned)) {
                 preservesPath = true;
-            } else if (cleaned.isEmpty() || !SAFE_PATH_ENTRIES.contains(cleaned)) {
+            } else if (cleaned.isEmpty() || (!SAFE_PATH_ENTRIES.contains(cleaned)
+                && !isSafeToolchainOrWorkspacePathEntry(rawEntry, cleaned, workdir, paths))) {
                 return false;
             }
         }
         return preservesPath;
+    }
+
+    private static boolean isSafeToolchainOrWorkspacePathEntry(String rawEntry, String lowerNormalized, Path workdir,
+        PathValidator paths) {
+        if (lowerNormalized.contains("..")) {
+            return false;
+        }
+        if (SAFE_TOOLCHAIN_PATH_PATTERN.matcher(lowerNormalized).matches()) {
+            return true;
+        }
+        if (workdir == null || paths == null) {
+            return false;
+        }
+        String candidate = rawEntry;
+        if (candidate.startsWith("$PWD/")) {
+            candidate = candidate.substring("$PWD/".length());
+        } else if (candidate.startsWith("${PWD}/")) {
+            candidate = candidate.substring("${PWD}/".length());
+        } else if (candidate.indexOf('$') >= 0 || candidate.startsWith("~")) {
+            return false;
+        }
+        try {
+            paths.resolve(workdir.resolve(candidate).toString());
+            return true;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private static Map<String, List<String>> collectStaticBindings(PilotNativeShell.ShellInspection ast) {
@@ -275,9 +360,12 @@ final class ShellAstPolicyEvaluator {
         if (single) {
             return "cd 只能写成命令开头的 \"cd 目录 && 命令\"；目录不会保留到下一次调用，请改用 workdir 参数";
         }
-        String rawTarget = cmd.argv().size() == 2 ? cmd.argv().get(1) : "";
+        int targetIndex = extractCdTargetIndex(cmd.argv());
+        String rawTarget = targetIndex > 0 ? cmd.argv().get(targetIndex) : "";
+        boolean hasExp = targetIndex > 0 && tokenHasExpansion(cmd, cmd.argv(), targetIndex);
         List<String> targets = rawTarget.isBlank() ? null
-            : (hasDynamicSyntax(rawTarget) ? expandStaticVars(rawTarget, state.bindings) : List.of(rawTarget));
+            : (hasExp && hasDynamicSyntax(rawTarget) ? expandStaticVars(rawTarget, state.bindings)
+                : List.of(rawTarget));
         if (targets == null || targets.isEmpty()) {
             return "cd 目标无效：目录必须落在工作区内（" + rawTarget + "）";
         }
@@ -299,8 +387,28 @@ final class ShellAstPolicyEvaluator {
         if (state.scope != null && !state.scope.allowsCommandArgs(cmd.argv())) {
             return state.scope.commandHint(String.join(" ", cmd.argv()));
         }
-        state.activeWorkdir = nextDir;
+        state.setCurrentWorkdir(nextDir);
         return null;
+    }
+
+    static int extractCdTargetIndex(List<String> argv) {
+        if (argv == null || argv.size() < 2) {
+            return -1;
+        }
+        int i = 1;
+        while (i < argv.size()) {
+            String tok = argv.get(i);
+            if ("--".equals(tok)) {
+                i++;
+                break;
+            }
+            if (CD_FLAGS.contains(tok)) {
+                i++;
+                continue;
+            }
+            break;
+        }
+        return i == argv.size() - 1 ? i : -1;
     }
 
     private static String checkSingleCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd) {
@@ -439,16 +547,17 @@ final class ShellAstPolicyEvaluator {
             }
         }
         if ("curl".equals(leaf)) {
-            return checkCurlCommand(state, effective, cmdWorkdir);
+            return checkCurlCommand(state, cmd, effective, cmdWorkdir);
         }
         String err = RunCommandTool.checkPackageDirectory(effective, cmdWorkdir, state.ctx.paths());
         err = err != null ? err : checkCommandArguments(state, cmd, effective, leaf, cmdWorkdir);
         return err != null ? err : checkReadOnlyAndGitRules(state, effective, leaf, cmdWorkdir);
     }
 
-    private static String checkCurlCommand(EvalState state, List<String> effective, Path cmdWorkdir) {
-        IntPredicate skipData =
-            i -> i > 1 && CURL_INLINE_VALUE_FLAGS.contains(effective.get(i - 1)) && !effective.get(i).startsWith("@");
+    private static String checkCurlCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd,
+        List<String> effective, Path cmdWorkdir) {
+        IntPredicate skipData = i -> !tokenHasExpansion(cmd, effective, i)
+            || (i > 1 && CURL_INLINE_VALUE_FLAGS.contains(effective.get(i - 1)) && !effective.get(i).startsWith("@"));
         List<List<String>> variants = expandTokenVariants(effective, skipData, state.bindings, false);
         if (variants == null) {
             return "curl：禁止使用未静态绑定到本机回环地址的动态 URL 或文件路径参数";
@@ -469,7 +578,10 @@ final class ShellAstPolicyEvaluator {
         }
         boolean allowSandboxDot =
             state.ctx.tier() == SandboxTier.FULL_SANDBOX && !CommandPolicy.FILE_MUTATORS.contains(leaf);
-        List<List<String>> variants = expandTokenVariants(effective, i -> false, state.bindings, allowSandboxDot);
+        boolean[] nonPathExpr = nonPathExpressionMask(leaf, effective);
+        IntPredicate skipIndex =
+            i -> !tokenHasExpansion(cmd, effective, i) || (i < nonPathExpr.length && nonPathExpr[i]);
+        List<List<String>> variants = expandTokenVariants(effective, skipIndex, state.bindings, allowSandboxDot);
         if (variants == null) {
             return leaf + " 的路径参数不能是未静态绑定的动态变量";
         }
@@ -483,6 +595,151 @@ final class ShellAstPolicyEvaluator {
             }
         }
         return null;
+    }
+
+    private static boolean tokenHasExpansion(PilotNativeShell.ExtractedCommand cmd, List<String> effective, int idx) {
+        if (cmd != null && cmd.argHasExpansion() != null && cmd.argHasExpansion().size() == cmd.argv().size()) {
+            int offset = cmd.argv().size() - effective.size();
+            if (offset >= 0 && offset + idx < cmd.argHasExpansion().size()
+                && cmd.argv().subList(offset, cmd.argv().size()).equals(effective)) {
+                return Boolean.TRUE.equals(cmd.argHasExpansion().get(offset + idx));
+            }
+        }
+        return idx >= 0 && idx < effective.size() && hasDynamicSyntax(effective.get(idx));
+    }
+
+    /** 标记 grep/rg/jq/sed/awk 中属于正则、过滤表达式或内联变量值的非路径参数索引，避免误拦。 */
+    private static boolean[] nonPathExpressionMask(String leaf, List<String> tokens) {
+        boolean[] mask = new boolean[tokens.size()];
+        if (Set.of("grep", "egrep", "fgrep", "rg").contains(leaf)) {
+            boolean hasExplicitPattern = false;
+            int skipVal = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                String tok = tokens.get(i);
+                if (skipVal > 0) {
+                    mask[i] = true;
+                    skipVal--;
+                    continue;
+                }
+                if ("-e".equals(tok) || "--regexp".equals(tok)) {
+                    hasExplicitPattern = true;
+                    skipVal = 1;
+                } else if (tok.startsWith("--regexp=") || "-f".equals(tok) || tok.startsWith("--file")
+                    || "--files".equals(tok)) {
+                    hasExplicitPattern = true;
+                } else if (SEARCH_VALUE_FLAGS.contains(tok)) {
+                    skipVal = 1;
+                }
+            }
+            if (!hasExplicitPattern) {
+                int exprIdx = firstPositionalSkipping(tokens, SEARCH_VALUE_FLAGS, Set.of());
+                if (exprIdx > 0) {
+                    mask[exprIdx] = true;
+                }
+            }
+            return mask;
+        }
+        if ("jq".equals(leaf)) {
+            boolean hasFileFilter = false;
+            int skipVal = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                String tok = tokens.get(i);
+                if (skipVal > 0) {
+                    mask[i] = true;
+                    skipVal--;
+                    continue;
+                }
+                if ("--arg".equals(tok) || "--argjson".equals(tok)) {
+                    skipVal = 2;
+                } else if ("--indent".equals(tok)) {
+                    skipVal = 1;
+                } else if ("-f".equals(tok) || "--from-file".equals(tok) || tok.startsWith("--from-file=")) {
+                    hasFileFilter = true;
+                }
+            }
+            if (!hasFileFilter) {
+                int exprIdx = firstPositionalSkipping(tokens, Set.of("--indent", "-L"), Set.of("--arg", "--argjson"));
+                if (exprIdx > 0) {
+                    mask[exprIdx] = true;
+                }
+            }
+            return mask;
+        }
+        if ("sed".equals(leaf)) {
+            boolean hasExplicitScript = false;
+            int skipVal = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                String tok = tokens.get(i);
+                if (skipVal > 0) {
+                    mask[i] = true;
+                    skipVal--;
+                    continue;
+                }
+                if ("-e".equals(tok) || "--expression".equals(tok)) {
+                    hasExplicitScript = true;
+                    skipVal = 1;
+                } else if (tok.startsWith("--expression=") || "-f".equals(tok) || tok.startsWith("--file")) {
+                    hasExplicitScript = true;
+                }
+            }
+            if (!hasExplicitScript) {
+                int exprIdx = firstPositionalSkipping(tokens, Set.of(), Set.of());
+                if (exprIdx > 0) {
+                    mask[exprIdx] = true;
+                }
+            }
+            return mask;
+        }
+        if ("awk".equals(leaf)) {
+            boolean hasFileProg = false;
+            int skipVal = 0;
+            for (int i = 1; i < tokens.size(); i++) {
+                String tok = tokens.get(i);
+                if (skipVal > 0) {
+                    mask[i] = true;
+                    skipVal--;
+                    continue;
+                }
+                if ("-v".equals(tok) || "-F".equals(tok)) {
+                    skipVal = 1;
+                } else if ("-f".equals(tok) || tok.startsWith("--file")) {
+                    hasFileProg = true;
+                }
+            }
+            if (!hasFileProg) {
+                int exprIdx = firstPositionalSkipping(tokens, Set.of("-v", "-F"), Set.of());
+                if (exprIdx > 0) {
+                    mask[exprIdx] = true;
+                }
+            }
+        }
+        return mask;
+    }
+
+    private static int firstPositionalSkipping(List<String> tokens, Set<String> skipOne, Set<String> skipTwo) {
+        int skip = 0;
+        for (int i = 1; i < tokens.size(); i++) {
+            String tok = tokens.get(i);
+            if (skip > 0) {
+                skip--;
+                continue;
+            }
+            if ("--".equals(tok)) {
+                return i + 1 < tokens.size() ? i + 1 : -1;
+            }
+            if (skipTwo.contains(tok)) {
+                skip = 2;
+                continue;
+            }
+            if (skipOne.contains(tok)) {
+                skip = 1;
+                continue;
+            }
+            if (!tok.startsWith("-")) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     private static List<List<String>> expandTokenVariants(List<String> tokens, IntPredicate skipIndex,
@@ -531,7 +788,7 @@ final class ShellAstPolicyEvaluator {
                         : "只读沙箱模式不允许 git " + sub;
                 }
                 if (CommandPolicy.GIT_WRITE.contains(sub)) {
-                    return RunCommandTool.checkGitWrite(effective, sub, subIdx);
+                    return RunCommandTool.checkGitWrite(effective, sub, subIdx, cmdWorkdir, state.ctx.paths());
                 }
             }
         }
