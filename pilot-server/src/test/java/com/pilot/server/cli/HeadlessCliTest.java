@@ -193,4 +193,18 @@ class HeadlessCliTest {
         assertEquals(1, calls.get());
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("已直接给出修复方案。"));
     }
+
+    @Test
+    void loadsLayeredProjectRulesIncludingClaudeFallbackAndRecursivePilotRules() throws Exception {
+        Files.writeString(workspace.resolve("CLAUDE.md"), "CLI_CLAUDE_FALLBACK\n@import docs/extra.md");
+        Path docs = Files.createDirectories(workspace.resolve("docs"));
+        Files.writeString(docs.resolve("extra.md"), "CLI_IMPORTED_RULE");
+        Path nestedRules = Files.createDirectories(workspace.resolve(".pilot/rules/team"));
+        Files.writeString(nestedRules.resolve("style.md"), "CLI_RECURSIVE_PILOT_RULE");
+
+        String section = HeadlessCli.readProjectRulesSection(workspace);
+        assertTrue(section.contains("CLI_CLAUDE_FALLBACK"), section);
+        assertTrue(section.contains("CLI_IMPORTED_RULE"), section);
+        assertTrue(section.contains("CLI_RECURSIVE_PILOT_RULE"), section);
+    }
 }

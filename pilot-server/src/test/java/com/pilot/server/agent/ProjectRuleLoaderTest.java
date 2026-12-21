@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
@@ -23,32 +24,91 @@ class ProjectRuleLoaderTest {
     Path root;
 
     @Test
-    void onlyTheWorkspaceRootAgentsFileCounts() throws IOException {
-        Path workspace = Files.createDirectories(root.resolve("repo/worktree"));
-        Files.writeString(root.resolve("AGENTS.md"), "上层规则");
-        Files.writeString(workspace.resolve("CLAUDE.md"), "别的文件名");
+    void respectsInstructionPriorityFallbackAndIgnoresNonGitParentOrUnknownFiles() throws IOException {
+        Path fakeUserPilot = Files.createDirectories(root.resolve("user-pilot"));
+        Path workspace = Files.createDirectories(root.resolve("non-git-parent/worktree"));
+        Files.writeString(root.resolve("non-git-parent/AGENTS.md"), "非Git上层规则");
         Files.writeString(workspace.resolve("PILOT.md"), "也不认");
 
-        String missing = ProjectRuleLoader.load(workspace, PromptLibrary.classpathOnly());
-
+        String missing = ProjectRuleLoader.load(workspace, fakeUserPilot, PromptLibrary.classpathOnly(), List.of());
         assertTrue(missing.isEmpty(), missing);
-        Files.writeString(workspace.resolve("AGENTS.md"), "工作区规则");
-        String rules = ProjectRuleLoader.load(workspace, PromptLibrary.classpathOnly());
-        assertTrue(rules.contains(workspace.resolve("AGENTS.md").toString()));
-        assertTrue(rules.contains("工作区规则"));
-        assertFalse(rules.contains("上层规则"));
-        assertFalse(rules.contains("别的文件名"));
-        assertFalse(rules.contains("也不认"));
+
+        // 回退到 CLAUDE.md
+        Files.writeString(workspace.resolve("CLAUDE.md"), "Claude生态约定");
+        String claudeFallback =
+            ProjectRuleLoader.load(workspace, fakeUserPilot, PromptLibrary.classpathOnly(), List.of());
+        assertTrue(claudeFallback.contains("Claude生态约定"), claudeFallback);
+        assertFalse(claudeFallback.contains("非Git上层规则"));
+        assertFalse(claudeFallback.contains("也不认"));
+
+        // AGENTS.md 优先于 CLAUDE.md，并叠加 AGENTS.local.md
+        Files.writeString(workspace.resolve("AGENTS.md"), "工作区标准规则");
+        Files.writeString(workspace.resolve("AGENTS.local.md"), "本机私有补充");
+        String agentsWins = ProjectRuleLoader.load(workspace, fakeUserPilot, PromptLibrary.classpathOnly(), List.of());
+        assertTrue(agentsWins.contains("工作区标准规则"), agentsWins);
+        assertTrue(agentsWins.contains("本机私有补充"), agentsWins);
+        assertFalse(agentsWins.contains("Claude生态约定"), "AGENTS.md 存在时不再回退 CLAUDE.md");
+
+        // AGENTS.override.md 优先于 AGENTS.md
+        Files.writeString(workspace.resolve("AGENTS.override.md"), "覆盖级工作区规则");
+        String overrideWins =
+            ProjectRuleLoader.load(workspace, fakeUserPilot, PromptLibrary.classpathOnly(), List.of());
+        assertTrue(overrideWins.contains("覆盖级工作区规则"), overrideWins);
+        assertTrue(overrideWins.contains("本机私有补充"), overrideWins);
+        assertFalse(overrideWins.contains("工作区标准规则"), "AGENTS.override.md 存在时覆盖 AGENTS.md");
+    }
+
+    @Test
+    void loadsFullHierarchyUserGlobalPluginsGitAncestorWorkspaceAndRecursiveRules() throws IOException {
+        Path fakeUserPilot = Files.createDirectories(root.resolve("fake-home/.pilot"));
+        Files.writeString(fakeUserPilot.resolve("AGENTS.md"), "USER_GLOBAL_AGENTS");
+        Path userSubRules = Files.createDirectories(fakeUserPilot.resolve("rules/nested/deep"));
+        Files.writeString(userSubRules.resolve("global-style.md"), "USER_RECURSIVE_RULE");
+
+        Path userPluginRules = Files.createDirectories(fakeUserPilot.resolve("plugins/my-user-plugin/rules"));
+        Files.writeString(fakeUserPilot.resolve("plugins/my-user-plugin/plugin.json"),
+            "{\"id\":\"my-user-plugin\",\"name\":\"User Plugin\",\"version\":\"1.0.0\"}");
+        Files.writeString(userPluginRules.resolve("u-rule.md"), "USER_PLUGIN_RULE");
+
+        Path gitRepo = Files.createDirectories(root.resolve("monorepo"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+        Files.writeString(gitRepo.resolve("AGENTS.md"), "GIT_ROOT_AGENTS");
+
+        Path workspace = Files.createDirectories(gitRepo.resolve("apps/web"));
+        Files.writeString(workspace.resolve("CLAUDE.md"), "WORKSPACE_CLAUDE_RULE");
+        Files.writeString(workspace.resolve("AGENTS.local.md"), "WORKSPACE_LOCAL_RULE");
+        Path wsNestedRules = Files.createDirectories(workspace.resolve(".pilot/rules/frontend/components"));
+        Files.writeString(wsNestedRules.resolve("button.md"), "WORKSPACE_RECURSIVE_RULE");
+
+        String loaded = ProjectRuleLoader.load(workspace, fakeUserPilot, PromptLibrary.classpathOnly(), List.of());
+
+        int iUser = loaded.indexOf("USER_GLOBAL_AGENTS");
+        int iUserRule = loaded.indexOf("USER_RECURSIVE_RULE");
+        int iUserPlugin = loaded.indexOf("USER_PLUGIN_RULE");
+        int iGitRoot = loaded.indexOf("GIT_ROOT_AGENTS");
+        int iWs = loaded.indexOf("WORKSPACE_CLAUDE_RULE");
+        int iWsLocal = loaded.indexOf("WORKSPACE_LOCAL_RULE");
+        int iWsRule = loaded.indexOf("WORKSPACE_RECURSIVE_RULE");
+
+        assertTrue(iUser >= 0, loaded);
+        assertTrue(iUserRule > iUser, loaded);
+        assertTrue(iUserPlugin > iUserRule, loaded);
+        assertTrue(iGitRoot > iUserPlugin, loaded);
+        assertTrue(iWs > iGitRoot, loaded);
+        assertTrue(iWsLocal > iWs, loaded);
+        assertTrue(iWsRule > iWsLocal, loaded);
     }
 
     @Test
     void boundsLongRuleWithoutReadingWholeFile() throws IOException {
+        Path fakeUserPilot = Files.createDirectories(root.resolve("empty-user-pilot"));
         Files.writeString(root.resolve("AGENTS.md"), "A".repeat(20_000));
 
-        String rules = ProjectRuleLoader.load(root, PromptLibrary.classpathOnly());
+        String rules = ProjectRuleLoader.load(root, fakeUserPilot, PromptLibrary.classpathOnly(), List.of());
 
         assertTrue(rules.contains("约定文件过长，已截断"));
-        assertTrue(rules.length() < 9_000);
+        assertTrue(rules.length() > 16_000, "单文件预算应提升至 16K：" + rules.length());
+        assertTrue(rules.length() < 17_500, "单文件截断后不应远超 16K：" + rules.length());
     }
 
     @Test

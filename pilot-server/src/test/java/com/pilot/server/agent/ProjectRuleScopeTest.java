@@ -124,4 +124,23 @@ class ProjectRuleScopeTest {
         assertTrue(scoped.indexOf("Packages 层规则") < scoped.indexOf("Web 子包规则"), "子目录规则应自上而下生效");
         assertFalse(scoped.contains("根目录规则"), "scoped 不应重复加载根目录 AGENTS.md");
     }
+
+    @Test
+    void supportsRecursiveGlobRulesAndSubdirClaudeOrOverrideFallback() throws Exception {
+        Path nested = Files.createDirectories(root.resolve(".pilot/rules/backend/security"));
+        Files.writeString(nested.resolve("auth.md"), "globs: services/auth/**\n认证模块安全规范");
+
+        Path authDir = Files.createDirectories(root.resolve("services/auth/src"));
+        Files.writeString(root.resolve("services/CLAUDE.md"), "服务层 Claude 规范");
+        Files.writeString(root.resolve("services/auth/AGENTS.md"), "普通 Auth 规则");
+        Files.writeString(root.resolve("services/auth/AGENTS.override.md"), "覆盖版 Auth 规则");
+        Files.writeString(authDir.resolve("Login.java"), "class Login {}");
+
+        String scoped =
+            ProjectRuleLoader.scoped(root, List.of("services/auth/src/Login.java"), PromptLibrary.classpathOnly());
+        assertTrue(scoped.contains("认证模块安全规范"), scoped);
+        assertTrue(scoped.contains("服务层 Claude 规范"), scoped);
+        assertTrue(scoped.contains("覆盖版 Auth 规则"), scoped);
+        assertFalse(scoped.contains("普通 Auth 规则"), "子目录中 AGENTS.override.md 应优先于 AGENTS.md");
+    }
 }

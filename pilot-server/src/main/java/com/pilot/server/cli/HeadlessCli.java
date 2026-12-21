@@ -177,6 +177,7 @@ public final class HeadlessCli {
         AgentLoop loop =
             new AgentLoop(client, tools, new PolicyPermissionGate(options.permissionMode()), ApprovalBroker.denyAll(),
                 config, cancellation).withSelfReview(false).withQualityWorkspace(options.workspace())
+                .withScopedRules(paths -> ProjectRulesFile.scoped(options.workspace(), paths, PromptLibrary.standard()))
                 .withReadOnlySession(options.permissionMode() == PermissionMode.READ_ONLY).withLintGate(
                     options.completionChecks() ? LintGate.enabled().withShallowChecks(false) : LintGate.disabled());
         AtomicReference<RunUsageUpdated> latestUsage = new AtomicReference<>();
@@ -616,17 +617,8 @@ public final class HeadlessCli {
     }
 
     static String readProjectRulesSection(Path workspace) {
-        try {
-            ProjectRulesFile.Preview preview = ProjectRulesFile.read(ProjectRulesFile.path(workspace));
-            String rules = preview.text().strip();
-            if (rules.isEmpty()) {
-                return "";
-            }
-            String suffix = preview.truncated() ? "\n…（约定文件过长，已截断）" : "";
-            return "\n\n[项目约定 AGENTS.md]\n" + rules + suffix;
-        } catch (IOException e) {
-            return "";
-        }
+        String loaded = ProjectRulesFile.loadLayered(workspace, PromptLibrary.standard());
+        return loaded.isEmpty() ? "" : "\n\n" + loaded;
     }
 
     private static JsonNode loadSchema(String raw, ObjectMapper mapper) throws IOException {
