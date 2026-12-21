@@ -15,6 +15,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -34,6 +36,7 @@ import javax.tools.ToolProvider;
 
 import com.pilot.core.exec.BuildToolEnvironment;
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.exec.ProjectToolchainResolver;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.RealPaths;
@@ -58,6 +61,11 @@ public final class LocalCodeChecker {
     private static final Pattern NODE_CHECK_ERROR =
         Pattern.compile("^((?:Syntax|Reference|Type|Range|URI|Eval)?Error:\\s*.+)$");
     private static final Pattern RUFF_CODE = Pattern.compile("^([A-Z]{1,4}\\d{3,4})\\b.*");
+    private static final Pattern PYTHON_COMPILE_FILE_LINE = Pattern.compile("^File\\s+\"(.+?)\",\\s*line\\s+(\\d+)");
+    private static final Pattern PYTHON_COMPILE_SORRY =
+        Pattern.compile("^Sorry:\\s*(.+?)\\s*\\(([^(),]+),\\s*line\\s+(\\d+)\\)$");
+    private static final String MAVEN_PROC_FULL = "-Dmaven.compiler.proc=full";
+    private static final int JDK_IMPLICIT_PROC_OFF_MAJOR = 23;
     private static final Pattern OUTLINE = Pattern.compile(
         "^\\s*(?:public\\s+|private\\s+|protected\\s+)?(?:class|interface|enum|func|function|def|type)\\s+(\\w+)");
     private static final int MAX_LINES = 50;
@@ -153,26 +161,90 @@ public final class LocalCodeChecker {
             String summary = emptyParsedSummary(plan, outcome, output);
             return new StructuredResult(List.of(), plan.label, true, false, outcome.exitCode(), durationMs, summary);
         }
-        return buildParsedStructuredResult(target, plan, outcome, durationMs, parsed);
+        return buildParsedStructuredResult(target, plan, outcome, durationMs, parsed, output);
     }
 
     private StructuredResult buildParsedStructuredResult(Path target, CheckPlan plan, ProcessOutcome outcome,
-        long durationMs, List<DiagnosticEntry> parsed) {
+        long durationMs, List<DiagnosticEntry> parsed, String output) {
+        String envNote = detectLombokJdkMismatchNotice(plan, parsed, output);
         if (target != null && Files.isRegularFile(target)) {
             String targetRel = toRelativeSlash(target);
             List<DiagnosticEntry> matched =
                 parsed.stream().filter(entry -> samePath(entry.path, targetRel)).limit(MAX_STRUCTURED_ENTRIES).toList();
             if (!matched.isEmpty()) {
-                String summary = formatEntries(matched.stream().limit(MAX_LINES).toList());
+                String summary = prependNotice(envNote, formatEntries(matched.stream().limit(MAX_LINES).toList()));
                 return new StructuredResult(matched, plan.label, true, false, outcome.exitCode(), durationMs, summary);
             }
             List<DiagnosticEntry> preview = parsed.stream().limit(OTHER_FILE_PREVIEW).toList();
-            String summary = "当前文件无诊断错误（同项目其他文件存在 " + parsed.size() + " 处诊断）：\n" + formatEntries(preview);
+            if (isJvmTestSource(targetRel) && mainCompileAbortedBeforeTestCompile(plan.kind, output, parsed)) {
+                String summary = prependNotice(envNote,
+                    "主源码编译失败，目标测试文件尚未编译校验（同项目主源码存在 " + parsed.size() + " 处诊断）：\n" + formatEntries(preview));
+                int exitCode = outcome.exitCode() == 0 ? 1 : outcome.exitCode();
+                return new StructuredResult(preview, plan.label, true, false, exitCode, durationMs, summary);
+            }
+            String summary =
+                prependNotice(envNote, "当前文件无诊断错误（同项目其他文件存在 " + parsed.size() + " 处诊断）：\n" + formatEntries(preview));
             return new StructuredResult(List.of(), plan.label, true, false, outcome.exitCode(), durationMs, summary);
         }
         List<DiagnosticEntry> capped = parsed.stream().limit(MAX_STRUCTURED_ENTRIES).toList();
-        String summary = formatEntries(capped.stream().limit(MAX_LINES).toList());
+        String summary = prependNotice(envNote, formatEntries(capped.stream().limit(MAX_LINES).toList()));
         return new StructuredResult(capped, plan.label, true, false, outcome.exitCode(), durationMs, summary);
+    }
+
+    private static String prependNotice(String notice, String body) {
+        return notice == null || notice.isBlank() ? body : notice + "\n" + body;
+    }
+
+    private static boolean isJvmTestSource(String relativeSlashPath) {
+        String lower = relativeSlashPath.toLowerCase(Locale.ROOT);
+        return lower.startsWith("src/test/") || lower.contains("/src/test/");
+    }
+
+    private static boolean mainCompileAbortedBeforeTestCompile(Kind kind, String output, List<DiagnosticEntry> parsed) {
+        if (kind != Kind.MAVEN && kind != Kind.GRADLE) {
+            return false;
+        }
+        boolean hasMainError = parsed.stream().anyMatch(e -> !isJvmTestSource(e.path()));
+        if (!hasMainError) {
+            return false;
+        }
+        String text = output == null ? "" : output;
+        if (kind == Kind.MAVEN) {
+            boolean ranTestCompile = text.contains("testCompile") || text.contains("default-testCompile")
+                || text.contains("/test-classes") || text.contains("\\test-classes");
+            return !ranTestCompile;
+        }
+        boolean ranTestCompile = text.contains("compileTestJava") || text.contains("compileTestKotlin");
+        return !ranTestCompile || text.contains(":compileJava FAILED") || text.contains(":compileKotlin FAILED");
+    }
+
+    private String detectLombokJdkMismatchNotice(CheckPlan plan, List<DiagnosticEntry> parsed, String output) {
+        if (plan.kind != Kind.MAVEN || plan.workingDir == null) {
+            return "";
+        }
+        OptionalInt required = BuildToolEnvironment.detectProjectJavaMajor(plan.workingDir);
+        if (required.isEmpty() || required.getAsInt() >= JDK_IMPLICIT_PROC_OFF_MAJOR) {
+            return "";
+        }
+        if (!hasLombokDependency(plan.workingDir, plan.command)) {
+            return "";
+        }
+        boolean lombokSymptom = parsed.stream()
+            .anyMatch(e -> e.message().contains("cannot find symbol") || e.message().contains("找不到符号")
+                || e.message().contains("TypeTag"))
+            || (output != null && (output.contains("TypeTag :: UNKNOWN") || output.contains("lombok")));
+        if (!lombokSymptom) {
+            return "";
+        }
+        int effective = BuildToolEnvironment.effectiveJavaMajor(System.getenv());
+        if (effective < JDK_IMPLICIT_PROC_OFF_MAJOR) {
+            return "";
+        }
+        if (ProjectToolchainResolver.findInstalledJdk(required.getAsInt()).isPresent()) {
+            return "";
+        }
+        return "WARNING: 项目声明 JDK " + required.getAsInt() + " 且依赖 Lombok，但本机未找到对应 JDK，当前以 JDK " + effective
+            + " 运行（已自动尝试附加 " + MAVEN_PROC_FULL + "）；请安装 JDK " + required.getAsInt() + " 或升级 Lombok 版本。";
     }
 
     private String emptyParsedSummary(CheckPlan plan, ProcessOutcome outcome, String output) {
@@ -243,7 +315,7 @@ public final class LocalCodeChecker {
             if (tsDir == null || isTooHeavyForInlineTypeScript(tsDir)) {
                 return null;
             }
-            return buildTypeScriptPlan(tsDir);
+            return buildTypeScriptPlan(tsDir, normalized);
         }
         return resolveByFileHint(normalized, startDir);
     }
@@ -322,15 +394,27 @@ public final class LocalCodeChecker {
      * 在多模块 Maven 仓库 LSP 尚未热启动或缺少 {@code jdtls} 时提供毫秒级语法错误反馈，绝不挂起也不盲掉兄弟模块。
      */
     static List<DiagnosticEntry> checkJavaSyntax(Path file, String displayPath) {
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null || file == null) {
+        if (file == null) {
             return List.of();
         }
         try {
             if (!Files.isRegularFile(file) || Files.size(file) > MAX_JSON_CHECK_BYTES) {
                 return List.of();
             }
-            String text = Files.readString(file);
+            return checkJavaSyntaxContent(file, displayPath, Files.readString(file));
+        } catch (IOException | RuntimeException ignored) {
+            return List.of();
+        }
+    }
+
+    /** 供 {@link com.pilot.core.tool.file.FastSyntaxDiagnostics} 与内联诊断共用的进程内 Java 语法检查（对齐 --release 并过滤 JEP 512 伪错）。 */
+    public static List<DiagnosticEntry> checkJavaSyntaxContent(Path file, String displayPath, String content) {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null || file == null || content == null) {
+            return List.of();
+        }
+        try {
+            String text = content.startsWith("\uFEFF") ? content.substring(1) : content;
             DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
             JavaFileObject source = new InMemoryJavaSource(file, text);
             int projectRelease = detectProjectJavaRelease(file);
@@ -629,8 +713,9 @@ public final class LocalCodeChecker {
         }
         String lower = target.getFileName().toString().toLowerCase(Locale.ROOT);
         return lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")
-            || lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs") || lower.endsWith(".java")
-            || lower.endsWith(".go") || lower.endsWith(".py") || lower.endsWith(".rs");
+            || lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs") || lower.endsWith(".cjs")
+            || lower.endsWith(".java") || lower.endsWith(".kt") || lower.endsWith(".kts") || lower.endsWith(".go")
+            || lower.endsWith(".py") || lower.endsWith(".rs");
     }
 
     private CheckPlan resolveByFileHint(Path target, Path startDir) {
@@ -638,20 +723,28 @@ public final class LocalCodeChecker {
             return null;
         }
         String lower = target.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")) {
+        if (lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")
+            || lower.endsWith(".jsx")) {
             Path tsDir = findAncestorWith(startDir, "tsconfig.json");
             if (tsDir != null) {
-                return buildTypeScriptPlan(tsDir);
+                return buildTypeScriptPlan(tsDir, target);
             }
+            return null;
         }
         if (lower.endsWith(".js") || lower.endsWith(".mjs") || lower.endsWith(".cjs")) {
             Path jsDir = findAncestorWith(startDir, "package.json");
             return buildJavaScriptPlan(jsDir == null ? workspace : jsDir, target);
         }
         if (lower.endsWith(".java")) {
-            CheckPlan javaPlan = findUpwardJavaPlan(startDir);
+            CheckPlan javaPlan = findUpwardJavaPlan(startDir, target);
             if (javaPlan != null) {
                 return javaPlan;
+            }
+        }
+        if (lower.endsWith(".kt") || lower.endsWith(".kts")) {
+            Path gradleDir = findAncestorWithAny(startDir, List.of("build.gradle.kts", "build.gradle"));
+            if (gradleDir != null) {
+                return buildGradlePlan(gradleDir, target);
             }
         }
         if (lower.endsWith(".go")) {
@@ -688,14 +781,14 @@ public final class LocalCodeChecker {
         return null;
     }
 
-    private CheckPlan findUpwardJavaPlan(Path startDir) {
+    private CheckPlan findUpwardJavaPlan(Path startDir, Path target) {
         Path pomDir = findAncestorWith(startDir, "pom.xml");
         if (pomDir != null) {
             return buildMavenPlan(pomDir);
         }
         Path gradleDir = findAncestorWithAny(startDir, List.of("build.gradle", "build.gradle.kts"));
         if (gradleDir != null) {
-            return buildGradlePlan(gradleDir);
+            return buildGradlePlan(gradleDir, target);
         }
         return null;
     }
@@ -708,7 +801,7 @@ public final class LocalCodeChecker {
             }
         }
         if (Files.exists(dir.resolve("tsconfig.json"))) {
-            CheckPlan tsPlan = buildTypeScriptPlan(dir);
+            CheckPlan tsPlan = buildTypeScriptPlan(dir, target);
             if (tsPlan != null) {
                 return tsPlan;
             }
@@ -732,7 +825,7 @@ public final class LocalCodeChecker {
             }
         }
         if (Files.exists(dir.resolve("build.gradle")) || Files.exists(dir.resolve("build.gradle.kts"))) {
-            CheckPlan gradlePlan = buildGradlePlan(dir);
+            CheckPlan gradlePlan = buildGradlePlan(dir, target);
             if (gradlePlan != null) {
                 return gradlePlan;
             }
@@ -783,8 +876,8 @@ public final class LocalCodeChecker {
             buildPathCommand("node", List.of("--check", fileArg)), FAST_TIMEOUT_SECONDS);
     }
 
-    private CheckPlan buildTypeScriptPlan(Path projectDir) {
-        List<String> args = typeScriptArgs(projectDir);
+    private CheckPlan buildTypeScriptPlan(Path projectDir, Path target) {
+        List<String> args = typeScriptArgs(projectDir, target);
         Path localBin = NodeBinaries.find(projectDir, workspace, "tsc");
         if (localBin != null) {
             List<String> cmd = buildExecutableCommand(localBin, args);
@@ -797,12 +890,135 @@ public final class LocalCodeChecker {
         return null;
     }
 
-    /** 含非空 "references" 的 tsconfig.json（无论是否显式写 "files": []）统一走 -b --noEmit，避免空跑零校验。 */
-    private static List<String> typeScriptArgs(Path projectDir) {
+    /**
+     * 含非空 "references" 的 solution tsconfig.json：优先定位覆盖目标文件的具体引用配置走 {@code -p <ref> --noEmit}
+     * （避免部分 TS 版本 {@code -b --noEmit} 报错或写 .tsbuildinfo），未命中具体存在配置时回退 {@code -b --noEmit}。
+     */
+    private static List<String> typeScriptArgs(Path projectDir, Path target) {
+        List<Path> refs = resolveExistingTsReferences(projectDir);
+        if (!refs.isEmpty()) {
+            Path matched = selectReferencedTsConfig(projectDir, refs, target);
+            if (matched != null) {
+                String refArg = projectDir.relativize(matched).toString().replace('\\', '/');
+                return List.of("-p", refArg, "--noEmit", "--pretty", "false");
+            }
+            return List.of("-b", "--noEmit", "--pretty", "false");
+        }
         if (hasTsProjectReferences(projectDir)) {
             return List.of("-b", "--noEmit", "--pretty", "false");
         }
         return List.of("--noEmit", "--pretty", "false");
+    }
+
+    private static List<Path> resolveExistingTsReferences(Path projectDir) {
+        Path tsconfig = projectDir.resolve("tsconfig.json");
+        if (!Files.isRegularFile(tsconfig)) {
+            return List.of();
+        }
+        try {
+            if (Files.size(tsconfig) > MAX_JSON_CHECK_BYTES) {
+                return List.of();
+            }
+            JsonNode root = LENIENT_JSONC.readTree(Files.readString(tsconfig));
+            JsonNode references = root == null ? null : root.path("references");
+            if (references == null || !references.isArray() || references.isEmpty()) {
+                return List.of();
+            }
+            List<Path> existing = new ArrayList<>();
+            for (JsonNode ref : references) {
+                String rawPath = ref.path("path").asText("").strip();
+                if (rawPath.isEmpty()) {
+                    continue;
+                }
+                Path candidate = projectDir.resolve(rawPath).normalize();
+                if (Files.isDirectory(candidate)) {
+                    candidate = candidate.resolve("tsconfig.json");
+                }
+                if (Files.isRegularFile(candidate) && candidate.startsWith(projectDir)) {
+                    existing.add(candidate);
+                }
+            }
+            return existing;
+        } catch (IOException | RuntimeException ignored) {
+            return List.of();
+        }
+    }
+
+    private static Path selectReferencedTsConfig(Path projectDir, List<Path> refs, Path target) {
+        if (refs.size() == 1) {
+            return refs.getFirst();
+        }
+        if (target == null || !target.startsWith(projectDir)) {
+            return null;
+        }
+        String relTarget = projectDir.relativize(target).toString().replace('\\', '/');
+        for (Path refConfig : refs) {
+            if (tsConfigIncludesTarget(projectDir, refConfig, relTarget)) {
+                return refConfig;
+            }
+        }
+        for (Path refConfig : refs) {
+            String name = refConfig.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (name.contains("app")) {
+                return refConfig;
+            }
+        }
+        return null;
+    }
+
+    private static boolean tsConfigIncludesTarget(Path projectDir, Path refConfig, String relTarget) {
+        try {
+            if (Files.size(refConfig) > MAX_JSON_CHECK_BYTES) {
+                return false;
+            }
+            JsonNode root = LENIENT_JSONC.readTree(Files.readString(refConfig));
+            if (root == null || !root.isObject()) {
+                return false;
+            }
+            Path baseDir = refConfig.getParent() == null ? projectDir : refConfig.getParent();
+            String relFromConfig = baseDir.relativize(projectDir.resolve(relTarget)).toString().replace('\\', '/');
+            if (matchesTsPatternList(root.path("exclude"), relFromConfig)) {
+                return false;
+            }
+            JsonNode files = root.path("files");
+            if (files.isArray() && !files.isEmpty() && matchesTsPatternList(files, relFromConfig)) {
+                return true;
+            }
+            JsonNode include = root.path("include");
+            if (include.isArray() && !include.isEmpty()) {
+                return matchesTsPatternList(include, relFromConfig);
+            }
+            return false;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean matchesTsPatternList(JsonNode array, String relTarget) {
+        if (array == null || !array.isArray()) {
+            return false;
+        }
+        String cleanTarget = relTarget.startsWith("./") ? relTarget.substring(2) : relTarget;
+        for (JsonNode item : array) {
+            String raw = item.asText("").strip().replace('\\', '/');
+            if (raw.startsWith("./")) {
+                raw = raw.substring(2);
+            }
+            if (raw.isEmpty()) {
+                continue;
+            }
+            if (cleanTarget.equals(raw) || cleanTarget.startsWith(raw + "/")) {
+                return true;
+            }
+            int globIdx = raw.indexOf('*');
+            if (globIdx >= 0) {
+                String prefix = raw.substring(0, globIdx);
+                if (prefix.isEmpty() || cleanTarget.startsWith(prefix)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     static boolean hasTsProjectReferences(Path projectDir) {
@@ -828,10 +1044,14 @@ public final class LocalCodeChecker {
         }
         String pkg = "./...";
         if (target != null && target.startsWith(moduleDir)) {
-            Path rel =
-                Files.isRegularFile(target) ? moduleDir.relativize(target.getParent()) : moduleDir.relativize(target);
+            boolean isDir = Files.isDirectory(target);
+            Path rel = isDir ? moduleDir.relativize(target) : moduleDir.relativize(target.getParent());
             String slash = rel.toString().replace('\\', '/');
-            pkg = slash.isEmpty() ? "." : "./" + slash;
+            if (isDir) {
+                pkg = slash.isEmpty() ? "./..." : "./" + slash + "/...";
+            } else {
+                pkg = slash.isEmpty() ? "." : "./" + slash;
+            }
         }
         List<String> cmd = buildPathCommand("go", List.of("vet", pkg));
         return new CheckPlan(Kind.GO, "go vet", moduleDir, cmd, FAST_TIMEOUT_SECONDS);
@@ -843,18 +1063,20 @@ public final class LocalCodeChecker {
             targetArg = projectDir.relativize(target).toString().replace('\\', '/');
         }
         List<String> pyrightArgs = targetArg == null ? List.of() : List.of(targetArg);
-        Path localPyright = findLocalPythonBinary(projectDir, "pyright", WINDOWS);
-        if (localPyright != null) {
-            return new CheckPlan(Kind.PYTHON, "pyright", projectDir, buildExecutableCommand(localPyright, pyrightArgs),
-                FAST_TIMEOUT_SECONDS);
-        }
         List<String> ruffArgs = new ArrayList<>(List.of("check", "--output-format", "concise"));
         if (targetArg != null) {
             ruffArgs.add(targetArg);
         }
-        Path localRuff = findLocalPythonBinary(projectDir, "ruff", WINDOWS);
-        if (localRuff != null) {
-            return new CheckPlan(Kind.PYTHON, "ruff", projectDir, buildExecutableCommand(localRuff, ruffArgs),
+        List<String> mypyArgs =
+            new ArrayList<>(List.of("--show-column-numbers", "--no-error-summary", "--no-color-output"));
+        mypyArgs.add(targetArg != null ? targetArg : ".");
+
+        CheckPlan local = resolveLocalPythonChecker(projectDir, pyrightArgs, ruffArgs, mypyArgs);
+        if (local != null) {
+            return local;
+        }
+        if (installed.test("basedpyright")) {
+            return new CheckPlan(Kind.PYTHON, "basedpyright", projectDir, buildPathCommand("basedpyright", pyrightArgs),
                 FAST_TIMEOUT_SECONDS);
         }
         if (installed.test("pyright")) {
@@ -864,6 +1086,56 @@ public final class LocalCodeChecker {
         if (installed.test("ruff")) {
             return new CheckPlan(Kind.PYTHON, "ruff", projectDir, buildPathCommand("ruff", ruffArgs),
                 FAST_TIMEOUT_SECONDS);
+        }
+        if (installed.test("mypy")) {
+            return new CheckPlan(Kind.PYTHON, "mypy", projectDir, buildPathCommand("mypy", mypyArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
+        return resolvePythonCompileFallback(projectDir, targetArg);
+    }
+
+    private CheckPlan resolveLocalPythonChecker(Path projectDir, List<String> pyrightArgs, List<String> ruffArgs,
+        List<String> mypyArgs) {
+        Path localBased = findLocalPythonBinary(projectDir, "basedpyright", WINDOWS);
+        if (localBased != null) {
+            return new CheckPlan(Kind.PYTHON, "basedpyright", projectDir,
+                buildExecutableCommand(localBased, pyrightArgs), FAST_TIMEOUT_SECONDS);
+        }
+        Path localPyright = findLocalPythonBinary(projectDir, "pyright", WINDOWS);
+        if (localPyright != null) {
+            return new CheckPlan(Kind.PYTHON, "pyright", projectDir, buildExecutableCommand(localPyright, pyrightArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
+        Path localRuff = findLocalPythonBinary(projectDir, "ruff", WINDOWS);
+        if (localRuff != null) {
+            return new CheckPlan(Kind.PYTHON, "ruff", projectDir, buildExecutableCommand(localRuff, ruffArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
+        Path localMypy = findLocalPythonBinary(projectDir, "mypy", WINDOWS);
+        if (localMypy != null) {
+            return new CheckPlan(Kind.PYTHON, "mypy", projectDir, buildExecutableCommand(localMypy, mypyArgs),
+                FAST_TIMEOUT_SECONDS);
+        }
+        return null;
+    }
+
+    private CheckPlan resolvePythonCompileFallback(Path projectDir, String targetArg) {
+        if (targetArg == null) {
+            return null;
+        }
+        List<String> compileArgs = List.of("-m", "py_compile", targetArg);
+        for (String bin : WINDOWS ? List.of("python", "python3") : List.of("python3", "python")) {
+            Path localPy = findLocalPythonBinary(projectDir, bin, WINDOWS);
+            if (localPy != null) {
+                return new CheckPlan(Kind.PYTHON, "py_compile", projectDir,
+                    buildExecutableCommand(localPy, compileArgs), FAST_TIMEOUT_SECONDS);
+            }
+        }
+        for (String bin : WINDOWS ? List.of("python", "python3") : List.of("python3", "python")) {
+            if (installed.test(bin)) {
+                return new CheckPlan(Kind.PYTHON, "py_compile", projectDir, buildPathCommand(bin, compileArgs),
+                    FAST_TIMEOUT_SECONDS);
+            }
         }
         return null;
     }
@@ -904,13 +1176,12 @@ public final class LocalCodeChecker {
         if (!installed.test("cargo")) {
             return null;
         }
-        List<String> cmd = buildPathCommand("cargo", List.of("check", "--message-format=short"));
+        List<String> cmd = buildPathCommand("cargo", List.of("check", "--tests", "--message-format=short"));
         return new CheckPlan(Kind.RUST, "cargo check", cargoDir, cmd, BUILD_TIMEOUT_SECONDS);
     }
 
     private CheckPlan buildMavenPlan(Path moduleDir) {
-        Path highestPomDir = findHighestAncestorWith(moduleDir, "pom.xml");
-        Path rootPomDir = highestPomDir != null ? highestPomDir : moduleDir;
+        Path rootPomDir = findMavenAggregatorRoot(moduleDir);
         Path wrapper = findWrapper(rootPomDir, WINDOWS ? "mvnw.cmd" : "mvnw");
         if (wrapper == null && !installed.test("mvn")) {
             return null;
@@ -928,18 +1199,76 @@ public final class LocalCodeChecker {
         return new CheckPlan(Kind.MAVEN, "maven", rootPomDir, cmd, BUILD_TIMEOUT_SECONDS);
     }
 
-    private CheckPlan buildGradlePlan(Path moduleDir) {
-        Path rootDir = (Files.exists(workspace.resolve("settings.gradle"))
-            || Files.exists(workspace.resolve("settings.gradle.kts"))) ? workspace : moduleDir;
+    /** 向上查找真正通过 {@code <modules>} 聚合当前模块的顶层父 POM，避免把无关祖先 POM 误当聚合根。 */
+    private Path findMavenAggregatorRoot(Path moduleDir) {
+        Path root = moduleDir;
+        Path cursor = moduleDir.getParent();
+        while (cursor != null && cursor.startsWith(workspace)) {
+            Path pom = cursor.resolve("pom.xml");
+            if (Files.isRegularFile(pom) && pomDeclaresModule(pom, cursor, root)) {
+                root = cursor;
+            }
+            if (cursor.equals(workspace)) {
+                break;
+            }
+            cursor = cursor.getParent();
+        }
+        return root;
+    }
+
+    private static boolean pomDeclaresModule(Path pomFile, Path pomDir, Path childDir) {
+        try {
+            if (!Files.isRegularFile(pomFile) || Files.size(pomFile) > MAX_BUILD_CONFIG_BYTES) {
+                return false;
+            }
+            String xml = stripXmlComments(Files.readString(pomFile));
+            int modulesStart = xml.indexOf("<modules>");
+            if (modulesStart < 0) {
+                return false;
+            }
+            Path normalizedChild = childDir.toAbsolutePath().normalize();
+            int pos = modulesStart;
+            while (pos < xml.length()) {
+                int open = xml.indexOf("<module>", pos);
+                if (open < 0) {
+                    break;
+                }
+                int valueStart = open + "<module>".length();
+                int close = xml.indexOf("</module>", valueStart);
+                if (close < 0) {
+                    break;
+                }
+                String declared = xml.substring(valueStart, close).strip().replace('\\', '/');
+                if (!declared.isEmpty()) {
+                    Path candidate = pomDir.resolve(declared).toAbsolutePath().normalize();
+                    if (normalizedChild.equals(candidate) || normalizedChild.startsWith(candidate)) {
+                        return true;
+                    }
+                }
+                pos = close + "</module>".length();
+            }
+            return false;
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private CheckPlan buildGradlePlan(Path moduleDir, Path target) {
+        Path settingsDir = findAncestorWithAny(moduleDir, List.of("settings.gradle.kts", "settings.gradle"));
+        Path rootDir = settingsDir != null ? settingsDir : moduleDir;
         Path wrapper = findWrapper(rootDir, WINDOWS ? "gradlew.bat" : "gradlew");
         if (wrapper == null && !installed.test("gradle")) {
             return null;
         }
-        String task = "compileTestJava";
+        boolean kotlinTarget = target != null && target.getFileName() != null
+            && (target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".kt")
+                || target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".kts"));
+        String baseTask = kotlinTarget ? "compileTestKotlin" : "compileTestJava";
+        String task = baseTask;
         if (!moduleDir.equals(rootDir) && moduleDir.startsWith(rootDir)) {
             String rel = rootDir.relativize(moduleDir).toString().replace('\\', '/');
             if (!rel.isBlank()) {
-                task = ":" + rel.replace('/', ':') + ":compileTestJava";
+                task = ":" + rel.replace('/', ':') + ":" + baseTask;
             }
         }
         List<String> args = List.of(task, "--console=plain");
@@ -1005,22 +1334,6 @@ public final class LocalCodeChecker {
         return findAncestorWithAny(startDir, List.of(fileName));
     }
 
-    /** 在工作区范围内向上查找最顶层包含指定标志文件的目录，支持 monorepo 嵌套多模块 Maven 聚合根。 */
-    private Path findHighestAncestorWith(Path startDir, String fileName) {
-        Path cursor = startDir;
-        Path highest = null;
-        while (cursor != null && cursor.startsWith(workspace)) {
-            if (Files.exists(cursor.resolve(fileName))) {
-                highest = cursor;
-            }
-            if (cursor.equals(workspace)) {
-                break;
-            }
-            cursor = cursor.getParent();
-        }
-        return highest;
-    }
-
     private Path findAncestorWithAny(Path startDir, List<String> fileNames) {
         Path cursor = startDir;
         while (cursor != null && cursor.startsWith(workspace)) {
@@ -1077,18 +1390,66 @@ public final class LocalCodeChecker {
             if (entry == null) {
                 continue;
             }
-            // Maven javac 常在下一行紧跟 symbol: / location: 说明，合并进来更便于定位
-            if (i + 1 < rawLines.size()) {
-                String next = rawLines.get(i + 1).strip();
-                if (next.startsWith("symbol:") || next.startsWith("符号:")) {
-                    entry = new DiagnosticEntry(entry.path, entry.line, entry.column, entry.severity,
-                        entry.message + " (" + next + ")");
-                }
+            // Maven javac 常在后续 1-2 行紧跟 symbol: 与 location: 说明，合并进来便于精准定位
+            List<String> details = collectJavacContinuationDetails(rawLines, i + 1);
+            if (!details.isEmpty()) {
+                entry = new DiagnosticEntry(entry.path, entry.line, entry.column, entry.severity,
+                    entry.message + " (" + String.join("; ", details) + ")");
             }
             String key = entry.formatWithColumn();
             if (seen.add(key)) {
                 entries.add(entry);
             }
+        }
+        if (entries.isEmpty() && kind == Kind.PYTHON) {
+            return parsePythonCompileDiagnostics(rawLines, workingDir);
+        }
+        return entries;
+    }
+
+    private static List<String> collectJavacContinuationDetails(List<String> rawLines, int startIdx) {
+        List<String> details = new ArrayList<>(2);
+        int end = Math.min(rawLines.size(), startIdx + 2);
+        for (int j = startIdx; j < end; j++) {
+            String candidate = rawLines.get(j).strip();
+            if (candidate.startsWith("[ERROR]")) {
+                candidate = candidate.substring("[ERROR]".length()).strip();
+            }
+            if (candidate.startsWith("symbol:") || candidate.startsWith("符号:") || candidate.startsWith("location:")
+                || candidate.startsWith("位置:")) {
+                details.add(candidate);
+            } else {
+                break;
+            }
+        }
+        return details;
+    }
+
+    private List<DiagnosticEntry> parsePythonCompileDiagnostics(List<String> rawLines, Path workingDir) {
+        List<DiagnosticEntry> entries = new ArrayList<>();
+        for (int i = 0; i < rawLines.size(); i++) {
+            String line = rawLines.get(i).strip();
+            Matcher sorry = PYTHON_COMPILE_SORRY.matcher(line);
+            if (sorry.matches()) {
+                entries.add(new DiagnosticEntry(normalizeDiagnosticPath(sorry.group(2), workingDir, Kind.PYTHON),
+                    parsePositiveInt(sorry.group(3)), 0, Severity.ERROR, sorry.group(1).strip()));
+                continue;
+            }
+            Matcher fileLoc = PYTHON_COMPILE_FILE_LINE.matcher(line);
+            if (!fileLoc.matches()) {
+                continue;
+            }
+            String message = "SyntaxError";
+            int lookahead = Math.min(rawLines.size(), i + 6);
+            for (int j = i + 1; j < lookahead; j++) {
+                String next = rawLines.get(j).strip();
+                if (next.contains("Error:") || next.contains("SyntaxError") || next.contains("IndentationError")) {
+                    message = next;
+                    break;
+                }
+            }
+            entries.add(new DiagnosticEntry(normalizeDiagnosticPath(fileLoc.group(1), workingDir, Kind.PYTHON),
+                parsePositiveInt(fileLoc.group(2)), 0, Severity.ERROR, message));
         }
         return entries;
     }
@@ -1123,8 +1484,8 @@ public final class LocalCodeChecker {
                 }
             }
             if (!message.isEmpty()) {
-                entries.add(new DiagnosticEntry(normalizeDiagnosticPath(rawPath, workingDir), line, col, Severity.ERROR,
-                    message));
+                entries.add(new DiagnosticEntry(normalizeDiagnosticPath(rawPath, workingDir, Kind.JAVASCRIPT), line,
+                    col, Severity.ERROR, message));
                 break;
             }
         }
@@ -1134,20 +1495,20 @@ public final class LocalCodeChecker {
     private DiagnosticEntry parseSingleLine(String line, Path workingDir, Kind kind) {
         Matcher maven = MAVEN_ERROR_LINE.matcher(line);
         if (maven.matches()) {
-            String path = normalizeDiagnosticPath(maven.group(1), workingDir);
+            String path = normalizeDiagnosticPath(maven.group(1), workingDir, kind);
             return new DiagnosticEntry(path, parsePositiveInt(maven.group(2)), parsePositiveInt(maven.group(3)),
                 Severity.ERROR, maven.group(4).strip());
         }
         Matcher tsc = TSC_PAREN_LINE.matcher(line);
         if (tsc.matches()) {
-            String path = normalizeDiagnosticPath(tsc.group(1), workingDir);
+            String path = normalizeDiagnosticPath(tsc.group(1), workingDir, kind);
             String message = tsc.group(4).strip();
             return new DiagnosticEntry(path, parsePositiveInt(tsc.group(2)), parsePositiveInt(tsc.group(3)),
                 classifySeverity(Kind.TYPESCRIPT, message), message);
         }
         Matcher pyright = PYRIGHT_LINE.matcher(line);
         if (pyright.matches()) {
-            String path = normalizeDiagnosticPath(pyright.group(1), workingDir);
+            String path = normalizeDiagnosticPath(pyright.group(1), workingDir, kind);
             String level = pyright.group(4);
             Severity severity =
                 "error".equals(level) ? Severity.ERROR : ("warning".equals(level) ? Severity.WARNING : Severity.INFO);
@@ -1160,7 +1521,7 @@ public final class LocalCodeChecker {
             if (rawPath.startsWith("http://") || rawPath.startsWith("https://") || rawPath.startsWith("[")) {
                 return null;
             }
-            String path = normalizeDiagnosticPath(rawPath, workingDir);
+            String path = normalizeDiagnosticPath(rawPath, workingDir, kind);
             String message = std.group(4).strip();
             return new DiagnosticEntry(path, parsePositiveInt(std.group(2)), parsePositiveInt(std.group(3)),
                 classifySeverity(kind, message), message);
@@ -1204,7 +1565,7 @@ public final class LocalCodeChecker {
         return Severity.ERROR;
     }
 
-    private String normalizeDiagnosticPath(String rawPath, Path workingDir) {
+    private String normalizeDiagnosticPath(String rawPath, Path workingDir, Kind kind) {
         String cleaned = rawPath.strip();
         // Windows Maven 偶尔输出 /C:/path/Foo.java
         if (cleaned.length() >= 3 && cleaned.charAt(0) == '/' && cleaned.charAt(2) == ':') {
@@ -1216,6 +1577,16 @@ public final class LocalCodeChecker {
         try {
             Path parsed = Path.of(cleaned);
             Path resolved = parsed.isAbsolute() ? parsed.normalize() : workingDir.resolve(parsed).normalize();
+            // Cargo workspace 成员 crate 输出相对 workspace 根路径，若 workingDir 下不存在则回退按 Cargo workspace root 解析
+            if (!parsed.isAbsolute() && kind == Kind.RUST && !Files.exists(resolved)) {
+                Path cargoRoot = findCargoWorkspaceRoot(workingDir);
+                if (cargoRoot != null) {
+                    Path fromCargoRoot = cargoRoot.resolve(parsed).normalize();
+                    if (Files.exists(fromCargoRoot) || mapToWorkspacePath(fromCargoRoot) != null) {
+                        resolved = fromCargoRoot;
+                    }
+                }
+            }
             Path mapped = mapToWorkspacePath(resolved);
             if (mapped != null) {
                 return toRelativeSlash(mapped);
@@ -1224,6 +1595,32 @@ public final class LocalCodeChecker {
             // 保持原始规范化文本
         }
         return cleaned.replace('\\', '/');
+    }
+
+    private Path findCargoWorkspaceRoot(Path startDir) {
+        Path cursor = startDir;
+        while (cursor != null && cursor.startsWith(workspace)) {
+            Path cargoToml = cursor.resolve("Cargo.toml");
+            if (Files.isRegularFile(cargoToml) && fileContainsText(cargoToml, "[workspace]")) {
+                return cursor;
+            }
+            if (cursor.equals(workspace)) {
+                break;
+            }
+            cursor = cursor.getParent();
+        }
+        return null;
+    }
+
+    private static boolean fileContainsText(Path file, String needle) {
+        try {
+            if (!Files.isRegularFile(file) || Files.size(file) > MAX_BUILD_CONFIG_BYTES) {
+                return false;
+            }
+            return Files.readString(file).contains(needle);
+        } catch (IOException | RuntimeException ignored) {
+            return false;
+        }
     }
 
     private String extractMavenSummaryError(String output) {
@@ -1282,14 +1679,117 @@ public final class LocalCodeChecker {
         return outcome.timedOut() ? TIMEOUT_SENTINEL : outcome.output();
     }
 
+    /** 启动检查器前对齐项目 JDK、防止自建覆盖 classpath，并在 JDK 23+ 遇无显式处理器路径的 Lombok Maven 工程时补 -Dmaven.compiler.proc=full。 */
+    static List<String> prepareProcessEnvironmentAndCommand(Path directory, List<String> command,
+        Map<String, String> environment) {
+        BuildToolEnvironment.applyTo(environment, command, directory);
+        BuildToolEnvironment.applyMavenIncrementalGuard(environment, command, directory);
+        if (directory == null || command == null || command.isEmpty() || !isMavenCommand(command)) {
+            return command;
+        }
+        int effectiveMajor = BuildToolEnvironment.effectiveJavaMajor(environment);
+        if (effectiveMajor < JDK_IMPLICIT_PROC_OFF_MAJOR) {
+            return command;
+        }
+        if (command.stream().anyMatch(arg -> arg != null && arg.startsWith("-Dmaven.compiler.proc="))) {
+            return command;
+        }
+        if (hasLombokDependency(directory, command) && !hasAnnotationProcessorPaths(directory, command)) {
+            List<String> augmented = new ArrayList<>(command);
+            augmented.add(MAVEN_PROC_FULL);
+            return List.copyOf(augmented);
+        }
+        return command;
+    }
+
+    private static boolean isMavenCommand(List<String> command) {
+        for (String token : command) {
+            if (token == null) {
+                continue;
+            }
+            String lower = token.replace('\\', '/').toLowerCase(Locale.ROOT);
+            int slash = lower.lastIndexOf('/');
+            String name = slash >= 0 ? lower.substring(slash + 1) : lower;
+            if ("mvn".equals(name) || "mvn.cmd".equals(name) || "mvnw".equals(name) || "mvnw.cmd".equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasLombokDependency(Path directory, List<String> command) {
+        for (Path pom : candidateMavenPoms(directory, command)) {
+            String xml = readXmlWithoutComments(pom);
+            if (xml.contains("org.projectlombok") || xml.contains("<artifactId>lombok</artifactId>")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasAnnotationProcessorPaths(Path directory, List<String> command) {
+        for (Path pom : candidateMavenPoms(directory, command)) {
+            if (readXmlWithoutComments(pom).contains("<annotationProcessorPaths>")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<Path> candidateMavenPoms(Path directory, List<String> command) {
+        List<Path> poms = new ArrayList<>();
+        if (directory == null) {
+            return poms;
+        }
+        Path rootPom = directory.resolve("pom.xml");
+        if (Files.isRegularFile(rootPom)) {
+            poms.add(rootPom);
+        }
+        if (command != null) {
+            for (int i = 0; i < command.size(); i++) {
+                String tok = command.get(i);
+                String modArg = null;
+                if (("-pl".equals(tok) || "--projects".equals(tok)) && i + 1 < command.size()) {
+                    modArg = command.get(i + 1);
+                } else if (tok != null && (tok.startsWith("-pl=") || tok.startsWith("--projects="))) {
+                    modArg = tok.substring(tok.indexOf('=') + 1);
+                }
+                if (modArg != null) {
+                    for (String mod : modArg.split(",")) {
+                        String clean = mod.strip();
+                        if (!clean.isEmpty()) {
+                            Path subPom = directory.resolve(clean).resolve("pom.xml").normalize();
+                            if (subPom.startsWith(directory) && Files.isRegularFile(subPom)) {
+                                poms.add(subPom);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return poms;
+    }
+
+    private static String readXmlWithoutComments(Path pom) {
+        try {
+            if (!Files.isRegularFile(pom) || Files.size(pom) > MAX_BUILD_CONFIG_BYTES) {
+                return "";
+            }
+            return stripXmlComments(Files.readString(pom));
+        } catch (IOException | RuntimeException ignored) {
+            return "";
+        }
+    }
+
     private static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis) {
         Process process = null;
         try {
-            List<String> effective = command;
             ProcessBuilder builder =
-                new ProcessBuilder(effective).directory(directory.toFile()).redirectErrorStream(true);
-            BuildToolEnvironment.applyTo(builder.environment(), effective);
-            BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), effective, directory);
+                new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true);
+            List<String> effective = prepareProcessEnvironmentAndCommand(directory, command, builder.environment());
+            if (!effective.equals(command)) {
+                builder.command(effective);
+            }
             process = builder.start();
             try {
                 process.getOutputStream().close();

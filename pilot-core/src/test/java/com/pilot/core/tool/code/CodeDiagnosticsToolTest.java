@@ -54,5 +54,23 @@ class CodeDiagnosticsToolTest {
         ToolRegistry registry = new ToolRegistry();
         registry.register(new CodeDiagnosticsTool(() -> "src/A.java:2: 缺少分号"));
         assertTrue(registry.names().contains(CodeDiagnosticsTool.NAME));
+        assertTrue(new CodeDiagnosticsTool(() -> "ready").parallelSafe());
+    }
+
+    @Test
+    void preservesStructuredSummaryHeaderAndRootCauseLinesWithoutColons() {
+        CodeDiagnosticsTool tool = new CodeDiagnosticsTool(() -> "ready", path -> """
+            主源码编译失败，目标测试文件尚未编译校验（同项目主源码存在 2 处诊断）：
+            src/main/java/Foo.java:10: cannot find symbol (symbol: method getName(); location: class Foo)
+            """);
+        String result = tool.execute(Map.of("path", "src/test/java/FooTest.java"));
+        assertTrue(result.contains("主源码编译失败，目标测试文件尚未编译校验"), result);
+        assertTrue(result.contains("location: class Foo"), result);
+
+        CodeDiagnosticsTool rootCauseOnly =
+            new CodeDiagnosticsTool(() -> "ready", path -> "BUILD FAILURE\ncannot find symbol\n");
+        String causeOut = rootCauseOnly.execute(Map.of());
+        assertTrue(causeOut.contains("BUILD FAILURE"), causeOut);
+        assertTrue(causeOut.contains("cannot find symbol"), causeOut);
     }
 }

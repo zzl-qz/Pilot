@@ -2,9 +2,6 @@ package com.pilot.core.tool.file;
 
 import java.io.IOException;
 import java.io.StringReader;
-import java.io.Writer;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -16,13 +13,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import javax.tools.Diagnostic;
-import javax.tools.DiagnosticCollector;
-import javax.tools.JavaCompiler;
-import javax.tools.JavaFileObject;
-import javax.tools.SimpleJavaFileObject;
-import javax.tools.StandardJavaFileManager;
-import javax.tools.ToolProvider;
 import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -41,9 +31,9 @@ import org.yaml.snakeyaml.error.Mark;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
-import com.sun.source.util.JavacTask;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.TokenStreamLocation;
@@ -167,6 +157,11 @@ public final class FastSyntaxDiagnostics {
         return out.toString();
     }
 
+    /** 供跨包代码索引与符号读取工具复用 {@link EditableText#decode(byte[])}，避免重复解码或破坏非 UTF-8 仓库。 */
+    public static String decodeText(byte[] bytes) {
+        return EditableText.decode(bytes == null ? new byte[0] : bytes).text();
+    }
+
     /** 读取磁盘文件并执行快速语法检查（供交付门禁复检已记录的语法报错文件是否已修复；Fail-Open）。 */
     public static List<SyntaxError> checkFile(Path file, String displayPath) {
         if (file == null || !Files.isRegularFile(file)) {
@@ -176,7 +171,7 @@ public final class FastSyntaxDiagnostics {
             if (Files.size(file) > MAX_CHECK_CHARS) {
                 return List.of();
             }
-            String content = Files.readString(file, StandardCharsets.UTF_8);
+            String content = EditableText.decode(Files.readAllBytes(file)).text();
             return checkContent(file, displayPath, content);
         } catch (IOException | RuntimeException failure) {
             LOGGER.debug("FastSyntaxDiagnostics.checkFile skipped {}: {}", displayPath, failure.getMessage());
@@ -218,36 +213,8 @@ public final class FastSyntaxDiagnostics {
     }
 
     private static List<SyntaxError> checkJava(Path file, String displayPath, String content) {
-        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
-        if (compiler == null) {
-            return List.of();
-        }
-        DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
-        JavaFileObject source = new MemoryJavaSource(file, stripBom(content));
-        try (StandardJavaFileManager fm =
-            compiler.getStandardFileManager(collector, Locale.ROOT, StandardCharsets.UTF_8)) {
-            JavaCompiler.CompilationTask task =
-                compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
-            if (!(task instanceof JavacTask javacTask)) {
-                return List.of();
-            }
-            javacTask.parse();
-        } catch (IOException failure) {
-            LOGGER.debug("Java syntax parse failed for {}: {}", displayPath, failure.getMessage());
-            return List.of();
-        }
-        List<SyntaxError> errors = new ArrayList<>();
-        for (Diagnostic<? extends JavaFileObject> diag : collector.getDiagnostics()) {
-            if (diag.getKind() != Diagnostic.Kind.ERROR) {
-                continue;
-            }
-            int line = diag.getLineNumber() > 0 ? (int)diag.getLineNumber() : 1;
-            int col = diag.getColumnNumber() > 0 ? (int)diag.getColumnNumber() : 0;
-            String msg = diag.getMessage(Locale.ROOT);
-            String summary = msg == null || msg.isBlank() ? "Java syntax error" : msg.replace('\n', ' ').strip();
-            errors.add(new SyntaxError(displayPath, line, col, summary));
-        }
-        return errors;
+        return LocalCodeChecker.checkJavaSyntaxContent(file, displayPath, content).stream()
+            .map(entry -> new SyntaxError(entry.path(), entry.line(), entry.column(), entry.message())).toList();
     }
 
     private static List<SyntaxError> checkJson(String displayPath, String content, boolean lenient) {
@@ -428,20 +395,6 @@ public final class FastSyntaxDiagnostics {
         @Override
         public void fatalError(SAXParseException exception) throws SAXException {
             throw exception;
-        }
-    }
-
-    private static final class MemoryJavaSource extends SimpleJavaFileObject {
-        private final String code;
-
-        private MemoryJavaSource(Path file, String code) {
-            super(URI.create("string:///" + file.getFileName().toString().replace(' ', '_')), Kind.SOURCE);
-            this.code = code;
-        }
-
-        @Override
-        public CharSequence getCharContent(boolean ignoreEncodingErrors) {
-            return code;
         }
     }
 }

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -46,7 +47,8 @@ class LocalCodeCheckerTest {
 
     @Test
     void mavenMultiModuleRunsTestCompileAndParsesErrors() throws Exception {
-        Files.writeString(workspace.resolve("pom.xml"), "<project/>");
+        Files.writeString(workspace.resolve("pom.xml"),
+            "<project><modules><module>pilot-core</module></modules></project>");
         Path moduleFile = workspace.resolve("pilot-core/src/main/java/Foo.java");
         Files.createDirectories(moduleFile.getParent());
         Files.writeString(workspace.resolve("pilot-core/pom.xml"), "<project/>");
@@ -54,7 +56,8 @@ class LocalCodeCheckerTest {
 
         List<String> captured = new ArrayList<>();
         String mavenOut = "[INFO] Compiling 1 source file\n" + "[ERROR] " + moduleFile.toAbsolutePath()
-            + ":[12,9] cannot find symbol\n" + "  symbol:   variable bar\n" + "[ERROR] BUILD FAILURE\n";
+            + ":[12,9] cannot find symbol\n" + "  symbol:   variable bar\n" + "  location: class Foo\n"
+            + "[ERROR] BUILD FAILURE\n";
         LocalCodeChecker checker = new LocalCodeChecker(workspace, "mvn"::equals, (dir, cmd) -> {
             captured.addAll(cmd);
             return mavenOut;
@@ -64,7 +67,8 @@ class LocalCodeCheckerTest {
         String result = tool.execute(Map.of("path", "pilot-core/src/main/java/Foo.java"));
 
         assertEquals(List.of("mvn", "test-compile", "-B", "-pl", "pilot-core", "-am"), captured);
-        assertTrue(result.contains("pilot-core/src/main/java/Foo.java:12: cannot find symbol (symbol:   variable bar)"),
+        assertTrue(result.contains(
+            "pilot-core/src/main/java/Foo.java:12: cannot find symbol (symbol:   variable bar; location: class Foo)"),
             result);
     }
 
@@ -104,7 +108,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker rust = new LocalCodeChecker(workspace, "cargo"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan rustPlan = rust.resolvePlanForTest("");
         assertNotNull(rustPlan);
-        assertEquals(List.of("cargo", "check", "--message-format=short"), rustPlan.command());
+        assertEquals(List.of("cargo", "check", "--tests", "--message-format=short"), rustPlan.command());
         assertEquals("", rust.diagnose(""));
 
         assertTrue(rust.diagnose("../outside.rs").startsWith("ERROR:"));
@@ -427,6 +431,122 @@ class LocalCodeCheckerTest {
             "sourceCompatibility = JavaVersion.VERSION_11\n");
         Path groovyJava = Files.writeString(gradleGroovy.resolve("App.java"), "package com.g;\nclass App {}\n");
         assertEquals(11, LocalCodeChecker.detectProjectJavaRelease(groovyJava));
+    }
+
+    @Test
+    void testTargetReportsMainCompileAbortInsteadOfCleanAndMavenLombokAppendsProcFull() throws Exception {
+        Path project = Files.createDirectories(workspace.resolve("lombok-app"));
+        Files.writeString(project.resolve("pom.xml"), """
+            <project>
+              <properties><java.version>25</java.version></properties>
+              <dependencies>
+                <dependency><groupId>org.projectlombok</groupId><artifactId>lombok</artifactId></dependency>
+              </dependencies>
+            </project>
+            """);
+        Path mainFile = Files.createDirectories(project.resolve("src/main/java/com/demo")).resolve("User.java");
+        Path testFile = Files.createDirectories(project.resolve("src/test/java/com/demo")).resolve("UserTest.java");
+        Files.writeString(mainFile, "class User {}\n");
+        Files.writeString(testFile, "class UserTest {}\n");
+
+        // 1. JDK 23+ 且含 Lombok 未显式配 annotationProcessorPaths 时自动附加 -Dmaven.compiler.proc=full
+        Map<String, String> env = new LinkedHashMap<>();
+        List<String> augmented =
+            LocalCodeChecker.prepareProcessEnvironmentAndCommand(project, List.of("mvn", "test-compile", "-B"), env);
+        assertTrue(augmented.contains("-Dmaven.compiler.proc=full"), augmented.toString());
+
+        // 2. 主源码编译中止时，查 src/test 目标严禁报“当前文件无诊断错误”
+        String mavenMainAbort = "[INFO] --- compiler:3.11.0:compile (default-compile) ---\n" + "[ERROR] "
+            + mainFile.toAbsolutePath() + ":[5,12] cannot find symbol\n  symbol:   method getName()\n"
+            + "  location: class com.demo.User\n[ERROR] BUILD FAILURE\n";
+        LocalCodeChecker checker = new LocalCodeChecker(workspace, "mvn"::equals, (dir, cmd) -> mavenMainAbort);
+        LocalCodeChecker.StructuredResult testRes =
+            checker.diagnoseStructured("lombok-app/src/test/java/com/demo/UserTest.java");
+        assertFalse(testRes.rawSummary().contains("当前文件无诊断错误"), testRes.rawSummary());
+        assertTrue(testRes.rawSummary().contains("主源码编译失败，目标测试文件尚未编译校验"), testRes.rawSummary());
+        assertFalse(testRes.entries().isEmpty(), "主编译失败阻塞测试编译时应保留诊断条目");
+        assertTrue(testRes.entries().getFirst().message().contains("location: class com.demo.User"),
+            testRes.entries().toString());
+    }
+
+    @Test
+    void fixesRustWorkspacePathsNestedGradleTsRefsGoDirsMavenNonAggregatorAndPythonToolchain() throws Exception {
+        // 1. Rust workspace member crate 输出相对 workspace 根路径时正确映射，不双重拼接
+        Path rustWs = Files.createDirectories(workspace.resolve("pilot-native"));
+        Files.writeString(rustWs.resolve("Cargo.toml"), "[workspace]\nmembers = [\"crates/ast\"]\n");
+        Path crateSrc = Files.createDirectories(rustWs.resolve("crates/ast/src"));
+        Files.writeString(rustWs.resolve("crates/ast/Cargo.toml"), "[package]\nname = \"ast\"\n");
+        Files.writeString(crateSrc.resolve("lib.rs"), "pub fn ok() {}\n");
+        LocalCodeChecker rustChecker = new LocalCodeChecker(workspace, "cargo"::equals,
+            (dir, cmd) -> "crates/ast/src/lib.rs:1:10: error[E0308]: mismatched types\n");
+        LocalCodeChecker.StructuredResult rustRes =
+            rustChecker.diagnoseStructured("pilot-native/crates/ast/src/lib.rs");
+        assertEquals(1, rustRes.entries().size(), rustRes.rawSummary());
+        assertEquals("pilot-native/crates/ast/src/lib.rs", rustRes.entries().getFirst().path());
+
+        // 2. 嵌套 Gradle 工程（如 pilot-mobile/app）向上找 settings.gradle.kts 与 .kt 任务
+        Path mobile = Files.createDirectories(workspace.resolve("pilot-mobile"));
+        Files.writeString(mobile.resolve("settings.gradle.kts"), "include(\":app\")\n");
+        Path appKt = Files.createDirectories(mobile.resolve("app/src/main/kotlin")).resolve("Main.kt");
+        Files.writeString(mobile.resolve("app/build.gradle.kts"), "");
+        Files.writeString(appKt, "fun main() {}\n");
+        LocalCodeChecker gradleChecker = new LocalCodeChecker(workspace, "gradle"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan ktPlan =
+            gradleChecker.resolvePlanForTest("pilot-mobile/app/src/main/kotlin/Main.kt");
+        assertNotNull(ktPlan);
+        assertEquals(mobile.toAbsolutePath().normalize(), ktPlan.workingDir());
+        assertEquals(List.of("gradle", ":app:compileTestKotlin", "--console=plain"), ktPlan.command());
+
+        // 3. TS solution tsconfig 引用具体子配置时走 -p <ref> --noEmit
+        Path tsProj = Files.createDirectories(workspace.resolve("web-ref"));
+        Files.createDirectories(tsProj.resolve("src"));
+        Files.writeString(tsProj.resolve("tsconfig.json"),
+            "{\"files\":[],\"references\":[{\"path\":\"./tsconfig.app.json\"},{\"path\":\"./tsconfig.node.json\"}]}");
+        Files.writeString(tsProj.resolve("tsconfig.app.json"), "{\"include\":[\"src\"]}");
+        Files.writeString(tsProj.resolve("tsconfig.node.json"), "{\"include\":[\"vite.config.ts\"]}");
+        Files.writeString(tsProj.resolve("src/App.jsx"), "export const App = () => null;\n");
+        LocalCodeChecker tsChecker = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan jsxPlan = tsChecker.resolvePlanForTest("web-ref/src/App.jsx");
+        assertNotNull(jsxPlan);
+        assertEquals(List.of("tsc", "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false"), jsxPlan.command());
+
+        // 4. Go 目录参数自动补 /...
+        Path goProj = Files.createDirectories(workspace.resolve("go-app"));
+        Files.writeString(goProj.resolve("go.mod"), "module example.com/app\n");
+        Files.createDirectories(goProj.resolve("internal/auth"));
+        LocalCodeChecker goChecker = new LocalCodeChecker(workspace, "go"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan goDirPlan = goChecker.resolvePlanForTest("go-app/internal");
+        assertNotNull(goDirPlan);
+        assertEquals(List.of("go", "vet", "./internal/..."), goDirPlan.command());
+
+        // 5. Maven 祖先 pom.xml 不含 <modules> 时不误判为聚合根
+        Path nonAggRoot = Files.createDirectories(workspace.resolve("non-agg"));
+        Files.writeString(nonAggRoot.resolve("pom.xml"), "<project><artifactId>unrelated</artifactId></project>");
+        Path childMod = Files.createDirectories(nonAggRoot.resolve("standalone/src/main/java"));
+        Files.writeString(nonAggRoot.resolve("standalone/pom.xml"),
+            "<project><artifactId>child</artifactId></project>");
+        Files.writeString(childMod.resolve("A.java"), "class A {}\n");
+        LocalCodeChecker mvnChecker = new LocalCodeChecker(workspace, "mvn"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan standalonePlan =
+            mvnChecker.resolvePlanForTest("non-agg/standalone/src/main/java/A.java");
+        assertNotNull(standalonePlan);
+        assertEquals(nonAggRoot.resolve("standalone").toAbsolutePath().normalize(), standalonePlan.workingDir());
+        assertEquals(List.of("mvn", "test-compile", "-B"), standalonePlan.command());
+
+        // 6. Python 支持 basedpyright、mypy 与 python -m py_compile 兜底
+        Path pyProj = Files.createDirectories(workspace.resolve("py-chain"));
+        Files.writeString(pyProj.resolve("pyproject.toml"), "[project]\nname='p'\n");
+        Files.writeString(pyProj.resolve("mod.py"), "def f(:\n");
+        LocalCodeChecker based = new LocalCodeChecker(workspace, "basedpyright"::equals, (dir, cmd) -> "");
+        assertEquals("basedpyright", based.resolvePlanForTest("py-chain/mod.py").label());
+        LocalCodeChecker mypy = new LocalCodeChecker(workspace, "mypy"::equals, (dir, cmd) -> "");
+        assertEquals("mypy", mypy.resolvePlanForTest("py-chain/mod.py").label());
+        LocalCodeChecker pyCompile =
+            new LocalCodeChecker(workspace, name -> "python3".equals(name) || "python".equals(name),
+                (dir, cmd) -> "Sorry: IndentationError: unexpected indent (mod.py, line 1)\n");
+        LocalCodeChecker.CheckPlan compilePlan = pyCompile.resolvePlanForTest("py-chain/mod.py");
+        assertEquals("py_compile", compilePlan.label());
+        assertEquals("py-chain/mod.py:1: IndentationError: unexpected indent", pyCompile.diagnose("py-chain/mod.py"));
     }
 
     /** npm 在 Windows 上装的是 {@code tsc.cmd}；只写无后缀 sh 脚本时调度器认不到。 */

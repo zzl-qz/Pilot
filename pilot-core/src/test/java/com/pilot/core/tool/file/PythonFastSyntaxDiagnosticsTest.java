@@ -123,4 +123,29 @@ class PythonFastSyntaxDiagnosticsTest {
 
         assertTrue(PythonSyntaxChecker.parseDiagnosticJson("demo.py", "not-json").isEmpty());
     }
+
+    @Test
+    void fastSyntaxDiagnosticsAlignsJavaReleaseFiltersJep512AndEscapesUnicodeFileName() throws IOException {
+        Path project = Files.createDirectories(workspace.resolve("java17-unicode"));
+        Files.writeString(project.resolve("pom.xml"),
+            "<project><properties><java.version>17</java.version></properties></project>");
+        Path src = Files.createDirectories(project.resolve("src/main/java/com/demo"));
+        Path unicodeFile = src.resolve("中文示例.java");
+        Files.writeString(unicodeFile, """
+            package com.demo;
+            public class Demo {
+                void ok() {
+                }
+            }
+                void orphan() {
+                }
+            }
+            """);
+
+        List<FastSyntaxDiagnostics.SyntaxError> errors =
+            FastSyntaxDiagnostics.checkFile(unicodeFile, "java17-unicode/src/main/java/com/demo/中文示例.java");
+        assertFalse(errors.isEmpty(), "中文文件名下应检出真实语法错而不抛 URI 异常");
+        assertTrue(errors.stream().noneMatch(e -> e.message().toLowerCase().contains("compact source file")),
+            "FastSyntaxDiagnostics 应同步对齐 --release 并过滤 JEP 512 伪错：" + errors);
+    }
 }

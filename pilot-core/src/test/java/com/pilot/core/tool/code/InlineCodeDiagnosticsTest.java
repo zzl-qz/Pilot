@@ -253,27 +253,35 @@ class InlineCodeDiagnosticsTest {
     }
 
     @Test
-    void perFileBackoffDoesNotBlindSiblingFilesAndChecksJsonAndJsWithBeforeAfterDiff() throws Exception {
-        // 1. 单文件超时退避不影响同项目其他文件诊断
+    void projectLevelBackoffCoolsDownSameProjectWithoutBlindingOtherProjectsAndChecksJsonAndJs() throws Exception {
+        // 1. 项目级 (kind, workingDir) 超时冷却：同项目 slow.ts 超时后冷却 fast.ts，但不影响其他子项目 other/other.ts
         Files.writeString(workspace.resolve("tsconfig.json"), "{ /* comment allowed */ \"strict\": true, }");
         Files.writeString(workspace.resolve("slow.ts"), "export const a = 1;\n");
         Files.writeString(workspace.resolve("fast.ts"), "export const b = 1;\n");
+        Path otherPkg = Files.createDirectories(workspace.resolve("other-pkg"));
+        Files.writeString(otherPkg.resolve("tsconfig.json"), "{}");
+        Files.writeString(otherPkg.resolve("other.ts"), "export const c = 1;\n");
         AtomicLong now = new AtomicLong(1_000L);
         AtomicInteger tscCalls = new AtomicInteger();
         LocalCodeChecker tsChecker = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> {
-            if (tscCalls.incrementAndGet() == 1) {
+            tscCalls.incrementAndGet();
+            if (dir.equals(workspace.toAbsolutePath().normalize())) {
                 return "__PILOT_CHECKER_TIMEOUT__";
             }
-            return "fast.ts(1,14): error TS2304: Cannot find name 'badFast'.\n";
+            return "other.ts(1,14): error TS2304: Cannot find name 'badOther'.\n";
         });
         PathValidator paths = new PathValidator(workspace);
         InlineCodeDiagnostics.SharedState state = new InlineCodeDiagnostics.SharedState(now::get);
         EditFileTool tsEditor = new EditFileTool(paths, SnapshotSink.none(), ReadGuard.allowAll(),
             new InlineCodeDiagnostics(paths, tsChecker, null, state, 500L, 15_000L));
         tsEditor.execute(Map.of("path", "slow.ts", "old_string", "a = 1", "new_string", "a = 2"));
-        String siblingOut =
-            tsEditor.execute(Map.of("path", "fast.ts", "old_string", "b = 1", "new_string", "b = badFast"));
-        assertTrue(siblingOut.contains("fast.ts:1:14: error TS2304"), "slow.ts 退避不应盲掉 fast.ts：" + siblingOut);
+        assertEquals(1, tscCalls.get());
+        tsEditor.execute(Map.of("path", "fast.ts", "old_string", "b = 1", "new_string", "b = 2"));
+        assertEquals(1, tscCalls.get(), "同项目超时冷却期内不应重复触发 tsc");
+        String otherProjectOut =
+            tsEditor.execute(Map.of("path", "other-pkg/other.ts", "old_string", "c = 1", "new_string", "c = badOther"));
+        assertTrue(otherProjectOut.contains("other-pkg/other.ts:1:14: error TS2304"),
+            "项目级冷却不应盲掉其他子项目：" + otherProjectOut);
 
         // 2. 进程内 JSON 语法检查 + 写前/写后增量（含 JSONC 放行 tsconfig.json）
         Files.writeString(workspace.resolve("config.json"), "{\"port\": 3000}\n");

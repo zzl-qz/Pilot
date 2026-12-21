@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -174,6 +175,37 @@ class BuildToolEnvironmentTest {
         BuildToolEnvironment.applyExplicitJavaHome(missing, workspace.resolve("missing-jdk").toString());
         assertEquals(workspace.resolve("missing-jdk").toString(), missing.get("JAVA_HOME"));
         assertEquals("/usr/bin", missing.get("PATH"));
+    }
+
+    @Test
+    void alignsProjectJdkFromPomWhenJavaHomeIsUnsetOrMismatched() throws IOException {
+        Path pilot = jdk("pilot-jdk-25", "25.0.5");
+        Path jdk17 = jdk("local-jdk-17", "17.0.12");
+        Path project = Files.createDirectory(workspace.resolve("crm-api"));
+        Files.writeString(project.resolve("pom.xml"),
+            "<project><properties><java.version>17</java.version></properties></project>");
+
+        Map<String, String> env = environment(pilot.toString());
+        BuildToolEnvironment.applyTo(env, List.of("mvn", "test-compile", "-B"), project, "", pilot.toString(),
+            major -> major == 17 ? Optional.of(jdk17) : Optional.empty());
+
+        assertEquals(jdk17.toString(), env.get("JAVA_HOME"));
+        assertTrue(env.get("PATH").startsWith(jdk17.resolve("bin").toString()), env.get("PATH"));
+
+        Map<String, String> unsetEnv = new LinkedHashMap<>();
+        unsetEnv.put("PATH", "/usr/bin");
+        BuildToolEnvironment.applyTo(unsetEnv, List.of("mvn", "test-compile"), project, "", pilot.toString(),
+            major -> major == 17 ? Optional.of(jdk17) : Optional.empty());
+        assertEquals(jdk17.toString(), unsetEnv.get("JAVA_HOME"));
+
+        // 当本机缺少目标 JDK 时报告 mismatched 且不破坏已有有效 JDK
+        Map<String, String> fallbackEnv = environment(pilot.toString());
+        BuildToolEnvironment.JdkAlignment missingAlignment =
+            BuildToolEnvironment.alignProjectJdk(fallbackEnv, project, major -> Optional.empty());
+        assertFalse(missingAlignment.aligned());
+        assertTrue(missingAlignment.mismatched());
+        assertEquals(17, missingAlignment.requiredMajor());
+        assertEquals(25, missingAlignment.effectiveMajor());
     }
 
     private static Map<String, String> environment(String javaHome) {

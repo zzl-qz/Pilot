@@ -9,7 +9,10 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
+import java.util.function.IntFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,6 +35,14 @@ public final class BuildToolEnvironment {
     private static final String INCREMENTAL_OFF = "-Dmaven.compiler.useIncrementalCompilation=false";
     private static final Pattern LEADING_VERSION = Pattern.compile("^\\d+");
     private static final String VERSION_KEY = "JAVA_VERSION=";
+    private static final int MAX_JDK_DETECT_DEPTH = 8;
+
+    /** 项目 JDK 对齐结果：便于调用方感知目标版本是否已对齐或本机缺失。 */
+    public record JdkAlignment(int requiredMajor, int effectiveMajor, boolean aligned, Path resolvedHome) {
+        public boolean mismatched() {
+            return requiredMajor > 0 && effectiveMajor > 0 && requiredMajor != effectiveMajor;
+        }
+    }
 
     private BuildToolEnvironment() {
     }
@@ -51,8 +62,20 @@ public final class BuildToolEnvironment {
 
     static void applyTo(Map<String, String> environment, List<String> command, Path workdir, String classpath,
         String pilotJavaHome) {
+        applyTo(environment, command, workdir, classpath, pilotJavaHome, ProjectToolchainResolver::findInstalledJdk);
+    }
+
+    static void applyTo(Map<String, String> environment, List<String> command, Path workdir, String classpath,
+        String pilotJavaHome, IntFunction<Optional<Path>> jdkFinder) {
         if (environment == null || command == null || command.isEmpty() || !isBuildTool(command)) {
             return;
+        }
+        boolean selfBuild = workdir != null && writesIntoRunningClasspath(workdir, classpath);
+        if (workdir != null && !selfBuild) {
+            JdkAlignment alignment = alignProjectJdk(environment, workdir, jdkFinder);
+            if (alignment.aligned()) {
+                return;
+            }
         }
         if (!hasCompiler(pilotJavaHome)) {
             return;
@@ -64,17 +87,91 @@ public final class BuildToolEnvironment {
         String javaHomeKey = findKey(environment, "JAVA_HOME");
         String existingJavaHome = environment.get(javaHomeKey);
         boolean existingValid = hasValidJavaHome(existingJavaHome);
-        if (existingValid) {
-            boolean selfBuild = workdir != null && writesIntoRunningClasspath(workdir, classpath);
-            if (!selfBuild || feature(existingJavaHome) >= pilotFeature) {
-                return;
+        if (existingValid && (!selfBuild || feature(existingJavaHome) >= pilotFeature)) {
+            return;
+        }
+        applyJavaHomeToEnv(environment, pilotJavaHome);
+    }
+
+    /**
+     * 按项目声明的目标 Java 主版本自动对齐子进程 {@code JAVA_HOME} 与 {@code PATH}（供本地诊断与 LSP 共用）。
+     *
+     * <p>若当前环境变量已指向匹配版本 JDK 则直接复用；否则从本机标准 JDK 目录查找并切换。
+     */
+    public static JdkAlignment alignProjectJdk(Map<String, String> environment, Path projectDir) {
+        return alignProjectJdk(environment, projectDir, ProjectToolchainResolver::findInstalledJdk);
+    }
+
+    static JdkAlignment alignProjectJdk(Map<String, String> environment, Path projectDir,
+        IntFunction<Optional<Path>> jdkFinder) {
+        if (environment == null || projectDir == null) {
+            return new JdkAlignment(0, effectiveJavaMajor(environment), false, null);
+        }
+        OptionalInt required = detectProjectJavaMajor(projectDir);
+        if (required.isEmpty()) {
+            return new JdkAlignment(0, effectiveJavaMajor(environment), false, null);
+        }
+        int target = required.getAsInt();
+        String javaHomeKey = findKey(environment, "JAVA_HOME");
+        String existingJavaHome = environment.get(javaHomeKey);
+        if (hasCompiler(existingJavaHome) && feature(existingJavaHome) == target) {
+            Path existingPath = Path.of(existingJavaHome.strip()).toAbsolutePath().normalize();
+            prependJavaBin(environment, existingPath.resolve("bin"));
+            return new JdkAlignment(target, target, true, existingPath);
+        }
+        Optional<Path> matched = jdkFinder == null ? Optional.empty() : jdkFinder.apply(target);
+        if (matched.isPresent() && hasCompiler(matched.get().toString())) {
+            Path home = matched.get().toAbsolutePath().normalize();
+            applyJavaHomeToEnv(environment, home.toString());
+            return new JdkAlignment(target, target, true, home);
+        }
+        return new JdkAlignment(target, effectiveJavaMajor(environment), false, null);
+    }
+
+    /** 读取当前环境将使用的 JDK 主版本号（优先 {@code JAVA_HOME}，缺失时回退当前 JVM）。 */
+    public static int effectiveJavaMajor(Map<String, String> environment) {
+        if (environment != null) {
+            String existing = environment.get(findKey(environment, "JAVA_HOME"));
+            int detected = feature(existing);
+            if (detected > 0) {
+                return detected;
             }
         }
-        environment.put(javaHomeKey, pilotJavaHome);
-        String bin = Path.of(pilotJavaHome, "bin").toString();
+        return Runtime.version().feature();
+    }
+
+    /** 沿项目目录向上探测最近的 Java 版本声明（支持多模块子目录继承父 pom.xml / build.gradle）。 */
+    public static OptionalInt detectProjectJavaMajor(Path projectDir) {
+        if (projectDir == null) {
+            return OptionalInt.empty();
+        }
+        Path cursor = Files.isDirectory(projectDir) ? projectDir.toAbsolutePath().normalize()
+            : projectDir.toAbsolutePath().normalize().getParent();
+        for (int depth = 0; cursor != null && depth < MAX_JDK_DETECT_DEPTH; depth++) {
+            OptionalInt detected = ProjectToolchainResolver.detectRequiredJavaMajor(cursor);
+            if (detected.isPresent()) {
+                return detected;
+            }
+            cursor = cursor.getParent();
+        }
+        return OptionalInt.empty();
+    }
+
+    private static void applyJavaHomeToEnv(Map<String, String> environment, String javaHome) {
+        String javaHomeKey = findKey(environment, "JAVA_HOME");
+        environment.put(javaHomeKey, javaHome);
+        prependJavaBin(environment, Path.of(javaHome, "bin"));
+    }
+
+    private static void prependJavaBin(Map<String, String> environment, Path binDir) {
+        String bin = binDir.toString();
         String pathKey = findKey(environment, "PATH");
         String current = environment.getOrDefault(pathKey, "");
-        environment.put(pathKey, current.isBlank() ? bin : bin + File.pathSeparator + current);
+        String prefix = bin + File.pathSeparator;
+        if (current.equals(bin) || current.startsWith(prefix)) {
+            return;
+        }
+        environment.put(pathKey, current.isBlank() ? bin : prefix + current);
     }
 
     /**

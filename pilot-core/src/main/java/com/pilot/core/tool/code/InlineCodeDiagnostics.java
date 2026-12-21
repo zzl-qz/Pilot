@@ -102,7 +102,8 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                     baselines.put(key, lspBaseline.get());
                     continue;
                 }
-            } else if (LocalCodeChecker.isJavaFile(file)) {
+            }
+            if (LocalCodeChecker.isJavaFile(file)) {
                 baselines.put(key, checkJavaSyntaxBlockingErrors(file, paths.display(file)));
                 continue;
             }
@@ -183,7 +184,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             recordTargetErrors(target, lspResult.get(), baselines, reported, flags);
         }
 
-        // 优先级 2：快速单文件/单包级 LocalCodeChecker（按检查计划去重，单文件短退避避免一个慢文件盲掉全仓）
+        // 优先级 2：快速单文件/单包级 LocalCodeChecker（按检查计划去重，项目级 (kind, workingDir) 冷却）
         if (checker != null && !remainingForCli.isEmpty() && !Thread.currentThread().isInterrupted()
             && remainingMillis(deadlineNanos) >= MIN_CLI_BUDGET_MILLIS) {
             Map<PlanKey, PlanBatch> batches = groupByFastPlan(remainingForCli);
@@ -195,35 +196,27 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 if (remainingMs < MIN_CLI_BUDGET_MILLIS) {
                     break;
                 }
-                List<TargetFile> activeFiles = batch.files().stream()
-                    .filter(target -> !state.isCoolingDown(fileCooldownKey(batch.plan().kind(), target.fileKey())))
-                    .toList();
-                if (activeFiles.isEmpty()) {
-                    continue;
-                }
-                String lockKey = batch.plan().kind() + "|" + canonicalPathKey(batch.plan().workingDir());
-                if (!state.tryEnter(lockKey)) {
+                String projectKey = projectCooldownKey(batch.plan().kind(), batch.plan().workingDir());
+                if (state.isCoolingDown(projectKey) || !state.tryEnter(projectKey)) {
                     continue;
                 }
                 LocalCodeChecker.StructuredOutcome outcome;
                 try {
                     outcome = checker.executeStructured(batch.plan(), remainingMs);
                 } finally {
-                    state.exit(lockKey);
+                    state.exit(projectKey);
                 }
                 if (Thread.currentThread().isInterrupted()) {
                     break;
                 }
                 if (outcome.timedOut()) {
-                    for (TargetFile target : activeFiles) {
-                        state.markTimedOut(fileCooldownKey(batch.plan().kind(), target.fileKey()), cooldownMillis);
-                    }
+                    state.markTimedOut(projectKey, cooldownMillis);
                     continue;
                 }
                 if (outcome.exitCode() != 0 && outcome.entries().isEmpty()) {
                     continue;
                 }
-                for (TargetFile target : activeFiles) {
+                for (TargetFile target : batch.files()) {
                     recordTargetErrors(target, filterCheckerErrors(outcome.entries(), target), baselines, reported,
                         flags);
                 }
@@ -297,7 +290,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         if (plan == null || plan.kind() != LocalCodeChecker.Kind.JAVASCRIPT) {
             return Optional.empty();
         }
-        String cooldownKey = fileCooldownKey(plan.kind(), fileKey);
+        String cooldownKey = projectCooldownKey(plan.kind(), plan.workingDir());
         if (state.isCoolingDown(cooldownKey)) {
             return Optional.empty();
         }
@@ -314,11 +307,11 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         return Optional.of(filterCheckerErrors(outcome.entries(), target));
     }
 
-    private static String fileCooldownKey(LocalCodeChecker.Kind kind, String fileKey) {
-        return kind + "|" + fileKey;
+    private static String projectCooldownKey(LocalCodeChecker.Kind kind, Path workingDir) {
+        return kind + "|" + canonicalPathKey(workingDir);
     }
 
-    /** LSP 未启动或尚未推送该文件诊断时返回空，调用方需继续走本地检查器兜底。 */
+    /** LSP 未启动时返回空；已热启动但尚未打开该文件时以极短预算预拉一次基线，避免首次编辑把存量错当新增。 */
     private Optional<List<BlockingError>> warmLspBaseline(Path file) {
         if (lspManager == null) {
             return Optional.empty();
@@ -328,10 +321,19 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             return Optional.empty();
         }
         List<JsonNode> cached = client.cachedDiagnostics(file);
-        if (cached == null) {
+        if (cached != null) {
+            return Optional.of(extractLspErrors(paths.display(file), cached));
+        }
+        String langId = LspManager.languageIdForExtension(FileNames.extension(file));
+        if (langId.isEmpty() || client.isDocumentOpen(file)) {
             return Optional.empty();
         }
-        return Optional.of(extractLspErrors(paths.display(file), cached));
+        try {
+            return client.diagnostics(file, langId, Duration.ofMillis(150L))
+                .map(items -> extractLspErrors(paths.display(file), items));
+        } catch (IOException | RuntimeException ignored) {
+            return Optional.empty();
+        }
     }
 
     private Optional<List<BlockingError>> queryWarmLsp(LspClient client, TargetFile target, long budgetMs) {
