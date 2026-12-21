@@ -340,6 +340,15 @@ class PromptLibraryTest {
         assertTrue(browserSubagent.contains("console(level=\"error\")")
             && browserSubagent.contains("network(failedOnly=true)"), browserSubagent);
 
+        // PATCH_ONLY 工具集合：提供 apply_patch 批量/上下文指导且不提及 edit_file
+        Set<String> patchOnlyCore = Set.of("read_file", "glob_files", "search_text", "apply_patch", "run_command",
+            "manage_service", "command_status", "ask_user", "update_plan", "enable_tools");
+        String patchRendered = prompts.system(VARS, patchOnlyCore);
+        assertTrue(patchRendered.contains("统一用 `apply_patch` 完成文件增删改"), patchRendered);
+        assertTrue(patchRendered.contains("单次原子补丁"), patchRendered);
+        assertTrue(patchRendered.contains("无需再启用其他编辑工具"), patchRendered);
+        assertFalse(patchRendered.contains("edit_file"), "PATCH_ONLY 系统提示词不应提及未启用的 edit_file：" + patchRendered);
+
         // 仅只读文件工具时跳过 operations 进程/服务段落
         String readOnly = prompts.system(VARS, Set.of("read_file", "glob_files", "search_text"));
         assertFalse(readOnly.contains("## 服务启动与进程安全"), readOnly);

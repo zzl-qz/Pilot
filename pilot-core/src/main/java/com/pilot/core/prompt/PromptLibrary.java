@@ -276,7 +276,7 @@ public final class PromptLibrary {
             return;
         }
         if (hasPatch && !hasEdit && !hasCreate) {
-            lines.add("- **改与写**：统一用 `apply_patch` 完成文件增删改。");
+            lines.add("- **改与写**：统一用 `apply_patch` 完成文件增删改（同文件多处或跨文件关联改动优先合为单次原子补丁，每处 hunk 带 2–3 行唯一上下文，无需再启用其他编辑工具）。");
             return;
         }
         List<String> clauses = new ArrayList<>(3);

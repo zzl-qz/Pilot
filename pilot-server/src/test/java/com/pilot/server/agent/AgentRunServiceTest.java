@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -87,6 +88,9 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.agent.UpdatePlanTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.file.ApplyPatchTool;
+import com.pilot.core.tool.file.CreateFileTool;
+import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
@@ -99,6 +103,7 @@ import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.maintenance.RetentionService;
 import com.pilot.server.maintenance.backup.BackupService;
+import com.pilot.server.model.ModelClientProvider;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.observability.RunMetrics;
@@ -107,6 +112,7 @@ import com.pilot.server.pipeline.DeterministicSelectorEngine;
 import com.pilot.server.pipeline.SelectorStore;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.run.RunStarter.StartOptions;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.skill.SkillInstallService;
 import com.pilot.server.skill.SkillService;
@@ -2510,6 +2516,110 @@ class AgentRunServiceTest {
             assertEquals("COMPLETED", doneStatuses.poll(5, TimeUnit.SECONDS));
             assertEquals(3, completedAttempts.get(), "终态 RunCompleted 遇到 SQLITE_BUSY 应自动退避重试并最终成功落库");
             assertTrue(retrySessions.events(sid).stream().anyMatch(env -> env.payload() instanceof RunCompleted));
+        } finally {
+            svc.shutdown();
+            cmdTasks.close();
+        }
+    }
+
+    @Test
+    void perTurnModelProfileOverrideAndExecutionModelResolveEffectiveEditModeBeforePreparation() throws Exception {
+        List<List<String>> capturedToolNames = new CopyOnWriteArrayList<>();
+        List<String> capturedSystemPrompts = new CopyOnWriteArrayList<>();
+        ModelSettings settings =
+            new ModelSettings(new ModelProperties("sk-default", "https://relay.example.com/v1/chat/completions",
+                "claude-sonnet-4-6", List.of()), new InMemorySettingsStore());
+        ModelClientProvider provider = new ModelClientProvider(settings, snap -> new ModelClient() {
+            private final ModelProfile profile = ModelProfile.resolve(null, snap.model(), ModelProfile.PROVIDER_GENERIC,
+                null, null, null, null, null, null);
+
+            @Override
+            public ModelProfile profile() {
+                return profile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                capturedToolNames.add(tools.stream().map(ToolDefinition::name).toList());
+                capturedSystemPrompts.add(messages.getFirst().content());
+                return new ModelResponse("完成", List.of());
+            }
+        }).withProfileResolver(key -> {
+            if ("gpt5-relay".equals(key)) {
+                return Optional.of(settings.snapshot().withChildModel("openai/gpt-5.4"));
+            }
+            return Optional.empty();
+        });
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService localSessions = new SessionService();
+        String sid = localSessions.createSession("per-turn-profile", workspace.toString()).id();
+        AgentProperties props = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 4, 3, 5, 300, 1, 60_000,
+            false, false, null, null, null, null, null, null, null, null, null, "off");
+        PilotDataDir dd = new PilotDataDir(dataRoot.resolve("per-turn-edit-mode").toString());
+        WorkspaceToolFactory factory = mock(WorkspaceToolFactory.class, withSettings().mockMaker(SUBCLASS));
+        when(factory.resolve(anyString())).thenReturn(workspace);
+        when(factory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry tools = new ToolRegistry();
+            PathValidator validator = new PathValidator(workspace);
+            ReadTracker reads = new ReadTracker();
+            tools.register(new ReadFileTool(validator, reads));
+            tools.register(new EditFileTool(validator, SnapshotSink.none(), reads));
+            tools.register(new CreateFileTool(validator, SnapshotSink.none(), reads));
+            tools.register(new ApplyPatchTool(validator, SnapshotSink.none(), reads));
+            return tools;
+        });
+        when(factory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        RunSnapshotService snaps = new RunSnapshotService(mapper, dd);
+        TaskControlService tc = new TaskControlService(mapper, dd);
+        var cmdTasks = new CommandTaskManager(dd.file("commands"), mapper);
+        var plans = new InMemoryPlanRepository();
+        SkillService skills = new SkillService(new SkillProperties(true, null, false), props, dd);
+        var prep = new AgentRunPreparation(localSessions, factory, props, tc, cmdTasks, snaps, plans, mapper, skills);
+        BlockingQueue<String> doneStatuses = new LinkedBlockingQueue<>();
+        RunMetrics rm = new RunMetrics() {
+            @Override
+            public void recordRun(String status, long durationMs) {
+                super.recordRun(status, durationMs);
+                doneStatuses.add(status);
+            }
+        };
+        AgentRunService svc = new AgentRunService(localSessions, provider, factory,
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(), props, settings, snaps,
+            new RunRegistry(), RunRepository.noop(), new InMemoryConversationRepository(), plans, mapper, dd,
+            new QueuedMessageRepository(), rm, tc, cmdTasks, prep, new DeferredToolRegistry(), null, null, null);
+        try {
+            // 1. 默认全局 Claude 走 EDIT_AND_CREATE
+            String r1 = svc.claimRun(sid).orElseThrow();
+            localSessions.publish(sid, r1, new RunStarted("普通任务"));
+            svc.start(sid, r1, "普通任务");
+            assertEquals("COMPLETED", doneStatuses.poll(5, TimeUnit.SECONDS));
+            List<String> claudeTools = capturedToolNames.getLast();
+            assertTrue(claudeTools.contains("edit_file") && claudeTools.contains("create_file"),
+                claudeTools.toString());
+            assertFalse(claudeTools.contains("apply_patch"), claudeTools.toString());
+
+            // 2. 单轮覆盖为中转 GPT-5.4 预设 -> PreparationInput 必须在装配前拿到覆盖后画像并自动切至 PATCH_ONLY
+            String r2 = svc.claimRun(sid).orElseThrow();
+            localSessions.publish(sid, r2, new RunStarted("用 GPT-5.4 修改"));
+            svc.start(sid, r2, "用 GPT-5.4 修改",
+                new StartOptions(List.of(), List.of(), null, null, null).withModelProfileId("gpt5-relay"));
+            assertEquals("COMPLETED", doneStatuses.poll(5, TimeUnit.SECONDS));
+            List<String> gptTools = capturedToolNames.getLast();
+            assertTrue(gptTools.contains("apply_patch"), "单轮覆盖 GPT-5.4 应自动暴露 apply_patch：" + gptTools);
+            assertFalse(gptTools.contains("edit_file"), "单轮覆盖 GPT-5.4 应延迟 edit_file：" + gptTools);
+            assertFalse(gptTools.contains("create_file"), "单轮覆盖 GPT-5.4 应延迟 create_file：" + gptTools);
+            assertTrue(capturedSystemPrompts.getLast().contains("统一用 `apply_patch` 完成文件增删改"));
+
+            // 3. 双模型路由：规划端 Claude + 执行端中转 gpt-6-sol -> 以执行端画像为准自动切至 PATCH_ONLY
+            settings.updatePhaseModels("claude-sonnet-4-6", "gpt-6-sol");
+            String r3 = svc.claimRun(sid).orElseThrow();
+            localSessions.publish(sid, r3, new RunStarted("双模型执行"));
+            svc.start(sid, r3, "双模型执行");
+            assertEquals("COMPLETED", doneStatuses.poll(5, TimeUnit.SECONDS));
+            List<String> dualTools = capturedToolNames.getLast();
+            assertTrue(dualTools.contains("apply_patch"), "双模型执行端为 gpt-6-sol 时应自动暴露 apply_patch：" + dualTools);
+            assertFalse(dualTools.contains("edit_file"), "双模型执行端为 gpt-6-sol 时应延迟 edit_file：" + dualTools);
         } finally {
             svc.shutdown();
             cmdTasks.close();

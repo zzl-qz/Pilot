@@ -1474,9 +1474,14 @@ public class AgentRunService implements RunStarter {
     private PreparedRunContext prepareExecutionContext(String sessionId, String runId, String input,
         boolean hasCurrentAttachments, RunHandle handle, boolean continuation) {
         List<Message> history = conversations.load(sessionId);
-        Set<com.pilot.core.model.NativeCapability> nativeCapabilities = modelClient.nativeCapabilities();
         TaskControlService.TaskContract executionTask = taskControls.load(sessionId);
         boolean unattended = executionTask != null && executionTask.automation() != null;
+        String rawInput = unattended && executionTask != null ? executionTask.originalGoal() : input;
+        boolean reviewActive = ReviewMode.parse(rawInput).active();
+        boolean effectivePlanMode = (handle.planMode || PlanSlashMode.parse(rawInput).active()) && !reviewActive;
+        ModelClient effectiveClient =
+            resolveEffectiveModelClient(handle.modelProfileId, effectivePlanMode, reviewActive);
+        Set<com.pilot.core.model.NativeCapability> nativeCapabilities = effectiveClient.nativeCapabilities();
         AtomicReference<AgentLoop> activeLoopRef = new AtomicReference<>();
         AtomicReference<Path> resolvedWorkspaceRef = new AtomicReference<>();
         AtomicReference<PathValidator> workspaceValidatorRef = new AtomicReference<>();
@@ -1490,12 +1495,11 @@ public class AgentRunService implements RunStarter {
             preparation.refreshPlanPhaseHint(activeLoopRef.get(), resolvedWorkspaceRef.get(),
                 workspaceValidatorRef.get(), beforePlan, items);
         };
-        AgentRunPreparation.PreparationInput preparationInput =
-            new AgentRunPreparation.PreparationInput(sessionId, runId, input, handle.skill, continuation, history,
-                unattended, executionTask == null ? null : executionTask.originalGoal(),
-                executionTask != null && executionTask.automation() != null && executionTask.automation().fullAccess(),
-                nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments, modelClient.profile());
-        boolean effectivePlanMode = handle.planMode || PlanSlashMode.parse(input).active();
+        AgentRunPreparation.PreparationInput preparationInput = new AgentRunPreparation.PreparationInput(sessionId,
+            runId, input, handle.skill, continuation, history, unattended,
+            executionTask == null ? null : executionTask.originalGoal(),
+            executionTask != null && executionTask.automation() != null && executionTask.automation().fullAccess(),
+            nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments, effectiveClient.profile());
         AgentRunPreparation.PreparedRun prepared = preparation.prepare(preparationInput, planSink, tools -> {
             if (unattended && !effectivePlanMode) {
                 extensions.registerWakeTool(sessionId, tools);
@@ -1522,6 +1526,27 @@ public class AgentRunService implements RunStarter {
         return new PreparedRunContext(history, executionTask, unattended, planSink, prepared, sessionGate,
             preparation.readGuardOf(prepared.tools()), activeLoopRef, configurePreflight, activatedHistory,
             logPreflightTelemetry, preparation.taskContextSource(sessionId), runUsage, lastCompleted, sink);
+    }
+
+    /** 在装配工具集与提示词之前先解析本轮实际生效的模型客户端，确保单轮模型预设与双模型执行端覆盖对工具路由生效。 */
+    private ModelClient resolveEffectiveModelClient(String modelProfileOverride, boolean planMode,
+        boolean reviewActive) {
+        if (!(modelClient instanceof com.pilot.server.model.ModelClientProvider provider)) {
+            return modelClient;
+        }
+        if (modelProfileOverride != null && !modelProfileOverride.isBlank()) {
+            return provider.clientFor(modelProfileOverride);
+        }
+        if (modelSettings != null) {
+            ModelSettings.Snapshot snap = modelSettings.snapshot();
+            if (planMode && !snap.planningModel().isBlank()) {
+                return provider.clientFor(snap.planningModel());
+            }
+            if (!reviewActive && !planMode && snap.hasDualModelRouting()) {
+                return provider.clientFor(snap.effectiveExecutionModel());
+            }
+        }
+        return modelClient;
     }
 
     private ExecutionRunContext configureExecutionContext(String sessionId, String runId, PreparedRunContext runContext,

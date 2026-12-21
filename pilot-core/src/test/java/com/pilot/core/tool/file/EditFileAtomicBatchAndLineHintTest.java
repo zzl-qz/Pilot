@@ -321,12 +321,20 @@ class EditFileAtomicBatchAndLineHintTest {
         Files.writeString(guardFile, "export const active = true;\n");
         EditFileTool tool = new EditFileTool(new PathValidator(workspace));
 
-        // 1. 单文件单处空操作直接拒绝
+        // 1. 单文件单处空操作直接拒绝（含首行片段与 git_diff 指引）
         String singleNoOp = tool.execute(Map.of("path", "MailComposeDrawer.tsx", "old_string",
             "await onSubmitted?.(task);", "new_string", "await onSubmitted?.(task);"));
         assertTrue(singleNoOp.startsWith("ERROR:"), singleNoOp);
         assertTrue(singleNoOp.contains("MailComposeDrawer.tsx"), singleNoOp);
         assertTrue(singleNoOp.contains("完全相同"), singleNoOp);
+        assertTrue(singleNoOp.contains("await onSubmitted?.(task);") && singleNoOp.contains("git_diff"), singleNoOp);
+
+        // 1b. 多行空操作同时展示首/末行片段并引导提供最短唯一片段
+        String multiLineNoOp = tool.execute(Map.of("path", "MailComposeDrawer.tsx", "old_string",
+            "const a = 1;\nawait onSubmitted?.(task);\nconst b = 2;", "new_string",
+            "const a = 1;\nawait onSubmitted?.(task);\nconst b = 2;"));
+        assertTrue(multiLineNoOp.contains("首行「const a = 1;」") && multiLineNoOp.contains("末行「const b = 2;」")
+            && multiLineNoOp.contains("git_diff") && multiLineNoOp.contains("最短唯一片段"), multiLineNoOp);
 
         // 2. 同文件 edits 数组含空操作整批拒绝，不静默计入“替换 2 处”，且不落盘
         String multiEditNoOp = tool.execute(Map.of("path", "MailComposeDrawer.tsx", "edits",

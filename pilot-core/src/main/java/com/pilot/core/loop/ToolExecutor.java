@@ -52,6 +52,7 @@ import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallScope;
+import com.pilot.core.tool.ToolPaths;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
@@ -527,8 +528,10 @@ public final class ToolExecutor {
         String key = editTargetKey(call);
         int streak = editFailureStreaks.computeIfAbsent(key, ignored -> new AtomicInteger()).incrementAndGet();
         if (streak >= 2) {
-            return result + "\n\n[自纠偏提示] 同一文件已连续编辑失败 " + streak
-                + " 次，不要继续猜原文或重发整份大补丁：请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。";
+            boolean editFileEnabled = tools.names().contains(ToolNames.EDIT_FILE);
+            String recovery = editFileEnabled ? "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。"
+                : "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再拆分为更小、单文件的 apply_patch hunk 完成修改。";
+            return result + "\n\n[自纠偏提示] 同一文件已连续编辑失败 " + streak + " 次，不要继续猜原文或重发整份大补丁：" + recovery;
         }
         return result;
     }
@@ -543,10 +546,9 @@ public final class ToolExecutor {
         }
         Object patch = call.args().get("patch");
         if (patch instanceof String p) {
-            for (String line : p.lines().toList()) {
-                if (line.startsWith("*** Update File: ")) {
-                    return line.substring("*** Update File: ".length()).strip();
-                }
+            List<String> targets = ToolPaths.fromPatch(p);
+            if (!targets.isEmpty()) {
+                return targets.getFirst();
             }
         }
         return call.name();

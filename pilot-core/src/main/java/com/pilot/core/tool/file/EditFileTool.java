@@ -271,10 +271,12 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     }
 
     private static String formatSingleEditSummary(String displayPath, ExactEditBatch.Applied applied) {
+        int lineDelta = applied.newLines() - applied.oldLines();
+        String shiftNote = lineDelta == 0 ? "" : "（下游行号偏移 " + (lineDelta > 0 ? "+" + lineDelta : lineDelta) + "）";
         String note = applied.tolerantMatches() > 0 ? "，含 " + applied.tolerantMatches() + " 处缩进/行尾空白自动对齐" : "";
         String rangeNote = applied.lineRanges().isEmpty() ? "" : "，行段 " + String.join(", ", applied.lineRanges());
         return "已修改 " + displayPath + "：替换 " + applied.count() + " 处（" + applied.oldLines() + " 行 → "
-            + applied.newLines() + " 行" + rangeNote + note + "）";
+            + applied.newLines() + " 行" + rangeNote + note + "）" + shiftNote;
     }
 
     private static String appendOscillationWarnings(String result, List<String> oscillatingPaths) {

@@ -116,6 +116,37 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     }
 
     /**
+     * 判断当前模型是否原生偏好 {@code apply_patch} 补丁编辑协议（GPT-5 / GPT-6 / Codex 系列）。
+     * 仅按归一化模型名判定，不依赖 {@link #provider()}，确保中转/网关（{@code provider="generic"}）同样生效。
+     */
+    public boolean prefersPatchEdit() {
+        return prefersPatchEdit(model);
+    }
+
+    /**
+     * 判断模型名是否属于原生偏好补丁编辑的 OpenAI GPT-5/6/Codex 系列
+     * （自动剥离 {@code openai/}、{@code openrouter/openai/} 等供应商前缀并忽略大小写）。
+     */
+    public static boolean prefersPatchEdit(String model) {
+        String normalized = normalizeModelId(model);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        if (normalized.startsWith("gpt-5") || normalized.startsWith("gpt-6")) {
+            return true;
+        }
+        if (normalized.startsWith("codex")) {
+            return normalized.length() == 5 || isModelDelimiter(normalized.charAt(5));
+        }
+        int codexTag = normalized.indexOf("-codex");
+        if (codexTag > 0) {
+            int after = codexTag + "-codex".length();
+            return after == normalized.length() || isModelDelimiter(normalized.charAt(after));
+        }
+        return false;
+    }
+
+    /**
      * 判断模型名是否属于支持 OpenAI {@code prompt_cache_key} 路由亲和的模型家族
      * （覆盖 GPT-4/5/6、o1/o3/o4 与 Codex 系列，忽略大小写及 {@code openai/} 前缀）。
      */
@@ -140,6 +171,15 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
             }
         }
         return false;
+    }
+
+    private static String normalizeModelId(String model) {
+        if (model == null || model.isBlank()) {
+            return "";
+        }
+        String normalized = model.strip().toLowerCase(Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        return slash >= 0 ? normalized.substring(slash + 1) : normalized;
     }
 
     private static boolean isModelDelimiter(char c) {

@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.prompt.PromptLibrary;
@@ -398,11 +399,13 @@ class ToolRegistryTest {
         assertTrue(catalog.contains("- run_e2e_spec："), catalog);
         assertFalse(new EnableToolsTool(session).description().contains("apply_patch"),
             "enable_tools 核心描述不应主动诱导模型从 edit_file 切到 apply_patch");
-        String applyPatchFirstLine =
-            PromptLibrary.classpathOnly().get("tools/apply_patch").lines().findFirst().orElse("");
-        assertTrue(applyPatchFirstLine.contains("已有 edit_file 时通常无需启用"), applyPatchFirstLine);
+        String applyPatchDoc = PromptLibrary.classpathOnly().get("tools/apply_patch");
+        assertFalse(applyPatchDoc.contains("已有 edit_file 时通常无需启用"), applyPatchDoc);
+        assertFalse(applyPatchDoc.contains("改用聚焦的 `edit_file`"), applyPatchDoc);
+        assertFalse(applyPatchDoc.contains("必须位于已读区间"), applyPatchDoc);
+        assertFalse(applyPatchDoc.contains("同一文件只出现一次"), applyPatchDoc);
 
-        // 编辑模式解析：auto/空默认保持已验证基线 EDIT_AND_CREATE，显式 patch 切至 PATCH_ONLY，非法值即时报错
+        // 编辑模式解析：无画像/通用模型 auto 保持 EDIT_AND_CREATE，GPT-5/6/Codex 自动 PATCH_ONLY，显式配置始终优先生效
         assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(null, null));
         assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(null, "auto"));
         assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(null, "edit"));
@@ -411,6 +414,37 @@ class ToolRegistryTest {
         var invalid =
             assertThrows(IllegalArgumentException.class, () -> CoreToolExposure.resolveEditMode(null, "unknown-mode"));
         assertTrue(invalid.getMessage().contains("unknown-mode"), invalid.getMessage());
+    }
+
+    @Test
+    void modelProfilePrefersPatchEditRoutesGpt56CodexRelaySafeAndRespectsExplicitOverrides() {
+        for (String model : List.of("gpt-5", "gpt-5.1", "gpt-5.4", "gpt-5-mini", "gpt-6-sol", "openai/gpt-5.4",
+            "openrouter/openai/gpt-5-codex", "codex", "codex-mini-latest", "o3-codex", "GPT-5.2-CODEX")) {
+            // 中转网关常见 provider="generic"，仍必须按模型名正确识别并切至 PATCH_ONLY
+            ModelProfile relayProfile =
+                ModelProfile.resolve(null, model, ModelProfile.PROVIDER_GENERIC, null, null, null, null, null, null);
+            assertTrue(relayProfile.prefersPatchEdit(), "模型应偏好补丁编辑（中转安全）: " + model);
+            assertEquals(CoreToolExposure.EditMode.PATCH_ONLY, CoreToolExposure.resolveEditMode(relayProfile, "auto"),
+                model);
+            assertEquals(CoreToolExposure.EditMode.PATCH_ONLY, CoreToolExposure.resolveEditMode(relayProfile, ""),
+                model);
+            assertEquals(CoreToolExposure.EditMode.PATCH_ONLY, CoreToolExposure.resolveEditMode(relayProfile, null),
+                model);
+            assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE,
+                CoreToolExposure.resolveEditMode(relayProfile, "edit"), "显式 edit 覆盖必须生效: " + model);
+        }
+
+        for (String model : List.of("claude-sonnet-4-6", "anthropic/claude-opus-4-6", "deepseek-chat",
+            "deepseek-reasoner", "gemini-2.5-pro", "google/gemini-3-pro", "qwen3-coder", "glm-4.7", "minimax-m2",
+            "gpt-4o", "gpt-4.1", "")) {
+            ModelProfile profile =
+                ModelProfile.resolve(null, model, ModelProfile.PROVIDER_GENERIC, null, null, null, null, null, null);
+            assertFalse(profile.prefersPatchEdit(), "非 GPT-5/6/Codex 模型不应默认切 PATCH_ONLY: " + model);
+            assertEquals(CoreToolExposure.EditMode.EDIT_AND_CREATE, CoreToolExposure.resolveEditMode(profile, "auto"),
+                model);
+            assertEquals(CoreToolExposure.EditMode.PATCH_ONLY, CoreToolExposure.resolveEditMode(profile, "patch"),
+                "显式 patch 覆盖必须生效: " + model);
+        }
     }
 
     private static Tool tool(String name, String description, Availability availability) {

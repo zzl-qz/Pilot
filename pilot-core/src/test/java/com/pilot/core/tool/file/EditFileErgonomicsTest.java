@@ -349,4 +349,51 @@ class EditFileErgonomicsTest {
             batchOsc.contains(EditOscillationTracker.OSCILLATION_MARKER) && batchOsc.contains("文件 src/Other.java"),
             batchOsc);
     }
+
+    @Test
+    void adaptiveLineHintDisambiguatesDriftedStartLineAndSurfacesLineShiftDelta() throws IOException {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 1; i <= 140; i++) {
+            if (i == 10 || i == 35 || i == 110) {
+                sb.append("    performAction();\n");
+            } else {
+                sb.append("    // pad ").append(i).append('\n');
+            }
+        }
+        Path file = workspace.resolve("Adaptive.java");
+        Files.writeString(file, sb.toString());
+        EditFileTool editor = new EditFileTool(new PathValidator(workspace));
+
+        // 1. 两个候选均在 30 行内（L10 与 L35），start_line=14 距 L10=4、距 L35=21（>=2x 且 >=15 行差）-> 精准命中 L10
+        String adaptiveWithin30 = editor.execute(Map.of("path", "Adaptive.java", "old_string", "    performAction();",
+            "new_string",
+            "    performFirst();\n    extra1();\n    extra2();\n    extra3();\n    extra4();\n    extra5();\n    extra6();",
+            "start_line", 14));
+        assertTrue(adaptiveWithin30.startsWith("已修改 Adaptive.java"), adaptiveWithin30);
+        assertTrue(adaptiveWithin30.contains("（下游行号偏移 +6）"), "行数增加应明示下游行号偏移 +6：" + adaptiveWithin30);
+
+        // 2. 上次新增 6 行后，原 L110 实际在 L116；模型仍给旧行号 start_line=96（距 L116=20<=30，距 L41=55>=40且差35>=15）-> 命中 L116
+        String driftedBy20 = editor.execute(Map.of("path", "Adaptive.java", "old_string", "    performAction();",
+            "new_string", "    performLast();", "start_line", 96));
+        assertTrue(driftedBy20.startsWith("已修改 Adaptive.java"), driftedBy20);
+        assertFalse(driftedBy20.contains("下游行号偏移"), "行数不变不应输出行号偏移：" + driftedBy20);
+
+        // 3. 缩减 4 行时明示（下游行号偏移 -4）
+        String shrunk = editor.execute(Map.of("path", "Adaptive.java", "old_string",
+            "    extra1();\n    extra2();\n    extra3();\n    extra4();\n    extra5();", "new_string",
+            "    extraCombined();"));
+        assertTrue(shrunk.startsWith("已修改 Adaptive.java"), shrunk);
+        assertTrue(shrunk.contains("（下游行号偏移 -4）"), "行数减少应明示下游行号偏移 -4：" + shrunk);
+
+        // 4. 两个近距离命中无法按 2x + 15 行拉开差距时仍严格报歧义，绝不猜测
+        Path closeFile = workspace.resolve("Close.java");
+        StringBuilder close = new StringBuilder();
+        for (int i = 1; i <= 50; i++) {
+            close.append(i == 10 || i == 35 ? "    dup();\n" : "    // line " + i + "\n");
+        }
+        Files.writeString(closeFile, close.toString());
+        String ambiguous = editor.execute(
+            Map.of("path", "Close.java", "old_string", "    dup();", "new_string", "    one();", "start_line", 18));
+        assertTrue(ambiguous.startsWith("ERROR:") && ambiguous.contains("仍匹配到多处"), ambiguous);
+    }
 }

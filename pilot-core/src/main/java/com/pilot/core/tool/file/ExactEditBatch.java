@@ -36,7 +36,10 @@ final class ExactEditBatch {
     private static final int MAX_AMBIGUOUS_HITS = 32;
     private static final int MAX_AMBIGUOUS_PREVIEW = 8;
     private static final int AMBIGUOUS_CONTEXT_LINES = 3;
-    private static final int LINE_HINT_PROXIMITY = 5;
+    private static final int LINE_HINT_CLOSE_PROXIMITY = 5;
+    private static final int LINE_HINT_MAX_PROXIMITY = 30;
+    private static final int LINE_HINT_MIN_MARGIN = 15;
+    private static final int LINE_HINT_RATIO_FACTOR = 2;
     private static final int MAX_PREVIEW_LINE_CHARS = 100;
     private static final int MAX_TRIGRAM_CHARS = 160;
     private static final int POST_EDIT_CONTEXT_RADIUS = 2;
@@ -134,10 +137,9 @@ final class ExactEditBatch {
         }
         String oldStr = (String)old;
         String newStr = (String)replacement;
-        Checks.isTrue(!normalize(oldStr).equals(normalize(newStr)),
-            () -> new IllegalArgumentException(
-                (label == null ? "old_string 与 new_string 完全相同（空操作，未产生任何实际改动），请检查是否遗漏修改内容。"
-                    : label + " 的 old_string 与 new_string 完全相同（空操作，未产生任何实际改动），请检查是否遗漏修改内容或移除该项。")));
+        String normalizedOld = normalize(oldStr);
+        Checks.isTrue(!normalizedOld.equals(normalize(newStr)),
+            () -> new IllegalArgumentException(formatNoOpSameError(label, normalizedOld)));
         String prefix = label == null ? "" : label + " 的 ";
         Integer startLine = parseOptionalLine(item.get("start_line"), prefix + "start_line");
         Integer endLine = parseOptionalLine(item.get("end_line"), prefix + "end_line");
@@ -199,8 +201,8 @@ final class ExactEditBatch {
             int index = i;
             String replacement = normalize(edit.newText());
             String fileTag = displayPath == null || displayPath.isBlank() ? "" : "（文件 " + displayPath + "）";
-            Checks.isTrue(!search.equals(replacement), () -> new IllegalArgumentException(
-                "edits[" + index + "]" + fileTag + " 的 old_string 与 new_string 完全相同（空操作，未产生任何实际改动），请检查是否遗漏修改内容或移除该项。"));
+            Checks.isTrue(!search.equals(replacement),
+                () -> new IllegalArgumentException(formatNoOpSameError("edits[" + index + "]" + fileTag, search)));
             String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(replacement, search);
             Checks.isTrue(placeholder == null, () -> new IllegalArgumentException(
                 OmissionPlaceholderGuard.formatError("edits[" + index + "]", placeholder)));
@@ -463,7 +465,7 @@ final class ExactEditBatch {
             new MatchContext(spanTexts(spans), editIndex, needleLines.length, "忽略空行差异后", edit));
     }
 
-    private static boolean matchesNonBlankSeq(List<String> fileNonBlank, int start, List<String> needleNonBlank) {
+    static boolean matchesNonBlankSeq(List<String> fileNonBlank, int start, List<String> needleNonBlank) {
         for (int j = 0; j < needleNonBlank.size(); j++) {
             if (!fileNonBlank.get(start + j).equals(needleNonBlank.get(j))) {
                 return false;
@@ -647,20 +649,7 @@ final class ExactEditBatch {
     private static List<Match> disambiguateByLineHint(List<Match> candidates, Integer startLine, Integer endLine,
         MatchContext ctx) {
         if (startLine != null && endLine == null) {
-            List<Match> exact = candidates.stream().filter(m -> m.startLine() == startLine).toList();
-            if (exact.size() == 1) {
-                return exact;
-            }
-            List<Match> near =
-                candidates.stream().filter(m -> Math.abs(m.startLine() - startLine) <= LINE_HINT_PROXIMITY).toList();
-            if (near.size() == 1) {
-                return near;
-            }
-            if (near.size() > 1) {
-                throw ambiguousMatchError(near, ctx, "在 start_line=" + startLine + " 附近仍匹配到多处", false);
-            }
-            throw ambiguousMatchError(candidates, ctx,
-                "在 start_line=" + startLine + " 附近未命中（文件其他位置共 " + candidates.size() + " 处命中）", true);
+            return disambiguateByStartLine(candidates, startLine, ctx);
         }
         int lo = startLine == null ? 1 : startLine;
         int hi = endLine == null ? Integer.MAX_VALUE : endLine;
@@ -682,6 +671,55 @@ final class ExactEditBatch {
         }
         throw ambiguousMatchError(candidates, ctx,
             "在指定行范围 " + rangeLabel + " 内未命中（文件其他位置共 " + candidates.size() + " 处命中）", true);
+    }
+
+    private static List<Match> disambiguateByStartLine(List<Match> candidates, int startLine, MatchContext ctx) {
+        List<Match> exact = candidates.stream().filter(m -> m.startLine() == startLine).toList();
+        if (exact.size() == 1) {
+            return exact;
+        }
+        List<Match> byDistance =
+            candidates.stream().sorted(Comparator.comparingInt((Match m) -> Math.abs(m.startLine() - startLine))
+                .thenComparingInt(Match::startLine)).toList();
+        int nearestDist = Math.abs(byDistance.get(0).startLine() - startLine);
+        int secondDist = Math.abs(byDistance.get(1).startLine() - startLine);
+        boolean closeUnique = nearestDist <= LINE_HINT_CLOSE_PROXIMITY && secondDist > LINE_HINT_CLOSE_PROXIMITY;
+        boolean adaptiveUnique = nearestDist <= LINE_HINT_MAX_PROXIMITY
+            && secondDist >= nearestDist * LINE_HINT_RATIO_FACTOR && (secondDist - nearestDist) >= LINE_HINT_MIN_MARGIN;
+        if (closeUnique || adaptiveUnique) {
+            return List.of(byDistance.get(0));
+        }
+        List<Match> near =
+            candidates.stream().filter(m -> Math.abs(m.startLine() - startLine) <= LINE_HINT_MAX_PROXIMITY).toList();
+        if (near.size() > 1) {
+            throw ambiguousMatchError(near, ctx, "在 start_line=" + startLine + " 附近仍匹配到多处", false);
+        }
+        throw ambiguousMatchError(candidates, ctx,
+            "在 start_line=" + startLine + " 附近未命中（文件其他位置共 " + candidates.size() + " 处命中）", true);
+    }
+
+    private static String formatNoOpSameError(String subject, String normalizedText) {
+        String prefix = subject == null ? "" : subject + " 的 ";
+        String snippet = summarizeNoOpSnippet(normalizedText);
+        String snippetPart = snippet.isEmpty() ? "" : "（片段：" + snippet + "）";
+        return prefix + "old_string 与 new_string 完全相同（空操作，未产生任何实际改动）" + snippetPart
+            + "。若该改动此前已生效，请用 git_diff 核对后直接继续；否则请只提供实际变化附近的最短唯一片段并确认 new_string 已包含真实修改。";
+    }
+
+    private static String summarizeNoOpSnippet(String normalizedText) {
+        if (normalizedText == null || normalizedText.isBlank()) {
+            return "";
+        }
+        List<String> nonBlank = normalizedText.lines().map(String::strip).filter(line -> !line.isEmpty()).toList();
+        if (nonBlank.isEmpty()) {
+            return "";
+        }
+        String first = Texts.oneLine(nonBlank.getFirst(), 60);
+        if (nonBlank.size() == 1) {
+            return "「" + first + "」";
+        }
+        String last = Texts.oneLine(nonBlank.getLast(), 60);
+        return "首行「" + first + "」 … 末行「" + last + "」（共 " + nonBlank.size() + " 行）";
     }
 
     private static String formatHintRange(Integer startLine, Integer endLine) {

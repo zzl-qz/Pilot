@@ -78,6 +78,10 @@ final class PatchParser {
         List<String> content = new ArrayList<>();
         while (index < end && !lines.get(index).startsWith("*** ")) {
             String added = lines.get(index++);
+            if (added.isEmpty()) {
+                content.add("");
+                continue;
+            }
             Checks.isTrue(added.startsWith("+"),
                 () -> new IllegalArgumentException("新增文件 " + path + " 的内容行必须以 + 开头（第 " + index + " 行）"));
             content.add(added.substring(1));
@@ -130,8 +134,18 @@ final class PatchParser {
             }
             ordered.add(new Line(mark, text));
         }
-        // 单独出现的文件末尾标记不构成一个 hunk。
-        return header == null && ordered.isEmpty() ? null : new Hunk(header, oldLines, newLineCount, ordered, eof);
+        if (ordered.isEmpty()) {
+            // 单独出现的文件末尾标记不构成一个 hunk。
+            if (header == null) {
+                return null;
+            }
+            // 允许 Codex V4A 连续符号定位头（如 @@ class Foo 后紧跟 @@ void bar()）逐层缩窄作用域；
+            // 裸 @@ 或末尾悬空的 @@ 不含任何正文行时立即报错。
+            boolean chainedScopeHeader = !header.isBlank() && hasUpdateLine() && lines.get(index).startsWith("@@");
+            Checks.isTrue(chainedScopeHeader,
+                () -> new IllegalArgumentException("修改 " + path + " 存在空 hunk（缺少上下文或 +/- 变更行）"));
+        }
+        return new Hunk(header, oldLines, newLineCount, ordered, eof);
     }
 
     private boolean hasUpdateLine() {

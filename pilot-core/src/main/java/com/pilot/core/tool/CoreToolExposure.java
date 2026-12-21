@@ -44,19 +44,24 @@ public final class CoreToolExposure {
     /**
      * 按模型画像与显式配置解析本轮规范编辑工具模式（{@code auto} / {@code edit} / {@code patch}）。
      *
-     * <p>{@code auto} 默认走已验证基线 {@link EditMode#EDIT_AND_CREATE}，避免在缺乏 A/B 实测证据前盲目切换模型族默认工具；
-     * 显式传入 {@code patch} 时切至 {@link EditMode#PATCH_ONLY}，由同一套工具延迟与动态提示词链路同步生效。
+     * <p>{@code auto} 根据模型画像路由：OpenAI GPT-5/6/Codex 系列（含中转网关）自动切至 {@link EditMode#PATCH_ONLY}，
+     * 其余模型族保持 {@link EditMode#EDIT_AND_CREATE}；显式传入 {@code edit} 或 {@code patch} 时始终优先服从配置。
      */
     public static EditMode resolveEditMode(ModelProfile profile, String configuredMode) {
         String normalized = configuredMode == null ? "" : configuredMode.strip().toLowerCase(Locale.ROOT);
         if (normalized.isEmpty() || "auto".equals(normalized)) {
-            return EditMode.EDIT_AND_CREATE;
+            return profile != null && profile.prefersPatchEdit() ? EditMode.PATCH_ONLY : EditMode.EDIT_AND_CREATE;
         }
         return switch (normalized) {
             case "edit", "edit_and_create", "edit-and-create" -> EditMode.EDIT_AND_CREATE;
             case "patch", "patch_only", "patch-only", "apply_patch" -> EditMode.PATCH_ONLY;
             default -> throw new IllegalArgumentException("不支持的编辑工具模式（" + configuredMode + "），仅支持 auto、edit 或 patch");
         };
+    }
+
+    /** 判断工具名是否属于互斥编辑工具族（edit_file / create_file / write_file / apply_patch / anchored_edit）。 */
+    public static boolean isEditTool(String toolName) {
+        return toolName != null && ALL_EDIT_TOOLS.contains(toolName);
     }
 
     /** 返回指定编辑模式下主会话应延迟加载的工具集合（保证 manage_service 永不在其中）。 */

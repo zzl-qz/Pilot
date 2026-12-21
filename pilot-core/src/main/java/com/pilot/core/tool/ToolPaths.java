@@ -3,6 +3,8 @@ package com.pilot.core.tool;
 import java.util.LinkedHashSet;
 import java.util.List;
 
+import com.pilot.core.tool.file.UnifiedDiffAdapter;
+
 /**
  * 工具参数里的路径文本校验与补丁路径提取。
  *
@@ -21,13 +23,14 @@ public final class ToolPaths {
             && path.indexOf('\r') < 0 && path.indexOf('<') < 0 && path.indexOf('>') < 0;
     }
 
-    /** 从 unified diff 的头部行提取涉及的文件路径，按出现顺序去重。 */
+    /** 从 V4A 或标准 Unified/Git Diff 补丁提取涉及的文件路径，按出现顺序去重。 */
     public static List<String> fromPatch(String patch) {
         if (patch == null || patch.isBlank()) {
             return List.of();
         }
+        String normalized = UnifiedDiffAdapter.normalize(patch);
         LinkedHashSet<String> paths = new LinkedHashSet<>();
-        for (String line : patch.lines().toList()) {
+        for (String line : normalized.lines().toList()) {
             for (String prefix : PATCH_PREFIXES) {
                 if (line.startsWith(prefix)) {
                     String candidate = line.substring(prefix.length()).strip();

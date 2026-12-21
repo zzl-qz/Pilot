@@ -10,11 +10,14 @@ import java.util.List;
  *
  * <p>全部线性扫描（零正则回溯），已在 V4A 格式下的输入原样透传。
  */
-final class UnifiedDiffAdapter {
+public final class UnifiedDiffAdapter {
+    private static final String BEGIN_PATCH = "*** Begin Patch";
+    private static final String END_PATCH = "*** End Patch";
+
     private UnifiedDiffAdapter() {
     }
 
-    static String normalize(String rawPatch) {
+    public static String normalize(String rawPatch) {
         if (rawPatch == null) {
             return "";
         }
@@ -25,13 +28,33 @@ final class UnifiedDiffAdapter {
             return stripped;
         }
         String head = lines.get(first).strip();
-        if ("*** Begin Patch".equals(head)) {
+        if (BEGIN_PATCH.equals(head)) {
             return stripped;
+        }
+        if (startsWithBareV4aHeader(head)) {
+            return wrapBareV4a(lines, first);
         }
         if (!looksLikeUnifiedDiff(lines, first)) {
             return stripped;
         }
         return translateUnifiedToV4a(lines, first);
+    }
+
+    private static boolean startsWithBareV4aHeader(String head) {
+        return head.startsWith("*** Update File: ") || head.startsWith("*** Add File: ")
+            || head.startsWith("*** Delete File: ");
+    }
+
+    private static String wrapBareV4a(List<String> lines, int first) {
+        int last = lastNonBlank(lines);
+        boolean hasEnd = last >= first && END_PATCH.equals(lines.get(last).strip());
+        List<String> out = new ArrayList<>(lines.size() - first + 2);
+        out.add(BEGIN_PATCH);
+        out.addAll(lines.subList(first, last + 1));
+        if (!hasEnd) {
+            out.add(END_PATCH);
+        }
+        return String.join("\n", out);
     }
 
     private static String stripOuterCodeFence(String text) {

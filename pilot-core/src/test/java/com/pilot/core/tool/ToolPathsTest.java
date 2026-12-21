@@ -26,6 +26,39 @@ class ToolPathsTest {
     }
 
     @Test
+    void extractsPathsFromStandardUnifiedAndGitDiffsIncludingFencedAndRenames() {
+        String unified = """
+            ```diff
+            diff --git a/.env b/.env
+            --- a/.env
+            +++ b/.env
+            @@ -1 +1 @@
+            -KEY=old
+            +KEY=new
+            diff --git a/src/Old.java b/src/New.java
+            rename from src/Old.java
+            rename to src/New.java
+            --- a/src/Old.java
+            +++ b/src/New.java
+            @@ -1 +1 @@
+            -class Old {}
+            +class New {}
+            --- /dev/null
+            +++ b/src/Added.ts
+            @@ -0,0 +1 @@
+            +export const ok = true;
+            --- a/src/Deleted.py
+            +++ /dev/null
+            @@ -1 +0,0 @@
+            -x = 1
+            ```
+            """;
+
+        assertEquals(List.of(".env", "src/Old.java", "src/New.java", "src/Added.ts", "src/Deleted.py"),
+            ToolPaths.fromPatch(unified));
+    }
+
+    @Test
     void validatesThePathShape() {
         assertTrue(ToolPaths.valid("src/A.java"));
         assertFalse(ToolPaths.valid(null));

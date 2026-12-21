@@ -26,6 +26,7 @@ import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
+import com.pilot.core.tool.CoreToolExposure;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
@@ -493,30 +494,29 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
             InlineCodeDiagnostics.SharedState scopedState = isolatedSnapshots ? new InlineCodeDiagnostics.SharedState()
                 : inlineDiagnosticStateFor(validator.root());
             PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(validator, code, scopedLsp, scopedState);
-            if (view.allowsTool(ToolNames.EDIT_FILE)) {
-                registry.register(new EditFileTool(validator, writeSnapshots, reads, inlineDiagnostics));
-            }
-            if (view.allowsTool(ToolNames.CREATE_FILE)) {
-                registry.register(new CreateFileTool(validator, writeSnapshots, reads, inlineDiagnostics));
-            }
-            if (view.allowsTool(ToolNames.DELETE_FILE)) {
-                registry.register(new DeleteFileTool(validator, writeSnapshots, reads));
-            }
-            if (view.allowsTool(ToolNames.MOVE_FILE)) {
-                registry.register(new MoveFileTool(validator, writeSnapshots, reads));
-            }
-            if (view.allowsTool(ToolNames.WRITE_FILE)) {
-                registry.register(new WriteFileTool(validator, writeSnapshots, reads, inlineDiagnostics));
-            }
-            if (view.allowsTool(ToolNames.APPLY_PATCH)) {
-                registry.register(new ApplyPatchTool(validator, writeSnapshots, reads, inlineDiagnostics));
-            }
-            if (view.allowsTool(ToolNames.ANCHORED_EDIT)) {
-                registry.register(new AnchoredEditTool(validator, writeSnapshots, reads, inlineDiagnostics));
+            CoreToolExposure.EditMode editMode =
+                CoreToolExposure.resolveEditMode(null, properties == null ? "auto" : properties.editToolMode());
+            List<Tool> writeTools = List.of(new EditFileTool(validator, writeSnapshots, reads, inlineDiagnostics),
+                new CreateFileTool(validator, writeSnapshots, reads, inlineDiagnostics),
+                new DeleteFileTool(validator, writeSnapshots, reads),
+                new MoveFileTool(validator, writeSnapshots, reads),
+                new WriteFileTool(validator, writeSnapshots, reads, inlineDiagnostics),
+                new ApplyPatchTool(validator, writeSnapshots, reads, inlineDiagnostics),
+                new AnchoredEditTool(validator, writeSnapshots, reads, inlineDiagnostics));
+            for (Tool tool : writeTools) {
+                if (!view.allowsTool(tool.name())) {
+                    continue;
+                }
+                if (CoreToolExposure.isSessionDeferred(tool.name(), editMode)
+                    && !view.allowTools().contains(tool.name())) {
+                    registry.registerDeferred(tool);
+                } else {
+                    registry.register(tool);
+                }
             }
         }
-        // 受 AgentScope 白名单显式放行的子代理/review 注册表不提供 enable_tools，已注册工具全部直接暴露 schema。
-        registry.enable(registry.tools().stream().map(com.pilot.core.tool.Tool::name).toList());
+        registry.enable(registry.tools().stream().map(Tool::name)
+            .filter(name -> !CoreToolExposure.isEditTool(name) || !registry.isDeferred(name)).toList());
         return registry;
     }
 

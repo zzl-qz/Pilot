@@ -246,19 +246,60 @@ class ApplyPatchToolTest {
     }
 
     @Test
-    void requiresTheFileToHaveBeenReadFirst() throws IOException {
-        Files.writeString(workspace.resolve("unread.txt"), "a\n");
+    void allowsUnreadTargetedPatchWhileGuardingStaleExternalChangesBlindAppendAndUnreadDelete() throws IOException {
+        Path unread = workspace.resolve("unread.txt");
+        Files.writeString(unread, "a\n");
 
-        ToolResult result = apply("""
+        // 1. 未读文件但提供唯一上下文锚点：与 EditFileOperation 对齐，直接放行并自动登记观察
+        ToolResult targeted = apply("""
             *** Begin Patch
             *** Update File: unread.txt
             -a
             +b
             *** End Patch
             """);
+        assertTrue(targeted.text().startsWith("已应用补丁"), targeted.text());
+        assertEquals("b\n", Files.readString(unread));
+        assertTrue(observed.contains(unread.toRealPath()), "补丁落盘后应登记观察记录");
 
-        assertTrue(result.text().contains("尚未读取过"), result.text());
-        assertEquals("a\n", Files.readString(workspace.resolve("unread.txt")));
+        // 2. 未读文件上的纯盲追加（无上下文行且无 @@ 定位头）仍拦截
+        Path blindTarget = workspace.resolve("blind.txt");
+        Files.writeString(blindTarget, "existing\n");
+        ToolResult blindAppend = apply("""
+            *** Begin Patch
+            *** Update File: blind.txt
+            +blind-tail
+            *** End Patch
+            """);
+        assertTrue(blindAppend.text().contains("尚未读取过"), blindAppend.text());
+        assertEquals("existing\n", Files.readString(blindTarget));
+
+        // 3. 未读源码文件删除仍强制先读
+        ToolResult unreadDelete = apply("""
+            *** Begin Patch
+            *** Delete File: blind.txt
+            *** End Patch
+            """);
+        assertTrue(unreadDelete.text().contains("尚未读取过"), unreadDelete.text());
+        assertTrue(Files.exists(blindTarget));
+
+        // 4. 已读文件被外部改写后仍严格拦截（stale check）
+        ReadTracker tracker = new ReadTracker();
+        PathValidator validator = new PathValidator(workspace);
+        Path trackedFile = workspace.resolve("stale.txt");
+        Files.writeString(trackedFile, "v1\n");
+        new ReadFileTool(validator, tracker).execute(Map.of("path", "stale.txt"));
+        Files.writeString(trackedFile, "external-v2\n");
+        ApplyPatchTool trackedPatch = new ApplyPatchTool(validator, SnapshotSink.none(), tracker);
+        ToolResult stale = trackedPatch.executeResult(Map.of("patch", """
+            *** Begin Patch
+            *** Update File: stale.txt
+            -external-v2
+            +v3
+            *** End Patch
+            """));
+        assertTrue(stale.text().contains("已被外部修改"), stale.text());
+        assertEquals("external-v2\n", Files.readString(trackedFile));
     }
 
     @Test
@@ -909,5 +950,216 @@ class ApplyPatchToolTest {
             """));
         assertTrue(missingTarget.text().contains("候选相似文件:"), missingTarget.text());
         assertTrue(missingTarget.text().contains("src/api/Client.java"), missingTarget.text());
+    }
+
+    @Test
+    void unifiedDiffTargetingSensitiveFileNeverBypassesConfirmOrWrittenPaths() {
+        String gitDiffEnv = """
+            diff --git a/.env b/.env
+            --- a/.env
+            +++ b/.env
+            @@ -1 +1 @@
+            -SECRET=old
+            +SECRET=new
+            """;
+        assertEquals(List.of(".env"), tool.writtenPaths(Map.of("patch", gitDiffEnv)));
+        assertTrue(tool.confirm(Map.of("patch", gitDiffEnv)), "标准 Git Diff 修改 .env 绝不可绕过 confirm 审批");
+
+        String fencedAddEnv = """
+            ```diff
+            --- /dev/null
+            +++ b/.env.local
+            @@ -0,0 +1 @@
+            +TOKEN=abc
+            ```
+            """;
+        assertEquals(List.of(".env.local"), tool.writtenPaths(Map.of("patch", fencedAddEnv)));
+        assertTrue(tool.confirm(Map.of("patch", fencedAddEnv)), "代码围栏包裹的 Unified Diff 新增 .env.local 必须触发 confirm");
+
+        String renameToEnv = """
+            diff --git a/sample.txt b/.env
+            rename from sample.txt
+            rename to .env
+            --- a/sample.txt
+            +++ b/.env
+            @@ -1 +1 @@
+            -a
+            +b
+            """;
+        assertEquals(List.of("sample.txt", ".env"), tool.writtenPaths(Map.of("patch", renameToEnv)));
+        assertTrue(tool.confirm(Map.of("patch", renameToEnv)), "Unified Diff 重命名目标为 .env 必须触发 confirm");
+
+        String paddedEnvPath = "./".repeat(160) + ".env";
+        String paddedUnified = "--- a/" + paddedEnvPath + "\n+++ b/" + paddedEnvPath + "\n@@ -1 +1 @@\n-a\n+b\n";
+        assertTrue(tool.confirm(Map.of("patch", paddedUnified)), "超长填充 Unified Diff 路径仍必须被 PatchParser 复核拦截");
+
+        String normalUnified = """
+            --- a/src/App.java
+            +++ b/src/App.java
+            @@ -1 +1 @@
+            -class App {}
+            +class App { int x; }
+            """;
+        assertEquals(List.of("src/App.java"), tool.writtenPaths(Map.of("patch", normalUnified)));
+        assertFalse(tool.confirm(Map.of("patch", normalUnified)));
+    }
+
+    @Test
+    void echoesAnchorWindowOnHeaderLocateFailure() throws IOException {
+        StringBuilder lines = new StringBuilder();
+        for (int i = 1; i <= 40; i++) {
+            if (i == 20) {
+                lines.append("    void targetMethod() {\n");
+            } else if (i == 22) {
+                lines.append("        int actualValue = 42;\n");
+            } else {
+                lines.append("    // line-").append(i).append("\n");
+            }
+        }
+        write("src/Big.java", lines.toString());
+
+        // 1. @@ -L,N 失败时回显该行 ±8 行带行号实际内容
+        ToolResult lineHeaderFail = apply("""
+            *** Begin Patch
+            *** Update File: src/Big.java
+            @@ -22,3 +22,3 @@
+            -        int wrongValue = 999;
+            +        int wrongValue = 1;
+            *** End Patch
+            """);
+        assertTrue(lineHeaderFail.text().startsWith("ERROR:"), lineHeaderFail.text());
+        assertTrue(lineHeaderFail.text().contains("定位点（@@ -22）附近第 14-30 行实际内容"), lineHeaderFail.text());
+        assertTrue(lineHeaderFail.text().contains("> 22: int actualValue = 42;"), lineHeaderFail.text());
+
+        // 2. @@ symbol 失败时同样回显符号行 ±8 行实际内容
+        ToolResult symbolHeaderFail = apply("""
+            *** Begin Patch
+            *** Update File: src/Big.java
+            @@ void targetMethod()
+            -        completelyUnrelatedStatement();
+            +        fixed();
+            *** End Patch
+            """);
+        assertTrue(symbolHeaderFail.text().startsWith("ERROR:"), symbolHeaderFail.text());
+        assertTrue(symbolHeaderFail.text().contains("定位点（@@ void targetMethod()）附近"), symbolHeaderFail.text());
+        assertTrue(symbolHeaderFail.text().contains("> 20: void targetMethod() {"), symbolHeaderFail.text());
+        assertTrue(symbolHeaderFail.text().contains("22: int actualValue = 42;"), symbolHeaderFail.text());
+    }
+
+    @Test
+    void supportsTier5NonBlankDriftWhileKeepingPythonStrict() throws IOException {
+        // 1. 档位 5：Java 空行漂移（>= 3 非空行唯一匹配）成功应用并保留上下文间原空行
+        Path javaFile = write("src/Drift.java", """
+            class Drift {
+                int stepOne() {
+                    return 1;
+                }
+
+                int stepTwo() {
+                    return 2;
+                }
+            }
+            """);
+        ToolResult driftOk = apply("""
+            *** Begin Patch
+            *** Update File: src/Drift.java
+                 int stepOne() {
+            -        return 1;
+            +        return 10;
+                 }
+                 int stepTwo() {
+            -        return 2;
+            +        return 20;
+                 }
+            *** End Patch
+            """);
+        assertTrue(driftOk.text().startsWith("已应用补丁"), driftOk.text());
+        assertEquals("""
+            class Drift {
+                int stepOne() {
+                    return 10;
+                }
+
+                int stepTwo() {
+                    return 20;
+                }
+            }
+            """, Files.readString(javaFile));
+
+        // 2. Python 缩进敏感文件禁用档位 5 空行漂移匹配
+        write("drift.py", "def a():\n    return 1\n\ndef b():\n    return 2\n");
+        ToolResult pyDriftRejected = apply("""
+            *** Begin Patch
+            *** Update File: drift.py
+             def a():
+            -    return 1
+            +    return 9
+             def b():
+                 return 2
+            *** End Patch
+            """);
+        assertTrue(pyDriftRejected.text().startsWith("ERROR:"), pyDriftRejected.text());
+    }
+
+    @Test
+    void rejectsEmptyHunksAndAllNoOpUpdatesWhileSupportingBareV4aAndBlankLinesInAddFile() throws IOException {
+        Path sample = write("src/Sample.ts", "const a = 1;\nconst b = 2;\n");
+
+        // 1. 拒绝空 hunk（裸 @@ 或末尾悬空 @@）
+        ToolResult bareEmpty = apply("*** Begin Patch\n*** Update File: src/Sample.ts\n@@\n*** End Patch");
+        assertTrue(bareEmpty.text().startsWith("ERROR: 补丁格式错误") && bareEmpty.text().contains("空 hunk"),
+            bareEmpty.text());
+
+        ToolResult trailingEmpty = apply("*** Begin Patch\n*** Update File: src/Sample.ts\n@@ const a\n*** End Patch");
+        assertTrue(trailingEmpty.text().startsWith("ERROR: 补丁格式错误") && trailingEmpty.text().contains("空 hunk"),
+            trailingEmpty.text());
+
+        // 2. 拒绝全空操作 Update File（相同 -/+ 行或纯上下文 hunk），给出 git_diff 指引
+        ToolResult identicalNoOp = apply("""
+            *** Begin Patch
+            *** Update File: src/Sample.ts
+            -const a = 1;
+            +const a = 1;
+            *** End Patch
+            """);
+        assertTrue(identicalNoOp.text().startsWith("ERROR:") && identicalNoOp.text().contains("未产生任何实际改动")
+            && identicalNoOp.text().contains("git_diff"), identicalNoOp.text());
+
+        ToolResult contextOnlyNoOp = apply("""
+            *** Begin Patch
+            *** Update File: src/Sample.ts
+             const a = 1;
+             const b = 2;
+            *** End Patch
+            """);
+        assertTrue(contextOnlyNoOp.text().startsWith("ERROR:") && contextOnlyNoOp.text().contains("未产生任何实际改动"),
+            contextOnlyNoOp.text());
+        assertEquals("const a = 1;\nconst b = 2;\n", Files.readString(sample));
+
+        // 3. 省略 *** Begin Patch / *** End Patch 的裸 V4A 补丁与 *** Add File: 中的裸空行自动兼容
+        ToolResult bareV4a = apply("""
+            *** Update File: src/Sample.ts
+            -const a = 1;
+            +const a = 100;
+            *** Add File: src/Added.ts
+            +export const x = 1;
+
+            +export const y = 2;
+            """);
+        assertTrue(bareV4a.text().startsWith("已应用补丁（2 个文件）"), bareV4a.text());
+        assertEquals("const a = 100;\nconst b = 2;\n", Files.readString(sample));
+        assertEquals("export const x = 1;\n\nexport const y = 2;\n",
+            Files.readString(workspace.resolve("src/Added.ts")));
+
+        // 4. 纯重命名（无内容变化）仍合法
+        ToolResult pureRename = apply("""
+            *** Begin Patch
+            *** Update File: src/Added.ts
+            *** Move to: src/Renamed.ts
+            *** End Patch
+            """);
+        assertTrue(pureRename.text().startsWith("已应用补丁（1 个文件）"), pureRename.text());
+        assertFalse(Files.exists(workspace.resolve("src/Added.ts")));
+        assertTrue(Files.exists(workspace.resolve("src/Renamed.ts")));
     }
 }

@@ -1,9 +1,12 @@
 package com.pilot.server.tool;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import com.pilot.core.index.CodeIndex;
+import com.pilot.core.tool.CoreToolExposure;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.code.CodeDiagnosticsTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
@@ -61,14 +64,24 @@ public final class CoreWorkspaceTools {
     /** 写文件工具：编辑、创建、删除、移动与补丁，并为写盘工具接入可选内联诊断钩子。 */
     public static void registerWriteTools(ToolRegistry registry, PathValidator paths, SnapshotSink snapshots,
         ReadTracker reads, PostEditDiagnostics diagnostics) {
+        registerWriteTools(registry, paths, snapshots, reads, diagnostics, null);
+    }
+
+    /** 按可选编辑工具模式注册写文件工具；指定模式时将非规范编辑工具登记为延迟加载，避免首轮暴露冲突双编辑工具。 */
+    public static void registerWriteTools(ToolRegistry registry, PathValidator paths, SnapshotSink snapshots,
+        ReadTracker reads, PostEditDiagnostics diagnostics, CoreToolExposure.EditMode editMode) {
         PostEditDiagnostics hook = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
-        registry.register(new EditFileTool(paths, snapshots, reads, hook));
-        registry.register(new WriteFileTool(paths, snapshots, reads, hook));
-        registry.register(new CreateFileTool(paths, snapshots, reads, hook));
-        registry.register(new DeleteFileTool(paths, snapshots, reads));
-        registry.register(new MoveFileTool(paths, snapshots, reads));
-        registry.register(new ApplyPatchTool(paths, snapshots, reads, hook));
-        registry.register(new AnchoredEditTool(paths, snapshots, reads, hook));
+        List<Tool> writeTools = List.of(new EditFileTool(paths, snapshots, reads, hook),
+            new WriteFileTool(paths, snapshots, reads, hook), new CreateFileTool(paths, snapshots, reads, hook),
+            new DeleteFileTool(paths, snapshots, reads), new MoveFileTool(paths, snapshots, reads),
+            new ApplyPatchTool(paths, snapshots, reads, hook), new AnchoredEditTool(paths, snapshots, reads, hook));
+        for (Tool tool : writeTools) {
+            if (editMode != null && CoreToolExposure.isSessionDeferred(tool.name(), editMode)) {
+                registry.registerDeferred(tool);
+            } else {
+                registry.register(tool);
+            }
+        }
     }
 
     /** Git 读写工作流工具（破坏性操作自带 confirm 门禁）。 */
@@ -90,6 +103,15 @@ public final class CoreWorkspaceTools {
 
     /** {@code pilot exec} 使用的核心工具集：无 Web、MCP、浏览器与记忆等需要运行时配置的能力。 */
     public static ToolRegistry headless(Path workspace) {
+        String configured = System.getProperty(CoreToolExposure.EDIT_MODE_PROPERTY);
+        if (configured == null || configured.isBlank()) {
+            configured = System.getenv(CoreToolExposure.EDIT_MODE_ENV);
+        }
+        return headless(workspace, CoreToolExposure.resolveEditMode(null, configured));
+    }
+
+    /** 按指定编辑工具模式构建无界面核心工具集，防止同时暴露互斥的 edit_file 与 apply_patch。 */
+    public static ToolRegistry headless(Path workspace, CoreToolExposure.EditMode editMode) {
         PathValidator paths = new PathValidator(workspace);
         ReadTracker reads = new ReadTracker();
         ToolRegistry registry = new ToolRegistry();
@@ -97,7 +119,7 @@ public final class CoreWorkspaceTools {
         LocalCodeChecker checker = LocalCodeChecker.installed(workspace);
         PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(paths, checker, null);
         registerReadTools(registry, paths, reads);
-        registerWriteTools(registry, paths, SnapshotSink.none(), reads, inlineDiagnostics);
+        registerWriteTools(registry, paths, SnapshotSink.none(), reads, inlineDiagnostics, editMode);
         registry.register(new RunCommandTool(paths, CommandChangeTracker.fileStats()).withReads(reads)
             .withDedicatedToolEnforcement(true));
         registerGitTools(registry, paths);
