@@ -21,6 +21,8 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
@@ -138,6 +140,12 @@ public final class ContextCompactor {
     private static final String TRUNCATE_MARK = "…（中间已省略，需要时重新读取）…";
 
     private static final int TOOL_SNIPPET_CHARS = 800;
+    private static final int FAILED_TOOL_HIGHLIGHT_CHARS = 400;
+    private static final int FAILED_TOOL_TAIL_CHARS = 400;
+    private static final Pattern USER_CLUE_TECHNICAL_PATTERN =
+        Pattern.compile("`[^`\\n]{2,80}`|(?<![A-Za-z0-9_])/(?:api|v\\d+|admin|auth|graphql|rpc)/[A-Za-z0-9_./:-]+"
+            + "|(?<![A-Za-z0-9_])[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+\\.[A-Za-z]{1,6}\\b"
+            + "|\\b(?:ERR_[A-Z0-9_]+|E[A-Z]{2,}_?[A-Z0-9_]*|HTTP\\s*[45]\\d{2}|[45]\\d{2}\\s*(?:error|错误|报错)|[A-Z]{2,}_[A-Z0-9_]{2,})\\b");
     private static final int SUMMARY_INPUT_CHARS = 60_000;
     private static final int FILE_LIST_MAX_CHARS = 5_000;
     private static final String READ_FILES_START = "<read_files>";
@@ -248,17 +256,11 @@ public final class ContextCompactor {
             // 不能只留开头：已读文件列表常常在目标前面，截开头会把用户目标切掉。
             pins = ContextPins.limit(pins, pinLimit);
         }
+        String effectivePins = pins;
         List<Message> sourceSnapshot = List.copyOf(messages);
         String sourceFingerprint = sourceFingerprint(sourceSnapshot);
-        String summary;
-        try {
-            summary = ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode())
-                ? localSummary(messages, 1, end, focusInstruction)
-                : summarize(messages, end, pins + "\n" + transcript(messages, 1, end), focusInstruction);
-        } catch (RuntimeException e) {
-            // 摘要失败不能拖垮长任务：交给调用方的截断 / 硬裁剪兜底
-            return Outcome.none(beforeChars);
-        }
+        String summary = summarizeWithLocalFallback(messages, 1, end, focusInstruction,
+            () -> summarize(messages, end, effectivePins + "\n" + transcript(messages, 1, end), focusInstruction));
         if (summary.isBlank()) {
             return Outcome.none(beforeChars);
         }
@@ -329,14 +331,11 @@ public final class ContextCompactor {
             pins = ContextPins.limit(pins, pinLimit);
         }
         boolean local = ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode());
+        int effectiveStart = start;
+        String effectivePins = pins;
         List<Message> snapshot = List.copyOf(messages);
-        String summary;
-        try {
-            summary = local ? localSummary(snapshot, start, end, focusInstruction)
-                : summarizeSelection(snapshot, start, end, focusInstruction, pins);
-        } catch (RuntimeException e) {
-            return Outcome.none(beforeChars);
-        }
+        String summary = summarizeWithLocalFallback(snapshot, effectiveStart, end, focusInstruction,
+            () -> summarizeSelection(snapshot, effectiveStart, end, focusInstruction, effectivePins));
         if (summary.isBlank() || !snapshot.equals(messages)) {
             return Outcome.none(beforeChars);
         }
@@ -358,6 +357,28 @@ public final class ContextCompactor {
         messages.subList(start, end).clear();
         messages.add(start, handoff);
         return new Outcome(covered, beforeChars, totalChars(messages), summary);
+    }
+
+    /** 远端摘要失败或返回空（非取消中断）时自动降级为零成本本地摘要，避免直接跌落到硬丢消息。 */
+    private String summarizeWithLocalFallback(List<Message> source, int from, int to, String focusInstruction,
+        Supplier<String> remoteCall) {
+        if (ModelProfile.COMPACTION_LOCAL.equals(client.profile().compactionMode())) {
+            return localSummary(source, from, to, focusInstruction);
+        }
+        try {
+            String remote = remoteCall.get();
+            if (remote != null && !remote.isBlank()) {
+                return remote;
+            }
+            LOG.log(System.Logger.Level.DEBUG, "远端摘要返回空内容，自动降级为本地摘要");
+        } catch (RuntimeException e) {
+            if (Thread.currentThread().isInterrupted()
+                || (e instanceof ModelClientException mce && mce.kind() == ModelFailureKind.INTERRUPTED)) {
+                return "";
+            }
+            LOG.log(System.Logger.Level.WARNING, "远端摘要调用失败，自动降级为本地摘要: {0}", e.getMessage());
+        }
+        return localSummary(source, from, to, focusInstruction);
     }
 
     /** 只有程序追加的文件清单和元数据可被后续压缩继承，工具报错和模型摘录里的同名标签仅为文本。 */
@@ -793,7 +814,8 @@ public final class ContextCompactor {
             }
             String content = message.content();
             if (content.length() <= TRUNCATE_TRIGGER_CHARS || content.startsWith(PRUNED_PREFIX)
-                || keepUnarchived(message) || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
+                || ToolOutputPresenter.isAlreadyCompacted(content) || keepUnarchived(message)
+                || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
             boolean unarchivedTruncated = isUnarchivedToolOutput(message);
@@ -1201,7 +1223,7 @@ public final class ContextCompactor {
     private static String render(Message message) {
         String content = message.content();
         if ("tool".equals(message.role()) && content.length() > TOOL_SNIPPET_CHARS) {
-            content = content.substring(0, TOOL_SNIPPET_CHARS) + "…";
+            content = renderToolSnippet(content);
         }
         if (message.hasToolCalls()) {
             List<String> calls = message.toolCalls().stream().map(call -> {
@@ -1211,6 +1233,46 @@ public final class ContextCompactor {
             return "[" + message.role() + "] (调用工具: " + String.join(", ", calls) + ") " + content;
         }
         return "[" + message.role() + "] " + content;
+    }
+
+    /** 失败命令在短摘录里优先保留高亮报错行与尾部 400 字，防止硬截前 800 字切掉构建/测试真实报错。 */
+    static String renderToolSnippet(String content) {
+        if (content == null || content.length() <= TOOL_SNIPPET_CHARS) {
+            return content == null ? "" : content;
+        }
+        if (!looksLikeFailedToolOutput(content)) {
+            return content.substring(0, TOOL_SNIPPET_CHARS) + "…";
+        }
+        String normalized = ToolOutputPresenter.normalizeLineEndings(content);
+        String highlights = ToolOutputPresenter.extractHighlights(normalized, true, FAILED_TOOL_HIGHLIGHT_CHARS);
+        int tailStart = Math.max(0, normalized.length() - FAILED_TOOL_TAIL_CHARS);
+        String tail = normalized.substring(tailStart).stripLeading();
+        if (highlights.isEmpty()) {
+            int headBudget = Math.max(120, TOOL_SNIPPET_CHARS - FAILED_TOOL_TAIL_CHARS - 8);
+            String head = normalized.substring(0, Math.min(headBudget, tailStart)).stripTrailing();
+            return head + "\n…\n" + tail;
+        }
+        if (tail.contains(highlights)) {
+            return tail;
+        }
+        return highlights + "\n…\n" + tail;
+    }
+
+    private static boolean looksLikeFailedToolOutput(String content) {
+        if (ToolResults.isError(content) || content.contains("状态: FAILED") || content.contains("BUILD FAILURE")
+            || content.contains("<<< FAILURE") || content.contains("<<< ERROR") || content.contains("AssertionError")
+            || content.contains("AssertionFailedError") || content.contains("Tests failed")) {
+            return true;
+        }
+        int exitIdx = content.indexOf("退出码:");
+        if (exitIdx >= 0) {
+            String rest = content.substring(exitIdx + "退出码:".length()).stripLeading();
+            if (!rest.isEmpty() && !rest.startsWith("0\n") && !rest.startsWith("0\r") && !rest.equals("0")
+                && !rest.startsWith("0 ")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** 文件清单由工具调用确定性提取，上一轮摘要里的清单也要继承，不能依赖模型记住路径。 */
@@ -1330,7 +1392,7 @@ public final class ContextCompactor {
             if (text.isEmpty() || ContextPins.isHandoff(text) || Message.isInternalUserText(text)) {
                 continue;
             }
-            if (!text.contains("点击") && !text.contains("控件") && !text.contains("命名") && !text.contains("名字")) {
+            if (!matchesUserClue(text)) {
                 continue;
             }
             String clue = escapeHandoffTags(text.length() > 180 ? text.substring(0, 180) + "…" : text);
@@ -1341,6 +1403,11 @@ public final class ContextCompactor {
             kept++;
         }
         return output.toString();
+    }
+
+    private static boolean matchesUserClue(String text) {
+        return text.contains("点击") || text.contains("控件") || text.contains("命名") || text.contains("名字")
+            || USER_CLUE_TECHNICAL_PATTERN.matcher(text).find();
     }
 
     private static void inheritedFiles(String summary, Set<String> read, Set<String> modified) {

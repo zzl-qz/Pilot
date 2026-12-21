@@ -1,43 +1,177 @@
 package com.pilot.core.tool.agent;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.Locale;
+import java.util.Optional;
+
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
-/** 会话作用域内分页恢复原始观察；永不重新执行工具。 */
+/** 会话作用域内分页或按关键词/行段恢复原始观察；永不重新执行工具。 */
 @ToolMeta(name = ToolNames.READ_TOOL_OUTPUT,
-    description = "按存档引用的 run_id、call_id 分页读取本会话原始工具输出，不重放命令或修改。offset 为字符偏移，limit 最大 16000。找不到时明确返回错误。",
+    description = "按存档引用的 run_id+call_id 或溢出句柄 spill_id 分页/按行段/按 query 检索本会话原始工具输出，不重放命令或修改。offset 为字符偏移，limit 最大 16000。",
     parallelSafe = true)
 public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutputTool.Args> {
-    public record Args(@Param(required = true, name = "run_id", desc = "存档引用的运行 ID") String runId,
-        @Param(required = true, name = "call_id", desc = "存档引用的工具调用 ID") String callId,
-        @Param(required = false, min = 0, desc = "字符偏移，默认 0") Integer offset,
-        @Param(required = false, min = 1, max = 16000, desc = "最多返回字符数（1–16000，默认 8000）") Integer limit) {
+    private static final int DEFAULT_LIMIT = 8_000;
+    private static final int DEFAULT_LINE_COUNT = 200;
+
+    public record Args(@Param(required = false, name = "run_id", desc = "存档引用的运行 ID（与 call_id 成对使用）") String runId,
+        @Param(required = false, name = "call_id", desc = "存档引用的工具调用 ID（与 run_id 成对使用）") String callId,
+        @Param(required = false, name = "spill_id", desc = "无账本溢出句柄里的 spill_id（优先于路径读取）") String spillId,
+        @Param(required = false, min = 0, desc = "字符偏移，默认 0（与 line_start/query 互斥时优先 line_start/query）") Integer offset,
+        @Param(required = false, min = 1, max = 16000, desc = "最多返回字符数（1–16000，默认 8000）") Integer limit,
+        @Param(required = false, desc = "可选：按关键词大小写不敏感筛选包含该子串的原文行并附行号") String query,
+        @Param(required = false, name = "line_start", min = 1, desc = "可选：1-based 起始行号（按行分页）") Integer lineStart,
+        @Param(required = false, name = "line_count", min = 1, max = 1000,
+            desc = "可选：按行分页最多返回行数，默认 200") Integer lineCount) {
     }
 
     private final ToolCallJournal journal;
+    private final Path spilloverDir;
 
     public ReadToolOutputTool(ToolCallJournal journal) {
+        this(journal, defaultSpilloverDir());
+    }
+
+    public ReadToolOutputTool(ToolCallJournal journal, Path spilloverDir) {
         super(Args.class);
-        this.journal = journal;
+        this.journal = journal == null ? ToolCallJournal.none() : journal;
+        this.spilloverDir = (spilloverDir == null ? defaultSpilloverDir() : spilloverDir).toAbsolutePath().normalize();
+    }
+
+    private static Path defaultSpilloverDir() {
+        return Path.of(System.getProperty("java.io.tmpdir"), "pilot-tool-outputs");
     }
 
     @Override
     public String execute(Args args) {
-        int offset = args.offset() == null ? 0 : args.offset();
-        int limit = args.limit() == null ? 8000 : args.limit();
-        var saved = journal.observation(args.runId(), args.callId());
-        if (saved.isEmpty()) {
-            return "ERROR: 本会话没有该输出存档（可能未成功归档或已清理）；不要重放有副作用的工具。";
+        int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
+        Optional<String> loaded = loadContent(args);
+        if (loaded.isEmpty()) {
+            boolean hasJournalIds = hasText(args.runId()) && hasText(args.callId());
+            boolean hasSpillId = hasText(args.spillId());
+            if (!hasJournalIds && !hasSpillId) {
+                return "ERROR: 必须提供 run_id + call_id，或提供溢出句柄 spill_id。";
+            }
+            return "ERROR: 本会话没有该输出存档（可能未成功归档、spill_id 无效或已清理）；不要重放有副作用的工具。";
         }
-        String value = saved.get();
+        String value = loaded.get();
+        if (hasText(args.query())) {
+            return renderQueryMatches(value, args.query().strip(), args.lineStart(), args.lineCount(), limit);
+        }
+        if (args.lineStart() != null || args.lineCount() != null) {
+            return renderLineSlice(value, args.lineStart(), args.lineCount(), limit);
+        }
+        int offset = args.offset() == null ? 0 : args.offset();
         if (offset > value.length()) {
             return "ERROR: offset 超出输出长度 " + value.length();
         }
         int end = (int)Math.min(value.length(), (long)offset + limit);
         return "offset=" + offset + " next_offset=" + end + " total=" + value.length() + " eof="
             + (end == value.length()) + "\n" + value.substring(offset, end);
+    }
+
+    private Optional<String> loadContent(Args args) {
+        if (hasText(args.runId()) && hasText(args.callId())) {
+            Optional<String> archived = journal.observation(args.runId().strip(), args.callId().strip());
+            if (archived.isPresent()) {
+                return archived;
+            }
+        }
+        if (hasText(args.spillId())) {
+            return readSpillFile(args.spillId().strip());
+        }
+        return Optional.empty();
+    }
+
+    private Optional<String> readSpillFile(String spillId) {
+        String normalized = spillId.replace('\\', '/');
+        if (normalized.isEmpty() || normalized.startsWith("/") || normalized.contains(":") || normalized.equals("..")
+            || normalized.startsWith("../") || normalized.contains("/../") || normalized.endsWith("/..")) {
+            return Optional.empty();
+        }
+        Path candidate = spilloverDir.resolve(normalized).normalize();
+        if (!candidate.startsWith(spilloverDir) || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Files.readString(candidate, StandardCharsets.UTF_8));
+        } catch (IOException error) {
+            return Optional.empty();
+        }
+    }
+
+    private static String renderLineSlice(String value, Integer rawStart, Integer rawCount, int charLimit) {
+        String[] lines = value.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        int start = rawStart == null ? 1 : rawStart;
+        int count = rawCount == null ? DEFAULT_LINE_COUNT : rawCount;
+        if (start > lines.length) {
+            return "ERROR: line_start 超出总行数 " + lines.length;
+        }
+        StringBuilder body = new StringBuilder();
+        int idx = start - 1;
+        int emitted = 0;
+        boolean truncatedByChars = false;
+        while (idx < lines.length && emitted < count) {
+            String row = (idx + 1) + " | " + lines[idx];
+            if (body.length() + row.length() + 1 > charLimit && emitted > 0) {
+                truncatedByChars = true;
+                break;
+            }
+            if (!body.isEmpty()) {
+                body.append('\n');
+            }
+            body.append(row.length() > charLimit ? row.substring(0, charLimit) : row);
+            idx++;
+            emitted++;
+        }
+        boolean eof = idx >= lines.length && !truncatedByChars;
+        return "line_start=" + start + " next_line=" + (idx + 1) + " total_lines=" + lines.length + " eof=" + eof + "\n"
+            + body;
+    }
+
+    private static String renderQueryMatches(String value, String query, Integer rawStart, Integer rawCount,
+        int charLimit) {
+        String[] lines = value.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        String needle = query.toLowerCase(Locale.ROOT);
+        int startLine = rawStart == null ? 1 : rawStart;
+        int maxLines = rawCount == null ? DEFAULT_LINE_COUNT : rawCount;
+        StringBuilder body = new StringBuilder();
+        int totalMatches = 0;
+        int emitted = 0;
+        boolean truncated = false;
+        for (int i = Math.max(0, startLine - 1); i < lines.length; i++) {
+            if (!lines[i].toLowerCase(Locale.ROOT).contains(needle)) {
+                continue;
+            }
+            totalMatches++;
+            if (emitted >= maxLines) {
+                truncated = true;
+                continue;
+            }
+            String row = (i + 1) + " | " + lines[i];
+            if (body.length() + row.length() + 1 > charLimit && emitted > 0) {
+                truncated = true;
+                continue;
+            }
+            if (!body.isEmpty()) {
+                body.append('\n');
+            }
+            body.append(row.length() > charLimit ? row.substring(0, charLimit) : row);
+            emitted++;
+        }
+        return "query=" + query + " matches=" + totalMatches + " shown=" + emitted + " total_lines=" + lines.length
+            + " truncated=" + truncated + (body.isEmpty() ? "\n（未命中匹配行）" : "\n" + body);
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
     }
 }

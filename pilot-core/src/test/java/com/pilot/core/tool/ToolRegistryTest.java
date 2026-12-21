@@ -147,6 +147,31 @@ class ToolRegistryTest {
     }
 
     @Test
+    void registerTailAppendsAfterCoreAlphabeticalOrderWithoutShiftingPrefix() {
+        registry.register(tool("edit_file", "改文件"));
+        registry.register(tool("read_file", "读文件"));
+        registry.register(tool("run_command", "跑命令"));
+        List<ToolDefinition> coreBefore = registry.definitions();
+        assertEquals(List.of("edit_file", "read_file", "run_command"),
+            coreBefore.stream().map(ToolDefinition::name).toList());
+
+        // 字母序靠前的阶段/运行期工具通过 registerTail 注册，只能追加到核心段之后
+        registry.registerTail(tool("classify_request", "请求分类"));
+        registry.registerTail(tool("read_tool_output", "读取归档输出"));
+        List<ToolDefinition> afterTail = registry.definitions();
+        assertEquals(List.of("edit_file", "read_file", "run_command", "classify_request", "read_tool_output"),
+            afterTail.stream().map(ToolDefinition::name).toList());
+        assertEquals(coreBefore, afterTail.subList(0, coreBefore.size()));
+
+        // 移除尾部工具同样不推移核心前缀
+        registry.remove("classify_request");
+        List<ToolDefinition> afterRemove = registry.definitions();
+        assertEquals(List.of("edit_file", "read_file", "run_command", "read_tool_output"),
+            afterRemove.stream().map(ToolDefinition::name).toList());
+        assertEquals(coreBefore, afterRemove.subList(0, coreBefore.size()));
+    }
+
+    @Test
     void memoryToolsAreDeferredAndAppendedAtTailWhenEnabled() {
         registry.register(tool("read_file", "读文件"));
         registry.register(tool("read_memory", "读记忆"));

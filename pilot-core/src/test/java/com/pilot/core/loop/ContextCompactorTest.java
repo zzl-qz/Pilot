@@ -15,6 +15,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
@@ -113,18 +114,24 @@ class ContextCompactorTest {
     }
 
     @Test
-    void keepsHistoryWhenSummaryFails() {
-        List<Message> messages = history(10, 3_000);
+    void keepsHistoryWhenSummaryIsInterruptedAndFallsBackLocallyOnRemoteFailure() {
+        List<Message> interruptedHistory = history(10, 3_000);
+        ModelClient interrupted = (request, tools) -> {
+            throw new ModelClientException(ModelFailureKind.INTERRUPTED, "用户取消");
+        };
+        int before = interruptedHistory.size();
+        ContextCompactor.Outcome interruptedOutcome =
+            new ContextCompactor(interrupted, 2).compact(interruptedHistory, 12_000);
+        assertFalse(interruptedOutcome.compacted(), "用户取消中断不应触发本地降级");
+        assertEquals(before, interruptedHistory.size());
+
+        List<Message> fallbackHistory = history(10, 3_000);
         ModelClient failing = (request, tools) -> {
             throw new ModelClientException("模型挂了");
         };
-        ContextCompactor compactor = new ContextCompactor(failing, 2);
-        int before = messages.size();
-
-        ContextCompactor.Outcome outcome = compactor.compact(messages, 12_000);
-
-        assertFalse(outcome.compacted());
-        assertEquals(before, messages.size());
+        ContextCompactor.Outcome fallbackOutcome = new ContextCompactor(failing, 2).compact(fallbackHistory, 12_000);
+        assertTrue(fallbackOutcome.compacted(), "非中断远端摘要失败应自动降级为本地摘要");
+        assertTrue(fallbackHistory.size() < before);
     }
 
     @Test
@@ -1130,6 +1137,49 @@ class ContextCompactorTest {
         assertTrue(handoff.contains("<modified_files>\nsrc/CustomerShareService.java\n</modified_files>"), handoff);
         assertTrue(handoff.contains("CustomerShareMapper.xml"), handoff);
         assertTrue(handoff.contains("待补改"), handoff);
+    }
+
+    @Test
+    void remoteSummaryFailureGracefullyFallsBackToLocalSummaryWithUserCluesAndFailureTail() {
+        List<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("请修复 /api/v1/orders/export 返回 `ERR_EXPORT_TIMEOUT` 的问题，重点检查 src/ExportService.java"));
+        messages.add(
+            Message.assistant("先跑测试复现", List.of(new ToolCall("cmd1", "run_command", Map.of("command", "mvn test")))));
+        String longFailedLog =
+            "任务ID: cmd_1\n状态: FAILED\n退出码: 1\n命令: mvn test\n输出:\n" + "[INFO] Compiling noise line\n".repeat(80)
+                + "AssertionFailedError: expected: <200> but was: <504> at ExportServiceTest.java:88\n"
+                + "[ERROR] Tests run: 12, Failures: 1, Errors: 0\n" + "FINAL_TAIL_MARKER_EXPORT_504";
+        messages.add(Message.tool("cmd1", longFailedLog));
+        for (int i = 0; i < 10; i++) {
+            messages.add(Message.assistant("步骤 " + i,
+                List.of(new ToolCall("r" + i, "read_file", Map.of("path", "src/F" + i + ".java")))));
+            messages.add(Message.tool("r" + i, "x".repeat(2_000)));
+        }
+
+        // transcript 失败命令片段保留高亮报错与尾部 400 字
+        String snippet = ContextCompactor.renderToolSnippet(longFailedLog);
+        assertTrue(snippet.contains("AssertionFailedError"), snippet);
+        assertTrue(snippet.contains("FINAL_TAIL_MARKER_EXPORT_504"), snippet);
+
+        // 远端摘要模型抛 500 时自动降级为本地摘要，而非返回 Outcome.none()
+        ModelClient failingRemote = (request, tools) -> {
+            throw new ModelClientException(ModelFailureKind.TRANSIENT, "HTTP 500 Internal Server Error");
+        };
+        ContextCompactor.Outcome outcome = new ContextCompactor(failingRemote, 2).compact(messages, 8_000, 8_000);
+        assertTrue(outcome.compacted(), "远端摘要失败时应自动优雅降级为本地摘要");
+        String handoff = messages.get(1).content();
+        assertTrue(handoff.contains("用户原话线索："), handoff);
+        assertTrue(handoff.contains("/api/v1/orders/export") && handoff.contains("ERR_EXPORT_TIMEOUT"), handoff);
+    }
+
+    @Test
+    void locateResumeStartIndexFindsDecoratedUserPrompt() {
+        List<Message> history =
+            List.of(Message.system("sys"), Message.user("历史第一轮任务"), Message.assistant("好的", List.of()),
+                Message.user("请修复 crm_web 邮件模板转换逻辑\n\n<referenced_file path=\"apps/crm_web/src/mail.ts\"/>"),
+                Message.assistant("处理中", List.of()));
+        assertEquals(3, LoopContextFitter.locateResumeStartIndex(history, "请修复 crm_web 邮件模板转换逻辑"));
     }
 
     private static ModelClient localOnly() {

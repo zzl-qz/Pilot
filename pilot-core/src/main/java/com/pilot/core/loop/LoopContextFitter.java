@@ -265,12 +265,22 @@ final class LoopContextFitter {
     static int locateResumeStartIndex(List<Message> messages, String goal) {
         if (goal != null && !goal.isBlank()) {
             String target = goal.strip();
+            int partialMatch = -1;
             for (int i = messages.size() - 1; i >= 1; i--) {
                 Message message = messages.get(i);
-                if (message.isRealUserTurn() && !ContextPins.isHandoff(message.content())
-                    && target.equals(message.content().strip())) {
+                if (!message.isRealUserTurn() || ContextPins.isHandoff(message.content())) {
+                    continue;
+                }
+                String content = message.content().strip();
+                if (target.equals(content)) {
                     return i;
                 }
+                if (partialMatch < 0 && content.contains(target)) {
+                    partialMatch = i;
+                }
+            }
+            if (partialMatch >= 1) {
+                return partialMatch;
             }
         }
         return 1;

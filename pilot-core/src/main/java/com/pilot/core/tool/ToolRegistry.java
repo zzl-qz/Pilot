@@ -51,6 +51,8 @@ public final class ToolRegistry implements AutoCloseable {
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     private volatile Supplier<List<String>> declarationDenials = List::of;
+    /** 阶段/运行期工具按注册顺序固定排在核心字母序之后、延迟激活工具之前，避免增删破坏核心工具 KV 前缀。 */
+    private final CopyOnWriteArrayList<String> tailOrder = new CopyOnWriteArrayList<>();
     /**
      * 已启用的延迟工具，按激活顺序保存。
      * 顺序就是请求里的追加顺序：中途打开一个工具只在末尾新增一项，前面已有的定义一个字节都不动。
@@ -94,9 +96,17 @@ public final class ToolRegistry implements AutoCloseable {
         Checks.isTrue(previous == null, () -> new IllegalArgumentException("tool already registered: " + tool.name()));
     }
 
+    /** 注册为尾部稳定段工具（如运行期/阶段性工具）：按注册顺序追加在核心字母序工具之后，不推移核心工具定义。 */
+    public void registerTail(Tool tool) {
+        register(tool);
+        deferredNames.remove(tool.name());
+        tailOrder.addIfAbsent(tool.name());
+    }
+
     /** 注册为按需延迟加载工具（如动态 MCP/插件工具）：首次请求不带 schema，调用 enable_tools 或直接调用后公开。 */
     public void registerDeferred(Tool tool) {
         register(tool);
+        tailOrder.remove(tool.name());
         deferredNames.add(tool.name());
     }
 
@@ -113,6 +123,7 @@ public final class ToolRegistry implements AutoCloseable {
         if (name == null) {
             return Optional.empty();
         }
+        tailOrder.remove(name);
         enabled.remove(name);
         if (!DEFERRED.contains(name)) {
             deferredNames.remove(name);
@@ -126,6 +137,7 @@ public final class ToolRegistry implements AutoCloseable {
         for (Tool tool : tools()) {
             if (predicate.test(tool)) {
                 tools.remove(tool.name());
+                tailOrder.remove(tool.name());
                 enabled.remove(tool.name());
                 if (!DEFERRED.contains(tool.name())) {
                     deferredNames.remove(tool.name());
@@ -144,17 +156,19 @@ public final class ToolRegistry implements AutoCloseable {
     /**
      * 当前可用、并且已经向模型公开 schema 的工具。
      *
-     * <p>两段式稳定顺序：核心工具按名称升序在前，已启用的延迟工具按激活顺序追加在后。
-     * 这样中途打开 {@code browser} 只在尾部多一项，不会把它后面按字母序排的核心工具整体推移。
+     * <p>三段式稳定顺序：核心工具按名称升序在前，尾部注册工具按注册顺序居中，已启用的延迟工具按激活顺序追加在后。
+     * 这样注册阶段/运行期工具或中途打开 {@code browser} 都只追加在尾部，不会把按字母序排的核心工具整体推移。
      */
     public List<Tool> availableTools() {
         Predicate<String> declared = declarationFilter();
-        List<Tool> core = tools().stream()
-            .filter(tool -> !deferredNames.contains(tool.name()) && declared.test(tool.name()) && listed(tool))
-            .toList();
+        Set<String> tailSet = Set.copyOf(tailOrder);
+        List<Tool> core = tools().stream().filter(tool -> !deferredNames.contains(tool.name())
+            && !tailSet.contains(tool.name()) && declared.test(tool.name()) && listed(tool)).toList();
+        List<Tool> tail = tailOrder.stream().filter(declared).map(tools::get)
+            .filter(tool -> tool != null && !deferredNames.contains(tool.name()) && listed(tool)).toList();
         List<Tool> extended =
             enabled.stream().filter(declared).map(tools::get).filter(tool -> tool != null && listed(tool)).toList();
-        return Stream.concat(core.stream(), extended.stream()).toList();
+        return Stream.concat(Stream.concat(core.stream(), tail.stream()), extended.stream()).toList();
     }
 
     /** 把当前可用的延迟工具加入后续请求。未知或暂不可用的工具不会误报已打开。 */

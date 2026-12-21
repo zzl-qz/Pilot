@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -27,6 +26,7 @@ import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.agent.ReadToolOutputTool;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
@@ -123,7 +123,7 @@ class ToolOutputPresenterTest {
             });
         assertTrue(mediumReadOutcome.result().contains("130 | public void method130()"), "常规源码中间行必须完整保留");
 
-        // 超大文件（>24KB）触发溢出落盘并按行首尾定型
+        // 超大文件（>24KB）在有 journal 时不再双写 /tmp 溢出文件，直接以 journal 为单一存储源
         ToolExecutor.Outcome hugeReadOutcome =
             executor.execute(new ToolCall("call_read_huge", ToolNames.READ_FILE, Map.of("path", "Huge.java")), e -> {
             });
@@ -132,7 +132,15 @@ class ToolOutputPresenterTest {
             "超大文件定型必须 <= 23500 字符，实际 " + hugePresented.length());
         assertTrue(hugePresented.contains("1 | public void hugeMethod1()"), "必须保留头部行");
         assertTrue(hugePresented.contains("600 | public void hugeMethod600()"), "必须保留尾部行");
-        assertFalse(ToolOutputSpillover.extractHandle(hugePresented).isEmpty(), "超大文件必须带溢出句柄");
+        assertTrue(ToolOutputSpillover.extractHandle(hugePresented).isEmpty(), "有 journal 时不应再附加 /tmp 溢出句柄");
+        assertNotNull(ToolOutputArchiveReference.trailingReference(hugePresented), "超大文件必须带 journal 存档引用");
+
+        // 即使定型结果超过 8192 字符，已首尾定型的输出在 87% 水位也不会被 Tier-2 二次原地改写破坏热前缀缓存
+        List<Message> hugeHistory = new ArrayList<>(List.of(Message.system("s"),
+            Message.assistant("",
+                List.of(new ToolCall("call_read_huge", ToolNames.READ_FILE, Map.of("path", "Huge.java")))),
+            Message.tool("call_read_huge", hugePresented), Message.user("继续")));
+        assertEquals(0, ContextCompactor.truncateLongToolOutputs(hugeHistory, hugeHistory.size()));
 
         // search_text 等检索类工具仍严格定型在 7800 字符以内（低于 8192 截断阈值）
         ToolExecutor.Outcome searchOutcome =
@@ -144,17 +152,24 @@ class ToolOutputPresenterTest {
             "通用检索工具首次定型必须 <= 7800 字符（低于 8192 截断阈值），实际 " + presented.length());
         assertTrue(presented.contains("src/Service1.java:1:"), "必须保留头部命中");
         assertTrue(presented.contains("src/Service250.java:250:"), "必须保留尾部命中");
-        String handle = ToolOutputSpillover.extractHandle(presented);
-        assertFalse(handle.isEmpty(), "必须包含溢出文件句柄：" + presented);
         String ref = ToolOutputArchiveReference.trailingReference(presented);
         assertNotNull(ref, "存档引用必须位于最末尾");
         assertTrue(presented.stripTrailing().endsWith(ref), "存档引用之后不得有尾随文本");
-        assertTrue(presented.indexOf(handle) < presented.indexOf(ref), "溢出句柄必须在存档引用之前");
 
-        // 验证溢出文件确实落盘且包含完整原文
+        // 有 journal 时不再双写临时溢出文件
         Path spilledFile = tempDir.resolve("run_spill").resolve("search_text-call_search_1.txt");
-        assertTrue(Files.isRegularFile(spilledFile), "溢出文件必须已写入：" + spilledFile);
-        assertEquals(searchRaw, Files.readString(spilledFile, StandardCharsets.UTF_8));
+        assertFalse(Files.exists(spilledFile), "有 journal 时不应双写溢出文件：" + spilledFile);
+
+        // read_tool_output 支持按 query 与 line_start/line_count 检索 journal 原文
+        var reader = new ReadToolOutputTool(journal, tempDir);
+        String queryResult =
+            reader.execute(Map.of("run_id", "run_spill", "call_id", "call_search_1", "query", "Service128.java"));
+        assertTrue(queryResult.contains("matches=1") && queryResult.contains("Service128.java"), queryResult);
+        String lineSlice = reader
+            .execute(Map.of("run_id", "run_spill", "call_id", "call_search_1", "line_start", 10, "line_count", 3));
+        assertTrue(
+            lineSlice.contains("10 | src/Service10.java:10:") && lineSlice.contains("12 | src/Service12.java:12:"),
+            lineSlice);
 
         // 首次定型后的输出低于 8,192 字符，不会被 ContextCompactor.truncateLongToolOutputs 事后改写破坏前缀缓存
         List<Message> history = new ArrayList<>(List.of(Message.system("s"),
@@ -163,12 +178,30 @@ class ToolOutputPresenterTest {
             Message.tool("call_search_1", presented), Message.user("继续")));
         assertEquals(0, ContextCompactor.truncateLongToolOutputs(history, history.size()));
 
-        // 高水位占位符清理后仍保留溢出句柄和存档引用
-        int pruned = ContextCompactor.pruneToolOutputs(history, 1_000, 1_000, history.size());
+        // 无 journal 模式下写入溢出文件，返回 spill_id 句柄且可经 read_tool_output(spill_id, query) 恢复原文
+        ToolExecutor noJournalExecutor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, args, structured) -> CompletableFuture.completedFuture(true)).withSpilloverDir(tempDir);
+        ToolExecutor.Outcome noJournalOutcome = noJournalExecutor
+            .execute(new ToolCall("call_no_journal", ToolNames.SEARCH_TEXT, Map.of("pattern", "payload")), e -> {
+            });
+        String handle = ToolOutputSpillover.extractHandle(noJournalOutcome.result());
+        assertFalse(handle.isEmpty(), "无 journal 模式必须包含溢出文件句柄：" + noJournalOutcome.result());
+        assertTrue(handle.contains("spill_id=run/search_text-call_no_journal.txt"), handle);
+        String fromSpill =
+            reader.execute(Map.of("spill_id", "run/search_text-call_no_journal.txt", "query", "Service200.java"));
+        assertTrue(fromSpill.contains("matches=1") && fromSpill.contains("Service200.java"), fromSpill);
+        String traversalBlocked = reader.execute(Map.of("spill_id", "../escape.txt"));
+        assertTrue(traversalBlocked.startsWith("ERROR:"), traversalBlocked);
+
+        // 高水位占位符清理后仍保留溢出句柄
+        List<Message> noJournalHistory = new ArrayList<>(List.of(Message.system("s"),
+            Message.assistant("",
+                List.of(new ToolCall("call_no_journal", ToolNames.SEARCH_TEXT, Map.of("pattern", "payload")))),
+            Message.tool("call_no_journal", noJournalOutcome.result()), Message.user("继续")));
+        int pruned = ContextCompactor.pruneToolOutputs(noJournalHistory, 1_000, 1_000, noJournalHistory.size());
         assertEquals(1, pruned);
-        String prunedText = history.get(2).content();
+        String prunedText = noJournalHistory.get(2).content();
         assertTrue(prunedText.contains(handle), "占位符清理后必须保留溢出句柄：" + prunedText);
-        assertEquals(ref, ToolOutputArchiveReference.trailingReference(prunedText), "占位符清理后存档引用仍须置尾");
 
         // use_skill 豁免首次截断，避免技能指令在执行中途失真
         ToolExecutor.Outcome skillOutcome =

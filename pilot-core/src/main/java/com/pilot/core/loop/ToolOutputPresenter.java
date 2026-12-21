@@ -39,6 +39,15 @@ final class ToolOutputPresenter {
     private ToolOutputPresenter() {
     }
 
+    /** 判断工具输出是否已由首次定型器完成首尾定型，避免 87% 水位 Tier-2 原地二次改写破坏热前缀缓存。 */
+    static boolean isAlreadyCompacted(String content) {
+        if (content == null || content.isEmpty()) {
+            return false;
+        }
+        return content.contains("输出（已按首尾+摘要定型，共 ") || content.contains("…（输出已按首尾定型，共 ")
+            || content.contains("…（已收紧至定型上限）…");
+    }
+
     /** 判断指定工具输出是否超过首次定型阈值；分页回读与技能正文永远豁免。 */
     static boolean shouldCompact(String toolName, String raw) {
         if (raw == null || raw.isEmpty()) {
@@ -273,7 +282,7 @@ final class ToolOutputPresenter {
             || combined.contains("Failures: ") && !combined.contains("Failures: 0");
     }
 
-    private static String extractHighlights(String body, boolean failed, int maxChars) {
+    static String extractHighlights(String body, boolean failed, int maxChars) {
         String[] lines = body.split("\n", -1);
         List<String> priorityLines = new ArrayList<>();
         List<String> secondaryLines = new ArrayList<>();

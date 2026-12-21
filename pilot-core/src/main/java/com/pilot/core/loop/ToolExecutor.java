@@ -201,6 +201,10 @@ public final class ToolExecutor {
         return this;
     }
 
+    Path spilloverDir() {
+        return spillover.baseDir();
+    }
+
     public Outcome execute(ToolCall call, Consumer<SessionEvent> events) {
         return execute(call, events, () -> null);
     }
@@ -409,10 +413,10 @@ public final class ToolExecutor {
             if (!spilloverWithoutJournal || !ToolOutputPresenter.shouldCompact(call.name(), result)) {
                 return result;
             }
-            return spillover.spill("run", call.name(), call.callId(), result).map(path -> {
+            return spillover.spillWithId("run", call.name(), call.callId(), result).map(spilled -> {
                 invalidateCompactedReadView(call);
                 return ToolOutputPresenter.present(call.name(), result, postHookSection,
-                    ToolOutputSpillover.formatHandle(path), "");
+                    ToolOutputSpillover.formatHandle(spilled), "");
             }).orElse(result);
         }
         try {
@@ -424,11 +428,9 @@ public final class ToolExecutor {
                 "\n[工具输出存档 run_id=" + journalRunId + " call_id=" + call.callId() + "；使用 read_tool_output 分页读取，禁止重放原操作]";
             if (ToolOutputPresenter.shouldCompact(call.name(), result)) {
                 invalidateCompactedReadView(call);
-                String spilloverHandle = spillover.spill(journalRunId, call.name(), call.callId(), result)
-                    .map(ToolOutputSpillover::formatHandle).orElse("");
-                // 归档引用必须压在整个结果的最末尾：ToolOutputArchiveReference 依赖行尾锚点识别，
-                // 任何尾随文本（尤其是 PostToolUse 反馈与溢出路径句柄）都必须放在归档引用之前。
-                return ToolOutputPresenter.present(call.name(), result, postHookSection, spilloverHandle, archiveRef);
+                // 有 ToolCallJournal 时以账本为单一存储源，不再双写 /tmp/pilot-tool-outputs 临时文件；
+                // 归档引用严格压在末尾，供 read_tool_output(run_id, call_id, query/line_start/offset) 按需恢复。
+                return ToolOutputPresenter.present(call.name(), result, postHookSection, "", archiveRef);
             }
             if (!archiveReader && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
                 // 短结果第一屏已经看全，不再提示去读存档。长结果被压缩裁掉时仍靠这句找回原文。

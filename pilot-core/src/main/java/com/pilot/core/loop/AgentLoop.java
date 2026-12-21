@@ -406,8 +406,9 @@ public final class AgentLoop {
     /** 工具调用幂等账本：重启接管后同一参数写文件调用不重复落盘。 */
     public AgentLoop withToolJournal(String runId, ToolCallJournal journal) {
         this.toolExecutor.withJournal(runId, journal);
-        if (journal != null && tools.find(ToolNames.READ_TOOL_OUTPUT).isEmpty()) {
-            tools.register(new ReadToolOutputTool(journal));
+        if (journal != null) {
+            tools.remove(ToolNames.READ_TOOL_OUTPUT);
+            tools.registerTail(new ReadToolOutputTool(journal, toolExecutor.spilloverDir()));
         }
         return this;
     }
@@ -415,6 +416,9 @@ public final class AgentLoop {
     /** 指定超长工具输出溢出目录，便于测试隔离或在无账本模式下保留可恢复落盘句柄。 */
     public AgentLoop withSpilloverDir(Path dir) {
         this.toolExecutor.withSpilloverDir(dir);
+        if (dir != null && tools.find(ToolNames.READ_TOOL_OUTPUT).isEmpty()) {
+            tools.registerTail(new ReadToolOutputTool(ToolCallJournal.none(), dir));
+        }
         return this;
     }
 
