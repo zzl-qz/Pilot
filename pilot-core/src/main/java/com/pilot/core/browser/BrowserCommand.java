@@ -845,6 +845,7 @@ public final class BrowserCommand {
             return "assert_text 需要非空 text";
         }
         command.put("text", text);
+        copy(args, command, "frame");
         copyFlag(args, command, "absent");
         copyFlag(args, command, "caseSensitive");
         if (args.get("ms") instanceof Number ms) {
@@ -1144,11 +1145,12 @@ public final class BrowserCommand {
         copyFlag(args, command, "clear");
     }
 
-    /** wait：ms 收敛到 0–15000，支持 text / selector / url / responseUrl / loadState 与 state(visible/hidden)。 */
+    /** wait：ms 收敛到 0–15000，支持 text / selector / url / responseUrl / loadState / frame 与 state(visible/hidden/attached/detached)。 */
     private static String waitFor(Map<String, Object> args, Map<String, Object> command) {
         copy(args, command, "text");
         copy(args, command, "selector");
         copy(args, command, "url");
+        copy(args, command, "frame");
         Object rawResponseUrl = args.get("responseUrl");
         if (rawResponseUrl != null) {
             if (!(rawResponseUrl instanceof String raw) || raw.isBlank()) {
@@ -1160,8 +1162,8 @@ public final class BrowserCommand {
         String state = ToolSupport.stringArg(args, "state");
         if (state != null) {
             String normalized = state.toLowerCase(Locale.ROOT);
-            if (!Set.of("visible", "hidden").contains(normalized)) {
-                return "wait 的 state 必须是 visible 或 hidden";
+            if (!Set.of("visible", "hidden", "attached", "detached").contains(normalized)) {
+                return "wait 的 state 必须是 visible、hidden、attached 或 detached";
             }
             command.put("state", normalized);
         }

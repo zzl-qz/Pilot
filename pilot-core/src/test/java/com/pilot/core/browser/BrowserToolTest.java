@@ -768,6 +768,18 @@ class BrowserToolTest {
 
         assertTrue(browser.execute(Map.of("action", "scroll", "direction", "diagonal")).startsWith("ERROR:"));
         assertTrue(browser.execute(Map.of("action", "wait", "state", "invalid")).startsWith("ERROR:"));
+        assertEquals("ok", browser.execute(
+            Map.of("action", "wait", "text", "已加载", "frame", "f1", "state", "attached", "ms", 1500)));
+        assertEquals(Map.of("op", "wait", "text", "已加载", "frame", "f1", "state", "attached", "ms", 1500L),
+            backend.commands.getLast());
+        assertEquals("ok",
+            browser.execute(Map.of("action", "wait", "selector", ".loading", "frame", "f1>f2", "state", "detached")));
+        assertEquals(Map.of("op", "wait", "selector", ".loading", "frame", "f1>f2", "state", "detached"),
+            backend.commands.getLast());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> waitStateSchema =
+            (Map<String, Object>)((Map<String, Object>)browser.parameters().get("properties")).get("state");
+        assertEquals(List.of("visible", "hidden", "attached", "detached"), waitStateSchema.get("enum"));
 
         assertEquals("ok", browser.execute(Map.of("action", "close")));
         assertFalse(backend.controlActive);

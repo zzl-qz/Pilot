@@ -174,6 +174,10 @@ final class BrowserBatchExecutor {
             waitCmd.put("text", expected);
             waitCmd.put("state", absent ? "hidden" : "visible");
             waitCmd.put("ms", waitMs);
+            String frame = str(step.get("frame"));
+            if (!frame.isEmpty()) {
+                waitCmd.put("frame", frame);
+            }
             try {
                 ctx.backend().execute(ctx.sessionId(), waitCmd, Duration.ofSeconds(20));
             } catch (BrowserBackend.BrowserException waitError) {

@@ -1,5 +1,5 @@
 // 页面注入 DOM 工具脚本与受控覆盖层/动作提示（从 browser-sidecar 拆出）。
-import { SENSITIVE_FIELD_SELECTOR } from './sidecar-helpers.mjs';
+import { COLLECT_VISIBLE_TEXT_DEEP_SOURCE } from './trimodal-anchor.mjs';
 
 const WITH_HIDDEN_OVERLAY_SOURCE = `const withHiddenOverlay = (fn) => {
   const overlays = Array.from(document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]'));
@@ -178,7 +178,7 @@ const COORDINATE_HEAL_FN = new Function('arg', `
  * <p>只比两边都有的身份信息：一边缺失就算匹配，避免页面正常补全属性时误报；
  * 两边都有且不同，说明用户看到的 ref 已经不可靠，应当拒绝动作并让模型重新 snapshot。
  */
-const PAGE_TEXT_FN = new Function(`${WITH_HIDDEN_OVERLAY_SOURCE}\nreturn withHiddenOverlay(() => (document.body && document.body.innerText) || '');`);
+const PAGE_TEXT_FN = new Function(`${WITH_HIDDEN_OVERLAY_SOURCE}\n${COLLECT_VISIBLE_TEXT_DEEP_SOURCE}\nreturn withHiddenOverlay(() => collectVisibleTextDeep(document.body || document.documentElement));`);
 const INVALIDATE_REFS_FN = new Function(CLEAR_REFS_SOURCE);
 const COORDINATE_HIT_FN = new Function('arg', `
   const { px, py } = arg;

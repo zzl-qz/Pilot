@@ -376,3 +376,127 @@ export function reanchorScanInPage(payload) {
     })
   };
 }
+
+/** 页内注入源码：递归穿透 open Shadow DOM 的 querySelectorAll。 */
+export const QUERY_ALL_DEEP_SOURCE = `const queryAllDeep = (startRoot, selector, maxNodes = 4000) => {
+  const results = [];
+  const seen = new Set();
+  const stack = [startRoot || document];
+  const visitedRoots = new Set();
+  while (stack.length > 0 && results.length < maxNodes) {
+    const root = stack.pop();
+    if (!root || visitedRoots.has(root)) continue;
+    visitedRoots.add(root);
+    if (typeof root.querySelectorAll === 'function') {
+      try {
+        for (const match of root.querySelectorAll(selector)) {
+          if (results.length >= maxNodes) break;
+          if (!seen.has(match)) {
+            seen.add(match);
+            results.push(match);
+          }
+        }
+      } catch (err) { void err; }
+      try {
+        const all = root.querySelectorAll('*');
+        for (let i = all.length - 1; i >= 0; i -= 1) {
+          const el = all[i];
+          if (el && el.shadowRoot) stack.push(el.shadowRoot);
+        }
+      } catch (err) { void err; }
+    } else if (root.children) {
+      for (let i = root.children.length - 1; i >= 0; i -= 1) {
+        const child = root.children[i];
+        if (!child) continue;
+        if (typeof child.matches === 'function' && child.matches(selector) && !seen.has(child)) {
+          seen.add(child);
+          results.push(child);
+        }
+        if (child.shadowRoot) stack.push(child.shadowRoot);
+        stack.push(child);
+      }
+    }
+  }
+  return results;
+};`;
+
+/** 页内注入源码：穿透 open Shadow DOM 采集可见文本，并包含可见 <select> 选项与非敏感输入框值。 */
+export const COLLECT_VISIBLE_TEXT_DEEP_SOURCE = `const collectVisibleTextDeep = (startRoot) => {
+  const root = startRoot || document.body || document.documentElement;
+  if (!root) return '';
+  if ((!root.childNodes || root.childNodes.length === 0) && !root.shadowRoot && typeof root.innerText === 'string') {
+    return root.innerText;
+  }
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'META', 'LINK']);
+  const BLOCK = new Set(['DIV', 'P', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'MAIN', 'ASIDE', 'NAV', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BR', 'FORM', 'FIELDSET', 'SELECT', 'TEXTAREA']);
+  const SENSITIVE_RE = /password|token|csrf|secret|otp|card|cvv|cvc|security|ssn|one-time-code/i;
+  const isHiddenEl = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden) return true;
+    if (typeof el.hasAttribute === 'function' && (el.hasAttribute('data-pilot-agent-overlay') || el.hasAttribute('data-pilot-som-overlay'))) {
+      return true;
+    }
+    if (typeof getComputedStyle === 'function') {
+      try {
+        const st = getComputedStyle(el);
+        if (st && (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0)) return true;
+      } catch (err) { void err; }
+    }
+    return false;
+  };
+  const isSensitiveControl = (el) => {
+    const type = String(el.type || el.getAttribute?.('type') || '').toLowerCase();
+    if (type === 'password' || type === 'hidden') return true;
+    if (typeof el.hasAttribute === 'function' && el.hasAttribute('data-sensitive')) return true;
+    const meta = [el.autocomplete || el.getAttribute?.('autocomplete'), el.name || el.getAttribute?.('name'), el.id].filter(Boolean).join(' ');
+    return SENSITIVE_RE.test(meta);
+  };
+  const parts = [];
+  const pushPiece = (raw, newline = false) => {
+    const cleaned = String(raw || '').replace(/\\s+/g, ' ').trim();
+    if (!cleaned) return;
+    parts.push(newline ? '\\n' + cleaned : cleaned);
+  };
+  const walk = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) {
+      pushPiece(node.nodeValue || node.textContent || '');
+      return;
+    }
+    if (node.nodeType === 1) {
+      const tag = String(node.tagName || '').toUpperCase();
+      if (SKIP.has(tag) || isHiddenEl(node)) return;
+      if (tag === 'SELECT') {
+        const opts = Array.from(node.options || node.querySelectorAll?.('option') || []);
+        const seenOpt = new Set();
+        const selected = Array.from(node.selectedOptions || []);
+        for (const opt of [...selected, ...opts]) {
+          const text = String(opt?.textContent || opt?.label || '').replace(/\\s+/g, ' ').trim();
+          if (text && !seenOpt.has(text)) {
+            seenOpt.add(text);
+            pushPiece(text, true);
+          }
+        }
+        return;
+      }
+      if ((tag === 'INPUT' || tag === 'TEXTAREA') && !isSensitiveControl(node)) {
+        const val = typeof node.value === 'string' ? node.value.trim() : '';
+        if (val) pushPiece(val, true);
+        return;
+      }
+      if (node.shadowRoot) walk(node.shadowRoot);
+      const children = node.childNodes && node.childNodes.length ? node.childNodes : (node.children || []);
+      for (const child of children) walk(child);
+      if (BLOCK.has(tag) && parts.length > 0 && parts[parts.length - 1] !== '\\n') parts.push('\\n');
+      return;
+    }
+    const children = node.childNodes && node.childNodes.length ? node.childNodes : (node.children || []);
+    for (const child of children) walk(child);
+  };
+  walk(root);
+  return parts.join(' ').replace(/ *\\n */g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();
+};`;
+
+/** Node 侧直接可调用的穿透 open Shadow DOM 查询与文本采集函数（供单测与工具复用）。 */
+export const queryAllDeep = new Function('startRoot', 'selector', 'maxNodes', `${QUERY_ALL_DEEP_SOURCE}\nreturn queryAllDeep(startRoot, selector, maxNodes);`);
+export const collectVisibleTextDeep = new Function('startRoot', `${COLLECT_VISIBLE_TEXT_DEEP_SOURCE}\nreturn collectVisibleTextDeep(startRoot);`);

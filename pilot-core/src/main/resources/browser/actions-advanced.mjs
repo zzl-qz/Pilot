@@ -5,6 +5,55 @@ import { executePageFetch, runSandboxedBrowserScript } from './script-runner.mjs
 import { resilientEvaluate } from './settle-engine.mjs';
 import { sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
 import { ACTION_TIMEOUT_MS, controlStatusLabel, describeRequest, scopedDiagnosticEntries, sensitiveMessage } from './sidecar-helpers.mjs';
+import { COLLECT_VISIBLE_TEXT_DEEP_SOURCE, QUERY_ALL_DEEP_SOURCE } from './trimodal-anchor.mjs';
+
+const WAIT_TEXT_MATCH_FN = new Function('arg', `
+  const { needle, includeHidden } = arg;
+  ${QUERY_ALL_DEEP_SOURCE}
+  ${COLLECT_VISIBLE_TEXT_DEEP_SOURCE}
+  const SENSITIVE_RE = /password|token|csrf|secret|otp|card|cvv|cvc|security|ssn|one-time-code/i;
+  const isVisibleBox = (el) => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden) return false;
+    if (el.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) return false;
+    if (typeof getComputedStyle === 'function') {
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+    }
+    const r = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+    if (r) return r.width > 0 && r.height > 0;
+    return el.offsetParent !== null;
+  };
+  for (const sel of queryAllDeep(document, 'select')) {
+    if (!includeHidden && !isVisibleBox(sel)) continue;
+    const selectedOpts = Array.from(sel.selectedOptions || []);
+    for (const opt of selectedOpts) {
+      const txt = String(opt?.textContent || opt?.label || '').trim();
+      if (txt.includes(needle)) return { matched: true, source: 'select_option', selected: true };
+    }
+    for (const opt of Array.from(sel.options || [])) {
+      const txt = String(opt?.textContent || opt?.label || '').trim();
+      if (txt.includes(needle)) return { matched: true, source: 'select_option', selected: Boolean(opt.selected) };
+    }
+  }
+  for (const field of queryAllDeep(document, 'input, textarea')) {
+    if (!includeHidden && !isVisibleBox(field)) continue;
+    const type = String(field.type || field.getAttribute?.('type') || '').toLowerCase();
+    if (type === 'password' || type === 'hidden' || field.hasAttribute?.('data-sensitive')) continue;
+    const meta = [field.autocomplete, field.name, field.id].filter(Boolean).join(' ');
+    if (SENSITIVE_RE.test(meta)) continue;
+    if (typeof field.value === 'string' && field.value.includes(needle)) {
+      return { matched: true, source: 'input_value' };
+    }
+  }
+  if (!includeHidden) {
+    const deepText = collectVisibleTextDeep(document.body || document.documentElement);
+    if (deepText && deepText.includes(needle)) return { matched: true, source: 'shadow_text' };
+  }
+  return { matched: false };
+`);
+
+const WAIT_TEXT_IN_ELEMENT_FN = new Function('_el', 'arg', `return (${WAIT_TEXT_MATCH_FN.toString()})(arg);`);
 
 export function createAdvancedHandlers(ctx) {
   const handlers = new Proxy({}, { get: (_t, prop) => ctx.handlers[prop] });
@@ -15,6 +64,7 @@ export function createAdvancedHandlers(ctx) {
   const describePage = (...a) => ctx.describePage(...a);
   const emitControlState = (...a) => ctx.emitControlState(...a);
   const ensureActivePage = (...a) => ctx.ensureActivePage(...a);
+  const frameScopeFor = (...a) => ctx.frameScopeFor(...a);
   const pageOf = (...a) => ctx.pageOf(...a);
   const pageTitle = (...a) => ctx.pageTitle(...a);
   const refuseOffAllowlist = (...a) => ctx.refuseOffAllowlist(...a);
@@ -86,17 +136,70 @@ export function createAdvancedHandlers(ctx) {
       const state = ['hidden', 'attached', 'detached'].includes(args.state) ? args.state : 'visible';
       const value = String(args.text || args.selector);
       const kind = args.text ? '文本' : '元素';
+      const waitTimeout = timeout || 8000;
+      const scope = frameScopeFor(current, args);
+      const evalScopeText = async (includeHidden) => {
+        if (typeof scope?.evaluate === 'function') {
+          return scope.evaluate(WAIT_TEXT_MATCH_FN, { needle: value, includeHidden }).catch(() => ({ matched: false }));
+        }
+        if (typeof scope?.locator === 'function') {
+          return scope.locator(':root').evaluate(WAIT_TEXT_IN_ELEMENT_FN, { needle: value, includeHidden })
+            .catch(() => ({ matched: false }));
+        }
+        return { matched: false };
+      };
+      let matchNote = '';
       try {
-        await stopIfPageGone(page, () => {
-          const matches = args.text ? page.getByText(value) : page.locator(value);
-          // 可见性针对全部匹配项，DOM 挂载状态仍包括隐藏节点。
-          const targets = state === 'visible' || state === 'hidden' ? matches.filter({ visible: true }) : matches;
-          return targets.first().waitFor({ state, timeout: timeout || 8000 });
+        await stopIfPageGone(page, async () => {
+          if (!args.text || state === 'hidden' || state === 'detached') {
+            const matches = args.text ? scope.getByText(value) : scope.locator(value);
+            // 可见性针对全部匹配项，DOM 挂载状态仍包括隐藏节点。
+            const targets = state === 'visible' || state === 'hidden' ? matches.filter({ visible: true }) : matches;
+            return targets.first().waitFor({ state, timeout: waitTimeout });
+          }
+          const includeHidden = state === 'attached';
+          const initial = await evalScopeText(includeHidden);
+          if (initial?.matched) {
+            if (initial.source === 'select_option') matchNote = '，命中可见 <select> 选项';
+            else if (initial.source === 'input_value') matchNote = '，命中可见输入框值';
+            return;
+          }
+          const matches = scope.getByText(value);
+          const targets = state === 'visible' ? matches.filter({ visible: true }) : matches;
+          let finished = false;
+          const nativeWait = targets.first().waitFor({ state, timeout: waitTimeout })
+            .then(() => ({ source: 'text' }));
+          const pollWait = (async () => {
+            const deadline = Date.now() + waitTimeout;
+            while (!finished && Date.now() < deadline && !current.controlAborted && !page.isClosed()) {
+              await new Promise((resolve) => setTimeout(resolve, 60));
+              if (finished || current.controlAborted || page.isClosed()) break;
+              const hit = await evalScopeText(includeHidden);
+              if (hit?.matched) return hit;
+            }
+            return new Promise((_resolve, reject) => {
+              if (finished) return;
+              reject(new Error(`Timeout ${waitTimeout}ms exceeded.`));
+            });
+          })();
+          // 防止胜出方返回后落败方抛出 unhandledRejection
+          nativeWait.catch(() => {});
+          pollWait.catch(() => {});
+          try {
+            const winner = await Promise.any([nativeWait, pollWait]);
+            if (winner?.source === 'select_option') matchNote = '，命中可见 <select> 选项';
+            else if (winner?.source === 'input_value') matchNote = '，命中可见输入框值';
+          } catch (aggErr) {
+            const firstErr = Array.isArray(aggErr?.errors) && aggErr.errors.length ? aggErr.errors[0] : aggErr;
+            throw firstErr;
+          } finally {
+            finished = true;
+          }
         }, current);
       } catch (error) {
         throw waitFailure(error, `等待${kind} ${JSON.stringify(value)}（${state}）超时。`);
       }
-      return { text: `${kind}状态已达成（${state}）：${value}` };
+      return { text: `${kind}状态已达成（${state}${matchNote}）：${value}` };
     }
     await stopIfPageGone(page, () => page.waitForTimeout(timeout || 1000), current);
     return { text: `已等待 ${timeout || 1000}ms` };
