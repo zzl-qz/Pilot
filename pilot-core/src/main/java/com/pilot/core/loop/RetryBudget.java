@@ -171,10 +171,11 @@ public final class RetryBudget {
         long elapsed = Math.max(0L, now - startedAt);
         long remaining = settings.maxElapsedMs() <= 0 ? -1 : Math.max(0L, settings.maxElapsedMs() - elapsed);
         Tier effectiveTier = tier == null ? Tier.DEFAULT : tier;
-        consecutiveNetworkFailures = effectiveTier == Tier.NETWORK ? consecutiveNetworkFailures + 1 : 0;
+        boolean connectionDrop = effectiveTier == Tier.NETWORK && ModelRetryPolicy.connectionLost(reason);
+        consecutiveNetworkFailures = connectionDrop ? consecutiveNetworkFailures + 1 : 0;
         long delay = delayFor(Math.max(1, consecutiveFailures), effectiveTier);
 
-        if (settings.breakerAfterFailures() > 0 && effectiveTier == Tier.NETWORK
+        if (settings.breakerAfterFailures() > 0 && connectionDrop
             && consecutiveNetworkFailures >= ModelRetryPolicy.CONNECTION_BREAKER_FAILURES) {
             return new Decision(false, attempts, 0, elapsed, remaining, true,
                 clip(reason) + "（连续 " + consecutiveNetworkFailures + " 次连接失败，已快速熔断；将尝试切换备用端点或可稍后继续执行）");

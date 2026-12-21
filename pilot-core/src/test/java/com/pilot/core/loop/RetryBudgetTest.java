@@ -201,6 +201,12 @@ class RetryBudgetTest {
         // 中间插入非网络错误后，连续网络失败计数应清零
         assertTrue(budget.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L).retry());
 
+        // 普通流式 read timed out 不属于连接级中断，不应在第 3 次误触发连接熔断
+        for (int i = 0; i < 4; i++) {
+            assertTrue(budget.afterFailure("流式模型请求失败：read timed out", RetryBudget.Tier.NETWORK, -1L).retry(),
+                "普通 read timed out 应继续走指数退避预算");
+        }
+
         assertTrue(budget.afterFailure("EOF", RetryBudget.Tier.NETWORK, -1L).retry());
         assertTrue(budget.afterFailure("connection refused", RetryBudget.Tier.NETWORK, -1L).retry());
         RetryBudget.Decision breaker = budget.afterFailure("socket closed", RetryBudget.Tier.NETWORK, -1L);
