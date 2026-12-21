@@ -1,6 +1,6 @@
 // 注入页面执行的 DOM 快照与 Set-of-Marks 视觉感知脚本（从 browser-sidecar 拆出）。
 import { SENSITIVE_FIELD_PATTERN_SOURCE } from './sidecar-helpers.mjs';
-import { CLEAR_REFS_SOURCE, DEEP_ELEMENT_FROM_POINT_SOURCE } from './control-overlay.mjs';
+import { CLEAR_REFS_SOURCE, DEEP_ELEMENT_FROM_POINT_SOURCE, LABEL_TEXT_SOURCE } from './control-overlay.mjs';
 
 // ---- DOM 快照 & Set-of-Marks 视觉感知 ------------------------------------------------------
 // 在页面里执行：给可交互元素打上 data-pilot-ref，做轻量遮挡与模态检测，记录视口坐标/指纹/稳定 diff 键，并输出视口优先的高密度大纲。
@@ -22,6 +22,7 @@ const SNAPSHOT_SCRIPT = `(limits = {}) => {
   const SENSITIVE_FIELD_RE = new RegExp(${JSON.stringify(SENSITIVE_FIELD_PATTERN_SOURCE)}, 'i');
   ${CLEAR_REFS_SOURCE}
   ${DEEP_ELEMENT_FROM_POINT_SOURCE}
+  ${LABEL_TEXT_SOURCE}
   const docEl = document.documentElement;
   if (limits.snapToken && docEl && typeof docEl.setAttribute === 'function') {
     docEl.setAttribute('data-pilot-snap-token', String(limits.snapToken));
@@ -155,15 +156,25 @@ const SNAPSHOT_SCRIPT = `(limits = {}) => {
       const key = labelled.split(' ')[0];
       const target = (rootNode && typeof rootNode.getElementById === 'function' ? rootNode.getElementById(key) : null)
         || (ownerDoc && typeof ownerDoc.getElementById === 'function' ? ownerDoc.getElementById(key) : null);
-      if (target) return clean(target.textContent);
+      if (target) {
+        const labelledText = clean(extractLabelText(target));
+        if (labelledText) return labelledText;
+      }
     }
-    if (el.labels && el.labels.length) return clean(el.labels[0].textContent);
+    if (el.labels && el.labels.length) {
+      for (let i = 0; i < el.labels.length; i += 1) {
+        const lbl = clean(extractLabelText(el.labels[i]));
+        if (lbl) return lbl;
+      }
+    }
     const titleAttr = el.getAttribute('title') || el.getAttribute('data-tooltip') || el.getAttribute('data-original-title');
     if (titleAttr) return clean(titleAttr);
     if (el.tagName === 'INPUT' && ['button', 'submit', 'reset'].includes(el.type)) return clean(el.value);
     if (el.tagName === 'IMG') return clean(el.alt);
-    const text = clean(el.textContent);
-    if (text) return text;
+    if (el.tagName !== 'SELECT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'INPUT') {
+      const text = clean(el.textContent);
+      if (text) return text;
+    }
     if (typeof el.querySelector === 'function') {
       const svgTitle = el.querySelector('svg title');
       if (svgTitle && svgTitle.textContent) return clean(svgTitle.textContent);

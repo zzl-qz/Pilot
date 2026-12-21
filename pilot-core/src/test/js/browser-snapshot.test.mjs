@@ -15,11 +15,13 @@ import {
   handlers,
   isTopLevelNavigationRequest,
   prepareTarget,
+  refFingerprintDrifted,
   registerLocalTab,
   resolveTargetLocator,
   settle,
   snapshotData
 } from '../../main/resources/browser/browser-sidecar.mjs';
+import { COORDINATE_HEAL_FN, REF_IDENTITY_FN } from '../../main/resources/browser/control-overlay.mjs';
 
 const snapshot = eval(SNAPSHOT_SCRIPT);
 
@@ -1120,4 +1122,211 @@ test('browser-sidecar 覆盖外网切回本机、人工点击外链窗口隔离�
   assert.match(sidecarSource, /request\.op === 'stop-control' \|\| request\.op === 'stop'/);
   assert.match(sidecarSource, /Page\.stopLoading/);
   assert.match(sidecarSource, /frame\.metadata\s*&&\s*Math\.round\(frame\.metadata\.deviceWidth\)/);
+});
+
+test('包裹 <select> 的 <label> 排除子控件文本，snapshot 与 REF_IDENTITY_FN 100% 一致且不误报 stale-ref', async () => {
+  const optAll = node('option', { text: 'All' });
+  const optCreated = node('option', { text: 'Created' });
+  const optCancelled = node('option', { text: 'Cancelled' });
+  const selectEl = node('select', {
+    id: 'status-filter',
+    text: 'AllCreatedCancelled',
+    innerText: 'All Created Cancelled',
+    children: [optAll, optCreated, optCancelled],
+    rect: { left: 20, top: 30, width: 140, height: 32 }
+  });
+  selectEl.options = [optAll, optCreated, optCancelled];
+  selectEl.selectedOptions = [optAll];
+  const wrappingLabel = node('label', {
+    text: 'Status AllCreatedCancelled',
+    innerText: 'Status All Created Cancelled',
+    childNodes: [{ nodeType: 3, textContent: 'Status ' }, selectEl],
+    children: [selectEl],
+    rect: { left: 10, top: 24, width: 200, height: 40 }
+  });
+  selectEl.labels = [wrappingLabel];
+
+  // 中文嵌套 span + optgroup 的包裹 label
+  const cnOptA = node('option', { text: '全部' });
+  const cnOptB = node('option', { text: '已取消' });
+  const cnGroup = node('optgroup', { children: [cnOptA, cnOptB], text: '全部已取消' });
+  const cnSelect = node('select', {
+    id: 'cn-status',
+    text: '全部已取消',
+    children: [cnGroup],
+    rect: { left: 20, top: 80, width: 140, height: 32 }
+  });
+  cnSelect.options = [cnOptA, cnOptB];
+  cnSelect.selectedOptions = [cnOptA];
+  const cnSpan = node('span', {
+    text: '订单状态',
+    childNodes: [{ nodeType: 3, textContent: '订单状态' }]
+  });
+  const cnLabel = node('label', {
+    text: '订单状态 全部已取消',
+    innerText: '订单状态 全部 已取消',
+    childNodes: [cnSpan, { nodeType: 3, textContent: ' ' }, cnSelect],
+    children: [cnSpan, cnSelect],
+    rect: { left: 10, top: 76, width: 220, height: 40 }
+  });
+  cnSelect.labels = [cnLabel];
+
+  // 无 <label> 的裸 <select> 不把 option 文本拼成 label
+  const bareOpt1 = node('option', { text: 'Alpha' });
+  const bareOpt2 = node('option', { text: 'Beta' });
+  const bareSelect = node('select', {
+    id: 'bare-select',
+    text: 'AlphaBeta',
+    children: [bareOpt1, bareOpt2],
+    rect: { left: 20, top: 130, width: 120, height: 32 }
+  });
+  bareSelect.options = [bareOpt1, bareOpt2];
+  bareSelect.selectedOptions = [bareOpt1];
+
+  // label 内含 input + button 时排除两个子控件文案
+  const searchInput = node('input', { type: 'text', id: 'kw', rect: { left: 20, top: 180, width: 120, height: 32 } });
+  const clearBtn = node('button', { text: 'Clear', rect: { left: 150, top: 180, width: 60, height: 32 } });
+  const searchLabel = node('label', {
+    text: 'Keyword Clear',
+    innerText: 'Keyword Clear',
+    childNodes: [{ nodeType: 3, textContent: 'Keyword ' }, searchInput, clearBtn],
+    children: [searchInput, clearBtn],
+    rect: { left: 10, top: 176, width: 220, height: 40 }
+  });
+  searchInput.labels = [searchLabel];
+
+  mount(node('body', { children: [wrappingLabel, cnLabel, bareSelect, searchLabel] }));
+  const result = snapshot({ nodes: 200, chars: 20_000 });
+  const text = result.lines.join('\n');
+
+  const statusRef = selectEl.attrs['data-pilot-ref'];
+  const cnRef = cnSelect.attrs['data-pilot-ref'];
+  const bareRef = bareSelect.attrs['data-pilot-ref'];
+  const kwRef = searchInput.attrs['data-pilot-ref'];
+
+  assert.equal(result.refFingerprints[statusRef].label, 'Status');
+  assert.equal(REF_IDENTITY_FN(selectEl).label, 'Status');
+  assert.equal(refFingerprintDrifted(result.refFingerprints[statusRef], REF_IDENTITY_FN(selectEl)), false);
+  assert.match(text, /select "Status" \[ref=e\d+\][^\n]*selected="All" options=\["All","Created","Cancelled"\] id=status-filter/);
+
+  assert.equal(result.refFingerprints[cnRef].label, '订单状态');
+  assert.equal(REF_IDENTITY_FN(cnSelect).label, '订单状态');
+  assert.equal(refFingerprintDrifted(result.refFingerprints[cnRef], REF_IDENTITY_FN(cnSelect)), false);
+
+  assert.equal(result.refFingerprints[bareRef].label, '');
+  assert.equal(REF_IDENTITY_FN(bareSelect).label, '');
+  assert.equal(refFingerprintDrifted(result.refFingerprints[bareRef], REF_IDENTITY_FN(bareSelect)), false);
+
+  assert.equal(result.refFingerprints[kwRef].label, 'Keyword');
+  assert.equal(REF_IDENTITY_FN(searchInput).label, 'Keyword');
+
+  // 端到端验证：snapshot 后立刻用 ref 调 resolveTargetLocator（含 assertRefIdentity）不会误报 stale-ref
+  const selectLocator = {
+    first() { return this; },
+    count: async () => 1,
+    evaluate: async (fn) => fn(selectEl)
+  };
+  const page = {
+    url: () => 'http://localhost:5173/orders',
+    isClosed: () => false,
+    locator: (sel) => (sel === `[data-pilot-ref="${statusRef}"]` ? selectLocator : { first() { return this; }, count: async () => 0 })
+  };
+  const session = createSessionState('s-select-ref', null, page);
+  session.refPage = page;
+  session.refFingerprints = result.refFingerprints;
+  const resolved = await resolveTargetLocator(session, { ref: statusRef });
+  assert.equal(resolved.locator, selectLocator);
+  assert.equal(resolved.recovered, false);
+});
+
+test('refFingerprintDrifted 与 COORDINATE_HEAL_FN 忽略纯空白差异但严格捕获真实元素漂移', () => {
+  // 纯空白/换行差异不视为漂移
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'select', id: 'status-filter', label: 'Status AllCreatedCancelled' },
+      { tag: 'select', id: 'status-filter', label: 'Status All Created Cancelled' }
+    ),
+    false
+  );
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'button', role: 'button', label: '  Submit\n  Order  ' },
+      { tag: 'button', role: 'button', label: 'Submit Order' }
+    ),
+    false
+  );
+  // 一侧缺失仍兼容
+  assert.equal(
+    refFingerprintDrifted({ tag: 'select', id: 's1', label: '' }, { tag: 'select', id: 's1', label: 'Status' }),
+    false
+  );
+
+  // 真实漂移必须被拦下
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'select', id: 'status-filter', label: 'Status' },
+      { tag: 'select', id: 'status-filter', label: 'Priority' }
+    ),
+    true
+  );
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'select', id: 'status-filter', label: 'Status' },
+      { tag: 'select', id: 'other-filter', label: 'Status' }
+    ),
+    true
+  );
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'button', testId: 'btn-save', label: '保存' },
+      { tag: 'button', testId: 'btn-delete', label: '保存' }
+    ),
+    true
+  );
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'input', placeholder: '输入订单号' },
+      { tag: 'input', placeholder: '输入手机号' }
+    ),
+    true
+  );
+  assert.equal(
+    refFingerprintDrifted(
+      { tag: 'button', role: 'button', label: '打开' },
+      { tag: 'a', role: 'link', label: '打开' }
+    ),
+    true
+  );
+
+  // COORDINATE_HEAL_FN 的 matches() 同步忽略纯空白差异、拒绝不同文本
+  const saveBtn = node('button', { id: 'save', innerText: 'Save Now', rect: { left: 10, top: 10, width: 80, height: 30 } });
+  saveBtn.nodeType = 1;
+  saveBtn.matches = () => true;
+  mount(node('body', { children: [saveBtn] }));
+  globalThis.document.elementFromPoint = () => saveBtn;
+
+  assert.equal(
+    COORDINATE_HEAL_FN({
+      px: 40,
+      py: 20,
+      ref: 'e9',
+      expected: { tag: 'button', role: 'button', id: 'save', label: 'SaveNow' },
+      pierceIframes: false
+    }),
+    true
+  );
+  assert.equal(saveBtn.attrs['data-pilot-ref'], 'e9');
+
+  saveBtn.removeAttribute('data-pilot-ref');
+  assert.equal(
+    COORDINATE_HEAL_FN({
+      px: 40,
+      py: 20,
+      ref: 'e10',
+      expected: { tag: 'button', role: 'button', id: 'save', label: 'Delete Now' },
+      pierceIframes: false
+    }),
+    false
+  );
+  assert.equal(saveBtn.attrs['data-pilot-ref'], undefined);
 });

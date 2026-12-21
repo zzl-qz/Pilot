@@ -253,13 +253,20 @@ function recordFallbackHistory(stack, rawUrl, isHistoryNav = false) {
   return { entries: trimmed, index: trimmed.length - 1 };
 }
 
+function labelsConflict(left, right) {
+  const a = String(left || '').replace(/\s+/g, ' ').trim();
+  const b = String(right || '').replace(/\s+/g, ' ').trim();
+  if (!a || !b || a === b) return false;
+  return a.replace(/\s+/g, '') !== b.replace(/\s+/g, '');
+}
+
 function refFingerprintDrifted(expected, actual) {
   if (!expected || !actual) return false;
   const conflicts = (left, right) => Boolean(left && right && left !== right);
   if (conflicts(expected.id, actual.id)) return true;
   if (conflicts(expected.testId, actual.testId)) return true;
   if (conflicts(expected.placeholder, actual.placeholder)) return true;
-  return conflicts(expected.role, actual.role) || conflicts(expected.label, actual.label);
+  return conflicts(expected.role, actual.role) || labelsConflict(expected.label, actual.label);
 }
 
 function sameLoopbackPort(originA, originB) {

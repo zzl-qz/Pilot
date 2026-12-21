@@ -48,13 +48,27 @@ const DEEP_ELEMENT_FROM_POINT_SOURCE = `const deepElementFromPoint = (startRoot,
   return hit;
 };`;
 
-const ELEMENT_LABEL_SOURCE = `const accessibleLabel = (el, max = 48, fallbackSelector = 'button,a,[role="button"],summary') => (
-  el.getAttribute?.('aria-label')
-  || (el.labels && el.labels[0] && (el.labels[0].innerText || el.labels[0].textContent))
-  || el.getAttribute?.('placeholder')
-  || (fallbackSelector && el.matches?.(fallbackSelector) ? el.innerText : '')
-  || ''
-).replace(/\\s+/g, ' ').trim().slice(0, max);`;
+const LABEL_TEXT_SOURCE = `const LABEL_CONTROL_TAGS = new Set(['SELECT', 'OPTION', 'OPTGROUP', 'INPUT', 'TEXTAREA', 'BUTTON', 'SCRIPT', 'STYLE']);
+const extractLabelText = (node) => {
+  if (!node) return '';
+  if (!node.childNodes || !node.childNodes.length) return String(node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim();
+  const collect = (cur) => {
+    if (!cur || (cur.nodeType && cur.nodeType !== 1 && cur.nodeType !== 3)) return '';
+    if (cur.nodeType === 3) return String(cur.textContent || '');
+    if (LABEL_CONTROL_TAGS.has(String(cur.tagName || '').toUpperCase())) return '';
+    if (!cur.childNodes || !cur.childNodes.length) return String(cur.textContent || '');
+    return Array.from(cur.childNodes, collect).join('');
+  };
+  return collect(node).replace(/\\s+/g, ' ').trim();
+};`;
+
+const ELEMENT_LABEL_SOURCE = `${LABEL_TEXT_SOURCE}
+const accessibleLabel = (el, max = 48, fallbackSelector = 'button,a,[role="button"],summary') => {
+  const fromLabels = el.labels ? Array.from(el.labels, (lbl) => extractLabelText(lbl)).find(Boolean) : '';
+  const raw = el.getAttribute?.('aria-label') || fromLabels || el.getAttribute?.('placeholder')
+    || (fallbackSelector && el.matches?.(fallbackSelector) ? el.innerText : '') || '';
+  return String(raw).replace(/\\s+/g, ' ').trim().slice(0, max);
+};`;
 
 const DESCRIBE_HIT_SOURCE = `const describeHit = (node, includeRole = false) => {
   if (!node) return '';
@@ -132,18 +146,19 @@ const COORDINATE_HEAL_FN = new Function('arg', `
         placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute?.('placeholder') || '')
       };
     };
+    const labelConflict = (left, right) => {
+      const a = String(left || '').replace(/\\s+/g, ' ').trim();
+      const b = String(right || '').replace(/\\s+/g, ' ').trim();
+      return Boolean(a && b && a !== b && a.replace(/\\s+/g, '') !== b.replace(/\\s+/g, ''));
+    };
     const matches = (actual) => {
-      if (expected.tag && actual.tag && expected.tag !== actual.tag) return false;
+      if (!expected.tag || actual.tag !== expected.tag) return false;
       if (expected.id && actual.id && expected.id !== actual.id) return false;
       if (expected.testId && actual.testId && expected.testId !== actual.testId) return false;
       if (expected.name && actual.name && expected.name !== actual.name) return false;
-      if (expected.role && actual.role && expected.role !== actual.role) return false;
-      if (expected.label && actual.label && expected.label !== actual.label) return false;
-      if (expected.placeholder && actual.placeholder && expected.placeholder !== actual.placeholder) return false;
-      if (!expected.tag || actual.tag !== expected.tag) return false;
       if (expected.role && actual.role !== expected.role) return false;
-      if (expected.label && actual.label && actual.label !== expected.label) return false;
-      return true;
+      if (labelConflict(expected.label, actual.label)) return false;
+      return !(expected.placeholder && actual.placeholder && expected.placeholder !== actual.placeholder);
     };
     let cur = hit;
     for (let depth = 0; depth < 5 && cur && cur.nodeType === 1; depth += 1) {
@@ -575,6 +590,6 @@ export function createControlOverlay({
 
 export {
   ACTION_LABEL_FN, CLEAR_REFS_SOURCE, COORDINATE_HEAL_FN, COORDINATE_HIT_FN, DEEP_ELEMENT_FROM_POINT_SOURCE,
-  DESCRIBE_HIT_SOURCE, ELEMENT_LABEL_SOURCE, INVALIDATE_REFS_FN, PAGE_TEXT_FN, REF_IDENTITY_FN,
+  DESCRIBE_HIT_SOURCE, ELEMENT_LABEL_SOURCE, INVALIDATE_REFS_FN, LABEL_TEXT_SOURCE, PAGE_TEXT_FN, REF_IDENTITY_FN,
   TARGET_PROBE_FN, TOP_OCCLUSION_FN, WITH_HIDDEN_OVERLAY_SOURCE
 };
