@@ -1672,21 +1672,40 @@ class CompletionGateTest {
         assertNull(gate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of("核对枚举与非终态分支"), false,
             Map.of(), gitRepo, null, "已核对。"), "单次核对上限为 1，第二次必须放行");
 
-        // 3. 干净路径 0 额外轮次：最后一次改码后已查看 git_diff 且关闭计划项 -> 触发 0 次；若随后又改码则重新标脏
-        CompletionGate cleanGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        // 3. 简单双文件目标的干净路径保持 0 额外轮次：最后一次改码后已查看 git_diff 且关闭计划项 -> 触发 0 次；若随后又改码则重新标脏
+        String simpleTwoFileGoal = "更新 OrderStatus 与 OrderService 的状态映射";
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal(simpleTwoFileGoal));
+        CompletionGate cleanGate = new CompletionGate(false, simpleTwoFileGoal, LintGate.disabled(), false, false);
         cleanGate.markDirectCodeEdit();
         cleanGate.recordOutcome(multiFiles, List.of());
         cleanGate.markDiffInspected();
         assertTrue(cleanGate.isDiffInspectedOnCurrentCode());
         assertNull(cleanGate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of(), false, Map.of(),
-            gitRepo, null, "全部完成。"), "已查 git_diff 且计划已闭环必须 0 额外轮次");
+            gitRepo, null, "全部完成。"), "简单任务已查 git_diff 且计划已闭环必须 0 额外轮次");
 
         cleanGate.recordOutcome(Set.of("src/OrderService.java"), List.of());
         assertFalse(cleanGate.isDiffInspectedOnCurrentCode(), "再次改码必须清空 diffInspectedOnCurrentCode");
         assertNotNull(cleanGate.evaluate(multiFiles, List.of(), List.of(), List.of(), false, Map.of(), worktreeRepo,
             null, "二次改完。"), "git worktree 文件形式的 .git 也应正常识别并触发单次核对");
 
-        // 4. 非 git 目录、只读会话、外部阻塞、无 diff 工具均不误触发
+        // 4. 显式多条款复杂任务：即便已查看默认窄 diff 且计划已闭环，仍执行严格上限 1 次的宽上下文全量核对
+        CompletionGate explicitMultiGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        explicitMultiGate.markDirectCodeEdit();
+        explicitMultiGate.recordOutcome(multiFiles, List.of());
+        explicitMultiGate.markDiffInspected();
+        CompletionGate.Nudge auditNudge = explicitMultiGate.evaluate(multiFiles, List.of("mvn test → exit 0"),
+            List.of(new PlanItem("完成全部改动", PlanItem.COMPLETED)), List.of(), false, Map.of(), gitRepo, null, "全部完成。");
+        assertNotNull(auditNudge, "显式多条款任务即使已跑窄 diff 且关闭计划，也必须触发 1 次宽上下文核对");
+        assertFalse(auditNudge.halt());
+        assertEquals(1, auditNudge.attempt());
+        assertEquals(1, auditNudge.max());
+        assertTrue(auditNudge.prompt().contains("git diff -U15"), auditNudge.prompt());
+        assertTrue(auditNudge.prompt().contains("read_file"), auditNudge.prompt());
+        assertTrue(auditNudge.prompt().contains("ORDER_CANCELLED"), auditNudge.prompt());
+        assertNull(explicitMultiGate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of(), false,
+            Map.of(), gitRepo, null, "已对照宽上下文核对完毕。"), "宽上下文核对严格上限 1 次，绝不循环");
+
+        // 5. 非 git 目录、只读会话、外部阻塞、无 diff 工具均不误触发
         CompletionGate nonGitGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
         nonGitGate.markDirectCodeEdit();
         nonGitGate.recordOutcome(multiFiles, List.of());
@@ -1713,6 +1732,21 @@ class CompletionGateTest {
         assertTrue(CompletionGate.hasMultiRequirementGoal("Add retry limit; additionally log error code"));
         assertTrue(CompletionGate.hasMultiRequirementGoal("x".repeat(180)));
         assertFalse(CompletionGate.hasMultiRequirementGoal("fix missing ; in app.js"));
+
+        // hasExplicitMultiItemGoal 仅命中真正复杂的多条款提示，排除单句、版本号与短双文件提示
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("1. 第一条\n2. 第二条"));
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("请按要求改造：1、禁用全部表单项；2、成功后重置 pending"));
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("需求：(1) 保留非终态分支 (2) 补齐回归单测"));
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("① 修正关闭逻辑 ② 补齐禁用态"));
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("- A\n- B\n- C"));
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("要求A；要求B；" + "详细业务背景与边界约束说明".repeat(25)));
+        assertTrue(CompletionGate.hasExplicitMultiItemGoal("Clause one; clause two; " + "detailed spec ".repeat(20)));
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal("修复 UserService.java 里的拼写错误"));
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal("更新 OrderStatus 和 OrderService 的枚举映射"));
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal("升级 React 到 18.2.0 并兼容 Node 20.1.5"));
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal("修复 foo(1) 和 bar(2) 的参数校验"));
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal("- 第一项\n- 第二项"));
+        assertFalse(CompletionGate.hasExplicitMultiItemGoal("x".repeat(300)));
 
         String hugeGoal = "要求A_" + "长文本描述".repeat(400) + "_TAIL_TOKEN";
         CompletionGate cappedGate = new CompletionGate(false, hugeGoal, LintGate.disabled(), false, false);
@@ -1750,5 +1784,35 @@ class CompletionGateTest {
         assertNotNull(warn);
         assertFalse(warn.halt(), "第 2 次同签名失败不应被默认单测 ConvergenceGuard 提前硬停");
         assertTrue(warn.prompt().contains("同一错误签名已连续出现 2 次"), warn.prompt());
+    }
+
+    @Test
+    void revertingRuntimeDataJsonAfterPassingTestsDoesNotMarkCodeDirtyWhileConfigJsonDoes(@TempDir Path tempDir)
+        throws Exception {
+        Path gitRepo = Files.createDirectories(tempDir.resolve("order-app"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+
+        CompletionGate gate = new CompletionGate(false, "修复库存扣减逻辑并验证订单流程", LintGate.disabled(), false, false)
+            .withCommandVerificationAvailable(true);
+        gate.markDirectCodeEdit();
+        gate.recordOutcome(List.of("src/orderService.js"), List.of());
+        List<String> passed = List.of("npm test → exit 0");
+        gate.recordOutcome(List.of(), passed);
+        gate.markDiffInspected();
+
+        // 跑完测试与 E2E 后把 data/store.json 还原为种子数据：不应标脏源码或清空 diffInspectedOnCurrentCode
+        gate.recordOutcome(List.of("data/store.json"), List.of());
+        assertTrue(gate.isDiffInspectedOnCurrentCode(), "还原 data/store.json 不应清空已查看的 diff 状态");
+        assertTrue(gate.isVerifiedDelivery(Set.of("src/orderService.js", "data/store.json"), passed));
+        assertNull(gate.evaluate(Set.of("src/orderService.js", "data/store.json"), passed, List.of(), List.of(), false,
+            Map.of(), gitRepo, null, "已完成修改并恢复种子数据。"), "还原 runtime data JSON 后不应触发冗余重跑测试或 diff");
+
+        // 但若修改 package.json 等配置清单，仍必须标脏并拦截未重验交付
+        gate.recordOutcome(List.of("package.json"), List.of());
+        assertFalse(gate.isDiffInspectedOnCurrentCode(), "修改 package.json 必须视为可验证变更并失效旧 diff");
+        CompletionGate.Nudge configDirty = gate.evaluate(Set.of("src/orderService.js", "package.json"), passed,
+            List.of(), List.of(), false, Map.of(), gitRepo, null, "改完 package.json 了。");
+        assertNotNull(configDirty, "修改 package.json 后未重新验证必须继续拦截");
+        assertTrue(configDirty.reason().contains("尚未重新验证"), configDirty.reason());
     }
 }

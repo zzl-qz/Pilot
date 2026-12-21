@@ -50,12 +50,19 @@ final class CompletionGate {
     private static final int MAX_REQUIREMENT_RECONCILE_PROMPTS = 1;
     private static final int RECONCILE_GOAL_MAX_CHARS = 1_200;
     private static final int MULTI_REQ_GOAL_MIN_LENGTH = 180;
+    private static final int EXPLICIT_MULTI_ITEM_MIN_LENGTH = 260;
+    private static final int EXPLICIT_MULTI_ITEM_MIN_BULLETS = 3;
+    private static final int EXPLICIT_MULTI_ITEM_MIN_BREAKS = 2;
     private static final String CARGO_WORKSPACE_NUDGE_PROMPT =
         "检测到当前为 Cargo Workspace 且修改了成员 crate 代码，但目前仅运行了局部 -p crate 测试，尚未覆盖根目录 tests/ 与跨 crate 集成回归。"
             + "请运行 cargo test --workspace（或对应集成测试目标）确认全仓测试通过后再交付。";
     /** 识别带编号条款（如 1. / 2) / 一、）用于低成本判断多诉求任务。 */
     private static final Pattern NUMBERED_CLAUSE_MARKER =
         Pattern.compile("(?:^|[\\r\\n\\s(（])(?:[1-9]\\d?[.)）\\]、]|[一二三四五六七八九十]+、)");
+    /** 识别显式编号条款（如 1. / 2、 / (1) / （2） / ① / ② / 一、），排除版本号或小数（如 1.2.3）。 */
+    private static final Pattern EXPLICIT_NUMBERED_CLAUSE =
+        Pattern.compile("(?:^|[\\r\\n\\s:：;；,，、])(?:[1-9]\\d?(?:\\.(?!\\d)|[)）\\]、])|[一二三四五六七八九十]+、)"
+            + "|(?:^|[^A-Za-z0-9_])[(（][1-9]\\d?[)）]|[\\u2460-\\u2473]");
     /** 识别中英文常见多诉求并列连接词。 */
     private static final Pattern MULTI_CLAUSE_CONNECTOR = Pattern
         .compile("(?i)(?:同时|并且|以及|另外|此外|还要|并确保|\\b(?:additionally|furthermore|in\\s+addition|as\\s+well\\s+as)\\b)");
@@ -783,7 +790,9 @@ final class CompletionGate {
 
     /**
      * 轻量单次基于 Diff 的多诉求收尾核对（最多 1 次，非硬停）：
-     * 仅对多文件或复杂多诉求代码改动生效，跳过单文件小修；若最后一次改码后已查看 git_diff 且无未完成计划，则 0 额外轮次直接放行。
+     * 仅对多文件或复杂多诉求代码改动生效，跳过单文件小修；
+     * 简单/短目标在查看 git_diff 且无未完成计划后 0 额外轮次放行；
+     * 含多条显式需求条款的复杂任务即便已看过窄上下文 diff 且计划已勾选，仍执行 1 次宽上下文逐条核对。
      */
     private synchronized Nudge checkRequirementDiffReconciliation(Set<String> changedFiles, List<String> openSteps,
         Path workspace) {
@@ -800,7 +809,7 @@ final class CompletionGate {
         }
         boolean hasOpenSteps = !safeOpenSteps.isEmpty();
         boolean missingDiff = !diffInspectedOnCurrentCode;
-        if (!hasOpenSteps && !missingDiff) {
+        if (!hasOpenSteps && !missingDiff && !hasExplicitMultiItemGoal(goal)) {
             return null;
         }
         requirementReconcilePrompts++;
@@ -826,6 +835,18 @@ final class CompletionGate {
 
     private Nudge buildRequirementReconcileNudge(boolean missingDiff, List<String> openSteps) {
         boolean hasOpenSteps = !openSteps.isEmpty();
+        String goalText =
+            goal == null || goal.isBlank() ? "（见持久任务上下文）" : capText(goal.strip(), RECONCILE_GOAL_MAX_CHARS);
+        if (!missingDiff && !hasOpenSteps) {
+            String prompt = "[交付前多诉求全量上下文核对]\n当前任务包含多条显式需求；默认的窄上下文 3 行 diff 与粗粒度计划很容易漏掉补丁块外紧邻的遗留分支、重复调用或同级控件。\n"
+                + "\n原始用户目标：\n" + goalText + "\n\n请执行以下一次性全量核对后再交付：\n"
+                + "1. 重新逐条阅读原始用户目标中的每一条编号/独立子诉求，1-to-1 对照实现，确认没有遗漏或仅部分落地的条目；\n"
+                + "2. 不要只依赖默认 3 行 diff：请使用 `git diff -U15` 或 `read_file` 查看每个被修改函数/模块周围的宽上下文，核查改动块之外是否存在未更新的遗留分支、重复调用或遗漏的同级控件；\n"
+                + "3. 逐条核对精确行为语义（如隐藏与禁用的区别、成功/重试后的状态或 pending 重置、终态与非终态分支处理、边界/空值/重复输入）并确认测试已覆盖；\n"
+                + "4. 若发现任何缺失或部分实现，请就地补齐并重新验证后再交付；若对照完整上下文确认全部条款均已准确实现，请直接简洁交付。";
+            return new Nudge(prompt, "复杂多诉求任务在交付前执行一次性宽上下文逐条核对", requirementReconcilePrompts,
+                MAX_REQUIREMENT_RECONCILE_PROMPTS);
+        }
         StringBuilder missing = new StringBuilder();
         if (missingDiff) {
             missing.append("- 最后一次改码后尚未查看 git_diff\n");
@@ -833,20 +854,42 @@ final class CompletionGate {
         if (hasOpenSteps) {
             missing.append("- 计划中仍有未完成步骤：\n").append(bullets(openSteps)).append('\n');
         }
-        String goalText =
-            goal == null || goal.isBlank() ? "（见持久任务上下文）" : capText(goal.strip(), RECONCILE_GOAL_MAX_CHARS);
         String prompt = "[交付前需求与 Diff 逐项核对]\n待补齐项：\n" + missing + "\n原始用户目标：\n" + goalText + "\n\n请执行以下一次性核对后再交付：\n"
-            + "1. 调用 `git_diff`（或 `run_command` 运行 `git diff`）查看最新全部代码改动；\n"
-            + "2. 对照原始目标逐条 1-to-1 核对每项需求、精确枚举/常量/字段名，以及是否误删或破坏非终态/边界分支；\n"
+            + "1. 调用 `git_diff`（或 `run_command` 运行 `git diff -U15`）查看最新全部代码改动及周围宽上下文；\n"
+            + "2. 对照原始目标逐条 1-to-1 核对每项需求、精确枚举/常量/字段名，以及是否遗漏紧邻旧分支、同级控件或破坏非终态/边界分支；\n"
             + "3. 如有遗漏或偏差，就地补齐修改并重跑相关验证；确认全部覆盖后调用 `update_plan` 将已完成步骤标为 `completed` 再交付。";
         String reason = missingDiff && hasOpenSteps ? "最后一次改码后尚未查看 git_diff 且计划仍有未完成步骤，要求逐项核对"
             : missingDiff ? "最后一次改码后尚未查看 git_diff，要求对照原始目标逐项核对" : "计划仍有未完成步骤，要求对照 git_diff 与原始目标逐项核对";
         return new Nudge(prompt, reason, requirementReconcilePrompts, MAX_REQUIREMENT_RECONCILE_PROMPTS);
     }
 
+    /**
+     * 判断目标是否属于包含多条显式需求条款的复杂任务（而非单句或简短双文件改动）：
+     * 含至少 2 个显式编号条款（1./2.、1、/2、、(1)/(2)、①/②、一、/二、），或至少 3 条无序列表项，
+     * 或正文不少于 260 字符且存在多处分句断点（；/;/换行）。
+     */
+    static boolean hasExplicitMultiItemGoal(String goal) {
+        if (goal == null || goal.isBlank()) {
+            return false;
+        }
+        String text = goal.strip();
+        var numbered = EXPLICIT_NUMBERED_CLAUSE.matcher(text);
+        if (numbered.find() && numbered.find()) {
+            return true;
+        }
+        if (countBulletLines(text) >= EXPLICIT_MULTI_ITEM_MIN_BULLETS) {
+            return true;
+        }
+        return text.length() >= EXPLICIT_MULTI_ITEM_MIN_LENGTH
+            && countClauseBreaks(text) >= EXPLICIT_MULTI_ITEM_MIN_BREAKS;
+    }
+
     static boolean hasMultiRequirementGoal(String goal) {
         if (goal == null || goal.isBlank()) {
             return false;
+        }
+        if (hasExplicitMultiItemGoal(goal)) {
+            return true;
         }
         String text = goal.strip();
         if (text.length() >= MULTI_REQ_GOAL_MIN_LENGTH || text.indexOf('；') >= 0
@@ -857,18 +900,39 @@ final class CompletionGate {
         if (numbered.find() && numbered.find()) {
             return true;
         }
+        return countBulletLines(text) >= 2;
+    }
+
+    private static int countBulletLines(String text) {
         int bulletLines = 0;
         for (String line : text.lines().toList()) {
             String trimmed = line.stripLeading();
             if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || trimmed.startsWith("• ")
                 || trimmed.startsWith("· ")) {
                 bulletLines++;
-                if (bulletLines >= 2) {
-                    return true;
+            }
+        }
+        return bulletLines;
+    }
+
+    private static int countClauseBreaks(String text) {
+        int nonBlankLines = 0;
+        int semicolons = 0;
+        for (String line : text.lines().toList()) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            nonBlankLines++;
+            int len = trimmed.length();
+            for (int i = 0; i < len; i++) {
+                char ch = trimmed.charAt(i);
+                if (ch == '；' || (ch == ';' && (i + 1 >= len || Character.isWhitespace(trimmed.charAt(i + 1))))) {
+                    semicolons++;
                 }
             }
         }
-        return false;
+        return Math.max(0, nonBlankLines - 1) + semicolons;
     }
 
     private static String capText(String text, int maxChars) {
