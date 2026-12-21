@@ -108,4 +108,26 @@ class CompactionStateCollectorTest {
             assertTrue(afterStop.renderXml().contains("active_services: none"));
         }
     }
+
+    @Test
+    void preservesUpToSixVerbatimOpenPlanStepsInStateSnapshot() {
+        InMemoryPlanRepository plans = new InMemoryPlanRepository();
+        String sessionId = "sess-open-steps";
+        plans.save(sessionId,
+            List.of(new PlanItem("已完成步骤一", "completed"), new PlanItem("实现登录校验接口", "in_progress"),
+                new PlanItem("补齐刷新令牌单测", "pending"), new PlanItem("接入限流中间件", "pending"),
+                new PlanItem("验证跨端 Cookie 行为", "pending"), new PlanItem("补充审计日志字段", "pending"),
+                new PlanItem("运行全量回归测试", "pending"), new PlanItem("超出六条上限的第七步", "pending")));
+
+        CompactionStateCollector collector = new CompactionStateCollector(null, null, plans, null);
+        CompactionStateSnapshot snapshot = collector.collect(sessionId, null);
+        String xml = snapshot.renderXml();
+
+        assertTrue(xml.contains("session-plan (1/8 completed)"), xml);
+        assertTrue(xml.contains("[plan/in_progress] 实现登录校验接口"), xml);
+        assertTrue(xml.contains("[plan/pending] 补齐刷新令牌单测"), xml);
+        assertTrue(xml.contains("[plan/pending] 运行全量回归测试"), xml);
+        assertFalse(xml.contains("已完成步骤一"), "已完成步骤不应占用未完成槽位：" + xml);
+        assertFalse(xml.contains("超出六条上限的第七步"), "未完成步骤应封顶 6 条：" + xml);
+    }
 }

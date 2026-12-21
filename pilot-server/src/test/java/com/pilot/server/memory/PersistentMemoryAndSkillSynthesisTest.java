@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -382,22 +383,51 @@ class PersistentMemoryAndSkillSynthesisTest {
 
         // 先写入一条 120 天前的陈旧踩坑（仅弱命中单个短词），再写入一条新鲜的高相关决策
         Instant now = Instant.parse("2026-12-20T00:00:00Z");
-        Instant staleTime = now.minus(java.time.Duration.ofDays(120));
+        Instant staleTime = now.minus(Duration.ofDays(120));
         String projectKey = MemoryStore.projectKey(workspace);
         MemoryIndexStore.EpisodicMemory stalePitfall = new MemoryIndexStore.EpisodicMemory("mem_stale", projectKey,
             "s_old", MemoryIndexStore.TYPE_PITFALL, "旧版构建缓存踩坑", "历史缓存目录异常", List.of("缓存"), 3, staleTime);
         autoStore.put("episodic-memory", projectKey + "::mem_stale", 0L, mapper.writeValueAsString(stalePitfall));
 
         MemoryIndexStore.EpisodicMemory freshDecision = new MemoryIndexStore.EpisodicMemory("mem_fresh", projectKey,
-            "s_new", MemoryIndexStore.TYPE_DECISION, "Prompt Cache 前缀缓存稳定策略",
-            "端点命中热前缀缓存时在 90% 预压线前禁止原地裁剪历史消息", List.of("cache", "prefix"), 1,
-            now.minus(java.time.Duration.ofDays(1)));
+            "s_new", MemoryIndexStore.TYPE_DECISION, "Prompt Cache 前缀缓存稳定策略", "端点命中热前缀缓存时在 90% 预压线前禁止原地裁剪历史消息",
+            List.of("cache", "prefix"), 1, now.minus(Duration.ofDays(1)));
         autoStore.put("episodic-memory", projectKey + "::mem_fresh", 0L, mapper.writeValueAsString(freshDecision));
 
         List<MemoryIndexStore.MemoryHit> hits = indexStore.search(workspace, null, "前缀缓存 策略", 5, now);
         assertEquals(2, hits.size(), hits.toString());
         assertEquals("mem_fresh", hits.getFirst().id(), "新鲜高相关决策必须排在 120 天前的弱命中旧踩坑之前：" + hits);
         assertTrue(hits.getFirst().score() > hits.get(1).score(), hits.toString());
+    }
+
+    @Test
+    void filtersStopwordNoiseCapsProjectMemoriesAt200AndSkipsFileOnlyFindingsAndRecallEcho() throws Exception {
+        Path workspace = Files.createDirectories(tempDir.resolve("repo-hygiene"));
+        ObjectMapper mapper = JsonMapper.builder().build();
+        AutomationStore autoStore = new AutomationStore(new SqliteStore(tempDir.resolve("hygiene.db")));
+        MemoryIndexStore indexStore = new MemoryIndexStore(autoStore, mapper);
+        SessionMemoryDistiller distiller =
+            new SessionMemoryDistiller(indexStore, new WorkflowSkillSynthesizer(indexStore));
+
+        // 1) 泛化停用词问句零误召回
+        indexStore.upsertMemory(workspace, "s1", MemoryIndexStore.TYPE_DECISION, "按钮样式规范", "管理后台的提交按钮必须走统一主题变量",
+            List.of("decision"));
+        assertTrue(indexStore.search(workspace, null, "请帮我修复这个按钮问题", 5).isEmpty(), "泛化停用词输入不得误召回不相关记忆");
+
+        // 2) 纯文件改动无验证记录不沉淀流水账 finding，且历史召回块不引发 decision 自激回声
+        List<Message> echoTurn =
+            List.of(Message.user("修改配置"), Message.user("## 任务前持久记忆召回\n- 必须使用统一变量"), Message.assistant("完成", List.of()));
+        var fileOnly =
+            distiller.distill(workspace, "s2", "仅改文件", echoTurn, List.of("src/A.java", "src/B.java"), List.of());
+        assertEquals(0, fileOnly.savedMemories(), "无验证记录的纯文件流水账及召回块不得产出新记忆");
+
+        // 3) 单项目超过 200 条时按衰减分自动淘汰
+        for (int i = 0; i < 205; i++) {
+            indexStore.upsertMemory(workspace, "s-cap", MemoryIndexStore.TYPE_FINDING, "条目-" + i, "详情-" + i,
+                List.of("tag" + i));
+        }
+        assertEquals(MemoryIndexStore.MAX_MEMORIES_PER_PROJECT, indexStore.listMemories(workspace).size(),
+            "单项目持久化记忆上限必须收敛在 200 条以内");
     }
 
     private static List<Message> buildFixAndTestConversation(String userPrompt, String filePath, String testCommand,

@@ -431,6 +431,18 @@ public class AgentRunService implements RunStarter {
         });
     }
 
+    /** 记录会话最近一次非续跑显式选择的推理档位/预设/Boost，作为快照缺失或无持久化检查点时的 resume 兜底。 */
+    private final Map<String, RunSnapshotService.RunSelection> lastSessionSelections =
+        java.util.Collections.synchronizedMap(new java.util.LinkedHashMap<>(64, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, RunSnapshotService.RunSelection> eldest) {
+                return size() > 256;
+            }
+        });
+    /** 按 runId 暂存外层 MeteredModelClient 内部包装的双模型阶段路由器，供 AgentLoop 与工作流阶段切换使用。 */
+    private final Map<String, com.pilot.core.model.PhaseRoutingModelClient> runPhaseRouters =
+        new java.util.concurrent.ConcurrentHashMap<>();
+
     /** 续跑：不追加用户消息，用落盘的记忆与上次检查点的模式/技能/账本组/延迟工具接着跑。 */
     @Override
     public void resume(String sessionId, String runId) {
@@ -442,9 +454,13 @@ public class AgentRunService implements RunStarter {
         if (previous != null && !previous.deferredTools().isEmpty() && deferredTools.snapshot(sessionId) == null) {
             deferredTools.remember(sessionId, previous.deferredTools());
         }
-        launch(sessionId, runId, null, List.of(), List.of(), null,
+        LaunchOptions options =
             LaunchOptions.resume(skill, planMode, journalGroupId, previous == null ? null : previous.updatedAt())
-                .restoreSelection(sessionId, previous == null ? null : snapshots.conversation(previous.runId())));
+                .restoreSelection(sessionId, previous == null ? null : snapshots.conversation(previous.runId()));
+        if (options.reasoningEffort() == null && options.modelProfileId() == null && !options.boost()) {
+            options = options.restoreSelectionDirect(sessionId, lastSessionSelections.get(sessionId));
+        }
+        launch(sessionId, runId, null, List.of(), List.of(), null, options);
     }
 
     @Override
@@ -627,7 +643,10 @@ public class AgentRunService implements RunStarter {
         }
 
         LaunchOptions restoreSelection(String sessionId, RunSnapshotService.ConversationCheckpoint checkpoint) {
-            RunSnapshotService.RunSelection selection = checkpoint == null ? null : checkpoint.selection();
+            return restoreSelectionDirect(sessionId, checkpoint == null ? null : checkpoint.selection());
+        }
+
+        LaunchOptions restoreSelectionDirect(String sessionId, RunSnapshotService.RunSelection selection) {
             if (selection == null || !sessionId.equals(selection.sessionId())) {
                 return this;
             }
@@ -708,9 +727,14 @@ public class AgentRunService implements RunStarter {
                         skill, effectiveJournalGroup, knownDeferred == null ? List.of() : knownDeferred);
                     leaseClaimed = true;
                 }
+                RunSnapshotService.RunSelection currentSelection = new RunSnapshotService.RunSelection(sessionId,
+                    handle.reasoningEffort, handle.modelProfileId, handle.boostMode);
+                if (!continuation || handle.reasoningEffort != null || handle.modelProfileId != null
+                    || handle.boostMode) {
+                    lastSessionSelections.put(sessionId, currentSelection);
+                }
                 snapshots.saveConversation(runId, conversations.load(sessionId), plans.load(sessionId),
-                    planMode ? "plan" : "act", skill, new RunSnapshotService.RunSelection(sessionId,
-                        handle.reasoningEffort, handle.modelProfileId, handle.boostMode));
+                    planMode ? "plan" : "act", skill, currentSelection);
                 taskControls.snapshot(sessionId, runId);
                 TaskControlService.TaskContract previous = taskControls.load(sessionId);
                 boolean priorWasPlan = Boolean.TRUE.equals(lastRunWasPlanMode.get(sessionId));
@@ -1515,8 +1539,10 @@ public class AgentRunService implements RunStarter {
             : preparation.activateSkill(repositoryContext.withRepositoryBrief(history, prepared.workspace(), sessionId),
                 prepared.workspace(), handle.skill);
         AtomicReference<PreFlightLocator.Result> preflight = new AtomicReference<>();
+        String recalledMemory = (!continuation && !prepared.review().active())
+            ? preparation.recallMemoryForTurn(resolvedWorkspace, input) : "";
         Consumer<AgentLoop> configurePreflight =
-            loop -> preflight.set(preparation.configurePreflight(loop, prepared, input, continuation));
+            loop -> preflight.set(preparation.configurePreflight(loop, prepared, input, continuation, recalledMemory));
         Consumer<AgentLoop.Result> logPreflightTelemetry = result -> preparation.logPreflightTelemetry(runId,
             preflight.get(), activeLoopRef.get().observedPathsSnapshot(), result.changedFiles());
         RunUsageAccumulator runUsage = new RunUsageAccumulator();
@@ -1579,9 +1605,17 @@ public class AgentRunService implements RunStarter {
                 enforceBudgetCap(runId, handle, runUsage, caps, todayPriorUsd);
             }
         };
+        AtomicReference<com.pilot.core.model.PhaseRoutingModelClient> phaseRouterRef = new AtomicReference<>();
         ModelClient measuredMain = preparation.meteredMainClient(prepared, modelClient, sessionId, runId, reports,
             new AgentRunPreparation.MainModelRouting(modelSettings, handle.modelProfileId,
-                phaseEvent -> publish(sessionId, runId, phaseEvent)));
+                phaseEvent -> publish(sessionId, runId, phaseEvent), phaseRouterRef::set));
+        if (phaseRouterRef.get() == null
+            && measuredMain instanceof com.pilot.core.model.PhaseRoutingModelClient directRouter) {
+            phaseRouterRef.set(directRouter);
+        }
+        if (phaseRouterRef.get() != null) {
+            runPhaseRouters.put(runId, phaseRouterRef.get());
+        }
         if (prepared.boostMode()
             && prepared.tools().find(com.pilot.core.message.ToolNames.RECORD_HYPOTHESIS).isEmpty()) {
             prepared.tools()
@@ -1675,9 +1709,15 @@ public class AgentRunService implements RunStarter {
             .withCompletionClaim(() -> claimCompletion(sessionId, handle)).withRestoredPaths(snapshots::restoredPaths)
             .withQualityWorkspace(resolvedWorkspace)
             .withQualityTexts(snapshots::originalText, path -> WorkspaceTexts.read(resolvedWorkspace, path))
-            .withLintGate(effectiveLintGate())
-            .withScopedRules(paths -> com.pilot.server.agent.ProjectRuleLoader.scoped(resolvedWorkspace, paths,
-                com.pilot.core.prompt.PromptLibrary.standard()))
+            .withLintGate(effectiveLintGate()).withScopedRules(paths -> {
+                String scoped = com.pilot.server.agent.ProjectRuleLoader.scoped(resolvedWorkspace, paths,
+                    com.pilot.core.prompt.PromptLibrary.standard());
+                String peer = preparation.peerCoordinationBrief(sessionId);
+                if (peer.isEmpty()) {
+                    return scoped;
+                }
+                return scoped.isEmpty() ? peer : scoped + "\n\n" + peer;
+            })
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
                 : new IndependentCodeReviewer(executionClient, resolvedWorkspace, handle.cancelled::get))
             .withAdversarialReviewer(
@@ -1707,13 +1747,19 @@ public class AgentRunService implements RunStarter {
         runContext.configurePreflight().accept(loop);
         activeLoopRef.set(loop);
 
-        if (measuredMain instanceof com.pilot.core.model.PhaseRoutingModelClient router) {
-            loop.withPhaseRouter(router);
+        com.pilot.core.model.PhaseRoutingModelClient phaseRouter = runPhaseRouters.get(runId);
+        if (phaseRouter != null) {
+            loop.withPhaseRouter(phaseRouter);
         }
         if (goalPolicy != null) {
             loop.withExecutionPolicy(goalPolicy);
         }
         wireWorkflow(sessionId, runId, input, handle, execution, sessionApprovals, loop);
+        if (!review.active()) {
+            // 在 withToolJournal（注册 read_tool_output）与 wireWorkflow 之后刷新前缀工具快照，
+            // 即使关闭工作流开关也确保压缩请求与主循环 tools 前缀逐字节对齐。
+            recordPrefixSnapshot(sessionId, prepared);
+        }
         RunArtifactValidationTracker artifactTracker =
             validations == null ? null : new RunArtifactValidationTracker(sessionId, runId, resolvedWorkspace,
                 validations, snapshots, commandTasks);
@@ -1728,12 +1774,7 @@ public class AgentRunService implements RunStarter {
             String completionGoal = activeTask == null ? null : activeTask.originalGoal();
             String modelInput = (!continuation && contextMentions != null)
                 ? contextMentions.resolve(sessionId, resolvedWorkspace, prepared.workspaceValidator(), input) : input;
-            if (!continuation && !review.active()) {
-                String recalled = preparation.recallMemoryForTurn(resolvedWorkspace, input);
-                if (!recalled.isEmpty()) {
-                    modelInput = modelInput + "\n\n" + recalled;
-                }
-            }
+            // 任务前持久记忆召回已改走 initialPhaseHint（RuntimePromptAssembler 瞬态尾部注入），不再拼接到持久用户消息，杜绝自激回声。
             if (handle.budgetCaps != null && handle.budgetCaps.dailyCostCapUsd() > 0.0
                 && handle.todayPriorUsd >= handle.budgetCaps.dailyCostCapUsd()) {
                 handle.budgetExceededReason =
@@ -1823,6 +1864,7 @@ public class AgentRunService implements RunStarter {
             fireNotificationHook(sessionId, runId, loop, failed);
             return TaskControlStatus.FAILED.name();
         } finally {
+            runPhaseRouters.remove(runId);
             try {
                 if (!review.active()) {
                     List<String> enabledDeferred = tools.enabledDeferredTools();
@@ -1866,9 +1908,10 @@ public class AgentRunService implements RunStarter {
         handle.writesAllowed.set(guard::allowsWrites);
         preparation.registerWorkflowTools(prepared.tools(), guard, runContext.planSink(), () -> plans.load(sessionId));
         refreshPrefixTools(sessionId, prepared.tools().definitions());
+        com.pilot.core.model.PhaseRoutingModelClient phaseRouter = runPhaseRouters.get(runId);
         if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING && !guard.isDirectExecution()
-            && execution.measuredMain() instanceof com.pilot.core.model.PhaseRoutingModelClient router) {
-            router.switchToExecution("已获批或续跑进入实施阶段，切换至执行模型");
+            && phaseRouter != null) {
+            phaseRouter.switchToExecution("已获批或续跑进入实施阶段，切换至执行模型");
         }
         if (execution.goalPolicy() != null) {
             execution.goalPolicy().withAllowEditNudge(guard::allowsInvestigationEditNudge);

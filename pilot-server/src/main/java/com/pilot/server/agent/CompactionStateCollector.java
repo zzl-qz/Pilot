@@ -1,5 +1,6 @@
 package com.pilot.server.agent;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -19,10 +20,11 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * 服务端上下文压缩运行态状态采集器：在自动或手动压缩时汇总当前会话的实时受管服务、
- * 任务契约目标与非目标、计划路径及变更追踪已改文件，提供给 {@link CompactionStateSnapshot}。
+ * 任务契约目标与非目标、未完成计划步骤原文（最多 6 条）、计划路径及变更追踪已改文件，提供给 {@link CompactionStateSnapshot}。
  */
 @Slf4j
 final class CompactionStateCollector {
+    static final int MAX_OPEN_PLAN_STEPS = 6;
     private static final Pattern PLAN_PATH_PATTERN =
         Pattern.compile("([A-Za-z0-9_./-]+(?:plan|spec|design|proposal)[A-Za-z0-9_./-]*\\.md)");
 
@@ -44,22 +46,62 @@ final class CompactionStateCollector {
             return CompactionStateSnapshot.empty();
         }
         String objective = "";
-        List<String> nonGoals = List.of();
+        List<String> constraints = List.of();
         Set<String> modifiedFiles = new LinkedHashSet<>();
 
         TaskControlService.TaskContract task = loadTaskQuietly(sessionId);
         if (task != null) {
             objective = task.originalGoal();
-            nonGoals = task.constraints();
+            constraints = task.constraints();
             if (task.execution() != null && task.execution().changedPaths() != null) {
                 modifiedFiles.addAll(task.execution().changedPaths());
             }
         }
         collectRunSnapshotPaths(runId, modifiedFiles);
-        String planPath = resolvePlanReference(sessionId, objective, modifiedFiles);
+        List<PlanItem> planItems = loadPlanQuietly(sessionId);
+        List<String> openSteps = extractOpenPlanSteps(planItems);
+        String planPath = resolvePlanReference(planItems, objective, modifiedFiles, openSteps);
+        List<String> nonGoalsAndOpenSteps = mergeConstraintsAndOpenSteps(constraints, openSteps);
         List<CompactionStateSnapshot.ActiveService> activeServices = collectActiveServices(sessionId);
-        return new CompactionStateSnapshot(objective, planPath, nonGoals, List.copyOf(modifiedFiles), activeServices,
-            null);
+        return new CompactionStateSnapshot(objective, planPath, nonGoalsAndOpenSteps, List.copyOf(modifiedFiles),
+            activeServices, null);
+    }
+
+    /** 提取当前未完成计划步骤原文（优先 {@code in_progress}，次之 {@code pending}，最多 6 条）。 */
+    static List<String> extractOpenPlanSteps(List<PlanItem> items) {
+        if (items == null || items.isEmpty()) {
+            return List.of();
+        }
+        List<String> inProgress = new ArrayList<>();
+        List<String> pending = new ArrayList<>();
+        for (PlanItem item : items) {
+            if (item == null || item.step() == null || item.step().isBlank() || item.done()) {
+                continue;
+            }
+            String step = item.step().strip().replaceAll("\\s+", " ");
+            if (PlanItem.IN_PROGRESS.equals(item.status())) {
+                inProgress.add("[plan/in_progress] " + step);
+            } else {
+                pending.add("[plan/pending] " + step);
+            }
+        }
+        List<String> combined = new ArrayList<>(inProgress.size() + pending.size());
+        combined.addAll(inProgress);
+        combined.addAll(pending);
+        return combined.size() <= MAX_OPEN_PLAN_STEPS ? List.copyOf(combined)
+            : List.copyOf(combined.subList(0, MAX_OPEN_PLAN_STEPS));
+    }
+
+    private static List<String> mergeConstraintsAndOpenSteps(List<String> constraints, List<String> openSteps) {
+        if (openSteps.isEmpty()) {
+            return constraints == null ? List.of() : constraints;
+        }
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        if (constraints != null) {
+            merged.addAll(constraints);
+        }
+        merged.addAll(openSteps);
+        return List.copyOf(merged);
     }
 
     private TaskControlService.TaskContract loadTaskQuietly(String sessionId) {
@@ -71,6 +113,18 @@ final class CompactionStateCollector {
         } catch (RuntimeException ignored) {
             // 采集失败不能阻断上下文压缩
             return null;
+        }
+    }
+
+    private List<PlanItem> loadPlanQuietly(String sessionId) {
+        if (plans == null) {
+            return List.of();
+        }
+        try {
+            List<PlanItem> loaded = plans.load(sessionId);
+            return loaded == null ? List.of() : loaded;
+        } catch (RuntimeException ignored) {
+            return List.of();
         }
     }
 
@@ -105,7 +159,8 @@ final class CompactionStateCollector {
         }
     }
 
-    private String resolvePlanReference(String sessionId, String objective, Set<String> modifiedFiles) {
+    private String resolvePlanReference(List<PlanItem> items, String objective, Set<String> modifiedFiles,
+        List<String> openSteps) {
         for (String path : modifiedFiles) {
             if (isPlanDocument(path)) {
                 return path;
@@ -115,28 +170,23 @@ final class CompactionStateCollector {
         if (!fromGoal.isEmpty()) {
             return fromGoal;
         }
-        if (plans == null) {
+        if (items == null || items.isEmpty()) {
             return "";
         }
-        try {
-            List<PlanItem> items = plans.load(sessionId);
-            if (items == null || items.isEmpty()) {
-                return "";
-            }
-            for (PlanItem item : items) {
-                if (item != null && item.step() != null) {
-                    String fromStep = extractPlanPath(item.step());
-                    if (!fromStep.isEmpty()) {
-                        return fromStep;
-                    }
+        for (PlanItem item : items) {
+            if (item != null && item.step() != null) {
+                String fromStep = extractPlanPath(item.step());
+                if (!fromStep.isEmpty()) {
+                    return fromStep;
                 }
             }
-            long completed = items.stream().filter(i -> i != null && "completed".equals(i.status())).count();
-            return "session-plan (" + completed + "/" + items.size() + " completed)";
-        } catch (RuntimeException ignored) {
-            // 计划加载异常不影响其余快照字段
-            return "";
         }
+        long completed = items.stream().filter(i -> i != null && "completed".equals(i.status())).count();
+        String base = "session-plan (" + completed + "/" + items.size() + " completed)";
+        if (openSteps.isEmpty()) {
+            return base;
+        }
+        return base + " | next: " + openSteps.getFirst();
     }
 
     private static boolean isPlanDocument(String path) {

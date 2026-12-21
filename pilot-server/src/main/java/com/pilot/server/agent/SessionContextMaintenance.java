@@ -143,8 +143,8 @@ final class SessionContextMaintenance {
                 int historyChars = ContextCompactor.totalChars(history);
                 int targetChars =
                     Math.max(1_000, Math.min(properties.contextMaxChars() / 2, Math.max(1_000, historyChars * 2 / 3)));
-                int targetTokens =
-                    Math.max(1_000, Math.min(properties.contextMaxChars() / 2, Math.max(1_000, tokensBefore * 2 / 3)));
+                int budgetHalfTokens = (int)Math.max(1_000L, Math.min(Integer.MAX_VALUE, activeInputBudget() / 2L));
+                int targetTokens = Math.max(1_000, Math.min(budgetHalfTokens, Math.max(1_000, tokensBefore * 2 / 3)));
                 return compactor.compact(working, targetChars, targetTokens, focus);
             }, true);
     }
@@ -334,6 +334,7 @@ final class SessionContextMaintenance {
                 (items, explanation) -> {
                 }, tools -> {
                 }, false);
+        preparation.alignCompactionExecutionTools(prepared, sessionId, modelClient, conversations, modelSettings);
         return new SessionPrefixSnapshot(prepared.workspace(), prepared.systemPrompt(), prepared.promptSources(),
             prepared.tools().definitions(), false);
     }

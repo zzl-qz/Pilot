@@ -12,6 +12,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
@@ -40,6 +41,13 @@ public class MemoryIndexStore {
     private static final int MAX_WORKFLOW_PITFALLS = 10;
     private static final int MAX_CONFLICT_RETRIES = 3;
     private static final long RETRY_BACKOFF_MS = 15L;
+    public static final int MAX_MEMORIES_PER_PROJECT = 200;
+    private static final int MIN_LEXICAL_THRESHOLD = 3;
+    private static final Set<String> STOP_WORDS = Set.of("请帮", "帮我", "一下", "修复", "问题", "修改", "调整", "看看", "检查", "实现",
+        "功能", "代码", "文件", "按钮", "页面", "这个", "那个", "我们", "需要", "可以", "应该", "处理", "一下吧", "怎么", "什么", "为什么", "进行", "一个",
+        "现在", "当前", "已经", "没有", "以及", "相关", "the", "and", "for", "with", "this", "that", "from", "into", "help",
+        "please", "fix", "bug", "issue", "code", "file", "update", "change", "check", "button", "page");
+    private static final String CJK_FILLER_CHARS = "的了着过是在有把被给让帮请这那个一下么吗呢啊吧呀哦就也都还又并和与或而";
 
     public static final String TYPE_FINDING = "finding";
     public static final String TYPE_DECISION = "decision";
@@ -105,6 +113,9 @@ public class MemoryIndexStore {
                 cleanTitle, cleanContent, tags, occurrences, Instant.now());
             if (store.put(MEMORY_KIND, prefixedId, version, mapper.writeValueAsString(next))) {
                 cleanupLegacyMemory(legacyDoc);
+                if (previous == null) {
+                    evictExcessMemories(workspace, prefixedId);
+                }
                 return next;
             }
             backoffOrFail(MEMORY_KIND, prefixedId, attempt);
@@ -213,21 +224,27 @@ public class MemoryIndexStore {
     List<MemoryHit> search(Path workspace, MemoryStore markdownStore, String query, int limit, Instant now) {
         int cap = limit <= 0 ? 5 : Math.min(limit, 20);
         Instant clock = now == null ? Instant.now() : now;
+        boolean hasQuery = query != null && !query.isBlank();
         List<String> terms = tokenizeQuery(query);
+        if (hasQuery && terms.isEmpty()) {
+            // 全停用词/泛化问句直接返回空，避免无差别误召回
+            return List.of();
+        }
+        int minLexical = !hasQuery ? 0 : MIN_LEXICAL_THRESHOLD;
         List<MemoryHit> hits = new ArrayList<>();
 
         for (EpisodicMemory mem : listMemories(workspace)) {
             int lexical = score(mem.title() + "\n" + mem.content() + "\n" + String.join(" ", mem.tags()), terms);
-            if (!terms.isEmpty() && lexical <= 0) {
+            if (hasQuery && lexical < minLexical) {
                 continue;
             }
             int total = lexical + recencyAdjustment(mem.updatedAt(), clock);
             if (TYPE_PITFALL.equals(mem.kind())) {
                 // 踩坑加权受词法相关性封顶，避免弱命中旧踩坑压过高相关的新鲜决策或规则。
-                total += terms.isEmpty() ? 4 : Math.min(4, lexical);
+                total += !hasQuery ? 4 : Math.min(4, lexical);
             }
             total += Math.min(4, Math.max(0, mem.occurrences() - 1));
-            int bounded = !terms.isEmpty() ? Math.max(1, total) : total;
+            int bounded = hasQuery ? Math.max(1, total) : total;
             hits.add(new MemoryHit(mem.id(), "episodic", mem.kind(), mem.title(), mem.content(),
                 mem.updatedAt().toString(), bounded));
         }
@@ -238,11 +255,11 @@ public class MemoryIndexStore {
             entries.addAll(markdownStore.listEntries(workspace, MemoryStore.SCOPE_USER));
             for (MemoryStore.Entry entry : entries) {
                 int lexical = score(entry.title() + "\n" + entry.description() + "\n" + entry.body(), terms);
-                if (!terms.isEmpty() && lexical <= 0) {
+                if (hasQuery && lexical < minLexical) {
                     continue;
                 }
                 int total = lexical + 2 + recencyAdjustment(parseUpdatedTimestamp(entry.updated()), clock);
-                int bounded = !terms.isEmpty() ? Math.max(1, total) : total;
+                int bounded = hasQuery ? Math.max(1, total) : total;
                 hits.add(new MemoryHit(entry.slug(), "markdown:" + entry.scope(), entry.type(), entry.title(),
                     clip(entry.body(), 600), entry.updated(), bounded));
             }
@@ -251,6 +268,39 @@ public class MemoryIndexStore {
         hits.sort(Comparator.comparingInt(MemoryHit::score).reversed().thenComparing(MemoryHit::updatedAt,
             Comparator.reverseOrder()));
         return hits.size() <= cap ? List.copyOf(hits) : List.copyOf(hits.subList(0, cap));
+    }
+
+    private void evictExcessMemories(Path workspace, String keepId) {
+        List<EpisodicMemory> all = listMemories(workspace);
+        if (all.size() <= MAX_MEMORIES_PER_PROJECT) {
+            return;
+        }
+        Instant now = Instant.now();
+        List<EpisodicMemory> evictable = new ArrayList<>();
+        for (EpisodicMemory mem : all) {
+            if (!mem.id().equals(keepId)) {
+                evictable.add(mem);
+            }
+        }
+        evictable.sort(Comparator.comparingInt((EpisodicMemory mem) -> retentionScore(mem, now))
+            .thenComparing(EpisodicMemory::updatedAt));
+        int toRemove = all.size() - MAX_MEMORIES_PER_PROJECT;
+        for (int i = 0; i < toRemove && i < evictable.size(); i++) {
+            try {
+                deleteMemory(workspace, evictable.get(i).id());
+            } catch (RuntimeException e) {
+                log.debug("淘汰超限记忆 {} 跳过：{}", evictable.get(i).id(), e.getMessage());
+            }
+        }
+    }
+
+    private static int retentionScore(EpisodicMemory mem, Instant now) {
+        int score = recencyAdjustment(mem.updatedAt(), now);
+        score += Math.min(4, Math.max(0, mem.occurrences() - 1));
+        if (TYPE_PITFALL.equals(mem.kind()) || TYPE_DECISION.equals(mem.kind())) {
+            score += 2;
+        }
+        return score;
     }
 
     /** 按新近度调整记忆排序分：7 天内加权，30 天以上逐步衰减，防止陈旧经验压过近期事实。 */
@@ -402,24 +452,47 @@ public class MemoryIndexStore {
         }
     }
 
-    private static List<String> tokenizeQuery(String query) {
+    static List<String> tokenizeQuery(String query) {
         if (query == null || query.isBlank()) {
             return List.of();
         }
         String lower = query.strip().toLowerCase(Locale.ROOT);
         LinkedHashSet<String> tokens = new LinkedHashSet<>();
         for (String part : lower.split("[^\\p{IsAlphabetic}\\p{IsDigit}\\p{IsHan}_.-]+")) {
-            if (part.length() >= 2) {
-                tokens.add(part);
+            if (part.length() < 2) {
+                continue;
             }
-            // 对中文短语补切 2-gram，提高中文任务召回率
-            if (containsCjk(part) && part.length() > 2) {
-                for (int i = 0; i + 2 <= part.length() && tokens.size() < 24; i++) {
-                    tokens.add(part.substring(i, i + 2));
+            if (containsCjk(part)) {
+                if (part.length() <= 4 && !isStopTerm(part)) {
+                    tokens.add(part);
                 }
+                if (part.length() >= 3) {
+                    for (int i = 0; i + 2 <= part.length() && tokens.size() < 24; i++) {
+                        String bigram = part.substring(i, i + 2);
+                        if (!isStopTerm(bigram)) {
+                            tokens.add(bigram);
+                        }
+                    }
+                }
+            } else if (!isStopTerm(part)) {
+                tokens.add(part);
             }
         }
         return List.copyOf(tokens);
+    }
+
+    private static boolean isStopTerm(String term) {
+        if (term == null || term.length() < 2 || STOP_WORDS.contains(term)) {
+            return true;
+        }
+        if (containsCjk(term)) {
+            for (int i = 0; i < term.length(); i++) {
+                if (CJK_FILLER_CHARS.indexOf(term.charAt(i)) >= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static int score(String haystack, List<String> terms) {
@@ -430,7 +503,7 @@ public class MemoryIndexStore {
         int total = 0;
         for (String term : terms) {
             if (lower.contains(term)) {
-                total += term.length() >= 4 ? 5 : 2;
+                total += term.length() >= 4 ? 5 : 3;
             }
         }
         return total;

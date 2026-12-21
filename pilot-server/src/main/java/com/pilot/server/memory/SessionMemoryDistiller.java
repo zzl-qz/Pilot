@@ -217,7 +217,7 @@ public class SessionMemoryDistiller {
             boolean followup = hasGoal;
             hasGoal = true;
             if (!followup || text.contains(ContextCompactor.CONTINUATION_NOTICE) || text.startsWith("[上下文交接摘要")
-                || text.contains("<pilot_context_metadata>")) {
+                || text.contains("<pilot_context_metadata>") || text.contains("## 任务前持久记忆召回")) {
                 continue;
             }
             if (EXPLICIT_DECISION.matcher(text).find() && !ONE_OFF.matcher(text).find()
@@ -229,21 +229,18 @@ public class SessionMemoryDistiller {
     }
 
     private static Optional<String> extractFinding(List<String> changedFiles, List<String> checks) {
-        boolean hasChecks = checks != null && !checks.isEmpty();
-        boolean hasFiles = changedFiles != null && !changedFiles.isEmpty();
-        if (!hasChecks && !hasFiles) {
+        // 仅当存在真实通过的构建/测试验证记录时才沉淀仓库发现；过滤纯文件改动流水账，防止记忆库被低价值噪音撑满。
+        boolean hasChecks = checks != null && checks.stream().anyMatch(c -> c != null && !c.isBlank());
+        if (!hasChecks) {
             return Optional.empty();
         }
+        boolean hasFiles = changedFiles != null && !changedFiles.isEmpty();
         StringBuilder sb = new StringBuilder();
         if (hasFiles) {
-            sb.append("涉及文件：").append(String.join(", ", changedFiles.stream().limit(8).toList()));
+            sb.append("涉及文件：").append(String.join(", ", changedFiles.stream().limit(8).toList())).append("；");
         }
-        if (hasChecks) {
-            if (!sb.isEmpty()) {
-                sb.append("；");
-            }
-            sb.append("验证记录：").append(String.join(" | ", checks.stream().limit(4).toList()));
-        }
+        sb.append("验证记录：")
+            .append(String.join(" | ", checks.stream().filter(c -> c != null && !c.isBlank()).limit(4).toList()));
         return Optional.of(sb.toString());
     }
 

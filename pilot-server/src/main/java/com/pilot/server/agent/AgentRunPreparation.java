@@ -81,6 +81,7 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.agent.EnableToolsTool;
+import com.pilot.core.tool.agent.ReadToolOutputTool;
 import com.pilot.core.tool.agent.UseSkillTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.command.CommandInputTool;
@@ -95,6 +96,7 @@ import com.pilot.core.tool.command.StopCommandTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.plugin.ExternalPluginTool;
 import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.verify.E2eSpecRunner;
 import com.pilot.core.verify.RunE2eSpecTool;
 import com.pilot.core.workspace.AgentScope;
@@ -439,8 +441,13 @@ public final class AgentRunPreparation {
 
     /** 主模型路由覆盖参数：全局模型设置、单轮模型预设覆盖与规划/执行阶段切换监听。 */
     public record MainModelRouting(ModelSettings modelSettings, String modelProfileOverride,
-        Consumer<ModelPhaseChanged> phaseListener) {
-        public static final MainModelRouting EMPTY = new MainModelRouting(null, null, null);
+        Consumer<ModelPhaseChanged> phaseListener, Consumer<PhaseRoutingModelClient> routerSink) {
+        public static final MainModelRouting EMPTY = new MainModelRouting(null, null, null, null);
+
+        public MainModelRouting(ModelSettings modelSettings, String modelProfileOverride,
+            Consumer<ModelPhaseChanged> phaseListener) {
+            this(modelSettings, modelProfileOverride, phaseListener, null);
+        }
     }
 
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
@@ -475,12 +482,8 @@ public final class AgentRunPreparation {
                         .withNativeToolPolicy(nativePolicy);
                 }
                 if (!prepared.review().active() && !prepared.planMode() && snap.hasDualModelRouting()) {
-                    ModelClient planner = new MeteredModelClient(provider.forRunModel(snap.effectivePlanningModel()),
-                        sessionId + ":planning", "planning", prepared.promptSources(), reports)
-                        .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
-                    ModelClient executor = new MeteredModelClient(provider.forRunModel(snap.effectiveExecutionModel()),
-                        sessionId + ":execution", "execution", prepared.promptSources(), reports)
-                        .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
+                    ModelClient planner = provider.forRunModel(snap.effectivePlanningModel());
+                    ModelClient executor = provider.forRunModel(snap.effectiveExecutionModel());
                     PhaseRoutingModelClient router = new PhaseRoutingModelClient(planner, executor);
                     if (phaseListener != null) {
                         router.withTransitionListener(transition -> {
@@ -489,7 +492,13 @@ public final class AgentRunPreparation {
                                 activeModel, transition.reason()));
                         });
                     }
-                    return router;
+                    if (effective.routerSink() != null) {
+                        effective.routerSink().accept(router);
+                    }
+                    // 外层统一包一层 MeteredModelClient：保证 target instanceof PhaseRoutingModelClient 生效
+                    // 从而恢复 REPLAN 阶段遥测，且跨阶段切模型时共享同一 previousModel 触发 MODEL_SWITCH_MARKER。
+                    return new MeteredModelClient(router, sessionId, "main", prepared.promptSources(), reports)
+                        .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
                 }
             }
             return new MeteredModelClient(provider.forRun(), sessionId, "main", prepared.promptSources(), reports)
@@ -858,6 +867,40 @@ public final class AgentRunPreparation {
         }
     }
 
+    /**
+     * 为重启后的手动压缩补齐与主运行一致的执行期工具定义（含 Goal 策略工具、子代理/浏览器/协同工具与 {@code read_tool_output}），
+     * 避免压缩请求与主运行 {@code tools} 列表失配导致前缀缓存击穿。
+     */
+    void alignCompactionExecutionTools(PreparedRun prepared, String sessionId, ModelClient modelClient,
+        ConversationRepository conversations, ModelSettings modelSettings) {
+        if (prepared == null) {
+            return;
+        }
+        ToolRegistry tools = prepared.tools();
+        if (tools.find(ToolNames.READ_TOOL_OUTPUT).isEmpty()) {
+            tools.register(new ReadToolOutputTool(ToolCallJournal.none()));
+        }
+        boolean reviewActive = prepared.review().active();
+        if (reviewActive) {
+            return;
+        }
+        String workspace = prepared.workspace();
+        Path goalWorkspace = toolFactory.resolve(workspace);
+        GoalExecutionPolicy goalPolicy = (prepared.goalMode().active() || properties.goalModeEnabledValue())
+            ? new GoalExecutionPolicy(modelClient, objectMapper, taskControls, sessionId, goalWorkspace, () -> false,
+                properties.maxSteps(), properties.directMaxRequests(), properties.directMaxInputTokens(),
+                properties.directMaxOutputTokens(), properties.directMaxActiveMillis(), properties.goalMaxInputTokens(),
+                properties.goalMaxOutputTokens(), properties.goalMaxActiveMillis())
+            : null;
+        PermissionGate gate = sessionPermissionGate(sessionId, prepared.planMode(), false,
+            new PolicyPermissionGate(effectivePermissionMode(sessionId)), goalWorkspace);
+        AgentLoop.Config config = loopConfig(prepared, sessionId);
+        configureExecutionTools(new ExecutionToolsContext(prepared, goalPolicy, sessionId, "compact", workspace, false,
+            taskControls.load(sessionId), modelClient, null, gate, config, () -> false, SpawnAgentTool.UsageSink.none(),
+            profilesFor(workspace), event -> {
+            }, ApprovalBroker.denyAll(), conversations, modelSettings, worktrees, null, () -> true, () -> null));
+    }
+
     private void registerSubagentTools(ExecutionToolsContext ctx, ToolRegistry tools, List<Path> extraRoots) {
         String sessionId = ctx.sessionId();
         String runId = ctx.runId();
@@ -1068,10 +1111,7 @@ public final class AgentRunPreparation {
         if (planSummary != null && !planSummary.isBlank()) {
             out.append("\n\n").append(planSummary);
         }
-        String peerContext = peerCoordinationBrief(sessionId);
-        if (!peerContext.isEmpty()) {
-            out.append("\n\n").append(peerContext);
-        }
+        // 实时并发协同态势改为经 RuntimePromptAssembler 瞬态尾部注入，不再写入持久 taskContext 避免反复污染对话历史与前缀缓存。
         return out.toString();
     }
 
@@ -1345,22 +1385,35 @@ public final class AgentRunPreparation {
 
     public PreFlightLocator.Result configurePreflight(AgentLoop loop, PreparedRun prepared, String input,
         boolean continuation) {
-        if (continuation || !properties.preflightLocalizationEnabledValue()) {
-            return null;
+        return configurePreflight(loop, prepared, input, continuation, "");
+    }
+
+    public PreFlightLocator.Result configurePreflight(AgentLoop loop, PreparedRun prepared, String input,
+        boolean continuation, String recalledMemory) {
+        PreFlightLocator.Result preflight = null;
+        if (!continuation && properties.preflightLocalizationEnabledValue()) {
+            preflight =
+                preFlightLocator.locate(prepared.resolvedWorkspace(), prepared.workspaceValidator(), input, Set.of());
         }
-        PreFlightLocator.Result preflight =
-            preFlightLocator.locate(prepared.resolvedWorkspace(), prepared.workspaceValidator(), input, Set.of());
-        if (preflight.hasCandidates()) {
-            loop.withInitialPhaseHint(preflight.renderBlock(), preflight.candidatePaths());
+        String preflightBlock = preflight != null && preflight.hasCandidates() ? preflight.renderBlock() : "";
+        String memoryBlock = recalledMemory == null ? "" : recalledMemory.strip();
+        String combinedHint = preflightBlock.isEmpty() ? memoryBlock
+            : (memoryBlock.isEmpty() ? preflightBlock : preflightBlock + "\n\n" + memoryBlock);
+        if (!combinedHint.isEmpty()) {
+            Set<String> candidates =
+                preflight != null && preflight.hasCandidates() ? preflight.candidatePaths() : Set.of();
+            loop.withInitialPhaseHint(combinedHint, candidates);
         }
-        loop.withSteeringHintProvider(text -> {
-            if (text == null || text.isBlank()) {
-                return "";
-            }
-            PreFlightLocator.Result steering = preFlightLocator.locate(prepared.resolvedWorkspace(),
-                prepared.workspaceValidator(), text, loop.observedPathsSnapshot());
-            return steering.hasCandidates() ? steering.renderBlock() : "";
-        });
+        if (!continuation && properties.preflightLocalizationEnabledValue()) {
+            loop.withSteeringHintProvider(text -> {
+                if (text == null || text.isBlank()) {
+                    return "";
+                }
+                PreFlightLocator.Result steering = preFlightLocator.locate(prepared.resolvedWorkspace(),
+                    prepared.workspaceValidator(), text, loop.observedPathsSnapshot());
+                return steering.hasCandidates() ? steering.renderBlock() : "";
+            });
+        }
         return preflight;
     }
 

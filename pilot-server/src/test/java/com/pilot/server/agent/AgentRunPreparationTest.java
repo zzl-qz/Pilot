@@ -14,6 +14,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -47,10 +49,14 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.PhaseRoutingModelClient;
+import com.pilot.core.model.RequestReport;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
@@ -85,6 +91,7 @@ import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.model.ModelClientProvider;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
@@ -1363,6 +1370,107 @@ class AgentRunPreparationTest {
 
             when(loop.observedPathsSnapshot()).thenReturn(Set.of("src/main/java/com/fin/InvoiceRedFlushService.java"));
             assertEquals("", provider.apply("顺便排查红字发票冲红税额核销问题"), "已读取文件在 steering 重定位时应被排除");
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void dualModelMeteredClientWrapsPhaseRouterOutsideToRestoreReplanTelemetryAndModelSwitchMarker() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("dual-model", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class)))
+            .thenAnswer(inv -> new ToolRegistry());
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        var commandTasks = new CommandTaskManager(workspace.resolve("cmd-dual"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+
+        try {
+            var prepared = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_dual", "重构并验证",
+                null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                }, false);
+
+            List<List<Message>> seenByExecutor = new ArrayList<>();
+            List<List<Message>> seenByPlanner = new ArrayList<>();
+            ModelClient plannerClient = new ModelClient() {
+                @Override
+                public ModelProfile profile() {
+                    return ModelProfile.resolve(URI.create("https://api.example.com/v1"), "gpt-5-planner", "openai",
+                        "auto", "", null, null, "short", null);
+                }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                    seenByPlanner.add(messages);
+                    // REPLAN 诊断轮返回只读工具调用（read_file），验证 MeteredModelClient 在外层能真实观测到 REPLAN 阶段
+                    if (seenByPlanner.size() == 2) {
+                        return new ModelResponse("",
+                            List.of(new ToolCall("diag-1", ToolNames.READ_FILE, Map.of("path", "pom.xml"))));
+                    }
+                    return new ModelResponse("plan-ok", List.of());
+                }
+            };
+            ModelClient executorClient = new ModelClient() {
+                @Override
+                public ModelProfile profile() {
+                    return ModelProfile.resolve(URI.create("https://api.example.com/v1"), "claude-sonnet-exec",
+                        "anthropic", "auto", "", null, null, "short", null);
+                }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                    seenByExecutor.add(messages);
+                    return new ModelResponse("exec-ok", List.of());
+                }
+            };
+            ModelClientProvider provider = mock(ModelClientProvider.class);
+            when(provider.forRunModel("gpt-5-planner")).thenReturn(plannerClient);
+            when(provider.forRunModel("claude-sonnet-exec")).thenReturn(executorClient);
+
+            ModelSettings modelSettings = mock(ModelSettings.class);
+            ModelSettings.Snapshot dualSnap = mock(ModelSettings.Snapshot.class);
+            when(dualSnap.planningModel()).thenReturn("gpt-5-planner");
+            when(dualSnap.hasDualModelRouting()).thenReturn(true);
+            when(dualSnap.effectivePlanningModel()).thenReturn("gpt-5-planner");
+            when(dualSnap.effectiveExecutionModel()).thenReturn("claude-sonnet-exec");
+            when(modelSettings.snapshot()).thenReturn(dualSnap);
+
+            List<RequestReport> reports = new ArrayList<>();
+            AtomicReference<PhaseRoutingModelClient> routerRef = new AtomicReference<>();
+            ModelClient metered = preparation.meteredMainClient(prepared, provider, sessionId, "r_dual", reports::add,
+                new AgentRunPreparation.MainModelRouting(modelSettings, null, null, routerRef::set));
+
+            assertTrue(metered instanceof MeteredModelClient, "外层应为统一 MeteredModelClient");
+            Assertions.assertNotNull(routerRef.get(), "必须回调暴露内部 PhaseRoutingModelClient");
+
+            // 1. PLANNING
+            metered.chat(List.of(Message.user("step1")), List.of());
+            // 2. EXECUTION：切换模型应触发 MODEL_SWITCH_MARKER
+            routerRef.get().switchToExecution("进入实施");
+            metered.chat(List.of(Message.user("step2")), List.of());
+            // 3. REPLAN：切回规划模型应记录 REPLAN 遥测且再次触发 MODEL_SWITCH_MARKER
+            routerRef.get().escalateToPlanner("验证失败重规划");
+            metered.chat(List.of(Message.user("step3")), List.of());
+
+            assertEquals(3, reports.size());
+            assertEquals("PLANNING", reports.get(0).modelPhase());
+            assertEquals("EXECUTION", reports.get(1).modelPhase());
+            assertEquals("REPLAN", reports.get(2).modelPhase(), "反转包装顺序后必须恢复 REPLAN 阶段遥测");
+            assertTrue(
+                seenByExecutor.getFirst().stream().anyMatch(m -> m.content().contains(Message.MODEL_SWITCH_MARKER)),
+                "Planner -> Executor 切模型必须触发 MODEL_SWITCH_MARKER");
+            assertTrue(seenByPlanner.get(1).stream().anyMatch(m -> m.content().contains(Message.MODEL_SWITCH_MARKER)),
+                "Executor -> Replan 切模型必须触发 MODEL_SWITCH_MARKER");
         } finally {
             commandTasks.close();
         }
