@@ -2832,6 +2832,7 @@ class GoalExecutionPolicyTest {
         assertEquals(0, reviewerCalls.get(), "尚未执行独立 verifier 前不应浪费 reviewer 调用");
         assertTrue(verifierPrompt.contains("agent=\\\"verifier\\\""), verifierPrompt);
         assertTrue(verifierPrompt.contains("同级兄弟入口"), verifierPrompt);
+        assertTrue(verifierPrompt.contains("props/key") && verifierPrompt.contains("慢测试脚本"), verifierPrompt);
 
         ToolCall verifierCall = new ToolCall("v-1", ToolNames.SPAWN_AGENT,
             Map.of("agent", "verifier", "mode", "read", "task", "核验订单模块 1-to-1 覆盖与同级兄弟文件"));

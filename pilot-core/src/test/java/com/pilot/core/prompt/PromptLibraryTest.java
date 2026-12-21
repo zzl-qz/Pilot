@@ -237,6 +237,7 @@ class PromptLibraryTest {
         assertTrue(review.contains("1-to-1"));
         assertTrue(review.contains("同级兄弟入口"));
         assertTrue(review.contains("verifier"));
+        assertTrue(review.contains("props/key") && review.contains("慢测试脚本"), review);
 
         String cont = prompts.render("goal/continue", Map.of("contractJson", "{}"));
         assertTrue(cont.contains("1-to-1"));

@@ -1575,7 +1575,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         verifierRequested = true;
         String gap = VERIFIER_GAP_PREFIX + "：当前复杂代码改动尚未在最新源码版本执行独立新鲜上下文 verifier 审计";
         String nextAction = buildVerifierNextAction(state);
-        String expected = "独立只读 verifier 子代理完成对当前版本的逐条需求核对、同级兄弟入口排查与定向验证复核，并返回审计结论";
+        String expected = "独立只读 verifier 子代理先完成当前版本的逐条需求核对、同级兄弟入口排查与逻辑边界/props/key 审查，再按需补跑缺口定向测试并返回审计结论";
         String progress = meaningfulProgress(state.evidence(), currentVersion);
         TaskControlService.Usage usage = state.usage();
         TaskControlService.Usage nextUsage =
@@ -1596,9 +1596,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private String buildVerifierNextAction(TaskControlService.Execution state) {
         String files =
             effectiveSubstantiveCodePaths(state).stream().sorted().limit(12).collect(Collectors.joining(", "));
-        return "调用 spawn_agent(agent=\"verifier\", mode=\"read\", fork_turns=\"none\", task=\"独立核验当前改动[" + files
-            + "]：1) 逐条 1-to-1 对照用户原始需求核查已改文件与 diff 证据；2) 排查仓库中是否存在未触碰的同级兄弟入口文件（同类表单/抽屉/页面/控制器/路由/脚本）；"
-            + "3) 复核当前版本定向测试与构建结果，汇报通过项与任何遗漏缺口\")";
+        return "调用 spawn_agent(agent=\"verifier\", mode=\"read\", fork_turns=\"none\", task=\"独立只读审计当前改动[" + files
+            + "]（先做只读代码与覆盖度审计，再按需补测，不要一上来重复重跑当前版本刚通过的慢测试脚本）：" + "1) 逐条 1-to-1 对照用户原始需求核查已改文件与 diff 证据；"
+            + "2) 全仓搜索排查是否存在未触碰的同级兄弟入口文件（同类表单/抽屉/弹窗/页面/控制器/路由/脚本）；" + "3) 逐行审查新增与改动逻辑的边界条件、状态回滚与 props/key 匹配；"
+            + "4) 仅当当前版本尚缺对应验证或需复现可疑 Bug 时再跑定向测试，汇报通过项与任何遗漏缺口\")";
     }
 
     private VerifierObservation observeVerifier(ToolCall call, ToolExecutor.Outcome outcome, String startVersion,

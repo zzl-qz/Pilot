@@ -179,7 +179,7 @@ public final class AgentRunPreparation {
         "[/goal 大模块编排] 首轮已直接开启 `spawn_agent`、`wait_agents` 与 `merge_agent_worktree`（无需先调 `enable_tools`）。"
             + "跨 ≥4 文件或含多处兄弟入口时，先并行派只读 `explorer`（`background=true`）盘清全量入口、公共 helper 与测试脚本再建清单；"
             + "3 处以上共享逻辑先抽公共 helper，再按互不重叠 `owned_paths` + `isolation=\"worktree\"` 并行分片实施并逐个合入；"
-            + "交卷前派独立 `verifier`（`mode=\"read\"`）黑盒核验 diff、兄弟入口遗漏与实跑测试。";
+            + "交卷前派独立 `verifier`（`mode=\"read\"`）先做只读代码审计（逐条需求覆盖、同级兄弟入口遗漏与边界/props/key 匹配），再仅针对缺口或疑点按需补跑定向测试。";
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具（保留 publish_artifact 以便发布内联实施计划）。 */
     private static final Set<String> PLAN_EXCLUDED_TOOLS =
         Set.of("propose_skill", "install_skill", ToolNames.PREPARE_RUNTIME, "stop_command", "command_input",
