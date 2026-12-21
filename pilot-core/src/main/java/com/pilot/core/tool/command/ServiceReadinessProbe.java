@@ -1,6 +1,7 @@
 package com.pilot.core.tool.command;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -13,19 +14,25 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntPredicate;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.util.HostOs;
+import com.pilot.core.util.Texts;
 
 /**
  * 受管本地服务的端口防冲突分配、严格回环 SSRF 校验与有界 HTTP/TCP/日志就绪探活协作器。
@@ -37,6 +44,11 @@ final class ServiceReadinessProbe implements AutoCloseable {
     private static final int HTTP_PROBE_TIMEOUT_MS = 2_000;
     private static final int TCP_PROBE_TIMEOUT_MS = 500;
     private static final int PORT_CHECK_TIMEOUT_MS = 100;
+    private static final long PORT_OWNER_DIAG_TIMEOUT_MS = 1_200L;
+    private static final int PORT_OWNER_MAX_OUTPUT_BYTES = 64 * 1024;
+    private static final Pattern SS_USER_PATTERN = Pattern.compile("\"([^\"]+)\",pid=(\\d+)");
+    private static final Pattern NETSTAT_LINE_PATTERN =
+        Pattern.compile("(?i)^\\s*TCP\\s+\\S+:(\\d{1,5})\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$");
     private static final int MAX_PORT_ALLOC_ATTEMPTS = 16;
     private static final int PATTERN_OVERLAP_CHARS = 512;
     private static final int PATTERN_BUFFER_MAX_CHARS = 32_768;
@@ -264,7 +276,162 @@ final class ServiceReadinessProbe implements AutoCloseable {
         if (autoPort) {
             return allocateLoopbackPort();
         }
-        throw new IllegalStateException("端口 " + requestedPort + " 已被占用；可改传 autoPort=true 自动分配空闲回环端口");
+        String owner = diagnosePortOwner(requestedPort);
+        String ownerNote = owner.isEmpty() ? "" : "（占用进程：" + owner + "）";
+        throw new IllegalStateException("端口 " + requestedPort + " 已被占用" + ownerNote + "；可改传 autoPort=true 自动分配空闲回环端口");
+    }
+
+    /** 跨平台诊断占用指定本机 TCP 监听端口的进程 PID 与命令（POSIX lsof/ss，Windows netstat -ano）。 */
+    static String diagnosePortOwner(int port) {
+        if (port < 1 || port > 65535) {
+            return "";
+        }
+        try {
+            Map<Long, String> owners;
+            if (HostOs.isWindows()) {
+                String out = runDiagnosticCommand(List.of("netstat", "-ano", "-p", "TCP"));
+                owners = parseNetstatOutput(out, port);
+            } else {
+                String lsof =
+                    runDiagnosticCommand(List.of("lsof", "-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-F", "pcn"));
+                owners = parseLsofOutput(lsof);
+                if (owners.isEmpty()) {
+                    String ss = runDiagnosticCommand(List.of("ss", "-ltnp", "sport", "=", ":" + port));
+                    owners = parseSsOutput(ss);
+                }
+            }
+            return formatPortOwners(owners);
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    static Map<Long, String> parseLsofOutput(String output) {
+        Map<Long, String> owners = new LinkedHashMap<>();
+        if (output == null || output.isBlank()) {
+            return owners;
+        }
+        Long currentPid = null;
+        for (String line : output.split("\\R")) {
+            if (line.length() < 2) {
+                continue;
+            }
+            char tag = line.charAt(0);
+            String value = line.substring(1).strip();
+            if (tag == 'p') {
+                try {
+                    currentPid = Long.parseLong(value);
+                    owners.putIfAbsent(currentPid, "");
+                } catch (NumberFormatException ignored) {
+                    currentPid = null;
+                }
+            } else if (tag == 'c' && currentPid != null && !value.isEmpty()) {
+                owners.put(currentPid, value);
+            }
+        }
+        return owners;
+    }
+
+    static Map<Long, String> parseSsOutput(String output) {
+        Map<Long, String> owners = new LinkedHashMap<>();
+        if (output == null || output.isBlank()) {
+            return owners;
+        }
+        Matcher matcher = SS_USER_PATTERN.matcher(output);
+        while (matcher.find()) {
+            try {
+                long pid = Long.parseLong(matcher.group(2));
+                owners.putIfAbsent(pid, matcher.group(1));
+            } catch (NumberFormatException ignored) {
+                // 忽略异常行
+            }
+        }
+        return owners;
+    }
+
+    static Map<Long, String> parseNetstatOutput(String output, int port) {
+        Map<Long, String> owners = new LinkedHashMap<>();
+        if (output == null || output.isBlank()) {
+            return owners;
+        }
+        for (String line : output.split("\\R")) {
+            Matcher matcher = NETSTAT_LINE_PATTERN.matcher(line);
+            if (!matcher.matches()) {
+                continue;
+            }
+            try {
+                int foundPort = Integer.parseInt(matcher.group(1));
+                if (foundPort == port) {
+                    long pid = Long.parseLong(matcher.group(2));
+                    owners.putIfAbsent(pid, "");
+                }
+            } catch (NumberFormatException ignored) {
+                // 忽略异常行
+            }
+        }
+        return owners;
+    }
+
+    static String formatPortOwners(Map<Long, String> owners) {
+        if (owners == null || owners.isEmpty()) {
+            return "";
+        }
+        List<String> parts = new ArrayList<>();
+        for (Map.Entry<Long, String> entry : owners.entrySet()) {
+            long pid = entry.getKey();
+            String cmd = entry.getValue() == null ? "" : entry.getValue().strip();
+            String resolvedCmd = ProcessHandle.of(pid).map(handle -> {
+                var info = handle.info();
+                return info.commandLine().orElse(info.command().orElse(""));
+            }).orElse("");
+            String display = !resolvedCmd.isBlank() ? Texts.oneLine(resolvedCmd, 96) : cmd;
+            parts.add(display.isEmpty() ? "PID " + pid : "PID " + pid + " (" + display + ")");
+            if (parts.size() >= 3) {
+                break;
+            }
+        }
+        return String.join(", ", parts);
+    }
+
+    private static String runDiagnosticCommand(List<String> command) {
+        Process proc = null;
+        try {
+            ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectErrorStream(true);
+            proc = pb.start();
+            byte[] buf = readBounded(proc.getInputStream(), PORT_OWNER_MAX_OUTPUT_BYTES);
+            if (!proc.waitFor(PORT_OWNER_DIAG_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                proc.destroyForcibly();
+                return "";
+            }
+            return new String(buf, StandardCharsets.UTF_8);
+        } catch (IOException | InterruptedException e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            if (proc != null) {
+                proc.destroyForcibly();
+            }
+            return "";
+        }
+    }
+
+    private static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
+        byte[] chunk = new byte[4096];
+        byte[] out = new byte[0];
+        int read;
+        while ((read = in.read(chunk)) >= 0) {
+            int remaining = maxBytes - out.length;
+            if (remaining <= 0) {
+                break;
+            }
+            int take = Math.min(read, remaining);
+            byte[] next = new byte[out.length + take];
+            System.arraycopy(out, 0, next, 0, out.length);
+            System.arraycopy(chunk, 0, next, out.length, take);
+            out = next;
+        }
+        return out;
     }
 
     static boolean isLoopbackPortFree(int port) {

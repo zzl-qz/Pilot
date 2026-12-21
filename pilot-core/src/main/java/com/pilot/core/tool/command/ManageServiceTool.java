@@ -2,11 +2,14 @@ package com.pilot.core.tool.command;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
@@ -22,21 +25,33 @@ import com.pilot.kit.tool.ToolMeta;
 /**
  * 受管本地服务生命周期工具（{@code manage_service}）。
  *
- * <p>用于在工作区内安全探测、启动、就绪探活、查看状态/日志并回收本地开发或测试服务：
- * 支持 {@code detect} / {@code start} / {@code status} / {@code logs} / {@code stop} / {@code stop_all} / {@code list}；
- * 自动处理端口防冲突（{@code autoPort=true}）、有界就绪探活（仅限本机回环防 SSRF）、早退快返与整棵进程树清理。
+ * <p>用于在工作区内安全探测、启动、重启、就绪探活、查看状态/日志并回收本地开发或测试服务：
+ * 支持 {@code detect} / {@code start} / {@code restart} / {@code status} / {@code logs} / {@code stop} /
+ * {@code stop_all} / {@code list}；自动处理端口防冲突（{@code autoPort=true}）、有界就绪探活（仅限本机回环防 SSRF）、
+ * 早退快返与整棵进程树清理。
  */
 @ToolMeta(name = ToolNames.MANAGE_SERVICE)
 public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
     private static final Set<String> READ_ONLY_ACTIONS = Set.of("status", "logs", "list", "detect");
     private static final Set<String> ALL_ACTIONS =
-        Set.of("start", "status", "logs", "stop", "stop_all", "list", "detect");
+        Set.of("start", "restart", "status", "logs", "stop", "stop_all", "list", "detect");
+    private static final int MAX_LOG_SCAN_CHUNKS = 32;
+    private static final int MAX_CACHED_SESSIONS = 128;
+
+    private record SavedStartConfig(String command, String workdir, Integer port, boolean autoPort, String portEnv,
+        Map<String, String> env, String readyUrl, Integer readyPort, String readyPattern, Integer readyTimeoutSeconds) {
+        SavedStartConfig {
+            env = env == null ? Map.of() : Map.copyOf(env);
+        }
+    }
+
+    private static final Map<String, Map<String, SavedStartConfig>> SESSION_CONFIGS = new ConcurrentHashMap<>();
 
     public record Args(@Param(required = true, enumValues = {
-        "start", "status", "logs", "stop", "stop_all", "list", "detect"},
-        desc = "动作：detect 探测、start 启动并探活、status 查状态、logs 读日志、stop/stop_all 停止、list 列表") String action,
-        @Param(required = false, desc = "服务名（start/status/logs/stop 必填）") String name,
-        @Param(required = false, desc = "start 必填：启动命令") String command,
+        "start", "restart", "status", "logs", "stop", "stop_all", "list", "detect"},
+        desc = "动作：detect 探测、start 启动并探活、restart 复用上次配置原地重启、status 查状态、logs 读日志、stop/stop_all 停止、list 列表") String action,
+        @Param(required = false, desc = "服务名（start/restart/status/logs/stop 必填）") String name,
+        @Param(required = false, desc = "start 必填：启动命令（restart 可省略以复用上次配置）") String command,
         @Param(required = false, desc = "工作区内相对目录，默认根目录") String workdir,
         @Param(required = false, min = 1, max = 65535, desc = "首选端口（配 autoPort=true 时空闲优先绑定，冲突才避让）") Integer port,
         @Param(required = false, desc = "true 时自动避让端口冲突并注入 portEnv（默认 PORT）") Boolean autoPort,
@@ -47,8 +62,17 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         @Param(required = false, desc = "日志正则就绪模式") String readyPattern,
         @Param(required = false, min = 1, max = ServiceHarness.MAX_READY_TIMEOUT_SECONDS, clamp = true,
             desc = "探活超时秒数（默认 30，上限 120）") Integer readyTimeoutSeconds,
-        @Param(required = false, min = 0, desc = "logs 起始 offset，默认 0") Long offset, @Param(required = false, min = 1,
-            max = ServiceHarness.MAX_LOG_LIMIT, clamp = true, desc = "logs 读取字符上限，默认 8000") Integer limit){
+        @Param(required = false, min = 0, desc = "logs 起始 offset；不传时默认启用 tail=true 读取最新日志") Long offset,
+        @Param(required = false, min = 1, max = ServiceHarness.MAX_LOG_LIMIT, clamp = true,
+            desc = "logs 读取字符上限，默认 8000") Integer limit,
+        @Param(required = false, desc = "logs 是否读取尾部最新日志（未传 offset 时默认 true；显式传 offset 时默认 false）") Boolean tail,
+        @Param(required = false, desc = "logs 可选关键词过滤（不区分大小写，仅保留匹配行）") String grep){
+        public Args(String action, String name, String command, String workdir, Integer port, Boolean autoPort,
+            String portEnv, Map<String, String> env, String readyUrl, Integer readyPort, String readyPattern,
+            Integer readyTimeoutSeconds, Long offset, Integer limit) {
+            this(action, name, command, workdir, port, autoPort, portEnv, env, readyUrl, readyPort, readyPattern,
+                readyTimeoutSeconds, offset, limit, null, null);
+        }
     }
 
     private final ServiceHarness harness;
@@ -88,8 +112,9 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
 
     @Override
     public String description() {
-        return "管理本地开发/测试服务（detect / start / status / logs / stop / stop_all / list）。"
+        return "管理本地开发/测试服务（detect / start / restart / status / logs / stop / stop_all / list）。"
             + "陌生项目先调 action=\"detect\" 探测服务与参数；start 建议传 autoPort=true 与回环 readyUrl/readyPort/readyPattern 探活（支持 ${PORT}），"
+            + "改代码后可用 action=\"restart\" 复用上次配置原地重启；logs 默认 tail=true 返回最新 8KB 并支持 grep 过滤；"
             + "早退崩溃即返退出码与日志尾，同名重起自动替换；会话最多 6 个活跃服务，结束时自动回收进程树。";
     }
 
@@ -99,31 +124,36 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         if (action == null || !ALL_ACTIONS.contains(action) || READ_ONLY_ACTIONS.contains(action)) {
             return true;
         }
-        return "start".equals(action) && hardBlocked(args);
+        return isStartLike(action) && hardBlocked(args);
     }
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        if (!"start".equals(rawAction(args))) {
+        String action = rawAction(args);
+        if (!isStartLike(action)) {
             return false;
         }
-        RunCommandTool.Preparation prep = prepareStart(args);
+        Map<String, Object> effective = resolveEffectiveStartMap(args, action);
+        RunCommandTool.Preparation prep = prepareStart(effective);
         return prep != null && prep.error() == null && prep.prepared().confirmReason() != null;
     }
 
     @Override
     public boolean hardBlocked(Map<String, Object> args) {
-        if (!"start".equals(rawAction(args))) {
+        String action = rawAction(args);
+        if (!isStartLike(action)) {
             return false;
         }
-        RunCommandTool.Preparation prep = prepareStart(args);
+        Map<String, Object> effective = resolveEffectiveStartMap(args, action);
+        RunCommandTool.Preparation prep = prepareStart(effective);
         if (prep != null && prep.error() != null && !prep.error().contains("Windows 上执行命令需要 PowerShell")) {
             return true;
         }
-        String readyUrl = ToolSupport.stringArg(args, "readyUrl");
+        String readyUrl = ToolSupport.stringArg(effective, "readyUrl");
         if (readyUrl != null) {
-            String portEnv = ToolSupport.stringArg(args, "portEnv");
-            boolean hasPort = args != null && (args.get("port") != null || Boolean.TRUE.equals(args.get("autoPort")));
+            String portEnv = ToolSupport.stringArg(effective, "portEnv");
+            boolean hasPort =
+                effective != null && (effective.get("port") != null || Boolean.TRUE.equals(effective.get("autoPort")));
             if (ServiceReadinessProbe.validateStaticReadyUrl(readyUrl, portEnv, hasPort) != null) {
                 return true;
             }
@@ -133,14 +163,16 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
 
     @Override
     public String approvalDescription(Map<String, Object> args) {
-        if (!"start".equals(rawAction(args))) {
+        String action = rawAction(args);
+        if (!isStartLike(action)) {
             return null;
         }
-        RunCommandTool.Preparation prep = prepareStart(args);
+        Map<String, Object> effective = resolveEffectiveStartMap(args, action);
+        RunCommandTool.Preparation prep = prepareStart(effective);
         if (prep == null || prep.error() != null || prep.prepared().confirmReason() == null) {
             return null;
         }
-        String raw = ToolSupport.stringArg(args, "command");
+        String raw = ToolSupport.stringArg(effective, "command");
         String redacted = raw == null || raw.isBlank() ? "" : RunCommandTool.redact(raw.strip());
         String reason = prep.prepared().confirmReason();
         return redacted.isEmpty() ? reason : reason + "（命令：" + redacted + "）";
@@ -152,6 +184,7 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         return switch (action) {
             case "detect" -> handleDetect(args);
             case "start" -> handleStart(args);
+            case "restart" -> handleRestart(args);
             case "status" -> handleStatus(args);
             case "logs" -> handleLogs(args);
             case "stop" -> handleStop(args);
@@ -255,13 +288,90 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         if (args.command() == null || args.command().isBlank()) {
             return "ERROR: start 缺少参数 command";
         }
+        SavedStartConfig config = new SavedStartConfig(args.command(), args.workdir(), args.port(),
+            Boolean.TRUE.equals(args.autoPort()), args.portEnv(), args.env(), args.readyUrl(), args.readyPort(),
+            args.readyPattern(), args.readyTimeoutSeconds());
+        return startWithConfig(args.name().strip(), config);
+    }
+
+    private String handleRestart(Args args) {
+        if (args.name() == null || args.name().isBlank()) {
+            return "ERROR: restart 缺少参数 name";
+        }
+        String name = args.name().strip();
+        SavedStartConfig previous = lookupSavedConfig(name);
+        if (previous == null) {
+            return "ERROR: 当前会话没有服务 \"" + name + "\" 的历史启动配置，无法 restart；请先用 action=\"start\" 启动";
+        }
+        SavedStartConfig merged = mergeRestartConfig(previous, args);
+        return startWithConfig(name, merged);
+    }
+
+    private String startWithConfig(String name, SavedStartConfig config) {
         String currentRunId = runIdSupplier == null ? "" : runIdSupplier.get();
-        var request =
-            new ServiceHarness.StartRequest(sessionId, currentRunId, args.name(), args.command(), paths, args.workdir(),
-                args.port(), Boolean.TRUE.equals(args.autoPort()), args.portEnv(), args.env(), args.readyUrl(),
-                args.readyPort(), args.readyPattern(), args.readyTimeoutSeconds(), sandboxEnabled, sandboxMode);
+        var request = new ServiceHarness.StartRequest(sessionId, currentRunId, name, config.command(), paths,
+            config.workdir(), config.port(), config.autoPort(), config.portEnv(), config.env(), config.readyUrl(),
+            config.readyPort(), config.readyPattern(), config.readyTimeoutSeconds(), sandboxEnabled, sandboxMode);
         ServiceHarness.ServiceOutcome outcome = harness.start(request);
+        if (outcome.ok() || outcome.service() != null) {
+            rememberConfig(name, config);
+        }
         return renderOutcome(outcome);
+    }
+
+    private SavedStartConfig mergeRestartConfig(SavedStartConfig previous, Args overrides) {
+        String command =
+            overrides.command() != null && !overrides.command().isBlank() ? overrides.command() : previous.command();
+        String workdir =
+            overrides.workdir() != null && !overrides.workdir().isBlank() ? overrides.workdir() : previous.workdir();
+        Integer port = overrides.port() != null ? overrides.port() : previous.port();
+        boolean autoPort = overrides.autoPort() != null ? overrides.autoPort() : previous.autoPort();
+        String portEnv =
+            overrides.portEnv() != null && !overrides.portEnv().isBlank() ? overrides.portEnv() : previous.portEnv();
+        Map<String, String> env = overrides.env() != null ? overrides.env() : previous.env();
+        String readyUrl = overrides.readyUrl() != null && !overrides.readyUrl().isBlank() ? overrides.readyUrl()
+            : previous.readyUrl();
+        Integer readyPort = overrides.readyPort() != null ? overrides.readyPort() : previous.readyPort();
+        String readyPattern = overrides.readyPattern() != null && !overrides.readyPattern().isBlank()
+            ? overrides.readyPattern() : previous.readyPattern();
+        Integer readyTimeout =
+            overrides.readyTimeoutSeconds() != null ? overrides.readyTimeoutSeconds() : previous.readyTimeoutSeconds();
+        return new SavedStartConfig(command, workdir, port, autoPort, portEnv, env, readyUrl, readyPort, readyPattern,
+            readyTimeout);
+    }
+
+    private void rememberConfig(String name, SavedStartConfig config) {
+        if (SESSION_CONFIGS.size() >= MAX_CACHED_SESSIONS && !SESSION_CONFIGS.containsKey(sessionId)) {
+            SESSION_CONFIGS.clear();
+        }
+        SESSION_CONFIGS.computeIfAbsent(sessionId, ignored -> new ConcurrentHashMap<>()).put(name, config);
+    }
+
+    private SavedStartConfig lookupSavedConfig(String name) {
+        Map<String, SavedStartConfig> map = SESSION_CONFIGS.get(sessionId);
+        if (map != null && map.containsKey(name)) {
+            return map.get(name);
+        }
+        // 回退：若服务是经由 ServiceHarness 直接启动，尝试从运行信息重建基本重启配置
+        ServiceHarness.ServiceOutcome status = harness.status(sessionId, name);
+        if (status.ok() && status.service() != null && status.service().command() != null
+            && !status.service().command().isBlank()) {
+            ServiceHarness.ServiceInfo info = status.service();
+            String relWorkdir = null;
+            if (info.workdir() != null && !info.workdir().isBlank()) {
+                try {
+                    Path resolved = Path.of(info.workdir()).toAbsolutePath().normalize();
+                    if (resolved.startsWith(paths.root()) && !resolved.equals(paths.root())) {
+                        relWorkdir = paths.root().relativize(resolved).toString().replace('\\', '/');
+                    }
+                } catch (RuntimeException ignored) {
+                    relWorkdir = null;
+                }
+            }
+            return new SavedStartConfig(info.command(), relWorkdir, info.port(), info.port() != null, info.portEnv(),
+                Map.of(), info.url() != null && !info.url().isBlank() ? info.url() : null, null, null, null);
+        }
+        return null;
     }
 
     private String handleStatus(Args args) {
@@ -275,17 +385,132 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         if (args.name() == null || args.name().isBlank()) {
             return "ERROR: logs 缺少参数 name";
         }
-        long offset = args.offset() == null ? 0L : args.offset();
+        boolean tailMode = args.tail() != null ? args.tail() : args.offset() == null;
         int limit = args.limit() == null ? ServiceHarness.DEFAULT_LOG_LIMIT : args.limit();
-        ServiceHarness.ServiceLogs logs = harness.logs(sessionId, args.name(), offset, limit);
-        if (!logs.ok()) {
-            return "ERROR: " + logs.error();
+        String grep = args.grep() == null || args.grep().isBlank() ? null : args.grep().strip();
+        if (!tailMode && grep == null) {
+            long offset = args.offset() == null ? 0L : args.offset();
+            ServiceHarness.ServiceLogs logs = harness.logs(sessionId, args.name(), offset, limit);
+            if (!logs.ok()) {
+                return "ERROR: " + logs.error();
+            }
+            return formatLogsOutput(logs, "offset", null);
         }
+        return readTailOrFilteredLogs(args.name(), tailMode, args.offset() == null ? 0L : args.offset(), limit, grep);
+    }
+
+    private String readTailOrFilteredLogs(String name, boolean tailMode, long startOffset, int limit, String grep) {
+        int boundedLimit = Math.max(1, Math.min(limit, ServiceHarness.MAX_LOG_LIMIT));
+        int windowCap = grep != null ? Math.max(boundedLimit * 8, 65_536) : boundedLimit;
+        long cursor = tailMode ? 0L : Math.max(0L, startOffset);
+        String taskId = "";
+        boolean eof = true;
+        long bufferStartOffset = cursor;
+        long endOffset = cursor;
+        StringBuilder buffer = new StringBuilder();
+        boolean sawAny = false;
+
+        for (int chunkIdx = 0; chunkIdx < MAX_LOG_SCAN_CHUNKS; chunkIdx++) {
+            ServiceHarness.ServiceLogs chunk = harness.logs(sessionId, name, cursor, ServiceHarness.MAX_LOG_LIMIT);
+            if (!chunk.ok()) {
+                return "ERROR: " + chunk.error();
+            }
+            if (!sawAny) {
+                taskId = chunk.taskId();
+                bufferStartOffset = chunk.offset();
+                sawAny = true;
+            }
+            if (!chunk.text().isEmpty()) {
+                buffer.append(chunk.text());
+                if (tailMode && buffer.length() > windowCap) {
+                    int drop = buffer.length() - windowCap;
+                    buffer.delete(0, drop);
+                    bufferStartOffset += drop;
+                }
+            }
+            endOffset = chunk.nextOffset();
+            eof = chunk.eof();
+            if (chunk.eof() || chunk.nextOffset() <= cursor) {
+                break;
+            }
+            cursor = chunk.nextOffset();
+            if (!tailMode && grep == null && buffer.length() >= boundedLimit) {
+                eof = false;
+                break;
+            }
+        }
+
+        String raw = buffer.toString();
+        boolean truncated = bufferStartOffset > (tailMode ? 0L : Math.max(0L, startOffset));
+        long reportedOffset = bufferStartOffset;
+        String finalText;
+
+        if (grep != null) {
+            String lowerNeedle = grep.toLowerCase(Locale.ROOT);
+            String[] lines = raw.split("\n", -1);
+            List<String> matched = new ArrayList<>();
+            for (String line : lines) {
+                if (line.toLowerCase(Locale.ROOT).contains(lowerNeedle)) {
+                    matched.add(line);
+                }
+            }
+            if (matched.isEmpty()) {
+                finalText = "（在最近 " + raw.length() + " 字符日志中未匹配到 \"" + grep + "\"）";
+            } else {
+                String joined = String.join("\n", matched);
+                if (joined.length() > boundedLimit) {
+                    truncated = true;
+                    finalText = tailMode ? sliceTail(joined, boundedLimit) : joined.substring(0, boundedLimit);
+                } else {
+                    finalText = joined;
+                }
+            }
+        } else if (tailMode && raw.length() > boundedLimit) {
+            int cut = raw.length() - boundedLimit;
+            finalText = raw.substring(cut);
+            reportedOffset = bufferStartOffset + cut;
+            truncated = true;
+        } else if (!tailMode && raw.length() > boundedLimit) {
+            finalText = raw.substring(0, boundedLimit);
+            truncated = true;
+        } else {
+            finalText = raw;
+        }
+
+        ServiceHarness.ServiceLogs assembled = new ServiceHarness.ServiceLogs(true, name, taskId, reportedOffset,
+            endOffset, finalText, eof, truncated, "");
+        return formatLogsOutput(assembled, tailMode ? "tail" : "offset", grep);
+    }
+
+    private static String sliceTail(String text, int limit) {
+        if (text.length() <= limit) {
+            return text;
+        }
+        int start = text.length() - limit;
+        int nl = text.indexOf('\n', start);
+        if (nl >= 0 && nl + 1 < text.length() && (text.length() - (nl + 1)) >= limit / 2) {
+            return text.substring(nl + 1);
+        }
+        return text.substring(start);
+    }
+
+    private static String formatLogsOutput(ServiceHarness.ServiceLogs logs, String mode, String grep) {
         String sandboxHint = CommandToolSupport.nestedSandboxHint(logs.text(), null);
         String prefix = sandboxHint.isEmpty() ? "" : sandboxHint + "\n";
-        return prefix + "服务名: " + logs.name() + "\n任务ID: " + logs.taskId() + "\noffset: " + logs.offset()
-            + "\nnextOffset: " + logs.nextOffset() + "\neof: " + logs.eof() + "\ntruncated: " + logs.truncated()
-            + "\n输出:\n" + logs.text();
+        StringBuilder out = new StringBuilder(prefix);
+        out.append("服务名: ").append(logs.name()).append('\n');
+        out.append("任务ID: ").append(logs.taskId()).append('\n');
+        out.append("模式: ").append(mode);
+        if (grep != null) {
+            out.append(" (grep=").append(grep).append(')');
+        }
+        out.append('\n');
+        out.append("offset: ").append(logs.offset()).append('\n');
+        out.append("nextOffset: ").append(logs.nextOffset()).append('\n');
+        out.append("eof: ").append(logs.eof()).append('\n');
+        out.append("truncated: ").append(logs.truncated()).append('\n');
+        out.append("输出:\n").append(logs.text());
+        return out.toString();
     }
 
     private String handleStop(Args args) {
@@ -369,12 +594,43 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             if (info.detail() != null && !info.detail().isBlank() && !info.detail().equals(outcome.message())) {
                 out.append("详情: ").append(info.detail()).append('\n');
             }
-            out.append("日志: manage_service(action=\"logs\", name=\"").append(info.name()).append("\", offset=0)");
+            out.append("日志: manage_service(action=\"logs\", name=\"").append(info.name()).append("\", tail=true)");
         }
         if (outcome.logTail() != null && !outcome.logTail().isBlank()) {
             out.append("\n输出尾部:\n").append(outcome.logTail());
         }
         return out.toString();
+    }
+
+    private Map<String, Object> resolveEffectiveStartMap(Map<String, Object> args, String action) {
+        if (!"restart".equals(action) || args == null) {
+            return args;
+        }
+        String name = ToolSupport.stringArg(args, "name");
+        if (name == null || name.isBlank()) {
+            return args;
+        }
+        SavedStartConfig saved = lookupSavedConfig(name.strip());
+        if (saved == null) {
+            return args;
+        }
+        Map<String, Object> merged = new LinkedHashMap<>();
+        merged.put("command", saved.command());
+        if (saved.workdir() != null) {
+            merged.put("workdir", saved.workdir());
+        }
+        if (saved.port() != null) {
+            merged.put("port", saved.port());
+        }
+        merged.put("autoPort", saved.autoPort());
+        if (saved.portEnv() != null) {
+            merged.put("portEnv", saved.portEnv());
+        }
+        if (saved.readyUrl() != null) {
+            merged.put("readyUrl", saved.readyUrl());
+        }
+        merged.putAll(args);
+        return merged;
     }
 
     private RunCommandTool.Preparation prepareStart(Map<String, Object> args) {
@@ -384,6 +640,10 @@ public final class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         }
         String workdir = ToolSupport.stringArg(args, "workdir");
         return RunCommandTool.forService(paths, sandboxEnabled, sandboxMode).prepareForService(command, workdir, false);
+    }
+
+    private static boolean isStartLike(String action) {
+        return "start".equals(action) || "restart".equals(action);
     }
 
     private static String rawAction(Map<String, Object> args) {

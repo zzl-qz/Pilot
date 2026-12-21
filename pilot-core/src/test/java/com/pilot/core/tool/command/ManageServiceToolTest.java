@@ -290,4 +290,57 @@ class ManageServiceToolTest {
             assertTrue(detected.contains("-pl rover-admin -am spring-boot:run"), detected);
         }
     }
+
+    @Test
+    void supportsRestartReusingSavedConfigAndTailGrepLogs() throws Exception {
+        Files.writeString(workspace.resolve("NoisyServiceFixture.java"), """
+            import java.util.stream.IntStream;
+
+            public class NoisyServiceFixture {
+                public static void main(String[] args) throws Exception {
+                    for (int i = 0; i < 400; i++) {
+                        System.out.println("BANNER_NOISE_LINE_" + i + "_" + "X".repeat(30));
+                    }
+                    System.out.println("ERROR_TAIL_STACK: NullPointerException at OrderService:42");
+                    System.out.println("NOISY_SVC_READY_MARKER");
+                    System.out.flush();
+                    Thread.sleep(60_000);
+                }
+            }
+            """);
+        try (CommandTaskManager tasks = new CommandTaskManager(data, JsonMapper.builder().build());
+            ServiceHarness harness = new ServiceHarness(tasks, 6, 5, 50L, 150L, 50L, 2_000L)) {
+            ManageServiceTool turn1Tool = new ManageServiceTool(harness, new PathValidator(workspace), SESSION)
+                .withRunId("run_tail_1").withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+
+            String started = turn1Tool.execute(Map.of("action", "start", "name", "noisy", "command",
+                "java NoisyServiceFixture.java", "readyPattern", "NOISY_SVC_READY_MARKER", "readyTimeoutSeconds", 15));
+            assertFalse(started.startsWith("ERROR:"), started);
+            assertTrue(started.contains("状态: READY"), started);
+
+            // logs 未传 offset 时默认 tail=true，直接返回尾部最新 500 字符（包含最新报错，不含早期横幅）
+            String tailLogs = turn1Tool.execute(Map.of("action", "logs", "name", "noisy", "limit", 500));
+            assertTrue(tailLogs.contains("模式: tail"), tailLogs);
+            assertTrue(tailLogs.contains("ERROR_TAIL_STACK"), tailLogs);
+            assertTrue(tailLogs.contains("NOISY_SVC_READY_MARKER"), tailLogs);
+            assertFalse(tailLogs.contains("BANNER_NOISE_LINE_0_"), tailLogs);
+
+            // grep 过滤仅保留匹配行
+            String grepLogs =
+                turn1Tool.execute(Map.of("action", "logs", "name", "noisy", "tail", true, "grep", "nullpointer"));
+            assertTrue(grepLogs.contains("ERROR_TAIL_STACK"), grepLogs);
+            assertFalse(grepLogs.contains("BANNER_NOISE_LINE_"), grepLogs);
+
+            // 模拟下一轮新建 ManageServiceTool 实例，仅传 action=restart + name 原地重启并更换 PID
+            ManageServiceTool turn2Tool = new ManageServiceTool(harness, new PathValidator(workspace), SESSION)
+                .withRunId("run_tail_2").withSandboxMode(() -> SandboxMode.DANGER_FULL_ACCESS);
+            String restarted = turn2Tool.execute(Map.of("action", "restart", "name", "noisy"));
+            assertFalse(restarted.startsWith("ERROR:"), restarted);
+            assertTrue(restarted.contains("状态: READY"), restarted);
+            assertTrue(restarted.contains("java NoisyServiceFixture.java"), restarted);
+
+            // 未知服务 restart 返回清晰报错
+            assertTrue(turn2Tool.execute(Map.of("action", "restart", "name", "unknown-svc")).startsWith("ERROR:"));
+        }
+    }
 }

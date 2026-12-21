@@ -17,14 +17,20 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
+import com.pilot.core.workspace.PathValidator;
 import com.sun.net.httpserver.HttpServer;
 
 class ServiceReadinessProbeTest {
@@ -217,5 +223,61 @@ class ServiceReadinessProbeTest {
                 assertFalse(sawUpgradeHeader.get(), "回环明文探活不应携带 h2c Upgrade 头");
             }
         }
+    }
+
+    @Test
+    void parsesCrossPlatformPortOwnersAndDiagnosesLivePortConflict() throws Exception {
+        var lsof = ServiceReadinessProbe.parseLsofOutput("p4321\ncjava\nn127.0.0.1:8080\n");
+        assertEquals("java", lsof.get(4321L));
+
+        var ss = ServiceReadinessProbe
+            .parseSsOutput("LISTEN 0 128 127.0.0.1:8080 0.0.0.0:* users:((\"node\",pid=9876,fd=21))\n");
+        assertEquals("node", ss.get(9876L));
+
+        var netstat = ServiceReadinessProbe
+            .parseNetstatOutput("  TCP    127.0.0.1:8080         0.0.0.0:0              LISTENING       5544\r\n"
+                + "  TCP    127.0.0.1:9090         0.0.0.0:0              LISTENING       7788\r\n", 8080);
+        assertEquals(1, netstat.size());
+        assertTrue(netstat.containsKey(5544L));
+
+        try (ServerSocket occupied = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            int busyPort = occupied.getLocalPort();
+            IllegalStateException conflict = Assertions.assertThrows(IllegalStateException.class,
+                () -> ServiceReadinessProbe.resolveServicePort(busyPort, false));
+            assertTrue(conflict.getMessage().contains("端口 " + busyPort + " 已被占用"), conflict.getMessage());
+            // 在具备 lsof/ss/netstat 的宿主机上能识别到当前测试 JVM PID
+            long myPid = ProcessHandle.current().pid();
+            String owner = ServiceReadinessProbe.diagnosePortOwner(busyPort);
+            if (!owner.isEmpty()) {
+                assertTrue(conflict.getMessage().contains("PID " + myPid), conflict.getMessage());
+            }
+        }
+    }
+
+    @Test
+    void injectsServerPortAndRewritesSpringBootOrJavaJarPortFlags(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws Exception {
+        Files.writeString(dir.resolve("pom.xml"), """
+            <project><dependencies>
+              <dependency><artifactId>spring-boot-starter-web</artifactId></dependency>
+            </dependencies></project>
+            """);
+        var paths = new PathValidator(dir);
+        var req = new ServiceHarness.StartRequest("sess_sb", "run_1", "api", "java -jar app.jar --server.port=8080",
+            paths, null, 8080, true, null, Map.of(), null, null, null, 10, null, () -> SandboxMode.DANGER_FULL_ACCESS);
+        var validated = ServiceLaunchPlanner.validateStartRequest(req);
+        assertEquals(null, validated.error(), String.valueOf(validated.error()));
+        var plan = ServiceLaunchPlanner.prepare(validated);
+        assertEquals(null, plan.error(), String.valueOf(plan.error()));
+        assertNotNull(plan.resolvedPort());
+        assertEquals(String.valueOf(plan.resolvedPort()), plan.injectedEnv().get("SERVER_PORT"),
+            "即使显式传了 port 且未传 portEnv，Spring Boot / java -jar 也必须自动注入 SERVER_PORT");
+        assertTrue(plan.effectiveCommand().contains("--server.port=" + plan.resolvedPort()),
+            "应改写 --server.port 为实际分配端口：" + plan.effectiveCommand());
+
+        // mvn spring-boot:run 带 -Dspring-boot.run.arguments=--server.port=8080 同样改写
+        List<String> rewrittenMvn = ServiceLaunchPlanner.applyAllocatedPort(
+            List.of("./mvnw", "spring-boot:run", "-Dspring-boot.run.arguments=--server.port=8080"), dir, 19091);
+        assertTrue(rewrittenMvn.contains("-Dspring-boot.run.arguments=--server.port=19091"), rewrittenMvn.toString());
     }
 }

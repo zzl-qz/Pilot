@@ -35,7 +35,10 @@ final class ServiceLaunchPlanner {
     private static final Set<String> CLI_PORT_FRAMEWORKS = Set.of("vite", "next", "nuxt", "nuxi", "astro");
     private static final Set<String> NODE_PACKAGE_MANAGERS =
         Set.of("npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun");
+    private static final Set<String> MAVEN_COMMANDS = Set.of("mvn", "mvn.cmd", "mvnw", "mvnw.cmd");
+    private static final Set<String> GRADLE_COMMANDS = Set.of("gradle", "gradle.bat", "gradlew", "gradlew.bat");
     private static final Pattern HOST_PORT_TOKEN = Pattern.compile("^([^:\\s]+:)?(\\d{2,5})$");
+    private static final Pattern EMBEDDED_SERVER_PORT = Pattern.compile("(--server\\.port=)(\\d{2,5})\\b");
     private static final List<Pattern> ACTUAL_PORT_PATTERNS = List.of(Pattern.compile(
         "(?i)listening\\s+on\\s+(?:https?://)?(?:0\\.0\\.0\\.0|127\\.0\\.0\\.1|localhost|\\[::\\]|\\[::1\\]):(\\d{1,5})\\b"),
         Pattern.compile("(?i)Local:\\s+https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):(\\d{1,5})\\b"),
@@ -108,10 +111,11 @@ final class ServiceLaunchPlanner {
     }
 
     static LaunchPlan prepare(ValidatedStart v) {
-        ProjectServiceDetector.DetectedService inferred = v.request().port() == null && v.request().autoPort()
-            ? inferServiceForWorkdir(v.prepared().workdir(), v.request().command(), v.portEnv()) : null;
+        ProjectServiceDetector.DetectedService inferred =
+            inferServiceForWorkdir(v.prepared().workdir(), v.request().command(), v.portEnv());
         Integer preferredPort = v.request().port() != null ? v.request().port()
-            : (inferred != null && inferred.defaultPort() > 0 ? inferred.defaultPort() : null);
+            : (v.request().autoPort() && inferred != null && inferred.defaultPort() > 0 ? inferred.defaultPort()
+                : null);
         Integer resolvedPort;
         try {
             resolvedPort = ServiceReadinessProbe.resolveServicePort(preferredPort, v.request().autoPort());
@@ -136,11 +140,16 @@ final class ServiceLaunchPlanner {
         Map<String, String> injectedEnv = new LinkedHashMap<>(v.request().env());
         String injectedPortEnv = resolvedPort == null ? null : v.portEnv();
         if (resolvedPort != null) {
-            injectedEnv.put(v.portEnv(), String.valueOf(resolvedPort));
+            String portStr = String.valueOf(resolvedPort);
+            injectedEnv.put(v.portEnv(), portStr);
             if (v.request().portEnv() == null && inferred != null && inferred.portEnv() != null
                 && !inferred.portEnv().equalsIgnoreCase(v.portEnv())
                 && ServiceReadinessProbe.resolvePortEnv(inferred.portEnv()) != null) {
-                injectedEnv.putIfAbsent(inferred.portEnv(), String.valueOf(resolvedPort));
+                injectedEnv.putIfAbsent(inferred.portEnv(), portStr);
+            }
+            if (v.request().portEnv() == null
+                && isSpringBootOrJavaJar(v.prepared().command(), v.prepared().workdir(), inferred)) {
+                injectedEnv.putIfAbsent("SERVER_PORT", portStr);
             }
         }
         List<String> effectiveCommand = resolvedPort != null
@@ -224,7 +233,74 @@ final class ServiceLaunchPlanner {
                     ? ServiceRecipeSupport.ensureViteLoopbackHost(updated, scriptBody, needsDoubleDash) : updated;
             }
         }
+        if (isSpringBootOrJavaJar(tokens, workdir, null)) {
+            return rewriteSpringBootPort(tokens, port);
+        }
         return tokens;
+    }
+
+    static boolean isSpringBootOrJavaJar(List<String> tokens, Path workdir,
+        ProjectServiceDetector.DetectedService inferred) {
+        if (inferred != null
+            && ("java-spring-boot".equals(inferred.kind()) || "SERVER_PORT".equalsIgnoreCase(inferred.portEnv()))) {
+            return true;
+        }
+        if (tokens == null || tokens.isEmpty()) {
+            return false;
+        }
+        int start = isCmdShellWrapper(tokens) ? 2 : 0;
+        if (start >= tokens.size()) {
+            return false;
+        }
+        String head = CommandPolicy.leaf(tokens.get(start)).toLowerCase(Locale.ROOT);
+        if (("java".equals(head) || "java.exe".equals(head)) && containsToken(tokens, "-jar")) {
+            return true;
+        }
+        if (MAVEN_COMMANDS.contains(head)) {
+            for (int i = start + 1; i < tokens.size(); i++) {
+                if (tokens.get(i).toLowerCase(Locale.ROOT).contains("spring-boot:run")) {
+                    return true;
+                }
+            }
+        }
+        if (GRADLE_COMMANDS.contains(head)) {
+            for (int i = start + 1; i < tokens.size(); i++) {
+                String tok = tokens.get(i);
+                if ("bootRun".equals(tok) || tok.endsWith(":bootRun")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static List<String> rewriteSpringBootPort(List<String> tokens, int port) {
+        String portStr = String.valueOf(port);
+        List<String> out = new ArrayList<>(tokens);
+        boolean changed = false;
+        for (int i = 1; i < out.size(); i++) {
+            String tok = out.get(i);
+            if ("--server.port".equals(tok) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
+                out.set(i + 1, portStr);
+                changed = true;
+                i++;
+            } else if (tok.startsWith("--server.port=")
+                && tok.substring("--server.port=".length()).matches("\\d{2,5}")) {
+                out.set(i, "--server.port=" + portStr);
+                changed = true;
+            } else if (tok.startsWith("-Dserver.port=")
+                && tok.substring("-Dserver.port=".length()).matches("\\d{2,5}")) {
+                out.set(i, "-Dserver.port=" + portStr);
+                changed = true;
+            } else if (tok.startsWith("-Dspring-boot.run.arguments=") || tok.startsWith("--args=")) {
+                Matcher matcher = EMBEDDED_SERVER_PORT.matcher(tok);
+                if (matcher.find()) {
+                    out.set(i, matcher.replaceAll("$1" + portStr));
+                    changed = true;
+                }
+            }
+        }
+        return changed ? out : tokens;
     }
 
     private static List<String> replaceOrAppendPortFlag(List<String> tokens, int port, boolean insertDoubleDash) {
