@@ -69,8 +69,12 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     static final int DEFAULT_MAX_SPAWNS_PER_RUN = 6;
     /** 所有子任务共享的模型请求池，不能靠不断更换 task 文案绕过单子任务上限。 */
     static final int DEFAULT_MAX_SUBAGENT_REQUESTS_PER_RUN = 54;
-    /** 同一轮子代理同时运行的上限。第 5 个等待空位，而不是失败。 */
-    static final int MAX_PARALLEL_SUBAGENTS = 4;
+    /** 只读子代理（explorer/verifier/mode="read"）同一轮并发上限，与重型写任务解耦，避免探索被写任务堵死。 */
+    static final int MAX_PARALLEL_READ_SUBAGENTS = 6;
+    /** 写子代理（worker/worktree/mode="write"）同一轮并发上限。 */
+    static final int MAX_PARALLEL_WRITE_SUBAGENTS = 4;
+    /** 兼容常量：写子代理并行槽位上限。 */
+    static final int MAX_PARALLEL_SUBAGENTS = MAX_PARALLEL_WRITE_SUBAGENTS;
     private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
         ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
         ToolNames.DELEGATE_SESSION, ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND,
@@ -82,7 +86,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     public record Budget(int maxSteps, int maxSpawnsPerRun, int maxRequestsPerRun) {
         public static final Budget DEFAULT =
             new Budget(DEFAULT_MAX_SUBAGENT_STEPS, DEFAULT_MAX_SPAWNS_PER_RUN, DEFAULT_MAX_SUBAGENT_REQUESTS_PER_RUN);
-        public static final Budget GOAL = new Budget(20, 8, 96);
+        public static final Budget GOAL = new Budget(28, 12, 180);
         public static final Budget SWARM = new Budget(24, 12, 180);
 
         public Budget {
@@ -106,7 +110,8 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     private final AgentProfileCatalog profiles;
     private final Budget budget;
     private final AtomicInteger runSpawns = new AtomicInteger();
-    private final Semaphore parallelSlots = new Semaphore(MAX_PARALLEL_SUBAGENTS);
+    private final Semaphore readSlots = new Semaphore(MAX_PARALLEL_READ_SUBAGENTS);
+    private final Semaphore writeSlots = new Semaphore(MAX_PARALLEL_WRITE_SUBAGENTS);
     private final AtomicInteger runRequests = new AtomicInteger();
     private Path checkoutWorkspace;
     private SubagentCheckouts checkouts;
@@ -217,19 +222,10 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         this.profiles = profiles == null ? AgentProfileCatalog.EMPTY : profiles;
     }
 
-    /** agent 字段的动态说明：有可用代理时点名角色，模型不必猜名字。 */
-    private String agentFieldDescription() {
-        StringBuilder text = new StringBuilder("角色名（内置或 .pilot/agents/<name>.md）");
-        String names = profiles.nameListText();
-        if (!names.isEmpty()) {
-            text.append("；可用：").append(names);
-        }
-        return text.toString();
-    }
-
     @Override
     protected Map<String, String> parameterDescriptions() {
-        return Map.of("agent", agentFieldDescription());
+        String names = profiles.nameListText();
+        return Map.of("agent", "角色名（内置或 .pilot/agents/<name>.md）" + (names.isEmpty() ? "" : "；可用：" + names));
     }
 
     private static Args bind(Map<String, Object> raw) {
@@ -341,15 +337,14 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     }
 
     private ToolResult executeStandalone(Args args) {
-        String task = args == null ? "" : text(args.task());
-        if (task.isBlank()) {
+        if (args == null || text(args.task()).isBlank()) {
             return ToolResult.text("ERROR: task 不能为空");
         }
+        String task = text(args.task());
         String mode = resolveMode(args);
         String isolation = "read".equals(mode) ? "none" : resolveIsolation(args);
-        String fork = args == null ? "" : text(args.fork_turns());
-        boolean inherit = "all".equals(fork);
-        String resumeId = args == null ? "" : text(args.resumeAgentId());
+        boolean inherit = "all".equals(text(args.fork_turns()));
+        String resumeId = text(args.resumeAgentId());
         if (!resumeId.isEmpty() && "write".equals(mode)) {
             return ToolResult.text("ERROR: 续跑只支持只读子代理");
         }
@@ -360,8 +355,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text("ERROR: 没有找到子代理 " + resumeId + " 的已有结论，无法继续");
             }
         }
-
-        String agentName = args == null ? "" : text(args.agent());
+        String agentName = text(args.agent());
         AgentProfile profile = null;
         if (!agentName.isEmpty()) {
             profile = profiles.find(agentName).orElse(null);
@@ -374,9 +368,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text("ERROR: 代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
             }
         }
-
-        String requestedModel = args == null ? "" : text(args.model());
-        String desiredModel = !requestedModel.isEmpty() ? requestedModel : (profile == null ? "" : profile.model());
+        String desiredModel = !text(args.model()).isEmpty() ? text(args.model()) : (profile == null ? "" : profile.model());
         ModelClient chosen = client;
         if (!desiredModel.isEmpty()) {
             ModelClient found = alternateModels.get(desiredModel);
@@ -396,8 +388,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text("ERROR: " + e.getMessage());
             }
         }
-
-        String displayName = args == null || text(args.name()).isEmpty() ? agentName : text(args.name());
+        String displayName = text(args.name()).isEmpty() ? agentName : text(args.name());
         String checkoutNote = "";
         Path checkoutPath = null;
         if ("worktree".equals(isolation) && "write".equals(mode)) {
@@ -412,27 +403,25 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
             checkoutNote = "\n\n独立检出：" + opened.path()
                 + (opened.diff() == null || opened.diff().isBlank() ? "" : "\n" + opened.diff());
         }
-
         try {
-            if (resumeId.isEmpty()) {
-                int spawn = runSpawns.incrementAndGet();
-                if (spawn > budget.maxSpawnsPerRun()) {
-                    return ToolResult
-                        .text("ERROR: 本轮子代理派生次数已达到 " + budget.maxSpawnsPerRun() + " 次；请先合并已有结果，由父代理继续执行或阶段交付。");
-                }
+            if (resumeId.isEmpty() && runSpawns.incrementAndGet() > budget.maxSpawnsPerRun()) {
+                return ToolResult
+                    .text("ERROR: 本轮子代理派生次数已达到 " + budget.maxSpawnsPerRun() + " 次；请先合并已有结果，由父代理继续执行或阶段交付。");
             }
-
             String agentId = resumeId.isEmpty() ? "agent_" + UUID.randomUUID().toString().substring(0, 8) : resumeId;
             events.accept(new SubagentStarted(agentId, profile == null ? task : profile.prefixGoal(task), displayName));
             SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
             AtomicReference<RunCompleted> completion = new AtomicReference<>();
+            AtomicInteger toolSteps = new AtomicInteger();
+            List<String> recentSteps = new java.util.ArrayList<>();
+            boolean writable = "write".equals(mode);
+            Semaphore slotPool = writable ? writeSlots : readSlots;
             boolean slotHeld = false;
             boolean finishedSent = false;
             ToolRegistry effectiveTools = null;
             try {
-                parallelSlots.acquire();
+                slotPool.acquire();
                 slotHeld = true;
-                boolean writable = "write".equals(mode);
                 AgentScope effectiveScope = profile == null ? (writable ? AgentScope.readWrite(List.of(), List.of())
                     : AgentScope.readOnly(List.of(), List.of())) : profile.scope().withWritable(writable);
                 effectiveTools = buildChildTools(checkoutPath, profile, effectiveScope);
@@ -452,23 +441,23 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 if (checkoutPath != null) {
                     prompt = prompt + "\n工作目录是独立检出 " + checkoutPath + "，不要改父目录。";
                 }
-                AgentLoop.Result result = loop.run(prompt, context,
-                    event -> SubagentSupport.forwardChildEvent(events, event, agentId, completion, true));
+                AgentLoop.Result result = loop.run(prompt, context, event -> {
+                    SubagentService.recordToolStep(recentSteps, toolSteps, event);
+                    SubagentSupport.forwardChildEvent(events, event, agentId, completion, true);
+                });
                 remember(agentId, result);
                 String manifest = resultManifest(artifacts, completion.get());
                 String closing = SubagentSupport.truncateSummary(result.finalText());
                 if (result.failed()) {
                     String code = result.failureCode() == null ? "UNKNOWN" : result.failureCode();
-                    if (SubagentSupport.hasAuthoredConclusion(closing, code)) {
-                        String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
-                        String report = header + "\n\n" + closing + manifest + agentLine(agentId);
-                        events.accept(new SubagentFinished(agentId, report, false, code, true));
-                        finishedSent = true;
-                        return new ToolResult(report, artifacts.changedPaths(), artifacts.checks());
-                    }
-                    String reason = "子代理未完成：" + code;
-                    String report = "ERROR: " + reason + manifest;
-                    events.accept(new SubagentFinished(agentId, report, false, code, false));
+                    boolean authored = SubagentSupport.hasAuthoredConclusion(closing, code);
+                    String recovery = standaloneRecovery(agentId, authored ? "partial" : "failed", code, artifacts,
+                        recentSteps, toolSteps.get(), writable);
+                    String report = authored
+                        ? "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]\n\n" + closing + manifest
+                            + recovery + agentLine(agentId)
+                        : "ERROR: 子代理未完成：" + code + manifest + recovery + agentLine(agentId);
+                    events.accept(new SubagentFinished(agentId, report, false, code, authored));
                     finishedSent = true;
                     return new ToolResult(report, artifacts.changedPaths(), artifacts.checks());
                 }
@@ -494,7 +483,10 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text(report);
             } catch (RuntimeException e) {
                 String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-                String report = "ERROR: " + reason + resultManifest(artifacts, completion.get());
+                String recovery = standaloneRecovery(agentId, "failed", "RUNTIME_ERROR", artifacts, recentSteps,
+                    toolSteps.get(), writable);
+                String report = "ERROR: " + reason + resultManifest(artifacts, completion.get()) + recovery
+                    + agentLine(agentId);
                 if (!finishedSent) {
                     events.accept(new SubagentFinished(agentId, report, false, "RUNTIME_ERROR", false));
                 }
@@ -504,7 +496,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                     effectiveTools.close();
                 }
                 if (slotHeld) {
-                    parallelSlots.release();
+                    slotPool.release();
                 }
             }
         } finally {
@@ -512,6 +504,16 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 checkouts.release(checkoutPath);
             }
         }
+    }
+
+    private static String standaloneRecovery(String agentId, String status, String code,
+        SubagentSupport.ArtifactCollector artifacts, List<String> recentSteps, int totalSteps, boolean writable) {
+        String progress = SubagentService.formatCompletedProgress(recentSteps, totalSteps, artifacts.changedPaths(),
+            artifacts.checks());
+        String hint = writable ? "已保留本轮改动与检查进度，请基于上述产物继续收尾。"
+            : "可调用 spawn_agent(resumeAgentId=\"" + agentId + "\", task=\"继续未完成部分\") 断点续跑，无需从头重来。";
+        return SubagentService.recoveryBlock(new SubagentService.RecoveryInfo(agentId, status, code,
+            artifacts.changedPaths(), artifacts.checks(), progress), "", hint);
     }
 
     private AgentLoop.Config buildStandaloneConfig(AgentProfile profile, boolean writable, AgentScope scope) {
@@ -526,9 +528,6 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
 
     private void remember(String agentId, AgentLoop.Result result) {
         if (result == null || result.conversation() == null || result.conversation().isEmpty()) {
-            return;
-        }
-        if (result.finalText() == null || result.finalText().isBlank()) {
             return;
         }
         transcripts.put(agentId, List.copyOf(result.conversation()));
@@ -548,23 +547,16 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     private ToolRegistry buildChildTools(Path checkoutPath, AgentProfile profile, AgentScope scope) {
         if (checkoutPath != null) {
             ToolRegistry rooted = rootedTools.apply(checkoutPath);
-            ToolRegistry base = rooted == null ? this.tools : withoutRecursion(rooted);
+            ToolRegistry base = rooted == null ? this.tools : SubagentPolicySupport.withoutRecursion(tools, rooted);
             return profile == null ? base : filterTools(base, profile);
         }
         if (scopedTools != null) {
             ToolRegistry built = scopedTools.apply(scope);
             if (built != null) {
-                return withoutRecursion(built);
+                return SubagentPolicySupport.withoutRecursion(tools, built);
             }
         }
         return profile == null ? this.tools : filterTools(this.tools, profile);
-    }
-
-    private ToolRegistry withoutRecursion(ToolRegistry source) {
-        ToolRegistry copy = new ToolRegistry(tools);
-        source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
-        copy.copyCloseHooksFrom(source);
-        return copy;
     }
 
     /** 在父工具注册表继续变化前就冻结一份能力快照，并移除所有派生/目标控制工具。 */

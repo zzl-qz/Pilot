@@ -39,7 +39,8 @@ public final class WaitAgentsTool extends BoundTool.ReadOnly<WaitAgentsTool.Args
 
     @Override
     protected ToolResult executeResult(Args args) {
-        List<String> ids = args.agentIds().stream().filter(s -> s != null && !s.isBlank()).map(String::strip).toList();
+        List<String> ids = args.agentIds() == null ? List.of()
+            : args.agentIds().stream().filter(s -> s != null && !s.isBlank()).map(String::strip).toList();
         int timeout = args.timeoutSeconds() == null ? 240 : args.timeoutSeconds();
         boolean waitAny = "any".equalsIgnoreCase(args.mode());
         return service.waitAgents(context, ids, timeout, waitAny);

@@ -34,10 +34,13 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -131,6 +134,9 @@ public class SubagentService {
         "[子代理隔离] 你是可写实现子代理。严格围绕派发目标修改代码并在当前目录运行必要的编译/测试验证，把改动摘要、文件清单与验证结果交回父代理。不能创建 Goal，不能再派生子代理，不要执行 git push。";
 
     private static final int MAX_WORKTREE_PREVIEW_CHARS = 4_000;
+    /** 事件等待时用于兜底复检非中断父取消标志的最大切片时长（完成与 cancelRunAgents 立即事件唤醒，无轮询延迟）。 */
+    private static final long WAIT_CANCEL_CHECK_MILLIS = 200L;
+    private static final int MAX_RECENT_PROGRESS_STEPS = 5;
 
     private final SessionService sessions;
     private final ConversationRepository conversations;
@@ -143,6 +149,11 @@ public class SubagentService {
     private volatile ServiceHarness fallbackServiceHarness;
     private final ExecutorService backgroundPool = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentMap<String, RunSession> runSessions = new ConcurrentHashMap<>();
+    /** 按 (parentRunId, depth) 解耦只读（6 路）与写（4 路）并发槽位，避免重型写任务阻塞只读探索与核验。 */
+    private final ConcurrentMap<String, ConcurrentMap<Integer, Semaphore>> readDepthSlots = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ConcurrentMap<Integer, Semaphore>> writeDepthSlots = new ConcurrentHashMap<>();
+    /** 父 run 级取消事件信号：cancelRunAgents / shutdown 时立即完成，驱动 wait_agents 零延迟唤醒。 */
+    private final ConcurrentMap<String, CompletableFuture<Void>> runCancelSignals = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, CoordinatorBinding> coordinatorNotifiers = new ConcurrentHashMap<>();
     /** 非隔离写子代理同会话写锁表：支持声明互不重叠 owned_paths 的子代理安全并行，未声明或路径重叠时严格互斥（绝不阻塞防死锁）。 */
@@ -346,9 +357,15 @@ public class SubagentService {
 
     @PreDestroy
     void shutdown() {
+        for (CompletableFuture<Void> signal : runCancelSignals.values()) {
+            signal.complete(null);
+        }
+        runCancelSignals.clear();
         for (LiveAgent live : liveAgents.values()) {
             live.cancel();
         }
+        readDepthSlots.clear();
+        writeDepthSlots.clear();
         backgroundPool.shutdownNow();
         ServiceHarness fallback;
         synchronized (this) {
@@ -825,23 +842,7 @@ public class SubagentService {
                 .text("ERROR: 未找到以下子代理：" + String.join("、", unknownIds) + availableAgentsHint(ctx.parentSessionId()));
         }
 
-        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(clampedTimeout);
-        while (!activeTargets.isEmpty()) {
-            if (ctx.parentCancelled().getAsBoolean() || Thread.currentThread().isInterrupted()) {
-                break;
-            }
-            boolean done = waitAny ? activeTargets.stream().anyMatch(agent -> agent.completion.isDone())
-                : activeTargets.stream().allMatch(agent -> agent.completion.isDone());
-            if (done || System.nanoTime() >= deadlineNanos) {
-                break;
-            }
-            try {
-                Thread.sleep(150L);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                break;
-            }
-        }
+        awaitActiveTargets(ctx, activeTargets, clampedTimeout, waitAny);
 
         StringBuilder report = new StringBuilder();
         StringBuilder indexSummary = new StringBuilder();
@@ -898,6 +899,14 @@ public class SubagentService {
                         report.append(worktreeReport(runSession, record, preview));
                     }
                 }
+                if (!"done".equals(record.status()) && !"running".equals(record.status())
+                    && !record.summary().contains("<subagent_recovery>")) {
+                    String progress = formatCompletedProgress(List.of(), 0, record.changedFiles(), record.checks());
+                    report.append(recoveryBlock(
+                        new RecoveryInfo(id, record.status(), record.stopReason(), record.changedFiles(),
+                            record.checks(), progress),
+                        record.worktreeBranch(), runtimeResumeHint(id)));
+                }
                 appendAgentIndexLine(indexSummary, id, record, record.status(), runSession.reviewedRevisions.get(id));
                 report.append("\n\n");
             }
@@ -913,6 +922,44 @@ public class SubagentService {
         String footer = boardSummary.isEmpty() ? "" : "\n\n" + boardSummary;
         return new ToolResult(header + summaryBlock + report.toString().strip() + footer, List.copyOf(allChanged),
             List.copyOf(allChecks));
+    }
+
+    /** 基于 CompletableFuture.anyOf/allOf 与父取消信号事件驱动等待，消除 150ms 忙等轮询延迟。 */
+    private void awaitActiveTargets(RunContext ctx, List<LiveAgent> activeTargets, int clampedTimeout,
+        boolean waitAny) {
+        if (activeTargets.isEmpty()) {
+            return;
+        }
+        CompletableFuture<?>[] futures =
+            activeTargets.stream().map(agent -> agent.completion).toArray(CompletableFuture[]::new);
+        CompletableFuture<?> barrier = futures.length == 1 ? futures[0]
+            : (waitAny ? CompletableFuture.anyOf(futures) : CompletableFuture.allOf(futures));
+        CompletableFuture<Void> cancelSignal = cancelSignalFor(ctx.parentRunId());
+        CompletableFuture<?> gate = CompletableFuture.anyOf(barrier, cancelSignal);
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(clampedTimeout);
+        while (!barrier.isDone() && !cancelSignal.isDone()) {
+            if (ctx.parentCancelled().getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            long remainingNanos = deadlineNanos - System.nanoTime();
+            if (remainingNanos <= 0L) {
+                break;
+            }
+            long sliceMillis = Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos),
+                WAIT_CANCEL_CHECK_MILLIS));
+            try {
+                gate.get(sliceMillis, TimeUnit.MILLISECONDS);
+                break;
+            } catch (TimeoutException timeout) {
+                log.trace("wait_agents 切片到期，复检父取消标志与剩余超时");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ExecutionException executionError) {
+                log.debug("wait_agents 等待子代理完成捕获异常终态：{}", executionError.getMessage());
+                break;
+            }
+        }
     }
 
     private static void appendAgentIndexLine(StringBuilder out, String agentId, SubagentRecord record, String status,
@@ -1038,9 +1085,15 @@ public class SubagentService {
                 all.add(descendant);
             }
         }
+        completeCancelSignal(parentRunId);
+        completeCancelSignal(pipelineRunId);
         cancelLiveAgents(all, 5_000L);
         runSessions.remove(parentRunId);
         runSessions.remove(pipelineRunId);
+        readDepthSlots.remove(parentRunId);
+        readDepthSlots.remove(pipelineRunId);
+        writeDepthSlots.remove(parentRunId);
+        writeDepthSlots.remove(pipelineRunId);
         coordinatorNotifiers.entrySet().removeIf(entry -> parentRunId.equals(entry.getValue().rootRunId())
             || pipelineRunId.equals(entry.getValue().rootRunId()));
     }
@@ -1333,7 +1386,8 @@ public class SubagentService {
             live.workerThread = Thread.currentThread();
         }
         ExecutionState state = new ExecutionState(ctx, plan);
-        Semaphore depthSlots = runSession.slotsForDepth(ctx.nesting().depth());
+        boolean writeSlot = "write".equals(plan.mode()) || "worktree".equals(plan.isolation());
+        Semaphore depthSlots = slotsFor(ctx.parentRunId(), ctx.nesting().depth(), writeSlot);
         try {
             live.currentStep = "等待并发槽位";
             acquireDepthSlot(depthSlots, live, ctx.parentCancelled());
@@ -1400,7 +1454,7 @@ public class SubagentService {
             "子代理已达到独立模型请求上限 " + (effectiveMaxSteps + 1) + "，返回已有证据给父代理收尾。", runSession.runRequests,
             ctx.budget().maxRequestsPerRun(),
             "本轮所有子代理累计模型请求已达到 " + ctx.budget().maxRequestsPerRun() + "，请由父代理合并已有证据并收尾。", ctx.usageSink());
-        Consumer<SessionEvent> childSink = event -> handleChildEvent(ctx, runSession, live, state.completion, event);
+        Consumer<SessionEvent> childSink = event -> handleChildEvent(ctx, runSession, live, state, event);
         if (allowNestedSpawn) {
             ChildToolBindings bindings =
                 new ChildToolBindings(childTools, childGate, childApprovals, childConfig, childSink, childCancelled);
@@ -1566,8 +1620,8 @@ public class SubagentService {
             state.finalStatus = "stopped";
             state.finalSummary =
                 settlement.flag() || settlement.closing().isBlank() ? "子代理已中止，遗留改动需重新核实。" : settlement.closing();
-            String text =
-                "[子代理已中止]\n" + state.finalSummary + settlement.manifest() + settlement.worktreeNote() + agentLine(plan);
+            String text = "[子代理已中止]\n" + state.finalSummary + settlement.manifest() + buildRecovery(plan, state, code)
+                + settlement.worktreeNote() + agentLine(plan);
             emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(state.finalSummary, false, code, false));
             state.toolResult = new ToolResult(text, settlement.parentChanged(), List.of());
             return;
@@ -1576,15 +1630,16 @@ public class SubagentService {
             state.finalStatus = "partial";
             String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
             state.finalSummary = header + "\n\n" + settlement.closing();
-            String report = state.finalSummary + settlement.manifest() + settlement.worktreeNote() + agentLine(plan);
+            String report = state.finalSummary + settlement.manifest() + buildRecovery(plan, state, code)
+                + settlement.worktreeNote() + agentLine(plan);
             emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, code, true));
             state.toolResult = new ToolResult(report, settlement.parentChanged(), List.of());
             return;
         }
         state.finalStatus = "failed";
         state.finalSummary = "子代理未完成：" + code;
-        String report =
-            "ERROR: " + state.finalSummary + settlement.manifest() + settlement.worktreeNote() + agentLine(plan);
+        String report = "ERROR: " + state.finalSummary + settlement.manifest() + buildRecovery(plan, state, code)
+            + settlement.worktreeNote() + agentLine(plan);
         emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, code, false));
         state.toolResult = new ToolResult(report, settlement.parentChanged(), List.of());
     }
@@ -1622,12 +1677,14 @@ public class SubagentService {
         state.finalSummary = reason;
         state.finalChanged = state.artifacts.changedPaths();
         state.finalChecks = state.artifacts.checks();
+        String worktreeNote = "";
         if (plan.worktreePath() != null) {
             cancelDescendants(plan.childSessionId());
             stopSubagentManagedServices(state);
             try {
                 WorktreeFinalization wtFinal = finalizeWorktree(ctx, runSession, plan, state.finalChanged);
                 state.applyWorktree(ctx, wtFinal);
+                worktreeNote = wtFinal.note();
             } catch (RuntimeException cleanupError) {
                 log.debug("异常退出后收口 Worktree 失败 {}", plan.worktreePath(), cleanupError);
             }
@@ -1635,7 +1692,8 @@ public class SubagentService {
         boolean isolatedWorktree = plan.worktreePath() != null;
         List<String> parentChanged = isolatedWorktree ? List.of() : state.finalChanged;
         String report = "ERROR: " + reason + resultManifest(plan, ctx.nesting().depth() + 1, state.finalChanged,
-            state.finalChecks, state.completion.get());
+            state.finalChecks, state.completion.get()) + buildRecovery(plan, state, "RUNTIME_ERROR") + worktreeNote
+            + agentLine(plan);
         emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, "RUNTIME_ERROR", false));
         state.toolResult = new ToolResult(report, parentChanged, List.of());
     }
@@ -2038,10 +2096,12 @@ public class SubagentService {
             record.updatedAt(), record.finishedAt(), record.ownedPaths(), pending, pending.size(), step);
     }
 
-    private static void handleChildEvent(RunContext ctx, RunSession runSession, LiveAgent live,
-        AtomicReference<RunCompleted> completion, SessionEvent event) {
+    private static void handleChildEvent(RunContext ctx, RunSession runSession, LiveAgent live, ExecutionState state,
+        SessionEvent event) {
         if (event instanceof ToolStarted started) {
-            live.currentStep = SubagentSupport.stepSummary(started);
+            String summary = SubagentSupport.stepSummary(started);
+            live.currentStep = summary;
+            state.recordToolStep(summary);
         } else if (event instanceof ApprovalRequired req) {
             if (live.forwardApprovals) {
                 live.recordPendingApproval(SubagentSupport.enrichApprovalRequired(req, live.agentId));
@@ -2056,7 +2116,8 @@ public class SubagentService {
             live.currentStep = "收尾汇总中";
         }
         emit(runSession,
-            e -> SubagentSupport.forwardChildEvent(ctx.events(), e, live.agentId, completion, live.forwardApprovals),
+            e -> SubagentSupport.forwardChildEvent(ctx.events(), e, live.agentId, state.completion,
+                live.forwardApprovals),
             event);
     }
 
@@ -2160,6 +2221,97 @@ public class SubagentService {
         return runSessions.computeIfAbsent(key, ignored -> new RunSession());
     }
 
+    private Semaphore slotsFor(String parentRunId, int depth, boolean writable) {
+        String key = parentRunId == null || parentRunId.isBlank() ? "_default" : parentRunId;
+        ConcurrentMap<String, ConcurrentMap<Integer, Semaphore>> table = writable ? writeDepthSlots : readDepthSlots;
+        int permits =
+            writable ? SpawnAgentTool.MAX_PARALLEL_WRITE_SUBAGENTS : SpawnAgentTool.MAX_PARALLEL_READ_SUBAGENTS;
+        return table.computeIfAbsent(key, ignored -> new ConcurrentHashMap<>()).computeIfAbsent(Math.max(0, depth),
+            ignored -> new Semaphore(permits));
+    }
+
+    private CompletableFuture<Void> cancelSignalFor(String parentRunId) {
+        if (parentRunId == null || parentRunId.isBlank()) {
+            return new CompletableFuture<>();
+        }
+        return runCancelSignals.computeIfAbsent(parentRunId, ignored -> new CompletableFuture<>());
+    }
+
+    private void completeCancelSignal(String parentRunId) {
+        if (parentRunId == null || parentRunId.isBlank()) {
+            return;
+        }
+        CompletableFuture<Void> signal = runCancelSignals.remove(parentRunId);
+        if (signal != null) {
+            signal.complete(null);
+        }
+    }
+
+    record RecoveryInfo(String agentId, String status, String stopReason, List<String> changedFiles,
+        List<String> checks, String completedProgress) {
+    }
+
+    static void recordToolStep(List<String> recentSteps, AtomicInteger counter, SessionEvent event) {
+        if (!(event instanceof ToolStarted started)) {
+            return;
+        }
+        counter.incrementAndGet();
+        String step = SubagentSupport.stepSummary(started);
+        if (step.isBlank()) {
+            return;
+        }
+        if (recentSteps.size() >= MAX_RECENT_PROGRESS_STEPS) {
+            recentSteps.removeFirst();
+        }
+        recentSteps.add(step);
+    }
+
+    static String formatCompletedProgress(List<String> recentSteps, int totalSteps, List<String> changedFiles,
+        List<String> checks) {
+        int changedCount = changedFiles == null ? 0 : changedFiles.size();
+        int checkCount = checks == null ? 0 : checks.size();
+        if (totalSteps > 0) {
+            StringBuilder out = new StringBuilder("已执行 ").append(totalSteps).append(" 步工具调用");
+            if (changedCount > 0 || checkCount > 0) {
+                out.append("（改动 ").append(changedCount).append(" 文件、完成 ").append(checkCount).append(" 项检查）");
+            }
+            if (recentSteps != null && !recentSteps.isEmpty()) {
+                out.append("；最近步骤：").append(String.join("；", recentSteps));
+            }
+            return out.toString();
+        }
+        if (changedCount > 0 || checkCount > 0) {
+            return "已产生 " + changedCount + " 个文件改动、" + checkCount + " 项检查";
+        }
+        return "尚无已完成工具步骤，可沿用上下文直接续跑";
+    }
+
+    static String recoveryBlock(RecoveryInfo info, String worktreeBranch, String nextAction) {
+        StringBuilder out = new StringBuilder("\n\n<subagent_recovery>\n");
+        out.append("resumeAgentId: ").append(info.agentId()).append('\n');
+        out.append("status: ").append(info.status()).append('\n');
+        out.append("stop_reason: ").append(info.stopReason()).append('\n');
+        out.append("changed_files: ").append(info.changedFiles() == null ? List.of() : info.changedFiles())
+            .append('\n');
+        out.append("checks: ").append(info.checks() == null ? List.of() : info.checks()).append('\n');
+        out.append("completed_progress: ").append(info.completedProgress()).append('\n');
+        if (worktreeBranch != null && !worktreeBranch.isBlank()) {
+            out.append("worktree_branch: ").append(worktreeBranch).append('\n');
+        }
+        out.append("next_action: ").append(nextAction).append('\n');
+        return out.append("</subagent_recovery>").toString();
+    }
+
+    private static String buildRecovery(ExecutionPlan plan, ExecutionState state, String code) {
+        return recoveryBlock(new RecoveryInfo(plan.agentId(), state.finalStatus, code, state.finalChanged,
+            state.finalChecks, state.progressSummary()), state.finalWorktreeBranch, runtimeResumeHint(plan.agentId()));
+    }
+
+    private static String runtimeResumeHint(String agentId) {
+        return "可调用 spawn_agent(resumeAgentId=\"" + agentId + "\", task=\"继续未完成部分\") 或 send_agent_message(agent_id=\""
+            + agentId + "\", message=\"...\") 断点续跑，无需从头重来。";
+    }
+
     private record ModelSelection(ModelClient client, String error) {
     }
 
@@ -2200,6 +2352,8 @@ public class SubagentService {
         final long startedAtNanos = System.nanoTime();
         final SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
         final AtomicReference<RunCompleted> completion = new AtomicReference<>();
+        final AtomicInteger completedToolSteps = new AtomicInteger();
+        final List<String> recentSteps = new ArrayList<>();
         boolean slotHeld;
         boolean finishedSent;
         String finalStatus = "failed";
@@ -2227,6 +2381,22 @@ public class SubagentService {
             this.finalWorktreeBranch = wtFinal.worktreeBranch();
             this.finalWorkspace = wtFinal.worktreePath().isEmpty() ? ctx.workspace() : wtFinal.worktreePath();
             this.finalChanged = wtFinal.changedFiles();
+        }
+
+        synchronized void recordToolStep(String step) {
+            completedToolSteps.incrementAndGet();
+            if (step == null || step.isBlank()) {
+                return;
+            }
+            if (recentSteps.size() >= MAX_RECENT_PROGRESS_STEPS) {
+                recentSteps.removeFirst();
+            }
+            recentSteps.add(step);
+        }
+
+        synchronized String progressSummary() {
+            return formatCompletedProgress(List.copyOf(recentSteps), completedToolSteps.get(), finalChanged,
+                finalChecks);
         }
 
         SubagentOutcome toOutcome() {

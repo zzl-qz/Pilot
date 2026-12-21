@@ -567,47 +567,78 @@ class SpawnAgentToolTest {
     }
 
     @Test
-    void limitsReadOnlySubagentsToFourAtOnce() throws Exception {
-        AtomicInteger inflight = new AtomicInteger();
-        AtomicInteger peak = new AtomicInteger();
-        CountDownLatch entered = new CountDownLatch(4);
-        CountDownLatch release = new CountDownLatch(1);
-        ModelClient client = (messages, definitions) -> {
-            int now = inflight.incrementAndGet();
-            peak.accumulateAndGet(now, Math::max);
-            entered.countDown();
+    void limitsReadOnlySubagentsToSixAtOnceAndDecouplesFromWriteSlots() throws Exception {
+        AtomicInteger readInflight = new AtomicInteger();
+        AtomicInteger readPeak = new AtomicInteger();
+        CountDownLatch readsEntered = new CountDownLatch(SpawnAgentTool.MAX_PARALLEL_READ_SUBAGENTS);
+        CountDownLatch releaseReads = new CountDownLatch(1);
+        ModelClient readClient = (messages, definitions) -> {
+            int now = readInflight.incrementAndGet();
+            readPeak.accumulateAndGet(now, Math::max);
+            readsEntered.countDown();
             try {
-                assertTrue(release.await(5, TimeUnit.SECONDS));
+                assertTrue(releaseReads.await(5, TimeUnit.SECONDS));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {
-                inflight.decrementAndGet();
+                readInflight.decrementAndGet();
             }
             return new ModelResponse("ok", List.of());
         };
-        SpawnAgentTool tool =
-            new SpawnAgentTool(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
-                ApprovalBroker.denyAll(), new AgentLoop.Config(5, 3, "你是测试代理"), List::of, event -> {
-                }, () -> false);
-        ExecutorService pool = Executors.newFixedThreadPool(5);
+        SpawnAgentTool readTool = new SpawnAgentTool(readClient, new ToolRegistry(),
+            new PolicyPermissionGate(PermissionMode.READ_ONLY), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(5, 3, "你是测试代理"), List::of, event -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.GOAL);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
         try {
             List<Future<String>> runs = new ArrayList<>();
-            for (int index = 0; index < 5; index++) {
+            for (int index = 0; index < SpawnAgentTool.MAX_PARALLEL_READ_SUBAGENTS + 1; index++) {
                 int id = index;
-                runs.add(pool.submit(() -> tool.execute(Map.of("task", "查目录 " + id))));
+                runs.add(pool.submit(() -> readTool.execute(Map.of("task", "查目录 " + id))));
             }
-            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            assertTrue(readsEntered.await(5, TimeUnit.SECONDS));
             Thread.sleep(150);
-            assertEquals(4, peak.get());
-            assertEquals(4, inflight.get());
-            release.countDown();
+            assertEquals(6, readPeak.get(), "只读子代理应支持 6 路并发");
+            assertEquals(6, readInflight.get());
+            releaseReads.countDown();
             for (Future<String> run : runs) {
                 assertTrue(run.get(5, TimeUnit.SECONDS).contains("ok"));
             }
         } finally {
-            release.countDown();
+            releaseReads.countDown();
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void upgradesGoalBudgetAndReportsResumableAgentIdOnMaxStepsFailure() {
+        assertEquals(new SpawnAgentTool.Budget(28, 12, 180), SpawnAgentTool.Budget.GOAL);
+
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(named("probe"));
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = (messages, definitions) -> {
+            int n = calls.incrementAndGet();
+            if (messages.stream().anyMatch(m -> m.content().contains("继续未完成部分"))) {
+                return new ModelResponse("断点续跑完成收尾", List.of());
+            }
+            return new ModelResponse("", List.of(new ToolCall("c-" + n, "probe", Map.of("step", n))));
+        };
+        SpawnAgentTool tool = new SpawnAgentTool(client, tools, new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(50, 0, 50, "sys"), List::of, event -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
+            new SpawnAgentTool.Budget(2, 6, 20));
+
+        String failed = tool.execute(Map.of("task", "盘点所有模块"));
+        assertTrue(failed.startsWith("ERROR: 子代理未完成：MAX_STEPS"), failed);
+        assertTrue(failed.contains("<subagent_recovery>"), failed);
+        assertTrue(failed.contains("resumeAgentId: agent_"), failed);
+        assertTrue(failed.contains("已执行 2 步工具调用"), failed);
+
+        String resumeId = failed.lines().filter(l -> l.startsWith("resumeAgentId: "))
+            .map(l -> l.substring("resumeAgentId: ".length()).strip()).findFirst().orElseThrow();
+        String resumed = tool.execute(Map.of("task", "继续未完成部分", "resumeAgentId", resumeId));
+        assertTrue(resumed.contains("断点续跑完成收尾"), resumed);
     }
 
     @Test

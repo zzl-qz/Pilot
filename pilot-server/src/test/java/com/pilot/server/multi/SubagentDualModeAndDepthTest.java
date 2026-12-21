@@ -313,7 +313,7 @@ class SubagentDualModeAndDepthTest {
         SubagentService subagents = newSubagentService(workspace, sessions, conversations, "slot-wait.db");
         String sessionId = sessions.createSession("槽位取消", workspace.toString()).id();
 
-        CountDownLatch slotsFull = new CountDownLatch(SpawnAgentTool.MAX_PARALLEL_SUBAGENTS);
+        CountDownLatch slotsFull = new CountDownLatch(SpawnAgentTool.MAX_PARALLEL_READ_SUBAGENTS);
         CountDownLatch releaseHolders = new CountDownLatch(1);
         ModelClient blockingModel = (msgs, defs) -> {
             slotsFull.countDown();
@@ -331,7 +331,7 @@ class SubagentDualModeAndDepthTest {
             }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY,
             new SpawnAgentTool.Budget(24, 12, 60), null, SubagentService.Nesting.ROOT);
 
-        for (int i = 0; i < SpawnAgentTool.MAX_PARALLEL_SUBAGENTS; i++) {
+        for (int i = 0; i < SpawnAgentTool.MAX_PARALLEL_READ_SUBAGENTS; i++) {
             subagents.spawn(holdCtx,
                 new SubagentService.SpawnRequest("占槽 " + i, "", "slot-" + i, "read", "none", true, "none", "", ""));
         }
