@@ -60,25 +60,44 @@ public final class BoundedHttp {
 
     public static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
         throws IOException, InterruptedException {
-        return open(client, request, idleTimeout, maxBytes, true);
+        return open(client, request, idleTimeout, idleTimeout, idleTimeout, maxBytes, true);
     }
 
     /**
-     * 打开 SSE 等事件流响应：响应体原始字节（如 keepalive 注释帧或空行）不会重置空闲超时，
-     * 仅在调用方收到有效业务事件并显式调用 {@link Exchange#recordProgress()} 时刷新空闲计时器。
+     * 打开 SSE 等事件流响应：响应体原始字节不会重置空闲超时，
+     * 仅在调用方收到有效业务事件调用 {@link Exchange#recordProgress()} 时刷新业务计时，
+     * 或收到注释心跳调用 {@link Exchange#recordHeartbeat()} 在独立心跳上限内续命。
      */
     public static Exchange openEventStream(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
         throws IOException, InterruptedException {
-        return open(client, request, idleTimeout, maxBytes, false);
+        return openEventStream(client, request, idleTimeout, idleTimeout, idleTimeout, maxBytes);
     }
 
-    private static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes,
-        boolean trackByteProgress) throws IOException, InterruptedException {
+    /**
+     * 打开支持两段超时与心跳续命上限的 SSE 事件流：
+     * 首有效业务事件前使用 {@code firstEventTimeout}，首字后切换为 {@code interEventIdleTimeout}；
+     * 注释心跳（{@link Exchange#recordHeartbeat()}）可刷新连接存活但不突破 {@code heartbeatLimit}。
+     */
+    public static Exchange openEventStream(HttpClient client, HttpRequest request, Duration firstEventTimeout,
+        Duration interEventIdleTimeout, Duration heartbeatLimit, int maxBytes)
+        throws IOException, InterruptedException {
+        return open(client, request, firstEventTimeout, interEventIdleTimeout, heartbeatLimit, maxBytes, false);
+    }
+
+    private static Exchange open(HttpClient client, HttpRequest request, Duration firstEventTimeout,
+        Duration interEventIdleTimeout, Duration heartbeatLimit, int maxBytes, boolean trackByteProgress)
+        throws IOException, InterruptedException {
         Duration timeout = request.timeout().orElseThrow(() -> new IllegalArgumentException("请求必须设置总超时"));
-        Checks.isTrue(!idleTimeout.isNegative() && !idleTimeout.isZero() && maxBytes > 0,
+        Checks.isTrue(
+            firstEventTimeout != null && !firstEventTimeout.isNegative() && !firstEventTimeout.isZero()
+                && interEventIdleTimeout != null && !interEventIdleTimeout.isNegative()
+                && !interEventIdleTimeout.isZero() && maxBytes > 0,
             () -> new IllegalArgumentException("空闲超时和响应大小上限必须为正数"));
+        long heartbeatNanos = heartbeatLimit == null || heartbeatLimit.isNegative() || heartbeatLimit.isZero()
+            ? firstEventTimeout.toNanos() : heartbeatLimit.toNanos();
         Thread owner = Thread.currentThread();
-        var exchange = new Exchange(owner, idleTimeout.toNanos(), maxBytes, trackByteProgress);
+        var exchange = new Exchange(owner, firstEventTimeout.toNanos(), interEventIdleTimeout.toNanos(), heartbeatNanos,
+            maxBytes, trackByteProgress);
         registerExchange(owner, exchange);
         try {
             exchange.start(client, request, timeout);
@@ -135,10 +154,15 @@ public final class BoundedHttp {
 
     public static final class Exchange implements AutoCloseable {
         private final Thread owner;
-        private final long idleNanos;
+        private final long firstEventNanos;
+        private final long interEventIdleNanos;
+        private final long heartbeatLimitNanos;
         private final int maxBytes;
         private boolean trackByteProgress;
+        private boolean firstEventReceived;
         private long lastProgress = System.nanoTime();
+        private long lastHeartbeat = lastProgress;
+        private long heartbeatWindowStart = lastProgress;
         private boolean closed;
         private IOException failure;
         private CompletableFuture<HttpResponse<InputStream>> pending;
@@ -147,16 +171,19 @@ public final class BoundedHttp {
         private ScheduledFuture<?> totalTimer;
         private ScheduledFuture<?> idleTimer;
 
-        private Exchange(Thread owner, long idleNanos, int maxBytes, boolean trackByteProgress) {
+        private Exchange(Thread owner, long firstEventNanos, long interEventIdleNanos, long heartbeatLimitNanos,
+            int maxBytes, boolean trackByteProgress) {
             this.owner = owner;
-            this.idleNanos = idleNanos;
+            this.firstEventNanos = firstEventNanos;
+            this.interEventIdleNanos = interEventIdleNanos;
+            this.heartbeatLimitNanos = heartbeatLimitNanos;
             this.maxBytes = maxBytes;
             this.trackByteProgress = trackByteProgress;
         }
 
         private synchronized void start(HttpClient client, HttpRequest request, Duration total) {
             totalTimer = DEADLINES.schedule(() -> expire("HTTP 请求总超时（包含响应体）"), total.toNanos(), TimeUnit.NANOSECONDS);
-            idleTimer = DEADLINES.schedule(this::checkIdle, idleNanos, TimeUnit.NANOSECONDS);
+            idleTimer = DEADLINES.schedule(this::checkIdle, firstEventNanos, TimeUnit.NANOSECONDS);
             pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
             pending.thenAccept(value -> {
                 boolean discard;
@@ -164,7 +191,9 @@ public final class BoundedHttp {
                     discard = closed;
                     if (!discard) {
                         response = value;
-                        lastProgress = System.nanoTime();
+                        if (trackByteProgress) {
+                            lastProgress = System.nanoTime();
+                        }
                     }
                 }
                 if (discard) {
@@ -196,7 +225,9 @@ public final class BoundedHttp {
             synchronized (this) {
                 checkFailure();
                 response = value;
-                lastProgress = System.nanoTime();
+                if (trackByteProgress) {
+                    lastProgress = System.nanoTime();
+                }
                 int limit = value.statusCode() >= 200 && value.statusCode() < 300 ? maxBytes : ERROR_BYTES;
                 body = new FilterInputStream(value.body()) {
                     private long received;
@@ -249,32 +280,67 @@ public final class BoundedHttp {
         }
 
         private synchronized void progress() {
-            lastProgress = System.nanoTime();
+            long now = System.nanoTime();
+            boolean switchingToInterEvent = !firstEventReceived && !trackByteProgress;
+            firstEventReceived = true;
+            lastProgress = now;
+            heartbeatWindowStart = now;
+            if (switchingToInterEvent && interEventIdleNanos < firstEventNanos && !closed) {
+                if (idleTimer != null) {
+                    idleTimer.cancel(false);
+                }
+                idleTimer = DEADLINES.schedule(this::checkIdle, interEventIdleNanos, TimeUnit.NANOSECONDS);
+            }
         }
 
-        /** 标记收到一条有效业务事件，刷新事件流空闲超时计时器。 */
+        /** 标记收到一条有效业务事件，刷新事件流空闲超时计时器并进入帧间空闲阶段。 */
         public void recordProgress() {
             progress();
+        }
+
+        /** 标记收到一条 SSE 注释心跳（如 {@code : keepalive}），在心跳总上限内续命连接存活。 */
+        public synchronized void recordHeartbeat() {
+            if (!closed) {
+                lastHeartbeat = System.nanoTime();
+            }
         }
 
         /** 切换回按原始字节刷新空闲超时（用于非 SSE 错误体或完整 JSON 回退读取）。 */
         public synchronized void enableByteProgress() {
             trackByteProgress = true;
-            lastProgress = System.nanoTime();
+            long now = System.nanoTime();
+            lastProgress = now;
+            heartbeatWindowStart = now;
         }
 
         private void checkIdle() {
             boolean eventStream;
+            boolean heartbeatCapHit = false;
             synchronized (this) {
                 if (closed) {
                     return;
                 }
-                long remaining = idleNanos - (System.nanoTime() - lastProgress);
+                long now = System.nanoTime();
+                long budgetNanos = firstEventReceived || trackByteProgress ? interEventIdleNanos : firstEventNanos;
+                long remaining;
+                if (!trackByteProgress && lastHeartbeat > lastProgress) {
+                    long activityRemaining = budgetNanos - (now - lastHeartbeat);
+                    long effectiveCap = Math.max(budgetNanos, heartbeatLimitNanos);
+                    long capRemaining = effectiveCap - (now - heartbeatWindowStart);
+                    remaining = Math.min(activityRemaining, capRemaining);
+                    heartbeatCapHit = capRemaining <= 0;
+                } else {
+                    remaining = budgetNanos - (now - lastProgress);
+                }
                 if (remaining > 0) {
                     idleTimer = DEADLINES.schedule(this::checkIdle, remaining, TimeUnit.NANOSECONDS);
                     return;
                 }
                 eventStream = !trackByteProgress;
+            }
+            if (heartbeatCapHit) {
+                expire("HTTP SSE 流式响应空闲超时（心跳续命已达上限且未收到有效业务事件）");
+                return;
             }
             expire(eventStream ? "HTTP SSE 流式响应空闲超时（未收到有效业务事件）" : "HTTP 响应空闲超时");
         }

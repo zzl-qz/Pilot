@@ -5,43 +5,191 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.pilot.core.http.BoundedHttp;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.kit.provider.SseReader;
 
 /**
- * 原生协议客户端（Anthropic Messages / OpenAI Responses）共享的受限流式传输桥接（P3）。
- * 底层连接截止时间交给 {@link BoundedHttp}，SSE 拆帧与非 SSE JSON 兜底统一委托给 {@link SseReader}。
+ * 原生协议客户端（Anthropic Messages / OpenAI Responses）与 Chat 客户端共享的受限流式传输桥接：
+ * 提供慢推理模型两段流式超时（首字 TTFT 与帧间空闲）、SSE 注释心跳上限以及受限 SSE 拆帧。
  */
-final class ProviderStreamSupport {
+public final class ProviderStreamSupport {
+    public static final long DEFAULT_FIRST_EVENT_SECONDS = 180;
+    public static final long REASONING_FIRST_EVENT_SECONDS = 360;
+    public static final long HIGH_EFFORT_FIRST_EVENT_SECONDS = 480;
+    public static final long DEFAULT_HEARTBEAT_LIMIT_SECONDS = 480;
+    private static final long PRODUCTION_IDLE_FLOOR_SECONDS = 120;
+    private static final Set<String> HIGH_EFFORTS = Set.of("high", "xhigh", "max");
     private static final SseReader.Limits STREAM_LIMITS =
         new SseReader.Limits(BoundedHttp.SSE_LINE_CHARS, BoundedHttp.JSON_BYTES);
 
+    public record StreamTimeouts(Duration firstEventTimeout, Duration interEventIdleTimeout, Duration heartbeatLimit) {
+    }
+
     private ProviderStreamSupport() {
+    }
+
+    private static final Set<String> SLOW_REASONING_PREFIXES =
+        Set.of("gpt-6", "codex", "deepseek-reasoner", "deepseek-r1", "qwq");
+
+    /** 判断模型是否属于首字思考耗时长的深度推理家族（gpt-6/codex/o1-o4/thinking/reasoner/r1/qwq）。 */
+    public static boolean isSlowReasoningModel(String model) {
+        String normalized = stripVendorPrefix(model);
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        for (String prefix : SLOW_REASONING_PREFIXES) {
+            if (normalized.startsWith(prefix)) {
+                return true;
+            }
+        }
+        if (normalized.contains("-codex") || normalized.contains("thinking")) {
+            return true;
+        }
+        if (normalized.startsWith("gpt-5") && normalized.contains("pro")) {
+            return true;
+        }
+        return isOpenAiOSeries(normalized);
+    }
+
+    private static String stripVendorPrefix(String model) {
+        if (model == null || model.isBlank()) {
+            return "";
+        }
+        String normalized = model.strip().toLowerCase(Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        return slash >= 0 && slash + 1 < normalized.length() ? normalized.substring(slash + 1) : normalized;
+    }
+
+    private static boolean isOpenAiOSeries(String normalized) {
+        if (normalized.length() < 2 || normalized.charAt(0) != 'o') {
+            return false;
+        }
+        char gen = normalized.charAt(1);
+        if (gen != '1' && gen != '3' && gen != '4') {
+            return false;
+        }
+        return normalized.length() == 2 || isDelimiter(normalized.charAt(2));
+    }
+
+    /** 判断推理力度是否处于高耗时档位（high / xhigh / max）。 */
+    public static boolean isHighReasoningEffort(String effort) {
+        return effort != null && HIGH_EFFORTS.contains(effort.strip().toLowerCase(Locale.ROOT));
+    }
+
+    /** 计算模型在当前思考配置下的默认首字 TTFT 时限（秒）。 */
+    public static long defaultFirstEventSeconds(String model, String reasoningEffort, boolean thinkingActive) {
+        boolean slowModel = isSlowReasoningModel(model);
+        boolean highEffort = isHighReasoningEffort(reasoningEffort);
+        if (slowModel && highEffort) {
+            return HIGH_EFFORT_FIRST_EVENT_SECONDS;
+        }
+        if (slowModel || thinkingActive || highEffort) {
+            return REASONING_FIRST_EVENT_SECONDS;
+        }
+        return DEFAULT_FIRST_EVENT_SECONDS;
+    }
+
+    /** 结合当前请求作用域的超时放宽倍率，解析两段流式超时与心跳总上限，均封顶至总请求超时。 */
+    public static StreamTimeouts resolveStreamTimeouts(String model, String reasoningEffort, boolean thinkingActive,
+        Duration requestTimeout, Duration configuredIdleTimeout, Duration explicitFirstEvent,
+        Duration explicitHeartbeatLimit) {
+        Duration total = requestTimeout != null && !requestTimeout.isNegative() && !requestTimeout.isZero()
+            ? requestTimeout : configuredIdleTimeout;
+        Duration interEvent =
+            configuredIdleTimeout != null && !configuredIdleTimeout.isNegative() && !configuredIdleTimeout.isZero()
+                ? configuredIdleTimeout : total;
+        String effectiveEffort = ModelRequestScope.current().reasoningEffort();
+        if (effectiveEffort == null || effectiveEffort.isBlank()) {
+            effectiveEffort = reasoningEffort;
+        }
+        boolean productionScale = interEvent.compareTo(Duration.ofSeconds(PRODUCTION_IDLE_FLOOR_SECONDS)) >= 0;
+        Duration firstEvent;
+        if (explicitFirstEvent != null && !explicitFirstEvent.isNegative() && !explicitFirstEvent.isZero()) {
+            firstEvent = explicitFirstEvent;
+        } else if (productionScale) {
+            Duration floor = Duration.ofSeconds(defaultFirstEventSeconds(model, effectiveEffort, thinkingActive));
+            firstEvent = interEvent.compareTo(floor) >= 0 ? interEvent : floor;
+        } else {
+            firstEvent = interEvent;
+        }
+        Duration heartbeat;
+        if (explicitHeartbeatLimit != null && !explicitHeartbeatLimit.isNegative()
+            && !explicitHeartbeatLimit.isZero()) {
+            heartbeat = explicitHeartbeatLimit;
+        } else if (productionScale) {
+            Duration floor = Duration.ofSeconds(DEFAULT_HEARTBEAT_LIMIT_SECONDS);
+            heartbeat = firstEvent.compareTo(floor) >= 0 ? firstEvent : floor;
+        } else {
+            heartbeat = interEvent.multipliedBy(2);
+        }
+        double scale = ModelRequestScope.currentTimeoutScale();
+        return new StreamTimeouts(scaleAndCap(firstEvent, scale, total), scaleAndCap(interEvent, scale, total),
+            scaleAndCap(heartbeat, scale, total));
+    }
+
+    /** 按请求作用域中的自适应放宽倍率缩放单个超时，并封顶至总超时。 */
+    public static Duration scaleTimeout(Duration base, Duration totalCap) {
+        return scaleAndCap(base, ModelRequestScope.currentTimeoutScale(), totalCap);
+    }
+
+    private static Duration scaleAndCap(Duration value, double scale, Duration cap) {
+        Duration scaled = value;
+        if (Double.isFinite(scale) && scale > 1.0) {
+            long nanos = Math.round(value.toNanos() * scale);
+            scaled = nanos > 0 ? Duration.ofNanos(nanos) : value;
+        }
+        if (cap != null && !cap.isNegative() && !cap.isZero() && scaled.compareTo(cap) > 0) {
+            return cap;
+        }
+        return scaled;
+    }
+
+    private static boolean isDelimiter(char c) {
+        return c == '-' || c == '.' || c == '_';
     }
 
     static ModelResponse streamEventSse(HttpClient httpClient, HttpRequest request, Duration idleTimeout,
         Consumer<SseReader.Frame> onFrame, Function<String, ModelResponse> onBufferedJson,
         Supplier<ModelResponse> onEnd) {
-        try (var response = BoundedHttp.openEventStream(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
+        return streamEventSse(httpClient, request, new StreamTimeouts(idleTimeout, idleTimeout, idleTimeout), onFrame,
+            onBufferedJson, onEnd);
+    }
+
+    static ModelResponse streamEventSse(HttpClient httpClient, HttpRequest request, StreamTimeouts timeouts,
+        Consumer<SseReader.Frame> onFrame, Function<String, ModelResponse> onBufferedJson,
+        Supplier<ModelResponse> onEnd) {
+        try (var response = BoundedHttp.openEventStream(httpClient, request, timeouts.firstEventTimeout(),
+            timeouts.interEventIdleTimeout(), timeouts.heartbeatLimit(), BoundedHttp.STREAM_BYTES)) {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 response.enableByteProgress();
                 String raw = new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
                 ModelHttp.throwNativeHttpError(response.statusCode(), response.headers(), raw);
+            }
+            if (SseReader.isHtmlContentType(response.headers())) {
+                response.enableByteProgress();
+                String raw = new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
+                throw new ModelClientException(ModelFailureKind.TRANSIENT,
+                    "流式模型端点返回了 HTML 代理错误页：" + ModelHttp.snippet(raw));
             }
             if (SseReader.isJsonContentType(response.headers())) {
                 response.enableByteProgress();
                 return onBufferedJson.apply(SseReader.readLimitedJson(response.body(), BoundedHttp.JSON_BYTES));
             }
             return SseReader.readEventStream(response.body(), STREAM_LIMITS, frame -> {
-                if (frame.data() != null && !frame.data().isBlank()) {
+                if ("ping".equalsIgnoreCase(frame.event())) {
+                    response.recordHeartbeat();
+                } else if (frame.data() != null && !frame.data().isBlank()) {
                     response.recordProgress();
                 }
                 onFrame.accept(frame);
-            }, onBufferedJson, onEnd);
+            }, response::recordHeartbeat, onBufferedJson, onEnd);
         } catch (InterruptedException e) {
             throw ModelHttp.wrapInterrupted(e);
         } catch (IOException e) {

@@ -1,10 +1,14 @@
 package com.pilot.core.loop;
 
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import com.pilot.core.block.assembly.AssistantBlockAssembler;
 import com.pilot.core.event.RunContinued;
@@ -19,6 +23,7 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.TextToolCallProtocol;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.Texts;
@@ -41,6 +46,8 @@ final class LoopModelCaller {
     private static final long SLEEP_JUMP_THRESHOLD_MS = 15_000L;
     /** 系统休眠唤醒后给网络接口重新关联（Wi-Fi/DHCP/DNS）的最小稳定等待。 */
     private static final long WAKEUP_RECONNECT_DELAY_MS = 2_000L;
+    /** 超时重试时单次自适应放宽倍率（上限在传输层封顶至总超时）。 */
+    private static final double TIMEOUT_RETRY_SCALE = 1.5;
     private static final long NANOS_PER_MS = 1_000_000L;
     private static final String REPEAT_GUIDANCE = "上一次回复陷入逐行重复（同一行连续出现多次），已中止。请重新组织答案：不要重复相同句子或列表项，直接推进未完成的部分。";
     private static final String MALFORMED_TOOL_GUIDANCE =
@@ -144,7 +151,7 @@ final class LoopModelCaller {
                 List<Message> request = prepareModelRequest(messages, events, runtimeGuidance, policyGuidance, state);
                 host.blockAssembler().onBeforeModelCall(events);
                 usage.start(request, fitter.admissionLimit(), tools.definitions());
-                ModelResponse response = streamModelResponse(request, events);
+                ModelResponse response = streamModelResponse(request, events, state.timeoutScale);
                 usage.finish(response);
                 fitter.recordObservedUsage(usage.lastEstimatedInput(), response == null ? null : response.usage());
                 fitter.markObserved(messages.size());
@@ -231,14 +238,15 @@ final class LoopModelCaller {
         return request;
     }
 
-    private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events) {
+    private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events,
+        double timeoutScale) {
         StreamRepeatGuard repeatGuard = new StreamRepeatGuard();
         StreamRepeatGuard reasoningRepeatGuard = new StreamRepeatGuard();
         boolean useTextProtocol = textToolFallback && !tools.definitions().isEmpty();
         List<Message> effectiveMessages =
             useTextProtocol ? TextToolCallProtocol.adaptRequest(request, tools.definitions()) : request;
         List<ToolDefinition> effectiveTools = useTextProtocol ? List.of() : tools.definitions();
-        ModelResponse raw = client.chat(effectiveMessages, effectiveTools, delta -> {
+        Supplier<ModelResponse> call = () -> client.chat(effectiveMessages, effectiveTools, delta -> {
             if (delta == null || delta.isEmpty()) {
                 return;
             }
@@ -253,6 +261,7 @@ final class LoopModelCaller {
             Checks.isTrue(repeated <= 0, StreamRepeatException::new);
             forwardLiveReasoning(delta, events);
         });
+        ModelResponse raw = timeoutScale > 1.0 ? ModelRequestScope.withTimeoutScale(timeoutScale, call) : call.get();
         if (useTextProtocol) {
             return TextToolCallProtocol.parseResponse(raw, tools.definitions());
         }
@@ -353,6 +362,10 @@ final class LoopModelCaller {
                 ? new ExecutionPolicy.Stop(RunFailureCode.MODEL_NETWORK, stop.getMessage()) : stop;
         }
         state.attempt = decision.attempt();
+        if (!state.timeoutRelaxed && isTimeoutFailure(e)) {
+            state.timeoutRelaxed = true;
+            state.timeoutScale = TIMEOUT_RETRY_SCALE;
+        }
         events.accept(new RunRetrying(state.attempt, decision.delayMs(), Texts.oneLine(reason, 300),
             decision.elapsedMs(), decision.remainingMs(), retryBudget.maxAttempts()));
         host.blockAssembler().onRetryOrAbort(events);
@@ -521,6 +534,22 @@ final class LoopModelCaller {
         return !host.cancelled();
     }
 
+    private static boolean isTimeoutFailure(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+                return true;
+            }
+            String msg = cause.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("超时") || lower.contains("timeout") || lower.contains("timed out")) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
     }
@@ -538,6 +567,8 @@ final class LoopModelCaller {
         private int invalidImageRetries;
         private int malformedToolRetries;
         private boolean planRequestCounted;
+        private boolean timeoutRelaxed;
+        private double timeoutScale = 1.0;
         private String retainedGuidance;
         private final long[] clockMark;
 

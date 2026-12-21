@@ -110,6 +110,14 @@ public final class SseReader {
      */
     public static <R> R readEventStream(InputStream body, Limits limits, Consumer<Frame> onFrame,
         Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
+        return readEventStream(body, limits, onFrame, null, onBufferedJson, onEnd);
+    }
+
+    /**
+     * 按标准 SSE 读取流，并在收到注释心跳行（如 {@code : ping} / {@code : keepalive}）时回调 {@code onHeartbeat}。
+     */
+    public static <R> R readEventStream(InputStream body, Limits limits, Consumer<Frame> onFrame, Runnable onHeartbeat,
+        Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
         Limits active = limits == null ? DEFAULT_LIMITS : limits;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
             String eventName = "";
@@ -132,6 +140,9 @@ public final class SseReader {
                     continue;
                 }
                 if (line.startsWith(":")) {
+                    if (onHeartbeat != null) {
+                        onHeartbeat.run();
+                    }
                     continue;
                 }
                 if (line.startsWith("event:")) {

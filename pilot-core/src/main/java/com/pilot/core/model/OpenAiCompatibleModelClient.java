@@ -47,6 +47,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     private final Duration requestTimeout;
     private volatile ModelCapacity capacityOverride;
     private Duration idleTimeout;
+    private Duration firstEventTimeout;
+    private Duration heartbeatLimit;
     private ModelProfile profile;
     private ModelParameterState parameters = new ModelParameterState();
     private String reasoningEffort = "";
@@ -85,6 +87,16 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     public OpenAiCompatibleModelClient withIdleTimeout(Duration timeout) {
         this.idleTimeout = java.util.Objects.requireNonNull(timeout);
+        return this;
+    }
+
+    public OpenAiCompatibleModelClient withFirstEventTimeout(Duration timeout) {
+        this.firstEventTimeout = java.util.Objects.requireNonNull(timeout);
+        return this;
+    }
+
+    public OpenAiCompatibleModelClient withHeartbeatLimit(Duration limit) {
+        this.heartbeatLimit = java.util.Objects.requireNonNull(limit);
         return this;
     }
 
@@ -422,7 +434,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         long startedAt = System.nanoTime();
         BoundedHttp.TextResponse response;
         try {
-            response = BoundedHttp.text(httpClient, request, idleTimeout, BoundedHttp.JSON_BYTES);
+            response = BoundedHttp.text(httpClient, request,
+                ProviderStreamSupport.scaleTimeout(idleTimeout, requestTimeout), BoundedHttp.JSON_BYTES);
         } catch (InterruptedException e) {
             throw ModelHttp.wrapInterrupted(e);
         } catch (IOException e) {
@@ -522,7 +535,11 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             .header("Accept", "text/event-stream").build();
 
         long startedAt = System.nanoTime();
-        try (var response = BoundedHttp.openEventStream(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
+        var streamTimeouts = ProviderStreamSupport.resolveStreamTimeouts(model, reasoningEffort,
+            adapter().preservesThinking(tools != null && !tools.isEmpty()), requestTimeout, idleTimeout,
+            firstEventTimeout, heartbeatLimit);
+        try (var response = BoundedHttp.openEventStream(httpClient, request, streamTimeouts.firstEventTimeout(),
+            streamTimeouts.interEventIdleTimeout(), streamTimeouts.heartbeatLimit(), BoundedHttp.STREAM_BYTES)) {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 response.enableByteProgress();
                 try (InputStream stream = response.body()) {
@@ -565,6 +582,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                             parseAndApplySseFrame(sseData.toString(), accumulator);
                             sseData.setLength(0);
                         }
+                        continue;
+                    }
+                    if (line.startsWith(":")) {
+                        response.recordHeartbeat();
                         continue;
                     }
                     if (!line.startsWith("data:")) {

@@ -43,6 +43,8 @@ public final class OpenAiResponsesModelClient implements ModelClient {
     private final String model;
     private final Duration timeout;
     private Duration idleTimeout;
+    private Duration firstEventTimeout;
+    private Duration heartbeatLimit;
     private final ModelProfile profile;
     private final Set<NativeCapability> capabilities;
     private volatile ModelCapacity capacityOverride;
@@ -84,6 +86,16 @@ public final class OpenAiResponsesModelClient implements ModelClient {
 
     public OpenAiResponsesModelClient withIdleTimeout(Duration value) {
         this.idleTimeout = java.util.Objects.requireNonNull(value);
+        return this;
+    }
+
+    public OpenAiResponsesModelClient withFirstEventTimeout(Duration value) {
+        this.firstEventTimeout = java.util.Objects.requireNonNull(value);
+        return this;
+    }
+
+    public OpenAiResponsesModelClient withHeartbeatLimit(Duration value) {
+        this.heartbeatLimit = java.util.Objects.requireNonNull(value);
         return this;
     }
 
@@ -187,11 +199,14 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         StreamAccumulator accumulator = stream ? new StreamAccumulator(textDelta, reasoningDelta) : null;
         try {
             if (!stream) {
-                var response = ModelHttp.sendNative(httpClient, request.build(), idleTimeout);
+                var response = ModelHttp.sendNative(httpClient, request.build(),
+                    ProviderStreamSupport.scaleTimeout(idleTimeout, timeout));
                 return parseJsonResponse(ModelHttp.parseJson(mapper, response.body()), response.body());
             }
+            var streamTimeouts = ProviderStreamSupport.resolveStreamTimeouts(model, reasoningEffort,
+                isReasoningModel(model), timeout, idleTimeout, firstEventTimeout, heartbeatLimit);
             return ProviderStreamSupport.streamEventSse(httpClient,
-                request.header("Accept", "text/event-stream").build(), idleTimeout,
+                request.header("Accept", "text/event-stream").build(), streamTimeouts,
                 frame -> accumulator.dispatch(frame.event(), frame.data()),
                 raw -> emitBufferedJson(raw, textDelta, reasoningDelta), accumulator::finish);
         } catch (ModelClientException failure) {

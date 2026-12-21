@@ -19,6 +19,7 @@ import com.pilot.core.model.ModelParameterState;
 import com.pilot.core.model.ModelPricing;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.ProviderStreamSupport;
 import com.pilot.core.model.ReasoningEnvelope;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SettingsStore;
@@ -78,6 +79,11 @@ public final class ModelRuntimeSettings {
     }
 
     public record RequestTimeouts(long totalSeconds, long idleSeconds) {
+    }
+
+    /** 流式两段超时与心跳上限快照：首字 TTFT、首字后帧间空闲及注释心跳总上限。 */
+    public record StreamTimeouts(long totalSeconds, long firstEventSeconds, long interEventIdleSeconds,
+        long heartbeatLimitSeconds) {
     }
 
     public record View(String model, String endpoint, Options options, ModelProfile effective,
@@ -247,6 +253,30 @@ public final class ModelRuntimeSettings {
 
     public RequestTimeouts timeouts(ModelSettings.Snapshot model) {
         return timeouts(options(model));
+    }
+
+    /** 按模型推理特性、thinking 模式与 reasoningEffort 解析流式两段超时（首字 TTFT / 帧间空闲 / 心跳总上限）。 */
+    public StreamTimeouts streamTimeouts(ModelSettings.Snapshot model) {
+        Options opts = options(model);
+        RequestTimeouts base = timeouts(opts);
+        long total = base.totalSeconds();
+        long interEvent = base.idleSeconds();
+        if (opts.idleTimeoutSeconds() != null) {
+            long firstEvent = opts.idleTimeoutSeconds() == 0 ? total : Math.min(opts.idleTimeoutSeconds(), total);
+            long heartbeat =
+                Math.min(total, Math.max(firstEvent, ProviderStreamSupport.DEFAULT_HEARTBEAT_LIMIT_SECONDS));
+            return new StreamTimeouts(total, firstEvent, interEvent, heartbeat);
+        }
+        if (timeoutDefaults.idleSeconds() == 0) {
+            return new StreamTimeouts(total, total, total, total);
+        }
+        String mode = opts.thinkingMode() == null ? "" : opts.thinkingMode().strip().toLowerCase(Locale.ROOT);
+        boolean thinkingActive = "enabled".equals(mode) || "adaptive".equals(mode);
+        long modelFloor = ProviderStreamSupport.defaultFirstEventSeconds(model == null ? "" : model.model(),
+            requestedEffort(opts), thinkingActive);
+        long firstEvent = Math.min(total, Math.max(interEvent, modelFloor));
+        long heartbeat = Math.min(total, Math.max(firstEvent, ProviderStreamSupport.DEFAULT_HEARTBEAT_LIMIT_SECONDS));
+        return new StreamTimeouts(total, firstEvent, interEvent, heartbeat);
     }
 
     private RequestTimeouts timeouts(Options options) {

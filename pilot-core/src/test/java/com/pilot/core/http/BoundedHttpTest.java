@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.InterruptedIOException;
 import java.io.StringReader;
 import java.net.InetSocketAddress;
@@ -230,8 +231,7 @@ class BoundedHttpTest {
             long start = System.nanoTime();
             var failure = assertThrows(HttpTimeoutException.class, () -> {
                 try (var exchange = BoundedHttp.openEventStream(server.client, request, Duration.ofMillis(250), 65536);
-                    var reader = new BufferedReader(
-                        new java.io.InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                    var reader = new BufferedReader(new InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
                     while (BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS) != null) {
                         // 仅收到 keepalive 注释与空行，不调用 exchange.recordProgress()。
                     }
@@ -260,8 +260,7 @@ class BoundedHttpTest {
                 .timeout(Duration.ofSeconds(4)).build();
             int events = 0;
             try (var exchange = BoundedHttp.openEventStream(server.client, request, Duration.ofMillis(250), 65536);
-                var reader = new BufferedReader(
-                    new java.io.InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                var reader = new BufferedReader(new InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
                     if (line.startsWith("data:") && !line.substring(5).isBlank()) {
@@ -271,6 +270,115 @@ class BoundedHttpTest {
                 }
             }
             assertEquals(5, events);
+        }
+    }
+
+    @Test
+    void eventStreamHeartbeatSurvivesSlowFirstEventAndStillExpiresAtHeartbeatCap() throws Exception {
+        try (Endpoint server = new Endpoint(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                for (int i = 0; i < 6; i++) {
+                    out.write(": keepalive\n\n".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    sleep(50);
+                }
+                out.write("data: first\n\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        })) {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.server.getAddress().getPort()))
+                .timeout(Duration.ofSeconds(4)).build();
+            int events = 0;
+            try (
+                var exchange = BoundedHttp.openEventStream(server.client, request, Duration.ofMillis(160),
+                    Duration.ofMillis(120), Duration.ofMillis(800), 65536);
+                var reader = new BufferedReader(new InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+                    if (line.startsWith(":")) {
+                        exchange.recordHeartbeat();
+                    } else if (line.startsWith("data:") && !line.substring(5).isBlank()) {
+                        exchange.recordProgress();
+                        events++;
+                    }
+                }
+            }
+            assertEquals(1, events, "心跳续命期内等待首帧不应触发假超时");
+        }
+
+        AtomicReference<IOException> zombieDisconnect = new AtomicReference<>();
+        try (Endpoint zombie = new Endpoint(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                for (int i = 0; i < 50; i++) {
+                    out.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                    sleep(35);
+                }
+            } catch (IOException e) {
+                zombieDisconnect.set(e);
+            }
+        })) {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + zombie.server.getAddress().getPort()))
+                .timeout(Duration.ofSeconds(4)).build();
+            long start = System.nanoTime();
+            var failure = assertThrows(HttpTimeoutException.class, () -> {
+                try (
+                    var exchange = BoundedHttp.openEventStream(zombie.client, request, Duration.ofMillis(150),
+                        Duration.ofMillis(120), Duration.ofMillis(320), 65536);
+                    var reader = new BufferedReader(new InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+                        if (line.startsWith(":")) {
+                            exchange.recordHeartbeat();
+                        }
+                    }
+                }
+            });
+            assertTrue(failure.getMessage().contains("心跳续命已达上限"), failure.getMessage());
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 1500);
+        }
+    }
+
+    @Test
+    void twoStageEventStreamAllowsSlowTtftThenEnforcesTighterInterEventIdle() throws Exception {
+        AtomicReference<IOException> idleDisconnect = new AtomicReference<>();
+        try (Endpoint server = new Endpoint(exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                sleep(260);
+                out.write("data: first-token\n\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                sleep(1500);
+            } catch (IOException e) {
+                idleDisconnect.set(e);
+            }
+        })) {
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.server.getAddress().getPort()))
+                .timeout(Duration.ofSeconds(4)).build();
+            AtomicReference<String> firstFrame = new AtomicReference<>();
+            long start = System.nanoTime();
+            var failure = assertThrows(HttpTimeoutException.class, () -> {
+                try (
+                    var exchange = BoundedHttp.openEventStream(server.client, request, Duration.ofMillis(600),
+                        Duration.ofMillis(140), Duration.ofMillis(800), 65536);
+                    var reader = new BufferedReader(new InputStreamReader(exchange.body(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+                        if (line.startsWith("data:")) {
+                            exchange.recordProgress();
+                            firstFrame.set(line.substring(5).strip());
+                        }
+                    }
+                }
+            });
+            assertEquals("first-token", firstFrame.get(), "首字应跨越帧间空闲阈值正常到达");
+            assertTrue(failure.getMessage().contains("空闲超时"), failure.getMessage());
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 1200);
         }
     }
 

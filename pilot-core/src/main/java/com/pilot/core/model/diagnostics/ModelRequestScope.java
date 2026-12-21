@@ -23,7 +23,12 @@ public final class ModelRequestScope {
         }
     }
 
+    private record ExecutionTuning(String phase, double timeoutScale) {
+        static final ExecutionTuning DEFAULT = new ExecutionTuning("", 1.0);
+    }
+
     private static final ThreadLocal<State> CURRENT = new ThreadLocal<>();
+    private static final ThreadLocal<ExecutionTuning> TUNING = new ThreadLocal<>();
 
     private ModelRequestScope() {
     }
@@ -31,6 +36,18 @@ public final class ModelRequestScope {
     public static State current() {
         State value = CURRENT.get();
         return value == null ? new State("", "", false, "", "", "") : value;
+    }
+
+    /** 当前调用栈的模型路由阶段（如 PLANNING / EXECUTION / REPLAN / VERIFY），未设置时为空字符串。 */
+    public static String currentPhase() {
+        ExecutionTuning value = TUNING.get();
+        return value == null ? "" : value.phase();
+    }
+
+    /** 当前调用栈的超时自适应放宽倍率（默认 1.0）。 */
+    public static double currentTimeoutScale() {
+        ExecutionTuning value = TUNING.get();
+        return value == null ? 1.0 : value.timeoutScale();
     }
 
     public static <T> T within(String purpose, String group, boolean toolsDisabled, Supplier<T> call) {
@@ -44,6 +61,39 @@ public final class ModelRequestScope {
 
     public static <T> T withReasoningEffort(String effort, Supplier<T> call) {
         return within(null, null, false, null, null, effort, call);
+    }
+
+    /** 为当前请求注入模型路由阶段（如 PLANNING / EXECUTION / REPLAN / VERIFY），供内层记账遥测读取。 */
+    public static <T> T withPhase(String phase, Supplier<T> call) {
+        ExecutionTuning previous = TUNING.get();
+        ExecutionTuning base = previous == null ? ExecutionTuning.DEFAULT : previous;
+        TUNING.set(new ExecutionTuning(inherit(phase, base.phase()), base.timeoutScale()));
+        try {
+            return call.get();
+        } finally {
+            restoreTuning(previous);
+        }
+    }
+
+    /** 为超时重试注入单次自适应超时放宽倍率（上限由底层客户端封顶至总超时）。 */
+    public static <T> T withTimeoutScale(double scale, Supplier<T> call) {
+        ExecutionTuning previous = TUNING.get();
+        ExecutionTuning base = previous == null ? ExecutionTuning.DEFAULT : previous;
+        double safe = Double.isFinite(scale) && scale > 1.0 ? scale : base.timeoutScale();
+        TUNING.set(new ExecutionTuning(base.phase(), safe));
+        try {
+            return call.get();
+        } finally {
+            restoreTuning(previous);
+        }
+    }
+
+    private static void restoreTuning(ExecutionTuning previous) {
+        if (previous == null) {
+            TUNING.remove();
+        } else {
+            TUNING.set(previous);
+        }
     }
 
     /** 将本轮作用域中的推理力度映射到 OpenAI 支持的档位，未指定或非法时回落到客户端默认值。 */

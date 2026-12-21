@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import javax.imageio.ImageIO;
@@ -1086,10 +1087,10 @@ class OpenAiCompatibleModelClientTest {
 
     @Test
     void streamingKeepaliveOnlyTriggersRetryableIdleTimeoutAndRecoversOnRetry() throws Exception {
-        java.util.concurrent.atomic.AtomicInteger attempts = new java.util.concurrent.atomic.AtomicInteger();
+        AtomicInteger attempts = new AtomicInteger();
         AtomicReference<IOException> disconnectError = new AtomicReference<>();
         HttpServer sseServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        sseServer.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());
+        sseServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         sseServer.createContext("/v1/chat/completions", exchange -> {
             int attempt = attempts.incrementAndGet();
             exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
@@ -1109,8 +1110,9 @@ class OpenAiCompatibleModelClientTest {
                     }
                     return;
                 }
-                String okSse = "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n"
-                    + "data: [DONE]\n\n";
+                String okSse =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"recovered\"},\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
                 out.write(okSse.getBytes(StandardCharsets.UTF_8));
                 out.flush();
             } catch (IOException e) {
@@ -1119,10 +1121,10 @@ class OpenAiCompatibleModelClientTest {
         });
         sseServer.start();
         try {
-            OpenAiCompatibleModelClient raw = new OpenAiCompatibleModelClient(HttpClient.newHttpClient(),
-                JsonMapper.builder().build(),
-                URI.create("http://127.0.0.1:" + sseServer.getAddress().getPort() + "/v1/chat/completions"),
-                "test-key", "test-model", Duration.ofSeconds(5)).withIdleTimeout(Duration.ofMillis(250));
+            OpenAiCompatibleModelClient raw =
+                new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
+                    URI.create("http://127.0.0.1:" + sseServer.getAddress().getPort() + "/v1/chat/completions"),
+                    "test-key", "test-model", Duration.ofSeconds(5)).withIdleTimeout(Duration.ofMillis(250));
             long start = System.nanoTime();
             ModelClientException ex = assertThrows(ModelClientException.class,
                 () -> raw.chat(List.of(Message.user("hello")), List.of(), d -> {
@@ -1135,6 +1137,47 @@ class OpenAiCompatibleModelClientTest {
             });
             assertEquals("recovered", retried.content());
             assertEquals(2, attempts.get());
+        } finally {
+            sseServer.stop(0);
+        }
+    }
+
+    @Test
+    void streamingKeepaliveBeforeFirstEventPreventsFalseIdleTimeout() throws Exception {
+        HttpServer sseServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        sseServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        sseServer.createContext("/v1/chat/completions", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                byte[] keepalive = ": keepalive\n\n".getBytes(StandardCharsets.UTF_8);
+                for (int i = 0; i < 8; i++) {
+                    out.write(keepalive);
+                    out.flush();
+                    try {
+                        Thread.sleep(40);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                }
+                String okSse =
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"after-keepalive\"},\"finish_reason\":\"stop\"}]}\n\n"
+                        + "data: [DONE]\n\n";
+                out.write(okSse.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        });
+        sseServer.start();
+        try {
+            OpenAiCompatibleModelClient raw =
+                new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
+                    URI.create("http://127.0.0.1:" + sseServer.getAddress().getPort() + "/v1/chat/completions"),
+                    "test-key", "gpt-6-sol", Duration.ofSeconds(5)).withFirstEventTimeout(Duration.ofMillis(200))
+                    .withIdleTimeout(Duration.ofMillis(150)).withHeartbeatLimit(Duration.ofMillis(1200));
+            ModelResponse response = raw.chat(List.of(Message.user("hello")), List.of(), d -> {
+            });
+            assertEquals("after-keepalive", response.content());
         } finally {
             sseServer.stop(0);
         }

@@ -62,6 +62,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private final String model;
     private final Duration timeout;
     private Duration idleTimeout;
+    private Duration firstEventTimeout;
+    private Duration heartbeatLimit;
     private final Set<NativeCapability> nativeCapabilities;
     private final ModelProfile profile;
     private volatile ModelCapacity capacityOverride;
@@ -107,6 +109,16 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         return this;
     }
 
+    public AnthropicMessagesModelClient withFirstEventTimeout(Duration value) {
+        this.firstEventTimeout = java.util.Objects.requireNonNull(value);
+        return this;
+    }
+
+    public AnthropicMessagesModelClient withHeartbeatLimit(Duration value) {
+        this.heartbeatLimit = java.util.Objects.requireNonNull(value);
+        return this;
+    }
+
     public AnthropicMessagesModelClient withCapacity(ModelCapacity value) {
         this.capacityOverride = value;
         return this;
@@ -141,7 +153,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
         var request = messagesRequest(messages, tools, false).build();
-        var response = ModelHttp.sendNative(httpClient, request, idleTimeout);
+        var response =
+            ModelHttp.sendNative(httpClient, request, ProviderStreamSupport.scaleTimeout(idleTimeout, timeout));
         return parseJsonResponse(ModelHttp.parseJson(mapper, response.body()));
     }
 
@@ -150,7 +163,10 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         Consumer<String> reasoningDelta) {
         HttpRequest request = messagesRequest(messages, tools, true).header("Accept", "text/event-stream").build();
         StreamAccumulator accumulator = new StreamAccumulator(textDelta, reasoningDelta);
-        return ProviderStreamSupport.streamEventSse(httpClient, request, idleTimeout,
+        var streamTimeouts = ProviderStreamSupport.resolveStreamTimeouts(model, reasoningEffort,
+            resolveEffectiveThinking().active() || adapter().providerThinking(), timeout, idleTimeout,
+            firstEventTimeout, heartbeatLimit);
+        return ProviderStreamSupport.streamEventSse(httpClient, request, streamTimeouts,
             frame -> accumulator.dispatch(frame.event(), frame.data()),
             raw -> emitBufferedJson(raw, textDelta, reasoningDelta), accumulator::finish);
     }

@@ -75,6 +75,40 @@ class ModelRequestTimeoutTest {
         assertEquals(new ModelRuntimeSettings.RequestTimeouts(180, 180), followTotal.current().timeouts());
     }
 
+    @Test
+    void streamTimeoutsGiveSlowReasoningModelsLongerFirstEventFloorWhileKeepingInterEventIdle() {
+        var store = new InMemorySettingsStore();
+        var models =
+            new ModelSettings(new ModelProperties("key", "https://api.openai.com/v1", "gpt-6-sol", null), store);
+        var runtime = new ModelRuntimeSettings(store, models, JSON);
+
+        var gpt6 = runtime.streamTimeouts(models.snapshot());
+        assertEquals(900, gpt6.totalSeconds());
+        assertEquals(360, gpt6.firstEventSeconds(), "gpt-6-sol 默认首字 TTFT 时限必须 >= 360s");
+        assertEquals(150, gpt6.interEventIdleSeconds());
+        assertEquals(480, gpt6.heartbeatLimitSeconds());
+
+        runtime.update("gpt-6-sol", "https://api.openai.com/v1", new ModelRuntimeSettings.Options("openai", "auto", "",
+            null, null, "short", "auto", null, null, null, null, null, "high"));
+        assertEquals(480, runtime.streamTimeouts(models.snapshot()).firstEventSeconds());
+
+        models.update("https://api.openai.com/v1", "gpt-5.3-codex", null);
+        assertEquals(360, runtime.streamTimeouts(models.snapshot()).firstEventSeconds());
+
+        models.update("https://api.openai.com/v1", "o3-mini", null);
+        assertEquals(360, runtime.streamTimeouts(models.snapshot()).firstEventSeconds());
+
+        models.update("https://api.openai.com/v1", "gpt-4o-mini", null);
+        var normal = runtime.streamTimeouts(models.snapshot());
+        assertEquals(180, normal.firstEventSeconds());
+        assertEquals(150, normal.interEventIdleSeconds());
+        assertEquals(480, normal.heartbeatLimitSeconds());
+
+        runtime.update("gpt-4o-mini", "https://api.openai.com/v1", new ModelRuntimeSettings.Options("openai", "auto",
+            "", null, null, "short", "auto", null, null, null, "adaptive", null, null));
+        assertEquals(360, runtime.streamTimeouts(models.snapshot()).firstEventSeconds());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"chat/completions", "responses", "messages"})
     void productionClientAppliesModelLimitsToBodyAndHotReloadsWithoutChangingPinnedRequests(String protocol)

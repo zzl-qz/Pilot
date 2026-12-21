@@ -205,7 +205,8 @@ public final class WireModelClient implements ModelClient {
                 attrs.put("reasoningEffort", effectiveEffort);
             }
         }
-        return new WireRequest(model, wireMessages, wireTools, requestTimeout, idleTimeout, attrs);
+        return new WireRequest(model, wireMessages, wireTools, requestTimeout,
+            ProviderStreamSupport.scaleTimeout(idleTimeout, requestTimeout), attrs);
     }
 
     private WireRequest.WireMessage toWireMessage(Message msg) {
