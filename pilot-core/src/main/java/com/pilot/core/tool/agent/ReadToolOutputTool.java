@@ -16,21 +16,23 @@ import com.pilot.kit.tool.ToolMeta;
 
 /** 会话作用域内分页或按关键词/行段恢复原始观察；永不重新执行工具。 */
 @ToolMeta(name = ToolNames.READ_TOOL_OUTPUT,
-    description = "按存档引用的 run_id+call_id 或溢出句柄 spill_id 分页/按行段/按 query 检索本会话原始工具输出，不重放命令或修改。offset 为字符偏移，limit 最大 16000。",
+    description = "按存档引用的 run_id+call_id 或溢出句柄 spill_id 分页/按行段/按 query 检索本会话原始工具输出，不重放命令或修改。offset 为字符偏移，limit 默认 8000（超过 16000 自动裁剪为 16000）。",
     parallelSafe = true)
 public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutputTool.Args> {
     private static final int DEFAULT_LIMIT = 8_000;
+    static final int MAX_LIMIT = 16_000;
+    static final int EOF_TAIL_PREVIEW_CHARS = 500;
     private static final int DEFAULT_LINE_COUNT = 200;
 
     public record Args(@Param(required = false, name = "run_id", desc = "存档引用的运行 ID（与 call_id 成对使用）") String runId,
         @Param(required = false, name = "call_id", desc = "存档引用的工具调用 ID（与 run_id 成对使用）") String callId,
         @Param(required = false, name = "spill_id", desc = "无账本溢出句柄里的 spill_id（优先于路径读取）") String spillId,
         @Param(required = false, min = 0, desc = "字符偏移，默认 0（与 line_start/query 互斥时优先 line_start/query）") Integer offset,
-        @Param(required = false, min = 1, max = 16000, desc = "最多返回字符数（1–16000，默认 8000）") Integer limit,
+        @Param(required = false, min = 1, desc = "最多返回字符数（默认 8000，超过 16000 将自动裁剪为 16000）") Integer limit,
         @Param(required = false, desc = "可选：按关键词大小写不敏感筛选包含该子串的原文行并附行号") String query,
         @Param(required = false, name = "line_start", min = 1, desc = "可选：1-based 起始行号（按行分页）") Integer lineStart,
-        @Param(required = false, name = "line_count", min = 1, max = 1000,
-            desc = "可选：按行分页最多返回行数，默认 200") Integer lineCount) {
+        @Param(required = false, name = "line_count", min = 1, max = 1000, clamp = true,
+            desc = "可选：按行分页最多返回行数，默认 200（超过 1000 自动裁剪）") Integer lineCount) {
     }
 
     private final ToolCallJournal journal;
@@ -52,7 +54,11 @@ public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToo
 
     @Override
     public String execute(Args args) {
-        int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
+        int rawLimit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
+        boolean limitClamped = rawLimit > MAX_LIMIT;
+        int limit = limitClamped ? MAX_LIMIT : rawLimit;
+        String limitNotice =
+            limitClamped ? "（提示：请求 limit=" + rawLimit + " 超过上限 " + MAX_LIMIT + "，已自动裁剪为 " + MAX_LIMIT + "）" : "";
         Optional<String> loaded = loadContent(args);
         if (loaded.isEmpty()) {
             boolean hasJournalIds = hasText(args.runId()) && hasText(args.callId());
@@ -64,18 +70,35 @@ public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToo
         }
         String value = loaded.get();
         if (hasText(args.query())) {
-            return renderQueryMatches(value, args.query().strip(), args.lineStart(), args.lineCount(), limit);
+            return renderQueryMatches(value, args.query().strip(), args.lineStart(), args.lineCount(), limit,
+                limitNotice);
         }
         if (args.lineStart() != null || args.lineCount() != null) {
-            return renderLineSlice(value, args.lineStart(), args.lineCount(), limit);
+            return renderLineSlice(value, args.lineStart(), args.lineCount(), limit, limitNotice);
         }
         int offset = args.offset() == null ? 0 : args.offset();
-        if (offset > value.length()) {
-            return "ERROR: offset 超出输出长度 " + value.length();
+        int total = value.length();
+        if (offset >= total) {
+            return renderEofPreview(value, offset, limitNotice);
         }
-        int end = (int)Math.min(value.length(), (long)offset + limit);
-        return "offset=" + offset + " next_offset=" + end + " total=" + value.length() + " eof="
-            + (end == value.length()) + "\n" + value.substring(offset, end);
+        int end = (int)Math.min(total, (long)offset + limit);
+        return "offset=" + offset + " next_offset=" + end + " total=" + total + " eof=" + (end == total) + limitNotice
+            + "\n" + value.substring(offset, end);
+    }
+
+    private static String renderEofPreview(String value, int requestedOffset, String limitNotice) {
+        int total = value.length();
+        String header = "offset=" + total + " next_offset=" + total + " total=" + total + " eof=true" + limitNotice;
+        if (total == 0) {
+            if (requestedOffset == 0) {
+                return header + "\n";
+            }
+            return header + "\n[已到达输出末尾（请求 offset=" + requestedOffset + "，总长度 0）]";
+        }
+        int previewStart = Math.max(0, total - EOF_TAIL_PREVIEW_CHARS);
+        String tailPreview = value.substring(previewStart);
+        return header + "\n[已到达输出末尾（请求 offset=" + requestedOffset + "，总长度 " + total + "），以下为末尾 " + tailPreview.length()
+            + " 字符预览]\n" + tailPreview;
     }
 
     private Optional<String> loadContent(Args args) {
@@ -108,7 +131,8 @@ public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToo
         }
     }
 
-    private static String renderLineSlice(String value, Integer rawStart, Integer rawCount, int charLimit) {
+    private static String renderLineSlice(String value, Integer rawStart, Integer rawCount, int charLimit,
+        String limitNotice) {
         String[] lines = value.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         int start = rawStart == null ? 1 : rawStart;
         int count = rawCount == null ? DEFAULT_LINE_COUNT : rawCount;
@@ -133,12 +157,12 @@ public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToo
             emitted++;
         }
         boolean eof = idx >= lines.length && !truncatedByChars;
-        return "line_start=" + start + " next_line=" + (idx + 1) + " total_lines=" + lines.length + " eof=" + eof + "\n"
-            + body;
+        return "line_start=" + start + " next_line=" + (idx + 1) + " total_lines=" + lines.length + " eof=" + eof
+            + limitNotice + "\n" + body;
     }
 
     private static String renderQueryMatches(String value, String query, Integer rawStart, Integer rawCount,
-        int charLimit) {
+        int charLimit, String limitNotice) {
         String[] lines = value.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         String needle = query.toLowerCase(Locale.ROOT);
         int startLine = rawStart == null ? 1 : rawStart;
@@ -168,7 +192,7 @@ public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToo
             emitted++;
         }
         return "query=" + query + " matches=" + totalMatches + " shown=" + emitted + " total_lines=" + lines.length
-            + " truncated=" + truncated + (body.isEmpty() ? "\n（未命中匹配行）" : "\n" + body);
+            + " truncated=" + truncated + limitNotice + (body.isEmpty() ? "\n（未命中匹配行）" : "\n" + body);
     }
 
     private static boolean hasText(String value) {
