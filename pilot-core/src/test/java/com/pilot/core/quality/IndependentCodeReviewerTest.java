@@ -23,6 +23,8 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelResponse;
 
 class IndependentCodeReviewerTest {
@@ -407,6 +409,35 @@ class IndependentCodeReviewerTest {
         assertFalse(obsText.contains("OLD_FAILURE_NOISE"), "同命令旧失败输出噪声应被最新通过结果覆盖：" + obsText);
         assertTrue(obsText.contains("Tests run: 20, Failures: 0"), "日志正文出现归档字样时不应误截后续 BUILD SUCCESS：" + obsText);
         assertTrue(obsText.contains("UNFIXED_OTHER_TEST_FAILURE"), "不同命令的未修复失败输出必须保留：" + obsText);
+    }
+
+    @Test
+    void retriesTransient502And429UpToTwoTimesBeforePassing() {
+        System.setProperty("pilot.review.retry-backoff-ms", "0");
+        try {
+            Map<String, TextChange> multiFile =
+                Map.of("src/main/A.java", new TextChange(null, "class A { void a() {} }\n"), "src/main/B.java",
+                    new TextChange(null, "class B { void b() {} }\n"));
+            AtomicInteger attempts = new AtomicInteger();
+            ModelClient flakyModel = (messages, tools) -> {
+                int n = attempts.incrementAndGet();
+                if (n == 1) {
+                    throw new ModelClientException(ModelFailureKind.TRANSIENT, "HTTP 502 Bad Gateway");
+                }
+                if (n == 2) {
+                    throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L,
+                        "HTTP 429 rate_limit_exceeded");
+                }
+                return new ModelResponse("", List
+                    .of(new ToolCall("call_ok", "submit_code_review", Map.of("verdict", "PASS", "issues", List.of()))));
+            };
+            IndependentCodeReviewer.ReviewOutcome outcome =
+                new IndependentCodeReviewer(flakyModel, workspace, () -> false).reviewDetailed("多文件改造", multiFile);
+            assertEquals(IndependentCodeReviewer.Verdict.PASSED, outcome.verdict());
+            assertEquals(3, attempts.get());
+        } finally {
+            System.clearProperty("pilot.review.retry-backoff-ms");
+        }
     }
 
     private static String extractTag(String payload, String tag) {

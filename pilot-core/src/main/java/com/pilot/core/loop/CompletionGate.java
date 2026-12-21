@@ -1,9 +1,12 @@
 package com.pilot.core.loop;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -30,6 +33,7 @@ import com.pilot.core.quality.RefactorEvidenceGate;
 import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.core.verify.VerifyCoordinator;
 
@@ -48,6 +52,13 @@ final class CompletionGate {
     private static final int MAX_UNSTARTED_DELIVERY_PROMPTS = 1;
     private static final int MAX_CARGO_WORKSPACE_PROMPTS = 1;
     private static final int MAX_REQUIREMENT_RECONCILE_PROMPTS = 1;
+    private static final int MAX_FIRST_UNVERIFIED_PROMPTS = 1;
+    private static final int DUPLICATE_MIN_FILES = 3;
+    private static final int DUPLICATE_WINDOW_LINES = 8;
+    private static final int DUPLICATE_MIN_WINDOW_CHARS = 100;
+    private static final int MAX_DUPLICATE_CLUSTERS = 3;
+    private static final List<String> PROJECT_TEST_MANIFESTS = List.of("pom.xml", "build.gradle", "build.gradle.kts",
+        "package.json", "Cargo.toml", "go.mod", "pyproject.toml", "pytest.ini");
     private static final int RECONCILE_GOAL_MAX_CHARS = 1_200;
     private static final int MULTI_REQ_GOAL_MIN_LENGTH = 180;
     private static final int EXPLICIT_MULTI_ITEM_MIN_LENGTH = 260;
@@ -132,6 +143,7 @@ final class CompletionGate {
     private int unstartedDeliveryPrompts;
     private int cargoWorkspacePrompts;
     private int requirementReconcilePrompts;
+    private int firstUnverifiedPrompts;
     /** 记录本轮是否观测到真实的权限/沙箱/缺失工具/网络等外部阻塞，区分“真实阻塞”与“无根据自我标阻塞”。 */
     private boolean externalBlockerObserved;
     private boolean independentCodeReviewed;
@@ -164,6 +176,7 @@ final class CompletionGate {
     private ConvergenceGuard.Verdict lastE2eConvergenceVerdict = ConvergenceGuard.Verdict.ok(0, 0, 0L);
     private long codeRevision;
     private boolean diffInspectedOnCurrentCode;
+    private boolean wideDiffInspectedOnCurrentCode;
     private boolean browserHealthObservedOnCurrentCode;
     private int browserConsoleErrors;
     private int browserPageErrors;
@@ -262,13 +275,24 @@ final class CompletionGate {
         editedCodeDirectly = true;
     }
 
-    /** 标记当前代码版本已查看 git diff，用于零额外轮次放行多诉求交付核对。 */
+    /** 标记当前代码版本已查看 git diff；{@code wideContext=true} 表示宽上下文（-U10+）或已覆盖全部修改文件。 */
     synchronized void markDiffInspected() {
+        markDiffInspected(false);
+    }
+
+    synchronized void markDiffInspected(boolean wideContext) {
         diffInspectedOnCurrentCode = true;
+        if (wideContext) {
+            wideDiffInspectedOnCurrentCode = true;
+        }
     }
 
     synchronized boolean isDiffInspectedOnCurrentCode() {
         return diffInspectedOnCurrentCode;
+    }
+
+    synchronized boolean isWideDiffInspectedOnCurrentCode() {
+        return wideDiffInspectedOnCurrentCode;
     }
 
     /** 记录本轮观测到真实权限拒绝、沙箱限制、缺少命令或网络不可用等外部阻塞。 */
@@ -360,6 +384,7 @@ final class CompletionGate {
             clearCurrentRuntimeAndE2eState();
             codeRevision++;
             diffInspectedOnCurrentCode = false;
+            wideDiffInspectedOnCurrentCode = false;
             String fp = currentSourceFingerprint();
             convergenceGuard.onCodeChanged(fp);
             e2eConvergenceGuard.onCodeChanged(fp);
@@ -597,7 +622,7 @@ final class CompletionGate {
                 () -> checkUngroundedSelfBlocking(changedFiles, plan, openSteps, independentReview, candidateAnswer),
                 () -> checkDeferredContinuation(changedFiles, openSteps, independentReview, candidateAnswer),
                 () -> checkUnstartedDelivery(changedFiles, openSteps, independentReview, candidateAnswer),
-                () -> checkRequirementDiffReconciliation(changedFiles, openSteps, workspace)));
+                () -> checkRequirementDiffReconciliation(changedFiles, openSteps, workspace, qualityChanges)));
         }
         return evaluate(new GateContext(changedFiles, checks, plan, openSteps, workspace,
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
@@ -667,30 +692,96 @@ final class CompletionGate {
     }
 
     /**
-     * 默认模式下，若本轮已跑通验证后又再次改动源码却未重新验证（防止收尾重构改坏原有功能却漏跑验证），
-     * 实施有界拦截（最多 2 次，超限诚实标记未验证停止）；未曾跑过验证的首次编辑尊重 {@code completionChecks=false} 开关。
+     * 默认模式下的验证底线：
+     * 1) 有实质代码改动且当前版本存在未恢复的红灯验证失败（构建/测试/运行态报错），必须有界拦截修复；
+     * 2) 本轮已跑通验证后又二次改码却未重跑验证，有界拦截（最多 2 次，超限诚实标未验证停止）；
+     * 3) 首次完全未验且工作区存在可用测试命令时，给 1 次轻量非阻断提醒。
      */
     private synchronized Nudge checkUnverifiedPostEditDelivery(Set<String> changedFiles, List<String> checks,
         Path workspace) {
-        if (!shouldBlockUnverifiedPostEdit(changedFiles, checks, workspace)) {
-            return null;
+        List<String> safeChecks = checks == null ? List.of() : checks;
+        boolean hasSubstantiveCode = changedFiles != null && !changedFiles.isEmpty() && touchesCode(changedFiles);
+        if (hasSubstantiveCode && !isReadOnlySession() && !isPureRoutineVcsRun()
+            && hasCurrentVersionFailure(safeChecks)) {
+            return blockDefaultModeRedFailure(changedFiles, safeChecks, workspace);
+        }
+        if (shouldBlockUnverifiedPostEdit(changedFiles, safeChecks, workspace)) {
+            if (verifyPrompts < MAX_VERIFY_PROMPTS) {
+                verifyPrompts++;
+                return buildVerifyNudge(changedFiles, safeChecks, workspace, "最后一次源码修改后尚未重新验证，已要求运行验证并核对改动",
+                    verifyPrompts, MAX_VERIFY_PROMPTS);
+            }
+            return new Nudge("最后一次源码修改后仍未运行任何验证命令。停止并如实报告已完成改动及未验证限制。", "达到验证提醒上限，最后一次源码修改后仍未运行验证，已停止",
+                MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+        }
+        if (shouldRemindFirstUnverifiedEdit(changedFiles, safeChecks, workspace)) {
+            firstUnverifiedPrompts++;
+            return buildVerifyNudge(changedFiles, safeChecks, workspace, "首次代码改动尚未运行可用测试，给出一次轻量验证提醒",
+                firstUnverifiedPrompts, MAX_FIRST_UNVERIFIED_PROMPTS);
+        }
+        return null;
+    }
+
+    private Nudge blockDefaultModeRedFailure(Set<String> changedFiles, List<String> safeChecks, Path workspace) {
+        ConvergenceGuard.Verdict activeVerdict = activeConvergenceVerdict();
+        if (activeVerdict.shouldHalt()) {
+            String detail = describeChecksForVerify(safeChecks);
+            return new Nudge(activeVerdict.summary() + "\n停止并如实报告已完成项与以下未解决失败：\n" + detail, activeVerdict.summary(),
+                Math.min(verifyPrompts + 1, MAX_VERIFY_PROMPTS), MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+        }
+        if (!hasRuntimeOrE2eFailure() && !codeDirtySincePassingCheck && sameAsBaseline(safeChecks)) {
+            return new Nudge("上一轮的构建或测试验证仍处于失败状态。停止并如实报告已完成改动与验证失败原因。", "构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
+                MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
         }
         if (verifyPrompts < MAX_VERIFY_PROMPTS) {
             verifyPrompts++;
-            String changedDesc = bullets(changedFiles);
-            String checkDesc = describeChecksForVerify(checks == null ? List.of() : checks);
-            String prompt = LoopPromptCatalog
-                .render("completion/verify", Map.of("changedFiles", changedDesc, "checks", checkDesc)).strip();
-            String relatedTestsHint = VerifyCoordinator.formatIncrementalTestHint(verifyCoordinator
-                .suggestIncrementalTests(workspace, changedFiles, VerifyCoordinator.DEFAULT_MAX_SUGGESTED_TESTS));
-            if (!relatedTestsHint.isEmpty()) {
-                prompt = prompt + "\n\n" + relatedTestsHint;
-            }
-            String reason = "最后一次源码修改后尚未重新验证，已要求运行验证并核对改动";
-            return new Nudge(prompt, reason, verifyPrompts, MAX_VERIFY_PROMPTS);
+            return buildVerifyNudge(changedFiles, safeChecks, workspace, "当前代码版本存在未恢复的验证失败，已要求修复并重跑", verifyPrompts,
+                MAX_VERIFY_PROMPTS);
         }
-        return new Nudge("最后一次源码修改后仍未运行任何验证命令。停止并如实报告已完成改动及未验证限制。", "达到验证提醒上限，最后一次源码修改后仍未运行验证，已停止", MAX_VERIFY_PROMPTS,
-            MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+        return new Nudge("当前版本的构建或测试验证仍处于失败状态。停止并如实报告已完成改动与验证失败原因。", "达到验证提醒上限，当前版本构建或测试仍失败，已停止", MAX_VERIFY_PROMPTS,
+            MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+    }
+
+    private Nudge buildVerifyNudge(Set<String> changedFiles, List<String> safeChecks, Path workspace, String reason,
+        int attempt, int max) {
+        String changedDesc = bullets(changedFiles);
+        String checkDesc = describeChecksForVerify(safeChecks);
+        String prompt = LoopPromptCatalog
+            .render("completion/verify", Map.of("changedFiles", changedDesc, "checks", checkDesc)).strip();
+        String relatedTestsHint = VerifyCoordinator.formatIncrementalTestHint(verifyCoordinator
+            .suggestIncrementalTests(workspace, changedFiles, VerifyCoordinator.DEFAULT_MAX_SUGGESTED_TESTS));
+        if (!relatedTestsHint.isEmpty()) {
+            prompt = prompt + "\n\n" + relatedTestsHint;
+        }
+        return new Nudge(prompt, reason, attempt, max);
+    }
+
+    private boolean shouldRemindFirstUnverifiedEdit(Set<String> changedFiles, List<String> safeChecks, Path workspace) {
+        if (workspace == null || isReadOnlySession() || isPureRoutineVcsRun() || !canVerifyWithCommand
+            || assessedWithoutTestSuite || externalBlockerObserved
+            || firstUnverifiedPrompts >= MAX_FIRST_UNVERIFIED_PROMPTS) {
+            return false;
+        }
+        if (changedFiles == null || changedFiles.isEmpty() || !touchesCode(changedFiles)) {
+            return false;
+        }
+        return !hasPassingCheck(safeChecks) && !verificationAttemptedSinceLastCodeChange
+            && !hasCurrentVersionFailure(safeChecks) && hasAvailableTestCommand(workspace, changedFiles);
+    }
+
+    private boolean hasAvailableTestCommand(Path workspace, Set<String> changedFiles) {
+        if (workspace == null) {
+            return false;
+        }
+        if (!verifyCoordinator.suggestIncrementalTests(workspace, changedFiles, 1).isEmpty()) {
+            return true;
+        }
+        for (String manifest : PROJECT_TEST_MANIFESTS) {
+            if (Files.isRegularFile(workspace.resolve(manifest))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean shouldBlockUnverifiedPostEdit(Set<String> changedFiles, List<String> checks, Path workspace) {
@@ -791,11 +882,11 @@ final class CompletionGate {
     /**
      * 轻量单次基于 Diff 的多诉求收尾核对（最多 1 次，非硬停）：
      * 仅对多文件或复杂多诉求代码改动生效，跳过单文件小修；
-     * 简单/短目标在查看 git_diff 且无未完成计划后 0 额外轮次放行；
-     * 含多条显式需求条款的复杂任务即便已看过窄上下文 diff 且计划已勾选，仍执行 1 次宽上下文逐条核对。
+     * 当前版本已查看宽上下文 diff（{@code -U10+} 或覆盖全部修改文件）且无未完成计划、无新增跨文件重复块时直接 0 额外轮次放行；
+     * 若检测到 ≥3 个文件新增了相同的 ≥8 行逻辑块，在首次核对中点名文件与行号建议抽取公共 helper。
      */
     private synchronized Nudge checkRequirementDiffReconciliation(Set<String> changedFiles, List<String> openSteps,
-        Path workspace) {
+        Path workspace, Map<String, TextChange> qualityChanges) {
         if (!isReconciliationEligible(changedFiles, workspace)) {
             return null;
         }
@@ -807,13 +898,16 @@ final class CompletionGate {
         if (!requiresReconciliationForComplexity(substantiveCodeFiles.size(), safeOpenSteps)) {
             return null;
         }
+        List<String> duplicateHints = detectCrossFileDuplicateBlocks(workspace, substantiveCodeFiles, qualityChanges);
         boolean hasOpenSteps = !safeOpenSteps.isEmpty();
         boolean missingDiff = !diffInspectedOnCurrentCode;
-        if (!hasOpenSteps && !missingDiff && !hasExplicitMultiItemGoal(goal)) {
+        boolean hasDuplicates = !duplicateHints.isEmpty();
+        if (!hasOpenSteps && !missingDiff && !hasDuplicates
+            && (wideDiffInspectedOnCurrentCode || !hasExplicitMultiItemGoal(goal))) {
             return null;
         }
         requirementReconcilePrompts++;
-        return buildRequirementReconcileNudge(missingDiff, safeOpenSteps);
+        return buildRequirementReconcileNudge(missingDiff, safeOpenSteps, duplicateHints);
     }
 
     private boolean isReconciliationEligible(Set<String> changedFiles, Path workspace) {
@@ -833,13 +927,22 @@ final class CompletionGate {
         return substantiveCodeCount >= 2 || hasMultiRequirementGoal(goal) || hasUnnudgedOpenSteps;
     }
 
-    private Nudge buildRequirementReconcileNudge(boolean missingDiff, List<String> openSteps) {
+    private Nudge buildRequirementReconcileNudge(boolean missingDiff, List<String> openSteps,
+        List<String> duplicateHints) {
         boolean hasOpenSteps = !openSteps.isEmpty();
         String goalText =
             goal == null || goal.isBlank() ? "（见持久任务上下文）" : capText(goal.strip(), RECONCILE_GOAL_MAX_CHARS);
+        String dupSection = duplicateHints.isEmpty() ? ""
+            : "\n\n[跨文件重复逻辑块提示]\n以下 ≥3 个修改文件新增了相同的 ≥8 行逻辑块，建议先抽取单一共享 helper/工具函数再逐处调用：\n" + bullets(duplicateHints);
         if (!missingDiff && !hasOpenSteps) {
+            if (!duplicateHints.isEmpty() && (wideDiffInspectedOnCurrentCode || !hasExplicitMultiItemGoal(goal))) {
+                String prompt = "[交付前跨文件重复逻辑收敛建议]" + dupSection
+                    + "\n\n请评估并将上述重复逻辑抽取为单一公共 helper 后逐处接入，重跑对应验证后再交付；若各处确需独立演进而保留，请在最终回复中简述理由。";
+                return new Nudge(prompt, "检测到 ≥3 个文件新增相同重复逻辑块，建议先抽公共 helper 再交付", requirementReconcilePrompts,
+                    MAX_REQUIREMENT_RECONCILE_PROMPTS);
+            }
             String prompt = "[交付前多诉求全量上下文核对]\n当前任务包含多条显式需求；默认的窄上下文 3 行 diff 与粗粒度计划很容易漏掉补丁块外紧邻的遗留分支、重复调用或同级控件。\n"
-                + "\n原始用户目标：\n" + goalText + "\n\n请执行以下一次性全量核对后再交付：\n"
+                + "\n原始用户目标：\n" + goalText + dupSection + "\n\n请执行以下一次性全量核对后再交付：\n"
                 + "1. 重新逐条阅读原始用户目标中的每一条编号/独立子诉求，1-to-1 对照实现，确认没有遗漏或仅部分落地的条目；\n"
                 + "2. 不要只依赖默认 3 行 diff：请使用 `git diff -U15` 或 `read_file` 查看每个被修改函数/模块周围的宽上下文，核查改动块之外是否存在未更新的遗留分支、重复调用或遗漏的同级控件；\n"
                 + "3. 逐条核对精确行为语义（如隐藏与禁用的区别、成功/重试后的状态或 pending 重置、终态与非终态分支处理、边界/空值/重复输入）并确认测试已覆盖；\n"
@@ -854,13 +957,155 @@ final class CompletionGate {
         if (hasOpenSteps) {
             missing.append("- 计划中仍有未完成步骤：\n").append(bullets(openSteps)).append('\n');
         }
-        String prompt = "[交付前需求与 Diff 逐项核对]\n待补齐项：\n" + missing + "\n原始用户目标：\n" + goalText + "\n\n请执行以下一次性核对后再交付：\n"
-            + "1. 调用 `git_diff`（或 `run_command` 运行 `git diff -U15`）查看最新全部代码改动及周围宽上下文；\n"
+        String prompt = "[交付前需求与 Diff 逐项核对]\n待补齐项：\n" + missing + "\n原始用户目标：\n" + goalText + dupSection
+            + "\n\n请执行以下一次性核对后再交付：\n" + "1. 调用 `git_diff`（或 `run_command` 运行 `git diff -U15`）查看最新全部代码改动及周围宽上下文；\n"
             + "2. 对照原始目标逐条 1-to-1 核对每项需求、精确枚举/常量/字段名，以及是否遗漏紧邻旧分支、同级控件或破坏非终态/边界分支；\n"
-            + "3. 如有遗漏或偏差，就地补齐修改并重跑相关验证；确认全部覆盖后调用 `update_plan` 将已完成步骤标为 `completed` 再交付。";
+            + "3. 如有遗漏、重复逻辑或偏差，就地补齐/抽取公共 helper 并重跑相关验证；确认全部覆盖后调用 `update_plan` 将已完成步骤标为 `completed` 再交付。";
         String reason = missingDiff && hasOpenSteps ? "最后一次改码后尚未查看 git_diff 且计划仍有未完成步骤，要求逐项核对"
             : missingDiff ? "最后一次改码后尚未查看 git_diff，要求对照原始目标逐项核对" : "计划仍有未完成步骤，要求对照 git_diff 与原始目标逐项核对";
         return new Nudge(prompt, reason, requirementReconcilePrompts, MAX_REQUIREMENT_RECONCILE_PROMPTS);
+    }
+
+    private record NumberedLine(int lineNumber, String normalized, String preview) {
+    }
+
+    private record DuplicateHit(String file, int startLine, String preview) {
+    }
+
+    /** 零 LLM 确定性查重：识别 ≥3 个修改文件中新增的 ≥8 行相同归一化逻辑块。 */
+    static List<String> detectCrossFileDuplicateBlocks(Path workspace, List<String> codeFiles,
+        Map<String, TextChange> qualityChanges) {
+        if (codeFiles == null || codeFiles.size() < DUPLICATE_MIN_FILES) {
+            return List.of();
+        }
+        Map<String, List<DuplicateHit>> buckets = new LinkedHashMap<>();
+        for (String path : codeFiles) {
+            List<NumberedLine> added = extractAddedSubstantiveLines(workspace, path, qualityChanges);
+            if (added.size() < DUPLICATE_WINDOW_LINES) {
+                continue;
+            }
+            Set<String> seenInFile = new HashSet<>();
+            for (int i = 0; i + DUPLICATE_WINDOW_LINES <= added.size(); i++) {
+                StringBuilder window = new StringBuilder();
+                int chars = 0;
+                for (int k = 0; k < DUPLICATE_WINDOW_LINES; k++) {
+                    String norm = added.get(i + k).normalized();
+                    window.append(norm).append('\n');
+                    chars += norm.length();
+                }
+                if (chars < DUPLICATE_MIN_WINDOW_CHARS) {
+                    continue;
+                }
+                String key = Sha256.hex(window.toString());
+                if (seenInFile.add(key)) {
+                    NumberedLine first = added.get(i);
+                    buckets.computeIfAbsent(key, ignored -> new ArrayList<>())
+                        .add(new DuplicateHit(path, first.lineNumber(), first.preview()));
+                }
+            }
+        }
+        List<String> findings = new ArrayList<>();
+        Set<String> reportedFileSets = new HashSet<>();
+        for (List<DuplicateHit> hits : buckets.values()) {
+            if (hits.size() < DUPLICATE_MIN_FILES) {
+                continue;
+            }
+            String fileSetKey = hits.stream().map(DuplicateHit::file).sorted().collect(Collectors.joining("|"));
+            if (!reportedFileSets.add(fileSetKey)) {
+                continue;
+            }
+            String locations = hits.stream().map(h -> h.file() + ":L" + h.startLine()).collect(Collectors.joining("、"));
+            findings.add(locations + "（约 " + DUPLICATE_WINDOW_LINES + "+ 行相同逻辑，起始：` "
+                + Texts.oneLine(hits.getFirst().preview(), 60) + " `）");
+            if (findings.size() >= MAX_DUPLICATE_CLUSTERS) {
+                break;
+            }
+        }
+        return findings;
+    }
+
+    private static List<NumberedLine> extractAddedSubstantiveLines(Path workspace, String path,
+        Map<String, TextChange> qualityChanges) {
+        TextChange change = findTextChange(qualityChanges, path);
+        String afterText = change != null ? change.after() : readWorkspaceFile(workspace, path);
+        if (afterText == null || afterText.isBlank()) {
+            return List.of();
+        }
+        String beforeText = change == null ? null : change.before();
+        Set<String> priorLines = new HashSet<>();
+        if (beforeText != null && !beforeText.isEmpty()) {
+            for (String line : beforeText.split("\\R", -1)) {
+                String norm = normalizeCodeLine(line);
+                if (!norm.isEmpty()) {
+                    priorLines.add(norm);
+                }
+            }
+        }
+        String[] afterLines = afterText.split("\\R", -1);
+        List<NumberedLine> result = new ArrayList<>();
+        for (int i = 0; i < afterLines.length; i++) {
+            String raw = afterLines[i];
+            String norm = normalizeCodeLine(raw);
+            if (norm.isEmpty() || (!priorLines.isEmpty() && priorLines.contains(norm))) {
+                continue;
+            }
+            result.add(new NumberedLine(i + 1, norm, raw.strip()));
+        }
+        return result;
+    }
+
+    private static TextChange findTextChange(Map<String, TextChange> qualityChanges, String path) {
+        if (qualityChanges == null || qualityChanges.isEmpty() || path == null) {
+            return null;
+        }
+        TextChange direct = qualityChanges.get(path);
+        if (direct != null) {
+            return direct;
+        }
+        String normalized = path.replace('\\', '/').strip();
+        for (Map.Entry<String, TextChange> entry : qualityChanges.entrySet()) {
+            if (entry.getKey() != null && normalized.equals(entry.getKey().replace('\\', '/').strip())) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static String readWorkspaceFile(Path workspace, String relPath) {
+        if (workspace == null || relPath == null || relPath.isBlank()) {
+            return null;
+        }
+        Path root = workspace.toAbsolutePath().normalize();
+        Path target = root.resolve(relPath).normalize();
+        if (!target.startsWith(root) || !Files.isRegularFile(target)) {
+            return null;
+        }
+        try {
+            if (Files.size(target) > 512 * 1024) {
+                return null;
+            }
+            return Files.readString(target);
+        } catch (IOException e) {
+            LOGGER.debug("跨文件查重读取文件失败 {}: {}", relPath, e.getMessage());
+            return null;
+        }
+    }
+
+    private static String normalizeCodeLine(String line) {
+        if (line == null) {
+            return "";
+        }
+        String trimmed = line.strip();
+        if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")
+            || trimmed.startsWith("#") || trimmed.startsWith("import ") || trimmed.startsWith("package ")
+            || trimmed.startsWith("from ")) {
+            return "";
+        }
+        String collapsed = trimmed.replaceAll("\\s+", " ");
+        if (collapsed.matches("[{}\\[\\]();,]+")) {
+            return "";
+        }
+        return collapsed;
     }
 
     /**
@@ -1006,7 +1251,13 @@ final class CompletionGate {
                 MAX_SYNTAX_PROMPTS, HaltKind.VERIFICATION_FAILED);
         }
         if (!enabled.getAsBoolean()) {
-            if (shouldBlockUnverifiedPostEdit(changedFiles, checks, workspace)) {
+            List<String> safeChecks = checks == null ? List.of() : checks;
+            if (changedFiles != null && !changedFiles.isEmpty() && touchesCode(changedFiles) && !isReadOnlySession()
+                && !isPureRoutineVcsRun() && hasCurrentVersionFailure(safeChecks)) {
+                return new Nudge("当前版本的构建或测试验证仍处于失败状态。停止并如实报告已完成改动与验证失败原因。", "上下文接近上限且当前版本构建或测试仍失败，已停止",
+                    MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+            }
+            if (shouldBlockUnverifiedPostEdit(changedFiles, safeChecks, workspace)) {
                 return new Nudge("最后一次源码修改后尚未运行任何验证命令。停止并如实报告已完成改动及未验证限制。", "上下文接近上限且最后一次源码修改后仍未验证，已停止",
                     MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
             }
@@ -1080,7 +1331,8 @@ final class CompletionGate {
                 () -> checkCargoWorkspaceCoverage(ctx.changedFiles(), ctx.checks(), ctx.workspace()),
                 () -> checkTestAssertionWeakening(ctx.changedFiles(), ctx.workspace()),
                 () -> checkEvidence(ctx, readOnlyTask, needsVerify), () -> checkIndependentReview(ctx, needsVerify),
-                () -> checkRequirementDiffReconciliation(ctx.changedFiles(), ctx.openSteps(), ctx.workspace()),
+                () -> checkRequirementDiffReconciliation(ctx.changedFiles(), ctx.openSteps(), ctx.workspace(),
+                    ctx.review().qualityChanges()),
                 () -> checkSelfReview(ctx)));
     }
 

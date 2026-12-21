@@ -56,21 +56,35 @@ class VerificationLoopTrackerTest {
         ToolCall edit = new ToolCall("e", "edit_file", Map.of("path", "src/AdminConfigService.java"));
         ToolCall run = new ToolCall("r", "run_command", Map.of("command", "mvn test -Dtest=AdminTest"));
 
-        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
-            tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action());
-        assertEquals(VerificationLoopTracker.Decision.Action.NONE,
-            tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action());
-        VerificationLoopTracker.Decision third =
+        for (int i = 1; i <= 4; i++) {
+            assertEquals(VerificationLoopTracker.Decision.Action.NONE,
+                tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action(),
+                "前 4 次同文件正常分步编辑不应过早打断");
+        }
+        VerificationLoopTracker.Decision fifth =
             tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L);
-        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, third.action());
-        assertTrue(third.guidance().contains("[同文件反复改写提醒]"), third.guidance());
-        assertTrue(third.guidance().contains("src/AdminConfigService.java"), third.guidance());
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, fifth.action());
+        assertTrue(fifth.guidance().contains("[同文件反复改写提醒]"), fifth.guidance());
+        assertTrue(fifth.guidance().contains("src/AdminConfigService.java"), fifth.guidance());
+        assertFalse(fifth.guidance().contains("凑行数"), "应移除过拟合的凑行数说教: " + fifth.guidance());
 
         // 运行一次验证命令后同文件计数清零
         assertEquals(VerificationLoopTracker.Decision.Action.NONE, tracker
             .observeBatch(List.of(run), List.of(passedTest("mvn test -Dtest=AdminTest → exit 0")), 300L).action());
         assertEquals(VerificationLoopTracker.Decision.Action.NONE,
             tracker.observeBatch(List.of(edit), List.of(edited("src/AdminConfigService.java")), 50L).action());
+    }
+
+    @Test
+    void nonMavenFailuresDoNotEmitHardcodedMavenDtestFlag() {
+        VerificationLoopTracker tracker = new VerificationLoopTracker();
+        ToolCall run = new ToolCall("n1", "run_command", Map.of("command", "npm test"));
+        tracker.observeOutcome(run, failedTest("npm test → exit 1", "FAIL src/a.test.ts", "sig-npm"), 500L);
+        tracker.observeEdit();
+        VerificationLoopTracker.Decision second =
+            tracker.observeOutcome(run, failedTest("npm test → exit 1", "FAIL src/a.test.ts", "sig-npm"), 500L);
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, second.action());
+        assertFalse(second.guidance().contains("-Dtest="), second.guidance());
     }
 
     @Test

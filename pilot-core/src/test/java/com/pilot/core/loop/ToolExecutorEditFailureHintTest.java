@@ -54,24 +54,28 @@ class ToolExecutorEditFailureHintTest {
         ToolExecutor.Outcome first =
             executor.execute(new ToolCall("p1", ToolNames.APPLY_PATCH, Map.of("patch", badUnifiedPatch)), ignored -> {
             });
+        assertFalse(first.result().contains("[连续补丁失败提示]"), first.result());
         assertFalse(first.result().contains("[自纠偏提示]"), first.result());
 
         ToolExecutor.Outcome second =
             executor.execute(new ToolCall("p2", ToolNames.APPLY_PATCH, Map.of("patch", badUnifiedPatch)), ignored -> {
             });
-        assertTrue(second.result().contains("[自纠偏提示]"), second.result());
-        assertTrue(second.result().contains("read_file") && second.result().contains("apply_patch"), second.result());
+        assertTrue(second.result().contains("[连续补丁失败提示]"), second.result());
+        assertFalse(second.result().contains("[自纠偏提示]"),
+            "apply_patch 连续失败应统一由 EditOscillationTracker 提示，禁止重复叠加 [自纠偏提示]: " + second.result());
+        assertTrue(second.result().contains("read_file"), second.result());
         assertFalse(second.result().contains("edit_file"),
-            "PATCH_ONLY 模式下 edit_file 未启用，自纠偏提示绝不能诱导模型调用延迟 edit_file 击穿 KV 缓存：" + second.result());
+            "PATCH_ONLY 模式下 edit_file 未启用，提示绝不能诱导模型调用延迟 edit_file 击穿 KV 缓存：" + second.result());
         assertFalse(registry.names().contains(ToolNames.EDIT_FILE), "edit_file 仍应保持未激活状态");
 
-        // read_file 成功后应按 Unified Diff 提取的 App.java 路径清零连错计数
+        // read_file 成功后应同步清零 EditOscillationTracker 计数
         executor.execute(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "App.java")), ignored -> {
         });
         ToolExecutor.Outcome afterRead =
             executor.execute(new ToolCall("p3", ToolNames.APPLY_PATCH, Map.of("patch", badUnifiedPatch)), ignored -> {
             });
-        assertFalse(afterRead.result().contains("[自纠偏提示]"), "read_file 核对后连错计数应清零：" + afterRead.result());
+        assertFalse(afterRead.result().contains("[连续补丁失败提示]"),
+            "read_file 核对后 EditOscillationTracker 计数应清零：" + afterRead.result());
     }
 
     @Test
@@ -87,12 +91,16 @@ class ToolExecutorEditFailureHintTest {
         ToolExecutor executor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
             (id, name, args, structured) -> CompletableFuture.completedFuture(true));
 
-        String badPatch = "*** Begin Patch\n*** Update File: Demo.java\n-int x = 99;\n+int x = 2;\n*** End Patch";
-        executor.execute(new ToolCall("p1", ToolNames.APPLY_PATCH, Map.of("patch", badPatch)), ignored -> {
+        executor.execute(new ToolCall("r0", ToolNames.READ_FILE, Map.of("path", "Demo.java")), ignored -> {
         });
-        ToolExecutor.Outcome second =
-            executor.execute(new ToolCall("p2", ToolNames.APPLY_PATCH, Map.of("patch", badPatch)), ignored -> {
-            });
-        assertTrue(second.result().contains("[自纠偏提示]") && second.result().contains("聚焦的 edit_file"), second.result());
+        Map<String, Object> badEdit =
+            Map.of("path", "Demo.java", "old_string", "int x = 99;", "new_string", "int x = 2;");
+        ToolExecutor.Outcome first = executor.execute(new ToolCall("e1", ToolNames.EDIT_FILE, badEdit), ignored -> {
+        });
+        assertFalse(first.result().contains("[连续补丁失败提示]"), first.result());
+        ToolExecutor.Outcome second = executor.execute(new ToolCall("e2", ToolNames.EDIT_FILE, badEdit), ignored -> {
+        });
+        assertTrue(second.result().contains("[连续补丁失败提示]") && second.result().contains("聚焦的 edit_file"),
+            second.result());
     }
 }

@@ -1850,4 +1850,95 @@ class CompletionGateTest {
             List.of(), false, Map.of(), gitRepo, null, "已完成全部修复。");
         assertNotNull(reconcileNudge, "带 Seatbelt 状态头的普通单测失败不得毒化 CompletionGate 导致收尾核对门禁静默失效");
     }
+
+    @Test
+    void defaultModeBlocksRedLightFailureAndGivesLightweightFirstUnverifiedReminder(@TempDir Path tempDir)
+        throws Exception {
+        Path repo = Files.createDirectories(tempDir.resolve("maven-proj"));
+        Files.writeString(repo.resolve("pom.xml"), "<project/>");
+        Set<String> changed = Set.of("src/main/java/com/example/OrderService.java");
+
+        // 1. 改码后测试红灯：默认模式必须拦截修复，达上限后以 VERIFICATION_FAILED 停止
+        CompletionGate redGate = new CompletionGate(false, "修复订单校验逻辑", LintGate.disabled(), false, false)
+            .withCommandVerificationAvailable(true);
+        redGate.recordOutcome(changed, List.of());
+        List<String> redChecks = List.of("mvn test → exit 1");
+        redGate.recordOutcome(List.of(), redChecks);
+
+        CompletionGate.Nudge red1 =
+            redGate.evaluate(changed, redChecks, List.of(), List.of(), false, Map.of(), repo, null, "改完了。");
+        assertNotNull(red1, "默认模式下存在未恢复红灯验证失败必须拦截");
+        assertFalse(red1.halt());
+        CompletionGate.Nudge red2 =
+            redGate.evaluate(changed, redChecks, List.of(), List.of(), false, Map.of(), repo, null, "改完了。");
+        assertNotNull(red2);
+        assertFalse(red2.halt());
+        CompletionGate.Nudge redHalt =
+            redGate.evaluate(changed, redChecks, List.of(), List.of(), false, Map.of(), repo, null, "改完了。");
+        assertNotNull(redHalt);
+        assertTrue(redHalt.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, redHalt.haltKind());
+
+        // 2. 首次完全未验且工作区存在可用测试清单：给 1 次轻量非阻断提醒，第二次放行
+        CompletionGate firstGate = new CompletionGate(false, "修复订单校验逻辑", LintGate.disabled(), false, false)
+            .withCommandVerificationAvailable(true);
+        firstGate.recordOutcome(changed, List.of());
+        CompletionGate.Nudge reminder =
+            firstGate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), repo, null, "改完了。");
+        assertNotNull(reminder, "首次未验且存在可用测试清单时应给 1 次轻量验证提醒");
+        assertFalse(reminder.halt());
+        assertNull(
+            firstGate.evaluate(changed, List.of(), List.of(), List.of(), false, Map.of(), repo, null, "无法在当前环境运行。"),
+            "轻量首次提醒最多 1 次，不应无限拦截");
+    }
+
+    @Test
+    void wideOrFullDiffSkipsDraftRejectionAndCrossFileDuplicatesTriggerHelperSuggestion(@TempDir Path tempDir)
+        throws Exception {
+        Path gitRepo = Files.createDirectories(tempDir.resolve("repo-dup"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+        String multiGoal = "1. 表单 A 接入模板转换校验\n2. 表单 B 接入模板转换校验\n3. 表单 C 接入模板转换校验";
+        Set<String> threeFiles = Set.of("src/FormA.ts", "src/FormB.ts", "src/FormC.ts");
+
+        // 1. 已看宽上下文/全量 diff 且计划无未完成项、无跨文件重复：0 额外轮次直出不再撤稿
+        CompletionGate cleanGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        cleanGate.markDirectCodeEdit();
+        cleanGate.recordOutcome(threeFiles, List.of());
+        cleanGate.markDiffInspected(true);
+        assertNull(cleanGate.evaluate(threeFiles, List.of("pnpm test → exit 0"),
+            List.of(new PlanItem("完成三个表单改造", PlanItem.COMPLETED)), List.of(), false, Map.of(), gitRepo, null, "全部完成。"),
+            "已看宽上下文/全量 diff 且无未完成计划的多条目任务应 0 次撤稿直出");
+
+        // 2. 3 个文件复制相同 >=8 行逻辑块：确定性点名文件与行号建议抽取公共 helper
+        String duplicatedBlock = """
+            export function validateTemplatePayload(input: Record<string, unknown>) {
+              const title = String(input.title ?? '').trim();
+              if (title.length < 3 || title.length > 120) {
+                throw new Error('INVALID_TEMPLATE_TITLE_LENGTH');
+              }
+              const channel = String(input.channel ?? '').toLowerCase();
+              if (!['email', 'sms', 'webhook'].includes(channel)) {
+                throw new Error('UNSUPPORTED_TEMPLATE_CHANNEL');
+              }
+              const variables = Array.isArray(input.variables) ? input.variables : [];
+              return { title, channel, variablesCount: variables.length };
+            }
+            """;
+        Map<String,
+            TextChange> changes = Map.of("src/FormA.ts", new TextChange("// old A\n", duplicatedBlock), "src/FormB.ts",
+                new TextChange("// old B\n", "// header\n" + duplicatedBlock), "src/FormC.ts",
+                new TextChange("// old C\n", "// header\n// line2\n" + duplicatedBlock));
+        CompletionGate dupGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        dupGate.markDirectCodeEdit();
+        dupGate.recordOutcome(threeFiles, List.of());
+        dupGate.markDiffInspected(true);
+
+        CompletionGate.Nudge dupNudge = dupGate.evaluate(threeFiles, List.of("pnpm test → exit 0"), List.of(),
+            List.of(), false, changes, gitRepo, null, "已完成。");
+        assertNotNull(dupNudge, "3 个文件新增相同 >=8 行逻辑块时必须提醒抽取公共 helper");
+        assertTrue(dupNudge.prompt().contains("FormA.ts"), dupNudge.prompt());
+        assertTrue(dupNudge.prompt().contains("FormB.ts"), dupNudge.prompt());
+        assertTrue(dupNudge.prompt().contains("FormC.ts"), dupNudge.prompt());
+        assertTrue(dupNudge.prompt().contains("helper"), dupNudge.prompt());
+    }
 }

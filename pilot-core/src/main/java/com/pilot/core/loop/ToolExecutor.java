@@ -15,10 +15,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -58,6 +55,7 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.file.ReadFileTool;
+import com.pilot.core.tool.runtime.EditOscillationTracker;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.core.trace.TraceRecorder;
@@ -132,8 +130,8 @@ public final class ToolExecutor {
     private volatile Path lintWorkspace;
     /** 本轮写入提示：每个文件一次，超过上限就不再扫，避免反复对照把改写拖成循环。 */
     private final SiblingHints siblingHints = new SiblingHints();
-    /** 连续编辑/补丁失配计数：同一路径连续失败 >=2 次时自动附加自纠偏提示，打断反复猜测原文的死循环。 */
-    private final ConcurrentMap<String, AtomicInteger> editFailureStreaks = new ConcurrentHashMap<>();
+    /** 未注册 ReadFileTool 时的兜底编辑振荡与连续失败追踪器；存在 ReadFileTool 时统一共享其 ReadGuard 绑定的实例。 */
+    private final EditOscillationTracker fallbackOscillationTracker = new EditOscillationTracker();
     private ExecutionBackends.Selection hookExecution;
     private HookTrustStore hookTrustStore;
 
@@ -399,7 +397,7 @@ public final class ToolExecutor {
                 result = result + siblingHints.note(lintWorkspace, changedPaths);
             }
         }
-        return trackEditFailures(call, result, changedPaths);
+        return syncEditOscillationTracker(call, result, changedPaths);
     }
 
     private String archiveObservation(ToolCall call, String result, String postHookSection) {
@@ -497,43 +495,85 @@ public final class ToolExecutor {
         return output + "\n" + extra;
     }
 
-    /** 跟踪同一路径的连续编辑失配；读文件或写入成功后立即清零，连错 >=2 次主动提醒先精确读取行段再改。 */
-    private String trackEditFailures(ToolCall call, String result, List<String> changedPaths) {
+    /**
+     * 统一经 {@link EditOscillationTracker} 追踪编辑失败并在 {@code read_file} 或写入成功时清零，
+     * 避免与 {@code apply_patch} 内置失败提示重复弹窗。
+     */
+    private String syncEditOscillationTracker(ToolCall call, String result, List<String> changedPaths) {
         String name = call.name();
+        EditOscillationTracker tracker = activeOscillationTracker();
         if (ToolNames.READ_FILE.equals(name) && succeeded(result)) {
-            String path = call.args() == null ? null : String.valueOf(call.args().getOrDefault("path", "")).strip();
-            if (path != null && !path.isEmpty()) {
-                editFailureStreaks.remove(path);
-            }
+            clearTrackerFailuresForCall(tracker, call);
             return result;
         }
         if (!ToolNames.EDIT_FILE.equals(name) && !ToolNames.APPLY_PATCH.equals(name)) {
             return result;
         }
         if (succeeded(result)) {
-            editFailureStreaks.remove(name);
             for (String changed : changedPaths) {
-                editFailureStreaks.remove(changed);
+                tracker.clearPatchFailures(resolveTrackerPath(changed));
             }
-            String path = call.args() == null ? null : String.valueOf(call.args().getOrDefault("path", "")).strip();
-            if (path != null && !path.isEmpty()) {
-                editFailureStreaks.remove(path);
-            }
+            clearTrackerFailuresForCall(tracker, call);
             return result;
         }
-        // 参数缺失属于调用格式问题，不计入内容失配连击，避免误导模型去重复 read_file。
         if (result != null && result.startsWith("ERROR: 缺少参数")) {
             return result;
         }
+        // apply_patch 已由 EditOscillationTracker 输出统一提示，绝不重复叠加第二条弹窗。
+        if (result != null && result.contains(EditOscillationTracker.PATCH_FAILURE_MARKER)) {
+            return result;
+        }
+        if (!ToolNames.EDIT_FILE.equals(name)) {
+            return result;
+        }
         String key = editTargetKey(call);
-        int streak = editFailureStreaks.computeIfAbsent(key, ignored -> new AtomicInteger()).incrementAndGet();
-        if (streak >= 2) {
-            boolean editFileEnabled = tools.names().contains(ToolNames.EDIT_FILE);
-            String recovery = editFileEnabled ? "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。"
-                : "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再拆分为更小、单文件的 apply_patch hunk 完成修改。";
-            return result + "\n\n[自纠偏提示] 同一文件已连续编辑失败 " + streak + " 次，不要继续猜原文或重发整份大补丁：" + recovery;
+        Path resolved = resolveTrackerPath(key);
+        int streak = tracker.recordPatchFailure(resolved);
+        if (streak >= EditOscillationTracker.PATCH_FAILURE_WARN_THRESHOLD) {
+            return result + "\n\n" + EditOscillationTracker.formatEditFailureWarning(key, streak,
+                tools.names().contains(ToolNames.EDIT_FILE));
         }
         return result;
+    }
+
+    private EditOscillationTracker activeOscillationTracker() {
+        if (tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader) {
+            return EditOscillationTracker.forGuard(reader.guard());
+        }
+        return fallbackOscillationTracker;
+    }
+
+    private void clearTrackerFailuresForCall(EditOscillationTracker tracker, ToolCall call) {
+        if (call.args() == null) {
+            return;
+        }
+        Object rawPath = call.args().get("path");
+        if (rawPath instanceof String s && !s.isBlank()) {
+            tracker.clearPatchFailures(resolveTrackerPath(s.strip()));
+        }
+        Object rawPatch = call.args().get("patch");
+        if (rawPatch instanceof String p) {
+            for (String target : ToolPaths.fromPatch(p)) {
+                tracker.clearPatchFailures(resolveTrackerPath(target));
+            }
+        }
+    }
+
+    private Path resolveTrackerPath(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return null;
+        }
+        if (tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader) {
+            try {
+                return reader.resolve(rawPath);
+            } catch (RuntimeException e) {
+                LoggerFactory.getLogger(ToolExecutor.class).debug("解析追踪路径失败，回退相对路径: {}", rawPath, e);
+            }
+        }
+        if (lintWorkspace != null) {
+            return lintWorkspace.resolve(rawPath).toAbsolutePath().normalize();
+        }
+        return Path.of(rawPath).toAbsolutePath().normalize();
     }
 
     private static String editTargetKey(ToolCall call) {

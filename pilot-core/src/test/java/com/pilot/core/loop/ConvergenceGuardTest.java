@@ -150,4 +150,22 @@ class ConvergenceGuardTest {
         assertTrue(negTimeout.shouldHalt());
         assertEquals(ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED, negTimeout.reason());
     }
+
+    @Test
+    void goalModeAllowsThreeZeroEditRerunsAndNarrowingCommandScopeDoesNotFalseTrip() {
+        ConvergenceGuard guard = new ConvergenceGuard(ConvergenceGuard.Config.forGate(4, 3, 16, 60_000L));
+        guard.onCodeChanged("rev-1");
+
+        // 全量失败 -> 未改码缩窄到单测同签名复现：命令作用域不同，不应触发 ZERO_EDIT_RERUN
+        assertFalse(guard.recordFailure("sig-x", "rev-1", "npm test").shouldHalt());
+        ConvergenceGuard.Verdict narrowed = guard.recordFailure("sig-x", "rev-1", "npm test -- Foo.test.ts");
+        assertFalse(narrowed.shouldHalt(), "缩窄单测复现同失败签名不应被误杀为 ZERO_EDIT_RERUN");
+        // 同命令第 2 次仍低于 zeroEditRerunLimit=3
+        ConvergenceGuard.Verdict secondSameCmd = guard.recordFailure("sig-x", "rev-1", "npm test -- Foo.test.ts");
+        assertFalse(secondSameCmd.shouldHalt());
+        // 同命令第 3 次命中 zeroEditRerunLimit=3
+        ConvergenceGuard.Verdict thirdSameCmd = guard.recordFailure("sig-x", "rev-1", "npm test -- Foo.test.ts");
+        assertTrue(thirdSameCmd.shouldHalt());
+        assertEquals(ConvergenceGuard.Reason.ZERO_EDIT_RERUN, thirdSameCmd.reason());
+    }
 }

@@ -745,12 +745,12 @@ public final class AgentLoop {
         if (configuredUnitConvergenceGuard != null || configuredE2eConvergenceGuard != null) {
             gate.withConvergenceGuards(configuredUnitConvergenceGuard, configuredE2eConvergenceGuard);
         } else if (isGoalActive()) {
-            // Goal 模式面向长周期自主迭代：对齐 VerificationLoopTracker 墙钟与总尝试容忍度，避免被普通模式 10 分钟/6 次上限误杀。
+            // Goal 模式面向长周期自主迭代：对齐 VerificationLoopTracker 墙钟与总尝试容忍度，并将 zeroEditRerunLimit 放宽至 3 避免缩窄复现误杀。
             gate.withConvergenceGuards(
-                new ConvergenceGuard(
-                    ConvergenceGuard.Config.forGate(4, 16, VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS)),
-                new ConvergenceGuard(
-                    ConvergenceGuard.Config.forGate(3, 10, VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS)));
+                new ConvergenceGuard(ConvergenceGuard.Config.forGate(4, 3, 16,
+                    VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS)),
+                new ConvergenceGuard(ConvergenceGuard.Config.forGate(3, 3, 10,
+                    VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS)));
         }
         return gate;
     }
@@ -1914,7 +1914,7 @@ public final class AgentLoop {
                 && outcome.checks().stream().allMatch(c -> VerificationCheck.isBroadEnvOnlySuiteFailure(c, rawResult)));
             completionGate.recordOutcome(outcome.changedPaths(), outcome.checks(), envBlockedFailure);
             if (isSuccessfulDiffInspection(call, outcome)) {
-                completionGate.markDiffInspected();
+                completionGate.markDiffInspected(isWideOrFullDiffInspection(call, changedFiles));
             }
             if (!envBlockedFailure && !outcome.failureDigest().isBlank()) {
                 completionGate.recordVerificationFailure(outcome.failureDigest(), outcome.failureSignature());
@@ -2109,6 +2109,102 @@ public final class AgentLoop {
             }
         }
         return false;
+    }
+
+    static boolean isWideOrFullDiffInspection(ToolCall call, Set<String> changedFiles) {
+        if (call == null) {
+            return false;
+        }
+        if (GitDiffTool.NAME.equals(call.name())) {
+            Object path = call.args() == null ? null : call.args().get("path");
+            return path == null || String.valueOf(path).isBlank() || (changedFiles != null && changedFiles.size() <= 1);
+        }
+        if (!ToolNames.RUN_COMMAND.equals(call.name()) || call.args() == null) {
+            return false;
+        }
+        Object rawCmd = call.args().get("command");
+        if (rawCmd == null) {
+            return false;
+        }
+        for (String segment : splitCommandSegments(String.valueOf(rawCmd))) {
+            if (isWideOrFullGitDiffSegment(segment, changedFiles)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isWideOrFullGitDiffSegment(String segment, Set<String> changedFiles) {
+        List<String> tokens = splitOutsideQuotes(segment, false, Character::isWhitespace);
+        int idx = 0;
+        while (idx < tokens.size() && isEnvAssignment(tokens.get(idx))) {
+            idx++;
+        }
+        if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
+            return false;
+        }
+        idx++;
+        boolean seenDiff = false;
+        while (idx < tokens.size()) {
+            String token = tokens.get(idx);
+            if (GIT_GLOBAL_VALUE_OPTIONS.contains(token)) {
+                idx += 2;
+            } else if (token.startsWith("-")) {
+                idx++;
+            } else {
+                if (!"diff".equals(token)) {
+                    return false;
+                }
+                seenDiff = true;
+                idx++;
+                break;
+            }
+        }
+        if (!seenDiff) {
+            return false;
+        }
+        boolean hasWideContext = false;
+        boolean hasPathFilter = false;
+        boolean afterDoubleDash = false;
+        while (idx < tokens.size()) {
+            String token = tokens.get(idx);
+            if ("--".equals(token)) {
+                afterDoubleDash = true;
+                idx++;
+                continue;
+            }
+            if (afterDoubleDash) {
+                hasPathFilter = true;
+                idx++;
+                continue;
+            }
+            if (token.startsWith("-U")) {
+                String num =
+                    token.length() > 2 ? token.substring(2) : (idx + 1 < tokens.size() ? tokens.get(++idx) : "");
+                if (parsePositiveInt(num) >= 10) {
+                    hasWideContext = true;
+                }
+            } else if (token.startsWith("--unified=")) {
+                if (parsePositiveInt(token.substring("--unified=".length())) >= 10) {
+                    hasWideContext = true;
+                }
+            } else if (!token.startsWith("-") && (token.contains("/") || token.contains("."))) {
+                hasPathFilter = true;
+            }
+            idx++;
+        }
+        return hasWideContext || !hasPathFilter || (changedFiles != null && changedFiles.size() <= 1);
+    }
+
+    private static int parsePositiveInt(String text) {
+        if (text == null || text.isBlank()) {
+            return -1;
+        }
+        try {
+            return Integer.parseInt(text.strip());
+        } catch (NumberFormatException ignored) {
+            return -1;
+        }
     }
 
     private static List<String> splitCommandSegments(String command) {

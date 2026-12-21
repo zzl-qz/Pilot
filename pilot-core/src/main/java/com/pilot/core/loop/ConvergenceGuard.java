@@ -52,9 +52,14 @@ public final class ConvergenceGuard {
         }
 
         public static Config forGate(int sameErrorLimit, int maxTotalAttempts, long maxWallClockMs) {
+            return forGate(sameErrorLimit, DEFAULT_ZERO_EDIT_RERUN_LIMIT, maxTotalAttempts, maxWallClockMs);
+        }
+
+        public static Config forGate(int sameErrorLimit, int zeroEditRerunLimit, int maxTotalAttempts,
+            long maxWallClockMs) {
             int safeTotal = Math.max(2, maxTotalAttempts);
-            return new Config(sameErrorLimit, DEFAULT_ZERO_EDIT_RERUN_LIMIT, DEFAULT_MAX_CYCLE_LENGTH,
-                DEFAULT_WINDOW_SIZE, safeTotal, Math.max(safeTotal * 3, 18), maxWallClockMs);
+            return new Config(sameErrorLimit, zeroEditRerunLimit, DEFAULT_MAX_CYCLE_LENGTH, DEFAULT_WINDOW_SIZE,
+                safeTotal, Math.max(safeTotal * 3, 18), maxWallClockMs);
         }
     }
 
@@ -83,6 +88,7 @@ public final class ConvergenceGuard {
     private final List<String> recentSignatures = new ArrayList<>();
     private String currentSourceFingerprint = "";
     private String lastFailureSourceFingerprint = "";
+    private String lastFailureCommandScope = "";
     private String lastSignature = "";
     private int sameSignatureStreak;
     private int zeroEditSameFailureStreak;
@@ -113,6 +119,7 @@ public final class ConvergenceGuard {
         recentSignatures.clear();
         lastSignature = "";
         lastFailureSourceFingerprint = "";
+        lastFailureCommandScope = "";
         sameSignatureStreak = 0;
         zeroEditSameFailureStreak = 0;
         totalAttempts = 0;
@@ -128,8 +135,14 @@ public final class ConvergenceGuard {
 
     /** 记录一次验证/运行时失败（携带显式源码指纹），返回确定性收敛判定。 */
     public synchronized Verdict recordFailure(String rawSignature, String sourceFingerprint) {
+        return recordFailure(rawSignature, sourceFingerprint, "");
+    }
+
+    /** 记录一次验证/运行时失败（携带显式源码指纹与命令作用域，区分全量转缩窄单测复现），返回确定性收敛判定。 */
+    public synchronized Verdict recordFailure(String rawSignature, String sourceFingerprint, String commandScope) {
         String sig = normalizeSignature(rawSignature);
         String fp = normalizeFingerprint(sourceFingerprint);
+        String scope = normalizeScope(commandScope);
         if (fp.isEmpty()) {
             fp = currentSourceFingerprint;
         }
@@ -146,10 +159,14 @@ public final class ConvergenceGuard {
         sameSignatureStreak = sameSig ? sameSignatureStreak + 1 : 1;
 
         boolean sameSourceWithoutEdit = !fp.isEmpty() && fp.equals(lastFailureSourceFingerprint);
-        zeroEditSameFailureStreak = (sameSig && sameSourceWithoutEdit) ? zeroEditSameFailureStreak + 1 : 1;
+        boolean narrowedCommandScope =
+            !scope.isEmpty() && !lastFailureCommandScope.isEmpty() && !scope.equals(lastFailureCommandScope);
+        zeroEditSameFailureStreak =
+            (sameSig && sameSourceWithoutEdit && !narrowedCommandScope) ? zeroEditSameFailureStreak + 1 : 1;
 
         lastSignature = sig;
         lastFailureSourceFingerprint = fp;
+        lastFailureCommandScope = scope;
         appendWindow(sig);
 
         if (totalAttempts >= 2 && elapsedMs >= config.maxWallClockMs()) {
@@ -253,5 +270,9 @@ public final class ConvergenceGuard {
 
     private static String normalizeFingerprint(String raw) {
         return raw == null ? "" : raw.strip();
+    }
+
+    private static String normalizeScope(String raw) {
+        return raw == null ? "" : raw.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 }

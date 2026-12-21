@@ -26,6 +26,8 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelClientException;
+import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
@@ -95,6 +97,8 @@ public final class IndependentCodeReviewer {
     private static final int MIN_SNIPPET_CHARS = 80;
     private static final int MAX_ISSUES = 4;
     private static final int MIN_ISSUE_CHARS = 6;
+    private static final int MAX_REVIEW_RETRIES = 2;
+    private static final long DEFAULT_RETRY_BASE_BACKOFF_MS = 400L;
     private static final String TOOL_NAME = "submit_code_review";
     private static final String HANDOFF_PREFIX = "[上下文交接摘要";
     private static final String DROPPED_PREFIX = "[更早的 ";
@@ -284,8 +288,7 @@ public final class IndependentCodeReviewer {
             String userPayload = buildEvidencePayload(goal, diffs, diffSection, activeEvidence);
             List<Message> messages = List.of(Message.system(systemPrompt), Message.user(userPayload));
             ToolDefinition tool = new ToolDefinition(TOOL_NAME, "提交独立对抗代码质量与缺陷审查结论", schema());
-            ModelResponse response =
-                ModelRequestScope.within("code-review", null, false, () -> model.chat(messages, List.of(tool)));
+            ModelResponse response = invokeModelWithRetry(messages, List.of(tool));
             if (cancelled.getAsBoolean()) {
                 return ReviewOutcome.skipped();
             }
@@ -309,6 +312,58 @@ public final class IndependentCodeReviewer {
                 reviewError.getMessage() == null ? reviewError.getClass().getSimpleName() : reviewError.getMessage();
             return ReviewOutcome.failed(detail);
         }
+    }
+
+    private ModelResponse invokeModelWithRetry(List<Message> messages, List<ToolDefinition> tools) {
+        RuntimeException lastError = null;
+        for (int attempt = 0; attempt <= MAX_REVIEW_RETRIES; attempt++) {
+            if (cancelled.getAsBoolean()) {
+                return null;
+            }
+            try {
+                return ModelRequestScope.within("code-review", null, false, () -> model.chat(messages, tools));
+            } catch (RuntimeException error) {
+                lastError = error;
+                if (cancelled.getAsBoolean() || attempt >= MAX_REVIEW_RETRIES || !isRetryableReviewError(error)) {
+                    throw error;
+                }
+                long delayMs = retryBackoffMillis(attempt);
+                LOGGER.warn("Independent code review transient failure on attempt {}/{}; retrying in {}ms: {}",
+                    attempt + 1, MAX_REVIEW_RETRIES + 1, delayMs, error.getMessage());
+                if (delayMs > 0L) {
+                    try {
+                        Thread.sleep(delayMs);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw error;
+                    }
+                }
+            }
+        }
+        throw lastError;
+    }
+
+    private static boolean isRetryableReviewError(RuntimeException error) {
+        if (error instanceof ModelClientException modelError) {
+            ModelFailureKind kind = modelError.kind();
+            if (kind != null) {
+                return kind == ModelFailureKind.TRANSIENT || kind == ModelFailureKind.NETWORK
+                    || kind == ModelFailureKind.INCOMPLETE;
+            }
+        }
+        String msg = error.getMessage();
+        if (msg == null || msg.isBlank()) {
+            return false;
+        }
+        String lower = msg.toLowerCase(Locale.ROOT);
+        return lower.contains("429") || lower.contains("502") || lower.contains("503") || lower.contains("504")
+            || lower.contains("rate limit") || lower.contains("overloaded") || lower.contains("bad gateway")
+            || lower.contains("temporarily unavailable");
+    }
+
+    private static long retryBackoffMillis(int attempt) {
+        long base = Long.getLong("pilot.review.retry-backoff-ms", DEFAULT_RETRY_BASE_BACKOFF_MS);
+        return Math.max(0L, base) * (attempt + 1L);
     }
 
     private static boolean meetsThreshold(List<FileDiff> diffs) {

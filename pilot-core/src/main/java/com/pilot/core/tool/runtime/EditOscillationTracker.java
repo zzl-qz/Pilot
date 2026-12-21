@@ -54,6 +54,10 @@ public final class EditOscillationTracker {
             return consecutivePatchFailures;
         }
 
+        private void clearPatchFailures() {
+            consecutivePatchFailures = 0;
+        }
+
         private void advanceState(String hash) {
             if (states.contains(hash)) {
                 consecutiveReverts++;
@@ -126,6 +130,18 @@ public final class EditOscillationTracker {
         return failures[0];
     }
 
+    /** 清零指定文件的连续编辑/补丁失败计数（例如调用 read_file 重新核对原文后），同时保留振荡版本历史。 */
+    public void clearPatchFailures(Path file) {
+        if (file == null) {
+            return;
+        }
+        Path key = normalize(file);
+        histories.computeIfPresent(key, (ignored, history) -> {
+            history.clearPatchFailures();
+            return history;
+        });
+    }
+
     /** 清理指定文件的历史记录（例如文件被删除后避免后续重建误报）。 */
     public void clear(Path file) {
         if (file == null) {
@@ -146,6 +162,15 @@ public final class EditOscillationTracker {
                 + " @@ 并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。"
             : "请立即调用 read_file 查看目标行附近窗口，或改用带行号的 @@ -<line> @@ 头并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。";
         return PATCH_FAILURE_MARKER + " " + pathLabel + " 已连续 " + consecutiveFailures + " 次补丁失败。" + actionHint;
+    }
+
+    public static String formatEditFailureWarning(String displayPath, int consecutiveFailures,
+        boolean editFileEnabled) {
+        String pathLabel = displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
+        String recovery = editFileEnabled ? "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。"
+            : "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再拆分为更小、单文件的 apply_patch hunk 完成修改。";
+        return PATCH_FAILURE_MARKER + " " + pathLabel + " 已连续编辑失败 " + consecutiveFailures + " 次，不要继续猜原文或重发整份大补丁："
+            + recovery;
     }
 
     private static Path normalize(Path file) {

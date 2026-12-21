@@ -42,9 +42,9 @@ final class VerificationLoopTracker {
     static final long DEFAULT_TRACKER_MAX_WALL_CLOCK_MS =
         Long.getLong("pilot.loop.verify.max-wall-clock-ms", 30L * 60L * 1_000L);
     private static final long MILLIS_PER_SECOND = 1_000L;
-    /** 连续修改同一文件未跑任何构建/测试验证的提醒档位，及时打断同文件来回删改/凑行数死循环。 */
-    private static final int SAME_FILE_CHURN_NUDGE_1 = 3;
-    private static final int SAME_FILE_CHURN_NUDGE_2 = 5;
+    /** 连续修改同一文件未跑任何构建/测试验证的提醒档位，避免大文件分步编辑被过早打断。 */
+    private static final int SAME_FILE_CHURN_NUDGE_1 = 5;
+    private static final int SAME_FILE_CHURN_NUDGE_2 = 8;
 
     record Thresholds(int sameSignatureNudge1, int familyFailureNudge1, int totalFailureNudge1, int sameSignatureNudge2,
         int familyFailureNudge2, int totalFailureNudge2, int sameSignatureAbort, int familyFailureAbort,
@@ -261,7 +261,8 @@ final class VerificationLoopTracker {
         int editsBetween = editsSinceLastFailure;
         editsSinceLastFailure = 0;
 
-        ConvergenceGuard.Verdict verdict = convergenceGuard.recordFailure(signature, "edit-" + editRevision);
+        ConvergenceGuard.Verdict verdict =
+            convergenceGuard.recordFailure(signature, "edit-" + editRevision, lastFailedCommand);
         if (verdict.reason() == ConvergenceGuard.Reason.OSCILLATION_CYCLE
             || verdict.reason() == ConvergenceGuard.Reason.WALL_CLOCK_EXCEEDED
             || verdict.reason() == ConvergenceGuard.Reason.MAX_ATTEMPTS_EXCEEDED) {
@@ -294,16 +295,23 @@ final class VerificationLoopTracker {
 
     private String buildDiagnosticGuidance() {
         String waitSec = String.valueOf(Math.max(1L, cumulativeFailureWaitMs / MILLIS_PER_SECOND));
+        String narrowHint = isMavenCommand(lastFailedCommand) ? "单个失败用例（如 `-Dtest=Class#method`）" : "单个失败用例或定向检查脚本";
         return "<system-update>\n[调试收敛提示] 同一验证已连续失败 " + Math.max(sameSignatureStreak, familyFailureStreak) + " 次（累计 "
-            + totalFailuresSincePass + " 次，约 " + waitSec + "s）：请缩窄到单个失败用例（如 `-Dtest=Class#method`）并先通读原始报错与断言。\n"
-            + "勿盲目重复整类重跑或调大超时；确认根因后再做最小修改。\n</system-update>";
+            + totalFailuresSincePass + " 次，约 " + waitSec + "s）：请缩窄到" + narrowHint + "并先通读原始报错与断言。\n"
+            + "勿盲目重复整套重跑或调大超时；确认根因后再做最小修改。\n</system-update>";
+    }
+
+    private static boolean isMavenCommand(String command) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String lower = command.strip().toLowerCase(Locale.ROOT);
+        return lower.startsWith("mvn ") || lower.contains(" mvn ") || lower.contains("mvnw");
     }
 
     private static String buildSameFileChurnGuidance(String path, int count) {
-        return "<system-update>\n[同文件反复改写提醒] 你已连续 " + count + " 次修改同一文件（" + path
-            + "）且期间未运行任何构建/测试验证。请立即停止在该文件上来回试探或新增又删回：\n" + "1. 若确需继续改写，想清最终结构后把全部修改合并为单次 edit_file 并立刻运行定向测试拿真反馈；\n"
-            + "2. 若因文件/方法长度超限反复凑行数，直接把新增逻辑抽离为独立协作类，严禁删改既有公共 API；\n"
-            + "3. 若核心测试已全部通过且需求已齐备，停止多余改写，直接运行最终跨模块验证并收尾。\n</system-update>";
+        return "<system-update>\n[同文件反复改写提醒] 你已连续 " + count + " 次修改同一文件（" + path + "）且期间未运行任何构建/测试验证。请先停下来审视整体改动：\n"
+            + "1. 若仍需修改，想清最终结构后合并为聚焦的一次编辑，再立即运行定向测试获取真实反馈；\n" + "2. 若核心测试已通过且需求已齐备，停止多余微调并运行最终验证收尾。\n</system-update>";
     }
 
     private String buildStrategyResetGuidance(int editsBetween) {
