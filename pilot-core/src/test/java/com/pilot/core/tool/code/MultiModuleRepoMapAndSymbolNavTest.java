@@ -314,6 +314,74 @@ class MultiModuleRepoMapAndSymbolNavTest {
         assertTrue(elapsedMs < 1_000L, "大文件与病态行扫描必须线性完成且零栈溢出，实际=" + elapsedMs + "ms");
     }
 
+    @Test
+    void balancesLargePnpmMonorepoWithoutAlphabeticalStarvationAndMarksPartialWhenCapped() throws Exception {
+        write(workspace, "pnpm-workspace.yaml", """
+            packages:
+              - 'apps/*'
+              - "packages/*"
+              - '!apps/legacy'
+              - '!**/fixtures/**'
+            """);
+        write(workspace, "package.json", "{\"name\":\"rst_frontend\"}\n");
+        write(workspace, "apps/cb_erp_web/package.json", "{\"name\":\"cb_erp_web\"}\n");
+        write(workspace, "apps/crm_web/package.json", "{\"name\":\"crm_web\"}\n");
+        write(workspace, "packages/ui/package.json", "{\"name\":\"ui\"}\n");
+        write(workspace, "apps/legacy/package.json", "{\"name\":\"legacy\"}\n");
+        write(workspace, "apps/fixtures/sample/package.json", "{\"name\":\"sample\"}\n");
+
+        // 构造超大前排子应用 apps/cb_erp_web（1800 文件）+ apps/crm_web（800 文件）+ packages/ui（200 文件）
+        write(workspace, "apps/cb_erp_web/index.html", "<html><body>ERP</body></html>\n");
+        write(workspace, "apps/cb_erp_web/src/App.tsx", "export function ErpApp() { return null; }\n");
+        for (int i = 0; i < 1800; i++) {
+            write(workspace, String.format("apps/cb_erp_web/src/mod_%04d.ts", i),
+                "export function erpFn" + i + "() { return " + i + "; }\n");
+        }
+        write(workspace, "apps/crm_web/index.html", "<html><body>CRM</body></html>\n");
+        write(workspace, "apps/crm_web/src/App.vue", """
+            <template><div>CRM</div></template>
+            <script setup lang="ts">
+            export function CrmMailApp() { return true; }
+            </script>
+            """);
+        for (int i = 0; i < 800; i++) {
+            write(workspace, String.format("apps/crm_web/src/crm_%04d.ts", i),
+                "export function crmFn" + i + "() { return " + i + "; }\n");
+        }
+        write(workspace, "packages/ui/src/Button.mts", "export function SharedButton() { return 'btn'; }\n");
+        for (int i = 0; i < 200; i++) {
+            write(workspace, String.format("packages/ui/src/ui_%04d.ts", i),
+                "export function uiFn" + i + "() { return " + i + "; }\n");
+        }
+        write(workspace, "apps/legacy/src/Old.ts", "export function legacyOnly() {}\n");
+
+        PathValidator paths = new PathValidator(workspace);
+        RepoMapBuilder builder = new RepoMapBuilder(paths, new RepoMapCache(4096));
+        String compact = builder.buildCompactMap();
+
+        assertTrue(compact.contains("Modules: apps/cb_erp_web, apps/crm_web, packages/ui"), compact);
+        String modulesLine = compact.lines().filter(l -> l.startsWith("Modules:")).findFirst().orElse("");
+        assertTrue(!modulesLine.contains("apps/legacy"), "pnpm-workspace.yaml !negation 必须生效: " + modulesLine);
+        assertTrue(!modulesLine.contains("fixtures"), "pnpm-workspace.yaml !**/fixtures/** 必须生效: " + modulesLine);
+
+        int frontendIdx = compact.indexOf("\nFrontend:");
+        int coreIdx = compact.indexOf("\nCore Symbols:");
+        assertTrue(frontendIdx > 0 && coreIdx > frontendIdx, compact);
+        String frontendSection = compact.substring(frontendIdx, coreIdx);
+        String coreSection = compact.substring(coreIdx);
+        assertTrue(frontendSection.contains("apps/cb_erp_web/") && frontendSection.contains("apps/crm_web/"),
+            "Frontend 段必须按模块轮询覆盖两个子应用:\n" + frontendSection);
+        assertTrue(coreSection.contains("apps/cb_erp_web/") && coreSection.contains("apps/crm_web/"),
+            "Core Symbols 段必须按模块轮询覆盖两个子应用:\n" + coreSection);
+
+        // 触发扫描上限（cap = 300 < 2800）时：每个模块仍拿到保底配额且头部明确标注 partial
+        RepoMapBuilder cappedBuilder = new RepoMapBuilder(paths, new RepoMapCache(512), 300);
+        String partial = cappedBuilder.buildCompactMap();
+        assertTrue(partial.contains("(partial; scope with code_symbol path=...)"), partial);
+        assertTrue(partial.contains("apps/crm_web/") && partial.contains("apps/cb_erp_web/"),
+            "达上限时仍须均衡扫描两个子应用，不得饿死 apps/crm_web:\n" + partial);
+    }
+
     private void seedMultiModuleFullStackRepo(Path root, boolean reverseOrder) throws Exception {
         List<Map.Entry<String, String>> files = new ArrayList<>(multiModuleBackendFixtures());
         files.addAll(multiModuleFrontendFixtures());

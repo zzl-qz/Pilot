@@ -52,8 +52,11 @@ public final class FileOutline {
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "synchronized", "return", "throw", "new", "super", "this", "assert", "yield", "do", "await",
         "typeof", "delete", "void", "constructor", "import", "export", "from", "package");
-    static final Set<String> CODE_EXTENSIONS = Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py",
-        "go", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
+    static final Set<String> CODE_EXTENSIONS =
+        Set.of("java", "kt", "kts", "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs", "vue", "py", "pyi", "go",
+            "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
+    private static final Pattern VUE_SCRIPT_OPEN = Pattern.compile("<script\\b[^>]*>", Pattern.CASE_INSENSITIVE);
+    private static final Pattern VUE_SCRIPT_CLOSE = Pattern.compile("</script\\s*>", Pattern.CASE_INSENSITIVE);
     private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*+(?:\\([^)]*+\\))?\\s++");
     private static final Pattern C_FAMILY_TYPE = Pattern.compile(
         "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*+<[^>]*+>)\\s++)*+(class|struct|interface|enum|record|namespace|union)\\s++([A-Za-z_][\\w:]*)");
@@ -502,7 +505,7 @@ public final class FileOutline {
     private static List<ReferenceLine> collectReferenceLines(String ext, String[] lines, Pattern wordPattern,
         Set<Integer> defLines) {
         List<ReferenceLine> hits = new ArrayList<>();
-        boolean python = "py".equals(ext);
+        boolean python = "py".equals(ext) || "pyi".equals(ext);
         boolean inBlockComment = false;
         String tripleQuote = null;
         for (int i = 0; i < lines.length; i++) {
@@ -722,29 +725,89 @@ public final class FileOutline {
     }
 
     static List<Symbol> extract(String ext, String[] lines) {
-        if (ext != null && !ext.isBlank() && lines != null && lines.length > 0) {
-            var nativeAst = PilotNativeAst.extract(ext, String.join("\n", lines), false);
-            if (nativeAst.isPresent()) {
-                List<Symbol> mapped = new ArrayList<>(nativeAst.get().symbols().size());
-                for (PilotNativeAst.SymbolInfo info : nativeAst.get().symbols()) {
-                    String kind = mapNativeKind(info.kind());
-                    String label = info.signature().isBlank() ? info.name() : clipSignature(info.signature());
-                    mapped.add(new Symbol(info.startLine(), info.name(), kind, label, info.nested()));
-                }
-                return mapped;
-            }
+        if (ext == null || ext.isBlank() || lines == null || lines.length == 0) {
+            return List.of();
+        }
+        String parseExt = "vue".equals(ext) ? "ts" : ext;
+        String[] parseLines = "vue".equals(ext) ? extractVueScriptLines(lines) : lines;
+        if ("vue".equals(ext) && isAllBlank(parseLines)) {
+            return List.of();
+        }
+        var nativeAst = PilotNativeAst.extract(parseExt, String.join("\n", parseLines), false);
+        if (nativeAst.isPresent()) {
+            return mapNativeSymbols(nativeAst.get().symbols());
+        }
+        return extractFallback(parseExt, parseLines);
+    }
+
+    static List<Symbol> mapNativeSymbols(List<PilotNativeAst.SymbolInfo> infos) {
+        List<Symbol> mapped = new ArrayList<>(infos.size());
+        for (PilotNativeAst.SymbolInfo info : infos) {
+            String kind = mapNativeKind(info.kind());
+            String label = info.signature().isBlank() ? info.name() : clipSignature(info.signature());
+            mapped.add(new Symbol(info.startLine(), info.name(), kind, label, info.nested()));
+        }
+        return mapped;
+    }
+
+    static List<Symbol> extractFallback(String ext, String[] lines) {
+        if (ext == null || lines == null || lines.length == 0) {
+            return List.of();
         }
         return switch (ext) {
             case "java" -> extractJava(lines);
             case "kt", "kts" -> extractKotlin(lines);
-            case "ts", "tsx", "js", "jsx", "mjs", "cjs" -> extractTypeScript(lines);
-            case "py" -> extractPython(lines);
+            case "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs" -> extractTypeScript(lines);
+            case "vue" -> extractTypeScript(extractVueScriptLines(lines));
+            case "py", "pyi" -> extractPython(lines);
             case "go" -> extractGo(lines);
             case "rs" -> extractRust(lines);
             case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs" -> extractCFamily(lines);
             case "md", "markdown" -> extractMarkdown(lines);
             default -> extractGeneric(lines);
         };
+    }
+
+    /** 仅保留 Vue SFC 的 {@code <script>} 块代码并保留原 1-based 行号，块外位置填充空行。 */
+    static String[] extractVueScriptLines(String[] lines) {
+        String[] masked = new String[lines.length];
+        boolean inScript = false;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (!inScript) {
+                Matcher open = VUE_SCRIPT_OPEN.matcher(line);
+                if (!open.find() || open.group().endsWith("/>")) {
+                    masked[i] = "";
+                    continue;
+                }
+                String tail = line.substring(open.end());
+                Matcher close = VUE_SCRIPT_CLOSE.matcher(tail);
+                if (close.find()) {
+                    masked[i] = tail.substring(0, close.start());
+                } else {
+                    masked[i] = tail;
+                    inScript = true;
+                }
+            } else {
+                Matcher close = VUE_SCRIPT_CLOSE.matcher(line);
+                if (close.find()) {
+                    masked[i] = line.substring(0, close.start());
+                    inScript = false;
+                } else {
+                    masked[i] = line;
+                }
+            }
+        }
+        return masked;
+    }
+
+    private static boolean isAllBlank(String[] lines) {
+        for (String line : lines) {
+            if (line != null && !line.isBlank()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String mapNativeKind(String raw) {

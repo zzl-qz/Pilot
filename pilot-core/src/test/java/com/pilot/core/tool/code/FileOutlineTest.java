@@ -439,4 +439,52 @@ class FileOutlineTest {
         assertTrue(refs.contains("src/VisibleService.java"), refs);
         assertFalse(refs.contains("VaultSecret"), "被 .pilotignore 排除的文件不得出现在 references 结果中: " + refs);
     }
+
+    @Test
+    void extractsVueSfcMtsCtsAndPyiSymbolsWithExactLineNumbers() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/MailPanel.vue"), """
+            <template>
+              <div class="mail-panel">Mail</div>
+            </template>
+            <script setup lang="ts">
+            export interface MailDraft {
+              subject: string;
+            }
+            export function sendMailDraft(draft: MailDraft) {
+              return draft.subject;
+            }
+            </script>
+            <style scoped>
+            .mail-panel { color: red; }
+            </style>
+            """);
+        Files.writeString(workspace.resolve("src/esmHelper.mts"),
+            "export function parseEsmModule(raw: string) { return raw.trim(); }\n");
+        Files.writeString(workspace.resolve("src/cjsHelper.cts"),
+            "export function loadCjsConfig(path: string) { return path; }\n");
+        Files.writeString(workspace.resolve("src/typing_stub.pyi"), """
+            class MailClientStub:
+                def dispatch(self, payload: str) -> bool: ...
+            """);
+
+        CodeSymbolTool tool = new CodeSymbolTool(new PathValidator(workspace));
+
+        String vueOut = tool.execute(Map.of("path", "src/MailPanel.vue"));
+        assertTrue(vueOut.contains("L5: export interface MailDraft"), vueOut);
+        assertTrue(vueOut.contains("L8: export function sendMailDraft"), vueOut);
+        assertFalse(vueOut.contains("mail-panel"), "模板与样式块不应误抽出符号: " + vueOut);
+
+        String vueDef = tool.execute(Map.of("mode", "definition", "query", "sendMailDraft"));
+        assertTrue(vueDef.contains("src/MailPanel.vue:8"), vueDef);
+
+        String mtsDef = tool.execute(Map.of("mode", "definition", "query", "parseEsmModule"));
+        assertTrue(mtsDef.contains("src/esmHelper.mts:1"), mtsDef);
+
+        String ctsDef = tool.execute(Map.of("mode", "definition", "query", "loadCjsConfig"));
+        assertTrue(ctsDef.contains("src/cjsHelper.cts:1"), ctsDef);
+
+        String pyiDef = tool.execute(Map.of("mode", "definition", "query", "MailClientStub"));
+        assertTrue(pyiDef.contains("src/typing_stub.pyi:1"), pyiDef);
+    }
 }
