@@ -60,7 +60,27 @@ public final class GitCommitTool extends BoundTool<GitCommitTool.Args> {
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        return isTruthyAmendFlag(args == null ? null : args.get("amend"));
+        if (isTruthyAmendFlag(args == null ? null : args.get("amend"))) {
+            return true;
+        }
+        return GitBranchTool.isProtectedBranch(GitBranchTool.currentBranch(pathValidator.root()));
+    }
+
+    @Override
+    public String approvalDescription(Map<String, Object> args) {
+        boolean amend = isTruthyAmendFlag(args == null ? null : args.get("amend"));
+        String currentBranch = GitBranchTool.currentBranch(pathValidator.root());
+        boolean onProtected = GitBranchTool.isProtectedBranch(currentBranch);
+        if (amend && onProtected) {
+            return "在保护分支 " + currentBranch + " 上执行 git commit --amend 改写历史（高风险：可能破坏主线或发布分支历史）";
+        }
+        if (amend) {
+            return "执行 git commit --amend 改写上一次本地提交历史";
+        }
+        if (onProtected) {
+            return "直接向保护分支 " + currentBranch + " 提交代码（建议优先在特性分支开发后再合并）";
+        }
+        return "";
     }
 
     @Override
@@ -99,11 +119,16 @@ public final class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         if (sensitiveError != null) {
             return ToolResult.text(sensitiveError);
         }
+        String currentBranch = GitBranchTool.currentBranch(pathValidator.root());
         List<String> commitCommand =
             buildCommitCommand(cleanMessage, args.isAmend(), commitOnly ? stagedPaths : List.of());
         GitReadSupport.RunResult commitResult = GitReadSupport.runWithHooks(pathValidator.root(), commitCommand);
+        String formatted = GitWriteSupport.formatResult("commit", commitResult, "提交已完成。");
+        if (commitResult.ok() && GitBranchTool.isProtectedBranch(currentBranch)) {
+            formatted = formatted + "\n[保护分支提醒] 当前直接提交到了保护分支 " + currentBranch + "，建议后续优先在特性分支开发并经评审后合并。";
+        }
         // git commit 不修改工作区源码，返回空 changedPaths 避免触发 CompletionGate/LintGate 误判。
-        return ToolResult.text(GitWriteSupport.formatResult("commit", commitResult, "提交已完成。"));
+        return ToolResult.text(formatted);
     }
 
     private String rejectSensitiveTargets(List<String> onlyPaths) {

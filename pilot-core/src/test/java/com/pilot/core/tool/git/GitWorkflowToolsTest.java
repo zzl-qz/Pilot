@@ -75,6 +75,35 @@ class GitWorkflowToolsTest {
     }
 
     @Test
+    void protectsMainMasterAndReleaseBranchesAgainstDeletionAndDirtySwitches() throws IOException {
+        initGitRepo();
+        assertTrue(GitReadSupport.run(workspace, List.of("checkout", "-B", "main")).ok());
+        assertTrue(GitReadSupport.run(workspace, List.of("branch", "release/1.0")).ok());
+        assertTrue(GitReadSupport.run(workspace, List.of("checkout", "-b", "feature/work")).ok());
+
+        GitBranchTool branchTool = new GitBranchTool(new PathValidator(workspace));
+
+        // 1. 禁止删除 main / master / release/*（即便 force=true）
+        String delMain = branchTool.execute(new GitBranchTool.Args("delete", "main", null, true));
+        assertTrue(delMain.startsWith("ERROR:") && delMain.contains("保护分支"), delMain);
+        String delRelease = branchTool.execute(new GitBranchTool.Args("delete", "release/1.0", null, false));
+        assertTrue(delRelease.startsWith("ERROR:") && delRelease.contains("保护分支"), delRelease);
+
+        // 2. 切回保护分支需确认且执行后带保护分支提醒
+        assertTrue(branchTool.confirm(Map.of("action", "switch", "name", "main")));
+        assertTrue(branchTool.approvalDescription(Map.of("action", "switch", "name", "main")).contains("保护分支 main"));
+        String switchedMain = branchTool.execute(new GitBranchTool.Args("switch", "main", null));
+        assertFalse(switchedMain.startsWith("ERROR:"), switchedMain);
+        assertTrue(switchedMain.contains("[保护分支提醒]"), switchedMain);
+
+        // 3. 工作区有未提交改动时切换普通分支也触发确认与风险提示
+        Files.writeString(workspace.resolve("README.md"), "# Dirty\n", StandardCharsets.UTF_8);
+        assertTrue(branchTool.confirm(Map.of("action", "switch", "name", "feature/work")));
+        assertTrue(
+            branchTool.approvalDescription(Map.of("action", "switch", "name", "feature/work")).contains("未提交改动"));
+    }
+
+    @Test
     void permissionRulesMatchNestedAnchoredEditAndGitCommitPaths() throws IOException {
         PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("*(.env)"), List.of("*(pom.xml)"));
         PermissionRules rules = PermissionRuleStore.loadWorkspace(workspace);

@@ -1,11 +1,14 @@
 package com.pilot.core.tool.file;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -310,5 +313,63 @@ class SearchToolTest {
 
         // 非法布尔值返回清晰错误
         assertTrue(tool.execute(Map.of("pattern", "alpha", "include_ignored", "yes")).startsWith("ERROR:"));
+    }
+
+    @Test
+    void parsesWindowsDriveLetterRipgrepLinesWithoutSplittingOnDriveColon() {
+        SearchTool.ParsedRgLine plain =
+            SearchTool.parseRipgrepLine(null, true, "C:\\foo:12:bar", false, new HashMap<>());
+        assertNotNull(plain);
+        assertEquals("C:\\foo", plain.file());
+        assertEquals("12", plain.lineNumber());
+        assertEquals("bar", plain.content());
+        assertFalse(plain.context());
+
+        SearchTool.ParsedRgLine nested =
+            SearchTool.parseRipgrepLine(null, true, "D:\\repo\\src\\App.java:45:key: value", false, new HashMap<>());
+        assertNotNull(nested);
+        assertEquals("D:\\repo\\src\\App.java", nested.file());
+        assertEquals("45", nested.lineNumber());
+        assertEquals("key: value", nested.content());
+
+        SearchTool.ParsedRgLine ctx = SearchTool.parseRipgrepLine(Path.of("2026-11-20.md"), false,
+            "C:\\repo\\2026-11-20.md-18-context line", true, new HashMap<>());
+        assertNotNull(ctx);
+        assertEquals("C:\\repo\\2026-11-20.md", ctx.file());
+        assertEquals("18", ctx.lineNumber());
+        assertEquals("context line", ctx.content());
+        assertTrue(ctx.context());
+    }
+
+    @Test
+    void respectsNestedMonorepoSubdirectoryGitignoreAndCaseInsensitiveFlag() throws IOException {
+        Files.createDirectories(workspace.resolve("apps/web/generated"));
+        Files.createDirectories(workspace.resolve("apps/web/src"));
+        Files.writeString(workspace.resolve("apps/web/.gitignore"), "generated/\n*.gen.ts\n");
+        Files.writeString(workspace.resolve("apps/web/generated/Bundle.ts"), "export const TokenMarker = 1;\n");
+        Files.writeString(workspace.resolve("apps/web/src/schema.gen.ts"), "export const TokenMarker = 2;\n");
+        Files.writeString(workspace.resolve("apps/web/src/App.ts"), "export const TokenMarker = 3;\n");
+        Files.writeString(workspace.resolve("apps/web/src/CaseCheck.ts"), "const val = FooBar({baz});\n");
+
+        // Monorepo 子目录 .gitignore（即便根目录没有任何 .gitignore）在 Java 兜底路径与正常路径均生效
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            String res = candidate.execute(Map.of("pattern", "TokenMarker"));
+            assertTrue(res.contains("apps/web/src/App.ts:1:"), res);
+            assertFalse(res.contains("generated/Bundle.ts"), "子目录 .gitignore 应忽略 generated/: " + res);
+            assertFalse(res.contains("schema.gen.ts"), "子目录 .gitignore 应忽略 *.gen.ts: " + res);
+
+            // case_insensitive=true 同时支持正则与 fixed_strings=true
+            String sensitiveMiss = candidate.execute(Map.of("pattern", "foobar({baz})", "fixed_strings", true));
+            assertTrue(sensitiveMiss.startsWith("未找到匹配项"), sensitiveMiss);
+
+            String insensitiveFixed =
+                candidate.execute(Map.of("pattern", "foobar({baz})", "fixed_strings", true, "case_insensitive", true));
+            assertTrue(insensitiveFixed.contains("apps/web/src/CaseCheck.ts:1:"), insensitiveFixed);
+
+            String insensitiveFilesOnly =
+                candidate.execute(Map.of("pattern", "tokenmarker", "files_only", true, "case_insensitive", true));
+            assertTrue(insensitiveFilesOnly.contains("apps/web/src/App.ts (1 处匹配)"), insensitiveFilesOnly);
+        }
     }
 }

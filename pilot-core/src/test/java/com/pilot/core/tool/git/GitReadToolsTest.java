@@ -103,6 +103,45 @@ class GitReadToolsTest {
         assertTrue(scopedStatus.execute(Map.of("path", "a.txt")).contains("a.txt"));
     }
 
+    @Test
+    void diffsAcrossBaseAndRefRangesWhileBlockingOptionInjection(@TempDir Path repo) throws Exception {
+        git(repo, "init");
+        git(repo, "config", "user.name", "Pilot Tester");
+        git(repo, "config", "user.email", "tester@pilot.local");
+        git(repo, "checkout", "-B", "main");
+
+        Path file = repo.resolve("app.txt");
+        Files.writeString(file, "v1\n", StandardCharsets.UTF_8);
+        git(repo, "add", "app.txt");
+        git(repo, "commit", "-m", "base commit");
+
+        git(repo, "checkout", "-b", "feature/review");
+        Files.writeString(file, "v1\nv2-feature\n", StandardCharsets.UTF_8);
+        git(repo, "add", "app.txt");
+        git(repo, "commit", "-m", "feature commit");
+
+        GitDiffTool diff = new GitDiffTool(new PathValidator(repo));
+
+        String byRangeRef = diff.execute(Map.of("ref", "main...HEAD"));
+        assertTrue(byRangeRef.contains("+v2-feature"), byRangeRef);
+
+        String byBaseAndRef = diff.execute(Map.of("base", "main", "ref", "HEAD"));
+        assertTrue(byBaseAndRef.contains("+v2-feature"), byBaseAndRef);
+
+        String byRelativeRef = diff.execute(Map.of("ref", "HEAD~1"));
+        assertTrue(byRelativeRef.contains("+v2-feature"), byRelativeRef);
+
+        String identicalRange = diff.execute(Map.of("base", "HEAD", "ref", "HEAD"));
+        assertTrue(identicalRange.contains("无差异改动"), identicalRange);
+
+        // 严禁 -- 参数注入与非法字符（如 : 绕过 pathspec）
+        assertTrue(diff.execute(Map.of("ref", "--output=/tmp/evil")).startsWith("ERROR:"));
+        assertTrue(diff.execute(Map.of("base", "--no-index")).startsWith("ERROR:"));
+        assertTrue(diff.execute(Map.of("ref", "main...--ext-diff")).startsWith("ERROR:"));
+        assertTrue(diff.execute(Map.of("ref", "HEAD:app.txt")).startsWith("ERROR:"));
+        assertTrue(diff.execute(Map.of("staged", true, "base", "main", "ref", "HEAD")).startsWith("ERROR:"));
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");
