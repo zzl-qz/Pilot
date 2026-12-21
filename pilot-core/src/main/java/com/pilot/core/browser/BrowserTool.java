@@ -1,7 +1,13 @@
 package com.pilot.core.browser;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -25,6 +31,8 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
+import javax.imageio.ImageIO;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,6 +45,7 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ToolArtifacts;
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.ImageFiles;
 import com.pilot.core.workspace.PathValidator;
 
@@ -377,6 +386,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("files", Map.of("type", "array", "items", Map.of("type", "string"), "description",
             "upload 的文件，工作区内的相对路径；ref 指向 <input type=file>"));
         properties.put("fullPage", ToolSchemas.bool("screenshot 是否截取整页，默认只截可视区域"));
+        properties.put("outputPath",
+            ToolSchemas.string("screenshot 可选输出路径（工作区内相对路径，如 artifacts/final.png，支持 .png/.jpg/.jpeg）；同时保留内部证据截图"));
         properties.put("layout", ToolSchemas
             .bool("inspect 是否检查 DOM 几何布局和当前页面的控制台、网络错误。建议配合 observeAfter=true 留图，" + "发现问题后在相同视口复查。默认 false"));
         properties.put("width", Map.of("type", "integer", "minimum", 280, "maximum", 1920, "description",
@@ -424,6 +435,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return false;
         }
         String action = action(args);
+        if ("screenshot".equals(action) && hasOutputPath(args)) {
+            return false;
+        }
         // 参数不合法时只会返回错误说明，不必为此审批。
         return action == null || !ACTIONS.contains(action) || OBSERVATIONS.contains(action);
     }
@@ -437,10 +451,17 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (action == null) {
             return false;
         }
+        if ("screenshot".equals(action) && hasOutputPath(args)) {
+            return true;
+        }
         if (INTERACTIONS.contains(action)) {
             return true;
         }
         return "evaluate".equals(action) && autonomousLocalActionExempt(action, args, effectiveTargetUrl(args));
+    }
+
+    private static boolean hasOutputPath(Map<String, Object> args) {
+        return ToolSupport.stringArg(args, "outputPath") != null;
     }
 
     @Override
@@ -606,6 +627,10 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         String purpose = ToolSupport.stringArg(args, "purpose");
         if (purpose != null) {
             sb.append("- 操作目的：").append(purpose).append('\n');
+        }
+        String outputPath = ToolSupport.stringArg(args, "outputPath");
+        if ("screenshot".equals(action) && outputPath != null) {
+            sb.append("- 输出路径：").append(outputPath).append('\n');
         }
         if ("batch".equals(action)) {
             List<String> stepUrls = BrowserCommand.batchStepUrls(args);
@@ -849,7 +874,10 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             recordEvidence(source, status, summary, null);
             return ToolResult.text(reply.text() + suffix);
         }
-        return attachValidatedScreenshot(source, status, summary, reply.text(), reply.screenshot(), suffix);
+        Path workspaceOutput =
+            "screenshot".equals(action) ? BrowserCommand.resolveScreenshotOutputPath(args, paths).target() : null;
+        return attachValidatedScreenshot(source, status, summary, reply.text(), reply.screenshot(), suffix,
+            workspaceOutput);
     }
 
     private String paymentTargetUrl(String action, Map<String, Object> args, String targetUrl) {
@@ -901,8 +929,14 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
     private ToolResult attachValidatedScreenshot(EvidenceSource source, String status, String summary, String bodyText,
         String rawScreenshotPath, String suffix) {
+        return attachValidatedScreenshot(source, status, summary, bodyText, rawScreenshotPath, suffix, null);
+    }
+
+    private ToolResult attachValidatedScreenshot(EvidenceSource source, String status, String summary, String bodyText,
+        String rawScreenshotPath, String suffix, Path workspaceOutput) {
         Path file = Path.of(rawScreenshotPath);
         String invalidReason = null;
+        byte[] rawBytes = null;
         ImageFiles.Normalization norm = null;
         try {
             if (!Files.isRegularFile(file)) {
@@ -914,7 +948,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
                 } else if (size > 16L * 1024 * 1024) {
                     invalidReason = "图片超过大小上限";
                 } else {
-                    norm = ImageFiles.normalize(Files.readAllBytes(file));
+                    rawBytes = Files.readAllBytes(file);
+                    norm = ImageFiles.normalize(rawBytes);
                     if (!norm.ok()) {
                         invalidReason = norm.reason();
                     }
@@ -941,10 +976,88 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return screenshotFailure(source, "截图标准化写入失败", summary, bodyText, suffix);
         }
         prune(stored.getParent(), MAX_SCREENSHOTS_KEPT);
+        if (workspaceOutput != null) {
+            String saveError = saveWorkspaceScreenshot(workspaceOutput, rawBytes, norm);
+            if (saveError != null) {
+                return screenshotFailure(source, saveError, summary, bodyText, suffix);
+            }
+        }
         String id = recordEvidence(source, status, summary, stored.toString());
         String receipt = id.isEmpty() ? "" : "证据 " + id + "，";
-        return ToolResult.withImages(bodyText + "\n[" + receipt + "已截图，未做视觉核验]\n截图文件: " + stored + suffix,
+        String workspaceLine =
+            workspaceOutput == null ? "" : "\n工作区截图: " + paths.display(workspaceOutput) + " (" + workspaceOutput + ")";
+        return ToolResult.withImages(
+            bodyText + "\n[" + receipt + "已截图，未做视觉核验]\n截图文件: " + stored + workspaceLine + suffix,
             List.of(new Attachment(stored.getFileName().toString(), norm.mimeType(), stored.toString())));
+    }
+
+    private static String saveWorkspaceScreenshot(Path workspaceOutput, byte[] rawBytes,
+        ImageFiles.Normalization norm) {
+        String targetFormat = BrowserCommand.screenshotOutputExtension(workspaceOutput);
+        if (targetFormat == null) {
+            return "工作区截图格式不受支持：" + workspaceOutput.getFileName();
+        }
+        byte[] outputBytes = encodeForOutputFormat(rawBytes, norm, targetFormat);
+        if (outputBytes == null || outputBytes.length == 0) {
+            return "工作区截图转码失败（目标格式：" + targetFormat + "）";
+        }
+        try {
+            if (Files.isSymbolicLink(workspaceOutput) || (Files.exists(workspaceOutput, LinkOption.NOFOLLOW_LINKS)
+                && !Files.isRegularFile(workspaceOutput, LinkOption.NOFOLLOW_LINKS))) {
+                return "工作区截图目标不是普通文件，拒绝写入：" + workspaceOutput.getFileName();
+            }
+            FileTrees.writeAtomic(workspaceOutput, outputBytes);
+            return null;
+        } catch (IOException e) {
+            LOGGER.warn("写入工作区截图失败：{}", workspaceOutput, e);
+            return "保存工作区截图失败：" + e.getMessage();
+        }
+    }
+
+    private static byte[] encodeForOutputFormat(byte[] rawBytes, ImageFiles.Normalization norm, String targetFormat) {
+        String rawMime = ImageFiles.sniffSupportedImageMime(rawBytes);
+        if ("png".equals(targetFormat)) {
+            if ("image/png".equals(rawMime)) {
+                return rawBytes;
+            }
+            if ("image/png".equals(norm.mimeType())) {
+                return norm.bytes();
+            }
+            return transcodeImage(rawBytes, "png", true);
+        }
+        if ("image/jpeg".equals(norm.mimeType())) {
+            return norm.bytes();
+        }
+        if ("image/jpeg".equals(rawMime)) {
+            return rawBytes;
+        }
+        return transcodeImage(rawBytes, "jpg", false);
+    }
+
+    private static byte[] transcodeImage(byte[] sourceBytes, String format, boolean keepAlpha) {
+        try {
+            BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(sourceBytes));
+            if (decoded == null) {
+                return null;
+            }
+            BufferedImage target = decoded;
+            if (!keepAlpha && decoded.getColorModel().hasAlpha()) {
+                target = new BufferedImage(decoded.getWidth(), decoded.getHeight(), BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = target.createGraphics();
+                try {
+                    g.setColor(Color.WHITE);
+                    g.fillRect(0, 0, decoded.getWidth(), decoded.getHeight());
+                    g.drawImage(decoded, 0, 0, null);
+                } finally {
+                    g.dispose();
+                }
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            return ImageIO.write(target, format, out) ? out.toByteArray() : null;
+        } catch (IOException | RuntimeException e) {
+            LOGGER.debug("截图转码为 {} 失败", format, e);
+            return null;
+        }
     }
 
     private ToolResult screenshotFailure(EvidenceSource source, String reason, String summary, String text,

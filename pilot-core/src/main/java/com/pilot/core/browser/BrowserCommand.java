@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -76,6 +77,11 @@ public final class BrowserCommand {
     private static final Set<String> OBSERVE_AFTER_ACTIONS =
         Set.of("navigate", "click", "dblclick", "right_click", "fill", "fill_form", "type", "press", "paste", "select",
             "check", "uncheck", "scroll", "drag", "batch", "emulate");
+    private static final Map<String, String> SCREENSHOT_OUTPUT_FORMATS =
+        Map.of(".png", "png", ".jpg", "jpg", ".jpeg", "jpg");
+
+    record OutputPathResolution(Path target, String error) {
+    }
 
     private BrowserCommand() {
     }
@@ -242,11 +248,7 @@ public final class BrowserCommand {
             case "emulate" -> emulate(args, command);
             case "snapshot" -> snapshotOptions(args, command, false);
             case "observe" -> snapshotOptions(args, command, true);
-            case "screenshot" -> {
-                copyFlag(args, command, "fullPage");
-                copyFlag(args, command, "annotate");
-                yield null;
-            }
+            case "screenshot" -> screenshot(args, command, paths);
             case "inspect" -> {
                 copyFlag(args, command, "fullPage");
                 copyFlag(args, command, "layout");
@@ -333,6 +335,109 @@ public final class BrowserCommand {
             command.put("scope", normalized);
         }
         copy(args, command, "root");
+        return null;
+    }
+
+    private static String screenshot(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+        copyFlag(args, command, "fullPage");
+        copyFlag(args, command, "annotate");
+        return resolveScreenshotOutputPath(args, paths).error();
+    }
+
+    /** 校验并解析 screenshot 可选的 workspace 输出路径；未传时返回空目标且无错误。 */
+    static OutputPathResolution resolveScreenshotOutputPath(Map<String, Object> args, PathValidator paths) {
+        if (args == null || !args.containsKey("outputPath") || args.get("outputPath") == null) {
+            return new OutputPathResolution(null, null);
+        }
+        Object rawObj = args.get("outputPath");
+        if (!(rawObj instanceof String rawStr) || rawStr.isBlank()) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 必须是非空字符串");
+        }
+        String raw = rawStr.strip();
+        if (paths == null) {
+            return new OutputPathResolution(null, "当前会话未配置工作区，无法保存 outputPath");
+        }
+        Path resolved;
+        try {
+            resolved = paths.resolveWritableLeaf(raw);
+        } catch (RuntimeException e) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 必须在工作区内且可写：" + e.getMessage());
+        }
+        if (resolved.getParent() == null) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 路径非法：" + raw);
+        }
+        if (containsSymlinkUnderWorkspace(paths, raw, resolved)) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 不允许包含符号链接：" + raw);
+        }
+        SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
+        if (guard.checkFile(raw, resolved).blocked()) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 命中敏感或忽略文件保护规则，禁止写入：" + raw);
+        }
+        if (Files.exists(resolved, LinkOption.NOFOLLOW_LINKS)
+            && !Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 必须是普通文件路径，不能指向目录：" + raw);
+        }
+        if (screenshotOutputExtension(resolved) == null) {
+            return new OutputPathResolution(null, "screenshot 的 outputPath 仅支持 .png、.jpg 或 .jpeg 文件：" + raw);
+        }
+        return new OutputPathResolution(resolved, null);
+    }
+
+    static String screenshotOutputExtension(Path path) {
+        if (path == null || path.getFileName() == null) {
+            return null;
+        }
+        String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
+        for (Map.Entry<String, String> entry : SCREENSHOT_OUTPUT_FORMATS.entrySet()) {
+            String ext = entry.getKey();
+            if (name.length() > ext.length() && name.endsWith(ext)) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
+    private static boolean containsSymlinkUnderWorkspace(PathValidator paths, String raw, Path resolved) {
+        if (Files.isSymbolicLink(resolved)) {
+            return true;
+        }
+        Path given = paths.root().getFileSystem().getPath(raw);
+        Path normalized = (given.isAbsolute() ? given : paths.root().resolve(given)).normalize();
+        Path base = findOwningPrefix(normalized, paths.roots());
+        if (base == null) {
+            return false;
+        }
+        Path cursor = base;
+        for (Path segment : base.relativize(normalized)) {
+            cursor = cursor.resolve(segment);
+            if (Files.isSymbolicLink(cursor)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Path findOwningPrefix(Path normalized, List<Path> roots) {
+        for (Path root : roots) {
+            if (normalized.startsWith(root)) {
+                return root;
+            }
+        }
+        Path ancestor = normalized.getParent();
+        while (ancestor != null) {
+            if (Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Path real = ancestor.toRealPath();
+                    if (roots.contains(real)) {
+                        return ancestor;
+                    }
+                } catch (IOException e) {
+                    LOGGER.debug("解析工作区前缀真实路径失败：{}", ancestor, e);
+                    return null;
+                }
+            }
+            ancestor = ancestor.getParent();
+        }
         return null;
     }
 

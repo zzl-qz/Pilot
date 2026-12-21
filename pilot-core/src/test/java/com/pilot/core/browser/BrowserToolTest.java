@@ -255,6 +255,125 @@ class BrowserToolTest {
     }
 
     @Test
+    void screenshotWithOutputPathSavesInsideWorkspacePreservingFormatAndInternalEvidence() throws IOException {
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            backend.screenshot = true;
+            var records = new ArrayList<BrowserEvidenceRecord>();
+            BrowserTool browser = tool().withEvidenceRecorder(records::add);
+
+            // 1. PNG 输出路径：自动创建父目录、写入真正 PNG 字节、同时保留内部证据截图与附件
+            ToolResult pngResult = browser
+                .executeResult(Map.of("action", "screenshot", "fullPage", true, "outputPath", "artifacts/final.png"));
+            assertEquals(1, pngResult.images().size());
+            assertTrue(pngResult.text().contains("工作区截图: artifacts/final.png"), pngResult.text());
+            assertTrue(pngResult.text().contains("截图文件:"), pngResult.text());
+            assertTrue(pngResult.text().contains(records.getFirst().id()), pngResult.text());
+            Path savedPng = workspace.resolve("artifacts/final.png");
+            assertTrue(Files.isRegularFile(savedPng));
+            assertEquals("image/png", ImageFiles.sniffSupportedImageMime(Files.readAllBytes(savedPng)));
+            assertTrue(ImageFiles.inspect(savedPng, 1024 * 1024).valid());
+            Path internalShot = Path.of(pngResult.images().getFirst().path());
+            assertTrue(Files.isRegularFile(internalShot));
+            assertTrue(internalShot.startsWith(artifacts.resolve("browser").resolve("s1")));
+
+            // 2. JPG / JPEG 输出路径：写入真正 JPEG 字节
+            ToolResult jpgResult =
+                browser.executeResult(Map.of("action", "screenshot", "outputPath", "shots/nested/page.jpg"));
+            assertEquals(1, jpgResult.images().size());
+            Path savedJpg = workspace.resolve("shots/nested/page.jpg");
+            assertTrue(Files.isRegularFile(savedJpg));
+            assertEquals("image/jpeg", ImageFiles.sniffSupportedImageMime(Files.readAllBytes(savedJpg)));
+
+            ToolResult jpegResult =
+                browser.executeResult(Map.of("action", "screenshot", "outputPath", "shots/nested/page.jpeg"));
+            assertEquals(1, jpegResult.images().size());
+            Path savedJpeg = workspace.resolve("shots/nested/page.jpeg");
+            assertEquals("image/jpeg", ImageFiles.sniffSupportedImageMime(Files.readAllBytes(savedJpeg)));
+
+            // 3. 后端回退输出 JPEG 时，请求 .png 仍会干净转码为合法 PNG
+            backend.screenshotAsJpeg = true;
+            ToolResult convertedPng =
+                browser.executeResult(Map.of("action", "screenshot", "outputPath", "shots/converted.png"));
+            assertEquals(1, convertedPng.images().size());
+            Path convertedFile = workspace.resolve("shots/converted.png");
+            assertEquals("image/png", ImageFiles.sniffSupportedImageMime(Files.readAllBytes(convertedFile)));
+            assertTrue(ImageFiles.inspect(convertedFile, 1024 * 1024).valid());
+            backend.screenshotAsJpeg = false;
+
+            // 4. 权限分类与 schema：带 outputPath 的 screenshot 写工作区，不再视作 readOnly
+            assertFalse(browser.readOnly(Map.of("action", "screenshot", "outputPath", "artifacts/final.png")));
+            assertTrue(browser.localInteraction(Map.of("action", "screenshot", "outputPath", "artifacts/final.png")));
+            assertTrue(browser.approvalDescription(Map.of("action", "screenshot", "outputPath", "artifacts/final.png"))
+                .contains("artifacts/final.png"));
+            @SuppressWarnings("unchecked")
+            Map<String, Object> properties = (Map<String, Object>)browser.parameters().get("properties");
+            assertTrue(properties.containsKey("outputPath"));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
+    @Test
+    void screenshotRejectsUnsafeInvalidAndSymlinkOutputPathsWithoutTouchingBrowser() throws IOException {
+        Files.writeString(workspace.resolve(".pilotignore"), "ignored-dir/\n");
+        Files.createDirectories(workspace.resolve("existing-dir"));
+        Files.createDirectories(workspace.resolve("real-dir"));
+        Files.writeString(workspace.resolve("real-dir/target.png"), "placeholder");
+
+        BrowserTool browser = tool();
+        List<Object> badPaths = List.of("../escape.png", "artifacts/../../escape.png",
+            artifacts.resolve("outside.png").toString(), ".git/shot.png", ".pilot/shot.png", ".ssh/shot.png",
+            "credentials-dump.png", "secret-screen.png", ".env.png", "ignored-dir/shot.png", "existing-dir",
+            "artifacts/not-image.txt", "artifacts/script.sh", "artifacts/noext", "artifacts/.png", "", "   ", 123);
+        for (Object bad : badPaths) {
+            String result = browser.execute(Map.of("action", "screenshot", "outputPath", bad));
+            assertTrue(result.startsWith("ERROR:"), "非法 outputPath 应被拒绝: " + bad + " -> " + result);
+        }
+
+        // 符号链接校验（文件软链与目录软链均拒绝）
+        boolean symlinksSupported = true;
+        Path leafLink = workspace.resolve("leaf-link.png");
+        Path dirLink = workspace.resolve("dir-link");
+        try {
+            Files.createSymbolicLink(leafLink, workspace.resolve("real-dir/target.png"));
+            Files.createSymbolicLink(dirLink, workspace.resolve("real-dir"));
+        } catch (UnsupportedOperationException | IOException e) {
+            symlinksSupported = false;
+        }
+        if (symlinksSupported) {
+            assertTrue(
+                browser.execute(Map.of("action", "screenshot", "outputPath", "leaf-link.png")).startsWith("ERROR:"));
+            assertTrue(browser.execute(Map.of("action", "screenshot", "outputPath", "dir-link/final.png"))
+                .startsWith("ERROR:"));
+        }
+        assertTrue(backend.commands.isEmpty(), "被拒绝的 outputPath 不得触达浏览器后端");
+
+        // 损坏截图不得在工作区留下半成品文件
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            backend.screenshot = true;
+            backend.corruptScreenshot = true;
+            ToolResult corrupt =
+                browser.executeResult(Map.of("action", "screenshot", "outputPath", "artifacts/corrupt.png"));
+            assertTrue(corrupt.text().startsWith("ERROR:"), corrupt.text());
+            assertFalse(Files.exists(workspace.resolve("artifacts/corrupt.png")));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
+    @Test
     void backendFailuresBecomeActionableErrors() {
         backend.failure = "无法连接 http://localhost:9: 连接被拒绝";
 
@@ -1194,6 +1313,7 @@ class BrowserToolTest {
         private String replyUrl;
         private Map<String, Object> replyMetadata;
         private boolean screenshot;
+        private boolean screenshotAsJpeg;
         private boolean corruptScreenshot;
         private boolean recording;
         private boolean paused;
@@ -1256,6 +1376,9 @@ class BrowserToolTest {
                     Files.createDirectories(path.getParent());
                     if (corruptScreenshot) {
                         Files.write(path, new byte[] {1, 2, 3});
+                    } else if (screenshotAsJpeg) {
+                        path = path.resolveSibling(path.getFileName().toString().replace(".png", ".jpg"));
+                        ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "jpg", path.toFile());
                     } else {
                         ImageIO.write(new BufferedImage(2, 2, BufferedImage.TYPE_INT_RGB), "png", path.toFile());
                     }
