@@ -156,6 +156,35 @@ class BrowserTurboBatchTest {
         assertTrue(pausedResult.contains("2. [PAUSED] click"), pausedResult);
     }
 
+    @Test
+    void writesWorkspaceScreenshotOutputPathInsideBatchAndRecordsStructuredEvidence() throws Exception {
+        String prev = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            ScriptedBackend backend = new ScriptedBackend();
+            List<BrowserEvidenceRecord> records = new ArrayList<>();
+            BrowserTool tool =
+                new BrowserTool(backend, "turbo-shot", new PathValidator(workspace)).withEvidenceRecorder(records::add);
+
+            ToolResult result = tool.executeResult(Map.of("action", "batch", "steps",
+                List.of(Map.of("action", "navigate", "url", "http://localhost:9090/board"),
+                    Map.of("action", "screenshot", "outputPath", "shots/batch-board.png"))));
+
+            assertFalse(result.text().startsWith("ERROR:"), result.text());
+            assertTrue(result.text().contains("工作区截图: shots/batch-board.png"), result.text());
+            Path saved = workspace.resolve("shots/batch-board.png");
+            assertTrue(Files.isRegularFile(saved), "batch 内 screenshot(outputPath) 必须真实落盘工作区");
+            assertEquals(1, records.size());
+            assertEquals("shots/batch-board.png", records.getFirst().outputPath());
+
+            String unsafeErr = tool.execute(Map.of("action", "batch", "steps",
+                List.of(Map.of("action", "screenshot", "outputPath", "../escape.png"))));
+            assertTrue(unsafeErr.startsWith("ERROR:"), unsafeErr);
+        } finally {
+            restoreArtifactsProp(prev);
+        }
+    }
+
     private static void restoreArtifactsProp(String previous) {
         if (previous == null) {
             System.clearProperty("pilot.artifacts.dir");

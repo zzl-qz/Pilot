@@ -115,7 +115,8 @@ class BrowserSubagentToolTest {
         FakeBackend backend = new FakeBackend();
         AtomicInteger turn = new AtomicInteger();
         ModelClient client = (request, definitions) -> switch (turn.getAndIncrement()) {
-            case 0 -> new ModelResponse("", List.of(new ToolCall("s", "browser", Map.of("action", "screenshot"))));
+            case 0 -> new ModelResponse("", List.of(new ToolCall("s", "browser",
+                Map.of("action", "screenshot", "outputPath", "shots/verified.png"))));
             case 1 -> new ModelResponse("",
                 List.of(new ToolCall("c", "browser", Map.of("action", "click", "selector", "#save"))));
             default -> new ModelResponse("保存成功", List.of());
@@ -127,6 +128,8 @@ class BrowserSubagentToolTest {
 
         String output = subagent.execute(Map.of("task", "验证保存"));
         assertTrue(output.contains("recent_steps: [tab-1/screenshot=ok, tab-2/click=ok]"), output);
+        assertTrue(output.contains("output_paths: [shots/verified.png]"), output);
+        assertTrue(Files.isRegularFile(temp.resolve("shots/verified.png")));
         assertTrue(output.contains("run=run_click tab=tab-1"), output);
         assertTrue(output.contains("failed_requests: 1"), output);
         assertTrue(output.contains("动作已执行") && output.contains("业务结果"), output);

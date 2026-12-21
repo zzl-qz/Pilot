@@ -270,6 +270,7 @@ class BrowserToolTest {
             assertTrue(pngResult.text().contains("工作区截图: artifacts/final.png"), pngResult.text());
             assertTrue(pngResult.text().contains("截图文件:"), pngResult.text());
             assertTrue(pngResult.text().contains(records.getFirst().id()), pngResult.text());
+            assertEquals("artifacts/final.png", records.getFirst().outputPath(), "结构化证据必须记录 outputPath");
             Path savedPng = workspace.resolve("artifacts/final.png");
             assertTrue(Files.isRegularFile(savedPng));
             assertEquals("image/png", ImageFiles.sniffSupportedImageMime(Files.readAllBytes(savedPng)));

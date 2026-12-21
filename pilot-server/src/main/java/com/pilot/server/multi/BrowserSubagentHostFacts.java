@@ -39,7 +39,11 @@ final class BrowserSubagentHostFacts {
             }
         }
         List<String> surfacedShots = acc.recentScreenshotPaths();
+        List<String> savedOutputs = List.copyOf(acc.outputPaths);
         String screenshotSummary = surfacedShots.isEmpty() ? "" : "\n截图证据: " + String.join(", ", surfacedShots);
+        if (!savedOutputs.isEmpty()) {
+            screenshotSummary += "\n工作区截图: " + String.join(", ", savedOutputs);
+        }
         String modelLabel = routedModel == null || routedModel.isBlank() ? "default" : routedModel.strip();
         String scope = acc.recentSteps.isEmpty() ? "本轮没有浏览器操作证据，不能据此确认页面表现。"
             : "ok 仅表示动作已执行。业务结果须核对同一标签的页面变化和相关响应。错误数是各次页面观测的峰值，含预期失败。";
@@ -47,9 +51,10 @@ final class BrowserSubagentHostFacts {
             + browserSessionId + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + safeRecords.size() + "\n"
             + "recent_steps: " + acc.recentSteps + "\n" + "evidence_scope: " + scope + "\n"
             + "screenshots_saved_in_evidence: " + acc.screenshotCount + "\n" + "latest_screenshot_path: "
-            + acc.latestScreenshot + "\n" + "screenshot_paths: " + surfacedShots + "\n" + "latest_screenshot_evidence: "
-            + acc.screenshotEvidence + "\n" + "visited_origins: " + acc.visitedOrigins + "\n" + "blocked_origins: "
-            + acc.blockedOrigins + "\n" + "console_errors: " + acc.consoleErrors + "\n" + "failed_requests: "
+            + acc.latestScreenshot + "\n" + "screenshot_paths: " + surfacedShots + "\n" + "output_paths: "
+            + savedOutputs + "\n" + "latest_screenshot_evidence: " + acc.screenshotEvidence + "\n" + "visited_origins: "
+            + acc.visitedOrigins + "\n" + "blocked_origins: " + acc.blockedOrigins + "\n" + "console_errors: "
+            + acc.consoleErrors + "\n" + "page_errors: " + acc.pageErrors + "\n" + "failed_requests: "
             + acc.failedRequests + "\n" + "downloads: " + acc.downloads + "\n" + "handoffs: " + acc.handoffs + "\n"
             + "recording_path: " + acc.latestRecording + "\n" + "</browser_host_facts>";
         return new Report(screenshotSummary, hostFacts);
@@ -80,7 +85,9 @@ final class BrowserSubagentHostFacts {
         private final List<String> handoffs = new ArrayList<>();
         private final Deque<String> recentSteps = new ArrayDeque<>();
         private final Set<String> uniqueScreenshots = new LinkedHashSet<>();
+        private final Set<String> outputPaths = new LinkedHashSet<>();
         private int consoleErrors;
+        private int pageErrors;
         private int failedRequests;
         private int screenshotCount;
         private String latestScreenshot = "";
@@ -93,7 +100,11 @@ final class BrowserSubagentHostFacts {
             recordOrigin(rec);
             blockedOrigins.addAll(rec.blockedOrigins());
             consoleErrors = Math.max(consoleErrors, rec.consoleErrors());
+            pageErrors = Math.max(pageErrors, rec.pageErrors());
             failedRequests = Math.max(failedRequests, rec.failedRequests());
+            if (!rec.outputPath().isBlank()) {
+                outputPaths.add(rec.outputPath());
+            }
             recordDownload(rec);
             recordHandoff(rec);
             recordScreenshot(rec, tab);

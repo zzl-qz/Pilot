@@ -833,6 +833,9 @@ public final class BrowserCommand {
             return assertText(stepArgs, subCmd);
         }
         String problem = dispatch(lower, stepArgs, subCmd, paths);
+        if (problem == null && "screenshot".equals(lower)) {
+            copy(stepArgs, subCmd, "outputPath");
+        }
         if (problem == null && needsTarget(lower, stepArgs)) {
             problem = target(stepArgs, subCmd);
         }

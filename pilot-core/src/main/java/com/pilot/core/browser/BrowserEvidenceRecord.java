@@ -15,7 +15,7 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
     String downloadPath, String downloadName, String downloadMime, long downloadBytes, List<String> blockedOrigins,
     int consoleErrors, int failedRequests, String gateKind, String recordingPath, String tabId,
     @JsonSetter(nulls = Nulls.AS_EMPTY) int pageErrors, Boolean layoutPass,
-    @JsonSetter(nulls = Nulls.AS_EMPTY) boolean inspected) {
+    @JsonSetter(nulls = Nulls.AS_EMPTY) boolean inspected, @JsonSetter(nulls = Nulls.AS_EMPTY) String outputPath) {
 
     /** 已执行的操作和未完成的追加观察分开结算，后续只需补观察。 */
     public static final String OBSERVATION_FAILED = "动作已执行，追加观察失败。请单独 observe 核对结果，不要重放原动作。";
@@ -24,10 +24,20 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
         Instant timestamp, String action, String status, String url, String title, String summary,
         String screenshotPath, String downloadPath, String downloadName, String downloadMime, long downloadBytes,
         List<String> blockedOrigins, int consoleErrors, int failedRequests, String gateKind, String recordingPath,
+        String tabId, int pageErrors, Boolean layoutPass, boolean inspected) {
+        this(id, sessionId, browserSessionId, runId, agentId, timestamp, action, status, url, title, summary,
+            screenshotPath, downloadPath, downloadName, downloadMime, downloadBytes, blockedOrigins, consoleErrors,
+            failedRequests, gateKind, recordingPath, tabId, pageErrors, layoutPass, inspected, "");
+    }
+
+    public BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
+        Instant timestamp, String action, String status, String url, String title, String summary,
+        String screenshotPath, String downloadPath, String downloadName, String downloadMime, long downloadBytes,
+        List<String> blockedOrigins, int consoleErrors, int failedRequests, String gateKind, String recordingPath,
         String tabId) {
         this(id, sessionId, browserSessionId, runId, agentId, timestamp, action, status, url, title, summary,
             screenshotPath, downloadPath, downloadName, downloadMime, downloadBytes, blockedOrigins, consoleErrors,
-            failedRequests, gateKind, recordingPath, tabId, 0, null, false);
+            failedRequests, gateKind, recordingPath, tabId, 0, null, false, "");
     }
 
     public BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
@@ -36,7 +46,7 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
         List<String> blockedOrigins, int consoleErrors, int failedRequests, String gateKind, String recordingPath) {
         this(id, sessionId, browserSessionId, runId, agentId, timestamp, action, status, url, title, summary,
             screenshotPath, downloadPath, downloadName, downloadMime, downloadBytes, blockedOrigins, consoleErrors,
-            failedRequests, gateKind, recordingPath, "", 0, null, false);
+            failedRequests, gateKind, recordingPath, "", 0, null, false, "");
     }
 
     public BrowserEvidenceRecord(String id, String sessionId, String browserSessionId, String runId, String agentId,
@@ -45,7 +55,7 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
         List<String> blockedOrigins, int consoleErrors, int failedRequests, String gateKind) {
         this(id, sessionId, browserSessionId, runId, agentId, timestamp, action, status, url, title, summary,
             screenshotPath, downloadPath, downloadName, downloadMime, downloadBytes, blockedOrigins, consoleErrors,
-            failedRequests, gateKind, "", "", 0, null, false);
+            failedRequests, gateKind, "", "", 0, null, false, "");
     }
 
     public BrowserEvidenceRecord {
@@ -72,6 +82,7 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
         recordingPath = Copies.trimmed(recordingPath);
         tabId = Copies.trimmed(tabId);
         pageErrors = Math.max(0, pageErrors);
+        outputPath = Copies.trimmed(outputPath);
     }
 
     /** 转换为规范化的浏览器运行态健康快照。 */

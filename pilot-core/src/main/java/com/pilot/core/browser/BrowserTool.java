@@ -895,9 +895,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     }
 
     private ToolResult executeTurboBatch(String targetUrl, Map<String, Object> command) {
-        var ctx =
-            new BrowserBatchExecutor.Context(backend, sessionId, this::nextScreenshot, (status, text, screenshotPath,
-                meta, gateKind) -> finalizeTurboBatch(targetUrl, status, text, screenshotPath, meta, gateKind));
+        var ctx = new BrowserBatchExecutor.Context(backend, sessionId, paths, this::nextScreenshot,
+            (status, text, screenshotPath, meta, gateKind) -> finalizeTurboBatch(targetUrl, status, text,
+                screenshotPath, meta, gateKind));
         return BrowserBatchExecutor.execute(ctx, command);
     }
 
@@ -976,19 +976,51 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return screenshotFailure(source, "截图标准化写入失败", summary, bodyText, suffix);
         }
         prune(stored.getParent(), MAX_SCREENSHOTS_KEPT);
+        String outputPath = "";
         if (workspaceOutput != null) {
             String saveError = saveWorkspaceScreenshot(workspaceOutput, rawBytes, norm);
             if (saveError != null) {
                 return screenshotFailure(source, saveError, summary, bodyText, suffix);
             }
+            outputPath = paths != null ? paths.display(workspaceOutput) : workspaceOutput.toAbsolutePath().normalize().toString();
+        } else {
+            outputPath = str(source.metadata().get("outputPath"));
         }
-        String id = recordEvidence(source, status, summary, stored.toString());
+        String id = recordEvidence(source, status, summary, stored.toString(), outputPath);
         String receipt = id.isEmpty() ? "" : "证据 " + id + "，";
         String workspaceLine =
             workspaceOutput == null ? "" : "\n工作区截图: " + paths.display(workspaceOutput) + " (" + workspaceOutput + ")";
         return ToolResult.withImages(
             bodyText + "\n[" + receipt + "已截图，未做视觉核验]\n截图文件: " + stored + workspaceLine + suffix,
             List.of(new Attachment(stored.getFileName().toString(), norm.mimeType(), stored.toString())));
+    }
+
+    /** 校验并把 sidecar 截图文件转码/原子写入工作区指定路径；返回失败原因或 null（成功）。 */
+    static String validateAndSaveWorkspaceScreenshot(String rawScreenshotPath, Path workspaceOutput) {
+        if (workspaceOutput == null) {
+            return null;
+        }
+        if (rawScreenshotPath == null || rawScreenshotPath.isBlank()) {
+            return "未取得截图文件，无法写入工作区截图";
+        }
+        Path file = Path.of(rawScreenshotPath);
+        try {
+            if (!Files.isRegularFile(file)) {
+                return "图片文件不存在";
+            }
+            long size = Files.size(file);
+            if (size <= 0 || size > 16L * 1024 * 1024) {
+                return size <= 0 ? "图片文件为空" : "图片超过大小上限";
+            }
+            byte[] rawBytes = Files.readAllBytes(file);
+            ImageFiles.Normalization norm = ImageFiles.normalize(rawBytes);
+            if (!norm.ok()) {
+                return norm.reason() == null ? "图片数据无效" : norm.reason();
+            }
+            return saveWorkspaceScreenshot(workspaceOutput, rawBytes, norm);
+        } catch (IOException | SecurityException e) {
+            return "读取图片失败：" + e.getMessage();
+        }
     }
 
     private static String saveWorkspaceScreenshot(Path workspaceOutput, byte[] rawBytes,
@@ -1240,6 +1272,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     }
 
     private String recordEvidence(EvidenceSource source, String status, String summary, String screenshotPath) {
+        return recordEvidence(source, status, summary, screenshotPath, str(source.metadata().get("outputPath")));
+    }
+
+    private String recordEvidence(EvidenceSource source, String status, String summary, String screenshotPath,
+        String outputPath) {
         Map<String, Object> meta = source.metadata();
         boolean inspected = "inspect".equals(source.action()) && !"error".equals(status) && !"blocked".equals(status);
         String shortSummary = summary == null ? "" : summary.strip();
@@ -1287,7 +1324,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             evidenceRecorder.record(new BrowserEvidenceRecord(evidenceId, parentSessionId, sessionId, runId, agentId,
                 health.timestamp(), source.action(), status, source.url(), source.title(), shortSummary, screenshotPath,
                 dlPath, dlName, dlMime, dlBytes, blocked, health.consoleErrors(), health.failedRequests(),
-                source.gateKind(), recPath, tabId, health.pageErrors(), health.layoutPass(), health.inspected()));
+                source.gateKind(), recPath, tabId, health.pageErrors(), health.layoutPass(), health.inspected(),
+                outputPath));
             return evidenceId;
         } catch (RuntimeException ignored) {
             // 证据记录异常不阻断工具主执行

@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.workspace.PathValidator;
 
 /**
  * 确定性多步浏览器批量执行器（Turbo Batch）：
@@ -40,18 +41,21 @@ final class BrowserBatchExecutor {
             String gateKind);
     }
 
-    record Context(BrowserBackend backend, String sessionId, Supplier<Path> nextScreenshot, BatchFinalizer finalizer) {
+    record Context(BrowserBackend backend, String sessionId, PathValidator paths, Supplier<Path> nextScreenshot,
+        BatchFinalizer finalizer) {
     }
 
     private static final class RunState {
         final List<String> trace = new ArrayList<>();
         final List<String> diagnostics = new ArrayList<>();
         final List<String> secrets = new ArrayList<>();
+        final List<String> outputPaths = new ArrayList<>();
         final Map<String, Object> lastMetadata = new LinkedHashMap<>();
         String lastUrl = "";
         String lastTitle = "";
         String lastTabId = "";
         String lastScreenshot = "";
+        String lastOutputPath = "";
         String lastExecutedOp = "";
         int peakConsoleErrors;
         int peakPageErrors;
@@ -147,6 +151,15 @@ final class BrowserBatchExecutor {
             return executeAssertText(ctx, step);
         }
         Map<String, Object> stepCmd = new LinkedHashMap<>(step);
+        Path workspaceOutput = null;
+        if ("screenshot".equals(op)) {
+            stepCmd.remove("outputPath");
+            BrowserCommand.OutputPathResolution res = BrowserCommand.resolveScreenshotOutputPath(step, ctx.paths());
+            if (res.error() != null) {
+                throw new BrowserBackend.BrowserException(res.error());
+            }
+            workspaceOutput = res.target();
+        }
         if ("observe".equals(op) || "screenshot".equals(op)) {
             stepCmd.put("path", ctx.nextScreenshot().get().toString());
         }
@@ -160,7 +173,20 @@ final class BrowserBatchExecutor {
             }
         }
         Duration stepTimeout = BrowserTool.timeout(op, step);
-        return ctx.backend().execute(ctx.sessionId(), stepCmd, stepTimeout);
+        BrowserBackend.Reply reply = ctx.backend().execute(ctx.sessionId(), stepCmd, stepTimeout);
+        if (workspaceOutput != null) {
+            String saveError = BrowserTool.validateAndSaveWorkspaceScreenshot(reply.screenshot(), workspaceOutput);
+            if (saveError != null) {
+                throw new BrowserBackend.BrowserException(saveError);
+            }
+            String displayPath = ctx.paths() != null ? ctx.paths().display(workspaceOutput)
+                : workspaceOutput.toAbsolutePath().normalize().toString();
+            Map<String, Object> enrichedMeta = new LinkedHashMap<>(reply.metadata());
+            enrichedMeta.put("outputPath", displayPath);
+            String baseText = reply.text() == null ? "已截图" : reply.text();
+            return new BrowserBackend.Reply(baseText + "\n工作区截图: " + displayPath, reply.screenshot(), enrichedMeta);
+        }
+        return reply;
     }
 
     private static BrowserBackend.Reply executeAssertText(Context ctx, Map<String, Object> step) {
@@ -223,6 +249,9 @@ final class BrowserBatchExecutor {
         out.append("ERROR: 批量操作第 ").append(stepNo).append('/').append(total).append(" 步 (").append(op).append(") 失败：")
             .append(reason).append('\n');
         out.append("已完成轨迹：\n").append(String.join("\n", state.trace));
+        if (!state.outputPaths.isEmpty()) {
+            out.append("\n工作区截图: ").append(String.join(", ", state.outputPaths));
+        }
         if (!state.diagnostics.isEmpty()) {
             out.append("\n\n[已采集诊断]\n").append(String.join("\n\n", state.diagnostics));
         }
@@ -274,6 +303,13 @@ final class BrowserBatchExecutor {
         if (!tabId.isEmpty()) {
             state.lastTabId = tabId;
         }
+        String outputPath = str(meta.get("outputPath"));
+        if (!outputPath.isEmpty()) {
+            state.lastOutputPath = outputPath;
+            if (!state.outputPaths.contains(outputPath)) {
+                state.outputPaths.add(outputPath);
+            }
+        }
         BrowserTool.BrowserRuntimeHealth health =
             BrowserTool.BrowserRuntimeHealth.fromMetadata("batch", state.lastUrl, meta, "ok", "", false);
         state.peakConsoleErrors = Math.max(state.peakConsoleErrors, health.consoleErrors());
@@ -292,6 +328,10 @@ final class BrowserBatchExecutor {
         if (!state.lastTabId.isEmpty()) {
             merged.put("tabId", state.lastTabId);
         }
+        if (!state.lastOutputPath.isEmpty()) {
+            merged.put("outputPath", state.lastOutputPath);
+            merged.put("outputPaths", List.copyOf(state.outputPaths));
+        }
         merged.put("consoleErrors", state.peakConsoleErrors);
         merged.put("pageErrors", state.peakPageErrors);
         merged.put("failedRequests", state.peakFailedRequests);
@@ -309,6 +349,9 @@ final class BrowserBatchExecutor {
                 .append(state.peakPageErrors).append(", failedRequests=").append(state.peakFailedRequests).append(']');
         }
         out.append('\n').append(String.join("\n", state.trace));
+        if (!state.outputPaths.isEmpty()) {
+            out.append("\n工作区截图: ").append(String.join(", ", state.outputPaths));
+        }
         if (!state.diagnostics.isEmpty()) {
             out.append("\n\n[步骤观测与诊断]\n").append(String.join("\n\n", state.diagnostics));
         }
