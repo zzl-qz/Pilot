@@ -72,6 +72,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private static final int NON_BLANK_DRIFT_MIN_LINES = 3;
     private static final int MAX_AMBIGUOUS_PREVIEW_HITS = 4;
     private static final int AMBIGUOUS_CONTEXT_LINES = 2;
+    private static final int PREFERRED_LINE_CLOSE_DISTANCE = 8;
+    private static final int PREFERRED_LINE_MAX_DISTANCE = 50;
+    private static final int PREFERRED_LINE_MIN_MARGIN = 15;
+    private static final int PREFERRED_LINE_RATIO_FACTOR = 2;
 
     private final PathValidator paths;
     private final SnapshotSink snapshots;
@@ -472,8 +476,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         for (int i = 0; i < hunks.size(); i++) {
             Hunk hunk = hunks.get(i);
             boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
+            int originalCursor = cursor - added + removed;
+            if (cursor > 0 && shouldFallbackOutOfOrder(lines, originalLines, hunk, cursor, originalCursor)) {
+                return applyHunksOutOfOrder(originalLines, hunks, shown, format);
+            }
             HeaderScope scope = resolveHunkScope(lines, hunk, cursor, shown, i + 1);
-            LocatedHunk located = locateHunkOrFallback(lines, originalLines, hunk, scope, headerAnchored, shown, i + 1);
+            LocatedHunk located =
+                locateHunkOrFallback(lines, originalLines, hunk, scope, cursor > 0 && hunks.size() > 1, shown, i + 1);
             if (located == null) {
                 return applyHunksOutOfOrder(originalLines, hunks, shown, format);
             }
@@ -506,17 +515,51 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         return HeaderScope.plain(cursor);
     }
 
-    /** 单调推进优先；仅对无显式 @@ 锚点且前文存在匹配的乱序 hunk 返回 null 触发按原文件行号独立重排。 */
+    /** 多 hunk 场景下若带 @@ 头的后续 hunk 指向游标之前的符号或原文件行号，提前切换原文件独立乱序解析。 */
+    private static boolean shouldFallbackOutOfOrder(List<String> lines, List<String> originalLines, Hunk hunk,
+        int cursor, int originalCursor) {
+        if (hunk.header() == null || hunk.header().isBlank()) {
+            return false;
+        }
+        int preferredLine = parseUnifiedPreferredLine(hunk.header());
+        if (preferredLine > 0 && preferredLine <= originalCursor) {
+            return true;
+        }
+        return resolveHeaderScope(lines, hunk.header(), cursor) == null
+            && resolveHeaderScope(originalLines, hunk.header(), 0) != null;
+    }
+
+    private static int parseUnifiedPreferredLine(String header) {
+        var unified = UNIFIED_HEADER.matcher(header.strip());
+        return unified.matches() ? Integer.parseInt(unified.group(1)) : -1;
+    }
+
+    private static int insertionPosition(List<String> lines, HeaderScope scope, boolean headerAnchored) {
+        if (!headerAnchored) {
+            return lines.size();
+        }
+        if (scope.preferredLine() > 0 && scope.scopeEndExclusive() == Integer.MAX_VALUE) {
+            return Math.max(scope.start(), Math.min(lines.size(), scope.preferredLine()));
+        }
+        return scope.start();
+    }
+
+    private static boolean isHeaderAnchored(Hunk hunk) {
+        return hunk.header() != null && !hunk.header().isBlank();
+    }
+
+    /** 单调推进优先；多 hunk 场景下无论是否带 @@ 锚点，定位失败且原文件存在更早匹配时均回退按原文件行号独立重排。 */
     private static LocatedHunk locateHunkOrFallback(List<String> lines, List<String> originalLines, Hunk hunk,
-        HeaderScope scope, boolean headerAnchored, String shown, int number) {
+        HeaderScope scope, boolean allowOutOfOrder, String shown, int number) {
+        boolean headerAnchored = isHeaderAnchored(hunk);
         if (hunk.oldLines().isEmpty()) {
-            return LocatedHunk.exact(headerAnchored ? scope.start() : lines.size(), 0);
+            return LocatedHunk.exact(insertionPosition(lines, scope, headerAnchored), 0);
         }
         try {
             return locate(lines, hunk, scope, shown, number);
         } catch (PatchException failure) {
-            if (!headerAnchored && scope.start() > 0
-                && findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0) {
+            if (allowOutOfOrder && (findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0
+                || (headerAnchored && resolveHeaderScope(originalLines, hunk.header(), 0) != null))) {
                 return null;
             }
             throw failure;
@@ -524,7 +567,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     /**
-     * 乱序回退：每个 hunk 都在原始行表上独立唯一解析（带显式 @@ 锚点的仍严格从锚点后查找，不放宽错序校验），
+     * 乱序回退：每个 hunk 都在原始行表上独立唯一解析（带显式 @@ 锚点的仍严格从自身锚点查找并受行号消歧约束），
      * 校验互不重叠后按原文件行号升序应用，确保行号偏移与未读守卫 100% 精确。
      */
     private static PatchedText applyHunksOutOfOrder(List<String> originalLines, List<Hunk> hunks, String shown,
@@ -534,9 +577,9 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             Hunk hunk = hunks.get(i);
             boolean headerAnchored = hunk.header() != null && !hunk.header().isBlank();
             HeaderScope scope = resolveHunkScope(originalLines, hunk, 0, shown, i + 1);
-            LocatedHunk located =
-                hunk.oldLines().isEmpty() ? LocatedHunk.exact(headerAnchored ? scope.start() : originalLines.size(), 0)
-                    : locate(originalLines, hunk, scope, shown, i + 1);
+            LocatedHunk located = hunk.oldLines().isEmpty()
+                ? LocatedHunk.exact(insertionPosition(originalLines, scope, headerAnchored), 0)
+                : locate(originalLines, hunk, scope, shown, i + 1);
             int origStart = located.position();
             int origEnd = origStart + located.matchedOldCount();
             resolved.add(new ResolvedHunk(i, hunk, located, origStart, origEnd));
@@ -955,17 +998,42 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             }
         }
         if (scope.preferredLine() > 0) {
-            int target = scope.preferredLine();
-            List<Integer> exact = current.stream().filter(at -> at + 1 == target).toList();
-            if (exact.size() == 1) {
-                return exact;
-            }
-            List<Integer> near = current.stream().filter(at -> Math.abs((at + 1) - target) <= 8).toList();
-            if (near.size() == 1) {
-                return near;
+            List<Integer> byLine = disambiguateByPreferredLine(current, scope.preferredLine());
+            if (byLine.size() == 1) {
+                return byLine;
             }
         }
         return current;
+    }
+
+    private static List<Integer> disambiguateByPreferredLine(List<Integer> candidates, int targetLine) {
+        int bestAt = -1;
+        int bestDist = Integer.MAX_VALUE;
+        int secondDist = Integer.MAX_VALUE;
+        for (int at : candidates) {
+            int dist = Math.abs((at + 1) - targetLine);
+            if (dist < bestDist) {
+                secondDist = bestDist;
+                bestDist = dist;
+                bestAt = at;
+            } else if (dist < secondDist) {
+                secondDist = dist;
+            }
+        }
+        if (bestAt < 0) {
+            return candidates;
+        }
+        if (bestDist == 0 && secondDist > 0) {
+            return List.of(bestAt);
+        }
+        if (bestDist <= PREFERRED_LINE_CLOSE_DISTANCE && secondDist > PREFERRED_LINE_CLOSE_DISTANCE) {
+            return List.of(bestAt);
+        }
+        if (bestDist <= PREFERRED_LINE_MAX_DISTANCE && secondDist - bestDist >= PREFERRED_LINE_MIN_MARGIN
+            && secondDist >= bestDist * PREFERRED_LINE_RATIO_FACTOR) {
+            return List.of(bestAt);
+        }
+        return candidates;
     }
 
     private static String matchRelativeIndentAt(List<String> lines, int start, String[] dedentedNeedle) {
@@ -1047,15 +1115,15 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         var unified = UNIFIED_HEADER.matcher(trimmed);
         if (unified.matches()) {
             int lineNum = Integer.parseInt(unified.group(1));
-            int approx = Math.max(from, Math.min(lines.size(), Math.max(0, lineNum - 15)));
             String trailing = unified.group(2);
             if (trailing != null && !trailing.isBlank()) {
-                int found = indexOfLine(lines, trailing, approx);
+                int found = indexOfLineNearest(lines, trailing, from, lineNum);
                 if (found >= 0) {
                     return new HeaderScope(found + 1, lineNum, findSymbolScopeEnd(lines, found));
                 }
             }
-            return new HeaderScope(approx, lineNum, Integer.MAX_VALUE);
+            // 不再以 lineNum - 15 截断前文扫描，改为保留 cursor 下界并把 lineNum 仅作为消歧权重。
+            return new HeaderScope(from, lineNum, Integer.MAX_VALUE);
         }
         int at = indexOfLine(lines, trimmed, from);
         return at >= 0 ? new HeaderScope(at + 1, -1, findSymbolScopeEnd(lines, at)) : null;
@@ -1068,9 +1136,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             if (line.isBlank()) {
                 continue;
             }
+            String trimmed = line.strip();
+            if (isCommentOnlyLine(trimmed)) {
+                continue;
+            }
             int indent = leadingIndentWidth(line);
             if (indent <= anchorIndent) {
-                String trimmed = line.strip();
                 if (trimmed.startsWith("}")) {
                     return i + 1;
                 }
@@ -1080,6 +1151,11 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             }
         }
         return lines.size();
+    }
+
+    private static boolean isCommentOnlyLine(String trimmed) {
+        return trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")
+            || trimmed.startsWith("#");
     }
 
     private static int leadingIndentWidth(String line) {
@@ -1098,20 +1174,36 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     }
 
     private static int indexOfLine(List<String> lines, String header, int from) {
+        return indexOfLineNearest(lines, header, from, -1);
+    }
+
+    private static int indexOfLineNearest(List<String> lines, String header, int from, int preferredLine) {
         String needle = header.strip();
-        for (int i = from; i < lines.size(); i++) {
-            if (lines.get(i).strip().equals(needle)) {
-                return i;
+        int targetIdx = preferredLine > 0 ? preferredLine - 1 : -1;
+        for (int tier = 0; tier < 3; tier++) {
+            int best = -1;
+            int bestDist = Integer.MAX_VALUE;
+            for (int i = from; i < lines.size(); i++) {
+                String stripped = lines.get(i).strip();
+                boolean matched = switch (tier) {
+                    case 0 -> stripped.equals(needle);
+                    case 1 -> stripped.startsWith(needle);
+                    default -> stripped.contains(needle);
+                };
+                if (!matched) {
+                    continue;
+                }
+                if (targetIdx < 0) {
+                    return i;
+                }
+                int dist = Math.abs(i - targetIdx);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = i;
+                }
             }
-        }
-        for (int i = from; i < lines.size(); i++) {
-            if (lines.get(i).strip().startsWith(needle)) {
-                return i;
-            }
-        }
-        for (int i = from; i < lines.size(); i++) {
-            if (lines.get(i).strip().contains(needle)) {
-                return i;
+            if (best >= 0) {
+                return best;
             }
         }
         return -1;

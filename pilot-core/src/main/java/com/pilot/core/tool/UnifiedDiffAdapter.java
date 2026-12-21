@@ -77,9 +77,10 @@ public final class UnifiedDiffAdapter {
         if (first.startsWith("diff --git ")) {
             return true;
         }
-        if (first.startsWith("--- ")) {
+        if (first.startsWith("--- ") && looksLikeDiffFilePath(first.substring(4))) {
             for (int i = start + 1; i < Math.min(lines.size(), start + 4); i++) {
-                if (lines.get(i).startsWith("+++ ")) {
+                String candidate = lines.get(i);
+                if (candidate.startsWith("+++ ") && looksLikeDiffFilePath(candidate.substring(4))) {
                     return true;
                 }
             }
@@ -160,17 +161,27 @@ public final class UnifiedDiffAdapter {
 
     private static int consumeAddBody(List<String> lines, int start, List<String> out) {
         int i = start;
+        int newRemaining = 0;
         while (i < lines.size()) {
             String line = lines.get(i);
-            if (isNextFileBoundary(lines, i)) {
+            if (isNextFileBoundary(lines, i, newRemaining > 0)) {
                 break;
             }
-            if (line.startsWith("@@") || line.startsWith("\\ No newline")) {
+            if (line.startsWith("@@")) {
+                int[] counts = parseUnifiedHunkCounts(line);
+                newRemaining = counts != null ? counts[1] : 0;
+                i++;
+                continue;
+            }
+            if (line.startsWith("\\ No newline")) {
                 i++;
                 continue;
             }
             if (line.startsWith("+")) {
                 out.add(line);
+                if (newRemaining > 0) {
+                    newRemaining--;
+                }
             }
             i++;
         }
@@ -179,19 +190,40 @@ public final class UnifiedDiffAdapter {
 
     private static int consumeUpdateHunks(List<String> lines, int start, List<String> out) {
         int i = start;
+        int oldRemaining = 0;
+        int newRemaining = 0;
         while (i < lines.size()) {
             String line = lines.get(i);
-            if (isNextFileBoundary(lines, i)) {
+            if (isNextFileBoundary(lines, i, oldRemaining > 0 || newRemaining > 0)) {
                 break;
             }
             if (line.startsWith("\\ No newline")) {
                 i++;
                 continue;
             }
-            if (line.startsWith("@@") || line.startsWith(" ") || line.startsWith("+") || line.startsWith("-")) {
+            if (line.startsWith("@@")) {
+                int[] counts = parseUnifiedHunkCounts(line);
+                oldRemaining = counts != null ? counts[0] : 0;
+                newRemaining = counts != null ? counts[1] : 0;
                 out.add(line);
-            } else if (line.isEmpty()) {
-                out.add(" ");
+            } else if (line.startsWith(" ") || line.isEmpty()) {
+                out.add(line.isEmpty() ? " " : line);
+                if (oldRemaining > 0) {
+                    oldRemaining--;
+                }
+                if (newRemaining > 0) {
+                    newRemaining--;
+                }
+            } else if (line.startsWith("-")) {
+                out.add(line);
+                if (oldRemaining > 0) {
+                    oldRemaining--;
+                }
+            } else if (line.startsWith("+")) {
+                out.add(line);
+                if (newRemaining > 0) {
+                    newRemaining--;
+                }
             }
             i++;
         }
@@ -200,18 +232,123 @@ public final class UnifiedDiffAdapter {
 
     private static int skipUntilNextFile(List<String> lines, int start) {
         int i = start;
-        while (i < lines.size() && !isNextFileBoundary(lines, i)) {
+        while (i < lines.size() && !isNextFileBoundary(lines, i, false)) {
             i++;
         }
         return i;
     }
 
-    private static boolean isNextFileBoundary(List<String> lines, int index) {
+    private static boolean isNextFileBoundary(List<String> lines, int index, boolean inActiveHunk) {
         String line = lines.get(index);
         if (line.startsWith("diff --git ")) {
             return true;
         }
-        return line.startsWith("--- ") && index + 1 < lines.size() && lines.get(index + 1).startsWith("+++ ");
+        if (inActiveHunk || !line.startsWith("--- ") || index + 1 >= lines.size()) {
+            return false;
+        }
+        String next = lines.get(index + 1);
+        return next.startsWith("+++ ") && looksLikeDiffFilePath(line.substring(4))
+            && looksLikeDiffFilePath(next.substring(4));
+    }
+
+    /** 线性解析统一差异 hunk 行数（@@ -L[,N] +L[,N] @@），用于判断当前是否处于有效 hunk 剩余行内。 */
+    private static int[] parseUnifiedHunkCounts(String line) {
+        if (!line.startsWith("@@")) {
+            return null;
+        }
+        int pos = 2;
+        int len = line.length();
+        while (pos < len && line.charAt(pos) == ' ') {
+            pos++;
+        }
+        if (pos >= len || line.charAt(pos) != '-') {
+            return null;
+        }
+        int[] oldRange = parseHunkSpan(line, pos + 1);
+        if (oldRange == null) {
+            return null;
+        }
+        pos = oldRange[2];
+        while (pos < len && line.charAt(pos) == ' ') {
+            pos++;
+        }
+        if (pos >= len || line.charAt(pos) != '+') {
+            return null;
+        }
+        int[] newRange = parseHunkSpan(line, pos + 1);
+        if (newRange == null) {
+            return null;
+        }
+        pos = newRange[2];
+        while (pos < len && line.charAt(pos) == ' ') {
+            pos++;
+        }
+        if (pos + 1 >= len || line.charAt(pos) != '@' || line.charAt(pos + 1) != '@') {
+            return null;
+        }
+        return new int[] {oldRange[1], newRange[1]};
+    }
+
+    private static int[] parseHunkSpan(String line, int start) {
+        int len = line.length();
+        int i = start;
+        int startNum = 0;
+        while (i < len && Character.isDigit(line.charAt(i))) {
+            startNum = startNum * 10 + (line.charAt(i) - '0');
+            i++;
+        }
+        if (i == start) {
+            return null;
+        }
+        int count = startNum == 0 ? 0 : 1;
+        if (i < len && line.charAt(i) == ',') {
+            int countStart = ++i;
+            count = 0;
+            while (i < len && Character.isDigit(line.charAt(i))) {
+                count = count * 10 + (line.charAt(i) - '0');
+                i++;
+            }
+            if (i == countStart) {
+                return null;
+            }
+        }
+        return new int[] {startNum, count, i};
+    }
+
+    private static boolean looksLikeDiffFilePath(String raw) {
+        String cleaned = stripDiffHeaderMeta(raw);
+        if (cleaned.isEmpty()) {
+            return false;
+        }
+        if ("/dev/null".equals(cleaned) || "dev/null".equals(cleaned)) {
+            return true;
+        }
+        if (cleaned.indexOf('/') < 0 && cleaned.indexOf('.') < 0) {
+            return false;
+        }
+        String parsed = parseDiffPath(raw);
+        if (parsed.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < parsed.length(); i++) {
+            char c = parsed.charAt(i);
+            if (c != '.' && c != '/' && c != '\\' && !Character.isWhitespace(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String stripDiffHeaderMeta(String raw) {
+        String cleaned = raw == null ? "" : raw.strip();
+        int tab = cleaned.indexOf('\t');
+        if (tab >= 0) {
+            cleaned = cleaned.substring(0, tab).strip();
+        }
+        if (cleaned.length() >= 2 && cleaned.startsWith("\"") && cleaned.endsWith("\"")) {
+            cleaned = cleaned.substring(1, cleaned.length() - 1);
+        }
+        return cleaned;
     }
 
     private static boolean isIgnoredMetaLine(String line) {
@@ -222,14 +359,7 @@ public final class UnifiedDiffAdapter {
     }
 
     private static String parseDiffPath(String raw) {
-        String cleaned = raw == null ? "" : raw.strip();
-        int tab = cleaned.indexOf('\t');
-        if (tab >= 0) {
-            cleaned = cleaned.substring(0, tab).strip();
-        }
-        if (cleaned.length() >= 2 && cleaned.startsWith("\"") && cleaned.endsWith("\"")) {
-            cleaned = cleaned.substring(1, cleaned.length() - 1);
-        }
+        String cleaned = stripDiffHeaderMeta(raw);
         if ("/dev/null".equals(cleaned) || "dev/null".equals(cleaned)) {
             return "/dev/null";
         }

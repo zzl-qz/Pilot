@@ -1243,4 +1243,133 @@ class ApplyPatchToolTest {
         assertTrue(freshSingleFail.text().startsWith("ERROR:"), freshSingleFail.text());
         assertFalse(freshSingleFail.text().contains("[连续补丁失败提示]"), "成功编辑后连续补丁失败计数必须归零：" + freshSingleFail.text());
     }
+
+    @Test
+    void toleratesDriftedUnifiedLineHeaderInLargeFileAndDisambiguatesWithinFiftyLines() throws IOException {
+        StringBuilder large = new StringBuilder();
+        for (int i = 1; i <= 1100; i++) {
+            if (i == 320) {
+                large.append("    int uniqueTarget = 320;\n");
+            } else if (i == 520) {
+                large.append("    int dupCall = runTask();\n");
+            } else if (i == 680) {
+                large.append("    int dupCall = runTask();\n");
+            } else {
+                large.append("    // filler line ").append(i).append('\n');
+            }
+        }
+        Path file = write("src/Large.java", large.toString());
+
+        // 1. 模型把 @@ -350,3 估偏了 30 行（实际在第 320 行），不应被 lineNum - 15 截断跳过
+        ToolResult driftedUnique = apply("""
+            *** Begin Patch
+            *** Update File: src/Large.java
+            @@ -350,3 +350,3 @@
+            -    int uniqueTarget = 320;
+            +    int uniqueTarget = 3200;
+            *** End Patch
+            """);
+        assertTrue(driftedUnique.text().startsWith("已应用补丁"), driftedUnique.text());
+        assertTrue(Files.readString(file).contains("int uniqueTarget = 3200;"));
+
+        // 2. 多处重复命中时，@@ -555 距第 520 行 35 行（<=50）且显著领先第 680 行（距 125 行），应精准消歧
+        ToolResult driftedDisambiguated = apply("""
+            *** Begin Patch
+            *** Update File: src/Large.java
+            @@ -555,1 +555,1 @@
+            -    int dupCall = runTask();
+            +    int dupCall = runFirstTask();
+            *** End Patch
+            """);
+        assertTrue(driftedDisambiguated.text().startsWith("已应用补丁"), driftedDisambiguated.text());
+        String updated = Files.readString(file);
+        assertTrue(updated.contains("int dupCall = runFirstTask();"), updated);
+        assertTrue(updated.contains("int dupCall = runTask();"), "第 680 行的另一处重复调用不应被误改");
+
+        // 3. 当次近命中没有显著领先（距 520 和 540 均在中间），仍保持严格拒绝不猜测
+        Path closeDup = write("src/CloseDup.java", "class CloseDup {\n" + "    // pad\n".repeat(18) + "    tick();\n"
+            + "    // pad\n".repeat(19) + "    tick();\n}\n");
+        ToolResult ambiguousClose = apply("""
+            *** Begin Patch
+            *** Update File: src/CloseDup.java
+            @@ -30,1 +30,1 @@
+            -    tick();
+            +    tock();
+            *** End Patch
+            """);
+        assertTrue(ambiguousClose.text().contains("匹配到多处"), ambiguousClose.text());
+        assertFalse(Files.readString(closeDup).contains("tock();"));
+    }
+
+    @Test
+    void appliesOutOfOrderHeaderAnchoredHunksAndPreservesFrontmatterUnifiedDiff() throws IOException {
+        Path file = write("src/AnchoredOrder.java", """
+            class AnchoredOrder {
+                int first() {
+                    int x = 1;
+                    return x;
+                }
+                int second() {
+                    int x = 1;
+                    return x;
+                }
+            }
+            """);
+
+        // 带 @@ 符号头的乱序多 hunk（先 second 后 first）应自动回退原文件独立解析并成功应用
+        ToolResult symbolOutOfOrder = apply("""
+            *** Begin Patch
+            *** Update File: src/AnchoredOrder.java
+            @@ int second()
+            -        int x = 1;
+            +        int x = 20;
+            @@ int first()
+            -        int x = 1;
+            +        int x = 10;
+            *** End Patch
+            """);
+        assertTrue(symbolOutOfOrder.text().startsWith("已应用补丁"), symbolOutOfOrder.text());
+        String text = Files.readString(file);
+        assertTrue(text.contains("int first() {\n        int x = 10;"), text);
+        assertTrue(text.contains("int second() {\n        int x = 20;"), text);
+
+        // 带 @@ -L,N unified 行号头的乱序多 hunk 同样成功应用
+        ToolResult lineOutOfOrder = apply("""
+            *** Begin Patch
+            *** Update File: src/AnchoredOrder.java
+            @@ -8,1 +8,1 @@
+            -        return x;
+            +        return x + 2;
+            @@ -4,1 +4,1 @@
+            -        return x;
+            +        return x + 1;
+            *** End Patch
+            """);
+        assertTrue(lineOutOfOrder.text().startsWith("已应用补丁"), lineOutOfOrder.text());
+        String updated = Files.readString(file);
+        assertTrue(updated.contains("return x + 1;") && updated.contains("return x + 2;"), updated);
+
+        // Unified Diff 内包含 Markdown/YAML frontmatter 的 --- / +++ 变更行不得误切为新文件，且其后真实文件头正常切分
+        Path doc = write("docs/guide.md", "-- old header\ntitle: v1\n---\nbody\n");
+        Path next = write("docs/next.md", "hello\n");
+        ToolResult frontmatterUnified = apply("""
+            --- a/docs/guide.md
+            +++ b/docs/guide.md
+            @@ -1,4 +1,4 @@
+            --- old header
+            +++ new header
+            -title: v1
+            +title: v2
+             ---
+             body
+            --- a/docs/next.md
+            +++ b/docs/next.md
+            @@ -1,1 +1,1 @@
+            -hello
+            +world
+            """);
+        assertTrue(frontmatterUnified.text().startsWith("已应用补丁（2 个文件）"), frontmatterUnified.text());
+        assertEquals("++ new header\ntitle: v2\n---\nbody\n", Files.readString(doc));
+        assertEquals("world\n", Files.readString(next));
+    }
 }
