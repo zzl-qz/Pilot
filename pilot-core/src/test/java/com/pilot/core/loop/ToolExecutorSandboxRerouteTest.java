@@ -26,28 +26,7 @@ class ToolExecutorSandboxRerouteTest {
     @Test
     void shortCircuitsRepeatedSandboxDeniedCommandWithoutSpawningSubprocessAndAllowsReroute() {
         AtomicInteger commandInvocations = new AtomicInteger();
-        ToolRegistry registry = new ToolRegistry();
-        registry.register(new StubCommandTool(commandInvocations, args -> {
-            String cmd = String.valueOf(args.getOrDefault("command", ""));
-            if (cmd.contains("--incremental false") || Boolean.TRUE.equals(args.get("unsandboxed"))) {
-                return "隔离：已隔离，macOS Seatbelt\n命令: " + cmd + "\n退出码: 0\n输出:\nOK";
-            }
-            return """
-                隔离：已隔离，macOS Seatbelt
-                [SANDBOX_DENIED] resource=host-cache
-                原因: OS 沙箱阻止访问或写入宿主机 Node/包管理器缓存或用户配置（如 ~/.npmrc、~/.npm、pnpm store）
-                建议: 不要原样重试；优先改用 ./node_modules/.bin/<tool>
-                提示：沙箱禁止写入外部缓存软链；请改用 --incremental false（如 ./node_modules/.bin/tsc --noEmit --incremental false）或将缓存/临时目录指向工作区内，不要重复原命令。
-                ERROR: 命令未成功完成（FAILED）
-                退出码: 2
-                输出:
-                error TS5033: Could not write file 'node_modules/.tmp/tsconfig.tsbuildinfo': EPERM
-                """;
-        }));
-        registry.register(new StubWriteTool());
-
-        ToolExecutor executor = new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
-            (id, name, args, structured) -> CompletableFuture.completedFuture(true));
+        ToolExecutor executor = sandboxHostCacheExecutor(commandInvocations);
 
         // 1) 首次 pnpm run tsc 真实执行并撞 [SANDBOX_DENIED] resource=host-cache
         ToolExecutor.Outcome first = executor.execute(
@@ -86,36 +65,72 @@ class ToolExecutorSandboxRerouteTest {
             });
         assertEquals(3, commandInvocations.get());
         assertEquals(ToolExecutor.OutcomeStatus.SUCCESS, unsandboxed.status());
+    }
 
-        // 5) 修改普通源码文件（如 .tsx）不会改变 OS 沙箱策略，同轮再次原样跑 pnpm run tsc 仍 0ms 短路不启动子进程
+    @Test
+    void keepsSandboxDenialShortCircuitAcrossSourceEditsUntilRerouteOrReset() {
+        AtomicInteger commandInvocations = new AtomicInteger();
+        ToolExecutor executor = sandboxHostCacheExecutor(commandInvocations);
+
+        executor.execute(
+            new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "frontend")),
+            ignored -> {
+            });
+        assertEquals(1, commandInvocations.get());
+
+        // 修改普通源码文件（如 .tsx）不会改变 OS 沙箱策略，同轮再次原样跑 pnpm run tsc 仍 0ms 短路不启动子进程
         executor.execute(new ToolCall("w1", ToolNames.EDIT_FILE, Map.of("path", "frontend/src/LeadForm.tsx")),
             ignored -> {
             });
         ToolExecutor.Outcome afterEditDuplicate = executor.execute(
-            new ToolCall("c5", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "frontend")),
+            new ToolCall("c2", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "frontend")),
             ignored -> {
             });
-        assertEquals(3, commandInvocations.get(), "修改源码文件后原样重试 SANDBOX_DENIED 命令仍必须 0ms 短路");
+        assertEquals(1, commandInvocations.get(), "修改源码文件后原样重试 SANDBOX_DENIED 命令仍必须 0ms 短路");
         assertEquals(ToolExecutor.OutcomeStatus.PERMANENT_FAILURE, afterEditDuplicate.status());
         assertTrue(afterEditDuplicate.result().contains(RuntimeGuidance.SandboxDenialTracker.SHORT_CIRCUIT_MARKER));
         assertTrue(afterEditDuplicate.result().contains("--incremental false"));
 
-        // 6) 修改源码后改用绕过缓存参数的新命令正常放行执行
+        // 修改源码后改用绕过缓存参数的新命令正常放行执行
         ToolExecutor.Outcome afterEditRerouted = executor.execute(
-            new ToolCall("c6", ToolNames.RUN_COMMAND,
+            new ToolCall("c3", ToolNames.RUN_COMMAND,
                 Map.of("command", "./node_modules/.bin/tsc --noEmit --incremental false", "workdir", "frontend")),
             ignored -> {
             });
-        assertEquals(4, commandInvocations.get(), "换用规避缓存的新命令应立即放行执行");
+        assertEquals(2, commandInvocations.get(), "换用规避缓存的新命令应立即放行执行");
         assertEquals(ToolExecutor.OutcomeStatus.SUCCESS, afterEditRerouted.status());
 
-        // 7) 新 run resetSandboxDenials 后允许重新执行原命令
+        // 新 run resetSandboxDenials 后允许重新执行原命令
         executor.resetSandboxDenials();
         executor.execute(
-            new ToolCall("c7", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "frontend")),
+            new ToolCall("c4", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "frontend")),
             ignored -> {
             });
-        assertEquals(5, commandInvocations.get(), "新 run 重置后应允许重新探测原命令");
+        assertEquals(3, commandInvocations.get(), "新 run 重置后应允许重新探测原命令");
+    }
+
+    private static ToolExecutor sandboxHostCacheExecutor(AtomicInteger commandInvocations) {
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new StubCommandTool(commandInvocations, args -> {
+            String cmd = String.valueOf(args.getOrDefault("command", ""));
+            if (cmd.contains("--incremental false") || Boolean.TRUE.equals(args.get("unsandboxed"))) {
+                return "隔离：已隔离，macOS Seatbelt\n命令: " + cmd + "\n退出码: 0\n输出:\nOK";
+            }
+            return """
+                隔离：已隔离，macOS Seatbelt
+                [SANDBOX_DENIED] resource=host-cache
+                原因: OS 沙箱阻止访问或写入宿主机 Node/包管理器缓存或用户配置（如 ~/.npmrc、~/.npm、pnpm store）
+                建议: 不要原样重试；优先改用 ./node_modules/.bin/<tool>
+                提示：沙箱禁止写入外部缓存软链；请改用 --incremental false（如 ./node_modules/.bin/tsc --noEmit --incremental false）或将缓存/临时目录指向工作区内，不要重复原命令。
+                ERROR: 命令未成功完成（FAILED）
+                退出码: 2
+                输出:
+                error TS5033: Could not write file 'node_modules/.tmp/tsconfig.tsbuildinfo': EPERM
+                """;
+        }));
+        registry.register(new StubWriteTool());
+        return new ToolExecutor(registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, args, structured) -> CompletableFuture.completedFuture(true));
     }
 
     @Test
