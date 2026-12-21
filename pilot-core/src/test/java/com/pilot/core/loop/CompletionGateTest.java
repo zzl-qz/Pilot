@@ -1824,4 +1824,30 @@ class CompletionGateTest {
         assertNotNull(configDirty, "修改 package.json 后未重新验证必须继续拦截");
         assertTrue(configDirty.reason().contains("尚未重新验证"), configDirty.reason());
     }
+
+    @Test
+    void failedUnitTestWithSeatbeltBannerDoesNotPoisonCompletionGateExternalBlocker(@TempDir Path tempDir)
+        throws Exception {
+        Path gitRepo = Files.createDirectories(tempDir.resolve("frontend-repo"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+
+        ToolExecutor.Outcome seatbeltUnitFail = new ToolExecutor.Outcome("run_command",
+            "退出码：1\n隔离：已隔离，macOS Seatbelt (pilot-exec)\nAssertionError: expected toast timing to match", List.of(),
+            List.of("pnpm test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE);
+        assertFalse(RuntimeGuidance.isExternalBlocker(seatbeltUnitFail));
+
+        String multiGoal = "1. 修复写信抽屉发送成功提示时机\n2. 同步关闭确认弹窗语义\n3. 补充回归测试";
+        CompletionGate gate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        if (RuntimeGuidance.isExternalBlocker(seatbeltUnitFail)) {
+            gate.recordExternalBlocker();
+        }
+        gate.markDirectCodeEdit();
+        Set<String> multiFiles = Set.of("src/MailComposeDrawer.tsx", "src/useMailComposeCloseGuard.tsx");
+        gate.recordOutcome(multiFiles, List.of());
+        gate.recordOutcome(List.of(), List.of("pnpm test → exit 0"));
+
+        CompletionGate.Nudge reconcileNudge = gate.evaluate(multiFiles, List.of("pnpm test → exit 0"), List.of(),
+            List.of(), false, Map.of(), gitRepo, null, "已完成全部修复。");
+        assertNotNull(reconcileNudge, "带 Seatbelt 状态头的普通单测失败不得毒化 CompletionGate 导致收尾核对门禁静默失效");
+    }
 }

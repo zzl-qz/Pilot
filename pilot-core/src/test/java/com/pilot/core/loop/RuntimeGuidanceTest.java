@@ -73,6 +73,47 @@ class RuntimeGuidanceTest {
     }
 
     @Test
+    void seatbeltCommandStatusHeaderOnFailedUnitTestNeverTriggersExternalBlockerWhileRealDenialsStillMatch() {
+        String compactSeatbeltUnitFail =
+            "退出码：1\n隔离：已隔离，macOS Seatbelt (pilot-exec)\nAssertionError: expected <200> but was <500>";
+        assertFalse(
+            RuntimeGuidance.isExternalBlocker(new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, compactSeatbeltUnitFail,
+                List.of(), List.of("pnpm test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE)),
+            "macOS Seatbelt 元数据横幅叠加普通单测失败不得误判为外部阻塞");
+
+        String managedSeatbeltUnitFail = """
+            隔离：已隔离，macOS Seatbelt（工作区可写，构建缓存可写，.git/.pilot 只读，敏感凭据拒读，网络允许）
+            ERROR: 命令未成功完成（FAILED）
+            任务ID: cmd_42
+            状态: FAILED
+            命令: vitest run src/sandbox.test.ts
+            工作目录: /Users/dev/rst_frontend
+            退出码: 1
+            耗时: 420 ms
+            输出:
+            FAIL src/sandbox.test.ts
+            AssertionError: expected sandbox banner mode to be active (seatbelt profile mismatch)
+            """;
+        assertFalse(
+            RuntimeGuidance
+                .isExternalBlocker(new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, managedSeatbeltUnitFail, List.of(),
+                    List.of("vitest run src/sandbox.test.ts → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE)),
+            "命令头与普通断言中泛提 sandbox/seatbelt 不得触发外部阻塞");
+
+        for (String realDenial : List.of(
+            "隔离：已隔离，macOS Seatbelt (pilot-exec)\nERROR: 命令未成功完成\n[SANDBOX_DENIED] resource=host-cache",
+            "隔离：已隔离，macOS Seatbelt (pilot-exec)\nERROR: 命令未成功完成\n输出:\nsandbox-exec: Operation not permitted",
+            "隔离：已隔离，macOS Seatbelt (pilot-exec)\nERROR: 命令未成功完成\n输出:\n沙箱拒绝访问宿主机目录",
+            "隔离：已隔离，macOS Seatbelt (pilot-exec)\nERROR: 命令未成功完成\n输出:\nseatbelt violation: file-write-data",
+            "ERROR: 隔离：命令未启动（严格沙箱模式下找不到 bwrap，请先安装 bubblewrap）", "ERROR: 隔离：命令未启动（Windows 写入限制运行器缺失，沙箱未能建立）")) {
+            assertTrue(
+                RuntimeGuidance.isExternalBlocker(new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, realDenial, List.of(),
+                    List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE)),
+                "真实沙箱拒绝仍必须识别为外部阻塞: " + realDenial);
+        }
+    }
+
+    @Test
     void failureCircuitBreakerIgnoresQualifyingVerificationOutcomesSoVerificationTrackerOwnsThem() {
         RuntimeGuidance.FailureCircuitBreaker breaker = new RuntimeGuidance.FailureCircuitBreaker();
         ToolCall cmd = new ToolCall("v1", ToolNames.RUN_COMMAND, Map.of("command", "mvn test"));

@@ -59,13 +59,20 @@ final class RuntimeGuidance {
         return left.equals(right) || left.contains(right) ? left : left + "\n\n" + right;
     }
 
+    private static final List<String> COMMAND_HEADER_PREFIXES =
+        List.of("隔离：", "隔离:", "退出码：", "退出码:", "耗时：", "耗时:", "工作目录：", "工作目录:", "命令：", "命令:");
+
     private static final Pattern EXTERNAL_BLOCKER_TEXT = Pattern.compile(
         "(?i)(?:permission\\s+denied|operation\\s+not\\s+permitted|read-only\\s+file\\s+system|access\\s+is\\s+denied"
-            + "|sandbox|seatbelt|\\b(?:eacces|eperm|erofs|econnrefused|enotfound|etimedout)\\b"
+            + "|sandbox(?:[-\\s]+(?:denied|blocked|violation|rejected|error|failed)|_denied)"
+            + "|seatbelt[-\\s]+(?:denied|blocked|violation|error|failed)"
+            + "|sandbox-exec:[^\\n]*(?:denied|operation\\s+not\\s+permitted|not\\s+permitted|failed)"
+            + "|\\b(?:eacces|eperm|erofs|econnrefused|enotfound|etimedout)\\b"
             + "|command\\s+not\\s+found|not\\s+recognized\\s+as\\s+an\\s+internal\\s+or\\s+external\\s+command"
             + "|executable\\s+file\\s+not\\s+found|connection\\s+refused|could\\s+not\\s+resolve\\s+host"
             + "|name\\s+or\\s+service\\s+not\\s+known|network\\s+is\\s+unreachable|certificate\\s+verify\\s+failed"
-            + "|401\\s+unauthorized|403\\s+forbidden|权限拒绝|权限不足|用户拒绝|沙箱拒绝|沙箱限制|只读文件系统|找不到命令|未安装|无网络|网络不可用|缺少凭据|缺少密钥)");
+            + "|401\\s+unauthorized|403\\s+forbidden|权限拒绝|权限不足|用户拒绝|沙箱拒绝|沙箱限制|沙箱未能建立|严格沙箱模式"
+            + "|只读文件系统|找不到命令|未安装|无网络|网络不可用|缺少凭据|缺少密钥)");
 
     /** 判定单次工具执行是否遇到了真实的权限、沙箱、缺失环境或网络等外部阻塞（区别于普通编译/单测/补丁错误）。 */
     static boolean isExternalBlocker(ToolExecutor.Outcome outcome) {
@@ -83,7 +90,53 @@ final class RuntimeGuidance {
     }
 
     static boolean isExternalBlockerText(String text) {
-        return text != null && !text.isBlank() && EXTERNAL_BLOCKER_TEXT.matcher(text).find();
+        if (text == null || text.isBlank()) {
+            return false;
+        }
+        String sanitized = stripCommandHeaderLines(text);
+        return !sanitized.isBlank() && EXTERNAL_BLOCKER_TEXT.matcher(sanitized).find();
+    }
+
+    /** 剥离 Pilot 命令工具写入的结构化状态头（如 macOS Seatbelt 隔离横幅与退出码），避免普通单测失败误触发外部阻塞。 */
+    private static String stripCommandHeaderLines(String text) {
+        StringBuilder filtered = new StringBuilder(text.length());
+        boolean inCommandOutput = false;
+        int start = 0;
+        while (start <= text.length()) {
+            int nl = text.indexOf('\n', start);
+            String line = nl < 0 ? text.substring(start) : text.substring(start, nl);
+            String trimmed = line.strip();
+            if (!inCommandOutput && ("输出:".equals(trimmed) || "输出：".equals(trimmed))) {
+                inCommandOutput = true;
+            }
+            if (inCommandOutput || !isCommandHeaderLine(trimmed)) {
+                if (!filtered.isEmpty()) {
+                    filtered.append('\n');
+                }
+                filtered.append(line);
+            }
+            if (nl < 0) {
+                break;
+            }
+            start = nl + 1;
+        }
+        return filtered.toString();
+    }
+
+    private static boolean isCommandHeaderLine(String trimmed) {
+        if (trimmed.isEmpty()) {
+            return false;
+        }
+        if ((trimmed.startsWith("隔离：") || trimmed.startsWith("隔离:"))
+            && (trimmed.contains("命令未启动") || trimmed.contains("严格沙箱模式下拒绝"))) {
+            return false;
+        }
+        for (String prefix : COMMAND_HEADER_PREFIXES) {
+            if (trimmed.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
