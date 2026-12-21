@@ -2140,15 +2140,22 @@ public final class AgentLoop {
 
     private static boolean isWideOrFullGitDiffSegment(String segment, Set<String> changedFiles) {
         List<String> tokens = splitOutsideQuotes(segment, false, Character::isWhitespace);
+        int argStart = findGitDiffArgStart(tokens);
+        if (argStart < 0) {
+            return false;
+        }
+        return isWideOrFullGitDiffArgs(tokens, argStart, changedFiles);
+    }
+
+    private static int findGitDiffArgStart(List<String> tokens) {
         int idx = 0;
         while (idx < tokens.size() && isEnvAssignment(tokens.get(idx))) {
             idx++;
         }
         if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
-            return false;
+            return -1;
         }
         idx++;
-        boolean seenDiff = false;
         while (idx < tokens.size()) {
             String token = tokens.get(idx);
             if (GIT_GLOBAL_VALUE_OPTIONS.contains(token)) {
@@ -2156,48 +2163,28 @@ public final class AgentLoop {
             } else if (token.startsWith("-")) {
                 idx++;
             } else {
-                if (!"diff".equals(token)) {
-                    return false;
-                }
-                seenDiff = true;
-                idx++;
-                break;
+                return "diff".equals(token) ? idx + 1 : -1;
             }
         }
-        if (!seenDiff) {
-            return false;
-        }
+        return -1;
+    }
+
+    private static boolean isWideOrFullGitDiffArgs(List<String> tokens, int start, Set<String> changedFiles) {
         boolean hasWideContext = false;
-        boolean hasPathFilter = false;
-        boolean afterDoubleDash = false;
-        while (idx < tokens.size()) {
+        for (int idx = start; idx < tokens.size(); idx++) {
             String token = tokens.get(idx);
             if ("--".equals(token)) {
-                afterDoubleDash = true;
-                idx++;
-                continue;
-            }
-            if (afterDoubleDash) {
-                hasPathFilter = true;
-                idx++;
-                continue;
+                break;
             }
             if (token.startsWith("-U")) {
                 String num =
                     token.length() > 2 ? token.substring(2) : (idx + 1 < tokens.size() ? tokens.get(++idx) : "");
-                if (parsePositiveInt(num) >= 10) {
-                    hasWideContext = true;
-                }
+                hasWideContext |= parsePositiveInt(num) >= 10;
             } else if (token.startsWith("--unified=")) {
-                if (parsePositiveInt(token.substring("--unified=".length())) >= 10) {
-                    hasWideContext = true;
-                }
-            } else if (!token.startsWith("-") && (token.contains("/") || token.contains("."))) {
-                hasPathFilter = true;
+                hasWideContext |= parsePositiveInt(token.substring("--unified=".length())) >= 10;
             }
-            idx++;
         }
-        return hasWideContext || !hasPathFilter || (changedFiles != null && changedFiles.size() <= 1);
+        return hasWideContext;
     }
 
     private static int parsePositiveInt(String text) {
@@ -2216,26 +2203,7 @@ public final class AgentLoop {
     }
 
     private static boolean isGitDiffSegment(String segment) {
-        List<String> tokens = splitOutsideQuotes(segment, false, Character::isWhitespace);
-        int idx = 0;
-        while (idx < tokens.size() && isEnvAssignment(tokens.get(idx))) {
-            idx++;
-        }
-        if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
-            return false;
-        }
-        idx++;
-        while (idx < tokens.size()) {
-            String token = tokens.get(idx);
-            if (GIT_GLOBAL_VALUE_OPTIONS.contains(token)) {
-                idx += 2;
-            } else if (token.startsWith("-")) {
-                idx++;
-            } else {
-                return "diff".equals(token);
-            }
-        }
-        return false;
+        return findGitDiffArgStart(splitOutsideQuotes(segment, false, Character::isWhitespace)) >= 0;
     }
 
     private static List<String> splitOutsideQuotes(String text, boolean keepQuotes, IntPredicate delimiter) {

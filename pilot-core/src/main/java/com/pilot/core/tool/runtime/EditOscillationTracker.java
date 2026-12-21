@@ -169,8 +169,7 @@ public final class EditOscillationTracker {
         String pathLabel = displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
         String recovery = editFileEnabled ? "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。"
             : "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再拆分为更小、单文件的 apply_patch hunk 完成修改。";
-        return PATCH_FAILURE_MARKER + " " + pathLabel + " 已连续编辑失败 " + consecutiveFailures + " 次，不要继续猜原文或重发整份大补丁："
-            + recovery;
+        return "[自纠偏提示] " + pathLabel + " 已连续编辑失败 " + consecutiveFailures + " 次，不要继续猜原文或重发整份大补丁：" + recovery;
     }
 
     private static Path normalize(Path file) {

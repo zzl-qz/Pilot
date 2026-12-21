@@ -97,10 +97,9 @@ class ToolExecutorEditFailureHintTest {
             Map.of("path", "Demo.java", "old_string", "int x = 99;", "new_string", "int x = 2;");
         ToolExecutor.Outcome first = executor.execute(new ToolCall("e1", ToolNames.EDIT_FILE, badEdit), ignored -> {
         });
-        assertFalse(first.result().contains("[连续补丁失败提示]"), first.result());
+        assertFalse(first.result().contains("[自纠偏提示]"), first.result());
         ToolExecutor.Outcome second = executor.execute(new ToolCall("e2", ToolNames.EDIT_FILE, badEdit), ignored -> {
         });
-        assertTrue(second.result().contains("[连续补丁失败提示]") && second.result().contains("聚焦的 edit_file"),
-            second.result());
+        assertTrue(second.result().contains("[自纠偏提示]") && second.result().contains("聚焦的 edit_file"), second.result());
     }
 }

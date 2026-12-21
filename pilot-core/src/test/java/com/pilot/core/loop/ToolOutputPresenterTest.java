@@ -274,8 +274,8 @@ class ToolOutputPresenterTest {
         });
         ToolExecutor.Outcome m2 = executor.execute(new ToolCall("e4", ToolNames.EDIT_FILE, mismatchArgs), e -> {
         });
-        assertFalse(m1.result().contains("[连续补丁失败提示]"), m1.result());
-        assertTrue(m2.result().contains("[连续补丁失败提示]"), m2.result());
+        assertFalse(m1.result().contains("[自纠偏提示]"), m1.result());
+        assertTrue(m2.result().contains("[自纠偏提示]"), m2.result());
     }
 
     @Test

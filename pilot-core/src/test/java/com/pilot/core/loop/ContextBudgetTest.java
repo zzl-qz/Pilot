@@ -349,10 +349,7 @@ class ContextBudgetTest {
     @Test
     void circuitOpenHardDropFreesHysteresisHeadroomSoNextStepsDoNotRewriteIndexOne() {
         List<Message> messages = textHistory(30, 4_000);
-        ModelClient failing = (request, tools) -> {
-            throw new ModelClientException("摘要挂了");
-        };
-        ContextBudget budget = new ContextBudget(new ContextCompactor(failing, 2)::compact);
+        ContextBudget budget = new ContextBudget(recording(new AtomicInteger(), notCompacted()));
 
         budget.apply(messages, 80_000, 200_000, 4_000, event -> {
         }, messages.size());
