@@ -254,7 +254,8 @@ final class RuntimeGuidance {
     /**
      * 同轮运行态 OS 沙箱拒绝追踪器：按归一化 {@code (workdir, trimmedCommand)} 记录本轮已确认命中
      * {@code [SANDBOX_DENIED]} 的沙箱命令及其 {@code resource=} 原因与换路建议。
-     * 仅追踪真实 {@code [SANDBOX_DENIED]}，绝不拦截普通编译/单测失败；新 run、文件修改或命令参数变更即自动放行。
+     * 仅追踪真实 {@code [SANDBOX_DENIED]}，绝不拦截普通编译/单测失败；修改普通源码文件不会改变 OS 沙箱策略，
+     * 同轮仍保持 0ms 短路；新 run（{@link #reset()}）、命令/参数/工作目录变更或显式 {@code unsandboxed=true} 立即放行。
      */
     static final class SandboxDenialTracker {
         static final String SHORT_CIRCUIT_MARKER = "[SANDBOX_DENIED_SHORT_CIRCUIT]";
@@ -295,12 +296,7 @@ final class RuntimeGuidance {
             return record == null ? Optional.empty() : Optional.of(formatShortCircuit(key, record));
         }
 
-        void observe(ToolCall call, String primaryResult, List<String> changedPaths, boolean succeeded, boolean blocked,
-            boolean shortCircuited) {
-            if (changedPaths != null && !changedPaths.isEmpty() && succeeded && !blocked) {
-                denied.clear();
-                return;
-            }
+        void observe(ToolCall call, String primaryResult, boolean succeeded, boolean blocked, boolean shortCircuited) {
             if (shortCircuited || blocked) {
                 return;
             }

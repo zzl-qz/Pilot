@@ -377,8 +377,8 @@ public final class ToolExecutor {
             }
         }
         result = applyEditFeedback(call, invocation.invoked, result, changedPaths);
-        sandboxDenials.observe(call, primaryResult, changedPaths, succeeded(primaryResult) && !commandFailed,
-            blocked(primaryResult), invocation.shortCircuited);
+        sandboxDenials.observe(call, primaryResult, succeeded(primaryResult) && !commandFailed, blocked(primaryResult),
+            invocation.shortCircuited);
         remember(call, replayed, result, changedPaths, checks);
         long latencyMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
         try {

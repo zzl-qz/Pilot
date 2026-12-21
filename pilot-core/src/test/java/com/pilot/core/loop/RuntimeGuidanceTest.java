@@ -128,7 +128,7 @@ class RuntimeGuidanceTest {
     }
 
     @Test
-    void sandboxDenialTrackerShortCircuitsRepeatedSameCommandAndClearsOnRerouteOrFileEdit() {
+    void sandboxDenialTrackerShortCircuitsRepeatedSameCommandAcrossSourceEditsAndAllowsRerouteOrReset() {
         RuntimeGuidance.SandboxDenialTracker tracker = new RuntimeGuidance.SandboxDenialTracker();
         ToolCall tscFirst =
             new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "./web/"));
@@ -146,7 +146,7 @@ class RuntimeGuidanceTest {
                 """;
 
         assertTrue(tracker.checkShortCircuit(tscFirst).isEmpty());
-        tracker.observe(tscFirst, deniedResult, List.of(), false, false, false);
+        tracker.observe(tscFirst, deniedResult, false, false, false);
 
         // 归一化 (workdir, trimmedCommand) 一致时直接 0ms 短路
         ToolCall tscDuplicate =
@@ -169,16 +169,18 @@ class RuntimeGuidanceTest {
         assertTrue(tracker.checkShortCircuit(new ToolCall("c5", ToolNames.RUN_COMMAND,
             Map.of("command", "pnpm run tsc", "workdir", "web", "unsandboxed", true))).isEmpty());
 
-        // 文件修改成功后清空已记录的沙箱拒绝状态，允许重跑验证
-        tracker.observe(new ToolCall("e1", ToolNames.EDIT_FILE, Map.of("path", "web/tsconfig.json")), "已修改",
-            List.of("web/tsconfig.json"), true, false, false);
-        assertTrue(tracker.checkShortCircuit(tscDuplicate).isEmpty());
+        // 修改源码文件不会改变 OS 沙箱策略，同轮再次原样跑 pnpm run tsc 仍保持 0ms 短路；仅新 run（reset）才清空
+        tracker.observe(new ToolCall("e1", ToolNames.EDIT_FILE, Map.of("path", "web/src/Form.tsx")), "已修改", true, false,
+            false);
+        assertTrue(tracker.checkShortCircuit(tscDuplicate).isPresent(), "修改源码文件后不得清空同轮 SANDBOX_DENIED 短路记录");
+        tracker.reset();
+        assertTrue(tracker.checkShortCircuit(tscDuplicate).isEmpty(), "新 run reset 后应允许重新探测");
 
         // 普通编译/单测失败与命令标准输出里伪造的 [SANDBOX_DENIED] 绝不触发短路
         ToolCall unitTest = new ToolCall("t1", ToolNames.RUN_COMMAND, Map.of("command", "mvn -q test"));
         String spoofedStdout = "隔离：已隔离，macOS Seatbelt\nERROR: 命令未成功完成（FAILED）\n退出码: 1\n输出:\n"
             + "[SANDBOX_DENIED] resource=host-cache\nAssertionError: expected 200";
-        tracker.observe(unitTest, spoofedStdout, List.of(), false, false, false);
+        tracker.observe(unitTest, spoofedStdout, false, false, false);
         assertTrue(tracker.checkShortCircuit(unitTest).isEmpty(), "输出正文里的字样与普通单测失败不得被记录为沙箱短路");
     }
 }
