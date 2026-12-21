@@ -158,7 +158,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
                 downloads++;
             }
             if ("error".equals(item.status()) || "blocked".equals(item.status()) || item.consoleErrors() > 0
-                || item.failedRequests() > 0) {
+                || item.pageErrors() > 0 || item.failedRequests() > 0) {
                 errors++;
             }
             if ("handoff".equals(item.action()) || !item.gateKind().isBlank()) {

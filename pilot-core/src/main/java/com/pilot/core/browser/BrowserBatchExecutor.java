@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,10 +30,9 @@ final class BrowserBatchExecutor {
     private static final Set<String> INTERACTIVE_OPS =
         Set.of("click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select",
             "check", "uncheck", "scroll", "drag", "dialog", "emulate", "upload", "switch_tab");
-    private static final Set<String> PAUSE_BLOCKED_OPS =
-        Set.of("navigate", "reload", "back", "forward", "resize", "click", "dblclick", "right_click", "hover", "fill",
-            "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "emulate",
-            "upload", "switch_tab");
+    private static final Set<String> PAUSE_BLOCKED_OPS = Set.of("navigate", "reload", "back", "forward", "resize",
+        "click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select", "check",
+        "uncheck", "scroll", "drag", "dialog", "emulate", "upload", "switch_tab");
     private static final Set<String> DIAGNOSTIC_OPS = Set.of("console", "network", "text", "snapshot", "observe");
     private static final List<String> SENSITIVE_FIELD_KEYWORDS =
         List.of("password", "passwd", "pwd", "passcode", "secret", "token", "otp", "cvv", "pin", "密码", "口令", "验证码");
@@ -233,8 +233,8 @@ final class BrowserBatchExecutor {
             throw new BrowserBackend.BrowserException(
                 "assert_url 失败：当前 URL \"" + liveUrl + "\" 仍包含不应出现的 \"" + expected + "\"");
         }
-        String verdict = absent ? "assert_url 通过：当前 URL 不含 \"" + expected + "\""
-            : "assert_url 通过：当前 URL 匹配 \"" + expected + "\"";
+        String verdict =
+            absent ? "assert_url 通过：当前 URL 不含 \"" + expected + "\"" : "assert_url 通过：当前 URL 匹配 \"" + expected + "\"";
         return new BrowserBackend.Reply(verdict, null, Map.of("url", liveUrl));
     }
 
@@ -279,7 +279,7 @@ final class BrowserBatchExecutor {
     private static void appendDiagList(List<String> out, String label, Object raw) {
         if (raw instanceof List<?> list && !list.isEmpty()) {
             out.add(label + "(" + list.size() + "): "
-                + list.stream().limit(5).map(String::valueOf).collect(java.util.stream.Collectors.joining(" | ")));
+                + list.stream().limit(5).map(String::valueOf).collect(Collectors.joining(" | ")));
         }
     }
 

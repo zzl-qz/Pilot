@@ -191,13 +191,11 @@ class BrowserTurboBatchTest {
         ScriptedBackend backend = new ScriptedBackend();
         BrowserTool tool = new BrowserTool(backend, "turbo-20", new PathValidator(workspace));
 
-        List<Map<String, Object>> steps = List.of(
-            Map.of("action", "navigate", "url", "http://localhost:9090/form"),
+        List<Map<String, Object>> steps = List.of(Map.of("action", "navigate", "url", "http://localhost:9090/form"),
             Map.of("action", "upload", "selector", "#file", "files", List.of("report.txt")),
             Map.of("action", "assert_value", "selector", "#title", "value", "草稿"),
             Map.of("action", "assert_selector", "selector", ".item", "minCount", 1),
-            Map.of("action", "assert_url", "url", "/form"),
-            Map.of("action", "switch_tab", "tabId", "t2"),
+            Map.of("action", "assert_url", "url", "/form"), Map.of("action", "switch_tab", "tabId", "t2"),
             Map.of("action", "assert_no_errors"));
 
         assertTrue(tool.confirm(Map.of("action", "batch", "steps", steps)), "batch 含 upload 仍需审批保护");

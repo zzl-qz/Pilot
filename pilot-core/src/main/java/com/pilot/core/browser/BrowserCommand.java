@@ -68,10 +68,9 @@ public final class BrowserCommand {
     private static final Set<String> EMULATE_DEVICES = Set.of("desktop", "tablet", "mobile");
     private static final Set<String> SIDECAR_BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill",
         "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
-    private static final Set<String> TURBO_BATCH_EXTRA_ACTIONS =
-        Set.of("navigate", "reload", "back", "forward", "fill_form", "assert_text", "assert_value", "assert_url",
-            "assert_selector", "assert_no_errors", "upload", "switch_tab", "console", "network", "observe",
-            "screenshot", "snapshot", "text", "resize", "emulate");
+    private static final Set<String> TURBO_BATCH_EXTRA_ACTIONS = Set.of("navigate", "reload", "back", "forward",
+        "fill_form", "assert_text", "assert_value", "assert_url", "assert_selector", "assert_no_errors", "upload",
+        "switch_tab", "console", "network", "observe", "screenshot", "snapshot", "text", "resize", "emulate");
     private static final Set<String> EXTERNAL_NO_EXPECTED_URL =
         Set.of("navigate", "new_tab", "open", "observe", "snapshot", "screenshot", "inspect", "console", "network",
             "text", "links", "tabs", "wait", "scroll", "hover", "close", "task_space", "stop_lane", "stop_tab");
@@ -305,6 +304,9 @@ public final class BrowserCommand {
             command.put("button", "right");
         }
         copy(args, command, "label");
+        copy(args, command, "onDialog");
+        copy(args, command, "dialogAction");
+        copy(args, command, "promptText");
         return targetOrCoords(args, command, "x", "y");
     }
 

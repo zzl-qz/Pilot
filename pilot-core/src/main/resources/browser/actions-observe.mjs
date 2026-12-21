@@ -1,11 +1,40 @@
 // 页面观测、快照、布局审计、截图、控制台/网络与录屏处理器（从 browser-sidecar 拆出）。
 import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
+import { resolveBrowserDataDir, sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
 import { PAGE_TEXT_FN, TARGET_PROBE_FN } from './control-overlay.mjs';
 import { auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit } from './layout-audit.mjs';
 import { buildDiagnosticTail } from './settle-engine.mjs';
 import { AGENT_OVERLAY_STYLE, DEFAULT_VIEWPORT, MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_SCREENSHOT_BYTES, SENSITIVE_MASK_COLOR, activePageTabId, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
+import { QUERY_ALL_DEEP_SOURCE } from './trimodal-anchor.mjs';
+
+const INSPECT_OVERVIEW_FN = new Function(`${QUERY_ALL_DEEP_SOURCE}
+  const candidates = queryAllDeep(document, 'main,aside,header,footer,nav,[role="main"],[data-pilot-ref],button,input,textarea,select')
+    .filter((el) => !el.closest?.('[data-pilot-agent-overlay]'));
+  const visible = candidates.filter((el) => {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+  });
+  return {
+    timeOrigin: performance.timeOrigin,
+    viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, scrollX, scrollY,
+      scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight },
+    elements: visible.slice(0, 30).map((el) => {
+      const rect = el.getBoundingClientRect();
+      return { tag: el.tagName.toLowerCase(), id: el.id, ref: el.getAttribute('data-pilot-ref'),
+        label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || (el.matches('button,a') ? el.textContent : '') || '').trim().slice(0, 80),
+        rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
+    }),
+    truncated: visible.length > 30
+  };
+`);
+
+const DEEP_LINKS_FN = new Function(`${QUERY_ALL_DEEP_SOURCE}
+  return queryAllDeep(document, 'a[href]', 200).slice(0, 80).map((node) => ({
+    text: (node.innerText || node.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+    href: node.href
+  }));
+`);
 
 export function createObserveHandlers(ctx) {
   const { PICK_FN, SENSITIVE_RULES } = ctx;
@@ -144,26 +173,7 @@ export function createObserveHandlers(ctx) {
     const documentStart = page.__pilotDiagSince;
     const blocked = sensitiveMessage(page, '已隐藏布局和元素信息');
     if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(initialUrl), tabId, sensitive: true };
-    const overview = await page.evaluate(() => {
-      const candidates = [...document.querySelectorAll('main,aside,header,footer,nav,[role="main"],[data-pilot-ref],button,input,textarea,select')]
-        .filter((el) => !el.closest('[data-pilot-agent-overlay]'));
-      const visible = candidates.filter(el => {
-        const rect = el.getBoundingClientRect();
-        return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
-      });
-      return {
-        timeOrigin: performance.timeOrigin,
-        viewport: { width: innerWidth, height: innerHeight, devicePixelRatio, scrollX, scrollY,
-          scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight },
-        elements: visible.slice(0, 30).map(el => {
-          const rect = el.getBoundingClientRect();
-          return { tag: el.tagName.toLowerCase(), id: el.id, ref: el.getAttribute('data-pilot-ref'),
-            label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || (el.matches('button,a') ? el.textContent : '') || '').trim().slice(0, 80),
-            rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
-        }),
-        truncated: visible.length > 30
-      };
-    });
+    const overview = await page.evaluate(INSPECT_OVERVIEW_FN);
     let element = null;
     if (args.ref || args.selector || args.role || args.targetText) {
       const target = locatorFor(current, args);
@@ -270,10 +280,7 @@ export function createObserveHandlers(ctx) {
     const page = pageOf(current);
     const blocked = sensitiveMessage(page, '已隐藏链接');
     if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(page.url()) };
-    const links = await page.evaluate(() => Array.from(document.querySelectorAll('a[href]')).slice(0, 80).map((node) => ({
-      text: (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80),
-      href: node.href
-    })));
+    const links = await page.evaluate(DEEP_LINKS_FN);
     const lines = links.map((link) => `${sanitizeDiagnosticText(link.text) || '(无文本)'}  ${sanitizeDiagnosticUrl(link.href)}`);
     return { text: lines.length ? lines.join('\n') : '页面上没有链接', url: sanitizeDiagnosticUrl(page.url()), title: await pageTitle(page) };
   },
@@ -377,6 +384,12 @@ export function createObserveHandlers(ctx) {
     const file = sessionLogPath(current);
     if (entries.length === 0) return { text: `没有匹配的网络请求。\n完整日志: ${file}`, ...diag };
     const shown = entries.slice(-100);
+    if (includeBody) {
+      const pendingBodies = shown.map((entry) => entry.__bodyPromise).filter(Boolean);
+      if (pendingBodies.length > 0) {
+        await Promise.race([Promise.allSettled(pendingBodies), new Promise((resolve) => setTimeout(resolve, 300))]);
+      }
+    }
     return {
       text: `网络请求 ${entries.length} 条（显示最近 ${shown.length} 条）。完整日志: ${file}\n`
         + shown.map((entry) => {
@@ -452,7 +465,7 @@ export function createObserveHandlers(ctx) {
         frames = frames.filter((_, idx) => idx === 0 || idx === frames.length - 1 || idx % 2 === 0);
         serialized = buildPayload(frames);
       }
-      const outPath = args.path ? String(args.path) : join(process.cwd(), 'browser-recordings', `rec-${rec.startedAt}.replay.json`);
+      const outPath = args.path ? String(args.path) : join(resolveBrowserDataDir('browser-recordings'), `rec-${rec.startedAt}.replay.json`);
       mkdirSync(dirname(outPath), { recursive: true });
       writeFileSync(outPath, serialized, 'utf8');
       return {

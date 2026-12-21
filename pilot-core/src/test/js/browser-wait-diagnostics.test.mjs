@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handlers } from '../../main/resources/browser/browser-sidecar.mjs';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { handlers, scopedDiagnosticEntries, sessionDiagnostics } from '../../main/resources/browser/browser-sidecar.mjs';
+import { resolveBrowserDataDir } from '../../main/resources/browser/browser-policy.mjs';
 import { PAGE_TEXT_FN } from '../../main/resources/browser/control-overlay.mjs';
+import { probeOsClipboardAdapter, resolveWindowsPowerShell } from '../../main/resources/browser/input-clipboard.mjs';
 import { buildDiagnosticTail } from '../../main/resources/browser/settle-engine.mjs';
 import { collectVisibleTextDeep, queryAllDeep } from '../../main/resources/browser/trimodal-anchor.mjs';
 
@@ -294,4 +298,123 @@ test('assert_value 与 assert_selector 校验输入值、select 标签与元素�
   const okCount = await handlers.assert_selector({ selector: '.row', count: 3 }, session);
   assert.match(okCount.text, /匹配 3 个/);
   await assert.rejects(() => handlers.assert_selector({ selector: '.row', count: 5 }, session), /匹配 3 个，预期等于 5/);
+});
+
+test('sessionDiagnostics 分离 consoleErrors 与 pageErrors，且 dialog 多标签隔离不串台', async () => {
+  const pageA = { isClosed: () => false };
+  const pageB = { isClosed: () => false };
+  const session = {
+    page: pageA,
+    console: [
+      { type: 'error', text: 'console fail', page: pageA, ts: 100 },
+      { type: 'pageerror', text: 'Uncaught TypeError', page: pageA, ts: 101 },
+      { type: 'pageerror', text: 'Uncaught RangeError', page: pageA, ts: 102 },
+      { type: 'pageerror', text: 'Tab B crash', page: pageB, ts: 103 },
+      { type: 'blocked', text: 'blocked A', page: pageA, ts: 104 },
+      { type: 'blocked', text: 'blocked B', page: pageB, ts: 105 }
+    ],
+    network: [],
+    dialogs: [
+      { type: 'confirm', handled: 'accepted', message: 'A 确认删除', page: pageA, ts: 110 },
+      { type: 'alert', handled: 'accepted', message: 'B 标签提醒', page: pageB, ts: 111 }
+    ]
+  };
+
+  const diagA = sessionDiagnostics(session);
+  assert.equal(diagA.consoleErrors, 1);
+  assert.equal(diagA.pageErrors, 2);
+  assert.equal(scopedDiagnosticEntries(session, session.console).filter((e) => e.type === 'blocked').length, 1);
+
+  const dlgA = await handlers.dialog({}, session);
+  assert.match(dlgA.text, /A 确认删除/);
+  assert.doesNotMatch(dlgA.text, /B 标签提醒/);
+
+  session.page = pageB;
+  const diagB = sessionDiagnostics(session);
+  assert.equal(diagB.consoleErrors, 0);
+  assert.equal(diagB.pageErrors, 1);
+});
+
+test('network(includeBody=true) 等待未决 response.text() 响应体最多 300ms', async () => {
+  const page = { url: () => 'http://127.0.0.1:5173/', isClosed: () => false };
+  const entry = {
+    method: 'POST',
+    url: 'http://127.0.0.1:5173/api/orders',
+    type: 'fetch',
+    status: 201,
+    durationMs: 12,
+    bodyPreview: '',
+    failure: null,
+    page,
+    ts: Date.now()
+  };
+  entry.__bodyPromise = new Promise((resolve) => {
+    setTimeout(() => {
+      entry.bodyPreview = '{"orderId":"ord_42"}';
+      entry.__bodyPromise = null;
+      resolve();
+    }, 35);
+  });
+  const session = { id: 'net-body-race', page, console: [], network: [entry] };
+  const res = await handlers.network({ includeBody: true }, session);
+  assert.match(res.text, /ord_42/);
+});
+
+test('resolveBrowserDataDir 优先 PILOT_BROWSER_HOME 并回退 PILOT_DATA_DIR/browser，绝不落盘到 process.cwd()', () => {
+  assert.equal(
+    resolveBrowserDataDir('browser-states', { PILOT_BROWSER_HOME: '/srv/pilot-browser', PILOT_DATA_DIR: '/srv/data' }),
+    join('/srv/pilot-browser', 'browser-states')
+  );
+  assert.equal(
+    resolveBrowserDataDir('browser-logs', { PILOT_DATA_DIR: '/srv/data' }),
+    join('/srv/data', 'browser', 'browser-logs')
+  );
+  const fallback = resolveBrowserDataDir('browser-recordings', {});
+  assert.ok(!fallback.startsWith(process.cwd()), `无环境变量时不应写入 cwd: ${fallback}`);
+});
+
+test('跨平台剪贴板：Windows 优先 pwsh.exe 回退 powershell.exe 且 60KB 富文本走 stdin/临时文件无超长命令行', async () => {
+  const bigHtml = `<p>${'富文本内容'.repeat(6000)}</p>`; // > 60KB
+  assert.ok(Buffer.byteLength(bigHtml, 'utf8') > 60_000);
+
+  // 1. Windows pwsh.exe 优先
+  const winCalls = [];
+  const winAdapter = await probeOsClipboardAdapter('win32', {
+    execFileAsync: async (file) => {
+      if (file === 'pwsh.exe') return { stdout: '7' };
+      throw new Error('unexpected');
+    },
+    execWithStdin: async (file, args, stdinText) => {
+      winCalls.push({ file, args, stdinBytes: Buffer.byteLength(String(stdinText ?? ''), 'utf8') });
+      return '';
+    }
+  });
+  assert.equal(winAdapter.kind, 'win32-pwsh');
+  await winAdapter.write({ text: 'plain', html: bigHtml });
+  assert.equal(winCalls[0].file, 'pwsh.exe');
+  assert.ok(winCalls[0].args.join(' ').length < 600, 'Windows 命令行不得拼接 60KB 负载');
+  assert.ok(winCalls[0].stdinBytes > 60_000, 'Windows 大富文本必须经 stdin 传递');
+
+  // 2. Windows pwsh.exe 缺失时自动回退 powershell.exe
+  const fallbackShell = await resolveWindowsPowerShell(async (file) => {
+    if (file === 'pwsh.exe') throw new Error('ENOENT');
+    return { stdout: '5' };
+  });
+  assert.equal(fallbackShell, 'powershell.exe');
+
+  // 3. macOS 60KB 富文本通过临时文件 + JXA stdin 写入且用后立即清理临时文件
+  let capturedTempPath = '';
+  const darwinAdapter = await probeOsClipboardAdapter('darwin', {
+    execWithStdin: async (file, args, stdinText) => {
+      assert.equal(file, 'osascript');
+      assert.ok(args.join(' ').length < 512, 'macOS osascript argv 不得包含整段 HTML hex');
+      assert.match(String(stdinText), /NSPasteboardTypeHTML/);
+      capturedTempPath = args[3];
+      assert.ok(existsSync(capturedTempPath), '调用期间临时负载文件应存在');
+      return '';
+    }
+  });
+  await darwinAdapter.write({ text: 'plain', html: bigHtml });
+  assert.ok(capturedTempPath.length > 0);
+  assert.equal(existsSync(capturedTempPath), false, 'write 结束后必须清理临时文件');
 });

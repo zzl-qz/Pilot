@@ -10,6 +10,9 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -196,128 +199,189 @@ async function execWriteDetachedStdio(file, args, stdinText, timeoutMs = 2500) {
   });
 }
 
-/** 读取/写入/恢复非 Electron 宿主剪贴板的跨平台适配器（macOS / Windows / Linux）。 */
-export async function probeOsClipboardAdapter(platform = process.platform) {
+const DARWIN_WRITE_RICH_JXA = [
+  'ObjC.import("AppKit");',
+  'ObjC.import("Foundation");',
+  'function run(argv) {',
+  '  const data = $.NSData.dataWithContentsOfFile(argv[0]);',
+  '  const raw = ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding));',
+  '  const payload = JSON.parse(raw);',
+  '  const pb = $.NSPasteboard.generalPasteboard;',
+  '  pb.clearContents;',
+  '  if (payload.html) pb.setStringForType(payload.html, $.NSPasteboardTypeHTML);',
+  '  pb.setStringForType(payload.text || "", $.NSPasteboardTypeString);',
+  '}'
+].join('\n');
+
+const DARWIN_READ_HTML_JXA = [
+  'ObjC.import("AppKit");',
+  'const pb = $.NSPasteboard.generalPasteboard;',
+  'const val = pb.stringForType($.NSPasteboardTypeHTML);',
+  'val ? ObjC.unwrap(val) : "";'
+].join('\n');
+
+const WIN_WRITE_TEXT_PS = '[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); $t=[Console]::In.ReadToEnd(); Set-Clipboard -Value $t';
+const WIN_WRITE_RICH_PS = [
+  '[Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false);',
+  'Add-Type -AssemblyName System.Windows.Forms;',
+  '$p=[Console]::In.ReadToEnd() | ConvertFrom-Json;',
+  '$d=New-Object System.Windows.Forms.DataObject;',
+  '$d.SetData([System.Windows.Forms.DataFormats]::UnicodeText, [string]$p.text);',
+  '$d.SetData([System.Windows.Forms.DataFormats]::Html, [string]$p.cfHtml);',
+  '[System.Windows.Forms.Clipboard]::SetDataObject($d, $true);'
+].join(' ');
+const WIN_READ_TEXT_PS = '[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-Clipboard -Raw';
+
+/** Windows 优先探测 pwsh.exe，缺失时回退 powershell.exe。 */
+export async function resolveWindowsPowerShell(execFn = execFileAsync) {
+  for (const shell of ['pwsh.exe', 'powershell.exe']) {
+    try {
+      await execFn(shell, ['-NoProfile', '-NonInteractive', '-Command', '1'], { timeout: 1200 });
+      return shell;
+    } catch (err) {
+      void err;
+    }
+  }
+  return 'powershell.exe';
+}
+
+/** 读取/写入/恢复非 Electron 宿主剪贴板的跨平台适配器（macOS / Windows / Linux），大内容统一走 stdin/临时文件。 */
+export async function probeOsClipboardAdapter(platform = process.platform, deps = {}) {
+  const runExecFile = deps.execFileAsync || execFileAsync;
+  const runWithStdin = deps.execWithStdin || execWithStdin;
+  const runDetached = deps.execWriteDetachedStdio || execWriteDetachedStdio;
+
   if (platform === 'darwin') {
+    const writeRichViaTempFile = async (text, html) => {
+      const dir = mkdtempSync(join(tmpdir(), 'pilot-clip-'));
+      const payloadFile = join(dir, 'payload.json');
+      try {
+        writeFileSync(payloadFile, JSON.stringify({ text: String(text ?? ''), html: String(html ?? '') }), 'utf8');
+        await runWithStdin('osascript', ['-l', 'JavaScript', '-', payloadFile], DARWIN_WRITE_RICH_JXA, 3000);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
     return {
       kind: 'darwin-pbcopy',
       async read() {
-        const text = await execWithStdin('pbpaste', []).catch(() => '');
-        return { text };
+        const text = await runWithStdin('pbpaste', []).catch(() => '');
+        const html = await runWithStdin('osascript', ['-l', 'JavaScript', '-'], DARWIN_READ_HTML_JXA, 1500)
+          .then((v) => v.trimEnd())
+          .catch(() => '');
+        return { text, html, hasContent: Boolean(text || html) };
       },
       async write({ text = '', html = '' }) {
         if (html) {
-          const hex = Buffer.from(String(html), 'utf8').toString('hex');
-          const plain = String(text || '')
-            .replace(/\\/g, '\\\\')
-            .replace(/"/g, '\\"')
-            .replace(/\r/g, '\\r')
-            .replace(/\n/g, '\\n');
-          await execFileAsync('osascript', [
-            '-e',
-            `set the clipboard to {«class HTML»:«data HTML${hex}», string:"${plain}"}`
-          ], { timeout: 2500 });
+          await writeRichViaTempFile(text, html);
           return;
         }
-        await execWithStdin('pbcopy', [], String(text));
+        await runWithStdin('pbcopy', [], String(text));
       },
       async restore(saved) {
-        await execWithStdin('pbcopy', [], String(saved?.text ?? '')).catch(() => {});
+        if (saved?.html) {
+          await writeRichViaTempFile(saved.text ?? '', saved.html).catch(() => {});
+          return;
+        }
+        if (saved && saved.hasContent === false && !saved.text) return;
+        await runWithStdin('pbcopy', [], String(saved?.text ?? '')).catch(() => {});
       }
     };
   }
   if (platform === 'win32') {
+    const shell = await resolveWindowsPowerShell(runExecFile);
     return {
-      kind: 'win32-powershell',
+      kind: shell === 'pwsh.exe' ? 'win32-pwsh' : 'win32-powershell',
+      shell,
       async read() {
-        const text = await execWithStdin('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Clipboard -Raw']).catch(() => '');
-        return { text };
+        const text = await runWithStdin(shell, ['-NoProfile', '-NonInteractive', '-Command', WIN_READ_TEXT_PS])
+          .catch(() => '');
+        return { text, hasContent: Boolean(text) };
       },
       async write({ text = '', html = '' }) {
         if (html) {
           const cfHtml = buildWindowsCfHtml(html);
-          const payloadB64 = Buffer.from(JSON.stringify({ text: String(text), cfHtml }), 'utf8').toString('base64');
-          const ps = [
-            'Add-Type -AssemblyName System.Windows.Forms;',
-            `$p = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payloadB64}')) | ConvertFrom-Json;`,
-            '$d = New-Object System.Windows.Forms.DataObject;',
-            '$d.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $p.text);',
-            '$d.SetData([System.Windows.Forms.DataFormats]::Html, $p.cfHtml);',
-            '[System.Windows.Forms.Clipboard]::SetDataObject($d, $true);'
-          ].join(' ');
-          await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', ps], { timeout: 3000 });
+          const payload = JSON.stringify({ text: String(text), cfHtml });
+          await runWithStdin(shell, ['-NoProfile', '-NonInteractive', '-STA', '-Command', WIN_WRITE_RICH_PS], payload, 4000);
           return;
         }
-        const textB64 = Buffer.from(String(text), 'utf8').toString('base64');
-        const ps = `Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${textB64}')))`;
-        await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 3000 });
+        await runWithStdin(shell, ['-NoProfile', '-NonInteractive', '-Command', WIN_WRITE_TEXT_PS], String(text), 3500);
       },
       async restore(saved) {
-        const textB64 = Buffer.from(String(saved?.text ?? ''), 'utf8').toString('base64');
-        const ps = `Set-Clipboard -Value ([System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${textB64}')))`;
-        await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 2500 }).catch(() => {});
+        if (saved?.html) {
+          const payload = JSON.stringify({ text: String(saved.text ?? ''), cfHtml: buildWindowsCfHtml(saved.html) });
+          await runWithStdin(shell, ['-NoProfile', '-NonInteractive', '-STA', '-Command', WIN_WRITE_RICH_PS], payload, 3500)
+            .catch(() => {});
+          return;
+        }
+        if (saved && saved.hasContent === false && !saved.text) return;
+        await runWithStdin(shell, ['-NoProfile', '-NonInteractive', '-Command', WIN_WRITE_TEXT_PS], String(saved?.text ?? ''), 3000)
+          .catch(() => {});
       }
     };
   }
   // Linux：依次能力探测 Wayland (wl-clipboard) → X11 (xclip) → X11 (xsel)
   if (process.env.WAYLAND_DISPLAY) {
     try {
-      await execFileAsync('wl-paste', ['--version'], { timeout: 800 });
+      await runExecFile('wl-paste', ['--version'], { timeout: 800 });
       return {
         kind: 'linux-wayland',
         async read() {
-          const text = await execWithStdin('wl-paste', ['--no-newline']).catch(() => '');
+          const text = await runWithStdin('wl-paste', ['--no-newline']).catch(() => '');
           return { text };
         },
         async write({ text = '', html = '' }) {
-          if (html) await execWithStdin('wl-copy', ['--type', 'text/html'], String(html));
-          else await execWithStdin('wl-copy', [], String(text));
+          if (html) await runWithStdin('wl-copy', ['--type', 'text/html'], String(html));
+          else await runWithStdin('wl-copy', [], String(text));
         },
         async restore(saved) {
-          await execWithStdin('wl-copy', [], String(saved?.text ?? '')).catch(() => {});
+          await runWithStdin('wl-copy', [], String(saved?.text ?? '')).catch(() => {});
         }
       };
-    } catch {
+    } catch (err) {
       // 回落 X11
+      void err;
     }
   }
   if (process.env.DISPLAY) {
     try {
-      await execFileAsync('xclip', ['-version'], { timeout: 800 });
+      await runExecFile('xclip', ['-version'], { timeout: 800 });
       return {
         kind: 'linux-xclip',
         async read() {
-          const text = await execWithStdin('xclip', ['-selection', 'clipboard', '-o']).catch(() => '');
+          const text = await runWithStdin('xclip', ['-selection', 'clipboard', '-o']).catch(() => '');
           return { text };
         },
         async write({ text = '', html = '' }) {
-          if (html) await execWriteDetachedStdio('xclip', ['-selection', 'clipboard', '-t', 'text/html', '-i'], String(html));
-          else await execWriteDetachedStdio('xclip', ['-selection', 'clipboard', '-i'], String(text));
+          if (html) await runDetached('xclip', ['-selection', 'clipboard', '-t', 'text/html', '-i'], String(html));
+          else await runDetached('xclip', ['-selection', 'clipboard', '-i'], String(text));
         },
         async restore(saved) {
-          await execWriteDetachedStdio('xclip', ['-selection', 'clipboard', '-i'], String(saved?.text ?? '')).catch(() => {});
+          await runDetached('xclip', ['-selection', 'clipboard', '-i'], String(saved?.text ?? '')).catch(() => {});
         }
       };
-    } catch {
+    } catch (err) {
       // 回落 xsel
+      void err;
     }
     try {
-      await execFileAsync('xsel', ['--version'], { timeout: 800 });
+      await runExecFile('xsel', ['--version'], { timeout: 800 });
       return {
         kind: 'linux-xsel',
         async read() {
-          const text = await execWithStdin('xsel', ['--clipboard', '--output']).catch(() => '');
+          const text = await runWithStdin('xsel', ['--clipboard', '--output']).catch(() => '');
           return { text };
         },
         async write({ text = '' }) {
-          await execWriteDetachedStdio('xsel', ['--clipboard', '--input'], String(text));
+          await runDetached('xsel', ['--clipboard', '--input'], String(text));
         },
         async restore(saved) {
-          await execWriteDetachedStdio('xsel', ['--clipboard', '--input'], String(saved?.text ?? '')).catch(() => {});
+          await runDetached('xsel', ['--clipboard', '--input'], String(saved?.text ?? '')).catch(() => {});
         }
       };
-    } catch {
+    } catch (err) {
       // 无可用 X11 工具
+      void err;
     }
   }
   return null;

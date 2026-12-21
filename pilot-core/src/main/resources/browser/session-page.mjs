@@ -1,9 +1,10 @@
 // 页面事件挂载、导航诊断、录屏采样、页面稳定等待与隐身会话桥接（从 browser-sidecar 拆出）。
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { classifySensitivePage, hostDecision, loopbackOrigin, publicHttps, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
+import { classifySensitivePage, hostDecision, loopbackOrigin, publicHttps, resolveBrowserDataDir, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
 import { StealthCdpSession } from './cdp-stealth-engine.mjs';
 import { countBusinessInflight, predictiveSettle, resilientGoto } from './settle-engine.mjs';
+import { QUERY_ALL_DEEP_SOURCE } from './trimodal-anchor.mjs';
 import {
   AGENT_OVERLAY_STYLE, CAPTCHA_FRAME_URL_RE, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, cleanPageTitle,
   computeHistoryFlags, framePolicy, invalidateSnapshot, isTopLevelNavigationRequest, pushLimited, recordBlockedOrigin,
@@ -210,9 +211,10 @@ export function createSessionPageTools(ctx) {
       session.nextDialog = null;
       const shouldAccept = preset ? Boolean(preset.accept) : (type === 'alert' || type === 'beforeunload');
       const promptText = preset ? String(preset.promptText ?? '') : '';
-      pushLimited(session.console, { type: 'dialog', text: `${type}: ${msg} -> ${shouldAccept ? 'accept' : 'dismiss'}`, at: '' });
+      const now = Date.now();
+      pushLimited(session.console, { type: 'dialog', text: `${type}: ${msg} -> ${shouldAccept ? 'accept' : 'dismiss'}`, at: '', page, ts: now });
       session.dialogs ||= [];
-      session.dialogs.push({ type, message: msg, handled: shouldAccept ? 'accepted' : 'dismissed', promptText, ts: Date.now() });
+      session.dialogs.push({ type, message: msg, handled: shouldAccept ? 'accepted' : 'dismissed', promptText, page, ts: now });
       if (session.dialogs.length > 50) session.dialogs.shift();
       recordActionMarker(session, { kind: 'dialog', status: `${type} (${shouldAccept ? '确认' : '取消'})：${msg.slice(0, 60)}` });
       try {
@@ -273,12 +275,12 @@ export function createSessionPageTools(ctx) {
         if ((entry.type === 'fetch' || entry.type === 'xhr')
           && /(?:json|text|xml|javascript|problem)/i.test(contentType)
           && !sensitivePageUrl(page.url(), SENSITIVE_RULES)) {
-          response.text().then((rawBody) => {
+          entry.__bodyPromise = response.text().then((rawBody) => {
             if (rawBody) {
               const clipped = rawBody.length > 1500 ? rawBody.slice(0, 1500) + '…' : rawBody;
               entry.bodyPreview = sanitizeDiagnosticText(clipped.replace(/\s+/g, ' ').trim());
             }
-          }).catch(() => {});
+          }).catch(() => {}).finally(() => { entry.__bodyPromise = null; });
         }
       }
       session.downloadResponses ||= new Map();
@@ -412,7 +414,7 @@ export function createSessionPageTools(ctx) {
 
   function sessionLogPath(session) {
     const name = String(session.id || 'session').replace(/[^a-zA-Z0-9_-]/g, '_');
-    return join(process.cwd(), 'browser-logs', `${name}.log`);
+    return join(resolveBrowserDataDir('browser-logs'), `${name}.log`);
   }
 
   function appendLog(session, line) {
@@ -488,16 +490,10 @@ export function createSessionPageTools(ctx) {
       return { kind: 'auth', reason: '检测到登录或身份验证页面，请由用户在页面上完成登录或 MFA。' };
     }
     try {
-      const captcha = await page.evaluate(() => {
-        const selectors = [
-          'iframe[src*="recaptcha" i]', 'iframe[src*="hcaptcha" i]',
-          'iframe[src*="challenges.cloudflare.com" i]',
-          '.g-recaptcha', '.h-captcha', '.cf-turnstile', 'altcha-widget', '#challenge-form'
-        ];
-        if (selectors.some((sel) => document.querySelector(sel))) return true;
-        const title = String(document.title || '');
-        return /just a moment|attention required|verify you are human/i.test(title);
-      });
+      const captcha = await page.evaluate(new Function(`${QUERY_ALL_DEEP_SOURCE}
+        const selector = 'iframe[src*="recaptcha" i],iframe[src*="hcaptcha" i],iframe[src*="challenges.cloudflare.com" i],.g-recaptcha,.h-captcha,.cf-turnstile,altcha-widget,#challenge-form';
+        if (queryAllDeep(document, selector, 4).length > 0) return true;
+        return /just a moment|attention required|verify you are human/i.test(String(document.title || ''));`));
       if (captcha) {
         return { kind: 'captcha', reason: '检测到人机验证或 CAPTCHA，请由用户接管页面手动完成。' };
       }

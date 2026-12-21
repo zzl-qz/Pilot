@@ -378,8 +378,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             "description", "scroll 的滚动方向；仅传 ref/selector 不传 direction 时将该元素居中滚入视口"));
         properties.put("amount",
             Map.of("type", "integer", "minimum", 1, "maximum", 5000, "description", "scroll 的滚动像素距离（默认约为视口高度的 75%）"));
-        properties.put("state", Map.of("type", "string", "enum", List.of("visible", "hidden", "attached", "detached"),
-            "description", "wait 等待 text/selector 达到的状态：visible（默认，出现）、hidden（消失）、attached（挂载到 DOM）或 detached（从 DOM 移除）"));
+        properties.put("state",
+            Map.of("type", "string", "enum", List.of("visible", "hidden", "attached", "detached"), "description",
+                "wait 等待 text/selector 达到的状态：visible（默认，出现）、hidden（消失）、attached（挂载到 DOM）或 detached（从 DOM 移除）"));
         properties.put("loadState", Map.of("type", "string", "enum", List.of("domcontentloaded", "load", "networkidle"),
             "description", "wait 等待页面状态：domcontentloaded / load / networkidle"));
         properties.put("responseUrl", ToolSchemas.string("wait 等待后续匹配此 URL 子串的响应。已经返回的响应请用 network(filter, method) 查"));
@@ -988,7 +989,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             if (saveError != null) {
                 return screenshotFailure(source, saveError, summary, bodyText, suffix);
             }
-            outputPath = paths != null ? paths.display(workspaceOutput) : workspaceOutput.toAbsolutePath().normalize().toString();
+            outputPath = paths != null ? paths.display(workspaceOutput)
+                : workspaceOutput.toAbsolutePath().normalize().toString();
         } else {
             outputPath = str(source.metadata().get("outputPath"));
         }
@@ -1327,11 +1329,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
                 tabId = str(meta.get("activeTabId"));
             }
             String evidenceId = "ev_" + UUID.randomUUID().toString().substring(0, 12);
-            evidenceRecorder.record(new BrowserEvidenceRecord(evidenceId, parentSessionId, sessionId, runId, agentId,
-                health.timestamp(), source.action(), status, source.url(), source.title(), shortSummary, screenshotPath,
-                dlPath, dlName, dlMime, dlBytes, blocked, health.consoleErrors(), health.failedRequests(),
-                source.gateKind(), recPath, tabId, health.pageErrors(), health.layoutPass(), health.inspected(),
-                outputPath));
+            evidenceRecorder.record(
+                new BrowserEvidenceRecord(evidenceId, parentSessionId, sessionId, runId, agentId, health.timestamp(),
+                    source.action(), status, source.url(), source.title(), shortSummary, screenshotPath, dlPath, dlName,
+                    dlMime, dlBytes, blocked, health.consoleErrors(), health.failedRequests(), source.gateKind(),
+                    recPath, tabId, health.pageErrors(), health.layoutPass(), health.inspected(), outputPath));
             return evidenceId;
         } catch (RuntimeException ignored) {
             // 证据记录异常不阻断工具主执行

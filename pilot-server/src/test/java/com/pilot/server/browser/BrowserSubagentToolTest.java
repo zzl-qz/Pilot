@@ -115,8 +115,8 @@ class BrowserSubagentToolTest {
         FakeBackend backend = new FakeBackend();
         AtomicInteger turn = new AtomicInteger();
         ModelClient client = (request, definitions) -> switch (turn.getAndIncrement()) {
-            case 0 -> new ModelResponse("", List.of(new ToolCall("s", "browser",
-                Map.of("action", "screenshot", "outputPath", "shots/verified.png"))));
+            case 0 -> new ModelResponse("", List
+                .of(new ToolCall("s", "browser", Map.of("action", "screenshot", "outputPath", "shots/verified.png"))));
             case 1 -> new ModelResponse("",
                 List.of(new ToolCall("c", "browser", Map.of("action", "click", "selector", "#save"))));
             default -> new ModelResponse("保存成功", List.of());
@@ -287,7 +287,8 @@ class BrowserSubagentToolTest {
             sawCollapsedPlaceholder.add(request.stream().anyMatch(m -> m.content().contains("[已省略历史截图:")));
             int step = turn.getAndIncrement();
             if (step < 4) {
-                return new ModelResponse("", List.of(new ToolCall("shot_" + step, "browser", Map.of("action", "screenshot"))));
+                return new ModelResponse("",
+                    List.of(new ToolCall("shot_" + step, "browser", Map.of("action", "screenshot"))));
             }
             return new ModelResponse("4 轮截图巡检完成。", List.of());
         };

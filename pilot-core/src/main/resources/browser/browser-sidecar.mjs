@@ -330,11 +330,12 @@ async function handle(request) {
           if (result.canGoBack === undefined) result.canGoBack = meta.canGoBack;
           if (result.canGoForward === undefined) result.canGoForward = meta.canGoForward;
         }
-        if (result.consoleErrors === undefined) {
+        if (result.consoleErrors === undefined || result.pageErrors === undefined) {
           const diag = sessionDiagnostics(current);
-          result.consoleErrors = diag.consoleErrors;
-          result.failedRequests = diag.failedRequests;
-          result.blockedOrigins = diag.blockedOrigins;
+          if (result.consoleErrors === undefined) result.consoleErrors = diag.consoleErrors;
+          if (result.pageErrors === undefined) result.pageErrors = diag.pageErrors;
+          if (result.failedRequests === undefined) result.failedRequests = diag.failedRequests;
+          if (result.blockedOrigins === undefined) result.blockedOrigins = diag.blockedOrigins;
         }
         // 所有交互/驱动操作完成后触发一次镜像兜底刷新，保证静态页或快速操作画面绝不卡帧。
         if (current.mirror && current.capture !== false && (AGENT_DRIVING_OPS.has(request.op) || request.op === 'mouse' || request.op === 'keys')) {

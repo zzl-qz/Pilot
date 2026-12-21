@@ -186,19 +186,118 @@ final class BrowserProvisioner {
     }
 
     static Path findNode() {
-        var bundled = ExecutablePath.directories(RuntimeEnvironment.bundledBinPath());
-        var inherited = ExecutablePath.directories(System.getenv("PATH"));
+        String rawHome = System.getProperty("user.home", "");
+        Path userHome = nonBlank(rawHome) ? Path.of(rawHome) : null;
+        return findNode(RuntimeEnvironment.bundledBinPath(), System.getenv(), userHome, HostOs.isWindows());
+    }
+
+    static Path findNode(String bundledBinPath, Map<String, String> environment, Path userHome, boolean windows) {
+        Map<String, String> env = environment == null ? Map.of() : environment;
+        var bundled = ExecutablePath.directories(bundledBinPath);
+        var inherited = ExecutablePath.directories(env.get("PATH"));
         List<Path> platformFallback = new ArrayList<>();
-        if (HostOs.isWindows()) {
-            addIfNonBlank(platformFallback, System.getenv("ProgramFiles"), "nodejs");
-            addIfNonBlank(platformFallback, System.getenv("ProgramFiles(x86)"), "nodejs");
-            addIfNonBlank(platformFallback, System.getenv("LOCALAPPDATA"), "Programs", "nodejs");
+        addVersionManagerCandidates(platformFallback, env, userHome, windows);
+        if (windows) {
+            addIfNonBlank(platformFallback, env.get("ProgramFiles"), "nodejs");
+            addIfNonBlank(platformFallback, env.get("ProgramFiles(x86)"), "nodejs");
+            addIfNonBlank(platformFallback, env.get("LOCALAPPDATA"), "Programs", "nodejs");
         } else {
             platformFallback.add(Path.of("/opt/homebrew/bin"));
             platformFallback.add(Path.of("/usr/local/bin"));
             platformFallback.add(Path.of("/usr/bin"));
         }
-        return executable(Stream.concat(Stream.concat(bundled, inherited), platformFallback.stream()), "node");
+        return executable(Stream.concat(Stream.concat(bundled, inherited), platformFallback.stream()), "node", windows);
+    }
+
+    private static void addVersionManagerCandidates(List<Path> target, Map<String, String> env, Path userHome,
+        boolean windows) {
+        addIfNonBlank(target, env.get("VOLTA_HOME"), "bin");
+        addIfNonBlank(target, env.get("MISE_DATA_DIR"), "shims");
+        if (windows) {
+            addIfNonBlank(target, env.get("LOCALAPPDATA"), "Volta", "bin");
+            addIfNonBlank(target, env.get("NVM_SYMLINK"));
+            addIfNonBlank(target, env.get("LOCALAPPDATA"), "mise", "shims");
+            if (nonBlank(env.get("NVM_HOME"))) {
+                addNewestVersionDirs(target, Path.of(env.get("NVM_HOME")), "");
+            }
+            addIfNonBlank(target, env.get("FNM_DIR"), "aliases", "default");
+            if (userHome != null) {
+                target.add(userHome.resolve(".volta").resolve("bin"));
+                target.add(userHome.resolve(".fnm").resolve("aliases").resolve("default"));
+                target.add(userHome.resolve(".mise").resolve("shims"));
+            }
+            return;
+        }
+        if (nonBlank(env.get("FNM_DIR"))) {
+            Path fnmDir = Path.of(env.get("FNM_DIR"));
+            target.add(fnmDir.resolve("current").resolve("bin"));
+            target.add(fnmDir.resolve("aliases").resolve("default").resolve("bin"));
+            addNewestVersionDirs(target, fnmDir.resolve("node-versions"), "installation/bin");
+        }
+        if (nonBlank(env.get("NVM_DIR"))) {
+            Path nvmDir = Path.of(env.get("NVM_DIR"));
+            target.add(nvmDir.resolve("current").resolve("bin"));
+            addNewestVersionDirs(target, nvmDir.resolve("versions").resolve("node"), "bin");
+        }
+        if (userHome != null) {
+            target.add(userHome.resolve(".volta").resolve("bin"));
+            target.add(userHome.resolve(".local").resolve("share").resolve("mise").resolve("shims"));
+            target.add(userHome.resolve(".mise").resolve("shims"));
+            target.add(userHome.resolve(".fnm").resolve("current").resolve("bin"));
+            target.add(userHome.resolve(".fnm").resolve("aliases").resolve("default").resolve("bin"));
+            target.add(userHome.resolve(".local").resolve("share").resolve("fnm").resolve("aliases").resolve("default")
+                .resolve("bin"));
+            addNewestVersionDirs(target, userHome.resolve(".fnm").resolve("node-versions"), "installation/bin");
+            addNewestVersionDirs(target,
+                userHome.resolve(".local").resolve("share").resolve("fnm").resolve("node-versions"),
+                "installation/bin");
+            target.add(userHome.resolve(".nvm").resolve("current").resolve("bin"));
+            addNewestVersionDirs(target, userHome.resolve(".nvm").resolve("versions").resolve("node"), "bin");
+            target.add(userHome.resolve(".asdf").resolve("shims"));
+        }
+    }
+
+    private static void addNewestVersionDirs(List<Path> target, Path versionsRoot, String relativeBin) {
+        if (versionsRoot == null || !Files.isDirectory(versionsRoot)) {
+            return;
+        }
+        try (Stream<Path> entries = Files.list(versionsRoot)) {
+            List<Path> dirs = entries.filter(Files::isDirectory)
+                .sorted((a, b) -> compareVersionNames(b.getFileName().toString(), a.getFileName().toString())).toList();
+            for (Path dir : dirs) {
+                Path candidate = relativeBin.isEmpty() ? dir : dir.resolve(relativeBin);
+                if (Files.isDirectory(candidate)) {
+                    target.add(candidate);
+                }
+            }
+        } catch (IOException e) {
+            log.debug("扫描 Node 版本管理器目录失败 {}: {}", versionsRoot, e.getMessage());
+        }
+    }
+
+    private static int compareVersionNames(String left, String right) {
+        int[] a = parseSemver(left);
+        int[] b = parseSemver(right);
+        for (int i = 0; i < 3; i++) {
+            if (a[i] != b[i]) {
+                return Integer.compare(a[i], b[i]);
+            }
+        }
+        return left.compareTo(right);
+    }
+
+    private static int[] parseSemver(String raw) {
+        String cleaned = raw.startsWith("v") || raw.startsWith("V") ? raw.substring(1) : raw;
+        String[] parts = cleaned.split("[.-]");
+        int[] nums = new int[3];
+        for (int i = 0; i < Math.min(3, parts.length); i++) {
+            try {
+                nums[i] = Integer.parseInt(parts[i]);
+            } catch (NumberFormatException ignored) {
+                nums[i] = 0;
+            }
+        }
+        return nums;
     }
 
     private static void addIfNonBlank(List<Path> target, String root, String... rest) {
@@ -209,14 +308,13 @@ final class BrowserProvisioner {
 
     private static Path sibling(Path node, String name) {
         return executable(Stream.concat(Stream.of(node.getParent()), ExecutablePath.directories(System.getenv("PATH"))),
-            name);
+            name, HostOs.isWindows());
     }
 
-    private static Path executable(Stream<Path> directories, String name) {
-        boolean windows = HostOs.isWindows();
+    private static Path executable(Stream<Path> directories, String name, boolean windows) {
         String[] names = windows ? new String[] {name + ".exe", name + ".cmd"} : new String[] {name};
-        return ExecutablePath.candidates(directories, names).filter(Files::isRegularFile).filter(Files::isExecutable)
-            .findFirst().orElse(null);
+        return ExecutablePath.candidates(directories, names).filter(Files::isRegularFile)
+            .filter(path -> windows || Files.isExecutable(path)).findFirst().orElse(null);
     }
 
     private static boolean nonBlank(String value) {

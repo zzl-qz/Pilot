@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
-import { extname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { extname, join } from 'node:path';
 
 export function publicAddress(address) {
   const ip = address.toLowerCase();
@@ -209,6 +210,21 @@ export function resolvePersistentProfileDir(sessionId, {
   if (!dir) return null;
   if (String(sessionId || '').includes('::browser::')) return null;
   return dir;
+}
+
+/** 解析 sidecar 持久化数据目录：优先 PILOT_BROWSER_HOME，回退 PILOT_DATA_DIR/browser，绝不污染只读 process.cwd()。 */
+export function resolveBrowserDataDir(subDir = '', env = process.env) {
+  const browserHome = String(env?.PILOT_BROWSER_HOME || '').trim();
+  const dataDir = String(env?.PILOT_DATA_DIR || '').trim();
+  let base;
+  if (browserHome) {
+    base = browserHome;
+  } else if (dataDir) {
+    base = join(dataDir, 'browser');
+  } else {
+    base = join(tmpdir(), 'pilot-browser');
+  }
+  return subDir ? join(base, subDir) : base;
 }
 
 /** 判断主机名是否为本机回环地址（localhost / *.localhost / 127.0.0.0/8 / ::1）。 */

@@ -70,8 +70,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         @Param(desc = "复用已有浏览器子代理（填入上次返回的 agent_id），继续其原页面与上下文", required = false) String resume_agent_id,
         @Param(desc = "在界面浏览器泳道显示的简短名称，例如「移动端回归」", required = false) String label,
         @Param(desc = "是否显式开启过程录屏（无头且无 UI 观看时默认关闭以提速）", required = false) Boolean record) {
-        public Args(String task, String url, String background, Boolean external, String purpose,
-            String resumeAgentId, String label) {
+        public Args(String task, String url, String background, Boolean external, String purpose, String resumeAgentId,
+            String label) {
             this(task, url, background, external, purpose, resumeAgentId, label, null);
         }
     }
@@ -411,9 +411,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                     "ERROR: 没有找到浏览器子代理 " + resumeId + " 的已有上下文，无法续跑");
             }
         } else if (runSpawns.incrementAndGet() > budget.maxSpawnsPerRun()) {
-            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), null,
-                "ERROR: 本轮浏览器子代理创建次数已达上限 " + budget.maxSpawnsPerRun()
-                    + " 次；请基于现有结果汇总交付，或传入 resume_agent_id 复用已有浏览器子代理。");
+            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), null, "ERROR: 本轮浏览器子代理创建次数已达上限 "
+                + budget.maxSpawnsPerRun() + " 次；请基于现有结果汇总交付，或传入 resume_agent_id 复用已有浏览器子代理。");
         }
         String agentId = resumed != null ? resumed.agentId() : "bagent_" + UUID.randomUUID().toString().substring(0, 8);
         String browserSessionId = resumed != null ? resumed.browserSessionId() : sessionId + "::browser::" + agentId;
@@ -577,7 +576,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                     sessionId, browserSessionId, runId, agentId, Instant.now(), "record", "ok",
                     SubagentSupport.text(meta.get("url")), SubagentSupport.text(meta.get("title")), reply.text(), "",
                     "", "", "", 0L, List.of(), meta.get("consoleErrors") instanceof Number n ? n.intValue() : 0,
-                    meta.get("failedRequests") instanceof Number n ? n.intValue() : 0, "", recPath));
+                    meta.get("failedRequests") instanceof Number n ? n.intValue() : 0, "", recPath, "",
+                    meta.get("pageErrors") instanceof Number p ? p.intValue() : 0, null, false, ""));
             }
         } catch (RuntimeException | IOException ignored) {
             // 录屏保存失败不影响子代理主结论交付

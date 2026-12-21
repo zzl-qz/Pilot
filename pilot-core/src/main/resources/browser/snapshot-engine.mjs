@@ -6,7 +6,20 @@ import {
   computeSnapshotDiff, describeRequest, itemsToMap, scopedDiagnosticEntries, sessionDiagnostics
 } from './sidecar-helpers.mjs';
 import { SNAPSHOT_SCRIPT } from './snapshot-script.mjs';
-import { buildSubtreeHashes, formatFoldHint } from './trimodal-anchor.mjs';
+import { QUERY_ALL_DEEP_SOURCE, buildSubtreeHashes, formatFoldHint } from './trimodal-anchor.mjs';
+
+const CAPTURE_SECRETS_FN = new Function('selector', `${QUERY_ALL_DEEP_SOURCE}
+  const values = [];
+  for (const el of queryAllDeep(document, selector)) {
+    const v = typeof el.value === 'string' ? el.value.trim() : '';
+    if (v.length >= 2) values.push(v);
+  }
+  for (const overlay of document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
+    const t = (overlay.innerText || overlay.textContent || '').trim();
+    if (t.length >= 2) values.push(t);
+  }
+  return values;
+`);
 
 export function createSnapshotEngine(ctx) {
   const SENSITIVE_RULES = ctx.SENSITIVE_RULES;
@@ -81,18 +94,7 @@ export function createSnapshotEngine(ctx) {
           const raw = await locator.ariaSnapshot({ timeout: 3000 });
           if (typeof raw === 'string' && raw.trim()) {
             let masked = raw.trim();
-            const secrets = await page.evaluate((selector) => {
-              const values = [];
-              for (const el of document.querySelectorAll(selector)) {
-                const v = typeof el.value === 'string' ? el.value.trim() : '';
-                if (v.length >= 2) values.push(v);
-              }
-              for (const overlay of document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
-                const t = (overlay.innerText || overlay.textContent || '').trim();
-                if (t.length >= 2) values.push(t);
-              }
-              return values;
-            }, SENSITIVE_FIELD_SELECTOR).catch(() => []);
+            const secrets = await page.evaluate(CAPTURE_SECRETS_FN, SENSITIVE_FIELD_SELECTOR).catch(() => []);
             for (const secret of secrets) {
               if (secret) masked = masked.split(secret).join('[已遮挡]');
             }
@@ -344,6 +346,7 @@ export function createSnapshotEngine(ctx) {
     const diag = sessionDiagnostics(current);
     const diagParts = [];
     if (diag.consoleErrors > 0) diagParts.push(`控制台错误=${diag.consoleErrors}`);
+    if (diag.pageErrors > 0) diagParts.push(`页面异常=${diag.pageErrors}`);
     if (diag.failedRequests > 0) diagParts.push(`失败请求=${diag.failedRequests}`);
     const interactiveBreakdown = [
       `视口内 ${result.inViewInteractive ?? result.interactive}`,
@@ -402,7 +405,7 @@ export function createSnapshotEngine(ctx) {
       // 同一毫秒也可能有多个请求，日志有条数上限且会滚动，按条目身份划分动作前后。
       previousRequests: new Set(current?.network),
       previousConsole: new Set(current?.console),
-      dialogCount: (current?.dialogs || []).length,
+      dialogCount: scopedDiagnosticEntries(current, current?.dialogs).length,
       tabCount,
       activeTabId: current?.activeTabId || null,
       scrollY
@@ -444,12 +447,12 @@ export function createSnapshotEngine(ctx) {
       const latest = failures.at(-1);
       notes.push(`新增失败请求 +${failures.length}${writes.slice(0, 4).includes(latest) ? '' : `（${describeRequest(latest)}）`}`);
     }
-    const dialogs = current.dialogs || [];
+    const dialogs = scopedDiagnosticEntries(current, current?.dialogs);
     if (dialogs.length > baseline.dialogCount) {
       const latestDlg = dialogs[dialogs.length - 1];
       notes.push(`捕获弹窗 [${latestDlg.type}] ${latestDlg.handled}：${latestDlg.message.slice(0, 80)}`);
     }
-    const domState = await page.evaluate(() => {
+    const domState = await page.evaluate(new Function(`${QUERY_ALL_DEEP_SOURCE}
       const isVisible = (el) => {
         if (!el || el.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) return false;
         const st = getComputedStyle(el);
@@ -457,18 +460,12 @@ export function createSnapshotEngine(ctx) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
-      const clean = (v, max = 60) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
-
+      const clean = (v, max = 60) => String(v || '').replace(/\\s+/g, ' ').trim().slice(0, max);
       let modalHint = '';
-      const modal = document.querySelector('[role="dialog"]:not([hidden]), dialog[open], [aria-modal="true"]:not([hidden])');
-      if (modal && isVisible(modal)) {
-        modalHint = clean(modal.getAttribute('aria-label') || modal.querySelector('h1,h2,h3,h4')?.textContent || modal.innerText, 60);
-      }
-
-      const alerts = [];
-      const seenAlerts = new Set();
-      const alertNodes = document.querySelectorAll('[role="alert"], [role="status"], [aria-live="assertive"], .ant-message-notice, .el-message, [aria-invalid="true"]');
-      for (const el of alertNodes) {
+      const modal = queryAllDeep(document, '[role="dialog"]:not([hidden]), dialog[open], [aria-modal="true"]:not([hidden])', 20).find(isVisible);
+      if (modal) modalHint = clean(modal.getAttribute('aria-label') || modal.querySelector('h1,h2,h3,h4')?.textContent || modal.innerText, 60);
+      const alerts = [], seenAlerts = new Set();
+      for (const el of queryAllDeep(document, '[role="alert"], [role="status"], [aria-live="assertive"], .ant-message-notice, .el-message, [aria-invalid="true"]', 60)) {
         if (alerts.length >= 3 || !isVisible(el)) continue;
         let msg = '';
         if (el.getAttribute('aria-invalid') === 'true') {
@@ -476,42 +473,25 @@ export function createSnapshotEngine(ctx) {
           const errNode = errId ? document.getElementById(errId.split(' ')[0]) : null;
           const fieldName = clean(el.getAttribute('aria-label') || el.getAttribute('name') || el.getAttribute('placeholder') || el.tagName.toLowerCase(), 32);
           const errText = clean(errNode?.textContent || el.validationMessage || '', 60);
-          msg = errText ? `${fieldName}: ${errText}` : `${fieldName} 校验失败`;
-        } else {
-          msg = clean(el.innerText || el.textContent, 80);
-        }
-        if (msg && !seenAlerts.has(msg)) {
-          seenAlerts.add(msg);
-          alerts.push(msg);
-        }
+          msg = errText ? fieldName + ': ' + errText : fieldName + ' 校验失败';
+        } else { msg = clean(el.innerText || el.textContent, 80); }
+        if (msg && !seenAlerts.has(msg)) { seenAlerts.add(msg); alerts.push(msg); }
       }
-
       const optionSet = new Set();
       const optionSelectors = '[role="listbox"] [role="option"], .ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, .el-select-dropdown .el-select-dropdown__item';
-      for (const opt of document.querySelectorAll(optionSelectors)) {
-        if (isVisible(opt)) optionSet.add(opt);
-      }
-
+      for (const opt of queryAllDeep(document, optionSelectors, 120)) { if (isVisible(opt)) optionSet.add(opt); }
+      let active = document.activeElement;
+      while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
       let focused = null;
-      const active = document.activeElement;
-      if (active && active !== document.body && active !== document.documentElement
-        && !active.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
+      if (active && active !== document.body && active !== document.documentElement && !active.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
         const tag = String(active.tagName || '').toLowerCase();
         const role = String(active.getAttribute?.('role') || '').toLowerCase();
-        const label = clean(
-          active.getAttribute?.('aria-label')
-          || (active.labels && active.labels[0]?.textContent)
-          || active.getAttribute?.('placeholder')
-          || active.getAttribute?.('name')
-          || (['button', 'a'].includes(tag) ? active.innerText : ''),
-          40
-        );
+        const label = clean(active.getAttribute?.('aria-label') || (active.labels && active.labels[0]?.textContent) || active.getAttribute?.('placeholder') || active.getAttribute?.('name') || (['button', 'a'].includes(tag) ? active.innerText : ''), 40);
         focused = { tag, role, label };
       }
-
       const scrollY = Math.round(window.scrollY || document.documentElement?.scrollTop || 0);
       return { modalHint, alerts, dropdownOptionCount: optionSet.size, focused, scrollY };
-    }).catch(() => null);
+    `)).catch(() => null);
 
     if (domState) {
       if (domState.modalHint) notes.push(`当前活动弹窗: "${sanitizeDiagnosticText(domState.modalHint)}"`);
@@ -562,8 +542,10 @@ export function createSnapshotEngine(ctx) {
       sensitive: observed.sensitive,
       gate: observed.gate,
       consoleErrors: observed.consoleErrors,
+      pageErrors: observed.pageErrors,
       failedRequests: observed.failedRequests,
-      blockedOrigins: observed.blockedOrigins
+      blockedOrigins: observed.blockedOrigins,
+      ...(observed.diagnostics ? { diagnostics: observed.diagnostics } : {})
     };
   }
 

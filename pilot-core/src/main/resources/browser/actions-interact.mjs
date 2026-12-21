@@ -1,7 +1,7 @@
 // DOM 交互处理器（鼠标、键盘、点击、表单、滚动、拖拽、粘贴与弹窗；从 browser-sidecar 拆出）。
 import { movePointerSmoothly, transactionalPaste } from './input-clipboard.mjs';
 import { createReceiptTracker, formatReceiptSummary } from './script-runner.mjs';
-import { ACTION_TIMEOUT_MS, DEFAULT_VIEWPORT, SENSITIVE_FIELD_PATTERN_SOURCE, clickWithInterceptFallback, elementMissing, healNote, normalizePointerCommand, parseBooleanValue, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
+import { ACTION_TIMEOUT_MS, DEFAULT_VIEWPORT, SENSITIVE_FIELD_PATTERN_SOURCE, clickWithInterceptFallback, elementMissing, healNote, normalizePointerCommand, parseBooleanValue, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
 
 export function createInteractHandlers(ctx) {
   const attachObserveAfter = (...a) => ctx.attachObserveAfter(...a);
@@ -98,6 +98,10 @@ export function createInteractHandlers(ctx) {
 
   async click(args, current) {
     refuseOffAllowlist(current);
+    const inlineDlg = String(args.onDialog || args.dialogAction || '').trim().toLowerCase();
+    if (inlineDlg === 'accept' || inlineDlg === 'dismiss') {
+      current.nextDialog = { accept: inlineDlg === 'accept', promptText: String(args.promptText ?? '') };
+    }
     const fast = Boolean(args._fastBatch);
     const baseline = fast ? null : await captureActionBaseline(current);
     const receiptTracker = createReceiptTracker(current, baseline);
@@ -583,7 +587,7 @@ export function createInteractHandlers(ctx) {
         : '取消';
       return { text: `已预设下一次原生弹窗（alert/confirm/prompt）：${modeText}` };
     }
-    const items = (current.dialogs || []).slice(-10);
+    const items = scopedDiagnosticEntries(current, current.dialogs).slice(-10);
     if (!items.length) return { text: '当前会话尚未捕获浏览器原生弹窗。' };
     return {
       text: items.map((d) => `[${d.type}] ${d.handled}${d.promptText ? ` (${JSON.stringify(d.promptText)})` : ''}: ${d.message}`).join('\n')

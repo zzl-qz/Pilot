@@ -188,13 +188,14 @@ export function describeRequest(entry) {
 }
 
 function sessionDiagnostics(session) {
-  if (!session) return { consoleErrors: 0, failedRequests: 0, blockedOrigins: [] };
-  const consoleErrors = scopedDiagnosticEntries(session, session.console)
-    .filter((e) => e.type === 'error' || e.type === 'pageerror').length;
+  if (!session) return { consoleErrors: 0, pageErrors: 0, failedRequests: 0, blockedOrigins: [] };
+  const scopedConsole = scopedDiagnosticEntries(session, session.console);
+  const consoleErrors = scopedConsole.filter((e) => e.type === 'error').length;
+  const pageErrors = scopedConsole.filter((e) => e.type === 'pageerror').length;
   const failedRequests = scopedDiagnosticEntries(session, session.network)
     .filter((e) => e.failure || (e.status && e.status >= 400)).length;
   const blockedOrigins = (session.blockedOrigins || []).map((item) => `${item.to} (${item.reason})`);
-  return { consoleErrors, failedRequests, blockedOrigins };
+  return { consoleErrors, pageErrors, failedRequests, blockedOrigins };
 }
 
 /**

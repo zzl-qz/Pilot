@@ -769,8 +769,8 @@ class BrowserToolTest {
 
         assertTrue(browser.execute(Map.of("action", "scroll", "direction", "diagonal")).startsWith("ERROR:"));
         assertTrue(browser.execute(Map.of("action", "wait", "state", "invalid")).startsWith("ERROR:"));
-        assertEquals("ok", browser.execute(
-            Map.of("action", "wait", "text", "已加载", "frame", "f1", "state", "attached", "ms", 1500)));
+        assertEquals("ok",
+            browser.execute(Map.of("action", "wait", "text", "已加载", "frame", "f1", "state", "attached", "ms", 1500)));
         assertEquals(Map.of("op", "wait", "text", "已加载", "frame", "f1", "state", "attached", "ms", 1500L),
             backend.commands.getLast());
         assertEquals("ok",

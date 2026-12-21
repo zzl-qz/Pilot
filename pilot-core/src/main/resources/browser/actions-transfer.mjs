@@ -1,7 +1,7 @@
 // 文件上传下载、设备仿真、存储态与路由拦截处理器（从 browser-sidecar 拆出）。
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { inspectDownloadSafety, sanitizeDiagnosticUrl, sanitizeDownloadFilename } from './browser-policy.mjs';
+import { inspectDownloadSafety, resolveBrowserDataDir, sanitizeDiagnosticUrl, sanitizeDownloadFilename } from './browser-policy.mjs';
 import { ACTION_TIMEOUT_MS, DEVICE_VIEWPORTS, elementMissing, healNote, readHeadBytes, sensitiveMessage } from './sidecar-helpers.mjs';
 
 export function createTransferHandlers(ctx) {
@@ -213,7 +213,7 @@ export function createTransferHandlers(ctx) {
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(rawName)) {
       throw new Error('storage_state 的 name 只允许 1-64 位字母、数字、下划线或连字符。');
     }
-    const stateDir = join(process.cwd(), 'browser-states');
+    const stateDir = resolveBrowserDataDir('browser-states');
     mkdirSync(stateDir, { recursive: true });
     const filePath = join(stateDir, `${rawName}.json`);
     if (mode === 'list') {

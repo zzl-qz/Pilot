@@ -9,6 +9,7 @@ import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.browser.BrowserEvidenceRecord;
@@ -118,8 +119,8 @@ final class BrowserSubagentHostFacts {
             }
 
             @Override
-            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools,
-                java.util.function.Consumer<String> textDelta, java.util.function.Consumer<String> reasoningDelta) {
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
+                Consumer<String> reasoningDelta) {
                 return delegate.chat(trimHistoricalScreenshots(messages, maxImages), tools, textDelta, reasoningDelta);
             }
         };
@@ -189,8 +190,8 @@ final class BrowserSubagentHostFacts {
         }
         String prefix = msg.content().isBlank() ? "" : msg.content() + "\n";
         String updatedContent = prefix + String.join("\n", droppedNotes);
-        List<Integer> finalPositions = keptPositions.size() == kept.stream().filter(Attachment::image).count()
-            ? keptPositions : List.of();
+        List<Integer> finalPositions =
+            keptPositions.size() == kept.stream().filter(Attachment::image).count() ? keptPositions : List.of();
         Message updated = new Message(msg.role(), updatedContent, msg.toolCalls(), msg.toolCallId(), kept,
             finalPositions, msg.reasoningContent());
         return new TrimmedMessage(updated, budget);

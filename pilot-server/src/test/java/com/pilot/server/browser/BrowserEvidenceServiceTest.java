@@ -98,6 +98,15 @@ class BrowserEvidenceServiceTest {
         assertEquals("artifacts/final.png", service.find("ses_legacy", "ev_out").orElseThrow().outputPath());
     }
 
+    @Test
+    void summaryCountsRecordsWithPageErrorsEvenWhenStatusIsOk(@TempDir Path temp) {
+        BrowserEvidenceService service = new BrowserEvidenceService(temp, new ObjectMapper());
+        service.record(new BrowserEvidenceRecord("ev_pe", "ses_pe", "ses_pe", "r1", "", Instant.now(), "observe", "ok",
+            "http://127.0.0.1:5173/", "Demo", "ok", "", "", "", "", 0L, List.of(), 0, 0, "", "", "tab-1", 2, null,
+            false, ""));
+        assertEquals(1, service.summary("ses_pe", "r1").get("errors"), "pageErrors > 0 必须计入错误摘要");
+    }
+
     private static BrowserEvidenceRecord record(String sessionId, String id) {
         return new BrowserEvidenceRecord(id, sessionId, sessionId, "run", "", Instant.now(), "test", "ok", "", "", "",
             "", "", "", "", 0L, List.of(), 0, 0, "");

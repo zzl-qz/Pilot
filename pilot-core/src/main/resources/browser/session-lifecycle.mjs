@@ -1,7 +1,7 @@
 // 浏览器会话创建（桌面/外部 CDP/持久档案/独立上下文）、路由安全门禁与活跃页维护（从 browser-sidecar 拆出）。
 import { randomUUID } from 'node:crypto';
 import { externalAgentHostAllowed, externalRequestAllowed, hostDecision, loopbackOrigin, publicHttps, resolvePersistentProfileDir, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
-import { ACTION_TIMEOUT_MS, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, isHttpPage, isTopLevelNavigationRequest, matchMockRoute, pushLimited, recordBlockedOrigin, registerLocalTab, sameLoopbackPort, sessionBackendMode, syncExternalTabs } from './sidecar-helpers.mjs';
+import { ACTION_TIMEOUT_MS, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, isHttpPage, isTopLevelNavigationRequest, matchMockRoute, pushLimited, recordBlockedOrigin, registerLocalTab, safeRequestFrame, sameLoopbackPort, sessionBackendMode, syncExternalTabs } from './sidecar-helpers.mjs';
 
 const OPENED_BY_VALUES = new Set(['user', 'agent', 'subagent']);
 
@@ -259,6 +259,7 @@ export function createSessionLifecycle(ctx) {
           }
         }
         const humanBrowsing = Number(currentSession.userBrowseUntil || 0) > Date.now();
+        const reqPage = safeRequestFrame(request)?.page?.() || currentSession.page;
         if (currentSession.externalOrigin) {
           const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
           const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
@@ -278,7 +279,7 @@ export function createSessionLifecycle(ctx) {
             if (isTopLevelNavigationRequest(request, currentSession)) {
               recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_origin_redirect');
             }
-            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截未授权请求：${request.method()} ${reqUrl}`), at: '' });
+            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截未授权请求：${request.method()} ${reqUrl}`), at: '', page: reqPage, ts: Date.now() });
             return route.abort('blockedbyclient');
           }
           return route.continue();
@@ -294,7 +295,7 @@ export function createSessionLifecycle(ctx) {
               return route.continue();
             }
             recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'non_loopback');
-            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截对非本机地址的导航：${reqUrl}`), at: '' });
+            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截对非本机地址的导航：${reqUrl}`), at: '', page: reqPage, ts: Date.now() });
             return route.abort('blockedbyclient');
           }
           if (ALLOW_LOCAL_CROSS_PORT) {
@@ -306,12 +307,12 @@ export function createSessionLifecycle(ctx) {
           if (currentSession.historyNavigating) {
             if (currentSession.allowedLoopbackOrigins.size > 0 && !allowedByOrigin) {
               recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_port_redirect');
-              pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口导航：${reqUrl}`), at: '' });
+              pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口导航：${reqUrl}`), at: '', page: reqPage, ts: Date.now() });
               return route.abort('blockedbyclient');
             }
           } else if (currentSession.currentLoopbackOrigin && !allowedByOrigin) {
             recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_port_redirect');
-            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口重定向：${reqUrl}`), at: '' });
+            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口重定向：${reqUrl}`), at: '', page: reqPage, ts: Date.now() });
             return route.abort('blockedbyclient');
           }
         }
