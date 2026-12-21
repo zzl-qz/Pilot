@@ -237,12 +237,26 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     }
 
     private static Args bindPolicy(Map<String, Object> raw) {
-        if (raw == null || raw.containsKey("task")) {
-            return bind(raw);
+        if (raw == null) {
+            return null;
         }
-        Map<String, Object> withTask = new java.util.LinkedHashMap<>(raw);
-        withTask.put("task", "policy");
-        return bind(withTask);
+        Map<String, Object> normalized = new java.util.LinkedHashMap<>(raw);
+        normalized.putIfAbsent("task", "policy");
+        normalized.putIfAbsent("resumeAgentId", normalized.get("resume_agent_id"));
+        normalized.computeIfPresent("mode", (k, v) -> v instanceof String s ? normalizeMode(s) : v);
+        for (String key : List.of("agent", "isolation", "fork_turns")) {
+            normalized.computeIfPresent(key, (k, v) -> v instanceof String s ? lower(s) : v);
+        }
+        return bind(normalized);
+    }
+
+    private static String normalizeMode(String rawMode) {
+        String value = lower(rawMode);
+        return Set.of("readonly", "read_only", "read-only").contains(value) ? "read" : value;
+    }
+
+    private static String lower(String value) {
+        return value == null ? "" : value.strip().toLowerCase(Locale.ROOT);
     }
 
     private static String text(String value) {
@@ -287,36 +301,29 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         if (args == null) {
             return "read";
         }
-        String explicit = text(args.mode()).toLowerCase(Locale.ROOT);
+        String explicit = normalizeMode(args.mode());
         if (!explicit.isEmpty()) {
             return explicit;
         }
-        String agentName = text(args.agent());
-        if (!agentName.isEmpty()) {
-            AgentProfile profile = profiles.find(agentName).orElse(null);
-            if (profile != null && profile.writable()) {
-                return "write";
-            }
-        }
-        return "read";
+        AgentProfile profile = findProfile(args.agent());
+        return profile != null && profile.writable() ? "write" : "read";
     }
 
     private String resolveIsolation(Args args) {
         if (args == null) {
             return "none";
         }
-        String explicit = text(args.isolation()).toLowerCase(Locale.ROOT);
+        String explicit = lower(args.isolation());
         if (!explicit.isEmpty()) {
             return explicit;
         }
-        String agentName = text(args.agent());
-        if (!agentName.isEmpty()) {
-            AgentProfile profile = profiles.find(agentName).orElse(null);
-            if (profile != null && profile.wantsWorktree()) {
-                return "worktree";
-            }
-        }
-        return "none";
+        AgentProfile profile = findProfile(args.agent());
+        return profile != null && profile.wantsWorktree() ? "worktree" : "none";
+    }
+
+    private AgentProfile findProfile(String rawAgent) {
+        String agentName = lower(rawAgent);
+        return agentName.isEmpty() ? null : profiles.find(agentName).orElse(null);
     }
 
     @Override
@@ -327,10 +334,10 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     @Override
     public ToolResult executeResult(Args args) {
         if (runtime != null && runtimeContext != null) {
-            SubagentService.SpawnRequest req = new SubagentService.SpawnRequest(text(args.task()), text(args.agent()),
-                text(args.name()), text(args.mode()), text(args.isolation()), Boolean.TRUE.equals(args.background()),
-                text(args.fork_turns()), text(args.resumeAgentId()), text(args.model()),
-                args.owned_paths() == null ? List.of() : args.owned_paths());
+            SubagentService.SpawnRequest req = new SubagentService.SpawnRequest(text(args.task()), lower(args.agent()),
+                text(args.name()), normalizeMode(args.mode()), lower(args.isolation()),
+                Boolean.TRUE.equals(args.background()), lower(args.fork_turns()), text(args.resumeAgentId()),
+                text(args.model()), args.owned_paths() == null ? List.of() : args.owned_paths());
             return runtime.spawn(runtimeContext, req);
         }
         return executeStandalone(args);
@@ -355,7 +362,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text("ERROR: 没有找到子代理 " + resumeId + " 的已有结论，无法继续");
             }
         }
-        String agentName = text(args.agent());
+        String agentName = lower(args.agent());
         AgentProfile profile = null;
         if (!agentName.isEmpty()) {
             profile = profiles.find(agentName).orElse(null);
@@ -368,7 +375,8 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text("ERROR: 代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
             }
         }
-        String desiredModel = !text(args.model()).isEmpty() ? text(args.model()) : (profile == null ? "" : profile.model());
+        String desiredModel =
+            !text(args.model()).isEmpty() ? text(args.model()) : (profile == null ? "" : profile.model());
         ModelClient chosen = client;
         if (!desiredModel.isEmpty()) {
             ModelClient found = alternateModels.get(desiredModel);
@@ -453,10 +461,11 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                     boolean authored = SubagentSupport.hasAuthoredConclusion(closing, code);
                     String recovery = standaloneRecovery(agentId, authored ? "partial" : "failed", code, artifacts,
                         recentSteps, toolSteps.get(), writable);
-                    String report = authored
-                        ? "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]\n\n" + closing + manifest
-                            + recovery + agentLine(agentId)
-                        : "ERROR: 子代理未完成：" + code + manifest + recovery + agentLine(agentId);
+                    String report =
+                        authored
+                            ? "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]\n\n" + closing + manifest
+                                + recovery + agentLine(agentId)
+                            : "ERROR: 子代理未完成：" + code + manifest + recovery + agentLine(agentId);
                     events.accept(new SubagentFinished(agentId, report, false, code, authored));
                     finishedSent = true;
                     return new ToolResult(report, artifacts.changedPaths(), artifacts.checks());
@@ -485,8 +494,8 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 String recovery = standaloneRecovery(agentId, "failed", "RUNTIME_ERROR", artifacts, recentSteps,
                     toolSteps.get(), writable);
-                String report = "ERROR: " + reason + resultManifest(artifacts, completion.get()) + recovery
-                    + agentLine(agentId);
+                String report =
+                    "ERROR: " + reason + resultManifest(artifacts, completion.get()) + recovery + agentLine(agentId);
                 if (!finishedSent) {
                     events.accept(new SubagentFinished(agentId, report, false, "RUNTIME_ERROR", false));
                 }
