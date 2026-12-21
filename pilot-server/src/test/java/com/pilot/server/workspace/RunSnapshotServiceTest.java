@@ -16,6 +16,7 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -728,6 +729,76 @@ class RunSnapshotServiceTest {
         snapshots.clear();
         assertEquals(1, snapshots.deleteRuns(List.of("run_c_clear")), "clear() 移除活跃登记后应允许删除该运行快照");
         assertFalse(Files.exists(storage.resolve("run_c_clear")));
+    }
+
+    @Test
+    void shadowCommandFinishDegradesGracefullyViaGitStatusAndFailsCleanlyWhenFallbackUnavailable() throws Exception {
+        git(workspace, "init");
+        git(workspace, "config", "user.email", "test@example.com");
+        git(workspace, "config", "user.name", "Test");
+        Path existing = Files.writeString(workspace.resolve("app.txt"), "v1\n");
+        Path dirtyBefore = Files.writeString(workspace.resolve("pre-dirty.txt"), "committed\n");
+        Path toDelete = Files.writeString(workspace.resolve("remove-me.txt"), "gone\n");
+        git(workspace, "add", ".");
+        git(workspace, "commit", "-m", "init");
+        // 命令开始前已有的未提交脏改不应被误归因到本次命令
+        Files.writeString(dirtyBefore, "dirty-before-command\n");
+
+        // 1. Git 仓库下两次 captureTree 均失败且无新变更：通过 git status 降级返回可信 complete=true
+        snapshots.withShadowFallbackOverrides(ws -> Optional.empty(), null);
+        snapshots.bind("run_shadow_fallback_clean", workspace);
+        CommandChangeTracker.Handle cleanHandle = snapshots.begin(workspace);
+        CommandChangeTracker.Result cleanResult = snapshots.finish(cleanHandle);
+        snapshots.finish();
+        snapshots.clear();
+        assertTrue(cleanResult.complete(), cleanResult.warning());
+        assertEquals(List.of(), cleanResult.changedPaths());
+        assertTrue(cleanResult.warning().contains("git status"), cleanResult.warning());
+
+        // 2. Git 仓库下两次 captureTree 均失败且存在真实修改/新建/删除：准确核对变更并保留可回滚快照
+        snapshots.bind("run_shadow_fallback_dirty", workspace);
+        CommandChangeTracker.Handle dirtyHandle = snapshots.begin(workspace);
+        Files.writeString(existing, "v2\n");
+        Path created = Files.writeString(workspace.resolve("created.txt"), "new-file\n");
+        Files.delete(toDelete);
+        CommandChangeTracker.Result dirtyResult = snapshots.finish(dirtyHandle);
+        snapshots.finish();
+        snapshots.clear();
+        assertTrue(dirtyResult.complete(), dirtyResult.warning());
+        assertEquals(List.of("app.txt", "created.txt", "remove-me.txt"), dirtyResult.changedPaths());
+        RunSnapshotService.RollbackReport rollback = snapshots.rollback("run_shadow_fallback_dirty");
+        assertTrue(rollback.failed().isEmpty() && rollback.conflicts().isEmpty());
+        assertEquals("v1\n", Files.readString(existing));
+        assertEquals("gone\n", Files.readString(toDelete));
+        assertFalse(Files.exists(created));
+        assertEquals("dirty-before-command\n", Files.readString(dirtyBefore));
+
+        // 3. 当 git status 降级也失败时才返回 complete=false 与明确失败原因
+        snapshots.withShadowFallbackOverrides(ws -> Optional.empty(), ws -> Optional.empty());
+        snapshots.bind("run_shadow_fallback_fail", workspace);
+        CommandChangeTracker.Handle failedHandle = snapshots.begin(workspace);
+        CommandChangeTracker.Result failedResult = snapshots.finish(failedHandle);
+        snapshots.finish();
+        snapshots.clear();
+        assertFalse(failedResult.complete());
+        assertTrue(failedResult.warning().contains("降级核对失败"), failedResult.warning());
+    }
+
+    @Test
+    void shadowCommandFinishDegradesViaLightweightScanInNonGitWorkspace(@TempDir Path nonGitWorkspace)
+        throws Exception {
+        Path file = Files.writeString(nonGitWorkspace.resolve("note.txt"), "before\n");
+        snapshots.withShadowFallbackOverrides(ws -> Optional.empty(), null);
+        snapshots.bind("run_shadow_non_git", nonGitWorkspace);
+        CommandChangeTracker.Handle handle = snapshots.begin(nonGitWorkspace);
+        Files.writeString(file, "after\n");
+        CommandChangeTracker.Result result = snapshots.finish(handle);
+        snapshots.finish();
+        snapshots.clear();
+
+        assertTrue(result.complete(), result.warning());
+        assertEquals(List.of("note.txt"), result.changedPaths());
+        assertTrue(result.warning().contains("轻量文件变更核对"), result.warning());
     }
 
     private static void git(Path dir, String... args) throws Exception {
