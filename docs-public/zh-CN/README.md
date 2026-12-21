@@ -64,6 +64,7 @@ Pilot 是一款以**可审计验证、有界执行与持久化恢复**为核心�
 | [可靠性：持久化、重启与长稳](reliability.md) | 自动化持久性测试、12 月 12 日 104 项可靠性审计、`SIGKILL` 进程强杀边界、`verify-model-continuity.mjs`、`tools/soak-local.mjs` 与脱敏诊断导出 |
 | [基准评测与工程验证](benchmarks.md) | 2026 年 12 月 Flash V0→V1→V2 内核/KV-Cache A/B、Wave 4 视觉 QA（`APPROVE`）、本地上下文与多模型适配试验，以及 11 月 27 日 Multi-SWE-bench-flash 基线 |
 | [代码索引与定位评测](index-evaluation.md) | 300 文件合成仓库与 2,839 文件真实仓库 `CodeIndex` 基准、`PreFlightLocator`（`0–7 ms`）、`InlineCodeDiagnostics` 与 LSP 3.17 / `RepoMap` |
+| [多 Agent Trace 离线飞轮](trace-flywheel.md) | 跨平台只读 6 大 Agent Trace 归一化、统一口径 KV Cache / 并行度 / 编辑命中率分析、脱敏回归样本导出与 Git 提交存活率统计 |
 | [工程成熟度与完善状态](improvement-status.md) | 2026 年 12 月基于自动化测试与实测证据的加固与构建门禁总账、有意后置项与复跑命令 |
 
 ### 4. 扩展能力、运维部署与多端客户端
