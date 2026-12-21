@@ -125,14 +125,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         boolean caseInsensitive = args != null && Boolean.TRUE.equals(args.case_insensitive());
         int regexFlags = caseInsensitive ? (Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE) : 0;
         String effectiveRegex = fixedStrings ? escapeRegexLiteral(patternText) : patternText;
-        boolean literalFallback = false;
+        String invalidRegexReason = null;
         Pattern pattern;
         try {
             pattern = Pattern.compile(effectiveRegex, regexFlags);
         } catch (PatternSyntaxException e) {
+            invalidRegexReason = formatInvalidRegexReason(e);
             effectiveRegex = escapeRegexLiteral(patternText);
             pattern = Pattern.compile(effectiveRegex, regexFlags);
-            literalFallback = true;
         }
         boolean filesOnly = args != null && Boolean.TRUE.equals(args.files_only());
         int contextLines = filesOnly ? 0
@@ -169,7 +169,24 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             new SearchRequest(base, effectiveRegex, patternText, pattern, glob, includeIgnored, caseInsensitive);
         String result =
             filesOnly ? executeFilesOnly(req, sensitiveGuard) : executeContent(req, contextLines, sensitiveGuard);
-        return literalFallback ? "(注：查询含非法正则语法，已自动按字面量搜索)\n" + result : result;
+        if (invalidRegexReason != null) {
+            return "[提示：正则语法无效（" + invalidRegexReason + "），已自动降级为字面量搜索]\n" + result;
+        }
+        return result;
+    }
+
+    private static String formatInvalidRegexReason(PatternSyntaxException error) {
+        String description = error.getDescription();
+        if (description != null && !description.isBlank()) {
+            return description.replace('\r', ' ').replace('\n', ' ').strip();
+        }
+        String message = error.getMessage();
+        if (message == null || message.isBlank()) {
+            return "语法错误";
+        }
+        int lineBreak = message.indexOf('\n');
+        String firstLine = lineBreak >= 0 ? message.substring(0, lineBreak) : message;
+        return firstLine.replace('\r', ' ').strip();
     }
 
     /** 检查目标路径是否位于 .git 等强制跳过目录内部（无论是否开启 include_ignored 均禁止进入）。 */
