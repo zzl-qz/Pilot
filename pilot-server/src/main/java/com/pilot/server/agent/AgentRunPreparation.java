@@ -45,6 +45,7 @@ import com.pilot.core.flow.RequestPlanApprovalTool;
 import com.pilot.core.flow.WorkflowGuard;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.mcp.McpNativeToolAdapter;
+import com.pilot.core.mcp.McpToolsTool;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -716,13 +717,18 @@ public final class AgentRunPreparation {
 
         SkillCatalog catalog = skills.catalogFor(workspace);
         if (!review.active() && (!catalog.list().isEmpty() || (skills.enabled() && skillInstaller != null))) {
-            tools.register(new UseSkillTool(() -> skills.catalogFor(workspace)));
+            tools.register(new UseSkillTool(() -> skills.catalogFor(workspace), tools));
         }
         toolConfigurer.accept(tools);
         if (planMode) {
             // mode="plan" 从源头剥离全部写文件与外部副作用工具，确保模型与 enable_tools 都无法触及写能力
             tools.removeIf(tool -> tool instanceof WritesFiles || tool instanceof McpNativeToolAdapter
                 || PLAN_EXCLUDED_TOOLS.contains(tool.name()));
+            tools.find("mcp_tools").ifPresent(t -> {
+                if (t instanceof McpToolsTool mcpTools) {
+                    mcpTools.withNativeToolRegistrar(null);
+                }
+            });
         }
 
         Set<String> availableTools =
@@ -1712,6 +1718,10 @@ public final class AgentRunPreparation {
                     tools.registerDeferred(extra);
                 }
             } else {
+                if (extra instanceof McpToolsTool mcpTools) {
+                    mcpTools
+                        .withNativeToolRegistrar(adapters -> McpToolsTool.registerDeferredAdapters(tools, adapters));
+                }
                 tools.register(extra);
             }
         });

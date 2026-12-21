@@ -221,10 +221,18 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup, AutoCloseable 
      * 浏览器能力完全封装在独立子代理 {@code browser_agent} 内部，不再作为裸工具直接暴露给主代理。
      */
     public List<Tool> sessionExtras(String sessionId, String workspace) {
+        return sessionExtras(sessionId, workspace, null);
+    }
+
+    /**
+     * 同 {@link #sessionExtras(String, String)}，并把运行时 {@link McpToolsTool} 新发现的 MCP 工具
+     * 动态延迟注册进 {@code targetRegistry}（尾部追加，不破坏核心工具 KV Cache 前缀）。
+     */
+    public List<Tool> sessionExtras(String sessionId, String workspace, ToolRegistry targetRegistry) {
         List<Tool> extras = new ArrayList<>();
         Path root = resolve(workspace);
         if (mcp != null) {
-            extras.add(new McpToolsTool(mcp, root));
+            extras.add(new McpToolsTool(mcp, root, targetRegistry));
             extras.add(new McpCallTool(mcp, root));
             extras.addAll(mcp.runningNativeTools(root));
         }

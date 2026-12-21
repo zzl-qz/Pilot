@@ -3,8 +3,11 @@ package com.pilot.core.tool.agent;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -14,6 +17,7 @@ import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillSource;
 import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.ToolRegistry;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
@@ -21,8 +25,8 @@ import com.pilot.kit.tool.ToolMeta;
  * 技能按需发现与加载工具（渐进式披露的第二、三层入口）。
  *
  * <p>常驻系统提示词仅放项目/用户技能与用户置顶的内置技能；其余内置技能通过 {@code query}
- * 按需检索摘要，确认命中后再以 {@code name} 加载完整正文，目录内 references/、scripts/
- * 经 {@code file} 参数读取。描述在 {@code prompts/tools/use_skill.md} 维护。
+ * 按需检索摘要（支持英文词与中文 2-gram 切分），确认命中后再以 {@code name} 加载完整正文；
+ * 若技能在 {@code allowed-tools} 声明了延迟工具，激活技能时自动启用对应延迟工具减少额外轮次。
  *
  * <p>本工具只读（READ_ONLY 全放行）：技能是知识，读知识不需要审批；指引建议的所有动作
  * 仍走既有工具与权限模型——技能是提示词不是代码，不新增任何执行面或权限面。
@@ -43,15 +47,32 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
     private record Scored(SkillManifest manifest, int score) {
     }
 
+    private record QueryToken(String text, boolean bigram) {
+    }
+
     private final Supplier<SkillCatalog> catalogs;
+    private final Function<List<String>, List<String>> toolEnabler;
 
     public UseSkillTool(SkillCatalog catalog) {
-        this(() -> catalog);
+        this(() -> catalog, (Function<List<String>, List<String>>)null);
     }
 
     public UseSkillTool(Supplier<SkillCatalog> catalogs) {
+        this(catalogs, (Function<List<String>, List<String>>)null);
+    }
+
+    public UseSkillTool(SkillCatalog catalog, ToolRegistry registry) {
+        this(() -> catalog, registry);
+    }
+
+    public UseSkillTool(Supplier<SkillCatalog> catalogs, ToolRegistry registry) {
+        this(catalogs, registry == null ? null : registry::enable);
+    }
+
+    public UseSkillTool(Supplier<SkillCatalog> catalogs, Function<List<String>, List<String>> toolEnabler) {
         super(Args.class);
         this.catalogs = catalogs;
+        this.toolEnabler = toolEnabler;
     }
 
     @Override
@@ -79,8 +100,10 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
             return "ERROR: 未知技能 " + name + "；可用技能：" + availableNames(catalog);
         }
         if (file == null) {
+            String autoEnabledFooter = autoEnableAllowedTools(skill.manifest());
             // 正文上限已由目录校验；目录路径用于解析指引中的脚本、模板等相对引用。
-            return "技能目录：" + skill.manifest().directory() + "\n\n" + skill.body() + filesFooter(catalog, skill);
+            return "技能目录：" + skill.manifest().directory() + "\n\n" + skill.body() + filesFooter(catalog, skill)
+                + autoEnabledFooter;
         }
         try {
             return catalog.readFile(skill, file);
@@ -90,10 +113,21 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         }
     }
 
+    private String autoEnableAllowedTools(SkillManifest manifest) {
+        if (toolEnabler == null || manifest == null || manifest.allowedTools().isEmpty()) {
+            return "";
+        }
+        List<String> enabled = toolEnabler.apply(manifest.allowedTools());
+        if (enabled == null || enabled.isEmpty()) {
+            return "";
+        }
+        return "\n\n[已自动启用技能所需延迟工具] " + String.join(", ", enabled) + "（可直接调用，无需再调用 enable_tools）";
+    }
+
     private String searchSkills(SkillCatalog catalog, String query) {
         boolean listAll = "*".equals(query) || "all".equalsIgnoreCase(query);
         String lowerQuery = query.toLowerCase(Locale.ROOT);
-        String[] tokens = listAll ? new String[0] : lowerQuery.split("\\s+");
+        List<QueryToken> tokens = listAll ? List.of() : tokenizeQuery(lowerQuery);
 
         List<Scored> matched = new ArrayList<>();
         for (SkillManifest manifest : catalog.list()) {
@@ -119,9 +153,10 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
 
     private static List<String> fuzzyCandidates(SkillCatalog catalog, String name) {
         String lower = name.toLowerCase(Locale.ROOT);
+        List<QueryToken> tokens = tokenizeQuery(lower);
         List<Scored> matches = new ArrayList<>();
         for (SkillManifest manifest : catalog.list()) {
-            int score = scoreOf(manifest, lower, new String[] {lower});
+            int score = scoreOf(manifest, lower, tokens);
             if (score > 0) {
                 matches.add(new Scored(manifest, score));
             }
@@ -132,29 +167,110 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return matches.stream().limit(MAX_FUZZY_HINTS).map(item -> item.manifest().name()).toList();
     }
 
-    private static int scoreOf(SkillManifest manifest, String lowerQuery, String[] tokens) {
+    static List<QueryToken> tokenizeQuery(String lowerQuery) {
+        if (lowerQuery == null || lowerQuery.isBlank()) {
+            return List.of();
+        }
+        List<QueryToken> result = new ArrayList<>();
+        Set<String> seenPrimary = new LinkedHashSet<>();
+        Set<String> seenBigrams = new LinkedHashSet<>();
+        String[] segments = lowerQuery.split("[\\s,，、。;；/|:：()（）\\[\\]]+");
+        for (String segment : segments) {
+            if (segment.isEmpty()) {
+                continue;
+            }
+            if (seenPrimary.add(segment)) {
+                result.add(new QueryToken(segment, false));
+            }
+            extractSubTokens(segment, seenPrimary, seenBigrams, result);
+        }
+        return result;
+    }
+
+    private static void extractSubTokens(String segment, Set<String> seenPrimary, Set<String> seenBigrams,
+        List<QueryToken> out) {
+        int i = 0;
+        int len = segment.length();
+        while (i < len) {
+            int cp = segment.codePointAt(i);
+            if (isHan(cp)) {
+                int start = i;
+                List<Integer> offsets = new ArrayList<>();
+                while (i < len && isHan(segment.codePointAt(i))) {
+                    offsets.add(i);
+                    i += Character.charCount(segment.codePointAt(i));
+                }
+                offsets.add(i);
+                String hanRun = segment.substring(start, i);
+                if (offsets.size() - 1 >= 2 && seenPrimary.add(hanRun)) {
+                    out.add(new QueryToken(hanRun, false));
+                }
+                int hanCount = offsets.size() - 1;
+                if (hanCount >= 3) {
+                    for (int k = 0; k + 2 <= hanCount; k++) {
+                        String bigram = segment.substring(offsets.get(k), offsets.get(k + 2));
+                        if (!seenPrimary.contains(bigram) && seenBigrams.add(bigram)) {
+                            out.add(new QueryToken(bigram, true));
+                        }
+                    }
+                }
+            } else if (isAsciiWord(cp)) {
+                int start = i;
+                while (i < len && isAsciiWord(segment.codePointAt(i))) {
+                    i += Character.charCount(segment.codePointAt(i));
+                }
+                String word = segment.substring(start, i);
+                if (word.length() >= 2 && seenPrimary.add(word)) {
+                    out.add(new QueryToken(word, false));
+                }
+            } else {
+                i += Character.charCount(cp);
+            }
+        }
+    }
+
+    private static boolean isHan(int codePoint) {
+        return Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN;
+    }
+
+    private static boolean isAsciiWord(int codePoint) {
+        return (codePoint >= 'a' && codePoint <= 'z') || (codePoint >= '0' && codePoint <= '9') || codePoint == '-'
+            || codePoint == '_';
+    }
+
+    private static int scoreOf(SkillManifest manifest, String lowerQuery, List<QueryToken> tokens) {
         String lowerName = manifest.name().toLowerCase(Locale.ROOT);
         String lowerCommand = manifest.command() == null ? "" : manifest.command().toLowerCase(Locale.ROOT);
         String bareCommand = lowerCommand.startsWith("/") ? lowerCommand.substring(1) : lowerCommand;
         String lowerDesc = manifest.description().toLowerCase(Locale.ROOT);
 
         int score = 0;
-        int matchedTokens = 0;
-        for (String token : tokens) {
-            if (token.isEmpty()) {
+        int primaryCount = 0;
+        int matchedPrimary = 0;
+        int matchedBigrams = 0;
+        for (QueryToken token : tokens) {
+            if (token.text().isEmpty()) {
                 continue;
             }
-            int tokenScore = tokenScore(token, lowerName, lowerCommand, bareCommand, lowerDesc);
+            if (!token.bigram()) {
+                primaryCount++;
+            }
+            int tokenScore = tokenScore(token.text(), lowerName, lowerCommand, bareCommand, lowerDesc);
             if (tokenScore > 0) {
-                matchedTokens++;
-                score += tokenScore;
+                if (token.bigram()) {
+                    matchedBigrams++;
+                    score += Math.max(8, tokenScore / 2);
+                } else {
+                    matchedPrimary++;
+                    score += tokenScore;
+                }
             }
         }
-        if (matchedTokens == 0) {
+        if (matchedPrimary == 0 && matchedBigrams == 0) {
             return 0;
         }
-        if (matchedTokens == tokens.length) {
-            score += 50 * tokens.length;
+        if (primaryCount > 0 && matchedPrimary == primaryCount) {
+            score += 50 * primaryCount;
         }
         if (lowerName.equals(lowerQuery) || lowerCommand.equals(lowerQuery) || bareCommand.equals(lowerQuery)) {
             score += 80;

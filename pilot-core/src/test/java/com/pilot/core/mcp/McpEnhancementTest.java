@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -20,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -368,6 +370,136 @@ class McpEnhancementTest {
             assertEquals(out.stream().map(McpNativeToolAdapter::name).toList(),
                 McpNativeToolAdapter.disambiguate(input).stream().map(McpNativeToolAdapter::name).toList());
         }
+    }
+
+    @Test
+    void dynamicallyRegistersDeferredNativeToolsAndSearchesAcrossRunningServers() throws Exception {
+        HttpServer serverA = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        serverA.createContext("/mcp", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+                return;
+            }
+            JsonNode req = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+            String method = req.path("method").asString("");
+            long id = req.path("id").asLong(-1);
+            if ("notifications/initialized".equals(method)) {
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+                return;
+            }
+            if ("tools/list".equals(method)) {
+                writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result",
+                    Map.of("tools",
+                        List.of(Map.of("name", "search_docs", "description", "Search API documentation", "inputSchema",
+                            Map.of("type", "object", "properties", Map.of("q", Map.of("type", "string"))))))));
+                return;
+            }
+            writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("capabilities", Map.of())));
+        });
+        HttpServer serverB = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        serverB.createContext("/mcp", exchange -> {
+            if ("DELETE".equals(exchange.getRequestMethod())) {
+                exchange.sendResponseHeaders(204, -1);
+                exchange.close();
+                return;
+            }
+            JsonNode req = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+            String method = req.path("method").asString("");
+            long id = req.path("id").asLong(-1);
+            if ("notifications/initialized".equals(method)) {
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+                return;
+            }
+            if ("tools/list".equals(method)) {
+                writeJson(exchange,
+                    Map.of("jsonrpc", "2.0", "id", id, "result",
+                        Map.of("tools", List.of(Map.of("name", "query_metrics", "description",
+                            "Search service latency metrics", "inputSchema",
+                            Map.of("type", "object", "properties", Map.of("service", Map.of("type", "string"))))))));
+                return;
+            }
+            writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("capabilities", Map.of())));
+        });
+        serverA.start();
+        serverB.start();
+        try {
+            Files.writeString(workspace.resolve(".mcp.json"),
+                MAPPER.writeValueAsString(Map.of("mcpServers", Map.of("docs",
+                    Map.of("type", "http", "url", "http://127.0.0.1:" + serverA.getAddress().getPort() + "/mcp"), "obs",
+                    Map.of("type", "http", "url", "http://127.0.0.1:" + serverB.getAddress().getPort() + "/mcp")))));
+            try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+                ToolRegistry registry = new ToolRegistry();
+                McpToolsTool toolsTool = new McpToolsTool(manager, workspace, registry);
+                registry.register(toolsTool);
+
+                // 无已运行服务器时跨服搜索给出清晰引导
+                String beforeStart = toolsTool.execute(Map.of("query", "search"));
+                assertTrue(beforeStart.contains("当前没有已运行的 MCP 服务器"), beforeStart);
+
+                // 运行中途拉起 docs 与 obs，自动尾部延迟注册原生工具而不污染核心列表
+                Map<String, Object> docsArgs = Map.of("server", "docs");
+                toolsTool.readOnly(docsArgs);
+                String docsOut = toolsTool.execute(docsArgs);
+                assertTrue(docsOut.contains("mcp__docs__search_docs"), docsOut);
+                assertTrue(registry.isDeferred("mcp__docs__search_docs"), "新发现工具应注册为延迟工具保护 KV 前缀");
+                assertFalse(registry.names().contains("mcp__docs__search_docs"), "未启用前不进入核心活跃列表");
+
+                Map<String, Object> obsArgs = Map.of("server", "obs");
+                toolsTool.readOnly(obsArgs);
+                toolsTool.execute(obsArgs);
+                assertTrue(registry.isDeferred("mcp__obs__query_metrics"));
+
+                // 无 server 参数的跨服联合搜索
+                String cross = toolsTool.execute(Map.of("query", "search"));
+                assertTrue(cross.contains("docs.search_docs"), cross);
+                assertTrue(cross.contains("obs.query_metrics"), cross);
+                assertTrue(cross.contains("mcp__docs__search_docs"), cross);
+
+                // 启用后才尾部追加进入活跃列表
+                assertEquals(List.of("mcp__docs__search_docs"), registry.enable(List.of("mcp__docs__search_docs")));
+                assertTrue(registry.names().contains("mcp__docs__search_docs"));
+            }
+        } finally {
+            serverA.stop(0);
+            serverB.stop(0);
+        }
+    }
+
+    @Test
+    void slimsHeavyMcpInputSchemasAndInlinesLocalRefsWithinFourKilobytes() throws Exception {
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("id", Map.of("$ref", "#/$defs/IdType", "description", "主标识"));
+        for (int i = 0; i < 60; i++) {
+            props.put("field_" + i, Map.of("type", "string", "description", "超长字段描述 ".repeat(35), "examples",
+                List.of("ex1", "ex2"), "enum", IntStream.range(0, 40).mapToObj(n -> "v" + n).toList()));
+        }
+        JsonNode heavy = MAPPER.valueToTree(Map.of("$schema", "https://json-schema.org/draft/2020-12/schema", "$defs",
+            Map.of("IdType", Map.of("type", "string", "description", "展开后的ID描述 " + "x".repeat(220))), "type", "object",
+            "examples", List.of(Map.of("id", "123")), "required", List.of("id"), "properties", props));
+
+        Map<String, Object> slimmed = McpNativeToolAdapter.normalizeSchema(heavy);
+        String json = MAPPER.writeValueAsString(slimmed);
+        assertTrue(json.getBytes(StandardCharsets.UTF_8).length <= McpNativeToolAdapter.MAX_SCHEMA_BYTES,
+            "瘦身后 schema 必须 ≤ 4KB，实际：" + json.getBytes(StandardCharsets.UTF_8).length);
+        assertFalse(slimmed.containsKey("$schema"));
+        assertFalse(slimmed.containsKey("examples"));
+        assertFalse(slimmed.containsKey("$defs"));
+        assertFalse(json.contains("\"$ref\""), "浅层本地 $ref 应被内联：" + json);
+        assertTrue(json.contains("\"id\""), "必填属性必须保留：" + json);
+
+        // 单字段描述裁剪 ≤ 160 字
+        JsonNode small = MAPPER.valueToTree(Map.of("type", "object", "$schema", "http://example", "examples",
+            List.of("a"), "properties", Map.of("note", Map.of("type", "string", "description", "说明".repeat(120)))));
+        Map<String, Object> smallNorm = McpNativeToolAdapter.normalizeSchema(small);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> noteProp =
+            (Map<String, Object>)((Map<String, Object>)smallNorm.get("properties")).get("note");
+        String noteDesc = noteProp.get("description").toString();
+        assertTrue(noteDesc.length() <= McpNativeToolAdapter.MAX_SCHEMA_DESCRIPTION_CHARS,
+            "单字段描述应 ≤ 160 字，实际：" + noteDesc.length());
     }
 
     private static void writeJson(HttpExchange exchange, Object payload) throws IOException {

@@ -15,6 +15,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillSource;
+import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolRegistry;
 
 class UseSkillToolTest {
     @TempDir
@@ -197,5 +199,84 @@ class UseSkillToolTest {
     void emptyCatalogYieldsUnknownSkill() {
         var tool = new UseSkillTool(SkillCatalog.EMPTY);
         assertTrue(tool.execute(Map.of("name", "anything")).contains("（无）"));
+    }
+
+    @Test
+    void autoEnablesDeferredAllowedToolsWhenActivatingSkill() throws IOException {
+        Path root = Files.createDirectories(dir.resolve("allowed-tools-skills"));
+        Path skill = Files.createDirectories(root.resolve("excel-report"));
+        Files.writeString(skill.resolve("SKILL.md"), """
+            ---
+            name: excel-report
+            description: 生成或分析表格与办公文档报告。
+            allowed-tools: office, browser_agent, nonexistent_tool
+            ---
+            ## 步骤
+            使用 office 工具生成报表。
+            """);
+        SkillCatalog catalog = SkillCatalog.scan(List.of(new SkillCatalog.Root(root, SkillSource.PROJECT)));
+        ToolRegistry registry = new ToolRegistry();
+        registry.registerDeferred(dummyTool("office"));
+        registry.registerDeferred(dummyTool("browser_agent"));
+        assertTrue(registry.isDeferred("office"));
+        assertFalse(registry.names().contains("office"));
+
+        var tool = new UseSkillTool(() -> catalog, registry);
+        String out = tool.execute(Map.of("name", "excel-report"));
+
+        assertTrue(out.contains("使用 office 工具生成报表"), out);
+        assertTrue(out.contains("[已自动启用技能所需延迟工具] office, browser_agent"), out);
+        assertTrue(registry.names().contains("office"));
+        assertTrue(registry.names().contains("browser_agent"));
+        assertTrue(registry.enabledDeferredTools().contains("office"));
+        assertTrue(registry.enabledDeferredTools().contains("browser_agent"));
+    }
+
+    @Test
+    void searchesChineseQueriesWithTwoGramTokenization() throws IOException {
+        Path root = Files.createDirectories(dir.resolve("zh-skills"));
+        writeSkill(root, "git-review", "审阅未提交改动并输出代码风险清单。", null);
+        writeSkill(root, "sheet-export", "导出业务数据为表格文件并校验格式。", null);
+        writeSkill(root, "frontend-perf", "排查前端页面渲染卡顿并做性能优化。", null);
+        SkillCatalog catalog = SkillCatalog.scan(List.of(new SkillCatalog.Root(root, SkillSource.PROJECT)));
+        var tool = new UseSkillTool(catalog);
+
+        String reviewHits = tool.execute(Map.of("query", "代码审阅"));
+        assertTrue(reviewHits.contains("- git-review"), "无空格中文查询应通过 2-gram 命中：\n" + reviewHits);
+
+        String exportHits = tool.execute(Map.of("query", "表格导出"));
+        assertTrue(exportHits.contains("- sheet-export"), "倒序组合中文词应通过 2-gram 命中：\n" + exportHits);
+
+        String perfHits = tool.execute(Map.of("query", "前端性能优化"));
+        assertTrue(perfHits.contains("- frontend-perf"), "长中文短语应通过 2-gram 命中：\n" + perfHits);
+    }
+
+    private static Tool dummyTool(String toolName) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return toolName;
+            }
+
+            @Override
+            public String description() {
+                return toolName;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+
+            @Override
+            public boolean readOnly() {
+                return true;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "ok";
+            }
+        };
     }
 }
