@@ -3,8 +3,6 @@ package com.pilot.core.tool;
 import java.util.LinkedHashSet;
 import java.util.List;
 
-import com.pilot.core.tool.file.UnifiedDiffAdapter;
-
 /**
  * 工具参数里的路径文本校验与补丁路径提取。
  *

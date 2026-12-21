@@ -67,7 +67,8 @@ class BackgroundCommandRunTest {
         ModelClient backgroundTestModel() throws Exception {
             String classes =
                 Path.of(Fixture.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toString();
-            String command = "java -cp \"" + classes + "\" " + Fixture.class.getName();
+            // 内部类全限定名含 `$Fixture`，真实 bash / PowerShell 需单引号避免被当作环境变量展开
+            String command = "java -cp \"" + classes + "\" '" + Fixture.class.getName() + "'";
             return (messages, tools) -> {
                 if (tools.size() == 1 && tools.getFirst().name().equals("submit_decision")) {
                     return new ModelResponse("",

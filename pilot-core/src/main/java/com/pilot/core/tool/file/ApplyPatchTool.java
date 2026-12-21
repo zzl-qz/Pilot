@@ -24,6 +24,7 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolPaths;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.UnifiedDiffAdapter;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.file.PatchParser.Hunk;
 import com.pilot.core.tool.file.PatchParser.Kind;
