@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -53,8 +54,15 @@ class PromptLibraryTest {
         assertEquals(base, prompts.withModelGuidance(base, deepSeek, tools.subList(0, 2)));
         assertEquals(base, prompts.withModelGuidance(base, deepSeek, null));
         assertEquals(base, prompts.withModelGuidance(base, null, tools));
+        // 中转/通用端点（auto / generic）按归一化 modelFamily 识别 DeepSeek 同样生效
+        for (String modelName : List.of("deepseek-flash", "deepseek/deepseek-chat",
+            "openrouter/deepseek/deepseek-v3")) {
+            var relay = ModelProfile.resolve(null, modelName, "generic", null, null, null, null, null, null);
+            assertEquals(guided, prompts.withModelGuidance(base, relay, tools), modelName);
+        }
+        // 非 DeepSeek 模型在各端点下不误注入 DeepSeek 指引
         for (String provider : List.of("auto", "generic", "openai", "anthropic", "gemini", "glm")) {
-            var other = ModelProfile.resolve(null, "deepseek-flash", provider, null, null, null, null, null, null);
+            var other = ModelProfile.resolve(null, "gpt-5", provider, null, null, null, null, null, null);
             assertEquals(base, prompts.withModelGuidance(base, other, tools), provider);
         }
         var extended = new ArrayList<>(tools);
@@ -406,6 +414,30 @@ class PromptLibraryTest {
         assertTrue(browserAgent.length() < 900, "browser_agent.md 应保持精炼，实际：" + browserAgent.length());
         assertTrue(browserAgent.contains("resume_agent_id") && browserAgent.contains("<browser_host_facts>"),
             browserAgent);
+
+        // 消除 3 处直接矛盾 + 瘦身硬上限 + 3 条企业大需求工程纪律
+        String runCommandPrompt = prompts.get("tools/run_command");
+        assertFalse(runCommandPrompt.contains("禁接 `| tail`/`&&`"), runCommandPrompt);
+        assertTrue(runCommandPrompt.contains("&&"), runCommandPrompt);
+
+        String browserPrompt = prompts.get("tools/browser");
+        assertFalse(browserPrompt.contains("先用 `run_command` 后台启动服务"), browserPrompt);
+        assertTrue(browserPrompt.contains("manage_service"), browserPrompt);
+        assertTrue(browserPrompt.getBytes(StandardCharsets.UTF_8).length <= 2_500,
+            "tools/browser.md 应压至 <= 2.5KB，实际：" + browserPrompt.getBytes(StandardCharsets.UTF_8).length);
+
+        String officePrompt = prompts.get("tools/office");
+        assertTrue(officePrompt.getBytes(StandardCharsets.UTF_8).length <= 1_600,
+            "tools/office.md 应压至 <= 1.6KB，实际：" + officePrompt.getBytes(StandardCharsets.UTF_8).length);
+
+        String projectRulesPrompt = prompts.get("system/project-rules");
+        assertFalse(projectRulesPrompt.contains("只认这一处"), projectRulesPrompt);
+        assertTrue(projectRulesPrompt.contains("{{source}}") && projectRulesPrompt.contains("{{rules}}"),
+            projectRulesPrompt);
+
+        String workflow = prompts.get("system/workflow");
+        assertTrue(workflow.contains("同级入口先盘清") && workflow.contains("≥3 处共用先抽 helper")
+            && workflow.contains("scripts/check-*"), workflow);
     }
 
     @Test

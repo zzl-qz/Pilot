@@ -13,6 +13,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -87,21 +88,52 @@ public final class PromptLibrary {
         Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND);
 
     /**
-     * 按端点厂商与实际暴露工具集声明薄尾部增量指引（首条命中生效）。
-     * 主系统提示词跨模型保持统一精简，仅对经实测确认存在稳定家族偏差的端点挂接 3–5 行静态尾部补丁；
+     * 按端点厂商或归一化模型家族（兼容中转/多模型网关）与实际暴露工具集声明薄尾部增量指引（首条命中生效）。
+     * 主系统提示词跨模型保持统一精简，仅对经实测确认存在稳定家族偏差的模型挂接 3–5 行静态尾部补丁；
      * 依赖具体工具（如 {@code edit_file}）的规则在工具未暴露时自动跳过，避免与当前编辑模式自相矛盾。
      */
     private static final List<ModelGuidanceRule> MODEL_GUIDANCE_RULES =
         List.of(new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, CODING_WORKFLOW_TOOLS, "model/deepseek-coding"),
             new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, DIRECT_CODING_TOOLS, "model/deepseek-direct"));
 
-    private static final Set<String> MODEL_GUIDANCE_PROVIDERS =
-        MODEL_GUIDANCE_RULES.stream().map(ModelGuidanceRule::provider).collect(Collectors.toUnmodifiableSet());
+    private static final Set<String> MODEL_GUIDANCE_FAMILIES =
+        MODEL_GUIDANCE_RULES.stream().map(ModelGuidanceRule::family).collect(Collectors.toUnmodifiableSet());
 
-    private record ModelGuidanceRule(String provider, Set<String> requiredTools, String section) {
+    private record ModelGuidanceRule(String family, Set<String> requiredTools, String section) {
         boolean matches(ModelProfile profile, Set<String> toolNames) {
-            return provider.equals(profile.provider()) && toolNames.containsAll(requiredTools);
+            return family.equals(normalizedModelFamily(profile)) && toolNames.containsAll(requiredTools);
         }
+    }
+
+    /** 归一化模型家族：优先认官方 provider，也从 model 名称（自动剥离供应商前缀）识别中转端点上的同家族模型。 */
+    static String normalizedModelFamily(ModelProfile profile) {
+        if (profile == null) {
+            return "";
+        }
+        String provider = profile.provider() == null ? "" : profile.provider().strip().toLowerCase(Locale.ROOT);
+        if (ModelProfile.PROVIDER_DEEPSEEK.equals(provider)) {
+            return ModelProfile.PROVIDER_DEEPSEEK;
+        }
+        String model = profile.model() == null ? "" : profile.model().strip().toLowerCase(Locale.ROOT);
+        int slash = model.lastIndexOf('/');
+        String base = slash >= 0 ? model.substring(slash + 1) : model;
+        if (base.startsWith("deepseek")) {
+            return ModelProfile.PROVIDER_DEEPSEEK;
+        }
+        if (base.startsWith("claude")) {
+            return ModelProfile.PROVIDER_ANTHROPIC;
+        }
+        if (base.startsWith("gpt-") || base.startsWith("codex") || base.startsWith("o1") || base.startsWith("o3")
+            || base.startsWith("o4")) {
+            return ModelProfile.PROVIDER_OPENAI;
+        }
+        if (base.startsWith("gemini")) {
+            return ModelProfile.PROVIDER_GEMINI;
+        }
+        if (base.startsWith("glm")) {
+            return ModelProfile.PROVIDER_GLM;
+        }
+        return provider;
     }
 
     /**
@@ -173,9 +205,9 @@ public final class PromptLibrary {
         return systemParts(variables, availableTools).stream().map(Source::text).collect(Collectors.joining("\n\n"));
     }
 
-    /** 仅对当前路由的请求副本在尾部追加静态薄指引，历史和其他厂商始终沿用原系统提示以保护 KV 前缀缓存。 */
+    /** 仅对当前路由的请求副本在尾部追加静态薄指引，历史和其他家族始终沿用原系统提示以保护 KV 前缀缓存。 */
     public String withModelGuidance(String systemPrompt, ModelProfile profile, List<ToolDefinition> definitions) {
-        if (profile == null || !MODEL_GUIDANCE_PROVIDERS.contains(profile.provider()) || systemPrompt == null
+        if (profile == null || !MODEL_GUIDANCE_FAMILIES.contains(normalizedModelFamily(profile)) || systemPrompt == null
             || systemPrompt.isBlank() || definitions == null || definitions.isEmpty()) {
             return systemPrompt;
         }
@@ -263,8 +295,7 @@ public final class PromptLibrary {
             readTools.add("`search_text`");
         }
         if (!readTools.isEmpty()) {
-            lines.add(
-                "- **读与搜**：优先用 " + String.join(" / ", readTools) + "（图片与 PDF 亦可直读），勿用 shell 跑 `cat`/`grep`/`find`。");
+            lines.add("- **读与搜**：优先用 " + String.join(" / ", readTools) + "（支持图片/PDF），不用 shell `cat`/`grep`/`find`。");
         }
     }
 
@@ -276,50 +307,48 @@ public final class PromptLibrary {
             return;
         }
         if (hasPatch && !hasEdit && !hasCreate) {
-            lines.add("- **改与写**：统一用 `apply_patch` 完成文件增删改（同文件多处或跨文件关联改动优先合为单次原子补丁，每处 hunk 带 2–3 行唯一上下文，无需再启用其他编辑工具）。");
+            lines.add("- **改与写**：统一用 `apply_patch` 完成文件增删改（关联改动合为单次原子补丁，每 hunk 带 2–3 行唯一上下文，无需再启用其他编辑工具）。");
             return;
         }
         List<String> clauses = new ArrayList<>(3);
         if (hasEdit) {
-            clauses.add(
-                "已有文件直接用 `edit_file` 完成单/多文件改动（同文件多处必合为单次 `edit_file(edits=[...])`，跨文件协同优先单次原子 `files=[...]` 或同轮并行发出"
-                    + (hasPatch ? "" : "，无需再启用补丁工具") + "）");
+            clauses.add("已有文件用 `edit_file`（单文件多处合为 `edit_file(edits=[...])`，跨文件用 `files=[...]` 或并行发出"
+                + (hasPatch ? "" : "，无需再启用补丁工具") + "）");
         }
         if (hasCreate) {
-            clauses.add("新建文件用 `create_file`");
+            clauses.add("新建用 `create_file`");
         }
         if (hasPatch) {
-            clauses.add("按补丁格式改文件可用 `apply_patch`");
+            clauses.add("补丁用 `apply_patch`");
         }
         lines.add("- **改与写**：" + String.join("，", clauses) + "。");
     }
 
     private static void appendCommandGuidance(List<String> lines, Set<String> tools) {
         if (hasTool(tools, ToolNames.MANAGE_SERVICE, true)) {
-            lines.add(
-                "- **本地服务**：启动与探活优先 `manage_service(action=\"detect\")` + `manage_service(action=\"start\")`，避免用裸 `run_command` 后台挂服务。");
+            lines.add("- **本地服务**：用 `manage_service(action=\"detect\")` / `start` 起停探活，勿用裸 `run_command` 挂服务。");
         }
         if (hasTool(tools, ToolNames.RUN_COMMAND, true)) {
-            String statusHint = hasTool(tools, ToolNames.COMMAND_STATUS, true) ? "；转后台后用 `command_status` 等终态" : "";
-            lines.add("- **命令执行**：构建、测试、lint 与 git 用 `run_command`（默认前台执行，超时自动转后台" + statusHint + "）。");
+            String statusHint = hasTool(tools, ToolNames.COMMAND_STATUS, true) ? "，转后台用 `command_status`" : "";
+            lines.add("- **命令**：构建/测试/lint/git 用 `run_command`（默认前台" + statusHint + "）。");
         }
         if (hasTool(tools, "code_diagnostics", false)) {
-            lines.add("- **诊断**：改完代码可用 `code_diagnostics` 核对编译与类型错误。");
+            lines.add("- **诊断**：改码后可用 `code_diagnostics` 核对编译与类型错误。");
         }
     }
 
     private static void appendControlGuidance(List<String> lines, Set<String> tools) {
         if (hasTool(tools, ToolNames.ASK_USER, true)) {
-            lines.add("- **澄清**：仅在需求存在实质产品/UX/API 歧义时，读完代码后用 `ask_user` 一次给出 2–3 个选项（首项标 `(Recommended)`）。");
+            lines.add("- **澄清**：实质需求分歧时先读代码再用 `ask_user` 给 2–3 选项（首项 `(Recommended)`）。");
         }
         if (hasTool(tools, ToolNames.UPDATE_PLAN, true)) {
-            lines.add("- **进度**：≥3 步的复杂任务用 `update_plan` 同步进度，简单指令免用。");
+            lines.add("- **进度**：≥3 步复杂任务用 `update_plan` 同步。");
         }
         if (hasTool(tools, "enable_tools", true)) {
-            lines.add("- **按需扩展**：需要未列出的扩展工具（如联网检索、办公文档、浏览器验收或 MCP）时，用 `enable_tools` 检索开启。");
+            lines.add("- **扩展**：缺能力（联网/办公/浏览器/MCP）时用 `enable_tools` 按需开启。");
         }
         if (hasTool(tools, ToolNames.REQUEST_PLAN_APPROVAL, false)) {
-            lines.add("- **计划审批**：当前需先经 `request_plan_approval` 提交含每步 `verification` 的计划获批后再改代码。");
+            lines.add("- **审批**：先用 `request_plan_approval` 提交含 `verification` 的计划获批再改码。");
         }
     }
 
