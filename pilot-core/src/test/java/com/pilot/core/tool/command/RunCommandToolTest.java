@@ -786,6 +786,52 @@ class RunCommandToolTest {
     }
 
     @Test
+    void sandboxDenialsIncludeActionableRerouteHintsForFrontendCacheAndOtherResources() {
+        // 1) pnpm run tsc 撞 ~/.npmrc 或 .tsbuildinfo 时，立即给出 --incremental false 与 ./node_modules/.bin/tsc 换路提示
+        String tsBuildInfoDenied =
+            "error TS5033: Could not write file 'node_modules/.tmp/tsconfig.app.tsbuildinfo': EPERM: operation not permitted";
+        String tscHint = CommandToolSupport.sandboxEscalationHint("pnpm run tsc", tsBuildInfoDenied, 2, workspace);
+        assertTrue(tscHint.contains("[SANDBOX_DENIED] resource=host-cache"), tscHint);
+        assertTrue(tscHint.contains("--incremental false")
+            && tscHint.contains("./node_modules/.bin/tsc --noEmit --incremental false"), tscHint);
+        assertTrue(tscHint.contains("提示：") && tscHint.contains("不要重复原命令"), tscHint);
+
+        // 2) node_modules/.cache（含 Windows 风格路径）或 vite/jest/lint/build 写入被拒同样命中精准换路提示
+        String viteCacheDenied = "EACCES: permission denied, mkdir 'C:\\repo\\web\\node_modules\\.cache\\vite'";
+        String viteHint = CommandToolSupport.sandboxEscalationHint("npm run build", viteCacheDenied, 1, workspace);
+        assertTrue(viteHint.contains("[SANDBOX_DENIED] resource=host-cache"), viteHint);
+        assertTrue(viteHint.contains("--incremental false") && viteHint.contains("工作区内"), viteHint);
+
+        String jestCacheDenied = "EPERM: operation not permitted, mkdir '/tmp/app/node_modules/.cache/jest'";
+        String jestHint = CommandToolSupport.sandboxEscalationHint("npx jest", jestCacheDenied, 1, workspace);
+        assertTrue(jestHint.contains("[SANDBOX_DENIED] resource=host-cache"), jestHint);
+        assertTrue(jestHint.contains("--incremental false"), jestHint);
+
+        String lintHint = CommandToolSupport.sandboxEscalationHint("pnpm run lint",
+            "EPERM: operation not permitted, open '/Users/smt/.npmrc'", 1, workspace);
+        assertTrue(lintHint.contains("[SANDBOX_DENIED] resource=host-cache"), lintHint);
+        assertTrue(lintHint.contains("--incremental false"), lintHint);
+
+        // 3) 非前端构建缓存（Cargo/Maven）与其他 SANDBOX_DENIED 资源（network/host-install/seatbelt-path/docker）附通用不原样重试提示
+        String cargoBuildHint = CommandToolSupport.sandboxEscalationHint("cargo build",
+            "error: failed to create directory `/Users/smt/.cargo/registry`: Operation not permitted", 101, workspace);
+        assertTrue(cargoBuildHint.contains("[SANDBOX_DENIED] resource=host-cache"), cargoBuildHint);
+        assertTrue(cargoBuildHint.contains("请改用替代参数或工作区内路径，切勿原样重试"), cargoBuildHint);
+        assertFalse(cargoBuildHint.contains("--incremental false"), "非前端构建不应给出 tsc 参数建议: " + cargoBuildHint);
+
+        String networkHint = CommandToolSupport.sandboxEscalationHint("curl https://example.com",
+            "sandbox-exec: deny(1) network-outbound 93.184.216.34:443", 7, workspace);
+        assertTrue(networkHint.contains("[SANDBOX_DENIED] resource=network"), networkHint);
+        assertTrue(networkHint.contains("请改用替代参数或工作区内路径，切勿原样重试"), networkHint);
+
+        String seatbeltHint = CommandToolSupport
+            .sandboxEscalationHint("touch: /Users/smt/Desktop/outside.txt: Operation not permitted", 1, workspace);
+        assertTrue(seatbeltHint.contains("请改用替代参数或工作区内路径，切勿原样重试"), seatbeltHint);
+
+        assertTrue(CommandToolSupport.NESTED_SANDBOX_HINT.contains("请改用替代参数或工作区内路径，切勿原样重试"));
+    }
+
+    @Test
     void identifiesDevServerCommandsAndIncludesGuidanceAndOutputTailOnBackgrounding() throws Exception {
         assertTrue(RunCommandTool.isDevServerCommand("npm run start:dev"));
         assertTrue(RunCommandTool.isDevServerCommand("pnpm run dev:ui"));
