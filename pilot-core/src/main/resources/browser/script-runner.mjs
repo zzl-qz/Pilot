@@ -60,10 +60,11 @@ export function checkCdpCommandSafety(method, params = {}, options = {}) {
  * 动作回执跟踪器：记录一次交互前后触发的新弹窗标签、JS 对话框、URL 跳转、重锚定与错误增量。
  */
 export function createReceiptTracker(current, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
   const beforeUrl = current?.page && !current.page.isClosed?.() ? current.page.url() : '';
   const beforeDialogCount = (current?.dialogs || []).length;
-  const beforeConsoleErrors = Number(options.consoleErrors) || 0;
-  const beforeFailedRequests = Number(options.failedRequests) || 0;
+  const beforeConsoleErrors = Number(opts.consoleErrors) || 0;
+  const beforeFailedRequests = Number(opts.failedRequests) || 0;
   const popups = [];
   const context = current?.context;
 
@@ -76,7 +77,12 @@ export function createReceiptTracker(current, options = {}) {
   }
 
   return {
-    async finish({ reanchored = null, afterConsoleErrors = beforeConsoleErrors, afterFailedRequests = beforeFailedRequests } = {}) {
+    async finish(params) {
+      const {
+        reanchored = null,
+        afterConsoleErrors = beforeConsoleErrors,
+        afterFailedRequests = beforeFailedRequests
+      } = params && typeof params === 'object' ? params : {};
       if (context && typeof context.off === 'function') {
         context.off('page', onPage);
       }

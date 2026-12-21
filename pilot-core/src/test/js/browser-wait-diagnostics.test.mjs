@@ -6,6 +6,7 @@ import { handlers, scopedDiagnosticEntries, sessionDiagnostics } from '../../mai
 import { resolveBrowserDataDir } from '../../main/resources/browser/browser-policy.mjs';
 import { PAGE_TEXT_FN } from '../../main/resources/browser/control-overlay.mjs';
 import { probeOsClipboardAdapter, resolveWindowsPowerShell } from '../../main/resources/browser/input-clipboard.mjs';
+import { createReceiptTracker } from '../../main/resources/browser/script-runner.mjs';
 import { buildDiagnosticTail } from '../../main/resources/browser/settle-engine.mjs';
 import { collectVisibleTextDeep, queryAllDeep } from '../../main/resources/browser/trimodal-anchor.mjs';
 
@@ -417,4 +418,69 @@ test('跨平台剪贴板：Windows 优先 pwsh.exe 回退 powershell.exe 且 60K
   await darwinAdapter.write({ text: 'plain', html: bigHtml });
   assert.ok(capturedTempPath.length > 0);
   assert.equal(existsSync(capturedTempPath), false, 'write 结束后必须清理临时文件');
+});
+
+test('batch 内非末步 click（_fastBatch=true）与 createReceiptTracker(null) 零报错通过', async () => {
+  const clickedCoords = [];
+  const clickedSelectors = [];
+  const makeButtonLocator = (sel) => {
+    const loc = {
+      filter: () => loc,
+      first: () => loc,
+      count: async () => 1,
+      isVisible: async () => true,
+      waitFor: async () => {},
+      scrollIntoViewIfNeeded: async () => {},
+      boundingBox: async () => ({ x: 10, y: 20, width: 80, height: 32 }),
+      click: async () => { clickedSelectors.push(sel); },
+      evaluate: async () => ''
+    };
+    return loc;
+  };
+  const page = {
+    url: () => 'http://127.0.0.1:3583/orders',
+    title: async () => 'Order Inventory',
+    isClosed: () => false,
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    once: () => {},
+    off: () => {},
+    mouse: {
+      move: async () => {},
+      click: async (x, y) => { clickedCoords.push([x, y]); }
+    },
+    locator: (sel) => makeButtonLocator(sel),
+    evaluate: async () => ({ hitSummary: 'button#submit-order' }),
+    waitForTimeout: async () => {}
+  };
+  const session = {
+    page,
+    activeTabId: 'tab-1',
+    tabs: new Map([['tab-1', page]]),
+    console: [{ type: 'error', text: 'prior-err', page, ts: 1 }],
+    network: [],
+    dialogs: [],
+    inflightRequests: new Set(),
+    refs: new Map()
+  };
+
+  // 1. 直接验证 createReceiptTracker 与 finish 均可安全接收 null
+  const nullTracker = createReceiptTracker(session, null);
+  const nullReceipt = await nullTracker.finish(null);
+  assert.equal(nullReceipt.consoleErrorsDelta, 0);
+  assert.equal(nullReceipt.failedRequestsDelta, 0);
+
+  // 2. batch 内连续非末步 click（坐标与选择器均触发 _fastBatch=true）不抛 TypeError 且正常执行完所有步骤
+  const res = await handlers.batch({
+    steps: [
+      { op: 'click', x: 100, y: 120 },
+      { op: 'click', selector: '#submit-order' },
+      { op: 'assert_selector', selector: '#order-done', state: 'visible' }
+    ]
+  }, session);
+  assert.match(res.text, /已完成批量操作 3 步/);
+  assert.match(res.text, /1\. \[OK\]/);
+  assert.match(res.text, /2\. \[OK\]/);
+  assert.match(res.text, /3\. \[OK\]/);
+  assert.deepEqual(clickedCoords, [[100, 120]]);
+  assert.deepEqual(clickedSelectors, ['#submit-order']);
 });

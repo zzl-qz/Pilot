@@ -104,7 +104,7 @@ export function createInteractHandlers(ctx) {
     }
     const fast = Boolean(args._fastBatch);
     const baseline = fast ? null : await captureActionBaseline(current);
-    const receiptTracker = createReceiptTracker(current, baseline);
+    const receiptTracker = createReceiptTracker(current, baseline || sessionDiagnostics(current));
     const button = args.button === 'right' ? 'right' : 'left';
     const clickCount = Number(args.clickCount) === 2 ? 2 : 1;
     const hasLocatorArg = Boolean(args.ref || args.selector || args.targetText || args.role);
