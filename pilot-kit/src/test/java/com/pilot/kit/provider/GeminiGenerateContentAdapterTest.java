@@ -104,6 +104,72 @@ class GeminiGenerateContentAdapterTest {
         assertEquals(1, parsed.path("tools").size(), "toolsDisabled=true 时必须保留 tools 定义维持前缀缓存");
     }
 
+    @Test
+    void mapsGemini3ThinkingLevelAndGemini25ThinkingBudgetWithoutMixingBoth() {
+        WireRequest g3High = new WireRequest("gemini-3-pro",
+            List.of(new WireRequest.WireMessage("user", "plan", List.of(), null, "", List.of())), List.of(),
+            Duration.ofSeconds(10), Duration.ofSeconds(10), Map.of("reasoningEffort", "xhigh"));
+        JsonNode g3Body = mapper.readTree(adapter.encodeRequestJson(g3High));
+        JsonNode g3Thinking = g3Body.path("generationConfig").path("thinkingConfig");
+        assertTrue(g3Thinking.path("includeThoughts").asBoolean());
+        assertEquals("HIGH", g3Thinking.path("thinkingLevel").asString());
+        assertTrue(g3Thinking.path("thinkingBudget").isMissingNode(), "Gemini 3 传 thinkingLevel 时不得混传 thinkingBudget");
+
+        WireRequest g25Medium = new WireRequest("gemini-2.5-pro",
+            List.of(new WireRequest.WireMessage("user", "plan", List.of(), null, "", List.of())), List.of(),
+            Duration.ofSeconds(10), Duration.ofSeconds(10), Map.of("reasoningEffort", "medium"));
+        JsonNode g25Thinking =
+            mapper.readTree(adapter.encodeRequestJson(g25Medium)).path("generationConfig").path("thinkingConfig");
+        assertTrue(g25Thinking.path("includeThoughts").asBoolean());
+        assertEquals(8192, g25Thinking.path("thinkingBudget").asInt());
+        assertTrue(g25Thinking.path("thinkingLevel").isMissingNode());
+    }
+
+    @Test
+    void sanitizesComplexJsonSchemaRefCombinatorsConstPatternPropertiesAndFormats() {
+        Map<String, Object> complex = new LinkedHashMap<>();
+        complex.put("$defs",
+            Map.of("Filter",
+                Map.of("type", "object", "properties",
+                    Map.of("url", Map.of("type", "string", "format", "uri"), "at",
+                        Map.of("type", "string", "format", "date-time")),
+                    "additionalProperties", false),
+                "Loop", Map.of("$ref", "#/$defs/Loop")));
+        complex.put("allOf",
+            List.of(
+                Map.of("type", "object", "properties", Map.of("filter", Map.of("$ref", "#/$defs/Filter")), "required",
+                    List.of("filter")),
+                Map.of("properties",
+                    Map.of("mode", Map.of("oneOf", List.of(Map.of("const", "fast"), Map.of("const", "deep"))),
+                        "optionalTag", Map.of("anyOf", List.of(Map.of("type", "string"), Map.of("type", "null"))),
+                        "version", Map.of("const", "v1"), "labels",
+                        Map.of("patternProperties", Map.of("^[a-z]+$", Map.of("type", "string"))), "cyclic",
+                        Map.of("$ref", "#/$defs/Loop")))));
+
+        WireRequest req = new WireRequest("gemini-3-pro",
+            List.of(new WireRequest.WireMessage("user", "hi", List.of(), null, "", List.of())),
+            List.of(new WireRequest.WireTool("mcp_search", "search", complex)), Duration.ofSeconds(10),
+            Duration.ofSeconds(10), Map.of());
+        JsonNode params = mapper.readTree(adapter.encodeRequestJson(req)).path("tools").get(0)
+            .path("functionDeclarations").get(0).path("parameters");
+
+        assertEquals("object", params.path("type").asString());
+        assertTrue(params.path("$defs").isMissingNode());
+        assertTrue(params.path("allOf").isMissingNode());
+        JsonNode props = params.path("properties");
+        assertTrue(props.path("filter").path("properties").path("url").path("format").isMissingNode(),
+            "非标准 format=uri 必须剔除");
+        assertEquals("date-time", props.path("filter").path("properties").path("at").path("format").asString());
+        assertEquals("string", props.path("mode").path("type").asString());
+        assertEquals(2, props.path("mode").path("enum").size());
+        assertTrue(props.path("optionalTag").path("nullable").asBoolean());
+        assertEquals("string", props.path("optionalTag").path("type").asString());
+        assertEquals("v1", props.path("version").path("enum").get(0).asString());
+        assertTrue(props.path("labels").path("patternProperties").isMissingNode());
+        assertEquals("object", props.path("labels").path("type").asString());
+        assertEquals("object", props.path("cyclic").path("type").asString(), "循环 $ref 必须安全降级");
+    }
+
     private static void assertAlternates(JsonNode contents) {
         assertTrue(contents.isArray() && !contents.isEmpty());
         String prev = "";

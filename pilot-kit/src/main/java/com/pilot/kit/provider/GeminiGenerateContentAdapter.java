@@ -278,82 +278,78 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
     private static Map<String, Object> buildThinkingConfig(String model, Map<String, Object> attributes) {
         String mode = attributes.get("thinkingMode") == null ? ""
             : String.valueOf(attributes.get("thinkingMode")).strip().toLowerCase(Locale.ROOT);
-        if ("off".equals(mode) || "none".equals(mode)) {
+        String effort = attributes.get("reasoningEffort") == null ? ""
+            : String.valueOf(attributes.get("reasoningEffort")).strip().toLowerCase(Locale.ROOT);
+        if ("off".equals(mode) || "none".equals(mode) || "off".equals(effort) || "none".equals(effort)) {
             return Map.of();
         }
         int budget = attributes.get("thinkingBudgetTokens") instanceof Number n ? n.intValue() : 0;
-        boolean explicit = "enabled".equals(mode) || "adaptive".equals(mode);
+        boolean explicit = "enabled".equals(mode) || "adaptive".equals(mode) || !effort.isEmpty();
         boolean autoModel = (mode.isEmpty() || "auto".equals(mode)) && supportsGeminiThinking(model);
         if (!explicit && !autoModel) {
             return Map.of();
         }
         Map<String, Object> cfg = new LinkedHashMap<>();
         cfg.put("includeThoughts", true);
-        if (budget > 0) {
-            cfg.put("thinkingBudget", budget);
+        if (isGemini3OrLater(model)) {
+            String level = mapGemini3ThinkingLevel(effort);
+            if (!level.isEmpty()) {
+                cfg.put("thinkingLevel", level);
+            } else if (budget > 0) {
+                cfg.put("thinkingBudget", budget);
+            }
+            return cfg;
+        }
+        int resolvedBudget = budget > 0 ? budget : mapGemini25ThinkingBudget(effort);
+        if (resolvedBudget > 0) {
+            cfg.put("thinkingBudget", resolvedBudget);
         }
         return cfg;
     }
 
-    static boolean supportsGeminiThinking(String model) {
+    static boolean isGemini3OrLater(String model) {
+        String lower = normalizeModelName(model);
+        return lower.startsWith("gemini-3") || lower.startsWith("gemini-4");
+    }
+
+    private static String mapGemini3ThinkingLevel(String effort) {
+        return switch (effort) {
+            case "minimal" -> "MINIMAL";
+            case "low" -> "LOW";
+            case "medium" -> "MEDIUM";
+            case "high", "xhigh", "max" -> "HIGH";
+            default -> "";
+        };
+    }
+
+    private static int mapGemini25ThinkingBudget(String effort) {
+        return switch (effort) {
+            case "minimal" -> 1024;
+            case "low" -> 2048;
+            case "medium" -> 8192;
+            case "high", "xhigh", "max" -> 24576;
+            default -> 0;
+        };
+    }
+
+    private static String normalizeModelName(String model) {
         if (model == null || model.isBlank()) {
-            return false;
+            return "";
         }
         String lower = model.strip().toLowerCase(Locale.ROOT);
-        if (lower.startsWith("models/")) {
-            lower = lower.substring("models/".length());
-        }
+        int slash = lower.lastIndexOf('/');
+        return slash >= 0 && slash + 1 < lower.length() ? lower.substring(slash + 1) : lower;
+    }
+
+    static boolean supportsGeminiThinking(String model) {
+        String lower = normalizeModelName(model);
         return lower.startsWith("gemini-2.5") || lower.startsWith("gemini-3") || lower.startsWith("gemini-4")
             || lower.contains("thinking");
     }
 
-    /** 剔除 Gemini FunctionDeclaration 不支持的 JSON Schema 字段，并将 nullable 联合类型折叠为标准结构。 */
-    @SuppressWarnings("unchecked")
-    private static Map<String, Object> sanitizeSchema(Map<String, Object> schema) {
-        Map<String, Object> out = new LinkedHashMap<>();
-        for (Map.Entry<String, Object> entry : schema.entrySet()) {
-            String key = entry.getKey();
-            Object value = entry.getValue();
-            if (Set.of("additionalProperties", "$schema", "default", "exclusiveMinimum", "exclusiveMaximum", "examples",
-                "$defs", "definitions", "title").contains(key) || value == null) {
-                continue;
-            }
-            if ("type".equals(key) && value instanceof List<?> list) {
-                String primary = null;
-                boolean nullable = false;
-                for (Object item : list) {
-                    String t = String.valueOf(item);
-                    if ("null".equals(t)) {
-                        nullable = true;
-                    } else if (primary == null) {
-                        primary = t;
-                    }
-                }
-                if (primary != null) {
-                    out.put("type", primary);
-                }
-                if (nullable) {
-                    out.put("nullable", true);
-                }
-                continue;
-            }
-            if ("properties".equals(key) && value instanceof Map<?, ?> props) {
-                Map<String, Object> cleanProps = new LinkedHashMap<>();
-                for (Map.Entry<?, ?> prop : props.entrySet()) {
-                    if (prop.getValue() instanceof Map<?, ?> nested) {
-                        cleanProps.put(String.valueOf(prop.getKey()), sanitizeSchema((Map<String, Object>)nested));
-                    }
-                }
-                out.put("properties", cleanProps);
-                continue;
-            }
-            if ("items".equals(key) && value instanceof Map<?, ?> nested) {
-                out.put("items", sanitizeSchema((Map<String, Object>)nested));
-                continue;
-            }
-            out.put(key, value);
-        }
-        return out;
+    /** 剔除 Gemini FunctionDeclaration 不支持的 JSON Schema 字段，解析 $ref / 组合子并降级复杂约束。 */
+    static Map<String, Object> sanitizeSchema(Map<String, Object> schema) {
+        return GeminiSchemaSanitizer.sanitize(schema);
     }
 
     private final class StreamState implements StreamDecoder {

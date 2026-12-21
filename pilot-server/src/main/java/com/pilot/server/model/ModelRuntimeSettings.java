@@ -472,7 +472,10 @@ public final class ModelRuntimeSettings {
     private static String effectiveEffort(String model, ModelAdapter adapter, Options options) {
         String wire = adapter.protocol();
         if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(wire)) {
-            return "off".equals(options.thinkingMode()) ? "off" : "auto";
+            if ("off".equals(options.thinkingMode()) || "none".equals(options.thinkingMode())) {
+                return "off";
+            }
+            return adapter.supportedEfforts().isEmpty() ? "auto" : adapter.effectiveEffort();
         }
         if (ModelProtocols.ANTHROPIC_MESSAGES.equals(wire) && !adapter.usesProviderThinking()) {
             var actual = DiscoveredModelClient.resolveAnthropicThinking(model, options);

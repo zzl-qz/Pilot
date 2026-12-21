@@ -18,7 +18,18 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     public static final String PROVIDER_ANTHROPIC = "anthropic";
     public static final String PROVIDER_ANTHROPIC_COMPATIBLE = "anthropic-compatible";
     public static final String PROVIDER_GEMINI = "gemini";
+    public static final String PROVIDER_OPENROUTER = "openrouter";
     public static final String PROVIDER_GENERIC = "generic";
+
+    /** 归一化模型家族标识（独立于中转端点供应商），用于解锁缓存、developer 角色与推理档位。 */
+    public static final String FAMILY_CLAUDE = "claude";
+    public static final String FAMILY_GPT_5 = "gpt-5";
+    public static final String FAMILY_GPT_6 = "gpt-6";
+    public static final String FAMILY_CODEX = "codex";
+    public static final String FAMILY_GEMINI = "gemini";
+    public static final String FAMILY_DEEPSEEK = "deepseek";
+    public static final String FAMILY_QWEN = "qwen";
+    public static final String FAMILY_UNKNOWN = "unknown";
 
     /** 官方接口的主机名，用来认出供应商。 */
     public static final String HOST_OPENAI = "api.openai.com";
@@ -71,6 +82,16 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         return PROVIDER_GLM.equals(ModelAdapter.detectProvider(endpoint));
     }
 
+    /** 返回底层 HTTP 端点供应商标识（如 {@code openai} / {@code openrouter} / {@code generic}）。 */
+    public String endpointProvider() {
+        return provider;
+    }
+
+    /** 返回归一化后的模型家族标识（如 {@code claude} / {@code gpt-5} / {@code gpt-6} / {@code codex} / {@code gemini}）。 */
+    public String modelFamily() {
+        return detectModelFamily(model);
+    }
+
     /** 仅通用兼容端点允许自动降级到文本标签工具协议，避免覆盖官方端点的原生工具能力。 */
     public boolean supportsTextToolFallback() {
         return PROVIDER_GENERIC.equals(provider);
@@ -83,16 +104,17 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         String actual = provider == null || provider.equals(AUTO) ? detected : provider;
         Checks.isTrue(!AUTO.equals(actual) && ModelAdapter.providerOptions().containsKey(actual),
             () -> new IllegalArgumentException("不支持的模型端点类型"));
+        String family = detectModelFamily(model);
+        boolean relay = isRelayProvider(actual);
+        boolean explicitCacheAllowed = actual.equals(PROVIDER_ANTHROPIC) || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE)
+            || (relay && FAMILY_CLAUDE.equals(family));
         String mode = cacheMode == null ? AUTO : cacheMode;
         Checks.isTrue(Set.of(AUTO, CACHE_EXPLICIT, CACHE_NONE).contains(mode),
             () -> new IllegalArgumentException("不支持的缓存策略"));
-        Checks.isTrue(
-            !mode.equals(CACHE_EXPLICIT) || actual.equals(PROVIDER_ANTHROPIC)
-                || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE),
+        Checks.isTrue(!mode.equals(CACHE_EXPLICIT) || explicitCacheAllowed,
             () -> new IllegalArgumentException("显式缓存需要 Anthropic 或已确认支持 Anthropic 缓存格式的兼容端点"));
         if (mode.equals(AUTO)) {
-            mode = actual.equals(PROVIDER_ANTHROPIC) || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE) ? CACHE_EXPLICIT
-                : CACHE_IMPLICIT;
+            mode = explicitCacheAllowed ? CACHE_EXPLICIT : CACHE_IMPLICIT;
         }
         String lifetime = ttl == null ? "" : ttl;
         Checks.isTrue(Set.of("", "5m", "1h").contains(lifetime),
@@ -106,13 +128,61 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         }
         Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX, COMPACTION_LOCAL).contains(compact),
             () -> new IllegalArgumentException("不支持的压缩策略"));
-        boolean key = actual.equals(PROVIDER_OPENAI) && supportsOpenAiCacheKey(model);
+        boolean openAiModel = supportsOpenAiCacheKey(model);
+        boolean key = (actual.equals(PROVIDER_OPENAI) || relay) && openAiModel;
+        boolean defaultInstructionMessages = actual.equals(PROVIDER_OPENAI) || (relay && openAiModel);
         boolean defaultStreamUsage = actual.equals(PROVIDER_OPENAI) || actual.equals(PROVIDER_DEEPSEEK)
             || (!actual.equals(PROVIDER_ANTHROPIC) && !actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE)
                 && !actual.equals(PROVIDER_GEMINI) && STREAM_USAGE_GATEWAYS.contains(host));
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,
-            instructionMessages == null ? actual.equals(PROVIDER_OPENAI) : instructionMessages,
+            instructionMessages == null ? defaultInstructionMessages : instructionMessages,
             streamUsage == null ? defaultStreamUsage : streamUsage, key && !mode.equals(CACHE_NONE), compact, pricing);
+    }
+
+    private static boolean isRelayProvider(String provider) {
+        return PROVIDER_OPENROUTER.equals(provider) || PROVIDER_GENERIC.equals(provider);
+    }
+
+    /** 按归一化模型 ID 识别模型家族（自动剥离 {@code openai/}、{@code anthropic/}、{@code google/} 等中转前缀）。 */
+    public static String detectModelFamily(String model) {
+        String normalized = normalizeModelId(model);
+        if (normalized.isEmpty()) {
+            return FAMILY_UNKNOWN;
+        }
+        if (normalized.equals("claude") || normalized.startsWith("claude-")) {
+            return FAMILY_CLAUDE;
+        }
+        if (isCodexModel(normalized)) {
+            return FAMILY_CODEX;
+        }
+        if (normalized.startsWith("gpt-6")) {
+            return FAMILY_GPT_6;
+        }
+        if (normalized.startsWith("gpt-5")) {
+            return FAMILY_GPT_5;
+        }
+        if (normalized.startsWith("gemini")) {
+            return FAMILY_GEMINI;
+        }
+        if (normalized.startsWith("deepseek")) {
+            return FAMILY_DEEPSEEK;
+        }
+        if (normalized.startsWith("qwen") || normalized.startsWith("qwq")) {
+            return FAMILY_QWEN;
+        }
+        return FAMILY_UNKNOWN;
+    }
+
+    private static boolean isCodexModel(String normalized) {
+        if (normalized.startsWith("codex")) {
+            return normalized.length() == 5 || isModelDelimiter(normalized.charAt(5));
+        }
+        int codexTag = normalized.indexOf("-codex");
+        if (codexTag > 0) {
+            int after = codexTag + "-codex".length();
+            return after == normalized.length() || isModelDelimiter(normalized.charAt(after));
+        }
+        return false;
     }
 
     /**
@@ -151,18 +221,15 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
      * （覆盖 GPT-4/5/6、o1/o3/o4 与 Codex 系列，忽略大小写及 {@code openai/} 前缀）。
      */
     public static boolean supportsOpenAiCacheKey(String model) {
-        if (model == null || model.isBlank()) {
+        String normalized = normalizeModelId(model);
+        if (normalized.isEmpty()) {
             return false;
-        }
-        String normalized = model.strip().toLowerCase(Locale.ROOT);
-        if (normalized.startsWith("openai/")) {
-            normalized = normalized.substring("openai/".length());
         }
         if (normalized.startsWith("gpt-4") || normalized.startsWith("gpt-5") || normalized.startsWith("gpt-6")) {
             return true;
         }
-        if (normalized.startsWith("codex")) {
-            return normalized.length() == 5 || isModelDelimiter(normalized.charAt(5));
+        if (isCodexModel(normalized)) {
+            return true;
         }
         if (normalized.length() >= 2 && normalized.charAt(0) == 'o') {
             char gen = normalized.charAt(1);

@@ -1,15 +1,20 @@
 package com.pilot.core.model;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+
+import tools.jackson.databind.json.JsonMapper;
 
 class PhaseRoutingModelClientTest {
 
@@ -59,5 +64,120 @@ class PhaseRoutingModelClientTest {
         router.chat(List.of(Message.user("分析测试失败")), List.of());
         assertEquals(List.of("planner", "executor", "planner", "planner"), calls);
         assertTrue(router.transitions().size() >= 4);
+    }
+
+    @Test
+    void outerMeteredWrapperPreservesReplanVerifyPhasesInjectsSingleSwitchMarkerAndStripsOpaqueReasoning() {
+        var mapper = JsonMapper.builder().build();
+        List<List<Message>> executorReceived = new ArrayList<>();
+        List<RequestReport> reports = new ArrayList<>();
+        ModelProfile plannerProfile = new ModelProfile(ModelProfile.PROVIDER_GEMINI, "gemini-3-pro",
+            ModelProfile.CACHE_IMPLICIT, "", false, false, false, ModelProfile.COMPACTION_SHORT, null);
+        ModelProfile executorProfile = new ModelProfile(ModelProfile.PROVIDER_OPENAI, "gpt-5.4",
+            ModelProfile.CACHE_IMPLICIT, "", true, true, true, ModelProfile.COMPACTION_SHORT, null);
+
+        ModelClient planner = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return plannerProfile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return new ModelResponse("plan-ok", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+            }
+        };
+        ModelClient executor = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return executorProfile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                executorReceived.add(List.copyOf(messages));
+                return new ModelResponse("exec-ok", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+            }
+        };
+
+        PhaseRoutingModelClient router = new PhaseRoutingModelClient(planner, executor);
+        MeteredModelClient metered = new MeteredModelClient(router, "s1", "main", List.of(), reports::add);
+        assertSame(router, PhaseRoutingModelClient.unwrap(metered));
+
+        // 1. PLANNING
+        metered.chat(List.of(Message.user("start")), List.of());
+
+        // 2. EXECUTION with foreign Gemini thoughtSignature & OpenAI encrypted_content in history
+        router.switchToExecution("start exec");
+        String geminiEnvelope = ReasoningEnvelope.encodeGeminiThought(mapper, "gem-think", Map.of("c1", "sig-xyz"));
+        String openAiEnvelope = ReasoningEnvelope.encodeOpenAiReasoningItems(mapper,
+            List.of(Map.of("type", "reasoning", "encrypted_content", "enc-secret")));
+        List<Message> history = List.of(Message.user("start"),
+            Message.assistant("step1", List.of(new ToolCall("c1", "read_file", Map.of())), geminiEnvelope),
+            Message.tool("c1", "ok"), Message.assistant("step2", List.of(), openAiEnvelope), Message.user("next"));
+        metered.chat(history, List.of());
+
+        // 3. REPLAN -> must record REPLAN even though afterModelTurn transitions back to EXECUTION
+        router.escalateToPlanner("test failed");
+        metered.chat(List.of(Message.user("diagnose")), List.of());
+        assertEquals(PhaseRoutingModelClient.Phase.EXECUTION, router.currentPhase());
+
+        // 4. VERIFY -> must record VERIFY
+        router.enterVerify("final check");
+        metered.chat(List.of(Message.user("verify")), List.of());
+
+        assertEquals(List.of("PLANNING", "EXECUTION", "REPLAN", "VERIFY"),
+            reports.stream().map(RequestReport::modelPhase).toList());
+        assertEquals(1, executorReceived.size());
+        List<Message> sentToExec = executorReceived.getFirst();
+        long switchMarkers = sentToExec.stream()
+            .filter(m -> "user".equals(m.role()) && m.content().startsWith(Message.MODEL_SWITCH_MARKER)).count();
+        assertEquals(1, switchMarkers, "内外双层不得重复注入 MODEL_SWITCH_MARKER");
+        assertTrue(
+            sentToExec.stream().filter(m -> "assistant".equals(m.role())).allMatch(m -> m.reasoningContent().isEmpty()),
+            "跨模型切换必须过滤 thoughtSignature 与 encrypted_content");
+    }
+
+    @Test
+    void legacyInnerMeteredWrapperStillReceivesPhaseViaModelRequestScope() {
+        List<RequestReport> reports = new ArrayList<>();
+        ModelProfile plannerProfile = new ModelProfile(ModelProfile.PROVIDER_OPENAI, "gpt-6-sol",
+            ModelProfile.CACHE_IMPLICIT, "", true, true, true, ModelProfile.COMPACTION_SHORT, null);
+        ModelProfile executorProfile = new ModelProfile(ModelProfile.PROVIDER_ANTHROPIC, "claude-sonnet-4-6",
+            ModelProfile.CACHE_EXPLICIT, "", false, false, false, ModelProfile.COMPACTION_SHORT, null);
+        ModelClient rawPlanner = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return plannerProfile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return new ModelResponse("p", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+            }
+        };
+        ModelClient rawExecutor = new ModelClient() {
+            @Override
+            public ModelProfile profile() {
+                return executorProfile;
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return new ModelResponse("e", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+            }
+        };
+
+        ModelClient meteredPlanner = new MeteredModelClient(rawPlanner, "s:p", "planning", List.of(), reports::add);
+        ModelClient meteredExecutor = new MeteredModelClient(rawExecutor, "s:e", "execution", List.of(), reports::add);
+        PhaseRoutingModelClient router = new PhaseRoutingModelClient(meteredPlanner, meteredExecutor);
+
+        router.chat(List.of(Message.user("1")), List.of());
+        router.switchToExecution("go");
+        router.chat(List.of(Message.user("2")), List.of());
+        router.escalateToPlanner("fail");
+        router.chat(List.of(Message.user("3")), List.of());
+        assertEquals(List.of("PLANNING", "EXECUTION", "REPLAN"),
+            reports.stream().map(RequestReport::modelPhase).toList());
     }
 }

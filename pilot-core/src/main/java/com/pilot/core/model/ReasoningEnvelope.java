@@ -437,6 +437,62 @@ public final class ReasoningEnvelope {
         }
     }
 
+    /**
+     * 跨模型/跨阶段切换时过滤对端模型不兼容的协议级推理块（Gemini {@code thoughtSignature}、
+     * OpenAI Responses {@code reasoning.encrypted_content}、Anthropic 签名思考块及异源绑定信封），
+     * 保留可见正文、工具调用与附件不变，避免对端返回 HTTP 400 或错误透传密文。
+     */
+    public static List<Message> stripIncompatibleForModelSwitch(List<Message> messages, ModelProfile targetProfile) {
+        if (messages == null || messages.isEmpty()) {
+            return messages;
+        }
+        boolean changed = false;
+        List<Message> sanitized = new ArrayList<>(messages.size());
+        for (Message msg : messages) {
+            if (msg != null && "assistant".equals(msg.role())
+                && hasOpaqueCrossModelReasoning(msg.reasoningContent(), targetProfile)) {
+                sanitized.add(new Message(msg.role(), msg.content(), msg.toolCalls(), msg.toolCallId(),
+                    msg.attachments(), msg.imagePositions(), ""));
+                changed = true;
+            } else {
+                sanitized.add(msg);
+            }
+        }
+        return changed ? List.copyOf(sanitized) : messages;
+    }
+
+    private static boolean hasOpaqueCrossModelReasoning(String stored, ModelProfile targetProfile) {
+        if (stored == null || stored.isBlank()) {
+            return false;
+        }
+        String payload = bound(stored) ? unbound(stored) : stored;
+        if (payload.startsWith(GEMINI_THOUGHT_PREFIX) || payload.startsWith(OPENAI_REASONING_PREFIX)
+            || payload.startsWith(ANTHROPIC_BLOCKS_PREFIX) || stored.startsWith(SOURCE_PREFIX)) {
+            return true;
+        }
+        return targetProfile != null && (payload.contains("thoughtSignature") || payload.contains("encrypted_content"));
+    }
+
+    /** 跨模型切换时过滤不兼容协议推理块并按需追加单条模型切换提醒（避免内外包装重复注入）。 */
+    static List<Message> prepareForModelSwitch(List<Message> messages, ModelProfile targetProfile, String targetModel) {
+        List<Message> sanitized = stripIncompatibleForModelSwitch(messages, targetProfile);
+        if (hasTrailingSwitchMarker(sanitized)) {
+            return sanitized;
+        }
+        List<Message> outbound = new ArrayList<>(sanitized);
+        outbound.add(Message.user(Message.MODEL_SWITCH_MARKER + " 模型已切换为 " + targetModel + "。按新模型继续，不要重做已完成的步骤。"));
+        return outbound;
+    }
+
+    private static boolean hasTrailingSwitchMarker(List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return false;
+        }
+        Message last = messages.getLast();
+        return "user".equals(last.role()) && last.content() != null
+            && last.content().stripLeading().startsWith(Message.MODEL_SWITCH_MARKER);
+    }
+
     /** 只估算可回放块，跳过本地来源摘要、正文位置和工具参数。Responses 的原生历史项可跨用户轮保留。 */
     static int replayTokens(Message message, String source, boolean includeThinking) {
         String stored = message.reasoningContent();

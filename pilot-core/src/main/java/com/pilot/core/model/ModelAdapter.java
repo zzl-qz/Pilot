@@ -146,10 +146,12 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             return List.of("off");
         }
         if (usesProtocolEfforts()) {
-            // GenerateContent 只发送思考模式和预算。Messages 的自适应模式只接收以下几个档位。
+            if ("gemini-generate-content".equals(protocol)) {
+                return geminiSupportedEfforts();
+            }
             boolean claude = ModelProfile.PROVIDER_ANTHROPIC.equals(provider)
                 || ModelProfile.PROVIDER_ANTHROPIC_COMPATIBLE.equals(provider)
-                || (model != null && model.strip().toLowerCase(Locale.ROOT).matches("(?:.*/)?claude-.*"));
+                || ModelProfile.FAMILY_CLAUDE.equals(ModelProfile.detectModelFamily(model));
             return "anthropic-messages".equals(protocol) && claude ? List.of("off", "low", "medium", "high", "max")
                 : List.of();
         }
@@ -171,8 +173,19 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             return "off";
         }
         if (usesProtocolEfforts()) {
+            List<String> supported = supportedEfforts();
+            if (supported.isEmpty()) {
+                return "auto";
+            }
             String value = "none".equals(requested) ? "off" : requested;
-            return supportedEfforts().contains(value) ? value : "auto";
+            if ("gemini-generate-content".equals(protocol)) {
+                if ("xhigh".equals(value) || "max".equals(value)) {
+                    value = "high";
+                } else if ("minimal".equals(value) && !supported.contains("minimal")) {
+                    value = "low";
+                }
+            }
+            return supported.contains(value) ? value : "auto";
         }
         String level = switch (provider) {
             case ModelProfile.PROVIDER_OPENAI -> OpenAiParameters.effectiveEffort(model, requested);
@@ -185,6 +198,31 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             return "off";
         }
         return level.isBlank() ? "auto" : level;
+    }
+
+    private List<String> geminiSupportedEfforts() {
+        boolean gemini = ModelProfile.PROVIDER_GEMINI.equals(provider)
+            || ModelProfile.FAMILY_GEMINI.equals(ModelProfile.detectModelFamily(model));
+        if (!gemini) {
+            return List.of();
+        }
+        String normalized = normalizeGeminiModel(model);
+        if (normalized.startsWith("gemini-3") || normalized.startsWith("gemini-4")) {
+            return List.of("off", "minimal", "low", "medium", "high");
+        }
+        if (normalized.startsWith("gemini-2.5") || normalized.contains("thinking")) {
+            return List.of("off", "low", "medium", "high");
+        }
+        return List.of();
+    }
+
+    private static String normalizeGeminiModel(String name) {
+        if (name == null || name.isBlank()) {
+            return "";
+        }
+        String lower = name.strip().toLowerCase(Locale.ROOT);
+        int slash = lower.lastIndexOf('/');
+        return slash >= 0 && slash + 1 < lower.length() ? lower.substring(slash + 1) : lower;
     }
 
     void applyChat(Map<String, Object> body, boolean streaming, boolean toolsDisabled) {

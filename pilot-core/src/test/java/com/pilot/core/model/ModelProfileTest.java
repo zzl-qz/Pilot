@@ -65,10 +65,46 @@ class ModelProfileTest {
                 "", null, null, null, null);
             assertTrue(direct.cacheKey(), name);
             Assertions.assertTrue(direct.streamUsage(), name);
-            Assertions.assertFalse(relay.cacheKey() || relay.streamUsage(), name);
+            assertTrue(relay.cacheKey(), name + " 经兼容中转应解锁 prompt_cache_key");
+            assertTrue(relay.instructionMessages(), name + " 经兼容中转应解锁 developer 角色");
+            assertFalse(relay.streamUsage(), name + " 未知自建网关默认仍不盲开 streamUsage");
         }
         assertFalse(ModelProfile.supportsOpenAiCacheKey("alias-gpt-6"));
         assertTrue(ModelProfile.supportsOpenAiCacheKey("openai/gpt-6-sol"));
+    }
+
+    @Test
+    void distinguishesEndpointProviderFromModelFamilyAndUnlocksRelayCapabilities() {
+        assertEquals(ModelProfile.FAMILY_CLAUDE, ModelProfile.detectModelFamily("anthropic/claude-sonnet-4-6"));
+        assertEquals(ModelProfile.FAMILY_GPT_5, ModelProfile.detectModelFamily("openrouter/openai/gpt-5.4"));
+        assertEquals(ModelProfile.FAMILY_GPT_6, ModelProfile.detectModelFamily("openai/gpt-6-sol"));
+        assertEquals(ModelProfile.FAMILY_CODEX, ModelProfile.detectModelFamily("gpt-5.3-codex"));
+        assertEquals(ModelProfile.FAMILY_GEMINI, ModelProfile.detectModelFamily("google/gemini-3-pro"));
+        assertEquals(ModelProfile.FAMILY_DEEPSEEK, ModelProfile.detectModelFamily("deepseek/deepseek-reasoner"));
+        assertEquals(ModelProfile.FAMILY_QWEN, ModelProfile.detectModelFamily("qwen/qwen3.6-plus"));
+
+        ModelProfile openRouterClaude = ModelProfile.resolve(
+            URI.create("https://openrouter.ai/api/v1/chat/completions"), "anthropic/claude-sonnet-4-6",
+            ModelProfile.AUTO, ModelProfile.AUTO, "5m", null, null, ModelProfile.COMPACTION_SHORT, null);
+        assertEquals("openrouter", openRouterClaude.endpointProvider());
+        assertEquals(ModelProfile.FAMILY_CLAUDE, openRouterClaude.modelFamily());
+        assertEquals(ModelProfile.CACHE_EXPLICIT, openRouterClaude.cacheMode());
+        assertEquals("5m", openRouterClaude.cacheTtl());
+
+        ModelProfile openRouterGpt5 =
+            ModelProfile.resolve(URI.create("https://openrouter.ai/api/v1/chat/completions"), "openai/gpt-5.4",
+                ModelProfile.AUTO, ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        assertEquals("openrouter", openRouterGpt5.endpointProvider());
+        assertEquals(ModelProfile.FAMILY_GPT_5, openRouterGpt5.modelFamily());
+        assertTrue(openRouterGpt5.cacheKey());
+        assertTrue(openRouterGpt5.instructionMessages());
+        assertTrue(openRouterGpt5.streamUsage());
+
+        ModelProfile relayClaude = ModelProfile.resolve(URI.create("https://relay.example.test/v1"), "claude-opus-4-6",
+            ModelProfile.AUTO, ModelProfile.CACHE_EXPLICIT, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        assertEquals(ModelProfile.PROVIDER_GENERIC, relayClaude.endpointProvider());
+        assertEquals(ModelProfile.FAMILY_CLAUDE, relayClaude.modelFamily());
+        assertEquals(ModelProfile.CACHE_EXPLICIT, relayClaude.cacheMode());
     }
 
     @Test

@@ -1,6 +1,5 @@
 package com.pilot.core.model;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -112,11 +111,11 @@ public final class MeteredModelClient extends DelegatingModelClient {
     private ModelResponse invoke(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
         Consumer<String> reasoning, boolean streaming) {
         ModelClient target = delegate().snapshot();
-        String model = target.profile().model();
+        ModelProfile targetProfile = target.profile();
+        String model = targetProfile == null ? "" : targetProfile.model();
         List<Message> outbound = messages;
         if (model != null && !model.isBlank() && previousModel != null && !previousModel.equals(model)) {
-            outbound = new ArrayList<>(messages);
-            outbound.add(Message.user(Message.MODEL_SWITCH_MARKER + " 模型已切换为 " + model + "。按新模型继续，不要重做已完成的步骤。"));
+            outbound = ReasoningEnvelope.prepareForModelSwitch(messages, targetProfile, model);
         }
         if (model != null && !model.isBlank()) {
             previousModel = model;
@@ -137,6 +136,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
     private ModelResponse attempt(ModelClient target, List<Message> messages, List<ToolDefinition> tools,
         Consumer<String> text, Consumer<String> reasoning, boolean streaming, AtomicLong first) {
         ModelProfile profile = target.profile();
+        String phaseBeforeCall = target instanceof PhaseRoutingModelClient phased ? phased.currentPhase().name() : "";
         long startedAt = System.currentTimeMillis();
         long started = System.nanoTime();
         ContextComposition composition = ContextComposition.estimate(messages, tools, sources);
@@ -179,8 +179,9 @@ public final class MeteredModelClient extends DelegatingModelClient {
         } finally {
             ModelUsage usage = resolveReportedUsage(response, composition);
             String effectiveEffort = ModelRequestScope.current().reasoningEffort();
+            String scopedPhase = ModelRequestScope.currentPhase();
             String effectivePhase =
-                target instanceof PhaseRoutingModelClient phased ? phased.currentPhase().name() : actualPurpose;
+                !phaseBeforeCall.isBlank() ? phaseBeforeCall : (!scopedPhase.isBlank() ? scopedPhase : actualPurpose);
             RequestReport report = new RequestReport(UUID.randomUUID().toString(), actualPurpose, profile.model(),
                 profile.provider(), startedAt, elapsed(started), first.get() < 0 ? null : first.get(), status, usage,
                 composition, profile.pricing().estimate(usage), prefix,

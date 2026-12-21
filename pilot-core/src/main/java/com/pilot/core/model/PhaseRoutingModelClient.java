@@ -15,6 +15,7 @@ import org.slf4j.LoggerFactory;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 
 /**
  * 规划模型与执行模型分离调度客户端。
@@ -34,7 +35,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
         ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline", "read_tool_output");
 
     public enum Phase {
-        PLANNING, EXECUTION, REPLAN
+        PLANNING, EXECUTION, REPLAN, VERIFY
     }
 
     public record Transition(Phase from, Phase to, String reason) {
@@ -49,10 +50,20 @@ public final class PhaseRoutingModelClient implements ModelClient {
     private final AtomicInteger escalationCount = new AtomicInteger();
     private final List<Transition> transitions = new CopyOnWriteArrayList<>();
     private volatile Consumer<Transition> transitionListener;
+    private volatile String previousModel;
 
     public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient) {
         this.plannerClient = Objects.requireNonNull(plannerClient, "plannerClient must not be null");
         this.executorClient = Objects.requireNonNull(executorClient, "executorClient must not be null");
+    }
+
+    /** 从任意 {@link DelegatingModelClient} 包装链（如外层 {@link MeteredModelClient}）中解包出阶段路由器。 */
+    public static PhaseRoutingModelClient unwrap(ModelClient client) {
+        ModelClient current = client;
+        while (current instanceof DelegatingModelClient delegating) {
+            current = delegating.delegate();
+        }
+        return current instanceof PhaseRoutingModelClient router ? router : null;
     }
 
     public PhaseRoutingModelClient withTransitionListener(Consumer<Transition> listener) {
@@ -98,6 +109,16 @@ public final class PhaseRoutingModelClient implements ModelClient {
         recordTransition(prev, Phase.REPLAN, reason == null || reason.isBlank() ? "执行阶段受阻，交回规划模型" : reason);
     }
 
+    /** 交付前复核/验收阶段切回强规划模型复核结果。 */
+    public void enterVerify(String reason) {
+        Phase prev = phase.get();
+        consecutiveFailures.set(0);
+        plannerTurnsRemaining.set(1);
+        replanTurnsUsed.set(0);
+        phase.set(Phase.VERIFY);
+        recordTransition(prev, Phase.VERIFY, reason == null || reason.isBlank() ? "进入交付前复核阶段，切回规划模型" : reason);
+    }
+
     /** 观察每步工具结果以驱动阶段自动流转。 */
     public void onToolOutcome(String toolName, boolean failed, boolean hasCodeChange, boolean verificationFailed) {
         if (verificationFailed) {
@@ -120,23 +141,28 @@ public final class PhaseRoutingModelClient implements ModelClient {
     }
 
     private ModelClient activeClient() {
-        Phase current = phase.get();
+        return activeClient(phase.get());
+    }
+
+    private ModelClient activeClient(Phase current) {
         return current == Phase.EXECUTION ? executorClient : plannerClient;
     }
 
     private void afterModelTurn(ModelResponse response) {
-        if (phase.get() != Phase.REPLAN) {
+        Phase current = phase.get();
+        if (current != Phase.REPLAN && current != Phase.VERIFY) {
             return;
         }
         int used = replanTurnsUsed.incrementAndGet();
         if (isReadOnlyDiagnosticTurn(response) && used < MAX_REPLAN_DIAGNOSTIC_TURNS) {
-            // 规划模型仅在只读排查根因时保留 REPLAN，避免读完一个文件就被踢回弱执行模型
+            // 规划模型仅在只读排查根因时保留 REPLAN/VERIFY，避免读完一个文件就被踢回弱执行模型
             plannerTurnsRemaining.set(1);
             return;
         }
         if (plannerTurnsRemaining.decrementAndGet() <= 0) {
-            if (phase.compareAndSet(Phase.REPLAN, Phase.EXECUTION)) {
-                recordTransition(Phase.REPLAN, Phase.EXECUTION, "规划模型完成重规划，交回执行模型继续执行");
+            if (phase.compareAndSet(current, Phase.EXECUTION)) {
+                String msg = current == Phase.VERIFY ? "规划模型完成交付前复核，交回执行模型" : "规划模型完成重规划，交回执行模型继续执行";
+                recordTransition(current, Phase.EXECUTION, msg);
             }
         }
     }
@@ -200,26 +226,39 @@ public final class PhaseRoutingModelClient implements ModelClient {
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
-        ModelClient target = activeClient();
-        ModelResponse response = target.chat(messages, tools);
-        afterModelTurn(response);
-        return response;
+        return invoke(messages, target -> target.chat(prepareOutbound(messages, target), tools));
     }
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta) {
-        ModelClient target = activeClient();
-        ModelResponse response = target.chat(messages, tools, textDelta);
-        afterModelTurn(response);
-        return response;
+        return invoke(messages, target -> target.chat(prepareOutbound(messages, target), tools, textDelta));
     }
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
         Consumer<String> reasoningDelta) {
-        ModelClient target = activeClient();
-        ModelResponse response = target.chat(messages, tools, textDelta, reasoningDelta);
+        return invoke(messages,
+            target -> target.chat(prepareOutbound(messages, target), tools, textDelta, reasoningDelta));
+    }
+
+    private ModelResponse invoke(List<Message> messages, java.util.function.Function<ModelClient, ModelResponse> call) {
+        Phase activePhase = phase.get();
+        ModelClient target = activeClient(activePhase);
+        ModelResponse response = ModelRequestScope.withPhase(activePhase.name(), () -> call.apply(target));
         afterModelTurn(response);
         return response;
+    }
+
+    private List<Message> prepareOutbound(List<Message> messages, ModelClient target) {
+        ModelProfile targetProfile = target.profile();
+        String model = targetProfile == null ? "" : targetProfile.model();
+        boolean switched = model != null && !model.isBlank() && previousModel != null && !previousModel.equals(model);
+        if (model != null && !model.isBlank()) {
+            previousModel = model;
+        }
+        if (!switched) {
+            return messages;
+        }
+        return ReasoningEnvelope.prepareForModelSwitch(messages, targetProfile, model);
     }
 }

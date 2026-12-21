@@ -202,6 +202,22 @@ class ModelAdapterTest {
     }
 
     @Test
+    void geminiGenerateContentExposesThinkingEffortsForGemini3AndGemini25() {
+        var gemini3 = new ModelAdapter("gemini", "gemini-3-pro", "gemini-generate-content", "max");
+        assertEquals(List.of("off", "minimal", "low", "medium", "high"), gemini3.supportedEfforts());
+        assertEquals("high", gemini3.effectiveEffort());
+        assertEquals("minimal",
+            new ModelAdapter("gemini", "google/gemini-3-flash", "gemini-generate-content", "minimal")
+                .effectiveEffort());
+
+        var gemini25 = new ModelAdapter("gemini", "gemini-2.5-pro", "gemini-generate-content", "minimal");
+        assertEquals(List.of("off", "low", "medium", "high"), gemini25.supportedEfforts());
+        assertEquals("low", gemini25.effectiveEffort());
+        assertEquals("off",
+            new ModelAdapter("gemini", "gemini-2.5-pro", "gemini-generate-content", "off").effectiveEffort());
+    }
+
+    @Test
     void relayNamesAndUnknownModelGenerationsDoNotEnableVendorExtensions() {
         var profile = ModelProfile.resolve(URI.create("http://localhost:8888"), "kimi-k3", "auto", null, "", null, null,
             null, null);
