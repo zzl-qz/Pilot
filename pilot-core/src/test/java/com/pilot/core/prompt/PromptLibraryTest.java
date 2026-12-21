@@ -234,6 +234,14 @@ class PromptLibraryTest {
         assertTrue(review.contains("required=false"));
         assertTrue(review.contains("空搜索"));
         assertTrue(review.contains("[ENV_ONLY_SUITE_ERROR]"));
+        assertTrue(review.contains("1-to-1"));
+        assertTrue(review.contains("同级兄弟入口"));
+        assertTrue(review.contains("verifier"));
+
+        String cont = prompts.render("goal/continue", Map.of("contractJson", "{}"));
+        assertTrue(cont.contains("1-to-1"));
+        assertTrue(cont.contains("同级兄弟入口"));
+        assertTrue(cont.contains("verifier"));
     }
 
     @Test

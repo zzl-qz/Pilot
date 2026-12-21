@@ -2800,4 +2800,167 @@ class GoalExecutionPolicyTest {
         assertTrue(directStop.getMessage().contains("普通执行"), directStop.getMessage());
         assertTrue(directStop.getMessage().contains("8000000/8000000"), directStop.getMessage());
     }
+
+    @Test
+    void largeModuleGoalRequiresOneIndependentVerifierBeforeReviewAndIncludesItsConclusion() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/OrderForm.ts"), "export const form = 1;");
+        Files.writeString(root.resolve("src/OrderDrawer.ts"), "export const drawer = 1;");
+        Files.writeString(root.resolve("src/OrderService.java"), "class OrderService {}");
+
+        AtomicInteger reviewerCalls = new AtomicInteger();
+        AtomicReference<String> reviewerPrompt = new AtomicReference<>();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            reviewerCalls.incrementAndGet();
+            reviewerPrompt.set(messages.getLast().content());
+            TaskControlService.Execution state = tasks.load("s").execution();
+            String checkId =
+                state.evidence().stream().filter(GoalEvidence::isQualifyingVerification).findFirst().orElseThrow().id();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(checkId)))));
+        }, 40).withExplicitGoal(true, "改造订单模块并补齐兄弟入口与单测").withAvailableTools(
+            Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND, ToolNames.SPAWN_AGENT));
+        policy.beforeRequest(history);
+        observe(policy, ToolNames.EDIT_FILE, "src/OrderForm.ts", "updated", null);
+        observe(policy, ToolNames.EDIT_FILE, "src/OrderDrawer.ts", "updated", null);
+        observe(policy, ToolNames.EDIT_FILE, "src/OrderService.java", "updated", null);
+        check(policy, "mvn -q test -Dtest=OrderServiceTest", ".", 0);
+
+        String verifierPrompt = policy.review(history,
+            Set.of("src/OrderForm.ts", "src/OrderDrawer.ts", "src/OrderService.java"), List.of());
+        assertNotNull(verifierPrompt, "3 个以上实质源码文件改动在 goal/review 放行前应先要求独立 verifier 审计");
+        assertEquals(0, reviewerCalls.get(), "尚未执行独立 verifier 前不应浪费 reviewer 调用");
+        assertTrue(verifierPrompt.contains("agent=\\\"verifier\\\""), verifierPrompt);
+        assertTrue(verifierPrompt.contains("同级兄弟入口"), verifierPrompt);
+
+        ToolCall verifierCall = new ToolCall("v-1", ToolNames.SPAWN_AGENT,
+            Map.of("agent", "verifier", "mode", "read", "task", "核验订单模块 1-to-1 覆盖与同级兄弟文件"));
+        policy.beforeTool(verifierCall);
+        policy.observed(verifierCall, new ToolExecutor.Outcome(ToolNames.SPAWN_AGENT, "VERIFIER_OK: 全部条款与兄弟入口已覆盖，单测全绿",
+            List.of(), List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
+
+        assertNull(policy.review(history, Set.of(), List.of()), "当前版本独立 verifier 完成后应正常进入 goal/review 并放行");
+        assertEquals(1, reviewerCalls.get());
+        assertNotNull(reviewerPrompt.get());
+        assertTrue(reviewerPrompt.get().contains("VERIFIER_OK"), reviewerPrompt.get());
+        assertTrue(reviewerPrompt.get().contains("当前版本独立只读 verifier 审计证据 id"), reviewerPrompt.get());
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void multiClauseExplicitGoalTriggersVerifierAndStrictlyCapsPromptAtOnce() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/ExportService.java"), "class ExportService {}");
+
+        AtomicInteger reviewerCalls = new AtomicInteger();
+        String multiClause = "1. 修复手机号脱敏\n2. 同步更新导出服务\n3. 补充定向单元测试";
+        tasks.start("s-multi", multiClause, List.of(), List.of());
+        GoalExecutionPolicy policy = new GoalExecutionPolicy((messages, tools) -> {
+            reviewerCalls.incrementAndGet();
+            TaskControlService.Execution state = tasks.load("s-multi").execution();
+            String checkId =
+                state.evidence().stream().filter(GoalEvidence::isQualifyingVerification).findFirst().orElseThrow().id();
+            return decision(
+                Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "", "coverage",
+                    List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(checkId)),
+                        Map.of("criterion", 1, "satisfied", true, "evidence", List.of(checkId)),
+                        Map.of("criterion", 2, "satisfied", true, "evidence", List.of(checkId)))));
+        }, JsonMapper.builder().build(), tasks, "s-multi", root, () -> false, 40).withExplicitGoal(true, multiClause)
+            .withAvailableTools(
+                Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND, ToolNames.SPAWN_AGENT));
+        policy.beforeRequest(history);
+        observe(policy, ToolNames.EDIT_FILE, "src/ExportService.java", "updated", null);
+        check(policy, "mvn -q test -Dtest=ExportServiceTest", ".", 0);
+
+        String first = policy.review(history, Set.of("src/ExportService.java"), List.of());
+        assertNotNull(first, "显式多条款大目标改动源码后应触发一次独立 verifier 要求");
+        assertEquals(0, reviewerCalls.get());
+
+        // 即使主代理未执行 spawn_agent，严格上限 1 次，第二次 review 正常进入 goal/review 绝不卡死
+        assertNull(policy.review(history, Set.of("src/ExportService.java"), List.of()));
+        assertEquals(1, reviewerCalls.get());
+        assertEquals("VERIFIED", tasks.load("s-multi").execution().phase());
+    }
+
+    @Test
+    void verifierGateSkipsWithoutSpawnAgentAndRejectsStaleOrNonFreshVerifierCalls() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/A.java"), "class A {}");
+        Files.writeString(root.resolve("src/B.java"), "class B {}");
+        Files.writeString(root.resolve("src/C.java"), "class C {}");
+
+        // 1. 无 spawn_agent 工具时正常进入 goal/review，不卡死
+        AtomicInteger noSpawnCalls = new AtomicInteger();
+        GoalExecutionPolicy withoutSpawn = policy((messages, tools) -> {
+            noSpawnCalls.incrementAndGet();
+            TaskControlService.Execution state = tasks.load("s").execution();
+            String checkId =
+                state.evidence().stream().filter(GoalEvidence::isQualifyingVerification).findFirst().orElseThrow().id();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(checkId)))));
+        }, 40).withExplicitGoal(true, "大模块重构")
+            .withAvailableTools(Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND));
+        withoutSpawn.beforeRequest(history);
+        observe(withoutSpawn, ToolNames.EDIT_FILE, "src/A.java", "ok", null);
+        observe(withoutSpawn, ToolNames.EDIT_FILE, "src/B.java", "ok", null);
+        observe(withoutSpawn, ToolNames.EDIT_FILE, "src/C.java", "ok", null);
+        check(withoutSpawn, "mvn -q test -Dtest=ATest", ".", 0);
+        assertNull(withoutSpawn.review(history, Set.of("src/A.java", "src/B.java", "src/C.java"), List.of()));
+        assertEquals(1, noSpawnCalls.get());
+
+        // 2. explorer / write / fork_turns=all 与旧版本 verifier 不能冒充当前版本新鲜上下文 verifier
+        tasks.start("s-fresh", "大模块核验", List.of(), List.of());
+        AtomicInteger freshCalls = new AtomicInteger();
+        GoalExecutionPolicy freshPolicy = new GoalExecutionPolicy((messages, tools) -> {
+            freshCalls.incrementAndGet();
+            TaskControlService.Execution state = tasks.load("s-fresh").execution();
+            String checkId =
+                state.evidence().stream().filter(GoalEvidence::isQualifyingVerification).findFirst().orElseThrow().id();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(checkId)))));
+        }, JsonMapper.builder().build(), tasks, "s-fresh", root, () -> false, 40).withExplicitGoal(true, "大模块核验")
+            .withAvailableTools(
+                Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND, ToolNames.SPAWN_AGENT));
+        freshPolicy.beforeRequest(history);
+        observe(freshPolicy, ToolNames.EDIT_FILE, "src/A.java", "v1", null);
+        observe(freshPolicy, ToolNames.EDIT_FILE, "src/B.java", "v1", null);
+        observe(freshPolicy, ToolNames.EDIT_FILE, "src/C.java", "v1", null);
+
+        // 旧版本 v1 上跑了 verifier，随后又修改了 src/C.java 到 v2
+        ToolCall oldVerifier =
+            new ToolCall("old-v", ToolNames.SPAWN_AGENT, Map.of("agent", "verifier", "mode", "read", "task", "核验 v1"));
+        freshPolicy.beforeTool(oldVerifier);
+        freshPolicy.observed(oldVerifier, new ToolExecutor.Outcome(ToolNames.SPAWN_AGENT, "v1 ok", List.of(), List.of(),
+            ToolExecutor.OutcomeStatus.SUCCESS));
+
+        Files.writeString(root.resolve("src/C.java"), "class C { int x = 2; }");
+        observe(freshPolicy, ToolNames.EDIT_FILE, "src/C.java", "v2", null);
+
+        // v2 上仅跑了 explorer / write / fork_turns=all，均不算独立新鲜 verifier
+        ToolCall explorer =
+            new ToolCall("exp", ToolNames.SPAWN_AGENT, Map.of("agent", "explorer", "mode", "read", "task", "搜索目录"));
+        freshPolicy.beforeTool(explorer);
+        freshPolicy.observed(explorer, new ToolExecutor.Outcome(ToolNames.SPAWN_AGENT, "found", List.of(), List.of(),
+            ToolExecutor.OutcomeStatus.SUCCESS));
+
+        ToolCall forked = new ToolCall("fork", ToolNames.SPAWN_AGENT,
+            Map.of("agent", "verifier", "mode", "read", "fork_turns", "all", "task", "核验 v2"));
+        freshPolicy.beforeTool(forked);
+        freshPolicy.observed(forked, new ToolExecutor.Outcome(ToolNames.SPAWN_AGENT, "ok", List.of(), List.of(),
+            ToolExecutor.OutcomeStatus.SUCCESS));
+
+        check(freshPolicy, "mvn -q test -Dtest=CTest", ".", 0);
+        String prompt = freshPolicy.review(history, Set.of("src/A.java", "src/B.java", "src/C.java"), List.of());
+        assertNotNull(prompt, "旧版本 verifier 或非新鲜只读子代理不能免除当前版本 verifier 审计");
+        assertEquals(0, freshCalls.get());
+
+        // 补跑一次当前版本 mode=read 核验后顺利放行
+        ToolCall readAudit =
+            new ToolCall("read-v", ToolNames.SPAWN_AGENT, Map.of("mode", "read", "task", "核验 v2 兄弟文件与测试"));
+        freshPolicy.beforeTool(readAudit);
+        freshPolicy.observed(readAudit, new ToolExecutor.Outcome(ToolNames.SPAWN_AGENT, "v2 audit passed", List.of(),
+            List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
+        assertNull(freshPolicy.review(history, Set.of(), List.of()));
+        assertEquals(1, freshCalls.get());
+    }
 }
