@@ -107,6 +107,13 @@ public final class VerificationCheck {
     private static final Set<String> ASSET_SUFFIXES =
         Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf",
             ".map", ".lock", ".snap", ".csv", ".tsv", ".log", ".example", ".sample");
+    /** 运行期状态数据/测试夹具/种子数据目录段；其中的非配置 JSON 不触发源码验证标脏。 */
+    private static final Set<String> RUNTIME_DATA_JSON_DIRS =
+        Set.of("data", "fixtures", "fixture", "mock", "mocks", "seed", "seeds");
+    /** 明确属于工程配置或契约清单的 JSON 文件名；无论位于何目录都保持可验证代码属性。 */
+    private static final Set<String> VERIFIABLE_JSON_CONFIG_NAMES =
+        Set.of("package.json", "package-lock.json", "tsconfig.json", "jsconfig.json", "biome.json", "settings.json",
+            "schema.json", "composer.json", "manifest.json", "config.json");
     /** 纯仓库元信息文件（非可执行代码），改动不强制跑构建或测试。 */
     private static final Set<String> META_FILE_NAMES = Set.of(".gitignore", ".gitattributes", ".editorconfig",
         ".dockerignore", ".npmignore", "license", "license.txt", "notice", "authors", "changelog");
@@ -238,7 +245,28 @@ public final class VerificationCheck {
         if (HTML_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
             return !isStandaloneDocHtml(normalized, slash, leaf);
         }
+        if (isRuntimeDataJson(normalized, slash, leaf)) {
+            return false;
+        }
         return true;
+    }
+
+    private static boolean isRuntimeDataJson(String normalized, int lastSlash, String leaf) {
+        if (lastSlash < 0 || !normalized.endsWith(".json") || isVerifiableJsonConfig(leaf)) {
+            return false;
+        }
+        for (String segment : normalized.substring(0, lastSlash).split("/")) {
+            if (RUNTIME_DATA_JSON_DIRS.contains(segment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isVerifiableJsonConfig(String leaf) {
+        return VERIFIABLE_JSON_CONFIG_NAMES.contains(leaf) || leaf.startsWith("tsconfig.")
+            || leaf.startsWith("jsconfig.") || leaf.startsWith(".") || leaf.endsWith(".config.json")
+            || leaf.endsWith(".schema.json");
     }
 
     private static boolean isStandaloneDocHtml(String normalized, int lastSlash, String leaf) {

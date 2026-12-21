@@ -323,6 +323,24 @@ class VerificationCheckTest {
     }
 
     @Test
+    void treatsRuntimeDataAndFixtureJsonAsNonVerifiableWhileKeepingConfigManifestsVerifiable() {
+        for (String dataJson : List.of("data/store.json", "./data/orders.json", "backend/data/store.json",
+            "data\\store.json", "fixtures/orders.json", "tests/fixtures/users.json", "mock/response.json",
+            "mocks/orders.json", "seeds/initial.json", "seed/dev.json")) {
+            assertFalse(VerificationCheck.isVerifiableFile(dataJson), dataJson);
+            assertFalse(VerificationCheck.touchesVerifiableCode(List.of(dataJson)), dataJson);
+        }
+
+        for (String configOrCode : List.of("package.json", "web/package.json", "tsconfig.json", "tsconfig.app.json",
+            "jsconfig.json", "biome.json", "settings.json", ".pilot/settings.json", "schema.json", "app.config.json",
+            "data/app.config.json", "data/schema.json", "data/order.schema.json", "data/settings.json",
+            "data/.eslintrc.json", "src/i18n/zh.json", "data/store.js")) {
+            assertTrue(VerificationCheck.isVerifiableFile(configOrCode), configOrCode);
+            assertTrue(VerificationCheck.touchesVerifiableCode(List.of(configOrCode)), configOrCode);
+        }
+    }
+
+    @Test
     void broaderPassingMavenRunSupersedesEarlierNarrowOrMissingAlsoMakeFailure() {
         assertTrue(
             VerificationCheck.supersedes("mvn -pl rover-gateway-core -am test", "mvn -pl rover-gateway-core test"));
