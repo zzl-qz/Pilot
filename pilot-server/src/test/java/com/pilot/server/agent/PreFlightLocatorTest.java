@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -689,6 +690,104 @@ class PreFlightLocatorTest {
             && executedPatterns.subList(0, Math.min(4, executedPatterns.size())).stream()
                 .anyMatch(p -> p.contains("邮件已发送")),
             "稀缺引号 LITERAL 锚点必须排在首批并发 Stage1 批次执行: " + executedPatterns);
+    }
+
+    @Test
+    void convergesMonorepoScopeDirExcludesSiblingDfAndRecallsHelperAndTargetedCheck() throws Exception {
+        Files.writeString(workspace.resolve("pnpm-workspace.yaml"), "packages:\n  - 'apps/*'\n");
+        Files.writeString(workspace.resolve("package.json"), "{\"name\":\"rst_frontend\"}\n");
+        Path erpDir = Files.createDirectories(workspace.resolve("apps/cb_erp_web/src/mail"));
+        Files.writeString(workspace.resolve("apps/cb_erp_web/package.json"), "{\"name\":\"cb_erp_web\"}\n");
+        // 兄弟应用 apps/cb_erp_web 塞入 35 个命中“邮件模板”的文件（远超 30 的 DF 上限）
+        for (int i = 1; i <= 35; i++) {
+            Files.writeString(erpDir.resolve("ErpMail" + i + ".tsx"),
+                "export function ErpMail" + i + "() { return <span>邮件模板</span>; }\n");
+        }
+        Path crmDir = Files.createDirectories(workspace.resolve("apps/crm_web/src/pages/mail"));
+        Files.writeString(workspace.resolve("apps/crm_web/package.json"), """
+            {
+              "name": "crm_web",
+              "scripts": {
+                "check:convert-templates": "node scripts/check-convert-templates.cjs",
+                "check:mail": "node scripts/check-mail.cjs"
+              }
+            }
+            """);
+        Files.writeString(crmDir.resolve("MailTemplateEditor.tsx"), """
+            import { convertMailTemplate } from './mailTemplateHelper';
+            export function MailTemplateEditor() {
+              const title = <span>邮件模板</span>;
+              return convertMailTemplate('转换规则');
+            }
+            """);
+        Files.writeString(crmDir.resolve("mailTemplateHelper.ts"),
+            "export function convertMailTemplate(rule: string) { return rule; }\n");
+
+        PathValidator validator = new PathValidator(workspace);
+        String prompt = "修改 crm_web 邮件模板转换规则逻辑并验证";
+
+        // 1. 原生 Stage1 路径：搜索根必须收敛到 apps/crm_web，且即使返回兄弟应用 35 个文件也不计入 DF 上限并被降权
+        List<Path> seenRoots = new CopyOnWriteArrayList<>();
+        PreFlightLocator nativeScoped = new PreFlightLocator(true, 400, 600, 8, spec -> {
+            seenRoots.add(spec.root());
+            List<PilotNativeSearch.FileCount> files = new ArrayList<>();
+            for (int i = 1; i <= 35; i++) {
+                files.add(new PilotNativeSearch.FileCount("apps/cb_erp_web/src/mail/ErpMail" + i + ".tsx", 1));
+            }
+            files.add(new PilotNativeSearch.FileCount("src/pages/mail/MailTemplateEditor.tsx", 1));
+            return Optional.of(files);
+        });
+        PreFlightLocator.Result nativeResult = nativeScoped.locate(workspace, validator, prompt, Set.of());
+        assertTrue(nativeResult.hasCandidates(), "收敛作用域后兄弟应用噪声不得撑爆 DF 导致弃权: " + nativeResult);
+        assertTrue(seenRoots.stream().allMatch(r -> r.endsWith(Path.of("apps", "crm_web"))),
+            "Stage1 原生搜索根应直接收敛到 apps/crm_web: " + seenRoots);
+        assertEquals("apps/crm_web/src/pages/mail/MailTemplateEditor.tsx",
+            nativeResult.candidates().getFirst().displayPath(), nativeResult.candidates().toString());
+        assertTrue(nativeResult.candidatePaths().contains("apps/crm_web/src/pages/mail/mailTemplateHelper.ts"),
+            "剩余预算充足时应沿相对 import 召回同子应用公共 helper: " + nativeResult.candidates());
+        assertTrue(nativeResult.renderBlock().contains("check:mail"), "渲染块应附带命中的定向检查脚本: " + nativeResult.renderBlock());
+
+        // 2. Fallback 路径：同样锁定 apps/crm_web，绝不误推 apps/cb_erp_web
+        PreFlightLocator fallbackScoped = new PreFlightLocator(false, 400, 600, 8);
+        PreFlightLocator.Result fallbackResult = fallbackScoped.locate(workspace, validator, prompt, Set.of());
+        assertTrue(fallbackResult.candidatePaths().contains("apps/crm_web/src/pages/mail/MailTemplateEditor.tsx"),
+            fallbackResult.candidates().toString());
+        assertTrue(fallbackResult.candidatePaths().contains("apps/crm_web/src/pages/mail/mailTemplateHelper.ts"),
+            fallbackResult.candidates().toString());
+        assertTrue(fallbackResult.candidatePaths().stream().noneMatch(p -> p.startsWith("apps/cb_erp_web/")),
+            "锁定 apps/crm_web 时绝不应误推兄弟应用 apps/cb_erp_web: " + fallbackResult.candidates());
+    }
+
+    @Test
+    void retainsChineseDomainTermsPastStrongAsciiThresholdHandlesMixedPhrasesAndAlignsLimits() throws Exception {
+        assertEquals(8, PreFlightLocator.DEFAULT_MAX_CANDIDATES);
+        assertEquals(1_600, PreFlightLocator.MAX_RENDER_CHARS);
+
+        Files.createDirectories(workspace.resolve("src/export"));
+        Files.writeString(workspace.resolve("src/export/PdfExportService.ts"), """
+            export class PdfExportService {
+              // PDF导出 与 mail模板 渲染引擎
+              render() { return 'PDF导出'; }
+            }
+            """);
+
+        // 含 3 个强 ASCII 标识符时，仍保留 Top 3 高分中文领域词与中英混合短语（PDF导出 / mail模板）
+        String mixedPrompt = "调整 AlphaAdapter、BravoGateway、CharlieMapper 里的 PDF导出 和 mail模板 以及 红字发票 逻辑";
+        List<String> executedPatterns = new CopyOnWriteArrayList<>();
+        PreFlightLocator locator = new PreFlightLocator(true, 300, 500, 8, spec -> {
+            executedPatterns.add(spec.pattern());
+            if (spec.pattern().contains("PDF导出") || spec.pattern().contains("mail模板")) {
+                return Optional.of(List.of(new PilotNativeSearch.FileCount("src/export/PdfExportService.ts", 1)));
+            }
+            return Optional.of(List.of());
+        });
+        PreFlightLocator.Result result = locator.locate(workspace, new PathValidator(workspace), mixedPrompt, Set.of());
+        assertTrue(result.candidatePaths().contains("src/export/PdfExportService.ts"),
+            "strongAsciiCount >= 3 时中英混合短语与中文领域词仍应参与 Stage1 定位: " + result.candidates());
+        assertTrue(executedPatterns.stream().anyMatch(p -> p.contains("PDF导出")), executedPatterns.toString());
+        assertTrue(executedPatterns.stream().anyMatch(p -> p.contains("mail模板")), executedPatterns.toString());
+        assertTrue(executedPatterns.stream().anyMatch(p -> p.contains("红字发票")), executedPatterns.toString());
+        assertTrue(executedPatterns.size() <= PreFlightLocator.MAX_ANCHORS, executedPatterns.toString());
     }
 
     private List<String> writeParallelOrderFixture() throws Exception {

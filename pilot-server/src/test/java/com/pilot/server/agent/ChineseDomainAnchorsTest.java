@@ -80,4 +80,16 @@ class ChineseDomainAnchorsTest {
             ChineseDomainAnchors.isStructuralHit("src/Form.tsx", "notification.open({ description: '提醒' })", false));
         assertFalse(ChineseDomainAnchors.isStructuralHit("src/Service.java", "message.info('非前端文件')", false));
     }
+
+    @Test
+    void extractsMixedEnglishChineseDomainPhrasesAndFiltersNoise() {
+        List<String> terms =
+            ChineseDomainAnchors.extract("修复 PDF导出 乱码与 mail模板 转换逻辑，排查 CRM商机 同步以及 TypeScript报错 和 fix模板", 8).stream()
+                .map(ChineseDomainAnchors.DomainTerm::text).toList();
+        assertTrue(terms.contains("PDF导出"), terms.toString());
+        assertTrue(terms.contains("mail模板"), terms.toString());
+        assertTrue(terms.contains("CRM商机"), terms.toString());
+        assertFalse(terms.contains("TypeScript报错"), "停用词前缀/后缀不得生成混合短语: " + terms);
+        assertFalse(terms.contains("fix模板"), "英文通用动词前缀不得生成混合短语: " + terms);
+    }
 }

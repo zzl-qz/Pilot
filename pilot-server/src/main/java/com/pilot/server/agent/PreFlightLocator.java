@@ -19,6 +19,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -50,10 +51,11 @@ final class PreFlightLocator {
     private static final Logger log = LoggerFactory.getLogger(PreFlightLocator.class);
     static final long DEFAULT_SOFT_BUDGET_MS = 500L;
     static final long DEFAULT_HARD_BUDGET_MS = 750L;
-    static final int DEFAULT_MAX_CANDIDATES = 6;
-    static final int MAX_RENDER_CHARS = 1_200;
+    static final int DEFAULT_MAX_CANDIDATES = 8;
+    static final int MAX_RENDER_CHARS = 1_600;
     static final int MAX_ANCHORS = 10;
     static final int MAX_DOMAIN_TERMS = 8;
+    private static final int MIXED_MODE_MAX_DOMAIN_TERMS = 3;
     static final int MAX_FILES_PER_ANCHOR = 20;
     static final int MAX_FILES_PER_DOMAIN_TERM = 30;
     static final int MIN_SCORE = 50;
@@ -75,8 +77,21 @@ final class PreFlightLocator {
     private static final int MAX_DIR_COOCCURRENCE_BONUS = 24;
     private static final double STRUCTURAL_MULTIPLIER = 1.4;
     private static final int RARE_DOMAIN_STRUCTURAL_BONUS = 21;
-    private static final int MAX_STAGE1_NATIVE_ANCHORS = 8;
+    private static final int MAX_STAGE1_NATIVE_ANCHORS = MAX_ANCHORS;
     private static final int STAGE1_NATIVE_CONCURRENCY = 4;
+    private static final int SCOPE_IN_BONUS = 20;
+    private static final int SIBLING_SCORE_DIVISOR = 3;
+    private static final long ONE_HOP_MIN_REMAINING_MS = 120L;
+    private static final int MAX_SUBPROJECT_CACHE_SIZE = 64;
+    private static final Map<Path, CachedSubprojects> SUBPROJECT_CACHE = new ConcurrentHashMap<>();
+    private static final Pattern RELATIVE_IMPORT_PATTERN =
+        Pattern.compile("(?:from|import)\\s+['\"](\\.\\.?/[^'\"\\r\\n]+)['\"]");
+    private static final Pattern EXTENSIONLESS_DIR_TOKEN =
+        Pattern.compile("(?<![\\w./\\\\-])([A-Za-z0-9_-]++(?:/[A-Za-z0-9_-]++)++)(?![\\w./\\\\-])");
+    private static final List<String> JS_IMPORT_EXTENSIONS = List.of("", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx",
+        ".mjs", ".cjs", ".vue", "/index.ts", "/index.tsx", "/index.js", "/index.jsx");
+    private static final Set<String> GENERIC_DIR_SEGMENTS =
+        Set.of("src", "main", "test", "java", "resources", "components", "pages", "hooks", "utils", "types", "styles");
     private static final Function<PilotNativeSearch.FilesSearchSpec,
         Optional<List<PilotNativeSearch.FileCount>>> DEFAULT_NATIVE_FILE_SEARCHER = PilotNativeSearch::searchFiles;
     private static final int MAX_STAGE2_CANDIDATE_FILES = 15;
@@ -127,9 +142,14 @@ final class PreFlightLocator {
     record Candidate(String displayPath, int score, String reason) {
     }
 
-    record Result(List<Candidate> candidates, long elapsedMs, int anchorCount, boolean timedOut, String skipReason) {
+    record Result(List<Candidate> candidates, long elapsedMs, int anchorCount, boolean timedOut, String skipReason,
+        List<String> recommendedChecks) {
+        Result(List<Candidate> candidates, long elapsedMs, int anchorCount, boolean timedOut, String skipReason) {
+            this(candidates, elapsedMs, anchorCount, timedOut, skipReason, List.of());
+        }
+
         static Result empty(long elapsedMs, int anchorCount, boolean timedOut, String skipReason) {
-            return new Result(List.of(), elapsedMs, anchorCount, timedOut, skipReason);
+            return new Result(List.of(), elapsedMs, anchorCount, timedOut, skipReason, List.of());
         }
 
         boolean hasCandidates() {
@@ -165,13 +185,51 @@ final class PreFlightLocator {
             if (added == 0) {
                 return "";
             }
+            if (recommendedChecks != null && !recommendedChecks.isEmpty()) {
+                String checkLine = "- 推荐定向检查：" + String.join("、", recommendedChecks) + "\n";
+                if (out.length() + checkLine.length() + footer.length() <= MAX_RENDER_CHARS) {
+                    out.append(checkLine);
+                }
+            }
             out.append(footer);
             return out.toString();
         }
     }
 
     private enum AnchorKind {
-        PATH, IDENTIFIER, LITERAL, DOMAIN_TERM
+        PATH, IDENTIFIER, LITERAL, DOMAIN_TERM, SCOPE_DIR
+    }
+
+    private record CachedSubprojects(String manifestSig, List<String> relPaths) {
+    }
+
+    private record WorkspaceScope(List<String> targetDirs, List<String> allSubprojects, Set<String> scopeTokens) {
+        static final WorkspaceScope NONE = new WorkspaceScope(List.of(), List.of(), Set.of());
+
+        boolean isScoped() {
+            return !targetDirs.isEmpty();
+        }
+
+        boolean isInTarget(String displayPath) {
+            for (String dir : targetDirs) {
+                if (displayPath.equals(dir) || displayPath.startsWith(dir + "/")) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        boolean isSiblingApp(String displayPath) {
+            if (!isScoped() || isInTarget(displayPath)) {
+                return false;
+            }
+            for (String sub : allSubprojects) {
+                if (displayPath.equals(sub) || displayPath.startsWith(sub + "/")) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     private record Anchor(String text, AnchorKind kind, int weight, String line, String groupKey) {
@@ -205,7 +263,7 @@ final class PreFlightLocator {
         this.allowRipgrep = allowRipgrep;
         this.softBudgetMs = Math.max(20L, softBudgetMs);
         this.hardBudgetMs = Math.max(this.softBudgetMs, hardBudgetMs);
-        this.maxCandidates = Math.max(1, Math.min(8, maxCandidates));
+        this.maxCandidates = Math.max(1, Math.min(10, maxCandidates));
         this.nativeFileSearcher = nativeFileSearcher == null ? DEFAULT_NATIVE_FILE_SEARCHER : nativeFileSearcher;
     }
 
@@ -216,8 +274,8 @@ final class PreFlightLocator {
         final Map<String, LinkedHashSet<String>> reasons = new LinkedHashMap<>();
     }
 
-    private record ScanContext(Path root, PathValidator validator, Set<String> excluded, long deadline,
-        ScanState state) {
+    private record ScanContext(Path root, PathValidator validator, Set<String> excluded, long deadline, ScanState state,
+        WorkspaceScope scope) {
     }
 
     Result locate(Path workspaceRoot, PathValidator validator, String queryText, Set<String> excludePaths) {
@@ -229,16 +287,18 @@ final class PreFlightLocator {
         if (query.length() < 6 || TRIVIAL_INPUT.matcher(query).matches()) {
             return Result.empty(elapsedMs(startedNs), 0, false, SKIP_TRIVIAL_INPUT);
         }
-        List<Anchor> anchors = extractAnchors(query);
-        if (anchors.isEmpty()) {
-            return Result.empty(elapsedMs(startedNs), 0, false, SKIP_NO_ANCHORS);
-        }
         Path root = validator.root();
+        WorkspaceScope scope = resolveWorkspaceScope(root, query);
+        List<Anchor> anchors = extractAnchors(query, scope);
+        boolean hasSearchableAnchor = anchors.stream().anyMatch(a -> a.kind() != AnchorKind.SCOPE_DIR);
+        if (anchors.isEmpty() || !hasSearchableAnchor) {
+            return Result.empty(elapsedMs(startedNs), anchors.size(), false, SKIP_NO_ANCHORS);
+        }
         Set<String> excluded = normalizeExcluded(excludePaths);
         long softDeadline = startedNs + TimeUnit.MILLISECONDS.toNanos(softBudgetMs);
         long hardDeadline = startedNs + TimeUnit.MILLISECONDS.toNanos(hardBudgetMs);
         ScanState state = new ScanState();
-        ScanContext base = new ScanContext(root, validator, excluded, softDeadline, state);
+        ScanContext base = new ScanContext(root, validator, excluded, softDeadline, state, scope);
         locatePathAndStemAnchors(base, anchors, startedNs);
         int linked = locateContentAnchors(base, anchors, hardDeadline);
         int totalAnchors = anchors.size() + linked;
@@ -246,13 +306,15 @@ final class PreFlightLocator {
             return Result.empty(elapsedMs(startedNs), totalAnchors, state.timedOut,
                 state.timedOut ? SKIP_TIMEOUT : SKIP_LOW_CONFIDENCE);
         }
-        List<Candidate> ranked = rankCandidates(state.scores, state.reasons, excluded, anchors);
+        expandOneHopImports(base, hardDeadline);
+        List<Candidate> ranked = rankCandidates(state.scores, state.reasons, excluded, anchors, scope);
         long elapsed = elapsedMs(startedNs);
         if (ranked.isEmpty()) {
             return Result.empty(elapsed, totalAnchors, state.timedOut,
                 state.timedOut ? SKIP_TIMEOUT : SKIP_BELOW_THRESHOLD);
         }
-        return new Result(ranked, elapsed, totalAnchors, state.timedOut, "");
+        List<String> checks = matchTargetedChecks(root, query, ranked, scope);
+        return new Result(ranked, elapsed, totalAnchors, state.timedOut, "", checks);
     }
 
     private void locatePathAndStemAnchors(ScanContext base, List<Anchor> anchors, long startedNs) {
@@ -271,14 +333,15 @@ final class PreFlightLocator {
         if ((!unresolvedFileNames.isEmpty() || !stemAnchors.isEmpty()) && System.nanoTime() < base.deadline()) {
             long pathCapMs = Math.min(200L, Math.max(40L, softBudgetMs / 2));
             long pathDeadline = Math.min(base.deadline(), startedNs + TimeUnit.MILLISECONDS.toNanos(pathCapMs));
-            ScanContext scan =
-                new ScanContext(base.root(), base.validator(), base.excluded(), pathDeadline, base.state());
+            ScanContext scan = new ScanContext(base.root(), base.validator(), base.excluded(), pathDeadline,
+                base.state(), base.scope());
             scanFileNames(scan, unresolvedFileNames, stemAnchors);
         }
     }
 
     private int locateContentAnchors(ScanContext base, List<Anchor> anchors, long hardDeadline) {
-        List<Anchor> content = anchors.stream().filter(a -> a.kind() != AnchorKind.PATH).toList();
+        List<Anchor> content =
+            anchors.stream().filter(a -> a.kind() != AnchorKind.PATH && a.kind() != AnchorKind.SCOPE_DIR).toList();
         if (content.isEmpty() || System.nanoTime() >= hardDeadline) {
             return 0;
         }
@@ -302,35 +365,49 @@ final class PreFlightLocator {
             allowRipgrep && isNativeSearchAvailable() && System.nanoTime() < hardDeadline
                 ? runNativeTwoStageSearch(base, contentAnchors, hardDeadline) : null;
         if (hitsByAnchor == null && allowRipgrep && System.nanoTime() < hardDeadline) {
-            hitsByAnchor = runRipgrepBatch(base.root(), base.validator(), contentAnchors, hardDeadline, base.state());
+            hitsByAnchor = runRipgrepBatch(base, contentAnchors, hardDeadline);
         }
         if (hitsByAnchor == null && allowRipgrep && Files.exists(base.root().resolve(".git"))
             && System.nanoTime() < hardDeadline) {
-            hitsByAnchor = runGitGrepBatch(base.root(), base.validator(), contentAnchors, hardDeadline, base.state());
+            hitsByAnchor = runGitGrepBatch(base, contentAnchors, hardDeadline);
         }
         if (hitsByAnchor == null && System.nanoTime() < hardDeadline) {
-            hitsByAnchor =
-                fallbackContentScan(base.root(), base.validator(), contentAnchors, hardDeadline, base.state());
+            hitsByAnchor = fallbackContentScan(base, contentAnchors, hardDeadline);
         }
         return hitsByAnchor == null ? Map.of() : hitsByAnchor;
     }
 
     private List<Candidate> rankCandidates(Map<String, Integer> scores, Map<String, LinkedHashSet<String>> reasons,
-        Set<String> excluded, List<Anchor> anchors) {
+        Set<String> excluded, List<Anchor> anchors, WorkspaceScope scope) {
         // 生产源码在已达标候选中略优于测试/文档，避免多个单测文件挤掉核心实现文件
         for (String path : List.copyOf(scores.keySet())) {
-            if (scores.getOrDefault(path, 0) >= MIN_SCORE && !isTestOrDocPath(path)) {
+            int current = scores.getOrDefault(path, 0);
+            if (current >= MIN_SCORE && !isTestOrDocPath(path)) {
                 scores.merge(path, 15, Integer::sum);
+            }
+            if (scope.isScoped() && scope.isInTarget(path) && current > 0) {
+                scores.merge(path, SCOPE_IN_BONUS, Integer::sum);
             }
         }
         List<Anchor> paths = anchors.stream().filter(a -> a.kind() == AnchorKind.PATH).toList();
         return scores.entrySet().stream()
             .filter(entry -> entry.getValue() >= MIN_SCORE && !excluded.contains(entry.getKey()))
-            .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(e -> pathPriority(e.getKey(), paths))
-                .thenComparingInt(Map.Entry::getValue).reversed().thenComparing(Map.Entry::getKey))
+            .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(e -> scopePriority(e.getKey(), scope))
+                .thenComparingInt(e -> pathPriority(e.getKey(), paths)).thenComparingInt(Map.Entry::getValue).reversed()
+                .thenComparing(Map.Entry::getKey))
             .limit(maxCandidates)
             .map(entry -> new Candidate(entry.getKey(), entry.getValue(), formatReasons(reasons.get(entry.getKey()))))
             .toList();
+    }
+
+    private static int scopePriority(String display, WorkspaceScope scope) {
+        if (!scope.isScoped()) {
+            return 0;
+        }
+        if (scope.isInTarget(display)) {
+            return 2;
+        }
+        return scope.isSiblingApp(display) ? 0 : 1;
     }
 
     private static int pathPriority(String display, List<Anchor> paths) {
@@ -347,23 +424,30 @@ final class PreFlightLocator {
     }
 
     static List<Anchor> extractAnchors(String query) {
+        return extractAnchors(query, WorkspaceScope.NONE);
+    }
+
+    private static List<Anchor> extractAnchors(String query, WorkspaceScope scope) {
         LinkedHashMap<String, Anchor> found = new LinkedHashMap<>();
         String sanitized = IGNORED_ARTIFACT_TOKEN.matcher(query).replaceAll(" ");
         extractPathAndRouteAnchors(sanitized, found);
-        extractIdentifierAnchors(sanitized, found);
+        extractIdentifierAnchors(sanitized, found, scope.scopeTokens());
         long strongAsciiCount = found.values().stream()
             .filter(a -> a.kind() == AnchorKind.PATH || a.kind() == AnchorKind.IDENTIFIER).count();
         extractQuotedAnchors(query, found);
-        if (strongAsciiCount < STRONG_ASCII_THRESHOLD) {
-            String unquoted = BACKTICK_OR_QUOTED.matcher(sanitized).replaceAll(" ");
-            for (ChineseDomainAnchors.DomainTerm term : ChineseDomainAnchors.extract(unquoted, MAX_DOMAIN_TERMS)) {
-                addAnchor(found, term.text(), AnchorKind.DOMAIN_TERM, TIER_DOMAIN_TERM, null, term.groupKey());
-            }
+        int domainLimit = strongAsciiCount < STRONG_ASCII_THRESHOLD ? MAX_DOMAIN_TERMS : MIXED_MODE_MAX_DOMAIN_TERMS;
+        String unquoted = BACKTICK_OR_QUOTED.matcher(sanitized).replaceAll(" ");
+        for (ChineseDomainAnchors.DomainTerm term : ChineseDomainAnchors.extract(unquoted, domainLimit)) {
+            addAnchor(found, term.text(), AnchorKind.DOMAIN_TERM, TIER_DOMAIN_TERM, null, term.groupKey());
         }
-        return found.values().stream()
+        List<Anchor> ranked = new ArrayList<>(found.values().stream()
             .sorted(Comparator.comparingInt(Anchor::weight).reversed()
                 .thenComparingInt(a -> a.kind() == AnchorKind.DOMAIN_TERM ? 0 : -a.text().length()))
-            .limit(MAX_ANCHORS).toList();
+            .limit(MAX_ANCHORS).toList());
+        for (String targetDir : scope.targetDirs()) {
+            ranked.add(new Anchor(targetDir, AnchorKind.SCOPE_DIR, TIER_PATH, null));
+        }
+        return List.copyOf(ranked);
     }
 
     private static void extractPathAndRouteAnchors(String query, Map<String, Anchor> found) {
@@ -402,18 +486,19 @@ final class PreFlightLocator {
         }
     }
 
-    private static void extractIdentifierAnchors(String query, Map<String, Anchor> found) {
+    private static void extractIdentifierAnchors(String query, Map<String, Anchor> found, Set<String> scopeTokens) {
         Matcher camelMatcher = CAMEL_IDENTIFIER.matcher(query);
         while (camelMatcher.find()) {
             String id = camelMatcher.group(1);
-            if (id.length() >= 6 && !isStopWord(id)) {
+            if (id.length() >= 6 && !isStopWord(id) && !scopeTokens.contains(id.toLowerCase(Locale.ROOT))) {
                 addAnchor(found, id, AnchorKind.IDENTIFIER, TIER_IDENTIFIER, null);
             }
         }
         Matcher delimMatcher = DELIMITED_IDENTIFIER.matcher(query);
         while (delimMatcher.find()) {
             String id = delimMatcher.group(1);
-            if (id.length() >= 6 && !isStopWord(id) && !looksLikeVersionOrDate(id) && !looksLikeCliOrGateNoise(id)) {
+            if (id.length() >= 6 && !isStopWord(id) && !looksLikeVersionOrDate(id) && !looksLikeCliOrGateNoise(id)
+                && !scopeTokens.contains(id.toLowerCase(Locale.ROOT))) {
                 addAnchor(found, id, AnchorKind.IDENTIFIER, TIER_IDENTIFIER, null);
             }
         }
@@ -642,17 +727,20 @@ final class PreFlightLocator {
     }
 
     /** 无 rg 时的 git 仓库高速回落：单进程 git grep -n -F -I，跨 Windows/macOS/Linux 自动跳过二进制与忽略目录。 */
-    private Map<String, AnchorHits> runGitGrepBatch(Path root, PathValidator validator, List<Anchor> anchors,
-        long hardDeadline, ScanState state) {
+    private Map<String, AnchorHits> runGitGrepBatch(ScanContext base, List<Anchor> anchors, long hardDeadline) {
         ArrayList<String> command = new ArrayList<>(
             List.of("git", "-c", "core.quotepath=false", "--no-pager", "grep", "--no-color", "-n", "-F", "-I"));
         for (Anchor anchor : anchors) {
             command.add("-e");
             command.add(anchor.text());
         }
-        ProcessBuilder builder = new ProcessBuilder(command).directory(root.toFile());
+        if (base.scope().isScoped()) {
+            command.add("--");
+            command.addAll(base.scope().targetDirs());
+        }
+        ProcessBuilder builder = new ProcessBuilder(command).directory(base.root().toFile());
         builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
-        return runLineSearchBatch(builder, validator, 15L, anchors, hardDeadline, state);
+        return runLineSearchBatch(builder, base.validator(), 15L, anchors, hardDeadline, base.state(), base.scope());
     }
 
     private record ContentHit(int line, String translationKey, boolean structural) {
@@ -684,17 +772,18 @@ final class PreFlightLocator {
     private record AnchorHits(int documentFrequency, Map<String, ContentHit> files) {
     }
 
-    private static Map<String, AnchorHits> wrapExactHits(Map<String, Map<String, ContentHit>> rawHits) {
+    private static Map<String, AnchorHits> wrapExactHits(Map<String, Map<String, ContentHit>> rawHits,
+        WorkspaceScope scope) {
         Map<String, AnchorHits> wrapped = new LinkedHashMap<>();
         for (Map.Entry<String, Map<String, ContentHit>> entry : rawHits.entrySet()) {
             Map<String, ContentHit> files = entry.getValue();
-            wrapped.put(entry.getKey(), new AnchorHits(effectiveDocumentFrequency(files.keySet()), files));
+            wrapped.put(entry.getKey(), new AnchorHits(effectiveDocumentFrequency(files.keySet(), scope), files));
         }
         return wrapped;
     }
 
-    private static Map<String, AnchorHits> parseLineMatches(PathValidator validator, List<Anchor> anchors,
-        String text) {
+    private static Map<String, AnchorHits> parseLineMatches(PathValidator validator, List<Anchor> anchors, String text,
+        WorkspaceScope scope) {
         Map<String, Map<String, ContentHit>> hitsByAnchor = new LinkedHashMap<>();
         for (String line : text.lines().toList()) {
             int first = line.indexOf(':');
@@ -711,7 +800,7 @@ final class PreFlightLocator {
             }
             recordLineMatch(validator, anchors, hitsByAnchor, rawFile, lineNo, line.substring(second + 1));
         }
-        return wrapExactHits(hitsByAnchor);
+        return wrapExactHits(hitsByAnchor, scope);
     }
 
     private static void recordLineMatch(PathValidator validator, List<Anchor> anchors,
@@ -851,21 +940,32 @@ final class PreFlightLocator {
 
     private Stage1Outcome executeStage1Anchor(ScanContext base, Anchor anchor) {
         try {
-            var spec = new PilotNativeSearch.FilesSearchSpec(base.root(), base.root(),
+            Path searchRoot = resolveStage1SearchRoot(base);
+            var spec = new PilotNativeSearch.FilesSearchSpec(searchRoot, base.root(),
                 escapeRustRegexLiteral(anchor.text()), null, SearchTool.SKIPPED_DIRECTORIES);
             Optional<List<PilotNativeSearch.FileCount>> nativeFiles = nativeFileSearcher.apply(spec);
             if (nativeFiles == null || nativeFiles.isEmpty()) {
                 return Stage1Outcome.unavailable();
             }
-            Set<String> matched = filterValidNativeFiles(base.validator(), nativeFiles.get());
+            Set<String> matched = filterValidNativeFiles(base.validator(), searchRoot, nativeFiles.get());
             if (matched.isEmpty()) {
                 return new Stage1Outcome(true, Set.of(), 0);
             }
-            return new Stage1Outcome(true, Set.copyOf(matched), effectiveDocumentFrequency(matched));
+            return new Stage1Outcome(true, Set.copyOf(matched), effectiveDocumentFrequency(matched, base.scope()));
         } catch (RuntimeException e) {
             log.debug("Stage1 原生锚点检索失败 {}: {}", anchor.text(), e.getMessage());
             return Stage1Outcome.unavailable();
         }
+    }
+
+    private static Path resolveStage1SearchRoot(ScanContext base) {
+        if (base.scope().targetDirs().size() == 1) {
+            Path candidate = base.root().resolve(base.scope().targetDirs().getFirst()).normalize();
+            if (candidate.startsWith(base.root()) && Files.isDirectory(candidate)) {
+                return candidate;
+            }
+        }
+        return base.root();
     }
 
     private static void interruptWorkers(List<Thread> workers) {
@@ -874,15 +974,20 @@ final class PreFlightLocator {
         }
     }
 
-    private Set<String> filterValidNativeFiles(PathValidator validator, List<PilotNativeSearch.FileCount> rawFiles) {
+    private Set<String> filterValidNativeFiles(PathValidator validator, Path searchRoot,
+        List<PilotNativeSearch.FileCount> rawFiles) {
         Set<String> matched = new LinkedHashSet<>();
+        boolean scopedRoot = !searchRoot.equals(validator.root());
         for (PilotNativeSearch.FileCount entry : rawFiles) {
             String rawFile = stripLeadingDotSlash(entry.path().replace('\\', '/'));
             if (rawFile.isEmpty() || hasSkippedDirectorySegment(rawFile)) {
                 continue;
             }
             try {
-                Path resolved = validator.resolve(rawFile);
+                Path resolved = scopedRoot ? searchRoot.resolve(rawFile).normalize() : validator.resolve(rawFile);
+                if (scopedRoot && !Files.isRegularFile(resolved)) {
+                    resolved = validator.resolve(rawFile);
+                }
                 if (!validator.allows(resolved) || Files.isSymbolicLink(resolved)) {
                     continue;
                 }
@@ -908,7 +1013,7 @@ final class PreFlightLocator {
                 }
             }
         }
-        List<String> topFiles = selectTopStage2Files(anchorsByFile);
+        List<String> topFiles = selectTopStage2Files(anchorsByFile, base.scope());
         Map<String, Map<String, ContentHit>> lineHits = new LinkedHashMap<>();
         for (String display : topFiles) {
             if (System.nanoTime() >= hardDeadline) {
@@ -928,13 +1033,13 @@ final class PreFlightLocator {
         return result;
     }
 
-    private static List<String> selectTopStage2Files(Map<String, List<Anchor>> anchorsByFile) {
+    private static List<String> selectTopStage2Files(Map<String, List<Anchor>> anchorsByFile, WorkspaceScope scope) {
         if (anchorsByFile.size() <= MAX_STAGE2_CANDIDATE_FILES) {
             return List.copyOf(anchorsByFile.keySet());
         }
         Map<String, Integer> roughScores = new HashMap<>(anchorsByFile.size());
         for (Map.Entry<String, List<Anchor>> entry : anchorsByFile.entrySet()) {
-            roughScores.put(entry.getKey(), roughFileScore(entry.getKey(), entry.getValue()));
+            roughScores.put(entry.getKey(), roughFileScore(entry.getKey(), entry.getValue(), scope));
         }
         return anchorsByFile.keySet().stream()
             .sorted(
@@ -942,7 +1047,7 @@ final class PreFlightLocator {
             .limit(MAX_STAGE2_CANDIDATE_FILES).toList();
     }
 
-    private static int roughFileScore(String path, List<Anchor> anchors) {
+    private static int roughFileScore(String path, List<Anchor> anchors, WorkspaceScope scope) {
         Map<String, Integer> byGroup = new HashMap<>();
         for (Anchor anchor : anchors) {
             byGroup.merge(anchor.groupKey(), anchor.weight(), Math::max);
@@ -950,6 +1055,11 @@ final class PreFlightLocator {
         int total = byGroup.values().stream().mapToInt(Integer::intValue).sum();
         if (byGroup.size() >= 2) {
             total += (byGroup.size() - 1) * COOCCURRENCE_FILE_BONUS;
+        }
+        if (scope.isSiblingApp(path)) {
+            total = Math.max(1, total / SIBLING_SCORE_DIVISOR);
+        } else if (scope.isInTarget(path)) {
+            total += SCOPE_IN_BONUS;
         }
         return isDocOrReportPath(path) ? total : total + 15;
     }
@@ -1038,8 +1148,7 @@ final class PreFlightLocator {
     }
 
     /** 单进程调用 rg -F -e 批量检索全部内容锚点，避免 Windows 多次 CreateProcess 开销。 */
-    private Map<String, AnchorHits> runRipgrepBatch(Path root, PathValidator validator, List<Anchor> anchors,
-        long hardDeadline, ScanState state) {
+    private Map<String, AnchorHits> runRipgrepBatch(ScanContext base, List<Anchor> anchors, long hardDeadline) {
         ArrayList<String> command = new ArrayList<>(List.of("rg", "--fixed-strings", "--line-number", "--no-heading",
             "--color", "never", "--no-messages", "--with-filename", "--max-count", "25"));
         for (String skipped : SearchTool.SKIPPED_DIRECTORIES) {
@@ -1051,13 +1160,17 @@ final class PreFlightLocator {
             command.add(anchor.text());
         }
         command.add("--");
-        command.add(".");
-        return runLineSearchBatch(new ProcessBuilder(command).directory(root.toFile()), validator, 10L, anchors,
-            hardDeadline, state);
+        if (base.scope().isScoped()) {
+            command.addAll(base.scope().targetDirs());
+        } else {
+            command.add(".");
+        }
+        return runLineSearchBatch(new ProcessBuilder(command).directory(base.root().toFile()), base.validator(), 10L,
+            anchors, hardDeadline, base.state(), base.scope());
     }
 
     private static Map<String, AnchorHits> runLineSearchBatch(ProcessBuilder builder, PathValidator validator,
-        long minBudgetMs, List<Anchor> anchors, long hardDeadline, ScanState state) {
+        long minBudgetMs, List<Anchor> anchors, long hardDeadline, ScanState state, WorkspaceScope scope) {
         long remainingMs = Math.max(minBudgetMs, TimeUnit.NANOSECONDS.toMillis(hardDeadline - System.nanoTime()));
         try {
             ProcessSupport.CapturedOutput captured =
@@ -1065,7 +1178,7 @@ final class PreFlightLocator {
             if (captured.exitCode() > 1) {
                 return null;
             }
-            return parseLineMatches(validator, anchors, captured.output());
+            return parseLineMatches(validator, anchors, captured.output(), scope);
         } catch (IOException e) {
             return null;
         } catch (InterruptedException e) {
@@ -1077,10 +1190,35 @@ final class PreFlightLocator {
         }
     }
 
-    private Map<String, AnchorHits> fallbackContentScan(Path root, PathValidator validator, List<Anchor> anchors,
-        long hardDeadline, ScanState state) {
+    private Map<String, AnchorHits> fallbackContentScan(ScanContext base, List<Anchor> anchors, long hardDeadline) {
         Map<String, Map<String, ContentHit>> hitsByAnchor = new LinkedHashMap<>();
         int[] visited = {0};
+        List<Path> walkRoots = resolveWalkRoots(base);
+        for (Path walkRoot : walkRoots) {
+            if (System.nanoTime() > hardDeadline || visited[0] > CONTENT_WALK_LIMIT) {
+                break;
+            }
+            walkFallbackTree(walkRoot, base.validator(), anchors, hardDeadline, base.state(), hitsByAnchor, visited);
+        }
+        return wrapExactHits(hitsByAnchor, base.scope());
+    }
+
+    private static List<Path> resolveWalkRoots(ScanContext base) {
+        if (!base.scope().isScoped()) {
+            return List.of(base.root());
+        }
+        List<Path> dirs = new ArrayList<>();
+        for (String rel : base.scope().targetDirs()) {
+            Path resolved = base.root().resolve(rel).normalize();
+            if (resolved.startsWith(base.root()) && Files.isDirectory(resolved)) {
+                dirs.add(resolved);
+            }
+        }
+        return dirs.isEmpty() ? List.of(base.root()) : dirs;
+    }
+
+    private void walkFallbackTree(Path root, PathValidator validator, List<Anchor> anchors, long hardDeadline,
+        ScanState state, Map<String, Map<String, ContentHit>> hitsByAnchor, int[] visited) {
         try {
             Files.walkFileTree(root, new SimpleFileVisitor<>() {
                 @Override
@@ -1123,7 +1261,6 @@ final class PreFlightLocator {
         } catch (IOException e) {
             log.debug("回退扫描中断: {}", e.getMessage());
         }
-        return wrapExactHits(hitsByAnchor);
     }
 
     private static void scanFallbackFile(Path file, String display, List<Anchor> anchors,
@@ -1172,7 +1309,7 @@ final class PreFlightLocator {
         Map<String, Set<String>> dirGroups = new LinkedHashMap<>();
         for (Map.Entry<String, List<MatchedAnchor>> entry : matchesByFile.entrySet()) {
             String path = entry.getKey();
-            Map<String, GroupHit> groups = collapseSemanticGroups(path, entry.getValue());
+            Map<String, GroupHit> groups = collapseSemanticGroups(path, entry.getValue(), base.scope());
             int total = 0;
             LinkedHashSet<String> reasonSet =
                 base.state().reasons.computeIfAbsent(path, ignored -> new LinkedHashSet<>());
@@ -1214,8 +1351,8 @@ final class PreFlightLocator {
                 if (!hit.translationKey().isEmpty()) {
                     addAnchor(keys, hit.translationKey(), AnchorKind.IDENTIFIER, TIER_IDENTIFIER, null);
                 }
-                if (anchor.kind() == AnchorKind.IDENTIFIER
-                    || isRareCodeLiteral(anchor, path, anchorHits.documentFrequency())) {
+                if (!base.scope().isSiblingApp(path) && (anchor.kind() == AnchorKind.IDENTIFIER
+                    || isRareCodeLiteral(anchor, path, anchorHits.documentFrequency()))) {
                     base.state().strongAnchorMatched = true;
                 }
                 matchesByFile.computeIfAbsent(path, ignored -> new ArrayList<>())
@@ -1225,11 +1362,12 @@ final class PreFlightLocator {
         return matchesByFile;
     }
 
-    private static Map<String, GroupHit> collapseSemanticGroups(String path, List<MatchedAnchor> matches) {
+    private static Map<String, GroupHit> collapseSemanticGroups(String path, List<MatchedAnchor> matches,
+        WorkspaceScope scope) {
         Map<String, GroupHit> grouped = new LinkedHashMap<>();
         for (MatchedAnchor match : matches) {
             String key = resolveSubsumedGroupKey(match, matches);
-            int score = singleHitScore(path, match);
+            int score = singleHitScore(path, match, scope);
             String reason = "命中 " + match.anchor().text() + " (L" + match.hit().line() + ")";
             GroupHit existing = grouped.get(key);
             if (existing == null || score > existing.score()) {
@@ -1256,7 +1394,7 @@ final class PreFlightLocator {
         return best;
     }
 
-    private static int singleHitScore(String path, MatchedAnchor match) {
+    private static int singleHitScore(String path, MatchedAnchor match, WorkspaceScope scope) {
         boolean isDoc = isDocOrReportPath(path);
         boolean isTest = isTestPath(path);
         int baseWeight = isDoc ? Math.max(10, match.anchor().weight() / 3) : match.anchor().weight();
@@ -1268,6 +1406,9 @@ final class PreFlightLocator {
         }
         if (!isTest && isRareCodeLiteral(match.anchor(), path, match.df())) {
             score += RARE_LITERAL_BONUS;
+        }
+        if (scope.isSiblingApp(path)) {
+            score = Math.max(10, score / SIBLING_SCORE_DIVISOR);
         }
         return score;
     }
@@ -1339,9 +1480,242 @@ final class PreFlightLocator {
         return anchor.kind() == AnchorKind.DOMAIN_TERM ? MAX_FILES_PER_DOMAIN_TERM : MAX_FILES_PER_ANCHOR;
     }
 
-    private static int effectiveDocumentFrequency(Set<String> matchedPaths) {
+    private static int effectiveDocumentFrequency(Set<String> matchedPaths, WorkspaceScope scope) {
+        if (scope != null && scope.isScoped()) {
+            long nonSiblingCode =
+                matchedPaths.stream().filter(path -> !scope.isSiblingApp(path) && !isDocOrReportPath(path)).count();
+            if (nonSiblingCode > 0) {
+                return (int)nonSiblingCode;
+            }
+            long nonSiblingAny = matchedPaths.stream().filter(path -> !scope.isSiblingApp(path)).count();
+            if (nonSiblingAny > 0) {
+                return (int)nonSiblingAny;
+            }
+        }
         long codeHits = matchedPaths.stream().filter(path -> !isDocOrReportPath(path)).count();
         return (int)(codeHits > 0 ? codeHits : matchedPaths.size());
+    }
+
+    /** 识别用户在任务描述中点名的 Monorepo 子应用目录/短名（如 {@code apps/crm_web} / {@code crm_web}）。 */
+    private static WorkspaceScope resolveWorkspaceScope(Path root, String query) {
+        if (root == null || query == null || query.isBlank()) {
+            return WorkspaceScope.NONE;
+        }
+        List<String> subprojects = cachedSubprojects(root);
+        String normalizedQuery = query.replace('\\', '/');
+        String lowerQuery = normalizedQuery.toLowerCase(Locale.ROOT);
+        LinkedHashSet<String> targets = new LinkedHashSet<>();
+        LinkedHashSet<String> scopeTokens = new LinkedHashSet<>();
+        Map<String, Integer> baseNameFreq = new HashMap<>();
+        for (String sub : subprojects) {
+            String base = subBaseName(sub).toLowerCase(Locale.ROOT);
+            baseNameFreq.merge(base, 1, Integer::sum);
+        }
+        for (String sub : subprojects) {
+            String lowerSub = sub.toLowerCase(Locale.ROOT);
+            String base = subBaseName(sub);
+            String lowerBase = base.toLowerCase(Locale.ROOT);
+            if (containsBoundedToken(lowerQuery, lowerSub)) {
+                targets.add(sub);
+                scopeTokens.add(lowerSub);
+                scopeTokens.add(lowerBase);
+            } else if (lowerBase.length() >= 3 && baseNameFreq.getOrDefault(lowerBase, 0) == 1
+                && containsBoundedToken(lowerQuery, lowerBase)) {
+                targets.add(sub);
+                scopeTokens.add(lowerBase);
+            }
+        }
+        Matcher dirMatcher = EXTENSIONLESS_DIR_TOKEN.matcher(normalizedQuery);
+        while (dirMatcher.find()) {
+            String dirRel = stripLeadingDotSlash(dirMatcher.group(1));
+            if (targets.contains(dirRel) || isGenericDirPath(dirRel)) {
+                continue;
+            }
+            Path resolved = root.resolve(dirRel).normalize();
+            if (resolved.startsWith(root) && Files.isDirectory(resolved) && !Files.isSymbolicLink(resolved)) {
+                targets.add(dirRel);
+                scopeTokens.add(dirRel.toLowerCase(Locale.ROOT));
+                scopeTokens.add(subBaseName(dirRel).toLowerCase(Locale.ROOT));
+            }
+        }
+        if (targets.isEmpty()) {
+            return WorkspaceScope.NONE;
+        }
+        return new WorkspaceScope(List.copyOf(targets), subprojects, Set.copyOf(scopeTokens));
+    }
+
+    private static List<String> cachedSubprojects(Path root) {
+        Path normalized = root.toAbsolutePath().normalize();
+        String sig = MonorepoWorkspaceScanner.quickWorkspaceManifestSig(normalized);
+        CachedSubprojects cached = SUBPROJECT_CACHE.get(normalized);
+        if (cached != null && cached.manifestSig().equals(sig)) {
+            return cached.relPaths();
+        }
+        List<String> relPaths = MonorepoWorkspaceScanner.discoverAllNodeSubprojectRelPaths(normalized);
+        if (SUBPROJECT_CACHE.size() >= MAX_SUBPROJECT_CACHE_SIZE) {
+            SUBPROJECT_CACHE.clear();
+        }
+        SUBPROJECT_CACHE.put(normalized, new CachedSubprojects(sig, relPaths));
+        return relPaths;
+    }
+
+    private static boolean containsBoundedToken(String lowerQuery, String lowerToken) {
+        int from = 0;
+        while ((from = lowerQuery.indexOf(lowerToken, from)) >= 0) {
+            int end = from + lowerToken.length();
+            boolean leftOk = from == 0 || !isScopeBoundaryChar(lowerQuery.charAt(from - 1));
+            boolean rightOk = end >= lowerQuery.length() || !isScopeBoundaryChar(lowerQuery.charAt(end));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            from = end;
+        }
+        return false;
+    }
+
+    private static boolean isScopeBoundaryChar(char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+    }
+
+    private static String subBaseName(String rel) {
+        int slash = rel.lastIndexOf('/');
+        return slash >= 0 ? rel.substring(slash + 1) : rel;
+    }
+
+    private static boolean isGenericDirPath(String dirRel) {
+        for (String seg : dirRel.toLowerCase(Locale.ROOT).split("/")) {
+            if (!GENERIC_DIR_SEGMENTS.contains(seg)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** 剩余预算充足时，对 Top 2 高置信前端源码沿相对 import 做零进程 1-hop 公共 helper 扩散。 */
+    private static void expandOneHopImports(ScanContext base, long hardDeadline) {
+        if (hardDeadline - System.nanoTime() < TimeUnit.MILLISECONDS.toNanos(ONE_HOP_MIN_REMAINING_MS)) {
+            return;
+        }
+        List<String> topSources = base.state().scores.entrySet().stream()
+            .filter(e -> e.getValue() >= MIN_SCORE && !base.excluded().contains(e.getKey())
+                && !isTestOrDocPath(e.getKey()) && isJsOrVueSource(e.getKey()))
+            .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed()
+                .thenComparing(Map.Entry::getKey))
+            .limit(2).map(Map.Entry::getKey).toList();
+        for (String sourceDisplay : topSources) {
+            if (System.nanoTime() >= hardDeadline) {
+                return;
+            }
+            resolveAndAddRelativeImports(base, sourceDisplay);
+        }
+    }
+
+    private static void resolveAndAddRelativeImports(ScanContext base, String sourceDisplay) {
+        try {
+            Path sourceFile = base.validator().resolve(sourceDisplay);
+            if (!Files.isRegularFile(sourceFile) || Files.size(sourceFile) > MAX_SCAN_FILE_BYTES) {
+                return;
+            }
+            String content = Files.readString(sourceFile, StandardCharsets.UTF_8);
+            Path parent = sourceFile.getParent();
+            if (parent == null) {
+                return;
+            }
+            String sourceName = sourceFile.getFileName().toString();
+            Matcher matcher = RELATIVE_IMPORT_PATTERN.matcher(content);
+            int added = 0;
+            while (matcher.find() && added < 3) {
+                Path target = resolveRelativeJsTarget(parent, matcher.group(1), base.validator());
+                if (target == null) {
+                    continue;
+                }
+                String display = base.validator().display(target);
+                if (isSensitivePath(display) || base.excluded().contains(display)
+                    || base.state().scores.containsKey(display)) {
+                    continue;
+                }
+                base.state().scores.put(display, MIN_SCORE + 5);
+                base.state().reasons.computeIfAbsent(display, ignored -> new LinkedHashSet<>())
+                    .add("被 " + sourceName + " 直接引用");
+                added++;
+            }
+        } catch (IOException | RuntimeException e) {
+            log.debug("1-hop 相对引用扩散跳过 ({}): {}", sourceDisplay, e.getMessage());
+        }
+    }
+
+    private static Path resolveRelativeJsTarget(Path parent, String spec, PathValidator validator) {
+        for (String suffix : JS_IMPORT_EXTENSIONS) {
+            Path candidate = parent.resolve(spec + suffix).normalize();
+            if (Files.isRegularFile(candidate) && !Files.isSymbolicLink(candidate) && validator.allows(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isJsOrVueSource(String displayPath) {
+        String lower = displayPath.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")
+            || lower.endsWith(".js") || lower.endsWith(".jsx") || lower.endsWith(".mjs") || lower.endsWith(".cjs")
+            || lower.endsWith(".vue");
+    }
+
+    /** 基于作用域或 Top 候选所属子应用，匹配与任务关键词/候选路径相关的定向 check:* 脚本。 */
+    private static List<String> matchTargetedChecks(Path root, String query, List<Candidate> ranked,
+        WorkspaceScope scope) {
+        LinkedHashSet<String> appDirs = new LinkedHashSet<>(scope.targetDirs());
+        if (appDirs.isEmpty() && !scope.allSubprojects().isEmpty()) {
+            for (Candidate candidate : ranked) {
+                for (String sub : scope.allSubprojects()) {
+                    if (candidate.displayPath().startsWith(sub + "/")) {
+                        appDirs.add(sub);
+                    }
+                }
+            }
+        }
+        if (appDirs.isEmpty()) {
+            return List.of();
+        }
+        StringBuilder context = new StringBuilder(query.toLowerCase(Locale.ROOT));
+        for (Candidate candidate : ranked) {
+            context.append(' ').append(candidate.displayPath().toLowerCase(Locale.ROOT));
+        }
+        String haystack = context.toString();
+        LinkedHashSet<String> matched = new LinkedHashSet<>();
+        for (String appRel : appDirs) {
+            Path appDir = root.resolve(appRel);
+            var summary = MonorepoWorkspaceScanner.inspectPackageScripts(appDir.resolve("package.json"));
+            for (String script : summary.targetedScripts()) {
+                if (scriptMatchesContext(script, haystack)) {
+                    matched.add(appRel + ": `" + script + "`");
+                    if (matched.size() >= 4) {
+                        return List.copyOf(matched);
+                    }
+                }
+            }
+        }
+        return List.copyOf(matched);
+    }
+
+    private static boolean scriptMatchesContext(String scriptName, String lowerContext) {
+        int sep = Math.max(scriptName.indexOf(':'), Math.max(scriptName.indexOf('-'), scriptName.indexOf('_')));
+        if (sep < 0 || sep + 1 >= scriptName.length()) {
+            return false;
+        }
+        String domain = scriptName.substring(sep + 1).toLowerCase(Locale.ROOT);
+        if (domain.length() < 3) {
+            return false;
+        }
+        if (lowerContext.contains(domain)) {
+            return true;
+        }
+        for (String part : domain.split("[-_:]")) {
+            if (part.length() >= 4 && lowerContext.contains(part)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isTranslationFile(String path) {

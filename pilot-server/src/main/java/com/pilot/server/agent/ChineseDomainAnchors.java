@@ -76,6 +76,12 @@ final class ChineseDomainAnchors {
     private static final Map<String, String> ABBREVIATION_PREFIXES =
         Map.of("社媒", "社交", "企微", "企业微信", "电销", "电话销售", "风控", "风险控制");
 
+    /** 中英混合短语中应忽略的纯英文虚词/通用动词前缀（避免抽出 to导出 / fix模板 等噪声）。 */
+    private static final Set<String> MIXED_ASCII_STOP_WORDS = Set.of("to", "in", "on", "is", "at", "of", "by", "or",
+        "an", "as", "if", "do", "no", "up", "it", "we", "he", "be", "the", "and", "for", "not", "fix", "add", "bug",
+        "get", "set", "run", "new", "old", "all", "use", "has", "was", "are", "can", "may", "out", "try", "src", "app",
+        "web", "dev", "com", "org", "net", "http", "https", "www", "typescript", "javascript");
+
     /** 单字硬切分虚词（绝少出现在核心业务复合词内部）。 */
     private static final String HARD_SPLIT_CHARS = "的了在是有把被给让和与或也都很太请说看吗呢吧啊呀着地得就才又而但却没里";
 
@@ -146,7 +152,7 @@ final class ChineseDomainAnchors {
         }
 
         int score() {
-            int base = baseSpecificityScore(text.length(), primary);
+            int base = isMixedTechPhrase(text) ? SCORE_LEN_4_PRIMARY : baseSpecificityScore(text.length(), primary);
             int tfBonus = Math.min(Math.max(0, occurrences - 1), MAX_TF_BONUS_STEPS) * TF_REPEAT_BONUS;
             int spreadBonus = Math.min(Math.max(0, clauseSpread - 1), MAX_SPREAD_BONUS_STEPS) * CLAUSE_SPREAD_BONUS;
             int bodyBonus = inBodyClause ? BODY_CLAUSE_BONUS : 0;
@@ -168,6 +174,7 @@ final class ChineseDomainAnchors {
         }
         Map<String, TermCandidate> candidates = new LinkedHashMap<>();
         int[] order = {0};
+        extractMixedTechHanPhrases(unquotedQuery, candidates, order);
         for (HanSpan span : extractHanSpans(unquotedQuery)) {
             TermSink sink = (text, groupKey, primary, abbrev) -> recordCandidate(candidates, order, text, groupKey,
                 primary, abbrev, span);
@@ -204,32 +211,21 @@ final class ChineseDomainAnchors {
         List<DomainTerm> selected = new ArrayList<>(Math.min(ranked.size(), maxTerms));
         Set<String> selectedTexts = new LinkedHashSet<>();
         Set<String> selectedGroups = new LinkedHashSet<>();
-        // 第一轮：每个语义组只取最高分主词，最大化全篇不同业务概念的覆盖广度
-        for (TermCandidate candidate : ranked) {
-            if (selected.size() >= maxTerms) {
-                return List.copyOf(selected);
-            }
-            if (!candidate.abbreviationExpansion && selectedGroups.add(candidate.groupKey)) {
-                selected.add(candidate.toDomainTerm());
-                selectedTexts.add(candidate.text);
+        for (TermCandidate c : ranked) {
+            if (selected.size() < maxTerms && !c.abbreviationExpansion && selectedGroups.add(c.groupKey)) {
+                selected.add(c.toDomainTerm());
+                selectedTexts.add(c.text);
             }
         }
-        // 第二轮：预算有余量时补充已选语义组的简称全称扩展（如“社媒账号”->“社交账号”）与信息性派生子词
-        for (TermCandidate candidate : ranked) {
-            if (selected.size() >= maxTerms) {
-                return List.copyOf(selected);
-            }
-            if (candidate.abbreviationExpansion && selectedGroups.contains(candidate.groupKey)
-                && selectedTexts.add(candidate.text)) {
-                selected.add(candidate.toDomainTerm());
+        for (TermCandidate c : ranked) {
+            if (selected.size() < maxTerms && c.abbreviationExpansion && selectedGroups.contains(c.groupKey)
+                && selectedTexts.add(c.text)) {
+                selected.add(c.toDomainTerm());
             }
         }
-        for (TermCandidate candidate : ranked) {
-            if (selected.size() >= maxTerms) {
-                break;
-            }
-            if (selectedTexts.add(candidate.text)) {
-                selected.add(candidate.toDomainTerm());
+        for (TermCandidate c : ranked) {
+            if (selected.size() < maxTerms && selectedTexts.add(c.text)) {
+                selected.add(c.toDomainTerm());
             }
         }
         return List.copyOf(selected);
@@ -258,10 +254,8 @@ final class ChineseDomainAnchors {
         if (trimmed.isEmpty()) {
             return false;
         }
-        if (inDocComment || trimmed.startsWith("/**") || trimmed.startsWith("* ")) {
-            return true;
-        }
-        if (containsAny(trimmed, SWAGGER_MARKERS)) {
+        if (inDocComment || trimmed.startsWith("/**") || trimmed.startsWith("* ")
+            || containsAny(trimmed, SWAGGER_MARKERS)) {
             return true;
         }
         if (lowerPath.endsWith(".xml") && (lowerPath.contains("mapper") || lowerPath.contains("mybatis")
@@ -289,12 +283,76 @@ final class ChineseDomainAnchors {
     }
 
     private static boolean containsAny(String text, List<String> markers) {
-        for (String marker : markers) {
-            if (text.contains(marker)) {
-                return true;
+        return markers.stream().anyMatch(text::contains);
+    }
+
+    /** 线性扫描紧邻的中英混合业务短语（如 {@code PDF导出}、{@code mail模板}、{@code CRM商机}），零正则回溯。 */
+    private static void extractMixedTechHanPhrases(String text, Map<String, TermCandidate> candidates, int[] order) {
+        int bodyStart = findBodyClauseStart(text);
+        int clauseIndex = 0;
+        int len = text.length();
+        int i = 0;
+        while (i < len) {
+            char ch = text.charAt(i);
+            if (CLAUSE_DELIMITERS.indexOf(ch) >= 0) {
+                clauseIndex++;
+                i++;
+                continue;
             }
+            if (!isAsciiLetter(ch) || (i > 0 && isMixedBoundaryBlockChar(text.charAt(i - 1)))) {
+                i++;
+                continue;
+            }
+            int asciiEnd = i + 1;
+            while (asciiEnd < len && (isAsciiLetter(text.charAt(asciiEnd))
+                || (text.charAt(asciiEnd) >= '0' && text.charAt(asciiEnd) <= '9'))) {
+                asciiEnd++;
+            }
+            int asciiLen = asciiEnd - i;
+            if (asciiLen < 2 || asciiLen > 10 || asciiEnd >= len || !isHan(text.charAt(asciiEnd))) {
+                i = asciiEnd;
+                continue;
+            }
+            String ascii = text.substring(i, asciiEnd);
+            int hanEnd = asciiEnd;
+            while (hanEnd < len && isHan(text.charAt(hanEnd))) {
+                hanEnd++;
+            }
+            if (!MIXED_ASCII_STOP_WORDS.contains(ascii.toLowerCase(Locale.ROOT))) {
+                recordMixedCandidates(ascii, text.substring(asciiEnd, hanEnd), i >= bodyStart, clauseIndex, candidates,
+                    order);
+            }
+            i = hanEnd;
         }
-        return false;
+    }
+
+    private static void recordMixedCandidates(String ascii, String rawHan, boolean inBody, int clauseIndex,
+        Map<String, TermCandidate> candidates, int[] order) {
+        List<String> frags = splitSpanByStopWords(rawHan);
+        String han = frags.isEmpty() ? "" : trimGlueChars(frags.getFirst());
+        if (han.length() < MIN_TERM_LEN || isStopTerm(han)) {
+            return;
+        }
+        String primaryHan = han.length() <= 4 ? han : han.substring(0, 4);
+        String phrase = ascii + primaryHan;
+        String group = phrase.toLowerCase(Locale.ROOT);
+        HanSpan span = new HanSpan(phrase, inBody, clauseIndex);
+        recordCandidate(candidates, order, phrase, group, true, false, span);
+        if (primaryHan.length() > 2 && !isStopTerm(primaryHan.substring(0, 2))) {
+            recordCandidate(candidates, order, ascii + primaryHan.substring(0, 2), group, true, false, span);
+        }
+    }
+
+    private static boolean isMixedTechPhrase(String text) {
+        return !text.isEmpty() && isAsciiLetter(text.charAt(0));
+    }
+
+    private static boolean isAsciiLetter(char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+    }
+
+    private static boolean isMixedBoundaryBlockChar(char ch) {
+        return isAsciiLetter(ch) || (ch >= '0' && ch <= '9') || "_-./\\".indexOf(ch) >= 0;
     }
 
     private static List<HanSpan> extractHanSpans(String text) {
@@ -523,8 +581,7 @@ final class ChineseDomainAnchors {
     }
 
     private static boolean startsWithScopeChar(String text) {
-        char first = text.charAt(0);
-        return first == '全' || first == '本' || first == '跨';
+        return text.charAt(0) == '全' || text.charAt(0) == '本' || text.charAt(0) == '跨';
     }
 
     private static boolean startsWithGenericSubterm(String text) {
