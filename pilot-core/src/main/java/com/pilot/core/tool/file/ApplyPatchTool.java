@@ -750,11 +750,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             return relativeIndent;
         }
 
-        // 档位 4：忽略首尾空白（对 Python/YAML 禁用）+ Unicode 标点归一化（自动对齐新增行缩进）
+        // 档位 4：忽略首尾空白（对 Python/YAML 禁用）+ Unicode 标点与内部连续空白归一化（自动对齐新增行缩进）
         boolean indentSensitive = isIndentSensitive(shown);
         List<UnaryOperator<String>> tier4Modes =
             indentSensitive ? List.of(s -> ExactEditBatch.normalizeUnicodePunctuation(s).stripTrailing())
-                : List.of(String::strip, s -> ExactEditBatch.normalizeUnicodePunctuation(s).strip());
+                : List.of(String::strip, s -> ExactEditBatch.normalizeUnicodePunctuation(s).strip(),
+                    ExactEditBatch::collapseInlineWhitespaceAndUnicode);
         LocatedHunk fuzzy = locateByNormalizedModes(
             new ModeQuery(lines, wanted, hunk.endOfFile(), scope, shown, number, !indentSensitive), tier4Modes);
         if (fuzzy != null) {
@@ -832,14 +833,15 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         if (ExactEditBatch.isIndentSensitivePath(shown)) {
             return null;
         }
-        List<String> wantedNonBlank = wanted.stream().map(String::strip).filter(s -> !s.isEmpty()).toList();
+        List<String> wantedNonBlank =
+            wanted.stream().map(ExactEditBatch::collapseInlineWhitespaceAndUnicode).filter(s -> !s.isEmpty()).toList();
         if (wantedNonBlank.size() < NON_BLANK_DRIFT_MIN_LINES) {
             return null;
         }
         List<Integer> fileNonBlankIdx = new ArrayList<>();
         List<String> fileNonBlankText = new ArrayList<>();
         for (int i = scope.start(); i < lines.size(); i++) {
-            String trimmed = lines.get(i).strip();
+            String trimmed = ExactEditBatch.collapseInlineWhitespaceAndUnicode(lines.get(i));
             if (!trimmed.isEmpty()) {
                 fileNonBlankIdx.add(i);
                 fileNonBlankText.add(trimmed);
@@ -962,9 +964,13 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             String fileIndent = at >= from ? matchRelativeIndentAt(lines, at, dedentedNeedle) : null;
             return fileIndent == null ? null : new LocatedHunk(at, wantedSize, searchBaseIndent, fileIndent, false);
         }
+        String firstNeedleStripped = dedentedNeedle[0].strip();
         List<Integer> hits = new ArrayList<>();
         Map<Integer, String> indents = new HashMap<>();
         for (int at = from; at + wantedSize <= lines.size(); at++) {
+            if (!lines.get(at).strip().equals(firstNeedleStripped)) {
+                continue;
+            }
             String fileIndent = matchRelativeIndentAt(lines, at, dedentedNeedle);
             if (fileIndent != null) {
                 hits.add(at);

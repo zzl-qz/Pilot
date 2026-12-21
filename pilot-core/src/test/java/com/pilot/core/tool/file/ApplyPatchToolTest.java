@@ -1372,4 +1372,45 @@ class ApplyPatchToolTest {
         assertEquals("++ new header\ntitle: v2\n---\nbody\n", Files.readString(doc));
         assertEquals("world\n", Files.readString(next));
     }
+
+    @Test
+    void toleratesInternalWhitespaceAndSmartQuotesInUniqueHunkWhileRejectingAmbiguousHits() throws IOException {
+        Path javaFile = write("src/Quotes.java",
+            "class Quotes {\r\n    String msg = \u201Chello   world\u201D;\r\n    int v = 1;\r\n}\r\n");
+
+        ToolResult ok = apply("""
+            *** Begin Patch
+            *** Update File: src/Quotes.java
+            -    String msg = "hello world";
+            +    String msg = "hi pilot";
+            *** End Patch
+            """);
+        assertTrue(ok.text().startsWith("已应用补丁"), ok.text());
+        assertEquals("class Quotes {\r\n    String msg = \"hi pilot\";\r\n    int v = 1;\r\n}\r\n",
+            Files.readString(javaFile));
+
+        Path dupFile = write("src/DupQuotes.java",
+            "class DupQuotes {\n    String a = \u201Chello   world\u201D;\n    String b = \u201Chello world\u201D;\n}\n");
+        ToolResult dup = apply("""
+            *** Begin Patch
+            *** Update File: src/DupQuotes.java
+            -    String a = "hello world";
+            +    String a = "ok";
+            *** End Patch
+            """);
+        assertTrue(dup.text().startsWith("已应用补丁"), dup.text());
+        assertTrue(Files.readString(dupFile).contains("String a = \"ok\";"));
+
+        Path ambigFile = write("src/AmbigQuotes.java",
+            "class AmbigQuotes {\n    void run() {\n        log(\u201Chello   world\u201D);\n        log(\u201Chello  world\u201D);\n    }\n}\n");
+        ToolResult rejected = apply("""
+            *** Begin Patch
+            *** Update File: src/AmbigQuotes.java
+            -        log("hello world");
+            +        log("changed");
+            *** End Patch
+            """);
+        assertTrue(rejected.text().contains("匹配到多处") && rejected.text().contains("3、4"), rejected.text());
+        assertFalse(Files.readString(ambigFile).contains("changed"));
+    }
 }
