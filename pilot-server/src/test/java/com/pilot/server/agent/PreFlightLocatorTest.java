@@ -600,7 +600,8 @@ class PreFlightLocatorTest {
             parallelResult.candidates().stream().map(PreFlightLocator.Candidate::displayPath).toList(),
             "乱序完成时仍应保持确定性候选排序");
         assertTrue(maxInFlight.get() >= 2, "Stage1 应真实并发执行而非串行，实测并发峰值为 " + maxInFlight.get());
-        assertTrue(maxInFlight.get() <= 4, "Stage1 并发度不得超过有界上限 4，实测为 " + maxInFlight.get());
+        assertTrue(maxInFlight.get() <= PreFlightLocator.STAGE1_NATIVE_CONCURRENCY,
+            "Stage1 并发度不得超过有界上限 " + PreFlightLocator.STAGE1_NATIVE_CONCURRENCY + "，实测为 " + maxInFlight.get());
     }
 
     @Test
@@ -643,8 +644,9 @@ class PreFlightLocatorTest {
 
     @Test
     void runsRareQuotedLiteralsBeforeDomainTermsAndPreservesStage2HitsWhenSlowDomainTermTimesOut() throws Exception {
-        assertEquals(500L, PreFlightLocator.DEFAULT_SOFT_BUDGET_MS);
-        assertEquals(750L, PreFlightLocator.DEFAULT_HARD_BUDGET_MS);
+        assertEquals(900L, PreFlightLocator.DEFAULT_SOFT_BUDGET_MS);
+        assertEquals(1_200L, PreFlightLocator.DEFAULT_HARD_BUDGET_MS);
+        assertEquals(6, PreFlightLocator.STAGE1_NATIVE_CONCURRENCY);
 
         Path drawerPath = workspace.resolve("apps/crm_web/src/pages/mail/components/MailComposeDrawer.tsx");
         Path guardPath = workspace.resolve("apps/crm_web/src/pages/mail/hooks/useMailComposeCloseGuard.tsx");
@@ -685,10 +687,10 @@ class PreFlightLocatorTest {
         assertTrue(result.candidatePaths().contains("apps/crm_web/src/pages/mail/hooks/useMailComposeCloseGuard.tsx"),
             "Stage2 必须保留 softDeadline 前完成的“关闭窗口不会取消发送任务”命中: " + result.candidates());
         assertTrue(executedPatterns.size() >= 2, executedPatterns.toString());
-        assertTrue(executedPatterns.subList(0, Math.min(4, executedPatterns.size())).stream()
-            .anyMatch(p -> p.contains("关闭窗口不会取消发送任务"))
-            && executedPatterns.subList(0, Math.min(4, executedPatterns.size())).stream()
-                .anyMatch(p -> p.contains("邮件已发送")),
+        int firstWaveSize = Math.min(PreFlightLocator.STAGE1_NATIVE_CONCURRENCY, executedPatterns.size());
+        assertTrue(
+            executedPatterns.subList(0, firstWaveSize).stream().anyMatch(p -> p.contains("关闭窗口不会取消发送任务"))
+                && executedPatterns.subList(0, firstWaveSize).stream().anyMatch(p -> p.contains("邮件已发送")),
             "稀缺引号 LITERAL 锚点必须排在首批并发 Stage1 批次执行: " + executedPatterns);
     }
 

@@ -49,8 +49,8 @@ import com.pilot.core.workspace.PathValidator;
  */
 final class PreFlightLocator {
     private static final Logger log = LoggerFactory.getLogger(PreFlightLocator.class);
-    static final long DEFAULT_SOFT_BUDGET_MS = 500L;
-    static final long DEFAULT_HARD_BUDGET_MS = 750L;
+    static final long DEFAULT_SOFT_BUDGET_MS = 900L;
+    static final long DEFAULT_HARD_BUDGET_MS = 1_200L;
     static final int DEFAULT_MAX_CANDIDATES = 8;
     static final int MAX_RENDER_CHARS = 1_600;
     static final int MAX_ANCHORS = 10;
@@ -78,7 +78,7 @@ final class PreFlightLocator {
     private static final double STRUCTURAL_MULTIPLIER = 1.4;
     private static final int RARE_DOMAIN_STRUCTURAL_BONUS = 21;
     private static final int MAX_STAGE1_NATIVE_ANCHORS = MAX_ANCHORS;
-    private static final int STAGE1_NATIVE_CONCURRENCY = 4;
+    static final int STAGE1_NATIVE_CONCURRENCY = 6;
     private static final int SCOPE_IN_BONUS = 20;
     private static final int SIBLING_SCORE_DIVISOR = 3;
     private static final long ONE_HOP_MIN_REMAINING_MS = 120L;
