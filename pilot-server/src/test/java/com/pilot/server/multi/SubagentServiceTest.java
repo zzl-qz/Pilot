@@ -73,8 +73,7 @@ class SubagentServiceTest {
             SubagentService.Nesting.ROOT);
     }
 
-    private interface BooleanSupplier extends java.util.function.BooleanSupplier {
-    }
+    private interface BooleanSupplier extends java.util.function.BooleanSupplier {}
 
     @Test
     void decouplesReadSixSlotsFromWriteFourSlotsSoHeavyWritesNeverBlockExplorers() throws Exception {
@@ -120,16 +119,16 @@ class SubagentServiceTest {
         };
 
         SpawnAgentTool.Budget wideBudget = new SpawnAgentTool.Budget(12, 16, 120);
-        SubagentService.RunContext writeCtx = runCtx(sessionId, "run_decouple", workspace, writeModel, () -> false,
-            wideBudget);
-        SubagentService.RunContext readCtx = runCtx(sessionId, "run_decouple", workspace, readModel, () -> false,
-            wideBudget);
+        SubagentService.RunContext writeCtx =
+            runCtx(sessionId, "run_decouple", workspace, writeModel, () -> false, wideBudget);
+        SubagentService.RunContext readCtx =
+            runCtx(sessionId, "run_decouple", workspace, readModel, () -> false, wideBudget);
 
         try {
             // 先占满全部 4 路写槽位（每个写代理声明互不重叠 owned_paths），再派生第 5 个写代理排队
             for (int i = 0; i < SpawnAgentTool.MAX_PARALLEL_WRITE_SUBAGENTS + 1; i++) {
-                service.spawn(writeCtx, new SubagentService.SpawnRequest("写分片 " + i, "", "writer-" + i, "write",
-                    "none", true, "none", "", "", List.of("src/shard" + i + "/**")));
+                service.spawn(writeCtx, new SubagentService.SpawnRequest("写分片 " + i, "", "writer-" + i, "write", "none",
+                    true, "none", "", "", List.of("src/shard" + i + "/**")));
             }
             assertTrue(writesRunning.await(5, TimeUnit.SECONDS), "4 路写子代理应并行进入执行");
             Thread.sleep(100);
@@ -174,18 +173,22 @@ class SubagentServiceTest {
             latchedModel(slowReady, releaseSlow, "slow-finished"), () -> false, SpawnAgentTool.Budget.GOAL);
 
         try {
-            String fastId = extractLine(service.spawn(fastCtx,
-                new SubagentService.SpawnRequest("快速探索", "", "fast", "read", "none", true, "none", "", "")).text(),
-                "agent_id: ");
-            String slowId = extractLine(service.spawn(slowCtx,
-                new SubagentService.SpawnRequest("慢速探索", "", "slow", "read", "none", true, "none", "", "")).text(),
-                "agent_id: ");
+            String fastId =
+                extractLine(service
+                    .spawn(fastCtx,
+                        new SubagentService.SpawnRequest("快速探索", "", "fast", "read", "none", true, "none", "", ""))
+                    .text(), "agent_id: ");
+            String slowId =
+                extractLine(service
+                    .spawn(slowCtx,
+                        new SubagentService.SpawnRequest("慢速探索", "", "slow", "read", "none", true, "none", "", ""))
+                    .text(), "agent_id: ");
             assertTrue(fastReady.await(5, TimeUnit.SECONDS));
             assertTrue(slowReady.await(5, TimeUnit.SECONDS));
 
             // 1) waitAny=true：fast 完成瞬间即刻唤醒，无需等待 150ms 轮询或 slow 完成
-            CompletableFuture<ToolResult> anyWait = CompletableFuture
-                .supplyAsync(() -> service.waitAgents(fastCtx, List.of(fastId, slowId), 30, true));
+            CompletableFuture<ToolResult> anyWait =
+                CompletableFuture.supplyAsync(() -> service.waitAgents(fastCtx, List.of(fastId, slowId), 30, true));
             Thread.sleep(20);
             long releaseAt = System.nanoTime();
             releaseFast.countDown();
@@ -196,8 +199,8 @@ class SubagentServiceTest {
             assertTrue(wakeMillis < 120, "wait_agents 应事件驱动立即唤醒而非 150ms 忙等，实际耗时=" + wakeMillis + "ms");
 
             // 2) cancelRunAgents 应立即唤醒仍在等待 slowId 的 waitAgents
-            CompletableFuture<ToolResult> cancelWait = CompletableFuture
-                .supplyAsync(() -> service.waitAgents(slowCtx, List.of(slowId), 30, false));
+            CompletableFuture<ToolResult> cancelWait =
+                CompletableFuture.supplyAsync(() -> service.waitAgents(slowCtx, List.of(slowId), 30, false));
             Thread.sleep(20);
             long cancelAt = System.nanoTime();
             service.cancelRunAgents("run_wait_event");
@@ -225,12 +228,13 @@ class SubagentServiceTest {
         SubagentService.RunContext flagCtx = runCtx(sessionId, "run_wait_flag", workspace,
             latchedModel(blockReady, releaseBlock, "never"), cancelled::get, SpawnAgentTool.Budget.GOAL);
         try {
-            String blockedId = extractLine(service.spawn(flagCtx,
-                new SubagentService.SpawnRequest("阻塞任务", "", "blocked", "read", "none", true, "none", "", "")).text(),
-                "agent_id: ");
+            String blockedId = extractLine(service
+                .spawn(flagCtx,
+                    new SubagentService.SpawnRequest("阻塞任务", "", "blocked", "read", "none", true, "none", "", ""))
+                .text(), "agent_id: ");
             assertTrue(blockReady.await(5, TimeUnit.SECONDS));
-            CompletableFuture<ToolResult> flagWait = CompletableFuture
-                .supplyAsync(() -> service.waitAgents(flagCtx, List.of(blockedId), 30, false));
+            CompletableFuture<ToolResult> flagWait =
+                CompletableFuture.supplyAsync(() -> service.waitAgents(flagCtx, List.of(blockedId), 30, false));
             Thread.sleep(30);
             cancelled.set(true);
             ToolResult flagRes = flagWait.get(3, TimeUnit.SECONDS);
@@ -287,8 +291,8 @@ class SubagentServiceTest {
             assertTrue(failed.text().contains("EntryA.java"), failed.text());
 
             String resumeId = extractLine(failed.text(), "resumeAgentId: ");
-            ToolResult resumed = service.spawn(limitedCtx, new SubagentService.SpawnRequest("继续核对剩余入口", "", "",
-                "read", "none", false, "none", resumeId, ""));
+            ToolResult resumed = service.spawn(limitedCtx,
+                new SubagentService.SpawnRequest("继续核对剩余入口", "", "", "read", "none", false, "none", resumeId, ""));
             assertTrue(resumed.text().contains("续跑已补齐剩余入口 EntryB"), resumed.text());
 
             // 2) 模型调用失败（MODEL_ERROR）同样结构化回报 resumeAgentId 与已完成工具步骤，且恢复后可续跑
@@ -314,8 +318,8 @@ class SubagentServiceTest {
             assertTrue(boomRes.text().contains("已执行 1 步工具调用"), boomRes.text());
             assertTrue(boomRes.text().contains("EntryA.java"), boomRes.text());
             String boomResumeId = extractLine(boomRes.text(), "resumeAgentId: ");
-            ToolResult boomResumed = service.spawn(boomCtx, new SubagentService.SpawnRequest("重试剩余分析", "", "", "read",
-                "none", false, "none", boomResumeId, ""));
+            ToolResult boomResumed = service.spawn(boomCtx,
+                new SubagentService.SpawnRequest("重试剩余分析", "", "", "read", "none", false, "none", boomResumeId, ""));
             assertTrue(boomResumed.text().contains("故障恢复后续跑成功"), boomResumed.text());
         } finally {
             service.shutdown();

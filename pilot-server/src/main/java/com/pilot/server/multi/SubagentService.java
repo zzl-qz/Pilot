@@ -902,10 +902,9 @@ public class SubagentService {
                 if (!"done".equals(record.status()) && !"running".equals(record.status())
                     && !record.summary().contains("<subagent_recovery>")) {
                     String progress = formatCompletedProgress(List.of(), 0, record.changedFiles(), record.checks());
-                    report.append(recoveryBlock(
-                        new RecoveryInfo(id, record.status(), record.stopReason(), record.changedFiles(),
-                            record.checks(), progress),
-                        record.worktreeBranch(), runtimeResumeHint(id)));
+                    report.append(
+                        recoveryBlock(new RecoveryInfo(id, record.status(), record.stopReason(), record.changedFiles(),
+                            record.checks(), progress), record.worktreeBranch(), runtimeResumeHint(id)));
                 }
                 appendAgentIndexLine(indexSummary, id, record, record.status(), runSession.reviewedRevisions.get(id));
                 report.append("\n\n");
@@ -945,8 +944,8 @@ public class SubagentService {
             if (remainingNanos <= 0L) {
                 break;
             }
-            long sliceMillis = Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos),
-                WAIT_CANCEL_CHECK_MILLIS));
+            long sliceMillis =
+                Math.max(1L, Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos), WAIT_CANCEL_CHECK_MILLIS));
             try {
                 gate.get(sliceMillis, TimeUnit.MILLISECONDS);
                 break;
@@ -1691,9 +1690,11 @@ public class SubagentService {
         }
         boolean isolatedWorktree = plan.worktreePath() != null;
         List<String> parentChanged = isolatedWorktree ? List.of() : state.finalChanged;
-        String report = "ERROR: " + reason + resultManifest(plan, ctx.nesting().depth() + 1, state.finalChanged,
-            state.finalChecks, state.completion.get()) + buildRecovery(plan, state, "RUNTIME_ERROR") + worktreeNote
-            + agentLine(plan);
+        String report =
+            "ERROR: " + reason
+                + resultManifest(plan, ctx.nesting().depth() + 1, state.finalChanged, state.finalChecks,
+                    state.completion.get())
+                + buildRecovery(plan, state, "RUNTIME_ERROR") + worktreeNote + agentLine(plan);
         emitFinishedOnce(ctx, runSession, plan, state, new FinishedReport(report, false, "RUNTIME_ERROR", false));
         state.toolResult = new ToolResult(report, parentChanged, List.of());
     }
@@ -2115,10 +2116,8 @@ public class SubagentService {
         } else if (event instanceof RunCompleted) {
             live.currentStep = "收尾汇总中";
         }
-        emit(runSession,
-            e -> SubagentSupport.forwardChildEvent(ctx.events(), e, live.agentId, state.completion,
-                live.forwardApprovals),
-            event);
+        emit(runSession, e -> SubagentSupport.forwardChildEvent(ctx.events(), e, live.agentId, state.completion,
+            live.forwardApprovals), event);
     }
 
     private static ApprovalBroker trackSubagentApprovals(ApprovalBroker parentApprovals, String agentId,

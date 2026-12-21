@@ -144,7 +144,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private boolean pendingAntiRevertGuidance;
     private boolean revertedSinceLastReview;
     private final Set<String> verifiedSourceVersions = new LinkedHashSet<>();
+    private final Map<String, String> pendingBackgroundVerifiers = new LinkedHashMap<>();
     private boolean verifierRequested;
+
+    private record VerifierObservation(boolean verified, String startVersion, String targetOverride) {
+        static final VerifierObservation NONE = new VerifierObservation(false, null, null);
+    }
 
     enum GitRevertKind {
         NONE, PARTIAL, BULK
@@ -822,6 +827,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         pendingAntiRevertGuidance = false;
         revertedSinceLastReview = false;
         verifierRequested = false;
+        pendingBackgroundVerifiers.clear();
     }
 
     @Override
@@ -851,16 +857,19 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             path = commandWorkdir(command == null
                 ? Objects.toString(call.args() == null ? null : call.args().get("workdir"), "") : command.workdir());
         }
-        boolean verifierCall = isIndependentVerifierCall(call, outcome);
-        if (ToolNames.SPAWN_AGENT.equals(call.name()) && path.isBlank()) {
-            path = verifierCall ? VERIFIER_EVIDENCE_TARGET : spawnAgentTarget(call);
-        }
         changedPaths.addAll(outcome.changedPaths());
         String startVersion = toolStartVersions.remove(call.callId());
         if (startVersion == null) {
             startVersion = sourceVersion();
         }
         String endVersion = sourceVersion();
+        VerifierObservation verifierObs = observeVerifier(call, outcome, startVersion, endVersion);
+        if (verifierObs.targetOverride() != null && path.isBlank()) {
+            path = verifierObs.targetOverride();
+        }
+        if (verifierObs.startVersion() != null) {
+            startVersion = verifierObs.startVersion();
+        }
         boolean knownCommandLaunch = true;
         Optional<TaskControlService.Evidence> launchedCommand = Optional.empty();
         if (ToolNames.COMMAND_STATUS.equals(call.name())) {
@@ -887,7 +896,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         }
         TaskControlService.TaskContract startedFor = toolStartRequirements.remove(call.callId());
         boolean currentRequirements = knownCommandLaunch && (startedFor == null || sameRequirements(startedFor, task));
-        if (verifierCall && currentRequirements && Objects.equals(startVersion, endVersion)) {
+        if (verifierObs.verified() && currentRequirements && Objects.equals(startVersion, endVersion)) {
             verifiedSourceVersions.add(endVersion);
         }
         ArrayList<TaskControlService.Evidence> appendedEvidence = new ArrayList<>();
@@ -1592,11 +1601,80 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             + "3) 复核当前版本定向测试与构建结果，汇报通过项与任何遗漏缺口\")";
     }
 
-    private static boolean isIndependentVerifierCall(ToolCall call, ToolExecutor.Outcome outcome) {
-        if (call == null || outcome == null || !ToolNames.SPAWN_AGENT.equals(call.name())
-            || outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS) {
-            return false;
+    private VerifierObservation observeVerifier(ToolCall call, ToolExecutor.Outcome outcome, String startVersion,
+        String endVersion) {
+        if (call == null || outcome == null) {
+            return VerifierObservation.NONE;
         }
+        if (ToolNames.SPAWN_AGENT.equals(call.name())) {
+            return observeSpawnVerifier(call, outcome, startVersion);
+        }
+        if (ToolNames.WAIT_AGENTS.equals(call.name())) {
+            return observeWaitVerifier(outcome, endVersion);
+        }
+        return VerifierObservation.NONE;
+    }
+
+    private VerifierObservation observeSpawnVerifier(ToolCall call, ToolExecutor.Outcome outcome, String startVersion) {
+        if (outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS || !isIndependentVerifierRequest(call)) {
+            return new VerifierObservation(false, null, spawnAgentTarget(call));
+        }
+        if (isBackgroundSubagentLaunch(call, outcome)) {
+            String agentId = parseLaunchedAgentId(outcome.result());
+            if (!agentId.isBlank()) {
+                pendingBackgroundVerifiers.put(agentId, startVersion);
+            }
+            return new VerifierObservation(false, null, spawnAgentTarget(call));
+        }
+        return new VerifierObservation(true, null, VERIFIER_EVIDENCE_TARGET);
+    }
+
+    private VerifierObservation observeWaitVerifier(ToolExecutor.Outcome outcome, String endVersion) {
+        if (outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS || pendingBackgroundVerifiers.isEmpty()) {
+            return VerifierObservation.NONE;
+        }
+        String text = Objects.toString(outcome.result(), "");
+        String matchedVersion = null;
+        List<String> settled = new ArrayList<>();
+        for (Map.Entry<String, String> entry : pendingBackgroundVerifiers.entrySet()) {
+            String heading = "### " + entry.getKey() + "（";
+            if (!text.contains(heading) || text.contains(heading + "仍在运行）")) {
+                continue;
+            }
+            settled.add(entry.getKey());
+            if (text.contains(heading + "done）")
+                && (matchedVersion == null || Objects.equals(endVersion, entry.getValue()))) {
+                matchedVersion = entry.getValue();
+            }
+        }
+        settled.forEach(pendingBackgroundVerifiers::remove);
+        return matchedVersion == null ? VerifierObservation.NONE
+            : new VerifierObservation(true, matchedVersion, VERIFIER_EVIDENCE_TARGET);
+    }
+
+    private static boolean isBackgroundSubagentLaunch(ToolCall call, ToolExecutor.Outcome outcome) {
+        Map<String, Object> args = call.args() == null ? Map.of() : call.args();
+        if (Boolean.TRUE.equals(args.get("background")) || "true".equalsIgnoreCase(string(args, "background"))) {
+            return true;
+        }
+        String result = Objects.toString(outcome.result(), "").stripLeading();
+        return result.startsWith("子代理已在后台启动");
+    }
+
+    private static String parseLaunchedAgentId(String result) {
+        if (result == null || result.isBlank()) {
+            return "";
+        }
+        for (String line : result.lines().toList()) {
+            String trimmed = line.strip();
+            if (trimmed.startsWith("agent_id:")) {
+                return trimmed.substring("agent_id:".length()).strip();
+            }
+        }
+        return "";
+    }
+
+    private static boolean isIndependentVerifierRequest(ToolCall call) {
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
         String mode = string(args, "mode").toLowerCase(Locale.ROOT);
         if ("write".equals(mode) || "all".equalsIgnoreCase(string(args, "fork_turns"))) {
@@ -1630,9 +1708,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private static boolean isCurrentVerifierEvidence(TaskControlService.Evidence evidence, String currentVersion) {
-        return evidence != null && ToolNames.SPAWN_AGENT.equals(evidence.tool())
-            && VERIFIER_EVIDENCE_TARGET.equals(evidence.target()) && GoalEvidence.successfulEvidence(evidence)
-            && !EvidenceStatus.STALE.is(evidence.status()) && Objects.equals(currentVersion, evidence.endVersion())
+        boolean verifierTool = evidence != null
+            && (ToolNames.SPAWN_AGENT.equals(evidence.tool()) || ToolNames.WAIT_AGENTS.equals(evidence.tool()));
+        return verifierTool && VERIFIER_EVIDENCE_TARGET.equals(evidence.target())
+            && GoalEvidence.successfulEvidence(evidence) && !EvidenceStatus.STALE.is(evidence.status())
+            && Objects.equals(currentVersion, evidence.endVersion())
             && Objects.equals(evidence.startVersion(), evidence.endVersion());
     }
 

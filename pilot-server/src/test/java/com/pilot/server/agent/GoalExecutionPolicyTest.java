@@ -2963,4 +2963,59 @@ class GoalExecutionPolicyTest {
         assertNull(freshPolicy.review(history, Set.of(), List.of()));
         assertEquals(1, freshCalls.get());
     }
+
+    @Test
+    void backgroundVerifierCountsOnlyAfterWaitAgentsCollectsDoneOnSameVersion() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/A.java"), "class A {}");
+        Files.writeString(root.resolve("src/B.java"), "class B {}");
+        Files.writeString(root.resolve("src/C.java"), "class C {}");
+
+        tasks.start("s-bg-v", "大模块异步核验", List.of(), List.of());
+        AtomicInteger reviewerCalls = new AtomicInteger();
+        AtomicReference<String> reviewerPrompt = new AtomicReference<>();
+        GoalExecutionPolicy bgPolicy = new GoalExecutionPolicy((messages, tools) -> {
+            reviewerCalls.incrementAndGet();
+            reviewerPrompt.set(messages.getLast().content());
+            TaskControlService.Execution state = tasks.load("s-bg-v").execution();
+            String checkId =
+                state.evidence().stream().filter(GoalEvidence::isQualifyingVerification).findFirst().orElseThrow().id();
+            return decision(Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                "coverage", List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(checkId)))));
+        }, JsonMapper.builder().build(), tasks, "s-bg-v", root, () -> false, 40).withExplicitGoal(true, "大模块异步核验")
+            .withAvailableTools(Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND,
+                ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS));
+        bgPolicy.beforeRequest(history);
+        observe(bgPolicy, ToolNames.EDIT_FILE, "src/A.java", "v1", null);
+        observe(bgPolicy, ToolNames.EDIT_FILE, "src/B.java", "v1", null);
+        observe(bgPolicy, ToolNames.EDIT_FILE, "src/C.java", "v1", null);
+        check(bgPolicy, "mvn -q test -Dtest=ATest", ".", 0);
+
+        // 1. 仅后台启动 verifier（background=true），绝不能提前算作已完成审计
+        ToolCall bgLaunch = new ToolCall("bg-v", ToolNames.SPAWN_AGENT,
+            Map.of("agent", "verifier", "mode", "read", "background", true, "task", "异步核验"));
+        bgPolicy.beforeTool(bgLaunch);
+        bgPolicy.observed(bgLaunch,
+            new ToolExecutor.Outcome(ToolNames.SPAWN_AGENT,
+                "子代理已在后台启动。\nagent_id: agent_bg1234\nname: verifier\nstatus: running\nmode: read | isolation: none",
+                List.of(), List.of(), ToolExecutor.OutcomeStatus.SUCCESS));
+
+        String blocked = bgPolicy.review(history, Set.of("src/A.java", "src/B.java", "src/C.java"), List.of());
+        assertNotNull(blocked, "仅后台启动而未 wait_agents 回收 done 结果前，不能算完成独立 verifier 审计");
+        assertEquals(0, reviewerCalls.get());
+
+        // 2. wait_agents 回收 agent_bg1234（done）后，当前版本审计证据入账并传入 goal/review
+        ToolCall waitCall = new ToolCall("wait-v", ToolNames.WAIT_AGENTS, Map.of("agent_ids", List.of("agent_bg1234")));
+        bgPolicy.beforeTool(waitCall);
+        bgPolicy.observed(waitCall,
+            new ToolExecutor.Outcome(ToolNames.WAIT_AGENTS,
+                "已回收 1 个子代理结果：\n\n### agent_bg1234（done）\nBG_VERIFIER_OK: 全部兄弟入口与测试均已复核。", List.of(), List.of(),
+                ToolExecutor.OutcomeStatus.SUCCESS));
+
+        assertNull(bgPolicy.review(history, Set.of(), List.of()));
+        assertEquals(1, reviewerCalls.get());
+        assertNotNull(reviewerPrompt.get());
+        assertTrue(reviewerPrompt.get().contains("BG_VERIFIER_OK"), reviewerPrompt.get());
+        assertTrue(reviewerPrompt.get().contains("当前版本独立只读 verifier 审计证据 id"), reviewerPrompt.get());
+    }
 }

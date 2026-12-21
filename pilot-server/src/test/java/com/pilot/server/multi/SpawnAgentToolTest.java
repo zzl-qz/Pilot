@@ -585,10 +585,10 @@ class SpawnAgentToolTest {
             }
             return new ModelResponse("ok", List.of());
         };
-        SpawnAgentTool readTool = new SpawnAgentTool(readClient, new ToolRegistry(),
-            new PolicyPermissionGate(PermissionMode.READ_ONLY), ApprovalBroker.denyAll(),
-            new AgentLoop.Config(5, 3, "你是测试代理"), List::of, event -> {
-            }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.GOAL);
+        SpawnAgentTool readTool =
+            new SpawnAgentTool(readClient, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+                ApprovalBroker.denyAll(), new AgentLoop.Config(5, 3, "你是测试代理"), List::of, event -> {
+                }, () -> false, SpawnAgentTool.UsageSink.none(), AgentProfileCatalog.EMPTY, SpawnAgentTool.Budget.GOAL);
         ExecutorService pool = Executors.newFixedThreadPool(8);
         try {
             List<Future<String>> runs = new ArrayList<>();

@@ -368,7 +368,8 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 return ToolResult.text("ERROR: 代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
             }
         }
-        String desiredModel = !text(args.model()).isEmpty() ? text(args.model()) : (profile == null ? "" : profile.model());
+        String desiredModel =
+            !text(args.model()).isEmpty() ? text(args.model()) : (profile == null ? "" : profile.model());
         ModelClient chosen = client;
         if (!desiredModel.isEmpty()) {
             ModelClient found = alternateModels.get(desiredModel);
@@ -453,10 +454,11 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                     boolean authored = SubagentSupport.hasAuthoredConclusion(closing, code);
                     String recovery = standaloneRecovery(agentId, authored ? "partial" : "failed", code, artifacts,
                         recentSteps, toolSteps.get(), writable);
-                    String report = authored
-                        ? "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]\n\n" + closing + manifest
-                            + recovery + agentLine(agentId)
-                        : "ERROR: 子代理未完成：" + code + manifest + recovery + agentLine(agentId);
+                    String report =
+                        authored
+                            ? "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]\n\n" + closing + manifest
+                                + recovery + agentLine(agentId)
+                            : "ERROR: 子代理未完成：" + code + manifest + recovery + agentLine(agentId);
                     events.accept(new SubagentFinished(agentId, report, false, code, authored));
                     finishedSent = true;
                     return new ToolResult(report, artifacts.changedPaths(), artifacts.checks());
@@ -485,8 +487,8 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
                 String recovery = standaloneRecovery(agentId, "failed", "RUNTIME_ERROR", artifacts, recentSteps,
                     toolSteps.get(), writable);
-                String report = "ERROR: " + reason + resultManifest(artifacts, completion.get()) + recovery
-                    + agentLine(agentId);
+                String report =
+                    "ERROR: " + reason + resultManifest(artifacts, completion.get()) + recovery + agentLine(agentId);
                 if (!finishedSent) {
                     events.accept(new SubagentFinished(agentId, report, false, "RUNTIME_ERROR", false));
                 }

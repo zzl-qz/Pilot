@@ -46,8 +46,10 @@ import com.pilot.core.event.RunSteered;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ModelUsage;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
@@ -852,6 +854,65 @@ class AgentRunTaskControlTest {
         }
     }
 
+    @Test
+    void goalRunWiresCachedInputTokensAndVerifierObservationEndToEnd() throws Exception {
+        Files.writeString(workspace.resolve("README.md"), "# Goal Wiring Test\n");
+        AtomicInteger mainStep = new AtomicInteger();
+        AtomicReference<String> reviewPrompt = new AtomicReference<>();
+        AtomicReference<TaskControlService> tasksRef = new AtomicReference<>();
+        AtomicReference<String> sessionRef = new AtomicReference<>();
+        ModelClient model = (messages, tools) -> {
+            if (tools.stream().anyMatch(def -> "submit_decision".equals(def.name()))) {
+                reviewPrompt.set(messages.getLast().content());
+                TaskControlService.Execution exec = tasksRef.get().load(sessionRef.get()).execution();
+                String verifierId = exec.evidence().stream()
+                    .filter(e -> ToolNames.SPAWN_AGENT.equals(e.tool()) && "verifier:fresh".equals(e.target()))
+                    .map(TaskControlService.Evidence::id).findFirst().orElseThrow();
+                return new ModelResponse("", List.of(new ToolCall("rev-1", "submit_decision",
+                    Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "", "coverage",
+                        List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(verifierId)))))),
+                    new ModelUsage(1_000, 100, 0, 800, 0, true, true, false));
+            }
+            if (!messages.isEmpty() && messages.getFirst().content().contains("只读验证子代理")) {
+                return new ModelResponse("VERIFIER_E2E_OK: 已复核 README.md 与当前版本状态。", List.of(),
+                    new ModelUsage(4_000, 200, 0, 3_000, 0, true, true, false));
+            }
+            if (mainStep.getAndIncrement() == 0) {
+                assertTrue(tools.stream().anyMatch(def -> ToolNames.SPAWN_AGENT.equals(def.name())),
+                    "/goal 首轮工具列表必须直出 spawn_agent");
+                return new ModelResponse("",
+                    List.of(new ToolCall("call-verifier", ToolNames.SPAWN_AGENT,
+                        Map.of("agent", "verifier", "mode", "read", "fork_turns", "none", "task", "核验 README.md 状态"))),
+                    new ModelUsage(10_000, 300, 0, 9_000, 0, true, true, false));
+            }
+            return new ModelResponse("已完成 /goal 核验交付。", List.of(),
+                new ModelUsage(12_000, 400, 0, 10_000, 0, true, true, false));
+        };
+        try (Fixture f = new Fixture(model, null, true, PermissionMode.AUTO, 0)) {
+            tasksRef.set(f.tasks);
+            sessionRef.set(f.id);
+            String runId = f.service.claimRun(f.id).orElseThrow();
+            String goalInput = "/goal 核验 README.md 状态并交付结论";
+            f.sessions.publish(f.id, runId, new RunStarted(goalInput));
+            f.service.start(f.id, runId, goalInput);
+            f.finished("COMPLETED");
+
+            TaskControlService.Execution exec = f.tasks.load(f.id).execution();
+            assertNotNull(exec);
+            assertEquals("GOAL", exec.mode());
+            assertEquals("VERIFIED", exec.phase());
+            assertEquals(27_000L, exec.usage().inputTokens(), "主循环 + 子代理 + 核验器输入 token 均应记账");
+            assertEquals(22_800L, exec.usage().cache().cachedInputTokens(), "cachedInputTokens 必须透传落账以驱动有效输入预算");
+            assertTrue(
+                exec.evidence().stream()
+                    .anyMatch(e -> ToolNames.SPAWN_AGENT.equals(e.tool()) && "verifier:fresh".equals(e.target())),
+                "spawn_agent(agent=verifier) 必须经 AgentLoop -> GoalExecutionPolicy 记为 verifier:fresh 证据");
+            assertNotNull(reviewPrompt.get());
+            assertTrue(reviewPrompt.get().contains("VERIFIER_E2E_OK"), reviewPrompt.get());
+            assertTrue(reviewPrompt.get().contains("当前版本独立只读 verifier 审计证据 id"), reviewPrompt.get());
+        }
+    }
+
     private class Fixture implements AutoCloseable {
         final SessionService sessions = new SessionService();
         final InMemoryPlanRepository plans = new InMemoryPlanRepository();
@@ -872,8 +933,12 @@ class AgentRunTaskControlTest {
         }
 
         Fixture(ModelClient model, Tool additional, boolean goals, PermissionMode mode) {
+            this(model, additional, goals, mode, 40);
+        }
+
+        Fixture(ModelClient model, Tool additional, boolean goals, PermissionMode mode, int maxSteps) {
             AgentProperties properties =
-                new AgentProperties(workspace.toString(), mode, 40, 3, 5, 300, 1, 60_000, false, goals);
+                new AgentProperties(workspace.toString(), mode, maxSteps, 3, 5, 300, 1, 60_000, false, goals);
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir data = new PilotDataDir(dataRoot.toString());
             commandTasks = new com.pilot.core.tool.command.CommandTaskManager(data.file("commands"), mapper);
@@ -904,6 +969,7 @@ class AgentRunTaskControlTest {
             AgentRunPreparation preparation =
                 new AgentRunPreparation(sessions, factory, properties, tasks, commandTasks, snapshots, plans, mapper,
                     new SkillService(new com.pilot.server.config.SkillProperties(true, null), properties, data));
+            preparation.setAgentProfiles(new AgentProfileService(properties, data));
             service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(mode),
                 ApprovalBroker.denyAll(), properties,
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),

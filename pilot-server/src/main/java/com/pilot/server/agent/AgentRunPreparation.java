@@ -919,8 +919,11 @@ public final class AgentRunPreparation {
         boolean planMode = ctx.prepared().planMode();
         BooleanSupplier sandboxSupplier = sandboxEnabledSupplier(sessionId);
         boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
+        boolean persistedGoal = ctx.executionTask() != null && ctx.executionTask().execution() != null
+            && ExecutionMode.GOAL.is(ctx.executionTask().execution().mode());
+        boolean goalBudgetActive = ctx.prepared().goalMode().active() || ctx.unattended() || persistedGoal;
         SpawnAgentTool.Budget subagentBudget = swarmActive ? SpawnAgentTool.Budget.SWARM
-            : (ctx.prepared().goalMode().active() ? SpawnAgentTool.Budget.GOAL : SpawnAgentTool.Budget.DEFAULT);
+            : (goalBudgetActive ? SpawnAgentTool.Budget.GOAL : SpawnAgentTool.Budget.DEFAULT);
         SpawnAgentTool spawnAgent = new SpawnAgentTool(ctx.measuredChild(), tools, ctx.sessionGate(), ctx.approvals(),
             ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
             ctx.profiles(), subagentBudget)

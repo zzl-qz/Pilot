@@ -1540,11 +1540,11 @@ class AgentRunPreparationTest {
                 SpawnAgentTool.UsageSink.none(), null, event -> {
                 }, ApprovalBroker.denyAll(), null, modelSettings, null));
             List<String> goalTools = goal.tools().definitions().stream().map(ToolDefinition::name).toList();
-            assertEquals(directTools, goalTools.subList(0, directTools.size()),
-                "/goal 首轮尾部启用编排工具绝不能推移核心工具前缀序");
+            assertEquals(directTools, goalTools.subList(0, directTools.size()), "/goal 首轮尾部启用编排工具绝不能推移核心工具前缀序");
             List<String> tailTools = goalTools.subList(directTools.size(), goalTools.size());
-            assertTrue(tailTools.containsAll(
-                List.of(ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS, ToolNames.MERGE_AGENT_WORKTREE)),
+            assertTrue(
+                tailTools
+                    .containsAll(List.of(ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS, ToolNames.MERGE_AGENT_WORKTREE)),
                 "首轮尾部必须直接可见完整编排工具链：" + tailTools);
             assertTrue(goal.systemPrompt().contains("[/goal 大模块编排]"));
 
