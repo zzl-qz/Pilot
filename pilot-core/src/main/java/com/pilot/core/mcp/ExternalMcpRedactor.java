@@ -41,20 +41,18 @@ final class ExternalMcpRedactor {
         List<String> scrubbed = new ArrayList<>(args.size());
         boolean isExpectingSecret = false;
         for (String arg : args) {
-            if (arg == null) {
-                scrubbed.add("");
-                isExpectingSecret = false;
-                continue;
-            }
-            if (isExpectingSecret && !arg.startsWith("-")) {
-                scrubbed.add(REDACTED_VALUE);
-                isExpectingSecret = false;
-                continue;
-            }
-            isExpectingSecret = isSensitiveFlag(arg);
-            scrubbed.add(scrubSingleArg(arg));
+            boolean isMaskedValue = isExpectingSecret && arg != null && !arg.startsWith("-");
+            scrubbed.add(resolveScrubbedArg(arg, isMaskedValue));
+            isExpectingSecret = !isMaskedValue && arg != null && isSensitiveFlag(arg);
         }
         return List.copyOf(scrubbed);
+    }
+
+    private static String resolveScrubbedArg(String arg, boolean isMaskedValue) {
+        if (arg == null) {
+            return "";
+        }
+        return isMaskedValue ? REDACTED_VALUE : scrubSingleArg(arg);
     }
 
     static String scrubUrlDisplay(String rawUrl) {

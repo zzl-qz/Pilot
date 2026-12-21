@@ -29,24 +29,32 @@ final class ExternalMcpTomlParser {
         }
         Map<String, MutableServer> servers = new LinkedHashMap<>();
         SectionTarget currentSection = null;
-        List<String> logicalLines = joinMultilineArrays(tomlContent);
-        for (String logicalLine : logicalLines) {
+        for (String logicalLine : joinMultilineArrays(tomlContent)) {
             String cleaned = stripComment(logicalLine).strip();
-            if (cleaned.isEmpty()) {
-                continue;
-            }
-            if (cleaned.startsWith("[") && cleaned.endsWith("]") && !cleaned.startsWith("[[")) {
-                currentSection = parseSectionHeader(cleaned.substring(1, cleaned.length() - 1).strip());
-                if (currentSection != null) {
-                    servers.computeIfAbsent(currentSection.serverName(), MutableServer::new);
-                }
-                continue;
-            }
-            if (currentSection != null) {
-                applyKeyValue(servers.get(currentSection.serverName()), currentSection.subSection(), cleaned);
+            if (!cleaned.isEmpty()) {
+                currentSection = handleLogicalLine(cleaned, currentSection, servers);
             }
         }
         return servers.values().stream().map(MutableServer::toParsedEntry).toList();
+    }
+
+    private static SectionTarget handleLogicalLine(String cleaned, SectionTarget currentSection,
+        Map<String, MutableServer> servers) {
+        if (isTableHeader(cleaned)) {
+            SectionTarget nextSection = parseSectionHeader(cleaned.substring(1, cleaned.length() - 1).strip());
+            if (nextSection != null) {
+                servers.computeIfAbsent(nextSection.serverName(), MutableServer::new);
+            }
+            return nextSection;
+        }
+        if (currentSection != null) {
+            applyKeyValue(servers.get(currentSection.serverName()), currentSection.subSection(), cleaned);
+        }
+        return currentSection;
+    }
+
+    private static boolean isTableHeader(String line) {
+        return line.startsWith("[") && line.endsWith("]") && !line.startsWith("[[");
     }
 
     private static List<String> joinMultilineArrays(String content) {
@@ -55,12 +63,7 @@ final class ExternalMcpTomlParser {
         int bracketDepth = 0;
         for (String rawLine : content.split("\\R", -1)) {
             String noComment = stripComment(rawLine);
-            if (bracketDepth > 0) {
-                buffer.append(' ').append(noComment.strip());
-            } else {
-                buffer.setLength(0);
-                buffer.append(noComment);
-            }
+            appendSegment(buffer, noComment, bracketDepth);
             bracketDepth = Math.max(0, bracketDepth + countBracketDelta(noComment));
             if (bracketDepth == 0) {
                 result.add(buffer.toString());
@@ -70,6 +73,15 @@ final class ExternalMcpTomlParser {
             result.add(buffer.toString());
         }
         return result;
+    }
+
+    private static void appendSegment(StringBuilder buffer, String segment, int bracketDepth) {
+        if (bracketDepth > 0) {
+            buffer.append(' ').append(segment.strip());
+        } else {
+            buffer.setLength(0);
+            buffer.append(segment);
+        }
     }
 
     private static int countBracketDelta(String line) {
@@ -100,21 +112,19 @@ final class ExternalMcpTomlParser {
         }
         String key = unquoteString(line.substring(0, equalsIndex).strip());
         String rawValue = line.substring(equalsIndex + 1).strip();
-        if (key.isEmpty()) {
-            return;
+        if (!key.isEmpty()) {
+            assignField(server, subSection, key, rawValue);
         }
+    }
+
+    private static void assignField(MutableServer server, String subSection, String key, String rawValue) {
         if ("env".equals(subSection)) {
             server.env.put(key, unquoteString(rawValue));
-            return;
-        }
-        if ("http_headers".equals(subSection) || "headers".equals(subSection)) {
+        } else if ("http_headers".equals(subSection) || "headers".equals(subSection)) {
             server.headers.put(key, unquoteString(rawValue));
-            return;
+        } else if (subSection.isEmpty()) {
+            applyRootField(server, key, rawValue);
         }
-        if (!subSection.isEmpty()) {
-            return;
-        }
-        applyRootField(server, key, rawValue);
     }
 
     private static void applyRootField(MutableServer server, String key, String rawValue) {

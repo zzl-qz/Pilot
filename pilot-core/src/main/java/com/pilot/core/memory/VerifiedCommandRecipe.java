@@ -159,11 +159,10 @@ public record VerifiedCommandRecipe(String module, Category category, String com
         StringBuilder output = new StringBuilder(header);
         int included = 0;
         for (VerifiedCommandRecipe recipe : sorted) {
-            if (recipe.command().isBlank()) {
+            String line = formatRecipeLine(recipe);
+            if (line.isEmpty()) {
                 continue;
             }
-            String line = "\n- " + recipe.category().wireName() + " (" + recipe.module() + "): " + recipe.command()
-                + " (~" + formatDuration(recipe.averageDurationMs()) + ")";
             if (estimateTokens(output + line) > tokenBudget) {
                 break;
             }
@@ -171,6 +170,14 @@ public record VerifiedCommandRecipe(String module, Category category, String com
             included++;
         }
         return included == 0 ? "" : output.toString();
+    }
+
+    private static String formatRecipeLine(VerifiedCommandRecipe recipe) {
+        if (recipe.command().isBlank()) {
+            return "";
+        }
+        return "\n- " + recipe.category().wireName() + " (" + recipe.module() + "): " + recipe.command() + " (~"
+            + formatDuration(recipe.averageDurationMs()) + ")";
     }
 
     private static String formatDuration(long durationMs) {

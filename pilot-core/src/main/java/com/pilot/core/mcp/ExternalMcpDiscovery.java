@@ -134,54 +134,54 @@ public final class ExternalMcpDiscovery {
             return;
         }
         String displayPath = filePath.toString().replace('\\', '/');
-        byte[] bytes = readLimitedBytes(filePath, source.sourceId(), displayPath, warnings);
+        ScanContext scanContext = new ScanContext(source.sourceId(), displayPath, candidates, warnings);
+        byte[] bytes = readLimitedBytes(filePath, scanContext);
         if (bytes == null) {
             return;
         }
         if (source.format() == SourceFormat.CODEX_TOML) {
-            parseCodexToml(new String(bytes, StandardCharsets.UTF_8), source.sourceId(), displayPath, candidates);
+            parseCodexToml(new String(bytes, StandardCharsets.UTF_8), scanContext);
         } else {
-            parseJsonFile(bytes, source.sourceId(), displayPath, candidates, warnings);
+            parseJsonFile(bytes, scanContext);
         }
     }
 
-    private byte[] readLimitedBytes(Path filePath, String sourceId, String displayPath,
-        List<DiscoveryWarning> warnings) {
+    private byte[] readLimitedBytes(Path filePath, ScanContext scanContext) {
         try {
             long fileSize = Files.size(filePath);
             if (fileSize > McpJson.MAX_CONFIG_BYTES) {
-                warnings
-                    .add(new DiscoveryWarning(sourceId, displayPath, "配置文件超过 1 MiB 限制（实际 " + fileSize + " 字节），已跳过"));
+                scanContext.warnings().add(new DiscoveryWarning(scanContext.sourceId(), scanContext.displayPath(),
+                    "配置文件超过 1 MiB 限制（实际 " + fileSize + " 字节），已跳过"));
                 return null;
             }
             return Files.readAllBytes(filePath);
         } catch (IOException ioError) {
-            warnings.add(
-                new DiscoveryWarning(sourceId, displayPath, "无法读取配置文件：" + SecretScrubber.scrub(ioError.getMessage())));
+            scanContext.warnings().add(new DiscoveryWarning(scanContext.sourceId(), scanContext.displayPath(),
+                "无法读取配置文件：" + SecretScrubber.scrub(ioError.getMessage())));
             return null;
         }
     }
 
-    private void parseJsonFile(byte[] bytes, String sourceId, String displayPath, List<ExternalMcpCandidate> candidates,
-        List<DiscoveryWarning> warnings) {
-        JsonNode rootNode;
-        try {
-            rootNode = McpJson.parse(bytes);
-        } catch (RuntimeException parseError) {
-            warnings.add(new DiscoveryWarning(sourceId, displayPath,
-                "JSON 解析失败：" + SecretScrubber.scrub(parseError.getMessage())));
-            return;
-        }
+    private void parseJsonFile(byte[] bytes, ScanContext scanContext) {
+        JsonNode rootNode = parseJsonRoot(bytes, scanContext);
         if (rootNode == null || !rootNode.isObject()) {
             return;
         }
-        Map<String, JsonNode> serverEntries = collectJsonServerNodes(rootNode);
-        for (Map.Entry<String, JsonNode> entry : serverEntries.entrySet()) {
-            ExternalMcpCandidate candidate =
-                buildCandidateFromJson(entry.getKey(), entry.getValue(), sourceId, displayPath);
+        for (Map.Entry<String, JsonNode> entry : collectJsonServerNodes(rootNode).entrySet()) {
+            ExternalMcpCandidate candidate = buildCandidateFromJson(entry.getKey(), entry.getValue(), scanContext);
             if (candidate != null) {
-                candidates.add(candidate);
+                scanContext.candidates().add(candidate);
             }
+        }
+    }
+
+    private JsonNode parseJsonRoot(byte[] bytes, ScanContext scanContext) {
+        try {
+            return McpJson.parse(bytes);
+        } catch (RuntimeException parseError) {
+            scanContext.warnings().add(new DiscoveryWarning(scanContext.sourceId(), scanContext.displayPath(),
+                "JSON 解析失败：" + SecretScrubber.scrub(parseError.getMessage())));
+            return null;
         }
     }
 
@@ -209,8 +209,7 @@ public final class ExternalMcpDiscovery {
         }
     }
 
-    private ExternalMcpCandidate buildCandidateFromJson(String serverName, JsonNode entry, String sourceId,
-        String displayPath) {
+    private ExternalMcpCandidate buildCandidateFromJson(String serverName, JsonNode entry, ScanContext scanContext) {
         String rawType = entry.path("type").asString("").strip().toLowerCase(Locale.ROOT);
         String command = entry.path("command").asString("").strip();
         String url = firstNonBlankText(entry, "url", "serverUrl", "httpUrl");
@@ -218,16 +217,13 @@ public final class ExternalMcpDiscovery {
         if (!isRemote && command.isEmpty()) {
             return null;
         }
-        List<String> args = readStringList(entry.path("args"));
-        Map<String, String> env = readStringMap(entry.path("env"));
-        Map<String, String> headers = readStringMap(entry.path("headers"));
-        boolean isDisabled = entry.path("disabled").asBoolean(false);
-        return buildCandidate(new RawServerSpec(serverName, isRemote, command, args, env, url, headers, isDisabled),
-            sourceId, displayPath);
+        RawServerSpec spec = new RawServerSpec(serverName, isRemote, command, readStringList(entry.path("args")),
+            readStringMap(entry.path("env")), url, readStringMap(entry.path("headers")),
+            entry.path("disabled").asBoolean(false));
+        return buildCandidate(spec, scanContext);
     }
 
-    private void parseCodexToml(String content, String sourceId, String displayPath,
-        List<ExternalMcpCandidate> candidates) {
+    private void parseCodexToml(String content, ScanContext scanContext) {
         for (ExternalMcpTomlParser.ParsedEntry parsed : ExternalMcpTomlParser.parseMcpServers(content)) {
             boolean isRemote = REMOTE_TYPES.contains(parsed.transport().toLowerCase(Locale.ROOT))
                 || (!parsed.url().isBlank() && parsed.command().isBlank());
@@ -236,20 +232,20 @@ public final class ExternalMcpDiscovery {
             }
             RawServerSpec spec = new RawServerSpec(parsed.name(), isRemote, parsed.command().strip(), parsed.args(),
                 parsed.env(), parsed.url().strip(), parsed.headers(), parsed.isDisabled());
-            candidates.add(buildCandidate(spec, sourceId, displayPath));
+            scanContext.candidates().add(buildCandidate(spec, scanContext));
         }
     }
 
-    private ExternalMcpCandidate buildCandidate(RawServerSpec spec, String sourceId, String displayPath) {
+    private ExternalMcpCandidate buildCandidate(RawServerSpec spec, ScanContext scanContext) {
         McpServerConfig rawConfig = spec.isRemote()
             ? McpServerConfig.remote(spec.name(), McpServerConfig.TRANSPORT_HTTP, spec.url(), spec.headers(), null)
             : new McpServerConfig(spec.name(), spec.command(), spec.args(), spec.env(), null);
-        String configHash = McpTrustStore.hash(rawConfig);
         String safeCommand = spec.isRemote() ? "" : SecretScrubber.scrub(spec.command());
         List<String> safeArgs = spec.isRemote() ? List.of() : ExternalMcpRedactor.scrubArgs(spec.args());
         String safeUrl = spec.isRemote() ? ExternalMcpRedactor.scrubUrlDisplay(spec.url()) : "";
         return new ExternalMcpCandidate(spec.name(), rawConfig.transport(), safeCommand, safeArgs, safeUrl, spec.env(),
-            spec.headers(), sourceId, displayPath, configHash, false, spec.isDisabled());
+            spec.headers(), scanContext.sourceId(), scanContext.displayPath(), McpTrustStore.hash(rawConfig), false,
+            spec.isDisabled());
     }
 
     private static String firstNonBlankText(JsonNode node, String firstKey, String secondKey, String thirdKey) {
@@ -286,6 +282,10 @@ public final class ExternalMcpDiscovery {
             }
         }
         return values;
+    }
+
+    private record ScanContext(String sourceId, String displayPath, List<ExternalMcpCandidate> candidates,
+        List<DiscoveryWarning> warnings) {
     }
 
     private record RawServerSpec(String name, boolean isRemote, String command, List<String> args,
