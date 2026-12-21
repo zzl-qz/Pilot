@@ -145,13 +145,23 @@ function parseIpv4WildcardPrefix(pattern) {
   return prefix;
 }
 
-function matchesIpv4Pattern(pattern, host) {
+function isPrivateLanWildcard(pattern) {
+  const prefix = parseIpv4WildcardPrefix(pattern);
+  if (!prefix) return false;
+  return prefix[0] === 10
+    || (prefix.length >= 2 && prefix[0] === 172 && prefix[1] >= 16 && prefix[1] <= 31)
+    || (prefix.length >= 2 && prefix[0] === 192 && prefix[1] === 168);
+}
+
+function matchesIpv4Pattern(pattern, host, allowBroadRange) {
   const octets = parseStrictIpv4(host);
   if (!octets) return false;
   if (pattern.includes('/')) {
+    if (!allowBroadRange && !isPrivateLanCidr(pattern)) return false;
     const block = parseIpv4Cidr(pattern);
     return Boolean(block) && ((toUnsignedIpv4(octets) & block.mask) >>> 0) === block.network;
   }
+  if (!allowBroadRange && !isPrivateLanWildcard(pattern)) return false;
   const prefix = parseIpv4WildcardPrefix(pattern);
   return Boolean(prefix) && prefix.every((octetValue, index) => octets[index] === octetValue);
 }
@@ -172,7 +182,7 @@ export function matchesHostPattern(rawPattern, rawHost, { allowWildcardAll = tru
     return Boolean(base) && (host === base || host.endsWith('.' + base));
   }
   if (pattern.includes('/') || pattern.endsWith('.*')) {
-    return matchesIpv4Pattern(pattern, host);
+    return matchesIpv4Pattern(pattern, host, allowWildcardAll);
   }
   return normalizeHost(pattern) === host;
 }
@@ -196,6 +206,7 @@ function isExplicitlyAllowlistedLan(host, allowList) {
     const trimmed = String(pattern || '').trim().toLowerCase();
     if (!trimmed || trimmed === '*') return false;
     if (trimmed.includes('/') && !isPrivateLanCidr(trimmed)) return false;
+    if (trimmed.endsWith('.*') && !isPrivateLanWildcard(trimmed)) return false;
     return matchesHostPattern(trimmed, host, { allowWildcardAll: false });
   });
 }

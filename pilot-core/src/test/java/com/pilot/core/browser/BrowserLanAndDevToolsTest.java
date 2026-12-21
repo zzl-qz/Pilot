@@ -48,6 +48,21 @@ class BrowserLanAndDevToolsTest {
     }
 
     @Test
+    void hostPolicyRejectsBroadNonRfc1918AllowPatternsWhileKeepingBroadDeny() {
+        for (String broadPattern : List.of("0.0.0.0/0", "192.168.0.0/8", "192.*", "172.*")) {
+            assertFalse(BrowserHostPolicy.isPrivateLanHostAllowedByRules("192.168.1.130", broadPattern, ""),
+                broadPattern);
+            assertFalse(BrowserHostPolicy.isAllowedByPatterns(List.of(broadPattern), "192.168.1.130"), broadPattern);
+        }
+        assertFalse(BrowserHostPolicy.isPrivateLanHostAllowedByRules("172.16.0.1", "172.*", ""));
+        assertFalse(BrowserHostPolicy.isAllowedByPatterns(List.of("172.*"), "172.16.0.1"));
+        assertFalse(BrowserHostPolicy.isPrivateLanHostAllowedByRules("192.168.1.130", "192.168.1.130", "0.0.0.0/0"));
+        assertFalse(BrowserHostPolicy.isPrivateLanHostAllowedByRules("192.168.1.130", "192.168.1.130", "192.*"));
+        assertTrue(BrowserHostPolicy.matchesAnyPattern("0.0.0.0/0", "192.168.1.130", true));
+        assertTrue(BrowserHostPolicy.matchesAnyPattern("192.*", "192.168.1.130", true));
+    }
+
+    @Test
     void hostPolicyHardBlocksMetadataLinkLocalPublicBareIpAndObfuscatedIps() {
         List<String> blockedHosts = List.of("169.254.169.254", "169.254.0.1", "0.0.0.0", "fe80::1", "[fe80::1%eth0]",
             "::ffff:169.254.169.254", "::ffff:a9fe:a9fe", "0:0:0:0:0:ffff:169.254.169.254", "93.184.216.34", "8.8.8.8",

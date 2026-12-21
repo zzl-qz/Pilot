@@ -49,19 +49,23 @@ test('RFC1918 精确 IP、CIDR、前缀通配与显式审批放行', async () =>
   );
 });
 
-test('私有局域网拒绝裸通配与越界 CIDR，且 deny 始终最优先', () => {
-  assert.equal(privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: ['*'], deny: [] }), false);
+test('私有局域网白名单拒绝裸通配、宽泛网段与非 RFC1918 前缀通配', () => {
+  for (const broadRule of ['*', '0.0.0.0/0', '192.168.0.0/8', '192.*', '172.*']) {
+    assert.equal(privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: [broadRule], deny: [] }), false,
+      broadRule);
+  }
   assert.equal(privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: [], deny: [] }), false);
-  assert.equal(privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: ['192.168.0.0/8'], deny: [] }), false);
-  assert.equal(
-    privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: ['192.168.0.0/16'], deny: ['192.168.1.130'] }),
-    false
-  );
-  assert.equal(
-    privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: ['192.168.1.130'], deny: ['192.168.1.0/24'] },
-      { approvedHost: '192.168.1.130' }),
-    false
-  );
+  assert.equal(privateLanUrlAllowed('http://172.16.0.1:8080/', { allow: ['172.*'], deny: [] }), false);
+});
+
+test('私有局域网黑名单支持宽泛网段/前缀通配且始终优先于白名单和显式审批', () => {
+  for (const denyRule of ['192.168.1.130', '0.0.0.0/0', '192.*', '192.168.1.0/24']) {
+    assert.equal(
+      privateLanUrlAllowed('http://192.168.1.130:8008/', { allow: ['192.168.1.130'], deny: [denyRule] },
+        { approvedHost: '192.168.1.130' }),
+      false, denyRule
+    );
+  }
 });
 
 test('安全红队硬拦截：云元数据、链路本地、IPv4 映射 IPv6、公网裸 IP、混淆 IP 与凭据 URL', async () => {

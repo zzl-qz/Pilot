@@ -33,9 +33,9 @@ final class BrowserHostPatternMatcher {
             return !base.isEmpty() && (host.equals(base) || host.endsWith("." + base));
         }
         if (pattern.contains("/")) {
-            return matchesCidr(pattern, host);
+            return matchesCidr(pattern, host, allowWildcardAll);
         }
-        return pattern.endsWith(".*") ? matchesIpv4Wildcard(pattern, host)
+        return pattern.endsWith(".*") ? matchesIpv4Wildcard(pattern, host, allowWildcardAll)
             : BrowserHostPolicy.normalizeHost(pattern).equals(host);
     }
 
@@ -71,15 +71,21 @@ final class BrowserHostPatternMatcher {
             || (firstOctet == 192 && secondOctet == 168);
     }
 
-    private static boolean matchesCidr(String pattern, String host) {
+    private static boolean matchesCidr(String pattern, String host, boolean allowBroadRange) {
         int[] hostOctets = BrowserHostPolicy.parseStrictIpv4(host);
-        CidrBlock block = hostOctets == null ? null : parseAnyIpv4Cidr(pattern);
+        if (hostOctets == null) {
+            return false;
+        }
+        CidrBlock block = allowBroadRange ? parseAnyIpv4Cidr(pattern) : parsePrivateLanCidr(pattern);
         return block != null && (toUnsignedIpv4(hostOctets) & block.mask()) == block.network();
     }
 
-    private static boolean matchesIpv4Wildcard(String pattern, String host) {
+    private static boolean matchesIpv4Wildcard(String pattern, String host, boolean allowBroadRange) {
         int[] hostOctets = BrowserHostPolicy.parseStrictIpv4(host);
-        int[] prefix = hostOctets == null ? null : parseAnyIpv4Wildcard(pattern);
+        if (hostOctets == null) {
+            return false;
+        }
+        int[] prefix = allowBroadRange ? parseAnyIpv4Wildcard(pattern) : parsePrivateLanWildcard(pattern);
         if (prefix == null) {
             return false;
         }
