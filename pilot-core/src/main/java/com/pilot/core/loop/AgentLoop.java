@@ -869,6 +869,7 @@ public final class AgentLoop {
         idleDedupRounds = 0;
         verificationLoopTracker.reset();
         failureCircuitBreaker.reset();
+        toolExecutor.resetSandboxDenials();
         if (completionGate != null) {
             completionGate.clearExternalBlocker();
         }
@@ -1151,6 +1152,7 @@ public final class AgentLoop {
             }
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
             checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
+            checkSandboxDenialShortCircuit(batch.outcomes(), context);
             if (!repeatReminded) {
                 checkFailureCircuitBreaker(calls, batch.outcomes(), context);
             }
@@ -1198,6 +1200,19 @@ public final class AgentLoop {
             }
             context.runtimeGuidance().add(decision.guidance());
             context.events().accept(new RunContinued(1, 1, decision.eventReason()));
+        }
+    }
+
+    private void checkSandboxDenialShortCircuit(List<ToolExecutor.Outcome> outcomes, LoopContext context) {
+        if (outcomes == null) {
+            return;
+        }
+        for (ToolExecutor.Outcome outcome : outcomes) {
+            if (outcome != null && RuntimeGuidance.SandboxDenialTracker.isShortCircuited(outcome.result())) {
+                context.runtimeGuidance().addSystemUpdate("重复命令已被 OS 沙箱短路拦截（[SANDBOX_DENIED]），原样重试不会成功。",
+                    "请立即按工具结果中的换路建议修改参数（如 --incremental false）或改用工作区内缓存目录后再执行。");
+                return;
+            }
         }
     }
 

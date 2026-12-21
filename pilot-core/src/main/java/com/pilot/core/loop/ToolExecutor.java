@@ -132,6 +132,8 @@ public final class ToolExecutor {
     private final SiblingHints siblingHints = new SiblingHints();
     /** 未注册 ReadFileTool 时的兜底编辑振荡与连续失败追踪器；存在 ReadFileTool 时统一共享其 ReadGuard 绑定的实例。 */
     private final EditOscillationTracker fallbackOscillationTracker = new EditOscillationTracker();
+    /** 同轮 OS 沙箱拒绝追踪器：相同 (workdir, command) 第二次命中 [SANDBOX_DENIED] 时 0ms 短路拦截，新 run 清空。 */
+    private final RuntimeGuidance.SandboxDenialTracker sandboxDenials = new RuntimeGuidance.SandboxDenialTracker();
     private ExecutionBackends.Selection hookExecution;
     private HookTrustStore hookTrustStore;
 
@@ -205,6 +207,11 @@ public final class ToolExecutor {
         return spillover.baseDir();
     }
 
+    /** 新一轮运行开始时清空本轮 OS 沙箱拒绝缓存，确保跨 run 互不影响。 */
+    void resetSandboxDenials() {
+        sandboxDenials.reset();
+    }
+
     public Outcome execute(ToolCall call, Consumer<SessionEvent> events) {
         return execute(call, events, () -> null);
     }
@@ -236,6 +243,7 @@ public final class ToolExecutor {
     private static final class Invocation {
         private final String argsSummary;
         private boolean invoked;
+        private boolean shortCircuited;
         private String preContext = "";
         private ToolCallJournal.Recorded replayed;
 
@@ -262,15 +270,21 @@ public final class ToolExecutor {
             if (workflowBlock != null) {
                 execution = ToolResult.text(workflowBlock);
             } else {
-                invocation.replayed = replay(call, tool.get());
-                syncReadGuardAfterReplay(tool.get(), invocation.replayed);
-                AtomicBoolean userApproved = new AtomicBoolean(false);
-                execution = invocation.replayed != null
-                    ? ToolResult.text(
-                        invocation.replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；" + "本次直接复用结果，没有重复写入。")
-                    : executeTool(call, tool.get(), invocation.argsSummary, events, beforeStart, userApproved,
-                        () -> invokeAfterHooks(call, tool.get(), events, beforeStart, userApproved, invocation,
-                            verification));
+                Optional<String> sandboxShortCircuit = sandboxDenials.checkShortCircuit(call);
+                if (sandboxShortCircuit.isPresent()) {
+                    execution = runIfCurrent(beforeStart, () -> ToolResult.text(sandboxShortCircuit.get()));
+                    invocation.shortCircuited = !ToolResults.isSkipped(execution.text());
+                } else {
+                    invocation.replayed = replay(call, tool.get());
+                    syncReadGuardAfterReplay(tool.get(), invocation.replayed);
+                    AtomicBoolean userApproved = new AtomicBoolean(false);
+                    execution = invocation.replayed != null
+                        ? ToolResult.text(invocation.replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；"
+                            + "本次直接复用结果，没有重复写入。")
+                        : executeTool(call, tool.get(), invocation.argsSummary, events, beforeStart, userApproved,
+                            () -> invokeAfterHooks(call, tool.get(), events, beforeStart, userApproved, invocation,
+                                verification));
+                }
             }
         }
         return execution;
@@ -330,9 +344,8 @@ public final class ToolExecutor {
             result = result + "\n\n[PreToolUse]\n" + invocation.preContext;
         }
         // 先计算原生命令退出码（如 run_command exit 1）再派发 PostToolUse / PostToolUseFailure，确保失败命令真正触发 PostToolUseFailure
-        String nativeCheck =
-            !blocked(primaryResult) && replayed == null && tool.orElse(null) instanceof ProducesCheck produces
-                ? produces.checkSummary(call, primaryResult) : null;
+        String nativeCheck = !invocation.shortCircuited && !blocked(primaryResult) && replayed == null
+            && tool.orElse(null) instanceof ProducesCheck produces ? produces.checkSummary(call, primaryResult) : null;
         boolean commandFailed = VerificationCheck.isFailing(nativeCheck);
         String postHookSection =
             invocation.invoked ? postHookFeedback(call, primaryResult, commandFailed, events, beforeStart) : "";
@@ -364,6 +377,8 @@ public final class ToolExecutor {
             }
         }
         result = applyEditFeedback(call, invocation.invoked, result, changedPaths);
+        sandboxDenials.observe(call, primaryResult, changedPaths, succeeded(primaryResult) && !commandFailed,
+            blocked(primaryResult), invocation.shortCircuited);
         remember(call, replayed, result, changedPaths, checks);
         long latencyMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
         try {

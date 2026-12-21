@@ -4255,4 +4255,86 @@ class AgentLoopTest {
         assertEquals("NO_PROGRESS", aborted.failureCode());
         assertEquals(AgentLoop.IDLE_OBSERVATION_ABORT_AT, abortTool.executions.get());
     }
+
+    @Test
+    void sandboxDeniedCommandShortCircuitsWithinRunResetsAcrossRunsAndNeverBlocksNormalTestRerun() {
+        AtomicInteger cmdRuns = new AtomicInteger();
+        Tool stubRunCommand = new Tool() {
+            @Override
+            public String name() {
+                return ToolNames.RUN_COMMAND;
+            }
+
+            @Override
+            public String description() {
+                return "stub run_command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                cmdRuns.incrementAndGet();
+                String cmd = String.valueOf(args.getOrDefault("command", ""));
+                if ("pnpm run tsc".equals(cmd)) {
+                    return "隔离：已隔离，macOS Seatbelt\n[SANDBOX_DENIED] resource=host-cache\n"
+                        + "原因: OS 沙箱阻止写入缓存\n建议: 改用工作区本地命令\n"
+                        + "提示：沙箱禁止写入外部缓存软链；请改用 --incremental false（如 ./node_modules/.bin/tsc --noEmit --incremental false）或将缓存/临时目录指向工作区内，不要重复原命令。\n"
+                        + "ERROR: 命令未成功完成（FAILED）\n退出码: 2\n输出:\nEPERM tsbuildinfo";
+                }
+                if ("mvn -q test".equals(cmd)) {
+                    return cmdRuns.get() == 1
+                        ? "隔离：已隔离，macOS Seatbelt\nERROR: 命令未成功完成（FAILED）\n退出码: 1\n输出:\nAssertionError"
+                        : "隔离：已隔离，macOS Seatbelt\n命令: mvn -q test\n退出码: 0\n输出:\nBUILD SUCCESS";
+                }
+                return "隔离：已隔离，macOS Seatbelt\n命令: " + cmd + "\n退出码: 0\n输出:\nOK";
+            }
+        };
+
+        ToolCall deniedCall = new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc"));
+        ToolCall duplicateCall = new ToolCall("c2", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc"));
+        ToolCall rerouteCall = new ToolCall("c3", ToolNames.RUN_COMMAND,
+            Map.of("command", "./node_modules/.bin/tsc --noEmit --incremental false"));
+        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("", List.of(deniedCall)),
+            new ModelResponse("", List.of(duplicateCall)), new ModelResponse("", List.of(rerouteCall)),
+            new ModelResponse("类型检查已通过。", List.of()), new ModelResponse("", List.of(deniedCall)),
+            new ModelResponse("新运行已重新执行。", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(stubRunCommand), new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(10, 3, "sys", List::of, 120_000, false));
+
+        AgentLoop.Result run1 = loop.run("检查类型", List.of(), events::add);
+        assertNull(run1.failureCode());
+        assertEquals(2, cmdRuns.get(), "第 2 次原样 pnpm run tsc 应 0ms 短路，仅第 1 次与换路后的第 3 次实际执行");
+        // 短路后注入的 system-update 应出现在下一轮模型请求中
+        String thirdTurnPrompt =
+            client.requests.get(2).stream().map(Message::content).reduce("", (a, b) -> a + "\n" + b);
+        assertTrue(thirdTurnPrompt.contains("[SANDBOX_DENIED]") && thirdTurnPrompt.contains("--incremental false"),
+            thirdTurnPrompt);
+
+        // 新 run 自动清空沙箱拒绝缓存，不再短路
+        AgentLoop.Result run2 = loop.run("重新检查", List.of(), events::add);
+        assertNull(run2.failureCode());
+        assertEquals(3, cmdRuns.get(), "新 run 必须清空上一轮的沙箱拒绝状态");
+
+        // 普通单测失败重跑同命令绝不被误短路
+        cmdRuns.set(0);
+        ToolCall mvn1 = new ToolCall("m1", ToolNames.RUN_COMMAND, Map.of("command", "mvn -q test"));
+        ToolCall mvn2 = new ToolCall("m2", ToolNames.RUN_COMMAND, Map.of("command", "mvn -q test"));
+        ScriptedModelClient testClient = new ScriptedModelClient(new ModelResponse("", List.of(mvn1)),
+            new ModelResponse("", List.of(mvn2)), new ModelResponse("单测已通过。", List.of()));
+        AgentLoop testLoop =
+            new AgentLoop(testClient, registry(stubRunCommand), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(10, 3, "sys", List::of, 120_000, false));
+        AgentLoop.Result testRun = testLoop.run("跑单测", List.of(), events::add);
+        assertNull(testRun.failureCode());
+        assertEquals(2, cmdRuns.get(), "普通单测失败重跑同命令不得被短路");
+    }
 }

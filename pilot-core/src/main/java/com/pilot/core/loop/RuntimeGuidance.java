@@ -3,10 +3,14 @@ package com.pilot.core.loop;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.Sha256;
@@ -244,6 +248,163 @@ final class RuntimeGuidance {
 
         private static String shortHash(String text) {
             return Sha256.hex(text).substring(0, 12);
+        }
+    }
+
+    /**
+     * 同轮运行态 OS 沙箱拒绝追踪器：按归一化 {@code (workdir, trimmedCommand)} 记录本轮已确认命中
+     * {@code [SANDBOX_DENIED]} 的沙箱命令及其 {@code resource=} 原因与换路建议。
+     * 仅追踪真实 {@code [SANDBOX_DENIED]}，绝不拦截普通编译/单测失败；新 run、文件修改或命令参数变更即自动放行。
+     */
+    static final class SandboxDenialTracker {
+        static final String SHORT_CIRCUIT_MARKER = "[SANDBOX_DENIED_SHORT_CIRCUIT]";
+        private static final Pattern SANDBOX_DENIED_RESOURCE =
+            Pattern.compile("\\[SANDBOX_DENIED\\]\\s+resource=([A-Za-z0-9._-]+)");
+        private static final Pattern FRONTEND_CACHE_CMD = Pattern.compile(
+            "(?i)(?:^|[\\s/\\\\\"'=:-])(?:tsc|typecheck|type-check|lint|eslint|biome|build|vite|vitest|jest)(?:$|[\\s/\\\\\"'=:-])");
+        private static final Pattern NON_FRONTEND_BUILD_TOOL = Pattern.compile(
+            "(?i)(?:^|[\\s/\\\\\"'=:-])(?:mvn|mvnw|gradle|gradlew|cargo|pip|pytest|poetry)(?:$|[\\s/\\\\\"'=:-])");
+        private static final Pattern FRONTEND_CACHE_HEADER =
+            Pattern.compile("(?i)(?:tsbuildinfo|node_modules[/\\\\]\\.(?:cache|tmp|vite|jest)|\\.eslintcache)");
+        private static final String DEFAULT_FRONTEND_CACHE_HINT =
+            "沙箱禁止写入外部缓存软链；请改用 --incremental false（如 ./node_modules/.bin/tsc --noEmit --incremental false）或将缓存/临时目录指向工作区内，不要重复原命令。";
+        private static final String DEFAULT_GENERIC_HINT = "请改用替代参数或工作区内路径，切勿原样重试。";
+
+        record CommandKey(String workdir, String command) {
+        }
+
+        record DenialRecord(String resource, String rerouteHint, String suggestion) {
+        }
+
+        private final Map<CommandKey, DenialRecord> denied = new ConcurrentHashMap<>();
+
+        static boolean isShortCircuited(String result) {
+            return result != null && result.contains(SHORT_CIRCUIT_MARKER);
+        }
+
+        void reset() {
+            denied.clear();
+        }
+
+        Optional<String> checkShortCircuit(ToolCall call) {
+            CommandKey key = keyOf(call);
+            if (key == null) {
+                return Optional.empty();
+            }
+            DenialRecord record = denied.get(key);
+            return record == null ? Optional.empty() : Optional.of(formatShortCircuit(key, record));
+        }
+
+        void observe(ToolCall call, String primaryResult, List<String> changedPaths, boolean succeeded, boolean blocked,
+            boolean shortCircuited) {
+            if (changedPaths != null && !changedPaths.isEmpty() && succeeded && !blocked) {
+                denied.clear();
+                return;
+            }
+            if (shortCircuited || blocked) {
+                return;
+            }
+            CommandKey key = keyOf(call);
+            if (key == null) {
+                return;
+            }
+            DenialRecord extracted = extractDenial(primaryResult, key.command());
+            if (extracted == null) {
+                if (succeeded) {
+                    denied.remove(key);
+                }
+                return;
+            }
+            denied.put(key, extracted);
+        }
+
+        static CommandKey keyOf(ToolCall call) {
+            if (call == null || !ToolNames.RUN_COMMAND.equals(call.name()) || call.args() == null) {
+                return null;
+            }
+            Map<String, Object> args = call.args();
+            if (Boolean.TRUE.equals(args.get("unsandboxed"))) {
+                return null;
+            }
+            if (args.get("sandboxMode") instanceof String mode && !mode.isBlank()
+                && !"sandboxed".equalsIgnoreCase(mode.strip())) {
+                return null;
+            }
+            if (!(args.get("command") instanceof String rawCmd) || rawCmd.isBlank()) {
+                return null;
+            }
+            return new CommandKey(normalizeWorkdir(args.get("workdir")), rawCmd.strip());
+        }
+
+        private static String normalizeWorkdir(Object rawWorkdir) {
+            if (!(rawWorkdir instanceof String dir) || dir.isBlank()) {
+                return "";
+            }
+            String normalized = dir.strip().replace('\\', '/');
+            while (normalized.startsWith("./")) {
+                normalized = normalized.substring(2);
+            }
+            while (normalized.endsWith("/") && normalized.length() > 1) {
+                normalized = normalized.substring(0, normalized.length() - 1);
+            }
+            return ".".equals(normalized) ? "" : normalized;
+        }
+
+        private static DenialRecord extractDenial(String result, String command) {
+            String header = trustedHeader(result);
+            Matcher matcher = SANDBOX_DENIED_RESOURCE.matcher(header);
+            if (!matcher.find()) {
+                return null;
+            }
+            String resource = matcher.group(1);
+            String rerouteHint = "";
+            String suggestion = "";
+            for (String line : header.lines().toList()) {
+                String trimmed = line.strip();
+                if (rerouteHint.isEmpty() && (trimmed.startsWith("提示：") || trimmed.startsWith("提示:"))) {
+                    rerouteHint = trimmed.substring(3).strip();
+                } else if (suggestion.isEmpty() && (trimmed.startsWith("建议：") || trimmed.startsWith("建议:"))) {
+                    suggestion = trimmed.substring(3).strip();
+                }
+            }
+            if (rerouteHint.isEmpty()) {
+                rerouteHint = fallbackRerouteHint(resource, command, header);
+            }
+            return new DenialRecord(resource, rerouteHint, suggestion);
+        }
+
+        private static String trustedHeader(String result) {
+            if (result == null || result.isEmpty()) {
+                return "";
+            }
+            int plainOut = result.indexOf("\n输出:\n");
+            int sizedOut = result.indexOf("\n输出（");
+            int cut = plainOut >= 0 && sizedOut >= 0 ? Math.min(plainOut, sizedOut) : Math.max(plainOut, sizedOut);
+            return cut >= 0 ? result.substring(0, cut) : result;
+        }
+
+        private static String fallbackRerouteHint(String resource, String command, String header) {
+            if ("host-cache".equals(resource) && (FRONTEND_CACHE_HEADER.matcher(header).find()
+                || (!NON_FRONTEND_BUILD_TOOL.matcher(command).find() && FRONTEND_CACHE_CMD.matcher(command).find()))) {
+                return DEFAULT_FRONTEND_CACHE_HINT;
+            }
+            return DEFAULT_GENERIC_HINT;
+        }
+
+        private static String formatShortCircuit(CommandKey key, DenialRecord record) {
+            StringBuilder out = new StringBuilder();
+            out.append("ERROR: ").append(SHORT_CIRCUIT_MARKER).append(" 该命令在本次运行中此前已因 [SANDBOX_DENIED] resource=")
+                .append(record.resource()).append(" 失败，已 0ms 短路拦截，未再次启动子进程。\n");
+            out.append("[SANDBOX_DENIED] resource=").append(record.resource()).append('\n');
+            out.append("命令: ").append(key.command()).append('\n');
+            if (!key.workdir().isEmpty()) {
+                out.append("工作目录: ").append(key.workdir()).append('\n');
+            }
+            out.append("换路建议：").append(record.rerouteHint());
+            if (!record.suggestion().isBlank() && !record.suggestion().equals(record.rerouteHint())) {
+                out.append("\n补充建议: ").append(record.suggestion());
+            }
+            return out.toString();
         }
     }
 }

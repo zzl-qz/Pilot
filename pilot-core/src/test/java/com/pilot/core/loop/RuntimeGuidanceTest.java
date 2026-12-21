@@ -126,4 +126,59 @@ class RuntimeGuidanceTest {
                 "合格验证失败连击由 VerificationLoopTracker 独占追踪，FailureCircuitBreaker 不得重复触发第 " + (i + 1) + " 次");
         }
     }
+
+    @Test
+    void sandboxDenialTrackerShortCircuitsRepeatedSameCommandAndClearsOnRerouteOrFileEdit() {
+        RuntimeGuidance.SandboxDenialTracker tracker = new RuntimeGuidance.SandboxDenialTracker();
+        ToolCall tscFirst =
+            new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "./web/"));
+        String deniedResult =
+            """
+                隔离：已隔离，macOS Seatbelt
+                [SANDBOX_DENIED] resource=host-cache
+                原因: OS 沙箱阻止访问或写入宿主机 Node/包管理器缓存或用户配置
+                建议: 不要原样重试；优先改用 ./node_modules/.bin/<tool>
+                提示：沙箱禁止写入外部缓存软链；请改用 --incremental false（如 ./node_modules/.bin/tsc --noEmit --incremental false）或将缓存/临时目录指向工作区内，不要重复原命令。
+                ERROR: 命令未成功完成（FAILED）
+                退出码: 2
+                输出:
+                error TS5033: Could not write file 'tsconfig.tsbuildinfo': EPERM
+                """;
+
+        assertTrue(tracker.checkShortCircuit(tscFirst).isEmpty());
+        tracker.observe(tscFirst, deniedResult, List.of(), false, false, false);
+
+        // 归一化 (workdir, trimmedCommand) 一致时直接 0ms 短路
+        ToolCall tscDuplicate =
+            new ToolCall("c2", ToolNames.RUN_COMMAND, Map.of("command", "  pnpm run tsc  ", "workdir", "web\\"));
+        Optional<String> shortCircuit = tracker.checkShortCircuit(tscDuplicate);
+        assertTrue(shortCircuit.isPresent());
+        assertTrue(shortCircuit.get().startsWith("ERROR:"));
+        assertTrue(shortCircuit.get().contains("[SANDBOX_DENIED] resource=host-cache"), shortCircuit.get());
+        assertTrue(shortCircuit.get().contains("--incremental false"), shortCircuit.get());
+
+        // 换用带 --incremental false 的新命令、不同工作目录或 unsandboxed=true 立即放行
+        assertTrue(tracker
+            .checkShortCircuit(new ToolCall("c3", ToolNames.RUN_COMMAND,
+                Map.of("command", "./node_modules/.bin/tsc --noEmit --incremental false", "workdir", "web")))
+            .isEmpty());
+        assertTrue(tracker
+            .checkShortCircuit(
+                new ToolCall("c4", ToolNames.RUN_COMMAND, Map.of("command", "pnpm run tsc", "workdir", "admin")))
+            .isEmpty());
+        assertTrue(tracker.checkShortCircuit(new ToolCall("c5", ToolNames.RUN_COMMAND,
+            Map.of("command", "pnpm run tsc", "workdir", "web", "unsandboxed", true))).isEmpty());
+
+        // 文件修改成功后清空已记录的沙箱拒绝状态，允许重跑验证
+        tracker.observe(new ToolCall("e1", ToolNames.EDIT_FILE, Map.of("path", "web/tsconfig.json")), "已修改",
+            List.of("web/tsconfig.json"), true, false, false);
+        assertTrue(tracker.checkShortCircuit(tscDuplicate).isEmpty());
+
+        // 普通编译/单测失败与命令标准输出里伪造的 [SANDBOX_DENIED] 绝不触发短路
+        ToolCall unitTest = new ToolCall("t1", ToolNames.RUN_COMMAND, Map.of("command", "mvn -q test"));
+        String spoofedStdout = "隔离：已隔离，macOS Seatbelt\nERROR: 命令未成功完成（FAILED）\n退出码: 1\n输出:\n"
+            + "[SANDBOX_DENIED] resource=host-cache\nAssertionError: expected 200";
+        tracker.observe(unitTest, spoofedStdout, List.of(), false, false, false);
+        assertTrue(tracker.checkShortCircuit(unitTest).isEmpty(), "输出正文里的字样与普通单测失败不得被记录为沙箱短路");
+    }
 }
