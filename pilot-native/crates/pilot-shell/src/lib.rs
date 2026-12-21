@@ -7,6 +7,91 @@ use tree_sitter::{Node, Parser};
 pub(crate) const MAX_AST_DEPTH: usize = 256;
 pub(crate) const MAX_AST_NODES: usize = 100_000;
 const MAX_COMMAND_BYTES: usize = 512 * 1024;
+const MAX_RECURSION_DEPTH: usize = 4;
+
+#[derive(Serialize)]
+pub struct ShellInspectResponse {
+    pub shell: String,
+    pub parsed: bool,
+    pub depth_exceeded: bool,
+    pub has_syntax_error: bool,
+    pub has_shell_features: bool,
+    pub has_dynamic_command_name: bool,
+    pub has_eval_or_source: bool,
+    pub has_background: bool,
+    pub has_command_substitution: bool,
+    pub has_process_substitution: bool,
+    pub has_subshell: bool,
+    pub has_control_flow: bool,
+    pub has_ansi_c_string: bool,
+    pub has_unsafe_ansi_c_string: bool,
+    pub has_unsafe_dotnet_call: bool,
+    pub safe_multiline_readonly: bool,
+    pub commands: Vec<ExtractedCommand>,
+    pub redirects: Vec<ExtractedRedirect>,
+    pub assignments: Vec<EnvAssignment>,
+    pub loop_bindings: Vec<LoopBinding>,
+}
+
+#[derive(Serialize)]
+pub struct ExtractedCommand {
+    pub name: String,
+    pub dynamic_name: bool,
+    pub argv: Vec<String>,
+    pub raw_argv: Vec<String>,
+    pub has_expansion: bool,
+    pub env_assignments: Vec<EnvAssignment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heredoc_body: Option<String>,
+    pub heredoc_quoted: bool,
+    pub in_substitution: bool,
+}
+
+#[derive(Serialize)]
+pub struct ExtractedRedirect {
+    pub operator: String,
+    pub target: String,
+    pub dynamic_target: bool,
+    pub kind: String,
+    pub quoted_heredoc: bool,
+}
+
+#[derive(Serialize, Clone)]
+pub struct EnvAssignment {
+    pub name: String,
+    pub value: String,
+    pub dynamic_value: bool,
+    pub scope: String,
+}
+
+#[derive(Serialize)]
+pub struct LoopBinding {
+    pub var_name: String,
+    pub items: Vec<String>,
+    pub has_dynamic_item: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct InspectState {
+    pub visited_nodes: usize,
+    pub depth_exceeded: bool,
+    pub has_syntax_error: bool,
+    pub has_shell_features: bool,
+    pub has_dynamic_command_name: bool,
+    pub has_eval_or_source: bool,
+    pub has_background: bool,
+    pub has_command_substitution: bool,
+    pub has_process_substitution: bool,
+    pub has_subshell: bool,
+    pub has_control_flow: bool,
+    pub has_ansi_c_string: bool,
+    pub has_unsafe_ansi_c_string: bool,
+    pub has_unsafe_dotnet_call: bool,
+    pub commands: Vec<ExtractedCommand>,
+    pub redirects: Vec<ExtractedRedirect>,
+    pub assignments: Vec<EnvAssignment>,
+    pub loop_bindings: Vec<LoopBinding>,
+}
 
 #[derive(Deserialize)]
 pub struct ShellAnalyzeRequest {
@@ -82,9 +167,13 @@ fn envelope_err(msg: &str) -> String {
     .unwrap_or_else(|_| r#"{"ok":false,"error":"internal serialization failure"}"#.to_string())
 }
 
-/// Extension dispatcher for Phase-2 PowerShell & safe multiline AST operations.
+/// Extension dispatcher for Phase-2 PowerShell, safe multiline, and Phase-3 structured AST inspection.
 pub fn dispatch_extra(op: &str, req_json: &str) -> Option<String> {
     match op {
+        "shell.inspect" => Some(match serde_json::from_str::<ShellAnalyzeRequest>(req_json) {
+            Ok(req) => envelope_ok(inspect(&req)),
+            Err(e) => envelope_err(&format!("Invalid shell.inspect request: {e}")),
+        }),
         "shell.analyze_v2" | "shell.safe_multiline" | "shell.safe_multiline_readonly" => {
             Some(match serde_json::from_str::<ShellAnalyzeRequest>(req_json) {
                 Ok(req) => envelope_ok(analyze(&req)),
@@ -554,6 +643,992 @@ pub fn analyze(req: &ShellAnalyzeRequest) -> ShellAnalyzeResponse {
     build_response(shell, root.has_error(), findings)
 }
 
+fn unparsed_inspect_response(shell: &str) -> ShellInspectResponse {
+    ShellInspectResponse {
+        shell: shell.to_string(),
+        parsed: false,
+        depth_exceeded: false,
+        has_syntax_error: true,
+        has_shell_features: false,
+        has_dynamic_command_name: false,
+        has_eval_or_source: false,
+        has_background: false,
+        has_command_substitution: false,
+        has_process_substitution: false,
+        has_subshell: false,
+        has_control_flow: false,
+        has_ansi_c_string: false,
+        has_unsafe_ansi_c_string: false,
+        has_unsafe_dotnet_call: false,
+        safe_multiline_readonly: false,
+        commands: Vec::new(),
+        redirects: Vec::new(),
+        assignments: Vec::new(),
+        loop_bindings: Vec::new(),
+    }
+}
+
+/// Returns true iff an ANSI-C string (`$'...'`) decodes purely to whitespace (`^[\t\n\r ]+$`)
+/// using only safe whitespace escapes (`\t`, `\n`, `\r`) or literal spaces/tabs/newlines.
+fn is_safe_ansi_c_string(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with("$'") || !trimmed.ends_with('\'') || trimmed.len() < 4 {
+        return false;
+    }
+    let inner = &trimmed[2..trimmed.len() - 1];
+    let mut chars = inner.chars();
+    let mut count = 0usize;
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('t' | 'n' | 'r') => count += 1,
+                _ => return false,
+            }
+        } else if matches!(ch, ' ' | '\t' | '\n' | '\r') {
+            count += 1;
+        } else {
+            return false;
+        }
+    }
+    count > 0
+}
+
+fn bash_node_has_expansion(node: Node<'_>, src: &[u8]) -> bool {
+    match node.kind() {
+        "raw_string" => return false,
+        "simple_expansion"
+        | "expansion"
+        | "command_substitution"
+        | "arithmetic_expansion"
+        | "process_substitution" => return true,
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if bash_node_has_expansion(child, src) {
+            return true;
+        }
+    }
+    false
+}
+
+fn bash_arg_has_unquoted_shell_feature(node: Node<'_>, src: &[u8], is_start: bool) -> bool {
+    match node.kind() {
+        "raw_string" => return false,
+        "string" => return bash_node_has_expansion(node, src),
+        "simple_expansion"
+        | "expansion"
+        | "command_substitution"
+        | "arithmetic_expansion"
+        | "process_substitution"
+        | "ansi_c_string"
+        | "brace_expression" => return true,
+        "word" => {
+            let txt = node_text(node, src);
+            if is_start && txt.starts_with('~') {
+                return true;
+            }
+            return txt.contains('*')
+                || txt.contains('?')
+                || txt.contains('[')
+                || txt.contains('{')
+                || txt.contains('\\');
+        }
+        "concatenation" => {
+            let mut cursor = node.walk();
+            for (idx, child) in node.children(&mut cursor).enumerate() {
+                if bash_arg_has_unquoted_shell_feature(child, src, is_start && idx == 0) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        _ => {
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if bash_arg_has_unquoted_shell_feature(child, src, is_start) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+}
+
+fn is_bash_shell_builtin(leaf: &str) -> bool {
+    matches!(
+        leaf,
+        "cd" | "export"
+            | "unset"
+            | "source"
+            | "."
+            | "set"
+            | "eval"
+            | "exec"
+            | "alias"
+            | "unalias"
+            | "declare"
+            | "typeset"
+            | "local"
+            | "readonly"
+            | "shift"
+            | "trap"
+            | "umask"
+            | "ulimit"
+            | "pushd"
+            | "popd"
+            | "dirs"
+            | "read"
+            | "return"
+            | "exit"
+            | "break"
+            | "continue"
+            | "shopt"
+            | "hash"
+            | "type"
+            | "builtin"
+            | "command"
+            | "jobs"
+            | "fg"
+            | "bg"
+            | "wait"
+            | "disown"
+            | "history"
+            | "fc"
+            | "enable"
+            | "logout"
+            | "times"
+    )
+}
+
+fn extract_bash_assignment(node: Node<'_>, src: &[u8], scope: &str) -> Option<EnvAssignment> {
+    let name_node = node.child_by_field_name("name")?;
+    let name = node_text(name_node, src).trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let (value, dynamic_value) = match node.child_by_field_name("value") {
+        Some(v) => (
+            unquote_shell_word(node_text(v, src)),
+            bash_node_has_expansion(v, src),
+        ),
+        None => (String::new(), false),
+    };
+    Some(EnvAssignment {
+        name,
+        value,
+        dynamic_value,
+        scope: scope.to_string(),
+    })
+}
+
+fn classify_bash_file_redirect(node: Node<'_>, src: &[u8]) -> ExtractedRedirect {
+    let full = node_text(node, src).trim();
+    let mut operator = String::new();
+    let mut fd_prefix = String::new();
+    let dest_node = node.child_by_field_name("destination");
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "file_descriptor" && fd_prefix.is_empty() {
+            fd_prefix = node_text(child, src).trim().to_string();
+        } else if !child.is_named() {
+            let tok = node_text(child, src).trim();
+            if matches!(
+                tok,
+                ">" | ">>" | ">|" | "<" | "<>" | ">&" | "<&" | "&>" | "&>>"
+            ) {
+                operator = tok.to_string();
+            }
+        }
+    }
+    let full_op = if fd_prefix.is_empty() {
+        if operator.is_empty() {
+            full.to_string()
+        } else {
+            operator.clone()
+        }
+    } else {
+        format!("{fd_prefix}{operator}")
+    };
+    let (raw_target, dynamic_target) = match dest_node {
+        Some(d) => (
+            node_text(d, src).trim().to_string(),
+            bash_node_has_expansion(d, src),
+        ),
+        None => (String::new(), false),
+    };
+    let target = unquote_shell_word(&raw_target);
+    let is_fd_dup = (operator == ">&" || operator == "<&")
+        && !target.is_empty()
+        && (target == "-" || target.chars().all(|c| c.is_ascii_digit()));
+    let is_null = target == "/dev/null"
+        || target.eq_ignore_ascii_case("nul")
+        || target.eq_ignore_ascii_case("$null");
+    let kind = if is_fd_dup {
+        "fd_dup"
+    } else if is_null {
+        "null_device"
+    } else if operator == "<" {
+        "read"
+    } else {
+        "write"
+    };
+    ExtractedRedirect {
+        operator: full_op,
+        target,
+        dynamic_target: if is_null || is_fd_dup {
+            false
+        } else {
+            dynamic_target
+        },
+        kind: kind.to_string(),
+        quoted_heredoc: false,
+    }
+}
+
+fn extract_heredoc_info(node: Node<'_>, src: &[u8]) -> (Option<String>, bool, String) {
+    let mut op = "<<".to_string();
+    let mut quoted = false;
+    let mut body: Option<String> = None;
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        match child.kind() {
+            "heredoc_start" => {
+                let raw = node_text(child, src);
+                quoted = raw.contains('\'') || raw.contains('"') || raw.contains('\\');
+            }
+            "heredoc_body" => {
+                body = Some(node_text(child, src).to_string());
+            }
+            _ if !child.is_named() => {
+                let t = node_text(child, src).trim();
+                if t == "<<-" || t == "<<" {
+                    op = t.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    (body, quoted, op)
+}
+
+fn unwrap_shell_wrapper_argv<'a>(argv: &'a [String]) -> &'a [String] {
+    let mut current = argv;
+    for _ in 0..8 {
+        let Some(head) = current.first() else {
+            break;
+        };
+        let leaf = head
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(head)
+            .to_ascii_lowercase();
+        let next_idx = match leaf.as_str() {
+            "env" => {
+                let mut i = 1;
+                while i < current.len() {
+                    let t = current[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(t, "-u" | "--unset" | "-C" | "--chdir") {
+                        i += 2;
+                        continue;
+                    }
+                    if t.starts_with('-') && t.len() > 1 {
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(eq) = t.find('=') {
+                        if eq > 0 && t[..eq].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                            i += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+                i
+            }
+            "nohup" | "exec" => {
+                if current.get(1).is_some_and(|s| s == "--") {
+                    2
+                } else {
+                    1
+                }
+            }
+            "command" => {
+                let mut i = 1;
+                let mut query_only = false;
+                while i < current.len() {
+                    let t = current[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if t == "-v" || t == "-V" {
+                        query_only = true;
+                        i += 1;
+                        continue;
+                    }
+                    if t.starts_with('-') && t.len() > 1 {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if query_only {
+                    return current;
+                }
+                i
+            }
+            "nice" => {
+                let mut i = 1;
+                while i < current.len() {
+                    let t = current[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if t == "-n" || t == "--adjustment" {
+                        i += 2;
+                        continue;
+                    }
+                    if t.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i
+            }
+            "timeout" | "gtimeout" => {
+                let mut i = 1;
+                while i < current.len() {
+                    let t = current[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if matches!(t, "-k" | "--kill-after" | "-s" | "--signal") {
+                        i += 2;
+                        continue;
+                    }
+                    if t.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                if i < current.len() {
+                    i += 1;
+                }
+                i
+            }
+            "time" | "stdbuf" => {
+                let mut i = 1;
+                while i < current.len() {
+                    let t = current[i].as_str();
+                    if t == "--" {
+                        i += 1;
+                        break;
+                    }
+                    if leaf == "stdbuf" && matches!(t, "-i" | "-o" | "-e") {
+                        i += 2;
+                        continue;
+                    }
+                    if t.starts_with('-') && t.len() > 1 {
+                        i += 1;
+                        continue;
+                    }
+                    break;
+                }
+                i
+            }
+            _ => return current,
+        };
+        if next_idx == 0 || next_idx >= current.len() {
+            return current;
+        }
+        current = &current[next_idx..];
+    }
+    current
+}
+
+fn is_posix_merged_c_flag(flag: &str) -> bool {
+    flag.len() >= 2
+        && flag.starts_with('-')
+        && !flag.starts_with("--")
+        && flag[1..].bytes().all(|b| b.is_ascii_lowercase())
+        && flag[1..].contains('c')
+}
+
+fn extract_inline_shell_script(argv: &[String]) -> Option<(&'static str, String)> {
+    let effective = unwrap_shell_wrapper_argv(argv);
+    let head = effective.first()?;
+    let leaf = head
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(head)
+        .to_ascii_lowercase();
+    let bare = leaf
+        .strip_suffix(".exe")
+        .or_else(|| leaf.strip_suffix(".cmd"))
+        .or_else(|| leaf.strip_suffix(".bat"))
+        .unwrap_or(&leaf);
+
+    if matches!(bare, "sh" | "bash" | "zsh" | "dash") {
+        let mut i = 1;
+        while i + 1 < effective.len() {
+            let f = effective[i].as_str();
+            if f == "--" {
+                break;
+            }
+            if f == "-o" || f == "+o" {
+                i += 2;
+                continue;
+            }
+            if f == "-c" || is_posix_merged_c_flag(f) {
+                return Some(("bash", effective[i + 1].clone()));
+            }
+            if !f.starts_with('-') && !f.starts_with('+') {
+                break;
+            }
+            i += 1;
+        }
+        return None;
+    }
+    if matches!(bare, "powershell" | "pwsh") {
+        let mut i = 1;
+        while i + 1 < effective.len() {
+            let f = effective[i].to_ascii_lowercase();
+            if matches!(f.as_str(), "-c" | "-command") {
+                return Some(("powershell", effective[i + 1].clone()));
+            }
+            i += 1;
+        }
+    }
+    None
+}
+
+fn is_posix_shell_name(argv: &[String]) -> bool {
+    let effective = unwrap_shell_wrapper_argv(argv);
+    let Some(head) = effective.first() else {
+        return false;
+    };
+    let leaf = head
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(head)
+        .to_ascii_lowercase();
+    matches!(leaf.as_str(), "sh" | "bash" | "zsh" | "dash")
+}
+
+struct PendingHeredoc {
+    body: Option<String>,
+    quoted: bool,
+}
+
+fn inspect_bash_wrapper_eval(node: Node<'_>, src: &[u8], wrapper: &str, out: &mut InspectState) {
+    let mut cursor = node.walk();
+    let mut past_flags = false;
+    for child in node.children_by_field_name("argument", &mut cursor) {
+        let arg = unquote_shell_word(node_text(child, src));
+        if arg.is_empty() {
+            continue;
+        }
+        if !past_flags && arg == "--" {
+            past_flags = true;
+            continue;
+        }
+        if !past_flags && arg.starts_with('-') {
+            if wrapper == "command" && (arg == "-v" || arg == "-V") {
+                return;
+            }
+            continue;
+        }
+        if is_eval_or_source_name(&arg) {
+            out.has_eval_or_source = true;
+        }
+        break;
+    }
+}
+
+fn walk_bash_inspect(
+    node: Node<'_>,
+    src: &[u8],
+    out: &mut InspectState,
+    depth: usize,
+    recursion_depth: usize,
+    in_substitution: bool,
+    pending_heredoc: Option<PendingHeredoc>,
+) {
+    out.visited_nodes += 1;
+    if depth >= MAX_AST_DEPTH || out.visited_nodes > MAX_AST_NODES {
+        out.depth_exceeded = true;
+        return;
+    }
+
+    let mut next_in_sub = in_substitution;
+    match node.kind() {
+        "comment" => {
+            out.has_shell_features = true;
+        }
+        "command_substitution" => {
+            out.has_command_substitution = true;
+            out.has_shell_features = true;
+            next_in_sub = true;
+        }
+        "process_substitution" => {
+            out.has_process_substitution = true;
+            out.has_shell_features = true;
+            next_in_sub = true;
+        }
+        "subshell" => {
+            out.has_subshell = true;
+            out.has_shell_features = true;
+        }
+        "ansi_c_string" => {
+            out.has_ansi_c_string = true;
+            out.has_shell_features = true;
+            if !is_safe_ansi_c_string(node_text(node, src)) {
+                out.has_unsafe_ansi_c_string = true;
+            }
+        }
+        "simple_expansion" | "expansion" | "arithmetic_expansion" | "brace_expression" => {
+            out.has_shell_features = true;
+        }
+        "for_statement" => {
+            out.has_control_flow = true;
+            out.has_shell_features = true;
+            let var_name = node
+                .child_by_field_name("variable")
+                .map(|v| node_text(v, src).trim().to_string())
+                .unwrap_or_default();
+            let mut items = Vec::new();
+            let mut has_dynamic_item = false;
+            let mut cursor = node.walk();
+            for val in node.children_by_field_name("value", &mut cursor) {
+                if bash_node_has_expansion(val, src) {
+                    has_dynamic_item = true;
+                }
+                items.push(unquote_shell_word(node_text(val, src)));
+            }
+            if items.is_empty() {
+                has_dynamic_item = true;
+            }
+            if !var_name.is_empty() {
+                out.loop_bindings.push(LoopBinding {
+                    var_name,
+                    items,
+                    has_dynamic_item,
+                });
+            }
+        }
+        "c_style_for_statement"
+        | "while_statement"
+        | "if_statement"
+        | "case_statement"
+        | "function_definition"
+        | "compound_statement"
+        | "test_command" => {
+            out.has_control_flow = true;
+            out.has_shell_features = true;
+        }
+        "redirected_statement" => {
+            out.has_shell_features = true;
+            let mut attached: Option<PendingHeredoc> = pending_heredoc;
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if child.kind() == "heredoc_redirect" && attached.is_none() {
+                    let (body, quoted, _) = extract_heredoc_info(child, src);
+                    attached = Some(PendingHeredoc { body, quoted });
+                }
+            }
+            let body_id = node.child_by_field_name("body").map(|n| n.id());
+            let mut c2 = node.walk();
+            for child in node.children(&mut c2) {
+                if out.depth_exceeded {
+                    return;
+                }
+                if Some(child.id()) == body_id {
+                    walk_bash_inspect(
+                        child,
+                        src,
+                        out,
+                        depth + 1,
+                        recursion_depth,
+                        next_in_sub,
+                        attached.take(),
+                    );
+                } else {
+                    walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                }
+            }
+            return;
+        }
+        "file_redirect" => {
+            out.has_shell_features = true;
+            out.redirects.push(classify_bash_file_redirect(node, src));
+        }
+        "heredoc_redirect" => {
+            out.has_shell_features = true;
+            let (_, quoted, op) = extract_heredoc_info(node, src);
+            out.redirects.push(ExtractedRedirect {
+                operator: op,
+                target: String::new(),
+                dynamic_target: false,
+                kind: "heredoc".to_string(),
+                quoted_heredoc: quoted,
+            });
+        }
+        "herestring_redirect" => {
+            out.has_shell_features = true;
+            let mut cursor = node.walk();
+            let mut target = String::new();
+            let mut dyn_target = false;
+            for child in node.named_children(&mut cursor) {
+                target = unquote_shell_word(node_text(child, src));
+                dyn_target = bash_node_has_expansion(child, src);
+                break;
+            }
+            out.redirects.push(ExtractedRedirect {
+                operator: "<<<".to_string(),
+                target,
+                dynamic_target: dyn_target,
+                kind: "herestring".to_string(),
+                quoted_heredoc: false,
+            });
+        }
+        "declaration_command" => {
+            out.has_shell_features = true;
+            let raw_decl = node_text(node, src).trim_start();
+            let scope = if raw_decl.starts_with("export") {
+                "export"
+            } else {
+                "declare"
+            };
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                if out.depth_exceeded {
+                    return;
+                }
+                if child.kind() == "variable_assignment" {
+                    if let Some(assign) = extract_bash_assignment(child, src, scope) {
+                        out.assignments.push(assign);
+                    }
+                    if let Some(val) = child.child_by_field_name("value") {
+                        walk_bash_inspect(val, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                    }
+                } else {
+                    walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                }
+            }
+            return;
+        }
+        "unset_command" => {
+            out.has_shell_features = true;
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                let name = unquote_shell_word(node_text(child, src));
+                if !name.is_empty() && !name.starts_with('-') {
+                    out.assignments.push(EnvAssignment {
+                        name,
+                        value: String::new(),
+                        dynamic_value: false,
+                        scope: "unset".to_string(),
+                    });
+                }
+            }
+        }
+        "variable_assignment" => {
+            out.has_shell_features = true;
+            if let Some(assign) = extract_bash_assignment(node, src, "standalone") {
+                out.assignments.push(assign);
+            }
+            if let Some(val) = node.child_by_field_name("value") {
+                walk_bash_inspect(val, src, out, depth + 1, recursion_depth, next_in_sub, None);
+            }
+            return;
+        }
+        "command" => {
+            let mut prefix_env = Vec::new();
+            let mut direct_heredoc = pending_heredoc;
+            let mut child_cursor = node.walk();
+            for child in node.children(&mut child_cursor) {
+                if child.kind() == "variable_assignment" {
+                    if let Some(assign) = extract_bash_assignment(child, src, "prefix") {
+                        if assign.dynamic_value {
+                            out.has_shell_features = true;
+                        }
+                        out.assignments.push(assign.clone());
+                        prefix_env.push(assign);
+                    }
+                } else if child.kind() == "heredoc_redirect" && direct_heredoc.is_none() {
+                    let (body, quoted, _) = extract_heredoc_info(child, src);
+                    direct_heredoc = Some(PendingHeredoc { body, quoted });
+                }
+            }
+
+            let mut recursive_scripts: Vec<(&'static str, String)> = Vec::new();
+            if let Some(name_node) = node.child_by_field_name("name") {
+                let raw_name = node_text(name_node, src).trim().to_string();
+                let dynamic_name = bash_node_has_expansion(name_node, src);
+                let normalized = unquote_shell_word(&raw_name);
+                if dynamic_name {
+                    out.has_dynamic_command_name = true;
+                    out.has_shell_features = true;
+                }
+                let leaf = normalized.rsplit(['/', '\\']).next().unwrap_or(&normalized);
+                if is_eval_or_source_name(&normalized) {
+                    out.has_eval_or_source = true;
+                }
+                if is_bash_shell_builtin(leaf) {
+                    out.has_shell_features = true;
+                }
+                if matches!(leaf, "command" | "builtin") {
+                    inspect_bash_wrapper_eval(node, src, leaf, out);
+                }
+
+                let mut argv = vec![normalized.clone()];
+                let mut raw_argv = vec![raw_name];
+                let mut has_expansion = dynamic_name;
+                let mut arg_cursor = node.walk();
+                for arg_node in node.children_by_field_name("argument", &mut arg_cursor) {
+                    let raw_arg = node_text(arg_node, src).trim().to_string();
+                    if bash_arg_has_unquoted_shell_feature(arg_node, src, true) {
+                        has_expansion = true;
+                        out.has_shell_features = true;
+                    }
+                    argv.push(unquote_shell_word(&raw_arg));
+                    raw_argv.push(raw_arg);
+                }
+
+                let (heredoc_body, heredoc_quoted) = match direct_heredoc {
+                    Some(hd) => (hd.body, hd.quoted),
+                    None => (None, false),
+                };
+
+                if let Some(inline) = extract_inline_shell_script(&argv) {
+                    recursive_scripts.push(inline);
+                }
+                if let Some(ref body) = heredoc_body {
+                    if !body.trim().is_empty() && is_posix_shell_name(&argv) {
+                        recursive_scripts.push(("bash", body.clone()));
+                    }
+                }
+
+                out.commands.push(ExtractedCommand {
+                    name: normalized,
+                    dynamic_name,
+                    argv,
+                    raw_argv,
+                    has_expansion,
+                    env_assignments: prefix_env,
+                    heredoc_body,
+                    heredoc_quoted,
+                    in_substitution,
+                });
+            }
+
+            // Recurse into child expressions (command substitutions, redirects, prefix RHS, etc.)
+            // without re-processing direct variable_assignments as standalone.
+            let mut walk_cursor = node.walk();
+            for child in node.children(&mut walk_cursor) {
+                if out.depth_exceeded {
+                    return;
+                }
+                if child.kind() == "variable_assignment" {
+                    if let Some(val) = child.child_by_field_name("value") {
+                        walk_bash_inspect(val, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                    }
+                } else {
+                    walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+                }
+            }
+
+            // Recursively inspect inline `sh/bash/zsh/dash -c` scripts and shell heredoc bodies.
+            for (dialect, script) in recursive_scripts {
+                if recursion_depth >= MAX_RECURSION_DEPTH {
+                    out.depth_exceeded = true;
+                    return;
+                }
+                if script.len() > MAX_COMMAND_BYTES || script.contains('\0') {
+                    out.has_syntax_error = true;
+                    return;
+                }
+                let prev_features = out.has_shell_features;
+                if dialect == "powershell" {
+                    match powershell::inspect_powershell_into(&script, out, in_substitution) {
+                        Some(has_err) => {
+                            if has_err {
+                                out.has_syntax_error = true;
+                            }
+                        }
+                        None => out.has_syntax_error = true,
+                    }
+                } else {
+                    inspect_bash_script(&script, out, recursion_depth + 1, in_substitution);
+                }
+                // Preserve outer has_shell_features unless the inner script itself triggered hazards.
+                out.has_shell_features = prev_features;
+            }
+            return;
+        }
+        "&" => {
+            if let Some(parent) = node.parent() {
+                if matches!(
+                    parent.kind(),
+                    "program"
+                        | "list"
+                        | "compound_statement"
+                        | "subshell"
+                        | "do_group"
+                        | "if_statement"
+                        | "elif_clause"
+                        | "else_clause"
+                        | "case_item"
+                ) {
+                    out.has_background = true;
+                    out.has_shell_features = true;
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if out.depth_exceeded {
+            return;
+        }
+        walk_bash_inspect(child, src, out, depth + 1, recursion_depth, next_in_sub, None);
+    }
+}
+
+fn inspect_bash_script(
+    script: &str,
+    out: &mut InspectState,
+    recursion_depth: usize,
+    in_substitution: bool,
+) -> bool {
+    let mut parser = Parser::new();
+    let lang: tree_sitter::Language = tree_sitter_bash::LANGUAGE.into();
+    if parser.set_language(&lang).is_err() {
+        out.has_syntax_error = true;
+        return false;
+    }
+    let Some(tree) = parser.parse(script, None) else {
+        out.has_syntax_error = true;
+        return false;
+    };
+    let root = tree.root_node();
+    if root.has_error() {
+        out.has_syntax_error = true;
+    }
+    walk_bash_inspect(
+        root,
+        script.as_bytes(),
+        out,
+        0,
+        recursion_depth,
+        in_substitution,
+        None,
+    );
+    true
+}
+
+pub fn inspect(req: &ShellAnalyzeRequest) -> ShellInspectResponse {
+    let Some(shell) = normalize_shell(req.shell.as_deref()) else {
+        return unparsed_inspect_response(req.shell.as_deref().unwrap_or("unknown"));
+    };
+    if req.command.len() > MAX_COMMAND_BYTES || req.command.contains('\0') {
+        return unparsed_inspect_response(shell);
+    }
+
+    let mut state = InspectState::default();
+    let parsed = if shell == "powershell" {
+        match powershell::inspect_powershell_into(&req.command, &mut state, false) {
+            Some(has_err) => {
+                if has_err {
+                    state.has_syntax_error = true;
+                }
+                true
+            }
+            None => false,
+        }
+    } else {
+        inspect_bash_script(&req.command, &mut state, 0, false)
+    };
+
+    if !parsed {
+        return unparsed_inspect_response(shell);
+    }
+
+    // Recursively inspect inline bash/powershell scripts invoked from PowerShell as well.
+    if shell == "powershell" {
+        let mut nested: Vec<(&'static str, String, bool)> = Vec::new();
+        for cmd in &state.commands {
+            if let Some((dialect, script)) = extract_inline_shell_script(&cmd.argv) {
+                nested.push((dialect, script, cmd.in_substitution));
+            }
+        }
+        let prev_features = state.has_shell_features;
+        for (dialect, script, in_sub) in nested {
+            if script.len() > MAX_COMMAND_BYTES || script.contains('\0') {
+                state.has_syntax_error = true;
+                break;
+            }
+            if dialect == "bash" {
+                inspect_bash_script(&script, &mut state, 1, in_sub);
+            } else if let Some(has_err) = powershell::inspect_powershell_into(&script, &mut state, in_sub) {
+                if has_err {
+                    state.has_syntax_error = true;
+                }
+            }
+        }
+        state.has_shell_features = prev_features;
+    }
+
+    if state.commands.len() != 1
+        || !state.redirects.is_empty()
+        || state.has_command_substitution
+        || state.has_process_substitution
+        || state.has_subshell
+        || state.has_control_flow
+        || state.has_ansi_c_string
+        || state.has_background
+    {
+        state.has_shell_features = true;
+    }
+
+    let has_syntax_error = state.has_syntax_error || state.depth_exceeded;
+    let safe_multiline_readonly = analyze(req).safe_multiline_readonly;
+
+    ShellInspectResponse {
+        shell: shell.to_string(),
+        parsed: true,
+        depth_exceeded: state.depth_exceeded,
+        has_syntax_error,
+        has_shell_features: state.has_shell_features,
+        has_dynamic_command_name: state.has_dynamic_command_name,
+        has_eval_or_source: state.has_eval_or_source,
+        has_background: state.has_background,
+        has_command_substitution: state.has_command_substitution,
+        has_process_substitution: state.has_process_substitution,
+        has_subshell: state.has_subshell,
+        has_control_flow: state.has_control_flow,
+        has_ansi_c_string: state.has_ansi_c_string,
+        has_unsafe_ansi_c_string: state.has_unsafe_ansi_c_string,
+        has_unsafe_dotnet_call: state.has_unsafe_dotnet_call,
+        safe_multiline_readonly,
+        commands: state.commands,
+        redirects: state.redirects,
+        assignments: state.assignments,
+        loop_bindings: state.loop_bindings,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -799,5 +1874,239 @@ mod tests {
         assert_eq!(v["data"]["safe_multiline_readonly"], true);
 
         assert!(dispatch_extra("shell.unknown", "{}").is_none());
+    }
+
+    #[test]
+    fn inspect_distinguishes_simple_literal_commands_from_shell_features() {
+        for simple in [
+            "java -version",
+            "mvn -q test",
+            "git commit -m 'fix: $var * [a]'",
+            "find . -name '*.java'",
+            "NODE_ENV=test node -p process.env.NODE_ENV",
+            "echo '$HOME'",
+        ] {
+            let res = inspect(&bash_req(simple));
+            assert!(res.parsed, "should parse: {simple}");
+            assert!(!res.has_syntax_error, "no syntax error: {simple}");
+            assert!(
+                !res.has_shell_features,
+                "simple command should stay on fast path: {simple}"
+            );
+            assert_eq!(res.commands.len(), 1, "single command: {simple}");
+        }
+
+        for featured in [
+            "ls sub/*.txt",
+            "rm tmp/*.log",
+            "FOO=bar; echo $FOO",
+            "OUT=$(echo hi) && echo $OUT",
+            "(cd sub && pwd)",
+            "echo ok 1>/dev/null",
+            "echo ok &> out.log",
+            "echo hi # comment",
+            "cut -d$'\\t' -f1",
+            "cat <<< 'hello'",
+            "for f in tmp/*.log; do rm \"$f\"; done",
+            "export PATH=\"$JAVA_HOME/bin:$PATH\"",
+            "source .venv/bin/activate",
+            "cd sub && ls",
+            "diff <(ls a) <(ls b)",
+            "echo \"hello $USER\"",
+            "ls ~/docs",
+        ] {
+            let res = inspect(&bash_req(featured));
+            assert!(res.parsed, "should parse: {featured}");
+            assert!(
+                !res.has_syntax_error,
+                "unexpected syntax error for: {featured}"
+            );
+            assert!(
+                res.has_shell_features,
+                "expected has_shell_features=true for: {featured}"
+            );
+        }
+    }
+
+    #[test]
+    fn inspect_extracts_redirects_heredocs_assignments_and_loop_bindings() {
+        let chained_hd = inspect(&bash_req("cat <<'EOF' > a.txt && pytest\nhello world\nEOF\n"));
+        assert!(chained_hd.parsed && !chained_hd.has_syntax_error);
+        assert_eq!(chained_hd.commands.len(), 2);
+        assert_eq!(chained_hd.commands[0].name, "cat");
+        assert!(chained_hd.commands[0].heredoc_quoted);
+        assert_eq!(
+            chained_hd.commands[0].heredoc_body.as_deref(),
+            Some("hello world\n")
+        );
+        assert_eq!(chained_hd.commands[1].name, "pytest");
+        assert!(chained_hd
+            .redirects
+            .iter()
+            .any(|r| r.kind == "write" && r.target == "a.txt"));
+        assert!(chained_hd
+            .redirects
+            .iter()
+            .any(|r| r.kind == "heredoc" && r.quoted_heredoc));
+
+        let redirs = inspect(&bash_req(
+            "cmd < in.txt > out.txt 2>&1 && echo ok 1>/dev/null && echo err &> all.log",
+        ));
+        assert!(redirs.parsed && !redirs.has_syntax_error);
+        assert!(redirs
+            .redirects
+            .iter()
+            .any(|r| r.kind == "read" && r.target == "in.txt"));
+        assert!(redirs
+            .redirects
+            .iter()
+            .any(|r| r.kind == "write" && r.target == "out.txt"));
+        assert!(redirs.redirects.iter().any(|r| r.kind == "fd_dup"));
+        assert!(redirs
+            .redirects
+            .iter()
+            .any(|r| r.kind == "null_device" && r.target == "/dev/null"));
+        assert!(redirs
+            .redirects
+            .iter()
+            .any(|r| r.kind == "write" && r.target == "all.log"));
+
+        let loop_res = inspect(&bash_req("for f in tmp/*.log; do rm \"$f\"; done"));
+        assert!(loop_res.parsed && loop_res.has_control_flow);
+        assert_eq!(loop_res.loop_bindings.len(), 1);
+        assert_eq!(loop_res.loop_bindings[0].var_name, "f");
+        assert_eq!(loop_res.loop_bindings[0].items, vec!["tmp/*.log"]);
+        assert!(!loop_res.loop_bindings[0].has_dynamic_item);
+        assert!(loop_res.commands.iter().any(|c| c.name == "rm"));
+
+        let assign_res = inspect(&bash_req(
+            "FOO=bar; export PATH=\"$JAVA_HOME/bin:$PATH\"; BAZ=1 echo hi",
+        ));
+        assert!(assign_res.parsed);
+        assert!(assign_res
+            .assignments
+            .iter()
+            .any(|a| a.name == "FOO" && a.value == "bar" && a.scope == "standalone"));
+        assert!(assign_res
+            .assignments
+            .iter()
+            .any(|a| a.name == "PATH" && a.dynamic_value && a.scope == "export"));
+        assert!(assign_res
+            .assignments
+            .iter()
+            .any(|a| a.name == "BAZ" && a.value == "1" && a.scope == "prefix"));
+    }
+
+    #[test]
+    fn inspect_classifies_safe_vs_unsafe_ansi_c_and_dynamic_command_names() {
+        let safe_tab = inspect(&bash_req(r#"cut -d$'\t' -f1 data.tsv"#));
+        assert!(safe_tab.parsed);
+        assert!(safe_tab.has_ansi_c_string);
+        assert!(!safe_tab.has_unsafe_ansi_c_string);
+
+        let safe_nl = inspect(&bash_req(r#"echo $'\n\r '"#));
+        assert!(safe_nl.has_ansi_c_string);
+        assert!(!safe_nl.has_unsafe_ansi_c_string);
+
+        for unsafe_ansi in [
+            r#"echo $'hello\nrm -rf /'"#,
+            r#"echo $'\x72\x6d'"#,
+            r#"echo $'\162\155'"#,
+            r#"echo $''"#,
+        ] {
+            let res = inspect(&bash_req(unsafe_ansi));
+            assert!(
+                res.has_unsafe_ansi_c_string,
+                "expected has_unsafe_ansi_c_string=true for: {unsafe_ansi}"
+            );
+        }
+
+        for dyn_cmd in ["$CMD arg", "\"$CMD\" arg", "$(echo rm) -rf /"] {
+            let res = inspect(&bash_req(dyn_cmd));
+            assert!(
+                res.has_dynamic_command_name,
+                "expected has_dynamic_command_name=true for: {dyn_cmd}"
+            );
+        }
+    }
+
+    #[test]
+    fn inspect_recursively_parses_inline_shells_and_heredocs_with_depth_cap() {
+        let nested_c = inspect(&bash_req(r#"bash -c "sh -c 'sudo -n true'""#));
+        assert!(nested_c.parsed);
+        assert!(nested_c.commands.iter().any(|c| c.name == "sudo"));
+
+        let nested_hd = inspect(&bash_req("sh <<'EOF'\nfor x in /; do rm -rf \"$x\"; done\nEOF\n"));
+        assert!(nested_hd.parsed);
+        assert!(nested_hd.commands.iter().any(|c| c.name == "rm"));
+        assert!(nested_hd
+            .loop_bindings
+            .iter()
+            .any(|b| b.var_name == "x" && b.items == vec!["/"]));
+
+        let deep_recursion = inspect(&bash_req(
+            r#"sh -c "sh -c \"sh -c 'sh -c \\\"sh -c id\\\"'\"""#,
+        ));
+        assert!(deep_recursion.depth_exceeded);
+
+        let nul_cmd = inspect(&bash_req("echo ok\0rm -rf /"));
+        assert!(!nul_cmd.parsed);
+        assert!(nul_cmd.has_syntax_error);
+
+        let unquoted_hd_sub = inspect(&bash_req("cat <<EOF\n$(sudo id)\nEOF\n"));
+        assert!(unquoted_hd_sub.has_command_substitution);
+        assert!(unquoted_hd_sub.commands.iter().any(|c| c.name == "sudo" && c.in_substitution));
+    }
+
+    #[test]
+    fn inspect_powershell_detects_dotnet_calls_redirects_assignments_and_loops() {
+        let dotnet_bad = inspect(&ps_req("[System.IO.File]::WriteAllText('a','b')"));
+        assert!(dotnet_bad.parsed);
+        assert!(dotnet_bad.has_unsafe_dotnet_call);
+
+        let dotnet_proc = inspect(&ps_req("[System.Diagnostics.Process]::Start('calc')"));
+        assert!(dotnet_proc.has_unsafe_dotnet_call);
+
+        let dotnet_short = inspect(&ps_req("[IO.File]::Delete('C:\\a.txt')"));
+        assert!(dotnet_short.has_unsafe_dotnet_call);
+
+        let safe_encoding = inspect(&ps_req(
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); Get-Location",
+        ));
+        assert!(safe_encoding.parsed);
+        assert!(!safe_encoding.has_unsafe_dotnet_call);
+
+        let ps_env = inspect(&ps_req("$env:FOO = 'bar'; Write-Output $env:FOO > out.txt 2>$null"));
+        assert!(ps_env.parsed);
+        assert!(ps_env
+            .assignments
+            .iter()
+            .any(|a| a.name == "FOO" && a.scope == "powershell_env"));
+        assert!(ps_env
+            .redirects
+            .iter()
+            .any(|r| r.kind == "write" && r.target == "out.txt"));
+        assert!(ps_env.redirects.iter().any(|r| r.kind == "null_device"));
+
+        let ps_foreach = inspect(&ps_req("foreach ($f in @('a.log','b.log')) { Remove-Item $f }"));
+        assert!(ps_foreach.parsed && ps_foreach.has_control_flow);
+        assert!(ps_foreach
+            .loop_bindings
+            .iter()
+            .any(|b| b.var_name == "f"));
+        assert!(ps_foreach
+            .commands
+            .iter()
+            .any(|c| c.name.eq_ignore_ascii_case("Remove-Item")));
+
+        let dispatched = dispatch_extra(
+            "shell.inspect",
+            r#"{"command":"ls sub/*.txt","shell":"bash"}"#,
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_str(&dispatched).unwrap();
+        assert_eq!(v["ok"], true);
+        assert_eq!(v["data"]["parsed"], true);
+        assert_eq!(v["data"]["has_shell_features"], true);
     }
 }

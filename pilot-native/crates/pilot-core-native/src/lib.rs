@@ -189,7 +189,8 @@ pub fn dispatch(op: &str, req_json: &str) -> String {
             Ok(req) => ok_json(pilot_shell::analyze(&req)),
             Err(e) => err_json(&format!("Invalid shell.analyze request: {e}")),
         },
-        "shell.analyze_powershell"
+        "shell.inspect"
+        | "shell.analyze_powershell"
         | "shell.analyze_v2"
         | "shell.safe_multiline"
         | "shell.safe_multiline_readonly" => pilot_shell::dispatch_extra(op, req_json)
@@ -574,5 +575,16 @@ mod tests {
             assert_eq!(bad_v["ok"], true);
             assert_eq!(bad_v["data"]["safe_multiline_readonly"], false, "{op} deny check failed");
         }
+
+        let inspect_raw = dispatch(
+            "shell.inspect",
+            r#"{"command":"for f in tmp/*.log; do rm \"$f\"; done","shell":"bash"}"#,
+        );
+        let inspect_v: serde_json::Value = serde_json::from_str(&inspect_raw).unwrap();
+        assert_eq!(inspect_v["ok"], true, "shell.inspect failed: {inspect_raw}");
+        assert_eq!(inspect_v["data"]["parsed"], true);
+        assert_eq!(inspect_v["data"]["has_shell_features"], true);
+        assert_eq!(inspect_v["data"]["has_control_flow"], true);
+        assert_eq!(inspect_v["data"]["loop_bindings"][0]["var_name"], "f");
     }
 }

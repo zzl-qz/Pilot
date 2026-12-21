@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -48,7 +49,7 @@ final class CommandRiskGuard {
             + "~(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"'])|\\$\\{?home\\}?|\\$env:(?:home|userprofile)|%(?:userprofile|systemdrive)%|"
             + "[a-z]:[/\\\\][^\\s'\";&|]*|\\.\\.(?:[/\\\\][^\\s'\";&|]*|\\s|$|[\"']))");
     private static final Pattern INLINE_PRIVILEGE_ESCALATION = Pattern.compile(
-        "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|su(?=[\\s;&|'\"]|$))(?=[\\s;&|'\"]|$)");
+        "(?i)(?:^|[;&|\\n`$(\\s'\"])(?:/[^\\s'\";&|]*/)?(?:sudo|doas|pkexec|runas|gsudo|su(?=[\\s;&|'\"]|$))(?=[\\s;&|'\"]|$)");
     private static final Pattern INLINE_SCRIPT_DESTRUCTIVE_FS =
         Pattern.compile("(?i)(?:shutil\\.rmtree|os\\.remove|os\\.unlink|pathlib\\.path\\([^)]*\\)\\.(?:unlink|rmdir)|"
             + "(?:fs|require\\s*\\(\\s*['\"](?:node:)?fs(?:/promises)?['\"]\\s*\\))\\.(?:rm|rmdir|unlink)(?:sync)?|"
@@ -66,25 +67,55 @@ final class CommandRiskGuard {
     private CommandRiskGuard() {
     }
 
-    /** 拦截删根目录/家目录/系统盘/工作区根目录及工作区外路径；允许时返回 null。 */
+    /** 拦截删根目录/家目录/系统盘/工作区根目录及工作区外路径（支持通配符与静态循环变量绑定）；允许时返回 null。 */
     static String blockedDelete(List<String> tokens, Path workdir, PathValidator paths) {
-        String executable = CommandPolicy.leaf(tokens.getFirst());
-        if (!DELETE_COMMANDS.contains(executable)) {
+        return blockedDelete(tokens, workdir, paths, Map.of());
+    }
+
+    static String blockedDelete(List<String> tokens, Path workdir, PathValidator paths,
+        Map<String, List<String>> staticVarBindings) {
+        if (!DELETE_COMMANDS.contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
         Path home = userHomePath();
+        boolean afterDoubleDash = false;
         for (int i = 1; i < tokens.size(); i++) {
-            String raw = deleteTargetValue(tokens, i);
+            String token = tokens.get(i);
+            if (!afterDoubleDash && "--".equals(token)) {
+                afterDoubleDash = true;
+                continue;
+            }
+            String raw = afterDoubleDash ? token : deleteTargetValue(tokens, i);
             if (raw == null) {
                 continue;
             }
-            String rootProblem = rootOrHomeProblem(raw);
-            if (rootProblem != null) {
-                return rootProblem;
+            String problem = validateDeleteTarget(raw, workdir, paths, home, staticVarBindings);
+            if (problem != null) {
+                return problem;
             }
-            String workspaceProblem = resolvedDeleteProblem(raw, workdir, paths, home);
-            if (workspaceProblem != null) {
-                return workspaceProblem;
+        }
+        return null;
+    }
+
+    private static String validateDeleteTarget(String raw, Path workdir, PathValidator paths, Path home,
+        Map<String, List<String>> staticVarBindings) {
+        String rootProblem = rootOrHomeProblem(raw);
+        if (rootProblem != null) {
+            return rootProblem;
+        }
+        String cleaned = stripQuotes(raw);
+        if (cleaned.indexOf('$') < 0 && cleaned.indexOf('`') < 0) {
+            return resolvedDeleteProblem(raw, workdir, paths, home);
+        }
+        List<String> expanded = ShellAstPolicyEvaluator.expandStaticVars(cleaned, staticVarBindings);
+        if (expanded == null) {
+            return "禁止删除未静态绑定的动态路径变量：" + raw;
+        }
+        for (String candidate : expanded) {
+            String err = rootOrHomeProblem(candidate);
+            err = err != null ? err : resolvedDeleteProblem(candidate, workdir, paths, home);
+            if (err != null) {
+                return err;
             }
         }
         return null;
@@ -96,16 +127,11 @@ final class CommandRiskGuard {
     }
 
     static String blockedShellInline(List<String> tokens, String stdinText) {
-        String executable = CommandPolicy.leaf(tokens.getFirst());
-        if (!SHELL_WRAPPERS.contains(executable)) {
+        if (!SHELL_WRAPPERS.contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
-        String script = inlineShellScript(tokens);
-        String problem = checkShellScript(script);
-        if (problem != null) {
-            return problem;
-        }
-        return checkShellScript(stdinText);
+        String problem = checkShellScript(inlineShellScript(tokens));
+        return problem != null ? problem : checkShellScript(stdinText);
     }
 
     private static String checkShellScript(String script) {
@@ -115,10 +141,7 @@ final class CommandRiskGuard {
         if (INLINE_PRIVILEGE_ESCALATION.matcher(script).find()) {
             return "禁止通过嵌套 shell 执行提权命令（sudo/su/doas/pkexec/runas）";
         }
-        if (INLINE_DESTRUCTIVE_DELETE.matcher(script).find()) {
-            return "禁止通过嵌套 shell 删除根目录、家目录或工作区外的文件";
-        }
-        return null;
+        return INLINE_DESTRUCTIVE_DELETE.matcher(script).find() ? "禁止通过嵌套 shell 删除根目录、家目录或工作区外的文件" : null;
     }
 
     /** 拦截通过 python -c / node -e / ruby -e / perl -e / php -r 或 heredoc 绕过的提权、删盘或越界删除。 */
@@ -127,17 +150,12 @@ final class CommandRiskGuard {
     }
 
     static String blockedScriptInline(List<String> tokens, String stdinText) {
-        String executable = CommandPolicy.leaf(tokens.getFirst());
-        boolean runtime = Set.of("python", "python3", "node", "ruby", "perl", "php").contains(executable);
-        if (!runtime) {
+        if (!Set.of("python", "python3", "node", "ruby", "perl", "php")
+            .contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
-        String script = inlineRuntimeScript(tokens);
-        String problem = checkRuntimeScript(script);
-        if (problem != null) {
-            return problem;
-        }
-        return checkRuntimeScript(stdinText);
+        String problem = checkRuntimeScript(inlineRuntimeScript(tokens));
+        return problem != null ? problem : checkRuntimeScript(stdinText);
     }
 
     private static String checkRuntimeScript(String script) {
@@ -249,7 +267,7 @@ final class CommandRiskGuard {
             || WINDOWS_DRIVE_ROOT.matcher(cleaned).matches() || HOME_OR_SYSTEM_ENV.matcher(cleaned).matches()) {
             return "禁止删除根目录、家目录或工作区外的文件：" + token;
         }
-        if (cleaned.equals(".") || cleaned.equals("./") || cleaned.equals(".\\")) {
+        if (Set.of(".", "./", ".\\", "*", "./*", ".\\*", "**", "**/*", ".*", "?").contains(cleaned)) {
             return "禁止删除工作区根目录：" + token;
         }
         return null;
@@ -260,8 +278,14 @@ final class CommandRiskGuard {
         if (!HostOs.isWindows() && cleaned.matches("(?i)^[a-z]:[/\\\\].*")) {
             return "禁止删除工作区外的文件：" + token;
         }
+        boolean glob = CommandPolicy.containsGlob(cleaned);
+        if (glob && (cleaned.startsWith("~") || CommandPolicy.hasParentTraversalSegment(cleaned))) {
+            return "禁止删除根目录、家目录或工作区外的文件：" + token;
+        }
         try {
-            Path resolved = paths.resolve(workdir.resolve(cleaned).toString());
+            String target = glob ? CommandPolicy.globLiteralDirectoryPrefix(cleaned) : cleaned;
+            Path candidate = target.isEmpty() ? workdir : workdir.resolve(target);
+            Path resolved = glob ? paths.resolveWritable(candidate.toString()) : paths.resolve(candidate.toString());
             if (resolved.getParent() == null || (home != null && resolved.equals(home))) {
                 return "禁止删除根目录、家目录或工作区外的文件：" + token;
             }
@@ -565,7 +589,7 @@ final class CommandRiskGuard {
         }
     }
 
-    private static String stripQuotes(String value) {
+    static String stripQuotes(String value) {
         String s = value == null ? "" : value.strip();
         boolean quoted =
             s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")));

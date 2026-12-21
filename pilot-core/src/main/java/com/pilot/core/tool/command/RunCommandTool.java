@@ -3,15 +3,19 @@ package com.pilot.core.tool.command;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
@@ -28,6 +32,7 @@ import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.nativebridge.PilotNativeShell;
 import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.VerificationCheck;
@@ -41,6 +46,7 @@ import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.PilotTemp;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.core.verify.VerifyCoordinator;
@@ -103,6 +109,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** 连续缺失文件命令导致的启动失败次数；换成其他失败就清零。 */
     private int missingCommandFailures;
     private static final int MAX_TOKENS = 512;
+    /** Windows CreateProcess 命令行上限 32,768 字符；超过 28 KiB 改写沙箱临时 .ps1 并用 -File 执行。 */
+    private static final int WINDOWS_ENCODED_COMMAND_LIMIT = 28 * 1024;
+    private static final String WINDOWS_TEMP_SCRIPT_PLACEHOLDER = "__PILOT_TEMP_PS1__";
     private static final int MAX_OUTPUT_CHARS = 16_000;
     private static final int MAX_SYNC_OUTPUT_BYTES = 1024 * 1024;
     private static final int HEAD_CHARS = 6_000;
@@ -451,19 +460,17 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
         String text;
         boolean terminal;
-        boolean healsClasspath = BuildToolEnvironment.isBuildTool(prepared.command());
+        List<String> toolHints = prepared.toolHintTokens().isEmpty() ? prepared.command() : prepared.toolHintTokens();
+        boolean healsClasspath = BuildToolEnvironment.isBuildTool(toolHints);
         if (healsClasspath) {
             // 先拍照再跑构建：失败编译会删掉模块的 class，快照是运行中服务的最后一道保险。
             ClasspathSelfHeal.ensureSnapshot();
         }
         if (commandTasks == null) {
-            text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
-                prepared.env(), prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText());
+            text = run(prepared);
             terminal = true;
         } else {
-            ManagedRun managed = runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(),
-                prepared.background(), prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(),
-                prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText(), prepared.ptyNote());
+            ManagedRun managed = runManaged(prepared, tracking);
             text = managed.text();
             terminal = managed.terminal();
         }
@@ -722,6 +729,38 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return prep;
     }
 
+    private record EffectiveSandbox(SandboxMode mode, ShellAstPolicyEvaluator.SandboxTier tier) {
+    }
+
+    private SandboxMode resolveConfiguredSandboxMode() {
+        java.util.function.Supplier<SandboxMode> modeSupplier = this.sandboxMode;
+        SandboxMode mode = modeSupplier != null ? modeSupplier.get() : null;
+        if (mode != null) {
+            return mode;
+        }
+        mode = OsSandbox.currentMode();
+        BooleanSupplier supplier = this.sandboxEnabled;
+        if (supplier != null) {
+            mode = supplier.getAsBoolean() ? (mode.sandboxed() ? mode : SandboxMode.WORKSPACE_WRITE)
+                : SandboxMode.DANGER_FULL_ACCESS;
+        }
+        return mode;
+    }
+
+    private EffectiveSandbox resolveEffectiveSandbox(boolean unsandboxedRequested) {
+        if (unsandboxedRequested) {
+            return new EffectiveSandbox(SandboxMode.DANGER_FULL_ACCESS,
+                ShellAstPolicyEvaluator.SandboxTier.UNSANDBOXED);
+        }
+        SandboxMode mode = resolveConfiguredSandboxMode();
+        if (!mode.sandboxed() || !OsSandbox.sandboxAvailable()) {
+            return new EffectiveSandbox(mode, ShellAstPolicyEvaluator.SandboxTier.UNSANDBOXED);
+        }
+        ShellAstPolicyEvaluator.SandboxTier tier = "full".equals(OsSandbox.enforcement())
+            ? ShellAstPolicyEvaluator.SandboxTier.FULL_SANDBOX : ShellAstPolicyEvaluator.SandboxTier.PARTIAL_SANDBOX;
+        return new EffectiveSandbox(mode, tier);
+    }
+
     private Preparation prepare(CommandArgs args, boolean enforceScope) {
         String raw = args.command();
         if (raw == null) {
@@ -733,13 +772,6 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 return Preparation.error(dedicatedRedirect);
             }
         }
-        CommandChain.Parsed parsed = CommandChain.parse(raw);
-        if (parsed.error() != null) {
-            return Preparation.error("ERROR: " + parsed.error());
-        }
-        List<CommandChain.Segment> segments = new ArrayList<>(parsed.segments());
-        List<String> operators = new ArrayList<>(parsed.operators());
-
         Path workdir = paths.root();
         String directory = args.workdir();
         if (directory != null) {
@@ -752,26 +784,203 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 return Preparation.error("ERROR: workdir 不是现有目录：" + directory);
             }
         }
-        // 模型习惯写 "cd sub && npm test"：开头的 cd 折算成工作目录，目录仍须在工作区内
+        boolean interactive = Boolean.TRUE.equals(args.interactive());
+        boolean pty = Boolean.TRUE.equals(args.pty());
+        EffectiveSandbox effectiveSandbox = resolveEffectiveSandbox(requestedUnsandboxed(args));
+        if (!interactive && !pty) {
+            String dialect = WINDOWS ? PilotNativeShell.SHELL_POWERSHELL : PilotNativeShell.SHELL_BASH;
+            Optional<PilotNativeShell.ShellInspection> inspected = PilotNativeShell.inspect(raw, dialect);
+            if (inspected.isPresent()) {
+                PilotNativeShell.ShellInspection ast = inspected.get();
+                if (!canFallbackLiteralSyntaxError(raw, ast)) {
+                    return prepareWithAst(args, raw, workdir, enforceScope, effectiveSandbox, ast);
+                }
+            }
+        }
+        return prepareFallbackCommandChain(args, raw, workdir, enforceScope);
+    }
+
+    /** 仅当单行无危险构造且仅因未加引号的括号/Windows 反斜杠导致 Bash 语法报错时，才允许回退到全字面量转义的 CommandChain。 */
+    private static boolean canFallbackLiteralSyntaxError(String raw, PilotNativeShell.ShellInspection ast) {
+        if (!ast.parsed() || !ast.hasSyntaxError() || ast.depthExceeded() || ast.hasControlFlow() || ast.hasBackground()
+            || ast.hasCommandSubstitution() || ast.hasProcessSubstitution() || ast.hasEvalOrSource()
+            || ast.hasUnsafeAnsiCString() || ast.hasUnsafeDotnetCall() || ast.hasDynamicCommandName()
+            || raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
+            return false;
+        }
+        String lower = " " + raw.toLowerCase(Locale.ROOT) + " ";
+        for (String kw : List.of(" if ", " then ", " fi ", " for ", " while ", " until ", " do ", " done ", " case ",
+            " esac ", " function ")) {
+            if (lower.contains(kw)) {
+                return false;
+            }
+        }
+        return CommandChain.parse(raw).error() == null;
+    }
+
+    private record AstPlan(Path workdir, boolean background, long timeoutMs, ShellAstPolicyEvaluator.Evaluation eval,
+        boolean readOnly, boolean unsandboxed, String unsandboxedReason) {
+    }
+
+    private Preparation prepareWithAst(CommandArgs args, String raw, Path workdir, boolean enforceScope,
+        EffectiveSandbox sandbox, PilotNativeShell.ShellInspection ast) {
+        ShellAstPolicyEvaluator.Evaluation eval = ShellAstPolicyEvaluator.evaluate(ast,
+            new ShellAstPolicyEvaluator.Context(workdir, paths, sandbox.tier(), sandbox.mode(), enforceScope));
+        if (eval.error() != null) {
+            return Preparation.error("ERROR: " + eval.error());
+        }
+        String unsandboxedReason = unsandboxedReason(args, eval.hostInstallReason());
+        boolean unsandboxed = unsandboxedReason != null;
+        if (unsandboxed && paths.scope() != null && !paths.scope().writable()) {
+            return Preparation.error("ERROR: 只读任务不允许脱离 OS 沙箱执行");
+        }
+        boolean readOnly = !unsandboxed && eval.readOnly();
+        boolean background = Boolean.TRUE.equals(args.background());
+        if (background && commandTasks == null && !managedServiceMode) {
+            return Preparation.error("ERROR: 当前运行环境不支持后台命令");
+        }
+        AstPlan plan = new AstPlan(workdir, background, timeout(args.timeoutSeconds(), background), eval, readOnly,
+            unsandboxed, unsandboxedReason);
+
+        if (!ast.hasShellFeatures() && ast.commands().size() == 1 && ast.redirects().isEmpty()) {
+            return prepareDirectAstCommand(ast.commands().getFirst(), plan);
+        }
+        return prepareRealShellCommand(raw, plan, enforceScope);
+    }
+
+    private Preparation prepareDirectAstCommand(PilotNativeShell.ExtractedCommand only, AstPlan plan) {
+        List<String> tokens = new ArrayList<>(only.argv());
+        String executable = CommandPolicy.leaf(tokens.getFirst());
+        boolean hasSeparator = tokens.getFirst().indexOf('/') >= 0 || tokens.getFirst().indexOf('\\') >= 0;
+        boolean wrapper = "mvnw".equals(executable) || "gradlew".equals(executable);
+        if (wrapper || (!hasSeparator && !executable.equals(tokens.getFirst()))) {
+            tokens.set(0, executable);
+        }
+        Map<String, String> env = new LinkedHashMap<>();
+        for (PilotNativeShell.EnvAssignment assign : only.envAssignments()) {
+            if (assign.name() != null && !assign.name().isBlank()) {
+                env.put(assign.name(), assign.value());
+            }
+        }
+        List<String> command = withWrapper(tokens, plan.workdir());
+        List<String> hints = new ArrayList<>(plan.eval().allCommandNames());
+        hints.addAll(command);
+        return new Preparation(new Prepared(command, List.copyOf(tokens), plan.workdir(), plan.background(),
+            plan.timeoutMs(), plan.eval().trackChanges(), plan.readOnly(), Map.copyOf(env), false, shellLabel(command),
+            plan.unsandboxed(), plan.unsandboxedReason(), plan.eval().confirmReason(), false, null, "",
+            List.copyOf(hints), null), null);
+    }
+
+    private Preparation prepareRealShellCommand(String raw, AstPlan plan, boolean enforceScope) {
+        if (WINDOWS) {
+            Path shell = NativeShellResolver.resolveWindowsPowerShell().orElse(null);
+            if (shell == null) {
+                return Preparation.error("ERROR: Windows 上执行命令需要 PowerShell（powershell.exe 或 pwsh.exe），当前都没找到");
+            }
+            if (isLegacyWindowsPowerShell(shell)) {
+                CommandChain.Parsed legacy = CommandChain.parse(raw);
+                if (legacy.error() == null
+                    && (legacy.operators().contains("&&") || legacy.operators().contains("||"))) {
+                    return prepareFallbackCommandChain(new CommandArgs(raw, null, plan.unsandboxed(),
+                        plan.unsandboxedReason(), plan.background(), false, false, plan.timeoutMs() / 1000L), raw,
+                        plan.workdir(), enforceScope);
+                }
+            }
+            String fullScript = NativeShellResolver.PWSH_UTF8_PREAMBLE + "\n" + raw;
+            String encoded = Base64.getEncoder().encodeToString(fullScript.getBytes(StandardCharsets.UTF_16LE));
+            List<String> commandLine;
+            String pendingScript = null;
+            if (encoded.length() <= WINDOWS_ENCODED_COMMAND_LIMIT) {
+                commandLine = List.of(shell.toString(), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
+            } else {
+                commandLine = List.of(shell.toString(), "-NoProfile", "-NonInteractive", "-File",
+                    WINDOWS_TEMP_SCRIPT_PLACEHOLDER);
+                pendingScript = fullScript;
+            }
+            return new Preparation(new Prepared(commandLine, List.of(raw), plan.workdir(), plan.background(),
+                plan.timeoutMs(), plan.eval().trackChanges(), plan.readOnly(), Map.of(), false, shellLabel(commandLine),
+                plan.unsandboxed(), plan.unsandboxedReason(), plan.eval().confirmReason(), false, null, "",
+                plan.eval().allCommandNames(), pendingScript), null);
+        }
+        String posixShell = NativeShellResolver.resolvePosixBash();
+        List<String> commandLine = List.of(posixShell, "-c", raw);
+        return new Preparation(new Prepared(commandLine, List.of(raw), plan.workdir(), plan.background(),
+            plan.timeoutMs(), plan.eval().trackChanges(), plan.readOnly(), Map.of(), false,
+            shellLabel(List.of(posixShell)), plan.unsandboxed(), plan.unsandboxedReason(), plan.eval().confirmReason(),
+            false, null, "", plan.eval().allCommandNames(), null), null);
+    }
+
+    private static boolean isLegacyWindowsPowerShell(Path shell) {
+        return shell != null && "powershell.exe".equalsIgnoreCase(shell.getFileName().toString());
+    }
+
+    private record LeadingCdResult(Path workdir, String error) {
+    }
+
+    private record FallbackCheckSummary(List<SegmentCheck> checks, List<Path> segmentWorkdirs, boolean readOnly,
+        boolean trackChanges, String hostInstallReason, String confirmReason, boolean redirected, String error) {
+    }
+
+    private Preparation prepareFallbackCommandChain(CommandArgs args, String raw, Path initialWorkdir,
+        boolean enforceScope) {
+        CommandChain.Parsed parsed = CommandChain.parse(raw);
+        if (parsed.error() != null) {
+            return Preparation.error("ERROR: " + parsed.error());
+        }
+        List<CommandChain.Segment> segments = new ArrayList<>(parsed.segments());
+        List<String> operators = new ArrayList<>(parsed.operators());
+        LeadingCdResult cd = stripLeadingCd(segments, operators, initialWorkdir);
+        if (cd.error() != null) {
+            return Preparation.error(cd.error());
+        }
+        Path workdir = cd.workdir();
+        FallbackCheckSummary summary = checkFallbackSegments(segments, operators, workdir, enforceScope);
+        if (summary.error() != null) {
+            return Preparation.error(summary.error());
+        }
+        String unsandboxedReason = unsandboxedReason(args, summary.hostInstallReason());
+        boolean unsandboxed = unsandboxedReason != null;
+        if (unsandboxed && paths.scope() != null && !paths.scope().writable()) {
+            return Preparation.error("ERROR: 只读任务不允许脱离 OS 沙箱执行");
+        }
+        boolean background = Boolean.TRUE.equals(args.background());
+        if (background && commandTasks == null && !managedServiceMode) {
+            return Preparation.error("ERROR: 当前运行环境不支持后台命令");
+        }
+        String stdinText = segments.size() == 1 ? segments.getFirst().stdinText() : null;
+        String modeErr =
+            validateInteractiveAndPty(args, background, segments.size() > 1, summary.redirected(), stdinText);
+        if (modeErr != null) {
+            return Preparation.error(modeErr);
+        }
+        return buildFallbackPrepared(args, segments, operators, summary, workdir, unsandboxedReason);
+    }
+
+    private LeadingCdResult stripLeadingCd(List<CommandChain.Segment> segments, List<String> operators, Path workdir) {
+        Path current = workdir;
         while (!segments.isEmpty() && segments.getFirst().tokens().getFirst().equals("cd")) {
             List<String> cd = segments.getFirst().tokens();
             if (segments.size() == 1 || cd.size() != 2
                 || !(operators.getFirst().equals("&&") || operators.getFirst().equals(";"))) {
-                return Preparation.error("ERROR: cd 只能写成命令开头的 \"cd 目录 && 命令\"；" + "目录不会保留到下一次调用，请改用 workdir 参数");
+                return new LeadingCdResult(current,
+                    "ERROR: cd 只能写成命令开头的 \"cd 目录 && 命令\"；" + "目录不会保留到下一次调用，请改用 workdir 参数");
             }
             try {
-                workdir = paths.resolve(workdir.resolve(cd.get(1)).toString());
+                current = paths.resolve(current.resolve(cd.get(1)).toString());
             } catch (RuntimeException e) {
-                return Preparation.error("ERROR: cd 目标无效：" + e.getMessage());
+                return new LeadingCdResult(current, "ERROR: cd 目标无效：" + e.getMessage());
             }
-            if (!Files.isDirectory(workdir)) {
-                return Preparation.error("ERROR: cd 目标不是现有目录：" + cd.get(1));
+            if (!Files.isDirectory(current)) {
+                return new LeadingCdResult(current, "ERROR: cd 目标不是现有目录：" + cd.get(1));
             }
             segments.removeFirst();
             operators.removeFirst();
         }
+        return new LeadingCdResult(current, null);
+    }
 
-        boolean chained = segments.size() > 1;
+    private FallbackCheckSummary checkFallbackSegments(List<CommandChain.Segment> segments, List<String> operators,
+        Path workdir, boolean enforceScope) {
         List<SegmentCheck> checks = new ArrayList<>(segments.size());
         List<List<String>> effectiveSegments = new ArrayList<>(segments.size());
         List<Path> segmentWorkdirs = new ArrayList<>(segments.size());
@@ -782,119 +991,110 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         Path activeWorkdir = workdir;
         for (int idx = 0; idx < segments.size(); idx++) {
             CommandChain.Segment segment = segments.get(idx);
-            SegmentCheck check;
-            if (isStandaloneCdSegment(segment)) {
-                check = checkInlineCdSegment(segment, idx, segments.size(), operators, activeWorkdir);
-                if (check.error() != null) {
-                    return Preparation.error("ERROR: " + check.error());
-                }
+            SegmentCheck check = isStandaloneCdSegment(segment)
+                ? checkInlineCdSegment(segment, idx, segments.size(), operators, activeWorkdir)
+                : checkSegment(segment, activeWorkdir, enforceScope);
+            if (check.error() != null) {
+                return new FallbackCheckSummary(List.of(), List.of(), false, false, null, null, false,
+                    "ERROR: " + check.error());
+            }
+            if (check.cdTarget() != null) {
                 activeWorkdir = check.cdTarget();
-            } else {
-                check = checkSegment(segment, activeWorkdir, enforceScope);
-                if (check.error() != null) {
-                    return Preparation.error("ERROR: " + check.error());
-                }
             }
             checks.add(check);
             effectiveSegments.add(check.effectiveTokens());
             segmentWorkdirs.add(activeWorkdir);
             readOnly &= check.readOnly();
             trackChanges |= check.trackChanges();
-            if (hostInstallReason == null) {
-                hostInstallReason = check.hostInstallReason();
-            }
-            if (firstConfirm == null) {
-                firstConfirm = check.confirmReason();
-            }
+            hostInstallReason = hostInstallReason != null ? hostInstallReason : check.hostInstallReason();
+            firstConfirm = firstConfirm != null ? firstConfirm : check.confirmReason();
         }
-        String chainConfirm = CommandRiskGuard.confirmChainReason(effectiveSegments);
-        String confirmReason = firstConfirm != null ? firstConfirm : chainConfirm;
-        if (confirmReason != null) {
-            readOnly = false;
-        }
-        boolean redirected = checks.stream().anyMatch(
-            check -> check.redirect() != null || check.inputRedirect() != null || check.stderrRedirect() != null)
-            || segments.stream().anyMatch(
-                segment -> isNullDeviceRedirect(segment.redirectTo()) || isNullDeviceRedirect(segment.redirectFrom()));
+        String confirmReason =
+            firstConfirm != null ? firstConfirm : CommandRiskGuard.confirmChainReason(effectiveSegments);
+        readOnly &= confirmReason == null;
+        boolean redirected = checks.stream()
+            .anyMatch(c -> c.redirect() != null || c.inputRedirect() != null || c.stderrRedirect() != null)
+            || segments.stream()
+                .anyMatch(s -> isNullDeviceRedirect(s.redirectTo()) || isNullDeviceRedirect(s.redirectFrom()));
+        return new FallbackCheckSummary(checks, segmentWorkdirs, readOnly, trackChanges, hostInstallReason,
+            confirmReason, redirected, null);
+    }
 
-        String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
-        boolean unsandboxed = unsandboxedReason != null;
-        if (unsandboxed) {
-            if (paths.scope() != null && !paths.scope().writable()) {
-                return Preparation.error("ERROR: 只读任务不允许脱离 OS 沙箱执行");
-            }
-            readOnly = false;
-        }
-
-        boolean background = Boolean.TRUE.equals(args.background());
-        if (background && commandTasks == null && !managedServiceMode) {
-            return Preparation.error("ERROR: 当前运行环境不支持后台命令");
-        }
-        long timeoutMs = timeout(args.timeoutSeconds(), background);
+    private String validateInteractiveAndPty(CommandArgs args, boolean background, boolean chained, boolean redirected,
+        String stdinText) {
         boolean interactive = Boolean.TRUE.equals(args.interactive());
         boolean pty = Boolean.TRUE.equals(args.pty());
-        String stdinText = segments.size() == 1 ? segments.getFirst().stdinText() : null;
         if (interactive) {
             if (commandTasks == null) {
-                return Preparation.error("ERROR: 当前运行环境不支持交互式命令");
+                return "ERROR: 当前运行环境不支持交互式命令";
             }
             if (!background) {
-                // 前台要等命令结束才返回，模型没有机会在中间写输入，只会等到超时。
-                return Preparation.error("ERROR: interactive 只能配 background=true；前台调用等不到输入");
+                return "ERROR: interactive 只能配 background=true；前台调用等不到输入";
             }
             if (chained || redirected) {
-                return Preparation.error("ERROR: interactive 只支持单条命令，不能串联、管道或重定向");
+                return "ERROR: interactive 只支持单条命令，不能串联、管道或重定向";
             }
             if (stdinText != null) {
-                return Preparation.error("ERROR: heredoc 与 interactive=true 不能混用");
+                return "ERROR: heredoc 与 interactive=true 不能混用";
             }
         }
         if (pty) {
             if (commandTasks == null) {
-                return Preparation.error("ERROR: 当前运行环境不支持 PTY 伪终端命令");
+                return "ERROR: 当前运行环境不支持 PTY 伪终端命令";
             }
             if (!background || !interactive) {
-                return Preparation.error("ERROR: pty=true 需要同时设置 background=true 与 interactive=true");
+                return "ERROR: pty=true 需要同时设置 background=true 与 interactive=true";
             }
             if (chained || redirected) {
-                return Preparation.error("ERROR: pty=true 只支持单条命令，不能串联、管道或重定向");
+                return "ERROR: pty=true 只支持单条命令，不能串联、管道或重定向";
             }
         }
+        return null;
+    }
 
-        if (!chained && !redirected) {
-            SegmentCheck only = checks.getFirst();
+    private Preparation buildFallbackPrepared(CommandArgs args, List<CommandChain.Segment> segments,
+        List<String> operators, FallbackCheckSummary summary, Path workdir, String unsandboxedReason) {
+        boolean unsandboxed = unsandboxedReason != null;
+        boolean readOnly = !unsandboxed && summary.readOnly();
+        String stdinText = segments.size() == 1 ? segments.getFirst().stdinText() : null;
+        boolean background = Boolean.TRUE.equals(args.background());
+        long timeoutMs = timeout(args.timeoutSeconds(), background);
+        if (segments.size() == 1 && !summary.redirected()) {
+            SegmentCheck only = summary.checks().getFirst();
             List<String> command = withWrapper(only.tokens(), workdir);
             String ptyNote = "";
-            if (pty) {
+            if (Boolean.TRUE.equals(args.pty())) {
                 CommandPty.Wrapped wrapped = CommandPty.wrap(command);
                 command = wrapped.command();
                 ptyNote = wrapped.note();
             }
-            return new Preparation(new Prepared(command, only.tokens(), workdir, background, timeoutMs, trackChanges,
-                readOnly, only.env(), interactive, shellLabel(command), unsandboxed, unsandboxedReason, confirmReason,
-                segments.getFirst().discardStderr(), stdinText, ptyNote), null);
+            return new Preparation(new Prepared(command, only.tokens(), workdir, background, timeoutMs,
+                summary.trackChanges(), readOnly, only.env(), Boolean.TRUE.equals(args.interactive()),
+                shellLabel(command), unsandboxed, unsandboxedReason, summary.confirmReason(),
+                segments.getFirst().discardStderr(), stdinText, ptyNote, command, null), null);
         }
-        // 串联或重定向才进 shell。每段仍用解析出的绝对路径，shell 只负责连接符和已经校验过的重定向。
-        List<List<String>> checked = checks.stream().map(SegmentCheck::tokens).toList();
+        List<List<String>> checked = summary.checks().stream().map(SegmentCheck::tokens).toList();
         String display = String.join(" ", segmentsDisplay(checked, operators));
         if (WINDOWS) {
-            List<List<String>> resolved = withWrapperSegments(checked, segmentWorkdirs);
+            List<List<String>> resolved = withWrapperSegments(checked, summary.segmentWorkdirs());
             Path shell = NativeShellResolver.resolveWindowsPowerShell().orElse(null);
             if (shell == null) {
                 return Preparation.error("ERROR: Windows 上执行命令需要 PowerShell（powershell.exe 或 pwsh.exe），当前都没找到");
             }
-            String scriptText = chainScript(resolved, checks, operators, segments);
+            String scriptText = chainScript(resolved, summary.checks(), operators, segments);
             List<String> commandLine =
                 List.of(shell.toString(), "-NoProfile", "-NonInteractive", "-Command", scriptText);
             return new Preparation(new Prepared(commandLine, List.of(display), workdir, background, timeoutMs,
-                trackChanges, readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason,
-                confirmReason, false, stdinText, ""), null);
+                summary.trackChanges(), readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed,
+                unsandboxedReason, summary.confirmReason(), false, stdinText, "", commandLine, null), null);
         }
-        String scriptText = script(withWrapperSegments(checked, segmentWorkdirs), checks, operators, segments);
+        String scriptText =
+            script(withWrapperSegments(checked, summary.segmentWorkdirs()), summary.checks(), operators, segments);
         String posixShell = NativeShellResolver.resolvePosixBash();
-        return new Preparation(new Prepared(List.of(posixShell, "-c", scriptText), List.of(display), workdir,
-            background, timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of(posixShell)),
-            unsandboxed, unsandboxedReason, confirmReason, false, stdinText, ""), null);
+        List<String> commandLine = List.of(posixShell, "-c", scriptText);
+        return new Preparation(new Prepared(commandLine, List.of(display), workdir, background, timeoutMs,
+            summary.trackChanges(), readOnly, Map.of(), false, shellLabel(List.of(posixShell)), unsandboxed,
+            unsandboxedReason, summary.confirmReason(), false, stdinText, "", commandLine, null), null);
     }
 
     private List<List<String>> withWrapperSegments(List<List<String>> checked, List<Path> segmentWorkdirs) {
@@ -1287,6 +1487,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     /** Package-manager directory selectors must stay inside the same workspace boundary as workdir. */
     private String packageDirectoryProblem(List<String> tokens, Path workdir) {
+        return checkPackageDirectory(tokens, workdir, paths);
+    }
+
+    static String checkPackageDirectory(List<String> tokens, Path workdir, PathValidator paths) {
         if (!Set.of("npm", "pnpm", "yarn", "bun").contains(tokens.getFirst().toLowerCase(Locale.ROOT))) {
             return null;
         }
@@ -1328,7 +1532,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     /** 提交必须自带消息或使用 --no-edit/--reuse-message（否则会拉起编辑器卡到超时），且只允许操作工作区内的相对路径。 */
-    private static String checkGitWrite(List<String> tokens, String sub, int subIndex) {
+    static String checkGitWrite(List<String> tokens, String sub, int subIndex) {
         List<String> subArgs = tokens.subList(subIndex + 1, tokens.size());
         boolean hasMessage = subArgs.stream().anyMatch(RunCommandTool::isGitCommitNonInteractiveMessageFlag);
         if ("commit".equals(sub) && !hasMessage) {
@@ -1406,39 +1610,59 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return null;
     }
 
-    private ManagedRun runManaged(List<String> command, List<String> displayTokens, Path workdir, boolean background,
-        long timeoutMs, CommandChangeTracker.Handle tracking, Map<String, String> env, boolean interactive,
-        boolean unsandboxed, boolean discardStderr, String stdinText, String ptyNote) {
-        CommandLaunch launch = launch(command, workdir, env, unsandboxed, discardStderr);
+    private ManagedRun runManaged(Prepared prepared, CommandChangeTracker.Handle tracking) {
+        CommandLaunch launch = launch(prepared.command(), prepared.workdir(), prepared.env(), prepared.unsandboxed(),
+            prepared.discardStderr(), prepared.toolHintTokens(), prepared.pendingPowerShellScript());
         if (launch.builder() == null) {
             return new ManagedRun("ERROR: " + launch.label(), true);
         }
-        ProcessBuilder builder = launch.builder();
-        String displayCommand = String.join(" ", displayTokens);
+        String displayCommand = String.join(" ", prepared.displayTokens());
         CommandTaskManager.Task task;
         try {
-            task = commandTasks.start(sessionId, displayCommand, builder, background, timeoutMs,
-                tracking.active() ? tracking : null, interactive, stdinText);
+            task = commandTasks.start(sessionId, displayCommand, launch.builder(), prepared.background(),
+                prepared.timeoutMs(), tracking.active() ? tracking : null, prepared.interactive(),
+                prepared.stdinText());
         } catch (RuntimeException e) {
             launch.cleanup();
-            return new ManagedRun(launchFailure(command, displayTokens, String.valueOf(e.getMessage())), true);
+            return new ManagedRun(
+                launchFailure(prepared.command(), prepared.displayTokens(), String.valueOf(e.getMessage())), true);
         }
         launch.cleanupOnExit(task.pid());
-        String taskId = task.taskId();
         boolean longCommand = ForegroundPace.expectsLong(displayCommand);
         boolean devServer = isDevServerCommand(displayCommand);
-        if (background && CommandToolSupport.running(task)) {
-            long graceMs = !interactive && longCommand ? backgroundTestGraceMs
-                : (!interactive && devServer ? Math.min(250L, backgroundTestGraceMs) : 0L);
-            if (graceMs > 0) {
-                task = awaitBackgroundGrace(taskId, task, graceMs, devServer && !longCommand);
+        if (prepared.background() && CommandToolSupport.running(task)) {
+            ManagedRun bgResult = tryReturnBackgroundTask(task, prepared, displayCommand, longCommand, devServer);
+            if (bgResult != null) {
+                return bgResult;
             }
-            if (CommandToolSupport.running(task)) {
-                String renderedBg = CommandToolSupport.render(task) + backgroundTailAndDevHint(taskId, displayCommand);
-                return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg,
-                    false);
-            }
+            task = commandTasks.get(sessionId, task.taskId());
         }
+        ManagedRun handoff = awaitManagedForeground(task, displayCommand, longCommand);
+        if (handoff != null) {
+            return handoff;
+        }
+        return renderCompletedManagedRun(task.taskId(), prepared, launch);
+    }
+
+    private ManagedRun tryReturnBackgroundTask(CommandTaskManager.Task task, Prepared prepared, String displayCommand,
+        boolean longCommand, boolean devServer) {
+        long graceMs = !prepared.interactive() && longCommand ? backgroundTestGraceMs
+            : (!prepared.interactive() && devServer ? Math.min(250L, backgroundTestGraceMs) : 0L);
+        CommandTaskManager.Task current =
+            graceMs > 0 ? awaitBackgroundGrace(task.taskId(), task, graceMs, devServer && !longCommand) : task;
+        if (!CommandToolSupport.running(current)) {
+            return null;
+        }
+        String renderedBg =
+            CommandToolSupport.render(current) + backgroundTailAndDevHint(task.taskId(), displayCommand);
+        String ptyNote = prepared.ptyNote();
+        return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg, false);
+    }
+
+    private ManagedRun awaitManagedForeground(CommandTaskManager.Task initial, String displayCommand,
+        boolean longCommand) {
+        CommandTaskManager.Task task = initial;
+        String taskId = initial.taskId();
         long heldFrom = System.nanoTime();
         long lastSandboxProbe = heldFrom;
         try {
@@ -1459,9 +1683,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                         return new ManagedRun(liveHint + "\n" + handoff(task, ForegroundPace.Release.SILENT), false);
                     }
                 }
-                long heldMs = TimeUnit.NANOSECONDS.toMillis(now - heldFrom);
-                ForegroundPace.Release release =
-                    ForegroundPace.release(longCommand, quietMs, heldMs, silenceLimitMs, holdLimitMs);
+                ForegroundPace.Release release = ForegroundPace.release(longCommand, quietMs,
+                    TimeUnit.NANOSECONDS.toMillis(now - heldFrom), silenceLimitMs, holdLimitMs);
                 if (release != ForegroundPace.Release.NONE) {
                     commandTasks.markBackground(sessionId, taskId);
                     task = commandTasks.get(sessionId, taskId);
@@ -1470,20 +1693,30 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                     return new ManagedRun(liveHint.isEmpty() ? body : liveHint + "\n" + body, false);
                 }
             }
+            return null;
         } catch (InterruptedException e) {
-            commandTasks.stop(sessionId, taskId);
-            // 中断调用方前，给进程树的协作终止和强制清理留出有界时间。
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (CommandToolSupport.running(task) && System.nanoTime() < deadline) {
-                try {
-                    Thread.sleep(25);
-                } catch (InterruptedException ignored) {
-                }
-                task = commandTasks.get(sessionId, taskId);
-            }
-            Thread.currentThread().interrupt();
-            return new ManagedRun("ERROR: 命令执行被中断\n" + CommandToolSupport.render(task), true);
+            return handleManagedInterrupt(taskId, task);
         }
+    }
+
+    private ManagedRun handleManagedInterrupt(String taskId, CommandTaskManager.Task task) {
+        commandTasks.stop(sessionId, taskId);
+        CommandTaskManager.Task current = task;
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+        while (CommandToolSupport.running(current) && System.nanoTime() < deadline) {
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+            current = commandTasks.get(sessionId, taskId);
+        }
+        Thread.currentThread().interrupt();
+        return new ManagedRun("ERROR: 命令执行被中断\n" + CommandToolSupport.render(current), true);
+    }
+
+    private ManagedRun renderCompletedManagedRun(String taskId, Prepared prepared, CommandLaunch launch) {
+        CommandTaskManager.Task task = commandTasks.get(sessionId, taskId);
         if (task == null) {
             return new ManagedRun("ERROR: 命令记录已清理，无法确认最终结果：" + taskId, true);
         }
@@ -1495,19 +1728,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String rendered = quickFailure(task)
             + (compactSuccess ? CommandToolSupport.renderCompletedForeground(task, outputCompleteInline)
                 : CommandToolSupport.render(task));
-        String sandboxHint = CommandToolSupport.nestedSandboxHint(commandTasks, task);
-        if (!sandboxHint.isEmpty()) {
-            rendered = sandboxHint + "\n" + rendered;
-        } else if (!unsandboxed) {
-            String escalationHint = CommandToolSupport.sandboxEscalationHint(commandTasks, task, paths.root());
-            if (!escalationHint.isEmpty()) {
-                rendered = escalationHint + "\n" + rendered;
-            }
-        } else {
-            String dockerFallback = CommandToolSupport.unsandboxedDockerUnavailableHint(commandTasks, task);
-            if (!dockerFallback.isEmpty()) {
-                rendered = dockerFallback + "\n" + rendered;
-            }
+        String hintPrefix = managedSandboxHint(task, prepared.unsandboxed());
+        if (!hintPrefix.isEmpty()) {
+            rendered = hintPrefix + "\n" + rendered;
         }
         rendered += completedOutput;
         String failureDigest = BuildTestFailureDigest.formatForTask(commandTasks, task, null);
@@ -1515,17 +1738,26 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             rendered += failureDigest;
         }
         boolean omitDisabledSandboxLabel =
-            compactSuccess && !unsandboxed && launch.label() != null && launch.label().startsWith("隔离：已关闭");
+            compactSuccess && !prepared.unsandboxed() && launch.label() != null && launch.label().startsWith("隔离：已关闭");
         boolean missingBinaryFailure = (task.reason() != null && task.reason().startsWith("命令启动失败："))
             || Integer.valueOf(127).equals(task.exitCode())
             || (Integer.valueOf(71).equals(task.exitCode()) && completedOutput.contains("No such file"));
         if (missingBinaryFailure) {
-            String hint = toolNameCommandHint(command);
+            String hint = toolNameCommandHint(prepared.command());
             if (!hint.isEmpty()) {
                 rendered = hint + "\n" + rendered;
             }
         }
         return new ManagedRun(omitDisabledSandboxLabel ? rendered : launch.label() + "\n" + rendered, true);
+    }
+
+    private String managedSandboxHint(CommandTaskManager.Task task, boolean unsandboxed) {
+        String sandboxHint = CommandToolSupport.nestedSandboxHint(commandTasks, task);
+        if (!sandboxHint.isEmpty()) {
+            return sandboxHint;
+        }
+        return unsandboxed ? CommandToolSupport.unsandboxedDockerUnavailableHint(commandTasks, task)
+            : CommandToolSupport.sandboxEscalationHint(commandTasks, task, paths.root());
     }
 
     /**
@@ -1718,10 +1950,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return launchFailureText(headline, executable, missingCommandFailures);
     }
 
-    private String run(List<String> command, List<String> displayTokens, Path workdir, long timeoutMs,
-        Map<String, String> env, boolean unsandboxed, boolean discardStderr, String stdinText) {
+    private String run(Prepared prepared) {
+        List<String> command = prepared.command();
+        List<String> displayTokens = prepared.displayTokens();
+        Path workdir = prepared.workdir();
+        long timeoutMs = prepared.timeoutMs();
+        boolean unsandboxed = prepared.unsandboxed();
+        String stdinText = prepared.stdinText();
         long startedAt = System.nanoTime();
-        CommandLaunch launch = launch(command, workdir, env, unsandboxed, discardStderr);
+        CommandLaunch launch = launch(command, workdir, prepared.env(), unsandboxed, prepared.discardStderr(),
+            prepared.toolHintTokens(), prepared.pendingPowerShellScript());
         if (launch.builder() == null) {
             return "ERROR: " + launch.label();
         }
@@ -1794,65 +2032,104 @@ public final class RunCommandTool implements Tool, ProducesCheck {
      */
     private CommandLaunch launch(List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed,
         boolean discardStderr) {
-        List<String> actualCommand;
-        String label;
-        Path profileFile = null;
-        boolean sandboxEnforced = false;
-        if (unsandboxed) {
-            actualCommand = command;
-            label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
-        } else {
-            java.util.function.Supplier<SandboxMode> modeSupplier = this.sandboxMode;
-            SandboxMode mode = modeSupplier != null ? modeSupplier.get() : null;
-            BooleanSupplier supplier = this.sandboxEnabled;
-            if (mode == null) {
-                mode = OsSandbox.currentMode();
-                if (supplier != null) {
-                    mode = supplier.getAsBoolean() ? (mode.sandboxed() ? mode : SandboxMode.WORKSPACE_WRITE)
-                        : SandboxMode.DANGER_FULL_ACCESS;
-                }
+        return launch(command, workdir, extra, unsandboxed, discardStderr, command, null);
+    }
+
+    private CommandLaunch launch(List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed,
+        boolean discardStderr, List<String> toolHintTokens, String pendingPowerShellScript) {
+        Path tempScriptFile = null;
+        List<String> effectiveCommand = command;
+        if (pendingPowerShellScript != null) {
+            try {
+                tempScriptFile = materializeTempPowerShellScript(pendingPowerShellScript);
+                effectiveCommand = replaceTempScriptPlaceholder(command, tempScriptFile);
+            } catch (IOException e) {
+                return new CommandLaunch(null, "无法写入临时 PowerShell 脚本：" + e.getMessage(), null, null);
             }
-            String prepareError = OsSandbox.prepareWindowsWorkspace(paths.root(), paths.roots(), mode);
-            if (prepareError != null) {
-                return new CommandLaunch(null, prepareError, null);
-            }
-            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots(), mode, workdir);
-            if (sandbox.command().isEmpty()) {
-                return new CommandLaunch(null, sandbox.label(), null);
-            }
-            actualCommand = sandbox.command();
-            label = sandbox.label();
-            profileFile = sandbox.profileFile();
-            sandboxEnforced = sandbox.enforced();
         }
-        ProcessBuilder builder = new ProcessBuilder(actualCommand).directory(workdir.toFile());
+        OsSandbox.Launch sandbox = wrapCommandForLaunch(effectiveCommand, workdir, unsandboxed);
+        if (sandbox.command().isEmpty()) {
+            deleteTempFileQuietly(tempScriptFile);
+            return new CommandLaunch(null, sandbox.label(), null, null);
+        }
+        ProcessBuilder builder = new ProcessBuilder(sandbox.command()).directory(workdir.toFile());
         if (discardStderr) {
             builder.redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD);
         } else {
             builder.redirectErrorStream(true);
         }
-        CommandRuntimeEnvironment.prepareEnvironment(builder.environment(), paths.root(), workdir,
-            this.managedServiceMode);
-        if (sandboxEnforced && referencesNodeJsTool(command)) {
-            CommandRuntimeEnvironment.applySandboxedNpmUserConfigGuard(builder.environment(), WINDOWS);
+        applyLaunchEnvironment(builder.environment(), effectiveCommand, sandbox.command(), toolHintTokens, workdir,
+            sandbox.enforced(), extra);
+        return new CommandLaunch(builder, sandbox.label(), sandbox.profileFile(), tempScriptFile);
+    }
+
+    private OsSandbox.Launch wrapCommandForLaunch(List<String> effectiveCommand, Path workdir, boolean unsandboxed) {
+        if (unsandboxed) {
+            return new OsSandbox.Launch(effectiveCommand, "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）", false);
         }
-        BuildToolEnvironment.applyTo(builder.environment(), actualCommand, workdir);
-        BuildToolEnvironment.applyMavenIncrementalGuard(builder.environment(), actualCommand, workdir);
-        // 显式前缀放在 JDK 默认值之后，并校验禁令前缀环境变量，防止经额外映射注入危险运行时变量。
-        if (extra != null) {
-            for (Map.Entry<String, String> entry : extra.entrySet()) {
-                String key = entry.getKey();
-                if (key == null || entry.getValue() == null || CommandPolicy.isBlockedPrefixEnv(key)) {
-                    continue;
-                }
-                if ("JAVA_HOME".equalsIgnoreCase(key)) {
-                    BuildToolEnvironment.applyExplicitJavaHome(builder.environment(), entry.getValue());
-                } else {
-                    builder.environment().put(key, entry.getValue());
-                }
+        SandboxMode mode = resolveConfiguredSandboxMode();
+        String prepareError = OsSandbox.prepareWindowsWorkspace(paths.root(), paths.roots(), mode);
+        if (prepareError != null) {
+            return new OsSandbox.Launch(List.of(), prepareError, false);
+        }
+        return OsSandbox.wrap(effectiveCommand, paths.root(), paths.roots(), mode, workdir);
+    }
+
+    private void applyLaunchEnvironment(Map<String, String> env, List<String> effectiveCommand,
+        List<String> actualCommand, List<String> toolHintTokens, Path workdir, boolean sandboxEnforced,
+        Map<String, String> extra) {
+        CommandRuntimeEnvironment.prepareEnvironment(env, paths.root(), workdir, this.managedServiceMode);
+        List<String> hintTokens = toolHintTokens == null || toolHintTokens.isEmpty() ? actualCommand : toolHintTokens;
+        if (sandboxEnforced && (referencesNodeJsTool(effectiveCommand) || referencesNodeJsTool(hintTokens))) {
+            CommandRuntimeEnvironment.applySandboxedNpmUserConfigGuard(env, WINDOWS);
+        }
+        BuildToolEnvironment.applyTo(env, hintTokens, workdir);
+        BuildToolEnvironment.applyMavenIncrementalGuard(env, hintTokens, workdir);
+        if (extra == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : extra.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || entry.getValue() == null || CommandPolicy.isBlockedPrefixEnv(key)) {
+                continue;
+            }
+            if ("JAVA_HOME".equalsIgnoreCase(key)) {
+                BuildToolEnvironment.applyExplicitJavaHome(env, entry.getValue());
+            } else {
+                env.put(key, entry.getValue());
             }
         }
-        return new CommandLaunch(builder, label, profileFile);
+    }
+
+    private Path materializeTempPowerShellScript(String scriptText) throws IOException {
+        Path root = paths.root().toAbsolutePath().normalize();
+        String dirName = "sandbox-" + Integer.toUnsignedString(root.toString().hashCode());
+        Path base = PilotTemp.root().toAbsolutePath().normalize();
+        Path targetDir = !base.startsWith(root) ? PilotTemp.directory(dirName)
+            : Path.of(System.getProperty("java.io.tmpdir", "/tmp")).toAbsolutePath().normalize().resolve(dirName);
+        Files.createDirectories(targetDir);
+        Path scriptFile = targetDir.resolve("pilot-cmd-" + UUID.randomUUID() + ".ps1");
+        Files.writeString(scriptFile, scriptText, StandardCharsets.UTF_8);
+        return scriptFile;
+    }
+
+    private static List<String> replaceTempScriptPlaceholder(List<String> command, Path scriptFile) {
+        List<String> replaced = new ArrayList<>(command.size());
+        for (String arg : command) {
+            replaced.add(WINDOWS_TEMP_SCRIPT_PLACEHOLDER.equals(arg) ? scriptFile.toString() : arg);
+        }
+        return List.copyOf(replaced);
+    }
+
+    private static void deleteTempFileQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            LOG.debug("清理临时 PowerShell 脚本失败：{}", e.getMessage());
+        }
     }
 
     private static boolean referencesNodeJsTool(List<String> command) {
@@ -1887,25 +2164,26 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         List<String> effective =
             overrideCommand == null || overrideCommand.isEmpty() ? prepared.command() : overrideCommand;
-        return launch(effective, prepared.workdir(), merged, false, prepared.discardStderr());
+        return launch(effective, prepared.workdir(), merged, false, prepared.discardStderr(), prepared.toolHintTokens(),
+            prepared.pendingPowerShellScript());
     }
 
-    record CommandLaunch(ProcessBuilder builder, String label, Path profileFile) {
+    record CommandLaunch(ProcessBuilder builder, String label, Path profileFile, Path tempScriptFile) {
         void cleanup() {
             OsSandbox.deleteProfileFile(profileFile);
+            deleteTempFileQuietly(tempScriptFile);
         }
 
         void cleanupOnExit(Long pid) {
-            if (profileFile == null) {
+            if (profileFile == null && tempScriptFile == null) {
                 return;
             }
             if (pid == null) {
-                OsSandbox.deleteProfileFile(profileFile);
+                cleanup();
                 return;
             }
-            ProcessHandle.of(pid).ifPresentOrElse(
-                handle -> handle.onExit().whenComplete((ph, err) -> OsSandbox.deleteProfileFile(profileFile)),
-                () -> OsSandbox.deleteProfileFile(profileFile));
+            ProcessHandle.of(pid).ifPresentOrElse(handle -> handle.onExit().whenComplete((ph, err) -> cleanup()),
+                this::cleanup);
         }
     }
 
@@ -2125,7 +2403,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background, long timeoutMs,
         boolean trackChanges, boolean readOnly, Map<String, String> env, boolean interactive, String shell,
         boolean unsandboxed, String unsandboxedReason, String confirmReason, boolean discardStderr, String stdinText,
-        String ptyNote) {
+        String ptyNote, List<String> toolHintTokens, String pendingPowerShellScript) {
     }
 
     record Preparation(Prepared prepared, String error) {

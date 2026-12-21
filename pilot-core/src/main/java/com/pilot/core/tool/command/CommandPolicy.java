@@ -77,8 +77,8 @@ final class CommandPolicy {
     }
 
     /** 要做路径检查的工具；echo / which / pwd 的参数不是路径。 */
-    private static final Set<String> PATH_CHECKED = Set.of("ls", "cat", "head", "tail", "wc", "rg", "grep", "find",
-        "tree", "stat", "file", "du", "diff", "sort", "uniq", "jq", "mkdir", "touch", "cp", "mv");
+    static final Set<String> PATH_CHECKED = Set.of("ls", "cat", "head", "tail", "wc", "rg", "grep", "find", "tree",
+        "stat", "file", "du", "diff", "sort", "uniq", "jq", "mkdir", "touch", "cp", "mv");
     private static final Set<String> FIND_EXECUTING =
         Set.of("-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls");
     private static final Set<String> GIT_BRANCH_READ_FLAGS =
@@ -714,8 +714,73 @@ final class CommandPolicy {
                 return null;
             }
         }
+        if (containsGlob(value)) {
+            return validateGlobCheckedPath(executable, value, workdir, paths);
+        }
         try {
             paths.resolve(workdir.resolve(value).toString());
+            return null;
+        } catch (RuntimeException e) {
+            return executable + " 的路径参数必须在工作区内：" + value;
+        }
+    }
+
+    static boolean containsGlob(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        return value.indexOf('*') >= 0 || value.indexOf('?') >= 0 || value.indexOf('[') >= 0 || value.indexOf('{') >= 0;
+    }
+
+    static boolean hasParentTraversalSegment(String value) {
+        if (value == null || value.isEmpty()) {
+            return false;
+        }
+        String normalized = value.replace('\\', '/');
+        for (String segment : normalized.split("/")) {
+            if ("..".equals(segment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 提取 glob 通配符之前的最长字面目录前缀，避免把 {@code *}/{@code ?} 直接交给 Windows {@code Path.of} 抛异常。 */
+    static String globLiteralDirectoryPrefix(String value) {
+        String normalized = value.replace('\\', '/');
+        int firstGlob = -1;
+        for (int i = 0; i < normalized.length(); i++) {
+            char c = normalized.charAt(i);
+            if (c == '*' || c == '?' || c == '[' || c == '{') {
+                firstGlob = i;
+                break;
+            }
+        }
+        if (firstGlob < 0) {
+            return value;
+        }
+        String before = normalized.substring(0, firstGlob);
+        int lastSlash = before.lastIndexOf('/');
+        if (lastSlash < 0) {
+            return "";
+        }
+        if (lastSlash == 0) {
+            return "/";
+        }
+        if (lastSlash == 2 && before.charAt(1) == ':') {
+            return before.substring(0, 3);
+        }
+        return before.substring(0, lastSlash);
+    }
+
+    private static String validateGlobCheckedPath(String executable, String value, Path workdir, PathValidator paths) {
+        if (value.startsWith("~") || hasParentTraversalSegment(value)) {
+            return executable + " 的路径参数必须在工作区内：" + value;
+        }
+        String prefix = globLiteralDirectoryPrefix(value);
+        try {
+            Path target = prefix.isEmpty() ? workdir : workdir.resolve(prefix);
+            paths.resolve(target.toString());
             return null;
         } catch (RuntimeException e) {
             return executable + " 的路径参数必须在工作区内：" + value;
@@ -1148,7 +1213,7 @@ final class CommandPolicy {
             return null;
         }
         String executable = leaf(tokens.getFirst());
-        if (Set.of("sudo", "su", "doas", "pkexec", "runas").contains(executable)) {
+        if (Set.of("sudo", "su", "doas", "pkexec", "runas", "gsudo").contains(executable)) {
             return "禁止提权，请在工作区内直接运行命令";
         }
         String shellBlocked = CommandRiskGuard.blockedShellInline(tokens, stdinText);

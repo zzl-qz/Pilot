@@ -23,6 +23,29 @@ public final class PilotNativeShell {
         List<String> commandNames) {
     }
 
+    public record EnvAssignment(String name, String value, boolean dynamicValue, String scope) {
+    }
+
+    public record ExtractedCommand(String name, boolean dynamicName, List<String> argv, List<String> rawArgv,
+        boolean hasExpansion, List<EnvAssignment> envAssignments, String heredocBody, boolean heredocQuoted,
+        boolean inSubstitution) {
+    }
+
+    public record ExtractedRedirect(String operator, String target, boolean dynamicTarget, String kind,
+        boolean quotedHeredoc) {
+    }
+
+    public record LoopBinding(String varName, List<String> items, boolean hasDynamicItem) {
+    }
+
+    public record ShellInspection(String shell, boolean parsed, boolean depthExceeded, boolean hasSyntaxError,
+        boolean hasShellFeatures, boolean hasDynamicCommandName, boolean hasEvalOrSource, boolean hasBackground,
+        boolean hasCommandSubstitution, boolean hasProcessSubstitution, boolean hasSubshell, boolean hasControlFlow,
+        boolean hasAnsiCString, boolean hasUnsafeAnsiCString, boolean hasUnsafeDotnetCall,
+        boolean safeMultilineReadonly, List<ExtractedCommand> commands, List<ExtractedRedirect> redirects,
+        List<EnvAssignment> assignments, List<LoopBinding> loopBindings) {
+    }
+
     private PilotNativeShell() {
     }
 
@@ -46,6 +69,18 @@ public final class PilotNativeShell {
             raw = PilotNativeLibrary.call("shell.analyze_powershell", Map.of("command", command));
         }
         return raw.map(data -> parseAnalysis(data, normalizedShell));
+    }
+
+    /** 按指定 Shell 语法（{@code bash} 或 {@code powershell}）执行结构化真 AST 深度检查（{@code shell.inspect}）。 */
+    public static Optional<ShellInspection> inspect(String command, String shell) {
+        if (command == null || command.isBlank() || !PilotNativeLibrary.isAvailable()) {
+            return Optional.empty();
+        }
+        String normalizedShell = normalizeShell(shell);
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("command", command);
+        req.put("shell", normalizedShell);
+        return PilotNativeLibrary.call("shell.inspect", req).map(data -> parseInspection(data, normalizedShell));
     }
 
     private static String normalizeShell(String shell) {
@@ -77,5 +112,84 @@ public final class PilotNativeShell {
             data.path("has_variable_assignment").asBoolean(false), data.path("has_invoke_or_call").asBoolean(false),
             data.path("has_write_or_elevation").asBoolean(false), data.path("safe_multiline_readonly").asBoolean(false),
             List.copyOf(names));
+    }
+
+    private static ShellInspection parseInspection(JsonNode data, String fallbackShell) {
+        String detectedShell = data.path("shell").asString("");
+        return new ShellInspection(detectedShell.isBlank() ? fallbackShell : detectedShell,
+            data.path("parsed").asBoolean(false), data.path("depth_exceeded").asBoolean(false),
+            data.path("has_syntax_error").asBoolean(false), data.path("has_shell_features").asBoolean(false),
+            data.path("has_dynamic_command_name").asBoolean(false), data.path("has_eval_or_source").asBoolean(false),
+            data.path("has_background").asBoolean(false), data.path("has_command_substitution").asBoolean(false),
+            data.path("has_process_substitution").asBoolean(false), data.path("has_subshell").asBoolean(false),
+            data.path("has_control_flow").asBoolean(false), data.path("has_ansi_c_string").asBoolean(false),
+            data.path("has_unsafe_ansi_c_string").asBoolean(false),
+            data.path("has_unsafe_dotnet_call").asBoolean(false), data.path("safe_multiline_readonly").asBoolean(false),
+            parseCommands(data.path("commands")), parseRedirects(data.path("redirects")),
+            parseAssignments(data.path("assignments")), parseLoopBindings(data.path("loop_bindings")));
+    }
+
+    private static List<ExtractedCommand> parseCommands(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<ExtractedCommand> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            JsonNode hdNode = n.get("heredoc_body");
+            String hdBody = hdNode == null || hdNode.isNull() ? null : hdNode.asString(null);
+            out.add(new ExtractedCommand(n.path("name").asString(""), n.path("dynamic_name").asBoolean(false),
+                readStringList(n.path("argv")), readStringList(n.path("raw_argv")),
+                n.path("has_expansion").asBoolean(false), parseAssignments(n.path("env_assignments")), hdBody,
+                n.path("heredoc_quoted").asBoolean(false), n.path("in_substitution").asBoolean(false)));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<ExtractedRedirect> parseRedirects(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<ExtractedRedirect> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            out.add(new ExtractedRedirect(n.path("operator").asString(""), n.path("target").asString(""),
+                n.path("dynamic_target").asBoolean(false), n.path("kind").asString(""),
+                n.path("quoted_heredoc").asBoolean(false)));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<EnvAssignment> parseAssignments(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<EnvAssignment> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            out.add(new EnvAssignment(n.path("name").asString(""), n.path("value").asString(""),
+                n.path("dynamic_value").asBoolean(false), n.path("scope").asString("")));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<LoopBinding> parseLoopBindings(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<LoopBinding> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            out.add(new LoopBinding(n.path("var_name").asString(""), readStringList(n.path("items")),
+                n.path("has_dynamic_item").asBoolean(false)));
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<String> readStringList(JsonNode arr) {
+        if (!arr.isArray()) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            out.add(n.asString(""));
+        }
+        return List.copyOf(out);
     }
 }

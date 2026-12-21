@@ -17,6 +17,8 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.nativebridge.PilotNativeLibrary;
+import com.pilot.core.nativebridge.PilotNativeLocator;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
@@ -336,11 +338,30 @@ class RunCommandPolicyTest {
         Assumptions.assumeFalse(WINDOWS);
         Files.writeString(workspace.resolve("a.txt"), "x");
 
-        String result = tool.execute(Map.of("command", "echo '$HOME' \"$(whoami)\" *.txt && echo '; touch pwned'"));
-
-        assertTrue(result.contains("$HOME $(whoami) *.txt"), result);
-        assertTrue(result.contains("; touch pwned"), result);
+        // 真实 Bash 沙箱下：单引号字面量与注入字符串永不被解释执行，同时合法 glob（*.txt）真实展开
+        String astResult = tool.execute(Map.of("command", "echo '$HOME' *.txt && echo '; touch pwned'"));
+        assertTrue(astResult.contains("$HOME a.txt"), astResult);
+        assertTrue(astResult.contains("; touch pwned"), astResult);
         assertFalse(Files.exists(workspace.resolve("pwned")));
+
+        // Tier 4 纯 Java 回退模式下：所有词均重新加单引号，连 glob 也不展开
+        String previous = System.getProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "false");
+        PilotNativeLibrary.resetForTests();
+        try {
+            String fallback =
+                tool.execute(Map.of("command", "echo '$HOME' \"$(whoami)\" *.txt && echo '; touch pwned'"));
+            assertTrue(fallback.contains("$HOME $(whoami) *.txt"), fallback);
+            assertTrue(fallback.contains("; touch pwned"), fallback);
+            assertFalse(Files.exists(workspace.resolve("pwned")));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+            } else {
+                System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, previous);
+            }
+            PilotNativeLibrary.resetForTests();
+        }
     }
 
     @Test

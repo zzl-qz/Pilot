@@ -1,4 +1,7 @@
-use crate::{is_readonly_find_args, is_readonly_git_args, node_text, Findings, MAX_AST_DEPTH, MAX_AST_NODES};
+use crate::{
+    is_readonly_find_args, is_readonly_git_args, node_text, EnvAssignment, ExtractedCommand,
+    ExtractedRedirect, Findings, InspectState, LoopBinding, MAX_AST_DEPTH, MAX_AST_NODES,
+};
 use tree_sitter::{Node, Parser};
 
 /// Unquotes PowerShell literal quoting and backtick-obfuscation (e.g. ``I`Ex`` -> `IEx`, `'Remove-Item'` -> `Remove-Item`).
@@ -424,4 +427,519 @@ pub fn parse_and_walk_powershell(command: &str) -> Option<(bool, Findings)> {
     let mut findings = Findings::default();
     walk_powershell(root, command.as_bytes(), &mut findings, 0);
     Some((root.has_error(), findings))
+}
+
+fn is_safe_dotnet_static_type(type_text: &str) -> bool {
+    let cleaned = type_text
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        cleaned.as_str(),
+        "system.text.utf8encoding"
+            | "text.utf8encoding"
+            | "system.text.encoding"
+            | "text.encoding"
+            | "system.math"
+            | "math"
+            | "system.string"
+            | "string"
+            | "system.datetime"
+            | "datetime"
+            | "system.timespan"
+            | "timespan"
+            | "system.guid"
+            | "guid"
+            | "system.console"
+            | "console"
+    )
+}
+
+fn ps_node_has_expansion(node: Node<'_>, src: &[u8]) -> bool {
+    match node.kind() {
+        "variable"
+        | "braced_variable"
+        | "sub_expression"
+        | "array_expression"
+        | "expandable_string_literal"
+        | "expandable_here_string_literal" => {
+            if node.kind() == "expandable_string_literal" {
+                let text = node_text(node, src);
+                return text.contains('$');
+            }
+            return true;
+        }
+        "verbatim_string_literal" | "verbatim_here_string_literal" => return false,
+        _ => {}
+    }
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if ps_node_has_expansion(child, src) {
+            return true;
+        }
+    }
+    false
+}
+
+fn ps_raw_has_unquoted_glob(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2 {
+        return false;
+    }
+    if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+        return false;
+    }
+    trimmed.contains('*') || trimmed.contains('?') || trimmed.contains('[')
+}
+
+fn classify_ps_redirect(node: Node<'_>, src: &[u8]) -> Option<ExtractedRedirect> {
+    let full = node_text(node, src).trim();
+    if full.is_empty() {
+        return None;
+    }
+    let mut operator = String::new();
+    let mut target_node: Option<Node<'_>> = None;
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        let kind = child.kind();
+        if kind == "file_redirection_operator" || kind == "merging_redirection_operator" {
+            operator = node_text(child, src).trim().to_string();
+        } else if child.is_named() && target_node.is_none() {
+            let txt = node_text(child, src).trim();
+            if !txt.is_empty() {
+                target_node = Some(child);
+            }
+        }
+    }
+    let lower_full = full.to_ascii_lowercase();
+    if operator.contains(">&") || lower_full.contains(">&1") || lower_full.contains(">&2") {
+        return Some(ExtractedRedirect {
+            operator: if operator.is_empty() {
+                full.to_string()
+            } else {
+                operator
+            },
+            target: String::new(),
+            dynamic_target: false,
+            kind: "fd_dup".to_string(),
+            quoted_heredoc: false,
+        });
+    }
+    let (raw_target, dynamic_target) = match target_node {
+        Some(tn) => (node_text(tn, src).trim().to_string(), ps_node_has_expansion(tn, src)),
+        None => {
+            let after = if !operator.is_empty() && full.starts_with(&operator) {
+                &full[operator.len()..]
+            } else {
+                full.trim_start_matches(|c: char| matches!(c, '0'..='6' | '*' | '>' | '<'))
+            };
+            (after.trim().to_string(), after.contains('$'))
+        }
+    };
+    let unquoted = unquote_ps_word(&raw_target);
+    let lower_target = unquoted.to_ascii_lowercase();
+    let kind = if lower_target == "$null" || lower_target == "nul" || lower_target == "/dev/null" {
+        "null_device"
+    } else if operator.starts_with('<') {
+        "read"
+    } else {
+        "write"
+    };
+    let dynamic_target = if kind == "null_device" {
+        false
+    } else {
+        dynamic_target
+    };
+    Some(ExtractedRedirect {
+        operator: if operator.is_empty() {
+            ">".to_string()
+        } else {
+            operator
+        },
+        target: unquoted,
+        dynamic_target,
+        kind: kind.to_string(),
+        quoted_heredoc: false,
+    })
+}
+
+fn parse_inline_ps_redirect_token(raw: &str) -> Option<ExtractedRedirect> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('\'') || trimmed.starts_with('"') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    if i < bytes.len() && (matches!(bytes[i], b'0'..=b'6') || bytes[i] == b'*') {
+        i += 1;
+    }
+    if i >= bytes.len() || bytes[i] != b'>' {
+        return None;
+    }
+    let op_start = 0;
+    i += 1;
+    if i < bytes.len() && (bytes[i] == b'>' || bytes[i] == b'&') {
+        i += 1;
+    }
+    let op = &trimmed[op_start..i];
+    let rest = trimmed[i..].trim();
+    if rest.is_empty() {
+        return None;
+    }
+    if op.ends_with('&') && rest.chars().all(|c| c.is_ascii_digit()) {
+        return Some(ExtractedRedirect {
+            operator: trimmed.to_string(),
+            target: String::new(),
+            dynamic_target: false,
+            kind: "fd_dup".to_string(),
+            quoted_heredoc: false,
+        });
+    }
+    let unquoted = unquote_ps_word(rest);
+    let lower = unquoted.to_ascii_lowercase();
+    let is_null = lower == "$null" || lower == "nul" || lower == "/dev/null";
+    let dynamic_target = !is_null && rest.contains('$');
+    Some(ExtractedRedirect {
+        operator: op.to_string(),
+        target: unquoted,
+        dynamic_target,
+        kind: if is_null { "null_device" } else { "write" }.to_string(),
+        quoted_heredoc: false,
+    })
+}
+
+fn is_ps_builtin_or_cmdlet(lower: &str) -> bool {
+    lower.contains('-')
+        || matches!(
+            lower,
+            "cd" | "chdir"
+                | "sl"
+                | "mkdir"
+                | "md"
+                | "rmdir"
+                | "rd"
+                | "del"
+                | "erase"
+                | "rm"
+                | "ri"
+                | "cp"
+                | "copy"
+                | "mv"
+                | "move"
+                | "ren"
+                | "rename"
+                | "dir"
+                | "ls"
+                | "cat"
+                | "type"
+                | "gc"
+                | "echo"
+                | "pwd"
+                | "gl"
+                | "cls"
+                | "set"
+                | "sv"
+                | "nv"
+                | "rv"
+                | "sal"
+                | "iex"
+                | "icm"
+                | "iwr"
+                | "irm"
+                | "saps"
+                | "sajb"
+                | "spps"
+                | "sls"
+                | "gci"
+                | "gi"
+                | "gp"
+                | "sc"
+                | "ac"
+                | "ni"
+                | "mi"
+                | "ci"
+                | "rni"
+                | "clc"
+                | "si"
+                | "sp"
+                | "rp"
+                | "gps"
+                | "gsv"
+                | "gcm"
+                | "ft"
+                | "fl"
+                | "select"
+                | "where"
+                | "foreach"
+                | "%"
+                | "?"
+        )
+}
+
+fn walk_ps_inspect(
+    node: Node<'_>,
+    src: &[u8],
+    out: &mut InspectState,
+    depth: usize,
+    in_substitution: bool,
+) {
+    out.visited_nodes += 1;
+    if depth >= MAX_AST_DEPTH || out.visited_nodes > MAX_AST_NODES {
+        out.depth_exceeded = true;
+        return;
+    }
+
+    let mut next_in_sub = in_substitution;
+    match node.kind() {
+        "comment" => {
+            out.has_shell_features = true;
+        }
+        "sub_expression" | "array_expression" => {
+            out.has_command_substitution = true;
+            out.has_shell_features = true;
+            next_in_sub = true;
+        }
+        "pipeline" => {
+            if node.named_child_count() > 1 {
+                out.has_shell_features = true;
+            }
+        }
+        "command_invokation_operator" => {
+            out.has_shell_features = true;
+            let op = node_text(node, src).trim();
+            if op == "." {
+                out.has_eval_or_source = true;
+            }
+        }
+        "invokation_expression" | "invokation_foreach_expression" => {
+            out.has_shell_features = true;
+            let text = node_text(node, src);
+            if let Some(colon_pos) = text.find("::") {
+                let lhs = &text[..colon_pos];
+                if !is_safe_dotnet_static_type(lhs) {
+                    out.has_unsafe_dotnet_call = true;
+                }
+            }
+        }
+        "assignment_expression" => {
+            out.has_shell_features = true;
+            let mut lhs_text = String::new();
+            let mut rhs_node: Option<Node<'_>> = None;
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if lhs_text.is_empty() {
+                    lhs_text = node_text(child, src).trim().to_string();
+                } else if rhs_node.is_none() {
+                    rhs_node = Some(child);
+                }
+            }
+            if !lhs_text.is_empty() {
+                let lower_lhs = lhs_text.to_ascii_lowercase();
+                let (scope, var_name) = if let Some(stripped) = lower_lhs.strip_prefix("$env:") {
+                    let orig_len = lhs_text.len() - stripped.len();
+                    ("powershell_env", lhs_text[orig_len..].to_string())
+                } else {
+                    ("powershell_var", lhs_text.trim_start_matches('$').to_string())
+                };
+                let (val, dyn_val) = match rhs_node {
+                    Some(rn) => (
+                        unquote_ps_word(node_text(rn, src)),
+                        ps_node_has_expansion(rn, src),
+                    ),
+                    None => (String::new(), false),
+                };
+                out.assignments.push(EnvAssignment {
+                    name: var_name,
+                    value: val,
+                    dynamic_value: dyn_val,
+                    scope: scope.to_string(),
+                });
+            }
+        }
+        "redirection" => {
+            out.has_shell_features = true;
+            if let Some(redir) = classify_ps_redirect(node, src) {
+                out.redirects.push(redir);
+            }
+        }
+        "foreach_statement" => {
+            out.has_control_flow = true;
+            out.has_shell_features = true;
+            let mut var_name = String::new();
+            let mut items = Vec::new();
+            let mut has_dynamic_item = false;
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                if child.kind() == "variable" && var_name.is_empty() {
+                    var_name = node_text(child, src)
+                        .trim()
+                        .trim_start_matches('$')
+                        .to_string();
+                } else if child.kind() != "statement_block" && !var_name.is_empty() {
+                    if ps_node_has_expansion(child, src) || child.kind() == "pipeline" {
+                        has_dynamic_item = true;
+                    }
+                    let txt = unquote_ps_word(node_text(child, src));
+                    if !txt.is_empty() {
+                        items.push(txt);
+                    }
+                }
+            }
+            if !var_name.is_empty() {
+                out.loop_bindings.push(LoopBinding {
+                    var_name,
+                    items,
+                    has_dynamic_item,
+                });
+            }
+        }
+        "for_statement"
+        | "while_statement"
+        | "do_statement"
+        | "switch_statement"
+        | "if_statement"
+        | "try_statement"
+        | "trap_statement"
+        | "function_statement"
+        | "class_statement"
+        | "script_block_expression" => {
+            out.has_control_flow = true;
+            out.has_shell_features = true;
+        }
+        "command" => {
+            let mut has_cmd_name = false;
+            let mut raw_name = String::new();
+            let mut name_text = String::new();
+            let mut dynamic_name = false;
+            let mut raw_argv = Vec::new();
+            let mut argv = Vec::new();
+            let mut has_expansion = false;
+            let mut cursor = node.walk();
+            for child in node.children(&mut cursor) {
+                match child.kind() {
+                    "command_name" | "path_command_name" => {
+                        has_cmd_name = true;
+                        raw_name = node_text(child, src).trim().to_string();
+                        name_text = unquote_ps_word(&raw_name);
+                    }
+                    "command_name_expr" => {
+                        has_cmd_name = true;
+                        raw_name = node_text(child, src).trim().to_string();
+                        if ps_node_has_expansion(child, src)
+                            || raw_name.starts_with('$')
+                            || raw_name.contains("$(")
+                        {
+                            dynamic_name = true;
+                        }
+                        name_text = unquote_ps_word(&raw_name);
+                    }
+                    "command_invokation_operator" => {
+                        let op = node_text(child, src).trim();
+                        out.has_shell_features = true;
+                        if op == "." {
+                            out.has_eval_or_source = true;
+                        }
+                    }
+                    "command_elements" => {
+                        let mut inner = child.walk();
+                        for elem in child.children(&mut inner) {
+                            if elem.kind() == "redirection"
+                                || elem.kind() == "redirections"
+                                || elem.kind() == "command_argument_sep"
+                            {
+                                continue;
+                            }
+                            let raw_arg = node_text(elem, src).trim().to_string();
+                            if raw_arg.is_empty() {
+                                continue;
+                            }
+                            if elem.kind() == "generic_token" {
+                                if let Some(inline_redir) = parse_inline_ps_redirect_token(&raw_arg) {
+                                    out.has_shell_features = true;
+                                    out.redirects.push(inline_redir);
+                                    continue;
+                                }
+                            }
+                            if ps_node_has_expansion(elem, src) || ps_raw_has_unquoted_glob(&raw_arg) {
+                                has_expansion = true;
+                                out.has_shell_features = true;
+                            }
+                            argv.push(unquote_ps_word(&raw_arg));
+                            raw_argv.push(raw_arg);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if has_cmd_name {
+                if dynamic_name {
+                    out.has_dynamic_command_name = true;
+                }
+                let lower = ps_leaf_lower(&name_text);
+                if is_ps_eval_or_source(&lower) {
+                    out.has_eval_or_source = true;
+                }
+                if lower == "start-job" || lower == "sajb" {
+                    out.has_background = true;
+                }
+                if is_ps_builtin_or_cmdlet(&lower) {
+                    out.has_shell_features = true;
+                }
+                let mut full_argv = Vec::with_capacity(argv.len() + 1);
+                full_argv.push(name_text.clone());
+                full_argv.extend(argv);
+                let mut full_raw = Vec::with_capacity(raw_argv.len() + 1);
+                full_raw.push(raw_name);
+                full_raw.extend(raw_argv);
+                out.commands.push(ExtractedCommand {
+                    name: name_text,
+                    dynamic_name,
+                    argv: full_argv,
+                    raw_argv: full_raw,
+                    has_expansion,
+                    env_assignments: Vec::new(),
+                    heredoc_body: None,
+                    heredoc_quoted: false,
+                    in_substitution,
+                });
+            }
+        }
+        _ => {
+            if node.kind() == "&" {
+                let parent_kind = node.parent().map(|p| p.kind()).unwrap_or("");
+                if parent_kind == "pipeline"
+                    || parent_kind == "statement_list"
+                    || parent_kind == "program"
+                {
+                    out.has_background = true;
+                }
+            }
+        }
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if out.depth_exceeded {
+            return;
+        }
+        walk_ps_inspect(child, src, out, depth + 1, next_in_sub);
+    }
+}
+
+pub(crate) fn inspect_powershell_into(
+    command: &str,
+    out: &mut InspectState,
+    in_substitution: bool,
+) -> Option<bool> {
+    let mut parser = Parser::new();
+    let lang: tree_sitter::Language = tree_sitter_powershell::LANGUAGE.into();
+    if parser.set_language(&lang).is_err() {
+        return None;
+    }
+    let tree = parser.parse(command, None)?;
+    let root = tree.root_node();
+    walk_ps_inspect(root, command.as_bytes(), out, 0, in_substitution);
+    Some(root.has_error())
 }

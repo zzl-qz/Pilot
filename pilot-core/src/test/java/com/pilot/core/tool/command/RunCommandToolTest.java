@@ -27,6 +27,8 @@ import org.junit.jupiter.api.io.TempDir;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.nativebridge.PilotNativeLibrary;
+import com.pilot.core.nativebridge.PilotNativeLocator;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.workspace.AgentScope;
@@ -166,11 +168,31 @@ class RunCommandToolTest {
     void rejectsUnquotedShellSyntax() {
         RunCommandTool tool = tool();
 
-        for (String command : List.of("git status `whoami`", "echo $(whoami)", "git status &", "(git status)",
-            "git log < /etc/passwd", "git status ||", "&& git status")) {
+        // 后台符、越界重定向、语法错误、动态命令名、eval 与不安全 ANSI-C 在任何档位都必须硬拒绝
+        for (String command : List.of("git status &", "git log < /etc/passwd", "git status ||", "&& git status",
+            "eval \"echo hi\"", "$CMD status", "echo $'hello\\nrm -rf /'")) {
             String result = tool.execute(Map.of("command", command));
             assertTrue(result.startsWith("ERROR: "), command + " -> " + result);
             assertFalse(result.contains("退出码"), command + " -> " + result);
+        }
+
+        // Tier 4 纯 Java 回退模式下（无原生 AST），命令替换与子 shell 仍 fail-closed 拒绝
+        String previous = System.getProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+        System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, "false");
+        PilotNativeLibrary.resetForTests();
+        try {
+            for (String command : List.of("git status `whoami`", "echo $(whoami)", "(git status)")) {
+                String result = tool.execute(Map.of("command", command));
+                assertTrue(result.startsWith("ERROR: "), "Tier 4 fallback: " + command + " -> " + result);
+                assertFalse(result.contains("退出码"), command + " -> " + result);
+            }
+        } finally {
+            if (previous == null) {
+                System.clearProperty(PilotNativeLocator.PROP_NATIVE_ENABLED);
+            } else {
+                System.setProperty(PilotNativeLocator.PROP_NATIVE_ENABLED, previous);
+            }
+            PilotNativeLibrary.resetForTests();
         }
     }
 
@@ -949,10 +971,12 @@ class RunCommandToolTest {
     void environmentAssignmentIsNotResolvedAsAnExecutable() {
         RunCommandTool tool = new RunCommandTool(new PathValidator(workspace));
 
-        String result = tool.execute(Map.of("command", "$env:PILOT_TEMP=E:\\Pilot\\.pilot\\tmp\\script-run; echo ok"));
+        String result =
+            tool.execute(Map.of("command", "$env:APP_TEMP_DIR=E:\\Pilot\\.pilot\\tmp\\script-run; echo ok"));
 
         assertFalse(result.contains("Illegal char"), result);
         assertTrue(result.contains("ok"), result);
+        assertTrue(tool.execute(Map.of("command", "$env:PILOT_OS_SANDBOX='false'; echo ok")).startsWith("ERROR:"));
     }
 
     @Test
