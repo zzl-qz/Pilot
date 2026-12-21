@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -57,19 +58,29 @@ final class RepositoryContext {
     private final WorkspaceToolFactory toolFactory;
     private final RepositoryBriefCache repositoryBriefs;
     private final BooleanSupplier lintGateEnabled;
+    private final Function<Path, String> compactRepoMapProvider;
     private final Map<String, String> sessionBriefs = new ConcurrentHashMap<>();
 
     RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
         RepositoryBriefCache repositoryBriefs) {
-        this(properties, toolFactory, repositoryBriefs, properties::lintGateEnabledValue);
+        this(properties, toolFactory, repositoryBriefs, properties::lintGateEnabledValue,
+            RepositoryContext::compactRepoMap);
     }
 
     RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
         RepositoryBriefCache repositoryBriefs, BooleanSupplier lintGateEnabled) {
+        this(properties, toolFactory, repositoryBriefs, lintGateEnabled, RepositoryContext::compactRepoMap);
+    }
+
+    RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
+        RepositoryBriefCache repositoryBriefs, BooleanSupplier lintGateEnabled,
+        Function<Path, String> compactRepoMapProvider) {
         this.properties = properties;
         this.toolFactory = toolFactory;
         this.repositoryBriefs = repositoryBriefs;
         this.lintGateEnabled = lintGateEnabled == null ? properties::lintGateEnabledValue : lintGateEnabled;
+        this.compactRepoMapProvider =
+            compactRepoMapProvider == null ? RepositoryContext::compactRepoMap : compactRepoMapProvider;
     }
 
     private static final String BRIEF_HEADER_PREFIX = "## 仓库现状";
@@ -141,19 +152,20 @@ final class RepositoryContext {
         return brief.replaceAll("，(?:工作区干净|(?:有 )?\\d+ 个文件未提交[：:]?(?:\\n- [^\\n]*+)*+)", "");
     }
 
-    /** 仓库现状包括 Git、构建方式、规范检查与确定性紧凑 Repo Map；full 模式还包含顶层目录结构。 */
+    /** 仓库现状包括 Git、构建方式、规范检查与确定性紧凑 Repo Map；先按轻量元数据指纹查缓存，命中时直接跳过目录与 RepoMap 扫描。 */
     private String repositoryBrief(Path root, RepoState state, boolean lintEnabled) {
         boolean detailed = properties.repositoryBriefDetailed();
-        String tree = detailed ? workspaceTree(root) : "";
-        String build = buildHint(root);
-        String repoMap = compactRepoMap(root);
         String key = RepositoryBriefCache.key(root);
-        String fingerprint = Sha256.hex(state.branch() + "\u0000" + state.status() + "\u0000" + detailed + "\u0000"
-            + lintEnabled + "\u0000" + tree + "\u0000" + build + "\u0000" + repoMap);
+        String manifestSig = MonorepoWorkspaceScanner.manifestMtimeSignature(root, detailed);
+        String fingerprint = Sha256.hex(state.branch() + "\u0000" + state.head() + "\u0000" + state.status() + "\u0000"
+            + detailed + "\u0000" + lintEnabled + "\u0000" + manifestSig);
         String cached = repositoryBriefs.cached(key, fingerprint);
         if (cached != null) {
             return cached;
         }
+        String tree = detailed ? workspaceTree(root) : "";
+        String build = buildHint(root);
+        String repoMap = compactRepoMapProvider.apply(root);
         try {
             String base = PROMPTS.render(detailed ? "context/repository" : "context/repository-brief", Map.of("tree",
                 tree, "git", gitState(state, detailed), "build", build, "lint", lintNote(root, lintEnabled))).strip();
@@ -241,11 +253,12 @@ final class RepositoryContext {
     }
 
     private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {
+        String manifestSig = MonorepoWorkspaceScanner.manifestMtimeSignature(root, false);
         if (!state.git()) {
-            return NON_GIT + "\u0000" + buildHint(root) + "\u0000" + lintEnabled;
+            return NON_GIT + "\u0000" + manifestSig + "\u0000" + lintEnabled;
         }
-        // 不把易变的 dirty 文件数纳入会话指纹，防止每次编辑或运行写盘都在下一轮重复追加「## 仓库现状」。
-        return state.branch() + "\u0000" + state.head() + "\u0000" + lintEnabled;
+        // 不把易变的 dirty 文件数纳入会话指纹，仅在分支、HEAD、门禁或清单变更时刷新。
+        return state.branch() + "\u0000" + state.head() + "\u0000" + manifestSig + "\u0000" + lintEnabled;
     }
 
     private String lintNote(Path root, boolean lintEnabled) {
@@ -455,16 +468,32 @@ final class RepositoryContext {
             : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
                 : (Files.isRegularFile(root.resolve("bun.lock")) || Files.isRegularFile(root.resolve("bun.lockb")))
                     ? "bun" : "npm";
-        List<String> scripts = extractKeyPackageScripts(root.resolve("package.json"));
+        MonorepoWorkspaceScanner.PackageScriptsSummary summary =
+            MonorepoWorkspaceScanner.inspectPackageScripts(root.resolve("package.json"));
+        List<String> scripts = summary.allScripts();
+        List<String> standalone = MonorepoWorkspaceScanner.discoverStandaloneCheckScripts(root);
         boolean hasTsOrBiome = Files.isRegularFile(root.resolve("tsconfig.json"))
             || Files.isRegularFile(root.resolve("biome.json")) || Files.isRegularFile(root.resolve("biome.jsonc"))
             || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("type-check")
                 || s.contains("check-types") || s.contains("biome"));
         String safetyNote = hasTsOrBiome ? "；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化" : "";
-        if (!scripts.isEmpty()) {
-            String listed = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-            return "Node 项目（" + pm + "）：关键 scripts（" + listed + "），优先用 `" + pm
-                + " run <script>` 或 `npm run <script>`（避免盲跑 `" + pm + " exec`" + safetyNote + "）";
+        String slowNote = summary.slowFullTest() ? "；全量 `test` 含慢速套件（如 `jest --runInBand`），优先跑定向脚本或单文件过滤" : "";
+        if (!scripts.isEmpty() || !standalone.isEmpty()) {
+            List<String> sections = new ArrayList<>();
+            if (!summary.targetedScripts().isEmpty() || !standalone.isEmpty()) {
+                List<String> fastItems = new ArrayList<>();
+                summary.targetedScripts().forEach(s -> fastItems.add("`" + s + "`"));
+                standalone.stream().limit(6).forEach(s -> fastItems.add("`" + s + "`"));
+                sections.add("快定向脚本优先（" + String.join("、", fastItems) + "）");
+            }
+            if (!summary.baseScripts().isEmpty()) {
+                String baseList =
+                    summary.baseScripts().stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+                sections.add("基础门禁（" + baseList + "）");
+            }
+            String omittedNote = summary.omittedCount() > 0 ? "（+" + summary.omittedCount() + " 条见 package.json）" : "";
+            return "Node 项目（" + pm + "）：" + String.join("；", sections) + omittedNote + "，优先用 `" + pm
+                + " run <script>`（避免盲跑 `" + pm + " exec`" + slowNote + safetyNote + "）";
         }
         return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
             + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");

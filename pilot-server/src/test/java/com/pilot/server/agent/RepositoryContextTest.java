@@ -6,9 +6,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -228,8 +231,11 @@ class RepositoryContextTest {
         String hint = RepositoryContext.buildHint(nodeRepo, false, cmd -> false);
         assertTrue(hint.contains("`test`") && hint.contains("`biome:check`") && hint.contains("`check:mail`"), hint);
         assertTrue(hint.contains("`tsc`") && hint.contains("`typecheck`") && hint.contains("`build`"), hint);
+        assertTrue(hint.contains("快定向脚本优先"), hint);
         assertFalse(hint.contains("`dev`"), "非验证/构建脚本不应占用关键脚本位: " + hint);
-        assertEquals(10, RepositoryContext.extractKeyPackageScripts(nodeRepo.resolve("package.json")).size());
+        // 双配额（基础门禁 <= 8 + 定向检查 <= 20）：全部 12 条关键脚本均完整保留
+        assertEquals(12, RepositoryContext.extractKeyPackageScripts(nodeRepo.resolve("package.json")).size());
+        assertEquals(10, RepositoryContext.extractKeyPackageScripts(nodeRepo.resolve("package.json"), 10).size());
     }
 
     @Test
@@ -343,17 +349,145 @@ class RepositoryContextTest {
         assertTrue(hint.contains("`lint`") && hint.contains("`biome:lint`") && hint.contains("`test`")
             && hint.contains("`build`"), hint);
 
-        // 验证排序优先级：typecheck > lint > test > build > domain check:*
+        // 验证双配额与稳定字典序 tie-break：基础门禁 (typecheck > lint > test > build) + 定向检查 (check:* > test:*)
         List<String> crmScripts = RepositoryContext.extractKeyPackageScripts(crmWeb.resolve("package.json"));
-        assertEquals(10, crmScripts.size());
-        assertEquals(List.of("tsc", "lint", "biome:lint", "test", "build", "check:a", "check:b", "check:c", "check:d",
-            "check:mail"), crmScripts);
+        assertEquals(12, crmScripts.size());
+        assertEquals(List.of("tsc", "biome:lint", "lint", "test", "build", "build:prod", "check:a", "check:b",
+            "check:c", "check:d", "check:mail", "test:e2e"), crmScripts);
 
         List<String> uiScripts = RepositoryContext.extractKeyPackageScripts(uiPkg.resolve("package.json"));
-        assertEquals(List.of("vue-tsc", "check-types", "eslint", "jest", "vitest", "build", "check:runtime"),
+        assertEquals(List.of("check-types", "vue-tsc", "eslint", "jest", "vitest", "build", "check:runtime"),
             uiScripts);
         assertTrue(hint.contains("`vue-tsc`") && hint.contains("`check-types`") && hint.contains("`eslint`")
             && hint.contains("`vitest`"), hint);
+    }
+
+    @Test
+    void monorepoPrioritizesAppsRaisesCapToSixteenHandlesNegationDualQuotaAndStandaloneScripts() throws Exception {
+        Path mono = Files.createDirectories(tempRoot.resolve("big_pnpm_mono"));
+        Files.writeString(mono.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Files.writeString(mono.resolve("pnpm-workspace.yaml"), """
+            packages:
+              - 'apps/*'
+              - 'services/*'
+              - 'web/*'
+              - 'packages/*'
+              - '!apps/legacy'
+              - '!**/fixtures/**'
+            """);
+        Files.writeString(mono.resolve("package.json"), """
+            {
+              "name": "mono-root",
+              "scripts": {
+                "test": "jest --runInBand",
+                "check:mail": "node scripts/check-mail.cjs"
+              }
+            }
+            """);
+        // 14 个 packages/* 子包 + 4 个高优子应用 + 2 个被 !negation 排除目录
+        for (int i = 1; i <= 14; i++) {
+            Path pkg = Files.createDirectories(mono.resolve(String.format("packages/pkg-%02d", i)));
+            Files.writeString(pkg.resolve("package.json"), "{\"name\":\"pkg-" + i + "\"}\n");
+        }
+        Files.createDirectories(mono.resolve("apps/cb_erp_web"));
+        Files.writeString(mono.resolve("apps/cb_erp_web/package.json"), "{\"name\":\"cb_erp_web\"}\n");
+        Files.createDirectories(mono.resolve("services/billing"));
+        Files.writeString(mono.resolve("services/billing/package.json"), "{\"name\":\"billing\"}\n");
+        Files.createDirectories(mono.resolve("web/portal"));
+        Files.writeString(mono.resolve("web/portal/package.json"), "{\"name\":\"portal\"}\n");
+        Files.createDirectories(mono.resolve("apps/legacy"));
+        Files.writeString(mono.resolve("apps/legacy/package.json"), "{\"name\":\"legacy\"}\n");
+        Files.createDirectories(mono.resolve("packages/fixtures/demo"));
+        Files.writeString(mono.resolve("packages/fixtures/demo/package.json"), "{\"name\":\"demo\"}\n");
+
+        // apps/crm_web 含 9 条基础脚本 (>8) + 22 条 check:* 定向脚本 (>20，含 check:mail / check:convert-templates) + 独立脚本
+        Path crmWeb = Files.createDirectories(mono.resolve("apps/crm_web"));
+        StringBuilder scripts = new StringBuilder();
+        scripts.append("\"tsc\":\"tsc --noEmit\",\"typecheck\":\"tsc --noEmit\",\"vue-tsc\":\"vue-tsc\",");
+        scripts.append("\"lint\":\"eslint .\",\"biome:lint\":\"biome lint .\",\"eslint\":\"eslint src\",");
+        scripts.append("\"test\":\"jest --runInBand\",\"build\":\"vite build\",\"build:prod\":\"vite build\",");
+        scripts.append("\"check:convert-templates\":\"node scripts/check-convert-templates.cjs\",");
+        scripts.append("\"check:mail\":\"node scripts/check-mail.cjs\"");
+        for (int i = 1; i <= 20; i++) {
+            scripts.append(String.format(",\"check:z%02d\":\"node scripts/z%02d.cjs\"", i, i));
+        }
+        Files.writeString(crmWeb.resolve("package.json"), "{\"name\":\"crm_web\",\"scripts\":{" + scripts + "}}\n");
+        Path crmScriptsDir = Files.createDirectories(crmWeb.resolve("scripts"));
+        Files.writeString(crmScriptsDir.resolve("check-convert-templates.cjs"), "console.log('ok');\n");
+        Files.writeString(crmScriptsDir.resolve("check-mail.sh"), "#!/bin/sh\necho ok\n");
+
+        // 容器二级其他语言子项目
+        Path javaSvc = Files.createDirectories(mono.resolve("services/order-api"));
+        Files.writeString(javaSvc.resolve("pom.xml"), "<project/>\n");
+        Path goSvc = Files.createDirectories(mono.resolve("backend/ledger"));
+        Files.writeString(goSvc.resolve("go.mod"), "module example.com/ledger\n");
+
+        List<Path> discovered = RepositoryContext.discoverNodeSubprojects(mono);
+        assertEquals(16, discovered.size(), "子项目上限应提升至 16");
+        List<String> rels = discovered.stream().map(p -> mono.relativize(p).toString().replace('\\', '/')).toList();
+        assertEquals(List.of("apps/cb_erp_web", "apps/crm_web", "services/billing", "web/portal"), rels.subList(0, 4),
+            "apps/*、services/*、web/* 必须排在 packages/* 之前: " + rels);
+        assertFalse(rels.contains("apps/legacy"), "!apps/legacy 排除项必须生效");
+        assertFalse(rels.stream().anyMatch(r -> r.contains("fixtures")), "!**/fixtures/** 排除项必须生效");
+
+        String hint = RepositoryContext.buildHint(mono, false, cmd -> false);
+        assertTrue(hint.contains("等共 18 个子包"), "超限时必须标注总子包数: " + hint);
+        assertTrue(hint.contains("`check:mail`") && hint.contains("`check:convert-templates`"),
+            "双配额下必须完整保留目标 check:* 定向脚本: " + hint);
+        assertTrue(hint.contains("+3 条见 apps/crm_web/package.json"), "超限脚本必须标注溢出数量与路径: " + hint);
+        assertTrue(hint.contains("`scripts/check-convert-templates.cjs`") && hint.contains("`scripts/check-mail.sh`"),
+            "必须轻探测子应用 scripts/check-*.{cjs,mjs,js,sh}: " + hint);
+        assertTrue(hint.contains("慢速套件") && hint.contains("jest --runInBand"),
+            "buildNodeHint 必须明确警示慢全量测试并优先推荐快定向脚本: " + hint);
+        assertTrue(hint.contains("services/order-api(Maven)") && hint.contains("backend/ledger(Go)"),
+            "其他语言子项目探测必须覆盖容器二级目录: " + hint);
+    }
+
+    @Test
+    void repositoryBriefCacheHitSkipsCompactRepoMapScanAndInvalidatesOnManifestChange() throws Exception {
+        Path repoDir = Files.createDirectories(tempRoot.resolve("brief-cache-hit"));
+        Files.writeString(repoDir.resolve("package.json"), "{\"name\":\"demo\",\"scripts\":{\"lint\":\"eslint .\"}}\n");
+        git(repoDir, "init");
+        git(repoDir, "config", "user.email", "test@example.com");
+        git(repoDir, "config", "user.name", "Test");
+        git(repoDir, "add", ".");
+        git(repoDir, "commit", "-m", "init");
+
+        Path cacheDir = Files.createDirectories(tempRoot.resolve("brief-cache-dir"));
+        AgentProperties properties = new AgentProperties(repoDir.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        AtomicInteger repoMapScans = new AtomicInteger();
+        try (WorkspaceToolFactory factory = new WorkspaceToolFactory(properties,
+            new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), JsonMapper.builder().build())) {
+            RepositoryContext first =
+                new RepositoryContext(properties, factory, new RepositoryBriefCache(cacheDir), () -> false, root -> {
+                    repoMapScans.incrementAndGet();
+                    return "# Repo Map (2 files)\nModules: web\nCore Symbols:\n  a.ts: foo\n  b.ts: bar";
+                });
+            List<Message> turn1 = first.withRepositoryBrief(List.of(), repoDir.toString(), "ses-cache-1");
+            assertEquals(1, turn1.size());
+            assertEquals(1, repoMapScans.get(), "冷启动首次生成应执行一次 compactRepoMap");
+
+            // 新会话 + 新 RepositoryContext 实例共享磁盘缓存：命中元数据指纹时不得触发 compactRepoMap 扫描
+            RepositoryContext second =
+                new RepositoryContext(properties, factory, new RepositoryBriefCache(cacheDir), () -> false, root -> {
+                    repoMapScans.incrementAndGet();
+                    return "# Repo Map (2 files)\nModules: web";
+                });
+            List<Message> turn2 = second.withRepositoryBrief(List.of(), repoDir.toString(), "ses-cache-2");
+            assertEquals(turn1.getFirst().content(), turn2.getFirst().content());
+            assertEquals(1, repoMapScans.get(), "RepositoryBriefCache 命中时绝不得再次触发 RepoMap 磁盘扫描");
+
+            // 修改 package.json scripts（更新 mtime）后，同会话应自动刷新并重建缓存
+            Path pkg = repoDir.resolve("package.json");
+            Files.writeString(pkg,
+                "{\"name\":\"demo\",\"scripts\":{\"lint\":\"eslint .\",\"check:mail\":\"node scripts/check-mail.cjs\"}}\n");
+            Files.setLastModifiedTime(pkg, FileTime.from(Instant.now().plusSeconds(5)));
+            List<Message> refreshed = second.withRepositoryBrief(turn2, repoDir.toString(), "ses-cache-2");
+            assertEquals(2, refreshed.size(), "修改 package.json scripts 后应刷新仓库现状");
+            assertTrue(refreshed.getLast().content().contains("`check:mail`"), refreshed.getLast().content());
+            assertEquals(2, repoMapScans.get());
+        }
     }
 
     private static void git(Path dir, String... args) throws Exception {
