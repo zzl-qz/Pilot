@@ -584,9 +584,64 @@ describe('mine-traces.mjs 安全导出门禁与 CLI 参数解析', () => {
         () => assertSafeExportDirectory(join(repoDir, 'tracked-dir'), repoDir),
         /受 Git 追踪的目录/,
       );
+      // 拦截 Git 仓库根目录本身（'.' 或 repoDir）
+      assert.throws(
+        () => assertSafeExportDirectory('.', repoDir),
+        /受 Git 追踪的目录/,
+      );
+      assert.throws(
+        () => assertSafeExportDirectory(repoDir, repoDir),
+        /受 Git 追踪的目录/,
+      );
+      // 拦截从仓外 cwd 指向 Git 仓内受追踪子目录（含尚不存在的新子目录）
+      await withTempDir('pilot-outside-cwd-', async (outsideDir) => {
+        assert.throws(
+          () => assertSafeExportDirectory(join(repoDir, 'tracked-dir'), outsideDir),
+          /受 Git 追踪的目录/,
+        );
+        assert.throws(
+          () => assertSafeExportDirectory(join(repoDir, 'new-tracked-sub', 'out'), outsideDir),
+          /受 Git 追踪的目录/,
+        );
+        assert.doesNotThrow(() =>
+          assertSafeExportDirectory(join(outsideDir, 'safe-out'), outsideDir),
+        );
+      });
       assert.doesNotThrow(() =>
         assertSafeExportDirectory(join(repoDir, '.pilot-eval', 'trace-flywheel'), repoDir),
       );
+    });
+  });
+
+  it('VS Code Windows file:///C:/... URI 不残留前导斜杠且 JSONL patch 防原型污染', async () => {
+    await withTempDir('pilot-vscode-win-uri-', async (root) => {
+      const chatDir = join(root, 'workspaceStorage', 'win-ws', 'chatSessions');
+      await mkdir(chatDir, { recursive: true });
+      await writeFile(
+        join(root, 'workspaceStorage', 'win-ws', 'workspace.json'),
+        JSON.stringify({ folder: 'file:///C:/Users/alice/projects/demo' }),
+      );
+      await writeFile(
+        join(chatDir, 'sess.jsonl'),
+        [
+          JSON.stringify({ kind: 0, v: { sessionId: 'vs-win-1', requests: [] } }),
+          JSON.stringify({ kind: 1, k: ['__proto__', 'polluted'], v: 'yes' }),
+          JSON.stringify({
+            kind: 2,
+            k: ['requests'],
+            v: [{ response: [{ kind: 'toolInvocationSerialized', toolId: 'read_file', isConfirmed: true }] }],
+          }),
+        ].join('\n'),
+      );
+
+      const discovered = await discoverAndNormalizeTraces({
+        sources: ['vscode'],
+        vscodeDir: root,
+        homeDir: 'C:\\Users\\alice',
+      });
+      assert.equal(discovered.sessions.length, 1);
+      assert.equal(discovered.sessions[0].workspace, '<HOME>/projects/demo');
+      assert.equal(({}).polluted, undefined);
     });
   });
 

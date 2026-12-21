@@ -1109,8 +1109,11 @@ async function discoverOpenCodeSessions(opencodeDirs, options, warnings) {
 
 // ---------------- 6. VS Code Chat Adapter ----------------
 
+const UNSAFE_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function applyJsonlPatch(target, keyPath, value, kind) {
   if (!Array.isArray(keyPath) || keyPath.length === 0) return;
+  if (keyPath.some((segment) => UNSAFE_PATCH_KEYS.has(String(segment)))) return;
   let cursor = target;
   for (let i = 0; i < keyPath.length - 1; i += 1) {
     const key = keyPath[i];
@@ -1133,7 +1136,9 @@ async function readVsCodeWorkspaceUri(chatFilePath) {
   try {
     const parsed = JSON.parse(await readFile(candidate, 'utf8'));
     const raw = parsed.folder || parsed.workspace || null;
-    return raw ? decodeURIComponent(String(raw).replace(/^file:\/\//i, '')) : null;
+    if (!raw) return null;
+    const decoded = decodeURIComponent(String(raw).replace(/^file:\/\//i, ''));
+    return decoded.replace(/^\/(?=[A-Za-z]:\/)/, '');
   } catch {
     return null;
   }

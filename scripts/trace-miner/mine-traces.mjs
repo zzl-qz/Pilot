@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 全机多 Agent Trace 离线飞轮、回归样本生成器与提交存活率分析 CLI（跨平台只读）。
 import { spawnSync } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -143,28 +144,47 @@ export function parseCliArgs(argv) {
  * @example
  * assertSafeExportDirectory('/repo/.pilot-eval/trace-flywheel', '/repo');
  */
+function findNearestExistingDir(targetPath) {
+  let cursor = targetPath;
+  while (true) {
+    if (existsSync(cursor)) {
+      try {
+        return statSync(cursor).isDirectory() ? cursor : dirname(cursor);
+      } catch {
+        return dirname(cursor);
+      }
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) return cursor;
+    cursor = parent;
+  }
+}
+
 export function assertSafeExportDirectory(targetDir, cwd = process.cwd()) {
-  const absTarget = canonicalizePath(targetDir);
+  const absTarget = canonicalizePath(resolve(cwd, targetDir));
+  const probeDir = findNearestExistingDir(absTarget);
   const probe = spawnSync('git', ['rev-parse', '--show-toplevel'], {
-    cwd,
+    cwd: probeDir,
     encoding: 'utf8',
   });
   if (probe.error || probe.status !== 0) return absTarget;
 
   const repoRoot = canonicalizePath(probe.stdout.trim());
   const rel = relative(repoRoot, absTarget).replace(/\\/g, '/');
-  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return absTarget;
+  if (rel.startsWith('..') || isAbsolute(rel)) return absTarget;
 
   if (rel === '.pilot-eval' || rel.startsWith('.pilot-eval/')) return absTarget;
 
-  const checkIgnore = spawnSync('git', ['check-ignore', '-q', absTarget], {
-    cwd: repoRoot,
-    stdio: 'ignore',
-  });
-  if (!checkIgnore.error && checkIgnore.status === 0) return absTarget;
+  if (rel) {
+    const checkIgnore = spawnSync('git', ['check-ignore', '-q', absTarget], {
+      cwd: repoRoot,
+      stdio: 'ignore',
+    });
+    if (!checkIgnore.error && checkIgnore.status === 0) return absTarget;
+  }
 
   throw new Error(
-    `安全门禁拒绝写入受 Git 追踪的目录 "${rel}"；请改用被 .gitignore 忽略的 .pilot-eval/trace-flywheel/ 或仓外目录`,
+    `安全门禁拒绝写入受 Git 追踪的目录 "${rel || '.'}"；请改用被 .gitignore 忽略的 .pilot-eval/trace-flywheel/ 或仓外目录`,
   );
 }
 
