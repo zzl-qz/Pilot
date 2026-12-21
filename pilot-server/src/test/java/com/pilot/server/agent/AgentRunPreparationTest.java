@@ -1475,4 +1475,84 @@ class AgentRunPreparationTest {
             commandTasks.close();
         }
     }
+
+    @Test
+    void explicitGoalExposesFullOrchestrationToolchainAtTailWithoutAffectingDirectPrefix() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("goal-orchestration", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 30, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            PathValidator validator = new PathValidator(workspace);
+            reg.register(new ReadFileTool(validator));
+            reg.register(new EditFileTool(validator));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        SubagentService subagents = mock(SubagentService.class);
+        AtomicReference<SubagentService.RunContext> capturedCtx = new AtomicReference<>();
+        when(subagents.spawn(any(), any())).thenAnswer(inv -> {
+            capturedCtx.set(inv.getArgument(0));
+            return ToolResult.text("ok");
+        });
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+        preparation.setSubagents(subagents);
+        ModelClient stubClient = (msgs, defs) -> new ModelResponse("ok", List.of());
+        ModelSettings modelSettings =
+            new ModelSettings(new ModelProperties("k", "https://api.example.com/v1", "main-model", List.of()),
+                new InMemorySettingsStore());
+
+        try {
+            // 1. 普通 DIRECT 模式：首轮不暴露编排延迟工具，也不注入 /goal 编排指引
+            var direct = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_dir", "修复单个空指针",
+                null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                }, false);
+            preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(direct, null, sessionId,
+                "r_dir", workspace.toString(), false, null, stubClient, name -> stubClient,
+                new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(direct, sessionId), () -> false,
+                SpawnAgentTool.UsageSink.none(), null, event -> {
+                }, ApprovalBroker.denyAll(), null, modelSettings, null));
+            List<String> directTools = direct.tools().definitions().stream().map(ToolDefinition::name).toList();
+            assertFalse(directTools.contains(ToolNames.SPAWN_AGENT));
+            assertFalse(directTools.contains(ToolNames.WAIT_AGENTS));
+            assertFalse(directTools.contains(ToolNames.MERGE_AGENT_WORKTREE));
+            assertFalse(direct.systemPrompt().contains("[/goal 大模块编排]"));
+
+            // 2. /goal 模式：首轮尾部直出 spawn_agent + wait_agents + merge_agent_worktree，核心前缀序逐项恒等
+            var goal = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_goal",
+                "/goal 重构 10 文件跨模块能力并补齐测试", null, false, List.of(), false, null, false, Set.of(), List.of()),
+                (items, explanation) -> {
+                }, ignored -> {
+                }, false);
+            preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(goal, null, sessionId,
+                "r_goal", workspace.toString(), false, null, stubClient, name -> stubClient,
+                new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(goal, sessionId), () -> false,
+                SpawnAgentTool.UsageSink.none(), null, event -> {
+                }, ApprovalBroker.denyAll(), null, modelSettings, null));
+            List<String> goalTools = goal.tools().definitions().stream().map(ToolDefinition::name).toList();
+            assertEquals(directTools, goalTools.subList(0, directTools.size()),
+                "/goal 首轮尾部启用编排工具绝不能推移核心工具前缀序");
+            List<String> tailTools = goalTools.subList(directTools.size(), goalTools.size());
+            assertTrue(tailTools.containsAll(
+                List.of(ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS, ToolNames.MERGE_AGENT_WORKTREE)),
+                "首轮尾部必须直接可见完整编排工具链：" + tailTools);
+            assertTrue(goal.systemPrompt().contains("[/goal 大模块编排]"));
+
+            // 3. /goal 模式下子代理预算升级为 Budget.GOAL (28, 12, 180)
+            goal.tools().find(ToolNames.SPAWN_AGENT).orElseThrow().execute(Map.of("task", "盘点模块"));
+            assertEquals(new SpawnAgentTool.Budget(28, 12, 180), capturedCtx.get().budget());
+        } finally {
+            commandTasks.close();
+        }
+    }
 }

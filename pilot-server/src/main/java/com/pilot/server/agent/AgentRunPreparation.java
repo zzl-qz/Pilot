@@ -174,6 +174,12 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class AgentRunPreparation {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+    /** 仅在 /goal 且允许子代理时追加的精炼编排指引，绝不注入普通 DIRECT 模式前缀。 */
+    private static final String GOAL_ORCHESTRATION_GUIDANCE =
+        "[/goal 大模块编排] 首轮已直接开启 `spawn_agent`、`wait_agents` 与 `merge_agent_worktree`（无需先调 `enable_tools`）。"
+            + "跨 ≥4 文件或含多处兄弟入口时，先并行派只读 `explorer`（`background=true`）盘清全量入口、公共 helper 与测试脚本再建清单；"
+            + "3 处以上共享逻辑先抽公共 helper，再按互不重叠 `owned_paths` + `isolation=\"worktree\"` 并行分片实施并逐个合入；"
+            + "交卷前派独立 `verifier`（`mode=\"read\"`）黑盒核验 diff、兄弟入口遗漏与实跑测试。";
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具（保留 publish_artifact 以便发布内联实施计划）。 */
     private static final Set<String> PLAN_EXCLUDED_TOOLS =
         Set.of("propose_skill", "install_skill", ToolNames.PREPARE_RUNTIME, "stop_command", "command_input",
@@ -865,6 +871,11 @@ public final class AgentRunPreparation {
             tools.enable(List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
                 ToolNames.MERGE_AGENT_WORKTREE, ToolNames.SWARM_BOARD));
         }
+        if (prepared.goalMode().active() && !planMode && !reviewActive
+            && tools.find(ToolNames.SPAWN_AGENT).isPresent()) {
+            tools.enable(List.of(ToolNames.SPAWN_AGENT, ToolNames.WAIT_AGENTS, ToolNames.MERGE_AGENT_WORKTREE,
+                ToolNames.SEND_AGENT_MESSAGE, ToolNames.CLOSE_AGENT));
+        }
     }
 
     /**
@@ -907,9 +918,12 @@ public final class AgentRunPreparation {
         String workspace = ctx.workspace();
         boolean planMode = ctx.prepared().planMode();
         BooleanSupplier sandboxSupplier = sandboxEnabledSupplier(sessionId);
+        boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
+        SpawnAgentTool.Budget subagentBudget = swarmActive ? SpawnAgentTool.Budget.SWARM
+            : (ctx.prepared().goalMode().active() ? SpawnAgentTool.Budget.GOAL : SpawnAgentTool.Budget.DEFAULT);
         SpawnAgentTool spawnAgent = new SpawnAgentTool(ctx.measuredChild(), tools, ctx.sessionGate(), ctx.approvals(),
             ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-            ctx.profiles())
+            ctx.profiles(), subagentBudget)
             .withScopedTools(scope -> toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots,
                 !scope.writable(), null, sandboxSupplier));
         if (ctx.routedChild() != null) {
@@ -924,9 +938,6 @@ public final class AgentRunPreparation {
             if (parentNotifier != null) {
                 subagents.registerCoordinator(sessionId, runId, parentNotifier);
             }
-            boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
-            SpawnAgentTool.Budget subagentBudget = swarmActive ? SpawnAgentTool.Budget.SWARM
-                : (ctx.prepared().goalMode().active() ? SpawnAgentTool.Budget.GOAL : SpawnAgentTool.Budget.DEFAULT);
             SubagentService.Nesting rootNesting =
                 SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive)
                     .withE2eSupport(subagentE2eSupport(ctx));
@@ -1529,7 +1540,7 @@ public final class AgentRunPreparation {
             staticParts.add(new ContextComposition.Source("system",
                 "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
         } else {
-            appendActiveModeProtocols(staticParts, modes);
+            appendActiveModeProtocols(staticParts, modes, availableTools);
         }
         String memory = ProjectRuleLoader.loadMemory(toolFactory.resolve(workspace),
             dataDir == null ? null : dataDir.file("memory"), PROMPTS);
@@ -1549,7 +1560,8 @@ public final class AgentRunPreparation {
         return List.copyOf(parts);
     }
 
-    private void appendActiveModeProtocols(List<ContextComposition.Source> staticParts, PromptModes modes) {
+    private void appendActiveModeProtocols(List<ContextComposition.Source> staticParts, PromptModes modes,
+        Set<String> availableTools) {
         if (modes.browserMode()) {
             staticParts
                 .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
@@ -1568,6 +1580,9 @@ public final class AgentRunPreparation {
         }
         if (modes.goalMode()) {
             staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+            if (availableTools.contains(ToolNames.SPAWN_AGENT)) {
+                staticParts.add(new ContextComposition.Source("system", GOAL_ORCHESTRATION_GUIDANCE));
+            }
         }
         if (modes.boostMode()) {
             staticParts
