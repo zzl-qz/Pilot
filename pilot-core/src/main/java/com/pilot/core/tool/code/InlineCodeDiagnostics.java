@@ -550,7 +550,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 }
             });
         private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
-        private final InlineSemanticImpact.SemanticState semanticState = new InlineSemanticImpact.SemanticState();
+        private final InlineSymbolDelta.SemanticState semanticState = new InlineSymbolDelta.SemanticState();
 
         public SharedState() {
             this(System::currentTimeMillis);
@@ -560,7 +560,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
         }
 
-        InlineSemanticImpact.SemanticState semanticState() {
+        InlineSymbolDelta.SemanticState semanticState() {
             return semanticState;
         }
 

@@ -4,7 +4,6 @@ package com.pilot.core.tool.code;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -23,7 +22,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * 编辑后低预算增量语义影响分析器（默认 ≤150ms）：
- * 基于已有 {@link CodeIndex}/{@link CodeGraph} 与暖 {@link LspManager}，
+ * 基于已有 {@link CodeIndex} 与暖 {@link LspManager}，
  * 仅汇报本次编辑引发符号移除或签名变更后的受影响引用与新增跨文件诊断（最多 5 条）。
  */
 final class InlineSemanticImpact {
@@ -31,9 +30,6 @@ final class InlineSemanticImpact {
     private static final int MAX_IMPACT_LINES = 5;
     private static final int MAX_REF_DIAG_FILES = 3;
     private static final long BASELINE_BUDGET_CAP_MILLIS = 50L;
-
-    record SymbolDelta(String symbolName, String changeKind, SymbolEntry afterSymbol) {
-    }
 
     record BaselineData(Map<String, List<SymbolEntry>> symbolsByFileKey,
         Map<String, List<InlineCodeDiagnostics.BlockingError>> refErrorsByFileKey) {
@@ -46,38 +42,6 @@ final class InlineSemanticImpact {
 
     private record ImpactCollector(BaselineData baseline, List<String> lines, Set<Path> candidateFiles,
         long deadlineNanos) {
-    }
-
-    static final class SemanticState {
-        private final Map<String, List<SymbolEntry>> symbolBaselines =
-            Collections.synchronizedMap(new LinkedHashMap<>(32, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, List<SymbolEntry>> eldest) {
-                    return size() > 256;
-                }
-            });
-        private volatile CodeIndex lazySingleFileIndex;
-
-        List<SymbolEntry> symbolBaseline(String fileKey) {
-            return symbolBaselines.get(fileKey);
-        }
-
-        void putSymbolBaseline(String fileKey, List<SymbolEntry> symbols) {
-            symbolBaselines.put(fileKey, symbols == null ? List.of() : List.copyOf(symbols));
-        }
-
-        CodeIndex singleFileIndex(Path workspaceRoot) {
-            CodeIndex existing = lazySingleFileIndex;
-            if (existing != null || workspaceRoot == null || !Files.isDirectory(workspaceRoot)) {
-                return existing;
-            }
-            synchronized (this) {
-                if (lazySingleFileIndex == null) {
-                    lazySingleFileIndex = new CodeIndex(workspaceRoot);
-                }
-                return lazySingleFileIndex;
-            }
-        }
     }
 
     private final PathValidator paths;
@@ -225,7 +189,7 @@ final class InlineSemanticImpact {
         if (before == null || before.isEmpty()) {
             return;
         }
-        recordTargetDeltas(target, computeSymbolDeltas(before, after), collector);
+        recordTargetDeltas(target, InlineSymbolDelta.compute(before, after), collector);
     }
 
     private List<SymbolEntry> resolveBeforeSymbols(String fileKey, BaselineData baseline) {
@@ -233,9 +197,9 @@ final class InlineSemanticImpact {
         return fromSnapshot != null ? fromSnapshot : state.semanticState().symbolBaseline(fileKey);
     }
 
-    private void recordTargetDeltas(InlineCodeDiagnostics.TargetFile target, List<SymbolDelta> deltas,
-        ImpactCollector collector) {
-        for (SymbolDelta delta : deltas) {
+    private void recordTargetDeltas(InlineCodeDiagnostics.TargetFile target,
+        List<InlineSymbolDelta.SymbolChange> deltas, ImpactCollector collector) {
+        for (InlineSymbolDelta.SymbolChange delta : deltas) {
             if (isBudgetExhausted(collector.lines(), collector.deadlineNanos())) {
                 return;
             }
@@ -257,8 +221,8 @@ final class InlineSemanticImpact {
         }
     }
 
-    private Set<String> findReferencesForDelta(InlineCodeDiagnostics.TargetFile target, SymbolDelta delta,
-        long deadlineNanos) {
+    private Set<String> findReferencesForDelta(InlineCodeDiagnostics.TargetFile target,
+        InlineSymbolDelta.SymbolChange delta, long deadlineNanos) {
         String editedPath = target.displayPath().replace('\\', '/');
         if (codeIndex != null && codeIndex.countIndexedFiles() > 0) {
             return findCodeGraphReferences(delta.symbolName(), editedPath);
@@ -274,45 +238,6 @@ final class InlineSemanticImpact {
             }
         }
         return visibleRefs;
-    }
-
-    static List<SymbolDelta> computeSymbolDeltas(List<SymbolEntry> before, List<SymbolEntry> after) {
-        if (before == null || before.isEmpty()) {
-            return List.of();
-        }
-        Map<String, List<SymbolEntry>> afterByIdentity = groupByIdentity(after);
-        List<SymbolDelta> deltas = new ArrayList<>();
-        Set<String> seenKeys = new LinkedHashSet<>();
-        for (SymbolEntry previous : before) {
-            String key = symbolIdentityKey(previous);
-            if (previous.name().length() > 2 && seenKeys.add(key)) {
-                detectSingleSymbolDelta(previous, afterByIdentity.get(key), deltas);
-            }
-        }
-        return List.copyOf(deltas);
-    }
-
-    private static Map<String, List<SymbolEntry>> groupByIdentity(List<SymbolEntry> entries) {
-        Map<String, List<SymbolEntry>> grouped = new LinkedHashMap<>();
-        if (entries == null) {
-            return grouped;
-        }
-        for (SymbolEntry entry : entries) {
-            grouped.computeIfAbsent(symbolIdentityKey(entry), ignored -> new ArrayList<>()).add(entry);
-        }
-        return grouped;
-    }
-
-    private static void detectSingleSymbolDelta(SymbolEntry previous, List<SymbolEntry> matches,
-        List<SymbolDelta> deltas) {
-        if (matches == null || matches.isEmpty()) {
-            deltas.add(new SymbolDelta(previous.name(), "已移除", null));
-            return;
-        }
-        String oldSig = normalizeSignature(previous.signature());
-        if (matches.stream().noneMatch(candidate -> normalizeSignature(candidate.signature()).equals(oldSig))) {
-            deltas.add(new SymbolDelta(previous.name(), "签名变更", matches.getFirst()));
-        }
     }
 
     private CodeIndex resolveSymbolIndex(Path file) {
@@ -342,13 +267,5 @@ final class InlineSemanticImpact {
             LOGGER.debug("跳过越权引用路径 ({}): {}", relativePath, invalidPath.getMessage());
             return false;
         }
-    }
-
-    private static String symbolIdentityKey(SymbolEntry entry) {
-        return entry.kind().name() + "|" + entry.containerName() + "|" + entry.name();
-    }
-
-    private static String normalizeSignature(String signature) {
-        return signature == null ? "" : signature.replaceAll("\\s+", " ").strip();
     }
 }

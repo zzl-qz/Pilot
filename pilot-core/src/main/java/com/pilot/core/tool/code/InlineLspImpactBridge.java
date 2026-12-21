@@ -236,7 +236,7 @@ final class InlineLspImpactBridge {
         return 0;
     }
 
-    static String formatSymbolImpactLine(InlineSemanticImpact.SymbolDelta delta, Set<String> refPaths) {
+    static String formatSymbolImpactLine(InlineSymbolDelta.SymbolChange delta, Set<String> refPaths) {
         List<String> callers = refPaths.stream().filter(path -> !CodeGraph.isTestPath(path)).toList();
         List<String> tests = refPaths.stream().filter(CodeGraph::isTestPath).toList();
         StringBuilder summary = new StringBuilder("符号 ").append(delta.symbolName()).append("（")
