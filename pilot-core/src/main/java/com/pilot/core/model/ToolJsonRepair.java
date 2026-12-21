@@ -1,0 +1,271 @@
+package com.pilot.core.model;
+
+import com.pilot.core.util.Texts;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.json.JsonReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+
+/**
+ * 畸形或兼容中转包装的 {@code tool_call} 参数 JSON 确定性安全修复器：
+ * 支持解包双重编码对象字符串、仅在字符串字面量内转义原始控制字符与修复非法单反斜杠转义（如 Windows 路径），
+ * 同时严格保留重复键、冲突双对象与截断 JSON 拒绝。
+ */
+final class ToolJsonRepair {
+    private static final int MAX_PARSE_DETAIL_CHARS = 140;
+
+    private ToolJsonRepair() {
+    }
+
+    static JsonNode parseToolObject(ObjectMapper mapper, String raw, String toolName) {
+        ObjectReader reader = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).with(JsonReadFeature.ALLOW_TRAILING_COMMA);
+        try {
+            JsonNode parsed = reader.readTree(raw);
+            JsonNode resolved = unwrapObjectNode(reader, parsed);
+            if (resolved != null) {
+                return resolved;
+            }
+            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                formatMessage(toolName, "参数必须为 JSON 对象", null, raw));
+        } catch (ModelClientException e) {
+            throw e;
+        } catch (RuntimeException primaryFailure) {
+            JsonNode repaired = tryRepairAndParse(reader, raw, true);
+            if (repaired != null) {
+                return repaired;
+            }
+            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                formatMessage(toolName, "参数不是合法 JSON", primaryFailure, raw), primaryFailure);
+        }
+    }
+
+    private static JsonNode unwrapObjectNode(ObjectReader reader, JsonNode parsed) {
+        if (parsed == null) {
+            return null;
+        }
+        if (parsed.isObject()) {
+            return parsed;
+        }
+        if (!parsed.isString()) {
+            return null;
+        }
+        String inner = parsed.asString();
+        if (inner == null || inner.isBlank()) {
+            return null;
+        }
+        JsonNode direct = tryReadTree(reader, inner);
+        if (direct != null && direct.isObject()) {
+            return direct;
+        }
+        return tryRepairAndParse(reader, inner, false);
+    }
+
+    private static JsonNode tryRepairAndParse(ObjectReader reader, String raw, boolean allowUnwrap) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String stripped = stripCodeFence(raw);
+        JsonNode fromStripped = parseCandidate(reader, stripped, allowUnwrap);
+        if (fromStripped != null) {
+            return fromStripped;
+        }
+        String sanitized = sanitizeJsonStringLiterals(stripped);
+        if (!sanitized.equals(stripped)) {
+            JsonNode fromSanitized = parseCandidate(reader, sanitized, allowUnwrap);
+            if (fromSanitized != null) {
+                return fromSanitized;
+            }
+        }
+        String balanced = extractBalancedJsonObject(sanitized);
+        if (balanced != null && !balanced.equals(sanitized)) {
+            return parseCandidate(reader, balanced, allowUnwrap);
+        }
+        return null;
+    }
+
+    private static JsonNode parseCandidate(ObjectReader reader, String candidate, boolean allowUnwrap) {
+        JsonNode node = tryReadTree(reader, candidate);
+        if (node == null) {
+            return null;
+        }
+        if (node.isObject()) {
+            return node;
+        }
+        return allowUnwrap ? unwrapObjectNode(reader, node) : null;
+    }
+
+    private static JsonNode tryReadTree(ObjectReader reader, String text) {
+        try {
+            return reader.readTree(text);
+        } catch (RuntimeException failure) {
+            return null;
+        }
+    }
+
+    private static String stripCodeFence(String raw) {
+        String text = raw.strip();
+        if (!text.startsWith("```")) {
+            return text;
+        }
+        int nl = text.indexOf('\n');
+        if (nl <= 0) {
+            return text;
+        }
+        text = text.substring(nl + 1).strip();
+        if (text.endsWith("```")) {
+            text = text.substring(0, text.length() - 3).strip();
+        }
+        return text;
+    }
+
+    /** 仅在 JSON 字符串字面量内转义裸换行/回车/制表符与非法单反斜杠（如 Windows 路径 {@code \U} / {@code \p}）。 */
+    static String sanitizeJsonStringLiterals(String text) {
+        StringBuilder out = new StringBuilder(text.length() + 16);
+        boolean inString = false;
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            if (!inString) {
+                if (c == '"') {
+                    inString = true;
+                }
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (c == '"') {
+                inString = false;
+                out.append(c);
+                i++;
+            } else if (c == '\\') {
+                i = appendSanitizedEscape(text, i, out);
+            } else if (c == '\n') {
+                out.append("\\n");
+                i++;
+            } else if (c == '\r') {
+                out.append("\\r");
+                i++;
+            } else if (c == '\t') {
+                out.append("\\t");
+                i++;
+            } else if (c < 0x20) {
+                out.append(String.format("\\u%04x", (int)c));
+                i++;
+            } else {
+                out.append(c);
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static int appendSanitizedEscape(String text, int index, StringBuilder out) {
+        if (index + 1 >= text.length()) {
+            out.append("\\\\");
+            return index + 1;
+        }
+        char next = text.charAt(index + 1);
+        if (isSimpleJsonEscape(next)) {
+            out.append('\\').append(next);
+            return index + 2;
+        }
+        if (next == 'u' && hasFourHexDigits(text, index + 2)) {
+            out.append(text, index, index + 6);
+            return index + 6;
+        }
+        out.append("\\\\").append(next);
+        return index + 2;
+    }
+
+    private static boolean isSimpleJsonEscape(char c) {
+        return c == '"' || c == '\\' || c == '/' || c == 'b' || c == 'f' || c == 'n' || c == 'r' || c == 't';
+    }
+
+    private static boolean hasFourHexDigits(String text, int start) {
+        if (start + 4 > text.length()) {
+            return false;
+        }
+        for (int i = start; i < start + 4; i++) {
+            char h = text.charAt(i);
+            boolean hex = (h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F');
+            if (!hex) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static String extractBalancedJsonObject(String text) {
+        if (!text.startsWith("{")) {
+            return null;
+        }
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    String tail = text.substring(i + 1).stripLeading();
+                    if (tail.contains("{") || tail.contains("}") || tail.contains("[") || tail.contains("]")
+                        || tail.startsWith(",") || tail.startsWith("\"")) {
+                        return null;
+                    }
+                    return text.substring(0, i + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String formatMessage(String toolName, String reason, RuntimeException cause, String raw) {
+        String parseDetail = extractParseDetail(cause);
+        String namePart = toolName == null || toolName.isBlank() ? "" : "tool=" + toolName.strip();
+        String meta;
+        if (!namePart.isEmpty() && !parseDetail.isEmpty()) {
+            meta = "（" + namePart + ", " + parseDetail + "）";
+        } else if (!namePart.isEmpty()) {
+            meta = "（" + namePart + "）";
+        } else if (!parseDetail.isEmpty()) {
+            meta = "（" + parseDetail + "）";
+        } else {
+            meta = "";
+        }
+        return "工具调用" + reason + meta + "：" + ModelHttp.snippet(raw);
+    }
+
+    private static String extractParseDetail(Throwable cause) {
+        if (cause == null) {
+            return "";
+        }
+        String message = cause instanceof JacksonException je && je.getOriginalMessage() != null
+            ? je.getOriginalMessage() : cause.getMessage();
+        if (message == null || message.isBlank()) {
+            return "";
+        }
+        int sourceIdx = message.indexOf("\n at [Source:");
+        if (sourceIdx > 0) {
+            message = message.substring(0, sourceIdx);
+        }
+        return Texts.oneLine(message, MAX_PARSE_DETAIL_CHARS);
+    }
+}

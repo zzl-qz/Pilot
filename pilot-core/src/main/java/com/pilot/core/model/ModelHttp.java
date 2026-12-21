@@ -38,8 +38,6 @@ import com.pilot.core.util.Texts;
 import com.pilot.kit.provider.SseReader;
 import com.pilot.kit.util.Checks;
 
-import tools.jackson.core.json.JsonReadFeature;
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -217,104 +215,37 @@ final class ModelHttp {
     }
 
     static Map<String, Object> parseToolArgs(ObjectMapper mapper, String raw) {
+        return parseToolArgs(mapper, raw, "");
+    }
+
+    static Map<String, Object> parseToolArgs(ObjectMapper mapper, String raw, String toolName) {
         if (raw == null || raw.isBlank()) {
             return Map.of();
         }
-        return toObjectMap(mapper, parseToolObject(mapper, raw));
+        return toObjectMap(mapper, parseToolObject(mapper, raw, toolName));
     }
 
     /** 工具参数只能有一个完整对象。重复字段与拼接对象会让不同解析器选中不同的操作目标。 */
     static JsonNode parseToolObject(ObjectMapper mapper, String raw) {
-        var reader = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).with(JsonReadFeature.ALLOW_TRAILING_COMMA);
-        try {
-            JsonNode parsed = reader.readTree(raw);
-            Checks.isTrue(parsed != null && parsed.isObject(),
-                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
-                    "工具调用参数必须为 JSON 对象：" + snippet(raw)));
-            return parsed;
-        } catch (ModelClientException e) {
-            throw e;
-        } catch (RuntimeException primaryFailure) {
-            String repaired = repairToolJson(raw);
-            if (repaired != null && !repaired.equals(raw)) {
-                try {
-                    JsonNode parsed = reader.readTree(repaired);
-                    if (parsed != null && parsed.isObject()) {
-                        return parsed;
-                    }
-                } catch (RuntimeException ignored) {
-                }
-            }
-            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用参数不是合法 JSON：" + snippet(raw),
-                primaryFailure);
-        }
+        return parseToolObject(mapper, raw, "");
     }
 
-    /** 宽容清理外层 Markdown 代码块及闭合括号后的多余说明文本。 */
-    private static String repairToolJson(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String text = raw.strip();
-        if (text.startsWith("```")) {
-            int nl = text.indexOf('\n');
-            if (nl > 0) {
-                text = text.substring(nl + 1).strip();
-                if (text.endsWith("```")) {
-                    text = text.substring(0, text.length() - 3).strip();
-                }
-            }
-        }
-        return extractBalancedJsonObject(text);
-    }
-
-    private static String extractBalancedJsonObject(String text) {
-        if (!text.startsWith("{")) {
-            return null;
-        }
-        int depth = 0;
-        boolean inString = false;
-        boolean escaped = false;
-        for (int i = 0; i < text.length(); i++) {
-            char c = text.charAt(i);
-            if (inString) {
-                if (escaped) {
-                    escaped = false;
-                } else if (c == '\\') {
-                    escaped = true;
-                } else if (c == '"') {
-                    inString = false;
-                }
-                continue;
-            }
-            if (c == '"') {
-                inString = true;
-            } else if (c == '{') {
-                depth++;
-            } else if (c == '}') {
-                depth--;
-                if (depth == 0) {
-                    String tail = text.substring(i + 1).stripLeading();
-                    if (tail.contains("{") || tail.contains("}") || tail.contains("[") || tail.contains("]")
-                        || tail.startsWith(",") || tail.startsWith("\"")) {
-                        return null;
-                    }
-                    return text.substring(0, i + 1);
-                }
-            }
-        }
-        return null;
+    static JsonNode parseToolObject(ObjectMapper mapper, String raw, String toolName) {
+        return ToolJsonRepair.parseToolObject(mapper, raw, toolName);
     }
 
     static Map<String, Object> parseToolArgs(ObjectMapper mapper, JsonNode node) {
+        return parseToolArgs(mapper, node, "");
+    }
+
+    static Map<String, Object> parseToolArgs(ObjectMapper mapper, JsonNode node, String toolName) {
         if (node == null || node.isNull()) {
             return Map.of();
         }
         if (node.isObject()) {
             return toObjectMap(mapper, node);
         }
-        return parseToolArgs(mapper, node.isString() ? node.asString() : node.toString());
+        return parseToolArgs(mapper, node.isString() ? node.asString() : node.toString(), toolName);
     }
 
     /** 完整对象偶尔会原样重发，不能合并字符串内部恰巧重复的普通分片。 */

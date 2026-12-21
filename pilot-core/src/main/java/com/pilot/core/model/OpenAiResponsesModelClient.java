@@ -285,9 +285,9 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                         String id = ModelHttp.text(item.get("call_id"));
                         String name = ModelHttp.text(item.get("name"));
                         Checks.isTrue(!id.isBlank() && !name.isBlank(),
-                            () -> new ModelClientException(ModelFailureKind.PERMANENT,
+                            () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
                                 "模型返回的 function_call 缺少 call_id 或 name"));
-                        call(new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"))),
+                        call(new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"), name)),
                             ModelHttp.text(item.get("id")));
                     }
                 }
@@ -695,10 +695,10 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                 throw new ModelClientException(ModelFailureKind.INCOMPLETE, "仅收到工具调用起始事件，未收到参数或完成项");
             }
             if (completeArguments.isEmpty()) {
-                return new ToolCall(callId, name, ModelHttp.parseToolArgs(mapper, delta));
+                return new ToolCall(callId, name, ModelHttp.parseToolArgs(mapper, delta, name));
             }
-            Map<String, Object> result = ModelHttp.parseToolArgs(mapper, completeArguments);
-            if (!completeArguments.startsWith(delta) && !result.equals(ModelHttp.parseToolArgs(mapper, delta))) {
+            Map<String, Object> result = ModelHttp.parseToolArgs(mapper, completeArguments, name);
+            if (!completeArguments.startsWith(delta) && !result.equals(ModelHttp.parseToolArgs(mapper, delta, name))) {
                 throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用分片与完成事件参数不一致");
             }
             return new ToolCall(callId, name, result);

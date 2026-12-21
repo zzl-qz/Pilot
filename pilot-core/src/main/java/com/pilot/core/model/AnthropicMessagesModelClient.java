@@ -237,10 +237,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 String id = ModelHttp.text(block.get("id"));
                 String name = ModelHttp.text(block.get("name"));
                 Checks.isTrue(!id.isBlank() && !name.isBlank(),
-                    () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
+                    () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                        "模型返回的 tool_use 缺少 id 或 name"));
                 thinkingBlocks.add(Map.of("type", "tool_use", "id", id));
                 ModelHttp.addNativeToolCall(calls,
-                    new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"))));
+                    new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"), name)));
             } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
                 handleServerToolBlock(block, text, citations);
             }
@@ -940,7 +941,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                     continue;
                 }
                 Checks.isTrue(!block.id.isBlank() && !block.name.isBlank(),
-                    () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
+                    () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                        "模型返回的 tool_use 缺少 id 或 name"));
                 ModelHttp.addNativeToolCall(calls, new ToolCall(block.id, block.name, parseBlockInput(block)));
             }
             return calls;
@@ -949,9 +951,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         private Map<String, Object> parseBlockInput(StreamBlock block) {
             String raw = block.inputJson.toString();
             if (raw.isBlank()) {
-                return ModelHttp.parseToolArgs(mapper, block.initialInput);
+                return ModelHttp.parseToolArgs(mapper, block.initialInput, block.name);
             }
-            return ModelHttp.parseToolArgs(mapper, raw);
+            return ModelHttp.parseToolArgs(mapper, raw, block.name);
         }
     }
 

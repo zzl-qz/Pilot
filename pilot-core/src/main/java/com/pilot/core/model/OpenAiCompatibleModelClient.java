@@ -773,8 +773,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             String callId = ModelHttp.text(item.get("id")).strip();
             JsonNode function = item.get("function");
             String name = Checks.isNotBlank(function == null ? "" : ModelHttp.text(function.get("name")),
-                () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_call 缺少 function.name"));
-            calls.add(new ToolCall(callId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"))));
+                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                    "模型返回的 tool_call 缺少 function.name"));
+            calls.add(
+                new ToolCall(callId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"), name)));
         }
         return uniqueCalls(calls);
     }
@@ -964,7 +966,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                         () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
                             "流式 tool_call 缺少 function.name"));
                     built.add(new ToolCall(part.id.strip(), name,
-                        ModelHttp.parseToolArgs(objectMapper, part.arguments.toString())));
+                        ModelHttp.parseToolArgs(objectMapper, part.arguments.toString(), name)));
                 }
                 calls = uniqueCalls(built);
             }

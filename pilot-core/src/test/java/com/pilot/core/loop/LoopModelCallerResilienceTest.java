@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
@@ -56,5 +57,35 @@ class LoopModelCallerResilienceTest {
         assertEquals(Duration.ofSeconds(360), observedFirstEvent.get(0));
         assertEquals(Duration.ofSeconds(500), observedFirstEvent.get(1), "放宽后必须封顶至 totalTimeout");
         assertTrue(observedFirstEvent.get(2).equals(Duration.ofSeconds(500)));
+    }
+
+    @Test
+    void malformedToolCallGuidanceIncludesToolNameAndTruncatedParseErrorSummary() {
+        List<List<Message>> capturedRequests = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        String longDetail = "工具调用 edit_file 参数不是合法 JSON（Unexpected character 'x' at pos 42）：" + "a".repeat(260);
+        ModelClient client = (messages, tools) -> {
+            capturedRequests.add(List.copyOf(messages));
+            if (calls.incrementAndGet() == 1) {
+                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, longDetail);
+            }
+            return new ModelResponse("fixed", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+        };
+
+        AgentLoop loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            new AgentLoop.Config(4, 3, "system", List::of));
+        AgentLoop.Result result = loop.run("hello", List.of(), ignored -> {
+        });
+
+        assertNull(result.failureCode());
+        assertEquals("fixed", result.finalText());
+        assertEquals(2, capturedRequests.size());
+        String retryGuidance = capturedRequests.get(1).stream().map(Message::content)
+            .filter(c -> c != null && c.contains("错误摘要：")).findFirst().orElse("");
+        assertTrue(retryGuidance.contains("edit_file"), retryGuidance);
+        assertTrue(retryGuidance.contains("Unexpected character"), retryGuidance);
+        int summaryIdx = retryGuidance.indexOf("错误摘要：");
+        String summaryPart = retryGuidance.substring(summaryIdx + "错误摘要：".length());
+        assertTrue(summaryPart.length() <= 210, "错误摘要应受截断上限约束：" + summaryPart.length());
     }
 }

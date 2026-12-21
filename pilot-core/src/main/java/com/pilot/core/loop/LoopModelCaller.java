@@ -324,7 +324,7 @@ final class LoopModelCaller {
             return handleInvalidImage(e, messages, events, state);
         }
         if (kind == ModelFailureKind.MALFORMED_TOOL_CALL) {
-            handleMalformedToolCall(events, runtimeGuidance, state);
+            handleMalformedToolCall(e, events, runtimeGuidance, state);
             return null;
         }
         if (kind == ModelFailureKind.INTERRUPTED) {
@@ -425,8 +425,8 @@ final class LoopModelCaller {
         return null;
     }
 
-    private void handleMalformedToolCall(Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance,
-        CallState state) {
+    private void handleMalformedToolCall(RuntimeException error, Consumer<SessionEvent> events,
+        RuntimeGuidance runtimeGuidance, CallState state) {
         state.malformedToolRetries++;
         host.blockAssembler().onRetryOrAbort(events);
         if (supportsTextToolFallback() && !textToolFallback && state.malformedToolRetries >= 2
@@ -439,7 +439,8 @@ final class LoopModelCaller {
         Checks.isTrue(state.malformedToolRetries <= MAX_MALFORMED_TOOL_RETRIES,
             () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR,
                 "模型连续 " + state.malformedToolRetries + " 次返回非法工具调用参数 JSON，已停止重试；进度和对话已保存，可继续执行。"));
-        runtimeGuidance.add(MALFORMED_TOOL_GUIDANCE);
+        String detail = error == null || error.getMessage() == null ? "" : Texts.oneLine(error.getMessage(), 180);
+        runtimeGuidance.add(detail.isBlank() ? MALFORMED_TOOL_GUIDANCE : MALFORMED_TOOL_GUIDANCE + " 错误摘要：" + detail);
         events
             .accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES, "工具调用参数 JSON 非法，已提示模型重发"));
     }
