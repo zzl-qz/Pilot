@@ -1688,24 +1688,7 @@ class CompletionGateTest {
         assertNotNull(cleanGate.evaluate(multiFiles, List.of(), List.of(), List.of(), false, Map.of(), worktreeRepo,
             null, "二次改完。"), "git worktree 文件形式的 .git 也应正常识别并触发单次核对");
 
-        // 4. 显式多条款复杂任务：即便已查看默认窄 diff 且计划已闭环，仍执行严格上限 1 次的宽上下文全量核对
-        CompletionGate explicitMultiGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
-        explicitMultiGate.markDirectCodeEdit();
-        explicitMultiGate.recordOutcome(multiFiles, List.of());
-        explicitMultiGate.markDiffInspected();
-        CompletionGate.Nudge auditNudge = explicitMultiGate.evaluate(multiFiles, List.of("mvn test → exit 0"),
-            List.of(new PlanItem("完成全部改动", PlanItem.COMPLETED)), List.of(), false, Map.of(), gitRepo, null, "全部完成。");
-        assertNotNull(auditNudge, "显式多条款任务即使已跑窄 diff 且关闭计划，也必须触发 1 次宽上下文核对");
-        assertFalse(auditNudge.halt());
-        assertEquals(1, auditNudge.attempt());
-        assertEquals(1, auditNudge.max());
-        assertTrue(auditNudge.prompt().contains("git diff -U15"), auditNudge.prompt());
-        assertTrue(auditNudge.prompt().contains("read_file"), auditNudge.prompt());
-        assertTrue(auditNudge.prompt().contains("ORDER_CANCELLED"), auditNudge.prompt());
-        assertNull(explicitMultiGate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of(), false,
-            Map.of(), gitRepo, null, "已对照宽上下文核对完毕。"), "宽上下文核对严格上限 1 次，绝不循环");
-
-        // 5. 非 git 目录、只读会话、外部阻塞、无 diff 工具均不误触发
+        // 4. 非 git 目录、只读会话、外部阻塞、无 diff 工具均不误触发
         CompletionGate nonGitGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
         nonGitGate.markDirectCodeEdit();
         nonGitGate.recordOutcome(multiFiles, List.of());
@@ -1718,6 +1701,32 @@ class CompletionGateTest {
         noToolGate.recordOutcome(multiFiles, List.of());
         assertNull(
             noToolGate.evaluate(multiFiles, List.of(), List.of(), List.of(), false, Map.of(), gitRepo, null, "完成。"));
+    }
+
+    @Test
+    void explicitMultiItemGoalEnforcesSingleWideContextReconciliationEvenAfterNarrowDiff(@TempDir Path tempDir)
+        throws Exception {
+        Path gitRepo = Files.createDirectories(tempDir.resolve("repo-wide-audit"));
+        Files.createDirectories(gitRepo.resolve(".git"));
+        String multiGoal = "1. 新增枚举值 ORDER_CANCELLED\n2. 保留 PENDING 非终态分支\n3. 补充回归测试";
+        Set<String> multiFiles = Set.of("src/OrderStatus.java", "src/OrderService.java");
+
+        CompletionGate explicitMultiGate = new CompletionGate(false, multiGoal, LintGate.disabled(), false, false);
+        explicitMultiGate.markDirectCodeEdit();
+        explicitMultiGate.recordOutcome(multiFiles, List.of());
+        explicitMultiGate.markDiffInspected();
+
+        CompletionGate.Nudge auditNudge = explicitMultiGate.evaluate(multiFiles, List.of("mvn test → exit 0"),
+            List.of(new PlanItem("完成全部改动", PlanItem.COMPLETED)), List.of(), false, Map.of(), gitRepo, null, "全部完成。");
+        assertNotNull(auditNudge, "显式多条款任务即使已跑窄 diff 且关闭计划，也必须触发 1 次宽上下文核对");
+        assertFalse(auditNudge.halt());
+        assertEquals(1, auditNudge.attempt());
+        assertEquals(1, auditNudge.max());
+        assertTrue(auditNudge.prompt().contains("git diff -U15"), auditNudge.prompt());
+        assertTrue(auditNudge.prompt().contains("read_file"), auditNudge.prompt());
+        assertTrue(auditNudge.prompt().contains("ORDER_CANCELLED"), auditNudge.prompt());
+        assertNull(explicitMultiGate.evaluate(multiFiles, List.of("mvn test → exit 0"), List.of(), List.of(), false,
+            Map.of(), gitRepo, null, "已对照宽上下文核对完毕。"), "宽上下文核对严格上限 1 次，绝不循环");
     }
 
     @Test

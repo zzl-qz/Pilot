@@ -4091,7 +4091,7 @@ class AgentLoopTest {
         assertTrue(lastContent(nudgeClient.requests.get(2)).contains("最后一次改码后尚未查看 git_diff"),
             lastContent(nudgeClient.requests.get(2)));
 
-        // 3. 改码后在交付前主动通过 run_command 执行 git.exe diff -> 0 额外轮次直接放行
+        // 3. 简单多文件目标在改码后主动通过 run_command 执行 git.exe diff -> 0 额外轮次直接放行
         Tool runCmd = FakeTool.readOnly("run_command", args -> "diff --git a/src/a.js b/src/a.js");
         ScriptedModelClient cleanClient = new ScriptedModelClient(
             new ModelResponse("",
@@ -4104,9 +4104,27 @@ class AgentLoopTest {
             new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
             .withLintGate(LintGate.disabled()).withQualityWorkspace(dir);
 
-        AgentLoop.Result clean = cleanLoop.run("1. 修改 a.js 枚举 2. 保留 b.js 非终态分支", List.of(), events::add);
+        AgentLoop.Result clean = cleanLoop.run("更新 a.js 枚举并同步调整 b.js 分支", List.of(), events::add);
         assertNull(clean.failureCode());
-        assertEquals(3, cleanClient.requests.size(), "交付前已执行 git diff 必须 0 额外轮次直接放行");
+        assertEquals(3, cleanClient.requests.size(), "简单多文件目标在交付前已执行 git diff 必须 0 额外轮次直接放行");
+
+        // 4. 含显式多编号条款的复杂目标即便已执行窄上下文 git.exe diff，仍触发 1 次宽上下文逐条核对后再交付
+        ScriptedModelClient multiClauseClient = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")),
+                    new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")))),
+            new ModelResponse("", List.of(new ToolCall("d1", "run_command", Map.of("command", "git.exe diff")))),
+            new ModelResponse("已完成全部修改。", List.of()), new ModelResponse("已按宽上下文逐条核对两项编号条款后交付。", List.of()));
+        AgentLoop multiClauseLoop = new AgentLoop(multiClauseClient, registry(pathWritingTool(), runCmd),
+            new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withQualityWorkspace(dir);
+
+        AgentLoop.Result multiClause = multiClauseLoop.run("1. 修改 a.js 枚举 2. 保留 b.js 非终态分支", List.of(), events::add);
+        assertNull(multiClause.failureCode());
+        assertEquals(4, multiClauseClient.requests.size(), "显式多编号条款任务应触发恰好 1 次宽上下文逐条核对");
+        assertTrue(lastContent(multiClauseClient.requests.get(3)).contains("交付前多诉求全量上下文核对"),
+            lastContent(multiClauseClient.requests.get(3)));
     }
 
     @Test
