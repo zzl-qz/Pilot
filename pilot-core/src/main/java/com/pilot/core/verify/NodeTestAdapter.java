@@ -173,7 +173,9 @@ public final class NodeTestAdapter implements VerifyAdapter {
 
     static boolean recognizes(String text) {
         return TAP_PASS_PATTERN.matcher(text).find() || TAP_FAIL_PATTERN.matcher(text).find()
-            || JSON_PASSED_PATTERN.matcher(text).find() || JSON_FAILED_PATTERN.matcher(text).find();
+            || JSON_PASSED_PATTERN.matcher(text).find() || JSON_FAILED_PATTERN.matcher(text).find()
+            || JEST_SUMMARY_LINE.matcher(text).find() || VITEST_SUMMARY_LINE.matcher(text).find()
+            || MOCHA_PASSING_PATTERN.matcher(text).find() || MOCHA_FAILING_PATTERN.matcher(text).find();
     }
 
     private static int sumCounts(Pattern pattern, String text) {

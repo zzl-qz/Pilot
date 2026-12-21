@@ -1,5 +1,8 @@
 package com.pilot.core.quality;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -14,9 +17,11 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.FileNames;
+import com.pilot.kit.wire.Jsons;
 
 /**
  * Classifies command summaries that can actually verify a code change.
@@ -48,6 +53,16 @@ public final class VerificationCheck {
         Set.of("test", "e2e", "integration", "smoke", "behavior", "behaviour");
     private static final Set<String> SCRIPT_BUILDS = Set.of("build", "compile", "package", "assemble");
     private static final Set<String> SCRIPT_CHECKS = Set.of("lint", "typecheck", "check", "verify");
+    private static final Set<String> STATIC_SCRIPT_WORDS =
+        Set.of("type", "types", "typecheck", "lint", "format", "fmt", "style", "tsc", "eslint", "biome", "prettier",
+            "syntax", "schema", "doc", "docs", "link", "links", "contract", "contracts", "spelling", "audit", "deps",
+            "imports", "cycles", "size", "bundle", "a11y", "css", "html", "json", "yaml", "xml", "md", "markdown");
+    private static final Set<String> STATIC_TOOL_PREFIXES = Set.of("biome", "eslint", "tsc", "prettier", "stylelint",
+        "lint", "type", "types", "typecheck", "format", "fmt", "style", "syntax");
+    private static final Set<String> SKIPPED_PACKAGE_SCAN_DIRS =
+        Set.of(".git", "node_modules", "target", "build", "dist", "out", ".next", ".venv", "venv", ".idea", ".pilot");
+    private static final long MAX_PACKAGE_JSON_BYTES = 256L * 1024;
+    private static final int MAX_SCRIPT_RESOLVE_DEPTH = 2;
     private static final Set<String> INSPECTION_FLAGS = Set.of("-v", "--version", "-version", "version", "-h", "--help",
         "help", "--dry-run", "--list-tests", "--listtests");
     private static final Set<String> DISCOVERY_FLAGS = Set.of("--list", "--listtests", "--list-tests", "--collect-only",
@@ -700,7 +715,7 @@ public final class VerificationCheck {
                         cwd = cwd.resolve(tokens.get(1)).normalize();
                         continue;
                     }
-                    if (classifyCommand(segment) != Kind.TEST) {
+                    if (classifyCommand(segment, cwd) != Kind.TEST) {
                         continue;
                     }
                     if (SHELL_WRAPPERS.contains(executable) && tokens.size() > 1) {
@@ -709,7 +724,8 @@ public final class VerificationCheck {
                     if (!matchesRunner(ecosystem, executable)) {
                         continue;
                     }
-                    if (!selectedProject(cwd, tokens).equals(directory)) {
+                    Path targetDir = directory.toAbsolutePath().normalize();
+                    if (!selectedProject(cwd, tokens).equals(targetDir)) {
                         continue;
                     }
                 } catch (InvalidPathException ignored) {
@@ -731,18 +747,139 @@ public final class VerificationCheck {
     }
 
     private static Path selectedProject(Path cwd, List<String> tokens) {
-        Path project = cwd;
+        if (cwd == null) {
+            return null;
+        }
+        Path project = cwd.toAbsolutePath().normalize();
         for (int i = 1; i < tokens.size(); i++) {
             String flag = tokens.get(i);
+            String selector = null;
+            boolean packageNameCapable = false;
             if (Set.of("--prefix", "--dir", "--cwd", "-C", "-f", "--file", "--manifest-path", "--workspace", "-w",
-                "--filter").contains(flag) && i + 1 < tokens.size()) {
-                project = cwd.resolve(tokens.get(++i)).normalize();
+                "--filter", "-F").contains(flag) && i + 1 < tokens.size()) {
+                selector = tokens.get(++i);
+                packageNameCapable = Set.of("--workspace", "-w", "--filter", "-F").contains(flag);
             } else if (flag.startsWith("--prefix=") || flag.startsWith("--workspace=") || flag.startsWith("--filter=")
-                || flag.startsWith("--file=")) {
-                project = cwd.resolve(flag.substring(flag.indexOf('=') + 1)).normalize();
+                || flag.startsWith("--file=") || flag.startsWith("--dir=") || flag.startsWith("--cwd=")) {
+                selector = flag.substring(flag.indexOf('=') + 1);
+                packageNameCapable = flag.startsWith("--workspace=") || flag.startsWith("--filter=");
+            }
+            if (selector != null && !selector.isBlank()) {
+                project = resolveProjectSelector(cwd, selector, packageNameCapable);
             }
         }
         return project;
+    }
+
+    private static Path resolveProjectSelector(Path cwd, String rawSelector, boolean allowPackageNameLookup) {
+        String selector = rawSelector.strip();
+        if (allowPackageNameLookup) {
+            if (selector.endsWith("...")) {
+                selector = selector.substring(0, selector.length() - 3);
+            }
+            if (selector.startsWith("...")) {
+                selector = selector.substring(3);
+            }
+        }
+        Path direct = cwd.resolve(selector).toAbsolutePath().normalize();
+        if (!allowPackageNameLookup || Files.isDirectory(direct)) {
+            return direct;
+        }
+        Path matchedByName = findWorkspacePackageByName(cwd, selector);
+        return matchedByName != null ? matchedByName : direct;
+    }
+
+    private static Path findWorkspacePackageByName(Path root, String packageName) {
+        if (root == null || packageName == null || packageName.isBlank() || !Files.isDirectory(root)) {
+            return null;
+        }
+        if (matchesPackageName(root, packageName)) {
+            return root.toAbsolutePath().normalize();
+        }
+        int[] checked = {0};
+        return scanPackagesInDir(root, packageName, 2, checked);
+    }
+
+    private static Path scanPackagesInDir(Path dir, String packageName, int remainingDepth, int[] checked) {
+        if (remainingDepth <= 0 || checked[0] >= 128) {
+            return null;
+        }
+        List<Path> children = listEligibleSubdirs(dir);
+        for (Path child : children) {
+            if (checked[0]++ >= 128) {
+                return null;
+            }
+            if (matchesPackageName(child, packageName)) {
+                return child.toAbsolutePath().normalize();
+            }
+            Path nested = scanPackagesInDir(child, packageName, remainingDepth - 1, checked);
+            if (nested != null) {
+                return nested;
+            }
+        }
+        return null;
+    }
+
+    private static List<Path> listEligibleSubdirs(Path dir) {
+        try (Stream<Path> stream = Files.list(dir)) {
+            return stream.filter(Files::isDirectory).filter(p -> {
+                String name = p.getFileName().toString();
+                return !SKIPPED_PACKAGE_SCAN_DIRS.contains(name) && !name.startsWith(".");
+            }).sorted().toList();
+        } catch (IOException e) {
+            return List.of();
+        }
+    }
+
+    private static boolean matchesPackageName(Path dir, String packageName) {
+        Path pkg = dir.resolve("package.json");
+        return Files.isRegularFile(pkg) && packageName.equals(readPackageJsonName(pkg));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String readPackageJsonName(Path packageJson) {
+        try {
+            if (!Files.isRegularFile(packageJson) || Files.size(packageJson) > MAX_PACKAGE_JSON_BYTES) {
+                return "";
+            }
+            Map<String, Object> root =
+                Jsons.mapper().readValue(Files.readString(packageJson, StandardCharsets.UTF_8), Map.class);
+            Object val = root == null ? null : root.get("name");
+            return val == null ? "" : String.valueOf(val).strip();
+        } catch (IOException | RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String readPackageJsonScript(Path projectDir, String scriptName) {
+        if (projectDir == null || scriptName == null || scriptName.isBlank()) {
+            return "";
+        }
+        Path packageJson = projectDir.resolve("package.json");
+        try {
+            if (!Files.isRegularFile(packageJson) || Files.size(packageJson) > MAX_PACKAGE_JSON_BYTES) {
+                return "";
+            }
+            Map<String, Object> root =
+                Jsons.mapper().readValue(Files.readString(packageJson, StandardCharsets.UTF_8), Map.class);
+            Object scriptsObj = root == null ? null : root.get("scripts");
+            if (scriptsObj instanceof Map<?, ?> scripts) {
+                Object val = scripts.get(scriptName);
+                if (val == null) {
+                    for (Map.Entry<?, ?> entry : scripts.entrySet()) {
+                        if (scriptName.equalsIgnoreCase(String.valueOf(entry.getKey()))) {
+                            val = entry.getValue();
+                            break;
+                        }
+                    }
+                }
+                return val == null ? "" : String.valueOf(val).strip();
+            }
+        } catch (IOException | RuntimeException ignored) {
+            return "";
+        }
+        return "";
     }
 
     /** 单条 Maven 测试命令选择的模块，空列表表示当前目录下的整个反应堆。 */
@@ -819,24 +956,46 @@ public final class VerificationCheck {
 
     /** Classifies the command portion of a check summary, without considering its exit code. */
     public static Kind classifyCommand(String command) {
+        return classifyCommand(command, null);
+    }
+
+    /**
+     * 上下文感知命令分类：提供 {@code workingDir} 时会读取对应 {@code package.json} 脚本体递归判定，
+     * 精准区分业务功能定向脚本（如 {@code pnpm run check:mail} -> {@link Kind#TEST}）与纯静态检查（如 {@code check:types}）。
+     */
+    public static Kind classifyCommand(String command, Path workingDir) {
+        return classifyCommandInternal(command, workingDir, 0);
+    }
+
+    private static Kind classifyCommandInternal(String command, Path workingDir, int depth) {
         if (command == null || command.isBlank()) {
             return Kind.OTHER;
         }
-        String normalized = command.strip().toLowerCase(Locale.ROOT);
-        if (normalized.contains("\n") || normalized.contains("\r")) {
+        String trimmed = command.strip();
+        if (trimmed.contains("\n") || trimmed.contains("\r")) {
             return Kind.OTHER;
         }
         // 仅允许 && 串行链：任何一步失败都会让整条命令返回非 0；
         // 管道 |、分号 ;、回退 || 或后台 & 可能掩盖上游测试失败退出码，一律保守判 OTHER。
-        List<String> segments = splitAndChain(normalized).orElse(List.of());
-        if (segments.isEmpty()) {
+        List<String> rawSegments = splitAndChain(trimmed).orElse(List.of());
+        if (rawSegments.isEmpty()) {
             return Kind.OTHER;
         }
+        Path currentDir = workingDir == null ? null : workingDir.toAbsolutePath().normalize();
         Kind best = Kind.OTHER;
-        for (String segment : segments) {
-            List<String> tokens = tokenizeQuoted(segment.replace('\\', '/'));
-            Kind kind = classifyTokens(tokens);
-            if (kind == Kind.TEST && doesNotExecuteTests(tokens)) {
+        for (String rawSegment : rawSegments) {
+            List<String> origTokens = tokenizeQuoted(rawSegment.replace('\\', '/'));
+            List<String> lowerTokens = origTokens.stream().map(t -> t.toLowerCase(Locale.ROOT)).toList();
+            if (currentDir != null && lowerTokens.size() == 2 && "cd".equals(bare(lowerTokens.getFirst()))) {
+                try {
+                    currentDir = currentDir.resolve(origTokens.get(1)).toAbsolutePath().normalize();
+                } catch (InvalidPathException ignored) {
+                    currentDir = null;
+                }
+                continue;
+            }
+            Kind kind = classifyTokens(lowerTokens, origTokens, currentDir, depth);
+            if (kind == Kind.TEST && doesNotExecuteTests(lowerTokens)) {
                 continue;
             }
             if (priority(kind) > priority(best)) {
@@ -937,35 +1096,64 @@ public final class VerificationCheck {
     }
 
     private static Kind classifyTokens(List<String> tokens) {
+        return classifyTokens(tokens, tokens, null, 0);
+    }
+
+    private static Kind classifyTokens(List<String> tokens, List<String> origTokens, Path workingDir, int depth) {
+        int rawSize = tokens.size();
         tokens = stripEnvPrefix(tokens);
+        int strippedOffset = rawSize - tokens.size();
+        List<String> origTrimmed = origTokens != null && origTokens.size() == rawSize
+            ? origTokens.subList(strippedOffset, origTokens.size()) : tokens;
         if (tokens.isEmpty()) {
             return Kind.OTHER;
         }
         String executable = bare(tokens.getFirst());
         List<String> args = tokens.subList(1, tokens.size());
-
-        // A successful version/help probe only proves that a binary exists. Reject it before
-        // dispatch so combinations such as `mvn --version test` cannot smuggle in a test token.
-        boolean verboseTest =
-            "pytest".equals(executable) || "go".equals(executable) && args.contains("test") || args.contains("pytest");
-        if (args.stream().anyMatch(arg -> INSPECTION_FLAGS.contains(arg) && !(verboseTest && arg.equals("-v")))) {
+        if (hasInspectionProbe(executable, args)) {
             return Kind.OTHER;
         }
         if (SHELL_WRAPPERS.contains(executable)) {
             return classifyShellWrapper(args);
         }
+        if (RUN_WRAPPERS.contains(executable)) {
+            List<String> origArgs = origTrimmed.subList(1, origTrimmed.size());
+            return args.size() >= 2 && "run".equals(args.getFirst())
+                ? classifyTokens(args.subList(1, args.size()), origArgs.subList(1, origArgs.size()), workingDir, depth)
+                : Kind.OTHER;
+        }
+        if ("bundle".equals(executable)) {
+            List<String> origArgs = origTrimmed.subList(1, origTrimmed.size());
+            return args.size() >= 2 && "exec".equals(args.getFirst())
+                ? classifyTokens(args.subList(1, args.size()), origArgs.subList(1, origArgs.size()), workingDir, depth)
+                : Kind.OTHER;
+        }
+        if (Set.of("npm", "pnpm", "yarn", "bun").contains(executable)) {
+            return classifyPackageManager(args, origTrimmed, workingDir, depth);
+        }
+        return classifyDirectExecutable(executable, tokens, args);
+    }
+
+    private static boolean hasInspectionProbe(String executable, List<String> args) {
+        boolean verboseTest =
+            "pytest".equals(executable) || "go".equals(executable) && args.contains("test") || args.contains("pytest");
+        return args.stream().anyMatch(arg -> INSPECTION_FLAGS.contains(arg) && !(verboseTest && arg.equals("-v")));
+    }
+
+    private static Kind classifyDirectExecutable(String executable, List<String> tokens, List<String> args) {
+        Kind primary = classifyJvmAndJsTools(executable, tokens, args);
+        return primary != null ? primary : classifyNativeAndMiscTools(executable, args);
+    }
+
+    private static Kind classifyJvmAndJsTools(String executable, List<String> tokens, List<String> args) {
         if (ToolNames.RUN_E2E_SPEC.equals(executable)) {
             return Kind.TEST;
         }
-
         if (Set.of("mvn", "mvnw").contains(executable)) {
             return classifyMaven(args);
         }
         if (Set.of("gradle", "gradlew").contains(executable)) {
             return classifyGradle(args);
-        }
-        if (Set.of("npm", "pnpm", "yarn", "bun").contains(executable)) {
-            return classifyPackageManager(args);
         }
         if (Set.of("npx", "pnpx", "bunx").contains(executable)) {
             return classifyRunner(args);
@@ -973,28 +1161,8 @@ public final class VerificationCheck {
         if ("node".equals(executable)) {
             return classifyNode(args);
         }
-        if ("pytest".equals(executable)) {
-            return hasAnyFlag(args, PYTEST_DRY_RUN_FLAGS) ? Kind.OTHER : Kind.TEST;
-        }
-        if ("ctest".equals(executable)) {
-            return args.contains("--show-only") || args.contains("-n") ? Kind.OTHER : Kind.TEST;
-        }
-        if (RUN_WRAPPERS.contains(executable)) {
-            return args.size() >= 2 && "run".equals(args.getFirst()) ? classifyTokens(args.subList(1, args.size()))
-                : Kind.OTHER;
-        }
-        if ("bundle".equals(executable)) {
-            return args.size() >= 2 && "exec".equals(args.getFirst()) ? classifyTokens(args.subList(1, args.size()))
-                : Kind.OTHER;
-        }
-        if (Set.of("python", "python3").contains(executable)) {
-            return classifyPython(args);
-        }
         if ("tsc".equals(executable)) {
             return Kind.BUILD;
-        }
-        if ("javac".equals(executable) || "rustc".equals(executable)) {
-            return args.isEmpty() ? Kind.OTHER : Kind.BUILD;
         }
         if ("biome".equals(executable)) {
             return !args.isEmpty() && Set.of("check", "lint", "ci").contains(args.getFirst()) ? Kind.STATIC_ANALYSIS
@@ -1006,41 +1174,44 @@ public final class VerificationCheck {
         if ("java".equals(executable)) {
             return args.stream().anyMatch(token -> token.contains("junit")) ? Kind.TEST : Kind.OTHER;
         }
-        if ("go".equals(executable)) {
-            return classifyGo(args);
+        return null;
+    }
+
+    private static Kind classifyNativeAndMiscTools(String executable, List<String> args) {
+        return switch (executable) {
+            case "pytest" -> hasAnyFlag(args, PYTEST_DRY_RUN_FLAGS) ? Kind.OTHER : Kind.TEST;
+            case "ctest" -> args.contains("--show-only") || args.contains("-n") ? Kind.OTHER : Kind.TEST;
+            case "python", "python3" -> classifyPython(args);
+            case "javac", "rustc" -> args.isEmpty() ? Kind.OTHER : Kind.BUILD;
+            case "go" -> classifyGo(args);
+            case "cargo" -> classifyCargo(args);
+            case "dotnet" -> classifyDotnet(args);
+            default -> classifyMiscBuildTools(executable, args);
+        };
+    }
+
+    private static Kind classifyMiscBuildTools(String executable, List<String> args) {
+        return switch (executable) {
+            case "swift" -> firstArgKind(args, "test", "build");
+            case "mix" -> firstArgKind(args, "test", "compile");
+            case "bazel", "bazelisk" -> firstArgKind(args, "test", "build");
+            case "cmake" -> args.contains("--build") ? Kind.BUILD : Kind.OTHER;
+            case "deno" -> classifyDeno(args);
+            case "make" -> classifyMake(args);
+            case "git" -> args.size() >= 2 && "diff".equals(args.getFirst()) && args.contains("--check")
+                ? Kind.FORMAT_CHECK : Kind.OTHER;
+            default -> Kind.OTHER;
+        };
+    }
+
+    private static Kind firstArgKind(List<String> args, String testArg, String buildArg) {
+        if (args.isEmpty()) {
+            return Kind.OTHER;
         }
-        if ("cargo".equals(executable)) {
-            return classifyCargo(args);
+        if (testArg.equals(args.getFirst())) {
+            return Kind.TEST;
         }
-        if ("dotnet".equals(executable)) {
-            return classifyDotnet(args);
-        }
-        if ("swift".equals(executable)) {
-            return !args.isEmpty() && "test".equals(args.getFirst()) ? Kind.TEST
-                : !args.isEmpty() && "build".equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
-        }
-        if ("mix".equals(executable)) {
-            return !args.isEmpty() && "test".equals(args.getFirst()) ? Kind.TEST
-                : !args.isEmpty() && "compile".equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
-        }
-        if ("bazel".equals(executable) || "bazelisk".equals(executable)) {
-            return !args.isEmpty() && "test".equals(args.getFirst()) ? Kind.TEST
-                : !args.isEmpty() && "build".equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
-        }
-        if ("cmake".equals(executable)) {
-            return args.contains("--build") ? Kind.BUILD : Kind.OTHER;
-        }
-        if ("deno".equals(executable)) {
-            return classifyDeno(args);
-        }
-        if ("make".equals(executable)) {
-            return classifyMake(args);
-        }
-        if ("git".equals(executable) && args.size() >= 2 && "diff".equals(args.getFirst())
-            && args.contains("--check")) {
-            return Kind.FORMAT_CHECK;
-        }
-        return Kind.OTHER;
+        return buildArg.equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
     }
 
     /**
@@ -1162,39 +1333,12 @@ public final class VerificationCheck {
         return false;
     }
 
-    private static Kind classifyPackageManager(List<String> args) {
-        if (args.isEmpty()) {
+    private static Kind classifyPackageManager(List<String> args, List<String> origTokens, Path workingDir, int depth) {
+        int index = skipPackageManagerFlags(args);
+        if (index < 0 || index >= args.size() || args.get(index).startsWith("-")) {
             return Kind.OTHER;
         }
-        // Package managers accept project selectors before the script. Skipping only known
-        // selectors keeps `npm --prefix web test` verifiable without treating arbitrary flags
-        // (or their values) as a test command.
-        int index = 0;
-        while (index < args.size()) {
-            String option = args.get(index);
-            if (Set.of("--prefix", "--workspace", "-w", "--dir", "-c", "--cwd", "--filter", "-f").contains(option)) {
-                if (index + 1 >= args.size() || args.get(index + 1).startsWith("-")) {
-                    return Kind.OTHER;
-                }
-                index += 2;
-            } else if (Set.of("--prefix", "--workspace", "--dir", "--cwd", "--filter").stream()
-                .anyMatch(flag -> option.startsWith(flag + "=") && option.length() > flag.length() + 1)) {
-                index++;
-            } else if (Set.of("-r", "--recursive", "--silent", "-s", "--if-present").contains(option)) {
-                index++;
-            } else {
-                break;
-            }
-        }
-        if (index >= args.size() || args.get(index).startsWith("-")) {
-            return Kind.OTHER;
-        }
-        List<String> command = args.subList(index, args.size());
-        if ("workspace".equals(command.getFirst()) && command.size() >= 3) {
-            command = command.subList(2, command.size());
-        } else if ("workspaces".equals(command.getFirst()) && command.size() >= 3 && "run".equals(command.get(1))) {
-            command = command.subList(2, command.size());
-        }
+        List<String> command = unwrapWorkspaceSubcommand(args.subList(index, args.size()));
         if (Set.of("exec", "dlx").contains(command.getFirst())) {
             return classifyRunner(command.subList(1, command.size()));
         }
@@ -1206,26 +1350,127 @@ public final class VerificationCheck {
         if (scriptIndex >= command.size()) {
             return Kind.OTHER;
         }
-        return classifyPackageScript(command.get(scriptIndex));
+        String rawScript = command.get(scriptIndex);
+        Kind fromManifest = resolveScriptFromManifest(rawScript, origTokens, workingDir, depth);
+        return fromManifest != Kind.OTHER ? fromManifest : classifyPackageScript(rawScript);
+    }
+
+    private static int skipPackageManagerFlags(List<String> args) {
+        if (args.isEmpty()) {
+            return -1;
+        }
+        int index = 0;
+        while (index < args.size()) {
+            String option = args.get(index);
+            if (Set.of("--prefix", "--workspace", "-w", "--dir", "-c", "--cwd", "--filter", "-f").contains(option)) {
+                if (index + 1 >= args.size() || args.get(index + 1).startsWith("-")) {
+                    return -1;
+                }
+                index += 2;
+            } else if (hasEqualsPrefixFlag(option)
+                || Set.of("-r", "--recursive", "--silent", "-s", "--if-present").contains(option)) {
+                index++;
+            } else {
+                break;
+            }
+        }
+        return index;
+    }
+
+    private static boolean hasEqualsPrefixFlag(String option) {
+        return Set.of("--prefix", "--workspace", "--dir", "--cwd", "--filter").stream()
+            .anyMatch(flag -> option.startsWith(flag + "=") && option.length() > flag.length() + 1);
+    }
+
+    private static List<String> unwrapWorkspaceSubcommand(List<String> command) {
+        if ("workspace".equals(command.getFirst()) && command.size() >= 3) {
+            return command.subList(2, command.size());
+        }
+        if ("workspaces".equals(command.getFirst()) && command.size() >= 3 && "run".equals(command.get(1))) {
+            return command.subList(2, command.size());
+        }
+        return command;
+    }
+
+    private static Kind resolveScriptFromManifest(String rawScript, List<String> origTokens, Path workingDir,
+        int depth) {
+        if (workingDir == null || depth >= MAX_SCRIPT_RESOLVE_DEPTH) {
+            return Kind.OTHER;
+        }
+        Path targetDir = selectedProject(workingDir, origTokens);
+        String body = readPackageJsonScript(targetDir, rawScript);
+        return body.isBlank() ? Kind.OTHER : classifyScriptBody(rawScript, body, targetDir, depth + 1);
+    }
+
+    private static Kind classifyScriptBody(String rawScript, String body, Path targetDir, int depth) {
+        if (isStaticNamedScript(rawScript)) {
+            return Kind.STATIC_ANALYSIS;
+        }
+        String lowerBody = body.strip().toLowerCase(Locale.ROOT);
+        if (lowerBody.startsWith("tsc ") || lowerBody.equals("tsc") || lowerBody.startsWith("eslint")
+            || lowerBody.startsWith("biome ") || lowerBody.startsWith("prettier ") || lowerBody.contains(" --check")) {
+            return Kind.STATIC_ANALYSIS;
+        }
+        return classifyCommandInternal(body, targetDir, depth);
     }
 
     private static Kind classifyPackageScript(String rawScript) {
-        String script = rawScript.split(":", 2)[0];
-        if (SCRIPT_TESTS.contains(script) || script.startsWith("test-") || script.startsWith("test_")
-            || script.endsWith("-test") || script.endsWith("_test") || script.endsWith("-tests")
-            || script.endsWith("_tests")) {
+        String[] parts = rawScript.split(":", 2);
+        String prefix = parts[0];
+        String suffix = parts.length > 1 ? parts[1] : "";
+        if (SCRIPT_TESTS.contains(prefix) || prefix.startsWith("test-") || prefix.startsWith("test_")
+            || prefix.endsWith("-test") || prefix.endsWith("_test") || prefix.endsWith("-tests")
+            || prefix.endsWith("_tests")) {
             return Kind.TEST;
         }
-        if (SCRIPT_BUILDS.contains(script) || script.startsWith("build-") || script.startsWith("build_")
-            || script.endsWith("-build") || script.endsWith("_build")) {
+        if (SCRIPT_BUILDS.contains(prefix) || prefix.startsWith("build-") || prefix.startsWith("build_")
+            || prefix.endsWith("-build") || prefix.endsWith("_build")) {
             return Kind.BUILD;
         }
-        if (SCRIPT_CHECKS.contains(script) || "type-check".equals(script) || "check-types".equals(script)
-            || script.startsWith("lint-") || script.startsWith("lint_") || script.startsWith("typecheck-")
-            || script.startsWith("check-")) {
+        if (("check".equals(prefix) || "verify".equals(prefix)) && !suffix.isEmpty()) {
+            return isStaticDomainSuffix(suffix) ? Kind.STATIC_ANALYSIS : Kind.TEST;
+        }
+        if ((prefix.startsWith("check-") || prefix.startsWith("verify-")) && prefix.length() > 6) {
+            String domain = prefix.substring(prefix.indexOf('-') + 1);
+            return isStaticDomainSuffix(domain) ? Kind.STATIC_ANALYSIS : Kind.TEST;
+        }
+        if (STATIC_TOOL_PREFIXES.contains(prefix)
+            && ("check".equals(suffix) || "ci".equals(suffix) || "lint".equals(suffix) || "verify".equals(suffix))) {
+            return Kind.STATIC_ANALYSIS;
+        }
+        if (SCRIPT_CHECKS.contains(prefix) || "type-check".equals(prefix) || "check-types".equals(prefix)
+            || prefix.startsWith("lint-") || prefix.startsWith("lint_") || prefix.startsWith("typecheck-")) {
             return Kind.STATIC_ANALYSIS;
         }
         return Kind.OTHER;
+    }
+
+    private static boolean isStaticNamedScript(String rawScript) {
+        String[] parts = rawScript.split(":", 2);
+        String prefix = parts[0];
+        String suffix = parts.length > 1 ? parts[1] : "";
+        if (("check".equals(prefix) || "verify".equals(prefix)) && !suffix.isEmpty()) {
+            return isStaticDomainSuffix(suffix);
+        }
+        return STATIC_TOOL_PREFIXES.contains(prefix) && !suffix.isEmpty();
+    }
+
+    private static boolean isStaticDomainSuffix(String suffix) {
+        if (suffix == null || suffix.isBlank()) {
+            return true;
+        }
+        String[] tokens = suffix.split("[:_-]+");
+        boolean hasToken = false;
+        for (String tok : tokens) {
+            if (tok.isEmpty()) {
+                continue;
+            }
+            hasToken = true;
+            if (STATIC_SCRIPT_WORDS.contains(tok)) {
+                return true;
+            }
+        }
+        return !hasToken;
     }
 
     private static Kind classifyRunner(List<String> args) {
@@ -1281,8 +1526,11 @@ public final class VerificationCheck {
             || script.startsWith("test-")) {
             return Kind.TEST;
         }
-        if (SCRIPT_CHECKS.contains(script) || script.startsWith("verify-") || script.startsWith("lint-")
-            || script.startsWith("check-")) {
+        if (script.startsWith("check-") || script.startsWith("verify-")) {
+            String domain = script.substring(script.indexOf('-') + 1);
+            return isStaticDomainSuffix(domain) ? Kind.STATIC_ANALYSIS : Kind.TEST;
+        }
+        if (SCRIPT_CHECKS.contains(script) || script.startsWith("lint-")) {
             return Kind.STATIC_ANALYSIS;
         }
         if (SCRIPT_BUILDS.contains(script) || script.startsWith("build-") || script.startsWith("compile-")) {

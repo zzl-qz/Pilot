@@ -307,10 +307,31 @@ public final class CodeGraph {
             return false;
         }
         String lower = relativePath.replace('\\', '/').toLowerCase(Locale.ROOT);
-        return lower.contains("/test/") || lower.contains("/tests/") || lower.contains("/__tests__/")
-            || lower.endsWith("test.java") || lower.endsWith("tests.java") || lower.endsWith(".test.ts")
-            || lower.endsWith(".test.tsx") || lower.endsWith(".test.js") || lower.endsWith(".test.mjs")
-            || lower.endsWith(".spec.ts") || lower.endsWith(".spec.js") || lower.endsWith("_test.go")
-            || lower.endsWith("_test.rs") || lower.contains("/test_") || lower.startsWith("test_");
+        if (lower.contains("/test/") || lower.contains("/tests/") || lower.contains("/__tests__/")
+            || lower.endsWith("test.java") || lower.endsWith("tests.java") || lower.endsWith("it.java")
+            || lower.endsWith("test.kt") || lower.endsWith("tests.kt") || lower.endsWith("it.kt")
+            || lower.endsWith("spec.groovy") || lower.endsWith(".test.ts") || lower.endsWith(".test.tsx")
+            || lower.endsWith(".test.js") || lower.endsWith(".test.jsx") || lower.endsWith(".test.mjs")
+            || lower.endsWith(".test.cjs") || lower.endsWith(".spec.ts") || lower.endsWith(".spec.tsx")
+            || lower.endsWith(".spec.js") || lower.endsWith(".spec.jsx") || lower.endsWith(".spec.mjs")
+            || lower.endsWith(".spec.cjs") || lower.endsWith("_test.go") || lower.endsWith("_test.rs")
+            || lower.endsWith("_test.py") || lower.contains("/test_") || lower.startsWith("test_")) {
+            return true;
+        }
+        return isTargetedCheckScriptPath(lower);
+    }
+
+    private static boolean isTargetedCheckScriptPath(String lowerSlashPath) {
+        int slash = lowerSlashPath.lastIndexOf('/');
+        if (slash < 0) {
+            return false;
+        }
+        String dir = lowerSlashPath.substring(0, slash);
+        if (!dir.equals("scripts") && !dir.endsWith("/scripts")) {
+            return false;
+        }
+        String file = lowerSlashPath.substring(slash + 1);
+        boolean jsExt = file.endsWith(".cjs") || file.endsWith(".mjs") || file.endsWith(".js");
+        return jsExt && (file.startsWith("check-") || file.startsWith("verify-"));
     }
 }

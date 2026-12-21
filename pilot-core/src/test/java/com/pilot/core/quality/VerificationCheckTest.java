@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -433,5 +436,49 @@ class VerificationCheckTest {
             "[ERROR] COMPILATION ERROR\nFailed to delete temp directory"));
         assertFalse(VerificationCheck.isBroadEnvOnlySuiteFailure("mvn -pl rover-gateway-core test",
             "You have 1 Checkstyle violation.\nFailed to delete temp directory"));
+    }
+
+    @Test
+    void classifiesDomainCheckScriptsAsTestAndResolvesPackageFilterAndNodeSupersedes(
+        @org.junit.jupiter.api.io.TempDir Path tempDir) throws IOException {
+        // 1. 业务域 check:* 与 scripts/check-*.cjs 判 TEST，静态分析 check:types / biome:check / node --check 仍判 STATIC_ANALYSIS
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("pnpm run check:mail"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("npm run check:auth"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("node scripts/check-mail.cjs"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("pnpm run check:types"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("pnpm run biome:check"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("node --check a.js"));
+
+        // 2. 上下文感知 classifyCommand(cmd, workingDir) 读取 package.json 脚本体 + package.json#name 解析 --filter / -w
+        Path webApp = Files.createDirectories(tempDir.resolve("apps/web"));
+        Files.writeString(webApp.resolve("package.json"), """
+            {
+              "name": "@org/web",
+              "scripts": {
+                "check:mail": "node scripts/check-mail.cjs",
+                "check:types": "tsc --noEmit",
+                "custom-verify": "vitest run src/mail.test.ts"
+              }
+            }
+            """);
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("pnpm run check:mail", webApp));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS,
+            VerificationCheck.classifyCommand("pnpm run check:types", webApp));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("pnpm --filter @org/web run custom-verify", tempDir));
+        assertTrue(VerificationCheck.coversTestScope(tempDir, webApp, "node", "pnpm test",
+            List.of("pnpm --filter @org/web run check:mail → exit 0")));
+        assertTrue(VerificationCheck.coversTestScope(tempDir, webApp, "node", "pnpm test",
+            List.of("npm -w @org/web run check:mail → exit 0")));
+
+        // 3. Node / Jest / Vitest supersedes：全量 pnpm test 覆盖单文件 jest/vitest 失败，反向不覆盖
+        assertTrue(VerificationCheck.supersedes("pnpm test", "npx jest a.test.ts"));
+        assertTrue(VerificationCheck.supersedes("pnpm test", "npx vitest run src/a.test.ts"));
+        assertTrue(VerificationCheck.supersedes("npx jest", "npx jest a.test.ts"));
+        assertTrue(VerificationCheck.supersedes("npx vitest run src/", "npx vitest run src/a.test.ts"));
+        assertTrue(VerificationCheck.supersedes("node --test", "node --test a.test.mjs"));
+        assertFalse(VerificationCheck.supersedes("npx jest a.test.ts", "pnpm test"));
+        assertFalse(VerificationCheck.supersedes("npx jest a.test.ts", "npx jest b.test.ts"));
+        assertFalse(VerificationCheck.supersedes("pnpm --filter @org/a test", "pnpm --filter @org/b test"));
     }
 }

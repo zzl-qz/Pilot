@@ -136,7 +136,7 @@ public final class CompletionVerificationChecklist {
     }
 
     private record ParsedCheck(String raw, String command, VerificationCheck.Kind kind, boolean failed,
-        boolean narrowed, String scopeKey) {
+        boolean narrowed) {
     }
 
     private CompletionVerificationChecklist() {
@@ -263,12 +263,12 @@ public final class CompletionVerificationChecklist {
         return new CheckItem("ui_runtime", "UI 实测验证", ItemStatus.PASS, "0 控制台报错，0 页面异常，0 失败网络请求" + shotSuffix);
     }
 
-    /** 找出未被同范围或更广范围通过记录覆盖的失败命令；窄范围过滤测试通过不能覆盖先前的整模块测试失败。 */
+    /** 找出未被同范围或更广范围通过记录覆盖的失败命令；统一委托 {@link VerificationCheck#supersedes} 判定覆盖关系。 */
     private static List<String> findUnaddressedFailures(List<ParsedCheck> parsed, boolean buildOnly) {
         Map<String, ParsedCheck> activeFailures = new LinkedHashMap<>();
         for (ParsedCheck check : parsed) {
-            boolean matchesType = buildOnly ? check.kind() == VerificationCheck.Kind.BUILD
-                : check.kind() == VerificationCheck.Kind.TEST || check.kind() == VerificationCheck.Kind.OTHER;
+            boolean matchesType =
+                buildOnly ? check.kind() == VerificationCheck.Kind.BUILD : check.kind() == VerificationCheck.Kind.TEST;
             if (!matchesType) {
                 continue;
             }
@@ -282,15 +282,13 @@ public final class CompletionVerificationChecklist {
     }
 
     private static void clearCoveredFailures(Map<String, ParsedCheck> activeFailures, ParsedCheck passing) {
+        String passingKey = VerificationCheck.commandKey(passing.command());
         activeFailures.entrySet().removeIf(entry -> {
             ParsedCheck failing = entry.getValue();
             if (failing.command().equals(passing.command())) {
                 return true;
             }
-            if (!passing.narrowed() && !failing.scopeKey().isEmpty() && failing.scopeKey().equals(passing.scopeKey())) {
-                return true;
-            }
-            return !passing.narrowed() && passing.scopeKey().equals("repo");
+            return VerificationCheck.supersedes(passingKey, VerificationCheck.commandKey(failing.command()));
         });
     }
 
@@ -307,7 +305,7 @@ public final class CompletionVerificationChecklist {
             boolean noTests = trimmed.contains(" → NO_TESTS");
             boolean failed = noTests || VerificationCheck.isFailing(trimmed);
             boolean narrowed = isNarrowedTestCommand(cmd);
-            out.add(new ParsedCheck(trimmed, cmd, kind, failed, narrowed, extractScopeKey(cmd)));
+            out.add(new ParsedCheck(trimmed, cmd, kind, failed, narrowed));
         }
         return out;
     }
@@ -318,42 +316,7 @@ public final class CompletionVerificationChecklist {
         }
         String lower = command.toLowerCase(Locale.ROOT);
         return lower.contains("-dtest=") || lower.contains("-dit.test=") || lower.contains("--test-name-pattern")
-            || lower.contains(" -t ") || lower.contains(" -k ") || lower.contains("::");
-    }
-
-    private static String extractScopeKey(String command) {
-        String lower = command == null ? "" : command.toLowerCase(Locale.ROOT);
-        String module = extractMavenModule(lower);
-        if (!module.isEmpty()) {
-            return "maven:" + module;
-        }
-        if (lower.contains("mvn") || lower.contains("mvnw")) {
-            return "repo";
-        }
-        if (lower.contains("npm ") || lower.contains("pnpm ") || lower.contains("yarn ") || lower.contains("vitest")
-            || lower.contains("jest") || lower.contains("node --test")) {
-            return "node";
-        }
-        if (lower.contains("pytest")) {
-            return "pytest";
-        }
-        return lower.contains("go test") ? "go" : "";
-    }
-
-    private static String extractMavenModule(String lowerCommand) {
-        int idx = lowerCommand.indexOf(" -pl ");
-        if (idx < 0) {
-            return "";
-        }
-        int start = idx + 5;
-        while (start < lowerCommand.length() && Character.isWhitespace(lowerCommand.charAt(start))) {
-            start++;
-        }
-        int end = start;
-        while (end < lowerCommand.length() && !Character.isWhitespace(lowerCommand.charAt(end))) {
-            end++;
-        }
-        return end > start ? lowerCommand.substring(start, end) : "";
+            || lower.contains(" --tests ") || lower.contains(" -t ") || lower.contains(" -k ") || lower.contains("::");
     }
 
     private static boolean isBuildOrTestKind(VerificationCheck.Kind kind) {

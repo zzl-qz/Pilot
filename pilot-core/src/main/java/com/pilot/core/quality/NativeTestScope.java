@@ -22,6 +22,15 @@ final class NativeTestScope {
     private static final Set<String> CARGO_VALUE_FLAGS = Set.of("--features", "--manifest-path", "--target",
         "--target-dir", "--profile", "--test", "--bin", "--example", "--bench", "--color", "-j", "--jobs");
     private static final Set<String> CARGO_BIN_NOISE = Set.of("--nocapture", "--show-output");
+    private static final Set<String> NODE_PKG_MANAGERS = Set.of("npm", "pnpm", "yarn", "bun");
+    private static final Set<String> NODE_RUNNERS = Set.of("npx", "pnpx", "bunx");
+    private static final Set<String> JS_TEST_TOOLS = Set.of("jest", "vitest", "mocha");
+    private static final Set<String> JS_WATCH_OR_LIST =
+        Set.of("--list", "--listtests", "--list-tests", "--watch", "-w", "--watchall");
+    private static final Set<String> JS_NOISE = Set.of("--runinband", "--silent", "--verbose", "--bail",
+        "--passwithnotests", "--no-cache", "--ci", "--run", "run", "--exit");
+    private static final Set<String> JS_SELECTOR_FLAGS =
+        Set.of("--prefix", "--dir", "--cwd", "-c", "--filter", "-f", "--workspace", "-w");
 
     private NativeTestScope() {
     }
@@ -35,8 +44,174 @@ final class NativeTestScope {
         if ("go".equals(passing.executable()) && "go".equals(failing.executable())) {
             return goSupersedes(passing.args(), failing.args());
         }
-        return "cargo".equals(passing.executable()) && "cargo".equals(failing.executable())
-            && cargoSupersedes(passing.args(), failing.args());
+        if ("cargo".equals(passing.executable()) && "cargo".equals(failing.executable())) {
+            return cargoSupersedes(passing.args(), failing.args());
+        }
+        return nodeSupersedes(passing, failing);
+    }
+
+    /* ---------- Node / Jest / Vitest / Mocha ---------- */
+
+    private record NodeScope(String projectSelector, String runner, boolean fullSuite, List<String> targets,
+        String nameFilter) {
+    }
+
+    private static boolean nodeSupersedes(VerificationScope.ParsedCommand passing,
+        VerificationScope.ParsedCommand failing) {
+        NodeScope pass = parseNodeScope(passing);
+        NodeScope fail = parseNodeScope(failing);
+        if (pass == null || fail == null || !pass.projectSelector.equals(fail.projectSelector)) {
+            return false;
+        }
+        if (pass.fullSuite) {
+            return true;
+        }
+        if (fail.fullSuite || !pass.runner.equals(fail.runner)) {
+            return false;
+        }
+        if (!pass.nameFilter.isEmpty() && !pass.nameFilter.equals(fail.nameFilter)) {
+            return false;
+        }
+        if (pass.targets.isEmpty()) {
+            return true;
+        }
+        return !fail.targets.isEmpty()
+            && fail.targets.stream().allMatch(ft -> pass.targets.stream().anyMatch(pt -> nodeTargetCovers(pt, ft)));
+    }
+
+    private static NodeScope parseNodeScope(VerificationScope.ParsedCommand cmd) {
+        String exec = cmd.executable();
+        List<String> args = cmd.args();
+        if ("node".equals(exec)) {
+            return parseNodeBuiltinTest(args);
+        }
+        if (JS_TEST_TOOLS.contains(exec)) {
+            return parseJsRunnerScope("", exec, args);
+        }
+        if (NODE_RUNNERS.contains(exec)) {
+            if (args.isEmpty()) {
+                return null;
+            }
+            String tool = VerificationCheck.bare(args.getFirst().toLowerCase(Locale.ROOT));
+            return JS_TEST_TOOLS.contains(tool) ? parseJsRunnerScope("", tool, args.subList(1, args.size())) : null;
+        }
+        return NODE_PKG_MANAGERS.contains(exec) && !args.isEmpty() ? parsePackageManagerNodeScope(args) : null;
+    }
+
+    private static NodeScope parsePackageManagerNodeScope(List<String> args) {
+        String[] projectHolder = {""};
+        int idx = consumePackageManagerPrefix(args, projectHolder);
+        if (idx >= args.size()) {
+            return null;
+        }
+        String project = projectHolder[0];
+        List<String> rest = args.subList(idx, args.size());
+        String first = rest.getFirst().toLowerCase(Locale.ROOT);
+        if ("exec".equals(first) && rest.size() >= 2) {
+            String tool = VerificationCheck.bare(rest.get(1).toLowerCase(Locale.ROOT));
+            return JS_TEST_TOOLS.contains(tool) ? parseJsRunnerScope(project, tool, rest.subList(2, rest.size()))
+                : null;
+        }
+        if (JS_TEST_TOOLS.contains(first)) {
+            return parseJsRunnerScope(project, first, rest.subList(1, rest.size()));
+        }
+        int scriptIdx = "run".equals(first) ? 1 : 0;
+        if (scriptIdx >= rest.size() || !"test".equals(rest.get(scriptIdx).toLowerCase(Locale.ROOT))) {
+            return null;
+        }
+        NodeScope parsed = parseJsRunnerScope(project, "pkg-test", rest.subList(scriptIdx + 1, rest.size()));
+        if (parsed == null) {
+            return null;
+        }
+        boolean isFull = parsed.targets.isEmpty() && parsed.nameFilter.isEmpty();
+        return new NodeScope(project, isFull ? "pkg-test" : parsed.runner, isFull, parsed.targets, parsed.nameFilter);
+    }
+
+    private static int consumePackageManagerPrefix(List<String> args, String[] projectHolder) {
+        int idx = 0;
+        while (idx < args.size()) {
+            String tok = args.get(idx);
+            String lower = tok.toLowerCase(Locale.ROOT);
+            if (JS_SELECTOR_FLAGS.contains(lower) && idx + 1 < args.size()) {
+                projectHolder[0] = args.get(idx + 1).strip();
+                idx += 2;
+            } else if (isEqualsSelectorFlag(lower)) {
+                projectHolder[0] = tok.substring(tok.indexOf('=') + 1).strip();
+                idx++;
+            } else if ("-s".equals(lower) || "--silent".equals(lower) || "--if-present".equals(lower)) {
+                idx++;
+            } else {
+                break;
+            }
+        }
+        return idx;
+    }
+
+    private static boolean isEqualsSelectorFlag(String lower) {
+        return lower.startsWith("--prefix=") || lower.startsWith("--filter=") || lower.startsWith("--workspace=")
+            || lower.startsWith("--dir=") || lower.startsWith("--cwd=");
+    }
+
+    private static NodeScope parseNodeBuiltinTest(List<String> args) {
+        if (!args.contains("--test")) {
+            return null;
+        }
+        List<String> targets = new ArrayList<>();
+        String nameFilter = "";
+        for (int i = 0; i < args.size(); i++) {
+            String tok = args.get(i);
+            if ("--test".equals(tok) || "--".equals(tok)) {
+                continue;
+            }
+            if ("--test-name-pattern".equals(tok)) {
+                if (i + 1 >= args.size()) {
+                    return null;
+                }
+                nameFilter = args.get(++i).strip();
+            } else if (tok.startsWith("--test-name-pattern=")) {
+                nameFilter = tok.substring("--test-name-pattern=".length()).strip();
+            } else if (!tok.startsWith("-")) {
+                targets.add(VerificationScope.normalizeRelPath(tok));
+            }
+        }
+        return new NodeScope("", "node-test", false, List.copyOf(targets), nameFilter);
+    }
+
+    private static NodeScope parseJsRunnerScope(String project, String runner, List<String> args) {
+        List<String> targets = new ArrayList<>();
+        String nameFilter = "";
+        for (int i = 0; i < args.size(); i++) {
+            String tok = args.get(i);
+            String lower = tok.toLowerCase(Locale.ROOT);
+            if ("--".equals(tok) || JS_NOISE.contains(lower)) {
+                continue;
+            }
+            if (JS_WATCH_OR_LIST.contains(lower) || ("vitest".equals(runner) && "list".equals(lower))) {
+                return null;
+            }
+            if ("-t".equals(tok) || "--testNamePattern".equals(tok) || "--grep".equals(tok) || "-g".equals(tok)) {
+                if (i + 1 >= args.size()) {
+                    return null;
+                }
+                nameFilter = args.get(++i).strip();
+            } else if (tok.startsWith("--testNamePattern=") || tok.startsWith("--grep=")) {
+                nameFilter = tok.substring(tok.indexOf('=') + 1).strip();
+            } else if (Set.of("-c", "--config", "--reporter", "--testPathPattern", "--maxWorkers").contains(tok)
+                && i + 1 < args.size()) {
+                if ("--testPathPattern".equals(tok)) {
+                    targets.add(args.get(++i).strip());
+                } else {
+                    i++;
+                }
+            } else if (!tok.startsWith("-")) {
+                targets.add(VerificationScope.normalizeRelPath(tok));
+            }
+        }
+        return new NodeScope(project, runner, false, List.copyOf(targets), nameFilter);
+    }
+
+    private static boolean nodeTargetCovers(String passTarget, String failTarget) {
+        return passTarget.equals(failTarget) || ".".equals(passTarget) || failTarget.startsWith(passTarget + "/");
     }
 
     /* ---------- Pytest ---------- */

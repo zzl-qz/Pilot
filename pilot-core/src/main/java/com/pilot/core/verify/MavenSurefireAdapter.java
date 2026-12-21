@@ -2,13 +2,17 @@
 package com.pilot.core.verify;
 
 import java.io.IOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -203,7 +207,6 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         }
         Instant cutoff = notBefore == null ? null : notBefore.minusSeconds(2);
         List<Path> discovered = new ArrayList<>();
-        collectXmlFilesInDir(workspace.resolve("target").resolve("surefire-reports"), discovered, cutoff);
         collectSubmoduleXmlFiles(workspace, discovered, cutoff);
         discovered.sort(Path::compareTo);
         return discovered;
@@ -213,11 +216,34 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         return SUMMARY_PATTERN.matcher(output).find();
     }
 
+    private static final int MAX_MODULE_SCAN_DEPTH = 6;
+    private static final Set<String> SKIPPED_SCAN_DIRS =
+        Set.of(".git", "node_modules", "src", ".idea", ".gradle", "dist", "build", "out", ".venv", "venv", ".pilot");
+
     private static void collectSubmoduleXmlFiles(Path workspace, List<Path> discovered, Instant cutoff) {
-        try (Stream<Path> children = Files.list(workspace)) {
-            for (Path child : children.filter(Files::isDirectory).toList()) {
-                collectXmlFilesInDir(child.resolve("target").resolve("surefire-reports"), discovered, cutoff);
-            }
+        try {
+            Files.walkFileTree(workspace, Set.of(), MAX_MODULE_SCAN_DEPTH, new SimpleFileVisitor<Path>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
+                    if (dir.equals(workspace)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    String name = dir.getFileName() == null ? "" : dir.getFileName().toString();
+                    if ("target".equals(name)) {
+                        collectXmlFilesInDir(dir.resolve("surefire-reports"), discovered, cutoff);
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    if (SKIPPED_SCAN_DIRS.contains(name) || name.startsWith(".")) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (IOException exception) {
             LOGGER.warn("扫描多模块目录 {} 失败", workspace, exception);
         }

@@ -94,4 +94,30 @@ class CompletionVerificationChecklistTest {
         assertTrue(md.contains("### 交付前验证清单（PASS）"), md);
         assertTrue(md.contains("- [x] 测试回归：测试通过，0 未决失败"), md);
     }
+
+    @Test
+    void delegatesSupersedesForNodeGradleCargoAndIgnoresOtherKindFailures() {
+        var nodeCleared = CompletionVerificationChecklist
+            .evaluate(CompletionVerificationChecklist.Input.builder().changedFiles(Set.of("src/app.ts"))
+                .verificationChecks(List.of("npx jest a.test.ts → exit 1", "pnpm test → exit 0")).build());
+        assertTrue(nodeCleared.passed(), nodeCleared.formatMarkdown());
+
+        var gradleCleared = CompletionVerificationChecklist
+            .evaluate(CompletionVerificationChecklist.Input.builder().changedFiles(Set.of("app/src/main/kotlin/App.kt"))
+                .verificationChecks(List.of("./gradlew :app:test --tests AppTest → exit 1", "./gradlew test → exit 0"))
+                .build());
+        assertTrue(gradleCleared.passed(), gradleCleared.formatMarkdown());
+
+        var cargoCleared = CompletionVerificationChecklist
+            .evaluate(CompletionVerificationChecklist.Input.builder().changedFiles(Set.of("crates/core/src/lib.rs"))
+                .verificationChecks(List.of("cargo test -p core smoke → exit 1", "cargo test --workspace → exit 0"))
+                .build());
+        assertTrue(cargoCleared.passed(), cargoCleared.formatMarkdown());
+
+        // Kind.OTHER 命令失败不得混入未决测试失败列表
+        var otherIgnored = CompletionVerificationChecklist
+            .evaluate(CompletionVerificationChecklist.Input.builder().changedFiles(Set.of("src/App.java"))
+                .verificationChecks(List.of("git status → exit 1", "mvn test → exit 0")).build());
+        assertTrue(otherIgnored.passed(), otherIgnored.formatMarkdown());
+    }
 }

@@ -7,13 +7,20 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import com.pilot.core.quality.VerificationCheck;
+import com.pilot.kit.wire.Jsons;
 
 /**
  * 项目测试文件与清单内容扫描辅助：隔离各语言测试文件判定与受限深度目录遍历逻辑。
@@ -140,6 +147,95 @@ final class ProjectTestFileScanner {
             LOG.debug("扫描测试文件失败 ({}): {}", root, e.getMessage());
         }
         return found[0];
+    }
+
+    /** 按改动文件路径关键词匹配 package.json 中的 check:<domain>/test:<domain>/verify:<domain> 或 scripts/check-*.cjs。 */
+    @SuppressWarnings("unchecked")
+    static List<String> findTargetedNodeScripts(Path projectDir, Collection<String> changedFiles, boolean windows) {
+        if (projectDir == null || changedFiles == null || changedFiles.isEmpty()) {
+            return List.of();
+        }
+        Set<String> keywords = extractDomainKeywords(changedFiles);
+        if (keywords.isEmpty()) {
+            return List.of();
+        }
+        Set<String> commands = new LinkedHashSet<>();
+        String runner = ProjectTestDetector.detectNodePackageManager(projectDir, windows);
+        Path manifest = projectDir.resolve("package.json");
+        if (Files.isRegularFile(manifest)) {
+            try {
+                Map<String, Object> root =
+                    Jsons.mapper().readValue(Files.readString(manifest, StandardCharsets.UTF_8), Map.class);
+                Object scriptsObj = root == null ? null : root.get("scripts");
+                if (scriptsObj instanceof Map<?, ?> scripts) {
+                    scripts.keySet().stream().map(String::valueOf).sorted().forEach(name -> {
+                        if (matchesDomainScript(name, keywords) && VerificationCheck
+                            .classifyCommand(runner + " run " + name, projectDir) == VerificationCheck.Kind.TEST) {
+                            commands.add(runner + " run " + name);
+                        }
+                    });
+                }
+            } catch (IOException | RuntimeException e) {
+                LOG.debug("读取定向脚本配置失败 ({}): {}", manifest, e.getMessage());
+            }
+        }
+        Path scriptsDir = projectDir.resolve("scripts");
+        if (Files.isDirectory(scriptsDir)) {
+            try (Stream<Path> files = Files.list(scriptsDir)) {
+                files.filter(Files::isRegularFile).sorted().forEach(file -> {
+                    String name = file.getFileName().toString();
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    if ((lower.startsWith("check-") || lower.startsWith("verify-"))
+                        && (lower.endsWith(".cjs") || lower.endsWith(".mjs") || lower.endsWith(".js"))
+                        && matchesAnyKeyword(lower, keywords) && VerificationCheck
+                            .classifyCommand("node scripts/" + name, projectDir) == VerificationCheck.Kind.TEST) {
+                        commands.add("node scripts/" + name);
+                    }
+                });
+            } catch (IOException e) {
+                LOG.debug("扫描 scripts 目录失败 ({}): {}", scriptsDir, e.getMessage());
+            }
+        }
+        return List.copyOf(commands);
+    }
+
+    private static Set<String> extractDomainKeywords(Collection<String> changedFiles) {
+        Set<String> stop = Set.of("src", "main", "test", "tests", "app", "apps", "web", "api", "index", "utils", "util",
+            "common", "shared", "components", "pages", "hooks", "types", "lib", "libs", "packages", "services", "java",
+            "scripts", "spec", "dist", "build");
+        Set<String> keywords = new LinkedHashSet<>();
+        for (String raw : changedFiles) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String norm = raw.replace('\\', '/').toLowerCase(Locale.ROOT);
+            int dot = norm.lastIndexOf('.');
+            String noExt = dot > norm.lastIndexOf('/') ? norm.substring(0, dot) : norm;
+            for (String part : noExt.split("[/_.-]+")) {
+                if (part.length() >= 3 && !stop.contains(part)) {
+                    keywords.add(part);
+                }
+            }
+        }
+        return keywords;
+    }
+
+    private static boolean matchesDomainScript(String scriptName, Set<String> keywords) {
+        String lower = scriptName.toLowerCase(Locale.ROOT);
+        if (!(lower.startsWith("check:") || lower.startsWith("test:") || lower.startsWith("verify:"))) {
+            return false;
+        }
+        String suffix = lower.substring(lower.indexOf(':') + 1);
+        return matchesAnyKeyword(suffix, keywords);
+    }
+
+    private static boolean matchesAnyKeyword(String text, Set<String> keywords) {
+        for (String part : text.split("[:_.-]+")) {
+            if (part.length() >= 3 && keywords.contains(part)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     static boolean fileContains(Path file, String needle) {

@@ -213,6 +213,107 @@ class VerifyCoordinatorTest {
         assertTrue(javaAdapters.contains("maven-surefire"), javaAdapters.toString());
     }
 
+    @Test
+    void testCheckInterceptsJestVitestMochaZeroExitFailuresAndScansNestedSurefireXml() throws IOException {
+        // 1. Jest / Vitest / Mocha 退出码 0 但文本含 failed -> TEST_REPORT_FAILED
+        assertTrue(VerifyCoordinator.testCheck("npx jest", 0, "Tests: 1 failed, 2 passed, 3 total")
+            .contains(" → TEST_REPORT_FAILED"));
+        assertTrue(VerifyCoordinator.testCheck("npx vitest run", 0, " Tests  1 failed | 4 passed (5)")
+            .contains(" → TEST_REPORT_FAILED"));
+        assertTrue(VerifyCoordinator.testCheck("npx mocha", 0, "  2 passing\n  1 failing\n")
+            .contains(" → TEST_REPORT_FAILED"));
+        assertTrue(VerifyCoordinator.testCheck("npx vitest run", 0, " Tests  4 passed (4)").endsWith("exit 0"));
+
+        // 2. 二级嵌套 Maven 模块 Surefire XML 递归发现
+        Files.writeString(workspace.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
+        Path nestedReports = Files.createDirectories(workspace.resolve("services/billing/target/surefire-reports"));
+        Files.writeString(nestedReports.resolve("TEST-billing.BillTest.xml"),
+            "<testsuite name=\"billing.BillTest\" tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\">"
+                + "<testcase classname=\"billing.BillTest\" name=\"charge\"><failure message=\"boom\"/></testcase>"
+                + "</testsuite>",
+            StandardCharsets.UTF_8);
+        VerifyReport nested = new MavenSurefireAdapter().parseOutput(workspace, "", 1, Instant.now().minusSeconds(1));
+        assertFalse(nested.isPassed());
+        assertEquals(1, nested.failedCount());
+    }
+
+    @Test
+    void recommendsTargetedCommandsAcrossEcosystemsAndMatchesDomainCheckScripts() throws IOException {
+        VerifyCoordinator coordinator = VerifyCoordinator.createDefault();
+        // 1. Node 定向脚本优先（改动 mail 相关文件优先推荐 pnpm run check:mail）
+        Path web = Files.createDirectories(workspace.resolve("apps/crm"));
+        Files.writeString(web.resolve("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+        Files.writeString(web.resolve("package.json"), """
+            {
+              "name": "crm",
+              "scripts": {
+                "test": "jest --runInBand",
+                "check:mail": "node scripts/check-mail.cjs",
+                "check:types": "tsc --noEmit"
+              }
+            }
+            """);
+        Files.createDirectories(web.resolve("scripts"));
+        Files.writeString(web.resolve("scripts/check-mail.cjs"), "console.log('ok');\n");
+        Files.createDirectories(web.resolve("src/mail"));
+        Files.writeString(web.resolve("src/mail/sender.ts"), "export const send = () => true;\n");
+
+        List<String> nodeRecs =
+            coordinator.recommendTargetedCommands(workspace, List.of("apps/crm/src/mail/sender.ts"), false);
+        assertTrue(nodeRecs.stream().anyMatch(c -> c.contains("pnpm run check:mail")), nodeRecs.toString());
+        assertTrue(CodeGraph.isTestPath("apps/crm/scripts/check-mail.cjs"));
+        assertTrue(CodeGraph.isTestPath("src/auth/login.test.cjs"));
+        assertTrue(CodeGraph.isTestPath("tests/auth_test.py"));
+        assertTrue(CodeGraph.isTestPath("src/test/java/OrderIT.java"));
+        assertTrue(CodeGraph.isTestPath("src/test/kotlin/OrderTest.kt"));
+
+        // 2. Maven / Gradle / Vitest / Jest / Cargo / Pytest / Go 单文件精准命令翻译
+        Path mvnWs = Files.createDirectories(workspace.resolve("mvn-app"));
+        Files.writeString(mvnWs.resolve("pom.xml"), "<project/>");
+        Files.createDirectories(mvnWs.resolve("core/src/test/java/demo"));
+        Files.writeString(mvnWs.resolve("core/pom.xml"), "<project/>");
+        Files.writeString(mvnWs.resolve("core/src/test/java/demo/FooTest.java"), "class FooTest {}");
+        assertEquals("mvn -pl core -Dtest=FooTest test",
+            VerifyCoordinator.buildTargetedCommandForTestFile(mvnWs, "core/src/test/java/demo/FooTest.java", false));
+
+        Path gradleWs = Files.createDirectories(workspace.resolve("gradle-app"));
+        Files.writeString(gradleWs.resolve("settings.gradle.kts"), "include(\":app\")");
+        Files.createDirectories(gradleWs.resolve("app/src/test/kotlin"));
+        Files.writeString(gradleWs.resolve("app/build.gradle.kts"), "");
+        Files.writeString(gradleWs.resolve("app/src/test/kotlin/BarTest.kt"), "class BarTest");
+        assertEquals("gradle :app:test --tests BarTest",
+            VerifyCoordinator.buildTargetedCommandForTestFile(gradleWs, "app/src/test/kotlin/BarTest.kt", false));
+
+        Path vitestWs = Files.createDirectories(workspace.resolve("vitest-app"));
+        Files.writeString(vitestWs.resolve("package.json"), "{\"devDependencies\":{\"vitest\":\"^2.0.0\"}}");
+        Files.createDirectories(vitestWs.resolve("src"));
+        Files.writeString(vitestWs.resolve("src/app.test.ts"), "");
+        assertEquals("npx vitest run src/app.test.ts",
+            VerifyCoordinator.buildTargetedCommandForTestFile(vitestWs, "src/app.test.ts", false));
+
+        Path cargoWs = Files.createDirectories(workspace.resolve("cargo-app"));
+        Files.writeString(cargoWs.resolve("Cargo.toml"), "[workspace]\nmembers=[\"crates/core\"]\n");
+        Files.createDirectories(cargoWs.resolve("crates/core/tests"));
+        Files.writeString(cargoWs.resolve("crates/core/Cargo.toml"), "[package]\nname = \"pilot_core\"\n");
+        Files.writeString(cargoWs.resolve("crates/core/tests/smoke.rs"), "");
+        assertEquals("cargo test -p pilot_core --test smoke",
+            VerifyCoordinator.buildTargetedCommandForTestFile(cargoWs, "crates/core/tests/smoke.rs", false));
+
+        Path pyWs = Files.createDirectories(workspace.resolve("py-app"));
+        Files.writeString(pyWs.resolve("pyproject.toml"), "[project]\nname='x'\n");
+        Files.createDirectories(pyWs.resolve("tests"));
+        Files.writeString(pyWs.resolve("tests/test_auth.py"), "");
+        assertEquals("pytest -q tests/test_auth.py",
+            VerifyCoordinator.buildTargetedCommandForTestFile(pyWs, "tests/test_auth.py", false));
+
+        Path goWs = Files.createDirectories(workspace.resolve("go-app"));
+        Files.writeString(goWs.resolve("go.mod"), "module example.com/app\n");
+        Files.createDirectories(goWs.resolve("pkg/auth"));
+        Files.writeString(goWs.resolve("pkg/auth/login_test.go"), "");
+        assertEquals("go test ./pkg/auth",
+            VerifyCoordinator.buildTargetedCommandForTestFile(goWs, "pkg/auth/login_test.go", false));
+    }
+
     private void seedSubmoduleSurefireXml() throws IOException {
         Files.writeString(workspace.resolve("pom.xml"), "<project/>", StandardCharsets.UTF_8);
         Path reportsDir = workspace.resolve("module-a/target/surefire-reports");

@@ -127,12 +127,12 @@ public final class ProjectTestDetector {
         }
         for (Project target : projects) {
             Path project = target.directory();
-            DetectedTestSuite suite = target.suite(windows);
+            DetectedTestSuite suite = target.suite(root, changedFiles, windows);
             if (suite == null) {
                 suites.add(new DetectedTestSuite("unknown", "", false, "改动文件没有对应的项目测试入口", project));
                 continue;
             }
-            if (!project.equals(root)) {
+            if (!project.equals(root) && (suite.workingDir() == null || !suite.workingDir().equals(root))) {
                 String rel = root.relativize(project).toString().replace('\\', '/');
                 suite = new DetectedTestSuite(suite.ecosystem(), suite.command(), suite.hasExistingTests(),
                     "在受影响子项目 " + rel + "/ 中" + suite.detail(), project);
@@ -150,11 +150,11 @@ public final class ProjectTestDetector {
     }
 
     private record Project(Path directory, String ecosystem) {
-        DetectedTestSuite suite(boolean windows) {
+        DetectedTestSuite suite(Path workspaceRoot, Collection<String> changedFiles, boolean windows) {
             return switch (ecosystem) {
-                case "node" -> detectNode(directory, windows);
+                case "node" -> detectNode(directory, windows, changedFiles);
                 case "maven" -> detectMaven(directory, windows);
-                case "gradle" -> detectGradle(directory, windows);
+                case "gradle" -> detectScopedGradle(workspaceRoot, directory, windows);
                 case "go" -> detectGo(directory);
                 case "rust" -> detectRust(directory);
                 case "python" -> detectPython(directory, windows);
@@ -302,7 +302,16 @@ public final class ProjectTestDetector {
     }
 
     private static DetectedTestSuite detectNode(Path root, boolean windows) {
+        return detectNode(root, windows, List.of());
+    }
+
+    private static DetectedTestSuite detectNode(Path root, boolean windows, Collection<String> changedFiles) {
         String runner = detectNodePackageManager(root, windows);
+        List<String> targeted = findTargetedNodeScripts(root, changedFiles, windows);
+        if (!targeted.isEmpty()) {
+            return new DetectedTestSuite("node", targeted.getFirst(), true, "按改动域命中定向检查脚本: " + targeted.getFirst(),
+                root);
+        }
         String testScript = readPackageJsonScript(root.resolve("package.json"), "test");
         String fallbackScript = "";
         if (testScript.isBlank() || isPlaceholderNpmTest(testScript)) {
@@ -344,6 +353,37 @@ public final class ProjectTestDetector {
         boolean hasTests = hasMatchingFiles(root, ProjectTestFileScanner::isJvmTestFile);
         return new DetectedTestSuite("gradle", cmd, hasTests,
             hasTests ? "检测到 Gradle 工程与单元测试文件" : "检测到 Gradle 构建文件，但 src/test 下尚无单元测试文件", root);
+    }
+
+    private static DetectedTestSuite detectScopedGradle(Path workspaceRoot, Path moduleDir, boolean windows) {
+        Path settingsRoot = findGradleSettingsRoot(workspaceRoot, moduleDir);
+        if (settingsRoot == null || settingsRoot.equals(moduleDir)) {
+            return detectGradle(moduleDir, windows);
+        }
+        String rel = settingsRoot.relativize(moduleDir).toString().replace('\\', '/');
+        String task = ":" + rel.replace('/', ':') + ":test";
+        boolean hasTests = hasMatchingFiles(moduleDir, ProjectTestFileScanner::isJvmTestFile);
+        return new DetectedTestSuite("gradle", gradleTaskCommand(settingsRoot, task, windows), hasTests,
+            hasTests ? "检测到受影响 Gradle 子模块（" + rel + "）与单元测试" : "检测到 Gradle 子模块（" + rel + "），但尚无单元测试文件", settingsRoot);
+    }
+
+    static Path findGradleSettingsRoot(Path workspaceRoot, Path startDir) {
+        Path cursor = startDir;
+        while (cursor != null && (workspaceRoot == null || cursor.startsWith(workspaceRoot))) {
+            if (Files.isRegularFile(cursor.resolve("settings.gradle.kts"))
+                || Files.isRegularFile(cursor.resolve("settings.gradle"))) {
+                return cursor;
+            }
+            if (workspaceRoot != null && cursor.equals(workspaceRoot)) {
+                break;
+            }
+            cursor = cursor.getParent();
+        }
+        return null;
+    }
+
+    static List<String> findTargetedNodeScripts(Path projectDir, Collection<String> changedFiles, boolean windows) {
+        return ProjectTestFileScanner.findTargetedNodeScripts(projectDir, changedFiles, windows);
     }
 
     private static DetectedTestSuite detectGo(Path root) {
