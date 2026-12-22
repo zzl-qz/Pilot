@@ -1528,6 +1528,7 @@ export interface TaskControlServiceUsage {
   inputAllowance: number;
   outputAllowance: number;
   continuationRounds: number;
+  cache: unknown;
 }
 
 /** TaskDiagnosticsService.java / CommandView */
@@ -1632,6 +1633,7 @@ export interface UsageServiceUsageReport {
   totalOutputTokens: number;
   totalCachedInputTokens: number;
   details: RequestTotalsSummary;
+  byModel: (unknown)[];
 }
 
 /** ValidationEvidence.java / ValidationEvidence */

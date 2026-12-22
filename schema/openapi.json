@@ -1400,6 +1400,19 @@
         }
       }
     },
+    "/api/mcp/external-candidates": {
+      "get": {
+        "operationId": "ExternalMcpDiscoveryController.listGlobalCandidates",
+        "tags": [
+          "ExternalMcpDiscovery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/mcp/servers": {
       "get": {
         "operationId": "McpConfigController.globalServers",
@@ -7008,6 +7021,29 @@
         "operationId": "SessionCompareController.lineage",
         "tags": [
           "SessionCompare"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/mcp/external-candidates": {
+      "get": {
+        "operationId": "ExternalMcpDiscoveryController.listSessionCandidates",
+        "tags": [
+          "ExternalMcpDiscovery"
         ],
         "responses": {
           "200": {
