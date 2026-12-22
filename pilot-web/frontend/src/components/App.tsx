@@ -13,6 +13,7 @@ import { ErrorBoundary, type ErrorBoundaryFallbackContext } from './ErrorBoundar
 import { RootErrorFallback } from './RootErrorFallback.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { WorkbenchTopbar } from './shell/WorkbenchTopbar.js';
+import { IdeAgentHeader } from './ide/IdeAgentHeader.js';
 import { WindowChrome } from './shell/WindowChrome.js';
 import { WallpaperBackdrop } from './shell/WallpaperBackdrop.js';
 import { ConnectionBanner, NoticeBanner, BackgroundAttentionBar } from './shell/ShellBanners.js';
@@ -103,6 +104,7 @@ function Workbench() {
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
   const showPet = useStore((state) => Boolean(state.ui.showPet));
   const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const ideAgentOpen = useStore((state) => state.ui.ideAgentOpen !== false);
   const sessionId = useStore((state) => state.sessionId);
   const splitCompareSessionId = useStore((state) => state.ui.splitCompareSessionId || null);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
@@ -110,7 +112,6 @@ function Workbench() {
   const reviewExpanded = useStore((state) => !state.ui.ideMode && state.ui.reviewExpanded && state.ui.inspectorOpen && state.ui.inspectorTab === 'changes');
 
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  const [ideAgentOpen, setIdeAgentOpen] = useState(true);
   const [ideAgentWidth, setIdeAgentWidth] = useState(readIdeAgentWidth);
   const [narrowViewport, setNarrowViewport] = useState(() => window.matchMedia('(max-width: 960px)').matches);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -119,9 +120,11 @@ function Workbench() {
   const [resizing, setResizing] = useState<{ kind: ResizeKind; startX: number; startWidth: number } | null>(null);
   const appRef = useRef<HTMLDivElement>(null);
 
+  const sidebarDrawer = ideMode || narrowViewport;
+
   useWorkbenchBridge(ready);
   useWorkbenchShortcuts();
-  useDrawerFocusTrap(appRef, sidebarOpen, narrowViewport);
+  useDrawerFocusTrap(appRef, sidebarOpen, sidebarDrawer);
 
   useEffect(() => {
     const syncLayout = () => {
@@ -170,7 +173,7 @@ function Workbench() {
   if (inspectorTab === 'browser') preferred = Math.max(480, Math.min(640, Math.round(viewportWidth * 0.42)));
   else if (wideInspector) preferred = Math.max(460, Math.min(580, Math.round(viewportWidth * 0.38)));
   const reviewVisible = inspectorOpen && !ideMode;
-  const fit = fitWorkbench(viewportWidth, layout, sidebarOpen && !reviewExpanded, reviewVisible, preferred);
+  const fit = fitWorkbench(viewportWidth, layout, sidebarOpen && !reviewExpanded && !ideMode, reviewVisible, preferred);
 
   /*
    * 两侧分栏拖拽：按下时记下起点与当前宽度，之后的 pointermove 在 window 上跟手，
@@ -277,7 +280,7 @@ function Workbench() {
       {/* 各区块单独兜底：任何一块渲染异常都不该把整页卸载成白屏 */}
       <WindowChrome />
       <ErrorBoundary name="侧栏"><Sidebar /></ErrorBoundary>
-      {sidebarOpen && (
+      {sidebarOpen && sidebarDrawer && (
         <ActionButton
           variant="ghost"
           className="sidebar-scrim"
@@ -323,8 +326,11 @@ function Workbench() {
               <Suspense fallback={<IdeWorkspacePlaceholder />}>
                 <IdeWorkspace
                   agentOpen={ideAgentOpen}
-                  onToggleAgent={() => setIdeAgentOpen((open) => !open)}
-                  onOpenAgent={() => setIdeAgentOpen(true)}
+                  onToggleAgent={() => useStore.getState().setUi((ui) => {
+                    const next = ui.ideAgentOpen === false;
+                    return { ideAgentOpen: next, ideAgentHistoryOpen: next ? ui.ideAgentHistoryOpen : false };
+                  })}
+                  onOpenAgent={() => useStore.getState().setUi({ ideAgentOpen: true })}
                   onExitIdeMode={() => setWorkbenchIdeMode(false)}
                 />
               </Suspense>
@@ -349,6 +355,11 @@ function Workbench() {
             aria-hidden={ideMode && !ideAgentOpen ? true : undefined}
           >
             <WallpaperBackdrop scope="thread" />
+            {ideMode && (
+              <ErrorBoundary name="Agent 会话顶栏">
+                <IdeAgentHeader />
+              </ErrorBoundary>
+            )}
             <ErrorBoundary name="任务契约"><DeferredTaskContract /></ErrorBoundary>
             <ErrorBoundary name="消息流"><Thread /></ErrorBoundary>
             <ErrorBoundary name="假设账本"><ThreadHypothesisBridge /></ErrorBoundary>

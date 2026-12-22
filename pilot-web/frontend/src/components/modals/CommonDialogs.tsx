@@ -172,6 +172,8 @@ export function ShortcutsModal() {
     isIde: true,
     items: [
       ['切换对话 / IDE 视角', formatIdeShortcut('toggle-ide-mode', keymap)],
+      ['切换 / 聚焦右侧 Agent 面板', formatShortcutSpec('Mod+Shift+L')],
+      ['打开 / 关闭 Agent 历史会话', formatShortcutSpec('Mod+Alt+L')],
       ['快速打开（@ 符号 / : 行号 / > 命令）', quickOpenHint],
       ['全局代码搜索（Find in Files）', formatIdeShortcut('find-in-files', keymap)],
       ['最近打开的文件 / 文件结构大纲', `${formatIdeShortcut('recent-files', keymap)} / ${formatIdeShortcut('file-structure', keymap)}`],
@@ -215,7 +217,7 @@ export function ShortcutsModal() {
       title: '工作台导航',
       isIde: false,
       items: [
-        ['新建任务', shortcut('N')],
+        ['新建任务', `${shortcut('N')} / ${formatShortcutSpec('Alt+Shift+N')}`],
         ['命令面板 / 会话跳转', shortcut('K')],
         ['搜索历史消息与书签', shortcut('Shift+F')],
         ['展开 / 收起左侧栏', shortcut('B')],

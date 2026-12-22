@@ -87,7 +87,7 @@ html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode
 }
 
 html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode
-  :is(.ide-runbar, .ide-tabbar, .ide-editor-toolbar, .ide-editor-status, .ide-dock-header) {
+  :is(.ide-runbar, .ide-agent-header, .ide-tabbar, .ide-editor-toolbar, .ide-editor-status, .ide-dock-header) {
   background-color: color-mix(in srgb, var(--surface-sidebar) 70%, transparent);
 }
 

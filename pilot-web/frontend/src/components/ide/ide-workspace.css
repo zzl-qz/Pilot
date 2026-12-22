@@ -52,6 +52,9 @@
 
 .stage.is-ide-mode > .thread-pane.is-ide-agent-pane {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   width: var(--ide-agent-w, 390px);
   min-width: 300px;
   max-width: 52vw;
@@ -506,6 +509,62 @@
   .stage.is-ide-mode > .thread-pane.is-ide-agent-pane { width: 280px; min-width: 240px; }
 }
 
+/* === 5. IDE Mode Global Sidebar Overlay Drawer (all viewports) === */
+html[data-theme] body .app.ide-mode,
+html[data-theme] body .app.ide-mode.sidebar-open,
+html[data-theme] body .app.ide-mode.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+html[data-theme] body .app.ide-mode > .gutter-left { display: none; }
+html[data-theme] body .app.ide-mode > .main { grid-column: 1; }
+@media (min-width: 961px) {
+  html[data-theme] body .app.ide-mode > .main { margin-left: var(--space-2); }
+}
+html[data-theme] body .app.ide-mode.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading {
+  width: auto;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  background: transparent;
+  border-right: 0;
+}
+html[data-theme] body .app.ide-mode > .sidebar.rail {
+  position: fixed;
+  top: var(--shell-top);
+  bottom: 0;
+  left: 0;
+  width: min(var(--sidebar-w), calc(100vw - 24px));
+  z-index: 60;
+  background-color: var(--surface-sidebar);
+  border-right: 1px solid var(--border-default);
+  box-shadow: var(--shadow-modal);
+  transform: translateX(-100%);
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+html[data-theme] body .app.ide-mode.sidebar-open > .sidebar.rail {
+  transform: translateX(0);
+  visibility: visible;
+  opacity: 1;
+  pointer-events: auto;
+}
+html[data-theme] body .app.ide-mode.sidebar-collapsed > .sidebar.rail {
+  transform: translateX(-100%);
+  visibility: hidden;
+  pointer-events: none;
+}
+html[data-theme] body .app.ide-mode > .sidebar-scrim.pilot-btn {
+  display: block;
+  position: fixed;
+  inset: var(--shell-top) 0 0 0;
+  z-index: 59;
+  width: auto;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background-color: var(--surface-scrim);
+}
+html[data-theme] body .app.ide-mode > .sidebar-scrim.pilot-btn:hover { background-color: var(--surface-scrim); }
+
 @media (prefers-reduced-motion: reduce) {
-  .ide-resize-handle, .ide-tree-caret { transition: none; }
+  .ide-resize-handle, .ide-tree-caret, html[data-theme] body .app.ide-mode > .sidebar.rail { transition: none; }
 }

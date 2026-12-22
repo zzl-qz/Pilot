@@ -5,6 +5,7 @@ import { isCommandActive } from '../../lib/command-tasks.js';
 import { isAltReviewShortcut, isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut, hasVisibleOverlay } from '../../lib/interaction.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import type { IdeKeyEventLike, IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
+import { toggleOrFocusIdeAgentPane, triggerIdeAgentNewSession } from '../ide/ide-agent-actions.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchSessionsChanged } from '../../lib/submission-ux.js';
@@ -26,7 +27,7 @@ export function setWorkbenchIdeMode(next?: boolean): void {
       && window.matchMedia('(max-width: 960px)').matches;
     const restoreSidebar = narrow ? false : (sidebarOpenBeforeIde ?? ui.sidebarOpen);
     sidebarOpenBeforeIde = null;
-    return { ideMode: false, sidebarOpen: restoreSidebar };
+    return { ideMode: false, sidebarOpen: restoreSidebar, ideAgentHistoryOpen: false };
   });
 }
 
@@ -68,8 +69,12 @@ export function useWorkbenchBridge(ready: boolean) {
     if (command === 'reload') state.reloadWorkbench();
     if (command === 'focus-composer') state.composerApi?.focus();
     if (command === 'new-session') {
-      state.startNewSession();
-      requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+      if (state.ui.ideMode) {
+        triggerIdeAgentNewSession();
+      } else {
+        state.startNewSession();
+        requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+      }
     }
     if (command === 'focus-pending') {
       const target = state.globalPendingApprovals[0]?.sessionId || state.globalPendingQuestions[0]?.sessionId;
@@ -257,6 +262,9 @@ export type WorkbenchIdeShortcutAction =
   | 'ide-toggle-left-sidebar'
   | 'shell-toggle-sidebar'
   | 'shell-toggle-shortcuts'
+  | 'ide-toggle-agent-pane'
+  | 'ide-toggle-agent-history'
+  | 'new-session'
   | 'pass-to-editor'
   | null;
 
@@ -286,6 +294,18 @@ export function resolveWorkbenchIdeShortcut(
     if (!opts.ideMode) return 'shell-toggle-sidebar';
     if (opts.keymap === 'jetbrains' && opts.insideCodeEditor) return 'pass-to-editor';
     return 'ide-toggle-left-sidebar';
+  }
+  if (mod && event.shiftKey && !event.altKey && (event.code === 'KeyL' || keyLower === 'l')) {
+    return opts.ideMode ? 'ide-toggle-agent-pane' : null;
+  }
+  if (mod && event.altKey && !event.shiftKey && event.code === 'KeyL') {
+    return opts.ideMode ? 'ide-toggle-agent-history' : null;
+  }
+  if (mod && !event.shiftKey && !event.altKey && (event.code === 'KeyN' || keyLower === 'n')) {
+    return 'new-session';
+  }
+  if (!event.ctrlKey && !event.metaKey && event.altKey && event.shiftKey && event.code === 'KeyN') {
+    return 'new-session';
   }
   if (mod && !event.shiftKey && !event.altKey && (event.code === 'Slash' || event.key === '/')) {
     return opts.insideCodeEditor ? 'pass-to-editor' : 'shell-toggle-shortcuts';
@@ -409,6 +429,31 @@ export function useWorkbenchShortcuts() {
         useStore.getState().setUi({ sidebarOpen: !useStore.getState().ui.sidebarOpen });
         return;
       }
+      if (ideShellAction === 'ide-toggle-agent-pane') {
+        event.preventDefault();
+        toggleOrFocusIdeAgentPane();
+        return;
+      }
+      if (ideShellAction === 'ide-toggle-agent-history') {
+        event.preventDefault();
+        const state = useStore.getState();
+        if (state.ui.ideAgentOpen === false) {
+          state.setUi({ ideAgentOpen: true, ideAgentHistoryOpen: true });
+        } else {
+          state.setUi((ui) => ({ ideAgentHistoryOpen: !ui.ideAgentHistoryOpen }));
+        }
+        return;
+      }
+      if (ideShellAction === 'new-session') {
+        event.preventDefault();
+        if (useStore.getState().ui.ideMode) {
+          triggerIdeAgentNewSession();
+        } else {
+          useStore.getState().startNewSession();
+          requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+        }
+        return;
+      }
       if (ideShellAction === 'shell-toggle-shortcuts') {
         event.preventDefault();
         useStore.getState().setUi({ shortcutsOpen: !useStore.getState().ui.shortcutsOpen });
@@ -434,13 +479,6 @@ export function useWorkbenchShortcuts() {
         } else {
           state.setUi({ inspectorOpen: true, inspectorTab: 'terminal', ideMode: false });
         }
-        return;
-      }
-      // Ctrl/⌘+N：新任务并聚焦输入框
-      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'n') {
-        event.preventDefault();
-        useStore.getState().startNewSession();
-        requestAnimationFrame(() => useStore.getState().composerApi?.focus());
         return;
       }
       if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === ',') {
@@ -474,10 +512,11 @@ export function useWorkbenchShortcuts() {
         || state.ui.searchOpen || state.ui.resultsOpen || state.ui.schedulesOpen || state.ui.recurringOpen || state.ui.ideasOpen
         || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.rewindMenuOpen || state.ui.skillsInstall || state.ui.confirm || state.ui.sandboxModal
         || state.ui.mobileConnectionOpen || state.ui.notificationsOpen || state.ui.shortcutsOpen
+        || state.ui.ideAgentHistoryOpen
         || hasVisibleOverlay()
       );
       if (overlayOpen || isModalBlockingShortcuts()) return;
-      if (state.ui.sidebarOpen && window.matchMedia('(max-width: 960px)').matches) {
+      if (state.ui.sidebarOpen && (state.ui.ideMode || window.matchMedia('(max-width: 960px)').matches)) {
         event.preventDefault();
         state.setUi({ sidebarOpen: false });
         document.getElementById('sidebar-toggle')?.focus();

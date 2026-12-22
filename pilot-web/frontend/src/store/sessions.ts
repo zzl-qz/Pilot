@@ -133,7 +133,7 @@ function resetSessionState(draft: StoreState) {
   draft.ui.agentsDockOpen = false;
   draft.ui.queueEdit = null;
   draft.ui.splitCompareSessionId = null;
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px)').matches) draft.ui.sidebarOpen = false;
+  if (draft.ui.ideMode || (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 960px)').matches)) draft.ui.sidebarOpen = false;
   draft.ui.draftFiles = [];
   draft.ui.checkpointDialog = null;
   draft.ui.changeView = null;
