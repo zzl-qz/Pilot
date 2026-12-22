@@ -14,7 +14,7 @@ export type IdeBottomDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'stac
 export type IdeLeftSidebarTab = 'files' | 'changes' | 'outline';
 export type IdeSearchModalKind = 'everywhere' | 'recent' | 'outline' | 'references' | 'definitions' | 'find-in-files' | 'goto-line';
 export type IdeRunCommandKind = 'run' | 'debug' | 'stop';
-export type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; viewMode?: IdeFileViewMode; reload?: boolean; skipNavHistory?: boolean };
+export type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; viewMode?: IdeFileViewMode; reload?: boolean; silentReload?: boolean; skipNavHistory?: boolean };
 export type SymbolQuery = { path: string; line: number; column?: number; symbol?: string; content?: string };
 export type ToggleBpOpts = { condition?: string; logMessage?: string; enabled?: boolean; sessionId?: string | null };
 export type StartRunOpts = { mode?: 'run' | 'debug'; debugPort?: number };
@@ -33,6 +33,13 @@ export interface IdeTab {
 export interface PausedLocation { path: string; line: number; frameId: string | number; threadId: string | number }
 interface DebugWatchItem { id: string; expression: string; result?: string; type?: string; error?: string }
 export interface IdeNotice { tone: 'info' | 'ok' | 'warn' | 'danger'; text: string }
+interface RecentlySelfSavedEntry { sha256: string; at: number }
+interface FindInFilesSeed { query?: string; glob?: string; nonce: number }
+
+export const IDE_AUTO_SAVE_STORAGE_KEY = 'pilot.ide.autoSave';
+export const IDE_AUTO_LOCATE_STORAGE_KEY = 'pilot.ide.autoLocateInTree';
+export const IDE_WORD_WRAP_STORAGE_KEY = 'pilot.ide.wordWrap';
+export const SELF_SAVE_SUPPRESS_MS = 5000;
 
 const MAX_RECENT = 40;
 const MAX_CLOSED_TABS = 20;
@@ -348,13 +355,93 @@ export function writeRecent(wsKey: string, list: string[]): void {
   writeJson(`${RECENT_PREFIX}${wsKey}`, list.slice(0, MAX_RECENT));
 }
 
+export function readIdeAutoSave(storage: { getItem: (k: string) => string | null } = ideLocalStore): boolean {
+  try {
+    return storage.getItem(IDE_AUTO_SAVE_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function writeIdeAutoSave(
+  enabled: boolean,
+  storage: { setItem?: (k: string, v: string) => void; trySetItem?: (k: string, v: string) => boolean } = ideLocalStore
+): boolean {
+  const val = enabled ? 'true' : 'false';
+  try {
+    if (typeof storage.trySetItem === 'function') storage.trySetItem(IDE_AUTO_SAVE_STORAGE_KEY, val);
+    else storage.setItem?.(IDE_AUTO_SAVE_STORAGE_KEY, val);
+  } catch (error) {
+    void error;
+  }
+  return enabled;
+}
+
+export function readIdeAutoLocate(storage: { getItem: (k: string) => string | null } = ideLocalStore): boolean {
+  try {
+    return storage.getItem(IDE_AUTO_LOCATE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeIdeAutoLocate(
+  enabled: boolean,
+  storage: { setItem?: (k: string, v: string) => void; trySetItem?: (k: string, v: string) => boolean } = ideLocalStore
+): boolean {
+  const val = enabled ? 'true' : 'false';
+  try {
+    if (typeof storage.trySetItem === 'function') storage.trySetItem(IDE_AUTO_LOCATE_STORAGE_KEY, val);
+    else storage.setItem?.(IDE_AUTO_LOCATE_STORAGE_KEY, val);
+  } catch (error) {
+    void error;
+  }
+  return enabled;
+}
+
+export function readIdeWordWrap(storage: { getItem: (k: string) => string | null } = ideLocalStore): boolean {
+  try {
+    return storage.getItem(IDE_WORD_WRAP_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function writeIdeWordWrap(
+  enabled: boolean,
+  storage: { setItem?: (k: string, v: string) => void; trySetItem?: (k: string, v: string) => boolean } = ideLocalStore
+): boolean {
+  const val = enabled ? 'true' : 'false';
+  try {
+    if (typeof storage.trySetItem === 'function') storage.trySetItem(IDE_WORD_WRAP_STORAGE_KEY, val);
+    else storage.setItem?.(IDE_WORD_WRAP_STORAGE_KEY, val);
+  } catch (error) {
+    void error;
+  }
+  return enabled;
+}
+
+/** 判定路径是否刚刚由本客户端主动落盘（用于抑制 changeReport 触发的误重载与误报外部变更）。 */
+export function isRecentlySelfSaved(
+  map: Readonly<Record<string, RecentlySelfSavedEntry>>,
+  path: string,
+  now = Date.now(),
+  windowMs = SELF_SAVE_SUPPRESS_MS
+): boolean {
+  const clean = normalizePath(path);
+  if (!clean) return false;
+  const entry = map[clean];
+  if (!entry) return false;
+  return now >= entry.at && now - entry.at <= windowMs;
+}
+
 export function readSavedTabs(wsKey: string): SavedTabsState {
   const parsed = readJson<unknown>(`${TABS_PREFIX}${wsKey}`, null);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { paths: [], active: null };
   const rec = parsed as Record<string, unknown>;
   const paths = Array.isArray(rec.paths)
     ? [...new Set(rec.paths.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).map(normalizePath))]
-      .slice(0, MAX_SAVED_TABS)
+      .slice(-MAX_SAVED_TABS)
     : [];
   const active = typeof rec.active === 'string' && paths.includes(normalizePath(rec.active))
     ? normalizePath(rec.active)
@@ -363,11 +450,21 @@ export function readSavedTabs(wsKey: string): SavedTabsState {
 }
 
 export function writeSavedTabs(wsKey: string, paths: string[], active: string | null): void {
-  const cleanPaths = [...new Set(paths.map(normalizePath).filter(Boolean))].slice(0, MAX_SAVED_TABS);
-  const cleanActive = active && cleanPaths.includes(normalizePath(active))
-    ? normalizePath(active)
-    : (cleanPaths[0] ?? null);
-  writeJson(`${TABS_PREFIX}${wsKey}`, { paths: cleanPaths, active: cleanActive });
+  const unique = [...new Set(paths.map(normalizePath).filter(Boolean))];
+  const normalizedActive = active ? normalizePath(active) : null;
+  let kept = unique;
+  if (unique.length > MAX_SAVED_TABS) {
+    const tail = unique.slice(-MAX_SAVED_TABS);
+    if (normalizedActive && unique.includes(normalizedActive) && !tail.includes(normalizedActive)) {
+      kept = [normalizedActive, ...unique.filter((p) => p !== normalizedActive).slice(-(MAX_SAVED_TABS - 1))];
+    } else {
+      kept = tail;
+    }
+  }
+  const cleanActive = normalizedActive && kept.includes(normalizedActive)
+    ? normalizedActive
+    : (kept[0] ?? null);
+  writeJson(`${TABS_PREFIX}${wsKey}`, { paths: kept, active: cleanActive });
 }
 
 export function groupDiagnostics(list: IdeDiagnostic[]): Record<string, IdeDiagnostic[]> {
@@ -429,6 +526,14 @@ export function createInitialIdeState() {
     recentFiles: readRecent(workspaceKey),
     pilotReviewPaths: [] as string[],
     keymap: readIdeKeymap(ideLocalStore),
+    autoSave: readIdeAutoSave(ideLocalStore),
+    autoLocateInTree: readIdeAutoLocate(ideLocalStore),
+    wordWrap: readIdeWordWrap(ideLocalStore),
+    saveRevision: 0,
+    recentlySelfSaved: {} as Record<string, RecentlySelfSavedEntry>,
+    findInFilesSeed: null as FindInFilesSeed | null,
+    replaceRequestNonce: 0,
+    editorMaximized: false,
     navHistory: [] as IdeNavLocation[],
     navIndex: -1,
     treeLocateRequest: null as { path: string; nonce: number } | null,

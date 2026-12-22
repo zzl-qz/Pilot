@@ -17,6 +17,7 @@ import {
 } from '../lib/submission-ux.js';
 import { resolveSkillCommand, toSkillCommands } from '../lib/skills.js';
 import { parseSlashCommand } from '../lib/commands.js';
+import { useIdeStore } from '../lib/ide/ide-store.js';
 import { sameUserInput } from '../thread-utils.js';
 
 export function createInputActions({ set, get }: StoreContext): StoreSlice<'registerComposer' | 'modelReady' | 'submitInput' | 'composerApi'> {
@@ -183,6 +184,11 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       }
       // 创建会话是异步的，期间可能开始切换模型；发送前再次确认配置已保存。
       if (!get().modelReady()) return false;
+      // 发送消息给 Agent 前自动落盘所有非只读、非冲突的 IDE 脏标签，确保 Agent 读取到磁盘最新代码。
+      const ideState = useIdeStore.getState();
+      if (ideState.tabs.some((t) => (t.dirty || t.saving) && !t.conflict && !t.readOnly)) {
+        await ideState.saveAllDirtyTabs(sessionId, get().workspace || '', { silent: true });
+      }
       if (slashCall?.command === '/plan') get().setUi({ executionMode: 'plan' });
       const built = buildOutgoingMessagePayload({
         text: messageTask ?? text,

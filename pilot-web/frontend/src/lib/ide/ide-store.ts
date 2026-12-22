@@ -5,37 +5,40 @@ import { immer } from 'zustand/middleware/immer';
 import { api, ApiError } from '../../api.js';
 import { normalizePath } from '../diff.js';
 import { errorInfo } from '../errors.js';
-import {
-  extractNormalizedRuns, ideApi,
-  type ActiveRun, type BreakpointSpec, type DebugAiSnapshot, type DebugAttachPayload,
-  type DebugControlAction, type DebugEvaluateResult, type DebugFrame, type DebugLaunchPayload,
-  type DebugSession, type DebugVariable, type DefinitionLocation, type DefinitionsResponse,
-  type IdeDiagnostic, type OutlineSymbol, type ReferencesResponse, type RunConfig,
-  type RunConfigInput, type StacktraceAnalysis
+import type {
+  ActiveRun, BreakpointSpec, DebugAiSnapshot, DebugAttachPayload,
+  DebugControlAction, DebugEvaluateResult, DebugFrame, DebugLaunchPayload,
+  DebugSession, DebugVariable, DefinitionLocation, DefinitionsResponse,
+  IdeDiagnostic, OutlineSymbol, ReferencesResponse, RunConfig,
+  RunConfigInput, StacktraceAnalysis
 } from './ide-api.js';
 import { writeIdeKeymap, type IdeKeymapScheme } from './ide-keymap.js';
 import type { IdeFileViewMode } from '../../components/ide/ide-file-types.js';
 import {
-  applyLoadedFileToTab, clampPos, cleanWsKey, createInitialIdeState, fileTitle, groupDiagnostics, ideLocalStore,
-  mutateToggleBreakpoint, mutateUpdateBreakpoint, pruneDeletedPaths, pushClosedTab, pushNavEntry, pushRecent,
+  applyLoadedFileToTab, clampPos, cleanWsKey, createInitialIdeState, fileTitle, ideLocalStore,
+  pruneDeletedPaths, pushClosedTab, pushNavEntry, pushRecent,
   readBreakpoints, readRecent, readSavedTabs, reconstructOriginalFromPatch, remapRenamedPaths,
-  writeBreakpoints, writeRecent, writeSavedTabs,
+  writeIdeAutoLocate, writeIdeAutoSave, writeIdeWordWrap, writeRecent, writeSavedTabs,
   type IdeBottomDockTab, type IdeDiffMode, type IdeLeftSidebarTab, type IdeNotice, type IdeRunCommandKind,
   type IdeSearchModalKind, type IdeTab, type OpenFileOpts, type PausedLocation,
   type StartRunOpts, type SymbolQuery, type ToggleBpOpts
 } from './ide-persistence.js';
+import { createIdeRuntimeActions } from './ide-store-runtime.js';
 
 export { reconstructOriginalFromPatch };
 export type { IdeBottomDockTab, IdeDiffMode, IdeFileViewMode, IdeNotice, IdeRunCommandKind, IdeSearchModalKind, IdeTab, PausedLocation };
 
 export type IdeState = ReturnType<typeof createInitialIdeState> & {
+  setIoContext: (sessionId: string | null, workspace: string) => void;
   setWorkspace: (workspace: string) => void;
+  switchWorkspace: (workspace: string, prevCtx?: { sessionId: string | null; workspace: string }) => Promise<void>;
   openFile: (sessionId: string | null, workspace: string, path: string, opts?: OpenFileOpts) => Promise<void>;
   restoreSavedTabs: (sessionId: string | null, workspace: string) => Promise<boolean>;
   closeTab: (path: string, opts?: { force?: boolean }) => boolean;
   reopenLastClosedTab: (sessionId: string | null, workspace: string) => Promise<void>;
   closeOtherTabs: (keepPath: string) => void;
   closeTabsToRight: (fromPath: string) => void;
+  closeUnmodifiedTabs: () => void;
   closeAllTabs: () => void;
   reorderTab: (fromPath: string, toPath: string) => void;
   renameOpenTab: (fromPath: string, toPath: string) => void;
@@ -53,8 +56,10 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   navigateBack: (sessionId: string | null, workspace: string) => Promise<void>;
   navigateForward: (sessionId: string | null, workspace: string) => Promise<void>;
   requestLocateInTree: (path?: string) => void;
+  clearTreeLocateRequest: () => void;
   triggerRunCommand: (kind: IdeRunCommandKind) => void;
-  saveActiveTab: (sessionId: string | null, workspace: string, targetPath?: string, opts?: { force?: boolean }) => Promise<boolean>;
+  saveActiveTab: (sessionId: string | null, workspace: string, targetPath?: string, opts?: { force?: boolean; silent?: boolean }) => Promise<boolean>;
+  saveAllDirtyTabs: (sessionId: string | null, workspace: string, opts?: { silent?: boolean; onlyPath?: string }) => Promise<boolean>;
   toggleBreakpoint: (path: string, line: number, opts?: ToggleBpOpts) => void;
   updateBreakpoint: (path: string, line: number, patch: Partial<Omit<BreakpointSpec, 'path' | 'line'>>, sessionId?: string | null) => void;
   clearBreakpoints: (path?: string, sessionId?: string | null) => void;
@@ -84,10 +89,16 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   fetchDebugAiSnapshot: (sessionId: string, frameId?: string | number) => Promise<DebugAiSnapshot | null>;
   analyzeStacktrace: (sessionId: string, text: string) => Promise<StacktraceAnalysis>;
   setKeymap: (keymap: IdeKeymapScheme) => void;
+  setAutoSave: (enabled: boolean) => void;
+  setAutoLocateInTree: (enabled: boolean) => void;
+  setWordWrap: (enabled: boolean) => void;
   setBottomDock: (open: boolean, tab?: IdeBottomDockTab) => void;
   setLeftSidebarTab: (tab: IdeLeftSidebarTab) => void;
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
+  toggleEditorMaximized: () => void;
   setSearchModal: (modal: IdeSearchModalKind | null) => void;
+  openFindInFiles: (seed?: { query?: string; glob?: string }) => void;
+  requestEditorReplace: () => void;
   setReferencesResult: (result: ReferencesResponse | null) => void;
   setDefinitionsResult: (result: DefinitionsResponse | null) => void;
   setNotice: (notice: IdeNotice | null) => void;
@@ -95,13 +106,15 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
 };
 
 const openRequestSeq = new Map<string, number>();
+const pendingFollowUpSaves = new Set<string>();
+const inFlightSaves = new Map<string, Promise<boolean>>();
+let activeIoCtx: { sessionId: string | null; workspace: string } = { sessionId: null, workspace: '' };
+let preMaximizeLayout: { leftCollapsed: boolean; bottomDockOpen: boolean } | null = null;
 let workspaceEpoch = 0; // 切工作区后旧工作区在途的打开/保存回包一律丢弃，避免串写
 const findTab = (tabs: IdeTab[], path: string) => tabs.find((item) => item.path === path);
-function withDirtyTabContent(tabs: IdeTab[], params: SymbolQuery): SymbolQuery {
-  if (params.content !== undefined) return params;
-  const sourceTab = findTab(tabs, normalizePath(params.path));
-  return sourceTab?.dirty ? { ...params, content: sourceTab.content } : params;
-}
+const clearResolvedDangerNotice = (d: IdeState) => {
+  if (d.notice?.tone === 'danger' && !d.tabs.some((t) => t.conflict || Boolean(t.error))) d.notice = null;
+};
 const persistTabs = (s: Pick<IdeState, 'workspaceKey' | 'tabs' | 'activeTabPath'>) =>
   writeSavedTabs(s.workspaceKey, s.tabs.map((t) => t.path), s.activeTabPath);
 
@@ -109,26 +122,42 @@ const ideStoreApi = createStore<IdeState>()(
   immer((set, get) => ({
     ...createInitialIdeState(),
 
+    setIoContext(sessionId, workspace) { activeIoCtx = { sessionId, workspace: workspace || '' }; },
     setWorkspace(workspace) {
       const nextKey = cleanWsKey(workspace);
       if (get().workspaceKey === nextKey) return;
       // 标签按工作区持久化（切回由 restoreSavedTabs 恢复），但旧仓库标签/诊断必须清空，否则 Cmd+S 会串写到新仓库同名路径。
       workspaceEpoch += 1;
+      pendingFollowUpSaves.clear();
+      inFlightSaves.clear();
       set((d) => Object.assign(d, {
-        workspaceKey: nextKey,
-        tabs: [], activeTabPath: null, recentlyClosedTabs: [], pilotReviewPaths: [], navHistory: [], navIndex: -1,
-        breakpoints: readBreakpoints(nextKey), recentFiles: readRecent(nextKey),
-        diagnostics: [], diagnosticsByFile: {}, diagnosticsLoading: false, diagnosticsError: '',
-        outlineByFile: {}, referencesResult: null, definitionsResult: null, searchModal: null, treeLocateRequest: null
+        workspaceKey: nextKey, tabs: [], activeTabPath: null, recentlyClosedTabs: [], pilotReviewPaths: [],
+        recentlySelfSaved: {}, navHistory: [], navIndex: -1, breakpoints: readBreakpoints(nextKey),
+        recentFiles: readRecent(nextKey), diagnostics: [], diagnosticsByFile: {}, diagnosticsLoading: false,
+        diagnosticsError: '', outlineByFile: {}, referencesResult: null, definitionsResult: null,
+        searchModal: null, treeLocateRequest: null, notice: null
       }));
+    },
+    async switchWorkspace(workspace, prevCtx) {
+      const nextKey = cleanWsKey(workspace);
+      if (!workspace || get().workspaceKey === nextKey) return;
+      const ctx = prevCtx ?? activeIoCtx;
+      if (get().tabs.some((t) => (t.dirty || t.saving) && !t.readOnly && !t.conflict) && (ctx.sessionId || ctx.workspace)) {
+        await get().saveAllDirtyTabs(ctx.sessionId, ctx.workspace, { silent: true });
+      }
+      get().setWorkspace(workspace);
     },
 
     async openFile(sessionId, workspace, path, opts) {
       const cleanPath = normalizePath(path);
       if (!cleanPath) return;
       if (workspace) get().setWorkspace(workspace);
+      activeIoCtx = { sessionId, workspace: workspace || activeIoCtx.workspace };
       const prevState = get();
       const prevActive = prevState.activeTabPath ? findTab(prevState.tabs, prevState.activeTabPath) : null;
+      if (prevActive && prevActive.path !== cleanPath && prevState.autoSave && prevActive.dirty && !prevActive.readOnly && !prevActive.conflict) {
+        void get().saveActiveTab(sessionId, workspace, prevActive.path, { silent: true });
+      }
       const existing = findTab(prevState.tabs, cleanPath);
       const targetLine = clampPos(opts?.line ?? existing?.cursorLine);
       const targetCol = clampPos(opts?.column ?? existing?.cursorCol);
@@ -141,26 +170,21 @@ const ideStoreApi = createStore<IdeState>()(
         let idx = d.navIndex;
         if (prevActive && (prevActive.path !== cleanPath || opts?.line != null)) {
           const seeded = pushNavEntry(hist, idx, { path: prevActive.path, line: prevActive.cursorLine, column: prevActive.cursorCol });
-          hist = seeded.history;
-          idx = seeded.index;
+          hist = seeded.history; idx = seeded.index;
         }
         const pushed = pushNavEntry(hist, idx, { path: cleanPath, line: targetLine, column: targetCol });
-        d.navHistory = pushed.history;
-        d.navIndex = pushed.index;
+        d.navHistory = pushed.history; d.navIndex = pushed.index;
       };
 
       if (existing && !opts?.reload && !existing.error) {
         set((d) => {
-          d.activeTabPath = cleanPath;
-          d.recentFiles = nextRecent;
-          recordNavigation(d);
+          d.activeTabPath = cleanPath; d.recentFiles = nextRecent; recordNavigation(d);
           const t = findTab(d.tabs, cleanPath);
           if (!t) return;
           if (opts?.diffMode) t.diffMode = opts.diffMode;
           if (opts?.viewMode) t.viewMode = opts.viewMode;
           if (opts?.line != null && Number.isFinite(opts.line)) {
-            t.cursorLine = clampPos(opts.line);
-            t.cursorCol = clampPos(opts.column);
+            t.cursorLine = clampPos(opts.line); t.cursorCol = clampPos(opts.column);
             if (t.viewMode === 'preview' && !t.readOnly) t.viewMode = 'split';
             t.revealNonce += 1;
           }
@@ -170,30 +194,40 @@ const ideStoreApi = createStore<IdeState>()(
       }
       const seq = (openRequestSeq.get(cleanPath) ?? 0) + 1;
       const epoch = workspaceEpoch;
+      const silentReload = Boolean(opts?.reload && opts?.silentReload && existing);
       openRequestSeq.set(cleanPath, seq);
-      set((d) => {
-        d.activeTabPath = cleanPath;
-        d.recentFiles = nextRecent;
-        recordNavigation(d);
-        const found = findTab(d.tabs, cleanPath);
-        if (found) {
-          found.loading = true; found.error = '';
-          if (opts?.diffMode) found.diffMode = opts.diffMode;
-          if (opts?.viewMode) found.viewMode = opts.viewMode;
-        } else {
-          d.tabs.push({
-            path: cleanPath, title: fileTitle(cleanPath), content: '', savedContent: '', baseContent: null,
-            sha256: '', dirty: false, loading: true, saving: false, error: '', diffMode: opts?.diffMode ?? 'code',
-            viewMode: opts?.viewMode, cursorLine: targetLine, cursorCol: targetCol, revealNonce: opts?.line != null ? 1 : 0
-          });
-        }
-      });
-      persistTabs(get());
+      if (!silentReload) {
+        set((d) => {
+          d.activeTabPath = cleanPath; d.recentFiles = nextRecent; recordNavigation(d);
+          const found = findTab(d.tabs, cleanPath);
+          if (found) {
+            found.loading = true; found.error = '';
+            if (opts?.diffMode) found.diffMode = opts.diffMode;
+            if (opts?.viewMode) found.viewMode = opts.viewMode;
+          } else {
+            d.tabs.push({
+              path: cleanPath, title: fileTitle(cleanPath), content: '', savedContent: '', baseContent: null,
+              sha256: '', dirty: false, loading: true, saving: false, error: '', diffMode: opts?.diffMode ?? 'code',
+              viewMode: opts?.viewMode, cursorLine: targetLine, cursorCol: targetCol, revealNonce: opts?.line != null ? 1 : 0
+            });
+          }
+        });
+        persistTabs(get());
+      }
       try {
         const res = sessionId ? await api.file(sessionId, cleanPath) : await api.workspaceFile(workspace, cleanPath);
         if (epoch !== workspaceEpoch || openRequestSeq.get(cleanPath) !== seq) return;
         const isText = (res?.kind ?? (res?.binary ? 'binary' : 'text')) === 'text';
-        set((d) => { const t = findTab(d.tabs, cleanPath); if (t) applyLoadedFileToTab(t, res, { ...opts, preserveViewMode: Boolean(opts?.reload) }); });
+        set((d) => {
+          const t = findTab(d.tabs, cleanPath);
+          if (!t) return;
+          if (silentReload) {
+            if (t.dirty) return;
+            if (res?.sha256 && res.sha256 === t.sha256 && (res.content ?? '') === t.content) return;
+          }
+          applyLoadedFileToTab(t, res, { ...opts, preserveViewMode: Boolean(opts?.reload) });
+          clearResolvedDangerNotice(d);
+        });
         if (sessionId && isText && !res?.binary && !res?.truncated) {
           try {
             const patch = await api.fileDiff(sessionId, cleanPath);
@@ -203,7 +237,7 @@ const ideStoreApi = createStore<IdeState>()(
           } catch (error) { void error; }
         }
       } catch (error) {
-        if (epoch !== workspaceEpoch || openRequestSeq.get(cleanPath) !== seq) return;
+        if (epoch !== workspaceEpoch || openRequestSeq.get(cleanPath) !== seq || silentReload) return;
         const msg = errorInfo(error).message || '无法加载文件内容';
         set((d) => { const t = findTab(d.tabs, cleanPath); if (t) { t.loading = false; t.error = msg; } });
       }
@@ -236,6 +270,7 @@ const ideStoreApi = createStore<IdeState>()(
         d.tabs.splice(idx, 1);
         d.recentlyClosedTabs = pushClosedTab(d.recentlyClosedTabs, cleanPath);
         if (d.activeTabPath === cleanPath) d.activeTabPath = (d.tabs[idx] ?? d.tabs[idx - 1])?.path ?? null;
+        clearResolvedDangerNotice(d);
       });
       persistTabs(get());
       return true;
@@ -270,11 +305,20 @@ const ideStoreApi = createStore<IdeState>()(
       });
       persistTabs(get());
     },
+    closeUnmodifiedTabs() {
+      set((d) => {
+        for (const t of d.tabs) if (!t.dirty) d.recentlyClosedTabs = pushClosedTab(d.recentlyClosedTabs, t.path);
+        d.tabs = d.tabs.filter((t) => t.dirty);
+        if (!d.tabs.some((t) => t.path === d.activeTabPath)) d.activeTabPath = d.tabs[0]?.path ?? null;
+      });
+      persistTabs(get());
+    },
     closeAllTabs() {
       set((d) => {
         for (const t of d.tabs) if (!t.dirty) d.recentlyClosedTabs = pushClosedTab(d.recentlyClosedTabs, t.path);
         d.tabs = d.tabs.filter((t) => t.dirty);
         d.activeTabPath = d.tabs[0]?.path ?? null;
+        clearResolvedDangerNotice(d);
       });
       persistTabs(get());
     },
@@ -303,10 +347,17 @@ const ideStoreApi = createStore<IdeState>()(
     },
     setActiveTab(path) {
       const cleanPath = normalizePath(path);
-      const target = findTab(get().tabs, cleanPath);
+      const prevState = get();
+      const target = findTab(prevState.tabs, cleanPath);
       if (!target) return;
-      const nextRecent = pushRecent(get().recentFiles, cleanPath);
-      writeRecent(get().workspaceKey, nextRecent);
+      if (prevState.activeTabPath && prevState.activeTabPath !== cleanPath && prevState.autoSave) {
+        const prevTab = findTab(prevState.tabs, prevState.activeTabPath);
+        if (prevTab && prevTab.dirty && !prevTab.readOnly && !prevTab.conflict && (activeIoCtx.sessionId || activeIoCtx.workspace)) {
+          void get().saveActiveTab(activeIoCtx.sessionId, activeIoCtx.workspace, prevTab.path, { silent: true });
+        }
+      }
+      const nextRecent = pushRecent(prevState.recentFiles, cleanPath);
+      writeRecent(prevState.workspaceKey, nextRecent);
       set((d) => {
         d.activeTabPath = cleanPath; d.recentFiles = nextRecent;
         const pushed = pushNavEntry(d.navHistory, d.navIndex, { path: cleanPath, line: target.cursorLine, column: target.cursorCol });
@@ -317,7 +368,14 @@ const ideStoreApi = createStore<IdeState>()(
     setTabDiffMode(path, mode) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.diffMode = mode; }); },
     setTabViewMode(path, mode) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) { t.viewMode = mode; t.diffMode = 'code'; } }); },
     setTabBaseContent(path, baseContent) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.baseContent = baseContent; }); },
-    markTabExternalChange(path, changed) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) { t.externalChanged = changed; if (!changed) t.conflict = false; } }); },
+    markTabExternalChange(path, changed) {
+      set((d) => {
+        const t = findTab(d.tabs, normalizePath(path));
+        if (!t) return;
+        t.externalChanged = changed;
+        if (!changed) { t.conflict = false; t.error = ''; clearResolvedDangerNotice(d); }
+      });
+    },
     markPilotReviewPaths(paths) {
       const clean = paths.map(normalizePath).filter(Boolean);
       if (clean.length > 0) set((d) => { d.pilotReviewPaths = [...new Set([...d.pilotReviewPaths, ...clean])]; });
@@ -372,218 +430,120 @@ const ideStoreApi = createStore<IdeState>()(
     },
     requestLocateInTree(path) {
       const target = normalizePath(path ?? get().activeTabPath ?? '');
-      if (target) set((d) => { d.leftSidebarTab = 'files'; d.treeLocateRequest = { path: target, nonce: (d.treeLocateRequest?.nonce ?? 0) + 1 }; });
+      if (target) set((d) => {
+        d.leftSidebarCollapsed = false; d.editorMaximized = false; d.leftSidebarTab = 'files';
+        d.treeLocateRequest = { path: target, nonce: (d.treeLocateRequest?.nonce ?? 0) + 1 };
+      });
     },
+    clearTreeLocateRequest() { set((d) => { d.treeLocateRequest = null; }); },
     triggerRunCommand(kind) { set((d) => { d.runCommandRequest = { kind, nonce: (d.runCommandRequest?.nonce ?? 0) + 1 }; }); },
     async saveActiveTab(sessionId, workspace, targetPath, opts) {
       if (workspace && cleanWsKey(workspace) !== get().workspaceKey) return false;
       const path = normalizePath(targetPath ?? get().activeTabPath ?? '');
       const tab = findTab(get().tabs, path);
-      if (!tab || tab.readOnly || tab.loading || tab.saving) return false;
-      const snapshot = tab.content;
-      const epoch = workspaceEpoch;
-      set((d) => { const t = findTab(d.tabs, path); if (t) { t.saving = true; t.error = ''; } });
-      try {
-        const expectedHash = opts?.force ? undefined : (tab.sha256 || undefined);
-        const saved = await api.saveFile(sessionId, workspace, path, snapshot, expectedHash);
-        if (epoch !== workspaceEpoch) return false;
-        set((d) => {
-          const t = findTab(d.tabs, path);
-          if (!t) return;
-          t.saving = false; t.savedContent = snapshot; t.conflict = false; t.externalChanged = false;
-          if (saved?.sha256) t.sha256 = saved.sha256;
-          t.dirty = t.content !== snapshot;
-          d.notice = { tone: 'ok', text: `已保存 ${t.title}` };
-        });
-        return true;
-      } catch (error) {
-        if (epoch !== workspaceEpoch) return false;
-        const conflict = (error instanceof ApiError && error.status === 409) || errorInfo(error).status === 409;
-        const msg = conflict ? '文件已在外部被修改，请刷新后再保存或切换 Diff 对比差异。' : errorInfo(error).message || '保存失败，请稍后重试。';
-        set((d) => {
-          const t = findTab(d.tabs, path);
-          if (t) { t.saving = false; t.error = msg; if (conflict) { t.conflict = true; t.externalChanged = true; } }
-          d.notice = { tone: 'danger', text: msg };
-        });
-        return false;
+      if (!tab || tab.readOnly || tab.loading) return false;
+      if (opts?.silent && !opts?.force && tab.conflict) return false;
+      if (!tab.dirty && !opts?.force && !tab.saving) return true;
+      if (tab.saving) {
+        pendingFollowUpSaves.add(path);
+        const existingPromise = inFlightSaves.get(path);
+        return existingPromise ?? true;
       }
+      const runSave = async (curOpts?: { force?: boolean; silent?: boolean }): Promise<boolean> => {
+        const cur = findTab(get().tabs, path);
+        if (!cur || cur.readOnly || cur.loading) return false;
+        if (curOpts?.silent && !curOpts?.force && cur.conflict) return false;
+        if (!cur.dirty && !curOpts?.force) return true;
+        const snapshot = cur.content;
+        const epoch = workspaceEpoch;
+        set((d) => { const t = findTab(d.tabs, path); if (t) { t.saving = true; t.error = ''; } });
+        try {
+          const expectedHash = curOpts?.force ? undefined : (cur.sha256 || undefined);
+          const saved = await api.saveFile(sessionId, workspace, path, snapshot, expectedHash);
+          if (epoch !== workspaceEpoch) return false;
+          let followUp = false;
+          set((d) => {
+            const t = findTab(d.tabs, path);
+            if (!t) return;
+            t.saving = false; t.savedContent = snapshot; t.conflict = false; t.externalChanged = false;
+            if (saved?.sha256) t.sha256 = saved.sha256;
+            t.dirty = t.content !== snapshot;
+            d.saveRevision += 1;
+            d.recentlySelfSaved[path] = { sha256: t.sha256, at: Date.now() };
+            if (!curOpts?.silent) d.notice = { tone: 'ok', text: `已保存 ${t.title}` };
+            else clearResolvedDangerNotice(d);
+            if (pendingFollowUpSaves.has(path) && t.dirty) followUp = true;
+          });
+          pendingFollowUpSaves.delete(path);
+          if (followUp) return runSave({ silent: curOpts?.silent });
+          return true;
+        } catch (error) {
+          pendingFollowUpSaves.delete(path);
+          if (epoch !== workspaceEpoch) return false;
+          const conflict = (error instanceof ApiError && error.status === 409) || errorInfo(error).status === 409;
+          const msg = conflict ? '文件已在外部被修改，请刷新后再保存或切换 Diff 对比差异。' : errorInfo(error).message || '保存失败，请稍后重试。';
+          set((d) => {
+            const t = findTab(d.tabs, path);
+            if (t) { t.saving = false; t.error = msg; if (conflict) { t.conflict = true; t.externalChanged = true; } }
+            d.notice = { tone: 'danger', text: msg };
+          });
+          return false;
+        }
+      };
+      const promise = runSave(opts).finally(() => { inFlightSaves.delete(path); });
+      inFlightSaves.set(path, promise);
+      return promise;
+    },
+    async saveAllDirtyTabs(sessionId, workspace, opts) {
+      if (workspace && cleanWsKey(workspace) !== get().workspaceKey) return false;
+      const onlyClean = opts?.onlyPath ? normalizePath(opts.onlyPath) : null;
+      const targets = get().tabs.filter((t) =>
+        (!onlyClean || t.path === onlyClean) && (t.dirty || t.saving) && !t.readOnly && !t.conflict && !t.loading
+      );
+      if (targets.length === 0) return true;
+      const results = await Promise.all(
+        targets.map((t) => get().saveActiveTab(sessionId, workspace, t.path, { silent: opts?.silent ?? true }))
+      );
+      return results.every(Boolean);
     },
 
-    toggleBreakpoint(path, line, opts) {
-      const cleanPath = normalizePath(path);
-      if (!cleanPath) return;
-      set((d) => { mutateToggleBreakpoint(d.breakpoints, cleanPath, clampPos(line), opts); });
-      writeBreakpoints(get().workspaceKey, get().breakpoints);
-      if (opts?.sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(opts.sessionId, cleanPath);
-    },
-    updateBreakpoint(path, line, patch, sessionId) {
-      const cleanPath = normalizePath(path);
-      if (!cleanPath) return;
-      set((d) => { mutateUpdateBreakpoint(d.breakpoints, cleanPath, clampPos(line), patch); });
-      writeBreakpoints(get().workspaceKey, get().breakpoints);
-      if (sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(sessionId, cleanPath);
-    },
-    clearBreakpoints(path, sessionId) {
-      const cleanPath = path ? normalizePath(path) : '';
-      set((d) => { if (cleanPath) delete d.breakpoints[cleanPath]; else d.breakpoints = {}; });
-      writeBreakpoints(get().workspaceKey, get().breakpoints);
-      if (sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(sessionId, cleanPath || undefined);
-    },
-    async loadDiagnostics(sessionId, path) {
-      set((d) => { d.diagnosticsLoading = true; d.diagnosticsError = ''; });
-      try {
-        const items = await ideApi.diagnostics(sessionId, path);
-        set((d) => {
-          d.diagnosticsLoading = false;
-          d.diagnostics = path ? [...d.diagnostics.filter((item) => normalizePath(item.path) !== normalizePath(path)), ...items] : items;
-          d.diagnosticsByFile = groupDiagnostics(d.diagnostics);
-        });
-        return items;
-      } catch (error) {
-        set((d) => { d.diagnosticsLoading = false; d.diagnosticsError = errorInfo(error).message || '加载代码诊断失败'; });
-        return [];
-      }
-    },
-    async loadOutline(sessionId, path) {
-      const cleanPath = normalizePath(path);
-      const symbols = await ideApi.outline(sessionId, cleanPath);
-      set((d) => { d.outlineByFile[cleanPath] = symbols; });
-      return symbols;
-    },
-    async resolveDefinition(sessionId, workspace, params) {
-      const locations = await ideApi.definition(sessionId, withDirtyTabContent(get().tabs, params));
-      if (locations.length === 1) {
-        set((d) => { d.definitionsResult = null; });
-        await get().openFile(sessionId, workspace, locations[0].path, { line: locations[0].line, column: locations[0].column });
-      } else if (locations.length > 1) {
-        set((d) => { d.definitionsResult = { symbol: params.symbol || locations[0].symbol || '', locations }; d.searchModal = 'definitions'; });
-      } else {
-        set((d) => { d.definitionsResult = null; d.notice = { tone: 'info', text: `未找到 ${params.symbol || '当前符号'} 的定义位置` }; });
-      }
-      return locations;
-    },
-    async findReferences(sessionId, params) {
-      const result = await ideApi.references(sessionId, withDirtyTabContent(get().tabs, params));
-      set((d) => { d.referencesResult = result; d.searchModal = 'references'; });
-      return result;
-    },
-    async loadRunConfigs(sessionId) {
-      const { configs, activeRuns } = await ideApi.listRunConfigs(sessionId);
-      set((d) => { d.runConfigs = configs; d.activeRuns = activeRuns; if (!d.selectedConfigId && configs[0]) d.selectedConfigId = configs[0].id; });
-    },
-    async saveRunConfig(sessionId, config) {
-      const saved = await ideApi.saveRunConfig(sessionId, config);
-      set((d) => { const idx = d.runConfigs.findIndex((i) => i.id === saved.id); if (idx >= 0) d.runConfigs[idx] = saved; else d.runConfigs.push(saved); d.selectedConfigId = saved.id; });
-      return saved;
-    },
-    async deleteRunConfig(sessionId, configId) {
-      await ideApi.deleteRunConfig(sessionId, configId);
-      set((d) => { d.runConfigs = d.runConfigs.filter((i) => i.id !== configId); if (d.selectedConfigId === configId) d.selectedConfigId = d.runConfigs[0]?.id ?? null; });
-    },
-    async startRunConfig(sessionId, configId, opts) {
-      const raw = await ideApi.startRunConfig(sessionId, configId, opts);
-      const nameByConfig = new Map(get().runConfigs.map((c) => [c.id, c.name]));
-      const mode: 'run' | 'debug' = opts?.mode === 'debug' ? 'debug' : 'run';
-      const started = extractNormalizedRuns(raw, configId, mode, nameByConfig);
-      const first: ActiveRun = started[0] ?? { runId: configId, configId, name: nameByConfig.get(configId) ?? configId, mode, status: 'RUNNING' };
-      set((d) => {
-        for (const run of started) {
-          const idx = d.activeRuns.findIndex((item) => item.runId === run.runId || item.configId === run.configId);
-          if (idx >= 0) d.activeRuns[idx] = run; else d.activeRuns.unshift(run);
-          if (run.debugId) d.activeDebugId = run.debugId;
-        }
-        d.bottomDockOpen = true;
-        d.bottomDockTab = first.mode === 'debug' ? 'debug' : 'run';
-      });
-      return first;
-    },
-    async stopRunConfig(sessionId, configId) {
-      const stopped = await ideApi.stopRunConfig(sessionId, configId);
-      const stoppedIds = new Set([...stopped.map((r) => r.configId), configId]);
-      set((d) => { d.activeRuns = d.activeRuns.filter((item) => !stoppedIds.has(item.configId)); });
-    },
-    selectRunConfig(configId) { set((d) => { d.selectedConfigId = configId; }); },
-    async syncActiveDebugBreakpoints(sessionId, path) {
-      const debugId = get().activeDebugId;
-      if (!debugId) return;
-      for (const filePath of path ? [normalizePath(path)] : Object.keys(get().breakpoints)) {
-        try {
-          const synced = await ideApi.syncBreakpoints(sessionId, debugId, filePath, get().breakpoints[filePath] ?? []);
-          set((d) => { if (synced.length > 0) d.breakpoints[filePath] = synced; });
-        } catch (error) { void error; }
-      }
-    },
-    async launchDebugSession(sessionId, payload) {
-      const session = await ideApi.launchDebug(sessionId, payload);
-      get().applyDebugSession(session); await get().syncActiveDebugBreakpoints(sessionId); return session;
-    },
-    async attachDebugSession(sessionId, payload) {
-      const session = await ideApi.attachDebug(sessionId, payload);
-      get().applyDebugSession(session); await get().syncActiveDebugBreakpoints(sessionId); return session;
-    },
-    async controlDebugSession(sessionId, action) {
-      const debugId = get().activeDebugId;
-      if (!debugId) return;
-      const next = await ideApi.debugAction(sessionId, debugId, action);
-      if (action === 'terminate') { set((d) => { d.activeDebugId = null; d.pausedLocation = null; d.frames = []; d.variablesByRef = {}; }); return; }
-      if (next) get().applyDebugSession(next);
-    },
-    applyDebugSession(session) {
-      set((d) => {
-        if (!session?.id) { d.pausedLocation = null; return; }
-        const idx = d.debugSessions.findIndex((item) => item.id === session.id);
-        if (idx >= 0) d.debugSessions[idx] = session; else d.debugSessions.unshift(session);
-        d.activeDebugId = session.id;
-        if (session.pausedPath && session.pausedLine) {
-          d.pausedLocation = { path: normalizePath(session.pausedPath), line: session.pausedLine, frameId: session.pausedFrameId ?? 0, threadId: session.threadId ?? 0 };
-          d.bottomDockOpen = true; d.bottomDockTab = 'debug';
-        } else if (session.status !== 'paused') d.pausedLocation = null;
-      });
-    },
-    setPausedLocation(loc) { set((d) => { d.pausedLocation = loc ? { ...loc, path: normalizePath(loc.path) } : null; }); },
-    setFrames(frames) { set((d) => { d.frames = frames; }); },
-    setVariables(refKey, vars) { set((d) => { d.variablesByRef[refKey] = vars; }); },
-    addWatch(expression) {
-      const trimmed = expression.trim();
-      if (trimmed) set((d) => { if (!d.watches.some((item) => item.expression === trimmed)) d.watches.push({ id: `watch-${Date.now()}-${d.watches.length}`, expression: trimmed }); });
-    },
-    removeWatch(id) { set((d) => { d.watches = d.watches.filter((item) => item.id !== id); }); },
-    async evaluateWatches(sessionId, frameId) {
-      const debugId = get().activeDebugId;
-      if (!debugId) return [];
-      const results: DebugEvaluateResult[] = [];
-      for (const watch of get().watches) {
-        try {
-          const ev = await ideApi.debugEvaluate(sessionId, debugId, frameId, watch.expression);
-          results.push(ev);
-          set((d) => { const t = d.watches.find((item) => item.id === watch.id); if (t) Object.assign(t, { result: ev.result, type: ev.type, error: ev.error }); });
-        } catch (error) {
-          const msg = errorInfo(error).message || '求值失败';
-          results.push({ expression: watch.expression, result: '', error: msg });
-          set((d) => { const t = d.watches.find((item) => item.id === watch.id); if (t) t.error = msg; });
-        }
-      }
-      return results;
-    },
-    async fetchDebugAiSnapshot(sessionId, frameId) {
-      const debugId = get().activeDebugId;
-      if (!debugId) return null;
-      const s = await ideApi.debugAiSnapshot(sessionId, debugId, frameId);
-      set((d) => { d.lastAiSnapshot = s; }); return s;
-    },
-    async analyzeStacktrace(sessionId, text) {
-      const a = await ideApi.analyzeStacktrace(sessionId, text);
-      set((d) => { d.stacktraceAnalysis = a; d.bottomDockOpen = true; d.bottomDockTab = 'stacktrace'; }); return a;
-    },
+    ...createIdeRuntimeActions(set, get, () => activeIoCtx.workspace),
     setKeymap(keymap) { const saved = writeIdeKeymap(keymap, ideLocalStore); set((d) => { d.keymap = saved; }); },
-    setBottomDock(open, tab) { set((d) => { d.bottomDockOpen = open; if (tab) d.bottomDockTab = tab; }); },
+    setAutoSave(enabled) { const saved = writeIdeAutoSave(enabled, ideLocalStore); set((d) => { d.autoSave = saved; }); },
+    setAutoLocateInTree(enabled) { const saved = writeIdeAutoLocate(enabled, ideLocalStore); set((d) => { d.autoLocateInTree = saved; }); },
+    setWordWrap(enabled) { const saved = writeIdeWordWrap(enabled, ideLocalStore); set((d) => { d.wordWrap = saved; }); },
+    setBottomDock(open, tab) { set((d) => { d.bottomDockOpen = open; if (open) d.editorMaximized = false; if (tab) d.bottomDockTab = tab; }); },
     setLeftSidebarTab(tab) { set((d) => { d.leftSidebarTab = tab; }); },
-    setLeftSidebarCollapsed(collapsed) { set((d) => { d.leftSidebarCollapsed = collapsed; }); },
+    setLeftSidebarCollapsed(collapsed) { set((d) => { d.leftSidebarCollapsed = collapsed; if (!collapsed) d.editorMaximized = false; }); },
+    toggleEditorMaximized() {
+      const cur = get();
+      if (!cur.editorMaximized) {
+        preMaximizeLayout = { leftCollapsed: cur.leftSidebarCollapsed, bottomDockOpen: cur.bottomDockOpen };
+        set((d) => { d.leftSidebarCollapsed = true; d.bottomDockOpen = false; d.editorMaximized = true; });
+      } else {
+        const restore = preMaximizeLayout ?? { leftCollapsed: false, bottomDockOpen: false };
+        preMaximizeLayout = null;
+        set((d) => { d.leftSidebarCollapsed = restore.leftCollapsed; d.bottomDockOpen = restore.bottomDockOpen; d.editorMaximized = false; });
+      }
+    },
     setSearchModal(modal) { set((d) => { d.searchModal = modal; }); },
+    openFindInFiles(seed) {
+      set((d) => {
+        if (seed && (seed.query !== undefined || seed.glob !== undefined)) {
+          d.findInFilesSeed = { ...seed, nonce: (d.findInFilesSeed?.nonce ?? 0) + 1 };
+        }
+        d.searchModal = 'find-in-files';
+      });
+    },
+    requestEditorReplace() { set((d) => { d.replaceRequestNonce += 1; }); },
     setReferencesResult(result) { set((d) => { d.referencesResult = result; }); },
     setDefinitionsResult(result) { set((d) => { d.definitionsResult = result; }); },
     setNotice(notice) { set((d) => { d.notice = notice; }); },
-    resetIdeState() { openRequestSeq.clear(); set((d) => { Object.assign(d, createInitialIdeState()); }); }
+    resetIdeState() {
+      openRequestSeq.clear(); pendingFollowUpSaves.clear(); inFlightSaves.clear();
+      preMaximizeLayout = null; activeIoCtx = { sessionId: null, workspace: '' };
+      set((d) => { Object.assign(d, createInitialIdeState()); });
+    }
   }))
 );
 

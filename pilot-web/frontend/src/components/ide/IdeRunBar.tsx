@@ -261,6 +261,7 @@ export function IdeRunBar({
     }
     setBusyAction(mode);
     try {
+      await useIdeStore.getState().saveAllDirtyTabs(sid, workspace, { silent: true });
       const raw = await ideApi.startRunConfig(sid, targetConfig.id, { mode });
       await applyStartedRuns(sid, targetConfig, raw, mode);
     } catch (err) {
@@ -282,6 +283,7 @@ export function IdeRunBar({
     attachCancelRef.current += 1;
     setAttachProgress('');
     try {
+      await useIdeStore.getState().saveAllDirtyTabs(sid, workspace, { silent: true });
       const raw = await ideApi.restartRunConfig(sid, selectedConfig.id, { mode: restartMode });
       await applyStartedRuns(sid, selectedConfig, raw, restartMode);
     } catch (err) {

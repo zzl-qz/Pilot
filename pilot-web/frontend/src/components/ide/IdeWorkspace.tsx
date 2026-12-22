@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { normalizePath } from '../../lib/diff.js';
+import { isRecentlySelfSaved } from '../../lib/ide/ide-persistence.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { ErrorBoundary } from '../ErrorBoundary.js';
@@ -50,7 +51,7 @@ export function IdeWorkspace({
   const autoRestartConfigId = useIdeStore((s) => s.autoRestartConfigId);
   const keymap = useIdeStore((s) => s.keymap);
   const tabs = useIdeStore((s) => s.tabs);
-  const ideNotice = useIdeStore((s) => s.notice);
+  const saveRevision = useIdeStore((s) => s.saveRevision);
   const storeLeftCollapsed = useIdeStore((s) => s.leftSidebarCollapsed);
 
   const effectiveWorkspace = workspace || draftWorkspace || '';
@@ -63,6 +64,8 @@ export function IdeWorkspace({
   const centerRef = useRef<HTMLDivElement | null>(null);
   const lastPreviewReqRef = useRef(previewRequest);
   const prevSessionIdRef = useRef<string | null>(sessionId);
+  const prevWorkspaceRef = useRef<string>(effectiveWorkspace);
+  const lastSaveRevRef = useRef(saveRevision);
   const prevAgentRunningRef = useRef(agentRunning);
   const pilotTouchedWindowRef = useRef(false);
   const lastChangeSigRef = useRef('');
@@ -103,6 +106,24 @@ export function IdeWorkspace({
     return () => window.removeEventListener('beforeunload', onBeforeUnload);
   }, [hasDirtyTabs]);
 
+  // 窗口失焦或页面隐藏时（autoSave 开启）自动静默落盘全部脏标签
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const flushDirty = () => {
+      const ide = useIdeStore.getState();
+      if (!ide.autoSave) return;
+      if (!ide.tabs.some((t) => t.dirty && !t.readOnly && !t.conflict)) return;
+      void ide.saveAllDirtyTabs(sessionId, effectiveWorkspace, { silent: true });
+    };
+    const onVisibility = () => { if (document.hidden) flushDirty(); };
+    window.addEventListener('blur', flushDirty);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('blur', flushDirty);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [sessionId, effectiveWorkspace]);
+
   // 当处于 VS Code 键位且有活跃调试会话时，告知全局快捷键层放行 F5 给调试继续而非刷新页面
   useEffect(() => {
     const debugActive = Boolean(activeDebugId && keymap === 'vscode');
@@ -117,10 +138,18 @@ export function IdeWorkspace({
     };
   }, [activeDebugId, keymap]);
 
-  // 同步工作区上下文；草稿会话绑定目录时自动确保后端会话就绪
+  // 同步工作区上下文（切换工作区前先刷盘脏标签）；草稿会话绑定目录时自动确保后端会话就绪
   useEffect(() => {
+    const ide = useIdeStore.getState();
+    ide.setIoContext(sessionId, effectiveWorkspace);
+    const prevWs = prevWorkspaceRef.current;
     if (effectiveWorkspace) {
-      useIdeStore.getState().setWorkspace(effectiveWorkspace);
+      if (prevWs && prevWs !== effectiveWorkspace) {
+        void ide.switchWorkspace(effectiveWorkspace, { sessionId: prevSessionIdRef.current, workspace: prevWs });
+      } else {
+        ide.setWorkspace(effectiveWorkspace);
+      }
+      prevWorkspaceRef.current = effectiveWorkspace;
     }
     if (!sessionId && draftSession?.workspace && typeof useStore.getState().ensureSession === 'function') {
       void useStore.getState().ensureSession().catch((err) => {
@@ -159,9 +188,10 @@ export function IdeWorkspace({
   }, [sessionId]);
 
   useEffect(() => {
-    if (!sessionId || !ideNotice || ideNotice.tone !== 'ok' || !ideNotice.text.startsWith('已保存 ')) return;
+    if (!sessionId || saveRevision <= lastSaveRevRef.current) return;
+    lastSaveRevRef.current = saveRevision;
     void useStore.getState().loadChanges();
-  }, [sessionId, ideNotice]);
+  }, [sessionId, saveRevision]);
 
   // 跟踪 Pilot Agent 运行态，精准识别「本轮 Pilot 触碰的文件」
   useEffect(() => {
@@ -198,15 +228,18 @@ export function IdeWorkspace({
     lastFileSigMapRef.current = nextMap;
 
     const ide = useIdeStore.getState();
-    if (!isInitialSnapshot && (agentRunning || pilotTouchedWindowRef.current) && updatedPaths.length > 0) {
-      ide.markPilotReviewPaths(updatedPaths);
+    const now = Date.now();
+    const externalUpdatedPaths = updatedPaths.filter((p) => !isRecentlySelfSaved(ide.recentlySelfSaved, p, now));
+    if (!isInitialSnapshot && (agentRunning || pilotTouchedWindowRef.current) && externalUpdatedPaths.length > 0) {
+      ide.markPilotReviewPaths(externalUpdatedPaths);
     }
 
-    const targets = isInitialSnapshot ? new Set(entries.map((e) => e.path)) : new Set(updatedPaths);
+    const targets = isInitialSnapshot ? new Set(entries.map((e) => e.path)) : new Set(externalUpdatedPaths);
     for (const tab of ide.tabs) {
       if (tab.loading || !targets.has(tab.path)) continue;
+      if (isRecentlySelfSaved(ide.recentlySelfSaved, tab.path, now)) continue;
       if (!tab.dirty) {
-        void ide.openFile(sessionId, effectiveWorkspace, tab.path, { reload: true, skipNavHistory: true });
+        void ide.openFile(sessionId, effectiveWorkspace, tab.path, { reload: true, silentReload: true, skipNavHistory: true });
       } else if (!isInitialSnapshot) {
         ide.markTabExternalChange(tab.path, true);
       }
