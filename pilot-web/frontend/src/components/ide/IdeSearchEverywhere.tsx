@@ -20,6 +20,7 @@ import { useIdeStore, type IdeSearchModalKind } from '../../lib/ide/ide-store.js
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon, IdeRunKindIcon, IdeSymbolBadge } from './IdeIcons.js';
+import { resolveRunDebugKind, type ExtendedRunConfig } from './ide-helpers.js';
 import { extractSingleLineSelection } from './ide-tree-helpers.js';
 import './ide.css';
 
@@ -50,6 +51,7 @@ interface ModalEntry {
   dirty?: boolean;
   open?: boolean;
   configId?: string;
+  runMode?: 'run' | 'debug';
   actionId?: string;
 }
 
@@ -308,6 +310,8 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       { id: 'act:diff-inline', kind: 'action', title: '切换行内 Diff 对比视图', subtitle: '在当前编辑器内嵌展示增删变更块', badge: '视图', actionId: 'diff-inline' },
       { id: 'act:outline', kind: 'action', title: '查看当前文件大纲', subtitle: '快速跳转到类、函数与方法定义', badge: '导航', shortcut: shortcutOf('file-structure'), actionId: 'outline' },
       { id: 'act:recent', kind: 'action', title: '查看最近打开的文件', subtitle: '快速在最近编辑的文件间切换', badge: '导航', shortcut: shortcutOf('recent-files'), actionId: 'recent' },
+      { id: 'act:open-debug', kind: 'action', title: '打开调试面板', subtitle: '展开底部调试工作台，管理断点、调用栈与变量', badge: '调试', actionId: 'open-debug' },
+      { id: 'act:debug-current', kind: 'action', title: 'Debug 当前配置', subtitle: '以断点调试模式启动当前选中的运行配置', badge: '调试', shortcut: shortcutOf('debug-current'), actionId: 'debug-current' },
       { id: 'act:dock', kind: 'action', title: '切换底部运行/调试/终端面板', subtitle: '展开或收起底部工具窗', badge: '面板', shortcut: formatShortcutSpec('Mod+J'), actionId: 'toggle-dock' },
       { id: 'act:sidebar', kind: 'action', title: '切换左侧文件栏', subtitle: '展开或收起项目文件树与变更栏', badge: '面板', shortcut: formatShortcutSpec('Mod+B'), actionId: 'toggle-sidebar' },
       ...(onToggleIdeMode ? [{ id: 'act:ide-mode', kind: 'action' as const, title: '切换 IDE 工作台模式', subtitle: '在对话视图与 IDE 工作台之间切换', badge: '视图', shortcut: shortcutOf('toggle-ide-mode'), actionId: 'toggle-ide-mode' }] : [])
@@ -414,12 +418,15 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
     }
 
     if (actionsOnly || scopeTab === 'all') {
-      for (const cfg of runConfigs) {
-        if (!matchesTerm(term, cfg.name, cfg.command, cfg.kind)) continue;
-        list.push({
-          id: `run:${cfg.id}`, kind: 'run', title: `运行 ${cfg.name}`,
-          subtitle: cfg.command || cfg.mainClass || cfg.kind, badge: '运行', runKind: cfg.kind, configId: cfg.id
-        });
+      const allConfigs = runConfigs as ExtendedRunConfig[];
+      for (const cfg of allConfigs) {
+        if (matchesTerm(term, cfg.name, cfg.command, cfg.kind, '运行', 'run')) {
+          list.push({ id: `run:${cfg.id}`, kind: 'run', title: `运行 ${cfg.name}`, subtitle: cfg.command || cfg.mainClass || cfg.kind, badge: '运行', runKind: cfg.kind, configId: cfg.id, runMode: 'run' });
+        }
+        const dbgKind = resolveRunDebugKind(cfg, allConfigs);
+        if ((dbgKind === 'java_jdi' || dbgKind === 'node_inspector') && matchesTerm(term, cfg.name, cfg.command, cfg.kind, 'debug', '调试')) {
+          list.push({ id: `debug:${cfg.id}`, kind: 'run', title: `Debug ${cfg.name}`, subtitle: cfg.debugCommand || cfg.command || cfg.mainClass || cfg.kind, badge: '调试', runKind: cfg.kind, configId: cfg.id, runMode: 'debug' });
+        }
       }
       for (const act of builtInActions) {
         if (matchesTerm(term, act.title, act.subtitle, act.badge)) list.push(act);
@@ -439,7 +446,8 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
     const ide = useIdeStore.getState();
     if (entry.kind === 'run' && entry.configId && sessionId) {
       close();
-      await ide.startRunConfig(sessionId, entry.configId, { mode: 'run' });
+      if (entry.runMode === 'debug') { ide.selectRunConfig(entry.configId); ide.triggerRunCommand('debug'); }
+      else await ide.startRunConfig(sessionId, entry.configId, { mode: 'run' });
       return;
     }
     if (entry.kind === 'action' && entry.actionId) {
@@ -457,6 +465,8 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       else if (entry.actionId === 'diagnostics' && sessionId) { ide.setBottomDock(true, 'problems'); await ide.loadDiagnostics(sessionId); }
       else if (entry.actionId === 'diff-split' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'split');
       else if (entry.actionId === 'diff-inline' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'inline');
+      else if (entry.actionId === 'open-debug') ide.setBottomDock(true, 'debug');
+      else if (entry.actionId === 'debug-current') ide.triggerRunCommand('debug');
       else if (entry.actionId === 'toggle-dock') ide.setBottomDock(!ide.bottomDockOpen);
       else if (entry.actionId === 'toggle-sidebar') ide.setLeftSidebarCollapsed(!ide.leftSidebarCollapsed);
       else if (entry.actionId === 'toggle-ide-mode') onToggleIdeMode?.();
@@ -557,8 +567,10 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
                   <span className="ide-se-item-icon">
                     {(entry.kind === 'file' || entry.kind === 'reference') && <IdeFileIcon name={entry.path?.split('/').pop() || entry.title} />}
                     {entry.kind === 'symbol' && <IdeSymbolBadge kind={entry.symbolKind || entry.badge || 'symbol'} />}
-                    {entry.kind === 'run' && <IdeRunKindIcon kind={entry.runKind || 'shell'} />}
-                    {entry.kind === 'action' && <IdeIcon name={entry.actionId === 'find-in-files' ? 'find-in-files' : 'sparkle'} colored />}
+                    {entry.kind === 'run' && (entry.runMode === 'debug' ? <IdeIcon name="bug" /> : <IdeRunKindIcon kind={entry.runKind || 'shell'} />)}
+                    {entry.kind === 'action' && (entry.actionId === 'open-debug' || entry.actionId === 'debug-current'
+                      ? <IdeIcon name="bug" />
+                      : <IdeIcon name={entry.actionId === 'find-in-files' ? 'find-in-files' : 'sparkle'} colored />)}
                   </span>
                   <span className="ide-se-item-text">
                     <span className="ide-se-item-title">

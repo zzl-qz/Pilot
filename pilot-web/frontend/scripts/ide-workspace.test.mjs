@@ -487,8 +487,8 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
     assert.match(runBarHtml, /id="ide-btn-search-everywhere"/);
     assert.match(runBarHtml, /id="ide-btn-bottom-dock"/);
     assert.match(runBarHtml, /id="ide-btn-agent-pane"/);
-    assert.doesNotMatch(runBarHtml, /id="ide-btn-debug"/, 'Debug button is folded into config dropdown');
-    assert.doesNotMatch(runBarHtml, /id="ide-btn-attach"/, 'Attach button is folded into config dropdown');
+    assert.match(runBarHtml, /id="ide-btn-debug"/, 'Debug button must be directly visible in top run bar');
+    assert.match(runBarHtml, /id="ide-btn-attach"/, 'Attach button must be directly visible in top run bar');
     assert.doesNotMatch(runBarHtml, /id="ide-btn-find-in-files"/, 'Search triggers are unified into a single search bar');
     assert.doesNotMatch(runBarHtml, /id="ide-btn-nav-back"/, 'Nav back/forward buttons removed from topbar');
     assert.match(runBarHtml, /ide-run-kind-icon/);
@@ -554,7 +554,7 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
     assert.match(wsHtml, /id="ide-bottom-dock"/);
     assert.doesNotMatch(wsHtml, /ide-dock-strip/, 'Folded second bottom strip must be removed (S1)');
 
-    // Idle bottom dock hides on-demand Debug & StackTrace tabs and shows + launcher (S10)
+    // Idle bottom dock keeps Debug tab always visible and places + launcher outside .ide-dock-tabs
     useIdeStore.setState({
       activeDebugId: null,
       pausedLocation: null,
@@ -572,11 +572,14 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
     assert.match(idleDockHtml, /id="ide-dock-tab-terminal"/);
     assert.match(idleDockHtml, /id="ide-dock-tab-problems"/);
     assert.match(idleDockHtml, /id="ide-dock-tab-run"/);
-    assert.doesNotMatch(idleDockHtml, /id="ide-dock-tab-debug"/);
+    assert.match(idleDockHtml, /id="ide-dock-tab-debug"/);
     assert.doesNotMatch(idleDockHtml, /id="ide-dock-tab-stacktrace"/);
     assert.match(idleDockHtml, /id="ide-dock-more-btn"/);
+    const tabsCloseIdx = idleDockHtml.indexOf('</div>', idleDockHtml.indexOf('class="ide-dock-tabs"'));
+    const moreIdx = idleDockHtml.indexOf('class="ide-dock-more"');
+    assert.ok(tabsCloseIdx > 0 && moreIdx > tabsCloseIdx, '.ide-dock-more must sit outside .ide-dock-tabs so menu is never clipped');
 
-    // Collapsed dock keeps status bar dock quick toggles without ide-dock-strip
+    // Collapsed dock keeps status bar dock quick toggles (including Debug) without ide-dock-strip
     useIdeStore.setState({ bottomDockOpen: false });
     const collapsedWsHtml = renderToStaticMarkup(
       React.createElement(IdeWorkspace, {
@@ -587,6 +590,7 @@ test('IDE Workspace components SSR: IdeRunBar, IdeLeftSidebar, IdeDebugPanel, Id
     assert.match(collapsedWsHtml, /id="ide-status-dock-terminal"/);
     assert.match(collapsedWsHtml, /id="ide-status-dock-problems"/);
     assert.match(collapsedWsHtml, /id="ide-status-dock-run"/);
+    assert.match(collapsedWsHtml, /id="ide-status-dock-debug"/);
   });
 
   // Reset store cleanly

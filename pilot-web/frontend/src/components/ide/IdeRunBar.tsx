@@ -403,7 +403,7 @@ export function IdeRunBar({
               <div className="ide-popover ide-config-popover-wrap">
                 <div className="ide-config-quick-actions" role="group" aria-label="调试与启动方式">
                   <ActionButton
-                    id="ide-btn-debug"
+                    id="ide-menu-btn-debug"
                     size="xs"
                     variant="subtle"
                     className="ide-btn-debug"
@@ -415,7 +415,7 @@ export function IdeRunBar({
                     Debug
                   </ActionButton>
                   <ActionButton
-                    id="ide-btn-attach"
+                    id="ide-menu-btn-attach"
                     size="xs"
                     variant="ghost"
                     icon={<IdeIcon name="attach" />}
@@ -477,7 +477,35 @@ export function IdeRunBar({
             title={selectedConfig ? `运行 ${selectedConfig.name} (${runHint})` : '选择或新建运行配置'}
             onClick={() => { void handleStart('run'); }}
           >
-            运行
+            <span className="ide-run-btn-label">运行</span>
+          </ActionButton>
+
+          <ActionButton
+            id="ide-btn-debug"
+            size="xs"
+            variant="subtle"
+            className="ide-btn-debug"
+            disabled={(!sessionId && !workspace) || !selectedConfig || !canDebugSelected || busyAction !== null}
+            icon={<IdeIcon name="bug" />}
+            title={canDebugSelected ? `以调试模式启动 ${selectedConfig?.name ?? ''} (${debugHint})` : `当前配置不支持直接断点调试 (${debugHint})`}
+            onClick={() => { void handleStart('debug'); }}
+          >
+            <span className="ide-run-btn-label">Debug</span>
+          </ActionButton>
+
+          <ActionButton
+            id="ide-btn-attach"
+            size="xs"
+            variant="ghost"
+            active={popover === 'attach'}
+            className="ide-btn-attach"
+            icon={<IdeIcon name="attach" />}
+            aria-expanded={popover === 'attach'}
+            title="附着到运行中的 Java JDWP / Node Inspector 或直接 Launch 调试"
+            onPointerDown={(e) => { if (popover === 'attach') e.stopPropagation(); }}
+            onClick={() => setPopover((prev) => (prev === 'attach' ? null : 'attach'))}
+          >
+            <span className="ide-run-btn-label ide-attach-btn-label">Attach</span>
           </ActionButton>
 
           {selectedActiveRun && (

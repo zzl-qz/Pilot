@@ -52,7 +52,7 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
@@ -60,7 +60,7 @@
 .ide-dock-tabs::-webkit-scrollbar { height: 2px; }
 .ide-dock-tabs::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--radius-pill); }
 .ide-dock-header:hover .ide-dock-tabs::-webkit-scrollbar-thumb { background: var(--border-strong); }
-.ide-dock-controls { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; }
+.ide-dock-controls { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; margin-left: auto; }
 
 .ide-dock-tab.pilot-btn {
   flex: none;

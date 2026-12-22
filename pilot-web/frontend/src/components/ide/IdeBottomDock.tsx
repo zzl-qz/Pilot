@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { useIdeStore, type IdeBottomDockTab } from '../../lib/ide/ide-store.js';
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
@@ -10,7 +10,7 @@ import { IdeProblemsTab } from './IdeProblemsTab.js';
 import { IdeStackTraceTab } from './IdeStackTraceTab.js';
 import { InteractiveTerminalPanel } from '../terminal/InteractiveTerminalPanel.js';
 import { isActiveRunStatus } from './ide-helpers.js';
-import { useHorizontalWheelScroll } from './ide-scroll-strip.js';
+import { scrollActiveChildIntoView, useHorizontalWheelScroll } from './ide-scroll-strip.js';
 import './ide-dock.css';
 
 interface IdeBottomDockProps {
@@ -30,7 +30,7 @@ function normalizeDockTab(tab: IdeBottomDockTab): NormalizedDockTab {
   return 'run';
 }
 
-/** 极简底部工具窗：常驻 3 个高频主签（终端 / 问题 / 运行），调试与堆栈分析按需显露或从 + 入口唤起。 */
+/** 底部工具窗：常驻高频主签（终端 / 问题 / 运行 / 调试），堆栈分析按需显露或从 + 入口唤起。 */
 export function IdeBottomDock({
   sessionId,
   workspace,
@@ -68,13 +68,23 @@ export function IdeBottomDock({
     [diagnostics]
   );
   const problemTotal = diagnostics.length;
-  const hasBreakpoints = useMemo(
-    () => Object.values(breakpoints).some((list) => list.length > 0),
+  const breakpointTotal = useMemo(
+    () => Object.values(breakpoints).reduce((sum, list) => sum + list.length, 0),
     [breakpoints]
   );
-  const showDebugTab = activeTab === 'debug' || Boolean(activeDebugId) || Boolean(pausedLocation) || hasBreakpoints;
   const showStacktraceTab = activeTab === 'stacktrace' || Boolean(stacktraceAnalysis) || Boolean(seededStacktrace);
-  const hasHiddenTools = !showDebugTab || !showStacktraceTab;
+  const hasHiddenTools = !showStacktraceTab;
+
+  useEffect(() => {
+    const el = dockTabsRef.current;
+    if (!el) return undefined;
+    const reveal = () => scrollActiveChildIntoView(el, '.ide-dock-tab.is-active');
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(reveal);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeTab, showStacktraceTab]);
 
   const selectTab = (tab: NormalizedDockTab) => {
     setMoreOpen(false);
@@ -151,22 +161,21 @@ export function IdeBottomDock({
             {runningCount > 0 && <span className="ide-run-dot is-running" aria-label={`${runningCount} 个运行中`} />}
           </ActionButton>
 
-          {showDebugTab && (
-            <ActionButton
-              id="ide-dock-tab-debug"
-              role="tab"
-              size="xs"
-              variant="ghost"
-              aria-selected={activeTab === 'debug'}
-              className={`ide-dock-tab${activeTab === 'debug' ? ' is-active' : ''}`}
-              icon={<IdeIcon name="bug" />}
-              onClick={() => selectTab('debug')}
-            >
-              <span>调试</span>
-              {pausedLocation && <StatusPill tone="warn" size="sm">暂停</StatusPill>}
-              {!pausedLocation && activeDebugId && <span className="ide-run-dot is-running" aria-label="调试连接中" />}
-            </ActionButton>
-          )}
+          <ActionButton
+            id="ide-dock-tab-debug"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'debug'}
+            className={`ide-dock-tab${activeTab === 'debug' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="bug" />}
+            onClick={() => selectTab('debug')}
+          >
+            <span>调试</span>
+            {pausedLocation && <StatusPill tone="warn" size="sm">暂停</StatusPill>}
+            {!pausedLocation && activeDebugId && <span className="ide-run-dot is-running" aria-label="调试连接中" />}
+            {!pausedLocation && !activeDebugId && breakpointTotal > 0 && <span className="ide-tab-count">{breakpointTotal}</span>}
+          </ActionButton>
 
           {showStacktraceTab && (
             <ActionButton
@@ -182,49 +191,37 @@ export function IdeBottomDock({
               <span>堆栈分析</span>
             </ActionButton>
           )}
-
-          {hasHiddenTools && (
-            <div ref={moreRef} className="ide-dock-more">
-              <IconActionButton
-                id="ide-dock-more-btn"
-                size="xs"
-                variant="ghost"
-                label="更多底部工具"
-                title="按需打开调试或堆栈分析"
-                icon={<Icon name="plus" />}
-                onClick={() => setMoreOpen((prev) => !prev)}
-              />
-              {moreOpen && (
-                <div className="ide-dock-more-menu" role="menu" aria-label="按需工具面板">
-                  {!showDebugTab && (
-                    <ActionButton
-                      id="ide-dock-open-debug"
-                      role="menuitem"
-                      size="xs"
-                      variant="ghost"
-                      className="ide-ctx-item"
-                      onClick={() => selectTab('debug')}
-                    >
-                      <span>调试面板</span>
-                    </ActionButton>
-                  )}
-                  {!showStacktraceTab && (
-                    <ActionButton
-                      id="ide-dock-open-stacktrace"
-                      role="menuitem"
-                      size="xs"
-                      variant="ghost"
-                      className="ide-ctx-item"
-                      onClick={() => selectTab('stacktrace')}
-                    >
-                      <span>堆栈分析</span>
-                    </ActionButton>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
+
+        {hasHiddenTools && (
+          <div ref={moreRef} className="ide-dock-more">
+            <IconActionButton
+              id="ide-dock-more-btn"
+              size="xs"
+              variant="ghost"
+              label="更多底部工具"
+              title="按需打开堆栈分析"
+              icon={<Icon name="plus" />}
+              onClick={() => setMoreOpen((prev) => !prev)}
+            />
+            {moreOpen && (
+              <div className="ide-dock-more-menu" role="menu" aria-label="按需工具面板">
+                {!showStacktraceTab && (
+                  <ActionButton
+                    id="ide-dock-open-stacktrace"
+                    role="menuitem"
+                    size="xs"
+                    variant="ghost"
+                    className="ide-ctx-item"
+                    onClick={() => selectTab('stacktrace')}
+                  >
+                    <span>堆栈分析</span>
+                  </ActionButton>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         <div className="ide-dock-controls">
           <ActionButton

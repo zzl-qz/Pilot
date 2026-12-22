@@ -534,14 +534,19 @@ async function runSuite(page, label, url) {
   await page.mouse.click(pos.x, pos.y);
   await page.waitForSelector('.ide-bp-dot');
 
-  // 4. Launch Debug via config dropdown -> Attach / Launch tab -> paused line + Evaluate + AI Snapshot
-  await page.click('#ide-run-config-select');
+  // 4. Topbar Debug / Attach & Status Bar Debug are directly visible; Launch Debug -> paused line + Evaluate + AI Snapshot
+  await page.waitForSelector('#ide-btn-debug');
   await page.waitForSelector('#ide-btn-attach');
+  await page.waitForSelector('#ide-status-dock-debug');
+  assert.equal(await page.locator('#ide-btn-debug').isVisible(), true, `${label}: #ide-btn-debug must be directly visible`);
+  assert.equal(await page.locator('#ide-btn-attach').isVisible(), true, `${label}: #ide-btn-attach must be directly visible`);
+  assert.equal(await page.locator('#ide-status-dock-debug').isVisible(), true, `${label}: #ide-status-dock-debug must be directly visible`);
   await page.click('#ide-btn-attach');
   await page.click('.ide-attach-popover button:has-text("直接启动 (Launch)")');
   assert.equal(await page.inputValue('#ide-debug-launch-script'), 'src/calc.mjs');
   await page.click('#ide-debug-popover-submit');
   await page.waitForSelector('.cm-ide-paused-line');
+  await page.waitForSelector('#ide-dock-tab-debug');
   await page.waitForSelector('.ide-frame-row');
   await page.waitForSelector('.ide-var-row');
   const frameHeader = await page.textContent('.ide-debug-col-meta');
@@ -554,8 +559,23 @@ async function runSuite(page, label, url) {
   await page.evaluate(() => window.__ideStore.getState().controlDebugSession('ide-smoke-1', 'terminate'));
   await page.waitForFunction(() => window.__ideStore.getState().activeDebugId === null);
 
-  // 5. StackTrace tab via on-demand + menu separates project vs external frames
+  // 5. StackTrace tab via on-demand + menu (must not be clipped by .ide-dock-tabs) separates project vs external frames
   await page.click('#ide-dock-more-btn');
+  await page.waitForSelector('.ide-dock-more-menu');
+  const moreMenuCheck = await page.evaluate(() => {
+    const more = document.querySelector('.ide-dock-more');
+    const menu = document.querySelector('.ide-dock-more-menu');
+    const item = document.querySelector('#ide-dock-open-stacktrace');
+    const rect = menu?.getBoundingClientRect();
+    const itemRect = item?.getBoundingClientRect();
+    return {
+      insideTabs: Boolean(more?.closest('.ide-dock-tabs')),
+      menuHeight: rect?.height ?? 0,
+      itemHeight: itemRect?.height ?? 0
+    };
+  });
+  assert.equal(moreMenuCheck.insideTabs, false, `${label}: .ide-dock-more must not sit inside .ide-dock-tabs`);
+  assert.ok(moreMenuCheck.menuHeight >= 24 && moreMenuCheck.itemHeight >= 20, `${label}: .ide-dock-more-menu must not be clipped`);
   await page.click('#ide-dock-open-stacktrace');
   await page.fill('#ide-stacktrace-textarea', 'RangeError\n at sumArray (src/calc.mjs:5:5)');
   await page.click('#ide-stacktrace-analyze-btn');

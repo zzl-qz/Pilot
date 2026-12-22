@@ -410,7 +410,7 @@ export function IdeEditorStatusBar({
             onClick={() => onToggleDock('terminal')}
           >
             <IdeIcon name="terminal" />
-            <span>终端</span>
+            <span className="ide-status-trigger-label">终端</span>
           </ActionButton>
           <ActionButton
             id="ide-status-dock-problems"
@@ -436,21 +436,27 @@ export function IdeEditorStatusBar({
             {runningCount > 0 && <span className="ide-run-dot is-running" aria-hidden="true" />}
             <span>运行</span>
           </ActionButton>
-          {(pausedLineInTab != null || pausedLocation || activeDebugId) && (
-            <ActionButton
-              id="ide-status-dock-debug"
-              size="xs"
-              variant="ghost"
-              active={bottomDockOpen && bottomDockTab === 'debug'}
-              className="ide-status-btn"
-              title="切换调试面板"
-              onClick={() => onOpenDock('debug')}
-            >
-              {pausedLineInTab != null
-                ? <StatusPill tone="warn" size="sm">已暂停于 L{pausedLineInTab}</StatusPill>
-                : <span>调试</span>}
-            </ActionButton>
-          )}
+          <ActionButton
+            id="ide-status-dock-debug"
+            size="xs"
+            variant="ghost"
+            active={bottomDockOpen && bottomDockTab === 'debug'}
+            className="ide-status-btn"
+            aria-label={pausedLineInTab != null ? `调试：已暂停于 L${pausedLineInTab}` : '调试'}
+            title="切换调试面板"
+            onClick={() => onToggleDock('debug')}
+          >
+            <IdeIcon name="bug" />
+            {pausedLineInTab != null ? (
+              <StatusPill tone="warn" size="sm">已暂停于 L{pausedLineInTab}</StatusPill>
+            ) : (
+              <>
+                <span className="ide-status-debug-label">调试</span>
+                {pausedLocation && <StatusPill tone="warn" size="sm">暂停</StatusPill>}
+                {!pausedLocation && activeDebugId && <span className="ide-run-dot is-running" aria-label="调试连接中" />}
+              </>
+            )}
+          </ActionButton>
         </div>
 
         {notice && <span className={`ide-status-notice is-${notice.tone}`}>{notice.text}</span>}
@@ -479,7 +485,7 @@ export function IdeEditorStatusBar({
               <ActionButton
                 size="xs"
                 variant="ghost"
-                className="ide-status-btn"
+                className="ide-status-btn ide-status-bp-btn"
                 title="查看并管理当前文件断点"
                 onClick={() => onOpenDock('debug')}
               >
