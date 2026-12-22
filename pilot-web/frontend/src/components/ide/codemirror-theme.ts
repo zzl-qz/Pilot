@@ -1,13 +1,9 @@
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import {
-  copyLineDown, defaultKeymap, deleteLine, history, historyKeymap,
-  indentWithTab, moveLineDown, moveLineUp, toggleBlockComment, toggleComment
-} from '@codemirror/commands';
-import {
-  HighlightStyle, bracketMatching, foldAll, foldCode, foldGutter, foldKeymap,
-  indentOnInput, syntaxHighlighting, unfoldAll, unfoldCode
+  HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting
 } from '@codemirror/language';
 import { lintGutter, lintKeymap, linter, type Diagnostic } from '@codemirror/lint';
-import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from '@codemirror/search';
+import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search';
 import { EditorState, Prec, RangeSet, StateEffect, StateField, type Compartment, type Extension, type Text } from '@codemirror/state';
 import {
   Decoration,
@@ -41,6 +37,11 @@ import {
   type IdeLspExtensionHandlers
 } from './ide-lsp-extensions.js';
 import { buildStreamLanguageExtension, type StreamLanguageKey } from './ide-stream-languages.js';
+import {
+  buildIdeEditorKeyBindings,
+  createAutoBracketsExtension,
+  createWinAltJSelectNextExtension
+} from './ide-auto-brackets.js';
 
 export type IdeLanguageId =
   | 'java' | 'typescript' | 'tsx' | 'javascript' | 'jsx'
@@ -61,7 +62,7 @@ export interface IdeEditorNavHandlers {
   onOutline: () => void;
   onRecent: () => void;
   onGoToLine?: () => void;
-  onFindInFiles?: () => void;
+  onFindInFiles?: (view?: EditorView) => void;
   onCloseTab?: () => void;
 }
 
@@ -478,8 +479,10 @@ export function createIdeBaseReadonlyExtensions(languageCompartment: Compartment
 export function createIdeEditableExtensions(options: {
   keymapScheme: IdeKeymapScheme;
   readOnly: boolean;
+  wordWrap?: boolean;
   languageCompartment: Compartment;
   readOnlyCompartment: Compartment;
+  wordWrapCompartment?: Compartment;
   breakpointHandlers: BreakpointGutterHandlers;
   navHandlers: IdeEditorNavHandlers;
   onGutterRun?: (payload: GutterRunClickPayload) => void;
@@ -488,37 +491,12 @@ export function createIdeEditableExtensions(options: {
   extra: Extension[];
 }): Extension[] {
   const { keymapScheme: scheme, navHandlers } = options;
-  const navBindings = [
-    { key: 'Mod-s', run: () => { navHandlers.onSave(); return true; } },
-    { key: 'Mod-d', run: copyLineDown },
-    { key: 'Mod-Backspace', run: deleteLine },
-    { key: 'Shift-Alt-ArrowUp', run: moveLineUp },
-    { key: 'Shift-Alt-ArrowDown', run: moveLineDown },
-    { key: 'Mod-/', run: toggleComment },
-    { key: 'Mod-Shift-/', run: toggleBlockComment },
-    { key: 'Mod--', run: foldCode },
-    { key: 'Mod-=', run: unfoldCode },
-    { key: 'Mod-Shift--', run: foldAll },
-    { key: 'Mod-Shift-=', run: unfoldAll },
-    { key: 'Mod-f', run: openSearchPanel },
-    { key: 'Mod-h', run: openSearchPanel },
-    { key: 'Mod-Alt-f', run: openSearchPanel },
-    { key: 'Mod-Shift-f', run: () => { if (!navHandlers.onFindInFiles) return false; navHandlers.onFindInFiles(); return true; } },
-    { key: 'Alt-w', run: () => { if (!navHandlers.onCloseTab) return false; navHandlers.onCloseTab(); return true; } },
-    { key: scheme === 'vscode' ? 'F12' : 'Mod-b', run: (v: EditorView) => { navHandlers.onDefinition(v); return true; } },
-    { key: scheme === 'vscode' ? 'Shift-F12' : 'Alt-F7', run: (v: EditorView) => { navHandlers.onReferences(v); return true; } },
-    { key: scheme === 'vscode' ? 'F9' : 'Mod-F8', run: (v: EditorView) => { navHandlers.onToggleBp(v); return true; } },
-    { key: 'Mod-Shift-o', run: () => { navHandlers.onOutline(); return true; } },
-    { key: 'Mod-F12', run: () => { navHandlers.onOutline(); return true; } }
-  ];
-  if (scheme === 'jetbrains') {
-    navBindings.push({ key: 'Mod-e', run: () => { navHandlers.onRecent(); return true; } });
-    navBindings.push({ key: 'Mod-l', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
-  }
-  navBindings.push({ key: 'Ctrl-g', run: () => { if (!navHandlers.onGoToLine) return false; navHandlers.onGoToLine(); return true; } });
+  const navBindings = buildIdeEditorKeyBindings(scheme, navHandlers);
   const runnableAttrExt = EditorView.editorAttributes.from(gutterRunnablesField, (set) => ({
     class: set.size > 0 ? 'cm-has-runnables' : 'cm-no-runnables'
   }));
+  const wrapExtension = options.wordWrap ? EditorView.lineWrapping : [];
+  const wrapExt = options.wordWrapCompartment ? options.wordWrapCompartment.of(wrapExtension) : wrapExtension;
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
     createGutterRunExtension(options.onGutterRun),
@@ -534,6 +512,7 @@ export function createIdeEditableExtensions(options: {
     EditorState.allowMultipleSelections.of(true),
     indentOnInput(),
     bracketMatching(),
+    createAutoBracketsExtension(),
     highlightActiveLine(),
     highlightSelectionMatches(),
     search(),
@@ -548,6 +527,8 @@ export function createIdeEditableExtensions(options: {
       EditorState.readOnly.of(options.readOnly),
       EditorView.editable.of(!options.readOnly)
     ]),
+    wrapExt,
+    createWinAltJSelectNextExtension(scheme),
     Prec.high(keymap.of(navBindings)),
     keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, ...lintKeymap]),
     ...options.extra

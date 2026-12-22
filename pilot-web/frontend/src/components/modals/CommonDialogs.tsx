@@ -4,7 +4,7 @@ import { ActionButton } from '../ui/ActionButton.js';
 import { useStore } from '../../store.js';
 import { submissions } from '../../lib/submissions.js';
 import { altShortcut, shortcut } from '../../lib/interaction.js';
-import { formatIdeShortcut, formatShortcutSpec } from '../../lib/ide/ide-keymap.js';
+import { formatIdeShortcut, formatShortcutSpec, isMacPlatform } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 
 export function ModalLoadError({ name, close }: { name: string; close: () => void }) {
@@ -158,7 +158,16 @@ export function ShortcutsModal() {
     ? `${formatIdeShortcut('search-everywhere', keymap)} / ${formatShortcutSpec('Double Shift')}`
     : `${formatShortcutSpec('Mod+P')} / ${formatIdeShortcut('search-everywhere', keymap)}`;
   const quickFixHint = `${formatShortcutSpec('Mod+.')} / ${formatShortcutSpec('Alt+Enter')}`;
-  const lineEditHint = `${formatShortcutSpec('Mod+D')} / ${formatShortcutSpec('Mod+Backspace')} / ${formatShortcutSpec('Shift+Alt+↑↓')}`;
+  const mac = isMacPlatform();
+  let deleteLineSpec = 'Mod+Shift+K';
+  if (keymap === 'jetbrains') deleteLineSpec = mac ? 'Mod+Backspace' : 'Ctrl+Y';
+  let multiCursorSpec = 'Mod+D';
+  if (keymap === 'jetbrains') multiCursorSpec = mac ? 'Ctrl+G' : 'Alt+J';
+  const replaceHint = keymap === 'jetbrains' ? formatShortcutSpec('Mod+R') : formatShortcutSpec('Mod+H');
+  const lineEditHint = keymap === 'jetbrains'
+    ? `${formatShortcutSpec('Mod+D')} / ${formatShortcutSpec(deleteLineSpec)} / ${formatShortcutSpec('Shift+Alt+↑↓')}`
+    : `${formatShortcutSpec(deleteLineSpec)} / ${formatShortcutSpec('Shift+Alt+↑↓')}`;
+  const selectEditHint = `${formatShortcutSpec(multiCursorSpec)} / ${formatShortcutSpec('Alt+↑↓')}`;
   const commentCloseHint = `${formatShortcutSpec('Mod+/')} · ${formatShortcutSpec('Mod+Shift+/')} · ${formatIdeShortcut('close-tab', keymap)}`;
   const debugStepHint = [
     formatIdeShortcut('toggle-breakpoint', keymap),
@@ -174,7 +183,9 @@ export function ShortcutsModal() {
       ['切换对话 / IDE 视角', formatIdeShortcut('toggle-ide-mode', keymap)],
       ['切换 / 聚焦右侧 Agent 面板', formatShortcutSpec('Mod+Shift+L')],
       ['打开 / 关闭 Agent 历史会话', formatShortcutSpec('Mod+Alt+L')],
+      ['保存当前文件（全局有效）', formatShortcutSpec('Mod+S')],
       ['快速打开（@ 符号 / : 行号 / > 命令）', quickOpenHint],
+      ['文件内查找 / 替换', `${formatShortcutSpec('Mod+F')} / ${replaceHint}`],
       ['全局代码搜索（Find in Files）', formatIdeShortcut('find-in-files', keymap)],
       ['最近打开的文件 / 文件结构大纲', `${formatIdeShortcut('recent-files', keymap)} / ${formatIdeShortcut('file-structure', keymap)}`],
       ['跳转到定义 / 查找所有引用', `${formatIdeShortcut('go-to-definition', keymap)} / ${formatIdeShortcut('find-references', keymap)}`],
@@ -182,7 +193,8 @@ export function ShortcutsModal() {
       ['光标后退 / 前进', `${formatIdeShortcut('navigate-back', keymap)} / ${formatIdeShortcut('navigate-forward', keymap)}`],
       ['跳转到指定行:列 / 恢复刚关闭标签', `${formatIdeShortcut('goto-line', keymap)} / ${formatIdeShortcut('reopen-closed-tab', keymap)}`],
       ['IDE 终端 / 底部面板 / 左侧栏', `${formatShortcutSpec('Ctrl+`')} / ${formatShortcutSpec('Mod+J')} / ${formatShortcutSpec('Mod+B')}`],
-      ['复制行 / 删除行 / 上下移动行', lineEditHint],
+      [keymap === 'jetbrains' ? '复制选区或行 / 删除行 / 移动行' : '删除行 / 上下移动行', lineEditHint],
+      ['多光标选下一项 / 扩展或收缩选区', selectEditHint],
       ['行注释 / 块注释 / 关闭标签页', commentCloseHint],
       ['运行 / 调试 / 停止', `${formatIdeShortcut('run-current', keymap)} / ${formatIdeShortcut('debug-current', keymap)} / ${formatIdeShortcut('stop-current', keymap)}`],
       ['断点 / 继续 / 步过 / 步入 / 步出', debugStepHint]

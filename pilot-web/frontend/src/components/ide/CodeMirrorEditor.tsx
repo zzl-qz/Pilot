@@ -3,16 +3,13 @@ import { MergeView, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../../api.js';
 import { normalizePath } from '../../lib/diff.js';
-import { errorInfo } from '../../lib/errors.js';
 import type { BreakpointSpec, IdeDiagnostic } from '../../lib/ide/ide-api.js';
 import { formatIdeShortcut, isMacPlatform, type IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
 import {
   useIdeStore, type IdeBottomDockTab, type IdeDiffMode, type IdeFileViewMode,
   type IdeNotice, type IdeState, type IdeTab, type PausedLocation
 } from '../../lib/ide/ide-store.js';
-import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
 import { buildPreviewPairPrompt, formatPathLineReference } from '../inspector/preview-pair.js';
 import { ActionButton, EmptyState } from '../ui/index.js';
@@ -39,6 +36,10 @@ import {
   setPausedLineEffect, sliceDocLineSnippet, toCodeMirrorDiagnostics,
   type BreakpointGutterHandlers, type IdeEditorNavHandlers, type IdeLanguageId
 } from './codemirror-theme.js';
+import { openReplacePanel } from './ide-auto-brackets.js';
+import {
+  dispatchPromptToPilot, downloadWorkspaceFile, extractSingleLineSelection, triggerNativeFileOpen
+} from './ide-tree-helpers.js';
 import './ide.css';
 import './ide-top-spec.css';
 import './ide-viewers.css';
@@ -73,6 +74,9 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const tabs = useIdeStore((s: IdeState) => s.tabs);
   const activeTabPath = useIdeStore((s: IdeState) => s.activeTabPath);
   const keymapScheme = useIdeStore((s: IdeState) => s.keymap);
+  const autoSave = useIdeStore((s: IdeState) => s.autoSave);
+  const wordWrap = useIdeStore((s: IdeState) => s.wordWrap);
+  const replaceRequestNonce = useIdeStore((s: IdeState) => s.replaceRequestNonce);
   const breakpointsMap = useIdeStore((s: IdeState) => s.breakpoints);
   const diagnosticsByFile = useIdeStore((s: IdeState) => s.diagnosticsByFile);
   const allDiagnostics = useIdeStore((s: IdeState) => s.diagnostics);
@@ -112,9 +116,12 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const mergeRef = useRef<MergeView | null>(null);
   const languageCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
+  const wordWrapCompartment = useRef(new Compartment());
   const applyingExternalRef = useRef(false);
   const latestContentRef = useRef('');
   const readOnlyRef = useRef(false);
+  const wordWrapRef = useRef(wordWrap);
+  const lastReplaceNonceRef = useRef(replaceRequestNonce);
   const stateCacheRef = useRef<Map<string, CachedTabEditorState>>(new Map());
   const selectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const importFoldPrefsRef = useRef<Map<string, boolean>>(new Map());
@@ -130,18 +137,12 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const [runPopover, setRunPopover] = useState<GutterRunClickPayload | null>(null);
   const [previewMetaText, setPreviewMetaText] = useState('');
   const [closeRequest, setCloseRequest] = useState<{ path: string; nonce: number } | null>(null);
-
-  const openInlineEdit = useCallback((view: EditorView | null) => {
-    if (view && !readOnlyRef.current) setInlineEdit(captureInlineEditTarget(view));
-  }, []);
-
+  const openInlineEdit = useCallback((v: EditorView | null) => { if (v && !readOnlyRef.current) setInlineEdit(captureInlineEditTarget(v)); }, []);
   const activePath = activeTab?.path ?? '';
   const activeDiffMode: IdeDiffMode = activeTab?.diffMode ?? 'code';
   const activeLoading = Boolean(activeTab?.loading);
   const descriptor = useMemo(
-    () => describeIdeFile(activePath, activeTab ? {
-      kind: activeTab.fileKind, mimeType: activeTab.mimeType, binary: activeTab.binary, truncated: activeTab.truncated
-    } : undefined),
+    () => describeIdeFile(activePath, activeTab ? { kind: activeTab.fileKind, mimeType: activeTab.mimeType, binary: activeTab.binary, truncated: activeTab.truncated } : undefined),
     [activePath, activeTab?.fileKind, activeTab?.mimeType, activeTab?.binary, activeTab?.truncated]
   );
   const isLargeTextStub = Boolean(activeTab && descriptor.kind === 'text' && activeTab.truncated && !activeTab.content);
@@ -155,8 +156,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const activeBaseContent = activeTab ? (activeTab.baseContent ?? activeTab.savedContent) : '';
   const effectiveDiffBase = activeDiffMode === 'code' ? '' : activeBaseContent;
   const hasDiff = Boolean(activeTab && ((activeTab.baseContent !== null && activeTab.baseContent !== activeTab.content) || activeTab.dirty || activeTab.externalChanged || activeTab.conflict));
-  latestContentRef.current = activeTab?.content ?? '';
-  readOnlyRef.current = activeReadOnly;
+  latestContentRef.current = activeTab?.content ?? ''; readOnlyRef.current = activeReadOnly; wordWrapRef.current = wordWrap;
 
   useEffect(() => { setPreviewMetaText(''); }, [activePath, activeTab?.loadRevision]);
   useEffect(() => { stateCacheRef.current.clear(); importFoldPrefsRef.current.clear(); }, [workspace]);
@@ -187,22 +187,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     });
     setSendingAi(true);
     try {
-      if (onSendToChat) {
-        await onSendToChat(prompt);
-      } else {
-        const mainStore = useStore.getState();
-        if (mainStore.running || mainStore.cancelling || mainStore.pausing) {
-          const composer = mainStore.composerApi;
-          if (composer) {
-            const existing = typeof composer.getText === 'function' ? composer.getText() : '';
-            composer.appendText(existing.trim() ? `\n\n${prompt}` : prompt);
-            composer.focus();
-            mainStore.showNotice('当前任务运行中，已将代码指令填入主对话输入框');
-          }
-        } else {
-          await mainStore.submitInput(prompt);
-        }
-      }
+      await dispatchPromptToPilot(prompt, onSendToChat);
       setAskOpen(false); setAskInput(''); setSelection(null);
       useIdeStore.getState().setNotice({ tone: 'ok', text: '已发送到 Pilot 主对话' });
     } catch {
@@ -230,19 +215,13 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     if (info.symbol) void useIdeStore.getState().findReferences(sessionId, { path: activePath, line: info.line, column: info.column, symbol: info.symbol });
   }, [sessionId, activePath]);
 
-  const liveCtxRef = useRef({
-    activePath, sessionId, workspace, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences,
-    requestCloseTab: (path: string) => setCloseRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }))
-  });
-  liveCtxRef.current = {
-    activePath, sessionId, workspace, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences,
-    requestCloseTab: (path: string) => setCloseRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }))
-  };
+  const requestCloseTab = useCallback((path: string) => setCloseRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 })), []);
+  const liveCtxRef = useRef({ activePath, sessionId, workspace, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences, requestCloseTab });
+  liveCtxRef.current = { activePath, sessionId, workspace, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences, requestCloseTab };
 
   const destroyInstances = useCallback(() => {
     if (selectionTimerRef.current) { clearTimeout(selectionTimerRef.current); selectionTimerRef.current = null; }
-    mergeRef.current?.destroy();
-    mergeRef.current = null;
+    mergeRef.current?.destroy(); mergeRef.current = null;
     if (viewRef.current) { viewRef.current.destroy(); viewRef.current = null; }
     if (hostRef.current) hostRef.current.innerHTML = '';
   }, []);
@@ -291,6 +270,12 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
         event.preventDefault();
         liveCtxRef.current.triggerDefinition(view, pos);
         return true;
+      },
+      blur() {
+        const ide = useIdeStore.getState();
+        const { activePath: curPath, sessionId: sid, workspace: ws } = liveCtxRef.current;
+        if (ide.autoSave && curPath) void ide.saveAllDirtyTabs(sid, ws, { silent: true, onlyPath: curPath });
+        return false;
       }
     });
 
@@ -309,14 +294,20 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       onOutline: () => useIdeStore.getState().setSearchModal('outline'),
       onRecent: () => useIdeStore.getState().setSearchModal('recent'),
       onGoToLine: () => useIdeStore.getState().setSearchModal('goto-line'),
-      onFindInFiles: () => useIdeStore.getState().setSearchModal('find-in-files'),
+      onFindInFiles: (view) => {
+        const sel = view && !view.state.selection.main.empty
+          ? extractSingleLineSelection(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to))
+          : null;
+        useIdeStore.getState().openFindInFiles(sel ? { query: sel } : undefined);
+      },
       onCloseTab: () => liveCtxRef.current.requestCloseTab(liveCtxRef.current.activePath)
     };
 
     const inlineEditKeymap = Prec.high(keymap.of([{ key: 'Mod-k', run: (v) => { liveCtxRef.current.openInlineEdit(v); return true; } }]));
     const editableExtensions = createIdeEditableExtensions({
-      keymapScheme, readOnly: readOnlyRef.current,
+      keymapScheme, readOnly: readOnlyRef.current, wordWrap: wordWrapRef.current,
       languageCompartment: languageCompartment.current, readOnlyCompartment: readOnlyCompartment.current,
+      wordWrapCompartment: wordWrapCompartment.current,
       breakpointHandlers: bpHandlers, navHandlers,
       onGutterRun: (payload) => { setBpPopover(null); topSpecRef.current.setQuickFix(null); setRunPopover(payload); },
       hunkReviewHandlers: { onAccept: (hunk) => topSpecRef.current.acceptHunk(hunk), onReject: (hunk) => topSpecRef.current.rejectHunk(hunk) },
@@ -394,6 +385,21 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   useEffect(() => {
     viewRef.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure([EditorState.readOnly.of(activeReadOnly), EditorView.editable.of(!activeReadOnly)]) });
   }, [activeReadOnly, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: wordWrapCompartment.current.reconfigure(wordWrap ? EditorView.lineWrapping : []) });
+  }, [wordWrap, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  useEffect(() => {
+    if (replaceRequestNonce <= lastReplaceNonceRef.current) return;
+    lastReplaceNonceRef.current = replaceRequestNonce;
+    openReplacePanel(viewRef.current);
+  }, [replaceRequestNonce]);
+  // 编辑防抖自动保存（800ms）：仅在 autoSave 开启、非只读且无冲突时静默落盘
+  useEffect(() => {
+    if (!autoSave || !activeTab || !activeTab.dirty || activeTab.readOnly || activeTab.conflict || activeTab.loading) return;
+    const targetPath = activeTab.path;
+    const timer = setTimeout(() => { void useIdeStore.getState().saveActiveTab(sessionId, workspace, targetPath, { silent: true }); }, 800);
+    return () => clearTimeout(timer);
+  }, [autoSave, activeTab?.path, activeTab?.content, activeTab?.dirty, activeTab?.readOnly, activeTab?.conflict, activeTab?.loading, sessionId, workspace]);
 
   useEffect(() => {
     if (!shouldMountCodeMirror) return;
@@ -448,10 +454,9 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !activeTab || activeTab.loading || !shouldMountCodeMirror || view.state.doc.lines === 0) return;
-    const tab = useIdeStore.getState().tabs.find((item) => item.path === activeTab.path);
-    if (!tab) return;
-    const marker = claimIdeRevealMarker(consumedRevealRef.current, tab.path, tab.revealNonce);
-    if (!marker) return;
+      const tab = useIdeStore.getState().tabs.find((item) => item.path === activeTab.path);
+    const marker = tab ? claimIdeRevealMarker(consumedRevealRef.current, tab.path, tab.revealNonce) : null;
+    if (!tab || !marker) return;
     consumedRevealRef.current = marker;
     const lineInfo = view.state.doc.line(Math.min(view.state.doc.lines, Math.max(1, tab.cursorLine)));
     const pos = lineInfo.from + Math.min(lineInfo.length, Math.max(0, tab.cursorCol - 1));
@@ -459,7 +464,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     view.focus();
   }, [activeTab?.path, activeTab?.revealNonce, activeTab?.loading, shouldMountCodeMirror]);
 
-  const handleChunkStep = (direction: 'prev' | 'next') => { if (viewRef.current) (direction === 'prev' ? goToPreviousChunk : goToNextChunk)(viewRef.current); };
+  const handleChunkStep = (d: 'prev' | 'next') => { if (viewRef.current) (d === 'prev' ? goToPreviousChunk : goToNextChunk)(viewRef.current); };
   const handleSaveBpPopover = () => {
     if (!bpPopover || !activePath) return;
     useIdeStore.getState().updateBreakpoint(activePath, bpPopover.line, { condition: bpPopover.condition, logMessage: bpPopover.logMessage, enabled: bpPopover.enabled }, sessionId);
@@ -470,20 +475,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     if (fileBreakpoints.some((item) => item.line === bpPopover.line)) useIdeStore.getState().toggleBreakpoint(activePath, bpPopover.line, { sessionId });
     setBpPopover(null);
   };
-  const handleOpenNative = useCallback((mode: 'open' | 'reveal') => {
-    if (!activePath || (!sessionId && !workspace)) return;
-    void api.openFileNative(sessionId, workspace, activePath, mode).then((res) => {
-      if (res) useIdeStore.getState().setNotice({ tone: res.ok ? 'ok' : 'warn', text: res.ok ? res.message : [res.message, res.alternative].filter(Boolean).join(' ') });
-    }).catch((err) => { useIdeStore.getState().setNotice({ tone: 'danger', text: errorInfo(err).message || '系统打开失败' }); });
-  }, [activePath, sessionId, workspace]);
-  const handleDownload = useCallback(() => {
-    if (!activePath || (!sessionId && !workspace) || typeof document === 'undefined') return;
-    const link = document.createElement('a');
-    link.href = api.fileRawUrl(sessionId, workspace, activePath, true);
-    link.download = activePath.split(/[\\/]/).pop() || '';
-    link.style.display = 'none';
-    document.body.append(link); link.click(); link.remove();
-  }, [activePath, sessionId, workspace]);
+  const handleOpenNative = useCallback((mode: 'open' | 'reveal') => { triggerNativeFileOpen(sessionId, workspace, activePath, mode); }, [activePath, sessionId, workspace]);
+  const handleDownload = useCallback(() => { downloadWorkspaceFile(sessionId, workspace, activePath); }, [activePath, sessionId, workspace]);
 
   const searchHint = formatIdeShortcut('search-everywhere', keymapScheme);
   const findFilesHint = formatIdeShortcut('find-in-files', keymapScheme);
@@ -571,28 +564,30 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
               </>
             )}
           </div>
-          <IdeEditorStatusBar
-            activeTab={activeTab} descriptor={descriptor} isTextEditor={isTextEditor} langId={langId}
-            selectionChars={selection ? selection.chars : null} breakpointCount={fileBreakpoints.length}
-            activeDebugId={activeDebugId} pausedLineInTab={pausedLineInTab} pausedLocation={pausedLocation}
-            runningCount={runningCount} dockErrorCount={dockErrorCount} bottomDockOpen={bottomDockOpen}
-            bottomDockTab={bottomDockTab} notice={notice} previewMetaText={previewMetaText}
-            topSpec={topSpec} onToggleDock={toggleDock} onOpenDock={openDock}
-          />
         </>
       ) : (
-        <EmptyState
-          title="尚未打开代码文件"
-          description={`按 ${searchHint} 快速打开文件或符号，按 ${findFilesHint} 全局搜代码，或从左侧项目树选择文件开始阅读。`}
-          icon={<Icon name="code" />}
-          action={(
-            <div className="ide-empty-actions">
-              <ActionButton size="sm" variant="primary" onClick={() => useIdeStore.getState().setSearchModal('everywhere')}>快速打开 ({searchHint})</ActionButton>
-              <ActionButton size="sm" variant="secondary" icon={<IdeIcon name="find-in-files" colored />} onClick={() => useIdeStore.getState().setSearchModal('find-in-files')}>全局搜代码 ({findFilesHint})</ActionButton>
-            </div>
-          )}
-        />
+        <div className="ide-editor-empty-stage">
+          <EmptyState
+            title="尚未打开代码文件"
+            description={`按 ${searchHint} 快速打开文件或符号，按 ${findFilesHint} 全局搜代码，或从左侧项目树选择文件开始阅读。`}
+            icon={<Icon name="code" />}
+            action={(
+              <div className="ide-empty-actions">
+                <ActionButton size="sm" variant="primary" onClick={() => useIdeStore.getState().setSearchModal('everywhere')}>快速打开 ({searchHint})</ActionButton>
+                <ActionButton size="sm" variant="secondary" icon={<IdeIcon name="find-in-files" colored />} onClick={() => useIdeStore.getState().setSearchModal('find-in-files')}>全局搜代码 ({findFilesHint})</ActionButton>
+              </div>
+            )}
+          />
+        </div>
       )}
+      <IdeEditorStatusBar
+        sessionId={sessionId} workspace={workspace} activeTab={activeTab} descriptor={activeTab ? descriptor : null}
+        isTextEditor={isTextEditor} langId={langId} selectionChars={selection ? selection.chars : null}
+        breakpointCount={fileBreakpoints.length} activeDebugId={activeDebugId} pausedLineInTab={pausedLineInTab}
+        pausedLocation={pausedLocation} runningCount={runningCount} dockErrorCount={dockErrorCount}
+        bottomDockOpen={bottomDockOpen} bottomDockTab={bottomDockTab} notice={notice} previewMetaText={previewMetaText}
+        topSpec={topSpec} onToggleDock={toggleDock} onOpenDock={openDock}
+      />
     </section>
   );
 }

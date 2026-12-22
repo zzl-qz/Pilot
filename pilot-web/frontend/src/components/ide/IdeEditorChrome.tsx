@@ -57,6 +57,7 @@ export function IdeEditorToolbar({
   onDownload
 }: IdeEditorToolbarProps) {
   const keymap = useIdeStore((s) => s.keymap);
+  const autoSave = useIdeStore((s) => s.autoSave);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const closeMore = useCallback(() => setMoreOpen(false), []);
@@ -67,8 +68,9 @@ export function IdeEditorToolbar({
   const saveHint = formatShortcutSpec('Mod+S');
   const showDiffControls = isTextEditor && descriptor.supportsDiff && (hasDiff || activeDiffMode !== 'code');
   const canSave = isTextEditor && !activeTab.readOnly;
+  const showPrimarySaveBtn = canSave && activeTab.dirty && (!autoSave || activeTab.conflict || Boolean(activeTab.error));
   const moreTitle = canSave
-    ? `更多操作（保存 ${saveHint}、大纲 ${outlineHint}、重新加载）`
+    ? `更多操作（保存 ${saveHint}、自动保存、大纲 ${outlineHint}、重新加载）`
     : '更多操作（系统打开、下载、重新加载）';
 
   return (
@@ -173,7 +175,7 @@ export function IdeEditorToolbar({
           </div>
         )}
 
-        {canSave && activeTab.dirty && (
+        {showPrimarySaveBtn && (
           <ActionButton
             id="ide-btn-save"
             size="xs"
@@ -201,20 +203,41 @@ export function IdeEditorToolbar({
           {moreOpen && (
             <div className="ide-toolbar-more-menu" role="menu" aria-label="文件更多操作">
               {canSave && (
-                <ActionButton
-                  role="menuitem"
-                  size="xs"
-                  variant="ghost"
-                  className="ide-ctx-item"
-                  disabled={!activeTab.dirty || activeTab.saving}
-                  onClick={() => {
-                    setMoreOpen(false);
-                    void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path);
-                  }}
-                >
-                  <span>保存文件</span>
-                  <kbd className="ide-kbd">{saveHint}</kbd>
-                </ActionButton>
+                <>
+                  <ActionButton
+                    role="menuitem"
+                    size="xs"
+                    variant="ghost"
+                    className="ide-ctx-item"
+                    disabled={!activeTab.dirty || activeTab.saving}
+                    onClick={() => {
+                      setMoreOpen(false);
+                      void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path);
+                    }}
+                  >
+                    <span>保存文件</span>
+                    <kbd className="ide-kbd">{saveHint}</kbd>
+                  </ActionButton>
+                  <ActionButton
+                    id="ide-menu-autosave-toggle"
+                    role="menuitemcheckbox"
+                    aria-checked={autoSave}
+                    size="xs"
+                    variant="ghost"
+                    className="ide-ctx-item"
+                    onClick={() => {
+                      const next = !autoSave;
+                      useIdeStore.getState().setAutoSave(next);
+                      if (next && activeTab.dirty && !activeTab.conflict) {
+                        void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path, { silent: true });
+                      }
+                      setMoreOpen(false);
+                    }}
+                  >
+                    <span>自动保存</span>
+                    <span className="ide-ctx-check" aria-hidden="true">{autoSave ? '✓' : ''}</span>
+                  </ActionButton>
+                </>
               )}
               {isTextEditor && (
                 <ActionButton
@@ -294,8 +317,10 @@ export function IdeEditorToolbar({
 }
 
 interface IdeEditorStatusBarProps {
-  activeTab: IdeTab;
-  descriptor: IdeFileDescriptor;
+  sessionId?: string | null;
+  workspace?: string;
+  activeTab: IdeTab | null;
+  descriptor: IdeFileDescriptor | null;
   isTextEditor: boolean;
   langId: string | null;
   selectionChars: number | null;
@@ -317,8 +342,10 @@ interface IdeEditorStatusBarProps {
   onOpenDock: (tab: IdeBottomDockTab) => void;
 }
 
-/** 24px 极简单行状态栏：左合入底部抽屉快捷入口（取代双底栏）+ 自动淡出提示；右仅保留核心只读信息。 */
+/** 24px 极简单行状态栏：左合入底部抽屉快捷入口（取代双底栏）+ 自动淡出提示；右保留核心只读/开关信息（无打开标签时常驻）。 */
 export function IdeEditorStatusBar({
+  sessionId = null,
+  workspace = '',
   activeTab,
   descriptor,
   isTextEditor,
@@ -339,10 +366,30 @@ export function IdeEditorStatusBar({
   onOpenDock
 }: IdeEditorStatusBarProps) {
   const keymap = useIdeStore((s) => s.keymap);
+  const autoSave = useIdeStore((s) => s.autoSave);
+  const wordWrap = useIdeStore((s) => s.wordWrap);
   const gotoHint = formatIdeShortcut('goto-line', keymap);
   const shortcutsHint = formatShortcutSpec('Mod+Shift+/');
-  const isCrlf = isTextEditor && activeTab.content.includes('\r\n');
-  const showBreakpoints = isTextEditor && (breakpointCount > 0 || Boolean(activeDebugId));
+  const isCrlf = Boolean(activeTab && isTextEditor && activeTab.content.includes('\r\n'));
+  const showBreakpoints = Boolean(activeTab && isTextEditor && (breakpointCount > 0 || Boolean(activeDebugId)));
+
+  let autoSaveLabel = '手动保存';
+  if (activeTab?.saving) autoSaveLabel = '保存中…';
+  else if (autoSave) autoSaveLabel = '自动保存';
+  else if (activeTab?.dirty) autoSaveLabel = '手动保存*';
+
+  const autoSaveTitle = autoSave
+    ? '自动保存已开启（停顿 / 失焦 / 切标签 / 运行前自动落盘），点击切换为手动保存'
+    : '自动保存已关闭，点击开启自动保存并立即落盘当前修改';
+
+  const handleToggleAutoSave = () => {
+    const next = !autoSave;
+    const ide = useIdeStore.getState();
+    ide.setAutoSave(next);
+    if (next && activeTab && activeTab.dirty && !activeTab.readOnly && !activeTab.conflict) {
+      void ide.saveActiveTab(sessionId, workspace, activeTab.path, { silent: true });
+    }
+  };
 
   return (
     <footer className="ide-editor-status">
@@ -405,7 +452,7 @@ export function IdeEditorStatusBar({
       </div>
 
       <div className="ide-status-right">
-        {isTextEditor ? (
+        {activeTab && isTextEditor && descriptor && (
           <>
             <ActionButton
               size="xs"
@@ -434,15 +481,45 @@ export function IdeEditorStatusBar({
                 断点 {breakpointCount}
               </ActionButton>
             )}
-            {isCrlf && <span className="ide-status-meta" title="当前文件使用 Windows CRLF 换行符">CRLF</span>}
+            <span className="ide-status-meta ide-status-secondary" title="文件编码">UTF-8</span>
+            <span className="ide-status-meta ide-status-secondary" title={isCrlf ? '当前文件使用 Windows CRLF 换行符' : '当前文件使用 Unix LF 换行符'}>
+              {isCrlf ? 'CRLF' : 'LF'}
+            </span>
+            <ActionButton
+              id="ide-status-word-wrap"
+              size="xs"
+              variant="ghost"
+              active={wordWrap}
+              className="ide-status-btn ide-status-secondary"
+              title={wordWrap ? '关闭自动换行' : '开启自动换行'}
+              onClick={() => useIdeStore.getState().setWordWrap(!wordWrap)}
+            >
+              换行
+            </ActionButton>
           </>
-        ) : (
+        )}
+
+        {activeTab && !isTextEditor && descriptor && (
           <>
             <span className="ide-status-meta">{descriptor.typeLabel}</span>
             {activeTab.size != null && <span className="ide-status-meta">{formatBytes(activeTab.size, '0 B')}</span>}
             {previewMetaText && <span className="ide-status-meta">{previewMetaText}</span>}
             <span className="ide-status-meta">只读预览</span>
           </>
+        )}
+
+        {(!activeTab || isTextEditor) && (
+          <ActionButton
+            id="ide-status-autosave"
+            size="xs"
+            variant="ghost"
+            active={autoSave}
+            className="ide-status-btn"
+            title={autoSaveTitle}
+            onClick={handleToggleAutoSave}
+          >
+            {autoSaveLabel}
+          </ActionButton>
         )}
 
         <ActionButton

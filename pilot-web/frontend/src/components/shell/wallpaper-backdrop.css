@@ -95,10 +95,12 @@ html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-l
   background-color: color-mix(in srgb, var(--surface-sidebar) 72%, transparent);
 }
 
+html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-editor-shell:has(> .ide-editor-empty-stage),
 html[data-bg-active="true"][data-bg-scope="workbench"] .stage.is-ide-mode .ide-editor-shell:has(> .pilot-empty-state) {
   background-color: color-mix(in srgb, var(--surface-canvas) 20%, transparent);
 }
 
+html[data-bg-active="true"][data-bg-scope="workbench"] .ide-editor-shell > .ide-editor-empty-stage > .pilot-empty-state,
 html[data-bg-active="true"][data-bg-scope="workbench"] .ide-editor-shell > .pilot-empty-state {
   max-width: 100%;
   width: fit-content;

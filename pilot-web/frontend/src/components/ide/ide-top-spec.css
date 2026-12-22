@@ -367,6 +367,10 @@
   color: var(--ink-tertiary);
 }
 
+.ide-tabbar-overflow-dirty {
+  background-color: var(--status-warn-ink);
+}
+
 .ide-tabbar-overflow-menu {
   position: absolute;
   top: calc(100% + 4px);
@@ -422,5 +426,5 @@
   font-size: var(--text-xs);
 }
 
-.ide-status-left { flex: 1 1 auto; overflow: hidden; white-space: nowrap; }
-.ide-status-right { flex: none; white-space: nowrap; }
+.ide-status-left { flex: 1 0 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
+.ide-status-right { flex: 0 1 auto; min-width: 0; white-space: nowrap; }

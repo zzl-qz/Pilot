@@ -5,35 +5,22 @@ import { errorInfo } from '../../lib/errors.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import { isModalBlockingShortcuts } from '../../lib/interaction.js';
 import {
-  ideApi,
-  type DefinitionLocation,
-  type ReferenceHit,
-  type SearchEverywhereItem,
-  type SearchEverywhereResponse,
-  type SearchEverywhereScope
+  ideApi, type DefinitionLocation, type ReferenceHit, type SearchEverywhereItem,
+  type SearchEverywhereResponse, type SearchEverywhereScope
 } from '../../lib/ide/ide-api.js';
 import {
-  flattenOutlineSymbols,
-  fuzzyMatchFilePath,
-  parseQuickOpenQuery,
-  parseSearchQueryTarget,
-  type QuickOpenPrefix
+  flattenOutlineSymbols, fuzzyMatchFilePath, parseQuickOpenQuery, parseSearchQueryTarget, type QuickOpenPrefix
 } from '../../lib/ide/ide-persistence.js';
 import {
-  createDoubleShiftTracker,
-  formatIdeShortcut,
-  formatShortcutSpec,
-  getIdeShortcutBindings,
-  matchIdeGlobalShortcut,
-  type DoubleShiftTracker,
-  type IdeKeyEventLike,
-  type IdeShortcutAction,
-  type IdeShortcutBinding
+  createDoubleShiftTracker, formatIdeShortcut, formatShortcutSpec, getIdeShortcutBindings,
+  isMacPlatform, matchIdeGlobalShortcut,
+  type DoubleShiftTracker, type IdeKeyEventLike, type IdeShortcutAction, type IdeShortcutBinding
 } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore, type IdeSearchModalKind } from '../../lib/ide/ide-store.js';
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon, IdeRunKindIcon, IdeSymbolBadge } from './IdeIcons.js';
+import { extractSingleLineSelection } from './ide-tree-helpers.js';
 import './ide.css';
 
 export { flattenOutlineSymbols, fuzzyMatchFilePath, parseQuickOpenQuery, parseSearchQueryTarget };
@@ -94,7 +81,11 @@ export function useIdeGlobalShortcuts(options: {
     const handleAction = (action: IdeShortcutAction) => {
       const ide = useIdeStore.getState();
       if (action === 'search-everywhere') { ide.setSearchModal('everywhere'); return; }
-      if (action === 'find-in-files') { ide.setSearchModal('find-in-files'); return; }
+      if (action === 'find-in-files') {
+        const sel = typeof window !== 'undefined' ? extractSingleLineSelection(window.getSelection()?.toString()) : null;
+        ide.openFindInFiles(sel ? { query: sel } : undefined);
+        return;
+      }
       if (action === 'recent-files') { ide.setSearchModal('recent'); return; }
       if (action === 'file-structure') { ide.setSearchModal('outline'); return; }
       if (action === 'goto-line') { if (ide.activeTabPath) ide.setSearchModal('goto-line'); return; }
@@ -123,6 +114,18 @@ export function useIdeGlobalShortcuts(options: {
       if (isImeComposing(event)) { tracker.reset(); return; }
       const keyEvent: IdeKeyEventLike = event;
       tracker.onKeyDown(keyEvent);
+      // IDE 模式下全局拦截 Mod+S，确保焦点位于文件树/标签栏/预览/终端时也能可靠保存且不弹出浏览器保存网页对话框
+      const modPressed = isMacPlatform() ? (event.metaKey && !event.ctrlKey) : (event.ctrlKey && !event.metaKey);
+      if (modPressed && !event.shiftKey && !event.altKey && !event.getModifierState?.('AltGraph')
+        && (event.code === 'KeyS' || event.key.toLowerCase() === 's')) {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        if (!event.repeat) {
+          const ide = useIdeStore.getState();
+          if (ide.activeTabPath) void ide.saveActiveTab(sessionId, workspace, ide.activeTabPath);
+        }
+        return;
+      }
       const state = useIdeStore.getState();
       const action = matchIdeGlobalShortcut(keyEvent, {
         keymap: state.keymap,

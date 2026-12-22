@@ -6,6 +6,7 @@ import { isAltReviewShortcut, isShortcutModifier, isModalBlockingShortcuts, isSi
 import { isImeComposing } from '../../lib/ime-guard.js';
 import type { IdeKeyEventLike, IdeKeymapScheme } from '../../lib/ide/ide-keymap.js';
 import { toggleOrFocusIdeAgentPane, triggerIdeAgentNewSession } from '../ide/ide-agent-actions.js';
+import { extractSingleLineSelection } from '../ide/ide-tree-helpers.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchSessionsChanged } from '../../lib/submission-ux.js';
@@ -264,6 +265,7 @@ export type WorkbenchIdeShortcutAction =
   | 'shell-toggle-shortcuts'
   | 'ide-toggle-agent-pane'
   | 'ide-toggle-agent-history'
+  | 'ide-replace-in-file'
   | 'new-session'
   | 'pass-to-editor'
   | null;
@@ -274,14 +276,27 @@ function isEventInsideCodeEditor(event: Pick<KeyboardEvent, 'target'>): boolean 
   return Boolean(target?.closest?.('.cm-editor') || active?.closest?.('.cm-editor'));
 }
 
-/** 统一仲裁宿主壳层与 IDE 模式之间的高频快捷键（Ctrl+` / Mod+J / Mod+B / Mod+/ / Mod+Shift+/）。 */
+function isEventInsideIdeWorkspace(event: Pick<KeyboardEvent, 'target'>): boolean {
+  const target = event.target as HTMLElement | null;
+  const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+  return Boolean(target?.closest?.('#ide-workspace, .ide-workspace') || active?.closest?.('#ide-workspace, .ide-workspace'));
+}
+
+/** 统一仲裁宿主壳层与 IDE 模式之间的高频快捷键（Ctrl+` / Mod+J / Mod+B / Mod+R / Mod+/ / Mod+Shift+/）。 */
 export function resolveWorkbenchIdeShortcut(
   event: IdeKeyEventLike,
-  opts: { ideMode: boolean; keymap: IdeKeymapScheme; insideCodeEditor: boolean; platform?: string }
+  opts: { ideMode: boolean; keymap: IdeKeymapScheme; insideCodeEditor: boolean; insideIdeWorkspace?: boolean; platform?: string }
 ): WorkbenchIdeShortcutAction {
   if (isImeComposing(event) || event.repeat || event.getModifierState?.('AltGraph')) return null;
   const mod = isShortcutModifier(event, opts.platform);
   const keyLower = typeof event.key === 'string' ? event.key.toLowerCase() : '';
+
+  if (mod && !event.shiftKey && !event.altKey && (event.code === 'KeyR' || keyLower === 'r')) {
+    if (opts.ideMode && opts.keymap === 'jetbrains') {
+      if (opts.insideCodeEditor) return 'pass-to-editor';
+      if (opts.insideIdeWorkspace) return 'ide-replace-in-file';
+    }
+  }
 
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
     && (event.code === 'Backquote' || event.key === '`')) {
@@ -337,6 +352,23 @@ export function useWorkbenchShortcuts() {
       }
       if (isModalBlockingShortcuts()) return;
 
+      const ideReplaceAction = resolveWorkbenchIdeShortcut(event, {
+        ideMode: Boolean(useStore.getState().ui.ideMode),
+        keymap: useIdeStore.getState().keymap,
+        insideCodeEditor: isEventInsideCodeEditor(event),
+        insideIdeWorkspace: isEventInsideIdeWorkspace(event)
+      });
+      if (ideReplaceAction === 'ide-replace-in-file') {
+        event.preventDefault();
+        useIdeStore.getState().requestEditorReplace();
+        return;
+      }
+      if (ideReplaceAction === 'pass-to-editor' && (event.code === 'KeyR' || event.key.toLowerCase() === 'r')) {
+        event.preventDefault();
+        useIdeStore.getState().requestEditorReplace();
+        return;
+      }
+
       const refreshMod = isShortcutModifier({
         ctrlKey: event.ctrlKey,
         metaKey: event.metaKey,
@@ -368,7 +400,8 @@ export function useWorkbenchShortcuts() {
       if (mod && event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         if (useStore.getState().ui.ideMode) {
-          useIdeStore.getState().setSearchModal('find-in-files');
+          const sel = typeof window !== 'undefined' ? extractSingleLineSelection(window.getSelection()?.toString()) : null;
+          useIdeStore.getState().openFindInFiles(sel ? { query: sel } : undefined);
         } else {
           useStore.getState().setUi({ searchOpen: !useStore.getState().ui.searchOpen });
         }
