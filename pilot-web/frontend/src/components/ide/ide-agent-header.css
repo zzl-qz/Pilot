@@ -51,10 +51,10 @@
 
 .ide-agent-tab {
   position: relative;
-  flex: 0 1 164px;
-  min-width: 80px;
-  max-width: 164px;
-  height: var(--control-sm);
+  flex: 0 1 auto;
+  min-width: 64px;
+  max-width: 184px;
+  height: var(--control-xs);
   display: inline-flex;
   align-items: center;
   border: 1px solid transparent;
@@ -65,9 +65,9 @@
 }
 
 .ide-agent-tabs.is-single .ide-agent-tab {
-  flex: 0 1 100%;
-  min-width: 0;
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 64px;
+  max-width: 200px;
 }
 
 .ide-agent-tab:hover {
@@ -91,13 +91,13 @@
   min-width: 0;
   height: 100%;
   min-height: 0;
-  padding: 0 var(--space-2);
+  padding: 0 7px;
   border: 0;
   border-radius: var(--radius-xs);
   justify-content: flex-start;
   background-color: transparent;
   color: inherit;
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 500;
 }
 
@@ -131,35 +131,39 @@
   background-color: var(--accent-primary);
 }
 
-.ide-agent-tab-close.pilot-icon-btn {
+.ide-agent-tab .ide-agent-tab-close.pilot-icon-btn {
   flex: none;
-  width: 18px;
-  min-width: 18px;
+  width: 0;
+  min-width: 0;
   height: 18px;
   min-height: 18px;
-  margin-right: 3px;
+  margin-right: 0;
   padding: 0;
   border: 0;
   border-radius: var(--radius-xs);
   color: var(--ink-tertiary);
   opacity: 0;
+  overflow: hidden;
   pointer-events: none;
-  transition: opacity var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+  transition: opacity var(--motion-fast) var(--motion-ease), width var(--motion-fast) var(--motion-ease), margin-right var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
 }
 
-.ide-agent-tab-close.pilot-icon-btn svg {
+.ide-agent-tab .ide-agent-tab-close.pilot-icon-btn svg {
   width: 11px;
   height: 11px;
 }
 
 .ide-agent-tab:hover .ide-agent-tab-close.pilot-icon-btn,
 .ide-agent-tab:focus-within .ide-agent-tab-close.pilot-icon-btn,
-.ide-agent-tab-close.pilot-icon-btn.is-visible {
+.ide-agent-tab .ide-agent-tab-close.pilot-icon-btn.is-visible {
+  width: 18px;
+  min-width: 18px;
+  margin-right: 3px;
   opacity: 1;
   pointer-events: auto;
 }
 
-.ide-agent-tab-close.pilot-icon-btn:hover {
+.ide-agent-tab .ide-agent-tab-close.pilot-icon-btn:hover {
   background-color: var(--surface-active);
   color: var(--ink-primary);
 }

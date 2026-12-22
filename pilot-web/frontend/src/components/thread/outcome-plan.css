@@ -566,3 +566,27 @@ html[data-theme] .conversation-thread .md-sandbox-streaming-meta {
     margin-inline-start: 0;
   }
 }
+
+/* IDE 390px 右侧 Agent 面板：紧凑用量网格与防挤压换行 */
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .thread-footer-dock {
+  padding-inline: var(--space-3);
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .turn-stats-detail .turn-stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-3);
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .changed-bar {
+  flex-wrap: wrap;
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .changed-actions {
+  width: 100%;
+  justify-content: flex-end;
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .inline-artifact-head {
+  flex-wrap: wrap;
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .artifact-actions {
+  width: 100%;
+  justify-content: flex-end;
+  margin-inline-start: 0;
+}

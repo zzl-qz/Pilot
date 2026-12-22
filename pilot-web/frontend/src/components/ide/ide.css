@@ -22,6 +22,7 @@
   align-items: stretch;
   height: 32px;
   min-height: 32px;
+  box-sizing: border-box;
   background-color: var(--surface-sidebar);
   border-bottom: 1px solid var(--border-subtle);
   overflow: visible;

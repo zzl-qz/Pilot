@@ -617,6 +617,34 @@ html[data-theme] .conversation-thread .message-action.pilot-icon-btn.is-done { c
   html[data-theme] .conversation-thread .msg-user .msg-user-media.is-single .bubble-image img { max-width: min(220px, 78vw); }
 }
 @media (max-width: 420px) { .conversation-prompt-note { display: block; } }
+
+/* IDE 390px 右侧 Agent 面板：消除 48px 左侧留白并收敛排版密度 */
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread > :is(.thread, .thread-bottom-dock, .thread.is-empty) {
+  padding-inline: var(--space-3);
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread > .thread {
+  padding-block: var(--space-3);
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-empty .empty-title {
+  font-size: 18px;
+  line-height: 1.35;
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-empty .empty-sub {
+  font-size: var(--text-md);
+  margin-bottom: var(--space-3);
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .msg-assistant .bubble-md {
+  font-size: var(--text-md);
+  line-height: 1.58;
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .msg-user .bubble {
+  max-width: 92%;
+  font-size: var(--text-md);
+}
+html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .conversation-thread .turn-commentary {
+  padding-inline-end: var(--space-3);
+}
+
 @media (prefers-reduced-motion: reduce) {
   html[data-theme] .conversation-thread .is-navigation-target { outline: 2px solid var(--border-focus); outline-offset: 2px; }
   html[data-theme] .conversation-thread .msg-user .bubble-image:hover,

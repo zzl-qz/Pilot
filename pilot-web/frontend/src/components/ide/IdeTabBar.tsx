@@ -246,7 +246,10 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
                 title={`关闭 ${tab.title} (${closeHint})`}
                 className="ide-tab-close"
                 icon={<Icon name="close" />}
-                onClick={() => requestCloseTab(tab.path)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  requestCloseTab(tab.path);
+                }}
               />
             </div>
           );
