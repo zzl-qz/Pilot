@@ -1,4 +1,4 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import {
   HighlightStyle, bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting
 } from '@codemirror/language';
@@ -42,6 +42,13 @@ import {
   createAutoBracketsExtension,
   createWinAltJSelectNextExtension
 } from './ide-auto-brackets.js';
+import { createIndentGuidesExtension } from './ide-indent-guides.js';
+import {
+  DEFAULT_INDENT_SPEC,
+  createIndentSpecExtension,
+  createSmartIndentExtension,
+  type IndentSpec
+} from './ide-indentation.js';
 
 export type IdeLanguageId =
   | 'java' | 'typescript' | 'tsx' | 'javascript' | 'jsx'
@@ -463,7 +470,12 @@ export function toCodeMirrorDiagnostics(doc: Text, diagnostics: readonly IdeDiag
   return out;
 }
 
-export function createIdeBaseReadonlyExtensions(languageCompartment: Compartment): Extension[] {
+export function createIdeBaseReadonlyExtensions(
+  languageCompartment: Compartment,
+  indentCompartment?: Compartment,
+  initialIndentSpec?: IndentSpec
+): Extension[] {
+  const indentExt = createIndentSpecExtension(initialIndentSpec ?? DEFAULT_INDENT_SPEC);
   return [
     lineNumbers(),
     highlightSpecialChars(),
@@ -471,6 +483,8 @@ export function createIdeBaseReadonlyExtensions(languageCompartment: Compartment
     foldGutter(),
     createPilotEditorTheme(),
     languageCompartment.of([]),
+    indentCompartment ? indentCompartment.of(indentExt) : indentExt,
+    createIndentGuidesExtension(),
     EditorState.readOnly.of(true),
     EditorView.editable.of(false)
   ];
@@ -483,6 +497,8 @@ export function createIdeEditableExtensions(options: {
   languageCompartment: Compartment;
   readOnlyCompartment: Compartment;
   wordWrapCompartment?: Compartment;
+  indentCompartment?: Compartment;
+  initialIndentSpec?: IndentSpec;
   breakpointHandlers: BreakpointGutterHandlers;
   navHandlers: IdeEditorNavHandlers;
   onGutterRun?: (payload: GutterRunClickPayload) => void;
@@ -497,6 +513,8 @@ export function createIdeEditableExtensions(options: {
   }));
   const wrapExtension = options.wordWrap ? EditorView.lineWrapping : [];
   const wrapExt = options.wordWrapCompartment ? options.wordWrapCompartment.of(wrapExtension) : wrapExtension;
+  const indentBase = createIndentSpecExtension(options.initialIndentSpec ?? DEFAULT_INDENT_SPEC);
+  const indentExt = options.indentCompartment ? options.indentCompartment.of(indentBase) : indentBase;
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
     createGutterRunExtension(options.onGutterRun),
@@ -510,7 +528,9 @@ export function createIdeEditableExtensions(options: {
     drawSelection(),
     dropCursor(),
     EditorState.allowMultipleSelections.of(true),
+    indentExt,
     indentOnInput(),
+    createIndentGuidesExtension(),
     bracketMatching(),
     createAutoBracketsExtension(),
     highlightActiveLine(),
@@ -529,8 +549,9 @@ export function createIdeEditableExtensions(options: {
     ]),
     wrapExt,
     createWinAltJSelectNextExtension(scheme),
+    createSmartIndentExtension(),
     Prec.high(keymap.of(navBindings)),
-    keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, ...lintKeymap]),
+    keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, ...lintKeymap]),
     ...options.extra
   ];
 }

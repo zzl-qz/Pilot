@@ -195,6 +195,7 @@ export function ShortcutsModal() {
       ['IDE 终端 / 底部面板 / 左侧栏', `${formatShortcutSpec('Ctrl+`')} / ${formatShortcutSpec('Mod+J')} / ${formatShortcutSpec('Mod+B')}`],
       [keymap === 'jetbrains' ? '复制选区或行 / 删除行 / 移动行' : '删除行 / 上下移动行', lineEditHint],
       ['多光标选下一项 / 扩展或收缩选区', selectEditHint],
+      ['自动缩进当前行 / 选区', formatShortcutSpec('Mod+Alt+I')],
       ['行注释 / 块注释 / 关闭标签页', commentCloseHint],
       ['运行 / 调试 / 停止', `${formatIdeShortcut('run-current', keymap)} / ${formatIdeShortcut('debug-current', keymap)} / ${formatIdeShortcut('stop-current', keymap)}`],
       ['断点 / 继续 / 步过 / 步入 / 步出', debugStepHint]

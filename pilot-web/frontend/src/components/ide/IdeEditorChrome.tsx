@@ -14,6 +14,7 @@ import { ActionButton, StatusPill } from '../ui/index.js';
 import { IdeStatusTopSpecControls, useDismissMenu, type LspServerStatusInfo } from './IdeEditorTopSpecOverlays.js';
 import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
 import type { IdeFileDescriptor, IdeFileViewMode } from './ide-file-types.js';
+import { formatIndentLabel, type IndentSpec } from './ide-indentation.js';
 import { splitBreadcrumbPath } from './ide-scroll-strip.js';
 
 interface IdeEditorToolbarProps {
@@ -323,6 +324,8 @@ interface IdeEditorStatusBarProps {
   descriptor: IdeFileDescriptor | null;
   isTextEditor: boolean;
   langId: string | null;
+  indentSpec?: IndentSpec | null;
+  onCycleIndent?: () => void;
   selectionChars: number | null;
   breakpointCount: number;
   activeDebugId: string | null;
@@ -350,6 +353,8 @@ export function IdeEditorStatusBar({
   descriptor,
   isTextEditor,
   langId,
+  indentSpec,
+  onCycleIndent,
   selectionChars,
   breakpointCount,
   activeDebugId,
@@ -485,6 +490,18 @@ export function IdeEditorStatusBar({
             <span className="ide-status-meta ide-status-secondary" title={isCrlf ? '当前文件使用 Windows CRLF 换行符' : '当前文件使用 Unix LF 换行符'}>
               {isCrlf ? 'CRLF' : 'LF'}
             </span>
+            {indentSpec && (
+              <ActionButton
+                id="ide-status-indent"
+                size="xs"
+                variant="ghost"
+                className="ide-status-btn ide-status-meta ide-status-secondary"
+                title="点击切换缩进（2 空格 / 4 空格 / Tab）"
+                onClick={onCycleIndent}
+              >
+                {formatIndentLabel(indentSpec)}
+              </ActionButton>
+            )}
             <ActionButton
               id="ide-status-word-wrap"
               size="xs"

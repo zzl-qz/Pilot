@@ -17,19 +17,13 @@ import { IdeIcon } from './IdeIcons.js';
 import { IdeBreakpointPopover, IdeGutterRunPopover, type BreakpointPopoverState } from './IdeGutterRunPopover.js';
 import { IdeInlineEditOverlay, captureInlineEditTarget, type InlineEditTarget } from './IdeInlineEditOverlay.js';
 import { IdeLspQuickFixPopover } from './IdeLspQuickFixPopover.js';
-import {
-  IdeFileStateBanner, IdeHunkReviewBanner, IdeSelectionAiBar,
-  computeMinimalTextChange, useIdeTopSpecEditor
-} from './IdeEditorTopSpecOverlays.js';
+import { IdeFileStateBanner, IdeHunkReviewBanner, IdeSelectionAiBar, computeMinimalTextChange, useIdeTopSpecEditor } from './IdeEditorTopSpecOverlays.js';
 import { IdeEditorStatusBar, IdeEditorToolbar } from './IdeEditorChrome.js';
 import { IdeFilePreviewPane } from './IdeFilePreviewPane.js';
 import { IdeTabBar } from './IdeTabBar.js';
 import { describeIdeFile } from './ide-file-types.js';
 import { isActiveRunStatus } from './ide-helpers.js';
-import {
-  buildDefaultImportFoldEffect, detectGutterRunnables, isImportBlockFolded, setGutterRunnablesEffect,
-  type GutterRunClickPayload
-} from './ide-code-folding.js';
+import { buildDefaultImportFoldEffect, detectGutterRunnables, isImportBlockFolded, setGutterRunnablesEffect, type GutterRunClickPayload } from './ide-code-folding.js';
 import {
   claimIdeRevealMarker, createIdeBaseReadonlyExtensions, createIdeEditableExtensions, detectLanguageId,
   extractWordAtPosition, loadLanguageExtension, resolveSelectionAnchor, setBreakpointsEffect,
@@ -37,9 +31,8 @@ import {
   type BreakpointGutterHandlers, type IdeEditorNavHandlers, type IdeLanguageId
 } from './codemirror-theme.js';
 import { openReplacePanel } from './ide-auto-brackets.js';
-import {
-  dispatchPromptToPilot, downloadWorkspaceFile, extractSingleLineSelection, triggerNativeFileOpen
-} from './ide-tree-helpers.js';
+import { createIndentSpecExtension, cycleIndentSpec, detectFileIndent, type IndentSpec } from './ide-indentation.js';
+import { dispatchPromptToPilot, downloadWorkspaceFile, extractSingleLineSelection, triggerNativeFileOpen } from './ide-tree-helpers.js';
 import './ide.css';
 import './ide-top-spec.css';
 import './ide-viewers.css';
@@ -90,21 +83,13 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const openDock = useCallback((tab: IdeBottomDockTab) => {
     const ide = useIdeStore.getState();
     ide.setBottomDock(true, tab);
-    if (tab === 'problems' && sessionId && ide.diagnostics.length === 0 && !ide.diagnosticsLoading) {
-      void ide.loadDiagnostics(sessionId);
-    }
+    if (tab === 'problems' && sessionId && ide.diagnostics.length === 0 && !ide.diagnosticsLoading) void ide.loadDiagnostics(sessionId);
   }, [sessionId]);
-
   const toggleDock = useCallback((tab: IdeBottomDockTab) => {
     const ide = useIdeStore.getState();
-    if (ide.bottomDockOpen && ide.bottomDockTab === tab) ide.setBottomDock(false);
-    else openDock(tab);
+    if (ide.bottomDockOpen && ide.bottomDockTab === tab) ide.setBottomDock(false); else openDock(tab);
   }, [openDock]);
-
-  const activeTab: IdeTab | null = useMemo(
-    () => tabs.find((item) => item.path === activeTabPath) ?? tabs[0] ?? null,
-    [tabs, activeTabPath]
-  );
+  const activeTab: IdeTab | null = useMemo(() => tabs.find((item) => item.path === activeTabPath) ?? tabs[0] ?? null, [tabs, activeTabPath]);
 
   const fileBreakpoints = activeTab ? (breakpointsMap[activeTab.path] ?? EMPTY_BREAKPOINTS) : EMPTY_BREAKPOINTS;
   const fileDiagnostics = activeTab ? (diagnosticsByFile[activeTab.path] ?? EMPTY_DIAGNOSTICS) : EMPTY_DIAGNOSTICS;
@@ -117,6 +102,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const languageCompartment = useRef(new Compartment());
   const readOnlyCompartment = useRef(new Compartment());
   const wordWrapCompartment = useRef(new Compartment());
+  const indentCompartment = useRef(new Compartment());
   const applyingExternalRef = useRef(false);
   const latestContentRef = useRef('');
   const readOnlyRef = useRef(false);
@@ -125,6 +111,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const stateCacheRef = useRef<Map<string, CachedTabEditorState>>(new Map());
   const selectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const importFoldPrefsRef = useRef<Map<string, boolean>>(new Map());
+  const tabIndentOverridesRef = useRef<Map<string, IndentSpec>>(new Map());
   // 记录已消费的跳转请求：同一 tab 的 revealNonce 只允许强制定位/聚焦一次
   const consumedRevealRef = useRef<{ path: string; nonce: number } | null>(null);
 
@@ -137,14 +124,12 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const [runPopover, setRunPopover] = useState<GutterRunClickPayload | null>(null);
   const [previewMetaText, setPreviewMetaText] = useState('');
   const [closeRequest, setCloseRequest] = useState<{ path: string; nonce: number } | null>(null);
+  const [indentVersion, setIndentVersion] = useState(0);
   const openInlineEdit = useCallback((v: EditorView | null) => { if (v && !readOnlyRef.current) setInlineEdit(captureInlineEditTarget(v)); }, []);
   const activePath = activeTab?.path ?? '';
   const activeDiffMode: IdeDiffMode = activeTab?.diffMode ?? 'code';
   const activeLoading = Boolean(activeTab?.loading);
-  const descriptor = useMemo(
-    () => describeIdeFile(activePath, activeTab ? { kind: activeTab.fileKind, mimeType: activeTab.mimeType, binary: activeTab.binary, truncated: activeTab.truncated } : undefined),
-    [activePath, activeTab?.fileKind, activeTab?.mimeType, activeTab?.binary, activeTab?.truncated]
-  );
+  const descriptor = useMemo(() => describeIdeFile(activePath, activeTab ? { kind: activeTab.fileKind, mimeType: activeTab.mimeType, binary: activeTab.binary, truncated: activeTab.truncated } : undefined), [activePath, activeTab?.fileKind, activeTab?.mimeType, activeTab?.binary, activeTab?.truncated]);
   const isLargeTextStub = Boolean(activeTab && descriptor.kind === 'text' && activeTab.truncated && !activeTab.content);
   const isTextEditor = Boolean(activeTab && descriptor.kind === 'text' && !isLargeTextStub);
   const activeViewMode: IdeFileViewMode = isTextEditor ? (activeTab?.viewMode ?? descriptor.defaultViewMode) : 'preview';
@@ -159,10 +144,11 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   latestContentRef.current = activeTab?.content ?? ''; readOnlyRef.current = activeReadOnly; wordWrapRef.current = wordWrap;
 
   useEffect(() => { setPreviewMetaText(''); }, [activePath, activeTab?.loadRevision]);
-  useEffect(() => { stateCacheRef.current.clear(); importFoldPrefsRef.current.clear(); }, [workspace]);
+  useEffect(() => { stateCacheRef.current.clear(); importFoldPrefsRef.current.clear(); tabIndentOverridesRef.current.clear(); }, [workspace]);
   useEffect(() => {
     const openPaths = new Set(tabs.map((t) => t.path));
     for (const key of stateCacheRef.current.keys()) if (!openPaths.has(key)) stateCacheRef.current.delete(key);
+    for (const key of tabIndentOverridesRef.current.keys()) if (!openPaths.has(key)) tabIndentOverridesRef.current.delete(key);
   }, [tabs]);
   useEffect(() => {
     if (!notice || notice.tone === 'danger') return;
@@ -175,6 +161,24 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const runningCount = useMemo(() => activeRuns.filter((r) => isActiveRunStatus(r.status)).length, [activeRuns]);
   const dockErrorCount = useMemo(() => allDiagnostics.filter((d) => d.severity === 'error').length, [allDiagnostics]);
   const langId: IdeLanguageId | null = activeTab ? detectLanguageId(activeTab.path) : null;
+  const activeIndentSpec: IndentSpec = useMemo(() => {
+    void indentVersion;
+    const override = activePath ? tabIndentOverridesRef.current.get(activePath) : undefined;
+    if (override) return override;
+    return detectFileIndent(activeTab?.savedContent || activeTab?.content || '', langId, activePath);
+  }, [activePath, activeTab?.savedContent, activeTab?.loadRevision, langId, indentVersion]);
+  const activeIndentSpecRef = useRef<IndentSpec>(activeIndentSpec);
+  activeIndentSpecRef.current = activeIndentSpec;
+
+  const handleCycleIndent = useCallback(() => {
+    if (!activePath) return;
+    const next = cycleIndentSpec(activeIndentSpecRef.current);
+    tabIndentOverridesRef.current.set(activePath, next);
+    setIndentVersion((v) => v + 1);
+    const effect = indentCompartment.current.reconfigure(createIndentSpecExtension(next));
+    viewRef.current?.dispatch({ effects: effect });
+    mergeRef.current?.a.dispatch({ effects: effect });
+  }, [activePath]);
 
   const topSpec = useIdeTopSpecEditor({ sessionId, activeTab, activePath, activeDiffMode, activeLoading, langId, viewRef });
   const topSpecRef = useRef(topSpec);
@@ -199,22 +203,19 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
 
   const openBpEditor = useCallback((line: number, anchor: { top: number; left: number }) => {
     if (!activePath) return;
-    const existing = (useIdeStore.getState().breakpoints[activePath] ?? []).find((item) => item.line === line);
-    setBpPopover({ line, top: anchor.top, left: anchor.left, condition: existing?.condition ?? '', logMessage: existing?.logMessage ?? '', enabled: existing?.enabled ?? true });
+    const ex = (useIdeStore.getState().breakpoints[activePath] ?? []).find((item) => item.line === line);
+    setBpPopover({ line, top: anchor.top, left: anchor.left, condition: ex?.condition ?? '', logMessage: ex?.logMessage ?? '', enabled: ex?.enabled ?? true });
   }, [activePath]);
-
   const triggerDefinition = useCallback((view: EditorView, pos?: number) => {
     if (!sessionId || !activePath) return;
     const info = extractWordAtPosition(view.state.doc, pos ?? view.state.selection.main.head);
     if (info.symbol) void useIdeStore.getState().resolveDefinition(sessionId, workspace, { path: activePath, line: info.line, column: info.column, symbol: info.symbol });
   }, [sessionId, workspace, activePath]);
-
   const triggerReferences = useCallback((view: EditorView) => {
     if (!sessionId || !activePath) return;
     const info = extractWordAtPosition(view.state.doc, view.state.selection.main.head);
     if (info.symbol) void useIdeStore.getState().findReferences(sessionId, { path: activePath, line: info.line, column: info.column, symbol: info.symbol });
   }, [sessionId, activePath]);
-
   const requestCloseTab = useCallback((path: string) => setCloseRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 })), []);
   const liveCtxRef = useRef({ activePath, sessionId, workspace, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences, requestCloseTab });
   liveCtxRef.current = { activePath, sessionId, workspace, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences, requestCloseTab };
@@ -263,13 +264,11 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
 
     const cmdClickHandler = EditorView.domEventHandlers({
       mousedown(event, view) {
-        const modPressed = isMacPlatform() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
-        if (!modPressed || event.button !== 0 || event.shiftKey || event.altKey) return false;
+        const mod = isMacPlatform() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+        if (!mod || event.button !== 0 || event.shiftKey || event.altKey) return false;
         const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
         if (pos == null) return false;
-        event.preventDefault();
-        liveCtxRef.current.triggerDefinition(view, pos);
-        return true;
+        event.preventDefault(); liveCtxRef.current.triggerDefinition(view, pos); return true;
       },
       blur() {
         const ide = useIdeStore.getState();
@@ -278,7 +277,6 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
         return false;
       }
     });
-
     const bpHandlers: BreakpointGutterHandlers = {
       onToggle: (line) => useIdeStore.getState().toggleBreakpoint(liveCtxRef.current.activePath, line, { sessionId: liveCtxRef.current.sessionId }),
       onEdit: (line, anchor) => liveCtxRef.current.openBpEditor(line, anchor)
@@ -287,17 +285,12 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       onSave: () => { void useIdeStore.getState().saveActiveTab(liveCtxRef.current.sessionId, liveCtxRef.current.workspace, liveCtxRef.current.activePath); },
       onDefinition: (view) => liveCtxRef.current.triggerDefinition(view),
       onReferences: (view) => liveCtxRef.current.triggerReferences(view),
-      onToggleBp: (view) => {
-        const lineNo = view.state.doc.lineAt(view.state.selection.main.head).number;
-        useIdeStore.getState().toggleBreakpoint(liveCtxRef.current.activePath, lineNo, { sessionId: liveCtxRef.current.sessionId });
-      },
+      onToggleBp: (view) => useIdeStore.getState().toggleBreakpoint(liveCtxRef.current.activePath, view.state.doc.lineAt(view.state.selection.main.head).number, { sessionId: liveCtxRef.current.sessionId }),
       onOutline: () => useIdeStore.getState().setSearchModal('outline'),
       onRecent: () => useIdeStore.getState().setSearchModal('recent'),
       onGoToLine: () => useIdeStore.getState().setSearchModal('goto-line'),
       onFindInFiles: (view) => {
-        const sel = view && !view.state.selection.main.empty
-          ? extractSingleLineSelection(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to))
-          : null;
+        const sel = view && !view.state.selection.main.empty ? extractSingleLineSelection(view.state.sliceDoc(view.state.selection.main.from, view.state.selection.main.to)) : null;
         useIdeStore.getState().openFindInFiles(sel ? { query: sel } : undefined);
       },
       onCloseTab: () => liveCtxRef.current.requestCloseTab(liveCtxRef.current.activePath)
@@ -307,8 +300,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     const editableExtensions = createIdeEditableExtensions({
       keymapScheme, readOnly: readOnlyRef.current, wordWrap: wordWrapRef.current,
       languageCompartment: languageCompartment.current, readOnlyCompartment: readOnlyCompartment.current,
-      wordWrapCompartment: wordWrapCompartment.current,
-      breakpointHandlers: bpHandlers, navHandlers,
+      wordWrapCompartment: wordWrapCompartment.current, indentCompartment: indentCompartment.current,
+      initialIndentSpec: activeIndentSpecRef.current, breakpointHandlers: bpHandlers, navHandlers,
       onGutterRun: (payload) => { setBpPopover(null); topSpecRef.current.setQuickFix(null); setRunPopover(payload); },
       hunkReviewHandlers: { onAccept: (hunk) => topSpecRef.current.acceptHunk(hunk), onReject: (hunk) => topSpecRef.current.rejectHunk(hunk) },
       lspHandlers: {
@@ -324,7 +317,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     if (activeDiffMode === 'split') {
       const mergeView = new MergeView({
         parent: container,
-        a: { doc: effectiveDiffBase, extensions: createIdeBaseReadonlyExtensions(languageCompartment.current) },
+        a: { doc: effectiveDiffBase, extensions: createIdeBaseReadonlyExtensions(languageCompartment.current, indentCompartment.current, activeIndentSpecRef.current) },
         b: { doc: latestContentRef.current, extensions: editableExtensions },
         revertControls: 'a-to-b', highlightChanges: true, gutter: true
       });
@@ -382,12 +375,13 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     };
   }, [activePath, activeDiffMode, activeLoading, shouldMountCodeMirror, effectiveDiffBase, keymapScheme, destroyInstances]);
 
+  useEffect(() => { viewRef.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure([EditorState.readOnly.of(activeReadOnly), EditorView.editable.of(!activeReadOnly)]) }); }, [activeReadOnly, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  useEffect(() => { viewRef.current?.dispatch({ effects: wordWrapCompartment.current.reconfigure(wordWrap ? EditorView.lineWrapping : []) }); }, [wordWrap, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure([EditorState.readOnly.of(activeReadOnly), EditorView.editable.of(!activeReadOnly)]) });
-  }, [activeReadOnly, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-  useEffect(() => {
-    viewRef.current?.dispatch({ effects: wordWrapCompartment.current.reconfigure(wordWrap ? EditorView.lineWrapping : []) });
-  }, [wordWrap, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+    const effect = indentCompartment.current.reconfigure(createIndentSpecExtension(activeIndentSpec));
+    viewRef.current?.dispatch({ effects: effect });
+    mergeRef.current?.a.dispatch({ effects: effect });
+  }, [activeIndentSpec, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
   useEffect(() => {
     if (replaceRequestNonce <= lastReplaceNonceRef.current) return;
     lastReplaceNonceRef.current = replaceRequestNonce;
@@ -407,54 +401,35 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     void loadLanguageExtension(activePath).then((ext) => {
       if (!alive) return;
       const effect = languageCompartment.current.reconfigure(ext ?? []);
-      viewRef.current?.dispatch({ effects: effect });
-      mergeRef.current?.a.dispatch({ effects: effect });
+      viewRef.current?.dispatch({ effects: effect }); mergeRef.current?.a.dispatch({ effects: effect });
     });
     return () => { alive = false; };
   }, [activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !activeTab || activeTab.loading || !shouldMountCodeMirror) return;
     const change = computeMinimalTextChange(view.state.doc.toString(), activeTab.content);
     if (!change) return;
     applyingExternalRef.current = true;
-    try { view.dispatch({ changes: change }); }
-    finally { applyingExternalRef.current = false; }
+    try { view.dispatch({ changes: change }); } finally { applyingExternalRef.current = false; }
   }, [activeTab?.content, activeTab?.loading, shouldMountCodeMirror]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (view && activePath && shouldMountCodeMirror) view.dispatch({ effects: setBreakpointsEffect.of(fileBreakpoints) });
-  }, [fileBreakpoints, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (view && activePath && !activeLoading && shouldMountCodeMirror) view.dispatch({ effects: setGutterRunnablesEffect.of(detectGutterRunnables(activePath, view.state.doc)) });
-  }, [activePath, activeTab?.content, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-
+  useEffect(() => { if (viewRef.current && activePath && shouldMountCodeMirror) viewRef.current.dispatch({ effects: setBreakpointsEffect.of(fileBreakpoints) }); }, [fileBreakpoints, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  useEffect(() => { if (viewRef.current && activePath && !activeLoading && shouldMountCodeMirror) viewRef.current.dispatch({ effects: setGutterRunnablesEffect.of(detectGutterRunnables(activePath, viewRef.current.state.doc)) }); }, [activePath, activeTab?.content, activeDiffMode, activeLoading, shouldMountCodeMirror]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !activePath || !shouldMountCodeMirror) return;
     if (pausedLineInTab != null && view.state.doc.lines > 0) {
       const clamped = Math.min(view.state.doc.lines, Math.max(1, pausedLineInTab));
-      const pos = view.state.doc.line(clamped).from;
-      view.dispatch({ effects: [setPausedLineEffect.of(clamped), EditorView.scrollIntoView(pos, { y: 'center' })] });
-    } else {
-      view.dispatch({ effects: setPausedLineEffect.of(null) });
-    }
+      view.dispatch({ effects: [setPausedLineEffect.of(clamped), EditorView.scrollIntoView(view.state.doc.line(clamped).from, { y: 'center' })] });
+    } else view.dispatch({ effects: setPausedLineEffect.of(null) });
   }, [pausedLineInTab, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-
-  useEffect(() => {
-    const view = viewRef.current;
-    if (view && activePath && shouldMountCodeMirror) view.dispatch(setDiagnostics(view.state, toCodeMirrorDiagnostics(view.state.doc, fileDiagnostics)));
-  }, [fileDiagnostics, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  useEffect(() => { if (viewRef.current && activePath && shouldMountCodeMirror) viewRef.current.dispatch(setDiagnostics(viewRef.current.state, toCodeMirrorDiagnostics(viewRef.current.state.doc, fileDiagnostics))); }, [fileDiagnostics, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
 
   // 仅在 revealNonce 递增（搜索/诊断/跳转定位）时消费一次；依赖里刻意不含 cursorLine/cursorCol
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !activeTab || activeTab.loading || !shouldMountCodeMirror || view.state.doc.lines === 0) return;
-      const tab = useIdeStore.getState().tabs.find((item) => item.path === activeTab.path);
+    const tab = useIdeStore.getState().tabs.find((item) => item.path === activeTab.path);
     const marker = tab ? claimIdeRevealMarker(consumedRevealRef.current, tab.path, tab.revealNonce) : null;
     if (!tab || !marker) return;
     consumedRevealRef.current = marker;
@@ -477,7 +452,6 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   };
   const handleOpenNative = useCallback((mode: 'open' | 'reveal') => { triggerNativeFileOpen(sessionId, workspace, activePath, mode); }, [activePath, sessionId, workspace]);
   const handleDownload = useCallback(() => { downloadWorkspaceFile(sessionId, workspace, activePath); }, [activePath, sessionId, workspace]);
-
   const searchHint = formatIdeShortcut('search-everywhere', keymapScheme);
   const findFilesHint = formatIdeShortcut('find-in-files', keymapScheme);
 
@@ -582,10 +556,11 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       )}
       <IdeEditorStatusBar
         sessionId={sessionId} workspace={workspace} activeTab={activeTab} descriptor={activeTab ? descriptor : null}
-        isTextEditor={isTextEditor} langId={langId} selectionChars={selection ? selection.chars : null}
-        breakpointCount={fileBreakpoints.length} activeDebugId={activeDebugId} pausedLineInTab={pausedLineInTab}
-        pausedLocation={pausedLocation} runningCount={runningCount} dockErrorCount={dockErrorCount}
-        bottomDockOpen={bottomDockOpen} bottomDockTab={bottomDockTab} notice={notice} previewMetaText={previewMetaText}
+        isTextEditor={isTextEditor} langId={langId} indentSpec={isTextEditor ? activeIndentSpec : null} onCycleIndent={handleCycleIndent}
+        selectionChars={selection ? selection.chars : null} breakpointCount={fileBreakpoints.length}
+        activeDebugId={activeDebugId} pausedLineInTab={pausedLineInTab} pausedLocation={pausedLocation}
+        runningCount={runningCount} dockErrorCount={dockErrorCount} bottomDockOpen={bottomDockOpen}
+        bottomDockTab={bottomDockTab} notice={notice} previewMetaText={previewMetaText}
         topSpec={topSpec} onToggleDock={toggleDock} onOpenDock={openDock}
       />
     </section>
