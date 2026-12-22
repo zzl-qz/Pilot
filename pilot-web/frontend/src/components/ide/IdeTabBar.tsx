@@ -11,6 +11,7 @@ import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
 import {
   disambiguateTabPaths, scrollActiveChildIntoView, useHorizontalWheelScroll
 } from './ide-scroll-strip.js';
+import { copyTextWithNotice } from './ide-tree-helpers.js';
 
 interface TabMenuState {
   path: string;
@@ -24,18 +25,6 @@ interface IdeTabBarProps {
   sessionId?: string | null;
   workspace?: string;
   closeRequest?: { path: string; nonce: number } | null;
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch (error) {
-    void error;
-  }
-  return false;
 }
 
 /**
@@ -79,7 +68,17 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
   useEffect(() => {
     if (!activePath) return;
     scrollActiveChildIntoView(trackRef.current, '.ide-tab-item.is-active');
-  }, [activePath, tabs.length]);
+  }, [activePath, tabSignature, overflow.hasOverflow]);
+
+  useEffect(() => {
+    const el = trackRef.current;
+    if (!el || !activePath || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      scrollActiveChildIntoView(el, '.ide-tab-item.is-active');
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activePath]);
 
   useEffect(() => {
     if (!overflow.hasOverflow && overflowOpen) setOverflowOpen(false);
@@ -176,8 +175,14 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
 
   const closeHint = formatIdeShortcut('close-tab', keymap);
   const menuIndex = menu ? tabs.findIndex((t) => t.path === menu.path) : -1;
+  const menuTab = menuIndex >= 0 ? tabs[menuIndex] : null;
+  const dirtyCount = useMemo(() => tabs.filter((t) => t.dirty).length, [tabs]);
+  const hasUnmodified = tabs.length > dirtyCount;
   const hasOthers = tabs.length > 1;
   const hasRight = menuIndex >= 0 && menuIndex < tabs.length - 1;
+  const overflowTitle = dirtyCount > 0
+    ? `查看全部 ${tabs.length} 个已打开标签（${dirtyCount} 个未保存）`
+    : `查看全部 ${tabs.length} 个已打开标签`;
   const tabbarClasses = [
     'ide-tabbar',
     overflow.overflowLeft ? 'is-overflow-left' : '',
@@ -215,6 +220,7 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
               onDrop={(e) => handleDrop(e, tab.path)}
               onDragEnd={() => { setDragPath(null); setDropTargetPath(null); }}
               onContextMenu={(event) => openContextMenu(event, tab.path)}
+              onDoubleClick={() => useIdeStore.getState().toggleEditorMaximized()}
               onAuxClick={(event) => {
                 if (event.button === 1) {
                   event.preventDefault();
@@ -247,7 +253,7 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
         })}
       </div>
 
-      {overflow.hasOverflow && (
+      {tabs.length > 0 && overflow.hasOverflow && (
         <div ref={overflowRef} className="ide-tabbar-overflow">
           <ActionButton
             id="ide-tabbar-overflow-btn"
@@ -256,9 +262,10 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
             className="ide-tabbar-overflow-btn"
             aria-expanded={overflowOpen}
             aria-haspopup="menu"
-            title={`查看全部 ${tabs.length} 个已打开标签`}
+            title={overflowTitle}
             onClick={() => { setMenu(null); setOverflowOpen((prev) => !prev); }}
           >
+            {dirtyCount > 0 && <span className="ide-tab-dirty ide-tabbar-overflow-dirty" aria-label={`${dirtyCount} 个未保存标签`} />}
             <span className="ide-tabbar-overflow-count">{tabs.length}</span>
             <span className="ide-tabbar-overflow-chevron" aria-hidden="true"><Icon name="chevron" /></span>
           </ActionButton>
@@ -342,6 +349,16 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
             size="xs"
             variant="ghost"
             className="ide-ctx-item"
+            disabled={!hasUnmodified}
+            onClick={() => { useIdeStore.getState().closeUnmodifiedTabs(); setMenu(null); }}
+          >
+            <span>关闭未修改标签</span>
+          </ActionButton>
+          <ActionButton
+            role="menuitem"
+            size="xs"
+            variant="ghost"
+            className="ide-ctx-item"
             onClick={() => { useIdeStore.getState().closeAllTabs(); setMenu(null); }}
           >
             <span>关闭全部标签</span>
@@ -360,24 +377,20 @@ export function IdeTabBar({ tabs, activePath, sessionId = null, workspace = '', 
             </span>
           </ActionButton>
           <ActionButton
-            role="menuitem"
-            size="xs"
-            variant="ghost"
-            className="ide-ctx-item"
+            role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
             onClick={() => {
-              void copyText(menu.path).then((ok) => {
-                useIdeStore.getState().setNotice({
-                  tone: ok ? 'ok' : 'warn',
-                  text: ok ? `已复制路径：${menu.path}` : `路径：${menu.path}`
-                });
-              });
+              const name = menuTab?.title || menu.path.split('/').pop() || menu.path;
+              void copyTextWithNotice(name, '文件名');
               setMenu(null);
             }}
           >
-            <span className="ide-ctx-label">
-              <Icon name="copy" />
-              <span>复制相对路径</span>
-            </span>
+            <span className="ide-ctx-label"><Icon name="copy" /><span>复制文件名</span></span>
+          </ActionButton>
+          <ActionButton
+            role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+            onClick={() => { void copyTextWithNotice(menu.path, '路径'); setMenu(null); }}
+          >
+            <span className="ide-ctx-label"><Icon name="copy" /><span>复制相对路径</span></span>
           </ActionButton>
         </div>
       )}

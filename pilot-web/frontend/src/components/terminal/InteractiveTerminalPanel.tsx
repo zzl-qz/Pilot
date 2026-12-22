@@ -3,10 +3,14 @@ import {
   type ChangeEvent, type ClipboardEvent, type CompositionEvent, type KeyboardEvent
 } from 'react';
 import { apiJson } from '../../api.js';
+import { sliceLineWithFileLinks, type AnsiHighlightedPart, type CommandFileLink } from '../../lib/command-tasks.js';
 import { errorInfo } from '../../lib/errors.js';
+import { useIdeStore } from '../../lib/ide/ide-store.js';
+import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
 import { IdeIcon } from '../ide/IdeIcons.js';
 import { scrollActiveChildIntoView, useHorizontalWheelScroll } from '../ide/ide-scroll-strip.js';
+import { resolveWorkspaceFileLinkPath } from '../ide/ide-tree-helpers.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
 import {
   clearTerminalBuffer, createTerminalBuffer, extractOscTitle, feedTerminalBuffer, renderTerminalLines,
@@ -352,6 +356,32 @@ export function InteractiveTerminalPanel({ sessionId, workspace, compact = false
     return cache ? renderTerminalLines(cache.buffer) : [];
   }, [activeTermId, renderVersion]);
 
+  const linkedLines = useMemo(() => {
+    const ws = workspace?.trim() || undefined;
+    const termWs = activeTerm?.workspace?.trim() || undefined;
+    return renderedLines.map((line) => {
+      const parts: AnsiHighlightedPart[] = line.spans.map((span) => ({
+        text: span.text,
+        classes: span.classes ? span.classes.split(' ').filter(Boolean) : [],
+        match: false
+      }));
+      return sliceLineWithFileLinks(parts, ws, termWs);
+    });
+  }, [renderedLines, workspace, activeTerm?.workspace]);
+
+  const handleOpenTerminalFileLink = useCallback(async (link: CommandFileLink) => {
+    const targetPath = await resolveWorkspaceFileLinkPath(sessionId, link);
+    const main = useStore.getState();
+    if (main.ui.ideMode) {
+      await useIdeStore.getState().openFile(sessionId, workspace || main.workspace || '', targetPath, {
+        line: link.line,
+        column: link.column ?? undefined
+      });
+    } else {
+      await main.openPreview(targetPath, link.line);
+    }
+  }, [sessionId, workspace]);
+
   useHorizontalWheelScroll(termTabsRef, terminals.length);
 
   useEffect(() => {
@@ -470,13 +500,35 @@ export function InteractiveTerminalPanel({ sessionId, workspace, compact = false
             onPaste={handlePaste}
           />
           <div className="term-screen" role="log" aria-live="off">
-            {renderedLines.map((line, lineIdx) => {
-              const isLast = lineIdx === renderedLines.length - 1;
+            {linkedLines.map((chunks, lineIdx) => {
+              const isLast = lineIdx === linkedLines.length - 1;
               return (
                 <div key={lineIdx} className="term-line">
-                  {line.spans.map((span, spanIdx) => (
-                    span.classes ? <span key={spanIdx} className={span.classes}>{span.text}</span> : <Fragment key={spanIdx}>{span.text}</Fragment>
-                  ))}
+                  {chunks.map((chunk, chunkIdx) => {
+                    const content = chunk.parts.map((part, pIdx) => {
+                      const cls = part.classes.join(' ');
+                      return cls ? <span key={pIdx} className={cls}>{part.text}</span> : <Fragment key={pIdx}>{part.text}</Fragment>;
+                    });
+                    if (chunk.link) {
+                      const link = chunk.link;
+                      return (
+                        <ActionButton
+                          key={chunkIdx}
+                          size="xs"
+                          variant="ghost"
+                          className="term-file-link"
+                          title={`点击跳转到 ${link.path}:${link.line}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            void handleOpenTerminalFileLink(link);
+                          }}
+                        >
+                          {content}
+                        </ActionButton>
+                      );
+                    }
+                    return <Fragment key={chunkIdx}>{content}</Fragment>;
+                  })}
                   {isLast && activeTerm.alive && <span className={`term-cursor${focused ? ' is-focused' : ''}`} aria-hidden="true" />}
                 </div>
               );

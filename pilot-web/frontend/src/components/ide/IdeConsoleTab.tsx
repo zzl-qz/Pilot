@@ -25,6 +25,7 @@ import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/in
 import { IdeIcon } from './IdeIcons.js';
 import { analyzeStacktraceRich, isActiveRunStatus } from './ide-helpers.js';
 import { scrollActiveChildIntoView, useHorizontalWheelScroll } from './ide-scroll-strip.js';
+import { resolveWorkspaceFileLinkPath } from './ide-tree-helpers.js';
 
 interface IdeConsoleTabProps {
   sessionId: string | null;
@@ -251,23 +252,7 @@ export function IdeConsoleTab({
   }, [renderedLines.length, autoScroll, currentTaskId]);
 
   const handleOpenFileLink = useCallback(async (link: CommandFileLink) => {
-    let targetPath = link.path;
-    if (!targetPath.includes('/') && sessionId) {
-      const ide = useIdeStore.getState();
-      const openMatch = ide.tabs.find((t) => t.path.endsWith(`/${targetPath}`) || t.path === targetPath);
-      if (openMatch) {
-        targetPath = openMatch.path;
-      } else {
-        try {
-          const found = await ideApi.searchEverywhere(sessionId, targetPath, 'files', 10);
-          const suffix = `/${targetPath.toLowerCase()}`;
-          const best = found.items.find((item) => item.path.toLowerCase() === targetPath.toLowerCase() || item.path.toLowerCase().endsWith(suffix));
-          if (best?.path) targetPath = best.path;
-        } catch (err) {
-          console.debug('[ide-console-resolve-path]', err);
-        }
-      }
-    }
+    const targetPath = await resolveWorkspaceFileLinkPath(sessionId, link);
     await useIdeStore.getState().openFile(sessionId, workspace, targetPath, {
       line: link.line,
       column: link.column ?? undefined

@@ -15,6 +15,9 @@ import { useDismissMenu } from './IdeEditorTopSpecOverlays.js';
 import { IdeTreeBranch, IdeTreeContextMenu, type TreeContextTarget } from './IdeFileTree.js';
 import { IdeFileIcon, IdeIcon, IdeSymbolBadge } from './IdeIcons.js';
 import { flattenOutlineSymbols } from './IdeSearchEverywhere.js';
+import {
+  buildDirectoryGlob, computeRenameSelectionRange, copyTextWithNotice, triggerNativeFileOpen
+} from './ide-tree-helpers.js';
 
 interface IdeLeftSidebarProps {
   sessionId: string | null;
@@ -24,19 +27,7 @@ interface IdeLeftSidebarProps {
 type FsPromptState =
   | { kind: 'create-file'; baseDir: string; value: string }
   | { kind: 'create-dir'; baseDir: string; value: string }
-  | { kind: 'rename'; fromPath: string; value: string };
-
-async function copyRelPath(path: string): Promise<boolean> {
-  try {
-    if (navigator?.clipboard?.writeText) {
-      await navigator.clipboard.writeText(path);
-      return true;
-    }
-  } catch (error) {
-    void error;
-  }
-  return false;
-}
+  | { kind: 'rename'; fromPath: string; directory: boolean; value: string };
 
 /** 极简 2 行头部左侧探索栏：文件树 / Git 变更（hover 浮现快捷模式）/ 符号大纲。 */
 export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
@@ -45,6 +36,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
   const tabs = useIdeStore((s) => s.tabs);
   const outlineByFile = useIdeStore((s) => s.outlineByFile);
   const treeLocateRequest = useIdeStore((s) => s.treeLocateRequest);
+  const autoLocateInTree = useIdeStore((s) => s.autoLocateInTree);
 
   const changeReport = useStore((s) => s.changeReport);
   const changesState = useStore((s) => s.changesState);
@@ -75,8 +67,15 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     if (!fsPrompt) return;
     const raf = typeof requestAnimationFrame === 'function'
       ? requestAnimationFrame(() => {
-        fsInputRef.current?.focus();
-        fsInputRef.current?.select();
+        const input = fsInputRef.current;
+        if (!input) return;
+        input.focus();
+        if (fsPrompt.kind === 'rename') {
+          const { start, end } = computeRenameSelectionRange(fsPrompt.fromPath, fsPrompt.directory);
+          input.setSelectionRange(start, end);
+        } else {
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
       })
       : 0;
     return () => { if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf); };
@@ -85,6 +84,17 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
   useEffect(() => {
     if (treeLocateRequest?.path && fileFilter) setFileFilter('');
   }, [treeLocateRequest?.nonce]);
+
+  useEffect(() => {
+    if (!autoLocateInTree || !activeTabPath || leftTab !== 'files') return;
+    useIdeStore.getState().requestLocateInTree(activeTabPath);
+  }, [autoLocateInTree, activeTabPath, leftTab]);
+
+  const handleConsumeLocate = useCallback((nonce: number) => {
+    if (useIdeStore.getState().treeLocateRequest?.nonce === nonce) {
+      useIdeStore.getState().clearTreeLocateRequest();
+    }
+  }, []);
 
   const { changeFiles, gitStatuses, dirtyDirs, changeCounts, changeTotals } = useMemo(() => {
     const raw: ChangeFile[] = Array.isArray(changeReport?.files) ? changeReport.files : [];
@@ -176,10 +186,10 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     setFsPrompt({ kind, baseDir, value: prefix });
   };
 
-  const startRenamePrompt = (targetPath: string) => {
+  const startRenamePrompt = (targetPath: string, directory = false) => {
     setFsError('');
     setCtxMenu(null);
-    setFsPrompt({ kind: 'rename', fromPath: targetPath, value: targetPath });
+    setFsPrompt({ kind: 'rename', fromPath: targetPath, directory, value: targetPath });
   };
 
   const submitFsPrompt = async () => {
@@ -208,7 +218,7 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
     }
   };
 
-  const confirmDeleteTarget = (target: TreeContextTarget) => {
+  const confirmDeleteTarget = (target: { path: string; name: string; directory: boolean }) => {
     setCtxMenu(null);
     if (!sessionId) return;
     useStore.getState().setUi({
@@ -290,6 +300,9 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
         dirtyDirs={dirtyDirs}
         onOpenFile={(p) => openFileInEditor(p)}
         onContextMenu={(target) => setCtxMenu(target)}
+        onConsumeLocate={handleConsumeLocate}
+        onRenameNode={sessionId ? startRenamePrompt : undefined}
+        onDeleteNode={sessionId ? confirmDeleteTarget : undefined}
       />
     );
   };
@@ -357,31 +370,34 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
 
         {leftTab === 'files' && (
           <div className="ide-sidebar-head-ops">
-            <IconActionButton
-              id="ide-tree-new-file"
-              size="xs" variant="ghost" label="新建文件" title="新建文件"
-              disabled={!sessionId}
-              icon={<IdeIcon name="file-plus" />}
-              onClick={() => startCreatePrompt('create-file', activeDir)}
-            />
-            <IconActionButton
-              id="ide-tree-new-dir"
-              size="xs" variant="ghost" label="新建文件夹" title="新建文件夹"
-              disabled={!sessionId}
-              icon={<IdeIcon name="folder-plus" />}
-              onClick={() => startCreatePrompt('create-dir', activeDir)}
-            />
+            <IconActionButton id="ide-tree-new-file" size="xs" variant="ghost" label="新建文件" title="新建文件" disabled={!sessionId} icon={<IdeIcon name="file-plus" />} onClick={() => startCreatePrompt('create-file', activeDir)} />
+            <IconActionButton id="ide-tree-new-dir" size="xs" variant="ghost" label="新建文件夹" title="新建文件夹" disabled={!sessionId} icon={<IdeIcon name="folder-plus" />} onClick={() => startCreatePrompt('create-dir', activeDir)} />
+            <IconActionButton id="ide-tree-locate-file" size="xs" variant="ghost" label="定位当前打开文件" title="定位当前打开文件" disabled={!activeTabPath} icon={<IdeIcon name="locate-file" />} onClick={() => useIdeStore.getState().requestLocateInTree()} />
             <div ref={moreRef} className="ide-toolbar-more">
               <ActionButton
                 id="ide-tree-more-btn"
                 size="xs" variant="ghost" aria-haspopup="menu" aria-expanded={moreMenuOpen}
-                title="定位文件 / 折叠目录 / 刷新"
+                title="自动定位 / 折叠目录 / 刷新"
                 onClick={() => setMoreMenuOpen((prev) => !prev)}
               >
                 ···
               </ActionButton>
               {moreMenuOpen && (
                 <div className="ide-toolbar-more-menu" role="menu" aria-label="文件树更多操作">
+                  <ActionButton
+                    id="ide-tree-auto-locate"
+                    role="menuitemcheckbox" aria-checked={autoLocateInTree}
+                    size="xs" variant="ghost" className="ide-ctx-item"
+                    onClick={() => {
+                      const next = !autoLocateInTree;
+                      useIdeStore.getState().setAutoLocateInTree(next);
+                      if (next && activeTabPath) useIdeStore.getState().requestLocateInTree(activeTabPath);
+                      setMoreMenuOpen(false);
+                    }}
+                  >
+                    <span>自动定位当前文件</span>
+                    <span className="ide-ctx-check" aria-hidden="true">{autoLocateInTree ? '✓' : ''}</span>
+                  </ActionButton>
                   <ActionButton
                     role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
                     disabled={!activeTabPath}
@@ -555,28 +571,10 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
         onOpen={(p) => openFileInEditor(p)}
         onCreateFile={(dir) => startCreatePrompt('create-file', dir)}
         onCreateDir={(dir) => startCreatePrompt('create-dir', dir)}
+        onFindInDir={(dir) => useIdeStore.getState().openFindInFiles({ glob: buildDirectoryGlob(dir) })}
         onRename={startRenamePrompt}
-        onCopyPath={(p) => {
-          void copyRelPath(p).then((ok) => {
-            useIdeStore.getState().setNotice({
-              tone: ok ? 'ok' : 'warn',
-              text: ok ? `已复制路径：${p}` : `路径：${p}`
-            });
-          });
-        }}
-        onOpenNative={(p, mode) => {
-          const ws = useStore.getState().workspace || 'default';
-          void api.openFileNative(sessionId, ws, p, mode).then((res) => {
-            if (res && !res.ok) {
-              useIdeStore.getState().setNotice({
-                tone: 'warn',
-                text: [res.message, res.alternative].filter(Boolean).join(' ') || '当前环境无法直接打开本机应用'
-              });
-            }
-          }).catch((err) => {
-            useIdeStore.getState().setNotice({ tone: 'danger', text: errorInfo(err).message || '本机打开失败' });
-          });
-        }}
+        onCopyPath={(p) => { void copyTextWithNotice(p, '路径'); }}
+        onOpenNative={(p, mode) => { triggerNativeFileOpen(sessionId, useStore.getState().workspace || 'default', p, mode); }}
         onDelete={confirmDeleteTarget}
       />
     </aside>

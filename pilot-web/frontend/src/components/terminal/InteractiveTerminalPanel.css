@@ -220,6 +220,19 @@
   min-height: 1.5em;
 }
 
+.term-file-link.pilot-btn {
+  display: inline-flex;
+  height: auto;
+  min-height: 0;
+  padding: 0 3px;
+  font-family: var(--font-mono);
+  font-size: inherit;
+  line-height: 1.4;
+  color: var(--accent-primary);
+  text-decoration: underline;
+  vertical-align: baseline;
+}
+
 .term-cursor {
   display: inline-block;
   width: 7px;

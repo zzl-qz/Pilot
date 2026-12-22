@@ -76,6 +76,7 @@ function renderHighlightedLine(lineText: string, column: number, matchLength: nu
 /** 跨平台双栏全局代码搜索弹窗（支持查询与结果记忆、按文件分组、钉住保持打开）。 */
 export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeFindInFilesModalProps) {
   const open = useIdeStore((s) => s.searchModal === 'find-in-files');
+  const findInFilesSeed = useIdeStore((s) => s.findInFilesSeed);
   const keymap = useIdeStore((s) => s.keymap);
   const wsKey = memoryKey(workspace);
 
@@ -97,7 +98,16 @@ export function IdeFindInFilesModal({ sessionId, workspace, onSendToChat }: IdeF
   const prevFocusRef = useRef<HTMLElement | null>(null);
   const reqSeq = useRef(0);
   const lastSigRef = useRef(initial.lastSig);
+  const lastSeedNonceRef = useRef(0);
   const prevWsKeyRef = useRef(wsKey);
+
+  useEffect(() => {
+    if (!open || !findInFilesSeed || findInFilesSeed.nonce <= lastSeedNonceRef.current) return;
+    lastSeedNonceRef.current = findInFilesSeed.nonce;
+    if (findInFilesSeed.query !== undefined) setQuery(findInFilesSeed.query);
+    if (findInFilesSeed.glob !== undefined) setGlob(findInFilesSeed.glob);
+    lastSigRef.current = '';
+  }, [open, findInFilesSeed]);
 
   useEffect(() => {
     if (prevWsKeyRef.current === wsKey) return;

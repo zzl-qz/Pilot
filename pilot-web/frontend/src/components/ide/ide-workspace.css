@@ -330,12 +330,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 2px;
-  padding: 3px var(--space-1) 3px var(--space-2);
+  padding: 3px var(--space-1);
   border-bottom: 1px solid var(--border-subtle);
 }
-.ide-sidebar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; }
-.ide-sidebar-head-ops { display: inline-flex; align-items: center; gap: 1px; flex: none; }
-.ide-sidebar-tab.pilot-btn { flex: 1 1 0; color: var(--ink-tertiary); font-size: var(--text-xs); gap: 3px; padding-inline: 5px; }
+.ide-sidebar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 1px; }
+.ide-sidebar-head-ops { display: inline-flex; align-items: center; gap: 0; flex: none; }
+.ide-sidebar-head-ops .pilot-icon-btn,
+.ide-sidebar-head-ops .pilot-btn { min-width: 20px; width: 20px; height: 22px; min-height: 22px; padding-inline: 0; }
+.ide-sidebar-tab.pilot-btn { flex: 0 1 auto; color: var(--ink-tertiary); font-size: var(--text-xs); gap: 2px; padding-inline: 5px; }
 
 .ide-sidebar-tab.pilot-btn.is-active {
   background-color: var(--surface-canvas);

@@ -1,13 +1,15 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { api } from '../../api.js';
 import { statusKind } from '../../lib/changes.js';
 import { normalizePath } from '../../lib/diff.js';
 import { errorInfo } from '../../lib/errors.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
 import type { SessionFilesControllerEntry } from '../../types/server.js';
 import { Icon } from '../Icon.js';
 import { statusLetter } from '../inspector/diff-format.js';
 import { ActionButton } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
+import { resolveParentDir } from './ide-tree-helpers.js';
 
 type TreeEntry = SessionFilesControllerEntry & { type?: string };
 
@@ -37,6 +39,9 @@ interface TreeContextProps {
   dirtyDirs: Set<string>;
   onOpenFile: (path: string) => void;
   onContextMenu?: (target: TreeContextTarget) => void;
+  onConsumeLocate?: (nonce: number) => void;
+  onRenameNode?: (path: string, directory: boolean) => void;
+  onDeleteNode?: (target: { path: string; name: string; directory: boolean }) => void;
 }
 
 interface IdeTreeBranchProps extends TreeContextProps {
@@ -119,7 +124,10 @@ interface TreeNodeProps extends TreeContextProps {
 
 function IdeTreeNode(props: TreeNodeProps) {
   const { entry, depth, ...ctx } = props;
-  const { collapseNonce, locateTarget, activeTabPath, gitStatuses, dirtyDirs, onOpenFile, onContextMenu } = ctx;
+  const {
+    collapseNonce, locateTarget, activeTabPath, gitStatuses, dirtyDirs,
+    onOpenFile, onContextMenu, onConsumeLocate, onRenameNode, onDeleteNode
+  } = ctx;
   const [expanded, setExpanded] = useState(false);
   const nodeRef = useRef<HTMLDivElement | null>(null);
   const directory = isDirEntry(entry);
@@ -135,7 +143,7 @@ function IdeTreeNode(props: TreeNodeProps) {
     if (collapseNonce > 0) setExpanded(false);
   }, [collapseNonce]);
 
-  // 定位当前打开文件：若本目录是目标文件祖先则自动展开；若本节点即目标文件则滚动居中高亮
+  // 定位当前打开文件：若本目录是目标文件祖先则自动展开；若本节点即目标文件则滚动居中并消费请求，避免后续手动折叠后又弹开
   useEffect(() => {
     if (!locateTarget?.path) return;
     const target = normalizePath(locateTarget.path);
@@ -143,12 +151,61 @@ function IdeTreeNode(props: TreeNodeProps) {
       setExpanded(true);
     } else if (!directory && target === cleanPath) {
       nodeRef.current?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      onConsumeLocate?.(locateTarget.nonce);
     }
-  }, [locateTarget, directory, cleanPath]);
+  }, [locateTarget, directory, cleanPath, onConsumeLocate]);
+
+  const moveFocusBy = (delta: number) => {
+    const row = nodeRef.current?.querySelector<HTMLElement>(':scope > [role="treeitem"]');
+    const tree = row?.closest<HTMLElement>('[role="tree"]');
+    if (!row || !tree) return;
+    const items = [...tree.querySelectorAll<HTMLElement>('[role="treeitem"]')];
+    const idx = items.indexOf(row);
+    if (idx < 0) return;
+    items[Math.max(0, Math.min(items.length - 1, idx + delta))]?.focus();
+  };
+
+  const handleRowKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    if (isImeComposing(event) || event.getModifierState?.('AltGraph')) return;
+    if (event.key === 'ArrowDown') { event.preventDefault(); moveFocusBy(1); return; }
+    if (event.key === 'ArrowUp') { event.preventDefault(); moveFocusBy(-1); return; }
+    if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      if (directory && !expanded) setExpanded(true);
+      else if (directory && expanded) moveFocusBy(1);
+      return;
+    }
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (directory && expanded) { setExpanded(false); return; }
+      const parentNode = nodeRef.current?.parentElement?.closest<HTMLElement>('.ide-tree-node');
+      parentNode?.querySelector<HTMLElement>(':scope > [role="treeitem"]')?.focus();
+      return;
+    }
+    if (event.key === 'Enter' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      if (directory) setExpanded((prev) => !prev);
+      else onOpenFile(cleanPath);
+      return;
+    }
+    if ((event.key === 'F2' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey)
+      || (event.key === 'F6' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey)) {
+      if (!onRenameNode) return;
+      event.preventDefault();
+      onRenameNode(cleanPath, directory);
+      return;
+    }
+    if (event.key === 'Delete' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      if (!onDeleteNode) return;
+      event.preventDefault();
+      onDeleteNode({ path: cleanPath, name: entry.name, directory });
+    }
+  };
 
   const handleContextMenu = (event: ReactMouseEvent) => {
     if (!onContextMenu) return;
     event.preventDefault();
+    event.stopPropagation();
     const maxX = typeof window !== 'undefined' ? Math.max(12, window.innerWidth - 210) : event.clientX;
     const maxY = typeof window !== 'undefined' ? Math.max(12, window.innerHeight - 240) : event.clientY;
     onContextMenu({
@@ -161,7 +218,7 @@ function IdeTreeNode(props: TreeNodeProps) {
   };
 
   return (
-    <div ref={nodeRef} className="ide-tree-node" onContextMenu={handleContextMenu}>
+    <div ref={nodeRef} className="ide-tree-node">
       <ActionButton
         role="treeitem"
         variant="ghost"
@@ -171,6 +228,8 @@ function IdeTreeNode(props: TreeNodeProps) {
         title={cleanPath}
         className={`ide-tree-row${isActive ? ' is-active' : ''}`}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
+        onContextMenu={handleContextMenu}
+        onKeyDown={handleRowKeyDown}
         onClick={() => {
           if (directory) setExpanded((prev) => !prev);
           else onOpenFile(cleanPath);
@@ -204,13 +263,14 @@ interface IdeTreeContextMenuProps {
   onOpen: (path: string) => void;
   onCreateFile: (baseDir: string) => void;
   onCreateDir: (baseDir: string) => void;
-  onRename: (path: string) => void;
+  onFindInDir?: (dirPath: string) => void;
+  onRename: (path: string, directory: boolean) => void;
   onCopyPath: (path: string) => void;
   onOpenNative?: (path: string, mode: 'open' | 'reveal') => void;
   onDelete: (target: TreeContextTarget) => void;
 }
 
-/** 项目树节点右键菜单（新建文件/目录、重命名、复制相对路径、本机打开/定位、安全删除）。 */
+/** 项目树节点右键菜单（新建文件/目录、目录内查找、重命名、复制相对路径、本机打开/定位、安全删除）。 */
 export function IdeTreeContextMenu({
   target,
   canMutate,
@@ -218,6 +278,7 @@ export function IdeTreeContextMenu({
   onOpen,
   onCreateFile,
   onCreateDir,
+  onFindInDir,
   onRename,
   onCopyPath,
   onOpenNative,
@@ -242,6 +303,9 @@ export function IdeTreeContextMenu({
   }, [target, onClose]);
 
   if (!target) return null;
+  const createBaseDir = resolveParentDir(target.path, target.directory);
+  const newFileLabel = target.directory ? '在此目录新建文件…' : '新建同级文件…';
+  const newDirLabel = target.directory ? '在此目录新建文件夹…' : '新建同级文件夹…';
 
   return (
     <div
@@ -260,34 +324,41 @@ export function IdeTreeContextMenu({
           <span>打开文件</span>
         </ActionButton>
       )}
-      {target.directory && (
-        <>
-          <ActionButton
-            role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
-            disabled={!canMutate}
-            onClick={() => onCreateFile(target.path)}
-          >
-            <span className="ide-ctx-label">
-              <IdeIcon name="file-plus" />
-              <span>在此目录新建文件…</span>
-            </span>
-          </ActionButton>
-          <ActionButton
-            role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
-            disabled={!canMutate}
-            onClick={() => onCreateDir(target.path)}
-          >
-            <span className="ide-ctx-label">
-              <IdeIcon name="folder-plus" />
-              <span>在此目录新建文件夹…</span>
-            </span>
-          </ActionButton>
-        </>
+      <ActionButton
+        role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+        disabled={!canMutate}
+        onClick={() => onCreateFile(createBaseDir)}
+      >
+        <span className="ide-ctx-label">
+          <IdeIcon name="file-plus" />
+          <span>{newFileLabel}</span>
+        </span>
+      </ActionButton>
+      <ActionButton
+        role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+        disabled={!canMutate}
+        onClick={() => onCreateDir(createBaseDir)}
+      >
+        <span className="ide-ctx-label">
+          <IdeIcon name="folder-plus" />
+          <span>{newDirLabel}</span>
+        </span>
+      </ActionButton>
+      {target.directory && onFindInDir && (
+        <ActionButton
+          role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+          onClick={() => { onFindInDir(target.path); onClose(); }}
+        >
+          <span className="ide-ctx-label">
+            <IdeIcon name="find-in-files" colored />
+            <span>在此目录中查找…</span>
+          </span>
+        </ActionButton>
       )}
       <ActionButton
         role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
         disabled={!canMutate}
-        onClick={() => onRename(target.path)}
+        onClick={() => onRename(target.path, target.directory)}
       >
         <span className="ide-ctx-label">
           <Icon name="edit" />

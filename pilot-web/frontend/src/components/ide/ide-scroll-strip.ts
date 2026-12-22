@@ -101,13 +101,59 @@ export function useHorizontalWheelScroll(
   return overflow;
 }
 
-/** 切换激活项时自动平滑滚入横向可视区（兼容无 scrollIntoView 的测试环境）。 */
+/**
+ * 计算让目标子项完整进入横向容器可视区所需的目标 scrollLeft；
+ * 已完整可见时返回 null，避免无意义抖动。
+ */
+export function computeScrollOffsetToReveal(
+  scrollLeft: number,
+  clientWidth: number,
+  itemLeft: number,
+  itemWidth: number,
+  padding = 12
+): number | null {
+  if (!Number.isFinite(clientWidth) || clientWidth <= 0) return null;
+  if (!Number.isFinite(itemLeft) || !Number.isFinite(itemWidth) || itemWidth <= 0) return null;
+  const viewLeft = Math.max(0, scrollLeft);
+  const viewRight = viewLeft + clientWidth;
+  const itemRight = itemLeft + itemWidth;
+  if (itemWidth >= clientWidth) {
+    return Math.abs(itemLeft - viewLeft) > 1 ? Math.max(0, itemLeft) : null;
+  }
+  if (itemLeft < viewLeft) {
+    return Math.max(0, itemLeft - padding);
+  }
+  if (itemRight > viewRight) {
+    return Math.max(0, itemRight - clientWidth + padding);
+  }
+  return null;
+}
+
+/** 切换激活项时在 rAF 中基于几何位置精确滚动容器，确保当前激活标签必可见且不被连续打开打断。 */
 export function scrollActiveChildIntoView(container: HTMLElement | null, selector: string): void {
   if (!container) return;
-  const active = container.querySelector<HTMLElement>(selector);
-  if (active && typeof active.scrollIntoView === 'function') {
-    active.scrollIntoView({ behavior: 'smooth', inline: 'nearest', block: 'nearest' });
-  }
+  const apply = () => {
+    const active = container.querySelector<HTMLElement>(selector);
+    if (!active) return;
+    const clientWidth = container.clientWidth;
+    let itemLeft = active.offsetLeft;
+    let itemWidth = active.offsetWidth;
+    if (typeof container.getBoundingClientRect === 'function' && typeof active.getBoundingClientRect === 'function') {
+      const cRect = container.getBoundingClientRect();
+      const aRect = active.getBoundingClientRect();
+      if (cRect.width > 0 && aRect.width > 0) {
+        itemLeft = aRect.left - cRect.left + container.scrollLeft;
+        itemWidth = aRect.width;
+      }
+    }
+    const target = computeScrollOffsetToReveal(container.scrollLeft, clientWidth, itemLeft, itemWidth);
+    if (target !== null) {
+      const maxScroll = Math.max(0, container.scrollWidth - clientWidth);
+      container.scrollLeft = Math.min(maxScroll, Math.max(0, target));
+    }
+  };
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(apply);
+  else apply();
 }
 
 /**
