@@ -50,7 +50,7 @@ function entryFor(row: UserRow): NavEntry {
 
 function Bookmark({ filled = false }) {
   return (
-    <svg viewBox="0 0 20 20" aria-hidden="true">
+    <svg className="ui-icon" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
       <path d="M5 3.5h10v13l-5-3-5 3z" fill={filled ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
     </svg>
   );

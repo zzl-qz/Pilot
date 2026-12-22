@@ -1525,7 +1525,7 @@ export function WebBrowserPanel({
               disabled={!sessionId || !hasFrame || mirror.agentControlled}
               onClick={() => setPickMode((v) => !v)}
               icon={(
-                <svg viewBox="0 0 16 16" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M3 3h3.2M3 3v3.2M13 3h-3.2M13 3v3.2M3 13h3.2M3 13v-3.2M9.2 9.2 13 13M8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6Z" stroke="currentColor" strokeWidth="1.35" fill="none" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               )}

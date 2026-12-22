@@ -387,7 +387,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
               title="发送"
               disabled={loading || sending || !draft.trim()}
               icon={
-                <svg viewBox="0 0 16 16" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                   <path d="M8 12.5V3.5M4.8 6.4 8 3.2l3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               }

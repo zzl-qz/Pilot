@@ -768,7 +768,7 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
       ) : null}
       {showUnreadIcon && (
         <span className="session-unread" title="未读" aria-label="未读">
-          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="8" cy="8" r="5.5" />
             <path d="m5.7 8.1 1.6 1.6 3.2-3.3" />
           </svg>

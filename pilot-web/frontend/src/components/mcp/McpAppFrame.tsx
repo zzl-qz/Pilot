@@ -133,10 +133,12 @@ export function buildMcpResourceReadUrl(server: string, resourceUri: string, ses
   return `/api/mcp/servers/${encodeURIComponent(server)}/resources/read?${params.toString()}`;
 }
 
-function FrameSvgIcon({ className, children }: { className: string; children: ReactNode }) {
+function FrameSvgIcon({ className, size, children }: { className: string; size: number; children: ReactNode }) {
   return (
     <svg
       className={className}
+      width={size}
+      height={size}
       viewBox="0 0 16 16"
       fill="none"
       stroke="currentColor"
@@ -152,7 +154,7 @@ function FrameSvgIcon({ className, children }: { className: string; children: Re
 
 function LockBadgeIcon() {
   return (
-    <FrameSvgIcon className="mcp-app-lock-icon">
+    <FrameSvgIcon className="mcp-app-lock-icon" size={12}>
       <rect x="3.5" y="7.5" width="9" height="6.5" rx="1.5" />
       <path d="M5.5 7.5V5.2a2.5 2.5 0 0 1 5 0v2.3" />
     </FrameSvgIcon>
@@ -161,7 +163,7 @@ function LockBadgeIcon() {
 
 function ShieldAlertIcon() {
   return (
-    <FrameSvgIcon className="mcp-app-state-icon">
+    <FrameSvgIcon className="mcp-app-state-icon" size={16}>
       <path d="M8 2 3 4v4c0 3 5 6 5 6s5-3 5-6V4Z" />
       <path d="M8 5.5v3M8 10.8h.01" />
     </FrameSvgIcon>

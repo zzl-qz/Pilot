@@ -460,12 +460,12 @@ export function WorkspaceEntryCards({
             <span className="browser-entry-icon" aria-hidden="true">
               {entry.kind === 'preview'
                 ? (
-                  <svg viewBox="0 0 16 16">
+                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M2.5 3.5h11v9h-11zM2.5 6h11" stroke="currentColor" strokeWidth="1.3" fill="none" />
                   </svg>
                 )
                 : (
-                  <svg viewBox="0 0 16 16">
+                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
                     <path d="M8 2.2 13 5v6l-5 2.8L3 11V5Z" stroke="currentColor" strokeWidth="1.3" fill="none" strokeLinejoin="round" />
                   </svg>
                 )}
@@ -730,7 +730,7 @@ export function BrowserNavBar(props: {
         disabled={!canGoBack}
         onClick={onBack}
         icon={(
-          <svg viewBox="0 0 16 16" aria-hidden="true">
+          <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M10 3.5 5.5 8l4.5 4.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         )}
@@ -743,7 +743,7 @@ export function BrowserNavBar(props: {
         disabled={!canGoForward}
         onClick={onForward}
         icon={(
-          <svg viewBox="0 0 16 16" aria-hidden="true">
+          <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M6 3.5 10.5 8 6 12.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         )}
@@ -757,12 +757,12 @@ export function BrowserNavBar(props: {
         onClick={() => (loading && onStop ? onStop() : onReload())}
         icon={loading
           ? (
-            <svg viewBox="0 0 16 16" aria-hidden="true">
+            <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
             </svg>
           )
           : (
-            <svg viewBox="0 0 16 16" aria-hidden="true">
+            <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
               <path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.6V5.4h-2.8" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           )}
@@ -801,7 +801,7 @@ export function BrowserAddressForm(props: {
     <form className={`browser-address${loading ? ' is-loading' : ''}`} onSubmit={onSubmit} aria-busy={loading || undefined}>
       {badge || (
         <span className="browser-address-icon" aria-hidden="true">
-          <svg viewBox="0 0 16 16">
+          <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M10.8 10.8 13.5 13.5M11.6 7.2a4.4 4.4 0 1 1-8.8 0 4.4 4.4 0 0 1 8.8 0Z" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinecap="round" />
           </svg>
         </span>
@@ -995,7 +995,7 @@ export function BrowserConsoleDrawer({
             title="关闭"
             onClick={onClose}
             icon={(
-              <svg viewBox="0 0 16 16" aria-hidden="true">
+              <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
                 <path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
               </svg>
             )}

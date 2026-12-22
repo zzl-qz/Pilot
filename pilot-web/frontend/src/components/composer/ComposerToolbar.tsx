@@ -72,6 +72,25 @@ function contextPercent(value: number | null) {
   return value == null ? '—' : `${value}%`;
 }
 
+const COMPOSER_STOP_ICON = (
+  <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <rect x="4" y="4" width="8" height="8" rx="1.6" fill="currentColor" />
+  </svg>
+);
+
+const COMPOSER_SEND_ICON = (
+  <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+    <path
+      d="M8 12.5V3.8M4.6 7.2 8 3.8l3.4 3.4"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      fill="none"
+    />
+  </svg>
+);
+
 /**
  * 会话级沙箱模式是异步拉回来的：新会话在它落库前仍是空值/上一会话的值。
  * 只有确认拉取的是当前会话、且没有请求在途时，才允许据此自动放行待审批命令。
@@ -593,7 +612,7 @@ export function ComposerToolbar({
               aria-expanded={contextOpen}
               aria-controls={contextOpen ? 'context-menu' : undefined}
               icon={
-                <svg className="context-ring" viewBox="0 0 20 20" aria-hidden="true">
+                <svg className="context-ring" width="16" height="16" viewBox="0 0 20 20" aria-hidden="true">
                   <circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" opacity=".25" strokeWidth="2" />
                   <circle
                     cx="10"
@@ -654,11 +673,7 @@ export function ComposerToolbar({
               isLoading={cancelling}
               disabled={cancelling}
               onClick={() => void useStore.getState().cancelRun()}
-              icon={
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" fill="currentColor" />
-                </svg>
-              }
+              icon={COMPOSER_STOP_ICON}
             />
           </span>
         )}
@@ -674,18 +689,7 @@ export function ComposerToolbar({
               aria-keyshortcuts={sendShortcut}
               isLoading={submitting}
               disabled={sendAction.disabled || pendingFiles > 0 || submitting || voiceBusy}
-              icon={
-                <svg viewBox="0 0 16 16" aria-hidden="true">
-                  <path
-                    d="M8 12.5V3.8M4.6 7.2 8 3.8l3.4 3.4"
-                    stroke="currentColor"
-                    strokeWidth="1.7"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    fill="none"
-                  />
-                </svg>
-              }
+              icon={COMPOSER_SEND_ICON}
             >
               <span className="composer-send-label">{sendAction.label}</span>
             </ActionButton>
@@ -701,24 +705,7 @@ export function ComposerToolbar({
               isLoading={sendAction.stop ? cancelling : submitting}
               disabled={sendAction.disabled || (!sendAction.stop && (pendingFiles > 0 || submitting || voiceBusy))}
               onClick={sendAction.stop ? () => useStore.getState().cancelRun() : undefined}
-              icon={
-                sendAction.stop ? (
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <rect x="4.6" y="4.6" width="6.8" height="6.8" rx="1.6" fill="currentColor" />
-                  </svg>
-                ) : (
-                  <svg viewBox="0 0 16 16" aria-hidden="true">
-                    <path
-                      d="M8 12.5V3.8M4.6 7.2 8 3.8l3.4 3.4"
-                      stroke="currentColor"
-                      strokeWidth="1.7"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      fill="none"
-                    />
-                  </svg>
-                )
-              }
+              icon={sendAction.stop ? COMPOSER_STOP_ICON : COMPOSER_SEND_ICON}
             />
           )}
         </span>

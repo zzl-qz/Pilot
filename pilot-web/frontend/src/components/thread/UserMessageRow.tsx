@@ -87,7 +87,7 @@ export function UserMessage({ row }: { row: UserRow }) {
         >
           <span className="msg-peek-inner">
             <span className="msg-peek-grip" aria-hidden="true">
-              <svg viewBox="0 0 16 16"><path d="M3 6.5h10M3 9.5h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6.5h10M3 9.5h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
             </span>
             <span className="msg-peek-text"><MessageSlashText text={peek.preview} commands={quickCommands} /></span>
           </span>

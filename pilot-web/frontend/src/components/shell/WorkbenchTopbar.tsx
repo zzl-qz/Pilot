@@ -23,7 +23,7 @@ interface WorkbenchTopbarProps {
 }
 
 const REVIEW_PANE_ICON = (
-  <svg viewBox="0 0 16 16" aria-hidden="true">
+  <svg className="ui-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
     <path d="M2.5 3.5h11v9h-11zM9.5 3.5v9" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinejoin="round" />
   </svg>
 );

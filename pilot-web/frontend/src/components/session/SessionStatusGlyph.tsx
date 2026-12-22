@@ -80,7 +80,7 @@ export function SessionStatusGlyph({
   if (kind === 'running') {
     return (
       <span className={cls} title={label || '执行中'} aria-label={label || '执行中'}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.5" opacity="0.22" />
           <path d="M8 2.5a5.5 5.5 0 0 1 5.5 5.5" className="session-glyph-spin" />
         </svg>
@@ -90,7 +90,7 @@ export function SessionStatusGlyph({
   if (kind === 'approval') {
     return (
       <span className={cls} title={label || '等待批准'} aria-label={label || '等待批准'}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.5" />
           <path d="M8 5.2v3.2" />
           <circle cx="8" cy="10.9" r="0.65" fill="currentColor" stroke="none" />
@@ -101,7 +101,7 @@ export function SessionStatusGlyph({
   if (kind === 'question') {
     return (
       <span className={cls} title={label || '等待选择'} aria-label={label || '等待选择'}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.5" />
           <path d="M6.5 6.4a1.6 1.6 0 0 1 3 .65c0 1-1.45 1.2-1.45 2.05" />
           <circle cx="8" cy="11.1" r="0.65" fill="currentColor" stroke="none" />
@@ -112,7 +112,7 @@ export function SessionStatusGlyph({
   if (kind === 'paused') {
     return (
       <span className={cls} title={label || '已暂停'} aria-label={label || '已暂停'}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
           <circle cx="8" cy="8" r="5.5" />
           <path d="M6.5 5.7v4.6M9.5 5.7v4.6" />
         </svg>
@@ -122,7 +122,7 @@ export function SessionStatusGlyph({
   if (kind === 'warn') {
     return (
       <span className={cls} title={label || '已中断'} aria-label={label || '已中断'}>
-        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
           <path d="M8 2.8 13.4 12.5H2.6L8 2.8Z" />
           <path d="M8 6.4v2.6" />
           <circle cx="8" cy="10.9" r="0.65" fill="currentColor" stroke="none" />
@@ -132,7 +132,7 @@ export function SessionStatusGlyph({
   }
   return (
     <span className={cls} title={label || '执行失败'} aria-label={label || '执行失败'}>
-      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
         <circle cx="8" cy="8" r="5.5" />
         <path d="m5.8 5.8 4.4 4.4m0-4.4-4.4 4.4" />
       </svg>

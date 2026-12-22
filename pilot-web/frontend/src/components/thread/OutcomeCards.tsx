@@ -46,7 +46,7 @@ function ChangedCounts({ added, removed, known = true }: {
 
 function EditedGlyph() {
   return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M3.2 2.6h6.1L12.8 6v7.4H3.2z" />
       <path d="M9.1 2.8V6h3.4" />
       <path d="M5.2 8.6h5.2M5.2 10.8h3.2" />
@@ -56,7 +56,7 @@ function EditedGlyph() {
 
 function UndoGlyph() {
   return (
-    <svg viewBox="0 0 16 16" aria-hidden="true">
+    <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <path d="M3.4 6.4h4.6a3.3 3.3 0 1 1 0 6.6H6.2" />
       <path d="M5.6 3.8 3.2 6.4l2.4 2.6" />
     </svg>
@@ -306,7 +306,7 @@ function ChangedFilesCard({ files, runId, canRollback, rolledBack, onOpen, onRol
         >
           <span className="changed-toggle-inner">
             <span>{expanded ? '收起' : `再显示 ${hiddenCount} 个文件`}</span>
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d={expanded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} /></svg>
+            <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d={expanded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} /></svg>
           </span>
         </ActionButton>
       )}
