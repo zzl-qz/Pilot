@@ -441,7 +441,8 @@ async function runSuite(page, label, url) {
   await page.keyboard.press(`${modKey}+z`);
   await page.waitForFunction(() => !document.querySelector('.cm-editor .cm-content')?.textContent?.includes('// undo-check '));
 
-  // Dirty close confirmation cancel keeps tab + 409 conflict force save succeeds
+  // Dirty close confirmation cancel keeps tab + 409 conflict force save succeeds (disable autoSave to test manual save button & dirty close dialog)
+  await page.evaluate(() => window.__ideStore.getState().setAutoSave(false));
   await page.keyboard.type('// dirty-guard ');
   await page.waitForSelector('#ide-btn-save');
   await page.locator('.ide-tab-item:has-text("calc.mjs") .ide-tab-close').click();
@@ -458,6 +459,7 @@ async function runSuite(page, label, url) {
   assert.equal(await page.locator('.ide-editor-banner.is-conflict button:has-text("重新加载")').count(), 1);
   await page.click('.ide-editor-banner.is-conflict button:has-text("覆盖保存")');
   await page.waitForSelector('.ide-editor-banner.is-conflict', { state: 'detached' });
+  await page.evaluate(() => window.__ideStore.getState().setAutoSave(true));
   await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'src/calc.mjs', { reload: true }));
   await page.waitForSelector('.cm-editor .cm-content');
 

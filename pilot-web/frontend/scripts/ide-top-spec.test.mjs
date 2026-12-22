@@ -216,11 +216,12 @@ test('Slice A minimalist & reliability invariants: zero Ctrl-y hijack, zero per-
   assert.equal(computeMinimalTextChange('abc', 'abc'), null);
   assert.deepEqual(computeMinimalTextChange('const a = 1;\n', 'const a = 2;\n'), { from: 10, to: 11, insert: '2' });
 
-  // Source guards: no Ctrl-y deleteLine hijack, Mod-h / Mod-Alt-f wired, no default Tab completion mount, no doc.toString().split
+  // Source guards: VS Code preserves Ctrl+Y Redo (JetBrains Win/Linux binds Ctrl+Y to deleteLine), Mod-h / Mod-Alt-f / Mod-r wired, no default Tab completion mount, no doc.toString().split
   const cmTheme = readFileSync(resolve(ROOT, 'src/components/ide/codemirror-theme.ts'), 'utf8');
-  assert.doesNotMatch(cmTheme, /['"]Ctrl-y['"]/, 'Windows/Linux Ctrl+Y Redo must not be hijacked by deleteLine');
-  assert.match(cmTheme, /['"]Mod-h['"]/, 'Find & replace Mod-h must be bound');
-  assert.match(cmTheme, /['"]Mod-Alt-f['"]/, 'macOS Find & replace Mod-Alt-f must be bound');
+  const cmKeys = readFileSync(resolve(ROOT, 'src/components/ide/ide-auto-brackets.ts'), 'utf8');
+  assert.match(cmKeys, /['"]Mod-h['"]/, 'Find & replace Mod-h must be bound');
+  assert.match(cmKeys, /['"]Mod-Alt-f['"]/, 'macOS Find & replace Mod-Alt-f must be bound');
+  assert.match(cmKeys, /['"]Mod-r['"]/, 'JetBrains Find & replace Mod-r must be bound');
   assert.match(cmTheme, /cm-no-runnables/, 'Empty runnable gutter must collapse via class');
 
   const cmEditorSrc = readFileSync(resolve(ROOT, 'src/components/ide/CodeMirrorEditor.tsx'), 'utf8');
