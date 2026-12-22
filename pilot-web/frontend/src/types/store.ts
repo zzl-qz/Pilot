@@ -217,6 +217,8 @@ export interface UiState {
     | string
     | null;
   /** 是否处于 Antigravity + JetBrains 风格 AI-Native IDE 双视角工作台模式。 */ ideMode?: boolean;
+  /** IDE 模式右侧 Agent 面板是否展开（默认 true）。 */ ideAgentOpen?: boolean;
+  /** IDE 模式右侧 Agent 顶栏历史会话浮层是否展开（默认 false）。 */ ideAgentHistoryOpen?: boolean;
   /** 跨工作区多代理编排总览（Agent Manager）弹窗开关。 */ agentManagerOpen?: boolean;
   /** 双会话分屏对照时的右侧会话 ID（null 表示未分屏）。 */ splitCompareSessionId?: string | null;
   /** 项目外随手会话（Scratch Session）结束整理/导出/转项目弹窗开关。 */ scratchModalOpen?: boolean;

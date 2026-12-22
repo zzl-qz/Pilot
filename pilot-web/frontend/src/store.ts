@@ -94,6 +94,8 @@ export const initialUi = (): UiState => ({
   rewindMenuOpen: false,
   workbenchFileId: null,
   ideMode: false,
+  ideAgentOpen: true,
+  ideAgentHistoryOpen: false,
   agentManagerOpen: false,
   splitCompareSessionId: null,
   scratchModalOpen: false,

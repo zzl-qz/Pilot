@@ -1,0 +1,44 @@
+/*
+ * Reusable Session Status Glyph Stylesheet
+ * Unscoped from .sidebar so Sidebar, IDE Agent Tabs, and History Popover share identical visuals.
+ * 100% semantic tokens from src/styles/tokens.css; zero hardcoded colors or legacy aliases.
+ */
+
+.session-status-glyph {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  color: var(--ink-tertiary);
+}
+
+.session-status-glyph svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+.session-status-glyph.tone-info {
+  color: var(--accent-primary);
+}
+
+.session-status-glyph.tone-warn {
+  color: var(--status-warn-ink);
+}
+
+.session-status-glyph.tone-danger {
+  color: var(--status-danger-ink);
+}
+
+.session-status-glyph .session-glyph-spin {
+  transform-origin: 8px 8px;
+  animation: spin 0.85s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .session-status-glyph .session-glyph-spin {
+    animation: none;
+  }
+}

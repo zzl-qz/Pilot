@@ -536,8 +536,7 @@ html[data-theme] body .sidebar .session-pending-badge.pilot-status-pill {
   font-size: var(--text-xs);
 }
 
-/* 单行极简状态图标：运行中为旋转圆环，历史已读/已取消留白不噪杂 */
-html[data-theme] body .sidebar .session-status-glyph,
+/* 未读完成标记（状态图标主规则位于 components/session/session-status.css） */
 html[data-theme] body .sidebar .session-unread {
   flex: none;
   display: inline-flex;
@@ -545,35 +544,13 @@ html[data-theme] body .sidebar .session-unread {
   justify-content: center;
   width: 13px;
   height: 13px;
-  color: var(--ink-tertiary);
+  color: var(--status-ok-ink);
 }
 
-html[data-theme] body .sidebar .session-status-glyph svg,
 html[data-theme] body .sidebar .session-unread svg {
   width: 13px;
   height: 13px;
   display: block;
-}
-
-html[data-theme] body .sidebar .session-status-glyph.tone-info {
-  color: var(--accent-primary);
-}
-
-html[data-theme] body .sidebar .session-status-glyph.tone-warn {
-  color: var(--status-warn-ink);
-}
-
-html[data-theme] body .sidebar .session-status-glyph.tone-danger {
-  color: var(--status-danger-ink);
-}
-
-html[data-theme] body .sidebar .session-unread {
-  color: var(--status-ok-ink);
-}
-
-html[data-theme] body .sidebar .session-status-glyph .session-glyph-spin {
-  transform-origin: 8px 8px;
-  animation: spin 0.85s linear infinite;
 }
 
 html[data-theme] body .sidebar .session-pin {
@@ -1029,9 +1006,6 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  html[data-theme] body .sidebar .session-status-glyph .session-glyph-spin {
-    animation: none;
-  }
   html[data-theme] body .sidebar .project-archived > summary::before {
     transition: none;
   }

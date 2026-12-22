@@ -12,8 +12,22 @@ import type { SessionAction } from './SessionActionDialog.jsx';
 export type { SessionAction };
 
 /** 右键、长按和行尾按钮共用同一组操作，所有回调都绑定当时选择的会话。 */
-export function SessionMenu({ session, children, onAction }: {
-  session: SessionSummary; children: ReactNode; onAction: (action: SessionAction) => void;
+export function SessionMenu({
+  session,
+  children,
+  onAction,
+  triggerId,
+  triggerClassName,
+  triggerSize = 'sm',
+  triggerTitle = '更多操作'
+}: {
+  session: SessionSummary;
+  children?: ReactNode;
+  onAction: (action: SessionAction) => void;
+  triggerId?: string;
+  triggerClassName?: string;
+  triggerSize?: 'xs' | 'sm';
+  triggerTitle?: string;
 }) {
   const row = useRef<HTMLElement>(null);
   const more = useRef<HTMLElement | null>(null);
@@ -78,7 +92,48 @@ export function SessionMenu({ session, children, onAction }: {
     ];
   }
 
-  return <div className="session-menu-trigger" data-workbench-menu-open={contextOpen || dropdownOpen || undefined}>
+  const triggerCls = triggerClassName || 'session-more icon-btn';
+  const menuOpenAttr = contextOpen || dropdownOpen ? 'true' : undefined;
+  const isInline = children === undefined;
+  const dropdown = (
+    <DropdownMenu
+      aria-label={label}
+      menuWidth={244}
+      placement={isInline ? 'below' : 'end'}
+      alignment={isInline ? 'end' : undefined}
+      presentation={presentation}
+      isMenuOpen={dropdownOpen}
+      onOpenChange={setDropdownOpen}
+      items={items(() => more.current)}
+      renderTrigger={props => <IconActionButton
+        {...props}
+        id={triggerId}
+        variant="ghost"
+        size={triggerSize}
+        className={triggerCls}
+        ref={element => { more.current = element; props.ref(element); }}
+        title={triggerTitle}
+        label={label}
+        icon={<Icon name="more" />}
+        onKeyDown={event => {
+          props.onKeyDown(event);
+          if (!anchored && !dropdownOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+            event.preventDefault();
+            setDropdownOpen(true);
+          }
+        }}
+      />} />
+  );
+
+  if (children === undefined) {
+    return (
+      <div className="session-menu-trigger session-menu-trigger--inline" data-workbench-menu-open={menuOpenAttr}>
+        {dropdown}
+      </div>
+    );
+  }
+
+  return <div className="session-menu-trigger" data-workbench-menu-open={menuOpenAttr}>
     <ContextMenu ref={row} label={label} menuWidth={244} presentation={presentation}
       onOpenChange={open => {
         if (open && touch.current.holding) touch.current.openedMenu = true;
@@ -110,24 +165,6 @@ export function SessionMenu({ session, children, onAction }: {
           event.target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
         }}>{children}</span>
     </ContextMenu>
-    <DropdownMenu aria-label={label} menuWidth={244} placement="end" presentation={presentation}
-      isMenuOpen={dropdownOpen} onOpenChange={setDropdownOpen} items={items(() => more.current)}
-      renderTrigger={props => <IconActionButton
-        {...props}
-        variant="ghost"
-        size="sm"
-        className="session-more icon-btn"
-        ref={element => { more.current = element; props.ref(element); }}
-        title="更多操作"
-        label={label}
-        icon={<Icon name="more" />}
-        onKeyDown={event => {
-          props.onKeyDown(event);
-          if (!anchored && !dropdownOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-            event.preventDefault();
-            setDropdownOpen(true);
-          }
-        }}
-      />} />
+    {dropdown}
   </div>;
 }
