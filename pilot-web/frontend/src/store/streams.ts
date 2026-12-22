@@ -12,6 +12,8 @@ import { browserStateUpdate, hasActiveBrowserOverlay } from '../lib/browser-mirr
 import { sortChangeFiles } from '../lib/changes.js';
 import { classifyModelError } from '../lib/model-settings.js';
 import { isCommandActive } from '../lib/command-tasks.js';
+import { useIdeStore } from '../lib/ide/ide-store.js';
+import { isInspectorTabVisible, isInspectorVisible, navigateToIdeOrInspector } from '../lib/navigation.js';
 import { unrefTimer } from './context.js';
 import { requireData } from './shared.js';
 
@@ -371,7 +373,8 @@ function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEp
   function maybeAutoOpenBrowserInspector() {
     const state = get();
     if (!state.sessionId || hasActiveBrowserOverlay(state.ui)) return;
-    if (state.ui.inspectorOpen && state.ui.inspectorTab === 'browser') return;
+    if (state.ui.ideMode) return;
+    if (isInspectorTabVisible(state.ui, 'browser')) return;
     const runKey = `${state.sessionId}:${state.runId || 'idle'}`;
     if (browserAutoOpenedRunKey === runKey) return;
     browserAutoOpenedRunKey = runKey;
@@ -429,7 +432,7 @@ function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEp
         const reason = typeof h?.reason === 'string' && h.reason ? h.reason : '需要你在浏览器页面亲自完成登录、验证或支付';
         get().showNotice(`浏览器请求接管：${reason}`, {
           label: '查看浏览器',
-          onAction: () => get().setUi({ inspectorOpen: true, inspectorTab: 'browser' })
+          onAction: () => navigateToIdeOrInspector('browser')
         });
       }
     }
@@ -478,8 +481,11 @@ function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEp
   function shouldPollCommands() {
     const state = get();
     const hidden = typeof document !== 'undefined' && document.hidden;
+    const ideRunVisible = Boolean(
+      state.ui.ideMode && useIdeStore.getState().bottomDockOpen && useIdeStore.getState().bottomDockTab === 'run'
+    );
     return !hidden && (state.running || state.commandTasks.some(isCommandActive)
-      || (state.ui.inspectorOpen && state.ui.inspectorTab === 'commands'));
+      || isInspectorTabVisible(state.ui, 'commands') || ideRunVisible);
   }
 
   function scheduleCommandPoll(sessionId: string, sessionEpoch: number, immediate: boolean) {
@@ -537,7 +543,10 @@ function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEp
       return;
     }
     if (commandTimer || commandPollInFlight) return;
-    const panelVisible = ui.inspectorOpen && ui.inspectorTab === 'commands';
+    const ideRunVisible = Boolean(
+      ui.ideMode && useIdeStore.getState().bottomDockOpen && useIdeStore.getState().bottomDockTab === 'run'
+    );
+    const panelVisible = isInspectorTabVisible(ui, 'commands') || ideRunVisible;
     scheduleCommandPoll(sessionId, sessionEpoch, panelVisible);
   }
 
@@ -846,15 +855,19 @@ function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEp
             }
             if ((draft.lastRunId || draft.runId) === runId) draft.changedFiles = files.slice();
           });
-          // 审阅面板开着就别让它停在旧状态：这一轮改过的文件要立刻出现在列表里
-          if (get().ui.inspectorOpen && ['changes', 'preview'].includes(get().ui.inspectorTab)) {
+          // 审阅面板或 IDE 变更栏开着就别让它停在旧状态：这一轮改过的文件要立刻出现在列表里
+          const latestUi = get().ui;
+          const ideChangesVisible = Boolean(
+            latestUi.ideMode && !useIdeStore.getState().leftSidebarCollapsed && useIdeStore.getState().leftSidebarTab === 'changes'
+          );
+          if ((isInspectorVisible(latestUi) && ['changes', 'preview'].includes(latestUi.inspectorTab)) || ideChangesVisible) {
             get().loadChanges();
           }
         }).catch(() => {});
       }
       // 模型或上下文失败：正常对话视图下线程内错误卡已自带人话提示与唯一恢复按钮，
       // 仅在全屏审阅遮住对话列时再弹顶部/底部行动通知，避免双份报错并压住顶部任务目标条。
-      if (event.type === 'run.failed' && get().ui.inspectorOpen && get().ui.reviewExpanded) {
+      if (event.type === 'run.failed' && isInspectorVisible(get().ui) && get().ui.reviewExpanded) {
         const failCode = String(event.payload?.code || '');
         if (failCode === 'MODEL_ERROR' || failCode === 'MODEL_NETWORK' || failCode === 'CONTEXT_TOO_LARGE') {
           const modelError = failCode === 'MODEL_NETWORK'

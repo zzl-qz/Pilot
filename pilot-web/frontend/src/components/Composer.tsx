@@ -4,6 +4,7 @@ import type { ComposerDraftRollback } from '../types/store.js';
 import type { ThreadRow } from '../types/thread.js';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
+import { isInspectorTabVisible, isInspectorVisible } from '../lib/navigation.js';
 import { shouldFetchNextStepSuggestion } from '../lib/next-step-suggestion.js';
 import { countChangeFiles } from '../lib/changes.js';
 import { latestRunResult } from '../lib/events.js';
@@ -71,9 +72,9 @@ function ComposerDocksHost({
 }) {
   const approvalCount = useStore((state) => Object.keys(state.pendingApprovals || {}).length);
   const questionCount = useStore((state) => Object.keys(state.pendingQuestions || {}).length);
-  const browserOpen = useStore((state) => Boolean(state.ui.inspectorOpen && state.ui.inspectorTab === 'browser'));
-  const handoffCount = useStore((state) => (state.ui.inspectorOpen && state.ui.inspectorTab === 'browser') ? 0 : (state.ui.mirror.handoffs?.length || 0));
-  const browserControlled = useStore((state) => !(state.ui.inspectorOpen && state.ui.inspectorTab === 'browser') && Boolean(state.ui.mirror.agentControlled) && !(state.ui.mirror.handoffs?.length));
+  const browserOpen = useStore((state) => isInspectorTabVisible(state.ui, 'browser'));
+  const handoffCount = useStore((state) => isInspectorTabVisible(state.ui, 'browser') ? 0 : (state.ui.mirror.handoffs?.length || 0));
+  const browserControlled = useStore((state) => !isInspectorTabVisible(state.ui, 'browser') && Boolean(state.ui.mirror.agentControlled) && !(state.ui.mirror.handoffs?.length));
   const resumeActive = useStore((state) => {
     if (state.running) return false;
     if (state.lastOutcome === 'NEED_INPUT') return true;
@@ -89,7 +90,7 @@ function ComposerDocksHost({
     return list.length > 0 && Boolean(state.ui.agentsDockOpen || list.some((agent) => agent?.status === 'running'));
   });
   const changesCount = useStore((state) => {
-    if (state.ui.inspectorOpen) return 0;
+    if (isInspectorVisible(state.ui)) return 0;
     const files = state.changeReport?.files;
     const counts = countChangeFiles(files);
     if (!files || counts.display === 0) return 0;

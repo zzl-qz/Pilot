@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../../store.js';
+import { useIdeStore } from '../../lib/ide/ide-store.js';
+import { toggleReviewSurface } from '../../lib/navigation.js';
 import { comparisonOptions } from '../../lib/project/sessions.js';
 import { countChangeFiles } from '../../lib/changes.js';
 import { PILOT_GITHUB_URL, openExternalUrl } from '../../lib/external-links.js';
@@ -42,6 +44,11 @@ export function WorkbenchTopbar({
   const syncError = useStore((state) => state.ui.syncError);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
   const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const ideLeftTab = useIdeStore((state) => state.leftSidebarTab);
+  const ideLeftCollapsed = useIdeStore((state) => state.leftSidebarCollapsed);
+  const ideActiveTabPath = useIdeStore((state) => state.activeTabPath);
+  const reviewActive = ideMode ? (!ideLeftCollapsed && ideLeftTab === 'changes') : inspectorOpen;
+  const ideActiveFile = ideActiveTabPath ? (ideActiveTabPath.split(/[\\/]/).filter(Boolean).pop() || ideActiveTabPath) : '';
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
   const splitCompareSessionId = useStore((state) => state.ui.splitCompareSessionId || null);
   const sessionId = useStore((state) => state.sessionId);
@@ -80,8 +87,9 @@ export function WorkbenchTopbar({
   if (narrowViewport) compareLabel = splitCompareSessionId ? '返回' : '对照';
   const compactTools = viewportWidth <= 600;
   const compactTitle = viewportWidth <= 430;
+  const compactTargetTitle = ideMode ? (ideActiveFile || workspaceShort) : (sessionTitle || '新任务');
   let workspaceLabel = '选择工作区';
-  if (compactTitle) workspaceLabel = `${sessionTitle || '新任务'}，切换工作区`;
+  if (compactTitle) workspaceLabel = `${compactTargetTitle}，切换工作区`;
   else if (workspace) workspaceLabel = `切换工作区：${workspaceShort}`;
   const workspaceButton = (
     <ActionButton
@@ -97,7 +105,7 @@ export function WorkbenchTopbar({
       aria-expanded={workspaceOpen}
       onClick={onOpenWorkspace}
     >
-      {compactTitle ? sessionTitle || '新任务' : workspaceShort}
+      {compactTitle ? compactTargetTitle : workspaceShort}
     </ActionButton>
   );
   // 手机顶栏优先保留对照和运行中的子代理，收起的动作归入现有概览。
@@ -188,6 +196,38 @@ export function WorkbenchTopbar({
     </>
   );
 
+  const compactCrumbTitle = ideMode ? (ideActiveTabPath || workspace || 'IDE 工作区') : sessionTitle;
+  let crumbsContent: React.ReactNode;
+  if (compactTitle) {
+    crumbsContent = (
+      <h1 id="crumb-title" className="crumb-title" title={compactCrumbTitle}>
+        {workspaceButton}
+      </h1>
+    );
+  } else if (ideMode) {
+    crumbsContent = (
+      <>
+        {workspaceButton}
+        {ideActiveFile ? (
+          <>
+            <span className="crumb-sep" aria-hidden="true">/</span>
+            <h1 id="crumb-title" className="crumb-title" title={ideActiveTabPath || undefined}>{ideActiveFile}</h1>
+          </>
+        ) : (
+          <h1 id="crumb-title" className="crumb-title is-ide-workspace-empty" aria-label={workspaceShort} />
+        )}
+      </>
+    );
+  } else {
+    crumbsContent = (
+      <>
+        {workspaceButton}
+        <span className="crumb-sep" aria-hidden="true">/</span>
+        <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
+      </>
+    );
+  }
+
   return (
     <header className="topbar">
       <div className="topbar-leading">
@@ -210,15 +250,7 @@ export function WorkbenchTopbar({
       </div>
 
       <div className="crumbs">
-        {compactTitle ? (
-          <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{workspaceButton}</h1>
-        ) : (
-          <>
-            {workspaceButton}
-            <span className="crumb-sep" aria-hidden="true">/</span>
-            <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
-          </>
-        )}
+        {crumbsContent}
       </div>
 
       <div className="topbar-right">
@@ -307,7 +339,7 @@ export function WorkbenchTopbar({
         <ActionButton
           id="toggle-activity"
           className={`workbench-control workbench-review${changeCount > 0 ? ' has-changes' : ''}`}
-          variant={inspectorOpen ? 'secondary' : 'ghost'}
+          variant={reviewActive ? 'secondary' : 'ghost'}
           size="sm"
           label="切换审阅面板"
           icon={narrowViewport ? <>{REVIEW_PANE_ICON}{reviewBadge}</> : REVIEW_PANE_ICON}
@@ -318,25 +350,9 @@ export function WorkbenchTopbar({
             </span>
           ) : undefined}
           isIconOnly={narrowViewport}
-          aria-pressed={inspectorOpen}
+          aria-pressed={reviewActive}
           title={reviewTooltip}
-          onClick={() => {
-            if (useStore.getState().ui.ideMode) {
-              setWorkbenchIdeMode(false);
-              useStore.getState().setUi((ui) => ({
-                inspectorOpen: true,
-                inspectorTab: changeCount > 0 ? 'changes' : (ui.inspectorTab || 'changes')
-              }));
-              return;
-            }
-            useStore.getState().setUi((ui) => {
-              if (ui.inspectorOpen) return { inspectorOpen: false, reviewExpanded: false };
-              const inspectorTab = changeCount > 0 ? 'changes' : (ui.inspectorTab || 'changes');
-              return narrowViewport
-                ? { inspectorOpen: true, inspectorTab, sidebarOpen: false }
-                : { inspectorOpen: true, inspectorTab };
-            });
-          }}
+          onClick={() => toggleReviewSurface({ narrow: narrowViewport, changeCount })}
         >
           审阅
         </ActionButton>

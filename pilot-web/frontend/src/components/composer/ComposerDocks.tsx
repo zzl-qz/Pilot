@@ -1,4 +1,5 @@
 import { latestRunResult } from '../../lib/events.js';
+import { isInspectorTabVisible } from '../../lib/navigation.js';
 import { useStore } from '../../store.js';
 import { ApprovalDock } from './ApprovalDock.js';
 import { BrowserControlDock, BrowserHandoffDock } from './BrowserHandoffDock.js';
@@ -22,7 +23,7 @@ export function ComposerTopDocks({ activeKind }: { activeKind?: BlockingDockKind
   const priorityKind = useStore((state): BlockingDockKind | null => {
     if (Object.keys(state.pendingApprovals || {}).length > 0) return 'approval';
     if (Object.keys(state.pendingQuestions || {}).length > 0) return 'question';
-    const browserOpen = state.ui.inspectorOpen && state.ui.inspectorTab === 'browser';
+    const browserOpen = isInspectorTabVisible(state.ui, 'browser');
     if (!browserOpen && (state.ui.mirror.handoffs?.length || 0) > 0) return 'handoff';
     if (!state.running) {
       if (state.lastOutcome === 'NEED_INPUT') return 'resume';

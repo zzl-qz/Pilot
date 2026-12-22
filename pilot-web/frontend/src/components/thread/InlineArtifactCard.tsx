@@ -6,6 +6,7 @@ import { errorInfo } from '../../lib/errors.js';
 import { samePath } from '../../lib/project/sessions.js';
 import { extractFileMeta } from '../../lib/tool-meta.js';
 import { useStore } from '../../store.js';
+import { isInspectorTabVisible, navigateToFile, navigateToIdeOrInspector } from '../../lib/navigation.js';
 import type { ChangeFile } from '../../types/core.js';
 import type * as S from '../../types/generated/server.generated.js';
 import type { ResultRow, ToolRow } from '../../types/thread.js';
@@ -483,8 +484,7 @@ async function loadArtifactSource(
 export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
   const previewing = useStore((s) => Boolean(
     item.path
-    && s.ui.inspectorOpen
-    && s.ui.inspectorTab === 'preview'
+    && isInspectorTabVisible(s.ui, 'preview')
     && samePath(s.ui.previewPath, item.path)
   ));
   const filesRevision = useStore((s) => s.ui.filesRevision || 0);
@@ -570,12 +570,11 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
   }, [sourceFingerprint, inlineOpen, item.running, fetchInlineSource]);
 
   const openInPreview = () => {
-    const state = useStore.getState();
     if (item.path && !item.isInline) {
-      void state.openPreview(item.path);
+      void navigateToFile(item.path);
       return;
     }
-    state.setUi({ inspectorOpen: true, inspectorTab: 'products', reviewExpanded: false });
+    navigateToIdeOrInspector('products');
   };
 
   const toggleInlineCanvas = () => {

@@ -2,14 +2,14 @@ import { useState } from 'react';
 import { useStore } from '../../store.js';
 import { humanizeError } from '../../lib/errors.js';
 import { HANDOFF_KIND_LABELS } from '../../lib/browser-mirror.js';
+import { isInspectorTabVisible, navigateToIdeOrInspector } from '../../lib/navigation.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
 
 export function BrowserControlDock() {
   const mirror = useStore((state) => state.ui.mirror);
-  const browserPanelActive = useStore((state) => state.ui.inspectorOpen && state.ui.inspectorTab === 'browser');
+  const browserPanelActive = useStore((state) => isInspectorTabVisible(state.ui, 'browser'));
   const stopBrowserControl = useStore((state) => state.stopBrowserControl);
-  const setUi = useStore((state) => state.setUi);
   const [stopping, setStopping] = useState(false);
 
   if (browserPanelActive || !mirror.agentControlled || (mirror.handoffs && mirror.handoffs.length > 0)) return null;
@@ -26,7 +26,7 @@ export function BrowserControlDock() {
           size="xs"
           variant="ghost"
           label="查看浏览器"
-          onClick={() => setUi({ inspectorOpen: true, inspectorTab: 'browser' })}
+          onClick={() => navigateToIdeOrInspector('browser')}
         />
         <ActionButton
           size="xs"
@@ -53,10 +53,9 @@ export function BrowserControlDock() {
 
 export function BrowserHandoffDock() {
   const handoffs = useStore((state) => state.ui.mirror.handoffs);
-  const browserPanelActive = useStore((state) => state.ui.inspectorOpen && state.ui.inspectorTab === 'browser');
+  const browserPanelActive = useStore((state) => isInspectorTabVisible(state.ui, 'browser'));
   const resumeHandoff = useStore((state) => state.resumeBrowserHandoff);
   const cancelHandoff = useStore((state) => state.cancelBrowserHandoff);
-  const setUi = useStore((state) => state.setUi);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState('');
 
@@ -136,7 +135,7 @@ export function BrowserHandoffDock() {
                 size="sm"
                 variant="ghost"
                 label="打开浏览器"
-                onClick={() => setUi({ inspectorOpen: true, inspectorTab: 'browser' })}
+                onClick={() => navigateToIdeOrInspector('browser')}
               />
               <ActionButton
                 type="button"

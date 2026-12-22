@@ -131,7 +131,7 @@ function buildPetRootClass(pet: ReturnType<typeof usePetController>): string {
 export function PetCompanion() {
   usePreloadDoroStrips();
   const snapshot = usePetRuntimeSnapshot();
-  const inspectorOpen = useStore((state) => Boolean(state.ui.inspectorOpen));
+  const inspectorOpen = useStore((state) => Boolean(state.ui.inspectorOpen && !state.ui.ideMode));
   const modalOpen = useStore(selectHasModalOpen);
   const sidebarOpen = useStore((state) => Boolean(state.ui.sidebarOpen));
   const rootRef = useRef<HTMLDivElement>(null);

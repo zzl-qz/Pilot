@@ -3,6 +3,7 @@ import type { SideChatTab } from '../types/content.js';
 import { errorInfo } from '../lib/errors.js';
 import { api } from '../api.js';
 import { writeSideChats, sideChatsFor, sideChatTitle } from '../lib/side-chat.js';
+import { isInspectorTabVisible, navigateToIdeOrInspector } from '../lib/navigation.js';
 
 /** 同一主会话创建与关闭侧边对话时共用在途请求。 */
 const sideChatPending = new Map<string, Promise<SideChatTab | null>>();
@@ -37,9 +38,8 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
       if (existing && !force) {
         set(draft => {
           draft.sideChats.activeId = existing.id;
-          draft.ui.inspectorOpen = true;
-          draft.ui.inspectorTab = 'chat';
         });
+        navigateToIdeOrInspector('chat');
         writeSideChats(get().sideChats);
         return existing;
       }
@@ -59,14 +59,14 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
             projectId: session?.projectId || null
           };
           if (!item.id) throw new Error('后端没有返回会话 ID');
+          const isCurrent = current();
           set(draft => {
             if (!draft.sideChats.items.some(existing => existing.id === item.id)) draft.sideChats.items.push(item);
-            if (current()) {
+            if (isCurrent) {
               draft.sideChats.activeId = item.id;
-              draft.ui.inspectorOpen = true;
-              draft.ui.inspectorTab = 'chat';
             }
           });
+          if (isCurrent) navigateToIdeOrInspector('chat');
           writeSideChats(get().sideChats);
           get().loadSessions();
           return current() ? item : null;
@@ -82,14 +82,15 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
     },
 
     selectSideChat(id) {
+      let found = false;
       set((draft) => {
         if (!draft.sideChats.items.some((item) => item.id === id)) {
           return;
         }
+        found = true;
         draft.sideChats.activeId = id;
-        draft.ui.inspectorOpen = true;
-        draft.ui.inspectorTab = 'chat';
       });
+      if (found) navigateToIdeOrInspector('chat');
       writeSideChats(get().sideChats);
     },
 
@@ -131,7 +132,7 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
     /** Ctrl+Alt+S：已经停在对话页就收起，否则开/切到当前任务的侧边对话。 */
     toggleSideChatPane() {
       const state = get();
-      if (state.ui.inspectorOpen && state.ui.inspectorTab === 'chat') {
+      if (isInspectorTabVisible(state.ui, 'chat')) {
         state.setUi({ inspectorOpen: false });
         return;
       }

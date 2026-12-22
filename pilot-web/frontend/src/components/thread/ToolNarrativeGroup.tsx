@@ -6,6 +6,7 @@ import type { ToolRow as ToolView } from '../../types/thread.js';
 import type { ProcessTimelineStep } from '../../lib/assistant-blocks.js';
 import { formatReasoningMarkdown, summarizeThoughtPreview } from '../../lib/inline-thoughts.js';
 import { useStore } from '../../store.js';
+import { navigateToDiff, navigateToFile, navigateToIdeOrInspector } from '../../lib/navigation.js';
 import { api } from '../../api.js';
 import {
   TOOL_STATUS_TITLES,
@@ -596,7 +597,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
                       size="xs"
                       className="tool-body-action"
                       label="预览文件"
-                      onClick={() => useStore.getState().openPreview(display.filePath, display.startLine)}
+                      onClick={() => { void navigateToFile(display.filePath, { line: display.startLine ?? undefined }); }}
                     />
                   )}
                   {canOpenDiff && (
@@ -606,9 +607,8 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
                       className="tool-body-action"
                       label="查看差异"
                       onClick={() => {
-                        const state = useStore.getState();
-                        if (tool.runId) state.setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: tool.runId, changeView: display.filePath, ideMode: false });
-                        else state.openPreview(display.filePath);
+                        if (tool.runId) void navigateToDiff(display.filePath, { runId: tool.runId });
+                        else void navigateToFile(display.filePath, { diffMode: 'split' });
                       }}
                     />
                   )}
@@ -618,7 +618,7 @@ const ToolRow = memo(function ToolRow({ tool }: { tool: ToolView }) {
                       size="xs"
                       className="tool-body-action"
                       label="查看命令"
-                      onClick={() => useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'commands' })}
+                      onClick={() => navigateToIdeOrInspector('commands')}
                     />
                   )}
                   <CopyButton

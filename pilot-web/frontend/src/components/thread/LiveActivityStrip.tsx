@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo } from 'react';
 import type { ToolRow as ToolView } from '../../types/thread.js';
 import { useStore } from '../../store.js';
+import { navigateToIdeOrInspector } from '../../lib/navigation.js';
 import { isCommandActive, stripAnsi } from '../../lib/command-tasks.js';
 import { formatProcessDuration, parseToolDisplay, toolLabel } from '../../lib/tool-meta.js';
 import { formatClock } from '../../thread-utils.js';
@@ -81,7 +82,7 @@ export function LiveCommandTail({ seconds }: { seconds: number }) {
             size="xs"
             className="tool-body-action"
             label="完整日志"
-            onClick={() => useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'commands' })}
+            onClick={() => navigateToIdeOrInspector('commands')}
           />
         </div>
       </div>

@@ -2,6 +2,7 @@ import type { StoreContext, StoreSlice } from './context.js';
 import type * as S from '../types/server.js';
 import type { ThreadRow, UserRow } from '../types/thread.js';
 import { api } from '../api.js';
+import { setWorkbenchIdeMode } from '../lib/navigation.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 import { errorInfo } from '../lib/errors.js';
 import { fetchMessageDraft, type FetchedMessageDraft } from '../lib/queue.js';
@@ -218,7 +219,10 @@ export function createCheckpointWorktreeActions({ set, get }: StoreContext): Sto
             : `已创建对话分支，原聊天保留${restoredFiles.length ? `（已回填 ${restoredFiles.length} 个附件）` : ''}`,
           {
             label: '并排对照原对话',
-            onAction: () => get().setUi({ splitCompareSessionId: sessionId, ideMode: false }),
+            onAction: () => {
+              if (get().ui.ideMode) setWorkbenchIdeMode(false);
+              get().setUi({ splitCompareSessionId: sessionId });
+            },
           },
         );
       } catch (error) {

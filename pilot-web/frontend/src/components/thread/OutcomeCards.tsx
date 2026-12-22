@@ -3,6 +3,7 @@ import type React from 'react';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../../store.js';
+import { navigateToDiff, navigateToFile } from '../../lib/navigation.js';
 import { api } from '../../api.js';
 import { parseDiff } from '../../lib/diff.js';
 import { sumChangeLines } from '../../lib/changes.js';
@@ -577,10 +578,9 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
         if (runId) rollbackRun(runId);
       }}
       onOpen={(file) => {
-        const state = useStore.getState();
         const runId = row.runIds.at(-1);
-        if (runId) state.setUi({ inspectorOpen: true, inspectorTab: 'changes', reviewRunId: runId, changeView: file.path, ideMode: false });
-        else state.openPreview(file.path);
+        if (runId) void navigateToDiff(file.path, { runId });
+        else void navigateToFile(file.path);
       }}
     />
   );

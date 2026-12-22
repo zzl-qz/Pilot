@@ -5,6 +5,7 @@ import { humanizeError } from '../lib/errors.js';
 import { EFFORT_LABELS, isModelConfigured } from '../lib/model-settings.js';
 import { submissions } from '../lib/submissions.js';
 import { api, apiFetch } from '../api.js';
+import { navigateToIdeOrInspector } from '../lib/navigation.js';
 import { appendUserRow } from '../thread-reducer.js';
 import { rememberInput } from '../lib/input-history.js';
 import { dropDraft, dropDraftSnapshot, readDraft, DRAFT_STORAGE } from '../lib/drafts.js';
@@ -140,9 +141,8 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
                   });
                 }
                 draft.sideChats.activeId = data.sideSessionId!;
-                draft.ui.inspectorOpen = true;
-                draft.ui.inspectorTab = 'chat';
               });
+              navigateToIdeOrInspector('chat');
               get().showNotice('已在旁路只读通道开始回答，不影响当前主任务');
               return true;
             }

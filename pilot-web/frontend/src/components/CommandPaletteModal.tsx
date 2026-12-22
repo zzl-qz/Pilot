@@ -10,8 +10,10 @@ import { Kbd } from '@astryxdesign/core/Kbd';
 import type { MessageLibraryHit, MessageLibraryPage } from '../types/server.js';
 import { apiJson } from '../api.js';
 import { useStore } from '../store.js';
+import { useIdeStore } from '../lib/ide/ide-store.js';
 import { buildPaletteEntries, type PaletteEntry } from '../lib/commands.js';
 import { hasVisibleOverlay, isShortcutModifier, restoreFocus } from '../lib/interaction.js';
+import { navigateToDiff, navigateToIdeOrInspector, type NavigationTarget } from '../lib/navigation.js';
 
 const MESSAGE_SEARCH_DEBOUNCE_MS = 180;
 const MESSAGE_SEARCH_LIMIT = 12;
@@ -117,6 +119,10 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
   const permissionMode = useStore((state) => state.permissionMode);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
+  const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const ideLeftTab = useIdeStore((state) => state.leftSidebarTab);
+  const ideLeftCollapsed = useIdeStore((state) => state.leftSidebarCollapsed);
+  const effectiveInspectorOpen = ideMode ? (!ideLeftCollapsed && ideLeftTab === 'changes') : inspectorOpen;
 
   const entryMapRef = useRef(new Map<string, PaletteEntry>());
   const messageHitMapRef = useRef(new Map<string, MessageLibraryHit>());
@@ -143,9 +149,9 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
     currentSessionId,
     executionMode,
     permissionMode,
-    inspectorOpen,
+    inspectorOpen: effectiveInspectorOpen,
     inspectorTab
-  }), [sessions, sideChatIds, currentSessionId, executionMode, permissionMode, inspectorOpen, inspectorTab]);
+  }), [sessions, sideChatIds, currentSessionId, executionMode, permissionMode, effectiveInspectorOpen, inspectorTab]);
 
   const searchSource = useMemo<SearchSource<PaletteSearchItem>>(() => {
     const queryLocalItems = (query: string) => {
@@ -270,9 +276,20 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
         state.setUi({ paletteOpen: false });
         void state.savePermissionMode(action.mode);
         return;
-      case 'inspector-tab':
-        state.setUi({ paletteOpen: false, inspectorOpen: true, inspectorTab: action.tab });
+      case 'inspector-tab': {
+        state.setUi({ paletteOpen: false });
+        const tab = action.tab;
+        if (tab === 'changes') {
+          void navigateToDiff();
+        } else if (tab === 'preview') {
+          navigateToIdeOrInspector('files');
+        } else if (tab === 'files') {
+          navigateToIdeOrInspector('workbench-files');
+        } else {
+          navigateToIdeOrInspector(tab as NavigationTarget);
+        }
         return;
+      }
       case 'settings':
         state.setUi({ paletteOpen: false, settingsOpen: true, settingsSection: action.section || 'appearance' });
         return;

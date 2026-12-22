@@ -4,6 +4,7 @@ import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { AgentView } from '../../types/thread.js';
 import type * as S from '../../types/server.js';
 import { useStore } from '../../store.js';
+import { navigateToIdeOrInspector } from '../../lib/navigation.js';
 import { api } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { TOOL_STATUS_TITLES, parseToolDisplay, toolLabel } from '../../lib/tool-meta.js';
@@ -270,12 +271,7 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
                   variant="ghost"
                   size="sm"
                   label="侧栏查看"
-                  onClick={() => useStore.getState().setUi({
-                    inspectorOpen: true,
-                    inspectorTab: 'agents',
-                    selectedSubagentId: agent.id,
-                    ideMode: false
-                  })}
+                  onClick={() => navigateToIdeOrInspector('agents', { uiPatch: { selectedSubagentId: agent.id } })}
                 />
                 <ActionButton
                   variant="ghost"

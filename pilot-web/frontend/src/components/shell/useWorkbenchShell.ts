@@ -8,29 +8,12 @@ import type { IdeKeyEventLike, IdeKeymapScheme } from '../../lib/ide/ide-keymap.
 import { toggleOrFocusIdeAgentPane, triggerIdeAgentNewSession } from '../ide/ide-agent-actions.js';
 import { extractSingleLineSelection } from '../ide/ide-tree-helpers.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
+import { navigateToIdeOrInspector, setWorkbenchIdeMode, toggleReviewSurface } from '../../lib/navigation.js';
 import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
 import { watchSessionsChanged } from '../../lib/submission-ux.js';
 import { watchWorkbench } from '../../lib/workbench-sync.js';
 
-let sidebarOpenBeforeIde: boolean | null = null;
-
-/** 在「对话视角」与「AI-Native IDE 视角」之间切换：进入 IDE 时自动隐藏旧对话侧栏，退出时按桌面视口恢复。 */
-export function setWorkbenchIdeMode(next?: boolean): void {
-  useStore.getState().setUi((ui) => {
-    const target = next === undefined ? !ui.ideMode : next;
-    if (Boolean(ui.ideMode) === target) return {};
-    if (target) {
-      sidebarOpenBeforeIde = ui.sidebarOpen;
-      return { ideMode: true, sidebarOpen: false };
-    }
-    const narrow = typeof window !== 'undefined'
-      && typeof window.matchMedia === 'function'
-      && window.matchMedia('(max-width: 960px)').matches;
-    const restoreSidebar = narrow ? false : (sidebarOpenBeforeIde ?? ui.sidebarOpen);
-    sidebarOpenBeforeIde = null;
-    return { ideMode: false, sidebarOpen: restoreSidebar, ideAgentHistoryOpen: false };
-  });
-}
+export { setWorkbenchIdeMode };
 
 /** 工作台生命周期与桌面壳桥接：初始化、桌面 IPC、窗口焦点、命令轮询、三平台标题栏安全区。 */
 export function useWorkbenchBridge(ready: boolean) {
@@ -47,7 +30,7 @@ export function useWorkbenchBridge(ready: boolean) {
           await bridge.ensureTab(state.sessionId || null);
           const result = await bridge.navigate(url);
           if (!result?.ok) throw new Error(result?.error || '链接暂时无法打开');
-          state.setUi({ inspectorOpen: true, inspectorTab: 'browser' });
+          navigateToIdeOrInspector('browser');
           state.showNotice('已在内置浏览器打开链接');
         } else if (bridge.openExternalUrl) {
           const result = await bridge.openExternalUrl(url);
@@ -414,20 +397,7 @@ export function useWorkbenchShortcuts() {
       }
       if (isAltReviewShortcut(event)) {
         event.preventDefault();
-        const state = useStore.getState();
-        if (state.ui.ideMode) {
-          setWorkbenchIdeMode(false);
-          state.setUi((ui) => ({
-            inspectorOpen: true,
-            inspectorTab: ui.inspectorTab || 'changes',
-          }));
-          return;
-        }
-        state.setUi((ui) => (
-          ui.inspectorOpen
-            ? { inspectorOpen: false, reviewExpanded: false }
-            : { inspectorOpen: true, inspectorTab: ui.inspectorTab || 'changes' }
-        ));
+        toggleReviewSurface();
         return;
       }
       const ideShellAction = resolveWorkbenchIdeShortcut(event, {

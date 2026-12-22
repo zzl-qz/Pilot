@@ -117,7 +117,7 @@ test('Inspector keeps changes tab/panel mounted on path open, forces ideMode=fal
     returnInspectorTab: 'changes'
   }), true);
 
-  // 3. openPreview 与 openVirtualPreview 强制关闭 ideMode 并连续保留 returnInspectorTab='changes'
+  // 3. 工作台模式下 openPreview / openVirtualPreview 连续保留 returnInspectorTab='changes'；IDE 模式下 openPreview 留在 IDE
   const origFile = api.file;
   const origWorkProducts = api.workProducts;
   const saved = useStore.getState();
@@ -133,7 +133,7 @@ test('Inspector keeps changes tab/panel mounted on path open, forces ideMode=fal
       changeReport: { gitRepository: true, files: [{ path: 'src/app.ts', status: 'M', added: 2, removed: 1 }] },
       ui: {
         ...draft.ui,
-        ideMode: true,
+        ideMode: false,
         inspectorOpen: true,
         inspectorTab: 'changes',
         returnInspectorTab: null

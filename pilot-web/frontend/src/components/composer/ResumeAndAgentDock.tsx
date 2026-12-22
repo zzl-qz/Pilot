@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { AgentView } from '../../types/thread.js';
 import { useStore } from '../../store.js';
+import { navigateToIdeOrInspector } from '../../lib/navigation.js';
 import { resumeBar } from '../../lib/queue.js';
 import { latestRunResult } from '../../lib/events.js';
 import { TOOL_STATUS_TITLES } from '../../lib/tool-meta.js';
@@ -250,12 +251,7 @@ export function AgentDock(props?: AgentDockProps) {
                         aria-label={`在侧栏查看 ${displayName}`}
                         onClick={(event) => {
                           event.stopPropagation();
-                          useStore.getState().setUi({
-                            inspectorOpen: true,
-                            inspectorTab: 'agents',
-                            selectedSubagentId: agent.id,
-                            ideMode: false
-                          });
+                          navigateToIdeOrInspector('agents', { uiPatch: { selectedSubagentId: agent.id } });
                         }}
                       />
                       {hasDetail && (

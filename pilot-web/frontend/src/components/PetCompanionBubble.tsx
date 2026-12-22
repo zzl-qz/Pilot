@@ -1,6 +1,7 @@
 // 已遵守 Clean Code 规范版本：v1.0
 import { useState } from 'react';
 import { useStore } from '../store.js';
+import { navigateToDiff } from '../lib/navigation.js';
 import type { PetMood, PetPreferences, PetView } from '../lib/pet-companion.js';
 import { Icon } from './Icon.jsx';
 import { ActionButton } from './ui/ActionButton.js';
@@ -45,7 +46,7 @@ function startNewTaskFromPet(): void {
 }
 
 function openChangesInspector(): void {
-  useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes' });
+  void navigateToDiff();
 }
 
 function findOtherPendingSessionId(state: ReturnType<typeof useStore.getState>): string | null {

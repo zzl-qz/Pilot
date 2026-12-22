@@ -7,6 +7,8 @@ import { api, apiJson } from '../api.js';
 import { samePath } from '../lib/project/sessions.js';
 import { countChangeFiles } from '../lib/changes.js';
 import { mergeCommandLog } from '../lib/command-tasks.js';
+import { useIdeStore } from '../lib/ide/ide-store.js';
+import { setWorkbenchIdeMode } from '../lib/navigation.js';
 export const COMMAND_LOG_LIMIT = 65536;
 export function createPanelActions({
   set,
@@ -159,10 +161,16 @@ export function createPanelActions({
       }
     },
     async openPreview(path, line) {
-      const { sessionId, workspace: activeWorkspace, draftSession, sessionEpoch } = get();
+      const { sessionId, workspace: activeWorkspace, draftSession, sessionEpoch, ui } = get();
       const workspace = activeWorkspace || draftSession?.workspace || '';
       const target = String(path || '').trim();
       if ((!sessionId && !workspace) || !target) return;
+      if (ui.ideMode) {
+        await useIdeStore.getState().openFile(sessionId, workspace, target, {
+          line: line && Number.isSafeInteger(line) && line > 0 ? line : undefined
+        });
+        return;
+      }
       const request = (get()._previewRequest || 0) + 1;
       set((draft) => {
         draft._previewRequest = request;
@@ -176,7 +184,6 @@ export function createPanelActions({
           draft.ui.returnInspectorTab = null;
         }
         draft.ui.previewPath = target;
-        draft.ui.ideMode = false;
         draft.ui.inspectorTab = 'preview';
         draft.ui.inspectorOpen = true;
         draft.ui.reviewExpanded = false;
@@ -215,6 +222,7 @@ export function createPanelActions({
       const virtualPath = String(
         fileName || `${title || 'canvas'}.${centerSvg ? 'svg' : 'html'}`,
       ).trim();
+      if (get().ui.ideMode) setWorkbenchIdeMode(false);
       set((draft) => {
         draft._previewRequest = (draft._previewRequest || 0) + 1;
         draft._previewLoading = false;
@@ -229,7 +237,6 @@ export function createPanelActions({
         }
         draft.ui.previewPath = virtualPath;
         draft.ui.previewEdit = false;
-        draft.ui.ideMode = false;
         draft.ui.inspectorTab = 'preview';
         draft.ui.inspectorOpen = true;
         draft.ui.reviewExpanded = false;

@@ -8,6 +8,7 @@ import { RootErrorFallback } from './components/RootErrorFallback.js';
 // 2) 全局布局与覆盖样式在 App（组件 CSS）之后加载，保持 late override 规则顺序不倒置。
 import './styles.css';
 import { useStore } from './store.js';
+import { getEffectiveWorkspace, navigateToFile } from './lib/navigation.js';
 import { setMarkdownNotifier, setMarkdownContext } from './lib/content/markdown-render.js';
 
 function configureMarkdownBridge(): void {
@@ -15,8 +16,8 @@ function configureMarkdownBridge(): void {
     useStore.getState().showNotice(text);
   });
   setMarkdownContext({
-    getWorkspace: () => useStore.getState().workspace,
-    openFile: (filePath, lineNumber) => useStore.getState().openPreview(filePath, lineNumber),
+    getWorkspace: () => getEffectiveWorkspace(useStore.getState()),
+    openFile: (filePath, lineNumber) => navigateToFile(filePath, { line: lineNumber ?? undefined }),
     openSandboxModal: (payload) => useStore.getState().setUi({ sandboxModal: payload }),
     openSandboxPanel: (payload) => useStore.getState().openVirtualPreview(payload)
   });

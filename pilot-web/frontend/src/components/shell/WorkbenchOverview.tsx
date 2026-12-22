@@ -7,7 +7,7 @@ import type { CommandTask } from '../../types/store.js';
 import { Icon } from '../Icon.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { IconActionButton } from '../ui/IconActionButton.js';
-import { setWorkbenchIdeMode } from './useWorkbenchShell.js';
+import { navigateToDiff, navigateToIdeOrInspector, type NavigationTarget } from '../../lib/navigation.js';
 import './workbench-overview.css';
 
 function ReviewSummary({ sessionId }: { sessionId: string | null }) {
@@ -99,14 +99,13 @@ function OverviewBody({ sessionId, narrow, close, actions }: {
   const coding = useStore(state => state.ui.workbenchLayout !== 'knowledge');
   const agentCount = useStore(state => Object.keys(state.agents).length);
 
-  function openPanel(tab: string) {
+  function openPanel(target: NavigationTarget) {
     close();
-    setWorkbenchIdeMode(false);
-    useStore.getState().setUi({
-      inspectorOpen: true, inspectorTab: tab, reviewExpanded: false,
-      ...(narrow && { sidebarOpen: false }),
-      ...(tab === 'changes' && { reviewRunId: null, changeView: null }),
-    });
+    if (target === 'changes') {
+      void navigateToDiff(undefined, { narrow });
+      return;
+    }
+    navigateToIdeOrInspector(target, { narrow });
   }
 
   const folder = workspace?.split(/[\\/]/).filter(Boolean).pop() || workspace;
@@ -126,7 +125,7 @@ function OverviewBody({ sessionId, narrow, close, actions }: {
         </ActionButton>
       )}
       <div className="overview-shortcuts">
-        <ActionButton variant="ghost" size="sm" icon={<Icon name="folder" />} disabled={!workspace && !sessionId} onClick={() => openPanel('preview')}>文件</ActionButton>
+        <ActionButton variant="ghost" size="sm" icon={<Icon name="folder" />} disabled={!workspace && !sessionId} onClick={() => openPanel('files')}>文件</ActionButton>
         {coding && <ActionButton variant="ghost" size="sm" icon={<Icon name="terminal" />} disabled={!sessionId} onClick={() => openPanel('terminal')}>终端</ActionButton>}
         <ActionButton variant="ghost" size="sm" icon={<Icon name="plug" />} onClick={() => {
           close();

@@ -2,6 +2,8 @@ import { api } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
+import { toggleReviewSurface } from '../../lib/navigation.js';
+import { triggerIdeAgentNewSession } from '../ide/ide-agent-actions.js';
 import { downloadSessionExport, exportFailureMessage, saveSessionMarkdown } from '../../lib/session-export.js';
 import { buildThreadTranscript } from '../../lib/transcript.js';
 
@@ -31,8 +33,12 @@ export function runPaletteAction(action: string) {
       state.reloadWorkbench();
       break;
     case 'new-session':
-      state.startNewSession();
-      requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+      if (state.ui.ideMode) {
+        triggerIdeAgentNewSession();
+      } else {
+        state.startNewSession();
+        requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+      }
       break;
     case 'pick-workspace':
       state.setUi({ picker: { title: '切换工作区' } });
@@ -59,7 +65,7 @@ export function runPaletteAction(action: string) {
       requestAnimationFrame(() => useStore.getState().composerApi?.openContext?.());
       break;
     case 'toggle-activity':
-      state.setUi((ui) => ({ inspectorOpen: !ui.inspectorOpen }));
+      toggleReviewSurface();
       break;
     case 'open-settings':
       state.setUi({ settingsOpen: true, settingsSection: 'appearance' });

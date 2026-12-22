@@ -1,11 +1,12 @@
 import { useStore } from '../../store.js';
 import { countChangeFiles, sumChangeLines } from '../../lib/changes.js';
+import { isInspectorVisible, navigateToDiff } from '../../lib/navigation.js';
 import { ActionButton } from '../ui/ActionButton.js';
 
 /** 改动文件汇总条：审阅面板收起且工作区有变更时显示，点击文件名或操作按钮直达 diff。 */
 export function ComposerChangesStrip() {
   const files = useStore((state) => state.changeReport?.files);
-  const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
+  const inspectorVisible = useStore((state) => isInspectorVisible(state.ui));
   // 只追踪末尾 result 行的 changedFiles 引用，避免流式回复更新末尾 turn 时 60fps 重渲染。
   const lastResultFiles = useStore((state) => {
     const rows = state.thread?.rows;
@@ -13,7 +14,7 @@ export function ComposerChangesStrip() {
     return lastRow?.type === 'result' ? lastRow.changedFiles : null;
   });
   const counts = countChangeFiles(files);
-  if (inspectorOpen || !files || counts.display === 0) return null;
+  if (inspectorVisible || !files || counts.display === 0) return null;
   const trackedFiles = files.filter((file) => file && file.status !== '??');
   const untrackedFiles = files.filter((file) => file && file.status === '??');
   const primaryFiles = counts.tracked > 0 ? trackedFiles : untrackedFiles;
@@ -24,8 +25,7 @@ export function ComposerChangesStrip() {
   }
   const lineTotals = counts.tracked > 0 ? sumChangeLines(trackedFiles) : null;
   const openReview = (filePath?: string) => {
-    const target = filePath || primaryFiles[0]?.path || '';
-    useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes', changeView: target });
+    void navigateToDiff(filePath);
   };
   const visibleFiles = primaryFiles.slice(0, 3);
   const extraCount = primaryFiles.length - visibleFiles.length;

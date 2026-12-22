@@ -3,6 +3,7 @@ import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { countChangeFiles } from '../lib/changes.js';
 import { isCommandActive } from '../lib/command-tasks.js';
+import { navigateToDiff, navigateToFile, navigateToIdeOrInspector } from '../lib/navigation.js';
 import type { ThreadRow, PlanItem } from '../types/thread.js';
 import type { CommandTask } from '../types/store.js';
 import { ActionButton } from './ui/ActionButton.js';
@@ -187,23 +188,41 @@ export function TurnOutputsStrip({ hasPinnedPlan = false }: { hasPinnedPlan?: bo
         const preferred = agentValues.find((agent) => agent.status === 'waiting_approval')
           || agentValues.find((agent) => agent.status === 'running')
           || agentValues[0];
-        useStore.getState().setUi({
+        navigateToIdeOrInspector('agents', { uiPatch: { selectedSubagentId: preferred?.id ?? null } });
+        return;
+      }
+      if (item.id === 'changes') {
+        void navigateToDiff();
+        return;
+      }
+      if (item.id === 'preview') {
+        const state = useStore.getState();
+        if (state.ui.ideMode) {
+          if (previewPath.trim()) void navigateToFile(previewPath.trim());
+          else navigateToIdeOrInspector('files');
+          return;
+        }
+        const keepChanges = state.ui.inspectorOpen
+          && (state.ui.inspectorTab === 'changes' || state.ui.returnInspectorTab === 'changes');
+        state.setUi({
           inspectorOpen: true,
-          inspectorTab: 'agents',
-          selectedSubagentId: preferred?.id ?? null,
-          ideMode: false
+          inspectorTab: 'preview',
+          returnInspectorTab: keepChanges ? 'changes' : null
         });
         return;
       }
-      const state = useStore.getState();
-      const keepChanges = state.ui.inspectorOpen
-        && (state.ui.inspectorTab === 'changes' || state.ui.returnInspectorTab === 'changes');
-      state.setUi({
-        inspectorOpen: true,
-        inspectorTab: item.inspectorTab,
-        ideMode: false,
-        ...(item.id === 'preview' ? { returnInspectorTab: keepChanges ? 'changes' : null } : null)
-      });
+      if (item.id === 'commands') {
+        navigateToIdeOrInspector('commands');
+        return;
+      }
+      if (item.id === 'products') {
+        navigateToIdeOrInspector('products');
+        return;
+      }
+      if (item.id === 'instructions') {
+        navigateToIdeOrInspector('instructions');
+        return;
+      }
       return;
     }
     if (item.id === 'plan') {
