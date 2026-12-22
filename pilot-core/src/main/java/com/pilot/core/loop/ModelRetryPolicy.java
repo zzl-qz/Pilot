@@ -27,11 +27,15 @@ public final class ModelRetryPolicy {
     public static final long RETRY_DELAY_MS = 1_000L;
     /** 单次退避上限，避免长故障时等待过久。 */
     public static final long MAX_RETRY_DELAY_MS = 30_000L;
-    /** 同一端点连续这么多次连接级失败就停止重试，不必等到退避预算耗尽。 */
-    public static final int CONNECTION_BREAKER_FAILURES = 5;
+    /** 同一端点连续这么多次连接级失败就停止重试或无缝切换备用端点，不必等到退避预算耗尽。 */
+    public static final int CONNECTION_BREAKER_FAILURES = 3;
+    private static final long MAX_PARSED_RETRY_AFTER_SECONDS = 86_400L;
     private static final Pattern HTTP_STATUS = Pattern.compile("(?i)\\bHTTP(?:/\\d+(?:\\.\\d+)?)?\\s+([1-5]\\d{2})\\b");
-    /** 连接级中断：握手失败、流被对端提前关闭、连接被重置。 */
-    private static final Pattern CONNECTION_LOST = Pattern.compile("(?i)handshake|eof|connection reset");
+    private static final Pattern RETRY_AFTER_SECONDS = Pattern.compile("(?i)\\bretry-after\\s*[:=]\\s*(\\d{1,6})\\b");
+    /** 连接级中断：握手失败、流被对端提前关闭、连接被重置或拒绝。 */
+    private static final Pattern CONNECTION_LOST = Pattern
+        .compile("(?i)handshake|eof|connection reset|connection refused|broken pipe|socket closed|prematurely closed|"
+            + "unexpected end of stream|goaway|connect timed out");
 
     private ModelRetryPolicy() {
     }
@@ -76,11 +80,24 @@ public final class ModelRetryPolicy {
         return RetryBudget.Tier.DEFAULT;
     }
 
-    /** 读取异常链中模型端点返回的 Retry-After 毫秒数；无提示时返回 {@code -1}。 */
+    /** 读取异常链中模型端点返回的 Retry-After 毫秒数（支持结构化字段与文本兜底解析）；无提示时返回 {@code -1}。 */
     public static long retryAfterMs(RuntimeException error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
             if (cause instanceof ModelClientException client && client.retryAfterMs() >= 0) {
                 return client.retryAfterMs();
+            }
+        }
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String message = cause.getMessage();
+            if (message == null || message.isBlank()) {
+                continue;
+            }
+            Matcher matcher = RETRY_AFTER_SECONDS.matcher(message);
+            if (matcher.find()) {
+                long seconds = Long.parseLong(matcher.group(1));
+                if (seconds > 0L) {
+                    return Math.min(seconds, MAX_PARSED_RETRY_AFTER_SECONDS) * 1_000L;
+                }
             }
         }
         return -1L;

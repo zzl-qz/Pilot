@@ -97,6 +97,43 @@ class PromptLibraryTest {
     }
 
     @Test
+    void modelNativePriorGuidanceAlignsOpenAiClaudeAndGeminiWithinTenLines() {
+        PromptLibrary prompts = PromptLibrary.classpathOnly();
+        String base = prompts.system(VARS);
+        var patchTools = List.of("read_file", "apply_patch", "run_command").stream()
+            .map(name -> new ToolDefinition(name, name, Map.of())).toList();
+        var editTools = List.of("read_file", "edit_file", "run_command").stream()
+            .map(name -> new ToolDefinition(name, name, Map.of())).toList();
+
+        for (String section : List.of("model/openai-coding", "model/claude-coding", "model/gemini-coding")) {
+            String content = prompts.render(section, Map.of()).strip();
+            long lines = content.lines().count();
+            assertTrue(lines > 0 && lines <= 10, section + " 必须控制在 10 行以内，实际 " + lines + " 行");
+        }
+
+        ModelProfile codex = ModelProfile.resolve(null, "openai/gpt-5.3-codex", ModelProfile.PROVIDER_GENERIC, null,
+            null, null, null, null, null);
+        String openAiGuided = prompts.withModelGuidance(base, codex, patchTools);
+        assertEquals(base + "\n\n" + prompts.get("model/openai-coding").strip(), openAiGuided);
+        assertTrue(openAiGuided.contains("apply_patch"));
+        assertEquals(base, prompts.withModelGuidance(base, codex, editTools));
+
+        ModelProfile claude = ModelProfile.resolve(null, "anthropic/claude-sonnet-4-6", ModelProfile.PROVIDER_GENERIC,
+            null, null, null, null, null, null);
+        String claudeGuided = prompts.withModelGuidance(base, claude, editTools);
+        assertEquals(base + "\n\n" + prompts.get("model/claude-coding").strip(), claudeGuided);
+        assertTrue(claudeGuided.contains("edit_file"));
+        assertEquals(base, prompts.withModelGuidance(base, claude, patchTools));
+
+        ModelProfile gemini = ModelProfile.resolve(null, "google/gemini-3-pro", ModelProfile.PROVIDER_GENERIC, null,
+            null, null, null, null, null);
+        String geminiGuided = prompts.withModelGuidance(base, gemini, editTools);
+        assertEquals(base + "\n\n" + prompts.get("model/gemini-coding").strip(), geminiGuided);
+        assertTrue(geminiGuided.contains("edit_file"));
+        assertEquals(base, prompts.withModelGuidance(base, gemini, patchTools));
+    }
+
+    @Test
     void assemblesSystemPromptWithEnvironment() {
         String prompt = PromptLibrary.classpathOnly().system(VARS);
 

@@ -190,4 +190,29 @@ class RetryBudgetTest {
         assertEquals(2_000L, afterWake.delayMs());
         assertTrue(afterWake.remainingMs() >= 59_000L, "休眠时长不应计入已消耗预算: " + afterWake);
     }
+
+    @Test
+    void tripsCircuitFastAfterThreeConsecutiveNetworkFailuresWithGracefulHint() {
+        AtomicLong clock = new AtomicLong();
+        RetryBudget budget = budget(RetryBudget.Settings.defaults(), clock, 1.0);
+
+        assertTrue(budget.afterFailure("connection reset", RetryBudget.Tier.NETWORK, -1L).retry());
+        assertTrue(budget.afterFailure("broken pipe", RetryBudget.Tier.NETWORK, -1L).retry());
+        // 中间插入非网络错误后，连续网络失败计数应清零
+        assertTrue(budget.afterFailure("HTTP 504", RetryBudget.Tier.SERVER_ERROR, 120_000L).retry());
+
+        // 普通流式 read timed out 不属于连接级中断，不应在第 3 次误触发连接熔断
+        for (int i = 0; i < 4; i++) {
+            assertTrue(budget.afterFailure("流式模型请求失败：read timed out", RetryBudget.Tier.NETWORK, -1L).retry(),
+                "普通 read timed out 应继续走指数退避预算");
+        }
+
+        assertTrue(budget.afterFailure("EOF", RetryBudget.Tier.NETWORK, -1L).retry());
+        assertTrue(budget.afterFailure("connection refused", RetryBudget.Tier.NETWORK, -1L).retry());
+        RetryBudget.Decision breaker = budget.afterFailure("socket closed", RetryBudget.Tier.NETWORK, -1L);
+        assertFalse(breaker.retry());
+        assertTrue(breaker.circuitOpen(), breaker.toString());
+        assertTrue(breaker.reason().contains("3 次连接失败"), breaker.reason());
+        assertTrue(breaker.reason().contains("备用端点"), breaker.reason());
+    }
 }

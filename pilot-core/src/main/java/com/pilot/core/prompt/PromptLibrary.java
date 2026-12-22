@@ -44,6 +44,9 @@ import com.pilot.kit.util.Checks;
  * prompts/system/output.md          结论格式
  * prompts/model/deepseek-coding.md  DeepSeek 计划审批流编码请求的薄增量指引
  * prompts/model/deepseek-direct.md  DeepSeek 直接编码请求的薄增量指引
+ * prompts/model/openai-coding.md    OpenAI / Codex apply_patch 生态薄增量指引
+ * prompts/model/claude-coding.md    Claude 单一 edit_file 生态薄增量指引
+ * prompts/model/gemini-coding.md    Gemini 单一 edit_file 生态薄增量指引
  * prompts/context/repository.md     仓库快照（顶层结构 / git / 构建方式）
  * prompts/system/project-rules.md   项目约定（只认 AGENTS.md）
  * prompts/system/plan-context.md    计划注入（{{planItems}}）
@@ -86,15 +89,20 @@ public final class PromptLibrary {
         Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.CLASSIFY_REQUEST, ToolNames.REQUEST_PLAN_APPROVAL);
     private static final Set<String> DIRECT_CODING_TOOLS =
         Set.of(ToolNames.READ_FILE, ToolNames.EDIT_FILE, ToolNames.RUN_COMMAND);
+    private static final Set<String> PATCH_CODING_TOOLS =
+        Set.of(ToolNames.READ_FILE, ToolNames.APPLY_PATCH, ToolNames.RUN_COMMAND);
 
     /**
      * 按端点厂商或归一化模型家族（兼容中转/多模型网关）与实际暴露工具集声明薄尾部增量指引（首条命中生效）。
-     * 主系统提示词跨模型保持统一精简，仅对经实测确认存在稳定家族偏差的模型挂接 3–5 行静态尾部补丁；
-     * 依赖具体工具（如 {@code edit_file}）的规则在工具未暴露时自动跳过，避免与当前编辑模式自相矛盾。
+     * 主系统提示词跨模型保持统一精简，仅对经实测确认存在稳定家族偏差的模型挂接 ≤10 行静态尾部补丁；
+     * 依赖具体工具（如 {@code apply_patch} 或 {@code edit_file}）的规则在工具未暴露时自动跳过，避免与当前编辑模式自相矛盾。
      */
     private static final List<ModelGuidanceRule> MODEL_GUIDANCE_RULES =
         List.of(new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, CODING_WORKFLOW_TOOLS, "model/deepseek-coding"),
-            new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, DIRECT_CODING_TOOLS, "model/deepseek-direct"));
+            new ModelGuidanceRule(ModelProfile.PROVIDER_DEEPSEEK, DIRECT_CODING_TOOLS, "model/deepseek-direct"),
+            new ModelGuidanceRule(ModelProfile.PROVIDER_OPENAI, PATCH_CODING_TOOLS, "model/openai-coding"),
+            new ModelGuidanceRule(ModelProfile.PROVIDER_ANTHROPIC, DIRECT_CODING_TOOLS, "model/claude-coding"),
+            new ModelGuidanceRule(ModelProfile.PROVIDER_GEMINI, DIRECT_CODING_TOOLS, "model/gemini-coding"));
 
     private static final Set<String> MODEL_GUIDANCE_FAMILIES =
         MODEL_GUIDANCE_RULES.stream().map(ModelGuidanceRule::family).collect(Collectors.toUnmodifiableSet());
@@ -132,6 +140,9 @@ public final class PromptLibrary {
         }
         if (base.startsWith("glm")) {
             return ModelProfile.PROVIDER_GLM;
+        }
+        if (ModelProfile.PROVIDER_ANTHROPIC_COMPATIBLE.equals(provider)) {
+            return ModelProfile.PROVIDER_ANTHROPIC;
         }
         return provider;
     }

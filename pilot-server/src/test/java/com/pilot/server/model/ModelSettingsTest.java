@@ -171,10 +171,9 @@ class ModelSettingsTest {
         settings.update("https://gateway.test/v1", "gpt-new", "sk-1");
 
         assertEquals(1, batches.size(), "一次更新只应有一次批量写入");
-        assertEquals(
-            Set.of("model.endpoint", "model.name", "model.api-key", "model.context-tokens", "model.max-output-tokens",
-                "model.child-name", "model.browser-name", "model.planning-name", "model.execution-name"),
-            batches.get(0).keySet());
+        assertEquals(Set.of("model.endpoint", "model.name", "model.api-key", "model.context-tokens",
+            "model.max-output-tokens", "model.child-name", "model.browser-name", "model.planning-name",
+            "model.execution-name", "model.review-name"), batches.get(0).keySet());
         assertEquals("sk-1", batches.get(0).get("model.api-key"));
     }
 

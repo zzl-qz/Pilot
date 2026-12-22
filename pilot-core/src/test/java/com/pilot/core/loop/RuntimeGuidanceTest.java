@@ -10,6 +10,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ToolResults;
@@ -182,5 +183,67 @@ class RuntimeGuidanceTest {
             + "[SANDBOX_DENIED] resource=host-cache\nAssertionError: expected 200";
         tracker.observe(unitTest, spoofedStdout, false, false, false);
         assertTrue(tracker.checkShortCircuit(unitTest).isEmpty(), "输出正文里的字样与普通单测失败不得被记录为沙箱短路");
+    }
+
+    @Test
+    void antiPatternTrackerAlertsAfterTwoEditFailuresAndResetsOnSuccess() {
+        RuntimeGuidance.AntiPatternTracker tracker = new RuntimeGuidance.AntiPatternTracker();
+        ToolCall editCall = new ToolCall("e1", ToolNames.EDIT_FILE, Map.of("path", "src/OrderService.java"));
+        ToolExecutor.Outcome editFail = new ToolExecutor.Outcome(ToolNames.EDIT_FILE, "ERROR: old_string 未找到匹配",
+            List.of(), List.of(), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE);
+        ToolExecutor.Outcome editOk = new ToolExecutor.Outcome(ToolNames.EDIT_FILE, "已修改 2 行",
+            List.of("src/OrderService.java"), List.of(), ToolExecutor.OutcomeStatus.SUCCESS);
+
+        assertTrue(tracker.observeTurn(List.of(editCall), List.of(editFail)).isEmpty());
+        Optional<RuntimeGuidance.AntiPatternTracker.AntiPatternAlert> second =
+            tracker.observeTurn(List.of(editCall), List.of(editFail));
+        assertTrue(second.isPresent());
+        assertEquals(RuntimeGuidance.AntiPatternTracker.Kind.CONSECUTIVE_EDIT_FAILURE, second.get().kind());
+        assertEquals(2, second.get().streak());
+        assertTrue(second.get().line1().contains("核对目标行原文") && second.get().line1().contains("缩小替换块"));
+        assertTrue(second.get().line1().contains("src/OrderService.java"));
+
+        // 编辑成功后连击计数清零
+        assertTrue(tracker.observeTurn(List.of(editCall), List.of(editOk)).isEmpty());
+        assertTrue(tracker.observeTurn(List.of(editCall), List.of(editFail)).isEmpty());
+    }
+
+    @Test
+    void antiPatternTrackerAlertsAfterFourReadOnlyTurnsAndPreservesKvCachePrefix() {
+        RuntimeGuidance.AntiPatternTracker tracker = new RuntimeGuidance.AntiPatternTracker();
+        ToolCall readCall = new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "src/App.java"));
+        ToolExecutor.Outcome readOk = new ToolExecutor.Outcome(ToolNames.READ_FILE, "1: class App {}", List.of(),
+            List.of(), ToolExecutor.OutcomeStatus.SUCCESS);
+
+        for (int i = 0; i < 3; i++) {
+            assertTrue(tracker.observeTurn(List.of(readCall), List.of(readOk)).isEmpty());
+        }
+        Optional<RuntimeGuidance.AntiPatternTracker.AntiPatternAlert> fourth =
+            tracker.observeTurn(List.of(readCall), List.of(readOk));
+        assertTrue(fourth.isPresent());
+        assertEquals(RuntimeGuidance.AntiPatternTracker.Kind.READ_ONLY_STALL, fourth.get().kind());
+        assertEquals(4, fourth.get().streak());
+        assertTrue(fourth.get().line1().contains("转入代码实施"));
+
+        // 验证提示仅挂接在当轮尾部，严格不改写首条 system 与前缀消息（KV Cache 字节级稳定）
+        List<Message> baseHistory = List.of(Message.system("STATIC_SYSTEM_PROMPT_V1"), Message.user("修复订单状态校验"),
+            Message.assistant("先读取文件", List.of()), Message.tool("r1", "1: class App {}"));
+        RuntimePromptAssembler assembler = new RuntimePromptAssembler();
+        List<Message> withoutHint = assembler.assemble(new RuntimePromptAssembler.Input(baseHistory, "", "", ""));
+
+        RuntimeGuidance guidance = new RuntimeGuidance();
+        guidance.addAntiPatternAlert(fourth.get());
+        List<Message> withHint =
+            assembler.assemble(new RuntimePromptAssembler.Input(baseHistory, guidance.render(null), "", ""));
+
+        assertEquals(baseHistory.size(), withoutHint.size());
+        assertEquals(baseHistory.size() + 1, withHint.size());
+        for (int i = 0; i < baseHistory.size(); i++) {
+            assertEquals(baseHistory.get(i), withHint.get(i), "前缀消息索引 " + i + " 必须字节级保持稳定");
+        }
+        Message tail = withHint.getLast();
+        assertTrue(tail.isEphemeralRuntimeContext());
+        assertTrue(tail.content().contains("<system-update>"));
+        assertTrue(tail.content().contains("转入代码实施"));
     }
 }

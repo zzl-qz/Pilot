@@ -194,4 +194,67 @@ class ExactEditTolerantAndFileOpsTest {
         assertFalse(overwritten.text().startsWith("ERROR:"));
         assertEquals("hello", Files.readString(existing, StandardCharsets.UTF_8));
     }
+
+    @Test
+    void collapsedWhitespaceNewlineAndSmartQuotesMatchesStrictlyUniqueAndRejectsMultiHit(@TempDir Path root)
+        throws Exception {
+        String source = """
+            class Formatter {
+                String greeting = \u201Chello   world\u201D; // keep comment
+                void invoke(
+                    String alpha,
+                    String beta
+                ) {
+                    run(alpha,   beta);
+                }
+            }
+            """;
+
+        // 1. 换行折叠 + 多空格 + 智能引号组合严格唯一命中：计入 tolerantMatches 并正确回传变更行段
+        ExactEditBatch.Applied wrapped = ExactEditBatch.apply(source,
+            List.of(new ExactEditBatch.Edit("void invoke( String alpha, String beta ) {\n    run(alpha, beta);\n}",
+                "void invoke(String alpha, String beta) {\n    runFast(alpha, beta);\n}")),
+            "Formatter.java");
+        assertEquals(1, wrapped.tolerantMatches());
+        assertEquals(List.of("L3-L5"), wrapped.lineRanges());
+        assertTrue(
+            wrapped.content()
+                .contains("    void invoke(String alpha, String beta) {\n        runFast(alpha, beta);\n    }"),
+            wrapped.content());
+
+        // 2. 行内片段含 Unicode 智能引号与多余空白严格唯一命中：保留同行尾部注释并回显行段
+        Path file = root.resolve("Formatter.java");
+        Files.writeString(file, source, StandardCharsets.UTF_8);
+        EditFileTool editor = new EditFileTool(new PathValidator(root));
+        String inlineOut = editor.execute(Map.of("path", "Formatter.java", "old_string",
+            "String greeting = \"hello world\";", "new_string", "String greeting = \"hi pilot\";"));
+        assertTrue(inlineOut.startsWith("已修改 Formatter.java"), inlineOut);
+        assertTrue(inlineOut.contains("行段 L2") && inlineOut.contains("1 处缩进/行尾空白自动对齐"), inlineOut);
+        assertTrue(Files.readString(file).contains("    String greeting = \"hi pilot\"; // keep comment"));
+
+        // 3. 归一化后多处命中必须严格拒收，绝不猜测
+        String duplicated = """
+            class Dup {
+                String first = \u201Chello   world\u201D;
+                String second = \u201Chello world\u201D;
+            }
+            """;
+        IllegalArgumentException ambiguous = assertThrows(IllegalArgumentException.class, () -> ExactEditBatch
+            .apply(duplicated, List.of(new ExactEditBatch.Edit("\"hello world\"", "\"changed\"")), "Dup.java"));
+        assertTrue(ambiguous.getMessage().contains("匹配到多处") && ambiguous.getMessage().contains("2、3"),
+            ambiguous.getMessage());
+
+        // 4. 宽容接收字符串化的 start_line / replace_all / create 布尔值，同时保留混合 CRLF 写回
+        Path winFile = root.resolve("Win.java");
+        Files.writeString(winFile, "class Win {\r\n    run();\r\n    run();\r\n}\r\n");
+        String stringifiedArgs = editor.execute(Map.of("path", "Win.java", "old_string", "run();", "new_string",
+            "go();", "start_line", "3", "replace_all", "false"));
+        assertTrue(stringifiedArgs.startsWith("已修改 Win.java"), stringifiedArgs);
+        assertEquals("class Win {\r\n    run();\r\n    go();\r\n}\r\n", Files.readString(winFile));
+
+        String batchCreate = editor
+            .execute(Map.of("files", List.of(Map.of("path", "Created.txt", "create", "true", "content", "ok\n"))));
+        assertTrue(batchCreate.startsWith("已原子提交 1 个文件"), batchCreate);
+        assertEquals("ok\n", Files.readString(root.resolve("Created.txt")));
+    }
 }

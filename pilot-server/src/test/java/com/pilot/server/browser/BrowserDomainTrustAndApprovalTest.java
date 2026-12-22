@@ -68,6 +68,16 @@ class BrowserDomainTrustAndApprovalTest {
 
         restarted.updateTrustedDomains("");
         assertFalse(restarted.isDomainAllowed("ses_c", "docs.example.org"));
+
+        // 4. 私有局域网显式白名单放行（含 CIDR），裸 * 不放行私网，云元数据/链路本地/公网裸 IP 始终拒绝
+        BrowserDomainTrustStore lanStore = new BrowserDomainTrustStore(new InMemorySettingsStore(),
+            new BrowserSettings(new InMemorySettingsStore(), ""), "*, 192.168.1.0/24");
+        assertTrue(lanStore.isDomainAllowed("ses_a", "192.168.1.130"));
+        assertFalse(lanStore.isDomainAllowed("ses_a", "10.0.0.5"), "裸 * 不得放行未显式列出的私网 IP");
+        assertFalse(lanStore.isDomainAllowed("ses_a", "169.254.169.254"));
+        assertFalse(lanStore.isDomainAllowed("ses_a", "fe80::1"));
+        assertFalse(lanStore.isDomainAllowed("ses_a", "::ffff:169.254.169.254"));
+        assertFalse(lanStore.isDomainAllowed("ses_a", "93.184.216.34"));
     }
 
     @Test

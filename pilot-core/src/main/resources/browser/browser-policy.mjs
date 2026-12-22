@@ -2,6 +2,15 @@ import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
+import {
+  isBareIpAddress, isLinkLocalOrMetadataHost, isPrivateLanIpv4, matchesHostPattern,
+  normalizeHost, parseStrictIpv4, privateLanOrigin, privateLanUrlAllowed
+} from './lan-policy.mjs';
+
+export {
+  isBareIpAddress, isLinkLocalOrMetadataHost, isPrivateLanIpv4, matchesHostPattern,
+  normalizeHost, parseStrictIpv4, privateLanOrigin, privateLanUrlAllowed
+};
 
 export function publicAddress(address) {
   const ip = address.toLowerCase();
@@ -25,10 +34,7 @@ export function parseHosts(value) {
 }
 
 function hostMatches(pattern, host) {
-  if (pattern === '*') return true;
-  if (!pattern.startsWith('*.')) return pattern === host;
-  const base = pattern.slice(2);
-  return host === base || host.endsWith('.' + base);
+  return matchesHostPattern(pattern, host, { allowWildcardAll: true });
 }
 
 /**
@@ -133,13 +139,17 @@ export function sameSiteHost(hostA, hostB) {
   return Boolean(a) && a === b;
 }
 
+/** 允许的外部目标：公开 HTTPS 域名，或显式白名单/显式审批下的 RFC1918 私有局域网 HTTP/HTTPS。 */
+export async function allowedExternalUrl(value, resolve = lookup, hosts = null, lanOpts = {}) {
+  if (await publicHttps(value, resolve, hosts)) return true;
+  return privateLanUrlAllowed(value, hosts, lanOpts);
+}
+
 export async function externalRequestAllowed({
   url, method, navigation, origin, allowedOrigins = null, actionApproved, hosts,
   allowCrossSubdomain = true, allowedRedirectHosts = [],
-  allowSameSiteApi = true
+  allowSameSiteApi = true, approvedPrivateLanHosts = null
 }, resolve = lookup) {
-  if (!await publicHttps(url, resolve, hosts)) return false;
-  const target = new URL(url);
   const candidates = [];
   if (origin) candidates.push(origin);
   if (allowedOrigins) {
@@ -147,6 +157,22 @@ export async function externalRequestAllowed({
       if (item && item !== origin) candidates.push(item);
     }
   }
+  const lanApproved = new Set();
+  if (approvedPrivateLanHosts) {
+    for (const host of approvedPrivateLanHosts) {
+      if (host) lanApproved.add(normalizeHost(host));
+    }
+  }
+  for (const candidate of candidates) {
+    try {
+      const originHost = normalizeHost(new URL(candidate).hostname);
+      if (isPrivateLanIpv4(originHost)) lanApproved.add(originHost);
+    } catch {
+      continue;
+    }
+  }
+  if (!await allowedExternalUrl(url, resolve, hosts, { approvedHosts: lanApproved })) return false;
+  const target = new URL(url);
   let exactOrigin = false;
   let sameSite = false;
   for (const candidate of candidates) {
@@ -155,13 +181,15 @@ export async function externalRequestAllowed({
       if (target.origin === originUrl.origin) exactOrigin = true;
       if (allowCrossSubdomain && sameSiteHost(target.hostname, originUrl.hostname)) sameSite = true;
       if (exactOrigin) break;
-    } catch (ignored) {
-      void ignored;
+    } catch {
+      continue;
     }
   }
   const explicitRedirect = Array.isArray(allowedRedirectHosts) && allowedRedirectHosts.length > 0
     && hostDecision(target.hostname, { allow: allowedRedirectHosts, deny: hosts?.deny || [] }) === 'allow';
   const trustedTarget = exactOrigin || sameSite || explicitRedirect;
+  // 禁止公网页面跨网段探测私有局域网地址（即便是 GET 子资源也不允许）。
+  if (isPrivateLanIpv4(target.hostname) && !trustedTarget) return false;
   if (navigation && !trustedTarget) return false;
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
     if (!trustedTarget) return false;
@@ -269,14 +297,20 @@ export function externalAgentHostAllowed(value, hosts) {
     parsed = new URL(String(value));
   } catch { return false; }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  if (parsed.username || parsed.password) return false;
   const rawHost = parsed.hostname.toLowerCase();
-  const bareHost = rawHost.replace(/^\[|\]$/g, '');
+  const bareHost = normalizeHost(rawHost);
+  if (!bareHost || isLinkLocalOrMetadataHost(bareHost)) return false;
   const deny = Array.isArray(hosts?.deny) ? hosts.deny : [];
   if (deny.length > 0 && (hostDecision(rawHost, { allow: [], deny }) === 'deny'
     || (bareHost !== rawHost && hostDecision(bareHost, { allow: [], deny }) === 'deny'))) {
     return false;
   }
   if (isLoopbackHost(parsed.hostname)) return true;
+  if (isPrivateLanIpv4(bareHost)) {
+    return privateLanUrlAllowed(value, hosts);
+  }
+  if (isBareIpAddress(bareHost)) return false;
   const allow = Array.isArray(hosts?.allow) ? hosts.allow : [];
   return allow.length > 0 && hostDecision(rawHost, hosts) === 'allow';
 }

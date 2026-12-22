@@ -119,15 +119,53 @@ class SearchToolTest {
 
         for (SearchTool candidate : List.of(tool, fallback)) {
             String autoLiteral = candidate.execute(Map.of("pattern", "[unclosed"));
-            assertTrue(autoLiteral.contains("已自动按字面量搜索"), autoLiteral);
+            assertTrue(autoLiteral.startsWith("[提示：正则语法无效（"), autoLiteral);
+            assertTrue(autoLiteral.contains("已自动降级为字面量搜索]"), autoLiteral);
             assertTrue(autoLiteral.contains("code.txt:1: val x = [unclosed;"), autoLiteral);
 
             String braceAuto = candidate.execute(Map.of("pattern", "foo({bar})"));
             assertTrue(braceAuto.contains("code.txt:2:"), braceAuto);
 
             String explicitFixed = candidate.execute(Map.of("pattern", "foo({bar})", "fixed_strings", true));
-            assertFalse(explicitFixed.contains("已自动按字面量搜索"), explicitFixed);
+            assertFalse(explicitFixed.contains("已自动降级为字面量搜索"), explicitFixed);
             assertTrue(explicitFixed.contains("code.txt:2:"), explicitFixed);
+        }
+    }
+
+    @Test
+    void degradesSpringRouteAndUnclosedGroupRegexToLiteralWithReasonOnFirstLine() throws IOException {
+        Files.writeString(workspace.resolve("Routes.java"),
+            "@GetMapping(\"/{id}/messages\")\nString fetch(String id) {\n  return call(foo(bar);\n}\n");
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
+
+        for (SearchTool candidate : List.of(tool, fallback)) {
+            String springRoute = candidate.execute(Map.of("pattern", "/{id}/messages"));
+            String firstLine = springRoute.lines().findFirst().orElse("");
+            assertFalse(springRoute.startsWith("ERROR:"), springRoute);
+            assertTrue(firstLine.startsWith("[提示：正则语法无效（") && firstLine.contains("Illegal repetition")
+                && firstLine.endsWith("），已自动降级为字面量搜索]"), firstLine);
+            assertTrue(springRoute.contains("Routes.java:1:"), springRoute);
+
+            String unclosedGroup = candidate.execute(Map.of("pattern", "call(foo(bar)"));
+            String groupHeader = unclosedGroup.lines().findFirst().orElse("");
+            assertFalse(unclosedGroup.startsWith("ERROR:"), unclosedGroup);
+            assertTrue(groupHeader.startsWith("[提示：正则语法无效（") && groupHeader.contains("Unclosed group")
+                && groupHeader.endsWith("），已自动降级为字面量搜索]"), groupHeader);
+            assertTrue(unclosedGroup.contains("Routes.java:3:"), unclosedGroup);
+
+            String filesOnlyRoute = candidate.execute(Map.of("pattern", "/{id}/messages", "files_only", true));
+            assertTrue(filesOnlyRoute.startsWith("[提示：正则语法无效（") && filesOnlyRoute.contains("Routes.java (1 处匹配)"),
+                filesOnlyRoute);
+
+            String caseInsensitiveRoute =
+                candidate.execute(Map.of("pattern", "/{ID}/MESSAGES", "case_insensitive", true));
+            assertTrue(
+                caseInsensitiveRoute.startsWith("[提示：正则语法无效（") && caseInsensitiveRoute.contains("Routes.java:1:"),
+                caseInsensitiveRoute);
+
+            String missingRoute = candidate.execute(Map.of("pattern", "/{missing}/endpoint"));
+            assertFalse(missingRoute.startsWith("ERROR:"), missingRoute);
+            assertTrue(missingRoute.startsWith("[提示：正则语法无效（") && missingRoute.contains("未找到匹配项"), missingRoute);
         }
     }
 

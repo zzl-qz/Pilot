@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -38,6 +39,13 @@ final class RuntimeGuidance {
         }
         String body = second.isEmpty() ? first : (first.isEmpty() ? second : first + "\n" + second);
         add("<system-update>\n" + body + "\n</system-update>");
+    }
+
+    /** 将运行态反模式提示以两行 {@code <system-update>} 挂接到本轮尾部，绝不改写首条 system 前缀。 */
+    void addAntiPatternAlert(AntiPatternTracker.AntiPatternAlert alert) {
+        if (alert != null) {
+            addSystemUpdate(alert.line1(), alert.line2());
+        }
     }
 
     void clear() {
@@ -401,6 +409,142 @@ final class RuntimeGuidance {
                 out.append("\n补充建议: ").append(record.suggestion());
             }
             return out.toString();
+        }
+    }
+
+    /**
+     * 轻量运行态反模式检测器：仅在当轮尾部注入精简 {@code <system-update>} 提示，不改动首条 system 消息。
+     * <ul>
+     *   <li>连续 ≥2 次文件编辑失败：提醒先核对原文再缩小替换块；</li>
+     *   <li>连续 ≥4 轮纯只读探索未写入：提醒尽快转入代码实施与定向验证。</li>
+     * </ul>
+     */
+    static final class AntiPatternTracker {
+        static final int EDIT_FAILURE_THRESHOLD = 2;
+        static final int READ_ONLY_TURN_THRESHOLD = 4;
+        private static final Set<String> READ_ONLY_EXPLORE_TOOLS =
+            Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT,
+                ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, ToolNames.READ_TOOL_OUTPUT, ToolNames.SEARCH_HISTORY,
+                ToolNames.SEARCH_MEMORY, "code_symbol", "file_outline");
+
+        enum Kind {
+            CONSECUTIVE_EDIT_FAILURE, READ_ONLY_STALL
+        }
+
+        record AntiPatternAlert(Kind kind, int streak, String line1, String line2) {
+        }
+
+        private int consecutiveEditFailures;
+        private int consecutiveReadOnlyTurns;
+        private String lastFailedEditPath = "";
+
+        void reset() {
+            consecutiveEditFailures = 0;
+            consecutiveReadOnlyTurns = 0;
+            lastFailedEditPath = "";
+        }
+
+        Optional<AntiPatternAlert> observeTurn(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes) {
+            if (outcomes == null || outcomes.isEmpty()) {
+                return Optional.empty();
+            }
+            TurnSummary summary = summarizeTurn(calls, outcomes);
+            updateEditStreak(summary);
+            updateReadOnlyStreak(summary);
+            if (summary.editFailures() > 0 && consecutiveEditFailures >= EDIT_FAILURE_THRESHOLD) {
+                return Optional.of(buildEditFailureAlert(consecutiveEditFailures, lastFailedEditPath));
+            }
+            if (summary.isPureReadOnlyTurn() && consecutiveReadOnlyTurns >= READ_ONLY_TURN_THRESHOLD) {
+                return Optional.of(buildReadOnlyStallAlert(consecutiveReadOnlyTurns));
+            }
+            return Optional.empty();
+        }
+
+        private TurnSummary summarizeTurn(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes) {
+            int editFailures = 0;
+            boolean hasEditSuccess = false;
+            boolean hasReadOnly = false;
+            boolean hasNonReadOnly = false;
+            String failedPath = "";
+            for (int i = 0; i < outcomes.size(); i++) {
+                ToolExecutor.Outcome outcome = outcomes.get(i);
+                if (outcome == null || ToolResults.isSkipped(outcome.result())) {
+                    continue;
+                }
+                ToolCall call = calls != null && i < calls.size() ? calls.get(i) : null;
+                String toolName = call != null && call.name() != null ? call.name() : outcome.toolName();
+                if (ToolNames.FILE_EDITS.contains(toolName)) {
+                    hasNonReadOnly = true;
+                    if (isEditFailure(outcome)) {
+                        editFailures++;
+                        failedPath = extractPathArg(call, failedPath);
+                    } else if (!isDeniedOrRunning(outcome)) {
+                        hasEditSuccess = true;
+                    }
+                } else if (READ_ONLY_EXPLORE_TOOLS.contains(toolName)) {
+                    hasReadOnly = true;
+                } else if (toolName != null && !toolName.isBlank()) {
+                    hasNonReadOnly = true;
+                }
+            }
+            return new TurnSummary(editFailures, hasEditSuccess, hasReadOnly && !hasNonReadOnly, hasNonReadOnly,
+                failedPath);
+        }
+
+        private void updateEditStreak(TurnSummary summary) {
+            if (summary.hasEditSuccess()) {
+                consecutiveEditFailures = 0;
+                lastFailedEditPath = "";
+            } else if (summary.editFailures() > 0) {
+                consecutiveEditFailures += summary.editFailures();
+                if (!summary.failedEditPath().isEmpty()) {
+                    lastFailedEditPath = summary.failedEditPath();
+                }
+            }
+        }
+
+        private void updateReadOnlyStreak(TurnSummary summary) {
+            if (summary.hasNonReadOnly()) {
+                consecutiveReadOnlyTurns = 0;
+            } else if (summary.isPureReadOnlyTurn()) {
+                consecutiveReadOnlyTurns++;
+            }
+        }
+
+        private static boolean isEditFailure(ToolExecutor.Outcome outcome) {
+            String raw = outcome.result() == null ? "" : outcome.result();
+            return !isDeniedOrRunning(outcome) && ToolResults.isError(raw);
+        }
+
+        private static boolean isDeniedOrRunning(ToolExecutor.Outcome outcome) {
+            String raw = outcome.result() == null ? "" : outcome.result();
+            return outcome.status() == ToolExecutor.OutcomeStatus.DENIED
+                || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING || ToolResults.isDenied(raw);
+        }
+
+        private static String extractPathArg(ToolCall call, String fallback) {
+            if (call != null && call.args() != null && call.args().get("path") instanceof String pathText
+                && !pathText.isBlank()) {
+                return Texts.oneLine(pathText, 80);
+            }
+            return fallback;
+        }
+
+        private static AntiPatternAlert buildEditFailureAlert(int streak, String failedPath) {
+            String target = failedPath.isEmpty() ? "" : "（" + failedPath + "）";
+            String line1 = "编辑工具已连续失败 " + streak + " 次" + target + "：请先用 read_file 核对目标行原文与缩进，再缩小替换块重试。";
+            String line2 = "避免盲目提交大段替换或沿用失配片段，每次仅替换最小且唯一匹配的上下文锚点。";
+            return new AntiPatternAlert(Kind.CONSECUTIVE_EDIT_FAILURE, streak, line1, line2);
+        }
+
+        private static AntiPatternAlert buildReadOnlyStallAlert(int streak) {
+            String line1 = "已连续 " + streak + " 轮只读检索而未写入改动：请停止继续泛读，立即转入代码实施阶段。";
+            String line2 = "先对已确认的核心文件做出最小化修改并运行定向验证，必要时再按报错补充读取。";
+            return new AntiPatternAlert(Kind.READ_ONLY_STALL, streak, line1, line2);
+        }
+
+        private record TurnSummary(int editFailures, boolean hasEditSuccess, boolean isPureReadOnlyTurn,
+            boolean hasNonReadOnly, String failedEditPath) {
         }
     }
 }

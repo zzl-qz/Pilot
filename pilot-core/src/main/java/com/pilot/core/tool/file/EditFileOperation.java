@@ -259,9 +259,7 @@ abstract class EditFileOperation extends PromptedTool {
         Checks.isTrue(rawPath != null && !rawPath.isBlank(), () -> new IllegalArgumentException(
             "files[" + index + "] 缺少非空 path（files 数组每项代表一个文件且必须包含 path；同文件多处替换请放入该文件项的 edits 数组）"));
         Object createRaw = entry.get("create");
-        Checks.isTrue(createRaw == null || createRaw instanceof Boolean,
-            () -> new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值"));
-        boolean create = Boolean.TRUE.equals(createRaw);
+        boolean create = parseOptionalCreateFlag(createRaw, index);
         if (create) {
             Checks.isTrue(
                 !entry.containsKey("edits") && !entry.containsKey("old_string") && !entry.containsKey("old_text"),
@@ -288,6 +286,25 @@ abstract class EditFileOperation extends PromptedTool {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("files[" + index + "] (" + rawPath + ") " + e.getMessage());
         }
+    }
+
+    private static boolean parseOptionalCreateFlag(Object raw, int index) {
+        if (raw == null) {
+            return false;
+        }
+        if (raw instanceof Boolean flag) {
+            return flag;
+        }
+        if (raw instanceof String text) {
+            String trimmed = text.strip();
+            if ("true".equalsIgnoreCase(trimmed)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(trimmed)) {
+                return false;
+            }
+        }
+        throw new IllegalArgumentException("files[" + index + "] 的 create 必须是布尔值");
     }
 
     Path resolveTarget(String rawPath) {

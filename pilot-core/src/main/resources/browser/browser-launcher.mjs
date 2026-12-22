@@ -1,7 +1,9 @@
 // Chromium 发现、沙箱降级、桌面/外部 CDP 连接与持久化档案启动器（从 browser-sidecar 拆出）。
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { buildChromiumLaunchArgs, hostDecision } from './browser-policy.mjs';
+import {
+  buildChromiumLaunchArgs, hostDecision, isBareIpAddress, isLinkLocalOrMetadataHost, isPrivateLanIpv4, normalizeHost
+} from './browser-policy.mjs';
 import { DEFAULT_VIEWPORT } from './sidecar-helpers.mjs';
 
 export function createBrowserLauncher(ctx) {
@@ -22,16 +24,29 @@ export function createBrowserLauncher(ctx) {
     return playwright;
   }
 
-  /** 打开外网被拒时按主机清单区分原因，否则模型分不清是清单外还是网址本身不合格。 */
+  /** 打开外网或私有局域网被拒时按主机清单与红线区分原因，否则模型分不清是清单外还是网址本身不合格。 */
   function externalBlockedReason(value) {
-    let host = '';
+    let parsed;
     try {
-      host = new URL(value).hostname.toLowerCase();
+      parsed = new URL(value);
     } catch {
-      return '目标不是可访问的公开 HTTPS 域名';
+      return '目标不是可访问的公开 HTTPS 域名或受控 RFC1918 私有局域网地址';
+    }
+    if (parsed.username || parsed.password) {
+      return '目标 URL 不允许包含用户名或密码凭据';
+    }
+    const host = normalizeHost(parsed.hostname);
+    if (isLinkLocalOrMetadataHost(host)) {
+      return `已拦截受保护的云元数据或链路本地地址：${host}`;
     }
     const decision = hostDecision(host, HOST_RULES);
     if (decision === 'deny') return `主机 ${host} 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开`;
+    if (isPrivateLanIpv4(host)) {
+      return `私有局域网地址 ${host} 未在放行清单（PILOT_BROWSER_ALLOW_HOSTS）中且未经本次审批，不能打开`;
+    }
+    if (isBareIpAddress(host)) {
+      return `已拒绝未授权的公网或非 RFC1918 裸 IP 地址：${host}`;
+    }
     if (decision === 'blocked') return `主机 ${host} 不在放行清单（PILOT_BROWSER_ALLOW_HOSTS）里，不能打开`;
     return '目标不是可访问的公开 HTTPS 域名';
   }

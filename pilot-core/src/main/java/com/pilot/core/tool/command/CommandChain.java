@@ -105,6 +105,10 @@ final class CommandChain {
         if (segmentIndex < 0 || segmentIndex >= parsed.segments().size()) {
             return Parsed.error("heredoc 无法定位所属命令段");
         }
+        String chainError = CommandHeredoc.validateChain(parsed, segmentIndex);
+        if (chainError != null) {
+            return Parsed.error(chainError);
+        }
         Segment target = parsed.segments().get(segmentIndex);
         if (target.redirectFrom() != null) {
             return Parsed.error("heredoc 与输入重定向 < 不能混用");

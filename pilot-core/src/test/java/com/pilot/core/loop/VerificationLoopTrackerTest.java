@@ -264,4 +264,42 @@ class VerificationLoopTrackerTest {
         assertTrue(VerificationLoopTracker.DEFAULT_TRACKER_MAX_WALL_CLOCK_MS >= 30L * 60L * 1_000L,
             "运行级默认墙钟上限应至少 30 分钟，避免慢推理模型跨文件编码仅 2-3 次编译报错即被误熔断");
     }
+
+    @Test
+    void emitsWorktreeHypothesisBranchingGuidanceWhenSameSignatureFailsTwiceAndWorktreeSupported() {
+        ToolCall run = new ToolCall("c1", "run_command", Map.of("command", "sh mvnw test"));
+
+        VerificationLoopTracker supported = new VerificationLoopTracker().withWorktreeSubagentSupported(true);
+        assertTrue(supported.isWorktreeSubagentSupported());
+        assertEquals(VerificationLoopTracker.Decision.Action.NONE, supported
+            .observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#x", "sig-repeat"), 500L).action());
+        supported.observeEdit();
+        VerificationLoopTracker.Decision second =
+            supported.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#x", "sig-repeat"), 500L);
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, second.action());
+        assertTrue(second.guidance().contains("[Worktree 分支猜想建议]"), second.guidance());
+        assertTrue(second.guidance().contains("isolation=\"worktree\""), second.guidance());
+        assertTrue(second.guidance().contains("sig-repeat"), second.guidance());
+
+        // 不支持 Worktree 时不注入分支建议
+        VerificationLoopTracker unsupported = new VerificationLoopTracker().withWorktreeSubagentSupported(false);
+        unsupported.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#x", "sig-repeat"), 500L);
+        unsupported.observeEdit();
+        VerificationLoopTracker.Decision secondNoWorktree =
+            unsupported.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. FooTest#x", "sig-repeat"), 500L);
+        assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, secondNoWorktree.action());
+        assertFalse(secondNoWorktree.guidance().contains("[Worktree 分支猜想建议]"), secondNoWorktree.guidance());
+
+        // 不同失败签名（同签名连击 < 2）触发 family 提醒时也不误弹 Worktree 分支建议
+        VerificationLoopTracker varying = new VerificationLoopTracker().withWorktreeSubagentSupported(true);
+        for (int i = 1; i <= 3; i++) {
+            varying.observeEdit();
+            VerificationLoopTracker.Decision decision =
+                varying.observeOutcome(run, failedTest("sh mvnw test → exit 1", "1. Case#" + i, "sig-" + i), 500L);
+            if (i == 3) {
+                assertEquals(VerificationLoopTracker.Decision.Action.NUDGE, decision.action());
+                assertFalse(decision.guidance().contains("[Worktree 分支猜想建议]"), decision.guidance());
+            }
+        }
+    }
 }

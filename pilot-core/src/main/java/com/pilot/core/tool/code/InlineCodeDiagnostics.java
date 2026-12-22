@@ -10,7 +10,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -19,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
+import com.pilot.core.index.CodeIndex;
 import com.pilot.core.tool.file.PostEditDiagnostics;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
@@ -33,6 +33,7 @@ import tools.jackson.databind.JsonNode;
  */
 public final class InlineCodeDiagnostics implements PostEditDiagnostics {
     public static final long DEFAULT_BUDGET_MILLIS = 3_000L;
+    public static final long DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS = 150L;
     private static final int MAX_REPORTED_ERRORS = 5;
     private static final int MAX_OUTPUT_CHARS = 900;
     private static final int MAX_BATCH_FILES = 6;
@@ -45,30 +46,50 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
     private static final int MAX_COOLDOWN_KEYS = 128;
     private static final boolean WINDOWS = HostOs.isWindows();
 
+    record Budgets(long budgetMillis, long cooldownMillis, long semanticImpactBudgetMillis) {
+        static final Budgets DEFAULTS =
+            new Budgets(DEFAULT_BUDGET_MILLIS, DEFAULT_COOLDOWN_MILLIS, DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS);
+    }
+
     private final PathValidator paths;
     private final LocalCodeChecker checker;
     private final LspManager lspManager;
     private final SharedState state;
+    private final InlineSemanticImpact semanticImpact;
     private final long budgetMillis;
     private final long cooldownMillis;
 
     public InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager) {
-        this(paths, checker, lspManager, new SharedState(), DEFAULT_BUDGET_MILLIS, DEFAULT_COOLDOWN_MILLIS);
+        this(paths, checker, lspManager, new SharedState(), null, Budgets.DEFAULTS);
     }
 
     public InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager,
         SharedState state) {
-        this(paths, checker, lspManager, state, DEFAULT_BUDGET_MILLIS, DEFAULT_COOLDOWN_MILLIS);
+        this(paths, checker, lspManager, state, null, Budgets.DEFAULTS);
+    }
+
+    public InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager,
+        SharedState state, CodeIndex codeIndex) {
+        this(paths, checker, lspManager, state, codeIndex, Budgets.DEFAULTS);
     }
 
     InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager, SharedState state,
         long budgetMillis, long cooldownMillis) {
+        this(paths, checker, lspManager, state, null,
+            new Budgets(budgetMillis, cooldownMillis, DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS));
+    }
+
+    InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager, SharedState state,
+        CodeIndex codeIndex, Budgets budgets) {
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.checker = checker;
         this.lspManager = lspManager;
         this.state = state == null ? new SharedState() : state;
-        this.budgetMillis = Math.max(50L, budgetMillis);
-        this.cooldownMillis = Math.max(1_000L, cooldownMillis);
+        Budgets effective = budgets == null ? Budgets.DEFAULTS : budgets;
+        this.budgetMillis = Math.max(50L, effective.budgetMillis());
+        this.cooldownMillis = Math.max(1_000L, effective.cooldownMillis());
+        this.semanticImpact = new InlineSemanticImpact(this.paths, this.lspManager, this.state, codeIndex,
+            effective.semanticImpactBudgetMillis());
     }
 
     @Override
@@ -115,7 +136,9 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             Optional<List<BlockingError>> jsBaseline = fastJavaScriptBaseline(file, key);
             jsBaseline.ifPresent(errors -> baselines.put(key, errors));
         }
-        return baselines.isEmpty() ? null : new BaselineSnapshot(baselines);
+        InlineSemanticImpact.BaselineData semanticBaseline = semanticImpact.captureBaseline(files);
+        return baselines.isEmpty() && semanticBaseline.isEmpty() ? null
+            : new BaselineSnapshot(baselines, semanticBaseline);
     }
 
     @Override
@@ -132,8 +155,8 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         if (targets.isEmpty()) {
             return "";
         }
-        Map<String, List<BlockingError>> baselines =
-            baseline instanceof BaselineSnapshot snapshot ? snapshot.byFileKey() : Map.of();
+        BaselineSnapshot snapshot = baseline instanceof BaselineSnapshot snap ? snap : null;
+        Map<String, List<BlockingError>> baselines = snapshot != null ? snapshot.byFileKey() : Map.of();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis);
 
         List<TargetFile> nonJsonTargets = new ArrayList<>();
@@ -223,10 +246,13 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             }
         }
 
-        if (!flags[1] || reported.isEmpty()) {
-            return "";
+        String errorReport = (!flags[1] || reported.isEmpty()) ? "" : formatReport(reported, flags[0]);
+        String impactReport =
+            semanticImpact.collectReport(targets, snapshot == null ? null : snapshot.semantic(), deadlineNanos);
+        if (impactReport.isEmpty()) {
+            return errorReport;
         }
-        return formatReport(reported, flags[0]);
+        return errorReport.isEmpty() ? impactReport : errorReport + "\n" + impactReport;
     }
 
     private void fallbackAfterLspMiss(TargetFile target, List<TargetFile> remainingForCli,
@@ -381,23 +407,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
     }
 
     private static List<BlockingError> extractLspErrors(String displayPath, List<JsonNode> nodes) {
-        if (nodes == null || nodes.isEmpty()) {
-            return List.of();
-        }
-        List<BlockingError> errors = new ArrayList<>();
-        for (JsonNode node : nodes) {
-            int severity = node.path("severity").asInt(1);
-            if (severity != 1) {
-                continue;
-            }
-            int line = node.path("range").path("start").path("line").asInt(0) + 1;
-            int col = node.path("range").path("start").path("character").asInt(0) + 1;
-            String message = node.path("message").asText("").replace('\n', ' ').strip();
-            if (!message.isEmpty()) {
-                errors.add(new BlockingError(displayPath, line, col, message));
-            }
-        }
-        return errors.isEmpty() ? List.of() : List.copyOf(errors);
+        return InlineSemanticImpact.extractLspErrors(displayPath, nodes);
     }
 
     /**
@@ -494,28 +504,15 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
     }
 
-    private static String canonicalFileKey(Path file) {
-        return canonicalPathKey(file);
+    static String canonicalFileKey(Path file) {
+        return InlineSemanticImpact.canonicalPathKey(file, WINDOWS);
     }
 
     private static String canonicalPathKey(Path path) {
-        Path normalized = path.toAbsolutePath().normalize();
-        Path existing = normalized;
-        while (existing != null && !Files.exists(existing)) {
-            existing = existing.getParent();
-        }
-        if (existing != null) {
-            try {
-                normalized = existing.toRealPath().resolve(existing.relativize(normalized)).normalize();
-            } catch (IOException ignored) {
-                // 回退已规范化绝对路径
-            }
-        }
-        String text = normalized.toString().replace('\\', '/');
-        return WINDOWS ? text.toLowerCase(Locale.ROOT) : text;
+        return InlineSemanticImpact.canonicalPathKey(path, WINDOWS);
     }
 
-    private record TargetFile(Path path, String fileKey, String displayPath) {
+    record TargetFile(Path path, String fileKey, String displayPath) {
     }
 
     private record PlanKey(LocalCodeChecker.Kind kind, String workingDirKey, List<String> command) {
@@ -524,7 +521,8 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
     private record PlanBatch(LocalCodeChecker.CheckPlan plan, List<TargetFile> files) {
     }
 
-    private record BaselineSnapshot(Map<String, List<BlockingError>> byFileKey) {
+    private record BaselineSnapshot(Map<String, List<BlockingError>> byFileKey,
+        InlineSemanticImpact.BaselineData semantic) {
     }
 
     record BlockingError(String path, int line, int column, String message) {
@@ -552,6 +550,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 }
             });
         private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
+        private final InlineSymbolDelta.SemanticState semanticState = new InlineSymbolDelta.SemanticState();
 
         public SharedState() {
             this(System::currentTimeMillis);
@@ -559,6 +558,10 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
 
         SharedState(LongSupplier clockMillis) {
             this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
+        }
+
+        InlineSymbolDelta.SemanticState semanticState() {
+            return semanticState;
         }
 
         List<BlockingError> baseline(String fileKey) {

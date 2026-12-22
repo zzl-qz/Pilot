@@ -21,6 +21,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.model.ModelFailureKind;
+import com.pilot.core.model.ModelFailureSignals;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
@@ -212,20 +213,33 @@ class ModelRetryPolicyTest {
 
     @Test
     void retriesTransientUpstreamRelayBlipsWhileFailingFastOnRealAuthErrors() {
-        assertTrue(ModelRetryPolicy.isTransient(
-            new RuntimeException("HTTP 403 Upstream access forbidden, please contact administrator")));
-        assertTrue(com.pilot.core.model.ModelFailureSignals.transientStreamError("", "error",
+        assertTrue(ModelRetryPolicy
+            .isTransient(new RuntimeException("HTTP 403 Upstream access forbidden, please contact administrator")));
+        assertTrue(ModelFailureSignals.transientStreamError("", "error",
             "Upstream access forbidden, please contact administrator", false));
-        assertTrue(com.pilot.core.model.ModelFailureSignals.transientStreamError("", "",
-            "Upstream service temporarily unavailable", false));
-        assertTrue(com.pilot.core.model.ModelFailureSignals.transientStreamError("unknown", "", "transient blip", true));
+        assertTrue(ModelFailureSignals.transientStreamError("", "", "Upstream service temporarily unavailable", false));
+        assertTrue(ModelFailureSignals.transientStreamError("unknown", "", "transient blip", true));
 
         // 真实客户端鉴权与额度错误仍必须立即失败（不重试）
         assertFalse(ModelRetryPolicy.isTransient(new RuntimeException("HTTP 401 invalid_api_key")));
         assertFalse(ModelRetryPolicy.isTransient(new RuntimeException("HTTP 403 Forbidden: invalid api key")));
-        assertFalse(com.pilot.core.model.ModelFailureSignals.transientStreamError("invalid_api_key",
-            "authentication_error", "Incorrect API key provided", true));
-        assertFalse(com.pilot.core.model.ModelFailureSignals.transientStreamError("insufficient_quota", "",
+        assertFalse(ModelFailureSignals.transientStreamError("invalid_api_key", "authentication_error",
+            "Incorrect API key provided", true));
+        assertFalse(ModelFailureSignals.transientStreamError("insufficient_quota", "",
             "You exceeded your current quota", true));
+    }
+
+    @Test
+    void breaksAfterThreeConnectionErrorsRecognizesRelayDropsAndParsesTextRetryAfter() {
+        assertEquals(3, ModelRetryPolicy.CONNECTION_BREAKER_FAILURES);
+        for (String drop : List.of("handshake timeout", "unexpected EOF", "connection reset by peer",
+            "Connection refused", "Broken pipe", "socket closed", "prematurely closed", "HTTP/2 GOAWAY",
+            "connect timed out")) {
+            assertTrue(ModelRetryPolicy.connectionLost(drop), "应识别连接级中断: " + drop);
+        }
+        assertFalse(ModelRetryPolicy.connectionLost("HTTP 504 Gateway Timeout"));
+        assertEquals(120_000L,
+            ModelRetryPolicy.retryAfterMs(new RuntimeException("HTTP 504 Gateway Timeout; Retry-After: 120")));
+        assertEquals(45_000L, ModelRetryPolicy.retryAfterMs(new RuntimeException("upstream busy retry-after=45")));
     }
 }

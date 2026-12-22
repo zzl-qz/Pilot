@@ -23,6 +23,8 @@ import java.util.function.Supplier;
 import org.springframework.core.io.ClassPathResource;
 
 import com.pilot.core.browser.BrowserBackend;
+import com.pilot.core.browser.BrowserCommand;
+import com.pilot.core.browser.BrowserHostPolicy;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.util.HostOs;
@@ -436,14 +438,11 @@ public class EgoBrowserBackend implements BrowserBackend {
     }
 
     static void enforceHostPolicy(Map<String, Object> command, HostPolicy policy) {
-        if (command == null || policy == null) {
+        if (command == null) {
             return;
         }
         String op = String.valueOf(command.getOrDefault("op", "")).strip().toLowerCase(Locale.ROOT);
         if (!HOST_CHECKED_OPS.contains(op)) {
-            return;
-        }
-        if (policy.denyHosts().isEmpty() && policy.allowHosts().isEmpty()) {
             return;
         }
         Object rawUrl = command.get("url");
@@ -454,55 +453,70 @@ public class EgoBrowserBackend implements BrowserBackend {
         if (urlText.isEmpty() || urlText.startsWith("/")) {
             return;
         }
-        String host;
+        URI uri;
         try {
-            URI uri = URI.create(urlText);
-            host = uri.getHost();
+            uri = URI.create(urlText);
         } catch (IllegalArgumentException e) {
+            throw new BrowserException("目标 URL 格式无效：" + urlText);
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!"http".equals(scheme) && !"https".equals(scheme)) {
+            throw new BrowserException("仅允许访问 http/https 地址，已拒绝：" + urlText);
+        }
+        if (uri.getRawUserInfo() != null || uri.getUserInfo() != null) {
+            throw new BrowserException("出于安全限制，禁止访问包含用户名或密码凭据的 URL");
+        }
+        String normalizedHost = BrowserHostPolicy.normalizeHost(uri.getHost());
+        if (normalizedHost.isEmpty()) {
+            throw new BrowserException("目标 URL 缺少有效主机名：" + urlText);
+        }
+        HostPolicy effectivePolicy = policy == null ? HostPolicy.UNRESTRICTED : policy;
+        enforceResolvedHostPolicy(command, normalizedHost, effectivePolicy);
+    }
+
+    private static void enforceResolvedHostPolicy(Map<String, Object> command, String normalizedHost,
+        HostPolicy policy) {
+        if (BrowserHostPolicy.isLinkLocalOrMetadataHost(normalizedHost)) {
+            throw new BrowserException("安全守卫已拦截受保护的云元数据或链路本地地址：" + normalizedHost);
+        }
+        if (BrowserCommand.isLoopbackHost(normalizedHost)) {
+            if (BrowserHostPolicy.matchesAnyPattern(policy.denyHosts(), normalizedHost, true)) {
+                throw new BrowserException("主机 " + normalizedHost + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
+            }
             return;
         }
-        if (host == null || host.isBlank()) {
-            return;
-        }
-        String normalizedHost = host.strip().toLowerCase(Locale.ROOT);
-        if (isLoopbackHost(normalizedHost)) {
-            return;
-        }
-        if (matchesHostPatternList(normalizedHost, policy.denyHosts())) {
+        if (BrowserHostPolicy.matchesAnyPattern(policy.denyHosts(), normalizedHost, true)) {
             throw new BrowserException("主机 " + normalizedHost + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
         }
-        if (!policy.allowHosts().isEmpty() && !matchesHostPatternList(normalizedHost, policy.allowHosts())) {
+        if (BrowserHostPolicy.isPrivateLanIpv4(normalizedHost)) {
+            boolean explicitAllow = BrowserHostPolicy.isPrivateLanHostAllowedByRules(normalizedHost,
+                policy.allowHosts(), policy.denyHosts());
+            boolean explicitApproved = isApprovedHost(command, normalizedHost);
+            if (!explicitAllow && !explicitApproved) {
+                throw new BrowserException(
+                    "私有局域网地址 " + normalizedHost + " 未在放行清单（PILOT_BROWSER_ALLOW_HOSTS）中且未经本次审批，不能打开");
+            }
+            return;
+        }
+        if (BrowserHostPolicy.isBareIpAddress(normalizedHost)) {
+            throw new BrowserException("安全守卫已拒绝未授权的公网或非 RFC1918 裸 IP 地址：" + normalizedHost);
+        }
+        if (!policy.allowHosts().isEmpty() && !isApprovedHost(command, normalizedHost)
+            && !BrowserHostPolicy.matchesAnyPattern(policy.allowHosts(), normalizedHost, true)) {
             throw new BrowserException("主机 " + normalizedHost + " 不在放行清单（PILOT_BROWSER_ALLOW_HOSTS）里，不能打开");
         }
     }
 
-    private static boolean isLoopbackHost(String host) {
-        String stripped = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
-        return "localhost".equals(stripped) || "::1".equals(stripped) || stripped.startsWith("127.");
-    }
-
-    private static boolean matchesHostPatternList(String host, String rawList) {
-        if (rawList == null || rawList.isBlank()) {
+    private static boolean isApprovedHost(Map<String, Object> command, String normalizedHost) {
+        if (!Boolean.TRUE.equals(command.get("approvedExternal"))) {
             return false;
         }
-        for (String token : rawList.split("[\\s,，]+")) {
-            String pattern = token.strip().toLowerCase(Locale.ROOT);
-            if (pattern.isEmpty()) {
-                continue;
-            }
-            if ("*".equals(pattern)) {
-                return true;
-            }
-            if (pattern.startsWith("*.")) {
-                String base = pattern.substring(2);
-                if (!base.isEmpty() && (host.equals(base) || host.endsWith("." + base))) {
-                    return true;
-                }
-            } else if (host.equals(pattern)) {
-                return true;
-            }
+        Object rawApprovedHost = command.get("approvedHost");
+        if (rawApprovedHost == null) {
+            return true;
         }
-        return false;
+        String approvedHost = BrowserHostPolicy.normalizeHost(String.valueOf(rawApprovedHost));
+        return approvedHost.isEmpty() || approvedHost.equals(normalizedHost);
     }
 
     private Reply toReply(String sid, EgoSessionState previous, Map<String, Object> command, JsonNode payload) {

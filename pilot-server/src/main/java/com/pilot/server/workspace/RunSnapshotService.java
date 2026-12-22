@@ -16,6 +16,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -32,6 +33,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
@@ -86,6 +88,12 @@ public class RunSnapshotService
      */
     private static final long COMMAND_BASELINE_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(3);
     private static final long GIT_IGNORE_TIMEOUT_MILLIS = 2_000L;
+    private static final long GIT_STATUS_PRE_TIMEOUT_MILLIS = 500L;
+    private static final long GIT_STATUS_TIMEOUT_MILLIS = 3_000L;
+    private static final int FALLBACK_LIGHTWEIGHT_MAX_FILES = 4_000;
+    private static final long FALLBACK_LIGHTWEIGHT_TIMEOUT_NANOS = TimeUnit.MILLISECONDS.toNanos(1_500L);
+    private static final long FALLBACK_MTIME_SKEW_MILLIS = 2_000L;
+    private static final long MAX_FALLBACK_FILE_BYTES = 8L * 1024 * 1024;
     private static final Set<String> COMMAND_IGNORED_DIRECTORIES = Set.of(".git", ".pilot", ".gradle", ".idea",
         ".vscode", ".next", ".nuxt", ".turbo", ".cache", "coverage", "node_modules", "target", "build", "dist", "out",
         "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", ".analysis", ".parcel-cache",
@@ -113,6 +121,8 @@ public class RunSnapshotService
     private final ObjectMapper mapper;
     private final Path root;
     private final ShadowGitSnapshotStore shadowGit;
+    private volatile Function<Path, Optional<String>> shadowPostCaptureOverride;
+    private volatile Function<Path, Optional<List<String>>> gitStatusOverride;
     private final ThreadLocal<Context> current = new ThreadLocal<>();
     private final Map<String, Context> activeContexts = new ConcurrentHashMap<>();
     private final Object[] commandFinishLocks = createLockStripe(32);
@@ -131,6 +141,14 @@ public class RunSnapshotService
         this.mapper = mapper;
         this.root = root.toAbsolutePath().normalize();
         this.shadowGit = shadowGit;
+    }
+
+    /** 仅测试使用：注入 Shadow Git 后置捕获与 git status 降级桩。 */
+    RunSnapshotService withShadowFallbackOverrides(Function<Path, Optional<String>> shadowPostCapture,
+        Function<Path, Optional<List<String>>> gitStatus) {
+        this.shadowPostCaptureOverride = shadowPostCapture;
+        this.gitStatusOverride = gitStatus;
+        return this;
     }
 
     public record SnapshotEntry(String path, boolean existed, String originalHash, String completedHash, String root) {
@@ -697,8 +715,11 @@ public class RunSnapshotService
                     && getClass() == RunSnapshotService.class) {
                     Optional<String> tree = shadowGit.captureTree(normalized);
                     if (tree.isPresent()) {
-                        CommandBaseline baseline =
-                            new CommandBaseline(normalized.toString(), Map.of(), List.of(), tree.get());
+                        List<String> preGitStatus = WorkspaceGit.insideGitRepo(normalized)
+                            ? gitStatusPorcelainPaths(normalized, GIT_STATUS_PRE_TIMEOUT_MILLIS).orElse(List.of())
+                            : List.of();
+                        CommandBaseline baseline = new CommandBaseline(normalized.toString(), Map.of(), List.of(),
+                            tree.get(), preGitStatus, System.currentTimeMillis());
                         Files.writeString(directory.resolve("baseline.json"), mapper.writeValueAsString(baseline));
                         return new CommandChangeTracker.Handle(context.runId, id);
                     }
@@ -790,8 +811,7 @@ public class RunSnapshotService
                 CommandBaseline baseline = mapper.readValue(Files.readString(baselineFile), CommandBaseline.class);
                 Path workspace = Path.of(baseline.workspace()).toAbsolutePath().normalize();
                 if (ShadowGitSnapshotStore.isValidTree(baseline.shadowTree()) && shadowGit != null) {
-                    CommandChangeTracker.Result shadowResult =
-                        finishShadowCommand(handle, workspace, baseline.shadowTree());
+                    CommandChangeTracker.Result shadowResult = finishShadowCommand(handle, workspace, baseline);
                     Files.writeString(resultFile, mapper.writeValueAsString(shadowResult));
                     return shadowResult;
                 }
@@ -850,8 +870,9 @@ public class RunSnapshotService
     }
 
     private CommandChangeTracker.Result finishShadowCommand(CommandChangeTracker.Handle handle, Path workspace,
-        String beforeTree) {
-        Optional<String> afterTreeOpt = shadowGit.captureTree(workspace);
+        CommandBaseline baseline) {
+        String beforeTree = baseline.shadowTree();
+        Optional<String> afterTreeOpt = captureShadowPostTree(workspace);
         if (afterTreeOpt.isEmpty()) {
             // 进程刚退出时 Windows/构建工具可能仍在短时释放句柄或刷盘；短暂退避后重试一次，避免把 exit 0 误判为快照失败。
             try {
@@ -859,29 +880,233 @@ public class RunSnapshotService
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             }
-            afterTreeOpt = shadowGit.captureTree(workspace);
+            afterTreeOpt = captureShadowPostTree(workspace);
         }
         if (afterTreeOpt.isEmpty()) {
-            return new CommandChangeTracker.Result(List.of(), false, "命令执行后捕获 Shadow Git 快照失败");
+            log.warn("Shadow Git 命令后置快照连续两次捕获失败，尝试降级核对变更 runId={} commandId={} workspace={} beforeTree={}",
+                handle.runId(), handle.id(), workspace, beforeTree);
+            return fallbackAfterShadowCaptureFailure(handle, workspace, baseline);
         }
         Optional<List<String>> diffOpt = shadowGit.diffNames(workspace, beforeTree, afterTreeOpt.get());
         if (diffOpt.isEmpty()) {
-            return new CommandChangeTracker.Result(List.of(), false, "计算 Shadow Git 命令变更失败");
+            log.warn("Shadow Git diff-tree 失败，尝试降级核对变更 runId={} commandId={} workspace={} beforeTree={}",
+                handle.runId(), handle.id(), workspace, beforeTree);
+            return fallbackAfterShadowCaptureFailure(handle, workspace, baseline);
         }
-        List<String> changed = diffOpt.get();
-        Set<String> ignoredOutputs = gitIgnoredUntracked(workspace, changed);
-        if (!ignoredOutputs.isEmpty()) {
-            changed = changed.stream().filter(name -> !ignoredOutputs.contains(name)).toList();
+        List<String> changed = filterGitIgnored(workspace, diffOpt.get());
+        recordExternalChangesFromTree(handle.runId(), workspace, beforeTree, changed);
+        return new CommandChangeTracker.Result(changed, true, "");
+    }
+
+    private Optional<String> captureShadowPostTree(Path workspace) {
+        Function<Path, Optional<String>> override = this.shadowPostCaptureOverride;
+        return override != null ? override.apply(workspace) : shadowGit.captureTree(workspace);
+    }
+
+    private CommandChangeTracker.Result fallbackAfterShadowCaptureFailure(CommandChangeTracker.Handle handle,
+        Path workspace, CommandBaseline baseline) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            log.warn("Shadow Git 后置快照降级失败：工作区不存在 runId={} workspace={}", handle.runId(), workspace);
+            return new CommandChangeTracker.Result(List.of(), false, "命令执行后捕获 Shadow Git 快照失败，且工作区不可访问无法降级核对");
         }
+        if (WorkspaceGit.insideGitRepo(workspace)) {
+            return fallbackViaGitStatus(handle, workspace, baseline);
+        }
+        return fallbackViaLightweightScan(handle, workspace, baseline);
+    }
+
+    private CommandChangeTracker.Result fallbackViaGitStatus(CommandChangeTracker.Handle handle, Path workspace,
+        CommandBaseline baseline) {
+        Function<Path, Optional<List<String>>> override = this.gitStatusOverride;
+        Optional<List<String>> afterStatusOpt = override != null ? override.apply(workspace)
+            : gitStatusPorcelainPaths(workspace, GIT_STATUS_TIMEOUT_MILLIS);
+        if (afterStatusOpt.isEmpty()) {
+            log.warn("Shadow Git 后置快照降级失败：git status 不可用 runId={} workspace={}", handle.runId(), workspace);
+            return new CommandChangeTracker.Result(List.of(), false,
+                "命令执行后捕获 Shadow Git 快照失败，且工作区 git status --porcelain 降级核对失败");
+        }
+        Set<String> candidates = new LinkedHashSet<>(baseline.beforeGitStatusPaths());
+        candidates.addAll(afterStatusOpt.get());
+        List<String> visible = filterGitIgnored(workspace, new ArrayList<>(candidates));
+        List<String> changed =
+            verifyChangedCandidatesAgainstTree(handle.runId(), workspace, baseline.shadowTree(), visible);
+        log.warn("Shadow Git 后置快照已降级完成变更核对 mode=git-status runId={} commandId={} changedCount={}", handle.runId(),
+            handle.id(), changed.size());
+        return new CommandChangeTracker.Result(changed, true, "Shadow Git 后置快照捕获失败，已降级通过工作区 git status 完成变更核对");
+    }
+
+    private CommandChangeTracker.Result fallbackViaLightweightScan(CommandChangeTracker.Handle handle, Path workspace,
+        CommandBaseline baseline) {
+        long minMtime = baseline.startedAtMillis() > 0L
+            ? Math.max(0L, baseline.startedAtMillis() - FALLBACK_MTIME_SKEW_MILLIS) : 0L;
+        long deadline = System.nanoTime() + FALLBACK_LIGHTWEIGHT_TIMEOUT_NANOS;
+        List<String> recentlyTouched = new ArrayList<>();
+        int[] visited = {0};
+        String[] abortReason = {null};
+        try {
+            Files.walkFileTree(workspace, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes) {
+                    if (System.nanoTime() >= deadline) {
+                        abortReason[0] = "扫描超时";
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (!directory.equals(workspace)
+                        && (directory.toAbsolutePath().normalize().startsWith(RunSnapshotService.this.root)
+                            || COMMAND_IGNORED_DIRECTORIES.contains(directory.getFileName().toString()))) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                    if (!attributes.isRegularFile() || Files.isSymbolicLink(file)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    visited[0]++;
+                    if (visited[0] > FALLBACK_LIGHTWEIGHT_MAX_FILES) {
+                        abortReason[0] = "文件数超过轻量核对上限 " + FALLBACK_LIGHTWEIGHT_MAX_FILES;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if ((visited[0] & 0x3F) == 0 && System.nanoTime() >= deadline) {
+                        abortReason[0] = "扫描超时";
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (minMtime == 0L || attributes.lastModifiedTime().toMillis() >= minMtime) {
+                        recentlyTouched.add(workspace.relativize(file).toString().replace('\\', '/'));
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException | RuntimeException failure) {
+            log.warn("Shadow Git 后置快照轻量降级扫描失败 runId={} workspace={}", handle.runId(), workspace, failure);
+            return new CommandChangeTracker.Result(List.of(), false,
+                "命令执行后捕获 Shadow Git 快照失败，且轻量文件核对失败：" + describe(failure));
+        }
+        if (abortReason[0] != null) {
+            log.warn("Shadow Git 后置快照轻量降级中止 runId={} workspace={} reason={}", handle.runId(), workspace,
+                abortReason[0]);
+            return new CommandChangeTracker.Result(List.of(), false,
+                "命令执行后捕获 Shadow Git 快照失败，且轻量文件核对中止（" + abortReason[0] + "）");
+        }
+        List<String> changed =
+            verifyChangedCandidatesAgainstTree(handle.runId(), workspace, baseline.shadowTree(), recentlyTouched);
+        log.warn("Shadow Git 后置快照已降级完成变更核对 mode=lightweight-scan runId={} commandId={} changedCount={}", handle.runId(),
+            handle.id(), changed.size());
+        return new CommandChangeTracker.Result(changed, true, "Shadow Git 后置快照捕获失败，已降级通过轻量文件变更核对");
+    }
+
+    private List<String> verifyChangedCandidatesAgainstTree(String runId, Path workspace, String beforeTree,
+        List<String> candidates) {
+        List<String> changed = new ArrayList<>();
+        for (String name : candidates) {
+            Path resolved = workspace.resolve(name).normalize();
+            if (!resolved.startsWith(workspace)) {
+                continue;
+            }
+            Optional<byte[]> beforeBytesOpt = shadowGit.readBlob(workspace, beforeTree, name);
+            boolean existsNow = Files.isRegularFile(resolved);
+            if (beforeBytesOpt.isPresent()) {
+                byte[] beforeBytes = beforeBytesOpt.get();
+                if (!existsNow || isDiskFileDifferent(resolved, beforeBytes)) {
+                    changed.add(name);
+                    externalChangeForRun(runId, resolved,
+                        new SnapshotSink.FileSnapshot(true, beforeBytes, hash(beforeBytes)));
+                }
+            } else if (existsNow) {
+                changed.add(name);
+                externalChangeForRun(runId, resolved, new SnapshotSink.FileSnapshot(false, null, ""));
+            }
+        }
+        return changed.stream().distinct().sorted().toList();
+    }
+
+    private static boolean isDiskFileDifferent(Path file, byte[] beforeBytes) {
+        try {
+            long size = Files.size(file);
+            if (size != beforeBytes.length) {
+                return true;
+            }
+            if (size > MAX_FALLBACK_FILE_BYTES) {
+                return true;
+            }
+            return !Arrays.equals(beforeBytes, Files.readAllBytes(file));
+        } catch (IOException unreadable) {
+            return true;
+        }
+    }
+
+    private List<String> filterGitIgnored(Path workspace, List<String> paths) {
+        if (paths.isEmpty()) {
+            return List.of();
+        }
+        Set<String> ignoredOutputs = gitIgnoredUntracked(workspace, paths);
+        if (ignoredOutputs.isEmpty()) {
+            return paths;
+        }
+        return paths.stream().filter(name -> !ignoredOutputs.contains(name)).toList();
+    }
+
+    private void recordExternalChangesFromTree(String runId, Path workspace, String beforeTree, List<String> changed) {
         for (String name : changed) {
             Optional<byte[]> beforeBytes = shadowGit.readBlob(workspace, beforeTree, name);
             boolean existed = beforeBytes.isPresent();
             byte[] content = beforeBytes.orElse(null);
             String beforeHash = existed ? hash(content) : "";
-            externalChangeForRun(handle.runId(), workspace.resolve(name),
+            externalChangeForRun(runId, workspace.resolve(name),
                 new SnapshotSink.FileSnapshot(existed, content, beforeHash));
         }
-        return new CommandChangeTracker.Result(changed, true, "");
+    }
+
+    /** 跨平台调用 {@code git status --porcelain=v1 -z --untracked-files=all} 提取变更与未跟踪相对路径。 */
+    static Optional<List<String>> gitStatusPorcelainPaths(Path workspace, long timeoutMillis) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            return Optional.empty();
+        }
+        var builder = new ProcessBuilder("git", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+            .directory(workspace.toFile());
+        try {
+            var captured = ProcessSupport.captureStdoutUtf8WithStdin(builder, new byte[0],
+                Duration.ofMillis(timeoutMillis), 4 * 1024 * 1024);
+            if (captured.exitCode() != 0) {
+                return Optional.empty();
+            }
+            return Optional.of(parseGitStatusPorcelainZ(captured.output()));
+        } catch (IOException | TimeoutException | RuntimeException failure) {
+            log.debug("读取工作区 git status 失败 workspace={}", workspace, failure);
+            return Optional.empty();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return Optional.empty();
+        }
+    }
+
+    static List<String> parseGitStatusPorcelainZ(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        String[] tokens = raw.split("\0", -1);
+        Set<String> paths = new LinkedHashSet<>();
+        for (int i = 0; i < tokens.length; i++) {
+            String entry = tokens[i];
+            if (entry.length() < 4) {
+                continue;
+            }
+            char statusX = entry.charAt(0);
+            char statusY = entry.charAt(1);
+            String path = entry.substring(3).replace('\\', '/');
+            if (!path.isEmpty() && !path.endsWith("/")) {
+                paths.add(path);
+            }
+            if ((statusX == 'R' || statusX == 'C' || statusY == 'R' || statusY == 'C') && i + 1 < tokens.length) {
+                String oldPath = tokens[++i].replace('\\', '/');
+                if (!oldPath.isEmpty() && !oldPath.endsWith("/")) {
+                    paths.add(oldPath);
+                }
+            }
+        }
+        return paths.stream().sorted().toList();
     }
 
     /** 释放占磁盘的整仓 files/ 副本与 baseline.json，保留轻量的 result.json 供同轮幂等重复查询。 */
@@ -1033,15 +1258,21 @@ public class RunSnapshotService
         return root.resolve(sanitize(runId)).resolve("commands").resolve(id).normalize();
     }
 
-    record CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped, String shadowTree) {
+    record CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped, String shadowTree,
+        List<String> beforeGitStatusPaths, long startedAtMillis) {
         CommandBaseline {
             files = Copies.map(files);
             skipped = Copies.list(skipped);
             shadowTree = shadowTree == null || shadowTree.isBlank() ? null : shadowTree;
+            beforeGitStatusPaths = Copies.list(beforeGitStatusPaths);
         }
 
         CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped) {
-            this(workspace, files, skipped, null);
+            this(workspace, files, skipped, null, List.of(), 0L);
+        }
+
+        CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped, String shadowTree) {
+            this(workspace, files, skipped, shadowTree, List.of(), 0L);
         }
     }
 

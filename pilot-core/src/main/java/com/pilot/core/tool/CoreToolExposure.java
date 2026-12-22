@@ -21,6 +21,11 @@ public final class CoreToolExposure {
         EDIT_AND_CREATE, PATCH_ONLY
     }
 
+    /** 按原生工具与提示先验归类的主要模型家族（独立于中转端点供应商）。 */
+    public enum ModelFamily {
+        OPENAI, CLAUDE, GEMINI, DEEPSEEK, OTHER
+    }
+
     /** 跨模型恒定暴露的日常高频非编辑核心原语（manage_service、spawn_agent 及高频只读 git/文件工具始终首轮可见、绝不延迟）。 */
     public static final Set<String> CORE_NON_EDIT_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
         ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT, ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.RUN_COMMAND,
@@ -42,10 +47,59 @@ public final class CoreToolExposure {
     }
 
     /**
+     * 按模型画像识别原生工具/提示对齐所属家族（兼容中转网关前缀如 {@code openrouter/anthropic/claude-*}）。
+     *
+     * <p>示例：{@code CoreToolExposure.ModelFamily family = CoreToolExposure.resolveModelFamily(profile);}
+     */
+    public static ModelFamily resolveModelFamily(ModelProfile profile) {
+        if (profile == null) {
+            return ModelFamily.OTHER;
+        }
+        String family = profile.modelFamily();
+        if (ModelProfile.FAMILY_CODEX.equals(family) || ModelProfile.FAMILY_GPT_5.equals(family)
+            || ModelProfile.FAMILY_GPT_6.equals(family) || ModelProfile.supportsOpenAiCacheKey(profile.model())) {
+            return ModelFamily.OPENAI;
+        }
+        if (ModelProfile.FAMILY_CLAUDE.equals(family)) {
+            return ModelFamily.CLAUDE;
+        }
+        if (ModelProfile.FAMILY_GEMINI.equals(family)) {
+            return ModelFamily.GEMINI;
+        }
+        if (ModelProfile.FAMILY_DEEPSEEK.equals(family)) {
+            return ModelFamily.DEEPSEEK;
+        }
+        String provider = profile.provider() == null ? "" : profile.provider().strip().toLowerCase(Locale.ROOT);
+        return switch (provider) {
+            case ModelProfile.PROVIDER_OPENAI -> ModelFamily.OPENAI;
+            case ModelProfile.PROVIDER_ANTHROPIC, ModelProfile.PROVIDER_ANTHROPIC_COMPATIBLE -> ModelFamily.CLAUDE;
+            case ModelProfile.PROVIDER_GEMINI -> ModelFamily.GEMINI;
+            case ModelProfile.PROVIDER_DEEPSEEK -> ModelFamily.DEEPSEEK;
+            default -> ModelFamily.OTHER;
+        };
+    }
+
+    /**
+     * 判断当前暴露工具集是否同时混合了冲突的编辑范式（{@code apply_patch} 与 {@code edit_file/create_file/write_file}）。
+     *
+     * <p>示例：{@code boolean conflicting = CoreToolExposure.hasConflictingEditParadigms(exposedToolNames);}
+     */
+    public static boolean hasConflictingEditParadigms(Set<String> exposedTools) {
+        if (exposedTools == null || exposedTools.isEmpty()) {
+            return false;
+        }
+        boolean hasPatch = exposedTools.contains(ToolNames.APPLY_PATCH);
+        boolean hasEdit = exposedTools.contains(ToolNames.EDIT_FILE) || exposedTools.contains(ToolNames.CREATE_FILE)
+            || exposedTools.contains(ToolNames.WRITE_FILE);
+        return hasPatch && hasEdit;
+    }
+
+    /**
      * 按模型画像与显式配置解析本轮规范编辑工具模式（{@code auto} / {@code edit} / {@code patch}）。
      *
      * <p>{@code auto} 根据模型画像路由：OpenAI GPT-5/6/Codex 系列（含中转网关）自动切至 {@link EditMode#PATCH_ONLY}，
-     * 其余模型族保持 {@link EditMode#EDIT_AND_CREATE}；显式传入 {@code edit} 或 {@code patch} 时始终优先服从配置。
+     * Claude / Gemini / DeepSeek 等其余模型族保持 {@link EditMode#EDIT_AND_CREATE}，避免同时暴露冲突编辑范式；
+     * 显式传入 {@code edit} 或 {@code patch} 时始终优先服从配置。
      */
     public static EditMode resolveEditMode(ModelProfile profile, String configuredMode) {
         String normalized = configuredMode == null ? "" : configuredMode.strip().toLowerCase(Locale.ROOT);

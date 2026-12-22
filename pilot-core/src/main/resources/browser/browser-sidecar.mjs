@@ -20,7 +20,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   cdpEndpoint, externalMutations, hostRulesFromEnv, loopbackOrigin, maxDownloadBytesFromEnv,
-  parseHosts, publicHttps, requireExternalApproval, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
+  parseHosts, privateLanUrlAllowed, publicHttps, requireExternalApproval, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
   sensitiveRulesFromEnv
 } from './browser-policy.mjs';
 import { auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit } from './layout-audit.mjs';
@@ -215,7 +215,8 @@ async function dispatch(request) {
   }
   const handler = handlers[op];
   if (!handler) throw new Error(`未知操作：${op}`);
-  if (request.userInitiated && op === 'navigate' && !loopbackOrigin(request.url)) {
+  if (op === 'navigate' && !request.approvedExternal && !loopbackOrigin(request.url)
+    && (request.userInitiated || privateLanUrlAllowed(request.url, HOST_RULES))) {
     request.approvedExternal = true;
   }
   let current;
@@ -231,8 +232,9 @@ async function dispatch(request) {
     : HOST_RULES;
   request._effectiveHostRules = effectiveHostRules;
   if (switchingToExternal || switchingBackToLocal) {
-    // 切换上下文前先校验外网目标，避免无效/被拒地址把用户当前本机标签误关。
-    if (switchingToExternal && !await publicHttps(request.url, undefined, effectiveHostRules)) {
+    // 切换上下文前先校验外网/受控局域网目标，避免无效/被拒地址把用户当前本机标签误关。
+    if (switchingToExternal && !await publicHttps(request.url, undefined, effectiveHostRules)
+      && !privateLanUrlAllowed(request.url, effectiveHostRules, { approvedHost: request.approvedHost })) {
       throw new Error(externalBlockedReason(request.url));
     }
     // 外网/本地上下文切换：无损迁移录屏与镜像订阅态，避免用户在访问外网后无法切回本机开发地址。

@@ -1,6 +1,6 @@
 // 浏览器会话创建（桌面/外部 CDP/持久档案/独立上下文）、路由安全门禁与活跃页维护（从 browser-sidecar 拆出）。
 import { randomUUID } from 'node:crypto';
-import { externalAgentHostAllowed, externalRequestAllowed, hostDecision, loopbackOrigin, publicHttps, resolvePersistentProfileDir, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
+import { allowedExternalUrl, externalAgentHostAllowed, externalRequestAllowed, hostDecision, isPrivateLanIpv4, loopbackOrigin, normalizeHost, resolvePersistentProfileDir, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl } from './browser-policy.mjs';
 import { ACTION_TIMEOUT_MS, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, isHttpPage, isTopLevelNavigationRequest, matchMockRoute, pushLimited, recordBlockedOrigin, registerLocalTab, safeRequestFrame, sameLoopbackPort, sessionBackendMode, syncExternalTabs } from './sidecar-helpers.mjs';
 
 const OPENED_BY_VALUES = new Set(['user', 'agent', 'subagent']);
@@ -270,7 +270,7 @@ export function createSessionLifecycle(ctx) {
             allowSameSiteApi: resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'ping' });
           if (!allowed) {
             if (humanBrowsing && isTopLevelNavigationRequest(request, currentSession)
-              && await publicHttps(reqUrl, undefined, HOST_RULES)) {
+              && await allowedExternalUrl(reqUrl, undefined, HOST_RULES)) {
               const browsedOrigin = new URL(reqUrl).origin;
               currentSession.externalOrigin = browsedOrigin;
               currentSession.allowedExternalOrigins?.add(browsedOrigin);
@@ -288,7 +288,7 @@ export function createSessionLifecycle(ctx) {
           if (reqUrl === 'about:blank') return route.continue();
           const targetOrigin = loopbackOrigin(reqUrl);
           if (!targetOrigin) {
-            if (humanBrowsing && await publicHttps(reqUrl, undefined, HOST_RULES)) {
+            if (humanBrowsing && await allowedExternalUrl(reqUrl, undefined, HOST_RULES)) {
               const browsedOrigin = new URL(reqUrl).origin;
               currentSession.externalOrigin = browsedOrigin;
               currentSession.allowedExternalOrigins?.add(browsedOrigin);
@@ -328,8 +328,12 @@ export function createSessionLifecycle(ctx) {
         try {
           const wsUrl = new URL(socket.url());
           const originUrl = new URL(currentSession.externalOrigin);
-          if (wsUrl.protocol === 'wss:' && sameSiteHost(wsUrl.hostname, originUrl.hostname)
-            && hostDecision(wsUrl.hostname, HOST_RULES) === 'allow') {
+          const lanSameHost = isPrivateLanIpv4(originUrl.hostname)
+            && (wsUrl.protocol === 'ws:' || wsUrl.protocol === 'wss:')
+            && normalizeHost(wsUrl.hostname) === normalizeHost(originUrl.hostname)
+            && hostDecision(wsUrl.hostname, { allow: [], deny: HOST_RULES.deny }) !== 'deny';
+          if (lanSameHost || (wsUrl.protocol === 'wss:' && sameSiteHost(wsUrl.hostname, originUrl.hostname)
+            && hostDecision(wsUrl.hostname, HOST_RULES) === 'allow')) {
             socket.connectToServer();
             return;
           }

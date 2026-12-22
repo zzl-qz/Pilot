@@ -797,6 +797,12 @@ public final class AgentLoop {
         return this;
     }
 
+    /** 告知验证防空转追踪器当前运行是否支持隔离 Worktree 子代理。示例：{@code loop.withWorktreeSubagentSupported(true);} */
+    public AgentLoop withWorktreeSubagentSupported(boolean supported) {
+        this.verificationLoopTracker.withWorktreeSubagentSupported(supported);
+        return this;
+    }
+
     /** 续跑：不追加用户消息，直接用已有记忆继续，服务「跑一半」之后的恢复。 */
     public Result resume(List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
         return resume(history, events, checkpoint, null);

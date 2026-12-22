@@ -194,6 +194,34 @@ class SpawnAgentToolTest {
             new PolicyPermissionGate(PermissionMode.READ_ONLY)
                 .check(new ToolCall("call_1", "spawn_agent", Map.of("task", "只读盘点")), tool).isAllowed(),
             "只读会话应允许派生只读子代理");
+
+        AgentProfileCatalog builtins = AgentProfileCatalog.scanWithBuiltins(List.of());
+        SpawnAgentTool builtinTool = new SpawnAgentTool((request, tools) -> new ModelResponse("ok", List.of()), parent,
+            new PolicyPermissionGate(PermissionMode.READ_ONLY), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(8, 0, 4, "sys"), List::of, event -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), builtins, SpawnAgentTool.Budget.DEFAULT);
+
+        // 内置只读探索子代理（含大小写与 readonly/read_only 别名）在 READ_ONLY / ASK 下绝不被误拦
+        for (Map<String, Object> readArgs : List.of(Map.<String, Object>of("agent", "explorer", "task", "盘点目录"),
+            Map.<String, Object>of("agent", "Explorer", "task", "盘点目录"),
+            Map.<String, Object>of("agent", "explorer", "mode", "readonly", "task", "盘点目录"),
+            Map.<String, Object>of("agent", "reviewer", "mode", "read_only", "task", "只读审查"),
+            Map.<String, Object>of("agent", "verifier", "mode", "READ", "task", "只读复核"))) {
+            assertTrue(builtinTool.readOnly(readArgs), "只读探索参数应判定为 readOnly: " + readArgs);
+            assertTrue(builtinTool.parallelSafe(readArgs), "只读探索参数应判定为 parallelSafe: " + readArgs);
+            assertTrue(
+                new PolicyPermissionGate(PermissionMode.READ_ONLY)
+                    .check(new ToolCall("c_ro", "spawn_agent", readArgs), builtinTool).isAllowed(),
+                "READ_ONLY 门禁不得误拦只读探索子代理: " + readArgs);
+            assertTrue(
+                new PolicyPermissionGate(PermissionMode.ASK)
+                    .check(new ToolCall("c_ask", "spawn_agent", readArgs), builtinTool).isAllowed(),
+                "ASK 门禁不得误拦只读探索子代理: " + readArgs);
+        }
+        assertFalse(builtinTool.readOnly(Map.of("agent", "worker", "task", "修改文件")),
+            "可写 worker 角色未指定 mode=read 时仍必须走写审批门禁");
+        String explorerResult = builtinTool.execute(Map.of("agent", "Explorer", "task", "只读盘点"));
+        assertTrue(explorerResult.startsWith("ok"), "大写角色名 Explorer 应归一化命中内置 explorer: " + explorerResult);
     }
 
     @Test

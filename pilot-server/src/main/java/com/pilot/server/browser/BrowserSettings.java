@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.browser.BrowserHostPolicy;
 import com.pilot.server.store.SettingsStore;
 
 import lombok.extern.slf4j.Slf4j;
@@ -327,50 +328,7 @@ public class BrowserSettings {
     }
 
     private static String sanitizeAllowHostToken(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String token = raw.strip().toLowerCase(Locale.ROOT);
-        if ("*".equals(token)) {
-            return "*";
-        }
-        if (token.startsWith("*.")) {
-            String base = stripTrailingDots(token.substring(2));
-            return isValidHostname(base) ? "*." + base : null;
-        }
-        String host = stripTrailingDots(token);
-        return isValidHostname(host) ? host : null;
-    }
-
-    private static String stripTrailingDots(String value) {
-        int end = value.length();
-        while (end > 0 && value.charAt(end - 1) == '.') {
-            end--;
-        }
-        return value.substring(0, end);
-    }
-
-    private static boolean isValidHostname(String host) {
-        if (host == null || host.isEmpty() || host.length() > 253) {
-            return false;
-        }
-        String[] labels = host.split("\\.", -1);
-        for (String label : labels) {
-            if (label.isEmpty() || label.length() > 63) {
-                return false;
-            }
-            if (label.charAt(0) == '-' || label.charAt(label.length() - 1) == '-') {
-                return false;
-            }
-            for (int i = 0; i < label.length(); i++) {
-                char c = label.charAt(i);
-                boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
-                if (!ok) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return BrowserHostPolicy.sanitizeAllowHostToken(raw);
     }
 
     private static boolean isLoopbackIpv4(String host) {

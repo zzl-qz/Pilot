@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.pilot.core.util.SecretScrubber;
+import com.pilot.core.verify.TestFailureClassifier;
 
 /**
  * 构建/测试失败高信号摘要提取器：当 {@code mvn test}、{@code npm test}、{@code pytest}、{@code cargo test}、
@@ -62,34 +63,38 @@ final class BuildTestFailureDigest {
         return detectSegmentKind(List.of(command.strip().split("\\s+")));
     }
 
-    /** 从失败命令输出提取结构化失败摘要；退出码为 0、非构建测试命令或无有效失败特征时返回空串。 */
+    /** 从失败命令输出提取结构化失败摘要与确定性环境约束标签；退出码为 0 或无有效失败特征时返回空串。 */
     static String format(String command, Integer exitCode, String output) {
         if (exitCode == null || exitCode == 0 || output == null || output.isBlank()) {
             return "";
         }
+        String cleanOutput = stripAnsi(output);
+        String constraintBlock = TestFailureClassifier.detectEnvironmentConstraint(cleanOutput)
+            .map(constraint -> "\n" + constraint.formatBlock()).orElse("");
         Kind kind = detectKind(command);
-        if (kind == Kind.NONE) {
+        List<String> items = kind == Kind.NONE ? List.of() : extractItems(kind, cleanOutput);
+        if (items.isEmpty() && constraintBlock.isEmpty()) {
             return "";
         }
-        List<String> items = extractItems(kind, stripAnsi(output));
-        if (items.isEmpty()) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder("\n").append(HEADER);
-        for (String item : items) {
-            String safe = SecretScrubber.scrub(trimLine(item));
-            if (out.length() + safe.length() + 3 > MAX_DIGEST_CHARS) {
-                break;
+        int maxSummaryChars = Math.max(0, MAX_DIGEST_CHARS - constraintBlock.length());
+        StringBuilder out = new StringBuilder();
+        if (!items.isEmpty() && maxSummaryChars > HEADER.length() + 1) {
+            out.append('\n').append(HEADER);
+            for (String item : items) {
+                String safe = SecretScrubber.scrub(trimLine(item));
+                if (out.length() + safe.length() + 3 > maxSummaryChars) {
+                    break;
+                }
+                out.append("\n- ").append(safe);
             }
-            out.append("\n- ").append(safe);
         }
-        return out.toString();
+        return out.append(constraintBlock).toString();
     }
 
-    /** 为托管命令任务的失败日志提取结构化摘要（仅当命令属于构建/测试且非 0 退出时才读取日志尾部）。 */
+    /** 为托管命令任务的失败日志提取结构化摘要与环境约束标签（非 0 退出时读取日志尾部）。 */
     static String formatForTask(CommandTaskManager tasks, CommandTaskManager.Task task, String ownerSessionId) {
         if (tasks == null || task == null || CommandToolSupport.running(task) || task.exitCode() == null
-            || task.exitCode() == 0 || !supportsCommand(task.command())) {
+            || task.exitCode() == 0) {
             return "";
         }
         String session = ownerSessionId == null ? task.sessionId() : ownerSessionId;
@@ -99,10 +104,8 @@ final class BuildTestFailureDigest {
         }
         long offset = Math.max(0L, total - MAX_LOG_WINDOW_CHARS);
         CommandTaskManager.LogChunk chunk = tasks.logs(session, task.taskId(), offset, MAX_LOG_WINDOW_CHARS + 256);
-        if (chunk == null || chunk.text() == null || chunk.text().isBlank()) {
-            return "";
-        }
-        return format(task.command(), task.exitCode(), chunk.text());
+        return chunk == null || chunk.text() == null || chunk.text().isBlank() ? ""
+            : format(task.command(), task.exitCode(), chunk.text());
     }
 
     private static Kind detectSegmentKind(List<String> rawTokens) {
@@ -350,19 +353,27 @@ final class BuildTestFailureDigest {
 
     private static void extractJs(List<String> lines, Set<String> items) {
         for (String raw : lines) {
-            if (items.size() >= MAX_ITEMS) { break; }
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
             String trimmed = raw.strip();
             if (!trimmed.isEmpty() && (isJsFailureHeader(trimmed) || isTypeScriptError(trimmed)
-                || isJsSummaryLine(trimmed) || isJsAssertionLine(trimmed))) { items.add(trimmed); }
+                || isJsSummaryLine(trimmed) || isJsAssertionLine(trimmed))) {
+                items.add(trimmed);
+            }
         }
     }
 
     private static void extractPytest(List<String> lines, Set<String> items) {
         for (String raw : lines) {
-            if (items.size() >= MAX_ITEMS) { break; }
+            if (items.size() >= MAX_ITEMS) {
+                break;
+            }
             String trimmed = raw.strip();
-            if (!trimmed.isEmpty() && (isPytestFailureLine(trimmed) || isPytestAssertionLine(trimmed)
-                || isPytestSummaryLine(trimmed))) { items.add(trimmed); }
+            if (!trimmed.isEmpty()
+                && (isPytestFailureLine(trimmed) || isPytestAssertionLine(trimmed) || isPytestSummaryLine(trimmed))) {
+                items.add(trimmed);
+            }
         }
     }
 
@@ -583,9 +594,6 @@ final class BuildTestFailureDigest {
 
     private static String trimLine(String line) {
         String single = line.strip();
-        if (single.length() <= MAX_LINE_CHARS) {
-            return single;
-        }
-        return single.substring(0, MAX_LINE_CHARS - 1) + "…";
+        return single.length() <= MAX_LINE_CHARS ? single : single.substring(0, MAX_LINE_CHARS - 1) + "…";
     }
 }

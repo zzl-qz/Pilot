@@ -20,7 +20,9 @@ import com.pilot.kit.util.Checks;
  * <ol>
  *   <li>精确逐字符匹配；</li>
  *   <li>整行忽略行尾空白匹配；</li>
- *   <li>整行保持相对缩进一致的整体缩进偏移匹配（自动按目标缩进对齐 {@code new_string}）。</li>
+ *   <li>整行保持相对缩进一致的整体缩进偏移匹配（自动按目标缩进对齐 {@code new_string}）；</li>
+ *   <li>整行忽略首尾空白 / Unicode 智能引号与破折号归一化 / 非空行序列匹配；</li>
+ *   <li>单处唯一空白/换行/Unicode 智能引号归一化匹配（仅当全文件严格唯一命中时生效，绝不猜测多处命中）。</li>
  * </ol>
  */
 final class ExactEditBatch {
@@ -87,6 +89,13 @@ final class ExactEditBatch {
     }
 
     private record ScoredCandidate(int line, int hits) {
+    }
+
+    private record CollapsedText(String text, int[] startOffsets, int[] endOffsets) {
+    }
+
+    private record CollapsedQuery(String normalized, List<LineSpan> spans, String search, String[] needleLines,
+        boolean endsWithNewline, String replacement, Edit edit, int editIndex, String displayPath) {
     }
 
     private ExactEditBatch() {
@@ -168,6 +177,18 @@ final class ExactEditBatch {
                 () -> new IllegalArgumentException(field + " 必须是大于等于 1 的整数"));
             return intVal;
         }
+        if (raw instanceof String text) {
+            String trimmed = text.strip();
+            if (!trimmed.isEmpty()) {
+                try {
+                    int parsed = Integer.parseInt(trimmed);
+                    Checks.isTrue(parsed >= 1, () -> new IllegalArgumentException(field + " 必须是大于等于 1 的整数"));
+                    return parsed;
+                } catch (NumberFormatException parseError) {
+                    throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数", parseError);
+                }
+            }
+        }
         throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数");
     }
 
@@ -177,6 +198,15 @@ final class ExactEditBatch {
         }
         if (raw instanceof Boolean value) {
             return value;
+        }
+        if (raw instanceof String text) {
+            String trimmed = text.strip();
+            if ("true".equalsIgnoreCase(trimmed)) {
+                return true;
+            }
+            if ("false".equalsIgnoreCase(trimmed)) {
+                return false;
+            }
         }
         throw new IllegalArgumentException(field + " 必须是布尔值");
     }
@@ -221,7 +251,7 @@ final class ExactEditBatch {
                 if (spans == null) {
                     spans = splitLineSpans(normalized);
                 }
-                located = locateTolerant(spans, search, replacement, edit, i, displayPath);
+                located = locateTolerant(normalized, spans, search, replacement, edit, i, displayPath);
             }
             if (located.isEmpty()) {
                 List<String> sourceLines = spanTexts(spans != null ? spans : splitLineSpans(normalized));
@@ -382,38 +412,43 @@ final class ExactEditBatch {
         return count;
     }
 
-    private static List<Match> locateTolerant(List<LineSpan> spans, String search, String replacement, Edit edit,
-        int editIndex, String displayPath) {
+    private static List<Match> locateTolerant(String normalized, List<LineSpan> spans, String search,
+        String replacement, Edit edit, int editIndex, String displayPath) {
         boolean endsWithNewline = search.endsWith("\n");
         String core = endsWithNewline ? search.substring(0, search.length() - 1) : search;
         if (core.isEmpty()) {
             return List.of();
         }
         String[] needleLines = core.split("\n", -1);
-        if (needleLines.length > spans.size()) {
-            return List.of();
+        if (needleLines.length <= spans.size()) {
+            List<Match> trailing =
+                locateByTrailingWhitespace(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
+            if (!trailing.isEmpty()) {
+                return trailing;
+            }
+            List<Match> relative =
+                locateByRelativeIndent(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
+            if (!relative.isEmpty()) {
+                return relative;
+            }
+            List<Match> trimmed =
+                locateByTrimmedLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+            if (!trimmed.isEmpty()) {
+                return trimmed;
+            }
+            List<Match> unicode = locateByUnicodePunctuation(spans, needleLines, endsWithNewline, replacement, edit,
+                editIndex, displayPath);
+            if (!unicode.isEmpty()) {
+                return unicode;
+            }
+            List<Match> nonBlank =
+                locateByNonBlankLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+            if (!nonBlank.isEmpty()) {
+                return nonBlank;
+            }
         }
-        List<Match> trailing =
-            locateByTrailingWhitespace(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
-        if (!trailing.isEmpty()) {
-            return trailing;
-        }
-        List<Match> relative =
-            locateByRelativeIndent(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
-        if (!relative.isEmpty()) {
-            return relative;
-        }
-        List<Match> trimmed =
-            locateByTrimmedLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
-        if (!trimmed.isEmpty()) {
-            return trimmed;
-        }
-        List<Match> unicode =
-            locateByUnicodePunctuation(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
-        if (!unicode.isEmpty()) {
-            return unicode;
-        }
-        return locateByNonBlankLines(spans, needleLines, endsWithNewline, replacement, edit, editIndex, displayPath);
+        return locateByCollapsedWhitespaceAndUnicode(new CollapsedQuery(normalized, spans, search, needleLines,
+            endsWithNewline, replacement, edit, editIndex, displayPath));
     }
 
     /** 档位 6：多行非空行序列唯一匹配（容忍空行增删漂移，对 Python/YAML 等缩进敏感文件禁用，至少 3 个非空行才启用）。 */
@@ -503,9 +538,13 @@ final class ExactEditBatch {
             return List.of();
         }
         int windowSize = needleLines.length;
+        String firstNeedleStripped = dedentedNeedle[0].strip();
         List<Match> candidates = new ArrayList<>();
         for (int i = 0; i <= spans.size() - windowSize; i++) {
             if (endsWithNewline && !spans.get(i + windowSize - 1).hasNewline()) {
+                continue;
+            }
+            if (!spans.get(i).text().strip().equals(firstNeedleStripped)) {
                 continue;
             }
             String fileIndent = matchRelativeIndent(spans, i, dedentedNeedle);
@@ -554,13 +593,18 @@ final class ExactEditBatch {
             String p = normalizeUnicodePunctuation(needleLines[j]);
             normNeedle[j] = indentSensitive ? p.stripTrailing() : p.strip();
         }
+        String[] normSpans = new String[spans.size()];
+        for (int i = 0; i < spans.size(); i++) {
+            String normalizedLine = normalizeUnicodePunctuation(spans.get(i).text());
+            normSpans[i] = indentSensitive ? normalizedLine.stripTrailing() : normalizedLine.strip();
+        }
         String searchIndent = firstNonBlankIndent(needleLines);
         List<Match> candidates = new ArrayList<>();
         for (int i = 0; i <= spans.size() - windowSize; i++) {
             if (endsWithNewline && !spans.get(i + windowSize - 1).hasNewline()) {
                 continue;
             }
-            if (matchesUnicodeNormalized(spans, i, normNeedle, indentSensitive)) {
+            if (matchesPreNormalized(normSpans, i, normNeedle)) {
                 String aligned = indentSensitive ? replacement
                     : reindentReplacement(replacement, searchIndent, firstNonBlankIndent(spans, i, windowSize));
                 candidates.add(tolerantSpanMatch(spans, i, windowSize, endsWithNewline, aligned));
@@ -570,16 +614,173 @@ final class ExactEditBatch {
             new MatchContext(spanTexts(spans), editIndex, windowSize, "归一化 Unicode 标点与空白后", edit));
     }
 
-    private static boolean matchesUnicodeNormalized(List<LineSpan> spans, int start, String[] normNeedle,
-        boolean indentSensitive) {
+    private static boolean matchesPreNormalized(String[] normSpans, int start, String[] normNeedle) {
         for (int j = 0; j < normNeedle.length; j++) {
-            String p = normalizeUnicodePunctuation(spans.get(start + j).text());
-            String norm = indentSensitive ? p.stripTrailing() : p.strip();
-            if (!norm.equals(normNeedle[j])) {
+            if (!normSpans[start + j].equals(normNeedle[j])) {
                 return false;
             }
         }
         return true;
+    }
+
+    /**
+     * 单处唯一空白/换行/Unicode 智能引号归一化匹配：将连续空白与换行折叠为单空格并归一化智能引号/破折号/不间断空格，
+     * 仅在全文件严格唯一命中时生效；多处命中一律按歧义拒绝，绝不猜测。
+     */
+    private static List<Match> locateByCollapsedWhitespaceAndUnicode(CollapsedQuery query) {
+        boolean indentSensitive = isIndentSensitivePath(query.displayPath());
+        if (indentSensitive && query.needleLines().length > 1) {
+            return List.of();
+        }
+        CollapsedText collapsedNeedle = collapseWhitespaceAndUnicode(query.search());
+        if (collapsedNeedle.text().isEmpty()) {
+            return List.of();
+        }
+        CollapsedText collapsedSource = collapseWhitespaceAndUnicode(query.normalized());
+        List<Match> candidates =
+            collectCollapsedCandidates(query, collapsedSource, collapsedNeedle.text(), indentSensitive);
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+        if (candidates.size() == 1) {
+            return candidates;
+        }
+        throw ambiguousMatchError(candidates, new MatchContext(spanTexts(query.spans()), query.editIndex(),
+            Math.max(1, query.needleLines().length), "归一化空白/换行/Unicode 标点后", query.edit()), null, false);
+    }
+
+    private static List<Match> collectCollapsedCandidates(CollapsedQuery query, CollapsedText source, String needle,
+        boolean indentSensitive) {
+        List<Match> candidates = new ArrayList<>();
+        String haystack = source.text();
+        int needleLen = needle.length();
+        int cursor = haystack.indexOf(needle);
+        while (cursor >= 0) {
+            int rawStart = source.startOffsets()[cursor];
+            int rawEnd = source.endOffsets()[cursor + needleLen - 1];
+            Match candidate = buildCollapsedMatch(query, rawStart, rawEnd, indentSensitive);
+            if (candidate != null) {
+                candidates.add(candidate);
+                if (candidates.size() > MAX_AMBIGUOUS_HITS) {
+                    break;
+                }
+            }
+            cursor = haystack.indexOf(needle, cursor + needleLen);
+        }
+        return candidates;
+    }
+
+    private static Match buildCollapsedMatch(CollapsedQuery query, int rawStart, int rawEnd, boolean indentSensitive) {
+        List<LineSpan> spans = query.spans();
+        int startLineIdx = findSpanIndex(spans, rawStart);
+        int endLineIdx = findSpanIndex(spans, Math.max(rawStart, rawEnd - 1));
+        if (indentSensitive && startLineIdx != endLineIdx) {
+            return null;
+        }
+        if (!indentSensitive
+            && isWholeLineContentMatch(query.normalized(), spans, startLineIdx, endLineIdx, rawStart, rawEnd)) {
+            int windowSize = endLineIdx - startLineIdx + 1;
+            String aligned = reindentReplacement(query.replacement(), firstNonBlankIndent(query.needleLines()),
+                firstNonBlankIndent(spans, startLineIdx, windowSize));
+            LineSpan last = spans.get(endLineIdx);
+            boolean includeNewline = query.endsWithNewline() && last.hasNewline();
+            if (query.endsWithNewline() && !last.hasNewline() && aligned.endsWith("\n")) {
+                aligned = aligned.substring(0, aligned.length() - 1);
+            }
+            return new Match(spans.get(startLineIdx).start(), last.end() + (includeNewline ? 1 : 0), startLineIdx + 1,
+                endLineIdx + 1, aligned, true);
+        }
+        String inlineReplacement = trimInlineReplacementEdge(query.search(), query.replacement());
+        return new Match(rawStart, rawEnd, startLineIdx + 1, endLineIdx + 1, inlineReplacement, true);
+    }
+
+    private static String trimInlineReplacementEdge(String search, String replacement) {
+        String searchLead = leadingWhitespace(search);
+        if (!searchLead.isEmpty() && replacement.startsWith(searchLead)) {
+            return replacement.substring(searchLead.length());
+        }
+        return replacement;
+    }
+
+    private static boolean isWholeLineContentMatch(String normalized, List<LineSpan> spans, int startLineIdx,
+        int endLineIdx, int rawStart, int rawEnd) {
+        int lineStart = spans.get(startLineIdx).start();
+        for (int i = lineStart; i < rawStart; i++) {
+            if (!isCollapsibleWhitespace(mapUnicodeChar(normalized.charAt(i)))) {
+                return false;
+            }
+        }
+        int lineEnd = spans.get(endLineIdx).end();
+        for (int i = rawEnd; i < lineEnd; i++) {
+            if (!isCollapsibleWhitespace(mapUnicodeChar(normalized.charAt(i)))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int findSpanIndex(List<LineSpan> spans, int offset) {
+        int low = 0;
+        int high = spans.size() - 1;
+        while (low <= high) {
+            int mid = (low + high) >>> 1;
+            LineSpan span = spans.get(mid);
+            int limit = span.end() + (span.hasNewline() ? 1 : 0);
+            if (offset < span.start()) {
+                high = mid - 1;
+            } else if (offset >= limit && mid < spans.size() - 1) {
+                low = mid + 1;
+            } else {
+                return mid;
+            }
+        }
+        return Math.max(0, Math.min(spans.size() - 1, low));
+    }
+
+    /** 将单行文本的 Unicode 智能引号/破折号/空白及内部连续空白归一化为单空格并去首尾空白（线性单趟，无正则）。 */
+    static String collapseInlineWhitespaceAndUnicode(String line) {
+        if (line == null || line.isEmpty()) {
+            return "";
+        }
+        return collapseWhitespaceAndUnicode(line).text();
+    }
+
+    private static CollapsedText collapseWhitespaceAndUnicode(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return new CollapsedText("", new int[0], new int[0]);
+        }
+        int length = raw.length();
+        StringBuilder out = new StringBuilder(length);
+        int[] startOffsets = new int[length];
+        int[] endOffsets = new int[length];
+        int outLen = 0;
+        int spaceRunStart = -1;
+        for (int i = 0; i < length; i++) {
+            char mapped = mapUnicodeChar(raw.charAt(i));
+            if (isCollapsibleWhitespace(mapped)) {
+                if (outLen > 0 && spaceRunStart < 0) {
+                    spaceRunStart = i;
+                }
+                continue;
+            }
+            if (spaceRunStart >= 0) {
+                out.append(' ');
+                startOffsets[outLen] = spaceRunStart;
+                endOffsets[outLen] = i;
+                outLen++;
+                spaceRunStart = -1;
+            }
+            out.append(mapped);
+            startOffsets[outLen] = i;
+            endOffsets[outLen] = i + 1;
+            outLen++;
+        }
+        return new CollapsedText(out.toString(), Arrays.copyOf(startOffsets, outLen),
+            Arrays.copyOf(endOffsets, outLen));
+    }
+
+    private static boolean isCollapsibleWhitespace(char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f' || ch == '\u000B';
     }
 
     /** 将常见弯引号、Unicode 破折号与不间断空格归一化为 ASCII（线性单趟，无正则）。 */
