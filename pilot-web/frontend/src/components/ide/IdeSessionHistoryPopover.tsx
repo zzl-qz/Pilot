@@ -38,6 +38,15 @@ function isInsideExternalOverlay(target: Element | null): boolean {
   );
 }
 
+export function shouldHistoryPopoverHandleEnter(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return true;
+  if (el.closest?.('button, [role="button"], [role="menuitem"], a[href]')) return false;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'BUTTON' || tag === 'A') return false;
+  return true;
+}
+
 /** IDE 右侧 Agent 顶栏历史会话浮层：搜索 + 当前项目/全部切换 + 键盘导航 + SessionMenu 复用。 */
 export function IdeSessionHistoryPopover({
   workspace,
@@ -134,6 +143,7 @@ export function IdeSessionHistoryPopover({
       return;
     }
     if (event.key === 'Enter') {
+      if (!shouldHistoryPopoverHandleEnter(event.target)) return;
       if (clampedIndex < 0 || !items[clampedIndex]) return;
       event.preventDefault();
       onSelectSession(items[clampedIndex].id);

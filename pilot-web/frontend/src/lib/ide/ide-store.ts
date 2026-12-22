@@ -291,6 +291,7 @@ const ideStoreApi = createStore<IdeState>()(
         for (const t of d.tabs) if (t.path !== clean && !t.dirty) d.recentlyClosedTabs = pushClosedTab(d.recentlyClosedTabs, t.path);
         d.tabs = d.tabs.filter((t) => t.path === clean || t.dirty);
         if (!d.tabs.some((t) => t.path === d.activeTabPath)) d.activeTabPath = d.tabs[0]?.path ?? null;
+        clearResolvedDangerNotice(d);
       });
       persistTabs(get());
     },
@@ -302,6 +303,7 @@ const ideStoreApi = createStore<IdeState>()(
         for (let i = idx + 1; i < d.tabs.length; i += 1) if (!d.tabs[i].dirty) d.recentlyClosedTabs = pushClosedTab(d.recentlyClosedTabs, d.tabs[i].path);
         d.tabs = d.tabs.filter((t, i) => i <= idx || t.dirty);
         if (!d.tabs.some((t) => t.path === d.activeTabPath)) d.activeTabPath = d.tabs[Math.min(idx, d.tabs.length - 1)]?.path ?? null;
+        clearResolvedDangerNotice(d);
       });
       persistTabs(get());
     },
@@ -310,6 +312,7 @@ const ideStoreApi = createStore<IdeState>()(
         for (const t of d.tabs) if (!t.dirty) d.recentlyClosedTabs = pushClosedTab(d.recentlyClosedTabs, t.path);
         d.tabs = d.tabs.filter((t) => t.dirty);
         if (!d.tabs.some((t) => t.path === d.activeTabPath)) d.activeTabPath = d.tabs[0]?.path ?? null;
+        clearResolvedDangerNotice(d);
       });
       persistTabs(get());
     },

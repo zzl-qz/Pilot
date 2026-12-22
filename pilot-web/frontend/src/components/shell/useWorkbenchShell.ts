@@ -265,10 +265,39 @@ function isEventInsideIdeWorkspace(event: Pick<KeyboardEvent, 'target'>): boolea
   return Boolean(target?.closest?.('#ide-workspace, .ide-workspace') || active?.closest?.('#ide-workspace, .ide-workspace'));
 }
 
+function isTextEditableElement(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  if (el.closest?.('.cm-editor')) return true;
+  const tag = el.tagName?.toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+  if (el.isContentEditable) return true;
+  return Boolean(el.closest?.('input, textarea, [contenteditable]:not([contenteditable="false"])'));
+}
+
+function isEventInsideTextInput(event: Pick<KeyboardEvent, 'target'>): boolean {
+  const target = event.target as HTMLElement | null;
+  const active = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+  return isTextEditableElement(target) || isTextEditableElement(active);
+}
+
+function hasMountedIdeTextEditor(): boolean {
+  if (typeof document === 'undefined') return false;
+  const editor = document.querySelector('#ide-workspace .ide-cm-host .cm-editor');
+  return Boolean(editor && !editor.closest('.is-hidden'));
+}
+
 /** 统一仲裁宿主壳层与 IDE 模式之间的高频快捷键（Ctrl+` / Mod+J / Mod+B / Mod+R / Mod+/ / Mod+Shift+/）。 */
 export function resolveWorkbenchIdeShortcut(
   event: IdeKeyEventLike,
-  opts: { ideMode: boolean; keymap: IdeKeymapScheme; insideCodeEditor: boolean; insideIdeWorkspace?: boolean; platform?: string }
+  opts: {
+    ideMode: boolean;
+    keymap: IdeKeymapScheme;
+    insideCodeEditor: boolean;
+    insideIdeWorkspace?: boolean;
+    insideTextInput?: boolean;
+    hasActiveTextEditor?: boolean;
+    platform?: string;
+  }
 ): WorkbenchIdeShortcutAction {
   if (isImeComposing(event) || event.repeat || event.getModifierState?.('AltGraph')) return null;
   const mod = isShortcutModifier(event, opts.platform);
@@ -277,7 +306,7 @@ export function resolveWorkbenchIdeShortcut(
   if (mod && !event.shiftKey && !event.altKey && (event.code === 'KeyR' || keyLower === 'r')) {
     if (opts.ideMode && opts.keymap === 'jetbrains') {
       if (opts.insideCodeEditor) return 'pass-to-editor';
-      if (opts.insideIdeWorkspace) return 'ide-replace-in-file';
+      if (opts.insideIdeWorkspace && opts.hasActiveTextEditor !== false) return 'ide-replace-in-file';
     }
   }
 
@@ -303,6 +332,7 @@ export function resolveWorkbenchIdeShortcut(
     return 'new-session';
   }
   if (!event.ctrlKey && !event.metaKey && event.altKey && event.shiftKey && event.code === 'KeyN') {
+    if (opts.insideCodeEditor || opts.insideTextInput) return null;
     return 'new-session';
   }
   if (mod && !event.shiftKey && !event.altKey && (event.code === 'Slash' || event.key === '/')) {
@@ -339,7 +369,8 @@ export function useWorkbenchShortcuts() {
         ideMode: Boolean(useStore.getState().ui.ideMode),
         keymap: useIdeStore.getState().keymap,
         insideCodeEditor: isEventInsideCodeEditor(event),
-        insideIdeWorkspace: isEventInsideIdeWorkspace(event)
+        insideIdeWorkspace: isEventInsideIdeWorkspace(event),
+        hasActiveTextEditor: hasMountedIdeTextEditor()
       });
       if (ideReplaceAction === 'ide-replace-in-file') {
         event.preventDefault();
@@ -403,7 +434,8 @@ export function useWorkbenchShortcuts() {
       const ideShellAction = resolveWorkbenchIdeShortcut(event, {
         ideMode: Boolean(useStore.getState().ui.ideMode),
         keymap: useIdeStore.getState().keymap,
-        insideCodeEditor: isEventInsideCodeEditor(event)
+        insideCodeEditor: isEventInsideCodeEditor(event),
+        insideTextInput: isEventInsideTextInput(event)
       });
       if (ideShellAction === 'pass-to-editor') return;
       if (ideShellAction === 'ide-toggle-bottom-dock') {

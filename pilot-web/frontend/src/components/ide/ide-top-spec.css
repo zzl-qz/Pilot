@@ -432,5 +432,20 @@
   font-size: var(--text-xs);
 }
 
-.ide-status-left { flex: 1 0 auto; min-width: 0; overflow: hidden; white-space: nowrap; }
-.ide-status-right { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+.ide-status-left { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; }
+.ide-status-notice { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-status-right { flex: none; min-width: 0; white-space: nowrap; }
+
+@container ide-status (max-width: 390px) {
+  .ide-status-left, .ide-status-right { gap: 2px; }
+  .ide-status-dock-triggers { gap: 1px; }
+  .ide-status-btn.pilot-btn { padding-inline: 3px; gap: 2px; }
+}
+
+@container ide-status (max-width: 360px) {
+  .ide-status-debug-label, .ide-status-bp-btn, .ide-status-help { display: none; }
+}
+
+@container ide-status (max-width: 300px) {
+  .ide-status-trigger-label { display: none; }
+}

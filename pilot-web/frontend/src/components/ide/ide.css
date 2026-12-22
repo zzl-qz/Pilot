@@ -292,7 +292,7 @@
 .ide-status-meta { color: var(--ink-tertiary); font-family: var(--font-mono); font-size: var(--text-xs); padding-inline: 2px; }
 .ide-editor-empty-stage { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }
 .ide-empty-actions { display: inline-flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
-.ide-status-notice { font-family: var(--font-sans); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-status-notice { flex: 1 1 auto; min-width: 0; font-family: var(--font-sans); color: var(--ink-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ide-status-notice.is-ok { color: var(--status-ok-ink); }
 .ide-status-notice.is-warn { color: var(--status-warn-ink); }
 .ide-status-notice.is-danger { color: var(--status-danger-ink); }

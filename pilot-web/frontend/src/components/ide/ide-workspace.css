@@ -341,8 +341,8 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
 }
 .ide-sidebar-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 1px; }
 .ide-sidebar-head-ops { display: inline-flex; align-items: center; gap: 0; flex: none; }
-.ide-sidebar-head-ops .pilot-icon-btn,
-.ide-sidebar-head-ops .pilot-btn { min-width: 20px; width: 20px; height: 22px; min-height: 22px; padding-inline: 0; }
+.ide-sidebar-head-ops > .pilot-icon-btn,
+.ide-sidebar-head-ops > .ide-toolbar-more > #ide-tree-more-btn { min-width: 20px; width: 20px; height: 22px; min-height: 22px; padding-inline: 0; }
 .ide-sidebar-tab.pilot-btn { flex: 0 1 auto; color: var(--ink-tertiary); font-size: var(--text-xs); gap: 2px; padding-inline: 5px; }
 
 .ide-sidebar-tab.pilot-btn.is-active {
@@ -508,13 +508,23 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
 .ide-change-row:hover .ide-change-quick-modes,
 .ide-change-row:focus-within .ide-change-quick-modes { opacity: 1; pointer-events: auto; }
 
+@media (max-width: 1120px) {
+  .ide-config-trigger.pilot-btn { max-width: 152px; }
+  .ide-search-trigger.pilot-btn { min-width: 0; max-width: 160px; }
+  .ide-search-trigger .ide-kbd { display: none; }
+}
+
 @media (max-width: 960px) {
   .stage.is-ide-mode > .thread-pane.is-ide-agent-pane { width: 320px; min-width: 260px; }
+  .ide-config-trigger.pilot-btn { max-width: 126px; }
+  .ide-search-trigger-text, .ide-attach-btn-label { display: none; }
+  .ide-search-trigger.pilot-btn { padding-inline: var(--space-1); }
 }
 
 @media (max-width: 760px) {
   .ide-left-slot { min-width: 160px; }
   .stage.is-ide-mode > .thread-pane.is-ide-agent-pane { width: 280px; min-width: 240px; }
+  .ide-run-btn-label { display: none; }
 }
 
 /* === 5. IDE Mode Global Sidebar Overlay Drawer (all viewports) === */

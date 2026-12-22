@@ -1,4 +1,5 @@
 import { useStore } from '../store.js';
+import { normalizePath } from './diff.js';
 import { useIdeStore } from './ide/ide-store.js';
 import type { UiState } from '../types/store.js';
 
@@ -83,7 +84,7 @@ export async function navigateToFile(
   await state.openPreview(target, opts?.line);
 }
 
-/** 模式感知查看变更 Diff：IDE 模式下留在 IDE 展开变更栏并切 split 对比，工作台模式下打开 Inspector changes。 */
+/** 模式感知查看变更 Diff：IDE 模式下留在 IDE 展开变更栏并切 split 对比，历史轮次缺失文件自动回退审阅面板。 */
 export async function navigateToDiff(
   path?: string,
   opts?: { runId?: string; narrow?: boolean }
@@ -92,6 +93,38 @@ export async function navigateToDiff(
   const state = useStore.getState();
   if (state.ui.ideMode) {
     const ide = useIdeStore.getState();
+    if (target && opts?.runId) {
+      if (!state.changeReport && state.sessionId && state.changesState !== 'loading' && state.changesState !== 'restoring') {
+        await state.loadChanges();
+      }
+      const latest = useStore.getState();
+      const normTarget = normalizePath(target);
+      const liveEntry = (latest.changeReport?.files || []).find((f) => normalizePath(f.path) === normTarget);
+      const isLiveDeleted = Boolean(liveEntry && String(liveEntry.status || '').toUpperCase().startsWith('D'));
+      const latestRunId = latest.running ? (latest.runId || latest.lastRunId) : (latest.lastRunId || latest.runId);
+      const isHistoricalRun = Boolean(latestRunId && opts.runId !== latestRunId);
+      if (latest.changeReport && (!liveEntry || isLiveDeleted)) {
+        setWorkbenchIdeMode(false);
+        useStore.getState().setUi({
+          inspectorOpen: true,
+          inspectorTab: 'changes',
+          reviewExpanded: false,
+          changeView: target,
+          reviewRunId: opts.runId,
+          ...(opts?.narrow ? { sidebarOpen: false } : {})
+        });
+        useStore.getState().showNotice('该历史轮次改动已不在当前工作树，已切换至审阅面板查看该轮次 Diff');
+        return;
+      }
+      ide.setLeftSidebarCollapsed(false);
+      ide.setLeftSidebarTab('changes');
+      ensureChangesLoaded();
+      await ide.openFile(latest.sessionId, getEffectiveWorkspace(latest), target, { diffMode: 'split' });
+      if (isHistoricalRun) {
+        ide.setNotice({ tone: 'info', text: '当前展示实时工作树 Diff（如需查看历史轮次快照，可在对话视图审阅面板查看）' });
+      }
+      return;
+    }
     ide.setLeftSidebarCollapsed(false);
     ide.setLeftSidebarTab('changes');
     ensureChangesLoaded();
@@ -100,11 +133,14 @@ export async function navigateToDiff(
     }
     return;
   }
+  const fallbackPath = !target && !opts?.runId
+    ? (state.changeReport?.files?.find((f) => f && f.status !== '??')?.path ?? state.changeReport?.files?.[0]?.path ?? null)
+    : null;
   state.setUi({
     inspectorOpen: true,
     inspectorTab: 'changes',
     reviewExpanded: false,
-    changeView: target || null,
+    changeView: target || fallbackPath,
     reviewRunId: opts?.runId ?? null,
     ...(opts?.narrow ? { sidebarOpen: false } : {})
   });

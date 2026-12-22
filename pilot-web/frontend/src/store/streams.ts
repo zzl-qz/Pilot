@@ -855,12 +855,9 @@ function noteParked(queued: { event: EventEnvelope; sessionId: string; sessionEp
             }
             if ((draft.lastRunId || draft.runId) === runId) draft.changedFiles = files.slice();
           });
-          // 审阅面板或 IDE 变更栏开着就别让它停在旧状态：这一轮改过的文件要立刻出现在列表里
+          // 审阅面板开着或处于 IDE 模式（文件树 Git 徽标 / 变更计数 / 干净标签静默重载 / Hunk Review 均依赖最新 changeReport）时立即刷新
           const latestUi = get().ui;
-          const ideChangesVisible = Boolean(
-            latestUi.ideMode && !useIdeStore.getState().leftSidebarCollapsed && useIdeStore.getState().leftSidebarTab === 'changes'
-          );
-          if ((isInspectorVisible(latestUi) && ['changes', 'preview'].includes(latestUi.inspectorTab)) || ideChangesVisible) {
+          if (latestUi.ideMode || (isInspectorVisible(latestUi) && ['changes', 'preview'].includes(latestUi.inspectorTab))) {
             get().loadChanges();
           }
         }).catch(() => {});

@@ -74,7 +74,7 @@ export function ComposerChangesStrip() {
         className="composer-changes-action"
         label="审阅改动"
         endContent={<span aria-hidden="true">→</span>}
-        onClick={() => openReview()}
+        onClick={() => openReview(primaryFiles[0]?.path)}
       />
     </div>
   );

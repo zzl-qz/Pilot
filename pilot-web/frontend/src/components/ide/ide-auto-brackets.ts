@@ -257,8 +257,6 @@ export function buildIdeEditorKeyBindings(
   const bindings: KeyBinding[] = [
     { key: 'Mod-s', run: () => { navHandlers.onSave(); return true; } },
     { key: 'Mod-d', run: scheme === 'vscode' ? selectNextOccurrence : ideaDuplicateSelectionOrLine },
-    { key: 'Alt-ArrowUp', run: expandSelection },
-    { key: 'Alt-ArrowDown', run: shrinkSelection },
     { key: 'Shift-Alt-ArrowUp', run: moveLineUp },
     { key: 'Shift-Alt-ArrowDown', run: moveLineDown },
     { key: 'Mod-/', run: toggleComment },
@@ -280,6 +278,8 @@ export function buildIdeEditorKeyBindings(
   ];
 
   if (scheme === 'jetbrains') {
+    bindings.push({ key: 'Alt-ArrowUp', run: expandSelection });
+    bindings.push({ key: 'Alt-ArrowDown', run: shrinkSelection });
     bindings.push({ key: mac ? 'Mod-Backspace' : 'Ctrl-y', run: deleteLine });
     bindings.push({ key: 'Mod-r', run: openReplacePanel });
     bindings.push({ key: 'Mod-e', run: () => { navHandlers.onRecent(); return true; } });

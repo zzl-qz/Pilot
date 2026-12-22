@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { normalizePath } from '../../lib/diff.js';
-import { isRecentlySelfSaved } from '../../lib/ide/ide-persistence.js';
+import { cleanWsKey, isRecentlySelfSaved } from '../../lib/ide/ide-persistence.js';
 import { useIdeStore } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { ErrorBoundary } from '../ErrorBoundary.js';
@@ -51,6 +51,7 @@ export function IdeWorkspace({
   const autoRestartConfigId = useIdeStore((s) => s.autoRestartConfigId);
   const keymap = useIdeStore((s) => s.keymap);
   const tabs = useIdeStore((s) => s.tabs);
+  const workspaceKey = useIdeStore((s) => s.workspaceKey);
   const saveRevision = useIdeStore((s) => s.saveRevision);
   const storeLeftCollapsed = useIdeStore((s) => s.leftSidebarCollapsed);
 
@@ -262,6 +263,8 @@ export function IdeWorkspace({
 
   useEffect(() => {
     const ide = useIdeStore.getState();
+    const expectedWsKey = effectiveWorkspace ? cleanWsKey(effectiveWorkspace) : '';
+    if (expectedWsKey && ide.workspaceKey !== expectedWsKey) return;
     if (ide.tabs.length > 0 || (!sessionId && !effectiveWorkspace)) return;
     void ide.restoreSavedTabs(sessionId, effectiveWorkspace).then((restored) => {
       if (restored || useIdeStore.getState().tabs.length > 0) return;
@@ -273,7 +276,7 @@ export function IdeWorkspace({
         line: state._previewLine ?? undefined
       });
     });
-  }, [sessionId, effectiveWorkspace]);
+  }, [sessionId, effectiveWorkspace, workspaceKey]);
 
   useEffect(() => {
     if (previewRequest <= lastPreviewReqRef.current) return;
