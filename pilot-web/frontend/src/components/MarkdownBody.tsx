@@ -1,4 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react';
+import { useStore } from '../store.js';
 import { createBlockStreamRenderer } from '../lib/content/markdown-stream.js';
 import {
   cleanupMarkdownSandboxes,
@@ -31,10 +32,13 @@ function prefersReducedMotion() {
 export const MarkdownBody = memo(function MarkdownBody({
   text,
   streaming = false,
+  workspace,
   resolveImageUrl,
   resolveLinkFile,
   openFile
 }: MarkdownBodyProps) {
+  const storeWorkspace = useStore((s) => s.workspace || s.draftSession?.workspace || '');
+  const effectiveWorkspace = workspace ?? storeWorkspace;
   const ref = useRef<HTMLDivElement>(null);
   const renderer = useRef<ReturnType<typeof createBlockStreamRenderer> | null>(null);
   const targetRef = useRef('');
@@ -43,17 +47,18 @@ export const MarkdownBody = memo(function MarkdownBody({
   const streamingRef = useRef(false);
   const rafRef = useRef<number | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const renderOptionsRef = useRef<MarkdownRenderOptions>({ resolveImageUrl, resolveLinkFile, openFile });
-  const appliedOptionsRef = useRef<MarkdownRenderOptions>({ resolveImageUrl, resolveLinkFile, openFile });
+  const renderOptionsRef = useRef<MarkdownRenderOptions>({ workspace: effectiveWorkspace, resolveImageUrl, resolveLinkFile, openFile });
+  const appliedOptionsRef = useRef<MarkdownRenderOptions>({ workspace: effectiveWorkspace, resolveImageUrl, resolveLinkFile, openFile });
 
   const fullText = text || '';
 
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const nextOptions: MarkdownRenderOptions = { resolveImageUrl, resolveLinkFile, openFile };
+    const nextOptions: MarkdownRenderOptions = { workspace: effectiveWorkspace, resolveImageUrl, resolveLinkFile, openFile };
     const optionsChanged =
-      appliedOptionsRef.current.resolveImageUrl !== nextOptions.resolveImageUrl
+      appliedOptionsRef.current.workspace !== nextOptions.workspace
+      || appliedOptionsRef.current.resolveImageUrl !== nextOptions.resolveImageUrl
       || appliedOptionsRef.current.resolveLinkFile !== nextOptions.resolveLinkFile
       || appliedOptionsRef.current.openFile !== nextOptions.openFile;
     appliedOptionsRef.current = nextOptions;
@@ -132,7 +137,7 @@ export const MarkdownBody = memo(function MarkdownBody({
     };
 
     step();
-  }, [fullText, streaming, resolveImageUrl, resolveLinkFile, openFile]);
+  }, [fullText, streaming, effectiveWorkspace, resolveImageUrl, resolveLinkFile, openFile]);
 
   useEffect(() => () => {
     if (rafRef.current != null && typeof cancelAnimationFrame === 'function') {

@@ -10,14 +10,22 @@ import { fileURLToPath } from 'node:url';
 
 const root = process.env.PILOT_MIGRATION_BASELINE_ROOT || fileURLToPath(new URL('..', import.meta.url));
 const output = await mkdtemp(join(tmpdir(), 'pilot-markdown-'));
-const fixture = `<html lang="zh-CN"><meta charset="utf-8"><div id="target"></div><div id="stream"></div><script type="module">
+const fixture = `<html lang="zh-CN" data-theme="light"><meta charset="utf-8"><link rel="stylesheet" href="/src/components/thread/markdown-prose.css"><div id="target" class="bubble-md"></div><div id="stream" class="bubble-md"></div><div id="react-root" style="width:390px;max-width:390px;overflow:hidden"></div><script type="module">
+import React from 'react';
+import {createRoot} from 'react-dom/client';
 import {renderMarkdown,markdownBlockRecords,setMarkdownContext,setMarkdownNotifier} from '/src/lib/content/markdown-render.js';
 import {createBlockStreamRenderer} from '/src/lib/content/markdown-stream.js';
+import {MarkdownBody} from '/src/components/MarkdownBody.tsx';
+import {useStore} from '/src/store.ts';
 window.opens=[];window.notices=[];window.copies=[];window.copyFails=false;
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{if(window.copyFails)throw Error('denied');window.copies.push(text);}},configurable:true});document.execCommand=()=>false;
 setMarkdownNotifier(text=>notices.push(text));setMarkdownContext({getWorkspace:()=>'/workspace/pilot',openFile:(path,line)=>opens.push({path,line})});
 window.render=text=>document.getElementById('target').replaceChildren(renderMarkdown(text));
-window.stream=createBlockStreamRenderer(document.getElementById('stream'),{parse:markdownBlockRecords});window.ready=true;
+window.stream=createBlockStreamRenderer(document.getElementById('stream'),{parse:markdownBlockRecords});
+const reactRoot=createRoot(document.getElementById('react-root'));
+window.mountMarkdownBody=(props)=>reactRoot.render(React.createElement(MarkdownBody,props));
+window.setStoreWorkspace=(ws)=>useStore.setState({workspace:ws});
+window.ready=true;
 </script></html>`;
 const server = await createServer({ root, server: { host: '127.0.0.1', port: 0, hmr: false, proxy: {} }, plugins: [{ name: 'markdown-fixture', configureServer(server) {
   server.middlewares.use('/__markdown', async (_request, response) => { response.setHeader('Content-Type', 'text/html;charset=utf-8'); response.end(await server.transformIndexHtml('/__markdown', fixture)); });
@@ -54,7 +62,58 @@ async function run(page, name, url) {
     { path: 'pilot-web/frontend/vite.config.js', line: 24 }
   ]);
   assert.equal(await page.locator('a').count(), 0);
-  await page.evaluate(() => render('```js\nconst text = "中文";\n```'));
+  // 验证截图精确链接、工作区外本地路径降级复制、高频 LLM Markdown 语法与冷启动 workspace 延迟补齐重渲染
+  await page.evaluate(() => {
+    window.opens = [];
+    window.copies = [];
+    window.notices = [];
+    window.copyFails = false;
+    render([
+      '定位 [`ContextCompactor.java:1178`](/workspace/pilot/pilot-core/src/main/java/com/pilot/core/session/ContextCompactor.java:1178) 与 [`Other.java:42`](/Users/other/repo/Other.java:42)',
+      '',
+      '中文**「重要」**中文、**匹配 `*.java` 文件**、src/*.ts 和 lib/*.ts、$HOME/foo_bar and $PATH',
+      '',
+      '| 表达式 | 值 |',
+      '| --- | --- |',
+      '| `a | b` | 联合 |',
+      '',
+      '- 顶层',
+      '  - 子项'
+    ].join('\n'));
+  });
+  assert.equal(await page.locator('#target .file-ref').count(), 2);
+  assert.equal(await page.locator('#target .file-ref.is-external-path').count(), 1);
+  await page.locator('#target .file-ref').first().click();
+  assert.deepEqual(await page.evaluate(() => opens), [{ path: 'pilot-core/src/main/java/com/pilot/core/session/ContextCompactor.java', line: 1178 }]);
+  await page.locator('#target .file-ref.is-external-path').click();
+  await page.waitForFunction(() => notices.includes('文件不在当前工作区内，已复制路径'));
+  assert.deepEqual(await page.evaluate(() => copies), ['/Users/other/repo/Other.java:42']);
+  assert.equal(await page.locator('#target strong').count(), 2);
+  assert.equal(await page.locator('#target em').count(), 0);
+  assert.equal(await page.locator('#target .md-math').count(), 0);
+  assert.deepEqual(await page.locator('#target tbody td').allInnerTexts(), ['a | b', '联合']);
+  assert.equal(await page.locator('#target ul ul li').count(), 1);
+  // 验证冷启动 MarkdownBody 先以空 workspace 挂载，随后 snapshot 补齐 workspace 后自动升级为工作区文件链接且在 390px 容器内不溢出
+  await page.evaluate(() => {
+    window.opens = [];
+    setStoreWorkspace('');
+    mountMarkdownBody({ text: '检查 [`ContextCompactorWithVeryLongFileNameForNarrowPaneCheck.java:1178`](/workspace/pilot/pilot-core/src/main/java/com/pilot/core/session/ContextCompactorWithVeryLongFileNameForNarrowPaneCheck.java:1178)' });
+  });
+  await page.locator('#react-root .file-ref.is-external-path').waitFor();
+  await page.evaluate(() => setStoreWorkspace('/workspace/pilot'));
+  await page.waitForFunction(() => {
+    const btn = document.querySelector('#react-root .file-ref');
+    return Boolean(btn && !btn.classList.contains('is-external-path'));
+  });
+  const overflowCheck = await page.evaluate(() => {
+    const host = document.getElementById('react-root');
+    const btn = host.querySelector('.file-ref');
+    return btn.getBoundingClientRect().width <= host.getBoundingClientRect().width + 1;
+  });
+  assert.equal(overflowCheck, true, '390px 窄容器内长文件名 .file-ref 不得撑破容器');
+  await page.locator('#react-root .file-ref').click();
+  assert.deepEqual(await page.evaluate(() => opens), [{ path: 'pilot-core/src/main/java/com/pilot/core/session/ContextCompactorWithVeryLongFileNameForNarrowPaneCheck.java', line: 1178 }]);
+  await page.evaluate(() => { window.copies = []; render('```js\nconst text = "中文";\n```'); });
   await page.getByRole('button', { name: '复制代码', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => copies), ['const text = "中文";']);
   await page.evaluate(() => { copyFails = true; render('```js\ncopy failure\n```'); });

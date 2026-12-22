@@ -8,20 +8,22 @@ import DOMPurify from 'dompurify';
 import { writeClipboard as tryWriteClipboard } from '../clipboard.js';
 import { tokenizeCodeLine } from '../code-highlight.js';
 import {
+  extractHrefLine,
   extractWidgetTitle,
   isPreviewableHtmlSnippet,
   isStreamingRichCandidate,
   languageLabel,
   outputKind,
   parseCallout,
+  parseExternalFileReference,
   resolveFileReference,
   sandboxDownloadFileName as formatHtmlDownloadFileName
 } from './content-format.js';
 import {
-  buildSafeAnchorElement,
   consumeHtmlBlock,
   findNextInlineHtml,
   isHtmlBlockStart,
+  sanitizeHref,
   sanitizeImageSrc,
   type MarkdownBlockLike,
   type MarkdownRenderOptions
@@ -168,15 +170,31 @@ function copyControl(label: string, getText: () => string, options: { tip?: bool
 }
 
 
-const FENCE_PATTERN = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)(?:\s+(.*))?$/;
+const FENCE_PATTERN = /^\s{0,3}(`{3,}|~{3,})[ \t]*([\w+#.-]*)(.*)$/;
 const HEADING_PATTERN = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const RULE_PATTERN = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE_PATTERN = /^\s{0,3}>\s?/;
 const LIST_PATTERN = /^\s{0,3}([-*+]|\d+[.)])\s+(.*)$/;
+const NESTED_LIST_PATTERN = /^([ \t]*)([-*+]|\d+[.)])\s+(.*)$/;
 const TABLE_DIVIDER = /^:?-{2,}:?$/;
 const MAX_QUOTE_DEPTH = 20;
+const MAX_LIST_DEPTH = 12;
 const MAX_TABLE_ROWS = 200;
 const MAX_TABLE_COLUMNS = 30;
+
+function matchFenceStart(line: string): { marker: string; length: number; language: string; meta: string } | null {
+  const match = line.match(FENCE_PATTERN);
+  if (!match) return null;
+  const marker = match[1][0];
+  const rest = (match[3] || '').trim();
+  if (marker === '`' && rest.includes('`')) return null;
+  return {
+    marker,
+    length: match[1].length,
+    language: match[2] || '',
+    meta: rest
+  };
+}
 
 /**
  * 把模型返回的 Markdown 渲染成 DOM。只构造节点、不拼 innerHTML，天然免疫 HTML 注入。
@@ -272,12 +290,9 @@ function markdownBlockRecords(
       continue;
     }
 
-    const fence = line.match(FENCE_PATTERN);
+    const fence = matchFenceStart(line);
     if (fence) {
-      const marker = fence[1][0];
-      const length = fence[1].length;
-      const language = fence[2] || '';
-      const meta = fence[3] || '';
+      const { marker, length, language, meta } = fence;
       i++;
       const code = [];
       let closed = false;
@@ -371,7 +386,7 @@ function markdownBlockRecords(
       if (!current.trim()) {
         break;
       }
-      if (FENCE_PATTERN.test(current) || RULE_PATTERN.test(current)
+      if (matchFenceStart(current) || RULE_PATTERN.test(current)
           || HEADING_PATTERN.test(current) || QUOTE_PATTERN.test(current)
           || LIST_PATTERN.test(current) || isTableStart(lines, i)
           || isHtmlBlockStart(current)) {
@@ -384,8 +399,17 @@ function markdownBlockRecords(
       i++;
       continue;
     }
+    const mergedParts: string[] = [];
+    for (const part of paragraph) {
+      const prev = mergedParts[mergedParts.length - 1];
+      if (prev && prev.trimEnd().endsWith(']') && part.trimStart().startsWith('(')) {
+        mergedParts[mergedParts.length - 1] = `${prev}\n${part}`;
+      } else {
+        mergedParts.push(part);
+      }
+    }
     const node = document.createElement('p');
-    paragraph.forEach((part, index) => {
+    mergedParts.forEach((part, index) => {
       if (index) {
         node.append(document.createElement('br'));
       }
@@ -858,10 +882,41 @@ function sourcePre(code: string, language: string) {
   return pre;
 }
 
+function countConsecutive(text: string, index: number, ch: string): number {
+  let end = index;
+  while (end < text.length && text[end] === ch) end += 1;
+  return end - index;
+}
+
+function findClosingBackticks(text: string, openIndex: number, tickLen: number): number {
+  let i = openIndex + tickLen;
+  while (i < text.length && text[i] !== '\n') {
+    if (text[i] === '`') {
+      const run = countConsecutive(text, i, '`');
+      if (run === tickLen) return i;
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 function hasUnescapedPipe(line: string): boolean {
   let slashes = 0;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i];
+    if (ch === '`' && slashes % 2 === 0) {
+      const tickLen = countConsecutive(line, i, '`');
+      const closeAt = findClosingBackticks(line, i, tickLen);
+      slashes = 0;
+      if (closeAt >= 0) {
+        i = closeAt + tickLen - 1;
+        continue;
+      }
+      i += tickLen - 1;
+      continue;
+    }
     if (ch === '\\') {
       slashes += 1;
     } else {
@@ -884,6 +939,7 @@ function splitRow(line: string) {
   }
   const cells: string[] = [];
   let current = '';
+  let codeCloseAt = -1;
   for (let i = 0; i < value.length; i += 1) {
     const ch = value[i];
     if (ch === '\\') {
@@ -904,7 +960,15 @@ function splitRow(line: string) {
       }
       continue;
     }
-    if (ch === '|') {
+    if (ch === '`' && i >= codeCloseAt) {
+      const tickLen = countConsecutive(value, i, '`');
+      const closeAt = findClosingBackticks(value, i, tickLen);
+      if (closeAt >= 0) codeCloseAt = closeAt + tickLen;
+      current += value.slice(i, i + tickLen);
+      i += tickLen - 1;
+      continue;
+    }
+    if (ch === '|' && i >= codeCloseAt) {
       cells.push(current.trim());
       current = '';
       continue;
@@ -988,32 +1052,57 @@ function buildTable(lines: string[], start: number, options?: MarkdownRenderOpti
   return { node: wrap, next: i };
 }
 
-function buildList(lines: string[], start: number, options?: MarkdownRenderOptions) {
-  const ordered = /^\s{0,3}\d/.test(lines[start]);
+function listIndentWidth(rawIndent: string): number {
+  let width = 0;
+  for (const ch of rawIndent) width += ch === '\t' ? 4 : 1;
+  return width;
+}
+
+function buildList(lines: string[], start: number, options?: MarkdownRenderOptions, depth = 0) {
+  const firstMatch = lines[start].match(NESTED_LIST_PATTERN);
+  const rootIndent = firstMatch ? listIndentWidth(firstMatch[1]) : 0;
+  const ordered = Boolean(firstMatch && /^\d/.test(firstMatch[2]));
   const list = document.createElement(ordered ? 'ol' : 'ul');
-  if (ordered) {
-    const first = Number(lines[start].match(/^\s*(\d+)/)![1]);
+  if (ordered && firstMatch) {
+    const first = Number(firstMatch[2].match(/^(\d+)/)![1]);
     if (Number.isSafeInteger(first) && first !== 1) list.setAttribute('start', String(first));
   }
   let i = start;
+  let lastLi: HTMLLIElement | null = null;
   while (i < lines.length) {
     if (!lines[i].trim()) {
       let next = i;
       while (next < lines.length && !lines[next].trim()) {
         next++;
       }
-      if (next >= lines.length || !LIST_PATTERN.test(lines[next])
-          || /^\s{0,3}\d/.test(lines[next]) !== ordered) {
-        break;
+      if (next >= lines.length) break;
+      const nextItem = lines[next].match(NESTED_LIST_PATTERN);
+      if (!nextItem) break;
+      const nextIndent = listIndentWidth(nextItem[1]);
+      const nextOrdered = /^\d/.test(nextItem[2]);
+      if (nextIndent > rootIndent && lastLi && depth < MAX_LIST_DEPTH) {
+        const sub = buildList(lines, next, options, depth + 1);
+        lastLi.append(sub.node);
+        i = sub.next;
+        continue;
       }
+      if (nextIndent !== rootIndent || nextOrdered !== ordered) break;
       i = next;
     }
-    const item = lines[i].match(LIST_PATTERN);
-    if (!item || /^\s{0,3}\d/.test(lines[i]) !== ordered) {
-      break;
+    const item = lines[i].match(NESTED_LIST_PATTERN);
+    if (!item) break;
+    const indent = listIndentWidth(item[1]);
+    const itemOrdered = /^\d/.test(item[2]);
+    if (indent > rootIndent) {
+      if (!lastLi || depth >= MAX_LIST_DEPTH) break;
+      const sub = buildList(lines, i, options, depth + 1);
+      lastLi.append(sub.node);
+      i = sub.next;
+      continue;
     }
+    if (indent < rootIndent || itemOrdered !== ordered) break;
     const li = document.createElement('li');
-    const task = item[2].match(/^\[([ xX])\]\s+(.*)$/);
+    const task = item[3].match(/^\[([ xX])\]\s+(.*)$/);
     if (task) {
       li.className = 'md-task-item';
       const checkbox = document.createElement('input');
@@ -1023,12 +1112,47 @@ function buildList(lines: string[], start: number, options?: MarkdownRenderOptio
       checkbox.setAttribute('aria-label', checkbox.checked ? '已完成' : '未完成');
       li.append(checkbox, inlineFragment(task[2], options));
     } else {
-      li.append(inlineFragment(item[2], options));
+      li.append(inlineFragment(item[3], options));
     }
     list.append(li);
+    lastLi = li;
     i++;
   }
   return { node: list, next: i };
+}
+
+type InlineMatch =
+  | { kind: 'escape'; index: number; end: number; char: string }
+  | { kind: 'math'; index: number; end: number; tex: string; raw: string }
+  | { kind: 'code'; index: number; end: number; code: string }
+  | { kind: 'autolink'; index: number; end: number; href: string }
+  | { kind: 'bold-italic'; index: number; end: number; content: string }
+  | { kind: 'bold'; index: number; end: number; content: string }
+  | { kind: 'italic'; index: number; end: number; content: string }
+  | { kind: 'strike'; index: number; end: number; content: string }
+  | { kind: 'image'; index: number; end: number; alt: string; href: string; title?: string; raw: string }
+  | { kind: 'link'; index: number; end: number; label: string; href: string; title?: string; raw: string };
+
+const ESCAPABLE_INLINE_CHARS = '*`[]$_~';
+const ASCII_WORD_CHAR = /^[A-Za-z0-9_]$/;
+const ASCII_ALNUM_CHAR = /^[A-Za-z0-9]$/;
+const AUTOLINK_PATTERN = /^<(https?:\/\/[^\s<>]+|mailto:[^\s<>@]+@[^\s<>]+)>/i;
+
+function isWhitespaceChar(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+function appendPlainText(fragment: DocumentFragment, slice: string) {
+  if (!slice) return;
+  if (!slice.includes('\n')) {
+    fragment.append(document.createTextNode(slice));
+    return;
+  }
+  const parts = slice.split('\n');
+  parts.forEach((part, idx) => {
+    if (idx > 0) fragment.append(document.createElement('br'));
+    if (part) fragment.append(document.createTextNode(part));
+  });
 }
 
 function inlineFragment(text: string, options?: MarkdownRenderOptions) {
@@ -1037,163 +1161,660 @@ function inlineFragment(text: string, options?: MarkdownRenderOptions) {
   let index = 0;
   while (index < text.length) {
     const htmlMatch = findNextInlineHtml(text, index, inlineFragment, options);
-    const mdMatch = findInlineToken(text, index);
+    const mdMatch = findInlineToken(text, index, options);
     if (!htmlMatch && !mdMatch) break;
     if (htmlMatch && (!mdMatch || htmlMatch.index < mdMatch.index)) {
-      if (htmlMatch.index > last) fragment.append(document.createTextNode(text.slice(last, htmlMatch.index)));
+      if (htmlMatch.index > last) appendPlainText(fragment, text.slice(last, htmlMatch.index));
       fragment.append(htmlMatch.node);
       last = htmlMatch.end;
       index = htmlMatch.end;
       continue;
     }
     if (!mdMatch) break;
-    if (mdMatch.index > last) fragment.append(document.createTextNode(text.slice(last, mdMatch.index)));
-    fragment.append(inlineToken(mdMatch.token, options));
-    last = mdMatch.index + mdMatch.token.length;
-    index = last;
+    if (mdMatch.index > last) appendPlainText(fragment, text.slice(last, mdMatch.index));
+    fragment.append(renderInlineMatch(mdMatch, options));
+    last = mdMatch.end;
+    index = mdMatch.end;
   }
-  if (last < text.length) fragment.append(document.createTextNode(text.slice(last)));
+  if (last < text.length) appendPlainText(fragment, text.slice(last));
   return fragment;
 }
 
-const INLINE_PATTERNS = [
-  /!\[[^\]\n]*\]\([^)\s]+\)/y,
-  /`[^`\n]+`/y,
-  /\*\*[^*\n]+\*\*/y,
-  /~~[^~\n]+~~/y,
-  /\*[^*\n]+\*/y,
-  /\[[^\]\n]+\]\([^)\s]+\)/y
-];
+function isLikelyInlineMath(tex: string): boolean {
+  if (!tex || tex.includes('\n')) return false;
+  if (isWhitespaceChar(tex[0]) || isWhitespaceChar(tex[tex.length - 1])) return false;
+  if (/^[A-Z_][A-Z0-9_]*[\/\\]/.test(tex) || tex.includes('://')) return false;
+  if (/[\\^]/.test(tex)) return true;
+  if (!tex.includes('_')) return false;
+  // 仅靠 `_` 触发时，排除路径/环境变量与自然语言词组，避免 `$HOME/foo_bar and $PATH` 误识别。
+  if (/[\/\\]/.test(tex)) return false;
+  if (/\s+[A-Za-z]{2,}\s+/.test(tex)) return false;
+  return true;
+}
 
-function matchInlineMath(text: string, index: number): { token: string } | { noCloseUntil: number } {
+function matchInlineMath(text: string, index: number): { end: number; tex: string } | { noCloseUntil: number } {
+  const prev = text[index - 1];
+  const next = text[index + 1];
+  if (!next || isWhitespaceChar(next) || (prev && ASCII_ALNUM_CHAR.test(prev))) {
+    return { noCloseUntil: index + 1 };
+  }
   let end = index + 1;
   while (end < text.length && text[end] !== '\n') {
-    if (text[end] === '$' && text[end + 1] !== '$') {
-      return end > index + 1 ? { token: text.slice(index, end + 1) } : { noCloseUntil: index };
+    if (text[end] === '\\' && end + 1 < text.length) {
+      end += 2;
+      continue;
     }
-    end += text[end] === '\\' && end + 1 < text.length ? 2 : 1;
+    if (text[end] === '$') {
+      if (text[end + 1] === '$') return { noCloseUntil: end + 2 };
+      const beforeClose = text[end - 1];
+      const afterClose = text[end + 1];
+      const validCloser = !isWhitespaceChar(beforeClose) && (!afterClose || !ASCII_ALNUM_CHAR.test(afterClose));
+      if (validCloser && end > index + 1) {
+        return { end: end + 1, tex: text.slice(index + 1, end) };
+      }
+      // 遇到像 `$HOME and $x^2$` 里的新开 `$`，停止当前候选以便后续 `$x^2$` 正常解析。
+      if (isWhitespaceChar(beforeClose) && afterClose && !isWhitespaceChar(afterClose)) {
+        return { noCloseUntil: end };
+      }
+      return { noCloseUntil: end + 1 };
+    }
+    end += 1;
   }
   return { noCloseUntil: end };
 }
 
-function findInlineToken(text: string, from: number): { index: number; token: string } | null {
+function matchCodeSpan(text: string, index: number): { end: number; code: string } | null {
+  const tickLen = countConsecutive(text, index, '`');
+  const closeAt = findClosingBackticks(text, index, tickLen);
+  if (closeAt < 0) return null;
+  let content = text.slice(index + tickLen, closeAt);
+  if (content.length >= 2 && content.startsWith(' ') && content.endsWith(' ') && /[^ ]/.test(content)) {
+    content = content.slice(1, -1);
+  }
+  return { end: closeAt + tickLen, code: content };
+}
+
+function parseLinkTitleAndClose(text: string, start: number): { title?: string; end: number } | null {
+  let i = start;
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i += 1;
+  if (i >= text.length) return null;
+  if (text[i] === ')') return { end: i + 1 };
+  const quote = text[i];
+  if (quote !== '"' && quote !== "'") return null;
+  i += 1;
+  const titleStart = i;
+  while (i < text.length && text[i] !== '\n') {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === quote) {
+      const title = text.slice(titleStart, i).replace(/\\(["'\\])/g, '$1');
+      let j = i + 1;
+      while (j < text.length && (text[j] === ' ' || text[j] === '\t')) j += 1;
+      if (text[j] === ')') return { title, end: j + 1 };
+      return null;
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function unwrapAngleHref(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function resolveOptionLinkFile(rawHref: string, options?: MarkdownRenderOptions): { resolved: string; line: number | null } | null {
+  if (!options?.resolveLinkFile || !options.openFile) return null;
+  const cleanHref = unwrapAngleHref(rawHref);
+  if (!cleanHref || /^(?:https?:|mailto:|tel:|javascript:|vbscript:|data:|blob:)/i.test(cleanHref) || cleanHref.startsWith('#')) {
+    return null;
+  }
+  const extracted = extractHrefLine(cleanHref);
+  const primaryHref = extracted && extracted.line != null ? extracted.pathPart : cleanHref;
+  let resolved = options.resolveLinkFile(primaryHref);
+  if (!resolved && primaryHref !== cleanHref) {
+    resolved = options.resolveLinkFile(cleanHref);
+  }
+  if (!resolved) return null;
+  return { resolved, line: extracted?.line ?? null };
+}
+
+function isValidGapLinkTarget(href: string, options?: MarkdownRenderOptions): boolean {
+  const cleanHref = unwrapAngleHref(href);
+  if (!cleanHref) return false;
+  const safeUrl = sanitizeHref(cleanHref);
+  if (safeUrl && (/^(?:https?:|mailto:|tel:)/i.test(safeUrl) || safeUrl.startsWith('#'))) {
+    return true;
+  }
+  if (parseExternalFileReference(href)) return true;
+  const looksLikePath = /[\\/]/.test(cleanHref) || /\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?(?:-\d+(?::\d+)?)?|#L?\d+(?:-L?\d+)?)?$/i.test(cleanHref);
+  if (!looksLikePath) return false;
+  if (resolveOptionLinkFile(cleanHref, options)) return true;
+  return Boolean(resolveFileReference(href, options?.workspace ?? getWorkspace()));
+}
+
+function skipInlineEscapeOrCode(text: string, i: number): number {
+  const ch = text[i];
+  if (ch === '\\' && i + 1 < text.length) return i + 2;
+  if (ch === '`') {
+    const tickLen = countConsecutive(text, i, '`');
+    const closeAt = findClosingBackticks(text, i, tickLen);
+    return closeAt >= 0 ? closeAt + tickLen : i + tickLen;
+  }
+  return -1;
+}
+
+function matchMarkdownLink(
+  text: string,
+  start: number,
+  isImage: boolean,
+  options?: MarkdownRenderOptions
+): { end: number; label: string; href: string; title?: string } | null {
+  const openBracket = isImage ? start + 1 : start;
+  if (text[openBracket] !== '[') return null;
+
+  // 1. 平衡方括号扫描标签（支持内部行内代码与转义）
+  let i = openBracket + 1;
+  let bracketDepth = 1;
+  let labelEnd = -1;
+  while (i < text.length && text[i] !== '\n') {
+    const skipped = skipInlineEscapeOrCode(text, i);
+    if (skipped > 0) {
+      i = skipped;
+      continue;
+    }
+    const ch = text[i];
+    if (ch === '[') {
+      bracketDepth += 1;
+    } else if (ch === ']') {
+      bracketDepth -= 1;
+      if (bracketDepth === 0) {
+        labelEnd = i;
+        break;
+      }
+    }
+    i += 1;
+  }
+  if (labelEnd < 0) return null;
+  const label = text.slice(openBracket + 1, labelEnd);
+  if (!isImage && !label) return null;
+
+  // 2. 允许 `]` 与 `(` 之间最多一个空白或单个换行（仅当紧跟合法链接目标时生效）
+  let openParen = labelEnd + 1;
+  let hadGap = false;
+  if (text[openParen] !== '(') {
+    let j = openParen;
+    let sawNewline = false;
+    while (j < text.length && (text[j] === ' ' || text[j] === '\t' || (!sawNewline && text[j] === '\n'))) {
+      if (text[j] === '\n') sawNewline = true;
+      j += 1;
+    }
+    if (j > openParen && text[j] === '(') {
+      openParen = j;
+      hadGap = true;
+    } else {
+      return null;
+    }
+  }
+
+  // 3. 扫描链接目标与可选标题（支持 `<path with spaces>`、成对圆括号与含空格本地路径）
+  let pos = openParen + 1;
+  while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+  if (pos >= text.length || text[pos] === '\n') return null;
+
+  let href = '';
+  let title: string | undefined;
+  let closeEnd = -1;
+
+  if (text[pos] === '<') {
+    const destStart = pos;
+    pos += 1;
+    let closedAngle = -1;
+    while (pos < text.length && text[pos] !== '\n') {
+      if (text[pos] === '\\' && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (text[pos] === '>') {
+        closedAngle = pos;
+        break;
+      }
+      pos += 1;
+    }
+    if (closedAngle < 0) return null;
+    href = text.slice(destStart, closedAngle + 1);
+    const tail = parseLinkTitleAndClose(text, closedAngle + 1);
+    if (!tail) return null;
+    title = tail.title;
+    closeEnd = tail.end;
+  } else {
+    const destStart = pos;
+    let parenDepth = 0;
+    while (pos < text.length && text[pos] !== '\n') {
+      const ch = text[pos];
+      if (ch === '\\' && pos + 1 < text.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === '(') {
+        parenDepth += 1;
+        pos += 1;
+        continue;
+      }
+      if (ch === ')') {
+        if (parenDepth === 0) {
+          href = text.slice(destStart, pos).trimEnd();
+          closeEnd = pos + 1;
+          break;
+        }
+        parenDepth -= 1;
+        pos += 1;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t') {
+        const tail = parseLinkTitleAndClose(text, pos);
+        if (tail) {
+          href = text.slice(destStart, pos);
+          title = tail.title;
+          closeEnd = tail.end;
+          break;
+        }
+        // 允许未包尖括号但包含空格的本地文件路径（如 `My Docs/a.md`），不跨 `[` / `]` 误吞后续链接
+        if (parenDepth === 0) {
+          let scan = pos;
+          let depth = 0;
+          let foundClose = -1;
+          while (scan < text.length && text[scan] !== '\n') {
+            if (text[scan] === '[' || text[scan] === ']' || text[scan] === '"' || text[scan] === "'") break;
+            if (text[scan] === '(') depth += 1;
+            else if (text[scan] === ')') {
+              if (depth === 0) {
+                foundClose = scan;
+                break;
+              }
+              depth -= 1;
+            }
+            scan += 1;
+          }
+          if (foundClose > pos) {
+            const candidate = text.slice(destStart, foundClose).trimEnd();
+            if (/[\\/]/.test(candidate) || /^file:/i.test(candidate)) {
+              href = candidate;
+              closeEnd = foundClose + 1;
+              break;
+            }
+          }
+        }
+        return null;
+      }
+      pos += 1;
+    }
+  }
+
+  if (closeEnd < 0 || !unwrapAngleHref(href)) return null;
+  if (hadGap && !isValidGapLinkTarget(href, options)) return null;
+  return { end: closeEnd, label, href, title };
+}
+
+function isSingleStarGlobOpen(text: string, index: number): boolean {
+  const prev = text[index - 1];
+  const next = text[index + 1];
+  if (!next || isWhitespaceChar(next) || next === '*' || next === '/') return true;
+  if (prev === '/' || prev === '\\') return true;
+  if (next === '.' && /[A-Za-z0-9]/.test(text[index + 2] || '') && (!prev || isWhitespaceChar(prev) || prev === '/' || prev === '\\')) {
+    return true;
+  }
+  return false;
+}
+
+function matchDelimitedSpan(
+  text: string,
+  index: number,
+  delim: string,
+  options?: MarkdownRenderOptions,
+  wordBoundary = false
+): { end: number; content: string } | null {
+  const len = delim.length;
+  if (!text.startsWith(delim, index)) return null;
+  const prevOpen = text[index - 1];
+  const afterOpen = text[index + len];
+  if (!afterOpen || isWhitespaceChar(afterOpen)) return null;
+  if (delim === '*' && isSingleStarGlobOpen(text, index)) return null;
+  if (wordBoundary) {
+    if (prevOpen && ASCII_WORD_CHAR.test(prevOpen)) return null;
+    if (afterOpen === delim[0]) return null;
+  }
+
+  let i = index + len;
+  while (i < text.length && text[i] !== '\n') {
+    const skipped = skipInlineEscapeOrCode(text, i);
+    if (skipped > 0) {
+      i = skipped;
+      continue;
+    }
+    const ch = text[i];
+    if (ch === '[' || (ch === '!' && text[i + 1] === '[')) {
+      const linked = matchMarkdownLink(text, i, ch === '!', options);
+      if (linked) {
+        i = linked.end;
+        continue;
+      }
+    }
+    if (text.startsWith(delim, i)) {
+      const prevClose = text[i - 1];
+      const afterClose = text[i + len];
+      const validSingleStarClose = delim !== '*' || (prevClose !== '*' && prevClose !== '/' && prevClose !== '\\' && afterClose !== '*');
+      const validWordClose = !wordBoundary || (!afterClose || !ASCII_WORD_CHAR.test(afterClose));
+      if (i > index + len && !isWhitespaceChar(prevClose) && validSingleStarClose && validWordClose) {
+        return { end: i + len, content: text.slice(index + len, i) };
+      }
+    }
+    i += 1;
+  }
+  return null;
+}
+
+function findInlineToken(text: string, from: number, options?: MarkdownRenderOptions): InlineMatch | null {
   let noDollarUntil = -1;
   for (let index = from; index < text.length; index++) {
     const marker = text[index];
+
+    if (marker === '\\' && index + 1 < text.length && ESCAPABLE_INLINE_CHARS.includes(text[index + 1])) {
+      return { kind: 'escape', index, end: index + 2, char: text[index + 1] };
+    }
+
     if (marker === '$' && index >= noDollarUntil && text[index - 1] !== '$' && text[index + 1] !== '$') {
       const math = matchInlineMath(text, index);
-      if ('token' in math) return { index, token: math.token };
+      if ('tex' in math) {
+        return { kind: 'math', index, end: math.end, tex: math.tex, raw: text.slice(index, math.end) };
+      }
       noDollarUntil = Math.max(noDollarUntil, math.noCloseUntil);
       continue;
     }
-    if (!'!`*~['.includes(marker)) continue;
-    for (const pattern of INLINE_PATTERNS) {
-      pattern.lastIndex = index;
-      const match = pattern.exec(text);
-      if (match) return { index, token: match[0] };
+
+    if (marker === '`') {
+      const code = matchCodeSpan(text, index);
+      if (code) return { kind: 'code', index, end: code.end, code: code.code };
+      index += countConsecutive(text, index, '`') - 1;
+      continue;
+    }
+
+    if (marker === '<') {
+      const auto = AUTOLINK_PATTERN.exec(text.slice(index));
+      if (auto && sanitizeHref(auto[1])) {
+        return { kind: 'autolink', index, end: index + auto[0].length, href: auto[1] };
+      }
+      continue;
+    }
+
+    if (marker === '!' && text[index + 1] === '[') {
+      const img = matchMarkdownLink(text, index, true, options);
+      if (img) {
+        return {
+          kind: 'image',
+          index,
+          end: img.end,
+          alt: img.label,
+          href: img.href,
+          title: img.title,
+          raw: text.slice(index, img.end)
+        };
+      }
+      continue;
+    }
+
+    if (marker === '[') {
+      const link = matchMarkdownLink(text, index, false, options);
+      if (link) {
+        return {
+          kind: 'link',
+          index,
+          end: link.end,
+          label: link.label,
+          href: link.href,
+          title: link.title,
+          raw: text.slice(index, link.end)
+        };
+      }
+      continue;
+    }
+
+    if (marker === '*') {
+      const run = countConsecutive(text, index, '*');
+      if (run === 3) {
+        const both = matchDelimitedSpan(text, index, '***', options);
+        if (both) return { kind: 'bold-italic', index, end: both.end, content: both.content };
+      }
+      if (run >= 2) {
+        const bold = matchDelimitedSpan(text, index, '**', options);
+        if (bold) return { kind: 'bold', index, end: bold.end, content: bold.content };
+      }
+      if (run === 1) {
+        const italic = matchDelimitedSpan(text, index, '*', options);
+        if (italic) return { kind: 'italic', index, end: italic.end, content: italic.content };
+      }
+      continue;
+    }
+
+    if (marker === '_') {
+      const run = countConsecutive(text, index, '_');
+      if (run === 2) {
+        const bold = matchDelimitedSpan(text, index, '__', options, true);
+        if (bold) return { kind: 'bold', index, end: bold.end, content: bold.content };
+      }
+      if (run === 1) {
+        const italic = matchDelimitedSpan(text, index, '_', options, true);
+        if (italic) return { kind: 'italic', index, end: italic.end, content: italic.content };
+      }
+      continue;
+    }
+
+    if (marker === '~' && text[index + 1] === '~') {
+      const strike = matchDelimitedSpan(text, index, '~~', options);
+      if (strike) return { kind: 'strike', index, end: strike.end, content: strike.content };
     }
   }
   return null;
 }
 
-function inlineToken(token: string, options?: MarkdownRenderOptions) {
-  if (token.startsWith('$') && !token.startsWith('$$')) {
-    const tex = token.slice(1, -1);
-    if (/[\\^_]/.test(tex)) {
-      const node = document.createElement('span');
-      node.className = 'md-math';
-      paintWhenAttached(node, () => renderMath(node, tex, false));
-      return node;
-    }
-    return document.createTextNode(token);
-  }
-  if (token.startsWith('![')) {
-    const image = token.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
-    const src = image ? sanitizeImageSrc(image[2], options) : null;
-    if (src) {
-      const node = document.createElement('img');
-      node.className = 'md-image';
-      node.setAttribute('alt', image![1]);
-      node.setAttribute('src', src);
-      return node;
-    }
-    return document.createTextNode(token);
-  }
-  if (token.startsWith('`')) {
-    const code = document.createElement('code');
-    code.textContent = token.slice(1, -1);
-    return code;
-  }
-  if (token.startsWith('**')) {
-    const strong = document.createElement('strong');
-    strong.append(inlineFragment(token.slice(2, -2), options));
-    return strong;
-  }
-  if (token.startsWith('~~')) {
-    const del = document.createElement('del');
-    del.textContent = token.slice(2, -2);
-    return del;
-  }
-  if (token.startsWith('*')) {
-    const em = document.createElement('em');
-    em.textContent = token.slice(1, -1);
-    return em;
-  }
-  const link = token.match(/^\[([^\]]+)\]\(([^)\s]+)\)$/);
-  const file = link ? resolveFileReference(link[2], getWorkspace()) : null;
-  if (link && file) {
-    const control = document.createElement('button');
-    control.type = 'button';
-    control.className = 'file-ref';
-    const name = document.createElement('span');
-    name.className = 'file-ref-name';
-    const rawLabel = link[1];
-    let displayLabel = rawLabel.length > 2 && rawLabel.startsWith('`') && rawLabel.endsWith('`') && !rawLabel.slice(1, -1).includes('`')
-      ? rawLabel.slice(1, -1)
-      : rawLabel;
-    let showLineBadge = Boolean(file.line);
-    if (file.line) {
-      const exactLine = String(file.line);
-      // 避免 `[file.ts:12](...)` 出现 `file.ts:12 L12`，也避免 `[L15](file.ts:15)` 出现 `L15 L15`。
-      if (new RegExp(`(?:#?L|第\\s*)${exactLine}\\s*行?$`, 'i').test(displayLabel.trim())) {
-        showLineBadge = false;
-      } else {
-        const colonSuffix = new RegExp(`:${exactLine}(?::\\d+)?$`);
-        if (colonSuffix.test(displayLabel)) {
-          displayLabel = displayLabel.replace(colonSuffix, '');
-        }
+function createFileRefButton(
+  rawLabel: string,
+  displayPath: string,
+  line: number | null,
+  external: boolean,
+  onClick: () => void
+) {
+  const control = document.createElement('button');
+  control.type = 'button';
+  control.className = external ? 'file-ref is-external-path' : 'file-ref';
+  const name = document.createElement('span');
+  name.className = 'file-ref-name';
+  let displayLabel = rawLabel.length > 2 && rawLabel.startsWith('`') && rawLabel.endsWith('`') && !rawLabel.slice(1, -1).includes('`')
+    ? rawLabel.slice(1, -1)
+    : rawLabel;
+  let showLineBadge = Boolean(line);
+  if (line) {
+    const exactLine = String(line);
+    // 避免 `[file.ts:12](...)` 出现 `file.ts:12 L12`，也避免 `[L15](file.ts:15)` 出现 `L15 L15`。
+    if (new RegExp(`(?:#?L|第\\s*)${exactLine}\\s*行?$`, 'i').test(displayLabel.trim())) {
+      showLineBadge = false;
+    } else {
+      const colonSuffix = new RegExp(`:${exactLine}(?::\\d+)?(?:-\\d+(?::\\d+)?)?$`);
+      if (colonSuffix.test(displayLabel)) {
+        displayLabel = displayLabel.replace(colonSuffix, '');
       }
     }
-    name.textContent = displayLabel;
-    control.append(name);
-    if (showLineBadge && file.line) {
-      const line = document.createElement('span');
-      line.className = 'file-ref-line';
-      line.textContent = `L${file.line}`;
-      control.append(line);
-    }
-    control.title = file.path + (file.line ? `:${file.line}` : '');
-    control.setAttribute('aria-label', `打开文件 ${control.title}`);
-    control.addEventListener('click', () => openFile(file.path, file.line));
-    return control;
   }
-  if (link && options?.resolveLinkFile && options.openFile && !/^https?:\/\//i.test(link[2])) {
-    const anchor = buildSafeAnchorElement(link[2], undefined, options);
-    if (anchor) {
-      anchor.append(inlineFragment(link[1], options));
-      return anchor;
-    }
+  name.textContent = displayLabel;
+  control.append(name);
+  if (showLineBadge && line) {
+    const lineEl = document.createElement('span');
+    lineEl.className = 'file-ref-line';
+    lineEl.textContent = `L${line}`;
+    control.append(lineEl);
   }
-  if (link && /^https?:\/\//i.test(link[2])) {
+  const fullTarget = displayPath + (line ? `:${line}` : '');
+  control.title = fullTarget;
+  control.setAttribute('aria-label', external ? `复制工作区外文件路径 ${fullTarget}` : `打开文件 ${fullTarget}`);
+  control.addEventListener('click', onClick);
+  return control;
+}
+
+function renderLinkMatch(
+  match: Extract<InlineMatch, { kind: 'link' }>,
+  options?: MarkdownRenderOptions
+): Node {
+  const { label, href, title, raw } = match;
+  const cleanHref = unwrapAngleHref(href);
+
+  // 1. 显式传入预览解析器（PreviewPanel / IdeFilePreviewPane）时优先使用，避免嵌套 `.md` 相对链接被全局工作区解析劫持。
+  const previewFile = resolveOptionLinkFile(href, options);
+  if (previewFile && options?.openFile) {
     const anchor = document.createElement('a');
-    anchor.setAttribute('href', link[2]);
-    anchor.append(inlineFragment(link[1], options));
+    anchor.className = 'md-link';
+    anchor.setAttribute('href', cleanHref);
+    if (title) anchor.setAttribute('title', title);
+    anchor.setAttribute('data-md-file', previewFile.resolved);
+    if (previewFile.line != null) anchor.setAttribute('data-md-line', String(previewFile.line));
+    anchor.addEventListener('click', (event) => {
+      event.preventDefault();
+      options.openFile?.(previewFile.resolved, previewFile.line);
+    });
+    anchor.append(inlineFragment(label, options));
+    return anchor;
+  }
+
+  // 2. 当前工作区内文件链接（优先采用组件透传的 workspace，避免冷启动竞态）
+  const activeWorkspace = options?.workspace ?? getWorkspace();
+  const file = resolveFileReference(href, activeWorkspace);
+  if (file) {
+    const opener = options?.openFile ?? openFile;
+    return createFileRefButton(label, file.path, file.line, false, () => opener(file.path, file.line));
+  }
+
+  // 3. 安全网页链接、mailto / tel 与页内 `#anchor`
+  const safeUrl = sanitizeHref(cleanHref);
+  if (safeUrl && /^https?:\/\//i.test(safeUrl)) {
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', safeUrl);
+    if (title) anchor.setAttribute('title', title);
+    anchor.append(inlineFragment(label, options));
     anchor.className = 'external-ref';
     anchor.setAttribute('target', '_blank');
     anchor.setAttribute('rel', 'noreferrer noopener');
     return anchor;
   }
-  return document.createTextNode(token);
+  if (safeUrl && /^(?:mailto|tel):/i.test(safeUrl)) {
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', safeUrl);
+    if (title) anchor.setAttribute('title', title);
+    anchor.append(inlineFragment(label, options));
+    anchor.className = 'external-ref';
+    anchor.setAttribute('rel', 'noreferrer noopener');
+    return anchor;
+  }
+  if (safeUrl && safeUrl.startsWith('#')) {
+    const anchor = document.createElement('a');
+    anchor.setAttribute('href', safeUrl);
+    if (title) anchor.setAttribute('title', title);
+    anchor.append(inlineFragment(label, options));
+    anchor.className = 'md-link';
+    return anchor;
+  }
+
+  // 4. 工作区外本地绝对路径优雅降级：仅展示与复制路径，严守安全边界不读取文件
+  const external = parseExternalFileReference(href);
+  if (external) {
+    const fullTarget = external.path + (external.line ? `:${external.line}` : '');
+    return createFileRefButton(label, external.path, external.line, true, async () => {
+      try {
+        if (await tryWriteClipboard(fullTarget)) {
+          notify('文件不在当前工作区内，已复制路径');
+        } else {
+          notify('文件不在当前工作区内，复制路径失败');
+        }
+      } catch {
+        notify('文件不在当前工作区内，复制路径失败');
+      }
+    });
+  }
+
+  return document.createTextNode(raw);
+}
+
+function renderInlineMatch(match: InlineMatch, options?: MarkdownRenderOptions): Node {
+  if (match.kind === 'escape') {
+    return document.createTextNode(match.char);
+  }
+  if (match.kind === 'math') {
+    if (isLikelyInlineMath(match.tex)) {
+      const node = document.createElement('span');
+      node.className = 'md-math';
+      paintWhenAttached(node, () => renderMath(node, match.tex, false));
+      return node;
+    }
+    return document.createTextNode(match.raw);
+  }
+  if (match.kind === 'code') {
+    const code = document.createElement('code');
+    code.textContent = match.code;
+    return code;
+  }
+  if (match.kind === 'autolink') {
+    const safeUrl = sanitizeHref(match.href);
+    if (!safeUrl) return document.createTextNode(`<${match.href}>`);
+    const anchor = document.createElement('a');
+    anchor.className = 'external-ref';
+    anchor.setAttribute('href', safeUrl);
+    if (/^https?:\/\//i.test(safeUrl)) {
+      anchor.setAttribute('target', '_blank');
+      anchor.textContent = safeUrl;
+    } else {
+      anchor.textContent = safeUrl.replace(/^mailto:/i, '');
+    }
+    anchor.setAttribute('rel', 'noreferrer noopener');
+    return anchor;
+  }
+  if (match.kind === 'image') {
+    const src = sanitizeImageSrc(unwrapAngleHref(match.href), options);
+    if (src) {
+      const node = document.createElement('img');
+      node.className = 'md-image';
+      node.setAttribute('alt', match.alt);
+      node.setAttribute('src', src);
+      if (match.title) node.setAttribute('title', match.title);
+      return node;
+    }
+    return document.createTextNode(match.raw);
+  }
+  if (match.kind === 'bold-italic') {
+    const strong = document.createElement('strong');
+    const em = document.createElement('em');
+    em.append(inlineFragment(match.content, options));
+    strong.append(em);
+    return strong;
+  }
+  if (match.kind === 'bold') {
+    const strong = document.createElement('strong');
+    strong.append(inlineFragment(match.content, options));
+    return strong;
+  }
+  if (match.kind === 'strike') {
+    const del = document.createElement('del');
+    del.append(inlineFragment(match.content, options));
+    return del;
+  }
+  if (match.kind === 'italic') {
+    const em = document.createElement('em');
+    em.append(inlineFragment(match.content, options));
+    return em;
+  }
+  return renderLinkMatch(match, options);
 }
 
 /**

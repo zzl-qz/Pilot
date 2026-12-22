@@ -6,10 +6,13 @@
  * browser rendering and Node FakeNode unit tests run identically.
  */
 
+import { extractHrefLine } from './content-format.js';
+
 export interface MarkdownRenderOptions {
+  workspace?: string;
   resolveImageUrl?: (rawSrc: string) => string | null;
   resolveLinkFile?: (rawHref: string) => string | null;
-  openFile?: (resolvedPath: string) => void;
+  openFile?: (resolvedPath: string, line?: number | null) => void;
 }
 
 export interface MarkdownBlockLike {
@@ -395,7 +398,26 @@ export function buildSafeAnchorElement(
   options?: MarkdownRenderOptions
 ): HTMLAnchorElement | null {
   const safeUrl = sanitizeHref(rawHref);
-  if (!safeUrl) return null;
+  if (!safeUrl) {
+    if (options?.resolveLinkFile && options?.openFile) {
+      const extracted = extractHrefLine(rawHref);
+      const resolvedFile = extracted ? options.resolveLinkFile(extracted.pathPart) : null;
+      if (resolvedFile && extracted) {
+        const link = document.createElement('a');
+        link.className = 'md-link';
+        link.setAttribute('href', extracted.pathPart);
+        if (title) link.setAttribute('title', title);
+        link.setAttribute('data-md-file', resolvedFile);
+        if (extracted.line != null) link.setAttribute('data-md-line', String(extracted.line));
+        link.addEventListener('click', (event) => {
+          event.preventDefault();
+          options.openFile?.(resolvedFile, extracted.line);
+        });
+        return link;
+      }
+    }
+    return null;
+  }
 
   const link = document.createElement('a');
   link.className = 'md-link';
@@ -409,12 +431,26 @@ export function buildSafeAnchorElement(
     return link;
   }
 
-  const resolvedFile = options?.resolveLinkFile ? options.resolveLinkFile(safeUrl) : null;
+  if (safeUrl.startsWith('#') || /^(?:mailto|tel):/i.test(safeUrl)) {
+    if (!safeUrl.startsWith('#')) link.setAttribute('rel', 'noopener noreferrer');
+    return link;
+  }
+
+  const extracted = extractHrefLine(safeUrl);
+  let resolvedFile: string | null = null;
+  if (options?.resolveLinkFile) {
+    const primaryHref = extracted && extracted.line != null ? extracted.pathPart : safeUrl;
+    resolvedFile = options.resolveLinkFile(primaryHref);
+    if (!resolvedFile && primaryHref !== safeUrl) {
+      resolvedFile = options.resolveLinkFile(safeUrl);
+    }
+  }
   if (resolvedFile && options?.openFile) {
     link.setAttribute('data-md-file', resolvedFile);
+    if (extracted?.line != null) link.setAttribute('data-md-line', String(extracted.line));
     link.addEventListener('click', (event) => {
       event.preventDefault();
-      options.openFile?.(resolvedFile);
+      options.openFile?.(resolvedFile, extracted?.line ?? null);
     });
   } else {
     link.setAttribute('rel', 'noopener noreferrer');

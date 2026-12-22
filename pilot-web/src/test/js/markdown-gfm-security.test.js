@@ -223,3 +223,41 @@ test('反引号行内代码中的 HTML 保持代码字面转义展示', () => {
   assert.equal(codes[0].textContent, '<script>alert(1)</script>');
   assert.equal(collectElements(host, (n) => n.tag === 'script').length, 0);
 });
+
+test('预览模式 resolveLinkFile 优先于全局工作区解析，并透传行号且拦截恶意链接', () => {
+  const opened = [];
+  const basePath = 'docs/guide/intro.md';
+  const resolveLinkFile = (raw) => resolveMarkdownRelativePath(basePath, raw);
+  const openFile = (resolved, line) => opened.push({ resolved, line });
+  const md = [
+    '[下一节](./next.md)',
+    '[架构](../arch.md#L25)',
+    '[实现](../src/App.ts:42-50)',
+    '[邮件](mailto:dev@example.com)',
+    '[章节](#overview)',
+    '[越界](../../../secret.txt)',
+    '[恶意](javascript:alert(1))'
+  ].join(' ');
+  const host = renderToHost(md, { workspace: '/Users/smt/Desktop/pilot', resolveLinkFile, openFile });
+  const anchors = collectElements(host, (n) => n.tag === 'a');
+  assert.equal(anchors.length, 5, '应仅渲染 3 个合法文档内相对链接 + mailto + #anchor');
+  assert.equal(anchors[0].getAttribute('data-md-file'), 'docs/guide/next.md');
+  assert.equal(anchors[1].getAttribute('data-md-file'), 'docs/arch.md');
+  assert.equal(anchors[1].getAttribute('data-md-line'), '25');
+  assert.equal(anchors[2].getAttribute('data-md-file'), 'docs/src/App.ts');
+  assert.equal(anchors[2].getAttribute('data-md-line'), '42');
+  assert.equal(anchors[3].getAttribute('href'), 'mailto:dev@example.com');
+  assert.equal(anchors[4].getAttribute('href'), '#overview');
+
+  for (let i = 0; i < 3; i += 1) {
+    for (const handler of anchors[i].listeners.click || []) {
+      handler({ preventDefault() {} });
+    }
+  }
+  assert.deepEqual(opened, [
+    { resolved: 'docs/guide/next.md', line: null },
+    { resolved: 'docs/arch.md', line: 25 },
+    { resolved: 'docs/src/App.ts', line: 42 }
+  ]);
+  assert.equal(collectElements(host, (n) => n.tag === 'button').length, 0, '越界路径不得降级为按钮');
+});

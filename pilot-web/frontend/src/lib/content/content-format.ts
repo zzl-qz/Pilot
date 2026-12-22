@@ -21,63 +21,145 @@ export function parseCallout(lines: readonly string[] | null | undefined) {
   };
 }
 
-const EXPLICIT_BLOCKED_SCHEMES = /^(?:javascript|vbscript|data|blob|mailto|tel|sms|about|file):/i;
+const EXPLICIT_BLOCKED_SCHEMES = /^(?:javascript|vbscript|data|blob|mailto|tel|sms|about):/i;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/;
+const HASH_LINE_PATTERN = /^L?(\d+)(?:(?::|C)\d+)?(?:-L?\d+(?:(?::|C)\d+)?)?$/i;
+const COLON_LOCATION_PATTERN = /:(\d+)(?::(\d+))?(?:-\d+(?::\d+)?)?$/;
+const POSIX_LOCAL_ROOT_PATTERN = /^\/(?:Users|home|Volumes|private|tmp|var|opt|mnt|srv|workspace|workspaces|root)\//i;
 
-export function resolveFileReference(href: unknown, workspace: unknown) {
-  if (typeof href !== 'string') {
-    return null;
+function unwrapAndDecodeHref(href: string): string {
+  let trimmed = href.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('<') && trimmed.endsWith('>')) {
+    trimmed = trimmed.slice(1, -1).trim();
   }
-
-  let decoded: string;
   try {
-    decoded = decodeURIComponent(href).trim();
+    return decodeURIComponent(trimmed).trim();
   } catch {
-    return null;
+    return trimmed;
   }
-  if (!decoded || decoded.startsWith('#') || decoded.startsWith('?') || decoded.startsWith('//')) {
-    return null;
-  }
+}
 
-  const normalizedInput = decoded.replace(/\\/g, '/');
-  const windowsAbsolute = /^[A-Za-z]:\//.test(normalizedInput);
-  if (!windowsAbsolute && (EXPLICIT_BLOCKED_SCHEMES.test(normalizedInput) || /:\/\/|^[A-Za-z][A-Za-z0-9+.-]*:[^\d]/.test(normalizedInput))) {
-    return null;
+function stripFileScheme(input: string): { value: string; isFileUrl: boolean } {
+  if (!/^file:/i.test(input)) return { value: input, isFileUrl: false };
+  let rest = input.slice(5);
+  if (rest.startsWith('///')) {
+    rest = rest.slice(2);
+  } else if (/^\/\/localhost\//i.test(rest)) {
+    rest = rest.slice(11);
+  } else if (rest.startsWith('//')) {
+    const afterSlashes = rest.slice(2);
+    if (/^[A-Za-z]:\//.test(afterSlashes)) {
+      return { value: afterSlashes, isFileUrl: true };
+    }
+    return { value: rest, isFileUrl: true };
   }
+  if (/^\/[A-Za-z]:\//.test(rest)) {
+    rest = rest.slice(1);
+  }
+  return { value: rest, isFileUrl: true };
+}
 
-  // 支持可选 `#L12` / `#section` 后缀：优先识别 `#L12` 行号，再按 `:line[:col]` 解析。
-  let target = normalizedInput;
+function normalizeSystemPrefix(value: string): string {
+  return value.replace(/^\/private\/(var|tmp|etc)(?=\/|$)/i, '/$1');
+}
+
+function splitPathAndLocation(input: string): { pathPart: string; line: number | null; column: number | null } | null {
+  let target = input;
   let hashLine: number | null = null;
   const hashIndex = target.indexOf('#');
   if (hashIndex >= 0) {
     const fragment = target.slice(hashIndex + 1);
-    const lineMatch = fragment.match(/^L(\d+)(?:-L?\d+)?$/i);
+    const lineMatch = fragment.match(HASH_LINE_PATTERN);
     if (lineMatch) hashLine = Number(lineMatch[1]);
     target = target.slice(0, hashIndex);
   }
   if (!target) return null;
 
-  const location = target.match(/:(\d+)(?::(\d+))?$/);
-  const rawPath = location ? target.slice(0, location.index) : target;
-  if (!rawPath || rawPath.startsWith('//')) return null;
-  if (!windowsAbsolute && rawPath.includes(':')) return null;
+  const location = target.match(COLON_LOCATION_PATTERN);
+  const pathPart = location ? target.slice(0, location.index) : target;
+  if (!pathPart) return null;
+  return {
+    pathPart,
+    line: location ? Number(location[1]) : hashLine,
+    column: location && location[2] ? Number(location[2]) : null
+  };
+}
 
-  const cleanWorkspace = String(workspace || '').replace(/\\/g, '/').replace(/\/+$/, '');
+/** 从 Markdown 链接目标中提取文件路径部分与可选行号（支持 `:12`、`:12:5`、`:12-20`、`#L12`、`#L12-L20`、`#12`）。 */
+export function extractHrefLine(rawHref: unknown): { pathPart: string; line: number | null; column: number | null } | null {
+  if (typeof rawHref !== 'string') return null;
+  const decoded = unwrapAndDecodeHref(rawHref);
+  if (!decoded || CONTROL_CHAR_PATTERN.test(decoded) || decoded.startsWith('#') || decoded.startsWith('?')) {
+    return null;
+  }
+  const normalized = decoded.replace(/\\/g, '/');
+  if (EXPLICIT_BLOCKED_SCHEMES.test(normalized)) return null;
+  return splitPathAndLocation(normalized);
+}
+
+function prepareLocalPath(href: unknown): {
+  rawPath: string;
+  line: number | null;
+  column: number | null;
+  windowsAbsolute: boolean;
+  isFileUrl: boolean;
+} | null {
+  if (typeof href !== 'string') return null;
+  const decoded = unwrapAndDecodeHref(href);
+  if (!decoded || CONTROL_CHAR_PATTERN.test(decoded) || decoded.startsWith('#') || decoded.startsWith('?') || decoded.startsWith('//')) {
+    return null;
+  }
+
+  const slashNormalized = decoded.replace(/\\/g, '/');
+  const { value: normalizedInput, isFileUrl } = stripFileScheme(slashNormalized);
+  if (!normalizedInput || normalizedInput.startsWith('//')) return null;
+
+  const windowsAbsolute = /^[A-Za-z]:\//.test(normalizedInput);
+  if (isFileUrl && !windowsAbsolute && !normalizedInput.startsWith('/')) {
+    return null;
+  }
+  if (!windowsAbsolute && (EXPLICIT_BLOCKED_SCHEMES.test(normalizedInput) || /:\/\/|^[A-Za-z][A-Za-z0-9+.-]*:[^\d]/.test(normalizedInput))) {
+    return null;
+  }
+
+  const parsed = splitPathAndLocation(normalizedInput);
+  if (!parsed || parsed.pathPart.startsWith('//')) return null;
+  if (!windowsAbsolute && parsed.pathPart.includes(':')) return null;
+  return {
+    rawPath: parsed.pathPart,
+    line: parsed.line,
+    column: parsed.column,
+    windowsAbsolute,
+    isFileUrl
+  };
+}
+
+export function resolveFileReference(href: unknown, workspace: unknown) {
+  const prepared = prepareLocalPath(href);
+  if (!prepared) return null;
+  const { rawPath, line, column, windowsAbsolute } = prepared;
+
+  const cleanWorkspace = normalizeSystemPrefix(String(workspace || '').replace(/\\/g, '/').replace(/\/+$/, ''));
   const workspaceName = cleanWorkspace.split('/').filter(Boolean).pop() || '';
+  const workspaceLower = cleanWorkspace.toLowerCase();
   let path = '';
 
   if (rawPath.startsWith('/') || windowsAbsolute) {
-    const sameRoot = cleanWorkspace && (windowsAbsolute
-      ? rawPath.toLowerCase() === cleanWorkspace.toLowerCase() || rawPath.toLowerCase().startsWith(cleanWorkspace.toLowerCase() + '/')
-      : rawPath === cleanWorkspace || rawPath.startsWith(cleanWorkspace + '/'));
+    const normalizedPath = windowsAbsolute ? rawPath : normalizeSystemPrefix(rawPath);
+    const normalizedLower = normalizedPath.toLowerCase();
+    const sameRoot = Boolean(cleanWorkspace)
+      && (normalizedLower === workspaceLower || normalizedLower.startsWith(workspaceLower + '/'));
     if (sameRoot) {
-      path = rawPath.slice(cleanWorkspace.length).replace(/^\/+/, '');
+      path = normalizedPath.slice(cleanWorkspace.length).replace(/^\/+/, '');
     } else {
-      const relative = rawPath.replace(/^\/+/, '');
+      const relative = normalizedPath.replace(/^\/+/, '');
       const first = relative.split('/')[0] || '';
-      if (!workspaceName || (first !== workspaceName && !first.startsWith(workspaceName + '-'))) {
+      const firstLower = first.toLowerCase();
+      const wsNameLower = workspaceName.toLowerCase();
+      if (!workspaceName || (firstLower !== wsNameLower && !firstLower.startsWith(wsNameLower + '-'))) {
         return null;
       }
-      path = first === workspaceName ? relative.slice(first.length).replace(/^\/+/, '') : relative;
+      path = firstLower === wsNameLower ? relative.slice(first.length).replace(/^\/+/, '') : relative;
     }
   } else {
     path = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
@@ -86,11 +168,32 @@ export function resolveFileReference(href: unknown, workspace: unknown) {
   if (!path || path.split('/').some((part) => !part || part === '.' || part === '..')) {
     return null;
   }
-  return {
-    path,
-    line: location ? Number(location[1]) : hashLine,
-    column: location && location[2] ? Number(location[2]) : null
-  };
+  return { path, line, column };
+}
+
+/** 识别工作区外的合法本地绝对文件路径（仅用于只读展示与复制路径降级，绝不放行路径穿越或危险协议）。 */
+export function parseExternalFileReference(href: unknown) {
+  const prepared = prepareLocalPath(href);
+  if (!prepared) return null;
+  const { rawPath, line, column, windowsAbsolute, isFileUrl } = prepared;
+  const trimmedPath = rawPath.replace(/\/+$/, '');
+
+  let isLocalAbsolute = false;
+  let segments: string[] = [];
+  if (windowsAbsolute) {
+    const afterDrive = trimmedPath.slice(3);
+    segments = afterDrive ? afterDrive.split('/') : [];
+    isLocalAbsolute = segments.length >= 1;
+  } else if (trimmedPath.startsWith('/')) {
+    segments = trimmedPath.slice(1).split('/');
+    isLocalAbsolute = isFileUrl
+      ? segments.length >= 1
+      : (POSIX_LOCAL_ROOT_PATTERN.test(trimmedPath) && segments.length >= 2);
+  }
+  if (!isLocalAbsolute || segments.some((part) => !part || part === '.' || part === '..')) {
+    return null;
+  }
+  return { path: trimmedPath, line, column };
 }
 
 export function languageLabel(language: unknown) {

@@ -304,6 +304,9 @@ export function SplitSessionPane({
 
   const displayTitle = compareLineage?.title || compareSessionMeta?.title || '分屏对照会话';
   const branchBadge = compareData?.right?.id === compareSessionId ? compareData.right.worktreeBranch : '';
+  const compareWorkspace = compareSessionMeta?.workspace
+    || (compareData?.right?.id === compareSessionId ? compareData.right.workspace || '' : '')
+    || undefined;
 
   return (
     <aside className="split-pane" data-testid="split-session-pane" aria-label="双会话分屏对照">
@@ -398,6 +401,7 @@ export function SplitSessionPane({
       {mode === 'chat' ? (
         <ChatCompareView
           scrollRef={chatScrollRef}
+          workspace={compareWorkspace}
           onScroll={node => {
             followBottom.current = node.scrollHeight - node.clientHeight - node.scrollTop < 48;
           }}
@@ -422,9 +426,9 @@ export function SplitSessionPane({
 }
 
 function ChatCompareView({
-  scrollRef, onScroll, turns, liveReply, loading, error, running, draft, sending, composingRef, onDraftChange, onSend
+  scrollRef, workspace, onScroll, turns, liveReply, loading, error, running, draft, sending, composingRef, onDraftChange, onSend
 }: {
-  scrollRef: RefObject<HTMLDivElement | null>; turns: TranscriptTurn[]; liveReply: string;
+  scrollRef: RefObject<HTMLDivElement | null>; workspace?: string; turns: TranscriptTurn[]; liveReply: string;
   onScroll: (node: HTMLDivElement) => void;
   loading: boolean; error: string; running: boolean; draft: string; sending: boolean;
   composingRef: RefObject<boolean>; onDraftChange: (value: string) => void; onSend: () => void;
@@ -446,7 +450,7 @@ function ChatCompareView({
               </span>
             </header>
             {turn.role === 'assistant'
-              ? <div className="split-pane-turn-markdown"><MarkdownBody text={turn.text} /></div>
+              ? <div className="split-pane-turn-markdown"><MarkdownBody text={turn.text} workspace={workspace} /></div>
               : (
                 <>
                   {turn.userBody && <p className="split-pane-turn-text">{turn.userBody}</p>}
@@ -462,7 +466,7 @@ function ChatCompareView({
         {liveReply && (
           <article className="split-pane-turn is-assistant is-streaming">
             <header className="split-pane-turn-head"><StatusPill size="sm" tone="info" dot pulse>生成中</StatusPill></header>
-            <div className="split-pane-turn-markdown"><MarkdownBody text={liveReply} streaming /></div>
+            <div className="split-pane-turn-markdown"><MarkdownBody text={liveReply} streaming workspace={workspace} /></div>
           </article>
         )}
       </>

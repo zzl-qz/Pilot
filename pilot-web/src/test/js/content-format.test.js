@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 
 import {
   estimateTextTokens,
+  extractHrefLine,
   languageLabel,
   outputKind,
   parseCallout,
+  parseExternalFileReference,
   resolveFileReference,
   safeImageSource
 } from '../../../frontend/src/lib/content/content-format.js';
@@ -75,6 +77,77 @@ test('resolveFileReference 支持工作区相对路径、./ 前缀、行号与 #
   assert.equal(resolveFileReference('data:text/html,<script>alert(1)</script>', workspace), null);
   assert.equal(resolveFileReference('mailto:user@example.com', workspace), null);
   assert.equal(resolveFileReference('#section-only', workspace), null);
+});
+
+test('resolveFileReference 支持 file://、冒号行号范围、尖括号、非法 % 回退、空格路径与系统前缀/大小写规范化', () => {
+  const workspace = '/Users/smt/Desktop/pilot';
+  assert.deepEqual(
+    resolveFileReference('file:///Users/smt/Desktop/pilot/pilot-core/ContextCompactor.java:1178', workspace),
+    { path: 'pilot-core/ContextCompactor.java', line: 1178, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('file://localhost/Users/smt/Desktop/pilot/src/App.java:1178-1190', workspace),
+    { path: 'src/App.java', line: 1178, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('file:///C:/Users/smt/pilot/src/App.tsx:1178:1-1190:5', 'C:\\Users\\smt\\pilot'),
+    { path: 'src/App.tsx', line: 1178, column: 1 }
+  );
+  assert.deepEqual(
+    resolveFileReference('src/App.java#L1178-L1190', workspace),
+    { path: 'src/App.java', line: 1178, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('src/App.java#1178', workspace),
+    { path: 'src/App.java', line: 1178, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('<My Docs/design spec.md:24>', workspace),
+    { path: 'My Docs/design spec.md', line: 24, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('My Docs/100% done.md:5', workspace),
+    { path: 'My Docs/100% done.md', line: 5, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('/Users/SMT/Desktop/Pilot/src/App.java:10', workspace),
+    { path: 'src/App.java', line: 10, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('/private/var/folders/x/pilot/src/a.ts:9', '/var/folders/x/pilot'),
+    { path: 'src/a.ts', line: 9, column: null }
+  );
+  assert.deepEqual(
+    resolveFileReference('/var/folders/x/pilot/src/a.ts:9', '/private/var/folders/x/pilot'),
+    { path: 'src/a.ts', line: 9, column: null }
+  );
+  // 安全边界不可绕过
+  assert.equal(resolveFileReference('file:///etc/passwd', workspace), null);
+  assert.equal(resolveFileReference('file://evil.com/share/a.txt', workspace), null);
+  assert.equal(resolveFileReference('file:relative.txt', workspace), null);
+  assert.equal(resolveFileReference('vbscript:msgbox(1)', workspace), null);
+});
+
+test('parseExternalFileReference 识别工作区外本地绝对路径并拒绝越界与危险协议', () => {
+  assert.deepEqual(parseExternalFileReference('/Users/other/repo/Foo.java:42-50'), {
+    path: '/Users/other/repo/Foo.java', line: 42, column: null
+  });
+  assert.deepEqual(parseExternalFileReference('/home/dev/proj/main.py:12:3'), {
+    path: '/home/dev/proj/main.py', line: 12, column: 3
+  });
+  assert.deepEqual(parseExternalFileReference('C:\\Users\\dev\\proj\\App.tsx:18'), {
+    path: 'C:/Users/dev/proj/App.tsx', line: 18, column: null
+  });
+  assert.deepEqual(parseExternalFileReference('file:///Users/other/repo/Bar.ts#L7'), {
+    path: '/Users/other/repo/Bar.ts', line: 7, column: null
+  });
+  assert.equal(parseExternalFileReference('../secret.txt'), null);
+  assert.equal(parseExternalFileReference('/Users/other/../etc/passwd'), null);
+  assert.equal(parseExternalFileReference('javascript:alert(1)'), null);
+  assert.equal(parseExternalFileReference('data:text/html,<script>1</script>'), null);
+  assert.equal(parseExternalFileReference('https://example.com/a.ts'), null);
+  assert.equal(parseExternalFileReference('/api/sessions/1'), null);
+  assert.deepEqual(extractHrefLine('../arch.md#L25-L30'), { pathPart: '../arch.md', line: 25, column: null });
 });
 
 test('languageLabel 把常见代码围栏名称转成可读标签', () => {
