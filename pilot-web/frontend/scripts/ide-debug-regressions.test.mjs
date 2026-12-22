@@ -83,6 +83,8 @@ const { IdeRunBar } = await import('../src/components/ide/IdeRunBar.js');
 const { IdeBottomDock } = await import('../src/components/ide/IdeBottomDock.js');
 const { IdeEditorStatusBar } = await import('../src/components/ide/IdeEditorChrome.js');
 const { IdeSearchEverywhere } = await import('../src/components/ide/IdeSearchEverywhere.js');
+const { resolveBreakpointPopoverAnchor } = await import('../src/components/ide/codemirror-theme.js');
+const { resolvePopoverSessionId } = await import('../src/components/ide/IdeRunBarPopovers.js');
 
 function withLiveSsrStores(fn) {
   const orig = React.useSyncExternalStore;
@@ -311,4 +313,91 @@ test('P2-11：closeOtherTabs / closeTabsToRight / closeUnmodifiedTabs 均清理�
   });
   useIdeStore.getState().closeUnmodifiedTabs();
   assert.equal(useIdeStore.getState().notice, null, 'closeUnmodifiedTabs 关闭出错未修改标签后必须清理 danger notice');
+});
+
+test('全量审计弹层防裁切护栏（Trap #1–#7）：7 处 overflow:hidden + absolute 弹层约束与滚动齐备', () => {
+  const wsCss = readFileSync(resolve(ROOT, 'src/components/ide/ide-workspace.css'), 'utf8');
+  const ideCss = readFileSync(resolve(ROOT, 'src/components/ide/ide.css'), 'utf8');
+  const topSpecCss = readFileSync(resolve(ROOT, 'src/components/ide/ide-top-spec.css'), 'utf8');
+  const dockCss = readFileSync(resolve(ROOT, 'src/components/ide/ide-dock.css'), 'utf8');
+  const inlineCss = readFileSync(resolve(ROOT, 'src/components/ide/IdeInlineEditOverlay.css'), 'utf8');
+  const sidebarCss = readFileSync(resolve(ROOT, 'src/components/sidebar.css'), 'utf8');
+
+  // Trap #1: Run Bar 弹层约束在 .ide-workspace/.ide-runbar 内且带高度上限与纵向滚动
+  assert.doesNotMatch(wsCss, /\.ide-config-picker\s*\{[^}]*position:\s*relative;/, 'Trap #1: .ide-config-picker 不应限制 .ide-popover 百分比宽度');
+  assert.match(wsCss, /\.ide-config-menu\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*16px\)[^}]*max-height:\s*calc\(100vh\s*-\s*110px\)[^}]*overflow-y:\s*auto;/);
+  assert.match(wsCss, /\.ide-attach-popover\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*16px\)[^}]*max-height:\s*calc\(100vh\s*-\s*110px\)[^}]*overflow-y:\s*auto;/);
+  assert.match(wsCss, /\.ide-config-popover\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*16px\)[^}]*max-height:\s*calc\(100vh\s*-\s*110px\)[^}]*overflow-y:\s*auto;/);
+
+  // Trap #2: 文件树 ··· 菜单在窄左栏不左裁
+  assert.match(wsCss, /\.ide-sidebar-head\s*\{[^}]*position:\s*relative;/);
+  assert.match(wsCss, /\.ide-left-sidebar\s+\.ide-toolbar-more\s*\{\s*position:\s*static;\s*\}/);
+  assert.match(wsCss, /\.ide-left-sidebar\s+\.ide-toolbar-more-menu\s*\{[^}]*min-width:\s*0;[^}]*width:\s*min\(184px,\s*calc\(100%\s*-\s*8px\)\);[^}]*max-width:\s*calc\(100%\s*-\s*8px\);/);
+
+  // Trap #3: 编辑器工具栏 ··· 菜单与标签溢出菜单在矮编辑器内可滚动且不裁切
+  assert.match(ideCss, /\.ide-editor-shell\s*\{[^}]*position:\s*relative;/);
+  assert.match(ideCss, /\.ide-editor-region\s+\.ide-toolbar-more-menu\s*\{[^}]*max-height:\s*min\(320px,\s*calc\(100%\s*-\s*68px\)\);[^}]*overflow-y:\s*auto;/);
+  assert.match(topSpecCss, /\.ide-tabbar-overflow-menu\s*\{[^}]*max-height:\s*min\(360px,\s*calc\(100%\s*-\s*44px\)\);[^}]*overflow-y:\s*auto;/);
+
+  // Trap #4: 底部面板 + 菜单右对齐防右溢裁切
+  assert.match(dockCss, /\.ide-dock-header\s*\{[^}]*container-type:\s*inline-size;/);
+  assert.match(dockCss, /\.ide-dock-more-menu\s*\{[^}]*right:\s*0;[^}]*left:\s*auto;[^}]*max-width:\s*calc\(100cqw\s*-\s*16px\);/);
+
+  // Trap #5: 行内 AI 改写浮层在矮编辑器内自动收缩 diff 区并保留底部接受/放弃按钮
+  assert.match(inlineCss, /\.ide-inline-edit-overlay\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*24px\);[^}]*display:\s*flex;[^}]*flex-direction:\s*column;[^}]*overflow-y:\s*auto;/);
+  assert.match(inlineCss, /\.ide-ie-diff-scroll\s*\{[^}]*flex:\s*1\s+1\s+auto;[^}]*min-height:\s*0;/);
+
+  // Trap #6a & #6b: 断点浮层 & LSP QuickFix 浮层高度上限与滚动
+  assert.match(ideCss, /\.ide-bp-popover\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*16px\);[^}]*overflow-y:\s*auto;/);
+  assert.match(topSpecCss, /\.ide-lsp-quickfix-popover\s*\{[^}]*max-height:\s*min\(260px,\s*calc\(100%\s*-\s*24px\)\);[^}]*overflow-y:\s*auto;/);
+
+  // Trap #7: 全局侧栏「更多」菜单在 200-223px 窄侧栏下不左裁
+  assert.match(sidebarCss, /\.navigation-more-menu\s*\{[^}]*width:\s*min\(208px,\s*100%\);[^}]*max-width:\s*100%;/);
+});
+
+test('Trap #6a 断点浮层锚点钳位 + IdeAttachPopover 自动 ensureSession + SearchEverywhere 导航前后命令', async () => {
+  // 1) 矮编辑器 (height <= 260) 与窄编辑器 (width <= 330) 下断点浮层锚点严格钳位
+  const shortHost = { top: 100, left: 50, width: 280, height: 200 };
+  const bottomClick = { bottom: 286, left: 260 };
+  const clamped = resolveBreakpointPopoverAnchor(shortHost, bottomClick);
+  assert.equal(clamped.top, 16, '200px 矮编辑器底部点击应钳位至 top=16，避免被 overflow:hidden 裁切');
+  assert.equal(clamped.left, 16, '280px 窄编辑器右侧点击应钳位至 left=16，避免向右裁切');
+
+  const tallHost = { top: 0, left: 0, width: 900, height: 600 };
+  const normalClick = { bottom: 120, left: 40 };
+  const normal = resolveBreakpointPopoverAnchor(tallHost, normalClick);
+  assert.equal(normal.top, 124);
+  assert.equal(normal.left, 60);
+
+  // 2) IdeAttachPopover 空会话自动调用 ensureSession()
+  const origEnsure = useStore.getState().ensureSession;
+  let ensuredCount = 0;
+  try {
+    useStore.setState({
+      sessionId: null,
+      ensureSession: async () => { ensuredCount += 1; return 'sess-auto-created'; }
+    });
+    const resolved = await resolvePopoverSessionId(null);
+    assert.equal(resolved, 'sess-auto-created');
+    assert.equal(ensuredCount, 1);
+
+    // 已有 sessionId 时不重复触发 ensureSession
+    const existing = await resolvePopoverSessionId('sess-existing');
+    assert.equal(existing, 'sess-existing');
+    assert.equal(ensuredCount, 1);
+  } finally {
+    useStore.setState({ ensureSession: origEnsure });
+  }
+
+  // 3) SearchEverywhere 内置命令包含导航后退/前进
+  useIdeStore.getState().resetIdeState();
+  useIdeStore.setState({ searchModal: 'everywhere' });
+  withLiveSsrStores(() => {
+    const seHtml = renderToStaticMarkup(React.createElement(IdeSearchEverywhere, {
+      sessionId: 'sess-1', workspace: '/ws/pilot'
+    }));
+    assert.match(seHtml, /导航后退（上一光标位置）/);
+    assert.match(seHtml, /导航前进（下一光标位置）/);
+  });
+  useIdeStore.getState().resetIdeState();
 });

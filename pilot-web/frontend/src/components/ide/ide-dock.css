@@ -18,6 +18,7 @@
 
 .ide-dock-header {
   position: relative;
+  container-type: inline-size;
   flex: none;
   display: flex;
   align-items: center;
@@ -34,9 +35,13 @@
 .ide-dock-more-menu {
   position: absolute;
   top: calc(100% + 4px);
-  left: 0;
+  right: 0;
+  left: auto;
   z-index: 65;
-  min-width: 148px;
+  min-width: min(148px, calc(100cqw - 16px));
+  max-width: calc(100cqw - 16px);
+  max-height: 220px;
+  overflow-y: auto;
   padding: var(--space-1);
   background-color: var(--surface-popover);
   border: 1px solid var(--border-default);

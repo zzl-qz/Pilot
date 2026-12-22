@@ -56,10 +56,8 @@ interface ModalEntry {
 }
 
 const EVERYWHERE_TABS: Array<{ id: EverywhereTab; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'files', label: '文件' },
-  { id: 'symbols', label: '符号' },
-  { id: 'actions', label: '运行与操作' }
+  { id: 'all', label: '全部' }, { id: 'files', label: '文件' },
+  { id: 'symbols', label: '符号' }, { id: 'actions', label: '运行与操作' }
 ];
 
 function matchesTerm(term: string, ...fields: Array<string | undefined>): boolean {
@@ -150,14 +148,8 @@ export function useIdeGlobalShortcuts(options: {
     };
 
     const onBlur = () => tracker.reset();
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    window.addEventListener('blur', onBlur);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
-      window.removeEventListener('blur', onBlur);
-    };
+    window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp); window.addEventListener('blur', onBlur);
+    return () => { window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp); window.removeEventListener('blur', onBlur); };
   }, [enabled, sessionId, workspace, onToggleIdeMode]);
 }
 
@@ -304,6 +296,8 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
     return [
       { id: 'act:find-in-files', kind: 'action', title: '全局代码搜索 (Find in Files)', subtitle: '跨工作区检索代码，支持大小写、全词、正则与掩码', badge: '搜索', shortcut: shortcutOf('find-in-files'), actionId: 'find-in-files' },
       { id: 'act:goto-line', kind: 'action', title: '跳转到指定行:列 (Go to Line)', subtitle: '快速定位当前编辑器中的目标行与列', badge: '导航', shortcut: shortcutOf('goto-line'), actionId: 'goto-line' },
+      { id: 'act:navigate-back', kind: 'action', title: '导航后退（上一光标位置）', subtitle: '返回上一次跳转或编辑的代码位置', badge: '导航', shortcut: shortcutOf('navigate-back'), actionId: 'navigate-back' },
+      { id: 'act:navigate-forward', kind: 'action', title: '导航前进（下一光标位置）', subtitle: '前进到下一次访问过的代码位置', badge: '导航', shortcut: shortcutOf('navigate-forward'), actionId: 'navigate-forward' },
       { id: 'act:reopen-tab', kind: 'action', title: '重新打开刚关闭的标签页', subtitle: '恢复最近关闭的文件标签', badge: '标签', shortcut: shortcutOf('reopen-closed-tab'), actionId: 'reopen-closed-tab' },
       { id: 'act:diagnostics', kind: 'action', title: '刷新项目代码诊断', subtitle: '运行静态检查并同步红黄波浪线与问题面板', badge: '操作', actionId: 'diagnostics' },
       { id: 'act:diff-split', kind: 'action', title: '切换并排 Diff 对比视图', subtitle: '以双栏 MergeView 对比修改前后代码', badge: '视图', actionId: 'diff-split' },
@@ -462,6 +456,8 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       if (entry.actionId === 'goto-line') { ide.setSearchModal('goto-line'); return; }
       close();
       if (entry.actionId === 'reopen-closed-tab') await ide.reopenLastClosedTab(sessionId, workspace);
+      else if (entry.actionId === 'navigate-back') await ide.navigateBack(sessionId, workspace);
+      else if (entry.actionId === 'navigate-forward') await ide.navigateForward(sessionId, workspace);
       else if (entry.actionId === 'diagnostics' && sessionId) { ide.setBottomDock(true, 'problems'); await ide.loadDiagnostics(sessionId); }
       else if (entry.actionId === 'diff-split' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'split');
       else if (entry.actionId === 'diff-inline' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'inline');

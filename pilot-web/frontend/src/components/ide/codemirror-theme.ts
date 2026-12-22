@@ -371,18 +371,29 @@ export const breakpointsField = StateField.define<RangeSet<GutterMarker>>({
   }
 });
 
+export function resolveBreakpointPopoverAnchor(
+  hostRect: { top: number; left: number; width: number; height: number },
+  targetRect: { bottom: number; left: number }
+): { top: number; left: number } {
+  const rawTop = targetRect.bottom - hostRect.top + 4;
+  const rawLeft = targetRect.left - hostRect.left + 20;
+  const maxTop = hostRect.height > 260
+    ? hostRect.height - 236
+    : hostRect.height - Math.min(236, Math.max(0, hostRect.height - 16));
+  const maxLeft = hostRect.width > 330
+    ? hostRect.width - 316
+    : hostRect.width - Math.min(316, Math.max(0, hostRect.width - 16));
+  return {
+    top: Math.max(8, Math.min(rawTop, maxTop)),
+    left: Math.max(8, Math.min(rawLeft, maxLeft))
+  };
+}
+
 export function createBreakpointGutterExtension(handlers?: BreakpointGutterHandlers): Extension {
   const resolveAnchor = (view: EditorView, event: Event) => {
     const hostRect = view.dom.getBoundingClientRect();
     const target = event.target instanceof HTMLElement ? event.target.getBoundingClientRect() : hostRect;
-    const rawTop = target.bottom - hostRect.top + 4;
-    const rawLeft = target.left - hostRect.left + 20;
-    const maxTop = hostRect.height > 260 ? hostRect.height - 236 : rawTop;
-    const maxLeft = hostRect.width > 330 ? hostRect.width - 316 : rawLeft;
-    return {
-      top: Math.max(8, Math.min(rawTop, maxTop)),
-      left: Math.max(8, Math.min(rawLeft, maxLeft))
-    };
+    return resolveBreakpointPopoverAnchor(hostRect, target);
   };
   return [
     breakpointsField,

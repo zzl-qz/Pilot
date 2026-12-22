@@ -166,7 +166,9 @@
   z-index: 44;
   min-width: 248px;
   max-width: min(380px, calc(100% - 16px));
-  overflow: hidden;
+  max-height: min(260px, calc(100% - 24px));
+  overflow-x: hidden;
+  overflow-y: auto;
   padding: var(--space-1);
   background-color: var(--surface-popover);
   border: 1px solid var(--border-default);
@@ -339,7 +341,6 @@
 .ide-tab-item.is-drop-before { box-shadow: inset 2px 0 0 var(--accent-primary); }
 
 .ide-tabbar-overflow {
-  position: relative;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -379,21 +380,24 @@
 
 .ide-tabbar-overflow-menu {
   position: absolute;
-  top: calc(100% + 4px);
+  top: 36px;
   right: 4px;
   z-index: 60;
-  width: 292px;
-  max-width: calc(100vw - 24px);
+  width: min(292px, calc(100% - 8px));
+  max-width: calc(100% - 8px);
+  max-height: min(360px, calc(100% - 44px));
   background-color: var(--surface-popover);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .ide-tabbar-overflow-head {
+  flex: none;
   padding: 6px var(--space-2);
   border-bottom: 1px solid var(--border-subtle);
   background-color: var(--surface-subtle);
@@ -403,6 +407,8 @@
 }
 
 .ide-tabbar-overflow-list {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 320px;
   overflow-y: auto;
   padding: var(--space-1);

@@ -857,7 +857,7 @@ html[data-theme] body .sidebar .navigation-more-menu {
   z-index: 80;
   display: grid;
   gap: var(--space-1);
-  width: 208px;
+  width: min(208px, 100%); max-width: 100%;
   max-height: min(320px, calc(100dvh - 48px));
   overflow: auto;
   padding: var(--space-1);

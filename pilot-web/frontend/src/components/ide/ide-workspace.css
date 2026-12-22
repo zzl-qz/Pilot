@@ -174,13 +174,13 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
 .ide-runbar-left { flex: 1 1 auto; }
 .ide-runbar-right { flex: none; }
 .ide-run-combo { display: inline-flex; align-items: center; gap: 2px; min-width: 0; }
-.ide-config-picker { position: relative; display: inline-flex; align-items: center; min-width: 0; }
+.ide-config-picker { display: inline-flex; align-items: center; min-width: 0; }
 .ide-config-trigger.pilot-btn { max-width: 210px; min-width: 0; overflow: hidden; gap: var(--space-1); padding-inline: var(--space-2); line-height: 1.35; }
 .ide-config-trigger.pilot-btn > span,
 .ide-config-trigger.pilot-btn > span > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; overflow: hidden; line-height: 1.35; }
 
-.ide-config-popover-wrap { display: flex; flex-direction: column; overflow: hidden; }
-.ide-config-popover-wrap > .ide-config-menu { position: static; border: 0; box-shadow: none; border-radius: 0; }
+.ide-config-popover-wrap { width: min(356px, calc(100% - 16px)); max-width: calc(100% - 16px); max-height: calc(100vh - 110px); display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden; }
+.ide-config-popover-wrap > .ide-config-menu { position: static; width: 100%; max-width: 100%; max-height: none; border: 0; box-shadow: none; border-radius: 0; overflow: visible; }
 .ide-config-quick-actions {
   display: flex;
   align-items: center;
@@ -216,8 +216,12 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
 .ide-popover {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  left: var(--space-2);
   z-index: 45;
+  box-sizing: border-box;
+  max-width: calc(100% - 16px);
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
   background-color: var(--surface-popover);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
@@ -226,7 +230,7 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
   font-size: var(--text-sm);
 }
 
-.ide-config-menu { width: 356px; max-width: calc(100vw - 32px); display: flex; flex-direction: column; overflow: hidden; }
+.ide-config-menu { width: min(356px, calc(100% - 16px)); max-width: calc(100% - 16px); max-height: calc(100vh - 110px); display: flex; flex-direction: column; overflow-y: auto; overflow-x: hidden; }
 .ide-config-menu-list { max-height: 290px; overflow-y: auto; padding: var(--space-1); display: flex; flex-direction: column; gap: 2px; }
 .ide-config-option-row { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-xs); }
 .ide-config-option-row:hover { background-color: var(--surface-hover); }
@@ -258,8 +262,8 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
   background-color: var(--surface-subtle);
 }
 
-.ide-attach-popover { width: 320px; max-width: calc(100vw - 32px); padding: var(--space-3); }
-.ide-config-popover { width: 460px; max-width: calc(100vw - 32px); padding: var(--space-3); }
+.ide-attach-popover { width: min(320px, calc(100% - 16px)); max-width: calc(100% - 16px); max-height: calc(100vh - 110px); overflow-y: auto; padding: var(--space-3); }
+.ide-config-popover { width: min(460px, calc(100% - 16px)); max-width: calc(100% - 16px); max-height: calc(100vh - 110px); overflow-y: auto; padding: var(--space-3); }
 .ide-popover-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); font-weight: 600; color: var(--ink-primary); }
 .ide-popover-form { display: flex; flex-direction: column; gap: var(--space-2); }
 .ide-form-row-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
@@ -328,6 +332,7 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
 /* === 4. Left Sidebar (Compact 2-Row Header, Hover Actions on Changes) === */
 .ide-left-sidebar { flex: 1 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .ide-sidebar-head {
+  position: relative;
   flex: none;
   display: flex;
   align-items: center;
@@ -343,6 +348,8 @@ html[data-theme] .stage.is-ide-mode > .thread-pane.is-ide-agent-pane .composer-w
 .ide-sidebar-head-ops { display: inline-flex; align-items: center; gap: 0; flex: none; }
 .ide-sidebar-head-ops > .pilot-icon-btn,
 .ide-sidebar-head-ops > .ide-toolbar-more > #ide-tree-more-btn { min-width: 20px; width: 20px; height: 22px; min-height: 22px; padding-inline: 0; }
+.ide-left-sidebar .ide-toolbar-more { position: static; }
+.ide-left-sidebar .ide-toolbar-more-menu { right: 4px; min-width: 0; width: min(184px, calc(100% - 8px)); max-width: calc(100% - 8px); max-height: calc(100vh - 140px); overflow-y: auto; box-sizing: border-box; }
 .ide-sidebar-tab.pilot-btn { flex: 0 1 auto; color: var(--ink-tertiary); font-size: var(--text-xs); gap: 2px; padding-inline: 5px; }
 
 .ide-sidebar-tab.pilot-btn.is-active {

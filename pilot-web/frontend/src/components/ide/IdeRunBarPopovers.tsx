@@ -34,6 +34,14 @@ function handlePopoverEscape(event: KeyboardEvent<HTMLDivElement>, onClose: () =
   onClose();
 }
 
+export async function resolvePopoverSessionId(sessionId: string | null): Promise<string | null> {
+  const existing = sessionId || useStore.getState().sessionId;
+  if (existing) return existing;
+  const ensure = useStore.getState().ensureSession;
+  if (typeof ensure !== 'function') return null;
+  return ensure().catch(() => null);
+}
+
 interface AttachPopoverProps {
   sessionId: string | null;
   onClose: () => void;
@@ -68,10 +76,6 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!sessionId) {
-      setError('当前尚无活跃会话，请先打开或发送一条消息建立会话。');
-      return;
-    }
     const ide = useIdeStore.getState();
     const breakpoints: BreakpointSpec[] = Object.values(ide.breakpoints).flat().filter((bp) => bp.enabled);
 
@@ -87,7 +91,12 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
       setSubmitting(true);
       setError('');
       try {
-        await ide.launchDebugSession(sessionId, {
+        const sid = await resolvePopoverSessionId(sessionId);
+        if (!sid) {
+          setError('当前尚无活跃会话，请先绑定项目目录或打开会话。');
+          return;
+        }
+        await ide.launchDebugSession(sid, {
           runtime: kind === 'java_jdi' ? 'java' : 'node',
           kind,
           script: kind === 'node_inspector' ? script.trim() : undefined,
@@ -117,7 +126,12 @@ export function IdeAttachPopover({ sessionId, onClose, onAttached }: AttachPopov
     setSubmitting(true);
     setError('');
     try {
-      await ide.attachDebugSession(sessionId, {
+      const sid = await resolvePopoverSessionId(sessionId);
+      if (!sid) {
+        setError('当前尚无活跃会话，请先绑定项目目录或打开会话。');
+        return;
+      }
+      await ide.attachDebugSession(sid, {
         runtime: kind === 'java_jdi' ? 'java' : 'node',
         kind,
         host: host.trim() || '127.0.0.1',
@@ -319,7 +333,7 @@ export function IdeRunConfigEditorPopover({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const sid = sessionId || useStore.getState().sessionId || await useStore.getState().ensureSession().catch(() => null);
+    const sid = await resolvePopoverSessionId(sessionId);
     if (!sid) {
       setError('请先绑定项目目录后再保存运行配置。');
       return;
