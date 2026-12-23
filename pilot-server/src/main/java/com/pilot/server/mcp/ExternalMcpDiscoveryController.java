@@ -1,10 +1,8 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.mcp;
 
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -20,22 +18,22 @@ import com.pilot.core.mcp.ExternalMcpDiscovery.DiscoveryWarning;
 import com.pilot.core.mcp.ExternalMcpDiscovery.ExternalMcpCandidate;
 import com.pilot.core.mcp.McpManager;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
 /**
  * 外部 MCP 只读发现接口：向工作台返回本机外部工具中的脱敏候选服务器清单。
- *
- * <p>严格只读：不修改任何外部配置文件，也不自动写入 Pilot 配置或建立信任，
- * 用户预览确认后须走既有导入与 SHA-256 信任确认流程。
+ * 严格只读：不修改任何外部配置，也不自动写入 Pilot 配置或建立信任。
  */
 @RestController
 @RequestMapping("/api")
 public class ExternalMcpDiscoveryController {
-    private final SessionService sessions;
-    private final AgentProperties agentProperties;
-    private final ObjectProvider<McpManager> mcpManager;
-    private final ExternalMcpDiscovery discovery;
+
+    private final SessionService sessions; // 会话查询服务
+    private final AgentProperties agentProperties; // 可选运行配置（默认工作区回落）
+    private final ObjectProvider<McpManager> mcpManager; // 可选 MCP 管理器提供者
+    private final ExternalMcpDiscovery discovery; // 外部工具 MCP 扫描器
 
     @Autowired
     public ExternalMcpDiscoveryController(SessionService sessions, AgentProperties agentProperties,
@@ -45,27 +43,19 @@ public class ExternalMcpDiscoveryController {
 
     ExternalMcpDiscoveryController(SessionService sessions, AgentProperties agentProperties,
         ObjectProvider<McpManager> mcpManager, ExternalMcpDiscovery discovery) {
-        this.sessions = sessions;
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
         this.agentProperties = agentProperties;
         this.mcpManager = mcpManager;
-        this.discovery = Objects.requireNonNull(discovery, "discovery must not be null");
+        this.discovery = Checks.isNotNull(discovery, "discovery 不能为空");
     }
 
-    /**
-     * 全局只读发现入口：扫描外部工具 MCP 候选并与默认工作区已有配置比对。
-     *
-     * <p>示例：{@code DiscoveryResponse response = controller.listGlobalCandidates();}
-     */
+    /** 全局只读发现入口：扫描外部工具 MCP 候选并与默认工作区已有配置比对。 */
     @GetMapping("/mcp/external-candidates")
     public DiscoveryResponse listGlobalCandidates() {
-        return buildResponse(resolveDefaultWorkspace());
+        return buildResponse(McpConfigOperations.defaultWorkspace(agentProperties));
     }
 
-    /**
-     * 会话工作区只读发现入口：扫描外部工具 MCP 候选并标注当前会话工作区是否已配置同名服务。
-     *
-     * <p>示例：{@code DiscoveryResponse response = controller.listSessionCandidates("session-1");}
-     */
+    /** 会话工作区只读发现入口：扫描外部工具 MCP 候选并标注当前会话工作区是否已配置同名服务。 */
     @GetMapping("/sessions/{id}/mcp/external-candidates")
     public DiscoveryResponse listSessionCandidates(@PathVariable String id) {
         return buildResponse(SessionLookup.workspace(sessions, agentProperties, id));
@@ -85,14 +75,6 @@ public class ExternalMcpDiscoveryController {
             return Set.of();
         }
         return Set.copyOf(manager.servers(workspace).keySet());
-    }
-
-    private Path resolveDefaultWorkspace() {
-        String configured = agentProperties == null ? null : agentProperties.workspace();
-        if (configured == null || configured.isBlank()) {
-            return Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
-        }
-        return Path.of(configured).toAbsolutePath().normalize();
     }
 
     private static CandidatePayload toPayload(ExternalMcpCandidate candidate, boolean isAlreadyConfigured) {

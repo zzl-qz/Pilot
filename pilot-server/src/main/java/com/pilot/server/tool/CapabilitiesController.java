@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -23,6 +24,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.capability.LocalCapabilityService;
 import com.pilot.server.compat.PluginCompatService;
 import com.pilot.server.compat.PluginCompatService.Counts;
@@ -33,31 +35,40 @@ import com.pilot.server.model.ModelSettings;
 import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 能力清单：这个会话现在能用哪些工具、哪些 MCP 服务器、跑在什么模型与权限档位下。
- *
- * <p>「能力」页签之前是一段写死的说明，和实际注册表没关系；这里把注册表与 MCP 配置读出来，
- * 让用户看到真正生效的能力，以及不可用时明确的原因（例如浏览器运行时没装）。
- * 技能清单走 {@code /api/skills}，界面自己合并，避免两处分别解析目录。
+ * 会话能力清单接口：汇总当前生效工具、MCP 服务器状态、本机环境能力与插件兼容性体检结论。
  */
 @RestController
 @RequestMapping("/api/sessions/{id}")
-@RequiredArgsConstructor
 public class CapabilitiesController {
-    private static final int MAX_DESCRIPTION_CHARS = 180;
 
-    private final SessionService sessions;
-    private final AgentProperties agentProperties;
-    private final PermissionSettings permissionSettings;
-    private final ModelSettings modelSettings;
-    private final ObjectProvider<ToolRegistry> toolRegistry;
-    private final ObjectProvider<WorkspaceToolFactory> toolFactory;
-    private final ObjectProvider<McpManager> mcpManager;
-    private final LocalCapabilityService localCapabilities;
-    private final PluginCompatService pluginCompat;
-    private ObjectProvider<BrowserBackend> browserBackend;
+    private static final int MAX_DESCRIPTION_CHARS = 180; // 工具简介展示字符上限
+
+    private final SessionService sessions; // 会话查询服务
+    private final AgentProperties agentProperties; // 运行配置
+    private final PermissionSettings permissionSettings; // 权限档位设置
+    private final ModelSettings modelSettings; // 模型配置
+    private final ObjectProvider<ToolRegistry> toolRegistry; // 默认工具注册表提供者
+    private final ObjectProvider<WorkspaceToolFactory> toolFactory; // 工作区工具工厂提供者
+    private final ObjectProvider<McpManager> mcpManager; // MCP 管理器提供者
+    private final LocalCapabilityService localCapabilities; // 本机运行时探测服务
+    private final PluginCompatService pluginCompat; // 插件兼容性体检服务
+    private ObjectProvider<BrowserBackend> browserBackend; // 可选浏览器子代理后端提供者
+
+    public CapabilitiesController(SessionService sessions, AgentProperties agentProperties,
+        PermissionSettings permissionSettings, ModelSettings modelSettings, ObjectProvider<ToolRegistry> toolRegistry,
+        ObjectProvider<WorkspaceToolFactory> toolFactory, ObjectProvider<McpManager> mcpManager,
+        LocalCapabilityService localCapabilities, PluginCompatService pluginCompat) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.agentProperties = Checks.isNotNull(agentProperties, "agentProperties 不能为空");
+        this.permissionSettings = Checks.isNotNull(permissionSettings, "permissionSettings 不能为空");
+        this.modelSettings = Checks.isNotNull(modelSettings, "modelSettings 不能为空");
+        this.toolRegistry = Checks.isNotNull(toolRegistry, "toolRegistry 不能为空");
+        this.toolFactory = Checks.isNotNull(toolFactory, "toolFactory 不能为空");
+        this.mcpManager = Checks.isNotNull(mcpManager, "mcpManager 不能为空");
+        this.localCapabilities = Checks.isNotNull(localCapabilities, "localCapabilities 不能为空");
+        this.pluginCompat = Checks.isNotNull(pluginCompat, "pluginCompat 不能为空");
+    }
 
     @Autowired(required = false)
     public void setBrowserBackend(ObjectProvider<BrowserBackend> browserBackend) {
@@ -68,7 +79,7 @@ public class CapabilitiesController {
     public CapabilitiesResponse capabilities(@PathVariable String id) {
         Path root = SessionLookup.workspace(sessions, agentProperties, id);
         String workspace = root.toString();
-        // 插件体检与升级前预览共用同一份判断，页面不另写一套「健康度」口径。
+        // 插件体检与升级前预览共用同一份判断，页面不另写一套健康度口径
         var plugins = pluginCompat.inspect(id);
 
         return new CapabilitiesResponse(workspace, modelSettings.snapshot().model(), permissionSettings.mode().name(),
@@ -76,12 +87,9 @@ public class CapabilitiesController {
             plugins.markdown());
     }
 
-    /**
-     * 工具清单要和模型真正拿到的一致：默认注册表之外，还有按会话装配的浏览器与 MCP 工具
-     * （{@link WorkspaceToolFactory#sessionExtras}），否则能力页签里看不到最显眼的 browser。
-     */
+    /** 汇总默认工具表、按会话挂载的扩展工具以及可选浏览器子代理能力。 */
     private List<ToolPayload> tools(String sessionId, String workspace) {
-        ArrayList<Tool> all = new ArrayList<>();
+        List<Tool> all = new ArrayList<>();
         ToolRegistry registry = toolRegistry.getIfAvailable();
         if (registry != null) {
             all.addAll(registry.tools());
@@ -90,7 +98,8 @@ public class CapabilitiesController {
         if (factory != null) {
             all.addAll(factory.sessionExtras(sessionId, workspace));
         }
-        ArrayList<ToolPayload> result = new ArrayList<>();
+
+        List<ToolPayload> result = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         for (Tool tool : all) {
             if (seen.add(tool.name())) {
@@ -99,32 +108,21 @@ public class CapabilitiesController {
         }
         BrowserBackend browser = browserBackend == null ? null : browserBackend.getIfAvailable();
         if (browser != null && seen.add(ToolNames.BROWSER_AGENT)) {
-            Availability availability;
-            try {
-                availability = browser.availability();
-            } catch (RuntimeException e) {
-                availability = Availability.unavailable("能力探测失败：" + e.getMessage());
-            }
-            if (availability == null) {
-                availability = Availability.ready();
-            }
+            Availability availability = safeAvailability(browser::availability);
             result.add(new ToolPayload(ToolNames.BROWSER_AGENT, "在独立隔离的浏览器子代理中打开页面、交互操作并回传宿主机核验后的精简结论与证据。", true,
                 availability.available(), availability.reason()));
         }
         return List.copyOf(result);
     }
 
-    /**
-     * MCP 服务器只列配置与「是否已在运行」：罗列工具不会为了看一眼而拉起子进程，
-     * 启动 MCP 等于执行配置里的命令，必须由模型真正调用时才发生。
-     */
+    /** 仅展示 MCP 配置与当前运行态，绝不为了罗列清单而提前拉起子进程。 */
     private List<McpServerPayload> servers(Path workspace) {
         McpManager manager = mcpManager.getIfAvailable();
         if (manager == null) {
             return List.of();
         }
         Map<String, McpServerConfig> configured = manager.servers(workspace);
-        ArrayList<McpServerPayload> result = new ArrayList<>();
+        List<McpServerPayload> result = new ArrayList<>();
         for (McpServerConfig config : configured.values()) {
             boolean running = manager.running(workspace, config.name());
             List<McpToolInfo> known = manager.knownTools(workspace, config.name());
@@ -141,20 +139,21 @@ public class CapabilitiesController {
     }
 
     private static ToolPayload payload(Tool tool) {
-        Availability availability;
-        try {
-            availability = tool.availability();
-        } catch (RuntimeException e) {
-            availability = Availability.unavailable("能力探测失败：" + e.getMessage());
-        }
-        if (availability == null) {
-            availability = Availability.ready();
-        }
+        Availability availability = safeAvailability(tool::availability);
         return new ToolPayload(tool.name(), summarize(tool.description()), tool.readOnly(), availability.available(),
             availability.reason());
     }
 
-    /** 工具描述是写给模型看的多行 Markdown，界面上只留第一句有用的内容。 */
+    private static Availability safeAvailability(Supplier<Availability> probe) {
+        try {
+            Availability availability = probe.get();
+            return availability == null ? Availability.ready() : availability;
+        } catch (RuntimeException e) {
+            return Availability.unavailable("能力探测失败：" + e.getMessage());
+        }
+    }
+
+    /** 提取工具多行 Markdown 描述中的首段有效摘要，供能力页签展示。 */
     private static String summarize(String description) {
         if (description == null || description.isBlank()) {
             return "";
@@ -177,15 +176,9 @@ public class CapabilitiesController {
         return value.length() > MAX_DESCRIPTION_CHARS ? value.substring(0, MAX_DESCRIPTION_CHARS) + "…" : value;
     }
 
-    /** @param reason 不可用时给用户看的修复提示，可用时为空字符串 */
     public record ToolPayload(String name, String description, boolean readOnly, boolean available, String reason) {
     }
 
-    /**
-     * @param tools       已罗列的工具名；服务器没启动时为空（不会为了看清单而拉起进程）
-     * @param source      user（用户级 mcp.json）或 workspace（工作区 .mcp.json，同名时覆盖用户级）
-     * @param trustState  UNTRUSTED / TRUSTED_UNPINNED / TRUSTED / STALE，见 McpTrustController
-     */
     public record McpServerPayload(String name, String command, boolean usable, boolean running, String failure,
         String unsupported, List<String> tools, String source, String trustState) {
     }

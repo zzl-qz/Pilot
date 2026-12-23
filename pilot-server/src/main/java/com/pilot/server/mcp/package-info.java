@@ -1,4 +1,4 @@
 /**
- * MCP 配置、信任存储与控制器。
+ * MCP 服务器配置、脱敏还原、连接预检、信任管理与控制器。
  */
 package com.pilot.server.mcp;

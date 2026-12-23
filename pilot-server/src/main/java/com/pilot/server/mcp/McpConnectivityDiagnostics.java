@@ -24,22 +24,22 @@ import com.pilot.core.mcp.McpServerConfig;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.EndpointSecurity;
 
 /**
- * MCP 连接器跨平台预检与错误诊断人话化。
- *
- * <p>在探活前完成远程 URL 合法性/SSRF 校验与三平台（macOS/Windows/Linux）stdio 可执行命令检查；
- * 对所有底层连接、鉴权、超时与进程启动异常统一转译为清晰中文提示，并经
- * {@link McpSecretRedactor#scrubDiagnosticText(String)} 脱敏截断，避免暴露裸英文 Java 异常栈或凭据。
+ * MCP 连接器跨平台预检与错误诊断转译工具。
+ * 探活前校验远程 URL 合法性/SSRF 及三平台 stdio 可执行命令；运行时异常统一转为可读中文提示并经
+ * {@link McpSecretRedactor#scrubDiagnosticText(String)} 脱敏截断。
  */
 final class McpConnectivityDiagnostics {
-    private static final String DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD";
+
+    private static final String DEFAULT_WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD"; // Windows 默认可执行扩展名列表
     private static final Pattern HTTP_STATUS = Pattern
-        .compile("(?i)(?:HTTP\\s*|状态码\\s*|status\\s*(?:code\\s*)?[=:]?\\s*)(401|403|404|405|429|500|502|503|504)\\b");
+        .compile("(?i)(?:HTTP\\s*|状态码\\s*|status\\s*(?:code\\s*)?[=:]?\\s*)(401|403|404|405|429|500|502|503|504)\\b"); // 远程错误 HTTP 状态码提取
     private static final Pattern JAVA_EXCEPTION_PREFIX =
-        Pattern.compile("\\b(?:java|javax|jdk|sun|org|com|io|tools)\\.[A-Za-z0-9_.$]+(?:Exception|Error)\\s*:\\s*");
-    private static final Pattern STACK_FRAME = Pattern.compile("(?m)\\r?\\n\\s*at\\s+[A-Za-z0-9_.$]+\\(.*\\)$");
+        Pattern.compile("\\b(?:java|javax|jdk|sun|org|com|io|tools)\\.[A-Za-z0-9_.$]+(?:Exception|Error)\\s*:\\s*"); // Java 异常类名前缀
+    private static final Pattern STACK_FRAME = Pattern.compile("(?m)\\r?\\n\\s*at\\s+[A-Za-z0-9_.$]+\\(.*\\)$"); // Java 堆栈行匹配
 
     private McpConnectivityDiagnostics() {
     }
@@ -49,9 +49,10 @@ final class McpConnectivityDiagnostics {
         return preflight(config, workspace, HostOs.name(), RuntimeEnvironment.bundledBinPath(), System.getenv());
     }
 
-    /** 平台与环境变量可注入，便于三平台离线单元测试。 */
+    /** 可注入平台名与环境变量的预检重载，便于三平台离线单测。 */
     static String preflight(McpServerConfig config, Path workspace, String osName, String bundledBinPath,
         Map<String, String> systemEnv) {
+        Checks.isNotNull(config, "config 不能为空");
         if (!config.usable()) {
             return humanizeError(config.unsupported() == null ? "缺少 command" : config.unsupported(), null, config);
         }
@@ -69,14 +70,14 @@ final class McpConnectivityDiagnostics {
             systemEnv == null ? Map.of() : systemEnv);
     }
 
-    /** 将运行时/探活异常翻译为可读中文诊断并脱敏；无内容返回兜底提示（供 ProbeResponse 使用）。 */
+    /** 将运行时或探活异常翻译为脱敏中文诊断，无有效内容时返回兜底提示。 */
     static String humanizeError(String rawMessage, Throwable cause, McpServerConfig config) {
         boolean remote = config != null && config.isRemote();
         String rawUrl = remote ? config.url() : null;
         String combined = collectDiagnosticText(rawMessage, cause);
         String lower = combined.toLowerCase(Locale.ROOT);
 
-        // 保留明确的配置/协议校验提示（例如 http/https、已禁用、缺少 command）
+        // 保留明确的配置或协议校验提示（例如 http/https、已禁用、缺少 command）
         if (lower.contains("http/https") || combined.contains("不允许内嵌账号密码") || combined.contains("缺少远程 MCP")
             || combined.contains("已禁用") || combined.contains("配置文件无法解析")) {
             return McpSecretRedactor.scrubDiagnosticText(stripJavaNoise(rawMessage == null ? combined : rawMessage),
@@ -136,7 +137,7 @@ final class McpConnectivityDiagnostics {
         return McpSecretRedactor.scrubDiagnosticText(cleaned, rawUrl);
     }
 
-    /** 供列表视图对可能为 null 的 failure 字段脱敏人话化，保持 null 语义不变。 */
+    /** 列表视图对可空 failure 字段做脱敏转译，保持 null 语义不变。 */
     static String humanizeOptionalFailure(String failure, McpServerConfig config) {
         if (failure == null) {
             return null;
@@ -151,33 +152,7 @@ final class McpConnectivityDiagnostics {
             return "无法启动 MCP 服务器（" + config.name() + "）：缺少 command 配置";
         }
         if (command.contains("/") || command.contains("\\")) {
-            Path target;
-            try {
-                target = Path.of(command);
-            } catch (InvalidPathException e) {
-                return "无法启动 MCP 服务器（" + config.name() + "）：命令路径格式无效，请检查配置的 command";
-            }
-            if (!target.isAbsolute() && workspace != null) {
-                target = workspace.resolve(target).normalize();
-            }
-            if (windows && !Files.exists(target)) {
-                Path resolved = resolveWindowsPathWithPathext(target, config.env(), systemEnv);
-                if (resolved != null) {
-                    target = resolved;
-                }
-            }
-            if (!Files.exists(target)) {
-                return McpSecretRedactor
-                    .scrubDiagnosticText("无法启动 MCP 服务器（" + config.name() + "）：找不到可执行文件 " + command + "，请确认路径存在且命令已安装");
-            }
-            if (Files.isDirectory(target)) {
-                return McpSecretRedactor
-                    .scrubDiagnosticText("无法启动 MCP 服务器（" + config.name() + "）：command 指向目录而非可执行文件（" + command + "）");
-            }
-            if (!windows && !Files.isExecutable(target)) {
-                return "无法启动 MCP 服务器（" + config.name() + "）：可执行文件缺少运行权限，请执行 chmod +x 后重试";
-            }
-            return null;
+            return preflightExplicitCommandPath(config, command, workspace, windows, systemEnv);
         }
 
         List<Path> searchDirs = searchDirectories(bundledBinPath, config.env(), systemEnv, windows);
@@ -189,6 +164,37 @@ final class McpConnectivityDiagnostics {
         }
         return McpSecretRedactor.scrubDiagnosticText("无法启动 MCP 服务器（" + config.name() + "）：在当前 PATH 中未找到命令 \"" + command
             + "\"；" + missingCommandHint(command, windows));
+    }
+
+    private static String preflightExplicitCommandPath(McpServerConfig config, String command, Path workspace,
+        boolean windows, Map<String, String> systemEnv) {
+        Path target;
+        try {
+            target = Path.of(command);
+        } catch (InvalidPathException e) {
+            return "无法启动 MCP 服务器（" + config.name() + "）：命令路径格式无效，请检查配置的 command";
+        }
+        if (!target.isAbsolute() && workspace != null) {
+            target = workspace.resolve(target).normalize();
+        }
+        if (windows && !Files.exists(target)) {
+            Path resolved = resolveWindowsPathWithPathext(target, config.env(), systemEnv);
+            if (resolved != null) {
+                target = resolved;
+            }
+        }
+        if (!Files.exists(target)) {
+            return McpSecretRedactor
+                .scrubDiagnosticText("无法启动 MCP 服务器（" + config.name() + "）：找不到可执行文件 " + command + "，请确认路径存在且命令已安装");
+        }
+        if (Files.isDirectory(target)) {
+            return McpSecretRedactor
+                .scrubDiagnosticText("无法启动 MCP 服务器（" + config.name() + "）：command 指向目录而非可执行文件（" + command + "）");
+        }
+        if (!windows && !Files.isExecutable(target)) {
+            return "无法启动 MCP 服务器（" + config.name() + "）：可执行文件缺少运行权限，请执行 chmod +x 后重试";
+        }
+        return null;
     }
 
     private static Path resolveWindowsPathWithPathext(Path target, Map<String, String> configEnv,
@@ -291,8 +297,8 @@ final class McpConnectivityDiagnostics {
     private static boolean isLaunchableFile(Path candidate, boolean windows) {
         try {
             if (windows) {
-                // Windows 应用商店安装的可执行别名（IO_REPARSE_TAG_APPEXECLINK）在 Java NIO 中 isRegularFile 可能为 false
-                // 且 size 为 0；预检放行存在且非目录的可执行候选，若真为空占位由启动失败后的 humanizeError 给出明确指引。
+                // Windows 应用商店可执行别名（IO_REPARSE_TAG_APPEXECLINK）在 NIO 中 isRegularFile 可能为 false，
+                // 预检放行存在且非目录的候选；空占位失败后再由 humanizeError 给出明确指引。
                 return Files.exists(candidate) && !Files.isDirectory(candidate)
                     && (Files.isExecutable(candidate) || hasWindowsExecutableExtension(candidate));
             }

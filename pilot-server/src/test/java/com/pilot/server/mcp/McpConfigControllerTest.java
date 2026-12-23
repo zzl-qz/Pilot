@@ -27,6 +27,7 @@ import java.util.Set;
 
 import javax.net.ssl.SSLHandshakeException;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -80,7 +81,7 @@ class McpConfigControllerTest {
             provider);
     }
 
-    @org.junit.jupiter.api.AfterEach
+    @AfterEach
     void tearDown() {
         // 探活会真的拉起 node 进程；不关掉会占着 @TempDir（Windows 上直接导致临时目录删不掉）
         manager.close();
@@ -718,13 +719,6 @@ class McpConfigControllerTest {
             "Python was not found; run without arguments to install from the Microsoft Store", null, pyCfg);
         assertTrue(winStubErr.contains("Windows 应用商店"), winStubErr);
 
-        Path nonExec = dataRoot.resolve("non-exec-mcp");
-        Files.writeString(nonExec, "#!/bin/sh\n");
-        nonExec.toFile().setExecutable(false);
-        McpServerConfig nonExecCfg = new McpServerConfig("perm", nonExec.toString(), List.of(), Map.of(), null);
-        String linuxPerm = McpConnectivityDiagnostics.preflight(nonExecCfg, workspace, "Linux", "", Map.of("PATH", ""));
-        assertTrue(linuxPerm != null && linuxPerm.contains("chmod +x"), linuxPerm);
-
         // 4. 远端与本地错误精准分类且脱敏（防 stdio 误报远端错误、防含 tls 名称误报证书错、防 302 Location 泄密）
         McpServerConfig remoteCfg =
             McpServerConfig.remote("r", McpServerConfig.TRANSPORT_HTTP, "https://mcp.example.com/v1", Map.of(), null);
@@ -760,6 +754,18 @@ class McpConfigControllerTest {
 
         String stdioHttp404 = McpConnectivityDiagnostics.humanizeError("上游业务接口返回 HTTP 404", null, tlsNamedStdio);
         assertFalse(stdioHttp404.contains("远程 MCP 端点"), stdioHttp404);
+    }
+
+    @Test
+    void preflightRejectsNonExecutablePosixBinaryWhenFilesystemSupportsExecBit() throws IOException {
+        Path nonExec = dataRoot.resolve("non-exec-mcp");
+        Files.writeString(nonExec, "#!/bin/sh\n");
+        nonExec.toFile().setExecutable(false);
+        // Windows NTFS 上 File.setExecutable(false) 为 no-op 且 Files.isExecutable 恒为 true，仅在支持 POSIX 执行位的文件系统校验
+        Assumptions.assumeFalse(Files.isExecutable(nonExec), "当前文件系统不支持取消文件可执行位（如 Windows NTFS）");
+        McpServerConfig nonExecCfg = new McpServerConfig("perm", nonExec.toString(), List.of(), Map.of(), null);
+        String linuxPerm = McpConnectivityDiagnostics.preflight(nonExecCfg, workspace, "Linux", "", Map.of("PATH", ""));
+        assertTrue(linuxPerm != null && linuxPerm.contains("chmod +x"), linuxPerm);
     }
 
     @Test

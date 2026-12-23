@@ -22,19 +22,21 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.security.LocalControlTestConfig;
 
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
-@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@Import(LocalControlTestConfig.class)
+@WindowsJdkLoopbackSensitive
 class CommandTaskApiTest {
     private static final Path DATA =
         Path.of(System.getProperty("java.io.tmpdir"), "pilot-command-api-" + UUID.randomUUID());

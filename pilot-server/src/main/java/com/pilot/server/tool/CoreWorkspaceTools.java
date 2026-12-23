@@ -37,19 +37,21 @@ import com.pilot.core.tool.git.GitStashTool;
 import com.pilot.core.tool.git.GitStatusTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
 /**
- * 不依赖 Spring 的核心工作区工具装配。
- *
- * <p>运行时注册表与无界面的 {@code pilot exec} 共用同一组构造：新增文件工具或修改构造参数时只改这里，
- * 两条入口不会出现“界面有、CI 没有”的能力差。
+ * 不依赖 Spring 的核心工作区工具装配工具。
+ * 运行时注册表与无界面 {@code pilot exec} 共用同一套工具构造，保证两条入口能力口径一致。
  */
 public final class CoreWorkspaceTools {
+
     private CoreWorkspaceTools() {
     }
 
     /** 只读文件工具：读取、列目录、按模式找文件、全文搜索。 */
     public static void registerReadTools(ToolRegistry registry, PathValidator paths, ReadTracker reads) {
+        Checks.isNotNull(registry, "registry 不能为空");
+        Checks.isNotNull(paths, "paths 不能为空");
         registry.register(new ReadFileTool(paths, reads));
         registry.register(new ListDirTool(paths));
         registry.register(new GlobFilesTool(paths));
@@ -68,9 +70,11 @@ public final class CoreWorkspaceTools {
         registerWriteTools(registry, paths, snapshots, reads, diagnostics, null);
     }
 
-    /** 按可选编辑工具模式注册写文件工具；指定模式时将非规范编辑工具登记为延迟加载，避免首轮暴露冲突双编辑工具。 */
+    /** 按可选编辑工具模式注册写文件工具；指定模式时将非规范编辑工具登记为延迟加载。 */
     public static void registerWriteTools(ToolRegistry registry, PathValidator paths, SnapshotSink snapshots,
         ReadTracker reads, PostEditDiagnostics diagnostics, CoreToolExposure.EditMode editMode) {
+        Checks.isNotNull(registry, "registry 不能为空");
+        Checks.isNotNull(paths, "paths 不能为空");
         PostEditDiagnostics hook = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
         List<Tool> writeTools = List.of(new EditFileTool(paths, snapshots, reads, hook),
             new WriteFileTool(paths, snapshots, reads, hook), new CreateFileTool(paths, snapshots, reads, hook),
@@ -87,6 +91,8 @@ public final class CoreWorkspaceTools {
 
     /** Git 读写工作流工具（破坏性操作自带 confirm 门禁）。 */
     public static void registerGitTools(ToolRegistry registry, PathValidator paths) {
+        Checks.isNotNull(registry, "registry 不能为空");
+        Checks.isNotNull(paths, "paths 不能为空");
         registry.register(new GitStatusTool(paths));
         registry.register(new GitDiffTool(paths));
         registry.register(new GitLogTool(paths));
@@ -104,6 +110,8 @@ public final class CoreWorkspaceTools {
     /** 代码索引与影响半径工具（复用增量索引与热 LSP 引用）。 */
     public static void registerCodeIndexTools(ToolRegistry registry, PathValidator paths, CodeIndex codeIndex,
         ReadTracker reads, LspManager lsp) {
+        Checks.isNotNull(registry, "registry 不能为空");
+        Checks.isNotNull(paths, "paths 不能为空");
         registry.register(new ReadSymbolTool(paths, codeIndex, reads));
         registry.register(new ImpactRadiusTool(paths, codeIndex, lsp));
     }
@@ -119,12 +127,14 @@ public final class CoreWorkspaceTools {
 
     /** 按指定编辑工具模式构建无界面核心工具集，防止同时暴露互斥的 edit_file 与 apply_patch。 */
     public static ToolRegistry headless(Path workspace, CoreToolExposure.EditMode editMode) {
+        Checks.isNotNull(workspace, "workspace 不能为空");
         PathValidator paths = new PathValidator(workspace);
         ReadTracker reads = new ReadTracker();
         ToolRegistry registry = new ToolRegistry();
         CodeIndex codeIndex = new CodeIndex(paths.root());
         LocalCodeChecker checker = LocalCodeChecker.installed(workspace);
         PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(paths, checker, null);
+
         registerReadTools(registry, paths, reads);
         registerWriteTools(registry, paths, SnapshotSink.none(), reads, inlineDiagnostics, editMode);
         registry.register(new RunCommandTool(paths, CommandChangeTracker.fileStats()).withReads(reads)

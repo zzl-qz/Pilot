@@ -22,26 +22,24 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * MCP Apps 只读代理接口：
- * <ul>
- *   <li>{@code GET /api/mcp/servers/{server}/tools-ui}：返回受信任且启用服务器的工具 {@code _meta.ui} 描述；</li>
- *   <li>{@code GET /api/mcp/servers/{server}/resources/read?uri=...}：仅在服务器启用并通过
- *       {@code McpTrustStore} / {@code McpTrustPolicy} SHA-256 钉住校验后，只读代理 {@code resources/read}
- *       并返回已清洗且附带严格 CSP 的载荷。</li>
- * </ul>
- *
- * <p>仅提供 GET 只读端点，绝不触发 {@code tools/call} 或任何写/副作用操作，也绝不绕过信任与哈希钉住检查。
+ * MCP Apps 只读代理接口：提供工具 UI 描述查询与受信任服务器的只读资源读取，
+ * 严禁触发 {@code tools/call} 或绕过 SHA-256 信任钉住校验。
  */
 @RestController
 @RequestMapping("/api")
-@RequiredArgsConstructor
 public class McpAppsController {
-    private final SessionService sessions;
-    private final AgentProperties agentProperties;
-    private final ObjectProvider<McpManager> mcpManager;
+
+    private final SessionService sessions; // 会话查询服务
+    private final AgentProperties agentProperties; // 可选运行配置（默认工作区回落）
+    private final ObjectProvider<McpManager> mcpManager; // MCP 管理器提供者
+
+    public McpAppsController(SessionService sessions, AgentProperties agentProperties,
+        ObjectProvider<McpManager> mcpManager) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.agentProperties = agentProperties;
+        this.mcpManager = Checks.isNotNull(mcpManager, "mcpManager 不能为空");
+    }
 
     @GetMapping("/mcp/servers/{server}/tools-ui")
     public ToolsUiResponse toolsUi(@PathVariable String server, @RequestParam(required = false) String sessionId) {
@@ -97,11 +95,7 @@ public class McpAppsController {
         if (sessionId != null && !sessionId.isBlank()) {
             return SessionLookup.workspace(sessions, agentProperties, sessionId);
         }
-        String configured = agentProperties == null ? null : agentProperties.workspace();
-        if (configured == null || configured.isBlank()) {
-            return Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
-        }
-        return Path.of(configured).toAbsolutePath().normalize();
+        return McpConfigOperations.defaultWorkspace(agentProperties);
     }
 
     private McpManager requiredManager() {

@@ -28,20 +28,26 @@ import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
-/** 命令的运行状态独立于模型回合；查询、执行和停止只能操作当前会话所属的任务。 */
+/**
+ * 会话后台命令任务控制器：提供命令列表、终端命令启动、状态查询、增量日志读取、停止与标准输入写入；
+ * 所有操作严格限定在当前会话所属的任务范围内。
+ */
 @RestController
 @RequestMapping("/api/sessions/{id}/commands")
-@RequiredArgsConstructor
 public class CommandTaskController {
-    private static final int DEFAULT_USER_TIMEOUT_SECONDS = 300;
-    private static final int MIN_USER_TIMEOUT_SECONDS = 5;
-    private static final int MAX_USER_TIMEOUT_SECONDS = 3600;
-    private static final int MAX_USER_COMMAND_LENGTH = 4096;
 
-    private final SessionService sessions;
-    private final CommandTaskManager commands;
+    private static final int DEFAULT_USER_TIMEOUT_SECONDS = 300; // 用户终端命令默认超时秒数
+    private static final int MIN_USER_TIMEOUT_SECONDS = 5; // 用户终端命令最小超时秒数
+    private static final int MAX_USER_TIMEOUT_SECONDS = 3600; // 用户终端命令最大超时秒数
+    private static final int MAX_USER_COMMAND_LENGTH = 4096; // 用户终端命令最大字符长度
+
+    private final SessionService sessions; // 会话查询服务
+    private final CommandTaskManager commands; // 后台命令任务管理器
+
+    public CommandTaskController(SessionService sessions, CommandTaskManager commands) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.commands = Checks.isNotNull(commands, "commands 不能为空");
+    }
 
     @GetMapping
     public Tasks list(@PathVariable String id) {
@@ -59,6 +65,7 @@ public class CommandTaskController {
                 "命令不能为空且不能超过 " + MAX_USER_COMMAND_LENGTH + " 字符"));
         String workspace = Checks.isNotNull(session.workspace(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话未绑定工作区，请先选择工作区后再执行命令"));
+
         Path targetDir;
         try {
             PathValidator validator = new PathValidator(Path.of(workspace));
@@ -84,24 +91,6 @@ public class CommandTaskController {
         }
     }
 
-    static List<String> shellCommand(String command, boolean windows) {
-        return windows ? List.of("cmd.exe", "/d", "/s", "/c", command) : List.of("/bin/sh", "-c", command);
-    }
-
-    private static void prepareUserEnvironment(Map<String, String> environment) {
-        EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
-        environment.keySet().removeIf(key -> !sanitizer.allowed(key));
-        String bundledBin = RuntimeEnvironment.bundledBinPath().strip();
-        if (!bundledBin.isBlank()) {
-            String pathKey = ExecutablePath.key(environment);
-            String current = environment.getOrDefault(pathKey, "");
-            environment.put(pathKey, current.isBlank() ? bundledBin : bundledBin + File.pathSeparator + current);
-        }
-        environment.put("PAGER", "cat");
-        environment.put("GIT_PAGER", "cat");
-        environment.put("GIT_TERMINAL_PROMPT", "0");
-    }
-
     @GetMapping("/{taskId}")
     public CommandTaskManager.Task status(@PathVariable String id, @PathVariable String taskId) {
         requireSession(id);
@@ -124,7 +113,7 @@ public class CommandTaskController {
         return requireTask(commands.stop(id, taskId));
     }
 
-    /** 页面上的输入框走这里向 interactive 启动的命令写 stdin；空 text 且不结束输入视为无意义请求。 */
+    /** 向交互式命令写入标准输入；空 text 且不结束输入视为无意义请求。 */
     @PostMapping("/{taskId}/input")
     public CommandTaskManager.Task input(@PathVariable String id, @PathVariable String taskId,
         @RequestParam(defaultValue = "") String text, @RequestParam(defaultValue = "false") boolean endInput) {
@@ -136,9 +125,27 @@ public class CommandTaskController {
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         } catch (IllegalStateException e) {
-            // 已结束或没有打开的输入通道：请求本身合法，与当前任务状态冲突。
+            // 任务已结束或输入通道已关闭：请求合法但与当前状态冲突
             throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
         }
+    }
+
+    static List<String> shellCommand(String command, boolean windows) {
+        return windows ? List.of("cmd.exe", "/d", "/s", "/c", command) : List.of("/bin/sh", "-c", command);
+    }
+
+    private static void prepareUserEnvironment(Map<String, String> environment) {
+        EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
+        environment.keySet().removeIf(key -> !sanitizer.allowed(key));
+        String bundledBin = RuntimeEnvironment.bundledBinPath().strip();
+        if (!bundledBin.isBlank()) {
+            String pathKey = ExecutablePath.key(environment);
+            String current = environment.getOrDefault(pathKey, "");
+            environment.put(pathKey, current.isBlank() ? bundledBin : bundledBin + File.pathSeparator + current);
+        }
+        environment.put("PAGER", "cat");
+        environment.put("GIT_PAGER", "cat");
+        environment.put("GIT_TERMINAL_PROMPT", "0");
     }
 
     private void requireSession(String id) {
