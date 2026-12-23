@@ -1,10 +1,12 @@
 package com.pilot.core.session.repository;
 
-import java.util.List;
-
 import com.pilot.core.plan.PlanItem;
 
-/** 计划清单存储：按会话保存，用于跨轮次与跨进程恢复进度。 */
+import java.util.List;
+
+/**
+ * 计划清单存储：按会话保存任务步骤，用于跨轮次与跨进程恢复进度
+ */
 public interface PlanRepository {
 
     List<PlanItem> load(String sessionId);
@@ -13,6 +15,9 @@ public interface PlanRepository {
 
     void delete(String sessionId);
 
+    /**
+     * 不落盘的空实现，用于无需保存计划进度的场景
+     */
     static PlanRepository noop() {
         return new PlanRepository() {
             @Override

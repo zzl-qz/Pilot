@@ -1,13 +1,12 @@
 package com.pilot.core.session.repository;
 
+import com.pilot.core.session.model.InterruptedRun;
+
 import java.time.Instant;
 import java.util.List;
 
-import com.pilot.core.session.model.InterruptedRun;
-
 /**
- * 运行记录端口：记录每次运行的开始/结束，用于断线后的状态校准，
- * 也为后续「断点续跑」保留基础数据。
+ * 运行记录存储端口：记录每次运行的起止状态，用于断线后的状态校准与断点续跑
  */
 public interface RunRepository {
 
@@ -16,26 +15,28 @@ public interface RunRepository {
     void finished(String runId, String status, Instant at);
 
     /**
-     * 把仍处于 RUNNING 的记录标记为中断（进程重启后调用），
-     * 避免界面把已经死掉的运行显示成「正在运行」。
-     *
-     * <p>返回被标记的运行本身就是调用方需要的信息：只有 runId + sessionId 齐了，
-     * 才能在会话事件流里补上终态，把会话状态一起收敛掉。
-     *
-     * @return 被标记的运行
+     * 进程重启后将仍处于 RUNNING 的记录收敛为中断态，并返回受影响的运行列表，
+     * 供调用方结合 runId 与 sessionId 在会话事件流中补齐终态
      */
     List<InterruptedRun> markInterrupted(Instant at);
 
-    /** 列出会话名下已有运行 ID，供级联删除同步清理磁盘快照目录。 */
+    /**
+     * 列出会话名下已有运行 ID，供级联删除时同步清理磁盘快照目录
+     */
     default List<String> runIdsBySession(String sessionId) {
         return List.of();
     }
 
-    /** 删除会话时一并清掉运行记录，避免 runs 表只增不减。 */
+    /**
+     * 删除会话时一并清理运行记录，避免 runs 表持续膨胀
+     */
     default int deleteBySession(String sessionId) {
         return 0;
     }
 
+    /**
+     * 不落盘的空实现，用于无需追踪运行生命周期的场景
+     */
     static RunRepository noop() {
         return new RunRepository() {
             @Override
