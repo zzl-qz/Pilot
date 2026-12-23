@@ -1,6 +1,15 @@
 package com.pilot.core.tool.file;
 
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+
 import java.io.IOException;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -8,17 +17,13 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 
-import com.pilot.core.message.ToolCall;
-import com.pilot.core.tool.SnapshotSink;
-import com.pilot.core.tool.ToolSupport;
-import com.pilot.core.tool.WritesFiles;
-import com.pilot.core.tool.runtime.ReadGuard;
-import com.pilot.core.workspace.PathValidator;
+/**
+ * 工作区新文件创建工具：自动创建父目录，已存在的文件拒绝覆盖（引导使用 {@code edit_file}）
+ */
+public class CreateFileTool extends CreateFileOperation implements WritesFiles {
 
-/** 在工作区内创建新文件，父目录自动创建；已存在的文件不覆盖，要求模型改用 edit_file。 */
-public final class CreateFileTool extends CreateFileOperation implements WritesFiles {
-    private final SnapshotSink snapshots;
-    private final PostEditDiagnostics diagnostics;
+    private final SnapshotSink snapshots; // 写前写后快照接收器
+    private final PostEditDiagnostics diagnostics; // 写后内联诊断钩子
 
     public CreateFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none());
@@ -33,9 +38,9 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
     }
 
     public CreateFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads,
-        PostEditDiagnostics diagnostics) {
+                          PostEditDiagnostics diagnostics) {
         super(paths, reads);
-        this.snapshots = java.util.Objects.requireNonNull(snapshots, "snapshots must not be null");
+        this.snapshots = Checks.isNotNull(snapshots, "snapshots 不能为空");
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
 
@@ -52,16 +57,16 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             Files.createDirectories(file.getParent());
             snapshots.beforeWrite(file);
             byte[] payload = content.getBytes(StandardCharsets.UTF_8);
-            try (var out = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            try (OutputStream out = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
                 created = true;
                 out.write(payload);
             }
             snapshots.afterWrite(file);
-            // 刚创建的文件视为已读：后续 edit_file 不会被「先读后改」拦截
+            // 刚创建的文件视为已读，避免后续 edit_file 被先读后改拦截
             reads.observed(file);
             reads.noteWrite();
-            baseResult =
-                "已创建 " + paths.display(file) + "（" + payload.length + " 字节，" + (int)content.lines().count() + " 行）";
+            baseResult = "已创建 " + paths.display(file) + "（" + payload.length + " 字节，"
+                    + (int) content.lines().count() + " 行）";
         } catch (IOException e) {
             if (created) {
                 try {
@@ -72,10 +77,11 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             }
             return "ERROR: 创建失败: " + e.getMessage();
         }
+
         String shown = paths.display(file);
         FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(file, shown, null, content);
         return FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, List.of(file), List.of(delta),
-            diagBaseline);
+                diagBaseline);
     }
 
     @Override
@@ -88,5 +94,4 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
         Object path = args == null ? null : args.get("path");
         return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
     }
-
 }

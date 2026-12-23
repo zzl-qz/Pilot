@@ -1,18 +1,18 @@
 package com.pilot.core.tool.file;
 
+import com.pilot.core.workspace.WorkspaceViolationException;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
-import com.pilot.core.workspace.WorkspaceViolationException;
-
 /**
- * 解析当前会话专属的只读附件路径：
- * 仅接受绝对路径，显式禁止 {@code ..} 路径段，禁止符号链接文件及目录软链逃逸，禁止越出当前会话目录。
+ * 会话只读附件路径解析器：仅接受绝对路径，显式禁止 {@code ..} 穿越、符号链接逃逸与跨会话目录越界
  */
 final class ReadOnlyAttachmentPathResolver {
+
     private ReadOnlyAttachmentPathResolver() {
     }
 
@@ -24,6 +24,8 @@ final class ReadOnlyAttachmentPathResolver {
         if (relative.getNameCount() == 0 || relative.toString().isEmpty()) {
             return realRoot;
         }
+
+        // 逐段步进校验，拒绝任意中间或末级符号链接
         Path cursor = walkWithoutSymlinks(realRoot, relative, trimmed);
         if (!Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
             return cursor;
@@ -40,7 +42,7 @@ final class ReadOnlyAttachmentPathResolver {
     }
 
     private static Path parseAbsoluteAttachmentPath(String trimmed, Path attachmentRoot,
-        WorkspaceViolationException fallbackError) {
+                                                    WorkspaceViolationException fallbackError) {
         if (trimmed.isEmpty()) {
             throw fallbackError;
         }
@@ -73,7 +75,7 @@ final class ReadOnlyAttachmentPathResolver {
     }
 
     private static Path relativizeUnderAttachmentRoot(Path normalized, Path attachmentRoot, Path realRoot,
-        WorkspaceViolationException fallbackError) {
+                                                      WorkspaceViolationException fallbackError) {
         if (normalized.startsWith(realRoot)) {
             return realRoot.relativize(normalized);
         }

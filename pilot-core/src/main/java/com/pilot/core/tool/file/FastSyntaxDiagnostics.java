@@ -1,25 +1,8 @@
 package com.pilot.core.tool.file;
 
-import java.io.IOException;
-import java.io.StringReader;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import com.pilot.core.util.FileNames;
+import com.pilot.core.util.Texts;
+import lombok.extern.slf4j.Slf4j;
 import org.xml.sax.ErrorHandler;
 import org.xml.sax.InputSource;
 import org.xml.sax.SAXException;
@@ -30,32 +13,49 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.Mark;
 import org.yaml.snakeyaml.error.MarkedYAMLException;
 import org.yaml.snakeyaml.error.YAMLException;
-
-import com.pilot.core.util.FileNames;
-import com.pilot.core.util.Texts;
-
+import org.yaml.snakeyaml.nodes.Node;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.TokenStreamLocation;
 import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
 /**
  * 快速语法增量诊断器：覆盖 Java / Python / JS / TS / JSON / YAML / XML，
- * 基于写前与写后内存文本差集，仅报告本次新引入的语法错误（Fail-Open）。
+ * 基于写前与写后内存文本差集，仅报告本次新引入的语法错误（Fail-Open）
  */
+@Slf4j
 public final class FastSyntaxDiagnostics {
+
     public static final String SYNTAX_DIAG_MARKER = "[语法诊断]";
-    private static final Logger LOGGER = LoggerFactory.getLogger(FastSyntaxDiagnostics.class);
-    private static final int MAX_CHECK_CHARS = 2 * 1024 * 1024;
-    private static final int MAX_REPORTED_ERRORS = 5;
-    private static final int MAX_OUTPUT_CHARS = 1_300;
-    private static final int MAX_MESSAGE_CHARS = 160;
-    private static final int ERROR_SNIPPET_RADIUS = 3;
-    private static final int MAX_SNIPPET_LINE_CHARS = 140;
+    private static final int MAX_CHECK_CHARS = 2 * 1024 * 1024; // 单文件语法检查字符上限
+    private static final int MAX_REPORTED_ERRORS = 5; // 单次最多展示的语法错误条数
+    private static final int MAX_OUTPUT_CHARS = 1_300; // 诊断摘要字符上限
+    private static final int MAX_MESSAGE_CHARS = 160; // 单条错误消息单行截断长度
+    private static final int ERROR_SNIPPET_RADIUS = 3; // 首处错误前后附带的上下文行数
+    private static final int MAX_SNIPPET_LINE_CHARS = 140; // 错误代码片段单行最大长度
     private static final ObjectMapper STRICT_JSON = JsonMapper.builder().build();
-    private static final ObjectMapper LENIENT_JSONC =
-        JsonMapper.builder().enable(JsonReadFeature.ALLOW_JAVA_COMMENTS, JsonReadFeature.ALLOW_TRAILING_COMMA).build();
+    private static final ObjectMapper LENIENT_JSONC = JsonMapper.builder()
+            .enable(JsonReadFeature.ALLOW_JAVA_COMMENTS, JsonReadFeature.ALLOW_TRAILING_COMMA)
+            .build();
     private static final Set<String> PYTHON_EXTS = Set.of("py", "pyi");
     private static final Set<String> JS_STRICT_EXTS = Set.of("js", "mjs", "cjs", "ts", "mts", "cts");
     private static final Set<String> JSX_EXTS = Set.of("jsx", "tsx");
@@ -66,21 +66,27 @@ public final class FastSyntaxDiagnostics {
     }
 
     public record SyntaxError(String path, int line, int column, String message) {
+
         public String format() {
             String summary = Texts.oneLine(message, MAX_MESSAGE_CHARS);
-            return column > 0 ? path + ":" + line + ":" + column + ": " + summary : path + ":" + line + ": " + summary;
+            return column > 0
+                    ? path + ":" + line + ":" + column + ": " + summary
+                    : path + ":" + line + ": " + summary;
         }
     }
 
     private FastSyntaxDiagnostics() {
     }
 
-    /** 先执行注入的 PostEditDiagnostics，再对未覆盖文件追加进程内快速语法增量诊断（零重复报告）。 */
+    /**
+     * 先执行注入的 PostEditDiagnostics，再对未覆盖文件追加进程内快速语法增量诊断（零重复报告）
+     */
     static String appendWithPostEdit(String baseResult, PostEditDiagnostics diagnostics, List<Path> files,
-        List<FileDelta> deltas, Object baseline) {
+                                     List<FileDelta> deltas, Object baseline) {
         String withInjected = PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, files, baseline);
-        String injectedPortion =
-            withInjected.length() > baseResult.length() ? withInjected.substring(baseResult.length()) : "";
+        String injectedPortion = withInjected.length() > baseResult.length()
+                ? withInjected.substring(baseResult.length())
+                : "";
         Set<String> alreadyReported = new HashSet<>();
         if (!injectedPortion.isBlank() && deltas != null) {
             for (FileDelta delta : deltas) {
@@ -93,13 +99,16 @@ public final class FastSyntaxDiagnostics {
         return fastDiag.isEmpty() ? withInjected : withInjected + "\n" + fastDiag;
     }
 
-    /** 检查一批改动文件，仅返回本次净新增的语法错误摘要；无新增错误返回空串。 */
+    /**
+     * 检查一批改动文件，仅返回本次净新增的语法错误摘要；无新增错误返回空串
+     */
     static String diagnoseNewErrors(List<FileDelta> deltas, Set<String> skipDisplayPaths) {
         if (deltas == null || deltas.isEmpty()) {
             return "";
         }
         List<SyntaxError> newlyIntroduced = new ArrayList<>();
         Map<String, String> afterByPath = new LinkedHashMap<>();
+
         for (FileDelta delta : deltas) {
             if (delta == null || delta.afterText() == null || delta.afterText().length() > MAX_CHECK_CHARS) {
                 continue;
@@ -112,13 +121,15 @@ public final class FastSyntaxDiagnostics {
                 continue;
             }
             List<SyntaxError> beforeErrors = delta.beforeText() == null || delta.beforeText().length() > MAX_CHECK_CHARS
-                ? List.of() : checkContent(delta.file(), delta.displayPath(), delta.beforeText());
+                    ? List.of()
+                    : checkContent(delta.file(), delta.displayPath(), delta.beforeText());
             List<SyntaxError> added = computeDelta(beforeErrors, afterErrors);
             if (!added.isEmpty()) {
                 newlyIntroduced.addAll(added);
                 afterByPath.putIfAbsent(delta.displayPath(), delta.afterText());
             }
         }
+
         String summary = formatSummary(newlyIntroduced);
         if (summary.isEmpty()) {
             return "";
@@ -127,7 +138,9 @@ public final class FastSyntaxDiagnostics {
         return snippet.isEmpty() ? summary : summary + "\n" + snippet;
     }
 
-    /** 围绕首处新增语法错误附带前后各 3 行带行号上下文，让模型无需额外 read_file 即可一轮修复。 */
+    /**
+     * 围绕首处新增语法错误附带前后各 3 行带行号上下文，方便一轮内直接修复
+     */
     private static String formatErrorContextSnippet(SyntaxError first, Map<String, String> afterByPath) {
         if (first == null || first.line() < 1) {
             return "";
@@ -156,12 +169,16 @@ public final class FastSyntaxDiagnostics {
         return out.toString();
     }
 
-    /** 供跨包代码索引与符号读取工具复用 {@link EditableText#decode(byte[])}，避免重复解码或破坏非 UTF-8 仓库。 */
+    /**
+     * 供跨包代码索引与符号读取工具复用 {@link EditableText#decode(byte[])}，保持非 UTF-8 编码兼容
+     */
     public static String decodeText(byte[] bytes) {
         return EditableText.decode(bytes == null ? new byte[0] : bytes).text();
     }
 
-    /** 读取磁盘文件并执行快速语法检查（供交付门禁复检已记录的语法报错文件是否已修复；Fail-Open）。 */
+    /**
+     * 读取磁盘文件并执行快速语法检查（供交付门禁复检已记录的语法报错文件是否已修复；Fail-Open）
+     */
     public static List<SyntaxError> checkFile(Path file, String displayPath) {
         if (file == null || !Files.isRegularFile(file)) {
             return List.of();
@@ -173,7 +190,7 @@ public final class FastSyntaxDiagnostics {
             String content = EditableText.decode(Files.readAllBytes(file)).text();
             return checkContent(file, displayPath, content);
         } catch (IOException | RuntimeException failure) {
-            LOGGER.debug("FastSyntaxDiagnostics.checkFile skipped {}: {}", displayPath, failure.getMessage());
+            log.debug("FastSyntaxDiagnostics.checkFile skipped {}: {}", displayPath, failure.getMessage());
             return List.of();
         }
     }
@@ -185,7 +202,7 @@ public final class FastSyntaxDiagnostics {
         String ext = FileNames.extension(file).toLowerCase(Locale.ROOT);
         try {
             if ("java".equals(ext)) {
-                return checkJava(file, displayPath, content);
+                return JavaSyntaxChecker.check(file, displayPath, content);
             }
             if (PYTHON_EXTS.contains(ext)) {
                 return PythonSyntaxChecker.check(file, displayPath, stripBom(content));
@@ -206,13 +223,9 @@ public final class FastSyntaxDiagnostics {
                 return JsTsSyntaxScanner.scan(displayPath, stripBom(content), true);
             }
         } catch (RuntimeException failure) {
-            LOGGER.debug("FastSyntaxDiagnostics skipped {}: {}", displayPath, failure.getMessage());
+            log.debug("FastSyntaxDiagnostics skipped {}: {}", displayPath, failure.getMessage());
         }
         return List.of();
-    }
-
-    private static List<SyntaxError> checkJava(Path file, String displayPath, String content) {
-        return JavaSyntaxChecker.check(file, displayPath, content);
     }
 
     private static List<SyntaxError> checkJson(String displayPath, String content, boolean lenient) {
@@ -242,7 +255,7 @@ public final class FastSyntaxDiagnostics {
             LoaderOptions options = new LoaderOptions();
             options.setAllowDuplicateKeys(true);
             Yaml yaml = new Yaml(new SafeConstructor(options));
-            var nodes = yaml.composeAll(new StringReader(body)).iterator();
+            Iterator<Node> nodes = yaml.composeAll(new StringReader(body)).iterator();
             while (nodes.hasNext()) {
                 nodes.next();
             }
@@ -292,6 +305,8 @@ public final class FastSyntaxDiagnostics {
         if (before.isEmpty()) {
             return after;
         }
+
+        // 先按“行号 + 归一化消息”精确抵消，再按纯消息抵消，避免插入/删除行引发历史误报
         Map<String, Integer> exactBefore = new HashMap<>();
         Map<String, Integer> messageBefore = new HashMap<>();
         for (SyntaxError err : before) {
@@ -299,6 +314,7 @@ public final class FastSyntaxDiagnostics {
             exactBefore.merge(err.line() + "|" + norm, 1, Integer::sum);
             messageBefore.merge(norm, 1, Integer::sum);
         }
+
         List<SyntaxError> unmatched = new ArrayList<>();
         for (SyntaxError err : after) {
             String norm = normalizeMessage(err.message());
@@ -311,6 +327,7 @@ public final class FastSyntaxDiagnostics {
                 unmatched.add(err);
             }
         }
+
         List<SyntaxError> added = new ArrayList<>();
         for (SyntaxError err : unmatched) {
             String norm = normalizeMessage(err.message());
@@ -337,6 +354,7 @@ public final class FastSyntaxDiagnostics {
         int limit = Math.min(total, MAX_REPORTED_ERRORS);
         String prefix = SYNTAX_DIAG_MARKER + " 本次新增 ";
         int reservedHeaderLen = (prefix + total + " 处语法错误（显示前 " + limit + " 条）：").length();
+
         StringBuilder body = new StringBuilder();
         int shown = 0;
         for (int i = 0; i < limit; i++) {
@@ -347,7 +365,9 @@ public final class FastSyntaxDiagnostics {
             body.append(line);
             shown++;
         }
-        String header = total > shown ? prefix + total + " 处语法错误（显示前 " + shown + " 条）：" : prefix + total + " 处语法错误：";
+        String header = total > shown
+                ? prefix + total + " 处语法错误（显示前 " + shown + " 条）："
+                : prefix + total + " 处语法错误：";
         return header + body;
     }
 
@@ -378,11 +398,12 @@ public final class FastSyntaxDiagnostics {
         return file.toString().replace('\\', '/').toLowerCase(Locale.ROOT).contains("/.vscode/");
     }
 
-    private static final class SilentSaxErrorHandler implements ErrorHandler {
+    private static class SilentSaxErrorHandler implements ErrorHandler {
+
         @Override
         public void warning(SAXParseException exception) {
-            LOGGER.debug("XML warning at {}:{}: {}", exception.getLineNumber(), exception.getColumnNumber(),
-                exception.getMessage());
+            log.debug("XML warning at {}:{}: {}", exception.getLineNumber(), exception.getColumnNumber(),
+                    exception.getMessage());
         }
 
         @Override

@@ -1,5 +1,7 @@
 package com.pilot.core.tool.file;
 
+import lombok.Getter;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -8,26 +10,41 @@ import java.util.Set;
 
 /**
  * 线性单趟 JS/TS/JSX/TSX 词法与定界符平衡扫描器（无回溯正则），
- * 捕获未闭合字符串、模板字面量、块注释与括号失配。
+ * 捕获未闭合字符串、模板字面量、块注释与括号失配
  */
-final class JsTsSyntaxScanner {
-    private static final int MAX_ERRORS = 5;
-    private static final Set<String> REGEX_PREFIX_KEYWORDS = Set.of("return", "case", "throw", "typeof", "void",
-        "delete", "in", "instanceof", "of", "await", "yield", "new", "else", "do");
+class JsTsSyntaxScanner {
 
-    private record OpenDelim(char symbol, int line, int col, boolean templateExpr) {
+    private static final int MAX_ERRORS = 5; // 单次最多收集错误数
+    private static final Set<String> REGEX_PREFIX_KEYWORDS = Set.of(
+            "return", "case", "throw", "typeof", "void", "delete", "in",
+            "instanceof", "of", "await", "yield", "new", "else", "do");
+
+    @Getter
+    private static class OpenDelim {
+
+        private final char symbol; // 左定界符字符
+        private final int line; // 出现行号
+        private final int col; // 出现列号
+        private final boolean templateExpr; // 是否为模板字符串 ${...} 插值左花括号
+
+        private OpenDelim(char symbol, int line, int col, boolean templateExpr) {
+            this.symbol = symbol;
+            this.line = line;
+            this.col = col;
+            this.templateExpr = templateExpr;
+        }
     }
 
-    private final String displayPath;
-    private final String text;
-    private final boolean jsx;
-    private final int length;
-    private final Deque<OpenDelim> stack = new ArrayDeque<>();
-    private final List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>();
-    private int pos;
-    private int line = 1;
-    private int col = 1;
-    private boolean regexAllowed = true;
+    private final String displayPath; // 展示路径
+    private final String text; // 待扫描源码
+    private final boolean jsx; // 是否允许 JSX 语法宽松处理
+    private final int length; // 源码总长度
+    private final Deque<OpenDelim> stack = new ArrayDeque<>(); // 未闭合左定界符栈
+    private final List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>(); // 已收集错误列表
+    private int pos; // 当前字符偏移
+    private int line = 1; // 当前行号（1-based）
+    private int col = 1; // 当前列号（1-based）
+    private boolean regexAllowed = true; // 当前词法位置是否允许正斜杠开启正则字面量
 
     private JsTsSyntaxScanner(String displayPath, String text, boolean jsx) {
         this.displayPath = displayPath;
@@ -79,7 +96,7 @@ final class JsTsSyntaxScanner {
         }
         if (errors.isEmpty() && !stack.isEmpty()) {
             OpenDelim unclosed = stack.peek();
-            addError(unclosed.line(), unclosed.col(), "SyntaxError: unclosed '" + unclosed.symbol() + "'");
+            addError(unclosed.getLine(), unclosed.getCol(), "SyntaxError: unclosed '" + unclosed.getSymbol() + "'");
         }
         return errors;
     }
@@ -95,12 +112,12 @@ final class JsTsSyntaxScanner {
             int closeLine = line;
             int closeCol = col;
             advance();
-            if (c == '}' && !stack.isEmpty() && stack.peek().templateExpr()) {
+            if (c == '}' && !stack.isEmpty() && stack.peek().isTemplateExpr()) {
                 OpenDelim expr = stack.pop();
-                scanTemplateChunk(expr.line(), expr.col());
+                scanTemplateChunk(expr.getLine(), expr.getCol());
                 return true;
             }
-            if (stack.isEmpty() || !matches(stack.peek().symbol(), c)) {
+            if (stack.isEmpty() || !matches(stack.peek().getSymbol(), c)) {
                 addError(closeLine, closeCol, "SyntaxError: unexpected closing '" + c + "'");
             } else {
                 stack.pop();
@@ -259,6 +276,6 @@ final class JsTsSyntaxScanner {
 
     private static boolean isRegexPrefixChar(char c) {
         return c == ',' || c == ';' || c == ':' || c == '=' || c == '!' || c == '?' || c == '&' || c == '|' || c == '^'
-            || c == '~' || c == '+' || c == '-' || c == '*' || c == '%' || c == '<' || c == '>';
+                || c == '~' || c == '+' || c == '-' || c == '*' || c == '%' || c == '<' || c == '>';
     }
 }

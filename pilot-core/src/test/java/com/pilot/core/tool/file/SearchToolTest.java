@@ -358,25 +358,25 @@ class SearchToolTest {
         SearchTool.ParsedRgLine plain =
             SearchTool.parseRipgrepLine(null, true, "C:\\foo:12:bar", false, new HashMap<>());
         assertNotNull(plain);
-        assertEquals("C:\\foo", plain.file());
-        assertEquals("12", plain.lineNumber());
-        assertEquals("bar", plain.content());
-        assertFalse(plain.context());
+        assertEquals("C:\\foo", plain.getFile());
+        assertEquals("12", plain.getLineNumber());
+        assertEquals("bar", plain.getContent());
+        assertFalse(plain.isContext());
 
         SearchTool.ParsedRgLine nested =
             SearchTool.parseRipgrepLine(null, true, "D:\\repo\\src\\App.java:45:key: value", false, new HashMap<>());
         assertNotNull(nested);
-        assertEquals("D:\\repo\\src\\App.java", nested.file());
-        assertEquals("45", nested.lineNumber());
-        assertEquals("key: value", nested.content());
+        assertEquals("D:\\repo\\src\\App.java", nested.getFile());
+        assertEquals("45", nested.getLineNumber());
+        assertEquals("key: value", nested.getContent());
 
         SearchTool.ParsedRgLine ctx = SearchTool.parseRipgrepLine(Path.of("2026-11-20.md"), false,
             "C:\\repo\\2026-11-20.md-18-context line", true, new HashMap<>());
         assertNotNull(ctx);
-        assertEquals("C:\\repo\\2026-11-20.md", ctx.file());
-        assertEquals("18", ctx.lineNumber());
-        assertEquals("context line", ctx.content());
-        assertTrue(ctx.context());
+        assertEquals("C:\\repo\\2026-11-20.md", ctx.getFile());
+        assertEquals("18", ctx.getLineNumber());
+        assertEquals("context line", ctx.getContent());
+        assertTrue(ctx.isContext());
     }
 
     @Test

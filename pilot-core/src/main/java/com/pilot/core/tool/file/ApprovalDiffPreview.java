@@ -1,18 +1,19 @@
 package com.pilot.core.tool.file;
 
+import com.pilot.core.tool.ToolSupport;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.pilot.core.tool.ToolSupport;
-
 /**
- * 为文件编辑 / 创建 / 补丁工具生成紧凑的审批预览差异，避免审批卡片信息过载又让用户无需盲批。
+ * 为文件编辑 / 创建 / 重写 / 补丁工具生成紧凑的审批预览差异，兼顾可读性与卡片体积上限
  */
 final class ApprovalDiffPreview {
-    private static final int MAX_LINES = 36;
-    private static final int MAX_CHARS = 1800;
+
+    private static final int MAX_LINES = 36; // 审批预览最大行数
+    private static final int MAX_CHARS = 1_800; // 审批预览最大字符数
 
     private ApprovalDiffPreview() {
     }
@@ -41,13 +42,13 @@ final class ApprovalDiffPreview {
         List<String> paths = new ArrayList<>();
         try {
             for (EditFileOperation.FileSpec spec : EditFileOperation.parseFiles(args)) {
-                paths.add(spec.rawPath());
-                if (spec.create()) {
-                    out.append("--- /dev/null\n+++ b/").append(spec.rawPath()).append("\n@@ 新建文件 @@\n");
-                    appendPrefixed(out, "+", spec.content());
+                paths.add(spec.getRawPath());
+                if (spec.isCreate()) {
+                    out.append("--- /dev/null\n+++ b/").append(spec.getRawPath()).append("\n@@ 新建文件 @@\n");
+                    appendPrefixed(out, "+", spec.getContent());
                 } else {
-                    out.append("--- a/").append(spec.rawPath()).append("\n+++ b/").append(spec.rawPath()).append('\n');
-                    appendEdits(out, spec.edits());
+                    out.append("--- a/").append(spec.getRawPath()).append("\n+++ b/").append(spec.getRawPath()).append('\n');
+                    appendEdits(out, spec.getEdits());
                 }
             }
         } catch (IllegalArgumentException invalid) {

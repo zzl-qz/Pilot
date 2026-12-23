@@ -1,18 +1,4 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.file;
-
-import java.io.IOException;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.pilot.core.edit.AnchoredEditOperation;
 import com.pilot.core.edit.AnchoredPatch;
@@ -34,46 +20,60 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
- * 基于行指纹锚点的单文件/跨文件原子编辑工具：全量校验后一次原子落盘，失败自动全量回滚。
+ * 基于行指纹锚点的单文件/跨文件原子编辑工具：全量校验后一次原子落盘，失败自动全量回滚
  */
+@Slf4j
 @ToolMeta(name = ToolNames.ANCHORED_EDIT, description = "使用 line:xx 行指纹锚点执行单文件或跨文件原子编辑；锚点失配会返回最新行指纹窗口，任意文件失败自动回滚。")
-public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implements WritesFiles {
+public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implements WritesFiles {
+
     public static final String NAME = ToolNames.ANCHORED_EDIT;
-    private static final Logger LOGGER = LoggerFactory.getLogger(AnchoredEditTool.class);
-
-    /** 单条锚点编辑步骤。 */
-    public record EditStep(@Param(desc = "编辑动作：replace、insert_after 或 delete", enumValues = {
-        "replace", "insert_after", "delete"}) String action,
-        @Param(name = "start_anchor", desc = "起始行指纹锚点，格式 line:xx，例如 42:a7") String startAnchor,
-        @Param(required = false, name = "end_anchor", desc = "可选结束行指纹锚点，单行编辑可省略") String endAnchor,
-        @Param(required = false, strip = false, desc = "replace 或 insert_after 写入的新代码内容") String content){
-    }
-
-    /** 单个文件的补丁集合。 */
-    public record FilePatch(@Param(desc = "工作区内的相对文件路径") String path,
-        @Param(desc = "该文件内互不重叠的锚点编辑步骤列表") List<EditStep> operations) {
-    }
-
-    /** {@code anchored_edit} 工具参数。 */
-    public record Args(@Param(desc = "要在同一事务中原子提交的一个或多个文件补丁") List<FilePatch> files) {
-    }
-
-    private final PathValidator pathValidator;
-    private final SnapshotSink snapshots;
-    private final ReadGuard readGuard;
-    private final PostEditDiagnostics diagnostics;
 
     /**
-     * 构造跨文件行指纹原子编辑工具。
-     *
-     * <p>示例：{@code AnchoredEditTool tool = new AnchoredEditTool(paths, snapshots, reads, diagnostics);}
+     * 单条锚点编辑步骤
      */
+    public record EditStep(
+            @Param(desc = "编辑动作：replace、insert_after 或 delete", enumValues = {"replace", "insert_after", "delete"}) String action,
+            @Param(name = "start_anchor", desc = "起始行指纹锚点，格式 line:xx，例如 42:a7") String startAnchor,
+            @Param(required = false, name = "end_anchor", desc = "可选结束行指纹锚点，单行编辑可省略") String endAnchor,
+            @Param(required = false, strip = false, desc = "replace 或 insert_after 写入的新代码内容") String content) {
+    }
+
+    /**
+     * 单个文件的补丁集合
+     */
+    public record FilePatch(
+            @Param(desc = "工作区内的相对文件路径") String path,
+            @Param(desc = "该文件内互不重叠的锚点编辑步骤列表") List<EditStep> operations) {
+    }
+
+    /**
+     * {@code anchored_edit} 工具参数
+     */
+    public record Args(
+            @Param(desc = "要在同一事务中原子提交的一个或多个文件补丁") List<FilePatch> files) {
+    }
+
+    private final PathValidator pathValidator; // 工作区路径校验器
+    private final SnapshotSink snapshots; // 写前写后快照接收器
+    private final ReadGuard readGuard; // 先读后改与新鲜度守卫
+    private final PostEditDiagnostics diagnostics; // 写后内联诊断钩子
+
     public AnchoredEditTool(PathValidator pathValidator, SnapshotSink snapshots, ReadGuard readGuard,
-        PostEditDiagnostics diagnostics) {
+                            PostEditDiagnostics diagnostics) {
         super(Args.class);
-        this.pathValidator = Objects.requireNonNull(pathValidator, "pathValidator must not be null");
+        this.pathValidator = Checks.isNotNull(pathValidator, "pathValidator 不能为空");
         this.snapshots = snapshots == null ? SnapshotSink.none() : snapshots;
         this.readGuard = readGuard == null ? ReadGuard.allowAll() : readGuard;
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
@@ -92,7 +92,7 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
         try {
             return commitTransaction(args.files());
         } catch (IOException | RuntimeException failure) {
-            LOGGER.warn("anchored_edit 执行失败", failure);
+            log.warn("anchored_edit 执行失败", failure);
             return ToolResult.text("ERROR: " + formatFailureMessage(failure));
         }
     }
@@ -138,26 +138,28 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
         for (Path file : resolvedFiles) {
             snapshots.beforeWrite(file);
         }
-        // 所有文件完成诊断和快照后再统一复核，避免上一份快照完成后用户保存的内容被覆盖。
+
+        // 所有文件完成诊断基线和快照后再统一复核，避免并发期间被外部修改
         for (Path file : resolvedFiles) {
             ensureFileObservedAndFresh(file, pathValidator.display(file));
         }
+
         TransactionJournal journal = transaction.commit();
         List<String> changedPaths = recordCommitEffects(journal.modifiedFiles(), changes);
         String baseMessage = "Committed transaction " + journal.transactionId() + " across " + changedPaths.size()
-            + " file(s): " + String.join(", ", changedPaths);
-        String finalMessage =
-            PostEditDiagnostics.appendDiagnosticsSafe(baseMessage, diagnostics, journal.modifiedFiles(), baseline);
+                + " file(s): " + String.join(", ", changedPaths);
+        String finalMessage = PostEditDiagnostics.appendDiagnosticsSafe(
+                baseMessage, diagnostics, journal.modifiedFiles(), baseline);
         return new ToolResult(finalMessage, changedPaths, List.of());
     }
 
     private Map<Path, List<LineChange>> stageAllPatches(EditTransaction transaction, List<FilePatch> patches)
-        throws IOException {
+            throws IOException {
         Map<Path, List<LineChange>> changes = new LinkedHashMap<>();
         for (FilePatch patch : patches) {
             Path resolved = pathValidator.resolveWritable(patch.path());
-            Checks.isTrue(!changes.containsKey(resolved), () -> new IllegalArgumentException("Duplicate target file \""
-                + patch.path() + "\" in anchored_edit batch: expected each file once per transaction"));
+            Checks.isTrue(!changes.containsKey(resolved),
+                    "Duplicate target file \"" + patch.path() + "\" in anchored_edit batch: expected each file once per transaction");
             ensureFileObservedAndFresh(resolved, patch.path());
             changes.put(resolved, stageSingleFile(transaction, resolved, patch));
         }
@@ -165,11 +167,13 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
     }
 
     private List<LineChange> stageSingleFile(EditTransaction transaction, Path resolved, FilePatch patch)
-        throws IOException {
+            throws IOException {
         try {
             List<AnchoredEditOperation> operations = parseOperations(patch.operations());
-            List<LineChange> changes = operations.stream().map(AnchoredEditTool::lineChange)
-                .sorted(Comparator.comparingInt(LineChange::start)).toList();
+            List<LineChange> changes = operations.stream()
+                    .map(AnchoredEditTool::lineChange)
+                    .sorted(Comparator.comparingInt(LineChange::start))
+                    .toList();
             String unseen = readGuard.checkEdit(resolved, changes);
             Checks.isTrue(unseen.isEmpty(), () -> new IllegalStateException(unseen));
             EditableText.DecodedText decoded = EditableText.readDecodedForReplacement(resolved, patch.path());
@@ -186,16 +190,17 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
         int start = operation.startAnchor().lineNumber();
         int end = operation.endAnchor().lineNumber();
         int removed = operation.action() == EditAction.INSERT_AFTER ? 0 : end - start + 1;
-        int added = operation.action() == EditAction.DELETE_RANGE ? 0
-            : Math.max(1, (int)operation.replacementText().lines().count());
+        int added = operation.action() == EditAction.DELETE_RANGE
+                ? 0
+                : Math.max(1, (int) operation.replacementText().lines().count());
         return new LineChange(start, end, added - removed);
     }
 
     private void ensureFileObservedAndFresh(Path resolved, String rawPath) {
         Checks.isTrue(readGuard.isObserved(resolved), () -> new IllegalStateException(
-            "File \"" + rawPath + "\" was not read in this run: expected read_file or read_symbol before editing"));
-        Checks.isTrue(readGuard.isFresh(resolved), () -> new IllegalStateException("File \"" + rawPath
-            + "\" changed on disk after last read: expected fresh read_file or read_symbol before editing"));
+                "File \"" + rawPath + "\" was not read in this run: expected read_file or read_symbol before editing"));
+        Checks.isTrue(readGuard.isFresh(resolved), () -> new IllegalStateException(
+                "File \"" + rawPath + "\" changed on disk after last read: expected fresh read_file or read_symbol before editing"));
     }
 
     private List<String> recordCommitEffects(List<Path> modifiedFiles, Map<Path, List<LineChange>> changes) {
@@ -210,8 +215,7 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
     }
 
     private static List<AnchoredEditOperation> parseOperations(List<EditStep> steps) {
-        Checks.isTrue(steps != null && !steps.isEmpty(),
-            () -> new IllegalArgumentException("operations list is empty: expected at least one EditStep"));
+        Checks.isTrue(steps != null && !steps.isEmpty(), "operations list is empty: expected at least one EditStep");
         List<AnchoredEditOperation> parsed = new ArrayList<>(steps.size());
         for (EditStep step : steps) {
             parsed.add(toOperation(step));
@@ -233,13 +237,13 @@ public final class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> imp
             case "insert_after" -> EditAction.INSERT_AFTER;
             case "delete" -> EditAction.DELETE_RANGE;
             default -> throw new IllegalArgumentException(
-                "Action \"" + rawAction + "\" is invalid: expected one of replace, insert_after, delete");
+                    "Action \"" + rawAction + "\" is invalid: expected one of replace, insert_after, delete");
         };
     }
 
     @Override
     public String changedPath(ToolCall call) {
-        // 多文件规范变更路径统一经 ToolResult.changedPaths() 返回，避免与未归一化参数重复记账。
+        // 多文件规范变更路径统一经 ToolResult.changedPaths() 返回，避免重复记账
         return null;
     }
 

@@ -1,0 +1,199 @@
+package com.pilot.core.tool.file;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
+
+/**
+ * 轻量级分层 {@code .gitignore}/{@code .ignore} 规则匹配器（支持 Monorepo 子目录嵌套规则），
+ * 供 {@link SearchToolFallbackEngine} 与 {@link GlobFilesTool} 复用
+ */
+@Slf4j
+class SearchToolIgnoreRules {
+
+    static final SearchToolIgnoreRules EMPTY = new SearchToolIgnoreRules(null);
+    private static final long MAX_IGNORE_FILE_BYTES = 256L * 1024; // 单个忽略文件读取上限
+    private static final List<String> IGNORE_FILE_NAMES = List.of(".gitignore", ".ignore");
+
+    /**
+     * 单条解析后的忽略规则
+     */
+    @Getter
+    private static class Rule {
+
+        private final boolean negated; // 是否为 ! 取反放行规则
+        private final boolean dirOnly; // 是否仅匹配目录（以 / 结尾）
+        private final boolean anchored; // 是否锚定相对路径（含 /）
+        private final Pattern pattern; // 编译后的 glob 正则
+
+        private Rule(boolean negated, boolean dirOnly, boolean anchored, Pattern pattern) {
+            this.negated = negated;
+            this.dirOnly = dirOnly;
+            this.anchored = anchored;
+            this.pattern = pattern;
+        }
+
+        private boolean matches(String relativePath, String basename, boolean directory) {
+            if (dirOnly && !directory) {
+                return false;
+            }
+            if (anchored) {
+                return pattern.matcher(relativePath).matches();
+            }
+            return pattern.matcher(basename).matches() || pattern.matcher(relativePath).matches();
+        }
+    }
+
+    private final Path root; // 工作区根目录（已归一化）
+    private final Map<Path, List<Rule>> rulesByDir = new HashMap<>(); // 目录 -> 该目录忽略规则缓存
+    private final Map<Path, Boolean> ignoredDirs = new HashMap<>(); // 目录 -> 忽略判定缓存
+
+    private SearchToolIgnoreRules(Path root) {
+        this.root = root;
+    }
+
+    static SearchToolIgnoreRules load(Path root) {
+        if (root == null || !Files.isDirectory(root)) {
+            return EMPTY;
+        }
+        return new SearchToolIgnoreRules(root.toAbsolutePath().normalize());
+    }
+
+    boolean isIgnored(Path candidate, boolean directory) {
+        if (root == null || candidate == null) {
+            return false;
+        }
+        Path normalized = candidate.toAbsolutePath().normalize();
+        if (!normalized.startsWith(root) || normalized.equals(root)) {
+            return false;
+        }
+        if (directory) {
+            Boolean cached = ignoredDirs.get(normalized);
+            if (cached != null) {
+                return cached;
+            }
+        }
+
+        // 逐级检查祖先目录，任一祖先被忽略则直接短路
+        Path rel = root.relativize(normalized);
+        List<Path> ancestors = new ArrayList<>(rel.getNameCount());
+        Path current = root;
+        ancestors.add(current);
+        for (int i = 0; i < rel.getNameCount() - 1; i++) {
+            current = current.resolve(rel.getName(i));
+            if (isDirectoryIgnored(current, ancestors)) {
+                if (directory) {
+                    ignoredDirs.put(normalized, true);
+                }
+                return true;
+            }
+            ancestors.add(current);
+        }
+
+        boolean ignored = evaluateRules(ancestors, normalized, directory);
+        if (directory) {
+            ignoredDirs.put(normalized, ignored);
+        }
+        return ignored;
+    }
+
+    private List<Rule> rulesForDir(Path dir) {
+        return rulesByDir.computeIfAbsent(dir, SearchToolIgnoreRules::loadDirectoryRules);
+    }
+
+    private static List<Rule> loadDirectoryRules(Path dir) {
+        List<Rule> parsed = new ArrayList<>();
+        for (String fileName : IGNORE_FILE_NAMES) {
+            Path file = dir.resolve(fileName);
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            try {
+                if (Files.size(file) > MAX_IGNORE_FILE_BYTES) {
+                    continue;
+                }
+                String text = EditableText.decode(Files.readAllBytes(file)).text();
+                for (String rawLine : text.lines().toList()) {
+                    Rule rule = parseLine(rawLine);
+                    if (rule != null) {
+                        parsed.add(rule);
+                    }
+                }
+            } catch (IOException e) {
+                log.debug("跳过不可读的 ignore 文件 {}: {}", file, e.getMessage());
+            }
+        }
+        return parsed.isEmpty() ? List.of() : List.copyOf(parsed);
+    }
+
+    private static Rule parseLine(String rawLine) {
+        if (rawLine == null) {
+            return null;
+        }
+        String line = rawLine.strip();
+        if (line.isEmpty() || line.startsWith("#")) {
+            return null;
+        }
+        boolean negated = false;
+        if (line.startsWith("!")) {
+            negated = true;
+            line = line.substring(1).strip();
+        }
+        if (line.isEmpty()) {
+            return null;
+        }
+        boolean dirOnly = line.endsWith("/");
+        if (dirOnly) {
+            line = line.substring(0, line.length() - 1);
+        }
+        if (line.isEmpty()) {
+            return null;
+        }
+        boolean anchored = line.startsWith("/") || line.contains("/");
+        if (line.startsWith("/")) {
+            line = line.substring(1);
+        }
+        try {
+            return new Rule(negated, dirOnly, anchored, SearchToolQuery.compileGlob(line));
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
+    }
+
+    private boolean isDirectoryIgnored(Path dir, List<Path> ancestors) {
+        Boolean cached = ignoredDirs.get(dir);
+        if (cached != null) {
+            return cached;
+        }
+        boolean ignored = evaluateRules(ancestors, dir, true);
+        ignoredDirs.put(dir, ignored);
+        return ignored;
+    }
+
+    private boolean evaluateRules(List<Path> ancestors, Path target, boolean directory) {
+        String basename = target.getFileName().toString();
+        boolean ignored = false;
+        for (Path dir : ancestors) {
+            List<Rule> dirRules = rulesForDir(dir);
+            if (dirRules.isEmpty()) {
+                continue;
+            }
+            String relative = dir.relativize(target).toString().replace('\\', '/');
+            for (Rule rule : dirRules) {
+                if (rule.matches(relative, basename, directory)) {
+                    ignored = !rule.isNegated();
+                }
+            }
+        }
+        return ignored;
+    }
+}

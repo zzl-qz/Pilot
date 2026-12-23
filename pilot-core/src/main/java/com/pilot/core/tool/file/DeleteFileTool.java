@@ -1,12 +1,5 @@
 package com.pilot.core.tool.file;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Map;
-
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.SnapshotSink;
@@ -17,13 +10,21 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
 /**
- * 删除工作区内的单个普通文件，并在删除前写入运行快照以便一键回滚。
- * 拒绝目录、符号链接、越界路径以及本次运行未读过的文件。
+ * 删除工作区内的单个普通文件，并在删除前写入运行快照以便回滚；拒绝目录、符号链接与未读文件
  */
 @ToolMeta(name = ToolNames.DELETE_FILE)
-public final class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
-    public record Args(@Param(required = true, desc = "工作区内待删除的相对文件路径（仅支持普通文件）") String path) {
+public class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
+
+    public record Args(
+            @Param(required = true, desc = "工作区内待删除的相对文件路径（仅支持普通文件）") String path) {
     }
 
     public DeleteFileTool(PathValidator paths) {
@@ -55,6 +56,7 @@ public final class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
         if (reads.isObserved(file) && !reads.isFresh(file)) {
             return ToolResult.text("ERROR: 文件 " + rawPath + " 自上次读取后已被外部修改，请先 read_file 确认最新内容后再删除。");
         }
+
         String shown = paths.display(file);
         try {
             snapshots.beforeWrite(file);
@@ -77,5 +79,4 @@ public final class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
         Object path = args == null ? null : args.get("path");
         return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
     }
-
 }

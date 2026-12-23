@@ -1,5 +1,11 @@
 package com.pilot.core.tool.file;
 
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,42 +20,34 @@ import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
-
 /**
- * 跨平台 Python 轻量语法诊断器：优先使用当前工作区 `.venv` / `venv` 中的 Python 解释器，
- * 回退本机 PATH 上的 `python3` / `python`，通过 stdin + 内联 `ast.parse` 在短超时内精确检测
- * `SyntaxError` / `IndentationError` / `TabError`；无可用环境或超时时 Fail-Open 静默跳过。
+ * 跨平台 Python 轻量语法诊断器：优先使用工作区 {@code .venv}/{@code venv} 中的解释器，
+ * 回退本机 PATH 上的 {@code python3}/{@code python}，经 stdin 与内联 {@code ast.parse} 快速检测语法错误（Fail-Open）
  */
+@Slf4j
 final class PythonSyntaxChecker {
-    private static final Logger LOGGER = LoggerFactory.getLogger(PythonSyntaxChecker.class);
-    static final long DEFAULT_TIMEOUT_MS = 2_000L;
-    private static final int MAX_VENV_SEARCH_DEPTH = 12;
-    private static final int MAX_OUTPUT_BYTES = 16_384;
+
+    static final long DEFAULT_TIMEOUT_MS = 2_000L; // 单次 ast.parse 超时阈值（毫秒）
+    private static final int MAX_VENV_SEARCH_DEPTH = 12; // 向上探测虚拟环境的最大目录深度
+    private static final int MAX_OUTPUT_BYTES = 16_384; // 子进程标准输出读取上限
     private static final List<String> VENV_DIR_NAMES = List.of(".venv", "venv");
     private static final ObjectMapper JSON = JsonMapper.builder().build();
     private static final String INLINE_AST_PARSE_SCRIPT = """
-        import ast, json, sys
-        src = sys.stdin.read()
-        try:
-            ast.parse(src, filename=sys.argv[1] if len(sys.argv) > 1 else '<string>')
-        except SyntaxError as exc:
-            print(json.dumps({
-                'type': type(exc).__name__,
-                'line': exc.lineno or 1,
-                'col': exc.offset or 0,
-                'msg': exc.msg or str(exc),
-            }, ensure_ascii=False))
-        """;
+            import ast, json, sys
+            src = sys.stdin.read()
+            try:
+                ast.parse(src, filename=sys.argv[1] if len(sys.argv) > 1 else '<string>')
+            except SyntaxError as exc:
+                print(json.dumps({
+                    'type': type(exc).__name__,
+                    'line': exc.lineno or 1,
+                    'col': exc.offset or 0,
+                    'msg': exc.msg or str(exc),
+                }, ensure_ascii=False))
+            """;
 
-    private static volatile String cachedSystemPython;
-    private static volatile boolean systemPythonLookedUp;
+    private static volatile String cachedSystemPython; // 缓存的本机 PATH Python 可执行路径
+    private static volatile boolean systemPythonLookedUp; // 是否已探测过本机 PATH
 
     private PythonSyntaxChecker() {
     }
@@ -66,7 +64,7 @@ final class PythonSyntaxChecker {
     }
 
     static List<FastSyntaxDiagnostics.SyntaxError> checkWithExecutable(String executable, String displayPath,
-        String content, long timeoutMs) {
+                                                                       String content, long timeoutMs) {
         if (executable == null || executable.isBlank() || content == null || content.isBlank()) {
             return List.of();
         }
@@ -105,8 +103,9 @@ final class PythonSyntaxChecker {
     }
 
     private static List<String> venvCandidates(boolean windows) {
-        return windows ? List.of("Scripts/python.exe", "Scripts/python", "bin/python3", "bin/python")
-            : List.of("bin/python3", "bin/python", "Scripts/python.exe");
+        return windows
+                ? List.of("Scripts/python.exe", "Scripts/python", "bin/python3", "bin/python")
+                : List.of("bin/python3", "bin/python", "Scripts/python.exe");
     }
 
     private static String findSystemPython() {
@@ -123,8 +122,9 @@ final class PythonSyntaxChecker {
         if (pathEnv == null || pathEnv.isBlank()) {
             return null;
         }
-        List<String> names =
-            windows ? List.of("python.exe", "python3.exe", "python", "python3") : List.of("python3", "python");
+        List<String> names = windows
+                ? List.of("python.exe", "python3.exe", "python", "python3")
+                : List.of("python3", "python");
         String separator = windows ? ";" : File.pathSeparator;
         List<String> dirs = new ArrayList<>();
         for (String entry : pathEnv.split(Pattern.quote(separator))) {
@@ -133,6 +133,8 @@ final class PythonSyntaxChecker {
                 dirs.add(trimmed);
             }
         }
+
+        // Windows 下优先真实解释器，将 Microsoft Store 占位别名延后为兜底候选
         String windowsStoreFallback = null;
         for (String name : names) {
             for (String dir : dirs) {
@@ -175,12 +177,13 @@ final class PythonSyntaxChecker {
     }
 
     private static List<FastSyntaxDiagnostics.SyntaxError> runAstParse(String executable, String displayPath,
-        String content, long timeoutMs) {
+                                                                       String content, long timeoutMs) {
         String label = displayPath == null || displayPath.isBlank() ? "<string>" : displayPath;
         ProcessBuilder pb = new ProcessBuilder(executable, "-c", INLINE_AST_PARSE_SCRIPT, label);
         pb.environment().put("PYTHONIOENCODING", "utf-8");
         pb.environment().put("PYTHONUTF8", "1");
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+
         Process process = null;
         try {
             process = pb.start();
@@ -188,15 +191,15 @@ final class PythonSyntaxChecker {
                 stdin.write(content.getBytes(StandardCharsets.UTF_8));
                 stdin.flush();
             } catch (IOException writeFailure) {
-                LOGGER.debug("Python stdin write interrupted for {}: {}", label, writeFailure.getMessage());
+                log.debug("Python stdin write interrupted for {}: {}", label, writeFailure.getMessage());
             }
             boolean finished = process.waitFor(timeoutMs, TimeUnit.MILLISECONDS);
             if (!finished) {
-                LOGGER.debug("Python fast syntax check timed out after {}ms for {}", timeoutMs, label);
+                log.debug("Python fast syntax check timed out after {}ms for {}", timeoutMs, label);
                 return List.of();
             }
             if (process.exitValue() != 0) {
-                LOGGER.debug("Python fast syntax check exited {} for {}", process.exitValue(), label);
+                log.debug("Python fast syntax check exited {} for {}", process.exitValue(), label);
                 return List.of();
             }
             String stdout = readBoundedStdout(process.getInputStream());
@@ -205,7 +208,7 @@ final class PythonSyntaxChecker {
             Thread.currentThread().interrupt();
             return List.of();
         } catch (IOException | RuntimeException failure) {
-            LOGGER.debug("Python fast syntax check skipped for {}: {}", label, failure.getMessage());
+            log.debug("Python fast syntax check skipped for {}: {}", label, failure.getMessage());
             return List.of();
         } finally {
             if (process != null && process.isAlive()) {
@@ -237,8 +240,7 @@ final class PythonSyntaxChecker {
             String combined = type.isEmpty() ? msg : type + ": " + msg;
             return List.of(new FastSyntaxDiagnostics.SyntaxError(displayPath, line, col, combined));
         } catch (JacksonException failure) {
-            LOGGER.debug("Python fast syntax check returned non-JSON output for {}: {}", displayPath,
-                failure.getMessage());
+            log.debug("Python fast syntax check returned non-JSON output for {}: {}", displayPath, failure.getMessage());
             return List.of();
         }
     }

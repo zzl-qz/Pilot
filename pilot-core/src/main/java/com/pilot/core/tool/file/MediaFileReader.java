@@ -1,38 +1,40 @@
 package com.pilot.core.tool.file;
 
+import com.pilot.core.message.Attachment;
+import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.office.OfficeSupport;
+import com.pilot.core.util.FileNames;
+import com.pilot.core.util.ImageFiles;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
+import org.apache.pdfbox.text.PDFTextStripper;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.encryption.InvalidPasswordException;
-import org.apache.pdfbox.text.PDFTextStripper;
-
-import com.pilot.core.message.Attachment;
-import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.office.OfficeSupport;
-import com.pilot.core.util.FileNames;
-import com.pilot.core.util.ImageFiles;
-
 /**
- * {@code read_file} 的图片与 PDF 分支：图片原样交给模型，PDF 抽取文本，扫描件按页渲染成图片。
- *
- * <p>只做「把文件内容变成模型能看的东西」，路径校验由调用方的 {@code PathValidator} 完成。
+ * {@link ReadFileTool} 的图片、PDF 与 Office 文本分支：图片原样交付、PDF 抽取文本（扫描件按页渲染图片）、Office 抽取纯文本
  */
 final class MediaFileReader {
-    static final long MAX_IMAGE_BYTES = 5L * 1024 * 1024;
-    static final long MAX_PDF_BYTES = 32L * 1024 * 1024;
-    private static final int DEFAULT_PDF_PAGES = 10;
-    private static final int MAX_PDF_PAGES = 30;
-    private static final int MAX_PDF_TEXT_CHARS = 30_000;
-    private static final int MAX_RENDERED_PAGES = 3;
-    private static final float RENDER_DPI = 110f;
 
-    private static final Map<String, String> IMAGE_TYPES =
-        Map.of("png", "image/png", "jpg", "image/jpeg", "jpeg", "image/jpeg", "gif", "image/gif", "webp", "image/webp");
+    static final long MAX_IMAGE_BYTES = 5L * 1024 * 1024; // 单张图片体积上限
+    static final long MAX_PDF_BYTES = 32L * 1024 * 1024; // 单个 PDF 文件体积上限
+    private static final int DEFAULT_PDF_PAGES = 10; // PDF 默认读取页数
+    private static final int MAX_PDF_PAGES = 30; // PDF 单次最多读取页数
+    private static final int MAX_PDF_TEXT_CHARS = 30_000; // PDF 抽取文本字符上限
+    private static final int MAX_RENDERED_PAGES = 3; // 扫描件 PDF 最多渲染页数
+    private static final float RENDER_DPI = 110f; // 扫描件 PDF 渲染分辨率
+
+    private static final Map<String, String> IMAGE_TYPES = Map.of(
+            "png", "image/png",
+            "jpg", "image/jpeg",
+            "jpeg", "image/jpeg",
+            "gif", "image/gif",
+            "webp", "image/webp");
 
     private MediaFileReader() {
     }
@@ -45,7 +47,9 @@ final class MediaFileReader {
         return "pdf".equals(FileNames.extension(file));
     }
 
-    /** Office 四类文件在 read_file 里走纯文本抽取，用于独立读回核对，不还原排版。 */
+    /**
+     * Office 文档在 read_file 中走纯文本抽取，用于独立读回核对，不还原排版
+     */
     static boolean isOfficeText(Path file) {
         return OfficeSupport.isOoxml(file);
     }
@@ -55,30 +59,32 @@ final class MediaFileReader {
             String text = OfficeSupport.extractText(file);
             return ToolResult.text("Office 文件 " + display + " 的抽取文本（仅用于内容核对，不含排版）\n" + text);
         } catch (IOException | RuntimeException e) {
-            return ToolResult
-                .text("ERROR: 无法抽取 Office 文件文本：" + e.getMessage() + "；可用 office inspect 重新解析，或用 read_file 读取 PDF 文本");
+            return ToolResult.text("ERROR: 无法抽取 Office 文件文本：" + e.getMessage()
+                    + "；可用 office inspect 重新解析，或用 read_file 读取 PDF 文本");
         }
     }
 
     static ToolResult readImage(Path file, String display) throws IOException {
         long size = Files.size(file);
         if (size > MAX_IMAGE_BYTES) {
-            return ToolResult.text("ERROR: 图片 " + display + " 有 " + size / 1024 + " KB，超过 " + MAX_IMAGE_BYTES / 1024
-                + " KB 上限；请先缩小或裁剪后再读取。");
+            return ToolResult.text("ERROR: 图片 " + display + " 有 " + size / 1024 + " KB，超过 "
+                    + MAX_IMAGE_BYTES / 1024 + " KB 上限；请先缩小或裁剪后再读取。");
         }
         if (size == 0) {
             return ToolResult.text("ERROR: 图片文件为空: " + display);
         }
+
         byte[] bytes = Files.readAllBytes(file);
         ImageFiles.Inspection info = ImageFiles.inspect(bytes);
         if (!info.valid()) {
             return ToolResult.text("ERROR: 图片 " + display + " 数据已损坏、不完整或并非有效图片（" + info.reason() + "），无法作为图片读取。");
         }
+
         String mime = info.detectedMime();
         String text = "图片 " + display + "（" + mime + "，" + Math.max(1, size / 1024) + " KB）。"
-            + "图片内容附在本批工具结果之后的消息里，请直接观察，不要再用 read_file 重复读取。";
+                + "图片内容附在本批工具结果之后的消息里，请直接观察，不要再用 read_file 重复读取。";
         return ToolResult.withImages(text,
-            List.of(new Attachment(file.getFileName().toString(), mime, file.toAbsolutePath().toString())));
+                List.of(new Attachment(file.getFileName().toString(), mime, file.toAbsolutePath().toString())));
     }
 
     static ToolResult readPdf(Path file, String display, Object pagesArg) throws IOException {
@@ -86,6 +92,7 @@ final class MediaFileReader {
         if (size > MAX_PDF_BYTES) {
             return ToolResult.text("ERROR: PDF " + display + " 超过 " + MAX_PDF_BYTES / 1024 / 1024 + " MB 上限");
         }
+
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
             int total = document.getNumberOfPages();
             if (total == 0) {
@@ -97,13 +104,15 @@ final class MediaFileReader {
             } catch (IllegalArgumentException e) {
                 return ToolResult.text("ERROR: " + e.getMessage() + "（PDF 共 " + total + " 页）");
             }
+
+            // 优先抽取可选文本，文本为空时降级为按页渲染图片（适配扫描件）
             PDFTextStripper stripper = new PDFTextStripper();
             stripper.setStartPage(range[0]);
             stripper.setEndPage(range[1]);
             String text = stripper.getText(document).strip();
 
             StringBuilder out = new StringBuilder("PDF ").append(display).append("：共 ").append(total)
-                .append(" 页，本次读取第 ").append(range[0]).append('-').append(range[1]).append(" 页");
+                    .append(" 页，本次读取第 ").append(range[0]).append('-').append(range[1]).append(" 页");
             if (!text.isBlank()) {
                 boolean cut = text.length() > MAX_PDF_TEXT_CHARS;
                 out.append("\n").append(cut ? text.substring(0, MAX_PDF_TEXT_CHARS) : text);
@@ -112,11 +121,11 @@ final class MediaFileReader {
                 }
                 if (range[1] < total) {
                     out.append("\n… 后续页未读取，用 pages=\"").append(range[1] + 1).append('-')
-                        .append(Math.min(total, range[1] + DEFAULT_PDF_PAGES)).append("\" 继续 …");
+                            .append(Math.min(total, range[1] + DEFAULT_PDF_PAGES)).append("\" 继续 …");
                 }
                 return ToolResult.text(out.toString());
             }
-            // 没有可抽取文本：多半是扫描件，渲染前几页让模型直接看图
+
             List<Attachment> images = render(document, file, range);
             if (images.isEmpty()) {
                 return ToolResult.text("ERROR: PDF 没有可抽取的文本，且页面渲染失败: " + display);
@@ -129,13 +138,14 @@ final class MediaFileReader {
     }
 
     private static List<Attachment> render(PDDocument document, Path source, int[] range) throws IOException {
-        return OfficeSupport
-            .renderPdfPages(document, source, range,
-                new OfficeSupport.PdfRenderOptions("pdf/", RENDER_DPI, MAX_IMAGE_BYTES, MAX_RENDERED_PAGES, true))
-            .images();
+        return OfficeSupport.renderPdfPages(document, source, range,
+                        new OfficeSupport.PdfRenderOptions("pdf/", RENDER_DPI, MAX_IMAGE_BYTES, MAX_RENDERED_PAGES, true))
+                .images();
     }
 
-    /** 解析 {@code "3"}、{@code "2-5"}；缺省读前 10 页，单次最多 30 页。 */
+    /**
+     * 解析 {@code "3"}、{@code "2-5"}；缺省读前 10 页，单次最多 30 页
+     */
     static int[] pageRange(Object value, int total) {
         return OfficeSupport.parsePageRange(value, total, DEFAULT_PDF_PAGES, MAX_PDF_PAGES, true);
     }

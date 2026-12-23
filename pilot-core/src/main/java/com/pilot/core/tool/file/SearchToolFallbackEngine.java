@@ -1,0 +1,249 @@
+package com.pilot.core.tool.file;
+
+import com.pilot.core.permission.SensitiveFileGuard;
+import com.pilot.core.workspace.PathValidator;
+
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+
+/**
+ * {@link SearchTool} 的纯 Java 兜底扫描引擎：在无原生库与外部 {@code rg} 时按时间与文件数预算有界遍历工作区
+ */
+final class SearchToolFallbackEngine {
+
+    private static final long MAX_FILE_BYTES = 1024L * 1024; // 单文件兜底读取上限（1MB）
+    private static final int FALLBACK_BUDGET_SECONDS = 8; // 兜底遍历时间预算（秒）
+    private static final int FALLBACK_MAX_FILES = 4_000; // 兜底遍历最大文件数上限
+
+    private SearchToolFallbackEngine() {
+    }
+
+    static SearchToolQuery.CountsResult fallbackCounts(PathValidator paths, SearchToolQuery.Request req,
+                                                       SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        SearchToolQuery.WalkStatus status = walkFiles(paths, req.getBase(), req.getGlob(), req.isIncludeIgnored(),
+                sensitiveGuard, file -> {
+                    int count = countFileMatches(file, req.getPattern());
+                    if (count > 0) {
+                        counts.put(paths.display(file), count);
+                    }
+                    return false;
+                });
+        return new SearchToolQuery.CountsResult(counts, status);
+    }
+
+    static SearchToolQuery.MatchesResult fallbackMatches(PathValidator paths, SearchToolQuery.Request req,
+                                                         int contextLines, int limit,
+                                                         SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        List<String> matches = new ArrayList<>();
+        SearchToolQuery.WalkStatus status = walkFiles(paths, req.getBase(), req.getGlob(), req.isIncludeIgnored(),
+                sensitiveGuard,
+                file -> matches.size() > limit || searchFile(paths, file, req.getPattern(), contextLines, limit, matches));
+        return new SearchToolQuery.MatchesResult(matches, status);
+    }
+
+    /**
+     * 遍历满足 glob 与安全白名单的普通文件；{@code stopAfter} 返回 true 时立即终止遍历
+     */
+    private static SearchToolQuery.WalkStatus walkFiles(PathValidator paths, Path base, String glob,
+                                                        boolean includeIgnored,
+                                                        SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
+                                                        Predicate<Path> stopAfter) {
+        Pattern compiledGlob = glob == null ? null : SearchToolQuery.compileGlobSafe(glob);
+        boolean basenameOnly = glob != null && !glob.replace('\\', '/').contains("/");
+
+        if (Files.isRegularFile(base)) {
+            if (!SearchToolQuery.isInsideGitDir(paths.root(), base)
+                    && !SearchToolRipgrepEngine.isSensitiveFile(paths, sensitiveGuard, base)
+                    && (compiledGlob == null || compiledGlob.matcher(base.getFileName().toString()).matches())) {
+                stopAfter.test(base);
+            }
+            return SearchToolQuery.WalkStatus.COMPLETE;
+        }
+
+        Set<String> skippedDirs = includeIgnored ? SearchTool.ALWAYS_SKIPPED_DIRECTORIES : SearchTool.SKIPPED_DIRECTORIES;
+        SearchToolIgnoreRules ignoreRules = includeIgnored ? SearchToolIgnoreRules.EMPTY : SearchToolIgnoreRules.load(paths.root());
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(FALLBACK_BUDGET_SECONDS);
+        int[] seen = {0};
+        boolean[] timedOut = {false};
+        boolean[] capped = {false};
+
+        try {
+            Files.walkFileTree(base, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
+                    if (System.nanoTime() > deadline) {
+                        timedOut[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (seen[0] > FALLBACK_MAX_FILES) {
+                        capped[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (attributes.isSymbolicLink()) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    if (!dir.equals(base)
+                            && (skippedDirs.contains(dir.getFileName().toString())
+                                    || !paths.allowsDirectory(dir)
+                                    || sensitiveGuard.isDirectoryBlocked(dir)
+                                    || ignoreRules.isIgnored(dir, true))) {
+                        return FileVisitResult.SKIP_SUBTREE;
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                    if (System.nanoTime() > deadline) {
+                        timedOut[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (seen[0]++ > FALLBACK_MAX_FILES) {
+                        capped[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (attributes.isSymbolicLink() || !paths.allows(file)
+                            || SearchToolRipgrepEngine.isSensitiveFile(paths, sensitiveGuard, file)
+                            || ignoreRules.isIgnored(file, false)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    if (compiledGlob != null) {
+                        String candidate = basenameOnly
+                                ? file.getFileName().toString()
+                                : base.relativize(file).toString().replace('\\', '/');
+                        if (!compiledGlob.matcher(candidate).matches()) {
+                            return FileVisitResult.CONTINUE;
+                        }
+                    }
+                    return stopAfter.test(file) ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFileFailed(Path file, IOException exception) {
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException ignored) {
+            // 保留已扫描到的匹配结果
+        }
+
+        if (timedOut[0]) {
+            return new SearchToolQuery.WalkStatus(true,
+                    "兜底扫描已超时（" + FALLBACK_BUDGET_SECONDS + " 秒），结果可能不完整，请缩小 path 或 glob");
+        }
+        if (capped[0]) {
+            return new SearchToolQuery.WalkStatus(true,
+                    "兜底扫描已达文件数上限（" + FALLBACK_MAX_FILES + " 个文件），结果可能不完整，请缩小 path 或 glob");
+        }
+        return SearchToolQuery.WalkStatus.COMPLETE;
+    }
+
+    private static String[] readTextLines(Path file) {
+        try {
+            if (Files.size(file) > MAX_FILE_BYTES) {
+                return null;
+            }
+            byte[] bytes = Files.readAllBytes(file);
+            if (EditableText.isBinary(bytes)) {
+                return null;
+            }
+            return EditableText.decode(bytes).text().split("\\R", -1);
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static int countFileMatches(Path file, Pattern pattern) {
+        String[] lines = readTextLines(file);
+        if (lines == null) {
+            return 0;
+        }
+        int count = 0;
+        for (String line : lines) {
+            if (pattern.matcher(line).find()) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 在单文件内收集匹配行及上下文块；返回 true 表示已达到总行数上限
+     */
+    private static boolean searchFile(PathValidator paths, Path file, Pattern pattern, int contextLines, int limit,
+                                      List<String> matches) {
+        String[] lines = readTextLines(file);
+        if (lines == null) {
+            return false;
+        }
+        String display = paths.display(file);
+        if (contextLines <= 0) {
+            for (int i = 0; i < lines.length; i++) {
+                if (pattern.matcher(lines[i]).find()) {
+                    matches.add(SearchToolQuery.formatMatch(display, Integer.toString(i + 1), lines[i]));
+                    if (matches.size() > limit) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // 先收集全部命中行号，再合并重叠或相邻的上下文窗口
+        List<Integer> hits = new ArrayList<>();
+        Set<Integer> hitSet = new HashSet<>();
+        for (int i = 0; i < lines.length; i++) {
+            if (pattern.matcher(lines[i]).find()) {
+                hits.add(i);
+                hitSet.add(i);
+            }
+        }
+        if (hits.isEmpty()) {
+            return false;
+        }
+
+        List<int[]> blocks = new ArrayList<>();
+        for (int hit : hits) {
+            int lo = Math.max(0, hit - contextLines);
+            int hi = Math.min(lines.length - 1, hit + contextLines);
+            if (!blocks.isEmpty() && lo <= blocks.getLast()[1] + 1) {
+                blocks.getLast()[1] = Math.max(blocks.getLast()[1], hi);
+            } else {
+                blocks.add(new int[]{lo, hi});
+            }
+        }
+
+        for (int[] block : blocks) {
+            if (!matches.isEmpty()) {
+                matches.add("--");
+                if (matches.size() > limit) {
+                    return true;
+                }
+            }
+            for (int idx = block[0]; idx <= block[1]; idx++) {
+                String num = Integer.toString(idx + 1);
+                matches.add(hitSet.contains(idx)
+                        ? SearchToolQuery.formatMatch(display, num, lines[idx])
+                        : SearchToolQuery.formatContext(display, num, lines[idx]));
+                if (matches.size() > limit) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

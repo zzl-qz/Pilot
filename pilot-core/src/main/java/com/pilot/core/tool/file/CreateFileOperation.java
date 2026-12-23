@@ -1,33 +1,38 @@
 package com.pilot.core.tool.file;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.PromptedTool;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
-/** 普通和沙箱创建共用的参数校验与目标文件检查。 */
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 创建文件工具公共基类：统一处理参数校验、目标存在性检查、敏感文件审批与预览生成
+ */
 abstract class CreateFileOperation extends PromptedTool {
-    final PathValidator paths;
-    final ReadGuard reads;
+
+    final PathValidator paths; // 工作区路径校验器
+    final ReadGuard reads; // 读取状态守卫
 
     CreateFileOperation(PathValidator paths, ReadGuard reads) {
         super(ToolNames.CREATE_FILE);
-        this.paths = Objects.requireNonNull(paths, "paths must not be null");
+        this.paths = Checks.isNotNull(paths, "paths 不能为空");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
     @Override
     public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("path", ToolSchemas.string("工作区内的相对文件路径；文件不能已存在，改已有文件请用 edit_file"), "content",
-            ToolSchemas.string("文件的完整内容")), List.of("path", "content"));
+        return ToolSchemas.object(Map.of(
+                "path", ToolSchemas.string("工作区内的相对文件路径；文件不能已存在，改已有文件请用 edit_file"),
+                "content", ToolSchemas.string("文件的完整内容")),
+                List.of("path", "content"));
     }
 
     @Override

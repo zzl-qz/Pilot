@@ -1,15 +1,5 @@
 package com.pilot.core.tool.file;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
-
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.SnapshotSink;
@@ -19,14 +9,30 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
 /**
- * 跨平台移动或重命名工作区内的普通文件，自动创建目标父目录并写入运行快照以支持回滚。
+ * 跨平台移动或重命名工作区内的普通文件：自动创建目标父目录、兼容大小写不敏感文件系统重命名并写入运行快照
  */
 @ToolMeta(name = ToolNames.MOVE_FILE)
-public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
-    public record Args(@Param(required = true, desc = "工作区内源文件的相对路径（仅支持普通文件）") String source,
-        @Param(required = true, desc = "工作区内目标文件的相对路径，不存在的父目录会自动创建") String destination,
-        @Param(required = false, desc = "可选：目标文件已存在时是否允许覆盖，默认 false") boolean overwrite) {
+public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
+
+    private static final List<String> WRITTEN_KEYS = List.of("source", "destination");
+
+    public record Args(
+            @Param(required = true, desc = "工作区内源文件的相对路径（仅支持普通文件）") String source,
+            @Param(required = true, desc = "工作区内目标文件的相对路径，不存在的父目录会自动创建") String destination,
+            @Param(required = false, desc = "可选：目标文件已存在时是否允许覆盖，默认 false") boolean overwrite) {
     }
 
     public MoveFileTool(PathValidator paths) {
@@ -59,13 +65,17 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         if (source.toString().equals(dest.toString())) {
             return ToolResult.text("ERROR: 源路径与目标路径相同: " + rawSource);
         }
+
+        // 检查目标是否存在，并识别 Windows/macOS 同目录仅大小写变更的重命名
         boolean caseOnlyRename = false;
         if (Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) {
             try {
-                caseOnlyRename = !Files.isSymbolicLink(dest) && Objects.equals(source.getParent(), dest.getParent())
-                    && source.getFileName() != null && dest.getFileName() != null
-                    && source.getFileName().toString().equalsIgnoreCase(dest.getFileName().toString())
-                    && Files.isSameFile(source, dest);
+                caseOnlyRename = !Files.isSymbolicLink(dest)
+                        && Objects.equals(source.getParent(), dest.getParent())
+                        && source.getFileName() != null
+                        && dest.getFileName() != null
+                        && source.getFileName().toString().equalsIgnoreCase(dest.getFileName().toString())
+                        && Files.isSameFile(source, dest);
             } catch (IOException failure) {
                 return ToolResult.text("ERROR: 移动失败: " + failure.getMessage());
             }
@@ -81,25 +91,13 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         if (dest.getParent() == null) {
             return ToolResult.text("ERROR: 非法目标路径: " + rawDest);
         }
+
         boolean overwritingExisting = !caseOnlyRename && overwrite && Files.exists(dest, LinkOption.NOFOLLOW_LINKS);
-        if (reads != null) {
-            if (overwritingExisting) {
-                if (!reads.isObserved(source) && !isLikelyBinary(source)) {
-                    return ToolResult.text("ERROR: 移动前请先读取源文件: " + rawSource);
-                }
-                if (reads.isObserved(source) && !reads.isFresh(source)) {
-                    return ToolResult.text("ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource);
-                }
-                if (!reads.isObserved(dest)) {
-                    return ToolResult.text("ERROR: 覆盖已有目标文件前请先读取: " + rawDest);
-                }
-                if (!reads.isFresh(dest)) {
-                    return ToolResult.text("ERROR: 目标文件已发生外部变更，请重新读取后再覆盖: " + rawDest);
-                }
-            } else if (reads.isObserved(source) && !reads.isFresh(source)) {
-                return ToolResult.text("ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource);
-            }
+        String guardError = checkReadGuard(source, dest, rawSource, rawDest, overwritingExisting);
+        if (guardError != null) {
+            return ToolResult.text(guardError);
         }
+
         String srcShown = paths.display(source);
         String destShown = paths.display(dest);
         try {
@@ -107,18 +105,7 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
             snapshots.beforeWrite(source);
             snapshots.beforeWrite(dest);
             if (caseOnlyRename) {
-                Path temporary = source.resolveSibling(".pilot-move-" + UUID.randomUUID());
-                Files.move(source, temporary);
-                try {
-                    Files.move(temporary, dest);
-                } catch (IOException failure) {
-                    try {
-                        Files.move(temporary, source);
-                    } catch (IOException rollbackFailure) {
-                        failure.addSuppressed(rollbackFailure);
-                    }
-                    throw failure;
-                }
+                moveCaseOnly(source, dest);
             } else if (overwrite) {
                 Files.move(source, dest, StandardCopyOption.REPLACE_EXISTING);
             } else {
@@ -134,6 +121,47 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         }
     }
 
+    private String checkReadGuard(Path source, Path dest, String rawSource, String rawDest,
+                                  boolean overwritingExisting) {
+        if (reads == null) {
+            return null;
+        }
+        if (overwritingExisting) {
+            if (!reads.isObserved(source) && !isLikelyBinary(source)) {
+                return "ERROR: 移动前请先读取源文件: " + rawSource;
+            }
+            if (reads.isObserved(source) && !reads.isFresh(source)) {
+                return "ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource;
+            }
+            if (!reads.isObserved(dest)) {
+                return "ERROR: 覆盖已有目标文件前请先读取: " + rawDest;
+            }
+            if (!reads.isFresh(dest)) {
+                return "ERROR: 目标文件已发生外部变更，请重新读取后再覆盖: " + rawDest;
+            }
+            return null;
+        }
+        if (reads.isObserved(source) && !reads.isFresh(source)) {
+            return "ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource;
+        }
+        return null;
+    }
+
+    private static void moveCaseOnly(Path source, Path dest) throws IOException {
+        Path temporary = source.resolveSibling(".pilot-move-" + UUID.randomUUID());
+        Files.move(source, temporary);
+        try {
+            Files.move(temporary, dest);
+        } catch (IOException failure) {
+            try {
+                Files.move(temporary, source);
+            } catch (IOException rollbackFailure) {
+                failure.addSuppressed(rollbackFailure);
+            }
+            throw failure;
+        }
+    }
+
     @Override
     public String changedPath(ToolCall call) {
         return null;
@@ -144,18 +172,18 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         if (args == null) {
             return List.of();
         }
-        List<String> paths = new java.util.ArrayList<>();
-        for (String key : List.of("source", "destination")) {
+        List<String> written = new ArrayList<>();
+        for (String key : WRITTEN_KEYS) {
             Object value = args.get(key);
             if (value instanceof String path && !path.isBlank()) {
-                paths.add(path);
+                written.add(path);
             }
         }
-        return paths;
+        return written;
     }
 
     private static boolean isLikelyBinary(Path file) {
-        try (var in = Files.newInputStream(file)) {
+        try (InputStream in = Files.newInputStream(file)) {
             byte[] buf = new byte[4096];
             int n = in.read(buf);
             for (int i = 0; i < n; i++) {
@@ -168,5 +196,4 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
             return false;
         }
     }
-
 }

@@ -1,5 +1,15 @@
 package com.pilot.core.tool.file;
 
+import com.sun.source.util.JavacTask;
+import lombok.extern.slf4j.Slf4j;
+
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.SimpleJavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
 import java.io.IOException;
 import java.io.Writer;
 import java.net.URI;
@@ -12,44 +22,32 @@ import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import javax.tools.Diagnostic;
-import javax.tools.DiagnosticCollector;
-import javax.tools.JavaCompiler;
-import javax.tools.JavaFileObject;
-import javax.tools.SimpleJavaFileObject;
-import javax.tools.StandardJavaFileManager;
-import javax.tools.ToolProvider;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.sun.source.util.JavacTask;
-
 /**
- * 进程内快速 Java 语法检查器（仅运行 {@link JavacTask#parse()}，自动对齐项目目标 {@code --release} 并过滤 JDK 25 JEP 512 级联伪错）。
- *
- * <p>位于 {@code com.pilot.core.tool.file} 包内，供 {@link FastSyntaxDiagnostics} 与上层 {@code LocalCodeChecker} 共同复用，
- * 避免 {@code tool.file -> tool.code} 反向依赖环。
+ * 进程内快速 Java 语法检查器：仅运行 {@link JavacTask#parse()}，自动对齐项目目标 {@code --release}
+ * 并过滤 JDK 25 JEP 512 级联伪错；供 {@link FastSyntaxDiagnostics} 与上层 {@code LocalCodeChecker} 共用
  */
+@Slf4j
 public final class JavaSyntaxChecker {
-    private static final Logger LOGGER = LoggerFactory.getLogger(JavaSyntaxChecker.class);
-    private static final long MAX_BUILD_CONFIG_BYTES = 512L * 1024;
-    private static final int MIN_JAVA_RELEASE = 8;
-    private static final int JAVA_COMPACT_SOURCE_RELEASE = 25;
-    private static final int MAX_JAVA_ANCESTOR_DEPTH = 24;
+
+    private static final long MAX_BUILD_CONFIG_BYTES = 512L * 1024; // 构建配置读取体积上限
+    private static final int MIN_JAVA_RELEASE = 8; // 支持 --release 的最小 Java 版本
+    private static final int JAVA_COMPACT_SOURCE_RELEASE = 25; // JDK 25 紧凑源文件特性起始版本
+    private static final int MAX_JAVA_ANCESTOR_DEPTH = 24; // 向上探测构建配置的最大祖先目录层数
     private static final String COMPACT_SOURCE_PACKAGE_DIAG = "compact source file should not have package declaration";
-    private static final List<String> MAVEN_JAVA_VERSION_TAGS =
-        List.of("maven.compiler.release", "java.version", "maven.compiler.source", "release", "source");
-    private static final List<Pattern> GRADLE_JAVA_VERSION_PATTERNS =
-        List.of(Pattern.compile("JavaLanguageVersion\\s*\\.\\s*of\\s*\\(\\s*['\"]?([0-9]+(?:\\.[0-9]+)?)['\"]?\\s*\\)"),
+    private static final List<String> MAVEN_JAVA_VERSION_TAGS = List.of(
+            "maven.compiler.release", "java.version", "maven.compiler.source", "release", "source");
+    private static final List<Pattern> GRADLE_JAVA_VERSION_PATTERNS = List.of(
+            Pattern.compile("JavaLanguageVersion\\s*\\.\\s*of\\s*\\(\\s*['\"]?([0-9]+(?:\\.[0-9]+)?)['\"]?\\s*\\)"),
             Pattern.compile("\\bjvmToolchain\\s*\\(\\s*([0-9]+)\\s*\\)"),
-            Pattern.compile("\\boptions\\s*\\.\\s*release(?:\\s*\\.\\s*set\\s*\\(|\\s*=\\s*)([0-9]+)"), Pattern.compile(
-                "\\bsourceCompatibility\\s*=\\s*(?:JavaVersion\\.VERSION_)?['\"]?([0-9]+(?:[._][0-9]+)?)['\"]?"));
+            Pattern.compile("\\boptions\\s*\\.\\s*release(?:\\s*\\.\\s*set\\s*\\(|\\s*=\\s*)([0-9]+)"),
+            Pattern.compile("\\bsourceCompatibility\\s*=\\s*(?:JavaVersion\\.VERSION_)?['\"]?([0-9]+(?:[._][0-9]+)?)['\"]?"));
 
     private JavaSyntaxChecker() {
     }
 
-    /** 进程内解析 Java 内存文本，返回语法级错误（Fail-Open）。 */
+    /**
+     * 进程内解析 Java 内存文本，返回语法级错误（Fail-Open）
+     */
     public static List<FastSyntaxDiagnostics.SyntaxError> check(Path file, String displayPath, String content) {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null || file == null || content == null) {
@@ -60,34 +58,37 @@ public final class JavaSyntaxChecker {
             DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
             JavaFileObject source = new InMemoryJavaSource(file, text);
             int projectRelease = detectProjectJavaRelease(file);
-            try (StandardJavaFileManager fm =
-                compiler.getStandardFileManager(collector, Locale.ROOT, StandardCharsets.UTF_8)) {
-                JavaCompiler.CompilationTask task =
-                    createJavaSyntaxTask(compiler, fm, collector, source, projectRelease);
+
+            try (StandardJavaFileManager fm = compiler.getStandardFileManager(
+                    collector, Locale.ROOT, StandardCharsets.UTF_8)) {
+                JavaCompiler.CompilationTask task = createJavaSyntaxTask(compiler, fm, collector, source, projectRelease);
                 if (!(task instanceof JavacTask javacTask)) {
                     return List.of();
                 }
                 javacTask.parse();
             }
+
             List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>();
             for (Diagnostic<? extends JavaFileObject> diag : collector.getDiagnostics()) {
                 if (diag.getKind() != Diagnostic.Kind.ERROR) {
                     continue;
                 }
-                int line = diag.getLineNumber() > 0 ? (int)diag.getLineNumber() : 1;
-                int col = diag.getColumnNumber() > 0 ? (int)diag.getColumnNumber() : 0;
+                int line = diag.getLineNumber() > 0 ? (int) diag.getLineNumber() : 1;
+                int col = diag.getColumnNumber() > 0 ? (int) diag.getColumnNumber() : 0;
                 String msg = diag.getMessage(Locale.ROOT);
                 String summary = msg == null || msg.isBlank() ? "Java syntax error" : msg.replace('\n', ' ').strip();
                 errors.add(new FastSyntaxDiagnostics.SyntaxError(displayPath, line, col, summary));
             }
             return filterJavaSyntaxDiagnostics(errors, projectRelease);
         } catch (IOException | RuntimeException e) {
-            LOGGER.debug("JavaSyntaxChecker skipped {}: {}", displayPath, e.getMessage());
+            log.debug("JavaSyntaxChecker skipped {}: {}", displayPath, e.getMessage());
             return List.of();
         }
     }
 
-    /** 沿源码目录向上探测最近的 Maven/Gradle 项目目标 Java 版本，供进程内 javac 传递 --release。 */
+    /**
+     * 沿源码目录向上探测最近的 Maven/Gradle 项目目标 Java 版本，供进程内 javac 传递 {@code --release}
+     */
     public static int detectProjectJavaRelease(Path javaFile) {
         if (javaFile == null) {
             return 0;
@@ -103,14 +104,15 @@ public final class JavaSyntaxChecker {
         return 0;
     }
 
-    private static List<FastSyntaxDiagnostics.SyntaxError>
-        filterJavaSyntaxDiagnostics(List<FastSyntaxDiagnostics.SyntaxError> errors, int projectRelease) {
+    private static List<FastSyntaxDiagnostics.SyntaxError> filterJavaSyntaxDiagnostics(
+            List<FastSyntaxDiagnostics.SyntaxError> errors, int projectRelease) {
         if (errors.isEmpty()) {
             return List.of();
         }
         if (projectRelease >= MIN_JAVA_RELEASE && projectRelease < JAVA_COMPACT_SOURCE_RELEASE && errors.size() > 1) {
             List<FastSyntaxDiagnostics.SyntaxError> filtered = errors.stream()
-                .filter(e -> !e.message().toLowerCase(Locale.ROOT).contains(COMPACT_SOURCE_PACKAGE_DIAG)).toList();
+                    .filter(e -> !e.message().toLowerCase(Locale.ROOT).contains(COMPACT_SOURCE_PACKAGE_DIAG))
+                    .toList();
             if (!filtered.isEmpty()) {
                 return filtered;
             }
@@ -119,15 +121,15 @@ public final class JavaSyntaxChecker {
     }
 
     private static JavaCompiler.CompilationTask createJavaSyntaxTask(JavaCompiler compiler, StandardJavaFileManager fm,
-        DiagnosticCollector<JavaFileObject> collector, JavaFileObject source, int projectRelease) {
+                                                                     DiagnosticCollector<JavaFileObject> collector,
+                                                                     JavaFileObject source, int projectRelease) {
         int hostRelease = Runtime.version().feature();
         if (projectRelease >= MIN_JAVA_RELEASE && projectRelease <= hostRelease) {
             List<String> options = List.of("-proc:none", "--release", Integer.toString(projectRelease));
             try {
                 return compiler.getTask(Writer.nullWriter(), fm, collector, options, null, List.of(source));
             } catch (IllegalArgumentException unsupportedRelease) {
-                return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null,
-                    List.of(source));
+                return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
             }
         }
         return compiler.getTask(Writer.nullWriter(), fm, collector, List.of("-proc:none"), null, List.of(source));
@@ -153,7 +155,7 @@ public final class JavaSyntaxChecker {
             String content = Files.readString(buildFile);
             return maven ? extractMavenJavaRelease(content) : extractGradleJavaRelease(content);
         } catch (IOException | RuntimeException e) {
-            LOGGER.debug("读取构建文件 Java 版本跳过 {}: {}", buildFile, e.getMessage());
+            log.debug("读取构建文件 Java 版本跳过 {}: {}", buildFile, e.getMessage());
             return 0;
         }
     }
@@ -254,8 +256,9 @@ public final class JavaSyntaxChecker {
         return version >= MIN_JAVA_RELEASE && version <= Runtime.version().feature() ? version : 0;
     }
 
-    private static final class InMemoryJavaSource extends SimpleJavaFileObject {
-        private final String code;
+    private static class InMemoryJavaSource extends SimpleJavaFileObject {
+
+        private final String code; // 内存中的 Java 源码文本
 
         private InMemoryJavaSource(Path file, String code) {
             super(toJavaUri(file), Kind.SOURCE);

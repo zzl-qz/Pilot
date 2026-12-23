@@ -1,5 +1,9 @@
 package com.pilot.core.tool.file;
 
+import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -14,39 +18,42 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
-import com.pilot.core.util.Texts;
-import com.pilot.kit.util.Checks;
-
-/** 需要完整读入原文件的文本编辑工具共用的读取与编码保持策略。 */
+/**
+ * 文本编辑工具共用的整文件读取、字符集探测、BOM 保持与快速行计数工具
+ */
 final class EditableText {
-    private static final int MAX_MEBIBYTES = 32;
-    static final int MAX_BYTES = MAX_MEBIBYTES * 1024 * 1024;
-    private static final int CHARSET_SAMPLE_BYTES = 64 * 1024;
-    private static final int FAST_COUNT_BUFFER_BYTES = 64 * 1024;
-    private static final long MAX_ASCII_SCAN_BYTES = 1024L * 1024;
+
+    private static final int MAX_MEBIBYTES = 32; // 编辑读入单文件最大体积（MiB）
+    static final int MAX_BYTES = MAX_MEBIBYTES * 1024 * 1024; // 编辑读入字节上限
+    private static final int CHARSET_SAMPLE_BYTES = 64 * 1024; // 字符集采样窗口大小
+    private static final int FAST_COUNT_BUFFER_BYTES = 64 * 1024; // 快速计行缓冲区大小
+    private static final long MAX_ASCII_SCAN_BYTES = 1024L * 1024; // 纯 ASCII 前缀向前探测上限
     private static final Charset GB18030 = Charset.isSupported("GB18030") ? Charset.forName("GB18030") : null;
 
     record DecodedText(String text, Charset charset, boolean bom) {
+
         byte[] encode(String updated) {
             String value = updated == null ? "" : updated;
-            Charset effectiveCharset =
-                StandardCharsets.ISO_8859_1.equals(charset) && !charset.newEncoder().canEncode(value)
-                    ? StandardCharsets.UTF_8 : charset;
+            Charset effectiveCharset = StandardCharsets.ISO_8859_1.equals(charset)
+                    && !charset.newEncoder().canEncode(value)
+                    ? StandardCharsets.UTF_8
+                    : charset;
             if (!bom) {
                 return value.getBytes(effectiveCharset);
             }
             if (StandardCharsets.UTF_8.equals(effectiveCharset)) {
                 byte[] payload = value.getBytes(StandardCharsets.UTF_8);
-                return value.startsWith("\uFEFF") ? payload
-                    : prepend(new byte[] {(byte)0xEF, (byte)0xBB, (byte)0xBF}, payload);
+                return value.startsWith("\uFEFF")
+                        ? payload
+                        : prepend(new byte[]{(byte) 0xEF, (byte) 0xBB, (byte) 0xBF}, payload);
             }
             String body = value.startsWith("\uFEFF") ? value.substring(1) : value;
             byte[] payload = body.getBytes(effectiveCharset);
             if (StandardCharsets.UTF_16LE.equals(effectiveCharset)) {
-                return prepend(new byte[] {(byte)0xFF, (byte)0xFE}, payload);
+                return prepend(new byte[]{(byte) 0xFF, (byte) 0xFE}, payload);
             }
             if (StandardCharsets.UTF_16BE.equals(effectiveCharset)) {
-                return prepend(new byte[] {(byte)0xFE, (byte)0xFF}, payload);
+                return prepend(new byte[]{(byte) 0xFE, (byte) 0xFF}, payload);
             }
             return payload;
         }
@@ -59,7 +66,48 @@ final class EditableText {
         }
     }
 
-    record RawDecoded(byte[] rawBytes, DecodedText decoded) {
+    /**
+     * 原始文件字节与解码文本的配对结果（供原子事务保留原始字节以便回滚）
+     */
+    @Getter
+    static class RawDecoded {
+
+        private final byte[] rawBytes; // 磁盘原始字节内容
+        private final DecodedText decoded; // 对应的解码文本与编码元信息
+
+        RawDecoded(byte[] rawBytes, DecodedText decoded) {
+            this.rawBytes = rawBytes;
+            this.decoded = decoded;
+        }
+    }
+
+    private static class LineCounter {
+
+        private int lines; // 已完整计数行数
+        private boolean prevCr; // 上一字符是否为 CR（用于合并 CRLF）
+        private boolean hasPending; // 当前行是否有未以换行符结束的残留字符
+
+        private void accept(int ch) {
+            if (ch == '\n') {
+                if (prevCr) {
+                    prevCr = false;
+                } else {
+                    lines++;
+                }
+                hasPending = false;
+            } else if (ch == '\r') {
+                lines++;
+                prevCr = true;
+                hasPending = false;
+            } else {
+                prevCr = false;
+                hasPending = true;
+            }
+        }
+
+        private int finish() {
+            return hasPending ? lines + 1 : lines;
+        }
     }
 
     private EditableText() {
@@ -138,14 +186,16 @@ final class EditableText {
         return null;
     }
 
-    /** 前 64KB 为纯 ASCII 时继续前扫并探测文件尾部，避免前 ASCII + 后 GB18030 文件被误判 UTF-8。 */
+    /**
+     * 前 64KB 为纯 ASCII 时继续前扫并探测文件尾部，避免前 ASCII + 后 GB18030 文件被误判为 UTF-8
+     */
     private static Charset detectBeyondAsciiPrefix(SeekableByteChannel channel, long fileSize, long startOffset)
-        throws IOException {
+            throws IOException {
         long scanLimit = Math.min(fileSize, MAX_ASCII_SCAN_BYTES);
         long pos = startOffset;
         byte[] buf = new byte[CHARSET_SAMPLE_BYTES];
         while (pos < scanLimit) {
-            int read = readInto(channel, pos, buf, (int)Math.min(buf.length, scanLimit - pos));
+            int read = readInto(channel, pos, buf, (int) Math.min(buf.length, scanLimit - pos));
             if (read <= 0) {
                 break;
             }
@@ -160,7 +210,7 @@ final class EditableText {
         }
         if (fileSize > pos) {
             long tailStart = Math.max(pos, fileSize - CHARSET_SAMPLE_BYTES);
-            byte[] tail = readChunk(channel, tailStart, (int)(fileSize - tailStart));
+            byte[] tail = readChunk(channel, tailStart, (int) (fileSize - tailStart));
             if (hasNonAscii(tail, 0, tail.length)) {
                 int alignedStart = tailStart > pos ? alignSeekedStart(tail) : 0;
                 return classifyBytes(tail, alignedStart, tail.length - alignedStart);
@@ -239,7 +289,7 @@ final class EditableText {
     }
 
     private static int readInto(SeekableByteChannel channel, long position, byte[] dst, int maxBytes)
-        throws IOException {
+            throws IOException {
         channel.position(position);
         ByteBuffer buffer = ByteBuffer.wrap(dst, 0, maxBytes);
         int total = 0;
@@ -259,15 +309,17 @@ final class EditableText {
             int b1 = bytes[1] & 0xFF;
             if (b0 == 0xFF && b1 == 0xFE) {
                 return new DecodedText(new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE),
-                    StandardCharsets.UTF_16LE, true);
+                        StandardCharsets.UTF_16LE, true);
             }
             if (b0 == 0xFE && b1 == 0xFF) {
                 return new DecodedText(new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE),
-                    StandardCharsets.UTF_16BE, true);
+                        StandardCharsets.UTF_16BE, true);
             }
         }
-        boolean utf8Bom =
-            bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF;
+        boolean utf8Bom = bytes.length >= 3
+                && (bytes[0] & 0xFF) == 0xEF
+                && (bytes[1] & 0xFF) == 0xBB
+                && (bytes[2] & 0xFF) == 0xBF;
         String utf8 = tryStrictDecode(bytes, 0, bytes.length, StandardCharsets.UTF_8);
         if (utf8 != null) {
             return new DecodedText(utf8, StandardCharsets.UTF_8, utf8Bom);
@@ -283,8 +335,9 @@ final class EditableText {
 
     private static String tryStrictDecode(byte[] bytes, int offset, int length, Charset charset) {
         try {
-            CharsetDecoder decoder = charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT);
+            CharsetDecoder decoder = charset.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT);
             CharBuffer out = decoder.decode(ByteBuffer.wrap(bytes, offset, length));
             return out.toString();
         } catch (CharacterCodingException ignored) {
@@ -297,17 +350,19 @@ final class EditableText {
             throw tooLarge(largeFileSuffix);
         }
         byte[] bytes;
-        try (var input = Files.newInputStream(file)) {
+        try (InputStream input = Files.newInputStream(file)) {
             bytes = input.readNBytes(MAX_BYTES + 1);
         }
         if (bytes.length > MAX_BYTES) {
             throw tooLarge(largeFileSuffix);
         }
-        Checks.isTrue(!isBinary(bytes), () -> new IllegalArgumentException(binaryMessage));
+        Checks.isTrue(!isBinary(bytes), binaryMessage);
         return bytes;
     }
 
-    /** 以 64KB byte[] 缓冲快速精确计数总行数，与按行读取对 LF/CRLF/CR 语义完全一致。 */
+    /**
+     * 以 64KB 字节缓冲快速精确计数总行数，与按行读取对 LF/CRLF/CR 语义完全一致
+     */
     static int countLinesFast(Path file, Charset charset) throws IOException {
         if (StandardCharsets.UTF_16LE.equals(charset) || StandardCharsets.UTF_16BE.equals(charset)) {
             return countLinesUtf16(file, StandardCharsets.UTF_16LE.equals(charset));
@@ -363,34 +418,6 @@ final class EditableText {
             counter.accept(carry);
         }
         return counter.finish();
-    }
-
-    private static final class LineCounter {
-        private int lines;
-        private boolean prevCr;
-        private boolean hasPending;
-
-        void accept(int ch) {
-            if (ch == '\n') {
-                if (prevCr) {
-                    prevCr = false;
-                } else {
-                    lines++;
-                }
-                hasPending = false;
-            } else if (ch == '\r') {
-                lines++;
-                prevCr = true;
-                hasPending = false;
-            } else {
-                prevCr = false;
-                hasPending = true;
-            }
-        }
-
-        int finish() {
-            return hasPending ? lines + 1 : lines;
-        }
     }
 
     private static IllegalArgumentException tooLarge(String suffix) {

@@ -1,15 +1,5 @@
 package com.pilot.core.tool.file;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-
 import com.pilot.core.edit.EditTransaction;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.tool.SnapshotSink;
@@ -20,21 +10,52 @@ import com.pilot.core.tool.runtime.EditOscillationTracker;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 精确文本替换与跨文件原子编辑工具：支持单文件替换、同文件多处 edits，以及基于 {@link EditTransaction}
- * 的跨文件原子批量修改/新建（任意文件或 hunk 失败整体回滚，零半改状态）。
+ * 的跨文件原子批量修改/新建（任意文件或 hunk 失败整体回滚，零半改状态）
  */
-public final class EditFileTool extends EditFileOperation implements WritesFiles {
-    static final int SMALL_FILE_WRITE_HINT_MAX_LINES = 150;
+public class EditFileTool extends EditFileOperation implements WritesFiles {
 
-    private final SnapshotSink snapshots;
-    private final PostEditDiagnostics diagnostics;
-    private final EditOscillationTracker oscillationTracker;
+    static final int SMALL_FILE_WRITE_HINT_MAX_LINES = 150; // 提示可改用 write_file 的小文件行数阈值
 
-    private record StagedFile(Path file, String rawPath, String displayPath, boolean create, String summaryLine,
-        ExactEditBatch.Applied applied, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
+    @Getter
+    private static class StagedFile {
+
+        private final Path file; // 目标文件绝对路径
+        private final String rawPath; // 调用入参原始路径
+        private final String displayPath; // 工作区展示路径
+        private final boolean create; // 是否为新建文件
+        private final String summaryLine; // 单文件改动摘要行
+        private final ExactEditBatch.Applied applied; // 替换结果（新建文件为 null）
+        private final FastSyntaxDiagnostics.FileDelta syntaxDelta; // 写前写后文本差集
+
+        private StagedFile(Path file, String rawPath, String displayPath, boolean create, String summaryLine,
+                           ExactEditBatch.Applied applied, FastSyntaxDiagnostics.FileDelta syntaxDelta) {
+            this.file = file;
+            this.rawPath = rawPath;
+            this.displayPath = displayPath;
+            this.create = create;
+            this.summaryLine = summaryLine;
+            this.applied = applied;
+            this.syntaxDelta = syntaxDelta;
+        }
     }
+
+    private final SnapshotSink snapshots; // 写前写后快照接收器
+    private final PostEditDiagnostics diagnostics; // 外部内联诊断钩子
+    private final EditOscillationTracker oscillationTracker; // 反复拉锯编辑检测器
 
     public EditFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none());
@@ -53,12 +74,11 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     }
 
     public EditFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads, PostEditDiagnostics diagnostics,
-        EditOscillationTracker oscillationTracker) {
+                        EditOscillationTracker oscillationTracker) {
         super(paths, reads);
-        this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
+        this.snapshots = Checks.isNotNull(snapshots, "snapshots 不能为空");
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
-        this.oscillationTracker =
-            oscillationTracker == null ? EditOscillationTracker.forGuard(reads) : oscillationTracker;
+        this.oscillationTracker = oscillationTracker == null ? EditOscillationTracker.forGuard(reads) : oscillationTracker;
     }
 
     @Override
@@ -73,6 +93,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         if (guardError != null) {
             return guardError;
         }
+
         Object diagBaseline;
         String baseResult;
         String display;
@@ -89,6 +110,8 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 int lineCount = decoded == null ? -1 : countLines(decoded.text());
                 return formatMatchFailure(null, e.getMessage(), lineCount);
             }
+
+            // 捕获诊断基线与写前快照，再二次复核新鲜度后原子落盘
             diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
             guardError = checkObserved(file, rawPath, true);
@@ -99,6 +122,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             snapshots.afterWrite(file);
             reads.observedEdit(file, applied.changes());
             reads.noteWrite();
+
             oscillating = oscillationTracker.recordEdit(file, decoded.text(), applied.content());
             display = paths.display(file);
             String summary = formatSingleEditSummary(display, applied);
@@ -108,18 +132,20 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         } catch (IOException e) {
             return "ERROR: 写入失败: " + e.getMessage();
         }
+
         String withDiagnostics = appendAllDiagnostics(baseResult, List.of(file), List.of(syntaxDelta), diagBaseline);
         return oscillating ? withDiagnostics + "\n" + EditOscillationTracker.formatWarning(display) : withDiagnostics;
     }
 
     @Override
     ToolResult editFiles(List<FileSpec> specs) {
+        // 合并同一目标文件的连续替换项（create=true 禁止重复出现）
         List<FileSpec> mergedSpecs = new ArrayList<>(specs.size());
         Map<Path, Integer> indexByPath = new LinkedHashMap<>();
         for (FileSpec spec : specs) {
             Path file;
             try {
-                file = resolveTarget(spec.rawPath());
+                file = resolveTarget(spec.getRawPath());
             } catch (RuntimeException e) {
                 return ToolResult.text("ERROR: " + e.getMessage());
             }
@@ -131,14 +157,16 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 continue;
             }
             FileSpec existing = mergedSpecs.get(existingIdx);
-            if (existing.create() || spec.create()) {
+            if (existing.isCreate() || spec.isCreate()) {
                 return ToolResult.text("ERROR: files 中同一文件出现多次且包含 create=true: " + paths.display(file) + "（请合并到同一项）");
             }
-            List<ExactEditBatch.Edit> combined = new ArrayList<>(existing.edits().size() + spec.edits().size());
-            combined.addAll(existing.edits());
-            combined.addAll(spec.edits());
-            mergedSpecs.set(existingIdx, new FileSpec(existing.rawPath(), List.copyOf(combined), false, null));
+            List<ExactEditBatch.Edit> combined = new ArrayList<>(existing.getEdits().size() + spec.getEdits().size());
+            combined.addAll(existing.getEdits());
+            combined.addAll(spec.getEdits());
+            mergedSpecs.set(existingIdx, new FileSpec(existing.getRawPath(), List.copyOf(combined), false, null));
         }
+
+        // 在内存中完成全量暂存与校验
         EditTransaction transaction = new EditTransaction();
         Map<Path, StagedFile> staged = new LinkedHashMap<>();
         for (FileSpec spec : mergedSpecs) {
@@ -147,51 +175,61 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 return ToolResult.text(error);
             }
         }
+
         List<StagedFile> items = List.copyOf(staged.values());
-        List<Path> targetFiles = items.stream().map(StagedFile::file).toList();
+        List<Path> targetFiles = items.stream().map(StagedFile::getFile).toList();
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, targetFiles);
         for (StagedFile item : items) {
-            snapshots.beforeWrite(item.file());
+            snapshots.beforeWrite(item.getFile());
         }
         for (StagedFile item : items) {
-            if (!item.create()) {
-                String guardError = checkObserved(item.file(), item.rawPath(), true);
+            if (!item.isCreate()) {
+                String guardError = checkObserved(item.getFile(), item.getRawPath(), true);
                 if (guardError != null) {
                     return ToolResult.text(guardError);
                 }
             }
         }
+
+        // 统一原子提交
         try {
             transaction.commit();
         } catch (IOException | RuntimeException e) {
             return ToolResult.text("ERROR: 原子提交失败（已自动回滚全部改动）: " + formatCommitFailure(e));
         }
+
+        return finalizeCommittedBatch(items, targetFiles, diagBaseline);
+    }
+
+    private ToolResult finalizeCommittedBatch(List<StagedFile> items, List<Path> targetFiles, Object diagBaseline) {
         List<String> changedPaths = new ArrayList<>(items.size());
         List<String> summaries = new ArrayList<>(items.size());
         List<FastSyntaxDiagnostics.FileDelta> deltas = new ArrayList<>(items.size());
         List<ExactEditBatch.PreviewTarget> previewTargets = new ArrayList<>(items.size());
         List<String> oscillatingPaths = new ArrayList<>();
+
         for (StagedFile item : items) {
-            snapshots.afterWrite(item.file());
-            if (item.create()) {
-                reads.observed(item.file());
+            snapshots.afterWrite(item.getFile());
+            if (item.isCreate()) {
+                reads.observed(item.getFile());
             } else {
-                reads.observedEdit(item.file(), item.applied().changes());
-                if (oscillationTracker.recordEdit(item.file(), item.syntaxDelta().beforeText(),
-                    item.applied().content())) {
-                    oscillatingPaths.add(item.displayPath());
+                reads.observedEdit(item.getFile(), item.getApplied().changes());
+                if (oscillationTracker.recordEdit(
+                        item.getFile(), item.getSyntaxDelta().beforeText(), item.getApplied().content())) {
+                    oscillatingPaths.add(item.getDisplayPath());
                 }
-                previewTargets.add(new ExactEditBatch.PreviewTarget(item.displayPath(), item.applied().content(),
-                    item.applied().postEditRanges()));
+                previewTargets.add(new ExactEditBatch.PreviewTarget(
+                        item.getDisplayPath(), item.getApplied().content(), item.getApplied().postEditRanges()));
             }
-            changedPaths.add(item.displayPath());
-            summaries.add("- " + item.summaryLine());
-            deltas.add(item.syntaxDelta());
+            changedPaths.add(item.getDisplayPath());
+            summaries.add("- " + item.getSummaryLine());
+            deltas.add(item.getSyntaxDelta());
         }
         reads.noteWrite();
+
         String preview = ExactEditBatch.formatMultiFilePostEditPreview(previewTargets);
         String baseResult = "已原子提交 " + items.size() + " 个文件：\n" + String.join("\n", summaries)
-            + (preview.isEmpty() ? "" : "\n" + preview);
+                + (preview.isEmpty() ? "" : "\n" + preview);
         String finalResult = appendAllDiagnostics(baseResult, targetFiles, deltas, diagBaseline);
         finalResult = appendOscillationWarnings(finalResult, oscillatingPaths);
         return new ToolResult(finalResult, List.copyOf(changedPaths), List.of());
@@ -200,7 +238,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     private String stageFileSpec(EditTransaction transaction, Map<Path, StagedFile> staged, FileSpec spec) {
         Path file;
         try {
-            file = resolveTarget(spec.rawPath());
+            file = resolveTarget(spec.getRawPath());
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }
@@ -209,64 +247,64 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             return "ERROR: files 中同一文件出现多次: " + paths.display(file) + "（请合并到同一项的 edits 数组中）";
         }
         String display = paths.display(file);
-        if (spec.create()) {
+        if (spec.isCreate()) {
             return stageNewFile(transaction, staged, normalized, file, spec, display);
         }
         return stageEditedFile(transaction, staged, normalized, file, spec, display);
     }
 
     private String stageNewFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized, Path file,
-        FileSpec spec, String display) {
+                                FileSpec spec, String display) {
         if (file.getParent() == null) {
-            return "ERROR: 非法路径: " + spec.rawPath();
+            return "ERROR: 非法路径: " + spec.getRawPath();
         }
         if (Files.exists(file)) {
-            return "ERROR: 文件已存在: " + spec.rawPath() + "（修改已有文件请省略 create: true 并使用 edits）";
+            return "ERROR: 文件已存在: " + spec.getRawPath() + "（修改已有文件请省略 create: true 并使用 edits）";
         }
-        byte[] payload = spec.content().getBytes(StandardCharsets.UTF_8);
-        transaction.stageNewEncodedContent(file, spec.content(), payload);
-        String summary = "新建 " + display + "（" + payload.length + " 字节，" + (int)spec.content().lines().count() + " 行）";
-        FastSyntaxDiagnostics.FileDelta delta =
-            new FastSyntaxDiagnostics.FileDelta(file, display, null, spec.content());
-        staged.put(normalized, new StagedFile(file, spec.rawPath(), display, true, summary, null, delta));
+        byte[] payload = spec.getContent().getBytes(StandardCharsets.UTF_8);
+        transaction.stageNewEncodedContent(file, spec.getContent(), payload);
+        String summary = "新建 " + display + "（" + payload.length + " 字节，" + (int) spec.getContent().lines().count() + " 行）";
+        FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(file, display, null, spec.getContent());
+        staged.put(normalized, new StagedFile(file, spec.getRawPath(), display, true, summary, null, delta));
         return null;
     }
 
     private String stageEditedFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized,
-        Path file, FileSpec spec, String display) {
+                                   Path file, FileSpec spec, String display) {
         if (!Files.exists(file)) {
-            return "ERROR: 文件不存在: " + spec.rawPath() + WorkspacePathSuggester.formatHint(paths, spec.rawPath(), true);
+            return "ERROR: 文件不存在: " + spec.getRawPath() + WorkspacePathSuggester.formatHint(paths, spec.getRawPath(), true);
         }
         if (!Files.isRegularFile(file)) {
-            return "ERROR: 不是普通文件: " + spec.rawPath();
+            return "ERROR: 不是普通文件: " + spec.getRawPath();
         }
-        String guardError = checkObserved(file, spec.rawPath(), true);
+        String guardError = checkObserved(file, spec.getRawPath(), true);
         if (guardError != null) {
             return guardError;
         }
+
         EditableText.RawDecoded rawDecoded = null;
         try {
-            rawDecoded = EditableText.readRawAndDecodeForReplacement(file, spec.rawPath());
-            ExactEditBatch.Applied applied =
-                ExactEditBatch.apply(rawDecoded.decoded().text(), spec.edits(), spec.rawPath());
-            byte[] encoded = rawDecoded.decoded().encode(applied.content());
-            transaction.stageEncodedContent(file, applied.content(), encoded, rawDecoded.rawBytes());
+            rawDecoded = EditableText.readRawAndDecodeForReplacement(file, spec.getRawPath());
+            EditableText.DecodedText decoded = rawDecoded.getDecoded();
+            ExactEditBatch.Applied applied = ExactEditBatch.apply(decoded.text(), spec.getEdits(), spec.getRawPath());
+            byte[] encoded = decoded.encode(applied.content());
+            transaction.stageEncodedContent(file, applied.content(), encoded, rawDecoded.getRawBytes());
             String summary = formatSingleEditSummary(display, applied);
-            FastSyntaxDiagnostics.FileDelta delta =
-                new FastSyntaxDiagnostics.FileDelta(file, display, rawDecoded.decoded().text(), applied.content());
-            staged.put(normalized, new StagedFile(file, spec.rawPath(), display, false, summary, applied, delta));
+            FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(
+                    file, display, decoded.text(), applied.content());
+            staged.put(normalized, new StagedFile(file, spec.getRawPath(), display, false, summary, applied, delta));
             return null;
         } catch (IllegalArgumentException e) {
             reads.invalidateDeliveredView(file);
-            int lineCount = rawDecoded == null ? -1 : countLines(rawDecoded.decoded().text());
-            return formatMatchFailure(spec.rawPath(), e.getMessage(), lineCount);
+            int lineCount = rawDecoded == null ? -1 : countLines(rawDecoded.getDecoded().text());
+            return formatMatchFailure(spec.getRawPath(), e.getMessage(), lineCount);
         } catch (IOException e) {
-            return "ERROR: 读取 " + spec.rawPath() + " 失败: " + e.getMessage();
+            return "ERROR: 读取 " + spec.getRawPath() + " 失败: " + e.getMessage();
         }
     }
 
     private String appendAllDiagnostics(String baseResult, List<Path> files,
-        List<FastSyntaxDiagnostics.FileDelta> deltas, Object diagBaseline) {
+                                        List<FastSyntaxDiagnostics.FileDelta> deltas, Object diagBaseline) {
         return FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, files, deltas, diagBaseline);
     }
 
@@ -276,7 +314,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         String note = applied.tolerantMatches() > 0 ? "，含 " + applied.tolerantMatches() + " 处缩进/行尾空白自动对齐" : "";
         String rangeNote = applied.lineRanges().isEmpty() ? "" : "，行段 " + String.join(", ", applied.lineRanges());
         return "已修改 " + displayPath + "：替换 " + applied.count() + " 处（" + applied.oldLines() + " 行 → "
-            + applied.newLines() + " 行" + rangeNote + note + "）" + shiftNote;
+                + applied.newLines() + " 行" + rangeNote + note + "）" + shiftNote;
     }
 
     private static String appendOscillationWarnings(String result, List<String> oscillatingPaths) {

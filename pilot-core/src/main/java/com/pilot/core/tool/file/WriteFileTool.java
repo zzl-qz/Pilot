@@ -1,13 +1,5 @@
 package com.pilot.core.tool.file;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Map;
-
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.SnapshotSink;
@@ -19,27 +11,33 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
 /**
- * 整文件写入：创建新文件或覆盖已有文件。
- *
- * <p>这是 DSH / Antigravity 的 {@code write} / {@code write_to_file} 对应能力：当精确替换多次匹配失败、
- * 或一次要改的文件超过半篇时，模型可以直接写完整内容，而不是继续和大段 old_string 较劲。
- * 已有文件仍要求本次运行读过（先读后写），避免在过期内容上整文件覆盖。
+ * 整文件写入工具：创建新文件或覆盖已有文件（覆盖前强制执行先读后写校验，并保持原编码与换行风格）
  */
 @ToolMeta(name = ToolNames.WRITE_FILE)
-public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
-    public record Args(@Param(required = true, desc = "工作区内的相对文件路径；不存在时创建，存在时覆盖") String path,
-        @Param(required = true, strip = false, desc = "文件的完整新内容；会替换原文件全部内容") String content) {
+public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
+
+    public record Args(
+            @Param(required = true, desc = "工作区内的相对文件路径；不存在时创建，存在时覆盖") String path,
+            @Param(required = true, strip = false, desc = "文件的完整新内容；会替换原文件全部内容") String content) {
     }
 
-    private final PostEditDiagnostics diagnostics;
+    private final PostEditDiagnostics diagnostics; // 写后内联诊断钩子
 
     public WriteFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none(), ReadGuard.allowAll(), PostEditDiagnostics.none());
     }
 
     public WriteFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads,
-        PostEditDiagnostics diagnostics) {
+                         PostEditDiagnostics diagnostics) {
         super(Args.class, paths, snapshots, reads);
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
@@ -57,6 +55,7 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         if (file.getParent() == null) {
             return ToolResult.text("ERROR: 非法路径: " + rawPath);
         }
+
         boolean existed = Files.exists(file, LinkOption.NOFOLLOW_LINKS);
         if (existed) {
             if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -70,6 +69,7 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
             }
         }
 
+        // 覆盖已有文件时先读回原编码与换行符，确保不破坏原文件格式
         String shown = paths.display(file);
         EditableText.DecodedText existingDecoded = null;
         String beforeText = null;
@@ -83,9 +83,12 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
                 return ToolResult.text("ERROR: 读取原文件失败: " + e.getMessage());
             }
         }
+
         String contentToWrite = preserveExistingEol(content, beforeText);
-        byte[] encodedBytes = existingDecoded != null ? existingDecoded.encode(contentToWrite)
-            : contentToWrite.getBytes(StandardCharsets.UTF_8);
+        byte[] encodedBytes = existingDecoded != null
+                ? existingDecoded.encode(contentToWrite)
+                : contentToWrite.getBytes(StandardCharsets.UTF_8);
+
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
         String baseResult;
         try {
@@ -95,15 +98,17 @@ public final class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
             snapshots.afterWrite(file);
             reads.observed(file);
             reads.noteWrite();
-            baseResult = "已写入 " + shown + "（" + encodedBytes.length + " 字节，" + (int)contentToWrite.lines().count()
-                + " 行" + (existed ? "，整文件覆盖" : "，新建") + "）";
+            baseResult = "已写入 " + shown + "（" + encodedBytes.length + " 字节，"
+                    + (int) contentToWrite.lines().count() + " 行" + (existed ? "，整文件覆盖" : "，新建") + "）";
         } catch (IOException e) {
             return ToolResult.text("ERROR: 写入失败: " + e.getMessage());
         }
-        FastSyntaxDiagnostics.FileDelta delta =
-            new FastSyntaxDiagnostics.FileDelta(file, shown, beforeText, contentToWrite);
-        return new ToolResult(FastSyntaxDiagnostics.appendWithPostEdit(baseResult, diagnostics, List.of(file),
-            List.of(delta), diagBaseline), List.of(shown), List.of());
+
+        FastSyntaxDiagnostics.FileDelta delta = new FastSyntaxDiagnostics.FileDelta(
+                file, shown, beforeText, contentToWrite);
+        String finalText = FastSyntaxDiagnostics.appendWithPostEdit(
+                baseResult, diagnostics, List.of(file), List.of(delta), diagBaseline);
+        return new ToolResult(finalText, List.of(shown), List.of());
     }
 
     private static String preserveExistingEol(String content, String beforeText) {
