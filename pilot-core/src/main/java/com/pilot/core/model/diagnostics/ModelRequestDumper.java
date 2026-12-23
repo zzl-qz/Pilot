@@ -1,5 +1,11 @@
 package com.pilot.core.model.diagnostics;
 
+import com.pilot.core.util.SecretScrubber;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -16,37 +22,40 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.util.SecretScrubber;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
 /**
  * 默认关闭的模型请求调试落盘器：开启后将脱敏后的真实线上传输请求体落盘至
  * {@code <dataDir>/debug-requests/<sessionId>/<runId>/req-<seq>.json}，供单步诊断与反事实重放使用。
- *
- * <p>默认关闭（{@link #DISABLED}）时不产生任何目录或磁盘 I/O；落盘异常只记日志，绝不阻断模型调用。
+ * 默认关闭时不产生任何目录或磁盘 I/O；落盘异常只记日志，绝不阻断模型调用。
  */
+@Slf4j
 public final class ModelRequestDumper {
-    private static final Logger log = LoggerFactory.getLogger(ModelRequestDumper.class);
-    private static final Config DISABLED = new Config(false, null);
-    private static final Set<String> SENSITIVE_KEYS = Set.of("authorization", "api_key", "apikey", "x-api-key",
-        "x_api_key", "access_token", "refresh_token", "secret", "client_secret", "private_key", "password",
-        "encrypted_content", "reasoning_content", "signature", "thoughtsignature", "thought_signature");
-    private static final int MAX_TRACKED_RUNS = 256;
 
-    private record Config(boolean enabled, Path root) {
+    private static final Config DISABLED = new Config(false, null); // 默认关闭配置哨兵
+    private static final Set<String> SENSITIVE_KEYS = Set.of("authorization", "api_key", "apikey", "x-api-key",
+            "x_api_key", "access_token", "refresh_token", "secret", "client_secret", "private_key", "password",
+            "encrypted_content", "reasoning_content", "signature", "thoughtsignature", "thought_signature");
+    private static final int MAX_TRACKED_RUNS = 256; // 内存中最多保留的运行序号键数量
+
+    @Getter
+    private static class Config {
+        private final boolean enabled; // 是否启用请求落盘
+        private final Path root; // 数据目录根路径
+
+        private Config(boolean enabled, Path root) {
+            this.enabled = enabled;
+            this.root = root;
+        }
     }
 
-    private static volatile Config config = DISABLED;
-    private static final ConcurrentHashMap<String, AtomicInteger> SEQUENCES = new ConcurrentHashMap<>();
+    private static volatile Config config = DISABLED; // 当前生效的落盘配置快照
+    private static final ConcurrentHashMap<String, AtomicInteger> SEQUENCES = new ConcurrentHashMap<>(); // 按 session/run 递增的请求序号
 
     private ModelRequestDumper() {
     }
 
+    /**
+     * 更新落盘开关与数据根目录，并重置内存序号表
+     */
     public static void configure(boolean enabled, Path dataDirRoot) {
         if (!enabled || dataDirRoot == null) {
             config = DISABLED;
@@ -57,32 +66,42 @@ public final class ModelRequestDumper {
         SEQUENCES.clear();
     }
 
+    /**
+     * 返回当前是否已启用模型请求调试落盘
+     */
     public static boolean isEnabled() {
-        return config.enabled();
+        return config.isEnabled();
     }
 
+    /**
+     * 开启时将脱敏后的请求记录异步安全地写入磁盘；异常静默降级为调试日志
+     */
     public static void recordIfEnabled(URI endpoint, ObjectMapper mapper, Object orderedBody) {
         Config current = config;
-        if (!current.enabled() || current.root() == null || mapper == null) {
+        if (!current.isEnabled() || current.getRoot() == null || mapper == null) {
             return;
         }
+
+        // 解析当前调用栈追踪维度并分配递增序号
         ModelRequestScope.State scope = ModelRequestScope.current();
-        String sessionId = safeSegment(scope.sessionId(), "unknown-session");
-        String runId = safeSegment(scope.runId(), "ad-hoc");
+        String sessionId = safeSegment(scope.getSessionId(), "unknown-session");
+        String runId = safeSegment(scope.getRunId(), "ad-hoc");
         String key = sessionId + "/" + runId;
         if (SEQUENCES.size() >= MAX_TRACKED_RUNS && !SEQUENCES.containsKey(key)) {
             SEQUENCES.clear();
         }
         int seq = SEQUENCES.computeIfAbsent(key, ignored -> new AtomicInteger()).incrementAndGet();
+
+        // 组装脱敏后的请求元数据并落盘，同时收紧文件权限
         Map<String, Object> record = new LinkedHashMap<>();
         record.put("sequence", seq);
-        record.put("sessionId", scope.sessionId());
-        record.put("runId", scope.runId());
-        record.put("purpose", scope.purpose());
+        record.put("sessionId", scope.getSessionId());
+        record.put("runId", scope.getRunId());
+        record.put("purpose", scope.getPurpose());
         record.put("timestamp", Instant.now().toString());
         record.put("endpoint", sanitizeEndpoint(endpoint));
-        Path target =
-            current.root().resolve("debug-requests").resolve(sessionId).resolve(runId).resolve("req-" + seq + ".json");
+        Path target = current.getRoot().resolve("debug-requests").resolve(sessionId).resolve(runId)
+                .resolve("req-" + seq + ".json");
         try {
             record.put("body", sanitizeValue(orderedBody, mapper));
             Files.createDirectories(target.getParent());
@@ -97,18 +116,20 @@ public final class ModelRequestDumper {
         try {
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
         } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
-            // Windows 或非 POSIX 文件系统不抛出异常，保持降级兼容。
+            // Windows 或非 POSIX 文件系统不抛出异常，保持降级兼容
         }
     }
 
-    /** 剥除查询参数与用户信息，防止网关 URL 中附带的 key/token 落盘。 */
+    /**
+     * 剥除查询参数与用户信息，防止网关 URL 中附带的 key/token 落盘
+     */
     static String sanitizeEndpoint(URI endpoint) {
         if (endpoint == null) {
             return "";
         }
         try {
             return new URI(endpoint.getScheme(), null, endpoint.getHost(), endpoint.getPort(), endpoint.getPath(), null,
-                null).toString();
+                    null).toString();
         } catch (Exception ignored) {
             String raw = endpoint.toString();
             int query = raw.indexOf('?');
@@ -167,6 +188,9 @@ public final class ModelRequestDumper {
         while (cleaned.startsWith(".")) {
             cleaned = cleaned.substring(1);
         }
-        return cleaned.isEmpty() ? fallback : cleaned.length() > 96 ? cleaned.substring(0, 96) : cleaned;
+        if (cleaned.isEmpty()) {
+            return fallback;
+        }
+        return cleaned.length() > 96 ? cleaned.substring(0, 96) : cleaned;
     }
 }

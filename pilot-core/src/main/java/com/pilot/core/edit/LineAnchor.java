@@ -1,48 +1,56 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.edit;
+
+import com.pilot.kit.util.Checks;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.kit.util.Checks;
-
 /**
- * 行指纹锚点（格式 {@code line:xx}，如 {@code 42:a7}），用于在编辑前校验目标行未被意外改动。
+ * 行指纹锚点（格式 line:xx，如 42:a7），用于在编辑前校验目标行未被意外改动
  */
-public record LineAnchor(int lineNumber, String hashHex) {
-    private static final Pattern ANCHOR_PATTERN = Pattern.compile("^(\\d+):([0-9a-fA-F]{2})$");
+@Getter
+@EqualsAndHashCode
+public class LineAnchor {
 
-    public LineAnchor {
-        String rawHash = hashHex;
-        Checks.isTrue(lineNumber >= 1, () -> new IllegalArgumentException(
-            "Line number " + lineNumber + " is invalid: expected positive 1-based integer"));
-        Checks.isTrue(rawHash != null && rawHash.matches("[0-9a-fA-F]{2}"), () -> new IllegalArgumentException(
-            "Hash \"" + rawHash + "\" is invalid: expected 2 lowercase hex characters like \"a7\""));
-        hashHex = rawHash.toLowerCase(Locale.ROOT);
+    private static final Pattern ANCHOR_PATTERN = Pattern.compile("^(\\d+):([0-9a-fA-F]{2})$");
+    private static final Pattern HASH_PATTERN = Pattern.compile("^[0-9a-fA-F]{2}$");
+
+    private final int lineNumber; // 1 起始行号
+    private final String hashHex; // 2 位小写十六进制行指纹
+
+    public LineAnchor(int lineNumber, String hashHex) {
+        Checks.isTrue(lineNumber >= 1, "行号必须为正整数：" + lineNumber);
+        Checks.isTrue(hashHex != null && HASH_PATTERN.matcher(hashHex).matches(),
+                "行指纹必须为 2 位十六进制字符：" + hashHex);
+        this.lineNumber = lineNumber;
+        this.hashHex = hashHex.toLowerCase(Locale.ROOT);
     }
 
     /**
-     * 解析 {@code "line:xx"} 形式的字符串锚点。
-     *
-     * <p>示例：{@code LineAnchor anchor = LineAnchor.parse("42:a7");}
+     * 解析 line:xx 形式的字符串锚点
      */
     public static LineAnchor parse(String rawAnchor) {
-        String trimmed = Checks.isNotBlank(rawAnchor, () -> new IllegalArgumentException(
-            "Anchor \"" + rawAnchor + "\" is invalid: expected format \"<line>:<2-hex>\" such as \"42:a7\""));
+        String trimmed = Checks.isNotBlank(rawAnchor, "锚点不能为空，期望格式为 line:xx");
         Matcher matcher = ANCHOR_PATTERN.matcher(trimmed);
-        Checks.isTrue(matcher.matches(), () -> new IllegalArgumentException(
-            "Anchor \"" + rawAnchor + "\" is invalid: expected format \"<line>:<2-hex>\" such as \"42:a7\""));
-        int parsedLine = Integer.parseInt(matcher.group(1));
-        return new LineAnchor(parsedLine, matcher.group(2));
+        Checks.isTrue(matcher.matches(), "锚点格式非法（期望 line:xx）：" + rawAnchor);
+        return new LineAnchor(Integer.parseInt(matcher.group(1)), matcher.group(2));
     }
 
     /**
-     * 格式化为标准锚点字符串 {@code line:xx}。
-     *
-     * <p>示例：{@code String text = anchor.format();}
+     * 格式化为标准锚点字符串 line:xx
      */
     public String format() {
         return lineNumber + ":" + hashHex;
+    }
+
+    public int lineNumber() {
+        return lineNumber;
+    }
+
+    public String hashHex() {
+        return hashHex;
     }
 }

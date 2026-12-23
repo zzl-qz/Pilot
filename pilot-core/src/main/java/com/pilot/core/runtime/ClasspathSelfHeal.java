@@ -1,5 +1,8 @@
 package com.pilot.core.runtime;
 
+import com.pilot.core.util.PilotTemp;
+import com.pilot.core.util.Sha256;
+
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -7,33 +10,28 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import com.pilot.core.util.PilotTemp;
-import com.pilot.core.util.Sha256;
-
 /**
- * 运行中服务的 class 快照与自愈。
- *
- * <p>源码态启动时 JVM 从 {@code target/classes} 加载类，agent 又在同一目录构建；Maven 增量编译失败会先删掉
- * 模块上一批 class 再退出，于是运行中的服务随手加载下一个类就 {@code NoClassDefFoundError}（本仓库踩过三次）。
- *
- * <p>DSH 这类产品的做法是运行时来自不可变发布物（{@code app.asar}），构建怎么折腾都碰不到进程。我们没有换
- * 启动形态之前，用等价的一层：启动时把当前 classpath 目录里的 class 文件快照到数据目录，构建命令结束后把
- * 缺失的 class 补回去——服务不用重启，调用方也看不到缺类。
+ * 运行中服务的 class 快照与自愈：启动时把 classpath 目录中的 class 快照到数据目录，
+ * 构建失败清空 target/classes 后把缺失的 class 补回，避免运行态服务触发 NoClassDefFoundError
  */
 public final class ClasspathSelfHeal {
-    private static final String SNAPSHOT_DIR = "runtime-snapshot";
-    private static final Object LOCK = new Object();
 
-    private static Path snapshotRoot;
-    private static int snapshotFiles;
-    private static boolean prepared;
+    private static final String SNAPSHOT_DIR = "runtime-snapshot"; // 快照根目录名
+    private static final Object LOCK = new Object(); // 快照初始化互斥锁
+
+    private static Path snapshotRoot; // 已建立快照的落盘目录
+    private static int snapshotFiles; // 快照中包含的 class 文件数量
+    private static boolean prepared; // 是否已完成首次快照初始化
 
     private ClasspathSelfHeal() {
     }
 
-    /** 建立（或复用）启动快照；返回记录的 class 文件数，0 表示当前不是从目录启动（jar 模式无需自愈）。 */
+    /**
+     * 建立（或复用）启动快照；返回记录的 class 文件数，0 表示当前不是从目录启动（jar 模式无需自愈）
+     */
     public static int ensureSnapshot() {
         synchronized (LOCK) {
             if (prepared) {
@@ -51,7 +49,9 @@ public final class ClasspathSelfHeal {
         }
     }
 
-    /** 把构建删掉的 class 从快照补回；返回恢复的数量。 */
+    /**
+     * 把构建删掉的 class 从快照补回；返回恢复的数量
+     */
     public static int restoreMissing() {
         ensureSnapshot();
         Path base = snapshotRoot;
@@ -73,11 +73,11 @@ public final class ClasspathSelfHeal {
                         Files.copy(file, copy, StandardCopyOption.REPLACE_EXISTING);
                         copied++;
                     } catch (IOException ignored) {
-                        // 单个文件复制失败不放弃整份快照：能救多少救多少。
+                        // 单个文件复制失败不放弃整份快照，尽量保存其余 class
                     }
                 }
             } catch (IOException ignored) {
-                // 某个 classpath 目录读不了就跳过。
+                // 某个 classpath 目录不可读时跳过
             }
         }
         return copied;
@@ -101,21 +101,23 @@ public final class ClasspathSelfHeal {
                         Files.copy(source, live);
                         restored++;
                     } catch (IOException ignored) {
-                        // 补不回来的文件留到下次；不能因为一个文件失败就中断。
+                        // 单个文件恢复失败不中断其余缺口修补
                     }
                 }
             } catch (IOException ignored) {
-                // 快照目录读不了就跳过。
+                // 快照目录不可读时跳过
             }
         }
         return restored;
     }
 
-    /** 当前 JVM classpath 里的目录项；jar 模式下为空，自愈自动关闭。 */
+    /**
+     * 当前 JVM classpath 中的目录项；jar 模式下为空，自愈自动关闭
+     */
     static List<Path> classpathDirectories() {
         List<Path> dirs = new ArrayList<>();
         String classpath = System.getProperty("java.class.path", "");
-        for (String entry : classpath.split(File.pathSeparator)) {
+        for (String entry : classpath.split(Pattern.quote(File.pathSeparator))) {
             if (entry == null || entry.isBlank()) {
                 continue;
             }
@@ -125,7 +127,7 @@ public final class ClasspathSelfHeal {
                     dirs.add(dir);
                 }
             } catch (RuntimeException ignored) {
-                // 非法 classpath 条目直接跳过。
+                // 非法 classpath 条目直接跳过
             }
         }
         return dirs;

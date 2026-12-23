@@ -1,40 +1,42 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.edit;
-
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.List;
 
 import com.pilot.kit.util.Checks;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+
 /**
- * 内存级行指纹补丁应用器：先全量校验锚点与区间重叠，再自底向上无漂移应用修改。
+ * 内存级行指纹补丁应用器：先全量校验锚点与区间重叠，再自底向上无漂移应用修改
  */
 public final class AnchoredPatch {
-    private static final int CONFLICT_WINDOW_RADIUS = 3;
+
+    private static final int CONFLICT_WINDOW_RADIUS = 3; // 锚点失配时展示的上下行冲突窗口半径
 
     private AnchoredPatch() {
     }
 
     /**
-     * 对单个文件文本应用一组行指纹编辑操作，保持原换行符风格与末尾换行习惯。
-     *
-     * <p>示例：{@code String updated = AnchoredPatch.applyToContent("App.java", source, List.of(operation));}
+     * 对单个文件文本应用一组行指纹编辑操作，保持原 BOM、换行符风格与末尾换行习惯
      */
     public static String applyToContent(String fileLabel, String originalContent,
-        List<AnchoredEditOperation> operations) {
-        Checks.isNotNull(originalContent,
-            () -> new IllegalArgumentException("Original content null is invalid: expected non-null string"));
-        Checks.isTrue(operations != null && !operations.isEmpty(), () -> new IllegalArgumentException(
-            "Operations list is empty: expected at least one AnchoredEditOperation"));
+            List<AnchoredEditOperation> operations) {
+        Checks.isNotNull(originalContent, "originalContent 不能为空");
+        Checks.isTrue(operations != null && !operations.isEmpty(), "operations 不能为空");
+
+        // 剥离 BOM 并记录原有换行风格，编辑完成后按原格式还原
         boolean hasBom = originalContent.startsWith("\uFEFF");
         String body = hasBom ? originalContent.substring(1) : originalContent;
         String lineSeparator = detectLineSeparator(body);
         boolean hasTrailingNewline = body.endsWith("\n") || body.endsWith("\r");
         List<String> lines = splitIntoLines(body);
+
+        // 先全量校验锚点与区间不重叠，再自底向上应用修改以避免行号漂移
         validateAllAnchors(fileLabel, lines, operations);
         validateNonOverlapping(fileLabel, operations);
         applyOperationsBottomUp(lines, operations);
+
         String joined = joinLines(lines, lineSeparator, hasTrailingNewline);
         return hasBom ? "\uFEFF" + joined : joined;
     }
@@ -76,14 +78,12 @@ public final class AnchoredPatch {
         }
         String[] parts = normalized.split("\n", -1);
         List<String> lines = new ArrayList<>(parts.length);
-        for (String part : parts) {
-            lines.add(part);
-        }
+        Collections.addAll(lines, parts);
         return lines;
     }
 
     private static List<String> splitReplacementLines(String replacementText) {
-        // 空串在 REPLACE_RANGE / INSERT_AFTER 中代表写入单个空行，删除行应显式使用 DELETE_RANGE。
+        // 空串在 REPLACE_RANGE / INSERT_AFTER 中代表写入单个空行，删除行应显式使用 DELETE_RANGE
         if (replacementText.isEmpty()) {
             return List.of("");
         }
@@ -91,7 +91,7 @@ public final class AnchoredPatch {
     }
 
     private static void validateAllAnchors(String fileLabel, List<String> lines,
-        List<AnchoredEditOperation> operations) {
+            List<AnchoredEditOperation> operations) {
         for (AnchoredEditOperation operation : operations) {
             assertAnchorMatches(fileLabel, lines, operation.startAnchor());
             if (!operation.endAnchor().equals(operation.startAnchor())) {
@@ -116,17 +116,16 @@ public final class AnchoredPatch {
             AnchoredEditOperation previous = ascending.get(i - 1);
             AnchoredEditOperation current = ascending.get(i);
             Checks.isTrue(current.startAnchor().lineNumber() > previous.endAnchor().lineNumber(),
-                () -> new IllegalArgumentException(
-                    "Overlapping edit ranges in " + fileLabel + ": [" + previous.startAnchor().format() + ".."
-                        + previous.endAnchor().format() + "] and [" + current.startAnchor().format() + ".."
-                        + current.endAnchor().format() + "] overlap: expected disjoint line ranges"));
+                    "文件 " + fileLabel + " 存在重叠的编辑区间：[" + previous.startAnchor().format() + ".."
+                            + previous.endAnchor().format() + "] 与 [" + current.startAnchor().format() + ".."
+                            + current.endAnchor().format() + "]");
         }
     }
 
     private static void applyOperationsBottomUp(List<String> lines, List<AnchoredEditOperation> operations) {
         List<AnchoredEditOperation> descending = new ArrayList<>(operations);
-        descending
-            .sort(Comparator.<AnchoredEditOperation>comparingInt(item -> item.startAnchor().lineNumber()).reversed());
+        descending.sort(
+                Comparator.<AnchoredEditOperation>comparingInt(item -> item.startAnchor().lineNumber()).reversed());
         for (AnchoredEditOperation operation : descending) {
             applySingleOperation(lines, operation);
         }

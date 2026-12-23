@@ -18,61 +18,90 @@ import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-/** 按调用方指定的优先级查找程序。调用方负责判断候选文件是否可用。 */
+/**
+ * 按调用方指定的优先级查找可执行程序（仅定位路径，不启动进程）
+ * SourceEnvironment 通过 JEP 458 无外部依赖直启时会直接编译本类，因此须保持零外部依赖，仅使用 JDK 内置 API。
+ */
 public final class ExecutablePath {
-    // SourceEnvironment 通过 JEP 458 无外部依赖直启时会编译本类，因此只使用 JDK 内置 System.Logger，不能引入 slf4j。
-    private static final System.Logger LOG = System.getLogger(ExecutablePath.class.getName());
-    private static final Pattern SEPARATOR = Pattern.compile(Pattern.quote(File.pathSeparator));
+
+    private static final System.Logger LOG = System.getLogger(ExecutablePath.class.getName()); // 零依赖直启约束，仅使用 JDK System.Logger
+    private static final Pattern SEPARATOR = Pattern.compile(Pattern.quote(File.pathSeparator)); // 平台 PATH 分隔符正则
 
     private ExecutablePath() {
     }
 
+    /**
+     * 在环境变量映射中定位 PATH 键的实际大小写拼写（兼容 Windows 的 Path）
+     */
     public static String key(Map<String, String> environment) {
         return environment.keySet().stream().filter(name -> name.equalsIgnoreCase("PATH")).findFirst().orElse("PATH");
     }
 
+    /**
+     * 读取环境变量中继承的 PATH 值，缺失时返回空串
+     */
     public static String inherited(Map<String, String> environment) {
         return environment.getOrDefault(key(environment), "");
     }
 
+    /**
+     * 按当前平台分隔符切分 PATH 字符串，忽略空白与非法路径条目
+     */
     public static Stream<Path> directories(String pathList) {
         return directories(pathList, UnaryOperator.identity());
     }
 
+    /**
+     * 切分 PATH 字符串并在构造 Path 前对每个条目应用归一化函数
+     */
     public static Stream<Path> directories(String pathList, UnaryOperator<String> normalizeEntry) {
         if (pathList == null || pathList.isBlank()) {
             return Stream.empty();
         }
-        return SEPARATOR.splitAsStream(pathList).map(String::trim).map(ExecutablePath::stripQuotes).map(normalizeEntry)
-            .filter(entry -> !entry.isBlank()).flatMap(entry -> {
-                try {
-                    return Stream.of(Path.of(entry));
-                } catch (InvalidPathException e) {
-                    LOG.log(System.Logger.Level.DEBUG, () -> "忽略非法 PATH 条目 (" + entry + "): " + e.getMessage());
-                    return Stream.empty();
-                }
-            });
+        return SEPARATOR.splitAsStream(pathList)
+                .map(String::trim)
+                .map(ExecutablePath::stripQuotes)
+                .map(normalizeEntry)
+                .filter(entry -> !entry.isBlank())
+                .flatMap(entry -> {
+                    try {
+                        return Stream.of(Path.of(entry));
+                    } catch (InvalidPathException e) {
+                        LOG.log(System.Logger.Level.DEBUG,
+                                () -> "忽略非法 PATH 条目 (" + entry + "): " + e.getMessage());
+                        return Stream.empty();
+                    }
+                });
     }
 
+    /**
+     * 按目录顺序与候选文件名顺序展开全部可执行文件候选路径
+     */
     public static Stream<Path> candidates(Stream<Path> directories, String... names) {
         List<String> orderedNames = Arrays.asList(names);
         return directories.flatMap(directory -> orderedNames.stream().map(directory::resolve));
     }
 
+    /**
+     * 根据目标平台规则补齐 Windows 可执行扩展名优先级（.exe -> .cmd -> .bat）并展开候选路径
+     */
     public static Stream<Path> executableCandidates(Stream<Path> directories, String command, boolean windows) {
         String lower = command.toLowerCase(Locale.ROOT);
         List<String> names = windows && !lower.endsWith(".exe") && !lower.endsWith(".cmd") && !lower.endsWith(".bat")
-            ? List.of(command + ".exe", command + ".cmd", command + ".bat") : List.of(command);
+                ? List.of(command + ".exe", command + ".cmd", command + ".bat")
+                : List.of(command);
         return candidates(directories, names.toArray(String[]::new));
     }
 
     /**
-     * 为桌面端或最小化 LaunchServices 启动环境补齐常见开发工具目录（仅追加真实存在的目录，不覆盖用户原有 PATH 顺序）。
+     * 为桌面端或最小化 LaunchServices 启动环境补齐常见开发工具目录（仅追加真实存在的目录，不覆盖用户原有 PATH 顺序）
      */
     public static String augmentDeveloperPath(String existingPath, String homeDir, boolean windows) {
         String sep = windows ? ";" : ":";
         List<String> entries = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+
+        // 先保留原有 PATH 条目顺序并按平台规则去重
         if (existingPath != null && !existingPath.isBlank()) {
             for (String raw : existingPath.split(Pattern.quote(sep))) {
                 String trimmed = raw.trim();
@@ -81,6 +110,8 @@ public final class ExecutablePath {
                 }
             }
         }
+
+        // 仅追加磁盘上真实存在的常见开发工具目录
         for (Path dir : developerToolDirectories(homeDir, windows)) {
             if (Files.isDirectory(dir)) {
                 String text = dir.toString();
@@ -163,7 +194,8 @@ public final class ExecutablePath {
         try (Stream<Path> stream = Files.list(versionsDir)) {
             stream.filter(Files::isDirectory).forEach(dirs::add);
         } catch (IOException e) {
-            LOG.log(System.Logger.Level.DEBUG, () -> "扫描 nvm Node 版本目录失败 (" + versionsDir + "): " + e.getMessage());
+            LOG.log(System.Logger.Level.DEBUG,
+                    () -> "扫描 nvm Node 版本目录失败 (" + versionsDir + "): " + e.getMessage());
             return List.of();
         }
         dirs.sort(Comparator.comparing((Path p) -> parseSemverKey(p.getFileName().toString())).reversed());
@@ -201,7 +233,8 @@ public final class ExecutablePath {
         try {
             return Files.readString(aliasFile, StandardCharsets.UTF_8).strip();
         } catch (IOException e) {
-            LOG.log(System.Logger.Level.DEBUG, () -> "读取 nvm 默认别名失败 (" + aliasFile + "): " + e.getMessage());
+            LOG.log(System.Logger.Level.DEBUG,
+                    () -> "读取 nvm 默认别名失败 (" + aliasFile + "): " + e.getMessage());
             return "";
         }
     }
@@ -213,7 +246,8 @@ public final class ExecutablePath {
         try {
             return Path.of(homeDir.strip());
         } catch (InvalidPathException e) {
-            LOG.log(System.Logger.Level.DEBUG, () -> "忽略非法用户主目录路径 (" + homeDir + "): " + e.getMessage());
+            LOG.log(System.Logger.Level.DEBUG,
+                    () -> "忽略非法用户主目录路径 (" + homeDir + "): " + e.getMessage());
             return null;
         }
     }
@@ -224,6 +258,7 @@ public final class ExecutablePath {
 
     private static String stripQuotes(String entry) {
         return entry.length() >= 2 && entry.startsWith("\"") && entry.endsWith("\"")
-            ? entry.substring(1, entry.length() - 1) : entry;
+                ? entry.substring(1, entry.length() - 1)
+                : entry;
     }
 }
