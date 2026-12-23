@@ -5,8 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Set;
 
 import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /** 契约的兼容规则：新增兼容，删除或改语义要升大版本。 */
 class ContractsTest {
@@ -46,5 +50,14 @@ class ContractsTest {
         assertTrue(catalogue.containsKey("tool.read_file@1"));
         assertTrue(catalogue.containsKey("event.run_end@1"));
         assertEquals(Contracts.publishedContracts().size(), catalogue.size());
+    }
+
+    @Test
+    void contractSerializesExactWireJsonFields() {
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode node = mapper.valueToTree(Contracts.find("tool.read_file").orElseThrow());
+        assertEquals(Set.of("id", "major", "since", "summary"), node.propertyNames());
+        assertEquals("tool.read_file", node.get("id").asString());
+        assertEquals(1, node.get("major").asInt());
     }
 }

@@ -1,5 +1,8 @@
 package com.pilot.core.workspace;
 
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -8,44 +11,46 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Objects;
-
-import com.pilot.kit.util.Checks;
 
 /**
- * 工作区路径校验：把模型给出的路径规范化为工作区内的绝对路径。
- *
- * <p>拒绝两类越界：{@code ../} 归一化后落在根目录之外，以及符号链接指向根目录之外。
- * 所有工具都必须经由本类解析路径，不能直接使用模型传入的字符串。
- *
- * <p>根目录在构造时取 real path，避免 Windows 8.3 短路径与长路径混用导致的前缀比较失败。
- *
- * <p>可选绑定 {@link AgentScope}：子 Agent 使用带白名单的校验器，越界路径在解析阶段就被拒绝，
- * 而不是「能看见但不能读」——隔离必须由后端硬校验保证，提示词只是辅助。
+ * 工作区路径校验器：将输入路径规范化为工作区边界内的真实绝对路径
+ * 拦截 ../ 越界、符号链接逃逸、受保护元数据目录写入以及子 Agent 权限视图越权。
  */
-public final class PathValidator {
-    /** 写文件落盘前的动态守卫（例如跨会话协同模式下的原子文件认领校验）；拒绝时抛出 {@link WorkspaceViolationException}。 */
+public class PathValidator {
+
+    /**
+     * 写文件落盘前的动态守卫（例如跨会话原子文件认领校验），拒绝时抛出 WorkspaceViolationException
+     */
     @FunctionalInterface
     public interface WriteGuard {
         void checkWrite(Path resolved);
     }
 
-    private final Path root;
-    private final List<Path> roots;
-    private final List<Path> readOnlyRoots;
-    private final AgentScope scope;
-    private final WriteGuard writeGuard;
+    @Getter
+    private static class ParsedCandidate {
+        private final String value; // 去空白后的原始路径文本
+        private final Path path; // 基于工作区根目录归一化后的候选路径
+
+        private ParsedCandidate(String value, Path path) {
+            this.value = value;
+            this.path = path;
+        }
+    }
+
+    private final Path root; // 默认工作区真实根目录（构造时取 realPath 规避 Windows 8.3 短名偏差）
+    private final List<Path> roots; // 本次运行可见可写的全部根目录（默认根在前）
+    private final List<Path> readOnlyRoots; // 受控外部只读参考根目录（仅允许读与搜索）
+    private final AgentScope scope; // 可选子 Agent 文件权限视图
+    private final WriteGuard writeGuard; // 可选写前动态守卫
 
     public PathValidator(Path root) {
         this(root, List.of(), null, null);
     }
 
-    /** @param extraRoots 同一项目关联的其他目录：绝对路径可读写，相对路径仍以默认根为起点 */
     public PathValidator(Path root, List<Path> extraRoots) {
         this(root, extraRoots, null, null);
     }
 
-    /** @param scope 子 Agent 的文件白名单；{@code null} 表示不额外限制（仍受工作区根目录约束） */
     public PathValidator(Path root, AgentScope scope) {
         this(root, List.of(), scope, null);
     }
@@ -55,15 +60,16 @@ public final class PathValidator {
     }
 
     private PathValidator(Path root, List<Path> extraRoots, AgentScope scope, WriteGuard writeGuard) {
-        Objects.requireNonNull(root, "root must not be null");
+        Checks.isNotNull(root, "root 不能为空");
+
         Path absolute = root.toAbsolutePath().normalize();
-        Checks.isTrue(Files.isDirectory(absolute),
-            () -> new IllegalArgumentException("workspace root is not a directory: " + absolute));
+        Checks.isTrue(Files.isDirectory(absolute), "工作区根目录不是有效目录：" + absolute);
         try {
             this.root = absolute.toRealPath();
         } catch (IOException e) {
-            throw new UncheckedIOException("cannot resolve workspace root: " + absolute, e);
+            throw new UncheckedIOException("无法解析工作区根目录：" + absolute, e);
         }
+
         this.scope = scope;
         this.roots = RealPaths.visible(this.root, extraRoots, true);
         this.readOnlyRoots = List.of();
@@ -71,7 +77,7 @@ public final class PathValidator {
     }
 
     private PathValidator(Path root, List<Path> roots, List<Path> readOnlyRoots, AgentScope scope,
-        WriteGuard writeGuard, boolean resolved) {
+                          WriteGuard writeGuard, boolean resolved) {
         this.root = root;
         this.roots = roots;
         this.readOnlyRoots = readOnlyRoots;
@@ -79,41 +85,46 @@ public final class PathValidator {
         this.writeGuard = writeGuard;
     }
 
-    /** 附加写前动态守卫，返回共享同一根边界的新校验器。 */
+    /**
+     * 附加写前动态守卫，返回共享同一根边界的新校验器
+     */
     public PathValidator withWriteGuard(WriteGuard guard) {
-        return new PathValidator(this.root, this.roots, this.readOnlyRoots, this.scope, guard, true);
+        return new PathValidator(root, roots, readOnlyRoots, scope, guard, true);
     }
 
     /**
-     * 附加受控的外部只读参考目录：允许绝对路径读取/搜索，但 {@link #resolveWritable} 严格拒绝写入且不计入 {@link #roots()}。
-     *
-     * <p>示例：{@code PathValidator validator = new PathValidator(workspace).withReadOnlyRoots(List.of(referenceDir));}
+     * 附加受控的外部只读参考目录：允许绝对路径读/搜，但禁止写入且不计入可写根目录
      */
     public PathValidator withReadOnlyRoots(List<Path> extraReadOnlyRoots) {
         if (extraReadOnlyRoots == null || extraReadOnlyRoots.isEmpty()) {
             return this;
         }
-        List<Path> resolved = new ArrayList<>(this.readOnlyRoots);
+
+        List<Path> resolved = new ArrayList<>(readOnlyRoots);
         for (Path candidate : extraReadOnlyRoots) {
             Path real = candidate == null ? null : RealPaths.directory(candidate);
-            if (real == null || isUnderAny(real, this.roots) || isUnderAny(real, resolved)) {
+            if (real == null || isUnderAny(real, roots) || isUnderAny(real, resolved)) {
                 continue;
             }
             resolved.add(real);
         }
-        return new PathValidator(this.root, this.roots, List.copyOf(resolved), this.scope, this.writeGuard, true);
+        return new PathValidator(root, roots, List.copyOf(resolved), scope, writeGuard, true);
     }
 
     public Path root() {
         return root;
     }
 
-    /** 本次运行可见可写的全部根：默认工作区在前，其余项目文件夹在后。 */
+    /**
+     * 返回本次运行可见可写的全部根目录（默认工作区在前）
+     */
     public List<Path> roots() {
         return roots;
     }
 
-    /** 受控的外部只读参考目录（仅允许读/搜，严禁写入）。 */
+    /**
+     * 返回受控外部只读参考根目录（仅允许读/搜，禁止写入）
+     */
     public List<Path> readOnlyRoots() {
         return readOnlyRoots;
     }
@@ -122,7 +133,9 @@ public final class PathValidator {
         return scope;
     }
 
-    /** 路径是否在当前视图内，供目录列举、搜索这类批量读取工具过滤结果。 */
+    /**
+     * 判断路径是否在当前权限视图内，供目录列举与搜索过滤结果
+     */
     public boolean allows(Path path) {
         if (scope == null) {
             return true;
@@ -130,7 +143,9 @@ public final class PathValidator {
         return scope.allowsPath(display(path));
     }
 
-    /** 目录是否可见；白名单里有它的子路径时仍然允许列出，具体文件再逐条过滤。 */
+    /**
+     * 判断目录是否可见（白名单覆盖其子路径时仍允许列出）
+     */
     public boolean allowsDirectory(Path path) {
         if (scope == null) {
             return true;
@@ -139,50 +154,63 @@ public final class PathValidator {
     }
 
     /**
-     * @throws WorkspaceViolationException 路径越界
-     * @throws IllegalArgumentException    路径为空或格式非法
+     * 解析并校验可读路径，越界抛出 WorkspaceViolationException，空串抛出 IllegalArgumentException
      */
     public Path resolve(String rawPath) {
         ParsedCandidate candidate = parseCandidate(rawPath);
-        Path resolved = canonical(candidate.path(), candidate.value());
+        Path resolved = canonical(candidate.getPath(), candidate.getValue());
         Checks.isTrue(resolved.startsWith(boundFor(resolved, true)),
-            () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
-        // 额外目录的展示形式是绝对路径，子 Agent 白名单里没有它，等于继续对子 Agent 关闭。
+                () -> new WorkspaceViolationException("路径超出工作区: " + candidate.getValue()));
+
+        // 额外目录的展示形式是绝对路径，不在子 Agent 白名单内时仍保持隔离
         enforceScope(resolved);
         return resolved;
     }
 
-    /** 写入路径不能指向 Pilot 的仓库元数据或本地数据目录。 */
+    /**
+     * 解析并校验可写路径（禁止写入只读参考目录以及 .git/.pilot 受保护目录）
+     */
     public Path resolveWritable(String rawPath) {
         Path resolved = resolve(rawPath);
         return checkWritable(resolved);
     }
 
     /**
-     * 校验写入路径但保留末段叶子节点不解引用符号链接，供 {@code delete_file}/{@code move_file} 准确拦截软链。
-     * 父目录仍按真实路径做边界检查，防止经目录软链逃逸。
+     * 校验写入路径但保留末段叶子节点不解引用符号链接，供删除/移动工具准确拦截软链
      */
     public Path resolveWritableLeaf(String rawPath) {
         ParsedCandidate candidate = parseCandidate(rawPath);
-        Path leaf = candidate.path().getFileName();
-        Path parent = candidate.path().getParent();
+        Path leaf = candidate.getPath().getFileName();
+        Path parent = candidate.getPath().getParent();
         if (leaf == null || parent == null) {
-            return resolveWritable(candidate.value());
+            return resolveWritable(candidate.getValue());
         }
-        Path realParent = canonical(parent, candidate.value());
+
+        // 父目录按真实路径校验，防止经目录软链逃逸工作区
+        Path realParent = canonical(parent, candidate.getValue());
         Path leafPath = realParent.resolve(leaf).normalize();
         Checks.isTrue(
-            realParent.startsWith(boundFor(realParent, true)) && leafPath.startsWith(boundFor(leafPath, true)),
-            () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
+                realParent.startsWith(boundFor(realParent, true)) && leafPath.startsWith(boundFor(leafPath, true)),
+                () -> new WorkspaceViolationException("路径超出工作区: " + candidate.getValue()));
+
         enforceScope(leafPath);
         return checkWritable(leafPath);
     }
 
-    private record ParsedCandidate(String value, Path path) {
+    /**
+     * 生成事件展示路径：工作区内返回相对路径并统一使用 / 分隔
+     */
+    public String display(Path path) {
+        Path absolute = path.toAbsolutePath().normalize();
+        if (!absolute.startsWith(root)) {
+            return absolute.toString();
+        }
+        String relative = root.relativize(absolute).toString().replace('\\', '/');
+        return relative.isEmpty() ? "." : relative;
     }
 
     private ParsedCandidate parseCandidate(String rawPath) {
-        String value = Checks.isNotBlank(rawPath, () -> new IllegalArgumentException("path must not be blank"));
+        String value = Checks.isNotBlank(rawPath, "path 不能为空");
         Path given;
         try {
             given = root.getFileSystem().getPath(value);
@@ -195,29 +223,36 @@ public final class PathValidator {
     private void enforceScope(Path resolved) {
         String relative = display(resolved);
         Checks.isTrue(scope == null || ".".equals(relative) || scope.allowsPath(relative),
-            () -> new WorkspaceViolationException(scope.denialHint(relative)));
+                () -> new WorkspaceViolationException(scope.denialHint(relative)));
     }
 
     private Path checkWritable(Path resolved) {
+        // 1. 必须归属于可写根目录，而非只读参考目录
         Path owningBound = boundFor(resolved, false);
         Checks.isTrue(resolved.startsWith(owningBound),
-            () -> new WorkspaceViolationException("路径位于只读参考目录，禁止写入: " + display(resolved)));
+                () -> new WorkspaceViolationException("路径位于只读参考目录，禁止写入: " + display(resolved)));
+
+        // 2. 禁止写入 .git 或 .pilot 受保护目录（跨平台不区分大小写）
         Path relative = owningBound.relativize(resolved);
         for (int i = 0; i < relative.getNameCount(); i++) {
             String segment = relative.getName(i).toString();
             Checks.isTrue(!segment.equalsIgnoreCase(".git") && !segment.equalsIgnoreCase(".pilot"),
-                () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
+                    () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
         }
+
+        // 3. 校验子 Agent 写范围与动态写守卫
         String displayRelative = display(resolved);
         Checks.isTrue(scope == null || ".".equals(displayRelative) || scope.allowsWritePath(displayRelative),
-            () -> new WorkspaceViolationException(scope.writeDenialHint(displayRelative)));
+                () -> new WorkspaceViolationException(scope.writeDenialHint(displayRelative)));
         if (writeGuard != null) {
             writeGuard.checkWrite(resolved);
         }
         return resolved;
     }
 
-    /** 候选路径落在哪个可见根上：命中多个时取更具体的那个，都不命中时交给默认根统一报越界。 */
+    /**
+     * 定位候选路径命中的最具体可见根，均不命中时回退默认根由上层统一报越界
+     */
     private Path boundFor(Path candidate, boolean includeReadOnly) {
         Path match = root;
         int best = -1;
@@ -243,14 +278,7 @@ public final class PathValidator {
     }
 
     /**
-     * 把候选路径换成真实路径：取最近现存祖先的 real path，再拼回尚未创建的后缀。
-     *
-     * <p>这一步必须发生在比较边界之前：Windows 临时目录等路径可能以 8.3 短名出现，
-     * 而可见根都是 real path，直接比较前缀会把合法路径误判成越界。
-     * 从现存祖先开始解析还避免通过“工作区内符号链接/新建子路径”越界：
-     * workspace/link 指向外部目录时，workspace/link/new.txt 本身尚不存在，仍须拒绝。
-     *
-     * @throws WorkspaceViolationException 无法解析路径（含悬空链接）
+     * 取最近现存祖先的真实路径再拼回待创建后缀，防止短路径误判或借软链新建逃逸文件
      */
     private Path canonical(Path candidate, String value) {
         Path existing = candidate;
@@ -258,21 +286,12 @@ public final class PathValidator {
             existing = existing.getParent();
         }
         Checks.isNotNull(existing, () -> new WorkspaceViolationException("无法验证工作区路径: " + value));
+
         try {
             return existing.toRealPath().resolve(existing.relativize(candidate)).normalize();
         } catch (IOException e) {
-            // 悬空链接也属于现存节点；无法解析时必须拒绝，不能退回父目录后继续写入。
+            // 悬空链接也属于现存节点，无法解析时必须拒绝，不能回退父目录继续写入
             throw new WorkspaceViolationException("无法验证工作区路径: " + value + "（" + e.getMessage() + "）");
         }
-    }
-
-    /** 用于事件的展示形式：工作区内返回相对路径，统一使用 {@code /}。 */
-    public String display(Path path) {
-        Path absolute = path.toAbsolutePath().normalize();
-        if (!absolute.startsWith(root)) {
-            return absolute.toString();
-        }
-        String relative = root.relativize(absolute).toString().replace('\\', '/');
-        return relative.isEmpty() ? "." : relative;
     }
 }

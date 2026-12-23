@@ -5,12 +5,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 class SwarmBoardServiceTest {
 
@@ -114,5 +118,20 @@ class SwarmBoardServiceTest {
         assertEquals(SwarmBoardService.STATUS_OPEN, autoReleased.getFirst().status());
         assertTrue(board.summaryLine("ses_r").contains("open=1, claimed=1, done=0, blocked=0"),
             board.summaryLine("ses_r"));
+    }
+
+    @Test
+    void snapshotAndEntriesSerializeExactWireJsonFields() {
+        SwarmBoardService board = new SwarmBoardService();
+        board.createTask("ses_json", "校验接口字段", List.of("pilot-core"));
+        board.post("ses_json", "coordinator", "update", "@all 检查 JSON 字段");
+
+        ObjectMapper mapper = new ObjectMapper();
+        JsonNode root = mapper.valueToTree(board.snapshot("ses_json"));
+        assertEquals(Set.of("sessionId", "tasks", "messages"), root.propertyNames());
+        assertEquals(Set.of("id", "title", "owner", "status", "summary", "ownedPaths", "updatedAt"),
+            root.get("tasks").get(0).propertyNames());
+        assertEquals(Set.of("seq", "sender", "topic", "content", "mentions", "createdAt"),
+            root.get("messages").get(0).propertyNames());
     }
 }

@@ -1,30 +1,27 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.ledger;
+
+import com.pilot.kit.util.Checks;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
 /**
- * 账本到模型上下文的确定性投影器：基于单次原子快照生成精简摘要，彻底消除正则捞取历史聊天记录与并发读撕裂。
+ * 账本到模型上下文的确定性投影器：基于单次原子快照生成精简事实摘要，消除并发读撕裂
  */
 public final class LedgerModelProjector {
+
     private LedgerModelProjector() {
     }
 
     /**
-     * 将 {@link RunLedger} 的单次原子快照投影为结构清晰、可直接注入上下文压缩交接块的事实摘要。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * String summary = LedgerModelProjector.renderCompactSummary(ledger);
-     * }</pre>
+     * 将运行账本的单次原子快照投影为可直接注入上下文压缩交接块的精简摘要
      */
     public static String renderCompactSummary(RunLedger ledger) {
-        Objects.requireNonNull(ledger, "Invalid ledger \"null\": expected non-null RunLedger");
+        Checks.isNotNull(ledger, "ledger 不能为空");
+
         List<LedgerEntry> snapshot = ledger.snapshotEntries();
         StringBuilder builder = new StringBuilder("## Run Facts\n");
         appendGoalsSection(builder, snapshot);
@@ -38,7 +35,7 @@ public final class LedgerModelProjector {
         Set<String> paths = new LinkedHashSet<>();
         for (LedgerEntry entry : snapshot) {
             if (entry instanceof LedgerEntry.ToolFactEntry toolEntry) {
-                paths.addAll(toolEntry.outcome().changedPaths());
+                paths.addAll(toolEntry.getOutcome().changedPaths());
             }
         }
         return paths;
@@ -57,7 +54,7 @@ public final class LedgerModelProjector {
         List<ToolOutcome.FailureOutcome> failures = new ArrayList<>();
         for (LedgerEntry entry : snapshot) {
             if (entry instanceof LedgerEntry.ToolFactEntry toolEntry
-                && toolEntry.outcome() instanceof ToolOutcome.FailureOutcome failure) {
+                    && toolEntry.getOutcome() instanceof ToolOutcome.FailureOutcome failure) {
                 failures.add(failure);
             }
         }
@@ -67,8 +64,8 @@ public final class LedgerModelProjector {
     private static void appendGoalsSection(StringBuilder builder, List<LedgerEntry> entries) {
         for (LedgerEntry entry : entries) {
             if (entry instanceof LedgerEntry.UserGoalEntry goal) {
-                builder.append("- Goal: ").append(goal.goalText()).append('\n');
-                appendConstraints(builder, goal.constraints());
+                builder.append("- Goal: ").append(goal.getGoalText()).append('\n');
+                appendConstraints(builder, goal.getConstraints());
             }
         }
     }
@@ -86,12 +83,13 @@ public final class LedgerModelProjector {
     }
 
     private static void appendVerificationSection(StringBuilder builder,
-        Optional<LedgerEntry.VerificationEntry> latest) {
+                                                  Optional<LedgerEntry.VerificationEntry> latest) {
         latest.ifPresent(entry -> {
-            ToolOutcome.VerifyOutcome outcome = entry.outcome();
-            builder.append("- Latest Verification: ").append(outcome.adapterName())
-                .append(outcome.isSucceeded() ? " PASSED" : " FAILED").append(" (passed=").append(outcome.passedCount())
-                .append(", failed=").append(outcome.failedCount()).append(")\n");
+            ToolOutcome.VerifyOutcome outcome = entry.getOutcome();
+            builder.append("- Latest Verification: ").append(outcome.getAdapterName())
+                    .append(outcome.isSucceeded() ? " PASSED" : " FAILED")
+                    .append(" (passed=").append(outcome.getPassedCount())
+                    .append(", failed=").append(outcome.getFailedCount()).append(")\n");
         });
     }
 
@@ -99,11 +97,14 @@ public final class LedgerModelProjector {
         if (failures.isEmpty()) {
             return;
         }
+
+        // 仅保留最近 3 条失败记录，避免压缩交接块被历史噪音撑爆
         builder.append("- Recorded Failures: ").append(failures.size()).append('\n');
         int startIndex = Math.max(0, failures.size() - 3);
         for (int i = startIndex; i < failures.size(); i++) {
             ToolOutcome.FailureOutcome failure = failures.get(i);
-            builder.append("  - [").append(failure.errorCode()).append("] ").append(failure.message()).append('\n');
+            builder.append("  - [").append(failure.getErrorCode()).append("] ").append(failure.getMessage())
+                    .append('\n');
         }
     }
 }

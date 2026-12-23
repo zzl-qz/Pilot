@@ -1,62 +1,107 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.ledger;
-
-import java.util.List;
 
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+
+import java.util.List;
 
 /**
- * 强类型工具执行结果（密封接口）：禁止下游通过正则解析中文文案反推退出码、变更文件或验证状态。
+ * 强类型工具执行结果（密封接口）：禁止下游通过正则解析中文文案反推退出码、变更文件或验证状态
  */
 public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutcome.EditOutcome,
-    ToolOutcome.SearchOutcome, ToolOutcome.VerifyOutcome, ToolOutcome.GitOutcome, ToolOutcome.FailureOutcome {
+        ToolOutcome.SearchOutcome, ToolOutcome.VerifyOutcome, ToolOutcome.GitOutcome, ToolOutcome.FailureOutcome {
 
     /**
-     * 判断本次工具执行是否成功完成。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * boolean isSuccess = outcome.isSucceeded();
-     * }</pre>
+     * 判断本次工具执行是否成功完成
      */
     boolean isSucceeded();
 
     /**
-     * 返回本次工具调用改动的相对文件路径清单（未修改时返回空列表）。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * List<String> paths = outcome.changedPaths();
-     * }</pre>
+     * 返回本次工具调用改动的相对文件路径清单（未修改时返回空列表）
      */
     default List<String> changedPaths() {
         return List.of();
     }
 
-    /** 命令执行结果事实。 */
-    record CommandOutcome(String command, String workdir, int exitCode, boolean isTimedOut, String outputSummary,
-        List<String> changedPaths) implements ToolOutcome {
-        public CommandOutcome {
-            command = requireNonBlank("command", command);
-            workdir = Copies.trimmedOr(workdir, ".");
-            outputSummary = Copies.text(outputSummary);
-            changedPaths = Copies.list(changedPaths);
+    /**
+     * 命令执行结果事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class CommandOutcome implements ToolOutcome {
+        private final String command; // 执行的命令文本
+        private final String workdir; // 命令执行目录
+        private final int exitCode; // 进程退出码
+        private final boolean timedOut; // 是否超时中止
+        private final String outputSummary; // 输出摘要
+        private final List<String> changedPaths; // 改动文件路径清单
+
+        public CommandOutcome(String command, String workdir, int exitCode, boolean isTimedOut, String outputSummary,
+                              List<String> changedPaths) {
+            this.command = Checks.isNotBlank(command, "command 不能为空");
+            this.workdir = Copies.trimmedOr(workdir, ".");
+            this.exitCode = exitCode;
+            this.timedOut = isTimedOut;
+            this.outputSummary = Copies.text(outputSummary);
+            this.changedPaths = Copies.list(changedPaths);
+        }
+
+        public String command() {
+            return command;
+        }
+
+        public String workdir() {
+            return workdir;
+        }
+
+        public int exitCode() {
+            return exitCode;
+        }
+
+        public String outputSummary() {
+            return outputSummary;
+        }
+
+        @Override
+        public List<String> changedPaths() {
+            return changedPaths;
         }
 
         @Override
         public boolean isSucceeded() {
-            return exitCode == 0 && !isTimedOut;
+            return exitCode == 0 && !timedOut;
         }
     }
 
-    /** 跨文件原子编辑事务结果事实。 */
-    record EditOutcome(String transactionId, List<String> changedPaths,
-        List<String> diagnosticErrors) implements ToolOutcome {
-        public EditOutcome {
-            transactionId = requireNonBlank("transactionId", transactionId);
-            changedPaths = Copies.list(changedPaths);
-            diagnosticErrors = Copies.list(diagnosticErrors);
+    /**
+     * 跨文件原子编辑事务结果事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class EditOutcome implements ToolOutcome {
+        private final String transactionId; // 编辑事务标识
+        private final List<String> changedPaths; // 改动文件路径清单
+        private final List<String> diagnosticErrors; // 编辑后诊断错误清单
+
+        public EditOutcome(String transactionId, List<String> changedPaths, List<String> diagnosticErrors) {
+            this.transactionId = Checks.isNotBlank(transactionId, "transactionId 不能为空");
+            this.changedPaths = Copies.list(changedPaths);
+            this.diagnosticErrors = Copies.list(diagnosticErrors);
+        }
+
+        public String transactionId() {
+            return transactionId;
+        }
+
+        @Override
+        public List<String> changedPaths() {
+            return changedPaths;
+        }
+
+        public List<String> diagnosticErrors() {
+            return diagnosticErrors;
         }
 
         @Override
@@ -65,13 +110,33 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
         }
     }
 
-    /** 代码检索与符号查询事实。 */
-    record SearchOutcome(String query, int matchCount, List<String> matchedPaths) implements ToolOutcome {
-        public SearchOutcome {
-            query = requireNonBlank("query", query);
-            Checks.isTrue(matchCount >= 0, () -> new IllegalArgumentException(
-                "Invalid matchCount \"%d\": expected integer >= 0".formatted(matchCount)));
-            matchedPaths = Copies.list(matchedPaths);
+    /**
+     * 代码检索与符号查询事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class SearchOutcome implements ToolOutcome {
+        private final String query; // 检索词或符号表达式
+        private final int matchCount; // 命中条目数
+        private final List<String> matchedPaths; // 命中文件路径清单
+
+        public SearchOutcome(String query, int matchCount, List<String> matchedPaths) {
+            this.query = Checks.isNotBlank(query, "query 不能为空");
+            Checks.isTrue(matchCount >= 0, "matchCount 不能为负数：" + matchCount);
+            this.matchCount = matchCount;
+            this.matchedPaths = Copies.list(matchedPaths);
+        }
+
+        public String query() {
+            return query;
+        }
+
+        public int matchCount() {
+            return matchCount;
+        }
+
+        public List<String> matchedPaths() {
+            return matchedPaths;
         }
 
         @Override
@@ -80,30 +145,78 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
         }
     }
 
-    /** 结构化构建/测试验证器结果事实。 */
-    record VerifyOutcome(String adapterName, boolean isPassed, int passedCount, int failedCount,
-        List<String> failureSummaries) implements ToolOutcome {
-        public VerifyOutcome {
-            adapterName = requireNonBlank("adapterName", adapterName);
-            Checks.isTrue(passedCount >= 0, () -> new IllegalArgumentException(
-                "Invalid passedCount \"%d\": expected integer >= 0".formatted(passedCount)));
-            Checks.isTrue(failedCount >= 0, () -> new IllegalArgumentException(
-                "Invalid failedCount \"%d\": expected integer >= 0".formatted(failedCount)));
-            failureSummaries = Copies.list(failureSummaries);
+    /**
+     * 结构化构建/测试验证器结果事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class VerifyOutcome implements ToolOutcome {
+        private final String adapterName; // 验证适配器名称
+        private final boolean passed; // 验证是否整体通过
+        private final int passedCount; // 通过用例数
+        private final int failedCount; // 失败用例数
+        private final List<String> failureSummaries; // 失败摘要清单
+
+        public VerifyOutcome(String adapterName, boolean isPassed, int passedCount, int failedCount,
+                             List<String> failureSummaries) {
+            this.adapterName = Checks.isNotBlank(adapterName, "adapterName 不能为空");
+            Checks.isTrue(passedCount >= 0, "passedCount 不能为负数：" + passedCount);
+            Checks.isTrue(failedCount >= 0, "failedCount 不能为负数：" + failedCount);
+            this.passed = isPassed;
+            this.passedCount = passedCount;
+            this.failedCount = failedCount;
+            this.failureSummaries = Copies.list(failureSummaries);
+        }
+
+        public String adapterName() {
+            return adapterName;
+        }
+
+        public int passedCount() {
+            return passedCount;
+        }
+
+        public int failedCount() {
+            return failedCount;
+        }
+
+        public List<String> failureSummaries() {
+            return failureSummaries;
         }
 
         @Override
         public boolean isSucceeded() {
-            return isPassed && failedCount == 0;
+            return passed && failedCount == 0;
         }
     }
 
-    /** 一等公民 Git/PR 操作事实。 */
-    record GitOutcome(String operation, String summary, List<String> changedPaths) implements ToolOutcome {
-        public GitOutcome {
-            operation = requireNonBlank("operation", operation);
-            summary = Copies.text(summary);
-            changedPaths = Copies.list(changedPaths);
+    /**
+     * 一等公民 Git/PR 操作事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class GitOutcome implements ToolOutcome {
+        private final String operation; // Git 操作名
+        private final String summary; // 操作结果摘要
+        private final List<String> changedPaths; // 涉及文件路径清单
+
+        public GitOutcome(String operation, String summary, List<String> changedPaths) {
+            this.operation = Checks.isNotBlank(operation, "operation 不能为空");
+            this.summary = Copies.text(summary);
+            this.changedPaths = Copies.list(changedPaths);
+        }
+
+        public String operation() {
+            return operation;
+        }
+
+        public String summary() {
+            return summary;
+        }
+
+        @Override
+        public List<String> changedPaths() {
+            return changedPaths;
         }
 
         @Override
@@ -112,21 +225,33 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
         }
     }
 
-    /** 结构化失败事实：强制携带错误码、可读消息与可重试标记。 */
-    record FailureOutcome(String errorCode, String message, boolean isRetryable) implements ToolOutcome {
-        public FailureOutcome {
-            errorCode = requireNonBlank("errorCode", errorCode);
-            message = requireNonBlank("message", message);
+    /**
+     * 结构化失败事实：显式携带错误码、可读消息与可重试标记
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class FailureOutcome implements ToolOutcome {
+        private final String errorCode; // 结构化错误码
+        private final String message; // 可读失败消息
+        private final boolean retryable; // 是否支持重试
+
+        public FailureOutcome(String errorCode, String message, boolean isRetryable) {
+            this.errorCode = Checks.isNotBlank(errorCode, "errorCode 不能为空");
+            this.message = Checks.isNotBlank(message, "message 不能为空");
+            this.retryable = isRetryable;
+        }
+
+        public String errorCode() {
+            return errorCode;
+        }
+
+        public String message() {
+            return message;
         }
 
         @Override
         public boolean isSucceeded() {
             return false;
         }
-    }
-
-    private static String requireNonBlank(String fieldName, String value) {
-        return Checks.isNotBlank(value, () -> new IllegalArgumentException(
-            "Invalid %s \"%s\": expected non-blank string".formatted(fieldName, value)));
     }
 }

@@ -1,77 +1,155 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.ledger;
-
-import java.time.Instant;
-import java.util.List;
-import java.util.Objects;
 
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+
+import java.time.Instant;
+import java.util.List;
 
 /**
- * 运行事实账本条目（不可变密封联合体）：将用户目标、工具事实、验证与审查结论统一建模。
+ * 运行事实账本条目（不可变密封联合体）：统一建模用户目标、工具事实、验证结果与审查结论
  */
 public sealed interface LedgerEntry permits LedgerEntry.UserGoalEntry, LedgerEntry.ToolFactEntry,
-    LedgerEntry.VerificationEntry, LedgerEntry.ReviewVerdictEntry {
+        LedgerEntry.VerificationEntry, LedgerEntry.ReviewVerdictEntry {
 
-    /** 独立代码审查结论强类型枚举（严禁用自由字符串表达审查状态）。 */
+    /**
+     * 独立代码审查结论强类型枚举
+     */
     enum ReviewVerdict {
         PASSED, REFACTOR_REQUIRED, FAILED
     }
 
     /**
-     * 返回该条事实写入账本的时间戳。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * Instant timestamp = entry.recordedAt();
-     * }</pre>
+     * 返回该条事实写入账本的时间戳
      */
     Instant recordedAt();
 
-    /** 用户目标与硬约束事实。 */
-    record UserGoalEntry(String goalText, List<String> constraints, Instant recordedAt) implements LedgerEntry {
-        public UserGoalEntry {
-            String rawGoal = goalText;
-            goalText = Checks.isNotBlank(rawGoal, () -> new IllegalArgumentException(
-                "Invalid goalText \"%s\": expected non-blank goal statement".formatted(rawGoal)));
-            constraints = Copies.list(constraints);
-            recordedAt = Objects.requireNonNull(recordedAt, "Invalid recordedAt \"null\": expected non-null Instant");
+    /**
+     * 用户目标与硬约束事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class UserGoalEntry implements LedgerEntry {
+        private final String goalText; // 用户目标描述
+        private final List<String> constraints; // 不可违反的硬约束清单
+        private final Instant recordedAt; // 事实写入时间
+
+        public UserGoalEntry(String goalText, List<String> constraints, Instant recordedAt) {
+            this.goalText = Checks.isNotBlank(goalText, "goalText 不能为空");
+            this.constraints = Copies.list(constraints);
+            this.recordedAt = Checks.isNotNull(recordedAt, "recordedAt 不能为空");
+        }
+
+        public String goalText() {
+            return goalText;
+        }
+
+        public List<String> constraints() {
+            return constraints;
+        }
+
+        @Override
+        public Instant recordedAt() {
+            return recordedAt;
         }
     }
 
-    /** 单次工具调用的结构化执行事实。 */
-    record ToolFactEntry(String callId, String toolName, ToolOutcome outcome,
-        Instant recordedAt) implements LedgerEntry {
-        public ToolFactEntry {
-            String rawCallId = callId;
-            String rawToolName = toolName;
-            callId = Checks.isNotBlank(rawCallId, () -> new IllegalArgumentException(
-                "Invalid callId \"%s\": expected non-blank call identifier".formatted(rawCallId)));
-            toolName = Checks.isNotBlank(rawToolName, () -> new IllegalArgumentException(
-                "Invalid toolName \"%s\": expected non-blank tool name".formatted(rawToolName)));
-            outcome = Objects.requireNonNull(outcome, "Invalid outcome \"null\": expected ToolOutcome");
-            recordedAt = Objects.requireNonNull(recordedAt, "Invalid recordedAt \"null\": expected non-null Instant");
+    /**
+     * 单次工具调用的结构化执行事实
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class ToolFactEntry implements LedgerEntry {
+        private final String callId; // 工具调用唯一标识
+        private final String toolName; // 工具名称
+        private final ToolOutcome outcome; // 强类型工具执行结果
+        private final Instant recordedAt; // 事实写入时间
+
+        public ToolFactEntry(String callId, String toolName, ToolOutcome outcome, Instant recordedAt) {
+            this.callId = Checks.isNotBlank(callId, "callId 不能为空");
+            this.toolName = Checks.isNotBlank(toolName, "toolName 不能为空");
+            this.outcome = Checks.isNotNull(outcome, "outcome 不能为空");
+            this.recordedAt = Checks.isNotNull(recordedAt, "recordedAt 不能为空");
+        }
+
+        public String callId() {
+            return callId;
+        }
+
+        public String toolName() {
+            return toolName;
+        }
+
+        public ToolOutcome outcome() {
+            return outcome;
+        }
+
+        @Override
+        public Instant recordedAt() {
+            return recordedAt;
         }
     }
 
-    /** 独立验证适配器的真实测试/构建结果。 */
-    record VerificationEntry(ToolOutcome.VerifyOutcome outcome, String sourceVersion,
-        Instant recordedAt) implements LedgerEntry {
-        public VerificationEntry {
-            outcome = Objects.requireNonNull(outcome, "Invalid outcome \"null\": expected VerifyOutcome");
-            sourceVersion = Copies.text(sourceVersion);
-            recordedAt = Objects.requireNonNull(recordedAt, "Invalid recordedAt \"null\": expected non-null Instant");
+    /**
+     * 独立验证适配器的真实测试/构建结果
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class VerificationEntry implements LedgerEntry {
+        private final ToolOutcome.VerifyOutcome outcome; // 结构化验证结果
+        private final String sourceVersion; // 验证对应的源码版本标识
+        private final Instant recordedAt; // 事实写入时间
+
+        public VerificationEntry(ToolOutcome.VerifyOutcome outcome, String sourceVersion, Instant recordedAt) {
+            this.outcome = Checks.isNotNull(outcome, "outcome 不能为空");
+            this.sourceVersion = Copies.text(sourceVersion);
+            this.recordedAt = Checks.isNotNull(recordedAt, "recordedAt 不能为空");
+        }
+
+        public ToolOutcome.VerifyOutcome outcome() {
+            return outcome;
+        }
+
+        public String sourceVersion() {
+            return sourceVersion;
+        }
+
+        @Override
+        public Instant recordedAt() {
+            return recordedAt;
         }
     }
 
-    /** 独立代码审查结论（显式区分通过、需重构与审查失败）。 */
-    record ReviewVerdictEntry(ReviewVerdict verdict, List<String> findings, Instant recordedAt) implements LedgerEntry {
-        public ReviewVerdictEntry {
-            verdict = Objects.requireNonNull(verdict,
-                "Invalid verdict \"null\": expected ReviewVerdict (PASSED, REFACTOR_REQUIRED, or FAILED)");
-            findings = Copies.list(findings);
-            recordedAt = Objects.requireNonNull(recordedAt, "Invalid recordedAt \"null\": expected non-null Instant");
+    /**
+     * 独立代码审查结论（显式区分通过、需重构与审查失败）
+     */
+    @Getter
+    @EqualsAndHashCode
+    final class ReviewVerdictEntry implements LedgerEntry {
+        private final ReviewVerdict verdict; // 审查结论枚举
+        private final List<String> findings; // 审查问题明细清单
+        private final Instant recordedAt; // 事实写入时间
+
+        public ReviewVerdictEntry(ReviewVerdict verdict, List<String> findings, Instant recordedAt) {
+            // 保持对既有单测 NullPointerException 契约的兼容
+            this.verdict = Checks.isNotNull(verdict, () -> new NullPointerException("verdict 不能为空"));
+            this.findings = Copies.list(findings);
+            this.recordedAt = Checks.isNotNull(recordedAt, "recordedAt 不能为空");
+        }
+
+        public ReviewVerdict verdict() {
+            return verdict;
+        }
+
+        public List<String> findings() {
+            return findings;
+        }
+
+        @Override
+        public Instant recordedAt() {
+            return recordedAt;
         }
     }
 }

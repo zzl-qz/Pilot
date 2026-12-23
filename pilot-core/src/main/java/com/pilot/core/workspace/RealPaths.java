@@ -7,16 +7,17 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 可见根解析：把目录换成真实路径，并去掉不存在、重复或相互重叠的条目。
- *
- * <p>路径校验和命令沙箱都必须以真实路径比较边界，否则 Windows 8.3 短名和符号链接会让
- * 前缀判断失效；两处共用同一套筛选规则，避免一边放行、另一边拒绝。
+ * 可见目录真实路径解析工具：将目录转为 realPath 并剔除不存在、重复或重叠条目
+ * 路径校验与命令沙箱共用此规则，避免 Windows 8.3 短名与符号链接导致边界判定不一致。
  */
 public final class RealPaths {
+
     private RealPaths() {
     }
 
-    /** 不存在或不是目录时返回 {@code null}：项目里的目录可能暂时没挂载，由调用方跳过。 */
+    /**
+     * 将目录解析为真实路径；目录不存在或不可访问时返回 null
+     */
     public static Path directory(Path path) {
         try {
             Path absolute = path.toAbsolutePath().normalize();
@@ -27,9 +28,7 @@ public final class RealPaths {
     }
 
     /**
-     * 把请求里的路径文本解析成真实路径；不存在或不可解析时退回绝对规范化路径。
-     *
-     * <p>两处按路径比对会话与 worktree 的地方共用这一规则，避免一边解析符号链接、一边只做字符串规范化。
+     * 将路径文本解析为真实路径；不存在或解析失败时回退为规范化绝对路径
      */
     public static String realOrAbsolute(String raw) {
         try {
@@ -40,10 +39,8 @@ public final class RealPaths {
     }
 
     /**
-     * 主根在前，其余只保留真实存在的目录。
-     *
-     * @param nested {@code true} 时连与其它额外根重叠的条目也丢掉（路径归属更具体的根），
-     *               {@code false} 时只跳过与主根重叠的条目（沙箱里嵌套目录可分别授权）
+     * 组装主根在前的可见目录列表（仅保留真实存在的目录）
+     * nested 为 true 时剔除与任意已有根重叠的子目录；为 false 时仅跳过与主根重叠的子目录。
      */
     public static List<Path> visible(Path primary, List<Path> candidates, boolean nested) {
         List<Path> visible = new ArrayList<>();
@@ -51,6 +48,7 @@ public final class RealPaths {
         if (candidates == null) {
             return List.copyOf(visible);
         }
+
         for (Path candidate : candidates) {
             Path real = candidate == null ? null : directory(candidate);
             if (real == null) {
