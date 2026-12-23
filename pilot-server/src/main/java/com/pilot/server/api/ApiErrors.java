@@ -6,20 +6,18 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 
 /**
- * 接口错误响应的统一形状：{"message": "提示语"}。
- * 各控制器仍然自己声明哪种异常对应哪个状态码，这里只负责把响应体拼成同一个样子。
+ * 接口错误响应的统一构造工具，固定输出 {"message": "提示语"} 结构。
+ * 状态码由各控制器自行声明，此处仅负责组装响应体与兜底文案。
  */
 public final class ApiErrors {
-    /** 提示语字段名，前端按它取文案，不能改。 */
-    public static final String MESSAGE = "message";
 
-    /** 异常自己没带提示语时补上这句，避免响应体拼不出来、接口变成 500。 */
-    public static final String FALLBACK = "请求失败";
+    public static final String MESSAGE = "message"; // 提示语字段名，前端按此键读取，不可变更
+    public static final String FALLBACK = "请求失败"; // 异常未携带提示语时的兜底文案
 
     private ApiErrors() {
     }
 
-    /** 任意状态码加提示语。提示语为空时用 {@link #FALLBACK}，状态码仍是调用方声明的那个。 */
+    /** 按调用方声明的状态码构造统一错误响应，提示语为 null 时回落至 {@link #FALLBACK} */
     public static ResponseEntity<Map<String, String>> message(HttpStatusCode status, String message) {
         return ResponseEntity.status(status).body(Map.of(MESSAGE, text(message)));
     }

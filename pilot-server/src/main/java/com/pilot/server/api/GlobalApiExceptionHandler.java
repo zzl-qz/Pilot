@@ -12,8 +12,6 @@ import java.util.NoSuchElementException;
 
 import jakarta.servlet.http.HttpServletResponse;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
@@ -25,6 +23,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
@@ -37,22 +36,21 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 import com.pilot.core.session.SessionService;
 import com.pilot.kit.wire.ApiStatus;
 
-/** Convert request and validation failures to stable JSON without exception details. */
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 全局接口异常处理：将请求校验与运行期异常统一映射为稳定的 JSON 错误响应，不向客户端泄露堆栈细节。
+ */
+@Slf4j
 @RestControllerAdvice
 public class GlobalApiExceptionHandler {
-    private static final Logger log = LoggerFactory.getLogger(GlobalApiExceptionHandler.class);
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, Object>> responseStatus(ResponseStatusException exception) {
         if (isEventStreamOrCommitted(currentResponse())) {
             return null;
         }
-        HttpStatusCode code = exception.getStatusCode();
-        HttpStatus resolved = HttpStatus.resolve(code.value());
-        String error = resolved == null ? String.valueOf(code.value()) : resolved.getReasonPhrase();
-        String message =
-            exception.getReason() == null || exception.getReason().isBlank() ? error : exception.getReason();
-        return ResponseEntity.status(code).body(Map.of("status", code.value(), "error", error, "message", message));
+        return buildResponse(exception.getStatusCode(), exception.getReason(), null);
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
@@ -131,14 +129,14 @@ public class GlobalApiExceptionHandler {
 
     @ExceptionHandler({AsyncRequestNotUsableException.class, AsyncRequestTimeoutException.class})
     public void disconnected(Exception exception) {
-        // SSE/长连接对端主动断开或异步超时，不向 text/event-stream 写 JSON 响应体也不刷异常堆栈。
+        // SSE/长连接对端主动断开或异步超时，不向 text/event-stream 写 JSON 响应体也不刷异常堆栈
     }
 
     @ExceptionHandler(HttpMessageNotWritableException.class)
     public ResponseEntity<Map<String, Object>> messageNotWritable(HttpMessageNotWritableException exception,
         HttpServletResponse response) {
         if (isEventStreamOrCommitted(response) || isEventStreamPresetFailure(exception)) {
-            // SSE 异步连接中断触发容器 /error 分发时，响应已预设为 text/event-stream 或已提交，不可再写 JSON 错误体。
+            // SSE 异步连接中断触发容器 /error 分发时，响应已预设为 text/event-stream 或已提交，不可再写 JSON 错误体
             log.debug("忽略已提交或 SSE 响应上的错误体写入失败: {}", exception.getMessage());
             return null;
         }
@@ -167,17 +165,14 @@ public class GlobalApiExceptionHandler {
             }
             return null;
         }
+
+        // 优先尊重领域异常声明的 @ApiStatus 与 Spring ErrorResponse 状态码
         ApiStatus declared = findApiStatus(exception);
         if (declared != null) {
             return annotatedResponse(declared, exception.getMessage());
         }
         if (exception instanceof ErrorResponse errorResponse) {
-            HttpStatusCode code = errorResponse.getStatusCode();
-            HttpStatus resolved = HttpStatus.resolve(code.value());
-            String error = resolved == null ? String.valueOf(code.value()) : resolved.getReasonPhrase();
-            String detail = errorResponse.getBody().getDetail();
-            String message = detail == null || detail.isBlank() ? error : detail;
-            return ResponseEntity.status(code).body(Map.of("status", code.value(), "error", error, "message", message));
+            return buildResponse(errorResponse.getStatusCode(), errorResponse.getBody().getDetail(), null);
         }
         log.error("未处理的接口异常", exception);
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
@@ -196,14 +191,20 @@ public class GlobalApiExceptionHandler {
     private static ResponseEntity<Map<String, Object>> annotatedResponse(ApiStatus declared, String rawMessage) {
         HttpStatus resolved = HttpStatus.resolve(declared.value());
         HttpStatusCode code = resolved != null ? resolved : HttpStatusCode.valueOf(declared.value());
-        String error = resolved == null ? String.valueOf(declared.value()) : resolved.getReasonPhrase();
-        String defaultFallback = declared.fallback().isBlank() ? error : declared.fallback();
+        return buildResponse(code, rawMessage, declared.fallback());
+    }
+
+    private static ResponseEntity<Map<String, Object>> buildResponse(HttpStatusCode code, String rawMessage,
+        String customFallback) {
+        HttpStatus resolved = HttpStatus.resolve(code.value());
+        String error = resolved == null ? String.valueOf(code.value()) : resolved.getReasonPhrase();
+        String defaultFallback = customFallback == null || customFallback.isBlank() ? error : customFallback;
         String message = fallbackMessage(rawMessage, defaultFallback);
         return ResponseEntity.status(code).body(Map.of("status", code.value(), "error", error, "message", message));
     }
 
     private static HttpServletResponse currentResponse() {
-        var attributes = RequestContextHolder.getRequestAttributes();
+        RequestAttributes attributes = RequestContextHolder.getRequestAttributes();
         return attributes instanceof ServletRequestAttributes servlet ? servlet.getResponse() : null;
     }
 

@@ -9,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -67,9 +68,14 @@ class LocalCapabilityServiceTest {
         var python =
             LocalCapabilityService.discoverForTest("python", "Python", List.of("python.exe"), List.of(store), true);
         assertFalse(python.available());
+    }
 
+    @Test
+    void posixCapabilityLookupSkipsNonExecutableFiles() throws Exception {
         Path nonExecutable = Files.writeString(directory.resolve("fake-docker"), "#!/bin/sh\n");
         nonExecutable.toFile().setExecutable(false);
+        Assumptions.assumeFalse(Files.isExecutable(nonExecutable), "当前文件系统不支持取消 POSIX 可执行权限位，跳过该断言");
+
         var docker = LocalCapabilityService.discoverForTest("docker", "Docker", List.of("fake-docker"),
             List.of(directory), false);
         assertFalse(docker.available());

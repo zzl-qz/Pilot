@@ -16,36 +16,52 @@ import org.springframework.stereotype.Service;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
 
-/** Read-only discovery of common local task runtimes. Never launches discovered programs. */
+import lombok.Getter;
+
+/**
+ * 本机常见运行环境只读探测服务：仅查找 PATH 与受支持的系统应用目录，从不启动被发现的程序。
+ */
 @Service
 public class LocalCapabilityService {
-    private static final List<CapabilitySpec> SPECS =
-        List.of(new CapabilitySpec("java", "Java", List.of("java", "java.exe"), "运行 Pilot 与 Java 工具"),
-            new CapabilitySpec("node", "Node.js", List.of("node", "node.exe"), "运行 JavaScript 工具与桌面端组件"),
-            new CapabilitySpec("npm", "npm", List.of("npm", "npm.cmd"), "管理 JavaScript 项目依赖"),
-            new CapabilitySpec(
-                "python", "Python", List.of("python3", "python", "python.exe", "py.exe"), "运行数据处理和文档自动化工具"),
-            new CapabilitySpec("git", "Git", List.of("git", "git.exe"), "获取与管理项目和技能版本"),
-            new CapabilitySpec("office", "Office / LibreOffice",
-                List.of("libreoffice", "soffice", "winword.exe", "EXCEL.EXE", "POWERPNT.EXE"), "打开、转换或检查 Office 文档"),
-            new CapabilitySpec("browser", "浏览器",
-                List.of("chrome", "chrome.exe", "msedge", "msedge.exe", "firefox", "firefox.exe", "google-chrome"),
-                "用于网页任务；Pilot 管理的浏览器另见工具能力状态"),
-            new CapabilitySpec("docker", "Docker", List.of("docker", "docker.exe"), "在容器中运行可隔离的任务依赖"));
 
+    private static final List<CapabilitySpec> SPECS = List.of(
+        new CapabilitySpec("java", "Java", List.of("java", "java.exe"), "运行 Pilot 与 Java 工具"),
+        new CapabilitySpec("node", "Node.js", List.of("node", "node.exe"), "运行 JavaScript 工具与桌面端组件"),
+        new CapabilitySpec("npm", "npm", List.of("npm", "npm.cmd"), "管理 JavaScript 项目依赖"),
+        new CapabilitySpec("python", "Python", List.of("python3", "python", "python.exe", "py.exe"),
+            "运行数据处理和文档自动化工具"),
+        new CapabilitySpec("git", "Git", List.of("git", "git.exe"), "获取与管理项目和技能版本"),
+        new CapabilitySpec("office", "Office / LibreOffice",
+            List.of("libreoffice", "soffice", "winword.exe", "EXCEL.EXE", "POWERPNT.EXE"), "打开、转换或检查 Office 文档"),
+        new CapabilitySpec("browser", "浏览器",
+            List.of("chrome", "chrome.exe", "msedge", "msedge.exe", "firefox", "firefox.exe", "google-chrome"),
+            "用于网页任务；Pilot 管理的浏览器另见工具能力状态"),
+        new CapabilitySpec("docker", "Docker", List.of("docker", "docker.exe"), "在容器中运行可隔离的任务依赖"));
+
+    private static final Map<String, String> PREPARATION_ADVICE = Map.of(
+        "java", "Pilot 服务已运行，但此环境未发现 Java 命令；需要本机 Java 工具时可配置 JDK，或选择不依赖 Java 的替代方案。",
+        "node", "可先使用 Pilot 自带的 Web 能力；需要 Node 工具时，可在确认来源与版本后安装 Node.js，或用已有语言实现替代。",
+        "npm", "若已安装 Node.js，可检查其安装是否包含 npm；依赖应优先安装到任务隔离目录。",
+        "python", "可使用现有 Java/Node 能力替代，或在批准后准备隔离的 Python 环境；不建议静默修改系统 Python。",
+        "git", "可使用已有文件快照完成简单交付；需要版本管理时可在确认来源后安装 Git。",
+        "office", "可直接使用内置 office 创建并检查 xlsx/pptx、渲染幻灯片；其他需求使用已有软件或 prepare_runtime 申请任务依赖。",
+        "browser", "可使用 Pilot 已装配的浏览器工具（若能力面板显示可用）；否则可选择文本资料替代或经批准安装受支持浏览器。",
+        "docker", "可在任务目录创建隔离虚拟环境替代；容器能力不可用时不要假设任务已获得 OS 级隔离。");
+
+    /** 探测当前宿主机上的全部声明能力（先查 PATH，再回退到系统常见安装目录） */
     public List<LocalCapability> discover() {
         boolean windows = HostOs.isWindows();
         List<Path> pathEntries = ExecutablePath.directories(ExecutablePath.inherited(System.getenv())).toList();
+        Path home = Path.of(System.getProperty("user.home", "."));
         return SPECS.stream().map(spec -> {
             LocalCapability found = discover(spec, windows, pathEntries);
             if (found.available()) {
                 return found;
             }
-            for (Path candidate : applicationCandidates(spec.id(), HostOs.name(), System.getenv(),
-                Path.of(System.getProperty("user.home", ".")))) {
+            for (Path candidate : applicationCandidates(spec.getId(), HostOs.name(), System.getenv(), home)) {
                 if (Files.isRegularFile(candidate) && Files.isExecutable(candidate)) {
-                    return new LocalCapability(spec.id(), spec.label(), true, candidate.toString(),
-                        "在系统应用目录发现程序；未启动或验证任务能力。", spec.purpose(), "可按任务需要使用；路径发现不等于能力验收。");
+                    return new LocalCapability(spec.getId(), spec.getLabel(), true, candidate.toString(),
+                        "在系统应用目录发现程序；未启动或验证任务能力。", spec.getPurpose(), "可按任务需要使用；路径发现不等于能力验收。");
                 }
             }
             return found;
@@ -87,7 +103,7 @@ public class LocalCapabilityService {
                         result.add(Path.of(base).resolve(name));
                     }
                 } catch (InvalidPathException ignored) {
-                    // 单个安装目录无效不影响其余候选。
+                    // 单个安装目录无效不影响其余候选
                 }
             }
         }
@@ -101,19 +117,19 @@ public class LocalCapabilityService {
     }
 
     private static LocalCapability discover(CapabilitySpec spec, boolean windows, List<Path> pathEntries) {
-        for (String command : spec.commands()) {
+        for (String command : spec.getCommands()) {
             String lowerCommand = command.toLowerCase(Locale.ROOT);
             if (!windows && (lowerCommand.endsWith(".cmd") || lowerCommand.endsWith(".exe"))) {
                 continue;
             }
             Optional<Path> match = find(command, pathEntries, windows);
             if (match.isPresent()) {
-                return new LocalCapability(spec.id(), spec.label(), true, match.get().toString(),
-                    "已发现本机程序；未启动它来读取版本或验证能力。", spec.purpose(), "可按任务需要使用此程序；发现路径不代表已验证任务能力。");
+                return new LocalCapability(spec.getId(), spec.getLabel(), true, match.get().toString(),
+                    "已发现本机程序；未启动它来读取版本或验证能力。", spec.getPurpose(), "可按任务需要使用此程序；发现路径不代表已验证任务能力。");
             }
         }
-        return new LocalCapability(spec.id(), spec.label(), false, "", "未在 PATH 或受支持的系统应用目录中发现程序；不代表本机未安装",
-            spec.purpose(), preparationAdvice(spec.id(), windows));
+        return new LocalCapability(spec.getId(), spec.getLabel(), false, "",
+            "未在 PATH 或受支持的系统应用目录中发现程序；不代表本机未安装", spec.getPurpose(), preparationAdvice(spec.getId(), windows));
     }
 
     private static Optional<Path> find(String command, List<Path> entries, boolean windows) {
@@ -136,7 +152,11 @@ public class LocalCapabilityService {
 
     private static boolean hasExecutableOnWindows(Path path) {
         try {
-            return Files.isExecutable(path) || path.toString().toLowerCase(Locale.ROOT).matches(".*\\.(exe|cmd|bat)$");
+            if (Files.isExecutable(path)) {
+                return true;
+            }
+            String lower = path.toString().toLowerCase(Locale.ROOT);
+            return lower.endsWith(".exe") || lower.endsWith(".cmd") || lower.endsWith(".bat");
         } catch (SecurityException e) {
             return false;
         }
@@ -154,22 +174,26 @@ public class LocalCapabilityService {
     }
 
     private static String preparationAdvice(String id, boolean windows) {
-        Map<String,
-            String> advice = Map.of("java", "Pilot 服务已运行，但此环境未发现 Java 命令；需要本机 Java 工具时可配置 JDK，或选择不依赖 Java 的替代方案。",
-                "node", "可先使用 Pilot 自带的 Web 能力；需要 Node 工具时，可在确认来源与版本后安装 Node.js，或用已有语言实现替代。", "npm",
-                "若已安装 Node.js，可检查其安装是否包含 npm；依赖应优先安装到任务隔离目录。", "python",
-                "可使用现有 Java/Node 能力替代，或在批准后准备隔离的 Python 环境；不建议静默修改系统 Python。", "git",
-                "可使用已有文件快照完成简单交付；需要版本管理时可在确认来源后安装 Git。", "office",
-                "可直接使用内置 office 创建并检查 xlsx/pptx、渲染幻灯片；其他需求使用已有软件或 prepare_runtime 申请任务依赖。", "browser",
-                "可使用 Pilot 已装配的浏览器工具（若能力面板显示可用）；否则可选择文本资料替代或经批准安装受支持浏览器。", "docker",
-                "可在任务目录创建隔离虚拟环境替代；容器能力不可用时不要假设任务已获得 OS 级隔离。");
         String platform = windows ? "Windows" : System.getProperty("os.name", "本机");
-        return platform + "：" + advice.getOrDefault(id, "检查任务是否可使用已安装工具替代；安装前需用户授权。");
+        return platform + "：" + PREPARATION_ADVICE.getOrDefault(id, "检查任务是否可使用已安装工具替代；安装前需用户授权。");
     }
 
-    private record CapabilitySpec(String id, String label, List<String> commands, String purpose) {
+    @Getter
+    private static class CapabilitySpec {
+        private final String id; // 能力标识
+        private final String label; // 展示名称
+        private final List<String> commands; // 候选可执行文件名
+        private final String purpose; // 适用场景说明
+
+        CapabilitySpec(String id, String label, List<String> commands, String purpose) {
+            this.id = id;
+            this.label = label;
+            this.commands = commands;
+            this.purpose = purpose;
+        }
     }
 
+    /** 本机运行环境探测结果（受 schema-types.json 契约保护） */
     public record LocalCapability(String id, String name, boolean available, String executable, String reason,
         String purpose, String preparationAdvice) {
     }
