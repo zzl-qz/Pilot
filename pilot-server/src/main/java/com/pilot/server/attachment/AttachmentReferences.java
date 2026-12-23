@@ -2,6 +2,8 @@ package com.pilot.server.attachment;
 
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -10,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -27,9 +30,13 @@ import com.pilot.server.store.SqliteStore;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** 同一份上传附件可能被会话分支和对话检查点共同引用。 */
+/**
+ * 附件引用关系解析器：追踪同一份上传附件在会话分支、历史事件与运行检查点中的共享引用，
+ * 并在下载、工具读取与孤儿清理时校验会话归属权。
+ */
 @Component
 public class AttachmentReferences {
+
     public interface Checkpoints {
         RunCheckpoint load(String runId);
     }
@@ -40,31 +47,31 @@ public class AttachmentReferences {
     public record Reference(String owner, String filename) {
     }
 
-    private static final Pattern OWNER = Pattern.compile("[A-Za-z0-9._-]{1,80}");
-    private static final Pattern FILENAME = Pattern.compile("[a-fA-F0-9-]{36}-[A-Za-z0-9._-]{1,60}");
-    private static final Pattern SAVED_NOTE = Pattern.compile("(?<=已保存到 )[^\\r\\n]+?(?=，可用 read_attachment 读取)");
+    private static final Pattern OWNER = Pattern.compile("[A-Za-z0-9._-]{1,80}"); // 合法会话目录名模式
+    private static final Pattern FILENAME = Pattern.compile("[a-fA-F0-9-]{36}-[A-Za-z0-9._-]{1,60}"); // 合法落盘附件文件名模式
+    private static final Pattern SAVED_NOTE = Pattern.compile("(?<=已保存到 )[^\\r\\n]+?(?=，可用 read_attachment 读取)"); // 正文中的附件保存路径提示
 
-    private final SqliteStore sqlite;
-    private final ObjectMapper mapper;
-    private final SessionService sessions;
-    private final ConversationRepository conversations;
-    private final Checkpoints checkpoints;
-    private final AttachmentService attachments;
+    private final SqliteStore sqlite; // SQLite 存储（内存模式下为 null）
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final SessionService sessions; // 会话与事件读取服务
+    private final ConversationRepository conversations; // 对话消息仓储
+    private final Checkpoints checkpoints; // 运行检查点加载回调（测试场景可为 null）
+    private final AttachmentService attachments; // 附件落盘与路径解析服务
 
     public AttachmentReferences(ObjectProvider<SqliteStore> store, ObjectMapper mapper, SessionService sessions,
         ConversationRepository conversations, Checkpoints checkpoints, AttachmentService attachments) {
-        this.sqlite = store.getIfAvailable();
-        this.mapper = mapper;
-        this.sessions = sessions;
-        this.conversations = conversations;
+        this.sqlite = Checks.isNotNull(store, "store 不能为空").getIfAvailable();
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.conversations = Checks.isNotNull(conversations, "conversations 不能为空");
         this.checkpoints = checkpoints;
-        this.attachments = attachments;
+        this.attachments = Checks.isNotNull(attachments, "attachments 不能为空");
     }
 
     public static Set<Reference> read(Connection connection, String attachmentRoot, ObjectMapper mapper, String session)
         throws SQLException {
         Set<Reference> result = new HashSet<>();
-        try (var statement = connection.prepareStatement("""
+        try (PreparedStatement statement = connection.prepareStatement("""
             SELECT json_extract(payload, '$.attachments')
               FROM events WHERE type = 'run.started' AND json_valid(payload) = 1 AND (? IS NULL OR session_id = ?)
             UNION ALL
@@ -74,7 +81,7 @@ public class AttachmentReferences {
             for (int parameter = 1; parameter <= 4; parameter++) {
                 statement.setString(parameter, session);
             }
-            try (var rows = statement.executeQuery()) {
+            try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     String json = rows.getString(1);
                     if (json != null) {
@@ -88,21 +95,24 @@ public class AttachmentReferences {
         return result;
     }
 
+    /** 汇总所有仍在事件、对话记忆与活跃运行检查点中被引用到的附件属主目录 */
     public Set<String> retainedOwners() {
         Set<Reference> references = retained(null);
-        Set<String> runs = new HashSet<>();
-        if (sqlite == null) {
-            for (Session session : sessions.list()) {
-                sessions.events(session.id()).forEach(event -> runs.add(event.runId()));
+        if (checkpoints != null) {
+            Set<String> runs = new HashSet<>();
+            if (sqlite == null) {
+                for (Session session : sessions.list()) {
+                    sessions.events(session.id()).forEach(event -> runs.add(event.runId()));
+                }
+            } else {
+                runs.addAll(sqlite.retainedEventReferences().runs());
+                runs.addAll(sqlite.activeRunIds());
             }
-        } else {
-            runs.addAll(sqlite.retainedEventReferences().runs());
-            runs.addAll(sqlite.activeRunIds());
-        }
-        for (String run : runs) {
-            var checkpoint = checkpoints.load(run);
-            if (checkpoint != null) {
-                collectMessages(references, checkpoint.messages(), root());
+            for (String run : runs) {
+                RunCheckpoint checkpoint = checkpoints.load(run);
+                if (checkpoint != null) {
+                    collectMessages(references, checkpoint.messages(), root());
+                }
             }
         }
         Set<String> owners = new HashSet<>();
@@ -122,7 +132,7 @@ public class AttachmentReferences {
         }
     }
 
-    /** 供会话分支复制历史时提取原会话合法拥有的非图片落盘附件，转为结构化引用；绝不接受未归属原会话的自由文本路径。 */
+    /** 供会话分支复制历史时提取原会话合法拥有的非图片落盘附件，转为结构化引用；绝不接受未归属原会话的自由文本路径 */
     public List<Attachment> ownedTextReferences(String sourceSessionId, String text) {
         if (sourceSessionId == null || sourceSessionId.isBlank() || text == null || text.isBlank()) {
             return List.of();
@@ -130,7 +140,7 @@ public class AttachmentReferences {
         String ownDir = AttachmentService.storageDirectory(sourceSessionId);
         Set<Reference> inherited = null;
         Map<String, Attachment> found = new LinkedHashMap<>();
-        var matcher = SAVED_NOTE.matcher(text);
+        Matcher matcher = SAVED_NOTE.matcher(text);
         while (matcher.find()) {
             Reference ref = reference(matcher.group(), root()).orElse(null);
             if (ref == null) {
@@ -149,17 +159,17 @@ public class AttachmentReferences {
                 String normalized = file.toAbsolutePath().normalize().toString();
                 found.putIfAbsent(normalized, new Attachment(ref.filename(), "application/octet-stream", normalized));
             } catch (IllegalArgumentException ignored) {
-                // 仅继承真实存在的合法附件
+                // 仅继承磁盘上真实存在的合法附件
             }
         }
         return found.isEmpty() ? List.of() : new ArrayList<>(found.values());
     }
 
-    /** 工具传入的是完整路径：必须匹配本会话上传或历史中仍保留的同一个文件。 */
+    /** 工具传入的是完整路径：必须匹配本会话上传或历史中仍保留的同一个文件 */
     public Path resolvePath(String session, String path) {
         Reference reference = reference(path, root()).orElseThrow(() -> new IllegalArgumentException("无效的附件路径"));
         Checks.isTrue(reference.owner().equals(AttachmentService.storageDirectory(session))
-            || retained(session).contains(reference), () -> new IllegalArgumentException("附件不属于当前会话或已不再被引用"));
+            || retained(session).contains(reference), "附件不属于当前会话或已不再被引用");
         return attachments.resolveAttachment(reference.owner(), reference.filename());
     }
 

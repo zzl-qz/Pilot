@@ -11,37 +11,37 @@ import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
- * 会话附件的只读读取入口：模型用消息里「已保存到」提示的路径读取本会话上传的附件原文。
- *
- * <p>每次调用先验证当前会话的附件引用，再锚定授权文件所在目录（{@link PathValidator}）。
- * 无关会话与工作区内外的其它路径均拒绝。文本分页、PDF 页码、
- * Office 抽取与图片分支全部委托 {@link ReadFileTool}，不重复实现解析逻辑。
+ * 会话附件只读读取工具：先校验当前会话的附件归属，再锚定授权文件目录并委托 {@link ReadFileTool}
+ * 完成文本分页、PDF 页码、Office 抽取与图片读取，拒绝无关会话与工作区内外的其它路径。
  */
 @ToolMeta(name = "read_attachment", parallelSafe = true)
-public final class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAttachmentTool.Args> {
+public class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAttachmentTool.Args> {
+
     public record Args(@Param(desc = "附件绝对路径，来自消息里的「已保存到」提示") String path,
         @Param(desc = "起始行号。正数从 1 开始，负数从末尾数，-1 是最后一行。默认 1", required = false) Integer start_line,
         @Param(desc = "最多读取行数，默认 400，最大 2000", required = false) Integer line_count,
         @Param(desc = "仅 PDF：页码或范围，例如 \"3\" 或 \"2-5\"，默认前 10 页，单次最多 30 页", required = false) String pages) {
     }
 
-    private final Function<String, Path> resolve;
+    private final Function<String, Path> resolve; // 将输入路径解析并校验为当前会话已授权的附件路径
 
     public ReadAttachmentTool(Path attachmentDir) {
-        this(new PathValidator(attachmentDir)::resolve);
+        this(new PathValidator(Checks.isNotNull(attachmentDir, "attachmentDir 不能为空"))::resolve);
     }
 
     public ReadAttachmentTool(Function<String, Path> resolve) {
         super(Args.class);
-        this.resolve = resolve;
+        this.resolve = Checks.isNotNull(resolve, "resolve 不能为空");
     }
 
     @Override
     public String description() {
         return "读取本会话上传或继承的附件（只读）。path 用消息里「已保存到」提示的绝对路径；"
-            + "支持文本分页（start_line/line_count）、PDF 页码（pages）、Office 文本抽取与图片。" + "只能读当前会话的附件，其它路径会被拒绝。";
+            + "支持文本分页（start_line/line_count）、PDF 页码（pages）、Office 文本抽取与图片。"
+            + "只能读当前会话的附件，其它路径会被拒绝。";
     }
 
     @Override
@@ -50,14 +50,16 @@ public final class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAtt
             Path file = resolve.apply(args == null ? null : args.path());
             Map<String, Object> resolved = new HashMap<>();
             resolved.put("path", file.toString());
-            if (args.start_line() != null) {
-                resolved.put("start_line", args.start_line());
-            }
-            if (args.line_count() != null) {
-                resolved.put("line_count", args.line_count());
-            }
-            if (args.pages() != null) {
-                resolved.put("pages", args.pages());
+            if (args != null) {
+                if (args.start_line() != null) {
+                    resolved.put("start_line", args.start_line());
+                }
+                if (args.line_count() != null) {
+                    resolved.put("line_count", args.line_count());
+                }
+                if (args.pages() != null) {
+                    resolved.put("pages", args.pages());
+                }
             }
             return new ReadFileTool(new PathValidator(file.getParent())).executeResult(resolved);
         } catch (RuntimeException e) {
