@@ -3,18 +3,10 @@ package com.pilot.core.exec;
 import com.pilot.kit.util.Checks;
 
 /**
- * 单次命令的资源上限。
- *
- * <p>LOCAL 后端只能落实超时与输出上限；内存、CPU、进程数这些必须由容器或操作系统强制。
- * 记录在这里是为了让两种后端使用同一套参数，而不是在调用点各写一份。
- *
- * @param timeoutSeconds 超时；<=0 表示不限制（不建议）
- * @param maxOutputBytes 捕获的输出上限
- * @param memoryMb       容器内存上限
- * @param cpus           容器 CPU 配额
- * @param pidsLimit      容器进程数上限
+ * 单次命令的资源上限：LOCAL 后端落实超时与输出上限，容器/OS 沙箱补充强制内存、CPU 与进程数配额。
  */
 public record ExecutionLimits(long timeoutSeconds, int maxOutputBytes, int memoryMb, double cpus, int pidsLimit) {
+
     public static final int DEFAULT_TIMEOUT_SECONDS = 600;
     public static final int DEFAULT_MEMORY_MB = 2_048;
     public static final double DEFAULT_CPUS = 2.0;
@@ -23,11 +15,10 @@ public record ExecutionLimits(long timeoutSeconds, int maxOutputBytes, int memor
     public static final int MIN_PIDS = 8;
 
     public ExecutionLimits {
-        Checks.isTrue(maxOutputBytes >= 1_024, () -> new IllegalArgumentException("maxOutputBytes must be >= 1024"));
-        Checks.isTrue(memoryMb >= MIN_MEMORY_MB,
-            () -> new IllegalArgumentException("memoryMb must be >= " + MIN_MEMORY_MB));
-        Checks.isTrue(cpus > 0, () -> new IllegalArgumentException("cpus must be > 0"));
-        Checks.isTrue(pidsLimit >= MIN_PIDS, () -> new IllegalArgumentException("pidsLimit must be >= " + MIN_PIDS));
+        Checks.isTrue(maxOutputBytes >= 1_024, "maxOutputBytes 不能小于 1024");
+        Checks.isTrue(memoryMb >= MIN_MEMORY_MB, "memoryMb 不能小于 " + MIN_MEMORY_MB);
+        Checks.isTrue(cpus > 0, "cpus 必须大于 0");
+        Checks.isTrue(pidsLimit >= MIN_PIDS, "pidsLimit 不能小于 " + MIN_PIDS);
     }
 
     public static ExecutionLimits defaults() {

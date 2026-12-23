@@ -1,10 +1,14 @@
 package com.pilot.core.exec;
 
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -12,17 +16,13 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-import com.pilot.kit.util.Checks;
-
 /**
- * 本机子进程后端。
- *
- * <p>只落实「应用层能管住」的部分：环境变量过滤、工作目录、超时、输出上限、进程树清理。
- * 它<strong>不</strong>限制子进程读写其他目录、访问网络或 fork 大量进程——这些需要容器或
- * 操作系统沙箱。界面与诊断必须如实标注 {@link ExecutionIsolation#LOCAL}。
+ * 本机子进程执行后端：落实环境变量过滤、工作目录、超时、输出字节上限与进程树清理。
+ * 本后端不限制文件系统读写或网络边界，诊断与界面统一标注为 ExecutionIsolation.LOCAL。
  */
-public final class LocalExecutionBackend implements ExecutionBackend {
-    private final EnvironmentSanitizer sanitizer;
+public class LocalExecutionBackend implements ExecutionBackend {
+
+    private final EnvironmentSanitizer sanitizer; // 子进程环境变量过滤器
 
     public LocalExecutionBackend(EnvironmentSanitizer sanitizer) {
         this.sanitizer = sanitizer == null ? EnvironmentSanitizer.defaults() : sanitizer;
@@ -57,33 +57,18 @@ public final class LocalExecutionBackend implements ExecutionBackend {
         env.clear();
         env.putAll(sanitizer.merge(System.getenv(), request.env()));
 
+        // 1. 启动子进程并处理可选 stdin 载荷
         Process process;
         try {
             process = builder.start();
         } catch (IOException e) {
             return ExecutionResult.failure(id(), isolation(), "无法启动命令：" + e.getMessage());
         }
-        String stdinPayload = request.stdin();
-        if (stdinPayload != null && !stdinPayload.isEmpty()) {
-            byte[] bytes = stdinPayload.getBytes(StandardCharsets.UTF_8);
-            Thread.ofVirtual().name("pilot-exec-stdin").start(() -> {
-                try (OutputStream out = process.getOutputStream()) {
-                    out.write(bytes);
-                    out.flush();
-                } catch (IOException ignored) {
-                    // 子进程提前退出或关闭 stdin 时静默结束写入
-                }
-            });
-        } else {
-            try {
-                process.getOutputStream().close();
-            } catch (IOException ignored) {
-                // stdin 关闭失败不影响执行
-            }
-        }
+        writeOrCloseStdin(process, request.stdin());
 
-        CompletableFuture<Captured> output =
-            CompletableFuture.supplyAsync(() -> read(process.getInputStream(), request.limits().maxOutputBytes()),
+        // 2. 并发排空并有界捕获合并输出，等待执行结束或超时终止进程树
+        CompletableFuture<Captured> output = CompletableFuture.supplyAsync(
+                () -> read(process.getInputStream(), request.limits().maxOutputBytes()),
                 task -> Thread.ofVirtual().start(task));
         boolean finished;
         try {
@@ -97,11 +82,11 @@ public final class LocalExecutionBackend implements ExecutionBackend {
         if (!finished) {
             ProcessSupport.terminate(process);
             Captured captured = await(output, process);
-            return new ExecutionResult(-1, captured.text(), true, captured.truncated(), id(), isolation(), "");
+            return new ExecutionResult(-1, captured.getText(), true, captured.isTruncated(), id(), isolation(), "");
         }
         Captured captured = await(output, process);
-        return new ExecutionResult(process.exitValue(), captured.text(), false, captured.truncated(), id(), isolation(),
-            "");
+        return new ExecutionResult(process.exitValue(), captured.getText(), false, captured.isTruncated(), id(),
+                isolation(), "");
     }
 
     @Override
@@ -113,6 +98,33 @@ public final class LocalExecutionBackend implements ExecutionBackend {
         lines.add("输出上限：" + request.limits().maxOutputBytes() + " 字节");
         lines.add("网络：" + (request.network() ? "允许（继承宿主）" : "不限制（本机进程无法强制）"));
         return lines;
+    }
+
+    /**
+     * 校验工作目录真实存在，供包内调用方使用
+     */
+    static void requireDirectory(Path workdir) {
+        Checks.isTrue(workdir != null && Files.isDirectory(workdir), "工作目录不存在：" + workdir);
+    }
+
+    private static void writeOrCloseStdin(Process process, String stdinPayload) {
+        if (stdinPayload != null && !stdinPayload.isEmpty()) {
+            byte[] bytes = stdinPayload.getBytes(StandardCharsets.UTF_8);
+            Thread.ofVirtual().name("pilot-exec-stdin").start(() -> {
+                try (OutputStream out = process.getOutputStream()) {
+                    out.write(bytes);
+                    out.flush();
+                } catch (IOException ignored) {
+                    // 子进程提前退出或关闭 stdin 时静默结束写入
+                }
+            });
+            return;
+        }
+        try {
+            process.getOutputStream().close();
+        } catch (IOException ignored) {
+            // stdin 关闭失败不影响执行
+        }
     }
 
     private static Captured await(CompletableFuture<Captured> future, Process process) {
@@ -152,12 +164,14 @@ public final class LocalExecutionBackend implements ExecutionBackend {
         return new Captured(ProcessSupport.decode(buffer.toByteArray()), truncated);
     }
 
-    private record Captured(String text, boolean truncated) {
-    }
+    @Getter
+    private static class Captured {
+        private final String text; // 解码后的输出文本
+        private final boolean truncated; // 是否因超出字节上限发生截断
 
-    /** 便于调用方判断工作目录是否真实存在。 */
-    static void requireDirectory(Path workdir) {
-        Checks.isTrue(workdir != null && java.nio.file.Files.isDirectory(workdir),
-            () -> new IllegalArgumentException("工作目录不存在: " + workdir));
+        private Captured(String text, boolean truncated) {
+            this.text = text;
+            this.truncated = truncated;
+        }
     }
 }

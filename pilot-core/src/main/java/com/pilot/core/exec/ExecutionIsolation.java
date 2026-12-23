@@ -2,14 +2,15 @@ package com.pilot.core.exec;
 
 import java.util.Locale;
 
-/** 命令执行时的隔离级别。 */
+/**
+ * 命令执行时的隔离级别
+ */
 public enum ExecutionIsolation {
-    /** 与 Pilot 同用户的普通子进程：只有应用层权限检查，没有系统边界。 */
-    LOCAL("local"),
-    /** 容器内执行：独立文件系统、网络与资源上限，工作区以卷挂载。 */
-    CONTAINER("container");
 
-    private final String wireName;
+    LOCAL("local"), // 与 Pilot 同用户的普通子进程，无系统级隔离边界
+    CONTAINER("container"); // 容器内执行：独立文件系统、网络与资源上限
+
+    private final String wireName; // 协议序列化名称
 
     ExecutionIsolation(String wireName) {
         this.wireName = wireName;

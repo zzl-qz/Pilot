@@ -3,15 +3,11 @@ package com.pilot.core.exec;
 import java.nio.file.Path;
 
 /**
- * 执行隔离配置。
- *
- * @param isolation        期望的隔离级别；容器不可用时不会静默降级，而是显式报告
- * @param image            容器镜像，需包含项目构建所需的工具链
- * @param containerRuntime docker / podman；为空时自动探测
- * @param network          容器内是否允许访问网络；默认关闭
+ * 执行隔离配置：声明期望隔离级别、容器镜像、容器运行时（docker/podman）、网络开关、资源上限与缓存根目录。
  */
 public record ExecutionSettings(ExecutionIsolation isolation, String image, String containerRuntime, boolean network,
-    ExecutionLimits limits, Path cacheRoot) {
+        ExecutionLimits limits, Path cacheRoot) {
+
     public static final String DEFAULT_CONTAINER_IMAGE = "eclipse-temurin:25-jdk";
 
     public ExecutionSettings {
@@ -22,7 +18,7 @@ public record ExecutionSettings(ExecutionIsolation isolation, String image, Stri
     }
 
     public ExecutionSettings(ExecutionIsolation isolation, String image, String containerRuntime, boolean network,
-        ExecutionLimits limits) {
+            ExecutionLimits limits) {
         this(isolation, image, containerRuntime, network, limits, null);
     }
 
@@ -30,12 +26,16 @@ public record ExecutionSettings(ExecutionIsolation isolation, String image, Stri
         return new ExecutionSettings(ExecutionIsolation.LOCAL, "", "", false, ExecutionLimits.defaults());
     }
 
-    /** 读取系统属性（{@code pilot.execution.*}）覆盖，便于本机与 CI 切换。 */
+    /**
+     * 读取系统属性（pilot.execution.*）覆盖，便于本机与 CI 切换
+     */
     public static ExecutionSettings fromSystemProperties() {
         String isolation = System.getProperty("pilot.execution.isolation", "local");
         return new ExecutionSettings(ExecutionIsolation.parse(isolation),
-            System.getProperty("pilot.execution.image", ""), System.getProperty("pilot.execution.runtime", ""),
-            Boolean.parseBoolean(System.getProperty("pilot.execution.network", "false")), ExecutionLimits.defaults());
+                System.getProperty("pilot.execution.image", ""),
+                System.getProperty("pilot.execution.runtime", ""),
+                Boolean.parseBoolean(System.getProperty("pilot.execution.network", "false")),
+                ExecutionLimits.defaults());
     }
 
     public ExecutionSettings withNetwork(boolean allowed) {

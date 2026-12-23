@@ -1,5 +1,7 @@
 package com.pilot.core.exec;
 
+import com.pilot.core.util.HostOs;
+
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
@@ -11,33 +13,31 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
-import com.pilot.core.util.HostOs;
-
 /**
- * 跨平台原生 Shell 解析器（对齐 Codex CLI 与 Claude Code 生产实践）：
- * <ul>
- *   <li>macOS / Linux：优先真实原生 {@code bash}（避免 Ubuntu/Debian 下 {@code /bin/sh} 指向 {@code dash}
- *       导致 {@code pipefail} / {@code [[ ... ]]} 等语法报错），极简容器无 bash 时安全回退 {@code /bin/sh}；</li>
- *   <li>Windows：优先 {@code pwsh.exe}（PowerShell 7+）→ {@code powershell.exe}（5.1），即使宿主机
- *       {@code PATH} 被精简也能回退标准安装目录，并附带 UTF-8 控制台编码初始化避免中文乱码；</li>
- *   <li>Windows Git Bash：自动识别真实 Git Bash（排除 {@code System32\bash.exe} 的 WSL 占位壳）。</li>
- * </ul>
+ * 跨平台原生 Shell 解析器：
+ * macOS / Linux 优先原生 bash（缺失时回退 /bin/sh）；
+ * Windows 优先 pwsh.exe 7+ 再回退 powershell.exe 5.1 与标准系统目录，同时自动排除 System32 下的 WSL 占位 bash.exe。
  */
 public final class NativeShellResolver {
-    /** Windows PowerShell 统一强制 UTF-8（无 BOM），防止中文 Windows（CP936/GBK）输出乱码。 */
-    public static final String PWSH_UTF8_PREAMBLE =
-        "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); ";
 
-    private static final List<String> POSIX_BASH_CANDIDATES =
-        List.of("/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash", "/usr/local/bin/bash");
-    private static final List<String> POSIX_INTERACTIVE_SHELLS =
-        List.of("/bin/zsh", "/usr/bin/zsh", "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh", "/bin/bash", "/usr/bin/bash",
-            "/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/bin/sh");
+    /**
+     * Windows PowerShell 统一强制 UTF-8（无 BOM），防止中文 Windows（CP936/GBK）输出乱码
+     */
+    public static final String PWSH_UTF8_PREAMBLE =
+            "[Console]::InputEncoding = [Console]::OutputEncoding = $OutputEncoding = [System.Text.UTF8Encoding]::new($false); ";
+
+    private static final List<String> POSIX_BASH_CANDIDATES = List.of("/bin/bash", "/usr/bin/bash",
+            "/opt/homebrew/bin/bash", "/usr/local/bin/bash");
+    private static final List<String> POSIX_INTERACTIVE_SHELLS = List.of("/bin/zsh", "/usr/bin/zsh",
+            "/opt/homebrew/bin/zsh", "/usr/local/bin/zsh", "/bin/bash", "/usr/bin/bash", "/opt/homebrew/bin/bash",
+            "/usr/local/bin/bash", "/bin/sh");
 
     private NativeShellResolver() {
     }
 
-    /** 解析 macOS / Linux 下用于命令链执行的原生 bash，缺失时回退 {@code /bin/sh}。 */
+    /**
+     * 解析 macOS / Linux 下用于命令链执行的原生 bash，缺失时回退 /bin/sh
+     */
     public static String resolvePosixBash() {
         return resolvePosixBash(System.getenv("PATH"), POSIX_BASH_CANDIDATES);
     }
@@ -58,12 +58,16 @@ public final class NativeShellResolver {
         return "/bin/sh";
     }
 
-    /** 供交互式终端按优先级解析 POSIX 登录壳列表。 */
+    /**
+     * 返回交互式终端按优先级排列的 POSIX 登录壳候选列表
+     */
     public static List<String> posixInteractiveCandidates() {
         return POSIX_INTERACTIVE_SHELLS;
     }
 
-    /** 解析 Windows PowerShell（优先 pwsh.exe 7+，再 powershell.exe 5.1，含标准系统目录兜底）。 */
+    /**
+     * 解析 Windows PowerShell（优先 pwsh.exe 7+，再 powershell.exe 5.1，含标准安装目录兜底）
+     */
     public static Optional<Path> resolveWindowsPowerShell() {
         return resolveWindowsPowerShell(System.getenv("PATH"), System.getenv());
     }
@@ -89,7 +93,9 @@ public final class NativeShellResolver {
         return Optional.empty();
     }
 
-    /** 解析 Windows 下的真实 Git Bash，自动排除 System32 下的 WSL 占位 {@code bash.exe}。 */
+    /**
+     * 解析 Windows 下的真实 Git Bash，自动排除 System32/SysWOW64 下的 WSL 占位 bash.exe
+     */
     public static Optional<Path> resolveWindowsGitBash() {
         return resolveWindowsGitBash(System.getenv("PATH"), System.getenv());
     }
@@ -107,7 +113,9 @@ public final class NativeShellResolver {
         return Optional.empty();
     }
 
-    /** 解析 Windows cmd.exe（PATH 优先，回退 %SystemRoot%\System32\cmd.exe）。 */
+    /**
+     * 解析 Windows cmd.exe（PATH 优先，回退 %SystemRoot%\System32\cmd.exe）
+     */
     public static String resolveWindowsCmd(String pathEnv, Map<String, String> env) {
         Path onPath = findOnPath("cmd.exe", pathEnv, true);
         if (onPath != null) {
@@ -155,8 +163,9 @@ public final class NativeShellResolver {
             return null;
         }
         Path base = safePath(root);
-        return base == null ? null
-            : base.resolve("System32").resolve("WindowsPowerShell").resolve("v1.0").resolve("powershell.exe");
+        return base == null
+                ? null
+                : base.resolve("System32").resolve("WindowsPowerShell").resolve("v1.0").resolve("powershell.exe");
     }
 
     private static List<Path> windowsGitBashCandidates(Map<String, String> env) {
