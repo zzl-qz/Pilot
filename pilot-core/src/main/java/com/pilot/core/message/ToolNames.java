@@ -3,13 +3,11 @@ package com.pilot.core.message;
 import java.util.Set;
 
 /**
- * 工具的名字。
- * 模型按这些名字调用工具，权限规则、任务证据、提示词分段也按名字匹配，
- * 所以每个名字只在这里写一次，别处一律引用常量。
- * 这些值已经写进历史会话和用户的权限配置，不能改。
- * 只收录了被多处引用的名字；只在自己类里出现一次的工具名留在原处。
+ * 工具名常量表（已写入历史会话与权限配置，取值不可变更；仅收录跨模块引用的工具名）
  */
 public final class ToolNames {
+
+    // 文件读写、代码导航与版本控制
     public static final String READ_FILE = "read_file";
     public static final String LIST_DIR = "list_dir";
     public static final String GLOB_FILES = "glob_files";
@@ -27,6 +25,7 @@ public final class ToolNames {
     public static final String GIT_COMMIT = "git_commit";
     public static final String GIT_STASH = "git_stash";
 
+    // 命令执行与服务管理
     public static final String RUN_COMMAND = "run_command";
     public static final String COMMAND_STATUS = "command_status";
     public static final String COMMAND_LOGS = "command_logs";
@@ -35,9 +34,11 @@ public final class ToolNames {
     public static final String MANAGE_SERVICE = "manage_service";
     public static final String RUN_E2E_SPEC = "run_e2e_spec";
 
+    // 网络检索与抓取
     public static final String WEB_SEARCH = "web_search";
     public static final String WEB_FETCH = "web_fetch";
 
+    // 计划、技能、交互与多模态能力
     public static final String UPDATE_PLAN = "update_plan";
     public static final String CLASSIFY_REQUEST = "classify_request";
     public static final String REQUEST_PLAN_APPROVAL = "request_plan_approval";
@@ -49,7 +50,7 @@ public final class ToolNames {
     public static final String BROWSER = "browser";
     public static final String BROWSER_AGENT = "browser_agent";
 
-    /** 以下几个工具由 pilot-server 注册，core 的提示词分段和上下文统计也要认它们。 */
+    // 由 pilot-server 注册的工具（core 提示词分段与上下文统计需识别）
     public static final String SPAWN_AGENT = "spawn_agent";
     public static final String SEND_AGENT_MESSAGE = "send_agent_message";
     public static final String WAIT_AGENTS = "wait_agents";
@@ -67,9 +68,9 @@ public final class ToolNames {
     public static final String RECORD_HYPOTHESIS = "record_hypothesis";
     public static final String WAIT_UNTIL = "wait_until";
 
-    /** 会直接改工作区文件的工具。 */
-    public static final Set<String> FILE_EDITS =
-        Set.of(EDIT_FILE, WRITE_FILE, CREATE_FILE, DELETE_FILE, MOVE_FILE, APPLY_PATCH, ANCHORED_EDIT);
+    // 直接修改工作区文件的工具集合
+    public static final Set<String> FILE_EDITS = Set.of(
+            EDIT_FILE, WRITE_FILE, CREATE_FILE, DELETE_FILE, MOVE_FILE, APPLY_PATCH, ANCHORED_EDIT);
 
     private ToolNames() {
     }

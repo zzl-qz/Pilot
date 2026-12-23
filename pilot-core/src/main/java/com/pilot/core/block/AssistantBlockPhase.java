@@ -3,11 +3,17 @@ package com.pilot.core.block;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 
-/** 正文块在回合中的语义阶段：工具调用前的过程说明，或最终答复。 */
-public enum AssistantBlockPhase {
-    COMMENTARY("commentary"), FINAL("final");
+import java.util.Locale;
 
-    private final String wireName;
+/**
+ * 正文块在回合中的语义阶段：工具调用前的过程说明，或最终答复
+ */
+public enum AssistantBlockPhase {
+
+    COMMENTARY("commentary"),
+    FINAL("final");
+
+    private final String wireName; // 序列化协议名
 
     AssistantBlockPhase(String wireName) {
         this.wireName = wireName;
@@ -23,10 +29,10 @@ public enum AssistantBlockPhase {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        return switch (raw.strip().toLowerCase()) {
+        return switch (raw.strip().toLowerCase(Locale.ROOT)) {
             case "commentary" -> COMMENTARY;
             case "final" -> FINAL;
-            default -> throw new IllegalArgumentException("unsupported assistant block phase: " + raw);
+            default -> throw new IllegalArgumentException("不支持的助手块阶段：" + raw);
         };
     }
 }

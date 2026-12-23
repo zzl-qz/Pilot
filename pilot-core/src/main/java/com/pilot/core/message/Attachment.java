@@ -1,22 +1,17 @@
 package com.pilot.core.message;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
- * 用户在消息里附带的文件。
- *
- * <p>文本类附件在接入层就被解码内联进 {@code content}，不再出现在这里；
- * 这里只保留需要模型客户端二次处理（读取并编码）的附件，例如图片。
- *
- * @param name     原始文件名，仅用于展示与错误提示
- * @param mimeType MIME 类型，决定模型侧按什么格式发送
- * @param path     服务端落盘的绝对路径
+ * 消息附带的二进制文件（如图片，需由模型客户端二次读取并编码；文本附件已在接入层内联进 content）
  */
 public record Attachment(String name, String mimeType, String path) {
+
     public Attachment {
-        name = name == null || name.isBlank() ? "attachment" : name.strip();
-        mimeType = mimeType == null || mimeType.isBlank() ? "application/octet-stream" : mimeType.strip();
-        Checks.isNotBlank(path, () -> new IllegalArgumentException("attachment path must not be blank"));
+        name = Copies.trimmedOr(name, "attachment");
+        mimeType = Copies.trimmedOr(mimeType, "application/octet-stream");
+        Checks.isNotBlank(path, "附件路径不能为空");
     }
 
     public boolean image() {
