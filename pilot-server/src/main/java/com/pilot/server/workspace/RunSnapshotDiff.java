@@ -23,9 +23,12 @@ import com.pilot.server.workspace.RunSnapshotService.SnapshotMeta;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** 用写前备份和完成态文件生成可持久保存的审阅差异。 */
+/**
+ * 用写前备份和完成态文件生成可持久保存的审阅差异。
+ */
 @Slf4j
 final class RunSnapshotDiff {
+
     private static final String CHANGED_EXTERNALLY = "文件在本轮结束前被外部修改，无法确认逐行差异。";
     private static final String MISSING_BACKUP = "缺少可用的改前快照，无法显示逐行差异。";
     private static final String NON_TEXT = "文件是二进制或非 UTF-8 文本，无法显示逐行差异。";
@@ -35,11 +38,7 @@ final class RunSnapshotDiff {
     }
 
     /**
-     * 按「写前备份 + 轮末完成态副本」生成差异，两边都是本轮当场留下的字节，
-     * 之后磁盘再被改动或删除也不会把这一轮的改动变成 0。
-     *
-     * @param backups   写前备份目录
-     * @param completed 轮末另存的完成态副本目录
+     * 按写前备份与轮末完成态副本生成审阅差异，避免事后磁盘改动把本轮统计归零。
      */
     static RunChangeReport capture(SnapshotMeta meta, Path backups, Path completed, Set<String> unavailable) {
         Path workspace = Path.of(meta.workspace());
@@ -87,8 +86,8 @@ final class RunSnapshotDiff {
         }
 
         try {
-            Path entryRoot = RunSnapshotService.entryRoot(workspace, entry);
-            Path backupPath = RunSnapshotService.storagePath(backups, entry);
+            Path entryRoot = RunSnapshotStore.entryRoot(workspace, entry);
+            Path backupPath = RunSnapshotStore.storagePath(backups, entry);
             String before =
                 entry.existed() ? readText(backups, backupPath, entry.originalHash(), MISSING_BACKUP) : null;
             String after = present ? completedText(entryRoot, completed, entry) : null;
@@ -112,38 +111,34 @@ final class RunSnapshotDiff {
         }
     }
 
-    /**
-     * 本轮完成时的文件文本。
-     *
-     * <p>优先读轮末另存的副本；超过备份上限未复制的大文件退回当前磁盘按哈希校验。
-     */
+    /** 优先读轮末副本；超过备份上限未复制的大文件退回当前磁盘按哈希校验。 */
     private static String completedText(Path entryRoot, Path completed, SnapshotEntry entry) throws IOException {
-        Path kept = RunSnapshotService.storagePath(completed, entry);
+        Path kept = RunSnapshotStore.storagePath(completed, entry);
         if (Files.isRegularFile(kept, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 return readText(completed, kept, entry.completedHash(), COMPLETED_MISMATCH);
             } catch (PreviewUnavailable e) {
-                // 副本坏了就退回磁盘，别为一份坏副本丢掉整条差异
+                // 副本损坏时退回磁盘，避免一份坏副本丢掉整条差异
                 log.debug("完成态副本不可用，改用当前磁盘 {}", entry.path(), e);
             }
         }
-        return readText(entryRoot, RunSnapshotService.entryTarget(entryRoot, entry), entry.completedHash(),
+        return readText(entryRoot, RunSnapshotStore.entryTarget(entryRoot, entry), entry.completedHash(),
             CHANGED_EXTERNALLY);
     }
 
-    /** 行数确实算不出来：0 不是「没改」，界面要显示成未知而不是 +0 -0。 */
+    /** 行数算不出来时标记为未知，界面不能显示成 +0 -0。 */
     private static RunFileChange unavailable(String path, String status, String note) {
         return new RunFileChange(path, status, 0, 0, "", note, false);
     }
 
-    /** 内容确实没有可计的行（空文件、只改了行尾），0 是真实值。 */
+    /** 空文件或仅行尾变化时，0 是真实变更行数。 */
     private static RunFileChange empty(String path, String status, String note) {
         return new RunFileChange(path, status, 0, 0, "", note);
     }
 
     private static String readText(Path root, Path path, String expectedHash, String changedMessage)
         throws IOException {
-        Checks.isTrue(RunSnapshotService.safePath(root, path) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS),
+        Checks.isTrue(RunSnapshotStore.safePath(root, path) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS),
             () -> new PreviewUnavailable(changedMessage));
         byte[] content;
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
@@ -151,7 +146,7 @@ final class RunSnapshotDiff {
         }
         Checks.isTrue(content.length <= ChangeService.MAX_TEXT_PREVIEW_BYTES,
             () -> new PreviewUnavailable("文件超过 " + ChangeService.MAX_TEXT_PREVIEW_BYTES / 1024 + " KiB 的文本预览上限。"));
-        Checks.isTrue(Objects.equals(RunSnapshotService.hash(content), expectedHash),
+        Checks.isTrue(Objects.equals(RunSnapshotStore.hash(content), expectedHash),
             () -> new PreviewUnavailable(changedMessage));
         try {
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
@@ -162,7 +157,8 @@ final class RunSnapshotDiff {
         }
     }
 
-    private static final class PreviewUnavailable extends IOException {
+    private static class PreviewUnavailable extends IOException {
+
         PreviewUnavailable(String message) {
             super(message);
         }

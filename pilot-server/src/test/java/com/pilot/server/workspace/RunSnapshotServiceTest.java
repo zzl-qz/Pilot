@@ -801,6 +801,86 @@ class RunSnapshotServiceTest {
         assertTrue(result.warning().contains("轻量文件变更核对"), result.warning());
     }
 
+    @Test
+    void recoversInterruptedRunViaShadowGitAndRestoresFilesWithoutLoopback() throws Exception {
+        Path tracked = Files.writeString(workspace.resolve("app.txt"), "v1\n");
+        RunSnapshotService live = new RunSnapshotService(JsonMapper.builder().build(), storage);
+        live.bind("run_crash_direct", workspace);
+        live.beforeWrite(tracked);
+        Files.writeString(tracked, "v2-crashed\n");
+        Path created = Files.writeString(workspace.resolve("generated.txt"), "cmd-output\n");
+        live.clear();
+
+        RunSnapshotService restarted = new RunSnapshotService(JsonMapper.builder().build(), storage);
+        assertFalse(restarted.preview(List.of("run_crash_direct")).ready());
+        assertEquals(1, restarted.recoverAllInterruptedRuns(List.of("run_crash_direct")));
+
+        RunSnapshotService.SnapshotMeta meta = restarted.meta("run_crash_direct");
+        assertNotNull(meta);
+        assertTrue(meta.completed() && meta.recovered());
+
+        RunSnapshotService.RestorePreview preview = restarted.preview(List.of("run_crash_direct"));
+        assertTrue(preview.ready());
+        assertEquals(List.of("app.txt", "generated.txt"), preview.files());
+        assertTrue(preview.diffs().stream().anyMatch(d -> d.path().equals("app.txt") && d.diff().contains("+v1")));
+
+        RunSnapshotService.RollbackReport rollback = restarted.rollback("run_crash_direct");
+        assertTrue(rollback.failed().isEmpty() && rollback.conflicts().isEmpty());
+        assertEquals("v1\n", Files.readString(tracked));
+        assertFalse(Files.exists(created));
+    }
+
+    @Test
+    void greenCheckpointCapturesAndRestoresBothShadowTreeAndDirectoryFallback() throws Exception {
+        Path file = Files.writeString(workspace.resolve("state.txt"), "green-v1\n");
+
+        // 1. 默认 Shadow Git 树检查点
+        snapshots.bind("run_green_tree", workspace);
+        Optional<String> treeHandle = snapshots.captureCheckpoint(workspace);
+        assertTrue(treeHandle.isPresent() && treeHandle.get().startsWith("tree:"));
+        Files.writeString(file, "broken-v2\n");
+        Path extra = Files.writeString(workspace.resolve("temp.txt"), "remove-me\n");
+        assertTrue(snapshots.restoreCheckpoint(workspace, treeHandle.get()));
+        assertEquals("green-v1\n", Files.readString(file));
+        assertFalse(Files.exists(extra));
+        snapshots.finish();
+        snapshots.clear();
+
+        // 2. 无 Shadow Git 时的目录副本降级检查点（验证 CommandBaseline/CommandFile JSON 序列化与等值比较）
+        Path dirStorage = storage.resolve("dir-fallback");
+        RunSnapshotService noShadow = new RunSnapshotService(JsonMapper.builder().build(), dirStorage, null);
+        noShadow.bind("run_green_dir", workspace);
+        Optional<String> dirHandle = noShadow.captureCheckpoint(workspace);
+        assertTrue(dirHandle.isPresent() && dirHandle.get().startsWith("dir:"));
+        Files.writeString(file, "broken-dir-v3\n");
+        Path added = Files.writeString(workspace.resolve("dir-extra.txt"), "delete-me\n");
+        assertTrue(noShadow.restoreCheckpoint(workspace, dirHandle.get()));
+        assertEquals("green-v1\n", Files.readString(file));
+        assertFalse(Files.exists(added));
+        noShadow.finish();
+        noShadow.clear();
+    }
+
+    @Test
+    void quotaPurgeReclaimsOldestAndPreservesNewestAndProtectedRuns() throws Exception {
+        Path file = Files.writeString(workspace.resolve("big.txt"), "x".repeat(4096));
+        change("run_old", file, "a".repeat(4096));
+        Files.setLastModifiedTime(storage.resolve("run_old"), FileTime.from(Instant.EPOCH.plusSeconds(10)));
+        change("run_protected", file, "b".repeat(4096));
+        Files.setLastModifiedTime(storage.resolve("run_protected"), FileTime.from(Instant.EPOCH.plusSeconds(20)));
+        change("run_newest", file, "c".repeat(4096));
+
+        RunSnapshotService.SnapshotUsage before = snapshots.snapshotUsage();
+        assertTrue(before.runCount() >= 3 && before.bytes() > 0L);
+
+        RunSnapshotService.QuotaPurgeResult result = snapshots.purgeToMaxBytes(1L, Set.of("run_protected"));
+        assertEquals(1, result.removedRuns());
+        assertTrue(result.reclaimedBytes() > 0L);
+        assertFalse(Files.exists(storage.resolve("run_old")));
+        assertTrue(Files.exists(storage.resolve("run_protected")));
+        assertTrue(Files.exists(storage.resolve("run_newest")));
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");
