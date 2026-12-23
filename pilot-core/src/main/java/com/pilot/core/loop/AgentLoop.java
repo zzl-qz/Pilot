@@ -90,13 +90,41 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 单 Agent 循环：请求模型 → 解析工具调用 → 执行工具 → 回填结果 → 继续，直到模型给出纯文本答复。
+ * 单 Agent 主循环：反复做「整理上下文 → 调模型 → 跑工具或做交卷前检查 → 存盘」，
+ * 直到模型给出通过所有检查的最终答复，或者遇到用户取消、步数/预算用完、反复空转被叫停为止。
  *
- * <p>循环本身不关心会话：它只把协议事件交给 {@code events} 回调，
- * 由接入层补上 sessionId / runId 并写入 {@code SessionService}。
+ * <h3>一次运行的主流程（{@code run}/{@code resume} → {@code loop}）</h3>
+ * <pre>
+ * 开跑前准备（拼好历史消息、锁住 lint 基线、创建或恢复 CompletionGate）
+ *   └─ 入口钩子：SessionStart（新会话第一轮才跑）→ UserPromptSubmit（钩子拦下就直接结束）
+ *   └─ for step = 1 .. maxSteps:
+ *        1. 先看有没有取消，再跑 prepareStep（先压旧历史 → 收用户中途插话 → 收后台异步消息 → 快到步数上限时提醒）
+ *        2. 调 LoopModelCaller.call 请求模型（预算检查、控制上下文大小、防流式复读、超长自动缩历史、报错重试和切模型）
+ *        3. 拿到回复后按顺序检查：取消 → FinishReason 正不正常 → 回复期间用户有没有插话 → 是不是超长被截断
+ *        4a. 模型没调工具，想交卷 → 进 completeTurn（自动补跑复验 → 剔掉已还原的文件 → 工作流检查
+ *                                   → 独立跑测试 → CompletionGate 检查 → 对抗复核/策略复核/最后抢占检查/Stop 钩子 → RunFinisher 正式交付）
+ *        4b. 模型要调工具 → 先记进历史并给界面推中间消息 → ToolTurn 跑这批工具（能并行的并行、要审批的等审批、有插话就停）
+ *                         → 检查重复调用/后台轮询/改了又挂的死循环/沙箱拦截/同一错连败 → 顺手做编码中途检查 → 本步存盘
+ *   └─ finally：先保底存盘 checkpoint → 触发 SessionEnd 钩子 → 清掉 activeContext
+ * </pre>
  *
- * <p>工具权限、审批挂起与执行细节在 {@link ToolExecutor}。
- * 本类有可变状态，一次运行请创建一个实例；运行应放到独立线程。
+ * <h3>旁边几个类各自管什么</h3>
+ * <ul>
+ *   <li>{@link LoopContextFitter}：管上下文别超长——检查请求大小、分四层压缩旧历史、护住前缀缓存，并记着本轮消息从哪条开始（{@code runStartIndex}）。</li>
+ *   <li>{@link LoopModelCaller}：管单次调模型——发现流式复读就掐断、超窗就缩历史重发、工具参数 JSON 坏了让模型重吐、遇到临时错误退避重试，电脑休眠醒来还会补偿超时。</li>
+ *   <li>{@link ToolTurn} / {@link ToolExecutor}：前者管一批工具怎么串并行调度以及中途插话怎么打断；后者管单个工具的权限、审批、钩子、调用记录和超长输出写文件。</li>
+ *   <li>{@link CompletionGate} / {@link RunFinisher}：前者在交卷前核对证据、测试、自查、防偷懒；后者拼最终回复文本并把结束事件发出去。</li>
+ *   <li>{@link WorkflowGuard} / {@link IndependentVerificationGate} / {@link ExecutionPolicy}：
+ *       分别管强工作流的阶段流转、脱离模型自说自话的独立跑测试，以及整轮任务的权限和预算限制。</li>
+ * </ul>
+ *
+ * <h3>用这个类时必须守住的几点</h3>
+ * <ul>
+ *   <li>循环本身不管会话怎么存：只把事件交给 {@code events} 回调，由外层补上 sessionId / runId 并写入 {@code SessionService}。</li>
+ *   <li>{@code messages[0]} 永远放稳定的 system 提示词，不要原地改它；运行中的动态状态一律追加到尾部或临时拼进请求里，不然会打碎模型方的 prefix cache。</li>
+ *   <li>模型想交卷但没过检查时，那条回复会记进 {@code rejectedDrafts}：继续跑时留着让模型知道刚才哪没过，但存盘和最后返回 {@code conversation} 时会自动滤掉，不会给用户看到。</li>
+ *   <li>这个类里存了整轮运行过程中的状态，<strong>每次运行请新建一个实例</strong>，放到独立线程里跑。</li>
+ * </ul>
  */
 public final class AgentLoop {
     /**
@@ -197,6 +225,7 @@ public final class AgentLoop {
     static final String WITHDRAWN_DRAFT_GUIDANCE =
         "[草稿已撤回] 你上一版候选答复已被系统撤回，未展示给用户。" + "请重新输出完整、独立的正式答复（包含全部方案、清单或结论），严禁写“已在上一条给出”“见上文”或仅用简短回顾代替正文。";
 
+    // --- 构造时传进来或建好的几个主要对象 ---
     private final ModelClient client;
     private final ToolRegistry tools;
     private final PermissionGate permissionGate;
@@ -211,7 +240,9 @@ public final class AgentLoop {
     private Supplier<String> pendingObservations = () -> "";
     /** 助手消息块装配器：统一产出 assistant.block / assistant.block.preview 事件。 */
     private AssistantBlockAssembler blockAssembler = new AssistantBlockAssembler("run");
-    /** 收尾门：有了目标之后在 run/resume 里创建，一次运行一个。 */
+
+    // --- 可选检查器、策略和钩子（开跑前用 with* 配进去） ---
+    /** 收尾检查门：拿到用户目标后在 run/resume 里建，一次运行一个；加 volatile 是因为工具线程也会把浏览器报错和布局结果报进来。 */
     private volatile CompletionGate completionGate;
     private ConvergenceGuard configuredUnitConvergenceGuard;
     private ConvergenceGuard configuredE2eConvergenceGuard;
@@ -219,6 +250,7 @@ public final class AgentLoop {
     private boolean selfReviewEnabled = true;
     private boolean boostMode;
     private RecordHypothesisTool hypotheses;
+    /** 这轮读过或改过的文件路径；工具并行写或外层来读快照时，都锁这个列表本身。 */
     private final List<String> touchedPaths = new ArrayList<>();
     private int emptyBrowserSnapshots;
     private int idleDedupRounds;
@@ -231,12 +263,17 @@ public final class AgentLoop {
     private final RunLedger runLedger = new RunLedger();
     /** 本轮运行中被撤回的纯文本候选草稿（按对象身份追踪，从落盘和最终 conversation 中排除）。 */
     private final Set<Message> rejectedDrafts = Collections.newSetFromMap(new IdentityHashMap<>());
+
+    // --- 跑起来之后随手记的临时状态 ---
+    /** 上次 update_plan 时已完成几步，用来对比是不是刚新做完了一步，好通知 workflowGuard。 */
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
     private CounterexampleTracker counterexample;
     private String pendingInitialGuidance = "";
     private String adversarialNote = "";
+    /** Boost 模式下在 evaluateCompletionNudge 里先抓一份文件改动快照，留给紧接着的 runAsyncAdversarialReview 用。 */
     private Map<String, TextChange> adversarialChanges = Map.of();
+    /** 有没有用文件编辑工具直接改过源码（用来区分单纯跑 git 命令引起的文件变动）。 */
     private boolean editedCodeDirectly;
     private String activeGoal = "";
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
@@ -472,7 +509,9 @@ public final class AgentLoop {
         return cancellation.cancelled() ? "运行已取消" : "";
     }
 
+    /** Stop 钩子这轮已经拦下几次收尾（最多拦 2 次，免得坏掉的钩子把循环卡死）。 */
     private int stopHookBlocks;
+    /** 正在跑的这一轮的 LoopContext；用户中途取消时靠它拿到已改文件和验证记录，finally 里清成 null。 */
     private LoopContext activeContext;
 
     private Supplier<String> taskContext = () -> "";
@@ -660,12 +699,15 @@ public final class AgentLoop {
         rejectedDrafts.clear();
         pendingInitialGuidance = "";
         List<Message> messages = seed(history);
+        // 顺序不能乱：先拿旧历史初始化上下文边界，记下本轮起点，再把这条新 user 消息加进去；
+        // 这样 runMessagesSlice 切出来的就只包含这一轮，不会混进前面轮次的旧对话。
         contextFitter.seedObserved(messages, false);
         this.activeGoal = goal == null ? "" : goal;
         if (!this.activeGoal.isBlank()) {
             runLedger.appendEntry(new LedgerEntry.UserGoalEntry(this.activeGoal, List.of(), Instant.now()));
         }
         this.completionGate = createCompletionGate(goal);
+        // 趁任何工具还没改文件，先把当前工作区的 lint 存量问题锁成基线，收尾时只拦这轮新引入的毛病。
         lintGate.lock(qualityWorkspace);
         contextFitter.setRunStartIndex(messages.size());
         modelCaller.beginRun();
@@ -818,6 +860,8 @@ public final class AgentLoop {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         rejectedDrafts.clear();
         List<Message> messages = seed(history);
+        // 续跑顺序不能乱：先把旧历史按恢复模式标好，再把上次进程崩掉留下的悬空 tool_calls 补齐结果（不然调模型会直接 400 报错），
+        // 最后从历史里把 CompletionGate 之前已经跑过的检查和改动记录还原出来。
         contextFitter.seedObserved(messages, true);
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
@@ -855,11 +899,12 @@ public final class AgentLoop {
     }
 
     /**
-     * 主循环：反复「问模型 → 执行它要的工具 → 把结果喂回去」，直到模型给出最终答复，
-     * 或撞上步数上限、取消、熔断。run() 和 resume() 都从这里进入。
+     * 主循环：反复「整理上下文 → 问模型 → 跑工具或做交卷检查 → 存盘」，直到模型给出通过所有检查的最终答复，
+     * 或者碰到步数用完、预算耗尽、用户取消、空转被叫停。{@link #run} 和 {@link #resume} 最后都会走到这里。
      */
     private Result loop(List<Message> messages, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
-        // 本轮的一次性状态：事件包装、重复调用/用量/轮询计数、上下文容器
+        // ===== 阶段 0：重置这一轮的临时状态，包一层事件回调 =====
+        // 必须先把 events 包上，后面发工具事件和结束事件时，AssistantBlockAssembler 才能按正确顺序组装界面消息块。
         events = wrapBlockEvents(events);
         RepeatState repeatState = new RepeatState();
         int outputLimitStreak = 0;
@@ -871,6 +916,7 @@ public final class AgentLoop {
         adversarialChallengeRounds = 0;
         counterexample = null;
         adversarialNote = "";
+        adversarialChanges = Map.of();
         editedCodeDirectly = false;
         idleDedupRounds = 0;
         verificationLoopTracker.reset();
@@ -882,7 +928,8 @@ public final class AgentLoop {
 
         Result loopOutcome = null;
         try {
-            // 新会话首轮启动钩子（SessionStart）：允许注入强制环境/规则上下文
+            // ===== 阶段 1：跑开场钩子（SessionStart / UserPromptSubmit） =====
+            // SessionStart 只在新会话第一轮跑（system + 第一条 user，最多 3 条消息），方便外层塞入环境信息或规矩。
             if (hooks.hasHooks(Hooks.Event.SESSION_START) && messages.size() <= 3) {
                 Hooks.Result startHook = fireLifecycleHook(Hooks.Event.SESSION_START, "session",
                     Map.of("message_count", messages.size()), events);
@@ -892,15 +939,15 @@ public final class AgentLoop {
                     context.runtimeGuidance().add("[SessionStart]\n" + startContext);
                 }
             }
-            // 用户提示词提交钩子：被拦下就直接结束运行，否则把它补充的内容当作本轮指引交给模型
+            // 用户消息刚提交时的钩子：被拦下就直接结束，放行的话就把钩子吐出的内容塞给模型当本轮提示。
             if (hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) {
                 int lastUserIdx = Message.lastRealUserTurnIndex(messages);
                 String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
                 Hooks.Result submitHook =
                     fireLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt", Map.of("prompt", promptText), events);
                 if (submitHook.blocked()) {
-                    loopOutcome = finalizeFailure(context, usage, "HOOK_BLOCKED",
-                        "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), false);
+                    loopOutcome = finalizeFailure(context, usage, RunFailureCode.HOOK_BLOCKED.name(),
+                        "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), true);
                     return loopOutcome;
                 }
                 if (!submitHook.additionalContext().isBlank()) {
@@ -909,22 +956,27 @@ public final class AgentLoop {
                     context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.output());
                 }
             }
-            // 一步 = 一次模型调用 + 它要求的这批工具调用
+            // ===== 阶段 2：一步一步循环（1 步 = 问一次模型 + 跑它要的工具，或者模型想交卷就过检查） =====
             for (int step = 1; step <= config.maxSteps(); step++) {
+                // 2.1 先看有没有取消，再整理上下文（先把旧历史压缩一下，再把用户刚插的话放进来——不然新要求一进来就被压掉了）
                 if (cancellation.cancelled()) {
                     loopOutcome = stopForCancellation(messages, events);
                     return loopOutcome;
                 }
-                // 发请求前先整理上下文：压缩历史、接入用户中途插话、提醒剩余步数
                 prepareStep(step, context);
 
-                // 真实调用模型，并判断处理stop和response，stop（cancel、上下文爆了、达到重试次数上限）
+                // 2.2 调模型：里面包了 ExecutionPolicy.beforeRequest（耗时和有效 Token 预算检查）、
+                //     防超长裁剪、流式复读掐断、超窗缩历史重发、工具 JSON 坏了重吐，以及出错重试和切备用模型。
                 LoopModelCaller.ModelTurn turn = modelCaller.call(messages, events, usage, context.runtimeGuidance());
                 if (turn.stop() != null) {
                     loopOutcome = handleModelStop(turn.stop(), context, usage);
                     return loopOutcome;
                 }
                 ModelResponse response = turn.response();
+                // 2.3 拿到模型回复后，按这个顺序检查：
+                //     1. 用户是不是点了取消；2. 结束原因正不正常；
+                //     3. 模型输出期间用户有没有插话改要求（有就作废这次工具调用）；
+                //     4. 回复是不是超长被截断了（截断时工具参数可能是半截坏的，不能直接跑）
                 if (cancellation.cancelled()) {
                     loopOutcome = stopForCancellation(messages, events);
                     return loopOutcome;
@@ -935,21 +987,21 @@ public final class AgentLoop {
                 String reasoning = response.reasoningContent() == null ? "" : response.reasoningContent();
                 List<ToolCall> calls = response.toolCalls() == null ? List.of() : response.toolCalls();
 
-                // 模型返回期间用户插了话：这批工具调用全部作废，下一轮按新指令重新规划
+                // 模型还在回复时用户插话了：必须在处理 LENGTH 和跑工具之前截住，作废旧工具并补好跳过结果，按新要求重来。
                 Message correction = pendingInput.get();
                 if (correction != null && correction.hasInput()) {
                     handlePostResponseSteering(content, calls, reasoning, correction, context, repeatState);
                     continue;
                 }
-                // 输出被长度上限截断：半截的工具调用不能执行，连续 3 次就停下来
+                // 回复超长被截断：工具参数的 JSON 可能只吐了一半，绝对不能直接跑；连着截断 3 次就直接停掉。
                 if (response.finishReason() == ModelResponse.FinishReason.LENGTH) {
                     handleOutputLimit(content, calls, reasoning, ++outputLimitStreak, context);
                     continue;
                 }
-                // 这轮正常收尾，清空连续截断计数，避免影响后面的判断
+                // 这一步正常回完了，把连续截断计数清零，免得后面跨步误报 OUTPUT_LIMIT。
                 outputLimitStreak = 0;
-                // 带工具调用的正文属于中间轮次，不是给用户的答复；只提交最终轮正文。
-                // 没有工具调用说明模型自认为说完了：过完成门，没过就继续循环。
+
+                // 2.4a 没调工具：说明模型觉得干完了想交卷，进 completeTurn 过各项检查；返回 null 说明没过，继续下一轮。
                 if (calls.isEmpty()) {
                     Result completed = completeTurn(content, reasoning, step, context);
                     if (completed != null) {
@@ -959,7 +1011,7 @@ public final class AgentLoop {
                     continue;
                 }
 
-                // 有工具调用：先把模型这轮的发言记进历史并推给界面，再执行工具（内含重复调用熔断）
+                // 2.4b 要调工具：先把这轮发言记进历史并推成中间消息（这里的话只是做事过程，不是最终答复），再跑工具并查有没有空转。
                 messages.add(Message.assistant(content, calls, reasoning));
                 emitIntermediateResponse(content, reasoning, events);
                 Result cancelled = handleToolCalls(calls, context, repeatState, dynamicPolls);
@@ -967,7 +1019,7 @@ public final class AgentLoop {
                     loopOutcome = cancelled;
                     return cancelled;
                 }
-                // 每步落盘，进程被打断时最多丢当前这一步
+                // 每跑完一步就存一次盘，进程真崩了或被强杀最多丢这一步。
                 safeCheckpoint(checkpoint, messages);
                 if (cancellation.cancelled()) {
                     loopOutcome = stopForCancellation(messages, events);
@@ -975,12 +1027,14 @@ public final class AgentLoop {
                 }
             }
 
-            // 步数用完还没收尾：按失败返回，历史保留所以可以直接续跑
+            // ===== 阶段 3：步数用完，或者中途被直接叫停 =====
+            // 步数用完还没交成卷：保留完整对话历史方便后面续跑，顺便让模型不调工具写份阶段总结。
             loopOutcome = finalizeFailure(context, usage, RunFailureCode.MAX_STEPS.name(),
                 "已达到本轮步数上限 " + config.maxSteps() + "，历史已保留，可以继续执行。", true);
             return loopOutcome;
         } catch (ExecutionPolicy.Stop stop) {
-            // 循环里的各种熔断/中止都以 Stop 抛出，这里统一转成失败结果
+            // 循环里策略拦停、防空转叫停或模型彻底报错，都会抛 ExecutionPolicy.Stop，统一在这里结束。
+            // 如果这时候用户刚好也点了取消，按用户取消算，别被报错盖掉了。
             if (cancellation.cancelled()) {
                 loopOutcome = stopForCancellation(messages, events);
                 return loopOutcome;
@@ -988,7 +1042,8 @@ public final class AgentLoop {
             loopOutcome = finalizeFailure(context, usage, stop.code(), stop.getMessage(), true);
             return loopOutcome;
         } finally {
-            // 不管从哪条路退出，都先落盘并确定性触发 SessionEnd 生命周期钩子
+            // ===== 阶段 4：退出前必做的收尾 =====
+            // 不管这轮是正常结束、被取消还是中途报错，最后都要先把对话存盘、触发 SessionEnd 钩子，再清掉 activeContext 引用。
             safeCheckpoint(checkpoint, messages);
             try {
                 fireSessionEndHook(context, loopOutcome);
@@ -1048,7 +1103,9 @@ public final class AgentLoop {
     }
 
     /**
-     * 压缩历史、接入用户中途插话、提醒剩余步数
+     * 发模型请求前按固定顺序整理上下文：
+     * 先压缩旧历史，再把用户刚插的话放进来（顺便清掉之前可能已经过时的内部提醒），
+     * 接着把后台子代理之类的异步消息塞进来，最后如果剩的步数不多了（总步数的 10%，卡在 2–5 步之间）就提醒模型赶紧收尾。
      */
     private void prepareStep(int step, LoopContext context) {
         List<Message> messages = context.messages();
@@ -1067,6 +1124,11 @@ public final class AgentLoop {
         }
     }
 
+    /**
+     * 处理 {@link LoopModelCaller} 返回的异常停止结果：
+     * {@code CANCELLED} 和 {@code BUDGET_EXHAUSTED} 那边已经发过结束事件了，直接原样返回；
+     * {@code CONTEXT_TOO_LARGE} 已经装不下新请求了，没法再让模型写总结，直接把本地说明写进历史并发 {@link RunFailed}。
+     */
     private Result handleModelStop(Result stop, LoopContext context, LoopUsageTracker usage) {
         if (RunFailureCode.CANCELLED.is(stop.failureCode()) || RunFailureCode.BUDGET_EXHAUSTED.is(stop.failureCode())) {
             return stop;
@@ -1092,7 +1154,8 @@ public final class AgentLoop {
 
     private void handlePostResponseSteering(String content, List<ToolCall> calls, String reasoning, Message correction,
         LoopContext context, RepeatState repeatState) {
-        // 模型返回时已经有纠正：旧方案的工具都不执行，补齐协议结果后重新规划。
+        // 模型回复这会儿用户插话改要求了：旧方案的工具全都不跑，但必须先用 skipCalls 给每个 tool_call 补上跳过结果，
+        // 再追加用户的新消息——不然历史里挂着没回音的 tool_calls，下次调模型接口会直接报错。
         List<Message> messages = context.messages();
         messages.add(Message.assistant(content, calls, reasoning));
         blockAssembler.onPostResponseSteering(content, reasoning, context.events());
@@ -1103,7 +1166,8 @@ public final class AgentLoop {
     }
 
     /**
-     * 输出被截断
+     * 处理模型回复因为太长被截断（{@link ModelResponse.FinishReason#LENGTH}）：
+     * 半截工具调用不能跑，先补上 skipped 结果，再提醒模型把活拆小继续；连着截断 3 次就直接停掉，免得一直白耗 token。
      */
     private void handleOutputLimit(String content, List<ToolCall> calls, String reasoning, int outputLimitStreak,
         LoopContext context) {
@@ -1119,9 +1183,22 @@ public final class AgentLoop {
         safeCheckpoint(context.checkpoint(), messages);
     }
 
+    /**
+     * 跑完这一步的工具，再顺着查一遍有没有卡死或空转：
+     * <ol>
+     *   <li>{@link RepeatState}：查是不是一直重复调同一个工具，或者 A-B-A-B 来回打转（正常查后台进度的轮询不算，交给 {@link DynamicPollTracker} 管）；</li>
+     *   <li>{@link DynamicPollTracker}：管后台命令和子代理的轮询，状态连着没变化就提醒，太久没动静就停成 {@code WAITING}；</li>
+     *   <li>{@link VerificationLoopTracker}：查验证挂了之后是不是改来改去没进展，卡住了就切回规划模型重新想办法；</li>
+     *   <li>OS 沙箱拦截提示：命令被沙箱拦了就提醒模型换参数或换路径，别原样硬撞；</li>
+     *   <li>{@link RuntimeGuidance.FailureCircuitBreaker}：同一个错连着挂太多次就叫停换思路（如果刚才已经发过重复提醒就跳过，免得连刷两条）；</li>
+     *   <li>编码中途检查：按冷却时间顺手跑一下本地编译/类型检查，早点发现改坏的地方。</li>
+     * </ol>
+     * 如果这批工具跑一半被用户插话打断了，上面这些检查全部跳过——旧路线已经作废，别拿老账误伤新方向。
+     */
     private Result handleToolCalls(List<ToolCall> calls, LoopContext context, RepeatState repeatState,
         DynamicPollTracker dynamicPolls) {
         String signature = signature(calls);
+        // 必须先判断这是不是正常的查后台任务进度；不然查同一个 taskId 两次，跑完会被 RepeatState 当成死循环拦住。
         boolean awaitingDynamicObservation = dynamicPolls.canObserveAgain(signature, calls);
         long batchStartedAt = System.currentTimeMillis();
         ToolTurn.Result batch = toolTurn(context, repeatState).run(calls);
@@ -1129,6 +1206,7 @@ public final class AgentLoop {
         if (batch.cancelled() != null) {
             return batch.cancelled();
         }
+        // 开着 workflowGuard 时计划由它管，这里别再让通用的 PlanGate 重复催模型调 update_plan。
         if (!workflowGuard.enabled() && batch.outcomes().stream().anyMatch(o -> !ToolResults.isSkipped(o.result()))) {
             planGate.observeToolTurn();
         }
@@ -1136,6 +1214,7 @@ public final class AgentLoop {
             boolean repeatReminded = false;
             if (!awaitingDynamicObservation) {
                 int repeated = repeatState.record(signature, batch.outcomes());
+                // 次次都失败的重复按 repeatAbortAt 严格卡死；没报错的重复（比如反复查只读信息）放宽到 max(2x, 12)，免得误杀正常排查。
                 boolean allFailed = !batch.outcomes().isEmpty() && batch.outcomes().stream()
                     .allMatch(o -> ToolResults.isError(o.result()) || ToolResults.isSkipped(o.result()));
                 int abortAt = allFailed ? config.repeatAbortAt()
@@ -1159,9 +1238,8 @@ public final class AgentLoop {
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
             checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
             checkSandboxDenialShortCircuit(batch.outcomes(), context);
-            if (!repeatReminded) {
-                checkFailureCircuitBreaker(calls, batch.outcomes(), context);
-            }
+            // 就算这轮已经发过重复调用提醒，也得照常把连败次数记进熔断器，只是别在同一轮叠发两条提醒。
+            checkFailureCircuitBreaker(calls, batch.outcomes(), context, repeatReminded);
             runMidCodingCheckpointIfDue(context);
         }
         return null;
@@ -1223,20 +1301,38 @@ public final class AgentLoop {
     }
 
     private void checkFailureCircuitBreaker(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes,
-        LoopContext context) {
-        failureCircuitBreaker.observeBatch(calls, outcomes).ifPresent(alert -> {
-            if (phaseRouter != null) {
-                phaseRouter.escalateToPlanner("同一错误连续失败 " + alert.count() + " 次，触发策略切换");
-            }
-            context.runtimeGuidance().addSystemUpdate(alert.line1(), alert.line2());
-            context.events().accept(new RunContinued(1, 1, "同一错误连续失败 " + alert.count() + " 次，停止重复修改并重读原始错误"));
-        });
+        LoopContext context, boolean suppressReminder) {
+        var alert = failureCircuitBreaker.observeBatch(calls, outcomes);
+        if (suppressReminder || alert.isEmpty()) {
+            return;
+        }
+        RuntimeGuidance.FailureCircuitBreaker.StrikeAlert strike = alert.get();
+        if (phaseRouter != null) {
+            phaseRouter.escalateToPlanner("同一错误连续失败 " + strike.count() + " 次，触发策略切换");
+        }
+        context.runtimeGuidance().addSystemUpdate(strike.line1(), strike.line2());
+        context.events().accept(new RunContinued(1, 1, "同一错误连续失败 " + strike.count() + " 次，停止重复修改并重读原始错误"));
     }
 
-    /** 返回 null 表示需要下一轮；只有完成门、模式审查和输入交接均通过才结束。 */
+    /**
+     * 模型没调工具、准备交卷时走这一串检查；返回 {@code null} 说明没过关，得撤回草稿继续下一轮。
+     *
+     * <p>顺序是从便宜、确定的本地检查，一路走到耗时的跑测试和模型审查：
+     * <ol>
+     *   <li>自动补跑复验（{@code executionPolicy.reverificationCall()}）：代码改过导致老验证作废时，先自动把指定的验证命令补跑一遍；</li>
+     *   <li>剔掉已还原的文件（{@link #pruneRestoredPaths}）：把已经改回原样的文件从改动列表里去掉，免得白要求跑测试；</li>
+     *   <li>工作流前置检查（{@link #handleWorkflowGateBeforeVerify}）：在跑耗时测试前，先把需要澄清、计划没批、只读越界这些情况拦下来；</li>
+     *   <li>独立跑测试（{@link #handleIndependentVerification}）：真跑一遍测试并核对项目验证规则，挂了允许在次数上限内自动修；</li>
+     *   <li>通用完成检查（{@link #evaluateCompletionNudge}）：核对测试、lint、语法、diff 自查、计划剩余项、防偷懒早停和独立代码审查；</li>
+     *   <li>最后几道关（{@link #runPostCompletionGates}）：对抗复核 → 策略终审 → 检查取消/最后一刻用户插话和
+     *       {@code completionClaim} 占位 → Stop 钩子；</li>
+     *   <li>正式交付（{@link RunFinisher#finish}）：全都过了才把验证摘要和对抗说明拼进最终回复，标成已交付。</li>
+     * </ol>
+     */
     private Result completeTurn(String content, String reasoning, int step, LoopContext context) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
+        // 先把这份候选答复挂到消息列表末尾，后面各道检查和改写最终文案都好找位置；只要哪道没过，都会走 rejectDraftForContinuation 撤回。
         Message draft = Message.assistant(content, List.of(), reasoning);
         messages.add(draft);
         String summary = content.isBlank() ? "任务完成（模型未返回文本）" : content;
@@ -1301,13 +1397,12 @@ public final class AgentLoop {
             : independentCodeReviewer.withEvidence(() -> IndependentCodeReviewer.ReviewEvidence
                 .from(contextFitter.runMessagesSlice(messages), context.changedFiles(), context.checks()));
         Map<String, TextChange> changes = qualityChanges(context.changedFiles());
-        if (boostMode && adversarialReviewer != null) {
-            adversarialChanges = changes;
-        }
+        adversarialChanges = boostMode && adversarialReviewer != null ? changes : Map.of();
         CompletionGate.Nudge nudge = completionGate.evaluate(context.changedFiles(), context.checks(),
             planSummary.plan(), planSummary.openSteps(),
             executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()), changes,
             qualityWorkspace, turnReviewer, content);
+        // 上下文快装满时，再发那种“不是非改不可”的提醒反而可能把下一轮撑爆；先试着压一下历史，还吃紧就切到 evaluateUnderPressure，只留必须拦住的硬条件。
         if (nudge != null && !nudge.halt() && shouldSkipNudgeUnderPressure(context)) {
             nudge = completionGate.evaluateUnderPressure(context.changedFiles(), context.checks(), qualityWorkspace,
                 independentCodeReviewer);
@@ -1318,6 +1413,10 @@ public final class AgentLoop {
         return nudge;
     }
 
+    /**
+     * 交卷前的最后几道关（顺序不能乱）：对抗复核 → 执行策略终审 → 看有没有取消、最后一刻用户插话或
+     * {@code completionClaim} 没抢到 → Stop 钩子。只要哪一步拦住了，要么直接结束，要么打回继续跑。
+     */
     private PostGateDecision runPostCompletionGates(String content, String reasoning, String summary, int step,
         LoopContext context, Message draft) {
         PostGateDecision adversarial = runAdversarialGate(content, reasoning, step, context, draft);
@@ -1332,6 +1431,7 @@ public final class AgentLoop {
             rejectedDrafts.add(draft);
             return PostGateDecision.stop(stopForCancellation(context.messages(), context.events()));
         }
+        // 和外层收消息的入口对一下状态：防止“用户刚发来新要求”和“这边刚好宣布结束”撞车，把用户的新话吞掉。
         if (applySteering(context.messages(), context.events(), pendingInput.get())
             || !completionClaim.getAsBoolean()) {
             workflowGuard.returnToImplementingForFix();
@@ -1342,6 +1442,11 @@ public final class AgentLoop {
         return runStopHookGate(summary, context, draft);
     }
 
+    /**
+     * 找一个不看主对话历史的独立审查者专门来挑毛病：核对现有证据有没有漏洞；
+     * Boost 模式下还能直接出反例实验（{@link CounterexampleTracker}），逼着模型跑真实命令来验证，不能光靠嘴硬。
+     * 最多挑 {@code maxAdversarialRounds} 轮，也会看剩余步数，防止收尾时来回扯皮没完没了。
+     */
     private PostGateDecision runAdversarialGate(String content, String reasoning, int step, LoopContext context,
         Message draft) {
         int maxAdversarialRounds = boostMode ? 2 : 1;
@@ -1365,6 +1470,7 @@ public final class AgentLoop {
             }
             var review = runAsyncAdversarialReview(content, reasoning, runSlice, context);
             if (cancellation.cancelled()) {
+                rejectedDrafts.add(draft);
                 return PostGateDecision.stop(stopForCancellation(context.messages(), context.events()));
             }
             adversarialNote = "";
@@ -1542,6 +1648,10 @@ public final class AgentLoop {
             conversation(context.messages()), changed, checksOut, planSummary.plan()));
     }
 
+    /**
+     * 独立跑测试：不光听模型自己说“测过了”，按项目探测或配置真正跑一遍测试；
+     * 没过就先走 {@code RETRY_FIX}（有次数上限）切回规划模型修，修到次数用完还不过就停成 {@code VERIFICATION_FAILED}。
+     */
     private VerifyGateOutcome handleIndependentVerification(String reasoning, PlanSummary planSummary,
         LoopContext context, Message draft) {
         if (!independentVerificationGate.enabled() || context.changedFiles().isEmpty()) {
@@ -1566,6 +1676,7 @@ public final class AgentLoop {
             applySteering(context.messages(), context.events(), startGuard.correction());
             return VerifyGateOutcome.continueLoop();
         }
+        // 自定义 runner 没走 runVerificationCommand → recordToolOutcome，所以这里手动把跑过的检查记到 checks 和 CompletionGate 里。
         if (independentVerificationGate.usesCustomRunner() && !outcome.executedCheckLine().isBlank()) {
             if (!context.checks().contains(outcome.executedCheckLine())) {
                 context.checks().add(outcome.executedCheckLine());
@@ -1580,6 +1691,7 @@ public final class AgentLoop {
         runLedger
             .appendEntry(new LedgerEntry.VerificationEntry(new ToolOutcome.VerifyOutcome("independent-verification",
                 !verifyFailed, verifyFailed ? 0 : 1, verifyFailed ? 1 : 0, verifyFailureSummaries), "", Instant.now()));
+        // 确实探测过但这个项目压根没测试套件，就提前告诉 CompletionGate，省得后面又逼着模型跑不存在的测试。
         if (!verifyFailed && independentVerificationGate.lastPassNoSuite()) {
             completionGate.markAssessedWithoutTestSuite();
         }
@@ -1629,6 +1741,9 @@ public final class AgentLoop {
         args.put("timeoutSeconds", timeoutSeconds);
         ToolCall call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.RUN_COMMAND, args);
         List<Message> messages = context.messages();
+        // completeTurn 之前已经把纯文本 draft 放到消息列表最后了；这里先把它临时拿出来，
+        // 让自动验证产生的 assistant(tool_calls) → tool 插在它前面，finally 里再放回去——
+        // 不然会出现两条 assistant 消息紧挨着，模型接口会报错。
         Message draft = messages.removeLast();
         try {
             for (int waits = 0;; waits++) {
@@ -1674,6 +1789,12 @@ public final class AgentLoop {
         return Math.max(7, (Math.max(0, timeoutSeconds) / 30) + 2);
     }
 
+    /**
+     * 写代码写到一半时顺手做一次编译/类型检查，早点把语法或类型报错揪出来，别让模型在已经编译不过的代码上接着往下写。
+     *
+     * <p>为了不拖慢速度：Maven/Gradle/Cargo 这类编译重的仓库会加上 {@code HEAVY_CHECKPOINT_COOLDOWN_MS} 的冷却间隔；
+     * 如果模型刚自己跑过构建或测试，在 {@code RECENT_VERIFICATION_AVOIDANCE_MS} 这段时间内也会跳过。
+     */
     private void runMidCodingCheckpointIfDue(LoopContext context) {
         if (!workflowGuard.enabled() || qualityWorkspace == null || cancellation.cancelled()
             || !workflowGuard.isMidCodingCheckpointDue()) {
@@ -1857,7 +1978,10 @@ public final class AgentLoop {
         return null;
     }
 
-    /** 非模型故障可请求一次禁用工具的收尾；端点失败或预算耗尽时直接保留本地说明。 */
+    /**
+     * 只要不是模型本身挂了或被钩子直接拦下，就试着再发一次不让调工具的请求，让模型照着已有记录写一份好读的阶段总结；
+     * 要是用户取消、钩子拦下、卡死叫停或者模型接口本身就出错了，就不多发这次请求，直接用本地拼好的提示。
+     */
     private Result finalizeFailure(LoopContext context, LoopUsageTracker usage, String code, String reason,
         boolean emitFailure) {
         List<Message> messages = context.messages();
@@ -1866,7 +1990,7 @@ public final class AgentLoop {
             ? "\n\n已有进度已保存。可以先继续一次推进未完成步骤，或直接补充要执行的命令与资料后重新发送。" : "\n\n已有进度已保存。请根据上面的原因补充条件或选择继续执行。");
         String finalReasoning = "";
         if (!cancellation.cancelled() && !WireEnum.in(code, RunFailureCode.NO_PROGRESS, RunFailureCode.MODEL_ERROR,
-            RunFailureCode.MODEL_NETWORK, RunFailureCode.MODEL_INCOMPLETE)) {
+            RunFailureCode.MODEL_NETWORK, RunFailureCode.MODEL_INCOMPLETE, RunFailureCode.HOOK_BLOCKED)) {
             try {
                 if (executionPolicy != null) {
                     executionPolicy.beginFinalization();
@@ -1919,6 +2043,12 @@ public final class AgentLoop {
             .map(tool -> tool.parallelSafe(call.args()) && permissionGate.check(call, tool).isAllowed()).orElse(false);
     }
 
+    /**
+     * 算出这个写文件工具要改哪些路径，用来判断能不能并行跑；返回空集合就老老实实串行。
+     *
+     * <p>只有同时满足这几个条件才允许并行写：属于 {@link ToolNames#FILE_EDITS}、没被硬拦也不需要人工确认、
+     * 权限放行且不是沙箱外不可逆操作、并且报出来的目标路径全都不为空（具体有没有路径冲突由 {@link ToolTurn} 查）。
+     */
     private Set<String> parallelWriteTargets(ToolCall call) {
         if (!ToolNames.FILE_EDITS.contains(call.name())) {
             return Set.of();
@@ -1953,8 +2083,13 @@ public final class AgentLoop {
         LoopMessageSupport.flushToolImages(pendingToolImages, messages);
     }
 
+    /**
+     * 每条工具跑完后统一在这里记账（就算工具是在虚拟线程里并行跑的，这里也总是由主循环线程按原本的调用顺序挨个回调）：
+     * 顺次更新 CompletionGate 的证据、阶段路由、改代码后让旧验证作废、触碰过的文件列表和阶段提示、账本、反例/假设记录，以及工具吐出来的图片。
+     */
     private void recordToolOutcome(ToolCall call, ToolExecutor.Outcome outcome, Set<String> changedFiles,
         List<String> checks, List<Message> messages) {
+        // 1. 更新各项检查和证据记录（被跳过没真跑的 skipped 结果不算进次数和验证进展）
         outcome = completionGate.scopeCommandResult(call, outcome);
         if (!ToolResults.isSkipped(outcome.result())) {
             completionGate.recordTarget(call);
@@ -1963,6 +2098,7 @@ public final class AgentLoop {
                 completionGate.recordExternalBlocker();
             }
             String rawResult = outcome.result();
+            // 被嵌套沙箱拦住、或者纯缺运行环境导致整套测试挂掉，算环境问题，别算成“代码改坏了”去累验证失败次数。
             boolean envBlockedFailure = ToolResults.isNestedSandboxFailure(rawResult) || (!outcome.checks().isEmpty()
                 && outcome.checks().stream().allMatch(VerificationCheck::isFailing)
                 && outcome.checks().stream().allMatch(c -> VerificationCheck.isBroadEnvOnlySuiteFailure(c, rawResult)));
@@ -1988,6 +2124,7 @@ public final class AgentLoop {
                 && ToolNames.FILE_EDITS.contains(call.name())) {
                 completionGate.recordFileEditDiagnostics(outcome.changedPaths(), outcome.result(), qualityWorkspace);
             }
+            // 只要改了源码，立刻通知 workflowGuard 和 independentVerificationGate，让之前跑过的旧测试结果作废。
             if (!outcome.changedPaths().isEmpty() && VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
                 if (ToolNames.FILE_EDITS.contains(call.name())) {
                     editedCodeDirectly = true;
@@ -2006,6 +2143,7 @@ public final class AgentLoop {
                 workflowGuard.syncPlanProgress(latestPlan);
             }
         }
+        // 2. 记录改过/读过的路径，顺手清掉临时的尾部阶段提示（开始改文件或读到相关文件就清掉，免得尾部变来变去打碎前缀缓存）
         changedFiles.addAll(outcome.changedPaths());
         if (!workflowGuard.enabled()) {
             planGate.observeChangedFiles(changedFiles.size());
@@ -2022,6 +2160,7 @@ public final class AgentLoop {
         } else if (!ToolResults.isError(outcome.result()) && !ToolResults.isSkipped(outcome.result())) {
             clearPhaseHintIfExplored(call);
         }
+        // 3. 记一下刚才有没有跑构建或测试（跑过了就暂时别触发编码中途检查），再往 runLedger 记一条事实
         boolean ranBuildOrTest = CodeDiagnosticsTool.NAME.equals(call.name());
         for (String check : outcome.checks()) {
             if (!checks.contains(check)) {
@@ -2036,6 +2175,7 @@ public final class AgentLoop {
             workflowGuard.recordVerificationActivity();
         }
         recordLedgerToolFact(call, outcome);
+        // 4. 把 tool 结果写回历史，更新反例和假设记录，工具带的图片先攒着等整批跑完再发，最后通知外层策略和监听器
         messages.add(Message.tool(call.callId(), outcome.result()));
         if (counterexample != null) {
             counterexample.observe(call, outcome);
@@ -2139,9 +2279,11 @@ public final class AgentLoop {
         }
     }
 
+    /** 后面必须跟着一个值的 git 全局参数，找 {@code git diff} 子命令时要连着它的值一起跳过。 */
     private static final Set<String> GIT_GLOBAL_VALUE_OPTIONS =
         Set.of("-c", "-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env");
 
+    /** 判断这次调用是不是正常看过当前改动的 diff（{@code git_diff} 工具或 shell 里的 {@code git diff}），好让 CompletionGate 知道模型自己复查过了。 */
     private static boolean isSuccessfulDiffInspection(ToolCall call, ToolExecutor.Outcome outcome) {
         if (call == null || outcome == null || !outcome.changedPaths().isEmpty()
             || ToolResults.isError(outcome.result()) || ToolResults.isSkipped(outcome.result())) {
@@ -2323,6 +2465,10 @@ public final class AgentLoop {
         return LoopMessageSupport.qualityChanges(changedFiles, originalFileText, currentFileText);
     }
 
+    /**
+     * 把用户中途插进来改要求的消息（steering）加到历史里，顺便把之前按旧方向攒下的卡死、连败、外部阻塞和反例状态全清掉——
+     * 不然新要求刚进来就被旧计数器误杀；如果有配置 steeringHintProvider，也会按新要求重新算一份尾部提示。
+     */
     private boolean applySteering(List<Message> messages, Consumer<SessionEvent> events, Message input) {
         if (input == null || !input.hasInput()) {
             return false;
@@ -2343,6 +2489,7 @@ public final class AgentLoop {
         }
         counterexample = null;
         adversarialNote = "";
+        adversarialChanges = Map.of();
         if (steeringHintProvider != null) {
             try {
                 refreshPhaseHint(steeringHintProvider.apply(input.content()));
@@ -2440,6 +2587,12 @@ public final class AgentLoop {
         }
     }
 
+    /**
+     * 给事件回调包一层，保证原始事件和界面消息块（block）事件不会乱序：
+     * 工具和审批事件先发原始事件，再让 blockAssembler 更新块；
+     * 结束事件（Completed/Ended/Failed/Cancelled）反过来，必须先让 blockAssembler 把最后的文本块收尾发完，
+     * 再往外发结束事件，免得界面都收到“结束了”，屏幕上还挂着半截预览块。
+     */
     private Consumer<SessionEvent> wrapBlockEvents(Consumer<SessionEvent> raw) {
         return event -> {
             if (event instanceof ToolStarted || event instanceof ApprovalRequired || event instanceof ApprovalResolved
@@ -2466,6 +2619,14 @@ public final class AgentLoop {
         blockAssembler.settleFinalText(finalText, reasoning, events);
     }
 
+    /**
+     * 把没过检查的候选答复撤回来，并通知界面撤掉流式预览。
+     *
+     * <p>{@code keepInLiveContext=true} 用在“打回重做”：这条草稿暂时留在对话里，方便模型对照着改，
+     * 同时塞入 {@link #WITHDRAWN_DRAFT_GUIDANCE}，不准模型偷懒写“见上一条”；
+     * {@code false} 用在用户插话或自动复验前，直接从消息列表里删掉。
+     * 不管哪种情况都会记进 {@link #rejectedDrafts}，存盘和最后返回的 {@link #conversation} 会自动滤掉，绝不给用户看到。
+     */
     private void rejectDraftForContinuation(LoopContext context, Message draft, boolean keepInLiveContext) {
         blockAssembler.onTurnRejectedForContinuation(context.events());
         if (draft == null) {
@@ -2485,6 +2646,10 @@ public final class AgentLoop {
         LoopMessageSupport.removeMessageByIdentity(messages, target);
     }
 
+    /**
+     * 统一处理被取消退出：外层的预算看门狗也会借取消通道来停循环，只是取消原因以 {@code BUDGET_EXHAUSTED} 开头；
+     * 这里就靠这个前缀分清是预算用完了（发 {@link RunFailed}），还是用户自己点的取消（发 {@link RunCancelled}）。
+     */
     private Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
         LoopContext ctx = this.activeContext;
         List<String> changed = ctx == null ? List.of() : List.copyOf(ctx.changedFiles());

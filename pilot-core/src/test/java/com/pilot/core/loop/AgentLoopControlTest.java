@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.AssistantBlockPhase;
@@ -28,10 +31,22 @@ import com.pilot.core.event.ApprovalDecision;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunCompleted;
+import com.pilot.core.event.RunContinued;
+import com.pilot.core.event.RunEnded;
+import com.pilot.core.event.RunFailed;
+import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
+import com.pilot.core.exec.ExecutionBackend;
+import com.pilot.core.exec.ExecutionBackends;
+import com.pilot.core.exec.ExecutionIsolation;
+import com.pilot.core.exec.ExecutionRequest;
+import com.pilot.core.exec.ExecutionResult;
+import com.pilot.core.exec.ExecutionSettings;
+import com.pilot.core.hook.Hooks;
+import com.pilot.core.lint.LintGate;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelClient;
@@ -39,6 +54,7 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.quality.AdversarialReasoningReviewer;
 import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.ToolRegistry;
 
@@ -355,6 +371,148 @@ class AgentLoopControlTest {
         String inner = fourthTail.substring(fourthTail.indexOf("<system-update>") + "<system-update>".length(),
             fourthTail.indexOf("</system-update>")).strip();
         assertEquals(2, inner.lines().count(), "熔断提示必须保持精简 2 行：\n" + inner);
+    }
+
+    @Test
+    void userPromptSubmitHookBlockSkipsModelCallAndEmitsTerminalFailureEvent(@TempDir Path dir) throws Exception {
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {
+              "hooks": {
+                "UserPromptSubmit": [{"matcher": "*", "command": "prompt-gate"}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
+        ExecutionBackend backend = hookBackend(() -> "{\"decision\":\"block\",\"reason\":\"敏感提示词已拦截\"}");
+        AtomicInteger modelCalls = new AtomicInteger();
+        ModelClient model = (messages, definitions) -> {
+            modelCalls.incrementAndGet();
+            return new ModelResponse("绝不应该调到这里", List.of());
+        };
+        ArrayList<SessionEvent> events = new ArrayList<>();
+        AgentLoop loop = new AgentLoop(model, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO),
+            approved(), config()).withSelfReview(false).withLintGate(LintGate.disabled()).withHooks(hooks)
+            .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
+                ExecutionSettings.local()));
+
+        AgentLoop.Result result = loop.run("包含敏感内容的提示词", List.of(), events::add);
+
+        assertEquals(0, modelCalls.get(), "UserPromptSubmit 钩子阻断时绝不能调用模型");
+        assertEquals(RunFailureCode.HOOK_BLOCKED.name(), result.failureCode());
+        List<RunFailed> failedEvents =
+            events.stream().filter(RunFailed.class::isInstance).map(RunFailed.class::cast).toList();
+        assertEquals(1, failedEvents.size(), "必须发出 RunFailed 终态事件");
+        assertEquals(RunFailureCode.HOOK_BLOCKED.name(), failedEvents.getFirst().code());
+        assertEquals(1, events.stream().filter(e -> e instanceof RunFailed || e instanceof RunEnded).count(),
+            "阻断结束时应规范发出唯一终态事件");
+        assertTrue(events.stream().noneMatch(RunCompleted.class::isInstance));
+    }
+
+    @Test
+    void cancelDuringAsyncAdversarialReviewExcludesUnapprovedDraftFromConversationAndCheckpoint() {
+        AtomicBoolean cancelled = new AtomicBoolean();
+        AtomicBoolean reviewerInvoked = new AtomicBoolean();
+        String unapprovedDraft = "未获批的初步结论：直接调大超时时间即可彻底解决线上偶发死锁问题。";
+        ModelClient mainModel = (messages, definitions) -> new ModelResponse(unapprovedDraft, List.of());
+        ModelClient reviewerModel = (messages, definitions) -> {
+            reviewerInvoked.set(true);
+            cancelled.set(true);
+            try {
+                new CountDownLatch(1).await(2, TimeUnit.SECONDS);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+            return new ModelResponse("{\"verdict\":\"PASSED\"}", List.of());
+        };
+        ArrayList<SessionEvent> events = new ArrayList<>();
+        ArrayList<List<Message>> checkpoints = new ArrayList<>();
+        AgentLoop loop = new AgentLoop(mainModel, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), config(), cancelled::get).withBoostMode(true).withSelfReview(false)
+            .withLintGate(LintGate.disabled())
+            .withAdversarialReviewer(new AdversarialReasoningReviewer(reviewerModel, cancelled::get));
+
+        AgentLoop.Result result = loop.run("排查线上支付服务偶发死锁根因", List.of(), events::add, checkpoints::add);
+
+        assertTrue(reviewerInvoked.get(), "应当进入异步对抗审查");
+        assertEquals(RunFailureCode.CANCELLED.name(), result.failureCode());
+        assertTrue(result.conversation().stream().noneMatch(m -> m.content().contains(unapprovedDraft)),
+            "异步对抗审查期间取消时，未获批草稿不得泄漏进 Result.conversation()");
+        assertFalse(checkpoints.isEmpty());
+        assertTrue(checkpoints.getLast().stream().noneMatch(m -> m.content().contains(unapprovedDraft)),
+            "异步对抗审查期间取消时，未获批草稿不得泄漏进最后一次 checkpoint");
+        assertTrue(events.stream().noneMatch(RunCompleted.class::isInstance));
+    }
+
+    @Test
+    void repeatReminderDoesNotDropFailureCircuitBreakerStreak() {
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(FakeTool.readOnly("patch_tool", args -> "ERROR: hunk 匹配到多处（第 12、34 行），无法唯一定位"));
+        AtomicInteger turns = new AtomicInteger();
+        ArrayList<List<Message>> requests = new ArrayList<>();
+        ArrayList<SessionEvent> events = new ArrayList<>();
+        ModelClient model = (messages, definitions) -> {
+            requests.add(messages);
+            int turn = turns.incrementAndGet();
+            if (turn <= 2) {
+                // 前两次用完全相同的参数失败，第 2 次会触发 repeatReminded（repeatRemindAt=2）
+                return new ModelResponse("", List.of(new ToolCall("c" + turn, "patch_tool", Map.of("attempt", 1))));
+            }
+            if (turn == 3) {
+                // 第 3 次改个参数绕开重复调用检测，但仍是同一错误签名，应命中第 3 次连败熔断
+                return new ModelResponse("", List.of(new ToolCall("c3", "patch_tool", Map.of("attempt", 2))));
+            }
+            return new ModelResponse("已停止重复补丁并切换排查思路。", List.of());
+        };
+        AgentLoop loop =
+            new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+                new AgentLoop.Config(10, 2, 5, "system", List::of, 120_000, false)).withSelfReview(false);
+
+        AgentLoop.Result result = loop.run("修改目标文件", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(4, requests.size());
+        assertFalse(requests.get(2).getLast().content().contains("<system-update>"), "第 2 次失败仅触发重复调用提醒，尚未达到 3 次熔断阈值");
+        String fourthTail = requests.get(3).getLast().content();
+        assertTrue(fourthTail.contains("<system-update>"), fourthTail);
+        assertTrue(fourthTail.contains("连续失败 3 次"),
+            "即使第 2 次命中 repeatReminded，第 3 次同类失败仍应累计触发 3-strike 熔断：" + fourthTail);
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunContinued c && c.reason().contains("同一错误连续失败 3 次")));
+    }
+
+    private static ExecutionBackend hookBackend(Supplier<String> output) {
+        return new ExecutionBackend() {
+            @Override
+            public String id() {
+                return "stub";
+            }
+
+            @Override
+            public ExecutionIsolation isolation() {
+                return ExecutionIsolation.CONTAINER;
+            }
+
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public ExecutionResult run(ExecutionRequest request) {
+                return new ExecutionResult(0, output.get(), false, false, id(), isolation(), "");
+            }
+
+            @Override
+            public List<String> describe(ExecutionRequest request) {
+                return List.of();
+            }
+        };
     }
 
     private static ToolCall call(String id) {
