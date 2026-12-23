@@ -8,9 +8,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
@@ -26,10 +24,11 @@ import com.pilot.core.exec.EnvironmentSanitizer;
 import com.pilot.core.plugin.PluginBundle;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.plugin.ExternalPluginTool;
-import com.pilot.core.util.HostOs;
 import com.pilot.kit.ext.PluginHost;
 import com.pilot.kit.ext.PluginManifest;
 import com.pilot.kit.ext.PluginToolSpec;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.plugin.PluginBundleService;
 import com.pilot.server.store.PilotDataDir;
 
@@ -38,12 +37,13 @@ import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 生产级跨进程扩展插件宿主服务（P6）：管理 {@link PluginHost} 生命周期、全局插件发现、
- * 运行时动态热加载/卸载，以及按工作区信任隔离向 {@code WorkspaceToolFactory} 导出 {@link ExternalPluginTool}。
+ * 跨进程扩展插件宿主服务：管理 {@link PluginHost} 生命周期、全局插件发现、
+ * 运行时动态热加载/卸载，以及按工作区信任隔离向工作区工具工厂导出 {@link ExternalPluginTool}。
  */
 @Service
 @Slf4j
-public final class ExternalPluginService implements AutoCloseable {
+public class ExternalPluginService implements AutoCloseable {
+
     public record ToolSummary(String toolName, String rawName, String description, boolean readOnly) {
         static ToolSummary from(PluginToolSpec spec) {
             String full = "ext_" + spec.getPluginId().replace('-', '_') + "_" + spec.getName();
@@ -63,33 +63,31 @@ public final class ExternalPluginService implements AutoCloseable {
     public record Snapshot(List<PluginSummary> plugins, Map<String, String> errors) {
     }
 
-    private final Path globalPluginsDir;
-    private final PluginHost host;
-    private final PluginTrustStore trustStore;
-    private final Map<String, String> loadErrors = new ConcurrentHashMap<>();
-    private final Set<Path> discoveredBundleToolDirs = ConcurrentHashMap.newKeySet();
-    private final Set<String> globalPluginIds = ConcurrentHashMap.newKeySet();
-    private final Set<String> userBundlePluginIds = ConcurrentHashMap.newKeySet();
-    private final Map<String, Set<String>> workspacePluginIds = new ConcurrentHashMap<>();
-    private volatile boolean globalDiscovered;
-    private PluginBundleService pluginBundles;
+    private final Path globalPluginsDir; // 全局插件扫描目录
+    private final PluginHost host; // 底层跨进程插件宿主
+    private final PluginTrustStore trustStore; // 工作区插件指纹信任存储
+    private final Map<String, String> loadErrors = new ConcurrentHashMap<>(); // 最近一次插件加载或信任阻断错误
+    private final Set<Path> discoveredBundleToolDirs = ConcurrentHashMap.newKeySet(); // 已扫描过的插件包工具目录
+    private final Set<String> globalPluginIds = ConcurrentHashMap.newKeySet(); // 全局已加载插件 ID
+    private final Set<String> userBundlePluginIds = ConcurrentHashMap.newKeySet(); // 用户级插件包外部工具 ID
+    private final Map<String, Set<String>> workspacePluginIds = new ConcurrentHashMap<>(); // 各工作区当前活跃插件 ID
+    private volatile boolean globalDiscovered; // 是否已完成首次全局目录扫描
+    private PluginBundleService pluginBundles; // 可选装配的插件包服务
 
     @Autowired
     public ExternalPluginService(PilotDataDir dataDir, ObjectMapper mapper,
         @Value("${pilot.plugins.allowed-permissions:read_only}") String allowedPermissions) {
-        this(dataDir.file("plugins"), dataDir.file("plugin-trust.json"), mapper, parsePermissions(allowedPermissions));
+        this(Checks.isNotNull(dataDir, "PilotDataDir 不能为空").file("plugins"), dataDir.file("plugin-trust.json"),
+            mapper, parsePermissions(allowedPermissions));
     }
 
     public ExternalPluginService(Path globalPluginsDir, ObjectMapper mapper, Set<String> allowedPermissions) {
-        this(globalPluginsDir,
-            globalPluginsDir.toAbsolutePath().normalize().getParent() != null
-                ? globalPluginsDir.toAbsolutePath().normalize().getParent().resolve("plugin-trust.json") : null,
-            mapper, allowedPermissions);
+        this(globalPluginsDir, defaultTrustFile(globalPluginsDir), mapper, allowedPermissions);
     }
 
     public ExternalPluginService(Path globalPluginsDir, Path trustFile, ObjectMapper mapper,
         Set<String> allowedPermissions) {
-        this.globalPluginsDir = Objects.requireNonNull(globalPluginsDir, "globalPluginsDir must not be null");
+        this.globalPluginsDir = Checks.isNotNull(globalPluginsDir, "全局插件目录不能为空");
         this.trustStore = new PluginTrustStore(trustFile);
         this.host = ExternalPluginTool.createHost(mapper, allowedPermissions,
             () -> EnvironmentSanitizer.defaults().inherit(System.getenv()));
@@ -99,14 +97,6 @@ public final class ExternalPluginService implements AutoCloseable {
     @Autowired(required = false)
     public void setPluginBundles(PluginBundleService pluginBundles) {
         this.pluginBundles = pluginBundles;
-    }
-
-    private static Set<String> parsePermissions(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return Set.of();
-        }
-        return Arrays.stream(raw.split(",")).map(String::strip).filter(s -> !s.isEmpty())
-            .collect(Collectors.toUnmodifiableSet());
     }
 
     /** 懒扫描数据目录下的全局插件（{@code <dataDir>/plugins/<name>/manifest.json}）。 */
@@ -137,26 +127,10 @@ public final class ExternalPluginService implements AutoCloseable {
         }
     }
 
-    private String loadManifestEntry(Path manifest, Path workdir, String label) {
-        try {
-            PluginHost.LoadedPlugin loaded = host.loadFromManifest(manifest, workdir);
-            String pluginId = loaded.getManifest().getId();
-            loadErrors.remove(pluginId);
-            log.info("已加载{}{}@{}（{} 个工具）", label, pluginId, loaded.getManifest().getVersion(),
-                loaded.getTools().size());
-            return pluginId;
-        } catch (IOException | RuntimeException e) {
-            String key = workdir.getFileName().toString();
-            loadErrors.put(key, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
-            log.warn("加载{}失败（{}）：{}", label, manifest, e.getMessage());
-            return null;
-        }
-    }
-
     /** 显式批准指定工作区内的某个外部工具插件清单，后续会话加载时允许启动。 */
     public synchronized String trustWorkspacePlugin(Path workspace, Path manifestPath) throws IOException {
-        Objects.requireNonNull(workspace, "workspace must not be null");
-        Objects.requireNonNull(manifestPath, "manifestPath must not be null");
+        Checks.isNotNull(workspace, "工作区路径不能为空");
+        Checks.isNotNull(manifestPath, "插件清单路径不能为空");
         String fingerprint = PluginTrustStore.fingerprint(manifestPath);
         trustStore.trust(workspace, fingerprint);
         loadErrors.clear();
@@ -169,7 +143,7 @@ public final class ExternalPluginService implements AutoCloseable {
             return;
         }
         trustStore.revokeWorkspace(workspace);
-        Set<String> removed = workspacePluginIds.remove(workspaceKey(workspace));
+        Set<String> removed = workspacePluginIds.remove(PluginTrustStore.workspaceKey(workspace));
         if (removed != null) {
             for (String pluginId : removed) {
                 unloadIfUnused(pluginId);
@@ -179,7 +153,7 @@ public final class ExternalPluginService implements AutoCloseable {
 
     /** 动态加载或热重载指定清单的外部插件（无需重启服务）。 */
     public synchronized PluginSummary load(Path manifestPath, Path workdir) throws IOException {
-        Objects.requireNonNull(manifestPath, "manifestPath must not be null");
+        Checks.isNotNull(manifestPath, "插件清单路径不能为空");
         Path normalized = manifestPath.toAbsolutePath().normalize();
         Path effectiveWorkdir = workdir == null ? normalized.getParent() : workdir.toAbsolutePath().normalize();
         PluginHost.LoadedPlugin loaded = host.loadFromManifest(normalized, effectiveWorkdir);
@@ -237,10 +211,25 @@ public final class ExternalPluginService implements AutoCloseable {
         return ExternalPluginTool.toolsOf(host, allowed);
     }
 
+    public Snapshot snapshot() {
+        discoverGlobalOnce();
+        List<PluginSummary> plugins = host.loadedPlugins().stream().map(PluginSummary::from).toList();
+        Map<String, String> errors = Collections.unmodifiableMap(new LinkedHashMap<>(loadErrors));
+        return new Snapshot(plugins, errors);
+    }
+
+    @PreDestroy
+    @Override
+    public void close() {
+        host.close();
+    }
+
     private void reconcileBundleTools(Path workspace, Set<String> allowed) {
-        String wsKey = workspaceKey(workspace);
+        String wsKey = PluginTrustStore.workspaceKey(workspace);
         Set<String> expectedWorkspace = new LinkedHashSet<>();
         Set<String> expectedUser = new LinkedHashSet<>();
+
+        // 按作用域收集当前应启用的外部工具，工作区级插件必须通过指纹信任校验
         List<PluginBundle> active = pluginBundles.activeBundles(workspace.toString());
         for (PluginBundle bundle : active) {
             boolean workspaceScoped = PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope());
@@ -263,6 +252,8 @@ public final class ExternalPluginService implements AutoCloseable {
                 }
             }
         }
+
+        // 卸载已下线或不再受信任的工作区/用户级插件子进程
         Set<String> previousWorkspace = workspacePluginIds.put(wsKey, expectedWorkspace);
         if (previousWorkspace != null) {
             for (String stale : previousWorkspace) {
@@ -282,10 +273,26 @@ public final class ExternalPluginService implements AutoCloseable {
         allowed.addAll(expectedWorkspace);
     }
 
+    private String loadManifestEntry(Path manifest, Path workdir, String label) {
+        try {
+            PluginHost.LoadedPlugin loaded = host.loadFromManifest(manifest, workdir);
+            String pluginId = loaded.getManifest().getId();
+            loadErrors.remove(pluginId);
+            log.info("已加载{}{}@{}（{} 个工具）", label, pluginId, loaded.getManifest().getVersion(),
+                loaded.getTools().size());
+            return pluginId;
+        } catch (IOException | RuntimeException e) {
+            String key = workdir.getFileName().toString();
+            loadErrors.put(key, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            log.warn("加载{}失败（{}）：{}", label, manifest, e.getMessage());
+            return null;
+        }
+    }
+
     private boolean isTrustedWorkspaceManifest(Path workspace, String bundleId, Path manifest) {
         try {
-            String fp = PluginTrustStore.fingerprint(manifest);
-            if (trustStore.isTrusted(workspace, fp)) {
+            String fingerprint = PluginTrustStore.fingerprint(manifest);
+            if (trustStore.isTrusted(workspace, fingerprint)) {
                 return true;
             }
             loadErrors.put(bundleId, "工作区插件工具尚未获得用户信任，已阻止自动启动：" + manifest);
@@ -302,7 +309,7 @@ public final class ExternalPluginService implements AutoCloseable {
             return loadManifestEntry(manifest, normalizedDir, "插件包外部工具 ");
         }
         try {
-            PluginManifest parsed = PluginManifest.load(JsonsHolder.MAPPER, manifest);
+            PluginManifest parsed = PluginManifest.load(Jsons.mapper(), manifest);
             if (host.find(parsed.getId()).map(PluginHost.LoadedPlugin::isAlive).orElse(false)) {
                 return parsed.getId();
             }
@@ -324,31 +331,19 @@ public final class ExternalPluginService implements AutoCloseable {
         host.unload(pluginId);
     }
 
-    private static String workspaceKey(Path workspace) {
-        Path normalized = workspace.toAbsolutePath().normalize();
-        try {
-            normalized = normalized.toRealPath();
-        } catch (IOException e) {
-            log.debug("插件工作区路径解析规范路径失败（{}）：{}", workspace, e.getMessage());
+    private static Path defaultTrustFile(Path globalPluginsDir) {
+        if (globalPluginsDir == null) {
+            return null;
         }
-        String text = normalized.toString();
-        return HostOs.isWindows() ? text.toLowerCase(Locale.ROOT) : text;
+        Path parent = globalPluginsDir.toAbsolutePath().normalize().getParent();
+        return parent == null ? null : parent.resolve("plugin-trust.json");
     }
 
-    private static final class JsonsHolder {
-        private static final ObjectMapper MAPPER = com.pilot.kit.wire.Jsons.mapper();
-    }
-
-    public Snapshot snapshot() {
-        discoverGlobalOnce();
-        List<PluginSummary> plugins = host.loadedPlugins().stream().map(PluginSummary::from).toList();
-        Map<String, String> errors = Collections.unmodifiableMap(new LinkedHashMap<>(loadErrors));
-        return new Snapshot(plugins, errors);
-    }
-
-    @PreDestroy
-    @Override
-    public void close() {
-        host.close();
+    private static Set<String> parsePermissions(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Set.of();
+        }
+        return Arrays.stream(raw.split(",")).map(String::strip).filter(s -> !s.isEmpty())
+            .collect(Collectors.toUnmodifiableSet());
     }
 }

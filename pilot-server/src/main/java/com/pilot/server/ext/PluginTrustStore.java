@@ -12,38 +12,54 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
+import lombok.Setter;
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * 工作区外部插件 SHA-256 指纹信任存储：禁止在用户显式确认前零点击启动仓库内 {@code .pilot/plugins/} 外部进程。
  */
-public final class PluginTrustStore {
-    private static final Logger LOG = LoggerFactory.getLogger(PluginTrustStore.class);
+@Slf4j
+public class PluginTrustStore {
+
     private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final TypeReference<TrustDocument> DOCUMENT_TYPE = new TypeReference<>() {};
 
-    private record TrustDocument(int version, Map<String, List<String>> workspaces) {
-    }
+    private final Path file; // 信任清单持久化文件路径（为 null 时仅驻留内存）
+    private final Map<String, Set<String>> trustedByWorkspace = new ConcurrentHashMap<>(); // 工作区键到已授信指纹集合的映射
 
-    private final Path file;
-    private final Map<String, Set<String>> trustedByWorkspace = new ConcurrentHashMap<>();
+    @Getter
+    @Setter
+    static class TrustDocument {
+        private int version; // 信任文件格式版本号
+        private Map<String, List<String>> workspaces; // 工作区路径键与已授信指纹列表
+
+        public TrustDocument() {
+        }
+
+        TrustDocument(int version, Map<String, List<String>> workspaces) {
+            this.version = version;
+            this.workspaces = workspaces;
+        }
+    }
 
     public PluginTrustStore(Path file) {
         this.file = file == null ? null : file.toAbsolutePath().normalize();
         load();
     }
 
-    /** 计算工作区插件清单的稳定 SHA-256 指纹，清单或路径任一改动都会使旧信任失效。 */
+    /** 计算工作区插件清单的稳定 SHA-256 指纹，清单内容或路径任一改动都会使旧信任失效。 */
     public static String fingerprint(Path manifestPath) throws IOException {
+        Checks.isNotNull(manifestPath, "插件清单路径不能为空");
         Path canonical = canonicalPath(manifestPath);
         byte[] content = Files.readAllBytes(canonical);
         String contentHex = Sha256.hex(content);
@@ -71,10 +87,11 @@ public final class PluginTrustStore {
         if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
             return;
         }
-        Set<String> hashes = trustedByWorkspace.get(workspaceKey(workspace));
+        String key = workspaceKey(workspace);
+        Set<String> hashes = trustedByWorkspace.get(key);
         if (hashes != null && hashes.remove(fingerprint)) {
             if (hashes.isEmpty()) {
-                trustedByWorkspace.remove(workspaceKey(workspace));
+                trustedByWorkspace.remove(key);
             }
             save();
         }
@@ -95,10 +112,10 @@ public final class PluginTrustStore {
         }
         try {
             TrustDocument doc = MAPPER.readValue(Files.readString(file, StandardCharsets.UTF_8), DOCUMENT_TYPE);
-            if (doc == null || doc.workspaces() == null) {
+            if (doc == null || doc.getWorkspaces() == null) {
                 return;
             }
-            doc.workspaces().forEach((ws, entries) -> {
+            doc.getWorkspaces().forEach((ws, entries) -> {
                 if (ws != null && !ws.isBlank() && entries != null) {
                     Set<String> set = ConcurrentHashMap.newKeySet();
                     entries.stream().filter(s -> s != null && !s.isBlank()).map(String::strip).forEach(set::add);
@@ -109,7 +126,7 @@ public final class PluginTrustStore {
             });
         } catch (IOException | RuntimeException e) {
             // 损坏或不可读的信任记录按全部未信任处理（fail-closed）
-            LOG.warn("读取工作区插件信任记录失败（将按未信任处理）：{} — {}", file, e.getMessage());
+            log.warn("读取工作区插件信任记录失败（将按未信任处理）：{} — {}", file, e.getMessage());
         }
     }
 
@@ -127,7 +144,7 @@ public final class PluginTrustStore {
             FileTrees.writeAtomic(file, MAPPER.writeValueAsString(new TrustDocument(1, snapshot)));
             applyOwnerOnlyPermissions(file);
         } catch (IOException e) {
-            LOG.warn("写入工作区插件信任记录失败：{} — {}", file, e.getMessage());
+            log.warn("写入工作区插件信任记录失败：{} — {}", file, e.getMessage());
         }
     }
 
@@ -135,11 +152,11 @@ public final class PluginTrustStore {
         try {
             Files.setPosixFilePermissions(target, PosixFilePermissions.fromString("rw-------"));
         } catch (UnsupportedOperationException | IOException e) {
-            LOG.debug("设置工作区插件信任文件仅属主可读写权限跳过（{}）：{}", target, e.getMessage());
+            log.debug("设置工作区插件信任文件仅属主可读写权限跳过（{}）：{}", target, e.getMessage());
         }
     }
 
-    private static String workspaceKey(Path workspace) {
+    static String workspaceKey(Path workspace) {
         String key = canonicalPath(workspace).toString();
         return HostOs.isWindows() ? key.toLowerCase(Locale.ROOT) : key;
     }
@@ -149,7 +166,7 @@ public final class PluginTrustStore {
         try {
             return normalized.toRealPath();
         } catch (IOException e) {
-            LOG.debug("解析插件路径真实地址回退至规范路径（{}）：{}", path, e.getMessage());
+            log.debug("解析插件路径真实地址回退至规范路径（{}）：{}", path, e.getMessage());
             return normalized;
         }
     }

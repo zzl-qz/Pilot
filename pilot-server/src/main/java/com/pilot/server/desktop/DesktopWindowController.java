@@ -7,21 +7,25 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.browser.BrowserRuntime;
 
-import lombok.RequiredArgsConstructor;
-
-/** 网页版点按钮时，拉起内置 Chromium 窗口。桌面壳不走这里。 */
+/**
+ * 网页端浏览器窗口控制接口：由工作台按钮触发拉起内置 Chromium 窗口（原生桌面壳不经由该接口）。
+ */
 @RestController
 @RequestMapping("/api/desktop")
-@RequiredArgsConstructor
 public class DesktopWindowController {
-    /** 第一次开窗口可能要先装浏览器，所以给得比较宽。 */
-    private static final Duration OPEN_WINDOW_TIMEOUT = Duration.ofSeconds(60);
 
-    private final BrowserRuntime browser;
+    private static final Duration OPEN_WINDOW_TIMEOUT = Duration.ofSeconds(60); // 首次拉起可能含浏览器安装，预留较宽超时
 
-    /** 网页版：点按钮才拉起内置 Chromium 窗口。桌面壳不走这里。 */
+    private final BrowserRuntime browser; // 浏览器运行时门面
+
+    public DesktopWindowController(BrowserRuntime browser) {
+        this.browser = Checks.isNotNull(browser, "BrowserRuntime 不能为空");
+    }
+
+    /** 拉起内置 Chromium 窗口并返回执行结果。 */
     @PostMapping("/browser-window")
     public Map<String, Object> browserWindow() {
         try {
