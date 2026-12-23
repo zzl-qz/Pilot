@@ -8,26 +8,34 @@ import org.springframework.stereotype.Service;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.workspace.WorkspaceService;
 
-/** 长期记忆服务：统一把候选草稿和正式记忆保存在 Pilot 数据目录，与目标代码仓库隔离。 */
+/**
+ * 长期记忆服务：统一管理外置候选草稿与正式记忆条目（保存于 Pilot 数据目录，与目标仓库隔离），
+ * 并与持久记忆索引协作完成联合搜索与任务前召回。
+ */
 @Service
 public class MemoryService {
+
+    private static final int MAX_RECALL_CHARS = 1_600; // 任务前动态召回片段最大字符预算
+
     public record Overview(String workspace, String projectKey, String projectRoot, String storagePath,
         List<MemoryStore.Draft> drafts, List<MemoryStore.Entry> projectEntries, List<MemoryStore.Entry> userEntries) {
     }
 
-    private final MemoryStore store;
-    private final WorkspaceService workspaces;
-    private final AgentProperties properties;
-    private MemoryIndexStore indexStore;
+    private final MemoryStore store; // 外置 Markdown 记忆与候选草稿存储
+    private final WorkspaceService workspaces; // 工作区路径解析与校验服务
+    private final AgentProperties properties; // 默认工作区配置
+    private MemoryIndexStore indexStore; // 可选 SQLite 提炼记忆索引仓库
 
     public MemoryService(PilotDataDir dataDir, WorkspaceService workspaces, AgentProperties properties) {
-        this.store = new MemoryStore(dataDir.file("memory"));
-        this.workspaces = workspaces;
-        this.properties = properties;
+        PilotDataDir safeDataDir = Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
+        this.store = new MemoryStore(safeDataDir.file("memory"));
+        this.workspaces = Checks.isNotNull(workspaces, "WorkspaceService 不能为空");
+        this.properties = Checks.isNotNull(properties, "AgentProperties 不能为空");
     }
 
     @Autowired(required = false)
@@ -52,8 +60,7 @@ public class MemoryService {
         String title, String note, String why) {
         Path workspace = resolveWorkspace(rawWorkspace);
         MemoryType type = rawType == null || rawType.isBlank() ? null : MemoryType.parse(rawType);
-        String targetScope = scope == null || scope.isBlank() ? MemoryStore.SCOPE_PROJECT : scope;
-        return store.approveDraft(workspace, draftId, targetScope, type, title, note, why);
+        return store.approveDraft(workspace, draftId, defaultScope(scope), type, title, note, why);
     }
 
     public void discardDraft(String rawWorkspace, String draftId) {
@@ -65,22 +72,19 @@ public class MemoryService {
         String why) {
         Path workspace = resolveWorkspace(rawWorkspace);
         MemoryType type = MemoryType.parseOrDefault(rawType, MemoryType.FEEDBACK);
-        String targetScope = scope == null || scope.isBlank() ? MemoryStore.SCOPE_PROJECT : scope;
-        return store.saveEntry(workspace, targetScope, null, type, title, note, why);
+        return store.saveEntry(workspace, defaultScope(scope), null, type, title, note, why);
     }
 
     public MemoryStore.Entry updateEntry(String rawWorkspace, String scope, String slug, String rawType, String title,
         String note, String why) {
         Path workspace = resolveWorkspace(rawWorkspace);
         MemoryType type = MemoryType.parseOrDefault(rawType, MemoryType.FEEDBACK);
-        String targetScope = scope == null || scope.isBlank() ? MemoryStore.SCOPE_PROJECT : scope;
-        return store.saveEntry(workspace, targetScope, slug, type, title, note, why);
+        return store.saveEntry(workspace, defaultScope(scope), slug, type, title, note, why);
     }
 
     public void deleteEntry(String rawWorkspace, String scope, String slug) {
         Path workspace = resolveWorkspace(rawWorkspace);
-        String targetScope = scope == null || scope.isBlank() ? MemoryStore.SCOPE_PROJECT : scope;
-        store.deleteEntry(workspace, targetScope, slug);
+        store.deleteEntry(workspace, defaultScope(scope), slug);
     }
 
     /** 联合搜索长期持久化记忆库（自动提炼的发现/决策/踩坑 + 外置 Markdown 记忆主题）。 */
@@ -104,7 +108,7 @@ public class MemoryService {
         StringBuilder out = new StringBuilder("## 任务前持久记忆召回（历史发现 / 决策 / 踩坑）\n");
         for (MemoryIndexStore.MemoryHit hit : hits) {
             String line = "- [" + hit.kind() + "] **" + hit.title() + "**：" + hit.content();
-            if (out.length() + line.length() > 1_600) {
+            if (out.length() + line.length() > MAX_RECALL_CHARS) {
                 break;
             }
             out.append(line).append('\n');
@@ -115,5 +119,9 @@ public class MemoryService {
     private Path resolveWorkspace(String rawWorkspace) {
         String candidate = rawWorkspace == null || rawWorkspace.isBlank() ? properties.workspace() : rawWorkspace;
         return workspaces.requireDirectory(candidate);
+    }
+
+    private static String defaultScope(String scope) {
+        return scope == null || scope.isBlank() ? MemoryStore.SCOPE_PROJECT : scope;
     }
 }

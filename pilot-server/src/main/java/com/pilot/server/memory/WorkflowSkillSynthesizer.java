@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.springframework.stereotype.Service;
 
@@ -19,26 +20,56 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * 重复流程自动沉淀器：统计跨会话反复出现的工具+命令工作流模式，达到阈值后自动生成或增量更新
- * {@code <workspace>/.pilot/skills/<slug>/SKILL.md}，并严格保留手写技能不被覆盖。
+ * {@code <workspace>/.pilot/skills/<slug>/SKILL.md}，并严格保留用户手写技能不被覆盖。
  */
 @Service
 @Slf4j
 public class WorkflowSkillSynthesizer {
-    static final int DEFAULT_REPEAT_THRESHOLD = 2;
-    private static final String AUTO_MARKER_PREFIX = "<!-- pilot-auto-skill: ";
-    private static final int MAX_SLUG_LENGTH = 64;
-    private static final int MAX_RENDERED_PITFALLS = 8;
+
+    static final int DEFAULT_REPEAT_THRESHOLD = 2; // 默认触发自动沉淀的跨会话重复次数阈值
+
+    private static final String AUTO_MARKER_PREFIX = "<!-- pilot-auto-skill: "; // 自动沉淀技能标识前缀
+    private static final int MAX_SLUG_LENGTH = 64; // 技能目录名 slug 最大字符数
+    private static final int MAX_RENDERED_PITFALLS = 8; // 技能文档最多展示的历史踩坑条数
+    private static final int MAX_WORKFLOW_STEPS = 8; // 流程骨架保留的最大步骤数
+    private static final int MAX_COMMAND_LENGTH = 100; // 命令样例最大字符数
     private static final Set<String> YAML_KEYWORDS = Set.of("true", "false", "null", "yes", "no", "on", "off");
 
-    private final MemoryIndexStore indexStore;
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+"); // 空白切分与压缩
+    private static final Pattern LINE_BREAKS = Pattern.compile("[\\r\\n]+"); // 换行压平正则
+    private static final Pattern NON_ASCII_ALNUM = Pattern.compile("[^a-z0-9]+"); // slug 非法字符清洗
+    private static final Pattern EDGE_DASHES = Pattern.compile("^-+|-+$"); // slug 首尾连字符清理
+    private static final Pattern TRAILING_DASHES = Pattern.compile("-+$"); // slug 尾随连字符清理
+
+    @Getter
+    private static class ExtractedWorkflow {
+        private final String fingerprint; // 工具骨架与主命令哈希指纹
+        private final String slug; // 自动技能目录名
+        private final String title; // 自动技能标题
+        private final List<String> toolSequence; // 合并连续调用后的工具骨架
+        private final List<String> commands; // 脱敏归一化后的命令样例
+
+        ExtractedWorkflow(String fingerprint, String slug, String title, List<String> toolSequence,
+            List<String> commands) {
+            this.fingerprint = fingerprint;
+            this.slug = slug;
+            this.title = title;
+            this.toolSequence = toolSequence;
+            this.commands = commands;
+        }
+    }
+
+    private final MemoryIndexStore indexStore; // 工作流模式持久化仓库
 
     public WorkflowSkillSynthesizer(MemoryIndexStore indexStore) {
-        this.indexStore = indexStore;
+        this.indexStore = Checks.isNotNull(indexStore, "MemoryIndexStore 不能为空");
     }
 
     public Optional<Path> observeAndSynthesize(Path workspace, String sessionId, String goal,
@@ -46,6 +77,7 @@ public class WorkflowSkillSynthesizer {
         return observeAndSynthesize(workspace, sessionId, goal, conversation, pitfalls, DEFAULT_REPEAT_THRESHOLD);
     }
 
+    /** 观察本轮会话流程并在跨会话重复次数达标时生成或增量更新自动技能文件。 */
     public Optional<Path> observeAndSynthesize(Path workspace, String sessionId, String goal,
         List<Message> conversation, List<String> pitfalls, int threshold) {
         if (workspace == null || !Files.isDirectory(workspace) || conversation == null || conversation.isEmpty()) {
@@ -58,9 +90,10 @@ public class WorkflowSkillSynthesizer {
         String safeGoal = SecretScrubber.scrub(goal);
         List<String> safePitfalls = scrubList(pitfalls);
         MemoryIndexStore.WorkflowPattern pattern = indexStore.upsertWorkflow(workspace,
-            new MemoryIndexStore.WorkflowObservation(extracted.fingerprint(), extracted.slug(), extracted.title(),
-                extracted.toolSequence(), extracted.commands(), safeGoal, sessionId, safePitfalls));
-        if (pattern.sessionIds().size() < Math.max(2, threshold)) {
+            new MemoryIndexStore.WorkflowObservation(extracted.getFingerprint(), extracted.getSlug(),
+                extracted.getTitle(), extracted.getToolSequence(), extracted.getCommands(), safeGoal, sessionId,
+                safePitfalls));
+        if (pattern.sessionIds().size() < Math.max(DEFAULT_REPEAT_THRESHOLD, threshold)) {
             return Optional.empty();
         }
         return writeOrUpdateAutoSkill(workspace, pattern);
@@ -95,8 +128,8 @@ public class WorkflowSkillSynthesizer {
     static String renderSkillMarkdown(MemoryIndexStore.WorkflowPattern pattern, String marker) {
         String cmdSummary = pattern.sampleCommands().isEmpty() ? String.join(" -> ", pattern.toolSequence())
             : String.join(" / ", pattern.sampleCommands().stream().limit(2).map(SecretScrubber::scrub).toList());
-        String description =
-            SecretScrubber.scrub("复现并执行本仓库高频研发流程（" + sanitizeOneLine(cmdSummary, 80) + "）；当任务涉及同类开发、构建或回归验证时启用。");
+        String description = SecretScrubber
+            .scrub("复现并执行本仓库高频研发流程（" + sanitizeOneLine(cmdSummary, 80) + "）；当任务涉及同类开发、构建或回归验证时启用。");
         String title = SecretScrubber.scrub(sanitizeOneLine(pattern.title(), 140));
         StringBuilder body = new StringBuilder();
         body.append("---\n");
@@ -129,10 +162,6 @@ public class WorkflowSkillSynthesizer {
         return body.toString();
     }
 
-    private record ExtractedWorkflow(String fingerprint, String slug, String title, List<String> toolSequence,
-        List<String> commands) {
-    }
-
     private static ExtractedWorkflow extractWorkflow(List<Message> conversation) {
         List<String> normalizedSteps = new ArrayList<>();
         LinkedHashSet<String> commands = new LinkedHashSet<>();
@@ -163,10 +192,10 @@ public class WorkflowSkillSynthesizer {
         if (!hasSubstantiveWork || normalizedSteps.size() < 3) {
             return null;
         }
-        List<String> boundedSteps =
-            normalizedSteps.size() > 8 ? List.copyOf(normalizedSteps.subList(0, 8)) : List.copyOf(normalizedSteps);
+        List<String> boundedSteps = normalizedSteps.size() > MAX_WORKFLOW_STEPS
+            ? List.copyOf(normalizedSteps.subList(0, MAX_WORKFLOW_STEPS)) : List.copyOf(normalizedSteps);
         List<String> cmdList = List.copyOf(commands);
-        String primaryVerb = cmdList.isEmpty() ? boundedSteps.getFirst() : cmdList.getFirst().split("\\s+")[0];
+        String primaryVerb = cmdList.isEmpty() ? boundedSteps.getFirst() : WHITESPACE.split(cmdList.getFirst())[0];
         String signatureSource = String.join(">", boundedSteps) + "|" + primaryVerb.toLowerCase(Locale.ROOT);
         String fp = Sha256.hex(signatureSource).substring(0, 12);
         String slug = buildSlug(primaryVerb, fp);
@@ -180,16 +209,17 @@ public class WorkflowSkillSynthesizer {
         String suffix = "-" + fingerprint.substring(0, 6);
         int maxVerbLen = MAX_SLUG_LENGTH - prefix.length() - suffix.length();
         String scrubbedVerb = SecretScrubber.scrub(primaryVerb == null ? "" : primaryVerb);
-        String cleanVerb =
-            scrubbedVerb.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-+|-+$", "");
+        String cleanVerb = EDGE_DASHES
+            .matcher(NON_ASCII_ALNUM.matcher(scrubbedVerb.toLowerCase(Locale.ROOT)).replaceAll("-")).replaceAll("");
         if (cleanVerb.length() > maxVerbLen) {
-            cleanVerb = cleanVerb.substring(0, maxVerbLen).replaceAll("-+$", "");
+            cleanVerb = TRAILING_DASHES.matcher(cleanVerb.substring(0, maxVerbLen)).replaceAll("");
         }
         if (cleanVerb.isEmpty()) {
             cleanVerb = "workflow";
         }
         String slug = prefix + cleanVerb + suffix;
-        return slug.length() <= MAX_SLUG_LENGTH ? slug : slug.substring(0, MAX_SLUG_LENGTH).replaceAll("-+$", "");
+        return slug.length() <= MAX_SLUG_LENGTH ? slug
+            : TRAILING_DASHES.matcher(slug.substring(0, MAX_SLUG_LENGTH)).replaceAll("");
     }
 
     static String yamlScalar(String value) {
@@ -253,12 +283,12 @@ public class WorkflowSkillSynthesizer {
     }
 
     private static String normalizeCommand(String raw) {
-        String clean = raw.strip().replaceAll("\\s+", " ");
-        return clean.length() <= 100 ? clean : clean.substring(0, 100);
+        String clean = WHITESPACE.matcher(raw.strip()).replaceAll(" ");
+        return clean.length() <= MAX_COMMAND_LENGTH ? clean : clean.substring(0, MAX_COMMAND_LENGTH);
     }
 
     private static String sanitizeOneLine(String text, int max) {
-        String clean = text == null ? "" : text.replaceAll("[\\r\\n]+", " ").strip();
+        String clean = text == null ? "" : LINE_BREAKS.matcher(text).replaceAll(" ").strip();
         return clean.length() <= max ? clean : clean.substring(0, max) + "…";
     }
 }

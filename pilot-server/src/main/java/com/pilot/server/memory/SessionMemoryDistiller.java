@@ -21,92 +21,104 @@ import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.core.verify.VerifyCoordinator;
+import com.pilot.kit.util.Checks;
 
-import lombok.extern.slf4j.Slf4j;
+import lombok.Getter;
 
 /**
- * 会话结束记忆自动提炼器：在运行收口后确定性提取三类高价值长期记忆并写入 {@link MemoryIndexStore}，
- * 同时驱动 {@link WorkflowSkillSynthesizer} 检测跨会话重复流程并自动生成/更新 {@code SKILL.md}。
- *
- * <ol>
- *   <li><b>踩过的坑（pitfall）</b>：本轮遇到工具/命令报错随后经修复并验证通过的错误模式与有效解法；</li>
- *   <li><b>关键决策（decision）</b>：用户明确提出的项目约定与纠偏约束；</li>
- *   <li><b>关键发现（finding）</b>：本轮验证通过的构建测试命令与核心变更模块摘要。</li>
- * </ol>
+ * 会话结束记忆自动提炼器：在运行收口后确定性提取三类高价值长期记忆（避坑记录、用户显式决策、验证通过的仓库发现）
+ * 并写入 {@link MemoryIndexStore}，同时驱动 {@link WorkflowSkillSynthesizer} 检测跨会话重复流程并自动沉淀技能。
  */
 @Service
-@Slf4j
 public class SessionMemoryDistiller {
-    private static final Pattern NON_ZERO_EXIT_CODE = Pattern.compile("(?m)^退出码:\\s*(?!-?0\\b)-?\\d+");
-    private static final Set<String> READ_ONLY_TOOLS =
-        Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT,
-            ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS, ToolNames.READ_TOOL_OUTPUT, ToolNames.USE_SKILL,
-            ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST);
-    private static final Pattern ZERO_EXIT_CODE = Pattern.compile("(?m)^退出码:\\h*0(?:\\h|$)");
-    private static final Pattern UNFINISHED = Pattern.compile("(?m)^状态:\\h*(?!COMPLETED\\b)[A-Z_]+");
+
+    private static final int MAX_PITFALLS_PER_RUN = 3; // 单次会话最多提炼的避坑条数
+    private static final int MAX_TAGS = 8; // 单条记忆最多附带的检索标签数
+
+    private static final Pattern NON_ZERO_EXIT_CODE = Pattern.compile("(?m)^退出码:\\s*(?!-?0\\b)-?\\d+"); // 非零退出码头部匹配
+    private static final Pattern ZERO_EXIT_CODE = Pattern.compile("(?m)^退出码:\\h*0(?:\\h|$)"); // 零退出码头部匹配
+    private static final Pattern UNFINISHED = Pattern.compile("(?m)^状态:\\h*(?!COMPLETED\\b)[A-Z_]+"); // 未完成命令状态匹配
     private static final Pattern TEMPORARY = Pattern.compile("(?i)EADDRINUSE|address already in use|端口.{0,12}(?:占用|冲突)"
-        + "|command not found|不是内部或外部命令|CommandNotFoundException|连接超时|ECONNREFUSED|ETIMEDOUT");
+        + "|command not found|不是内部或外部命令|CommandNotFoundException|连接超时|ECONNREFUSED|ETIMEDOUT"); // 临时环境故障过滤
     private static final Pattern EXPLICIT_DECISION = Pattern.compile("(?i)必须|务必|禁止|不得|只允许|不要|统一使用|改用|改为|更正|纠正"
-        + "|项目约定|仓库约定|以后|始终|请记住|\\b(?:must|never|always|do not|instead|remember)\\b");
-    private static final Pattern ONE_OFF =
-        Pattern.compile("(?i)本轮|本次|仅这次|这次|暂时|临时|今天|[？?]$" + "|\\b(?:this time|for now|temporarily|today)\\b");
+        + "|项目约定|仓库约定|以后|始终|请记住|\\b(?:must|never|always|do not|instead|remember)\\b"); // 用户显式纠偏与约束信号
+    private static final Pattern ONE_OFF = Pattern.compile(
+        "(?i)本轮|本次|仅这次|这次|暂时|临时|今天|[？?]$|\\b(?:this time|for now|temporarily|today)\\b"); // 一次性诉求过滤
+    private static final Set<String> READ_ONLY_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
+        ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
+        ToolNames.READ_TOOL_OUTPUT, ToolNames.USE_SKILL, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY,
+        ToolNames.UPDATE_PLAN, ToolNames.CLASSIFY_REQUEST);
 
     public record DistillationResult(int savedMemories, Optional<Path> synthesizedSkillPath) {
     }
 
-    private record PendingFailure(String target, String summary, String fixStep) {
+    @Getter
+    private static class PendingFailure {
+        private final String target; // 失败命令归一化标识与工作目录
+        private final String summary; // 失败调用摘要
+        private final String fixStep; // 已记录的修复动作描述
+
+        PendingFailure(String target, String summary, String fixStep) {
+            this.target = target;
+            this.summary = summary;
+            this.fixStep = fixStep;
+        }
+
         PendingFailure withFix(String step) {
             return new PendingFailure(target, summary, step);
         }
     }
 
-    private final MemoryIndexStore indexStore;
-    private final WorkflowSkillSynthesizer skillSynthesizer;
+    private final MemoryIndexStore indexStore; // 持久化记忆索引仓库
+    private final WorkflowSkillSynthesizer skillSynthesizer; // 重复流程自动技能沉淀器
 
     public SessionMemoryDistiller(MemoryIndexStore indexStore, WorkflowSkillSynthesizer skillSynthesizer) {
-        this.indexStore = indexStore;
-        this.skillSynthesizer = skillSynthesizer;
+        this.indexStore = Checks.isNotNull(indexStore, "MemoryIndexStore 不能为空");
+        this.skillSynthesizer = Checks.isNotNull(skillSynthesizer, "WorkflowSkillSynthesizer 不能为空");
     }
 
+    /** 提炼本轮会话的避坑记录、用户决策与验证发现，并触发跨会话重复流程检测。 */
     public DistillationResult distill(Path workspace, String sessionId, String goal, List<Message> conversation,
         List<String> changedFiles, List<String> checks) {
         if (workspace == null || conversation == null || conversation.size() < 2) {
             return new DistillationResult(0, Optional.empty());
         }
-        // 在截取标题、标签和命令样例前统一脱敏，避免截断后的凭据片段无法识别。
-        goal = SecretScrubber.scrub(goal);
-        if (changedFiles != null) {
-            changedFiles = changedFiles.stream().map(SecretScrubber::scrub).toList();
-        }
-        if (checks != null) {
-            checks = checks.stream().map(SecretScrubber::scrub).toList();
-        }
+
+        // 1. 截取标题、标签和命令样例前统一脱敏，避免截断后的凭据片段无法识别
+        String safeGoal = SecretScrubber.scrub(goal);
+        List<String> safeFiles = changedFiles == null ? null : changedFiles.stream().map(SecretScrubber::scrub).toList();
+        List<String> safeChecks = checks == null ? null : checks.stream().map(SecretScrubber::scrub).toList();
         int saved = 0;
+
+        // 2. 提炼经真实修复并复测通过的避坑记录
         List<String> pitfalls = extractPitfalls(conversation);
         for (String pitfall : pitfalls) {
             indexStore.upsertMemory(workspace, sessionId, MemoryIndexStore.TYPE_PITFALL,
-                "避坑记录：" + Texts.oneLine(pitfall, 60), pitfall, buildTags(goal, changedFiles, "pitfall"));
+                "避坑记录：" + Texts.oneLine(pitfall, 60), pitfall, buildTags(safeGoal, safeFiles, "pitfall"));
             saved++;
         }
 
+        // 3. 提炼用户最后一次明确纠偏或长期约定
         Optional<String> decision = latestUserDecision(conversation);
         if (decision.isPresent()) {
             indexStore.upsertMemory(workspace, sessionId, MemoryIndexStore.TYPE_DECISION,
-                "关键决策：" + Texts.oneLine(goal.isBlank() ? decision.get() : goal, 60), decision.get(),
-                buildTags(goal, changedFiles, "decision"));
+                "关键决策：" + Texts.oneLine(safeGoal.isBlank() ? decision.get() : safeGoal, 60), decision.get(),
+                buildTags(safeGoal, safeFiles, "decision"));
             saved++;
         }
 
-        Optional<String> finding = extractFinding(changedFiles, checks);
+        // 4. 仅在存在真实通过验证记录时沉淀仓库发现
+        Optional<String> finding = extractFinding(safeFiles, safeChecks);
         if (finding.isPresent()) {
             indexStore.upsertMemory(workspace, sessionId, MemoryIndexStore.TYPE_FINDING,
-                "仓库发现：" + Texts.oneLine(goal.isBlank() ? finding.get() : goal, 60), finding.get(),
-                buildTags(goal, changedFiles, "finding"));
+                "仓库发现：" + Texts.oneLine(safeGoal.isBlank() ? finding.get() : safeGoal, 60), finding.get(),
+                buildTags(safeGoal, safeFiles, "finding"));
             saved++;
         }
 
+        // 5. 统计跨会话重复流程并在达到阈值后自动生成/更新技能
         Optional<Path> skill =
-            skillSynthesizer.observeAndSynthesize(workspace, sessionId, goal, conversation, pitfalls);
+            skillSynthesizer.observeAndSynthesize(workspace, sessionId, safeGoal, conversation, pitfalls);
         return new DistillationResult(saved, skill);
     }
 
@@ -114,8 +126,9 @@ public class SessionMemoryDistiller {
         Map<String, ToolCall> callsById = new LinkedHashMap<>();
         List<String> pitfalls = new ArrayList<>();
         PendingFailure pending = null;
+
         for (Message msg : conversation) {
-            // 文本协议每轮都会从 text_call_1 重新编号，结果只与前序调用配对。
+            // 文本协议每轮都会从 text_call_1 重新编号，结果只与前序调用配对
             if ("assistant".equals(msg.role())) {
                 for (ToolCall call : msg.toolCalls()) {
                     callsById.put(call.callId(), call);
@@ -138,6 +151,7 @@ public class SessionMemoryDistiller {
                 && call.args().get("command") instanceof String text ? text : "";
             String target = command.isBlank() ? ""
                 : VerificationCheck.commandKey(command) + "\n" + call.args().getOrDefault("workdir", ".");
+
             if (isToolFailure(toolName, body)) {
                 if (TEMPORARY.matcher(body).find() || ToolResults.isResultUnknown(body)
                     || ToolResults.isNestedSandboxFailure(body)) {
@@ -155,8 +169,8 @@ public class SessionMemoryDistiller {
                 pending = pending.withFix(describeCall(call));
                 continue;
             }
-            if (command.isBlank() || pending.fixStep() == null
-                || (!pending.target().isEmpty() && !pending.target().equals(target))) {
+            if (command.isBlank() || pending.getFixStep() == null
+                || (!pending.getTarget().isEmpty() && !pending.getTarget().equals(target))) {
                 continue;
             }
             String header = commandHeader(body);
@@ -167,10 +181,10 @@ public class SessionMemoryDistiller {
             VerificationCheck.Kind kind = VerificationCheck.classifyCommand(command);
             if (kind.qualifies() && (kind != VerificationCheck.Kind.TEST
                 || VerificationCheck.passingKind(VerifyCoordinator.testCheck(command, 0, body)).qualifies())) {
-                pitfalls
-                    .add(pending.summary() + " → 经 " + pending.fixStep() + " 修复并通过 " + describeCall(call) + " 恢复成功");
+                pitfalls.add(
+                    pending.getSummary() + " → 经 " + pending.getFixStep() + " 修复并通过 " + describeCall(call) + " 恢复成功");
                 pending = null;
-                if (pitfalls.size() >= 3) {
+                if (pitfalls.size() >= MAX_PITFALLS_PER_RUN) {
                     break;
                 }
             }
@@ -202,7 +216,7 @@ public class SessionMemoryDistiller {
         return ToolNames.FILE_EDITS.contains(toolName) || ToolNames.PREPARE_RUNTIME.equals(toolName);
     }
 
-    /** 同一目标只有一个决策槽。模型结论和临时问题不能覆盖用户最后一次明确纠正。 */
+    /** 同一目标仅保留用户最后一次明确纠偏或约束，过滤模型猜测、召回回声与临时问题。 */
     private static Optional<String> latestUserDecision(List<Message> conversation) {
         String latest = null;
         boolean hasGoal = false;
@@ -229,7 +243,7 @@ public class SessionMemoryDistiller {
     }
 
     private static Optional<String> extractFinding(List<String> changedFiles, List<String> checks) {
-        // 仅当存在真实通过的构建/测试验证记录时才沉淀仓库发现；过滤纯文件改动流水账，防止记忆库被低价值噪音撑满。
+        // 仅当存在真实通过的构建/测试验证记录时才沉淀仓库发现；过滤纯文件改动流水账，防止记忆库被低价值噪音撑满
         boolean hasChecks = checks != null && checks.stream().anyMatch(c -> c != null && !c.isBlank());
         if (!hasChecks) {
             return Optional.empty();
@@ -263,7 +277,7 @@ public class SessionMemoryDistiller {
         tags.add(kind);
         if (changedFiles != null) {
             for (String file : changedFiles) {
-                if (tags.size() >= 8) {
+                if (tags.size() >= MAX_TAGS) {
                     break;
                 }
                 int slash = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));

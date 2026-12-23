@@ -1,18 +1,13 @@
 package com.pilot.server.memory;
 
 import java.nio.file.Path;
-import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.Set;
 
 import org.springframework.stereotype.Service;
 
@@ -27,31 +22,28 @@ import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 持久化可搜索记忆索引仓库：把会话结束自动提炼的发现、决策、踩坑记录与跨会话重复流程模式
- * 统一持久化到 SQLite（{@link AutomationStore}），并与外置 Markdown 记忆库联合检索排序。
+ * 持久化可搜索记忆索引仓库：将会话结束自动提炼的发现、决策、踩坑记录与跨会话重复流程模式
+ * 统一持久化到 SQLite（{@link AutomationStore}），并通过 {@link MemorySearchRanker} 与外置 Markdown 记忆库联合检索排序。
  */
 @Service
 @Slf4j
 public class MemoryIndexStore {
-    private static final String MEMORY_KIND = "episodic-memory";
-    private static final String WORKFLOW_KIND = "workflow-pattern";
-    private static final String LEGACY_MEMORY_PREFIX = "mem_";
-    private static final int MAX_WORKFLOW_COMMANDS = 8;
-    private static final int MAX_WORKFLOW_GOALS = 5;
-    private static final int MAX_WORKFLOW_PITFALLS = 10;
-    private static final int MAX_CONFLICT_RETRIES = 3;
-    private static final long RETRY_BACKOFF_MS = 15L;
-    public static final int MAX_MEMORIES_PER_PROJECT = 200;
-    private static final int MIN_LEXICAL_THRESHOLD = 3;
-    private static final Set<String> STOP_WORDS = Set.of("请帮", "帮我", "一下", "修复", "问题", "修改", "调整", "看看", "检查", "实现",
-        "功能", "代码", "文件", "按钮", "页面", "这个", "那个", "我们", "需要", "可以", "应该", "处理", "一下吧", "怎么", "什么", "为什么", "进行", "一个",
-        "现在", "当前", "已经", "没有", "以及", "相关", "the", "and", "for", "with", "this", "that", "from", "into", "help",
-        "please", "fix", "bug", "issue", "code", "file", "update", "change", "check", "button", "page");
-    private static final String CJK_FILLER_CHARS = "的了着过是在有把被给让帮请这那个一下么吗呢啊吧呀哦就也都还又并和与或而";
 
-    public static final String TYPE_FINDING = "finding";
-    public static final String TYPE_DECISION = "decision";
-    public static final String TYPE_PITFALL = "pitfall";
+    public static final int MAX_MEMORIES_PER_PROJECT = 200; // 单项目最多保留的提炼记忆条数
+    public static final String TYPE_FINDING = "finding"; // 仓库发现类型标识
+    public static final String TYPE_DECISION = "decision"; // 关键决策类型标识
+    public static final String TYPE_PITFALL = "pitfall"; // 避坑记录类型标识
+
+    private static final String MEMORY_KIND = "episodic-memory"; // 提炼记忆文档分类
+    private static final String WORKFLOW_KIND = "workflow-pattern"; // 工作流模式文档分类
+    private static final String LEGACY_MEMORY_PREFIX = "mem_"; // 历史未加项目前缀的记忆 ID 前缀
+    private static final int MAX_TITLE_CHARS = 120; // 记忆标题裁剪上限
+    private static final int MAX_CONTENT_CHARS = 1_200; // 记忆正文裁剪上限
+    private static final int MAX_WORKFLOW_COMMANDS = 8; // 流程模式最多记录的命令样例数
+    private static final int MAX_WORKFLOW_GOALS = 5; // 流程模式最多记录的目标样例数
+    private static final int MAX_WORKFLOW_PITFALLS = 10; // 流程模式最多保留的踩坑条数
+    private static final int MAX_CONFLICT_RETRIES = 3; // 乐观锁冲突最大重试次数
+    private static final long RETRY_BACKOFF_MS = 15L; // 乐观锁冲突线性退避基数（毫秒）
 
     public record EpisodicMemory(String id, String projectKey, String sessionId, String kind, String title,
         String content, List<String> tags, int occurrences, Instant updatedAt) {
@@ -83,21 +75,35 @@ public class MemoryIndexStore {
         int score) {
     }
 
-    private final AutomationStore store;
-    private final ObjectMapper mapper;
+    public record WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
+        List<String> commands, String goal, String sessionId, List<String> pitfalls) {
+        public WorkflowObservation {
+            toolSequence = Copies.list(toolSequence);
+            commands = Copies.list(commands);
+            pitfalls = Copies.list(pitfalls);
+        }
 
-    public MemoryIndexStore(AutomationStore store, ObjectMapper mapper) {
-        this.store = Checks.isNotNull(store, () -> new IllegalArgumentException("AutomationStore 不能为空"));
-        this.mapper = Checks.isNotNull(mapper, () -> new IllegalArgumentException("ObjectMapper 不能为空"));
+        public WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
+            List<String> commands, String goal, String sessionId) {
+            this(fingerprint, slug, title, toolSequence, commands, goal, sessionId, List.of());
+        }
     }
 
-    /** 幂等写入或累计一条提炼记忆（同项目同标题/内容指纹自动去重并递增出现次数，写冲突自动退避重试）。 */
+    private final AutomationStore store; // 底层 SQLite 文档存储
+    private final ObjectMapper mapper; // 记忆文档 JSON 编解码器
+
+    public MemoryIndexStore(AutomationStore store, ObjectMapper mapper) {
+        this.store = Checks.isNotNull(store, "AutomationStore 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+    }
+
+    /** 幂等写入或累计一条提炼记忆（同项目同标题指纹自动去重并递增出现次数，写冲突自动退避重试）。 */
     public EpisodicMemory upsertMemory(Path workspace, String sessionId, String kind, String title, String content,
         List<String> tags) {
         String projectKey = MemoryStore.projectKey(workspace);
         String normalizedKind = kind == null || kind.isBlank() ? TYPE_FINDING : kind.strip().toLowerCase(Locale.ROOT);
-        String cleanTitle = clip(title, 120);
-        String cleanContent = clip(content, 1_200);
+        String cleanTitle = MemorySearchRanker.clip(title, MAX_TITLE_CHARS);
+        String cleanContent = MemorySearchRanker.clip(content, MAX_CONTENT_CHARS);
         String suffix = memorySuffix(projectKey, normalizedKind, cleanTitle);
         String prefixedId = projectKey + ":" + suffix;
 
@@ -123,11 +129,13 @@ public class MemoryIndexStore {
         throw new IllegalStateException("记忆索引并发更新冲突：" + prefixedId);
     }
 
+    /** 列出工作区所属项目的全部提炼记忆（按更新时间倒序，兼容历史无项目前缀记录）。 */
     public List<EpisodicMemory> listMemories(Path workspace) {
         String projectKey = MemoryStore.projectKey(workspace);
         String prefix = projectKey + ":";
         List<EpisodicMemory> out = new ArrayList<>();
         LinkedHashSet<String> seenSuffixes = new LinkedHashSet<>();
+
         for (AutomationStore.Document doc : store.list(MEMORY_KIND, prefix)) {
             EpisodicMemory parsed = readMemory(doc);
             if (parsed != null && projectKey.equals(parsed.projectKey())) {
@@ -135,6 +143,7 @@ public class MemoryIndexStore {
                 seenSuffixes.add(stripProjectPrefix(doc.id(), prefix));
             }
         }
+
         // 兼容历史未加 projectKey 前缀的 episodic 记忆，避免升级后旧记录丢失
         for (AutomationStore.Document doc : store.list(MEMORY_KIND, LEGACY_MEMORY_PREFIX)) {
             if (seenSuffixes.contains(doc.id())) {
@@ -145,13 +154,14 @@ public class MemoryIndexStore {
                 out.add(parsed);
             }
         }
+
         out.sort(Comparator.comparing(EpisodicMemory::updatedAt).reversed());
         return List.copyOf(out);
     }
 
     /** 按工作区隔离删除一条自动提炼记忆（兼容带 projectKey 前缀与历史无前缀 ID），冲突时自动重试。 */
     public boolean deleteMemory(Path workspace, String memoryId) {
-        String cleanId = Checks.isNotBlank(memoryId, () -> new IllegalArgumentException("记忆 id 不能为空")).strip();
+        String cleanId = Checks.isNotBlank(memoryId, "记忆 id 不能为空");
         String projectKey = MemoryStore.projectKey(workspace);
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
             Optional<AutomationStore.Document> target = findScopedMemory(projectKey, cleanId);
@@ -167,21 +177,9 @@ public class MemoryIndexStore {
         throw new IllegalStateException("记忆索引并发删除冲突：" + cleanId);
     }
 
-    public record WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
-        List<String> commands, String goal, String sessionId, List<String> pitfalls) {
-        public WorkflowObservation {
-            toolSequence = Copies.list(toolSequence);
-            commands = Copies.list(commands);
-            pitfalls = Copies.list(pitfalls);
-        }
-
-        public WorkflowObservation(String fingerprint, String slug, String title, List<String> toolSequence,
-            List<String> commands, String goal, String sessionId) {
-            this(fingerprint, slug, title, toolSequence, commands, goal, sessionId, List.of());
-        }
-    }
-
+    /** 合并写入跨会话观察到的重复流程模式（写冲突自动退避重试）。 */
     public WorkflowPattern upsertWorkflow(Path workspace, WorkflowObservation observation) {
+        Checks.isNotNull(observation, "工作流观察记录不能为空");
         String projectKey = MemoryStore.projectKey(workspace);
         String id = "wf_" + Sha256.hex(projectKey + "\0" + observation.fingerprint()).substring(0, 20);
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
@@ -197,7 +195,9 @@ public class MemoryIndexStore {
         throw new IllegalStateException("工作流模式并发更新冲突：" + id);
     }
 
+    /** 回写已沉淀的自动技能文件路径到工作流模式记录。 */
     public void markWorkflowSkill(WorkflowPattern pattern, String skillPath) {
+        Checks.isNotNull(pattern, "工作流模式不能为空");
         for (int attempt = 0; attempt <= MAX_CONFLICT_RETRIES; attempt++) {
             Optional<AutomationStore.Document> existingDoc = store.get(WORKFLOW_KIND, pattern.id());
             if (existingDoc.isEmpty()) {
@@ -222,52 +222,15 @@ public class MemoryIndexStore {
     }
 
     List<MemoryHit> search(Path workspace, MemoryStore markdownStore, String query, int limit, Instant now) {
-        int cap = limit <= 0 ? 5 : Math.min(limit, 20);
-        Instant clock = now == null ? Instant.now() : now;
-        boolean hasQuery = query != null && !query.isBlank();
-        List<String> terms = tokenizeQuery(query);
-        if (hasQuery && terms.isEmpty()) {
-            // 全停用词/泛化问句直接返回空，避免无差别误召回
-            return List.of();
-        }
-        int minLexical = !hasQuery ? 0 : MIN_LEXICAL_THRESHOLD;
-        List<MemoryHit> hits = new ArrayList<>();
+        return MemorySearchRanker.search(() -> listMemories(workspace), workspace, markdownStore, query, limit, now);
+    }
 
-        for (EpisodicMemory mem : listMemories(workspace)) {
-            int lexical = score(mem.title() + "\n" + mem.content() + "\n" + String.join(" ", mem.tags()), terms);
-            if (hasQuery && lexical < minLexical) {
-                continue;
-            }
-            int total = lexical + recencyAdjustment(mem.updatedAt(), clock);
-            if (TYPE_PITFALL.equals(mem.kind())) {
-                // 踩坑加权受词法相关性封顶，避免弱命中旧踩坑压过高相关的新鲜决策或规则。
-                total += !hasQuery ? 4 : Math.min(4, lexical);
-            }
-            total += Math.min(4, Math.max(0, mem.occurrences() - 1));
-            int bounded = hasQuery ? Math.max(1, total) : total;
-            hits.add(new MemoryHit(mem.id(), "episodic", mem.kind(), mem.title(), mem.content(),
-                mem.updatedAt().toString(), bounded));
-        }
+    static int recencyAdjustment(Instant updatedAt, Instant now) {
+        return MemorySearchRanker.recencyAdjustment(updatedAt, now);
+    }
 
-        if (markdownStore != null && workspace != null) {
-            List<MemoryStore.Entry> entries = new ArrayList<>();
-            entries.addAll(markdownStore.listEntries(workspace, MemoryStore.SCOPE_PROJECT));
-            entries.addAll(markdownStore.listEntries(workspace, MemoryStore.SCOPE_USER));
-            for (MemoryStore.Entry entry : entries) {
-                int lexical = score(entry.title() + "\n" + entry.description() + "\n" + entry.body(), terms);
-                if (hasQuery && lexical < minLexical) {
-                    continue;
-                }
-                int total = lexical + 2 + recencyAdjustment(parseUpdatedTimestamp(entry.updated()), clock);
-                int bounded = hasQuery ? Math.max(1, total) : total;
-                hits.add(new MemoryHit(entry.slug(), "markdown:" + entry.scope(), entry.type(), entry.title(),
-                    clip(entry.body(), 600), entry.updated(), bounded));
-            }
-        }
-
-        hits.sort(Comparator.comparingInt(MemoryHit::score).reversed().thenComparing(MemoryHit::updatedAt,
-            Comparator.reverseOrder()));
-        return hits.size() <= cap ? List.copyOf(hits) : List.copyOf(hits.subList(0, cap));
+    static List<String> tokenizeQuery(String query) {
+        return MemorySearchRanker.tokenizeQuery(query);
     }
 
     private void evictExcessMemories(Path workspace, String keepId) {
@@ -282,7 +245,7 @@ public class MemoryIndexStore {
                 evictable.add(mem);
             }
         }
-        evictable.sort(Comparator.comparingInt((EpisodicMemory mem) -> retentionScore(mem, now))
+        evictable.sort(Comparator.comparingInt((EpisodicMemory mem) -> MemorySearchRanker.retentionScore(mem, now))
             .thenComparing(EpisodicMemory::updatedAt));
         int toRemove = all.size() - MAX_MEMORIES_PER_PROJECT;
         for (int i = 0; i < toRemove && i < evictable.size(); i++) {
@@ -290,49 +253,6 @@ public class MemoryIndexStore {
                 deleteMemory(workspace, evictable.get(i).id());
             } catch (RuntimeException e) {
                 log.debug("淘汰超限记忆 {} 跳过：{}", evictable.get(i).id(), e.getMessage());
-            }
-        }
-    }
-
-    private static int retentionScore(EpisodicMemory mem, Instant now) {
-        int score = recencyAdjustment(mem.updatedAt(), now);
-        score += Math.min(4, Math.max(0, mem.occurrences() - 1));
-        if (TYPE_PITFALL.equals(mem.kind()) || TYPE_DECISION.equals(mem.kind())) {
-            score += 2;
-        }
-        return score;
-    }
-
-    /** 按新近度调整记忆排序分：7 天内加权，30 天以上逐步衰减，防止陈旧经验压过近期事实。 */
-    static int recencyAdjustment(Instant updatedAt, Instant now) {
-        if (updatedAt == null || now == null) {
-            return 0;
-        }
-        long ageDays = Math.max(0L, Duration.between(updatedAt, now).toDays());
-        if (ageDays <= 7L) {
-            return 3;
-        }
-        if (ageDays <= 30L) {
-            return 1;
-        }
-        if (ageDays <= 90L) {
-            return -2;
-        }
-        return -5;
-    }
-
-    private static Instant parseUpdatedTimestamp(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String text = raw.strip();
-        try {
-            return Instant.parse(text);
-        } catch (DateTimeParseException ignored) {
-            try {
-                return LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant();
-            } catch (DateTimeParseException ignoredDate) {
-                return null;
             }
         }
     }
@@ -352,12 +272,12 @@ public class MemoryIndexStore {
         }
         LinkedHashSet<String> mergedGoals = new LinkedHashSet<>(existing == null ? List.of() : existing.sampleGoals());
         if (observation.goal() != null && !observation.goal().isBlank() && mergedGoals.size() < MAX_WORKFLOW_GOALS) {
-            mergedGoals.add(clip(observation.goal(), 140));
+            mergedGoals.add(MemorySearchRanker.clip(observation.goal(), 140));
         }
         LinkedHashSet<String> mergedPitfalls = new LinkedHashSet<>(existing == null ? List.of() : existing.pitfalls());
         for (String pitfall : observation.pitfalls()) {
             if (pitfall != null && !pitfall.isBlank()) {
-                mergedPitfalls.add(clip(pitfall, 200));
+                mergedPitfalls.add(MemorySearchRanker.clip(pitfall, 200));
             }
         }
         String skillPath = existing == null ? "" : existing.skillPath();
@@ -450,79 +370,5 @@ public class MemoryIndexStore {
             log.debug("忽略无法解析的流程模式文档 {}: {}", doc.id(), e.getMessage());
             return null;
         }
-    }
-
-    static List<String> tokenizeQuery(String query) {
-        if (query == null || query.isBlank()) {
-            return List.of();
-        }
-        String lower = query.strip().toLowerCase(Locale.ROOT);
-        LinkedHashSet<String> tokens = new LinkedHashSet<>();
-        for (String part : lower.split("[^\\p{IsAlphabetic}\\p{IsDigit}\\p{IsHan}_.-]+")) {
-            if (part.length() < 2) {
-                continue;
-            }
-            if (containsCjk(part)) {
-                if (part.length() <= 4 && !isStopTerm(part)) {
-                    tokens.add(part);
-                }
-                if (part.length() >= 3) {
-                    for (int i = 0; i + 2 <= part.length() && tokens.size() < 24; i++) {
-                        String bigram = part.substring(i, i + 2);
-                        if (!isStopTerm(bigram)) {
-                            tokens.add(bigram);
-                        }
-                    }
-                }
-            } else if (!isStopTerm(part)) {
-                tokens.add(part);
-            }
-        }
-        return List.copyOf(tokens);
-    }
-
-    private static boolean isStopTerm(String term) {
-        if (term == null || term.length() < 2 || STOP_WORDS.contains(term)) {
-            return true;
-        }
-        if (containsCjk(term)) {
-            for (int i = 0; i < term.length(); i++) {
-                if (CJK_FILLER_CHARS.indexOf(term.charAt(i)) >= 0) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private static int score(String haystack, List<String> terms) {
-        if (terms.isEmpty()) {
-            return 1;
-        }
-        String lower = haystack == null ? "" : haystack.toLowerCase(Locale.ROOT);
-        int total = 0;
-        for (String term : terms) {
-            if (lower.contains(term)) {
-                total += term.length() >= 4 ? 5 : 3;
-            }
-        }
-        return total;
-    }
-
-    private static boolean containsCjk(String text) {
-        for (int i = 0; i < text.length(); i++) {
-            if (Character.UnicodeScript.of(text.charAt(i)) == Character.UnicodeScript.HAN) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static String clip(String text, int max) {
-        if (text == null) {
-            return "";
-        }
-        String clean = text.strip().replaceAll("\\s+", " ");
-        return clean.length() <= max ? clean : clean.substring(0, max) + "…";
     }
 }

@@ -24,14 +24,17 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.workspace.WorkspaceService;
 
-/** 外置记忆候选区、项目/个人记忆与自动提炼持久记忆管理接口。 */
+/**
+ * 外置记忆候选区、项目/个人记忆与自动提炼持久记忆管理接口。
+ */
 @RestController
 @RequestMapping("/api/memory")
 public class MemoryController {
-    private final MemoryService memories;
-    private final MemoryIndexStore indexStore;
-    private final WorkspaceService workspaces;
-    private final AgentProperties properties;
+
+    private final MemoryService memories; // 外置长期记忆管理服务
+    private final MemoryIndexStore indexStore; // 可选持久化提炼记忆索引仓库
+    private final WorkspaceService workspaces; // 可选工作区路径解析服务
+    private final AgentProperties properties; // 可选默认工作区配置
 
     @Autowired
     public MemoryController(MemoryService memories, ObjectProvider<MemoryIndexStore> indexStoreProvider,
@@ -50,7 +53,7 @@ public class MemoryController {
 
     public MemoryController(MemoryService memories, MemoryIndexStore indexStore, WorkspaceService workspaces,
         AgentProperties properties) {
-        this.memories = Checks.isNotNull(memories, () -> new IllegalArgumentException("MemoryService 不能为空"));
+        this.memories = Checks.isNotNull(memories, "MemoryService 不能为空");
         this.indexStore = indexStore;
         this.workspaces = workspaces;
         this.properties = properties;
@@ -97,7 +100,7 @@ public class MemoryController {
     @DeleteMapping("/episodic/{id}")
     public ResponseEntity<Void> deleteEpisodic(@PathVariable String id,
         @RequestParam(name = "workspace", required = false) String workspace) {
-        Checks.isNotBlank(id, () -> new IllegalArgumentException("记忆 id 不能为空"));
+        Checks.isNotBlank(id, "记忆 id 不能为空");
         Path resolved = resolveWorkspace(workspace);
         boolean deleted = indexStore != null && indexStore.deleteMemory(resolved, id);
         if (!deleted) {
@@ -127,14 +130,14 @@ public class MemoryController {
 
     @PostMapping("/entries")
     public MemoryStore.Entry create(@RequestBody(required = false) EntryRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(request, "请求体不能为空");
         return memories.createEntry(request.workspace(), request.scope(), request.type(), request.title(),
             request.note(), request.why());
     }
 
     @PutMapping("/entries/{slug}")
     public MemoryStore.Entry update(@PathVariable String slug, @RequestBody(required = false) EntryRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(request, "请求体不能为空");
         return memories.updateEntry(request.workspace(), request.scope(), slug, request.type(), request.title(),
             request.note(), request.why());
     }
