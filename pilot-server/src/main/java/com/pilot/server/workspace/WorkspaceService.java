@@ -29,20 +29,19 @@ import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.PilotDataDir;
 
 /**
- * 本地目录浏览与工作区校验。
- *
- * <p>只暴露目录，不读取文件内容；用于前端在新建会话时选择工作区。
- * 服务默认只绑定 loopback，因此这里不做用户认证，但仍会校验路径类型与可读性。
+ * 本地目录浏览与工作区边界校验服务：只暴露目录结构与已登记工作区白名单，并隔离 .pilot 内部数据目录。
  */
 @Component
 public class WorkspaceService {
-    private static final int MAX_DIRECTORIES = 300;
+
+    private static final int MAX_DIRECTORIES = 300; // 单次浏览最多返回的子目录数
     private static final Set<String> NOISY_DIRECTORIES =
         Set.of("node_modules", ".git", ".gradle", "target", "dist", "out");
-    private final AgentProperties agentProperties;
-    private final ProjectRepository projects;
-    private final SessionRepository sessions;
-    private final PilotDataDir dataDir;
+
+    private final AgentProperties agentProperties; // 默认配置工作区
+    private final ProjectRepository projects; // 已登记项目仓库
+    private final SessionRepository sessions; // 已创建会话仓库
+    private final PilotDataDir dataDir; // 服务端私有数据目录
 
     public WorkspaceService() {
         this(null, null, null, null);
@@ -63,17 +62,14 @@ public class WorkspaceService {
     public record DirectoryEntry(String name, String path) {
     }
 
-    /**
-     * @param parent      上级目录，已在根目录时为 {@code null}
-     * @param directories 子目录（仅目录，按名称排序，最多 300 项）
-     */
+    /** 目录浏览结果（parent 在根目录时为 null，directories 最多 300 项）。 */
     public record BrowseResult(String path, String name, String parent, boolean gitRepository,
         List<DirectoryEntry> directories, boolean truncated) {
     }
 
-    /** 快捷入口：盘符或根、用户主目录。 */
+    /** 快捷入口：用户主目录、系统盘符或根、服务启动目录。 */
     public List<RootEntry> roots() {
-        Path home = Path.of(System.getProperty("user.home", ".")).toAbsolutePath().normalize();
+        Path home = home();
         Path startup = Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
         List<Path> roots = Arrays.stream(File.listRoots()).map(File::toPath).toList();
         return roots(home, startup, roots);
@@ -90,7 +86,7 @@ public class WorkspaceService {
         return List.copyOf(entries.values());
     }
 
-    /** 浏览目录；{@code rawPath} 为空时返回用户主目录。 */
+    /** 浏览本地目录；rawPath 为空时返回用户主目录。 */
     public BrowseResult browse(String rawPath) {
         Path directory = rawPath == null || rawPath.isBlank() ? home() : requireDirectory(rawPath);
         List<DirectoryEntry> children = new ArrayList<>();
@@ -115,13 +111,9 @@ public class WorkspaceService {
             List.copyOf(children), truncated);
     }
 
-    /**
-     * 校验并规范化一个将要作为工作区的目录。
-     *
-     * @throws IllegalArgumentException 路径非法、不存在或不是目录
-     */
+    /** 校验并规范化工作区目录路径；路径非法、不存在、非目录或不可读时抛出 IllegalArgumentException。 */
     public Path requireDirectory(String rawPath) {
-        String cleanPath = Checks.isNotBlank(rawPath, () -> new IllegalArgumentException("工作区路径不能为空"));
+        String cleanPath = Checks.isNotBlank(rawPath, "工作区路径不能为空");
         Path path;
         try {
             Path given = Path.of(cleanPath);
@@ -129,9 +121,9 @@ public class WorkspaceService {
         } catch (InvalidPathException e) {
             throw new IllegalArgumentException("非法路径: " + rawPath);
         }
-        Checks.isTrue(Files.exists(path), () -> new IllegalArgumentException("目录不存在: " + path));
-        Checks.isTrue(Files.isDirectory(path), () -> new IllegalArgumentException("不是目录: " + path));
-        Checks.isTrue(Files.isReadable(path), () -> new IllegalArgumentException("目录不可读: " + path));
+        Checks.isTrue(Files.exists(path), "目录不存在: " + path);
+        Checks.isTrue(Files.isDirectory(path), "不是目录: " + path);
+        Checks.isTrue(Files.isReadable(path), "目录不可读: " + path);
         try {
             return path.toRealPath();
         } catch (IOException e) {
@@ -139,15 +131,16 @@ public class WorkspaceService {
         }
     }
 
+    /** 校验目录是否已在配置、项目或会话中登记，拒绝任意本地路径探测。 */
     public Path requireRegisteredWorkspace(String rawPath) {
         Path requested = requireDirectory(rawPath);
-        Checks.isTrue(agentProperties != null && isRegistered(requested),
-            () -> new IllegalArgumentException("工作区未在项目或会话中登记，拒绝读取文件"));
+        Checks.isTrue(agentProperties != null && isRegistered(requested), "工作区未在项目或会话中登记，拒绝读取文件");
         return requested;
     }
 
+    /** 校验工作区内相对路径不越界、存在且未落入 .pilot 私有数据目录。 */
     public Path requireSafeWorkspaceFile(Path workspace, String relativePath) {
-        Checks.isNotNull(relativePath, () -> new IllegalArgumentException("文件路径不能为空"));
+        Checks.isNotNull(relativePath, "文件路径不能为空");
         Path root = realPath(workspace);
         String trimmed = relativePath.strip();
         if (trimmed.isEmpty() || ".".equals(trimmed)) {
@@ -162,7 +155,7 @@ public class WorkspaceService {
         }
         Path privateRoot = dataDir == null ? null : realPath(dataDir.root());
         Checks.isTrue(!(privateRoot != null && real.startsWith(privateRoot) && !root.startsWith(privateRoot))
-            && !hasPilotDirectory(root, real), () -> new IllegalArgumentException("禁止访问 .pilot 数据目录"));
+            && !hasPilotDirectory(root, real), "禁止访问 .pilot 数据目录");
         return real;
     }
 
@@ -222,7 +215,7 @@ public class WorkspaceService {
     }
 
     private static Path key(Path path) {
-        // Path.equals 使用服务端文件系统语义：Windows 不区分大小写，POSIX 区分。
+        // Path.equals 使用服务端文件系统语义：Windows 不区分大小写，POSIX 区分
         return path.normalize();
     }
 }

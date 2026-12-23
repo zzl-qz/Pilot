@@ -232,18 +232,18 @@ class UniversalFilePreviewServiceTest {
         // macOS terminal
         var macTerm = NativeWorkspaceLauncher.terminalLaunchPlan(normalized, "Mac OS X", Map.of());
         assertNotNull(macTerm);
-        assertEquals(List.of("open", "-a", "Terminal", normalized.toString()), macTerm.command());
+        assertEquals(List.of("open", "-a", "Terminal", normalized.toString()), macTerm.getCommand());
 
         // Windows terminal: fallback to cmd when wt.exe is absent, prefer wt.exe when present
         var winFallback =
             NativeWorkspaceLauncher.terminalLaunchPlan(normalized, "Windows 11", Map.of("PATH", fakeBin.toString()));
         assertNotNull(winFallback);
-        assertEquals("cmd.exe", winFallback.command().get(0));
+        assertEquals("cmd.exe", winFallback.getCommand().get(0));
         Path wt = Files.writeString(fakeBin.resolve("wt.exe"), "stub");
         var winWt =
             NativeWorkspaceLauncher.terminalLaunchPlan(normalized, "Windows 11", Map.of("PATH", fakeBin.toString()));
         assertNotNull(winWt);
-        assertEquals(List.of(wt.toString(), "-d", normalized.toString()), winWt.command());
+        assertEquals(List.of(wt.toString(), "-d", normalized.toString()), winWt.getCommand());
 
         // Linux terminal: null when empty PATH, picks available terminal when found
         assertEquals(null, NativeWorkspaceLauncher.terminalLaunchPlan(normalized, "Linux", Map.of("PATH", "")));
@@ -251,21 +251,21 @@ class UniversalFilePreviewServiceTest {
         var linuxTerm =
             NativeWorkspaceLauncher.terminalLaunchPlan(normalized, "Linux", Map.of("PATH", fakeBin.toString()));
         assertNotNull(linuxTerm);
-        assertEquals(List.of(kitty.toString()), linuxTerm.command());
-        assertEquals(normalized, linuxTerm.workdir());
+        assertEquals(List.of(kitty.toString()), linuxTerm.getCommand());
+        assertEquals(normalized, linuxTerm.getWorkdir());
 
         // IDE with line jump (VS Code on Linux/POSIX and Cursor on Windows)
         Path codeBin = Files.writeString(fakeBin.resolve("code"), "#!/bin/sh\n");
         var linuxIde = NativeWorkspaceLauncher.ideLaunchPlan(file, 42, "Linux", Map.of("PATH", fakeBin.toString()));
         assertNotNull(linuxIde);
-        assertEquals("VS Code", linuxIde.label());
-        assertEquals(List.of(codeBin.toString(), "--goto", file + ":42"), linuxIde.command());
+        assertEquals("VS Code", linuxIde.getLabel());
+        assertEquals(List.of(codeBin.toString(), "--goto", file + ":42"), linuxIde.getCommand());
 
         Path cursorCmd = Files.writeString(fakeBin.resolve("cursor.cmd"), "@echo off\r\n");
         var winIde = NativeWorkspaceLauncher.ideLaunchPlan(file, 9, "Windows 11", Map.of("PATH", fakeBin.toString()));
         assertNotNull(winIde);
-        assertEquals("Cursor", winIde.label());
-        assertEquals(List.of(cursorCmd.toString(), "--goto", file + ":9"), winIde.command());
+        assertEquals("Cursor", winIde.getLabel());
+        assertEquals(List.of(cursorCmd.toString(), "--goto", file + ":9"), winIde.getCommand());
 
         // IDE missing on Linux returns null (triggers user-facing alternative guidance)
         assertEquals(null, NativeWorkspaceLauncher.ideLaunchPlan(file, 1, "Linux", Map.of("PATH", "")));
@@ -277,14 +277,14 @@ class UniversalFilePreviewServiceTest {
         Files.writeString(vscodeCli, "#!/bin/sh\n");
         var macBundledCli = NativeWorkspaceLauncher.macBundleIdePlan(file, 18, normalized, appsDir);
         assertNotNull(macBundledCli);
-        assertEquals("VS Code", macBundledCli.label());
-        assertEquals(List.of(vscodeCli.toString(), "--goto", file + ":18"), macBundledCli.command());
+        assertEquals("VS Code", macBundledCli.getLabel());
+        assertEquals(List.of(vscodeCli.toString(), "--goto", file + ":18"), macBundledCli.getCommand());
 
         Files.delete(vscodeCli);
         var macOpenApp = NativeWorkspaceLauncher.macBundleIdePlan(file, 18, normalized, appsDir);
         assertNotNull(macOpenApp);
         assertEquals(List.of("open", "-a", appsDir.resolve("Visual Studio Code.app").toString(), "--", file.toString()),
-            macOpenApp.command());
+            macOpenApp.getCommand());
     }
 
     @Test

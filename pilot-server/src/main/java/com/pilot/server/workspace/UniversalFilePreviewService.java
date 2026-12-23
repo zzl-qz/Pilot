@@ -7,44 +7,11 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.sql.Connection;
-import java.sql.DriverManager;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
-import java.sql.SQLException;
-import java.sql.Statement;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
+import java.util.regex.Pattern;
 
-import org.apache.poi.ss.usermodel.Cell;
-import org.apache.poi.ss.usermodel.DataFormatter;
-import org.apache.poi.ss.usermodel.FormulaEvaluator;
-import org.apache.poi.ss.usermodel.Row;
-import org.apache.poi.ss.usermodel.Sheet;
-import org.apache.poi.ss.usermodel.Workbook;
-import org.apache.poi.ss.usermodel.WorkbookFactory;
-import org.apache.poi.xslf.usermodel.XMLSlideShow;
-import org.apache.poi.xslf.usermodel.XSLFNotes;
-import org.apache.poi.xslf.usermodel.XSLFShape;
-import org.apache.poi.xslf.usermodel.XSLFSlide;
-import org.apache.poi.xslf.usermodel.XSLFTable;
-import org.apache.poi.xslf.usermodel.XSLFTableCell;
-import org.apache.poi.xslf.usermodel.XSLFTableRow;
-import org.apache.poi.xslf.usermodel.XSLFTextParagraph;
-import org.apache.poi.xslf.usermodel.XSLFTextShape;
-import org.apache.poi.xwpf.usermodel.IBodyElement;
-import org.apache.poi.xwpf.usermodel.XWPFDocument;
-import org.apache.poi.xwpf.usermodel.XWPFParagraph;
-import org.apache.poi.xwpf.usermodel.XWPFTable;
-import org.apache.poi.xwpf.usermodel.XWPFTableCell;
-import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
@@ -53,46 +20,36 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
-import org.sqlite.SQLiteConfig;
 
-import com.pilot.core.tool.office.OfficeSupport;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.browser.BrowserRuntime;
 
 /**
- * 内置跨平台通用文件预览引擎（零外部进程依赖，Windows / macOS / Linux 完全等价）。
- *
- * <p>基于纯 Java（Apache POI + JDK ZipFile + Spring 流式资源）覆盖图片、PDF、音视频、
- * Word(.docx)、Excel(.xlsx)、PowerPoint(.pptx) 与常见压缩包(.zip/.jar/.war/.epub)，
- * 并提供跨平台本机默认应用打开与文件夹定位能力。
+ * 内置跨平台通用文件预览引擎：负责文件类型分类、安全原始流响应、结构化文档解析委托与跨平台原生打开/定位。
  */
 public final class UniversalFilePreviewService {
-    static final long MAX_OFFICE_BYTES = 30L * 1024 * 1024;
-    static final long MAX_ARCHIVE_BYTES = 200L * 1024 * 1024;
-    static final long MAX_SQLITE_BYTES = 100L * 1024 * 1024;
-    static final long MAX_RAW_BYTES = 200L * 1024 * 1024;
-    static final int MAX_HEAD_BYTES = 65_536;
-    private static final int MAX_DOCX_BLOCKS = 600;
-    private static final int MAX_SHEETS = 20;
-    private static final int MAX_SHEET_ROWS = 300;
-    private static final int MAX_SHEET_COLS = 40;
-    private static final int MAX_SQLITE_TABLES = 20;
-    private static final int MAX_SQLITE_ROWS = 200;
-    private static final int MAX_SQLITE_COLS = 40;
-    private static final int MAX_SLIDES = 120;
-    private static final int MAX_ARCHIVE_ENTRIES = 500;
-    private static final byte[] SQLITE_MAGIC = "SQLite format 3\0".getBytes(StandardCharsets.US_ASCII);
+
+    static final long MAX_OFFICE_BYTES = 30L * 1024 * 1024; // Office 文档预览大小上限
+    static final long MAX_ARCHIVE_BYTES = 200L * 1024 * 1024; // 压缩包预览大小上限
+    static final long MAX_SQLITE_BYTES = 100L * 1024 * 1024; // SQLite 数据库预览大小上限
+    static final long MAX_RAW_BYTES = 200L * 1024 * 1024; // 在线原始流预览大小上限
+    static final int MAX_HEAD_BYTES = 65_536; // 有界头部字节读取上限
+
     private static final Set<String> INLINE_IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/gif", "image/webp",
-        "image/bmp", "image/x-icon", "image/avif", "image/apng");
+        "image/bmp", "image/x-icon", "image/avif", "image/apng"); // 允许内联响应的安全位图 MIME
     private static final Set<String> DANGEROUS_OPEN_EXTENSIONS = Set.of("exe", "bat", "cmd", "com", "msi", "scr", "pif",
         "vbs", "vbe", "js", "jse", "wsf", "wsh", "ps1", "psm1", "sh", "bash", "zsh", "command", "app", "dmg", "pkg",
         "deb", "rpm", "appimage", "run", "jar", "lnk", "reg", "hta", "cpl", "msc", "desktop", "url", "webloc");
+    private static final Pattern CONTROL_OR_QUOTE = Pattern.compile("[\\x00-\\x1F\\x7F\"\\\\]"); // 响应头危险字符
+    private static final Pattern NON_ASCII_PRINTABLE = Pattern.compile("[^\\x20-\\x7E]"); // 非可打印 ASCII 字符
+    private static final Pattern TRAILING_DOT_OR_SPACE = Pattern.compile("[. ]+$"); // Windows 文件名末尾点或空格
 
     private UniversalFilePreviewService() {
     }
 
+    /** 按扩展名判定文件预览类别与 MIME 类型。 */
     public static PreviewMeta classify(Path file) {
         String ext = FileNames.extension(file);
         return switch (ext) {
@@ -147,14 +104,15 @@ public final class UniversalFilePreviewService {
         };
     }
 
+    /** 解析 Office 文档、压缩包或 SQLite 数据库的结构化预览内容。 */
     public static StructuredPreview parseStructured(Path file, String kind, long size) {
         try {
             return switch (kind) {
-                case "docx" -> parseDocx(file, size);
-                case "xlsx" -> parseXlsx(file, size);
-                case "pptx" -> parsePptx(file, size);
-                case "archive" -> parseArchive(file, size);
-                case "sqlite" -> parseSqlite(file, size);
+                case "docx" -> UniversalFilePreviewParsers.parseDocx(file, size);
+                case "xlsx" -> UniversalFilePreviewParsers.parseXlsx(file, size);
+                case "pptx" -> UniversalFilePreviewParsers.parsePptx(file, size);
+                case "archive" -> UniversalFilePreviewParsers.parseArchive(file, size);
+                case "sqlite" -> UniversalFilePreviewParsers.parseSqlite(file, size);
                 default -> null;
             };
         } catch (Exception e) {
@@ -167,6 +125,7 @@ public final class UniversalFilePreviewService {
         return rawResponse(file, download, null);
     }
 
+    /** 构造带沙箱 CSP 与防嗅探头的原始文件流响应（支持附件下载与有界头部读取）。 */
     public static ResponseEntity<Resource> rawResponse(Path file, boolean download, Integer headBytes) {
         Checks.isTrue(Files.isRegularFile(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + file.getFileName()));
@@ -207,8 +166,8 @@ public final class UniversalFilePreviewService {
     }
 
     static String contentDisposition(String filename) {
-        String safe = (filename == null ? "download" : filename).replaceAll("[\\x00-\\x1F\\x7F\"\\\\]", "_");
-        String ascii = safe.replaceAll("[^\\x20-\\x7E]", "_").strip();
+        String safe = CONTROL_OR_QUOTE.matcher(filename == null ? "download" : filename).replaceAll("_");
+        String ascii = NON_ASCII_PRINTABLE.matcher(safe).replaceAll("_").strip();
         if (ascii.isEmpty() || ascii.replace("_", "").isEmpty()) {
             ascii = "download";
         }
@@ -221,6 +180,7 @@ public final class UniversalFilePreviewService {
         return openNative(file, mode, null);
     }
 
+    /** 通过系统默认应用、文件管理器定位、外部终端或本地 IDE 打开目标路径。 */
     public static OpenResult openNative(Path file, String mode, Integer line) {
         String normalizedMode = mode == null || mode.isBlank() ? "open" : mode.strip().toLowerCase(Locale.ROOT);
         if (!Files.exists(file)) {
@@ -287,320 +247,9 @@ public final class UniversalFilePreviewService {
     }
 
     private static boolean isDangerousOpenFile(Path file) {
-        String name = file.getFileName().toString().replaceAll("[. ]+$", "");
+        String name = TRAILING_DOT_OR_SPACE.matcher(file.getFileName().toString()).replaceAll("");
         String ext = FileNames.extension(name);
         return !ext.isEmpty() && DANGEROUS_OPEN_EXTENSIONS.contains(ext);
-    }
-
-    private static StructuredPreview parseDocx(Path file, long size) throws IOException {
-        if (size > MAX_OFFICE_BYTES) {
-            return StructuredPreview.error("docx", "Word 文档超过 30 MB，请使用「系统打开」或「下载」查看。");
-        }
-        List<DocBlock> blocks = new ArrayList<>();
-        boolean truncated = false;
-        OfficeSupport.hardenZip();
-        try (InputStream in = Files.newInputStream(file); XWPFDocument doc = new XWPFDocument(in)) {
-            for (IBodyElement element : doc.getBodyElements()) {
-                if (blocks.size() >= MAX_DOCX_BLOCKS) {
-                    truncated = true;
-                    break;
-                }
-                if (element instanceof XWPFParagraph paragraph) {
-                    String text = paragraph.getText() == null ? "" : paragraph.getText().strip();
-                    if (!text.isEmpty()) {
-                        blocks.add(new DocBlock("paragraph", headingLevel(paragraph.getStyle()), text, null));
-                    }
-                } else if (element instanceof XWPFTable table) {
-                    List<List<String>> rows = new ArrayList<>();
-                    for (XWPFTableRow row : table.getRows()) {
-                        List<String> cells = new ArrayList<>();
-                        for (XWPFTableCell cell : row.getTableCells()) {
-                            cells.add(cell.getText() == null ? "" : cell.getText().strip());
-                        }
-                        rows.add(cells);
-                    }
-                    if (!rows.isEmpty()) {
-                        blocks.add(new DocBlock("table", 0, "", rows));
-                    }
-                }
-            }
-        }
-        return new StructuredPreview("docx", truncated, null, blocks, null, null, null);
-    }
-
-    private static int headingLevel(String style) {
-        if (style == null || style.isBlank()) {
-            return 0;
-        }
-        String lower = style.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("heading") || lower.startsWith("标题")) {
-            for (int i = 0; i < lower.length(); i++) {
-                char c = lower.charAt(i);
-                if (c >= '1' && c <= '6') {
-                    return c - '0';
-                }
-            }
-            return 2;
-        }
-        return "title".equals(lower) ? 1 : 0;
-    }
-
-    private static StructuredPreview parseXlsx(Path file, long size) throws IOException {
-        if (size > MAX_OFFICE_BYTES) {
-            return StructuredPreview.error("xlsx", "Excel 表格超过 30 MB，请使用「系统打开」或「下载」查看。");
-        }
-        List<SheetData> sheets = new ArrayList<>();
-        boolean truncated = false;
-        DataFormatter formatter = new DataFormatter(Locale.ROOT);
-        OfficeSupport.hardenZip();
-        try (InputStream in = Files.newInputStream(file); Workbook workbook = WorkbookFactory.create(in)) {
-            FormulaEvaluator evaluator = workbook.getCreationHelper().createFormulaEvaluator();
-            int count = workbook.getNumberOfSheets();
-            if (count > MAX_SHEETS) {
-                truncated = true;
-            }
-            for (int s = 0; s < Math.min(count, MAX_SHEETS); s++) {
-                Sheet sheet = workbook.getSheetAt(s);
-                SheetData parsed = readSheet(sheet, formatter, evaluator);
-                if (parsed.truncated()) {
-                    truncated = true;
-                }
-                sheets.add(parsed);
-            }
-        }
-        return new StructuredPreview("xlsx", truncated, null, null, sheets, null, null);
-    }
-
-    private static SheetData readSheet(Sheet sheet, DataFormatter formatter, FormulaEvaluator evaluator) {
-        List<List<String>> rows = new ArrayList<>();
-        int maxCol = 0;
-        boolean sheetTruncated = false;
-        int totalRows = 0;
-        for (Row row : sheet) {
-            totalRows++;
-            if (rows.size() >= MAX_SHEET_ROWS) {
-                sheetTruncated = true;
-                continue;
-            }
-            int lastCell = Math.min(Math.max(0, (int)row.getLastCellNum()), MAX_SHEET_COLS);
-            if (row.getLastCellNum() > MAX_SHEET_COLS) {
-                sheetTruncated = true;
-            }
-            List<String> values = new ArrayList<>(lastCell);
-            for (int c = 0; c < lastCell; c++) {
-                Cell cell = row.getCell(c);
-                values.add(cell == null ? "" : OfficeSupport.safeCellText(cell, formatter, evaluator));
-            }
-            maxCol = Math.max(maxCol, values.size());
-            rows.add(values);
-        }
-        for (List<String> row : rows) {
-            while (row.size() < maxCol) {
-                row.add("");
-            }
-        }
-        return new SheetData(sheet.getSheetName(), rows, totalRows, sheetTruncated);
-    }
-
-    private static StructuredPreview parsePptx(Path file, long size) throws IOException {
-        if (size > MAX_OFFICE_BYTES) {
-            return StructuredPreview.error("pptx", "PPT 演示文稿超过 30 MB，请使用「系统打开」或「下载」查看。");
-        }
-        List<SlideData> slides = new ArrayList<>();
-        boolean truncated = false;
-        OfficeSupport.hardenZip();
-        try (InputStream in = Files.newInputStream(file); XMLSlideShow ppt = new XMLSlideShow(in)) {
-            int index = 0;
-            for (XSLFSlide slide : ppt.getSlides()) {
-                index++;
-                if (slides.size() >= MAX_SLIDES) {
-                    truncated = true;
-                    break;
-                }
-                slides.add(readSlide(slide, index));
-            }
-        }
-        return new StructuredPreview("pptx", truncated, null, null, null, slides, null);
-    }
-
-    private static SlideData readSlide(XSLFSlide slide, int index) {
-        String title = slide.getTitle() == null ? "" : slide.getTitle().strip();
-        List<String> paragraphs = new ArrayList<>();
-        List<List<List<String>>> tables = new ArrayList<>();
-        for (XSLFShape shape : slide.getShapes()) {
-            if (shape instanceof XSLFTextShape textShape) {
-                for (XSLFTextParagraph p : textShape.getTextParagraphs()) {
-                    String line = p.getText() == null ? "" : p.getText().strip();
-                    if (!line.isEmpty() && !line.equals(title)) {
-                        paragraphs.add(line);
-                    }
-                }
-            } else if (shape instanceof XSLFTable table) {
-                List<List<String>> rows = new ArrayList<>();
-                for (XSLFTableRow row : table.getRows()) {
-                    List<String> cells = new ArrayList<>();
-                    for (XSLFTableCell cell : row.getCells()) {
-                        cells.add(cell.getText() == null ? "" : cell.getText().strip());
-                    }
-                    rows.add(cells);
-                }
-                if (!rows.isEmpty()) {
-                    tables.add(rows);
-                }
-            }
-        }
-        String notes = readSlideNotes(slide.getNotes());
-        return new SlideData(index, title, paragraphs, tables, notes);
-    }
-
-    private static String readSlideNotes(XSLFNotes notes) {
-        if (notes == null) {
-            return "";
-        }
-        StringBuilder out = new StringBuilder();
-        for (XSLFShape shape : notes.getShapes()) {
-            if (shape instanceof XSLFTextShape textShape) {
-                String text = textShape.getText() == null ? "" : textShape.getText().strip();
-                if (!text.isEmpty() && !text.matches("\\d+")) {
-                    if (!out.isEmpty()) {
-                        out.append('\n');
-                    }
-                    out.append(text);
-                }
-            }
-        }
-        return out.toString();
-    }
-
-    private static StructuredPreview parseArchive(Path file, long size) throws IOException {
-        if (size > MAX_ARCHIVE_BYTES) {
-            return StructuredPreview.error("archive", "压缩包超过 200 MB，请使用「系统打开」查看。");
-        }
-        List<ArchiveItem> items = new ArrayList<>();
-        boolean truncated = false;
-        try (ZipFile zip = new ZipFile(file.toFile())) {
-            Enumeration<? extends ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry entry = entries.nextElement();
-                if (items.size() >= MAX_ARCHIVE_ENTRIES) {
-                    truncated = true;
-                    break;
-                }
-                items.add(new ArchiveItem(entry.getName(), entry.isDirectory(), Math.max(0L, entry.getSize()),
-                    Math.max(0L, entry.getCompressedSize())));
-            }
-        }
-        return new StructuredPreview("archive", truncated, null, null, null, null, items);
-    }
-
-    private static StructuredPreview parseSqlite(Path file, long size) throws IOException, SQLException {
-        if (!hasSqliteMagic(file)) {
-            return null;
-        }
-        if (size > MAX_SQLITE_BYTES) {
-            return StructuredPreview.error("sqlite", "SQLite 数据库超过 100 MB，请使用「系统打开」或下载后用专业工具查看。");
-        }
-        SQLiteConfig config = new SQLiteConfig();
-        config.setReadOnly(true);
-        config.setBusyTimeout(2000);
-        String url = "jdbc:sqlite:" + file.toAbsolutePath().normalize();
-        List<SheetData> tables = new ArrayList<>();
-        boolean truncated = false;
-        try (Connection conn = DriverManager.getConnection(url, config.toProperties())) {
-            List<String> tableNames = new ArrayList<>();
-            try (PreparedStatement ps = conn.prepareStatement(
-                "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY type, name")) {
-                try (ResultSet rs = ps.executeQuery()) {
-                    while (rs.next()) {
-                        if (tableNames.size() >= MAX_SQLITE_TABLES) {
-                            truncated = true;
-                            break;
-                        }
-                        String name = rs.getString(1);
-                        if (name != null && !name.isBlank()) {
-                            tableNames.add(name);
-                        }
-                    }
-                }
-            }
-            for (String tableName : tableNames) {
-                SheetData sheet = readSqliteTable(conn, tableName);
-                if (sheet.truncated()) {
-                    truncated = true;
-                }
-                tables.add(sheet);
-            }
-        }
-        return new StructuredPreview("sqlite", truncated, null, null, tables, null, null);
-    }
-
-    private static boolean hasSqliteMagic(Path file) throws IOException {
-        try (InputStream in = Files.newInputStream(file)) {
-            byte[] header = in.readNBytes(SQLITE_MAGIC.length);
-            return Arrays.equals(header, SQLITE_MAGIC);
-        }
-    }
-
-    private static SheetData readSqliteTable(Connection conn, String tableName) throws SQLException {
-        String quoted = "\"" + tableName.replace("\"", "\"\"") + "\"";
-        int totalRows = 0;
-        try (Statement st = conn.createStatement();
-            ResultSet countRs = st.executeQuery("SELECT COUNT(*) FROM " + quoted)) {
-            if (countRs.next()) {
-                totalRows = Math.max(0, countRs.getInt(1));
-            }
-        }
-        List<List<String>> rows = new ArrayList<>();
-        boolean tableTruncated = false;
-        try (Statement st = conn.createStatement();
-            ResultSet rs = st.executeQuery("SELECT * FROM " + quoted + " LIMIT " + (MAX_SQLITE_ROWS + 1))) {
-            ResultSetMetaData meta = rs.getMetaData();
-            int totalCols = meta.getColumnCount();
-            int colLimit = Math.min(totalCols, MAX_SQLITE_COLS);
-            if (totalCols > MAX_SQLITE_COLS) {
-                tableTruncated = true;
-            }
-            List<String> headers = new ArrayList<>(colLimit);
-            for (int c = 1; c <= colLimit; c++) {
-                String label = meta.getColumnLabel(c);
-                headers.add(label == null || label.isEmpty() ? ("col_" + c) : label);
-            }
-            rows.add(headers);
-            int fetched = 0;
-            while (rs.next()) {
-                if (fetched >= MAX_SQLITE_ROWS) {
-                    tableTruncated = true;
-                    break;
-                }
-                List<String> record = new ArrayList<>(colLimit);
-                for (int c = 1; c <= colLimit; c++) {
-                    Object value = rs.getObject(c);
-                    record.add(formatSqliteValue(value));
-                }
-                rows.add(record);
-                fetched++;
-            }
-        }
-        return new SheetData(tableName, rows, Math.max(totalRows, Math.max(0, rows.size() - 1)), tableTruncated);
-    }
-
-    private static String formatSqliteValue(Object value) {
-        if (value == null) {
-            return "";
-        }
-        if (value instanceof byte[] bytes) {
-            return "<BLOB " + bytes.length + " bytes>";
-        }
-        return String.valueOf(value);
-    }
-
-    private static String probeContentType(Path file) {
-        try {
-            String probed = Files.probeContentType(file);
-            return probed == null || probed.isBlank() ? MediaType.APPLICATION_OCTET_STREAM_VALUE : probed;
-        } catch (IOException e) {
-            return MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        }
     }
 
     public record PreviewMeta(String kind, String mimeType) {

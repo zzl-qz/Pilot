@@ -22,17 +22,23 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
-/** 会话改动审阅：读取该会话工作区的 git 状态与 diff，并按文件撤销改动。 */
+/**
+ * 会话改动审阅接口：读取工作区 Git 状态与 diff，并支持按文件/Hunk 撤销、暂存、提交、分支切换与 Stash。
+ */
 @RestController
 @RequestMapping("/api/sessions/{id}")
-@RequiredArgsConstructor
 public class ChangeController {
-    private final SessionService sessions;
-    private final ChangeService changes;
-    private final AgentProperties properties;
-    private WorkspaceLockPort runs;
+
+    private final SessionService sessions; // 会话查询服务
+    private final ChangeService changes; // 变更审阅与 Git 操作服务
+    private final AgentProperties properties; // 默认工作区配置
+    private WorkspaceLockPort runs; // 可选工作区写锁端口
+
+    public ChangeController(SessionService sessions, ChangeService changes, AgentProperties properties) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.changes = Checks.isNotNull(changes, "changes 不能为空");
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+    }
 
     @Autowired(required = false)
     void setRuns(WorkspaceLockPort runs) {
@@ -44,11 +50,7 @@ public class ChangeController {
         return changes.inspect(workspace(id));
     }
 
-    /**
-     * 单个文件的补丁：整份 diff 被截断时，界面点开某个文件再按需取。
-     *
-     * @param path 工作区内的相对路径
-     */
+    /** 单个文件的补丁：整份 diff 被截断时，界面按需读取。 */
     @GetMapping("/diff/file")
     public ChangeService.FilePatch fileDiff(@PathVariable String id, @RequestParam String path) {
         Checks.isNotBlank(path, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "path 不能为空"));
@@ -59,11 +61,7 @@ public class ChangeController {
         }
     }
 
-    /**
-     * 撤销改动：{@code paths} 里的文件回退到 HEAD（未跟踪的直接删除），{@code all=true} 时撤销全部。
-     *
-     * <p>与 diff 使用同一套工作区解析，避免「看的是 A 仓库、撤的是 B 仓库」。
-     */
+    /** 撤销改动：已跟踪文件回退到 HEAD，未跟踪文件直接删除；all=true 时撤销全部。 */
     @PostMapping("/diff/restore")
     public ChangeService.RestoreReport restore(@PathVariable String id,
         @RequestBody(required = false) RestoreRequest request) {
@@ -180,10 +178,7 @@ public class ChangeController {
         return Path.of(workspace);
     }
 
-    /**
-     * @param all 为 true 时撤销工作区里的全部改动，忽略 {@code paths}。
-     *            用包装类型：缺省字段按 null 反序列化，primitive 会直接 400。
-     */
+    /** 撤销改动请求（all 用包装类型，缺省字段反序列化为 null）。 */
     public record RestoreRequest(List<String> paths, Boolean all) {
     }
 

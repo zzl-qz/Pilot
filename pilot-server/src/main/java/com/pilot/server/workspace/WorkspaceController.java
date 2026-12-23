@@ -17,14 +17,18 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
-/** 本地目录浏览：让用户在新建会话时选择工作区，而不是依赖服务端固定的 workspace。 */
+/**
+ * 本地目录浏览与草稿态工作区文件接口：支持新建会话前选择工作区、预览与轻编辑已登记目录文件。
+ */
 @RestController
 @RequestMapping("/api/workspaces")
-@RequiredArgsConstructor
 public class WorkspaceController {
-    private final WorkspaceService workspaces;
+
+    private final WorkspaceService workspaces; // 工作区目录浏览与登记校验服务
+
+    public WorkspaceController(WorkspaceService workspaces) {
+        this.workspaces = Checks.isNotNull(workspaces, "workspaces 不能为空");
+    }
 
     @GetMapping("/roots")
     public List<WorkspaceService.RootEntry> roots() {
@@ -75,6 +79,15 @@ public class WorkspaceController {
             request.content(), request.expectedHash());
     }
 
+    @GetMapping("/browse")
+    public WorkspaceService.BrowseResult browse(@RequestParam(name = "path", required = false) String path) {
+        try {
+            return workspaces.browse(path);
+        } catch (UncheckedIOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+    }
+
     private Path safeWorkspace(String root, String path) {
         Path workspace = workspaces.requireRegisteredWorkspace(root);
         workspaces.requireSafeWorkspaceFile(workspace, path);
@@ -88,14 +101,5 @@ public class WorkspaceController {
     }
 
     public record WorkspaceSaveRequest(String root, String path, String content, String expectedHash) {
-    }
-
-    @GetMapping("/browse")
-    public WorkspaceService.BrowseResult browse(@RequestParam(name = "path", required = false) String path) {
-        try {
-            return workspaces.browse(path);
-        } catch (UncheckedIOException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
     }
 }

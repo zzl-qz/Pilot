@@ -7,17 +7,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
 
-/** 跨平台本机外部终端与 IDE 启动协作件（Windows / macOS / Linux），统一失败诊断与替代指引。 */
-final class NativeWorkspaceLauncher {
-    private NativeWorkspaceLauncher() {
-    }
+import lombok.Getter;
 
-    record LaunchPlan(String label, List<String> command, Path workdir) {
+/**
+ * 跨平台本机外部终端与 IDE 启动协作件（Windows / macOS / Linux），统一失败诊断与替代指引。
+ */
+final class NativeWorkspaceLauncher {
+
+    private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+"); // 压缩错误输出连续空白
+
+    private NativeWorkspaceLauncher() {
     }
 
     static UniversalFilePreviewService.OpenResult openTerminal(Path target) {
@@ -28,7 +33,7 @@ final class NativeWorkspaceLauncher {
             return new UniversalFilePreviewService.OpenResult(false, "当前系统未检测到可用的终端程序。",
                 "可复制目录路径后手动在终端中打开：" + targetDir.toAbsolutePath().normalize());
         }
-        return runLauncher(plan.command(), plan.workdir(), "已在终端中打开 " + displayLabel(targetDir), "打开外部终端失败",
+        return runLauncher(plan.getCommand(), plan.getWorkdir(), "已在终端中打开 " + displayLabel(targetDir), "打开外部终端失败",
             "请确认本机终端程序可用，或改用工作台内「命令」面板执行命令。");
     }
 
@@ -41,8 +46,8 @@ final class NativeWorkspaceLauncher {
         }
         String location = line != null && line > 0 && Files.isRegularFile(target) ? displayLabel(target) + ":" + line
             : displayLabel(target);
-        return runLauncher(plan.command(), plan.workdir(), "已在 " + plan.label() + " 中打开 " + location,
-            "调用 " + plan.label() + " 失败", "请确认编辑器已安装且命令行入口正常。");
+        return runLauncher(plan.getCommand(), plan.getWorkdir(), "已在 " + plan.getLabel() + " 中打开 " + location,
+            "调用 " + plan.getLabel() + " 失败", "请确认编辑器已安装且命令行入口正常。");
     }
 
     static UniversalFilePreviewService.OpenResult runLauncher(List<String> command, Path workdir, String successMessage,
@@ -60,8 +65,8 @@ final class NativeWorkspaceLauncher {
                 int code = process.exitValue();
                 String detail = "";
                 try {
-                    detail = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS)).replaceAll("\\s+", " ")
-                        .strip();
+                    String decoded = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS));
+                    detail = WHITESPACE_RUN.matcher(decoded).replaceAll(" ").strip();
                 } catch (Exception ignored) {
                     stderrTask.cancel(true);
                 }
@@ -169,5 +174,18 @@ final class NativeWorkspaceLauncher {
 
     static String displayLabel(Path path) {
         return path.getFileName() == null ? path.toString() : path.getFileName().toString();
+    }
+
+    @Getter
+    static class LaunchPlan {
+        private final String label; // 目标终端或编辑器展示名称
+        private final List<String> command; // 完整启动命令参数
+        private final Path workdir; // 启动工作目录
+
+        LaunchPlan(String label, List<String> command, Path workdir) {
+            this.label = label;
+            this.command = command;
+            this.workdir = workdir;
+        }
     }
 }

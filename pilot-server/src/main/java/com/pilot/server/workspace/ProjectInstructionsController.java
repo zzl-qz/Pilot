@@ -32,26 +32,29 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
-/** 会话旁项目说明接口：读写工作区根目录 AGENTS.md，并只读汇总 .pilot/rules/*.md。 */
+/**
+ * 会话与工作区项目说明接口：读写工作区根目录 AGENTS.md，并只读汇总 .pilot/rules/*.md。
+ */
 @RestController
 @RequestMapping("/api")
 public class ProjectInstructionsController {
-    private static final int MAX_RULES_FILES = 50;
-    private static final int MAX_RULES_DEPTH = 4;
-    private static final int RULE_PREVIEW_READ_CHARS = 240;
-    private static final int RULE_PREVIEW_CHARS = 120;
 
-    private final SessionService sessions;
-    private final WorkspaceService workspaceService;
-    private final AgentProperties properties;
-    private WorkspaceLockPort runs;
+    private static final int MAX_RULES_FILES = 50; // 面板最多展示的规则文件数量
+    private static final int MAX_RULES_DEPTH = 4; // 规则目录扫描最大深度
+    private static final int RULE_PREVIEW_READ_CHARS = 240; // 单条规则摘要最大预读字符数
+    private static final int RULE_PREVIEW_CHARS = 120; // 单条规则摘要展示最大字符数
+
+    private final SessionService sessions; // 会话查询服务
+    private final WorkspaceService workspaceService; // 工作区路径校验服务
+    private final AgentProperties properties; // 默认工作区配置
+    private WorkspaceLockPort runs; // 可选工作区写锁端口
 
     @Autowired
     public ProjectInstructionsController(SessionService sessions, WorkspaceService workspaceService,
         AgentProperties properties) {
-        this.sessions = sessions;
-        this.workspaceService = workspaceService;
-        this.properties = properties;
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.workspaceService = Checks.isNotNull(workspaceService, "workspaceService 不能为空");
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
     }
 
     @Autowired(required = false)
@@ -104,9 +107,8 @@ public class ProjectInstructionsController {
             Path agentsPath = ProjectRulesFile.path(workspaceRoot);
             Checks.isTrue(!Files.isSymbolicLink(agentsPath),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库中直接修改"));
-            Path realRoot;
             try {
-                realRoot = workspaceRoot.toRealPath();
+                Path realRoot = workspaceRoot.toRealPath();
                 if (Files.exists(agentsPath, LinkOption.NOFOLLOW_LINKS)) {
                     Checks.isTrue(agentsPath.toRealPath().startsWith(realRoot),
                         () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 路径越界工作区"));
@@ -114,6 +116,7 @@ public class ProjectInstructionsController {
             } catch (IOException e) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "校验 AGENTS.md 路径失败：" + e.getMessage());
             }
+
             String body = content == null ? "" : content.replace("\r\n", "\n").replace('\r', '\n');
             if (body.strip().isEmpty()) {
                 try {
@@ -152,7 +155,7 @@ public class ProjectInstructionsController {
         if (!realRulesDir.startsWith(realRoot)) {
             return List.of();
         }
-        ArrayList<RuleFileSummary> summaries = new ArrayList<>();
+        List<RuleFileSummary> summaries = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(rulesDir, MAX_RULES_DEPTH)) {
             List<Path> candidates = walk
                 .filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))

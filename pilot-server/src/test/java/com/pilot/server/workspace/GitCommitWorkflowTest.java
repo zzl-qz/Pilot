@@ -2,6 +2,7 @@ package com.pilot.server.workspace;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -12,6 +13,12 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.web.server.ResponseStatusException;
+
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.server.config.AgentProperties;
 
 /** Git 审阅面板闭环测试：按选中文件暂存提交、多行中文提交说明、本地草稿与近期提交历史。 */
 class GitCommitWorkflowTest {
@@ -89,6 +96,7 @@ class GitCommitWorkflowTest {
     @Test
     void supportsDiscardStashBranchesAndReportsSwitchConflicts() throws Exception {
         git("init", "-b", "main");
+        git("config", "core.autocrlf", "false");
         git("config", "user.name", "Pilot Tester");
         git("config", "user.email", "tester@pilot.local");
         Files.writeString(repo.resolve("file.txt"), "base\n", StandardCharsets.UTF_8);
@@ -135,11 +143,80 @@ class GitCommitWorkflowTest {
         assertFalse(service.switchBranch(repo, "main\r\nfeature").ok());
     }
 
+    @Test
+    void exercisesBranchGitServiceSupportAndControllerDirectFlowsWithoutLoopback() throws Exception {
+        Path bareRemote = Files.createDirectories(repo.resolve("remote.git"));
+        Path work = Files.createDirectories(repo.resolve("work"));
+        gitIn(bareRemote, "init", "--bare");
+        gitIn(work, "init", "-b", "main");
+        gitIn(work, "config", "user.name", "Pilot Tester");
+        gitIn(work, "config", "user.email", "tester@pilot.local");
+        Files.writeString(work.resolve("README.md"), "# Base\n", StandardCharsets.UTF_8);
+        gitIn(work, "add", "README.md");
+        gitIn(work, "commit", "-m", "init");
+        gitIn(work, "remote", "add", "origin", bareRemote.toString());
+        gitIn(work, "push", "-u", "origin", "main");
+
+        gitIn(work, "switch", "-c", "feat/unit-branch");
+        Files.writeString(work.resolve("README.md"), "# Base\nupdated\n", StandardCharsets.UTF_8);
+        gitIn(work, "add", "README.md");
+        gitIn(work, "commit", "-m", "feat: update readme");
+
+        SessionService sessions = new SessionService();
+        Session session = sessions.createSession("分支单测", work.toString());
+        AgentProperties properties =
+            new AgentProperties(work.toString(), PermissionMode.AUTO, 120, 3, 5, 300, 4, 120_000, true);
+        BranchGitOperationsService branchGit = new BranchGitOperationsService(p -> false);
+        BranchGitController branchCtrl = new BranchGitController(sessions, branchGit, properties);
+        ChangeController changeCtrl = new ChangeController(sessions, service, properties);
+
+        var branchDiff = branchCtrl.branchDiff(session.id(), null);
+        assertTrue(branchDiff.gitRepository());
+        assertEquals("feat/unit-branch", branchDiff.branch());
+        assertEquals(1, branchDiff.commitCount());
+        assertEquals(1, branchDiff.files().size());
+
+        var preview = branchCtrl.pushPreview(session.id());
+        assertEquals("origin", preview.remote());
+        assertEquals(1, preview.ahead());
+        assertFalse(preview.hasUpstream());
+
+        assertThrows(ResponseStatusException.class,
+            () -> branchCtrl.amend(session.id(), new BranchGitController.AmendRequest("no confirm", false, false)));
+        var amended =
+            branchCtrl.amend(session.id(), new BranchGitController.AmendRequest("feat: amended", true, false));
+        assertEquals("feat: amended", amended.subject());
+
+        var pushed = branchCtrl.push(session.id(),
+            new BranchGitController.PushRequest(null, null, false, true, false));
+        assertTrue(pushed.ok());
+        assertEquals(409, assertThrows(ResponseStatusException.class,
+            () -> branchCtrl.amend(session.id(), new BranchGitController.AmendRequest("pushed", true, false)))
+            .getStatusCode().value());
+
+        gitIn(work, "remote", "set-url", "origin", "git@github.com:octo/pilot.git");
+        var pr = branchCtrl.createPr(session.id(),
+            new BranchGitController.CreatePrRequest("Unit PR", "body", "main", false, true));
+        assertFalse(pr.created());
+        assertTrue(pr.compareUrl().startsWith("https://github.com/octo/pilot/compare/main...feat%2Funit-branch"));
+        assertThrows(IllegalArgumentException.class, () -> BranchGitOperationsService.validateGitRefToken("-bad", "分支"));
+
+        // 校验 ChangeController 显式构造器与主入口委托
+        assertTrue(changeCtrl.branches(session.id()).branches().contains("feat/unit-branch"));
+        assertTrue(changeCtrl.gitLog(session.id(), 5).commits().size() >= 2);
+        assertThrows(IllegalArgumentException.class, () -> new ChangeController(null, service, properties));
+        assertThrows(IllegalArgumentException.class, () -> new BranchGitController(null, branchGit, properties));
+    }
+
     private void git(String... args) throws Exception {
+        gitIn(repo, args);
+    }
+
+    private void gitIn(Path dir, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");
         cmd.addAll(List.of(args));
-        Process process = new ProcessBuilder(cmd).directory(repo.toFile()).redirectErrorStream(true).start();
+        Process process = new ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true).start();
         String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertEquals(0, process.waitFor(), "git " + String.join(" ", args) + " failed: " + output);
     }

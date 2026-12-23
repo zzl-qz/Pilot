@@ -21,17 +21,24 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
-/** 当前分支整体 Diff 与受显式确认的 Git 进阶写操作（Amend / Push 预检与推送 / Create PR）。 */
+/**
+ * 当前分支整体 Diff 与受显式确认的 Git 进阶写操作接口（Amend / Push 预检与推送 / Create PR）。
+ */
 @RestController
 @RequestMapping("/api/sessions/{id}/changes")
-@RequiredArgsConstructor
 public class BranchGitController {
-    private final SessionService sessions;
-    private final BranchGitOperationsService branchGit;
-    private final AgentProperties properties;
-    private WorkspaceLockPort runs;
+
+    private final SessionService sessions; // 会话查询服务
+    private final BranchGitOperationsService branchGit; // 分支差异与进阶 Git 操作服务
+    private final AgentProperties properties; // 默认工作区配置
+    private WorkspaceLockPort runs; // 可选工作区写锁端口
+
+    public BranchGitController(SessionService sessions, BranchGitOperationsService branchGit,
+        AgentProperties properties) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.branchGit = Checks.isNotNull(branchGit, "branchGit 不能为空");
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+    }
 
     @Autowired(required = false)
     void setRuns(WorkspaceLockPort runs) {

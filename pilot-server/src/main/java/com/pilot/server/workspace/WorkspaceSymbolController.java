@@ -22,23 +22,25 @@ import org.springframework.web.bind.annotation.RestController;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.util.FileNames;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-/** 工作区代码符号索引与规则文件清单，为输入框 {@code @symbol:} 与 {@code @rules:} 子选择器提供异步数据源。 */
+/**
+ * 工作区代码符号索引与规则文件清单接口，为输入框 @symbol: 与 @rules: 子选择器提供异步数据源。
+ */
 @RestController
 @RequestMapping("/api/sessions/{id}")
-@RequiredArgsConstructor
 @Slf4j
 public class WorkspaceSymbolController {
+
     private static final Set<String> SOURCE_EXTENSIONS =
         Set.of("java", "ts", "tsx", "js", "jsx", "py", "go", "rs", "kt");
-    private static final int MAX_FILES_SCANNED = 600;
-    private static final long MAX_FILE_BYTES = 256L * 1024L;
-    private static final int MAX_SYMBOLS_LIMIT = 50;
+    private static final int MAX_FILES_SCANNED = 600; // 单次符号检索最多扫描的源文件数
+    private static final long MAX_FILE_BYTES = 256L * 1024L; // 单文件最大读取字节数
+    private static final int MAX_SYMBOLS_LIMIT = 50; // 返回符号条数上限
 
     private static final Pattern TYPE_DECL = Pattern.compile(
         "^\\s*(?:export\\s+)?(?:default\\s+)?(?:public|private|protected|internal|open|sealed|abstract|final|static|data|pub)?\\s*"
@@ -51,8 +53,13 @@ public class WorkspaceSymbolController {
         "^\\s*(?:export\\s+)?const\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\s*(?::[^=]+)?=\\s*(?:async\\s+)?\\([^)]*\\)\\s*=>");
     private static final Pattern MD_HEADING = Pattern.compile("^(#{1,3})\\s+(.+?)\\s*$");
 
-    private final SessionService sessions;
-    private final AgentProperties properties;
+    private final SessionService sessions; // 会话查询服务
+    private final AgentProperties properties; // 默认工作区配置
+
+    public WorkspaceSymbolController(SessionService sessions, AgentProperties properties) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+    }
 
     public record SymbolEntry(String name, String kind, String path, int line) {
     }
