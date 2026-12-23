@@ -19,23 +19,39 @@ import java.nio.file.attribute.DosFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
-/** 先删除子项，再删除根路径；符号链接仅删除链接本身。供源码启动器直接编译复用，须保持仅依赖 JDK 与 pilot-core。 */
+/**
+ * 原子写盘与目录树删除工具：先删除子项再删除根路径，符号链接仅删除链接本身
+ * <p>
+ * 供启动引导（JEP 458 源码直启）直接编译复用，须保持仅依赖 JDK 与 pilot-core。
+ */
 public final class FileTrees {
+
+    /**
+     * 尽力删除统计结果：实际删除的文件数与目录数
+     */
     public record Deletion(int files, int directories) {
+    }
+
+    private enum MoveMode {
+        FALLBACK_REPLACE, STRICT, FAIL_IF_EXISTS
     }
 
     private FileTrees() {
     }
 
-    /** 返回工作区下会话级工作流记录目录 {@code <workspace>/.pilot/workflows/<sessionId>}，避免 verify 与 flow 产生包循环依赖。 */
+    /**
+     * 返回工作区下会话级工作流记录目录（<workspace>/.pilot/workflows/<sessionId>），避免 verify 与 flow 产生包循环依赖
+     */
     public static Path workflowDir(Path workspace, String sessionId) {
-        return workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("workflows")
-            .resolve(sanitizeWorkflowSessionId(sessionId));
+        return workspace.toAbsolutePath().normalize()
+                .resolve(".pilot")
+                .resolve("workflows")
+                .resolve(sanitizeWorkflowSessionId(sessionId));
     }
 
     private static String sanitizeWorkflowSessionId(String sessionId) {
@@ -46,8 +62,8 @@ public final class FileTrees {
         StringBuilder cleaned = new StringBuilder(stripped.length());
         for (int i = 0; i < stripped.length(); i++) {
             char c = stripped.charAt(i);
-            boolean safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
-                || c == '_' || c == '-';
+            boolean safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
             cleaned.append(safe ? c : '_');
         }
         String result = cleaned.toString();
@@ -57,43 +73,48 @@ public final class FileTrees {
         return result.toLowerCase(Locale.ROOT);
     }
 
-    /** 原子写文件（UTF-8）：父目录不存在时自动创建，写同目录临时文件后再尽量原子替换目标。 */
+    /**
+     * 原子写文件（UTF-8）：父目录不存在时自动创建，写同目录临时文件后再尽量原子替换目标
+     */
     public static void writeAtomic(Path target, String content) throws IOException {
-        Objects.requireNonNull(content, "content");
+        requireNotNull(content, "content 不能为空");
         writeAtomic(target, content.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 原子写文件：父目录不存在时自动创建，保留已有文件权限，移动失败时清理临时文件。 */
+    /**
+     * 原子写文件：父目录不存在时自动创建，保留已有文件权限，移动失败时清理临时文件
+     */
     public static void writeAtomic(Path target, byte[] bytes) throws IOException {
         writeAtomicInternal(target, bytes, false, true, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
-    /** 原子写文件并在替换前 {@code fsync} 临时文件，供需要崩溃一致性的状态落盘使用。 */
+    /**
+     * 原子写文件并在替换前 fsync 临时文件，供需要崩溃一致性的状态落盘使用
+     */
     public static void writeAtomicSync(Path target, byte[] bytes) throws IOException {
         writeAtomicInternal(target, bytes, true, false, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
-    /** 原子写文件、{@code fsync} 并可选保留目标文件原有 POSIX 权限（Windows 上自动忽略不支持的 POSIX 视图）。 */
+    /**
+     * 原子写文件、fsync 并可选保留目标文件原有 POSIX 权限（Windows 上自动忽略不支持的 POSIX 视图）
+     */
     public static void writeAtomicSync(Path target, byte[] bytes, boolean preservePermissions) throws IOException {
         writeAtomicInternal(target, bytes, true, preservePermissions, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
     /**
-     * 原子写入并 {@code fsync}；遇到不支持原子替换的磁盘时，仅在目标尚不存在时退回普通移动，
-     * 已存在目标则抛出指定中文错误以保留旧文件。
+     * 原子写入并 fsync；遇到不支持原子替换的磁盘时，仅在目标尚不存在时退回普通移动，
+     * 已存在目标则抛出指定中文错误以保留旧文件
      */
     public static void writeAtomicSyncNewOrFail(Path target, byte[] bytes, String nonAtomicError) throws IOException {
         writeAtomicInternal(target, bytes, true, false, null, MoveMode.FAIL_IF_EXISTS, nonAtomicError);
     }
 
-    private enum MoveMode {
-        FALLBACK_REPLACE, STRICT, FAIL_IF_EXISTS
-    }
-
     private static void writeAtomicInternal(Path target, byte[] bytes, boolean sync, boolean preservePermissions,
-        Set<PosixFilePermission> explicitPermissions, MoveMode mode, String nonAtomicError) throws IOException {
-        Objects.requireNonNull(target, "target");
-        Objects.requireNonNull(bytes, "bytes");
+                                            Set<PosixFilePermission> explicitPermissions, MoveMode mode,
+                                            String nonAtomicError) throws IOException {
+        requireNotNull(target, "target 不能为空");
+        requireNotNull(bytes, "bytes 不能为空");
         Path absolute = target.toAbsolutePath();
         Path parent = absolute.getParent();
         if (parent != null) {
@@ -101,11 +122,12 @@ public final class FileTrees {
         } else {
             parent = Path.of(".").toAbsolutePath();
         }
+
         Path tmp = Files.createTempFile(parent, ".pilot-", ".tmp");
         try {
             if (sync) {
-                try (FileChannel channel =
-                    FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
+                try (FileChannel channel = FileChannel.open(
+                        tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
                     ByteBuffer buffer = ByteBuffer.wrap(bytes);
                     while (buffer.hasRemaining()) {
                         channel.write(buffer);
@@ -123,7 +145,7 @@ public final class FileTrees {
     }
 
     private static void applyPermissions(Path tmp, Path target, boolean preserveExisting,
-        Set<PosixFilePermission> explicit) throws IOException {
+                                         Set<PosixFilePermission> explicit) throws IOException {
         if (explicit != null && !explicit.isEmpty()) {
             try {
                 Files.setPosixFilePermissions(tmp, explicit);
@@ -142,7 +164,7 @@ public final class FileTrees {
     }
 
     private static void moveTempIntoPlace(Path tmp, Path target, MoveMode mode, String nonAtomicError)
-        throws IOException {
+            throws IOException {
         if (mode == MoveMode.STRICT) {
             Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return;
@@ -180,12 +202,15 @@ public final class FileTrees {
         }, Files::deleteIfExists);
     }
 
-    /** 按附件清理原有的逆序统计实际删除的条目。符号链接按删除时的目标类型计数。 */
+    /**
+     * 按逆序尽力删除并统计实际删除的条目；符号链接按删除时的目标类型计数
+     */
     public static Deletion deleteBestEffort(Path root, BiConsumer<Path, IOException> onFailure) {
-        Objects.requireNonNull(onFailure);
-        var entries = new ArrayList<Path>();
+        requireNotNull(onFailure, "onFailure 不能为空");
+        List<Path> entries = new ArrayList<>();
         walkBestEffort(root, onFailure, entries::add);
         entries.sort(Comparator.reverseOrder());
+
         int files = 0;
         int directories = 0;
         for (Path entry : entries) {
@@ -213,19 +238,27 @@ public final class FileTrees {
         }
     }
 
+    // 本类供 JEP 458 源码直启（无外部 classpath），内置空值校验避免引入 pilot-kit 依赖
+    private static void requireNotNull(Object value, String message) {
+        if (value == null) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
     @FunctionalInterface
     private interface PathAction {
         void accept(Path path) throws IOException;
     }
 
-    private static final class DeleteVisitor extends SimpleFileVisitor<Path> {
+    private static class DeleteVisitor extends SimpleFileVisitor<Path> {
+
         private final Path root;
         private final boolean allowMissingRoot;
         private final BiConsumer<Path, IOException> onFailure;
         private final PathAction action;
 
         private DeleteVisitor(Path root, boolean allowMissingRoot, BiConsumer<Path, IOException> onFailure,
-            PathAction action) {
+                              PathAction action) {
             this.root = root;
             this.allowMissingRoot = allowMissingRoot;
             this.onFailure = onFailure;
@@ -265,8 +298,8 @@ public final class FileTrees {
                 return;
             }
             try {
-                DosFileAttributeView dos =
-                    Files.getFileAttributeView(path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+                DosFileAttributeView dos = Files.getFileAttributeView(
+                        path, DosFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
                 if (dos != null) {
                     dos.setReadOnly(false);
                 } else if (HostOs.isWindows()) {

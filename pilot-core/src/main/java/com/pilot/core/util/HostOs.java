@@ -3,11 +3,12 @@ package com.pilot.core.util;
 import java.util.Locale;
 
 /**
- * 当前机器是哪种操作系统。
- * 全项目统一在这里判断，别处不要再各自读 os.name 写一遍 contains("win")。
- * 带参数的版本是纯函数，测试里可以直接传系统名。
+ * 操作系统家族统一判断工具（供全仓与启动引导共用，须保持仅依赖 JDK）
+ * <p>
+ * 带参数重载为纯函数，便于测试直接传入各平台 os.name。
  */
 public final class HostOs {
+
     private HostOs() {
     }
 
@@ -23,7 +24,9 @@ public final class HostOs {
         return isLinux(name());
     }
 
-    /** Windows 的 os.name 都以 Windows 开头；不用 contains("win")，否则 Darwin 会被误判。 */
+    /**
+     * Windows 的 os.name 均以 Windows 开头；不使用 contains("win")，避免把 Darwin 误判为 Windows
+     */
     public static boolean isWindows(String osName) {
         return lower(osName).startsWith("windows");
     }
@@ -37,7 +40,9 @@ public final class HostOs {
         return lower(osName).contains("linux");
     }
 
-    /** os.name 原文，读不到时是空串。每次现读，不缓存。 */
+    /**
+     * 返回当前 os.name 原文（读不到时为空串，每次现读不缓存）
+     */
     public static String name() {
         return System.getProperty("os.name", "");
     }

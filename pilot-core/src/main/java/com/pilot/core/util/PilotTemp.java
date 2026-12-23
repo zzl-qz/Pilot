@@ -1,5 +1,7 @@
 package com.pilot.core.util;
 
+import com.pilot.kit.util.Checks;
+
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
@@ -10,33 +12,38 @@ import java.util.List;
 import java.util.stream.Stream;
 
 /**
- * Pilot 的私有临时根目录。
- *
- * <p>默认是数据目录下的 {@code tmp/}（数据目录本身默认是工作区下的 {@code .pilot}），不再往系统
- * {@code %TEMP%} / {@code /tmp} 写副产物；需要换位置时设 {@code pilot.temp.dir} 或环境变量
- * {@code PILOT_TEMP_DIR}。沙箱的私有临时目录、LSP 数据、冒烟目录都在这个根下面。
+ * Pilot 的私有临时根目录管理
+ * <p>
+ * 默认落在数据目录下的 tmp/（数据目录本身默认为工作区下的 .pilot），不再往系统 %TEMP% / /tmp 写副产物；
+ * 需要换位置时可通过系统属性 pilot.temp.dir 或环境变量 PILOT_TEMP_DIR 覆盖。
  */
 public final class PilotTemp {
+
     public static final String PROPERTY = "pilot.temp.dir";
     public static final String ENV = "PILOT_TEMP_DIR";
-    /** 启动清理只删这些前缀的目录，绝不碰数据目录里其它内容。 */
-    private static final List<String> CLEANED_PREFIXES = List.of("sandbox-", "smoke-");
+
+    private static final List<String> CLEANED_PREFIXES = List.of("sandbox-", "smoke-"); // 启动清理仅限这些前缀目录
 
     private PilotTemp() {
     }
 
-    /** 数据目录：{@code pilot.data.dir} / {@code PILOT_DATA_DIR} 优先，否则当前目录下的 {@code .pilot}。 */
+    /**
+     * 数据目录：pilot.data.dir / PILOT_DATA_DIR 优先，否则取当前目录下的 .pilot
+     */
     public static Path dataDir() {
         String configured = System.getProperty("pilot.data.dir", "");
         if (configured == null || configured.isBlank()) {
             configured = System.getenv("PILOT_DATA_DIR");
         }
-        Path root = configured == null || configured.isBlank() ? Path.of(System.getProperty("user.dir", "."), ".pilot")
-            : Path.of(configured);
+        Path root = configured == null || configured.isBlank()
+                ? Path.of(System.getProperty("user.dir", "."), ".pilot")
+                : Path.of(configured);
         return root.toAbsolutePath().normalize();
     }
 
-    /** 临时根目录；每次调用都确保目录存在，失败时退回数据目录下的 {@code tmp}。 */
+    /**
+     * 临时根目录；每次调用均确保目录存在，创建失败时交由调用方处理而不阻塞启动
+     */
     public static Path root() {
         String configured = System.getProperty(PROPERTY, "");
         if (configured == null || configured.isBlank()) {
@@ -47,18 +54,18 @@ public final class PilotTemp {
         try {
             Files.createDirectories(root);
         } catch (IOException ignored) {
-            // 创建失败时由调用方按自己的错误路径处理，这里不把启动挡住。
+            // 创建失败时由调用方按自己的错误路径处理，这里不把启动挡住
         }
         return root;
     }
 
-    /** 临时根下的某个分类目录（如 {@code sandbox-123}、{@code jdtls/abc}），越界路径直接拒绝。 */
+    /**
+     * 获取临时根下的分类目录（如 sandbox-123、jdtls/abc），越界路径直接拒绝
+     */
     public static Path directory(String bucket) {
         Path root = root();
         Path dir = root.resolve(bucket).normalize();
-        if (!dir.startsWith(root)) {
-            throw new IllegalArgumentException("临时目录越界: " + bucket);
-        }
+        Checks.isTrue(dir.startsWith(root), "临时目录越界: " + bucket);
         try {
             return Files.createDirectories(dir);
         } catch (IOException e) {
@@ -67,23 +74,20 @@ public final class PilotTemp {
     }
 
     /**
-     * 删掉早于 {@code age} 的沙箱/冒烟目录；删不掉就跳过。
-     *
-     * <p>以前落在系统临时目录时有磁盘清理兜底，现在落在数据目录下，必须自己回收，否则每条命令一个
-     * {@code sandbox-*} 目录会一直堆着。
-     *
-     * @return 实际删掉的目录数
+     * 清理早于 age 的沙箱与冒烟目录，遇占用跳过，返回实际删掉的目录数
      */
     public static int cleanupOlderThan(Duration age) {
         Path root = root();
         Instant cutoff = Instant.now().minus(age);
         int removed = 0;
+
         List<Path> entries;
         try (Stream<Path> list = Files.list(root)) {
             entries = list.toList();
         } catch (IOException e) {
             return 0;
         }
+
         for (Path entry : entries) {
             String name = entry.getFileName().toString();
             if (CLEANED_PREFIXES.stream().noneMatch(name::startsWith) || !Files.isDirectory(entry)) {
@@ -95,7 +99,7 @@ public final class PilotTemp {
                     removed++;
                 }
             } catch (IOException ignored) {
-                // 正被别的命令占用：跳过，下次启动再清。
+                // 正被别的命令占用：跳过，下次启动再清
             }
         }
         return removed;

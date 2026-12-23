@@ -3,20 +3,27 @@ package com.pilot.core.util;
 import java.util.Optional;
 
 /**
- * 落盘和接口里用字符串表示的状态。
- * 枚举名就是协议值，改名等于改协议。
- * 记录字段仍保留字符串，旧版本写入的未知值照原样读写，只是不等于任何枚举项。
+ * 落盘与接口协议中以字符串表示的枚举契约
+ * <p>
+ * 枚举名即协议值，改名等于改协议；记录字段保留原始字符串，未知旧值照常透传而不抛异常。
  */
 public interface WireEnum {
-    /** 由枚举自带，值即协议字符串。 */
+
+    /**
+     * 枚举名，即协议字符串值
+     */
     String name();
 
-    /** 和协议字符串比较；null 与未知值都不相等。 */
+    /**
+     * 与协议字符串精确比较；null 与未知值均返回 false
+     */
     default boolean is(String value) {
         return name().equals(value);
     }
 
-    /** value 是否为候选之一。 */
+    /**
+     * 判断协议字符串是否命中候选枚举之一
+     */
     static boolean in(String value, WireEnum... candidates) {
         for (WireEnum candidate : candidates) {
             if (candidate.is(value)) {
@@ -26,7 +33,9 @@ public interface WireEnum {
         return false;
     }
 
-    /** 协议字符串转枚举；null 与未知值返回空，不抛异常。 */
+    /**
+     * 将协议字符串解析为枚举项；null 与未知值返回空 Optional
+     */
     static <E extends Enum<E> & WireEnum> Optional<E> parse(Class<E> type, String value) {
         for (E candidate : type.getEnumConstants()) {
             if (candidate.is(value)) {

@@ -4,16 +4,18 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 
-/** 从文件名或路径里提取扩展名、主干名与临时文件标识。扩展名统一小写，没有扩展名时返回空串。 */
+/**
+ * 文件名与路径辅助工具：提取小写扩展名、主干名以及临时/暂存文件标识
+ */
 public final class FileNames {
+
     private static final List<String> SCRATCH_SUFFIXES = List.of(".tmp", ".bak", ".orig", ".rej");
 
     private FileNames() {
     }
 
     /**
-     * 命中隐藏临时/暂存目录段（如 {@code .tmp}、{@code .tmp-*}、{@code .tmp_*}、{@code .*-tmp}、{@code .*_tmp}、
-     * {@code .scratch}、{@code .scratch-*}、{@code .scratch_*}）或备份后缀（{@code .tmp/.bak/.orig/.rej}）时返回对应标识词。
+     * 命中隐藏临时/暂存目录段（如 .tmp、.tmp-*、.scratch-*）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词
      */
     public static String scratchToken(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
@@ -43,12 +45,14 @@ public final class FileNames {
         if (!lower.startsWith(".")) {
             return false;
         }
-        return lower.equals(".tmp") || lower.startsWith(".tmp-") || lower.startsWith(".tmp_") || lower.endsWith("-tmp")
-            || lower.endsWith("_tmp") || lower.equals(".scratch") || lower.startsWith(".scratch-")
-            || lower.startsWith(".scratch_");
+        return lower.equals(".tmp") || lower.startsWith(".tmp-") || lower.startsWith(".tmp_")
+                || lower.endsWith("-tmp") || lower.endsWith("_tmp")
+                || lower.equals(".scratch") || lower.startsWith(".scratch-") || lower.startsWith(".scratch_");
     }
 
-    /** 不带点的扩展名，例如 {@code report.PDF} 得到 {@code pdf}；忽略目录名里的点。 */
+    /**
+     * 不带点的扩展名（统一小写，忽略目录名中的点；无扩展名返回空串）
+     */
     public static String extension(String filename) {
         if (filename == null) {
             return "";
@@ -57,7 +61,9 @@ public final class FileNames {
         return dot < 0 ? "" : filename.substring(dot + 1).toLowerCase(Locale.ROOT);
     }
 
-    /** {@link #extension(String)} 的 {@link Path} 重载。 */
+    /**
+     * 提取 Path 文件名不带点的小写扩展名
+     */
     public static String extension(Path file) {
         if (file == null || file.getFileName() == null) {
             return "";
@@ -65,7 +71,9 @@ public final class FileNames {
         return extension(file.getFileName().toString());
     }
 
-    /** 带点的扩展名，例如 {@code report.XLSX} 得到 {@code .xlsx}；忽略目录名里的点。 */
+    /**
+     * 带点的扩展名（统一小写，忽略目录名中的点；无扩展名返回空串）
+     */
     public static String dotExtension(String filename) {
         if (filename == null) {
             return "";
@@ -74,7 +82,9 @@ public final class FileNames {
         return dot < 0 ? "" : filename.substring(dot).toLowerCase(Locale.ROOT);
     }
 
-    /** {@link #dotExtension(String)} 的 {@link Path} 重载。 */
+    /**
+     * 提取 Path 文件名带点的小写扩展名
+     */
     public static String dotExtension(Path file) {
         if (file == null || file.getFileName() == null) {
             return "";
@@ -82,7 +92,9 @@ public final class FileNames {
         return dotExtension(file.getFileName().toString());
     }
 
-    /** 去掉目录前缀与最后一段扩展名后的文件名主干，例如 {@code dir.v1/App.java} 得到 {@code App}。 */
+    /**
+     * 去掉目录前缀与最后一段扩展名后的文件名主干
+     */
     public static String stem(String path) {
         if (path == null || path.isEmpty()) {
             return "";

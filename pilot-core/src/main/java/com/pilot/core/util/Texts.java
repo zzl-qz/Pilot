@@ -8,20 +8,26 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Small text-boundary helpers: null-safe blank check, one-line summary, binary probe. */
+/**
+ * 轻量文本边界工具：判空、单行摘要、忽略大小写检索、二进制探测、容错解码与引号分词
+ */
 public final class Texts {
-    /** Only inspect this many leading bytes when probing binary content. */
-    public static final int BINARY_SAMPLE_BYTES = 8000;
+
+    public static final int BINARY_SAMPLE_BYTES = 8000; // 二进制探测仅检查文件头部采样字节数
 
     private Texts() {
     }
 
-    /** Returns true when text is null or contains only whitespace. */
+    /**
+     * 文本为 null 或仅包含空白字符时返回 true
+     */
     public static boolean isBlank(String text) {
         return text == null || text.isBlank();
     }
 
-    /** Collapses whitespace to one line and truncates with an ellipsis when too long. */
+    /**
+     * 将空白折叠为单行，超出 maxChars 时截断并追加省略号
+     */
     public static String oneLine(String text, int maxChars) {
         if (text == null) {
             return "";
@@ -30,7 +36,9 @@ public final class Texts {
         return single.length() <= maxChars ? single : single.substring(0, maxChars) + "\u2026";
     }
 
-    /** 忽略大小写查找。调用方传入的 needle 已经是小写。 */
+    /**
+     * 忽略大小写子串查找（调用方传入的 lowerNeedle 已为小写）
+     */
     public static boolean containsIgnoreCase(String text, String lowerNeedle) {
         if (text == null || lowerNeedle == null) {
             return false;
@@ -54,7 +62,9 @@ public final class Texts {
         return false;
     }
 
-    /** 1 起始行号：offset 之前有多少个换行。 */
+    /**
+     * 1 起始行号：统计 offset 之前出现的换行符数量
+     */
     public static int lineNumberAt(String text, int offset) {
         if (text == null || offset <= 0) {
             return 1;
@@ -68,7 +78,9 @@ public final class Texts {
         return line;
     }
 
-    /** Treats a leading NUL byte as binary content; this is only a coarse probe. */
+    /**
+     * 粗略探测二进制内容：前 BINARY_SAMPLE_BYTES 字节中若出现 NUL 字节则判定为二进制
+     */
     public static boolean isBinary(byte[] bytes) {
         int limit = Math.min(bytes.length, BINARY_SAMPLE_BYTES);
         for (int i = 0; i < limit; i++) {
@@ -79,7 +91,9 @@ public final class Texts {
         return false;
     }
 
-    /** 容错解码源码字节（BOM / 严格 UTF-8 / GB18030 / ISO-8859-1），供跨包索引与工具共用。 */
+    /**
+     * 容错解码源码字节（BOM / 严格 UTF-8 / GB18030 / ISO-8859-1），供跨包索引与工具共用
+     */
     public static String decodeText(byte[] bytes) {
         if (bytes == null || bytes.length == 0) {
             return "";
@@ -103,14 +117,19 @@ public final class Texts {
 
     private static String tryDecodeStrict(byte[] bytes, Charset charset) {
         try {
-            return charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+            return charset.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes))
+                    .toString();
         } catch (CharacterCodingException e) {
             return null;
         }
     }
 
-    /** 按空白切分命令行词元，尊重成对单引号与双引号（不解析 shell 变量或反斜杠转义）。 */
+    /**
+     * 按空白切分命令行词元，尊重成对单引号与双引号（不解析 shell 变量或反斜杠转义）
+     */
     public static List<String> splitQuotedWords(String text) {
         if (text == null || text.isBlank()) {
             return List.of();

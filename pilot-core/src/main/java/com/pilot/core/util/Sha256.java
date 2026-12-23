@@ -11,8 +11,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
-/** SHA-256 的小写十六进制表示，文本固定使用 UTF-8。 */
+/**
+ * SHA-256 小写十六进制摘要工具（文本固定使用 UTF-8；供启动引导复用，须保持仅依赖 JDK）
+ */
 public final class Sha256 {
+
     private Sha256() {
     }
 
@@ -30,9 +33,11 @@ public final class Sha256 {
         return finishHex(hash);
     }
 
-    /** 将文件原始字节追加到现有摘要，适用于按顺序组合文件与元数据的指纹。 */
+    /**
+     * 将文件原始字节追加到现有摘要，适用于按顺序组合文件与元数据的指纹计算
+     */
     public static void update(MessageDigest hash, Path file, OpenOption... options) throws IOException {
-        try (var input = new DigestInputStream(Files.newInputStream(file, options), hash)) {
+        try (DigestInputStream input = new DigestInputStream(Files.newInputStream(file, options), hash)) {
             input.transferTo(OutputStream.nullOutputStream());
         }
     }
