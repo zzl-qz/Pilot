@@ -15,6 +15,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -25,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.terminal.InteractiveTerminalService.OutputChunk;
 import com.pilot.server.terminal.InteractiveTerminalService.TerminalInfo;
 
@@ -47,7 +49,8 @@ class InteractiveTerminalServiceTest {
         assertEquals(workspace.toAbsolutePath().normalize().toString(), term.workspace());
         assertEquals(1, service.list("sess-real").size());
 
-        service.writeInput(term.id(), "echo PILOT_PTY_OK\n");
+        String newline = HostOs.isWindows() ? "\r\n" : "\n";
+        service.writeInput(term.id(), "echo PILOT_PTY_OK" + newline);
         boolean found = await(Duration.ofSeconds(10), () -> collectOutput(term.id()).contains("PILOT_PTY_OK"));
         assertTrue(found, "实际交互终端输出应包含 PILOT_PTY_OK，实际输出：" + collectOutput(term.id()));
     }
@@ -91,17 +94,22 @@ class InteractiveTerminalServiceTest {
         assertEquals(140, resized.cols());
         assertEquals(42, resized.rows());
         assertNotNull(service.stream(term.id(), 0));
+        String newline = HostOs.isWindows() ? "\r\n" : "\n";
         if (TerminalPtyLauncher.MODE_PTY.equals(term.ptyMode())) {
-            service.writeInput(term.id(), "sleep 0.25; stty size\n");
-            boolean kernelResized = await(Duration.ofSeconds(10), () -> collectOutput(term.id()).contains("42 140"));
-            assertTrue(kernelResized, "PTY 内核尺寸应同步为 42 140，实际输出：" + collectOutput(term.id()));
+            String sizeQuery = sizeQueryCommand(term.shell());
+            if (sizeQuery != null) {
+                service.writeInput(term.id(), sizeQuery);
+                boolean kernelResized =
+                    await(Duration.ofSeconds(10), () -> collectOutput(term.id()).contains("42 140"));
+                assertTrue(kernelResized, "PTY 内核尺寸应同步为 42 140，实际输出：" + collectOutput(term.id()));
+            }
         }
 
         TerminalInfo clamped = service.resize(term.id(), 5, 999);
         assertEquals(InteractiveTerminalService.MIN_COLS, clamped.cols());
         assertEquals(InteractiveTerminalService.MAX_ROWS, clamped.rows());
 
-        service.writeInput(term.id(), "exit\n");
+        service.writeInput(term.id(), "exit" + newline);
         boolean exited =
             await(Duration.ofSeconds(10), () -> !service.get(term.id()).map(TerminalInfo::alive).orElse(true));
         assertTrue(exited, "发送 exit 后终端进程应自然退出");
@@ -152,19 +160,19 @@ class InteractiveTerminalServiceTest {
         Path dummyResize = workspace.resolve("resize.txt");
 
         var pwsh = launcher.resolveCommandSpec(true, "C:\\Program Files\\PowerShell\\7\\pwsh.exe", "", 100, 30, null);
-        assertEquals(TerminalPtyLauncher.MODE_WINDOWS_PIPE, pwsh.ptyMode());
-        assertTrue(pwsh.command().contains("-NoLogo"));
-        assertNotNull(pwsh.initInput());
+        assertEquals(TerminalPtyLauncher.MODE_WINDOWS_PIPE, pwsh.getPtyMode());
+        assertTrue(pwsh.getCommand().contains("-NoLogo"));
+        assertNotNull(pwsh.getInitInput());
 
         var cmd = launcher.resolveCommandSpec(true, "cmd.exe", "", 100, 30, null);
-        assertEquals(TerminalPtyLauncher.MODE_WINDOWS_PIPE, cmd.ptyMode());
-        assertTrue(cmd.command().stream().anyMatch(arg -> arg.contains("65001")));
+        assertEquals(TerminalPtyLauncher.MODE_WINDOWS_PIPE, cmd.getPtyMode());
+        assertTrue(cmd.getCommand().stream().anyMatch(arg -> arg.contains("65001")));
 
         var pty = launcher.resolveCommandSpec(false, "/bin/zsh", "/usr/bin/python3", 100, 30, dummyResize);
-        assertEquals(TerminalPtyLauncher.MODE_PTY, pty.ptyMode());
+        assertEquals(TerminalPtyLauncher.MODE_PTY, pty.getPtyMode());
 
         var pipe = launcher.resolveCommandSpec(false, "/bin/sh", "", 100, 30, null);
-        assertEquals(TerminalPtyLauncher.MODE_PIPE, pipe.ptyMode());
+        assertEquals(TerminalPtyLauncher.MODE_PIPE, pipe.getPtyMode());
 
         // 原生 pty4j 跨平台命令构造（Windows ConPTY PowerShell/cmd 与 POSIX interactive shell）
         assertEquals(List.of("C:\\Program Files\\PowerShell\\7\\pwsh.exe", "-NoLogo"),
@@ -188,6 +196,38 @@ class InteractiveTerminalServiceTest {
         assertFalse(env.containsKey("OPENAI_API_KEY"));
         assertFalse(env.containsKey("PILOT_AUTH_TOKEN"));
         assertFalse(env.containsKey("DB_PASSWORD"));
+    }
+
+    @Test
+    void preservesSseWireKeysAndCrossPlatformOutputParsing() {
+        TerminalInfo info = new TerminalInfo("term-1", "global", "/tmp", "/bin/zsh", TerminalPtyLauncher.MODE_PTY,
+            "zsh", 100, 30, true, null, 123L, 2L);
+        var initJson = Jsons.readTree(
+            Jsons.toJson(new TerminalSession.InitEvent(info, List.of(new OutputChunk(2L, "hello")), 2L)));
+        assertEquals("term-1", initJson.path("terminal").path("id").asString());
+        assertEquals(1, initJson.path("chunks").size());
+        assertEquals(2L, initJson.path("lastSeq").asLong());
+
+        var exitJson = Jsons.readTree(Jsons.toJson(new TerminalSession.ExitEvent("term-1", 0, false)));
+        assertEquals("term-1", exitJson.path("id").asString());
+        assertEquals(0, exitJson.path("exitCode").asInt());
+        assertFalse(exitJson.path("alive").asBoolean());
+
+        assertEquals("pwsh", TerminalOutputParser.defaultTitle("C:\\Program Files\\PowerShell\\7\\pwsh.exe"));
+        assertEquals("zsh", TerminalOutputParser.defaultTitle("/bin/zsh"));
+        assertEquals(2, TerminalOutputParser.trailingIncompleteUtf8(new byte[] {'a', (byte)0xE4, (byte)0xB8}));
+        assertEquals(0, TerminalOutputParser.trailingIncompleteUtf8(new byte[] {'a', (byte)0xE4, (byte)0xB8, (byte)0xAD}));
+    }
+
+    private static String sizeQueryCommand(String shell) {
+        if (!HostOs.isWindows()) {
+            return "sleep 0.25; stty size\n";
+        }
+        String lower = shell == null ? "" : shell.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("pwsh.exe") || lower.endsWith("powershell.exe")) {
+            return "Start-Sleep -Milliseconds 250; Write-Output \"$([Console]::WindowHeight) $([Console]::WindowWidth)\"\r\n";
+        }
+        return null;
     }
 
     private String collectOutput(String termId) {

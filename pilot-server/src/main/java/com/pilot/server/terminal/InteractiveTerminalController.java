@@ -26,15 +26,20 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
 import com.pilot.server.terminal.InteractiveTerminalService.TerminalInfo;
 
-import lombok.RequiredArgsConstructor;
-
-/** 跨平台常驻交互式 PTY 终端 REST 与 SSE 控制接口，供 IDE 底部工具窗与右侧工作区复用。 */
+/**
+ * 跨平台常驻交互式 PTY 终端 REST 与 SSE 控制接口，供 IDE 底部工具窗与右侧工作区复用。
+ */
 @RestController
 @RequestMapping("/api/terminals")
-@RequiredArgsConstructor
 public class InteractiveTerminalController {
-    private final InteractiveTerminalService terminals;
-    private final SessionService sessions;
+
+    private final InteractiveTerminalService terminals; // 交互式终端会话服务
+    private final SessionService sessions; // 对话会话查询服务（用于回退工作区目录）
+
+    public InteractiveTerminalController(InteractiveTerminalService terminals, SessionService sessions) {
+        this.terminals = Checks.isNotNull(terminals, "terminals 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+    }
 
     public record CreateTerminalRequest(String sessionId, String workspace, Integer cols, Integer rows, String title) {
     }
@@ -45,11 +50,13 @@ public class InteractiveTerminalController {
     public record TerminalResizeRequest(Integer cols, Integer rows) {
     }
 
+    /** 列出指定会话下的全部交互式终端 */
     @GetMapping
     public List<TerminalInfo> list(@RequestParam(required = false) String sessionId) {
         return terminals.list(sessionId);
     }
 
+    /** 创建并启动一个新的交互式终端 */
     @PostMapping
     public TerminalInfo create(@RequestBody(required = false) CreateTerminalRequest request) throws IOException {
         String sessionId = request == null ? null : request.sessionId();
@@ -60,6 +67,7 @@ public class InteractiveTerminalController {
         return terminals.create(sessionId, workspace, cols, rows, title);
     }
 
+    /** 订阅指定终端的 SSE 实时输出流（支持按序号断点续传） */
     @GetMapping(value = "/{termId}/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> stream(@PathVariable String termId,
         @RequestParam(defaultValue = "0") long afterSeq) {
@@ -67,6 +75,7 @@ public class InteractiveTerminalController {
         return ResponseEntity.ok().header("Cache-Control", "no-cache").header("X-Accel-Buffering", "no").body(emitter);
     }
 
+    /** 向运行中的终端写入原始输入数据 */
     @PostMapping("/{termId}/input")
     public Map<String, Boolean> input(@PathVariable String termId,
         @RequestBody(required = false) TerminalInputRequest request) throws IOException {
@@ -76,6 +85,7 @@ public class InteractiveTerminalController {
         return Map.of("ok", true);
     }
 
+    /** 调整终端窗口行列尺寸 */
     @PostMapping("/{termId}/resize")
     public TerminalInfo resize(@PathVariable String termId,
         @RequestBody(required = false) TerminalResizeRequest request) {
@@ -85,6 +95,7 @@ public class InteractiveTerminalController {
         return terminals.resize(termId, cols, rows);
     }
 
+    /** 关闭并清理指定交互式终端 */
     @DeleteMapping("/{termId}")
     public Map<String, Object> close(@PathVariable String termId) {
         boolean closed = terminals.close(termId);
