@@ -5,8 +5,11 @@ import java.util.Set;
 
 import com.pilot.core.prompt.PromptLibrary;
 
-/** Agent 循环使用的提示词模板目录入口。 */
+/**
+ * Agent 循环提示词模板目录入口
+ */
 public final class LoopPromptCatalog {
+
     private LoopPromptCatalog() {
     }
 

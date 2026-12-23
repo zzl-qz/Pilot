@@ -8,86 +8,63 @@ import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelUsage;
+import com.pilot.kit.util.Checks;
 
 /**
- * 上下文预算：每次采样前按代价从低到高分四层收缩历史，并对 token 预算与字符内存上限解耦。
- *
- * <ol>
- *   <li>旧工具输出换占位符 + 超额旧工具截图降级（{@link #PRUNE_RATIO} 80% 起）——不花模型调用</li>
- *   <li>窗口内超长工具输出首尾截断（{@link #TRUNCATE_RATIO} 86% 起）——不花模型调用</li>
- *   <li>折叠成交接摘要（{@link #PRE_COMPACT_RATIO} 90% 起，
- *       {@link #FORCE_COMPACT_RATIO} 94% 以上允许多压几轮，压不动就退避）</li>
- *   <li>硬裁剪最旧的组（{@link #DROP_RATIO} 96% 起，一次退到 {@link #DROP_TARGET_RATIO} 72%）——不花模型调用</li>
- * </ol>
- *
- * <p>抽成独立类是为了让「什么时候压、压到什么水位、压不动怎么退避」这组判断
- * 能脱离 AgentLoop 单独测；AgentLoop 只剩「调用它」这一行。
+ * 上下文预算状态机：每次采样前按代价从低到高分四层收缩历史（占位符化 → 首尾截断 → 交接摘要 → 硬裁剪），
+ * 解耦 token 预算与字符内存护栏，并通过滞回冷却、失败退避与快速回填熔断保护 KV 前缀缓存
  */
-final class ContextBudget {
-    /** 旧工具输出换占位符与超额工具截图降级的起点（预算占比；保持 82% 以下严格 append-only 以保护 KV 前缀缓存）。 */
-    private static final double PRUNE_RATIO = 0.82;
-    /** 窗口内超长工具输出首尾截断的起点。 */
-    private static final double TRUNCATE_RATIO = 0.87;
-    /** 达到这个比例先压一次；超过强制档时允许多压几轮。 */
-    private static final double PRE_COMPACT_RATIO = 0.90;
-    private static final double FORCE_COMPACT_RATIO = 0.94;
-    /** 仅在接近硬窗保护线时绕过防抖冷却，防止高水位频繁改写破坏 KV 前缀缓存。 */
-    private static final double HARD_PROTECT_RATIO = 0.95;
-    /** 摘要目标水位：压到这个位置，为后续数十步留出只追加空间。 */
-    private static final double TARGET_RATIO = 0.60;
-    /** 摘要也压不下去时，超过这个水位就硬裁剪。 */
-    private static final double DROP_RATIO = 0.96;
-    /** 硬裁剪滞回目标水位：一次腾出余量，避免熔断后每步重写 messages[1]。 */
-    private static final double DROP_TARGET_RATIO = 0.72;
-    /** 熔断后必须真正降到低水位才恢复，刚低于预压线不足以证明抖动已消失。 */
-    private static final double CIRCUIT_RECOVERY_RATIO = 0.70;
-    /** 批量清理后的滞回冷却步长（相对各自预算的比例），确保一次清理后有足够长只追加跑道。 */
-    private static final double COOLDOWN_STEP_RATIO = 0.16;
-    /** Tier 1 清理时保留最近几条工具截图消息，更早的降级为文字占位。 */
-    private static final int PRUNE_KEEP_TOOL_IMAGES = 3;
-    private static final int MAX_COMPACT_ROUNDS = 3;
-    /** 连续三次摘要都没有收益后熔断，避免摘要模型自身形成消耗循环。 */
-    private static final int MAX_CONSECUTIVE_COMPACT_FAILURES = 3;
-    /** 成功压缩后的三个采样边界内再次越线，视为一次快速回填。 */
-    private static final int RAPID_REFILL_WINDOW_APPLIES = 3;
-    /** 快速回填连续出现三次后熔断，之后只走本地裁剪。 */
-    private static final int MAX_RAPID_REFILLS = 3;
+class ContextBudget {
 
-    /** 摘要压缩的动作本身；抽成函数式接口是为了能单独测「压不动时怎么退避」。 */
+    static final double MIN_TOKEN_SCALE = 0.72; // 端点 usage 动态校准系数下界
+    static final double MAX_TOKEN_SCALE = 1.25; // 端点 usage 动态校准系数上界
+
+    private static final double PRUNE_RATIO = 0.82; // 第一层旧输出占位符化与旧图降级起点
+    private static final double TRUNCATE_RATIO = 0.87; // 第二层窗口内超长输出首尾截断起点
+    private static final double PRE_COMPACT_RATIO = 0.90; // 第三层交接摘要触发起点
+    private static final double FORCE_COMPACT_RATIO = 0.94; // 强制多轮压缩阈值
+    private static final double HARD_PROTECT_RATIO = 0.95; // 绕过冷却防抖的硬窗保护线
+    private static final double TARGET_RATIO = 0.60; // 摘要压缩目标水位
+    private static final double DROP_RATIO = 0.96; // 第四层硬裁剪触发线
+    private static final double DROP_TARGET_RATIO = 0.72; // 硬裁剪滞回目标水位
+    private static final double CIRCUIT_RECOVERY_RATIO = 0.70; // 熔断后恢复自动压缩的低水位线
+    private static final double COOLDOWN_STEP_RATIO = 0.16; // 批量清理后的滞回冷却步长
+    private static final int PRUNE_KEEP_TOOL_IMAGES = 3; // 第一层清理保留的最近工具截图条数
+    private static final int MAX_COMPACT_ROUNDS = 3; // 强制档单次最多连续压缩轮次
+    private static final int MAX_CONSECUTIVE_COMPACT_FAILURES = 3; // 连续无收益摘要触发熔断次数
+    private static final int RAPID_REFILL_WINDOW_APPLIES = 3; // 压缩后判定快速回填的采样步数窗口
+    private static final int MAX_RAPID_REFILLS = 3; // 连续快速回填触发熔断次数
+    private static final int MIN_PRUNE_GAP_APPLIES = 3; // 相邻两次第一层清理的最小步数间隔
+    private static final long MIN_CALIBRATION_ESTIMATE_TOKENS = 1_000L; // 参与估算比例校准的最小估算 token
+
+    /** 摘要压缩动作抽象，便于脱离 AgentLoop 独立验证退避与熔断策略 */
     @FunctionalInterface
     interface Compactor {
         ContextCompactor.Outcome compact(List<Message> messages, int charBudget, int tokenBudget);
     }
 
-    private final Compactor compactor;
-    /** 上次压缩没有实际收益时的上下文大小；涨过这个水位之前不再尝试，避免每步白跑一次摘要。 */
-    private int backoffUntilChars;
-    private int backoffUntilTokens;
-    private int consecutiveCompactFailures;
-    private int rapidRefillStreak;
-    private int applyIndex;
-    private int lastSuccessfulCompactApply = -1;
-    private boolean rapidRefillCounted;
-    private boolean compactCircuitOpen;
-    private int nextPruneChars;
-    private int nextPruneTokens;
-    private int nextTruncateChars;
-    private int nextTruncateTokens;
-    /** 连续两次第一层清理之间的最小步数间隔（非 95% 硬保护线时避免相邻回合反复击穿 KV Cache）。 */
-    private static final int MIN_PRUNE_GAP_APPLIES = 3;
-    /** 端点精确 usage 校准系数安全边界：防过度低估也防瞬时代理倍率尖峰过早压缩工作集。 */
-    static final double MIN_TOKEN_SCALE = 0.72;
-    static final double MAX_TOKEN_SCALE = 1.25;
-    private static final long MIN_CALIBRATION_ESTIMATE_TOKENS = 1_000L;
-    private int lastTokenBudget;
-    private int lastCharBudget;
-    private int lastPruneApply = -MIN_PRUNE_GAP_APPLIES;
-    private double tokenScale = 1.0;
-    private boolean tokenScaleCalibrated;
-    private boolean warmPrefixCache;
+    private final Compactor compactor; // 第三层交接摘要执行器
+    private int backoffUntilChars; // 上次无收益压缩后的字符退避水位
+    private int backoffUntilTokens; // 上次无收益压缩后的 token 退避水位
+    private int consecutiveCompactFailures; // 连续无收益摘要次数
+    private int rapidRefillStreak; // 连续快速回填次数
+    private int applyIndex; // 累计进入 apply 的采样步数
+    private int lastSuccessfulCompactApply = -1; // 最近一次成功摘要对应的步数
+    private boolean rapidRefillCounted; // 本轮成功压缩后的回填是否已计入一次
+    private boolean compactCircuitOpen; // 摘要熔断开关（开启后仅走本地清理与硬裁剪）
+    private int nextPruneChars; // 下一次允许第一层清理的字符冷却线
+    private int nextPruneTokens; // 下一次允许第一层清理的 token 冷却线
+    private int nextTruncateChars; // 下一次允许第二层截断的字符冷却线
+    private int nextTruncateTokens; // 下一次允许第二层截断的 token 冷却线
+    private int lastTokenBudget; // 上次生效的 token 预算（用于检测预算变化重置冷却）
+    private int lastCharBudget; // 上次生效的字符预算
+    private int lastPruneApply = -MIN_PRUNE_GAP_APPLIES; // 最近一次实际执行第一层清理的步数
+    private double tokenScale = 1.0; // 本地 token 估算对真实端点 usage 的动态校准倍率
+    private boolean tokenScaleCalibrated; // 是否已完成首次精确校准
+    private boolean warmPrefixCache; // 端点是否已实测命中热前缀缓存
 
     ContextBudget(Compactor compactor) {
-        this.compactor = compactor;
+        this.compactor = Checks.isNotNull(compactor, "摘要压缩器不能为空");
     }
 
     void setTokenScale(double scale) {
@@ -96,7 +73,7 @@ final class ContextBudget {
         }
     }
 
-    /** 标记端点是否已实测命中 KV 前缀缓存；命中时在 90% 预压线前保持严格只追加。 */
+    /** 标记端点是否已实测命中 KV 前缀缓存；命中时在 90% 预压线前保持严格只追加 */
     void setWarmPrefixCache(boolean warm) {
         this.warmPrefixCache = warm;
     }
@@ -107,7 +84,7 @@ final class ContextBudget {
         this.warmPrefixCache = false;
     }
 
-    /** 用端点返回的精确 inputTokens 动态校准本地估算比例，减少高估导致过早清 KV 缓存或低估触发服务端超限。 */
+    /** 用端点返回的精确 inputTokens 动态校准本地估算比例，兼顾缓存保护与防超限 */
     void recordObservedUsage(long estimatedInputTokens, ModelUsage usage) {
         if (usage == null || !usage.exact() || usage.inputTokens() <= 0
             || estimatedInputTokens < MIN_CALIBRATION_ESTIMATE_TOKENS) {
@@ -116,7 +93,7 @@ final class ContextBudget {
         double ratio =
             Math.clamp((double)usage.inputTokens() / (double)estimatedInputTokens, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
         if (!tokenScaleCalibrated) {
-            // 高估（ratio <= 1）直接校准以保护缓存；异常偏高（ratio > 1）从 1.0 平滑上调，防中转站单次计费抖动压垮保留窗
+            // 高估直接校准以保护缓存；异常偏高从 1.0 平滑上调，防单次代理计费抖动压垮保留窗
             tokenScale = ratio <= 1.0 ? ratio : Math.clamp(1.0 * 0.6 + ratio * 0.4, MIN_TOKEN_SCALE, MAX_TOKEN_SCALE);
             tokenScaleCalibrated = true;
             return;
@@ -129,11 +106,7 @@ final class ContextBudget {
         return tokenScale;
     }
 
-    /**
-     * 单预算兼容入口（字符上限与 token 上限取同值，供旧单测使用）。
-     *
-     * @return 本次是否真的压缩过
-     */
+    /** 单预算兼容入口（字符上限与 token 上限取同值） */
     boolean apply(List<Message> messages, int limit, Consumer<SessionEvent> events) {
         return apply(messages, limit, limit, 0, events, ContextCompactor.observedPrefix(messages));
     }
@@ -142,25 +115,13 @@ final class ContextBudget {
         return apply(messages, limit, limit, 0, events, observedThrough);
     }
 
-    /**
-     * 双预算版本：token 预算反映模型输入窗口（含工具/协议/附件固定开销），字符上限独立作为内存护栏。
-     * 低水位（&lt; 80%）与冷却期内严格保持只追加，不改写历史前缀。
-     *
-     * @return 本次是否真的触发了交接摘要压缩
-     */
     boolean apply(List<Message> messages, int tokenBudget, int charBudget, int fixedOverheadTokens,
         Consumer<SessionEvent> events, int observedThrough) {
         return apply(messages, tokenBudget, charBudget, fixedOverheadTokens, events, observedThrough, true);
     }
 
     /**
-     * 双预算版本：token 预算反映模型输入窗口（含工具/协议/附件固定开销），字符上限独立作为内存护栏。
-     * 低水位（&lt; 80%）与冷却期内严格保持只追加，不改写历史前缀。
-     *
-     * @param preservePrefixForModelCompaction {@code true} 时在本地清理压不回预压线前跳过原地改写，
-     *                                         保留未改动热前缀给摘要模型调用；纯本地提取压缩无摘要模型调用，传 {@code false}
-     *                                         以先执行第一/二层工具输出清理并减少尾部残留。
-     * @return 本次是否真的触发了交接摘要压缩
+     * 双预算主入口：低水位与冷却期内严格保持只追加；达到阈值后按层级执行本地清理、摘要压缩或硬裁剪
      */
     boolean apply(List<Message> messages, int tokenBudget, int charBudget, int fixedOverheadTokens,
         Consumer<SessionEvent> events, int observedThrough, boolean preservePrefixForModelCompaction) {
@@ -170,11 +131,11 @@ final class ContextBudget {
         int charsLimit = Math.max(1, charBudget);
         int overhead = Math.max(0, fixedOverheadTokens);
         resetCooldownIfBudgetChanged(tokensLimit, charsLimit);
-        // 单步大输出直接跨过预压线时，若后续要发摘要模型调用，先只读预演本地清理能否压回预压线以下：
-        // 压不回去就不提前原地改写旧前缀，避免摘要请求白白击穿热前缀缓存；若端点已实测命中热前缀缓存，
-        // 在熔断/退避之外直接保住只追加前缀直至 90% 一次摘要重置，杜绝 82%/87% 原地清理击穿数万已缓存 token。
+
+        // 单步大输出直接越过预压线且计划走模型摘要时，若本地清理压不回安全线则保住热前缀直接交由摘要处理
         double preUsage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
-        boolean canModelCompact = preservePrefixForModelCompaction && !compactCircuitOpen && !inBackoff(messages, overhead);
+        boolean canModelCompact =
+            preservePrefixForModelCompaction && !compactCircuitOpen && !inBackoff(messages, overhead);
         boolean deferLocalCleanupForWarmCache = warmPrefixCache && canModelCompact && preUsage < PRE_COMPACT_RATIO;
         boolean compactFirst = canModelCompact && preUsage >= PRE_COMPACT_RATIO
             && (warmPrefixCache || !localCleanupSuffices(messages, tokensLimit, charsLimit, overhead, boundary));
@@ -190,24 +151,35 @@ final class ContextBudget {
         }
         recordRapidRefill();
         if (compactCircuitOpen || inBackoff(messages, overhead)) {
-            // 熔断或退避时只剩本地清理；前面为保住热前缀跳过的那次在这里补回来
             if (compactFirst) {
                 pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);
             }
             dropIfOverBudget(messages, charsLimit, tokensLimit, overhead, boundary);
             return false;
         }
-        // 摘要只替换已观察的前缀。后续本地裁剪仍须避开本次新工具结果和用户纠偏。
+
+        // 摘要只替换已观察前缀，同步维护末尾未观察消息数供后续本地清理避让
         int pending = messages.size() - boundary;
         boolean reduced = runCompactionRounds(messages, tokensLimit, charsLimit, overhead, boundary, usage, events);
         boundary = messages.size() - pending;
         if (!reduced && compactFirst) {
-            // 摘要压缩没生效：回退本地清理，再让硬裁剪兜底
             pruneAndTruncate(messages, tokensLimit, charsLimit, overhead, boundary);
         }
         updateCompactionOutcome(messages, overhead, reduced);
         dropIfOverBudget(messages, charsLimit, tokensLimit, overhead, boundary);
         return reduced;
+    }
+
+    /** 当前占用 / 预算，取字符与 token 两个口径里更高的比例 */
+    static double usage(List<Message> messages, int charBudget, int tokenBudget) {
+        return usage(messages, charBudget, tokenBudget, 0);
+    }
+
+    static double usage(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens) {
+        double byChars = ContextCompactor.totalChars(messages) / (double)Math.max(1, charBudget);
+        double byTokens = (ContextCompactor.estimateTokens(messages) + Math.max(0, fixedOverheadTokens))
+            / (double)Math.max(1, tokenBudget);
+        return Math.max(byChars, byTokens);
     }
 
     private void resetCooldownIfBudgetChanged(int tokensLimit, int charsLimit) {
@@ -226,7 +198,7 @@ final class ContextBudget {
         localCleanup(messages, tokensLimit, charsLimit, overhead, boundary, true);
     }
 
-    /** 只读预演：本地清理能不能把水位压回预压线以下。真实历史与滞回水位都不动。 */
+    /** 只读预演本地清理能否把水位压回预压线以下，不修改真实历史与滞回水位 */
     private boolean localCleanupSuffices(List<Message> messages, int tokensLimit, int charsLimit, int overhead,
         int boundary) {
         List<Message> probe = new ArrayList<>(messages);
@@ -234,17 +206,11 @@ final class ContextBudget {
         return scaledUsage(probe, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO;
     }
 
-    /**
-     * 第一、二层本地清理：占位符化、旧工具图降级、超长输出首尾截断。
-     *
-     * @param commit {@code false} 时只预演（传进来的应是副本），不推进下一次批量清理的滞回水位
-     */
+    /** 第一、二层本地清理：占位符化、旧图降级与超长输出首尾截断 */
     private void localCleanup(List<Message> messages, int tokensLimit, int charsLimit, int overhead, int boundary,
         boolean commit) {
         int charStep = Math.max(1, (int)(charsLimit * COOLDOWN_STEP_RATIO));
         int tokenStep = Math.max(1, (int)(tokensLimit * COOLDOWN_STEP_RATIO));
-        // 这两层不花模型调用。仅越过滞回冷却步长或触及硬保护线（95%）才批量清理一次，
-        // 低水位和冷却期严格 append_only。
         double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
         int curChars = ContextCompactor.totalChars(messages);
         int curTokens = scaledTokens(messages, overhead);
@@ -266,7 +232,7 @@ final class ContextBudget {
             pruneTokensAt = scaledTokens(messages, overhead) + tokenStep;
             usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
             if (prunedThisBoundary && usage < TRUNCATE_RATIO) {
-                // 同一冷却窗口内已改写过前缀并把水位压回安全线：同步推进 Tier 2 冷却线，防止数轮后二次破缓存。
+                // 同一冷却窗口内已改写前缀并压回安全线：同步推进第二层冷却线，避免数轮后二次击穿缓存
                 truncateCharsAt = Math.max(truncateCharsAt, pruneCharsAt);
                 truncateTokensAt = Math.max(truncateTokensAt, pruneTokensAt);
             }
@@ -309,7 +275,7 @@ final class ContextBudget {
     }
 
     private boolean inBackoff(List<Message> messages, int overhead) {
-        // 上一次摘要白跑了一趟模型：上下文再涨 5% 之前别再试
+        // 上次摘要无收益后，在上下文再涨 5% 之前不再重复调用摘要模型
         int currentChars = ContextCompactor.totalChars(messages);
         int currentTokens = scaledTokens(messages, overhead);
         return (backoffUntilChars > 0 || backoffUntilTokens > 0) && currentChars < backoffUntilChars
@@ -375,18 +341,6 @@ final class ContextBudget {
         }
         rapidRefillStreak = 0;
         lastSuccessfulCompactApply = -1;
-    }
-
-    /** 当前占用 / 预算，取字符与 token 两个口径里更满的那个。 */
-    static double usage(List<Message> messages, int charBudget, int tokenBudget) {
-        return usage(messages, charBudget, tokenBudget, 0);
-    }
-
-    static double usage(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens) {
-        double byChars = ContextCompactor.totalChars(messages) / (double)Math.max(1, charBudget);
-        double byTokens = (ContextCompactor.estimateTokens(messages) + Math.max(0, fixedOverheadTokens))
-            / (double)Math.max(1, tokenBudget);
-        return Math.max(byChars, byTokens);
     }
 
     private int scaledTokens(List<Message> messages, int overhead) {

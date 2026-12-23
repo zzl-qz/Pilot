@@ -8,43 +8,33 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.ledger.LedgerEntry;
 import com.pilot.core.ledger.RunLedger;
-import com.pilot.core.ledger.ToolOutcome;
 import com.pilot.core.tool.command.ServiceHarness;
 import com.pilot.core.util.Texts;
 
 import tools.jackson.databind.JsonNode;
 
 /**
- * 长链路上下文压缩的结构化工作态快照（{@code <state_snapshot>}）。
- *
- * <p>由运行时确定性采集并注入压缩交接消息，确保跨 30–60 轮压缩后模型仍准确掌握：
- * <ol>
- *   <li>已确认目标 / 计划路径 / 非目标与约束；</li>
- *   <li>已修改文件清单（合并 {@link RunLedger}、工具调用历史与跨轮继承路径）；</li>
- *   <li>运行中的受管服务（名称、状态、PID、绑定端口、readyUrl）；</li>
- *   <li>最新构建/测试命令及当前活跃失败指纹。</li>
- * </ol>
+ * 长链路上下文压缩的结构化工作态快照（{@code <state_snapshot>}），
+ * 确定性保留已确认目标、计划路径、非目标与约束、已修改文件、运行中受管服务及最新验证失败指纹
  */
 public record CompactionStateSnapshot(String objective, String planPath, List<String> nonGoals,
     List<String> modifiedFiles, List<ActiveService> activeServices, VerificationSummary latestVerification,
     List<String> recentFailures) {
 
-    public static final String START_TAG = "<state_snapshot>";
+    public static final String START_TAG = "<state_snapshot>"; // 快照起止 XML 标签
     public static final String END_TAG = "</state_snapshot>";
 
-    private static final int MAX_OBJECTIVE_CHARS = 240;
-    private static final int MAX_PLAN_PATH_CHARS = 160;
-    private static final int MAX_NON_GOALS = 6;
-    private static final int MAX_NON_GOAL_CHARS = 140;
-    private static final int MAX_MODIFIED_FILES = 40;
-    private static final int MAX_ACTIVE_SERVICES = 8;
-    private static final int MAX_RECENT_FAILURES = 5;
-    private static final int MAX_FAILURE_CHARS = 140;
-    private static final int MAX_COMMAND_CHARS = 160;
-    private static final int MAX_FINGERPRINT_CHARS = 180;
-    private static final int MAX_RENDERED_CHARS = 2_400;
+    private static final int MAX_OBJECTIVE_CHARS = 240; // 目标文本上限
+    private static final int MAX_PLAN_PATH_CHARS = 160; // 计划路径上限
+    private static final int MAX_NON_GOALS = 6; // 非目标与约束条数上限
+    private static final int MAX_NON_GOAL_CHARS = 140; // 单条非目标文本上限
+    private static final int MAX_MODIFIED_FILES = 40; // 已改文件清单上限
+    private static final int MAX_ACTIVE_SERVICES = 8; // 活跃受管服务上限
+    private static final int MAX_FAILURE_CHARS = 140; // 单条失败摘要上限
+    private static final int MAX_COMMAND_CHARS = 160; // 验证命令上限
+    private static final int MAX_FINGERPRINT_CHARS = 180; // 验证失败指纹上限
+    private static final int MAX_RENDERED_CHARS = 2_400; // 渲染后整块最大字符数
 
     private static final Pattern PIN_CHECK_PATTERN =
         Pattern.compile("^(?:(STALE)_)?(PASS|FAIL|INCOMPLETE)\\s+\\[([A-Z_]+)]\\s+(.+?)\\s+→\\s+(.+)$");
@@ -62,10 +52,10 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         activeServices = activeServices == null ? List.of()
             : activeServices.stream().filter(s -> s != null && !s.name().isBlank()).limit(MAX_ACTIVE_SERVICES).toList();
         latestVerification = latestVerification != null && latestVerification.hasContent() ? latestVerification : null;
-        recentFailures = boundStrings(recentFailures, MAX_RECENT_FAILURES, MAX_FAILURE_CHARS);
+        recentFailures = boundStrings(recentFailures, CompactionStateExtractor.MAX_RECENT_FAILURES, MAX_FAILURE_CHARS);
     }
 
-    /** 运行中受管服务快照（来自 {@link ServiceHarness} 实时状态）。 */
+    /** 运行中受管服务快照（来自 ServiceHarness 实时状态） */
     public record ActiveService(String name, Long pid, Integer port, String url, String status) {
         public ActiveService {
             name = sanitizeInline(name, 64);
@@ -110,7 +100,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
     }
 
-    /** 最新验证命令与失败指纹。 */
+    /** 最新验证命令与失败指纹 */
     public record VerificationSummary(String command, String status, String failureFingerprint) {
         public VerificationSummary {
             command = sanitizeInline(command, MAX_COMMAND_CHARS);
@@ -150,172 +140,40 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
             || !activeServices.isEmpty() || latestVerification != null || !recentFailures.isEmpty();
     }
 
-    /** 合并主快照（实时运行时事实）与回退快照（压缩元数据/历史提取），活跃服务严格只采信实时状态不从旧文本复活。 */
+    /** 合并实时运行态快照与历史回退快照；活跃服务严格只采信实时状态不从旧文本复活 */
     public CompactionStateSnapshot merge(CompactionStateSnapshot fallback) {
         if (fallback == null || !fallback.hasContent()) {
             return this;
         }
         String mergedObjective = !objective.isBlank() ? objective : fallback.objective;
         String mergedPlanPath = !planPath.isBlank() ? planPath : fallback.planPath;
-        LinkedHashSet<String> mergedNonGoals = new LinkedHashSet<>(nonGoals);
+        Set<String> mergedNonGoals = new LinkedHashSet<>(nonGoals);
         mergedNonGoals.addAll(fallback.nonGoals);
-        LinkedHashSet<String> mergedFiles = new LinkedHashSet<>(modifiedFiles);
+        Set<String> mergedFiles = new LinkedHashSet<>(modifiedFiles);
         mergedFiles.addAll(fallback.modifiedFiles);
         List<ActiveService> mergedServices = !activeServices.isEmpty() ? activeServices : fallback.activeServices;
         VerificationSummary mergedVerification = mergeVerification(latestVerification, fallback.latestVerification);
-        LinkedHashSet<String> mergedFailures = new LinkedHashSet<>(recentFailures);
+        Set<String> mergedFailures = new LinkedHashSet<>(recentFailures);
         mergedFailures.addAll(fallback.recentFailures);
         return new CompactionStateSnapshot(mergedObjective, mergedPlanPath, List.copyOf(mergedNonGoals),
             List.copyOf(mergedFiles), mergedServices, mergedVerification, List.copyOf(mergedFailures));
     }
 
-    private static VerificationSummary mergeVerification(VerificationSummary primary, VerificationSummary fallback) {
-        if (primary == null) {
-            return fallback;
-        }
-        if (fallback == null) {
-            return primary;
-        }
-        String cmd = !primary.command().isBlank() ? primary.command() : fallback.command();
-        String status = !primary.status().isBlank() ? primary.status() : fallback.status();
-        String fingerprint =
-            !primary.failureFingerprint().isBlank() ? primary.failureFingerprint() : fallback.failureFingerprint();
-        return new VerificationSummary(cmd, status, fingerprint);
-    }
-
-    /** 从 {@link RunLedger} 与活跃失败追踪器构建运行态事实快照。 */
     public static CompactionStateSnapshot fromLedger(String activeGoal, RunLedger ledger,
         VerificationSummary activeFailure) {
-        String objective = activeGoal == null ? "" : activeGoal;
-        LinkedHashSet<String> constraints = new LinkedHashSet<>();
-        LinkedHashSet<String> changed = new LinkedHashSet<>();
-        VerificationSummary verification = activeFailure;
-        LinkedHashSet<String> failures = new LinkedHashSet<>();
-        if (ledger != null) {
-            List<LedgerEntry> entries = ledger.snapshotEntries();
-            for (LedgerEntry entry : entries) {
-                if (entry instanceof LedgerEntry.UserGoalEntry goal) {
-                    if (objective.isBlank()) {
-                        objective = goal.goalText();
-                    }
-                    constraints.addAll(goal.constraints());
-                }
-            }
-            changed.addAll(ledger.collectChangedPaths());
-            List<ToolOutcome.FailureOutcome> ledgerFailures = ledger.collectFailures();
-            for (int i = ledgerFailures.size() - 1; i >= 0 && failures.size() < MAX_RECENT_FAILURES; i--) {
-                ToolOutcome.FailureOutcome item = ledgerFailures.get(i);
-                failures.add("[" + item.errorCode() + "] " + item.message());
-            }
-            if (verification == null) {
-                verification = extractLedgerVerification(ledger);
-            }
-        }
-        return new CompactionStateSnapshot(objective, "", List.copyOf(constraints), List.copyOf(changed), List.of(),
-            verification, List.copyOf(failures));
+        return CompactionStateExtractor.fromLedger(activeGoal, ledger, activeFailure);
     }
 
-    private static VerificationSummary extractLedgerVerification(RunLedger ledger) {
-        var latestOpt = ledger.findLatestVerification();
-        if (latestOpt.isPresent()) {
-            ToolOutcome.VerifyOutcome v = latestOpt.get().outcome();
-            String status =
-                v.isSucceeded() ? "PASSED" : "FAILED (passed=" + v.passedCount() + ", failed=" + v.failedCount() + ")";
-            String fingerprint = "";
-            if (!v.isSucceeded()) {
-                fingerprint = !v.failureSummaries().isEmpty() ? v.failureSummaries().getFirst()
-                    : latestFailureFingerprint(ledger);
-            }
-            return new VerificationSummary(v.adapterName(), status, fingerprint);
-        }
-        String failure = latestFailureFingerprint(ledger);
-        return failure.isBlank() ? null : new VerificationSummary("", "FAILED", failure);
-    }
-
-    private static String latestFailureFingerprint(RunLedger ledger) {
-        List<ToolOutcome.FailureOutcome> failures = ledger.collectFailures();
-        if (failures.isEmpty()) {
-            return "";
-        }
-        ToolOutcome.FailureOutcome last = failures.getLast();
-        return "[" + last.errorCode() + "] " + last.message();
-    }
-
-    /** 从 {@link ContextPins} 元数据 JSON 与工具历史已改文件构建回退快照。 */
     static CompactionStateSnapshot fromPinsJson(JsonNode metadata, Collection<String> historyModified,
         String inheritedPlanPath) {
-        String objective = "";
-        List<String> nonGoals = new ArrayList<>();
-        LinkedHashSet<String> files = new LinkedHashSet<>();
-        if (historyModified != null) {
-            files.addAll(historyModified);
-        }
-        VerificationSummary verification = null;
-        if (metadata != null && metadata.isObject()) {
-            JsonNode reqs = metadata.path("user_requests");
-            if (reqs.isArray() && !reqs.isEmpty()) {
-                objective = reqs.get(0).asString("");
-            }
-            JsonNode constraints = metadata.path("user_constraints");
-            if (constraints.isArray()) {
-                constraints.forEach(item -> nonGoals.add(item.asString("")));
-            }
-            JsonNode pinModified = metadata.path("modified_files");
-            if (pinModified.isArray()) {
-                pinModified.forEach(item -> files.add(item.asString("")));
-            }
-            JsonNode checks = metadata.path("verification_state").path("checks");
-            if (checks.isArray() && !checks.isEmpty()) {
-                String chosen = checks.get(checks.size() - 1).asString("");
-                for (int i = checks.size() - 1; i >= 0; i--) {
-                    String item = checks.get(i).asString("");
-                    if (item.startsWith("FAIL ")) {
-                        chosen = item;
-                        break;
-                    }
-                }
-                verification = VerificationSummary.fromPinCheck(chosen);
-            }
-        }
-        return new CompactionStateSnapshot(objective, inheritedPlanPath, nonGoals, List.copyOf(files), List.of(),
-            verification);
+        return CompactionStateExtractor.fromPinsJson(metadata, historyModified, inheritedPlanPath);
     }
 
-    /** 从上一轮交接消息的 {@code <state_snapshot>} 继承计划路径与已改文件清单（绝不继承已过期的运行中服务）。 */
     static void inheritFromHandoff(String handoffText, Set<String> modifiedTarget, String[] planPathHolder) {
-        if (handoffText == null || handoffText.isBlank()) {
-            return;
-        }
-        int start = handoffText.lastIndexOf(START_TAG);
-        int end = start < 0 ? -1 : handoffText.indexOf(END_TAG, start + START_TAG.length());
-        if (start < 0 || end <= start) {
-            return;
-        }
-        String block = handoffText.substring(start + START_TAG.length(), end);
-        boolean inModified = false;
-        for (String rawLine : block.lines().toList()) {
-            String line = rawLine.strip();
-            if (line.startsWith("plan_path:")) {
-                inModified = false;
-                String candidate = line.substring("plan_path:".length()).strip();
-                if (!candidate.isEmpty() && !"none".equalsIgnoreCase(candidate) && planPathHolder != null
-                    && planPathHolder.length > 0 && (planPathHolder[0] == null || planPathHolder[0].isBlank())) {
-                    planPathHolder[0] = candidate;
-                }
-            } else if ("modified_files:".equals(line)) {
-                inModified = true;
-            } else if (line.endsWith(":")) {
-                inModified = false;
-            } else if (inModified && line.startsWith("- ")) {
-                String path = line.substring(2).strip();
-                if (ToolCallPaths.validTrackedPath(path)) {
-                    modifiedTarget.add(path);
-                }
-            }
-        }
+        CompactionStateExtractor.inheritFromHandoff(handoffText, modifiedTarget, planPathHolder);
     }
 
-    /** 渲染紧凑、有界、防标签注入的 {@code <state_snapshot>} 块；全空时返回空串。 */
+    /** 渲染紧凑、有界、防标签注入的 <state_snapshot> 块；全空时返回空串 */
     public String renderXml() {
         if (!hasContent()) {
             return "";
@@ -347,6 +205,20 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         }
         out.append(END_TAG);
         return out.toString();
+    }
+
+    private static VerificationSummary mergeVerification(VerificationSummary primary, VerificationSummary fallback) {
+        if (primary == null) {
+            return fallback;
+        }
+        if (fallback == null) {
+            return primary;
+        }
+        String cmd = !primary.command().isBlank() ? primary.command() : fallback.command();
+        String status = !primary.status().isBlank() ? primary.status() : fallback.status();
+        String fingerprint =
+            !primary.failureFingerprint().isBlank() ? primary.failureFingerprint() : fallback.failureFingerprint();
+        return new VerificationSummary(cmd, status, fingerprint);
     }
 
     private void appendModifiedFiles(StringBuilder out) {
@@ -402,7 +274,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         if (values == null || values.isEmpty()) {
             return List.of();
         }
-        LinkedHashSet<String> clean = new LinkedHashSet<>();
+        Set<String> clean = new LinkedHashSet<>();
         for (String value : values) {
             String safe = sanitizeInline(value, maxChars);
             if (!safe.isEmpty()) {
@@ -419,7 +291,7 @@ public record CompactionStateSnapshot(String objective, String planPath, List<St
         if (values == null || values.isEmpty()) {
             return List.of();
         }
-        LinkedHashSet<String> clean = new LinkedHashSet<>();
+        Set<String> clean = new LinkedHashSet<>();
         for (String value : values) {
             if (value == null) {
                 continue;

@@ -8,9 +8,11 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 为单次模型请求在尾部追加 Cache-Safe 临时运行上下文，不修改会话历史，也绝不追加 {@code system} 消息破坏 KV Cache 前缀。
+ * 单次请求尾部上下文装配器：追加 Cache-Safe 临时运行提示而不改写会话历史，
+ * 也绝不追加 system 消息破坏 KV Cache 前缀
  */
-public final class RuntimePromptAssembler {
+public class RuntimePromptAssembler {
+
     public record Input(List<Message> baseMessages, String runtimeGuidance, String phaseHint, String pathRules) {
         public Input {
             baseMessages = Copies.list(baseMessages);
@@ -21,7 +23,7 @@ public final class RuntimePromptAssembler {
     }
 
     public List<Message> assemble(Input input) {
-        Checks.isNotNull(input, () -> new IllegalArgumentException("input must not be null"));
+        Checks.isNotNull(input, "输入参数不能为空");
         List<String> sections = new ArrayList<>(3);
         if (!input.phaseHint().isBlank()) {
             sections.add(input.phaseHint().strip());
@@ -39,8 +41,7 @@ public final class RuntimePromptAssembler {
             request.add(Message.ephemeralRuntime(String.join("\n\n", sections)));
         }
         if (!checkpoint.isEmpty()) {
-            // 运行时检查点保持以 RUNTIME_CHECKPOINT_MARKER 开头的瞬态 user 消息（isEphemeralRuntimeContext=true），
-            // 兼顾 Cache-Safe 尾部注入与检查点协议识别。
+            // 运行时检查点保持以 RUNTIME_CHECKPOINT_MARKER 开头的瞬态 user 消息，兼顾缓存安全与协议识别
             request.add(Message.user(checkpoint));
         }
         return List.copyOf(request);

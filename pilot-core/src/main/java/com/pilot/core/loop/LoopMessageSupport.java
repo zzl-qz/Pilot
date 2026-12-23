@@ -9,9 +9,6 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.ledger.LedgerEntry;
 import com.pilot.core.ledger.RunLedger;
 import com.pilot.core.ledger.ToolOutcome;
@@ -24,12 +21,14 @@ import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.ToolSupport;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
- * {@link AgentLoop} 消息、账本与提醒辅助：工具图片统一刷出、账本工具事实记录、质量检查快照读取、
- * 重复/卡住提醒渲染与消息签名工具。
+ * 循环消息、账本与提醒辅助：统一刷出工具图片、记录账本工具事实、读取质量检查代码快照、
+ * 渲染重复/卡住提醒与计算工具调用签名
  */
+@Slf4j
 final class LoopMessageSupport {
-    private static final Logger LOG = LoggerFactory.getLogger(LoopMessageSupport.class);
 
     private LoopMessageSupport() {
     }
@@ -42,8 +41,7 @@ final class LoopMessageSupport {
     }
 
     /**
-     * tool 消息只能是文本，图片必须排在整批 tool 结果之后，否则会拆开
-     * assistant(tool_calls) 与它的 tool 结果，被模型协议拒绝。
+     * tool 消息只能携带文本，图片必须排在整批 tool 结果之后，避免拆开 assistant(tool_calls) 与其工具结果
      */
     static void flushToolImages(List<PendingToolImages> pendingToolImages, List<Message> messages) {
         if (pendingToolImages.isEmpty()) {
@@ -83,7 +81,7 @@ final class LoopMessageSupport {
         runLedger.appendEntry(new LedgerEntry.ToolFactEntry(callId, toolName, fact, Instant.now()));
     }
 
-    /** 收尾前读取本轮仍保留的代码文本。读取失败的文件不加入结果，避免一次快照异常阻断任务。 */
+    /** 收尾前读取本轮保留的源码变更快照；单个文件不可读时跳过，不中断收尾流程 */
     static Map<String, TextChange> qualityChanges(Set<String> changedFiles, Function<String, String> originalFileText,
         Function<String, String> currentFileText) {
         if (changedFiles.isEmpty() || originalFileText == null) {
@@ -101,8 +99,7 @@ final class LoopMessageSupport {
                     changes.put(path, new TextChange(before, after));
                 }
             } catch (RuntimeException readError) {
-                // 单个文件不可读时继续检查其余文件，不因此中断收尾。
-                LOG.debug("跳过不可读源码快照 path={}: {}", path, readError.getMessage());
+                log.debug("跳过不可读源码快照 path={}: {}", path, readError.getMessage());
             }
         }
         return Map.copyOf(changes);
@@ -122,14 +119,14 @@ final class LoopMessageSupport {
         }
     }
 
-    /** 重复调用提醒：模板在 {@code prompts/loop/repeat-reminder.md}。 */
+    /** 重复调用提醒（模板位于 prompts/loop/repeat-reminder.md） */
     static String repeatReminder(List<ToolCall> calls, int count) {
         String tools = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
         return LoopPromptCatalog.render("loop/repeat-reminder", Map.of("count", String.valueOf(count), "tool", tools))
             .strip();
     }
 
-    /** 动态任务仍在运行但观察没有变化时，要求模型换成有意义的等待/替代动作。 */
+    /** 后台任务持续无变化时的防卡住提醒 */
     static String stuckReminder(List<ToolCall> calls, int count, String unchangedState) {
         String tools = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
         return LoopPromptCatalog
