@@ -1,12 +1,9 @@
 package com.pilot.server.run;
 
-/**
- * {@code /boost} 深度推理模式解析器：显式激活多假设对照验证、对抗审查强化、高推理力度与假设-证据账本。
- *
- * <p>支持词边界、大小写不敏感、冒号（{@code /boost:} / {@code /boost：}）以及与 {@code /goal} / {@code /swarm} 组合使用。
- */
+/** `/boost` 深度推理模式解析器，支持词边界、冒号分隔及与其他可组合模式联合使用。 */
 public record BoostMode(boolean active, String goal) {
-    private static final String PREFIX = "/boost";
+
+    private static final String PREFIX = "/boost"; // 深度推理命令前缀
 
     public static BoostMode parse(String rawInput) {
         String goal = SlashPrefix.composableRest(rawInput, PREFIX);

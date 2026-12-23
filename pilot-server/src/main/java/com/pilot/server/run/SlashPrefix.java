@@ -5,19 +5,20 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-/**
- * 斜杠命令前缀：忽略大小写，且必须落在词边界。不匹配时返回 {@code null}。
- * {@code colon} 为真时，额外接受 {@code /cmd:} 与全角冒号；并支持开头的多个可组合模式前缀（如 {@code /goal /boost 任务}）。
- */
+import com.pilot.kit.util.Copies;
+
+/** 斜杠命令前缀解析工具：忽略大小写且要求词边界，不匹配返回 null，并支持开头连续组合模式前缀。 */
 final class SlashPrefix {
+
     private static final List<String> COMPOSABLE_MODES =
-        List.of("/goal", "/boost", "/swarm", "/teamwork", "/browser", "/ego-browser");
+        List.of("/goal", "/boost", "/swarm", "/teamwork", "/browser", "/ego-browser"); // 允许在消息最前端连续组合的模式前缀
 
     private SlashPrefix() {
     }
 
+    /** 剥离单个斜杠前缀；colon 为 true 时额外接受半角与全角冒号分隔。 */
     static String rest(String input, String prefix, boolean colon) {
-        String text = input == null ? "" : input.strip();
+        String text = Copies.trimmed(input);
         if (text.length() < prefix.length() || !text.regionMatches(true, 0, prefix, 0, prefix.length())) {
             return null;
         }
@@ -35,12 +36,9 @@ final class SlashPrefix {
         return null;
     }
 
-    /**
-     * 从消息最前端连续剥离可组合模式前缀（如 {@code /goal /boost ...}、{@code /swarm /goal ...}），
-     * 若目标 {@code prefix} 命中则返回剥离所有开头模式前缀后的纯净任务正文，否则返回 {@code null}。
-     */
+    /** 连续剥离消息最前端的可组合模式前缀；命中目标前缀时返回纯净任务正文，否则返回 null。 */
     static String composableRest(String input, String prefix) {
-        String remaining = input == null ? "" : input.strip();
+        String remaining = Copies.trimmed(input);
         if (remaining.isEmpty()) {
             return null;
         }

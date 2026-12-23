@@ -8,14 +8,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.pilot.core.event.RunOutcome;
+import com.pilot.core.message.Attachment;
 import com.pilot.server.store.PilotDataDir;
+import com.pilot.server.workspace.HistoryFileChange;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -208,9 +214,8 @@ class TaskControlServiceTest {
         assertEquals("", corrected.nextAction());
     }
 
-    @org.junit.jupiter.params.ParameterizedTest
-    @org.junit.jupiter.params.provider.ValueSource(
-        strings = {"UNVERIFIED", "CHECKS_PASSED", "CHECKS_FAILED", "CHECKS_STALE"})
+    @ParameterizedTest
+    @ValueSource(strings = {"UNVERIFIED", "CHECKS_PASSED", "CHECKS_FAILED", "CHECKS_STALE"})
     void directExecutionCanEndWithoutPretendingGoalWasVerified(String phase) {
         var task = tasks.start("session", "解释代码", List.of(), List.of());
         var execution = new TaskControlService.Execution("DIRECT", "", List.of(), List.of(), 1, 0, List.of(), phase,
@@ -245,5 +250,94 @@ class TaskControlServiceTest {
         tasks.execution("session", task, new TaskControlService.Execution("GOAL", "", List.of(), List.of(), 1, 0,
             List.of(), "EXECUTING", "", 0, ""));
         assertEquals("INTERRUPTED", tasks.finish("session").status());
+    }
+
+    @Test
+    void rejectsNullCollaboratorsInConstructorWithChineseMessage() {
+        var mapper = JsonMapper.builder().build();
+        var dataDir = new PilotDataDir(directory.toString());
+        IllegalArgumentException mapperError =
+            assertThrows(IllegalArgumentException.class, () -> new TaskControlService(null, dataDir));
+        assertTrue(mapperError.getMessage().contains("ObjectMapper"));
+        IllegalArgumentException dataError =
+            assertThrows(IllegalArgumentException.class, () -> new TaskControlService(mapper, null));
+        assertTrue(dataError.getMessage().contains("PilotDataDir"));
+    }
+
+    @Test
+    void snapshotResultHistoryChangeCopyAndStablePromptPreserveContractSemantics() {
+        var task = tasks.start("session", "稳定上下文测试", List.of("只改本包"),
+            List.of(new TaskControlService.Acceptance("单测全绿", false, "")));
+        tasks.configureAutomation("session", new TaskControlService.Automation("sched_1", false, true));
+        TaskControlService.TaskContract automated = tasks.load("session");
+        var verified = new TaskControlService.Execution("GOAL", "自动核验", List.of(), List.of(), 2, 100,
+            List.of(new TaskControlService.Evidence("ev_1", "run_command", "", "ok", "v1", "mvn test")), "VERIFIED",
+            "", 0, "done", 0, 0L, 1, TaskControlService.Usage.empty(), List.of("A.java"), "下一步", "期望观察", 0);
+        assertTrue(tasks.executionForRequirements("session", automated, verified));
+
+        // 稳定提示词仅包含用户数据，不掺杂动态 runtime_state_json
+        String stable = tasks.stablePrompt("session");
+        assertTrue(stable.contains("user_task_data_json="));
+        assertFalse(stable.contains("runtime_state_json="));
+        assertTrue(tasks.prompt("session").contains("runtime_state_json="));
+
+        // 自动化任务在 VERIFIED 时自动勾选并写入结果快照
+        TaskControlService.TaskContract finished = tasks.finish("session");
+        assertEquals("COMPLETED", finished.status());
+        assertTrue(finished.acceptance().getFirst().checked());
+        assertTrue(finished.acceptance().getFirst().evidence().contains("ev_1"));
+
+        tasks.snapshotResult("session", "run_res_1");
+        assertEquals(finished, tasks.result("run_res_1"));
+        assertNull(tasks.result("run_res_missing"));
+
+        // copy 不继承自动化归属；historyChange 能准备前后快照字节
+        tasks.copy("session", "copied");
+        assertNull(tasks.load("copied").automation());
+        assertEquals("稳定上下文测试", tasks.load("copied").originalGoal());
+        tasks.snapshot("session", "run_snap_1");
+        HistoryFileChange change = tasks.historyChange("session", "run_snap_1");
+        assertTrue(change.before() != null && change.after() != null);
+    }
+
+    @Test
+    void runStarterQueueDefaultsForwardAndCheckOptimisticRevision() {
+        List<String> steered = new ArrayList<>();
+        RunStarter stub = new RunStarter() {
+            @Override
+            public void start(String sessionId, String runId, String input) {
+            }
+
+            @Override
+            public Optional<String> activeRun(String sessionId) {
+                return Optional.of("run_active");
+            }
+
+            @Override
+            public boolean steer(String sessionId, String text) {
+                steered.add(text);
+                return true;
+            }
+
+            @Override
+            public List<String> queued(String sessionId) {
+                return List.of("第一条");
+            }
+
+            @Override
+            public boolean editQueued(String sessionId, int index, String text) {
+                return index == 0;
+            }
+        };
+
+        assertTrue(stub.followup("s1", new RunStarter.QueuedMessage("继续", List.of(), List.of())));
+        assertFalse(stub.followup("s1", "带图", List.of(new Attachment("a.png", "image/png", "/tmp/a.png")), List.of(0)));
+        assertTrue(stub.steer("s1", "run_active", "立刻调整"));
+        assertFalse(stub.steer("s1", "run_other", "不会转发"));
+        assertEquals(List.of("继续", "立刻调整"), steered);
+
+        String revision = RunStarter.queueRevision(stub.queuedMessages("s1"));
+        assertTrue(stub.editQueued("s1", 0, "改写后", revision));
+        assertFalse(stub.editQueued("s1", 0, "改写后", "stale-rev"));
     }
 }

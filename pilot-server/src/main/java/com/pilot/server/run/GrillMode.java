@@ -1,30 +1,18 @@
 package com.pilot.server.run;
 
-import java.util.Locale;
+import com.pilot.kit.util.Copies;
 
-/**
- * `/grill-me` 开工前结构化逐题追问模式：
- * 激活期间在运行时强锁只读工具，强制通过 `ask_user` 一次一题带推荐项收敛关键决策后再解锁实施。
- */
+/** `/grill-me` 开工前结构化逐题追问模式解析器；激活期间锁定只读工具并收敛关键决策。 */
 public record GrillMode(boolean active, String topic) {
-    private static final String PREFIX = "/grill-me";
+
+    private static final String PREFIX = "/grill-me"; // 逐题追问命令前缀
+    private static final String INTERVIEW_SKILL = "plan-interview"; // 等价触发追问模式的技能名
 
     public static GrillMode parse(String rawInput, String skill) {
-        if ("plan-interview".equalsIgnoreCase(skill == null ? "" : skill.strip())) {
-            return new GrillMode(true, rawInput == null ? "" : rawInput.strip());
+        if (INTERVIEW_SKILL.equalsIgnoreCase(Copies.trimmed(skill))) {
+            return new GrillMode(true, Copies.trimmed(rawInput));
         }
-        if (rawInput == null) {
-            return new GrillMode(false, "");
-        }
-        String trimmed = rawInput.strip();
-        String lower = trimmed.toLowerCase(Locale.ROOT);
-        if (lower.equals(PREFIX)) {
-            return new GrillMode(true, "");
-        }
-        if (lower.startsWith(PREFIX) && trimmed.length() > PREFIX.length()
-            && Character.isWhitespace(trimmed.charAt(PREFIX.length()))) {
-            return new GrillMode(true, trimmed.substring(PREFIX.length()).strip());
-        }
-        return new GrillMode(false, "");
+        String topic = SlashPrefix.rest(rawInput, PREFIX, false);
+        return topic == null ? new GrillMode(false, "") : new GrillMode(true, topic);
     }
 }

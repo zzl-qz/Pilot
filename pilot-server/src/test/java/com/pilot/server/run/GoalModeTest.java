@@ -121,4 +121,32 @@ class GoalModeTest {
         assertTrue(BrowserMode.parse(egoBoost).preferEgo());
         assertEquals("排查回调报错", BrowserMode.parse(egoBoost).prompt());
     }
+
+    @Test
+    void parsesGrillPipelineAndTeamworkModeBoundaries() {
+        assertFalse(GrillMode.parse(null, null).active());
+        assertFalse(GrillMode.parse("/grill-mex 主题", null).active());
+        assertFalse(GrillMode.parse("/grill-me: 主题", null).active());
+        GrillMode grillSlash = GrillMode.parse(" /GRILL-ME  架构拆分 ", null);
+        assertTrue(grillSlash.active());
+        assertEquals("架构拆分", grillSlash.topic());
+        GrillMode grillSkill = GrillMode.parse("  确认边界  ", "plan-interview");
+        assertTrue(grillSkill.active());
+        assertEquals("确认边界", grillSkill.topic());
+
+        assertFalse(PipelineMode.parse(null).active());
+        assertFalse(PipelineMode.parse("/pipelinex a").active());
+        PipelineMode barePipe = PipelineMode.parse("/pipeline");
+        assertTrue(barePipe.active());
+        assertEquals("", barePipe.pipelineName());
+        assertEquals("", barePipe.argument());
+        PipelineMode namedPipe = PipelineMode.parse("/PIPELINE  verify   src/main ");
+        assertTrue(namedPipe.active());
+        assertEquals("verify", namedPipe.pipelineName());
+        assertEquals("src/main", namedPipe.argument());
+
+        TeamworkMode team = TeamworkMode.parse("/teamwork /goal: 并行重构模块");
+        assertTrue(team.active());
+        assertEquals("并行重构模块", team.prompt());
+    }
 }

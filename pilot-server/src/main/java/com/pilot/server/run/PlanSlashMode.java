@@ -1,17 +1,10 @@
 package com.pilot.server.run;
 
-/**
- * {@code /plan} 斜杠只读规划模式的识别与提示词提取。
- *
- * <p>消息以 {@code /plan} 开头（词边界，忽略大小写；{@code /planx} 不算，
- * 支持 {@code /plan}、{@code /plan 任务描述} 及 {@code /plan: 任务描述}）即进入服务端只读规划模式：
- * 从源头剥离写文件与外部副作用工具，注入只读规划系统提示并切换到只读权限门控，
- * 确保直接键入或通过 API 发送 {@code /plan ...} 同样生效。
- */
+/** `/plan` 只读规划模式解析器，按词边界识别并提取规划任务描述。 */
 public record PlanSlashMode(boolean active, String prompt) {
-    private static final String PREFIX = "/plan";
 
-    /** @param input 用户消息原文；null 安全 */
+    private static final String PREFIX = "/plan"; // 只读规划命令前缀
+
     public static PlanSlashMode parse(String input) {
         String prompt = SlashPrefix.rest(input, PREFIX, true);
         return prompt == null ? new PlanSlashMode(false, "") : new PlanSlashMode(true, prompt);
