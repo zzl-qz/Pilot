@@ -12,14 +12,13 @@ import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 
 /**
- * 跨编辑验证失败防空转追踪器。
- *
- * <p>识别「改代码 → 跑同一批失败测试」的反复拉锯：仅编辑源码不清空失败连击，
- * 只有合格验证真正通过或用户 steering 时才重置；采用先温和引导、再策略重置、仅极端死循环才熔断的分级机制。
+ * 跨编辑验证失败防空转追踪器：识别“改代码 -> 跑同一批失败测试”的反复拉锯，
+ * 仅编辑源码不清空失败连击，合格验证通过或用户 steering 时才重置；采用先温和引导、再策略重置、极端死循环熔断的分级机制。
  */
-final class VerificationLoopTracker {
+class VerificationLoopTracker {
     private static final int DEFAULT_SAME_SIGNATURE_NUDGE_1 =
         Integer.getInteger("pilot.loop.verify.same-signature-nudge-1", 2);
     private static final int DEFAULT_FAMILY_FAILURE_NUDGE_1 =
@@ -117,7 +116,7 @@ final class VerificationLoopTracker {
     }
 
     VerificationLoopTracker(Thresholds thresholds, long maxWallClockMs, LongSupplier nanosSource) {
-        this.thresholds = Objects.requireNonNull(thresholds, "thresholds must not be null");
+        this.thresholds = Checks.isNotNull(thresholds, "thresholds 不能为空");
         this.convergenceGuard = new ConvergenceGuard(
             new ConvergenceGuard.Config(thresholds.sameSignatureAbort(), thresholds.sameSignatureAbort(),
                 ConvergenceGuard.Config.DEFAULT_MAX_CYCLE_LENGTH, ConvergenceGuard.Config.DEFAULT_WINDOW_SIZE,

@@ -16,9 +16,9 @@ import java.util.regex.Pattern;
 
 /**
  * 交付前轻量测试 diff 守卫：检测既有测试文件中删除或明显放宽断言的改动，
- * 配合 {@link CompletionGate} 给出最多一次有界纠偏提醒，防止靠删/放宽断言换取测试通过。
+ * 配合 CompletionGate 给出最多一次有界纠偏提醒，防止靠删/放宽断言换取测试通过。
  */
-final class DeliveryDiffGuard {
+class DeliveryDiffGuard {
     private static final long GIT_DIFF_TIMEOUT_SECONDS = 5L;
     private static final int MAX_GIT_DIFF_BYTES = 512 * 1024;
     private static final Pattern ASSERTION_CALL = Pattern.compile(

@@ -13,7 +13,7 @@ import com.pilot.core.tool.ToolSupport;
 /**
  * 一次只追踪一个对抗审查反例实验：核对请求发出后真实执行的结构化命令检查，防止纯文本回复替代实测。
  */
-final class CounterexampleTracker {
+class CounterexampleTracker {
     final AdversarialReasoningReviewer.Experiment request;
     private final Set<String> pendingTasks = new LinkedHashSet<>();
     String source = "";

@@ -12,12 +12,10 @@ import java.util.Map;
 import com.pilot.core.tool.file.FastSyntaxDiagnostics;
 
 /**
- * 追踪当前代码版本尚未消除的快速语法诊断错误，防止携带语法错误的文件被静默交付。
- *
- * <p>当工作区路径可用时，复核前会通过 {@link FastSyntaxDiagnostics#checkFile} 对已记录的报错文件做磁盘复检，
- * 既能识别外部命令/二次编辑已修复的情况，也能避免“二次编辑同一破损文件其他行时增量差集为 0”导致的误清除。
+ * 追踪当前代码版本尚未消除的快速语法诊断错误，防止携带语法错误的文件被静默交付；
+ * 工作区路径可用时复核前通过 FastSyntaxDiagnostics.checkFile 做磁盘复检。
  */
-final class DeliverySyntaxGuard {
+class DeliverySyntaxGuard {
     private static final int MAX_DIAGNOSTIC_EXCERPT_CHARS = 900;
     private final Map<String, String> unresolvedByPath = new LinkedHashMap<>();
 

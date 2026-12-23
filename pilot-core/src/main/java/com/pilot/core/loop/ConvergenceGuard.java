@@ -4,24 +4,17 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
+import com.pilot.kit.util.Checks;
+
 /**
- * 统一防死循环收敛守卫：供 {@link CompletionGate}、{@link IndependentVerificationGate} 与 {@link VerificationLoopTracker} 复用。
- *
- * <p>从数学上保证任意验证-修复闭环在有限步数与有限墙钟时间内严格单调收敛终止：
- * <ul>
- *   <li><b>同错连续停滞检测</b>：同一归一化错误签名连续出现达到阈值（默认 {@value Config#DEFAULT_SAME_ERROR_LIMIT} 次）即熔断；</li>
- *   <li><b>震荡环（Oscillation Cycle）检测</b>：在有界签名窗口中识别 {@code A -> B -> A -> B} 或
- *       {@code A -> B -> C -> A -> B -> C} 乒乓死循环，出现 2 周期立即熔断并输出涉环签名；</li>
- *   <li><b>零有效改动重跑检测</b>：源码指纹未发生变化却反复触发相同失败时立即熔断；</li>
- *   <li><b>总次数与总墙钟时间双重硬上限</b>：即使错误不断变换或穿插短暂通过，仍受总次数、全生命周期上限与墙钟上限严格约束。</li>
- * </ul>
+ * 统一防死循环收敛守卫：供 CompletionGate、IndependentVerificationGate 与 VerificationLoopTracker 复用，
+ * 通过同错停滞、震荡环、零改动重跑以及总次数/墙钟上限保证验证修复闭环单调收敛终止。
  */
-public final class ConvergenceGuard {
+public class ConvergenceGuard {
     public enum Reason {
         CONTINUE, STAGNATION_SAME_ERROR, OSCILLATION_CYCLE, ZERO_EDIT_RERUN, MAX_ATTEMPTS_EXCEEDED, WALL_CLOCK_EXCEEDED
     }
@@ -105,7 +98,7 @@ public final class ConvergenceGuard {
     }
 
     public ConvergenceGuard(Config config, LongSupplier nanosSource) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
+        this.config = Checks.isNotNull(config, "config 不能为空");
         this.nanosSource = nanosSource == null ? System::nanoTime : nanosSource;
     }
 
