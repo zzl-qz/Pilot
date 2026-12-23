@@ -1,5 +1,8 @@
 package com.pilot.core.tool.runtime;
 
+import com.pilot.core.util.Sha256;
+import lombok.extern.slf4j.Slf4j;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -10,29 +13,27 @@ import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.util.Sha256;
-
 /**
  * 编辑振荡守卫：按规范化文件路径维护最近内容 SHA-256 摘要环，
- * 捕获成功写入却反复在相同版本间来回切换（如 A→B→A→B）的无效振荡并给出事实提醒。
+ * 捕获成功写入却反复在相同版本间来回切换（如 A→B→A→B）的无效振荡并给出事实提醒
  */
-public final class EditOscillationTracker {
-    public static final String OSCILLATION_MARKER = "[编辑振荡提示]";
-    public static final String PATCH_FAILURE_MARKER = "[连续补丁失败提示]";
-    public static final int PATCH_FAILURE_WARN_THRESHOLD = 2;
+@Slf4j
+public class EditOscillationTracker {
 
-    private static final Logger LOGGER = LoggerFactory.getLogger(EditOscillationTracker.class);
-    private static final int MAX_HISTORY_STATES = 12;
-    private static final int REVERT_THRESHOLD = 2;
-    private static final Map<ReadGuard, EditOscillationTracker> BY_GUARD = new WeakHashMap<>();
+    public static final String OSCILLATION_MARKER = "[编辑振荡提示]"; // 振荡告警前缀标记
+    public static final String PATCH_FAILURE_MARKER = "[连续补丁失败提示]"; // 连续补丁失败告警前缀标记
+    public static final int PATCH_FAILURE_WARN_THRESHOLD = 2; // 触发连续补丁失败提醒的次数阈值
 
-    private static final class FileHistory {
-        private final Deque<String> states = new ArrayDeque<>(MAX_HISTORY_STATES + 1);
-        private int consecutiveReverts;
-        private int consecutivePatchFailures;
+    private static final int MAX_HISTORY_STATES = 12; // 单文件保留的最近内容摘要环容量
+    private static final int REVERT_THRESHOLD = 2; // 连续回退到历史版本的振荡告警阈值
+    private static final Map<ReadGuard, EditOscillationTracker> BY_GUARD = new WeakHashMap<>(); // 会话级 ReadGuard 绑定表
+
+    private final ConcurrentMap<Path, FileHistory> histories = new ConcurrentHashMap<>(); // 规范化路径 -> 编辑版本与失败计数历史
+
+    private static class FileHistory {
+        private final Deque<String> states = new ArrayDeque<>(MAX_HISTORY_STATES + 1); // 近期落盘内容 SHA-256 摘要环
+        private int consecutiveReverts; // 连续命中历史版本的回退次数
+        private int consecutivePatchFailures; // 连续补丁/编辑失败次数
 
         private boolean recordTransition(String beforeHash, String afterHash) {
             consecutivePatchFailures = 0;
@@ -75,11 +76,9 @@ public final class EditOscillationTracker {
         }
     }
 
-    private final ConcurrentMap<Path, FileHistory> histories = new ConcurrentHashMap<>();
-
     /**
-     * 为同一会话的 {@link ReadGuard} 返回共享振荡追踪器：当多个写工具共享同一个 {@link ReadTracker} 时，
-     * 跨工具切换的 A→B→A→B 振荡同样会被捕获；测试用的匿名 {@link ReadGuard} 或 {@code null} 各自独立，避免测试串扰。
+     * 为同一会话的 {@link ReadGuard} 返回共享振荡追踪器：多个写工具共享同一 {@link ReadTracker} 时
+     * 跨工具切换的 A→B→A→B 振荡同样会被捕获；测试用匿名实现或 null 各自独立避免串扰
      */
     public static EditOscillationTracker forGuard(ReadGuard guard) {
         if (!(guard instanceof ReadTracker)) {
@@ -91,7 +90,7 @@ public final class EditOscillationTracker {
     }
 
     /**
-     * 记录一次已成功落盘的文本变更；当目标文件连续回退到近期已出现过的精确内容版本达到阈值（A→B→A→B）时返回 {@code true}。
+     * 记录一次已成功落盘的文本变更；当目标文件连续回退到近期历史版本达到阈值时返回 true
      */
     public boolean recordEdit(Path file, String beforeContent, String afterContent) {
         if (file == null || beforeContent == null || afterContent == null) {
@@ -113,8 +112,7 @@ public final class EditOscillationTracker {
     }
 
     /**
-     * 记录目标文件的一次补丁应用失败并返回该文件的连续失败次数；
-     * 当同一文件随后通过 {@link #recordEdit} 成功落盘或调用 {@link #clear} 时自动归零。
+     * 记录目标文件的一次补丁应用失败并返回连续失败次数；成功落盘或 {@link #clear} 后自动归零
      */
     public int recordPatchFailure(Path file) {
         if (file == null) {
@@ -130,7 +128,9 @@ public final class EditOscillationTracker {
         return failures[0];
     }
 
-    /** 清零指定文件的连续编辑/补丁失败计数（例如调用 read_file 重新核对原文后），同时保留振荡版本历史。 */
+    /**
+     * 清零指定文件的连续编辑/补丁失败计数（如 read_file 重新核对后），保留振荡版本历史
+     */
     public void clearPatchFailures(Path file) {
         if (file == null) {
             return;
@@ -142,7 +142,9 @@ public final class EditOscillationTracker {
         });
     }
 
-    /** 清理指定文件的历史记录（例如文件被删除后避免后续重建误报）。 */
+    /**
+     * 清理指定文件的历史记录（如文件被删除后避免后续重建误报）
+     */
     public void clear(Path file) {
         if (file == null) {
             return;
@@ -152,24 +154,29 @@ public final class EditOscillationTracker {
 
     public static String formatWarning(String displayPath) {
         return OSCILLATION_MARKER + " 文件 " + displayPath
-            + " 的内容在最近几次编辑中反复在相同版本间来回切换（A→B→A→B）。请先用 git_diff 或 read_file 查看完整上下文与报错根因，切勿继续来回改写同一片段。";
+                + " 的内容在最近几次编辑中反复在相同版本间来回切换（A→B→A→B）。请先用 git_diff 或 read_file 查看完整上下文与报错根因，切勿继续来回改写同一片段。";
     }
 
     public static String formatPatchFailureWarning(String displayPath, int consecutiveFailures, Integer hintLine) {
-        String pathLabel = displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
+        String pathLabel = formatPathLabel(displayPath);
         String actionHint = hintLine != null && hintLine > 0
-            ? "请立即调用 read_file 查看第 " + hintLine + " 行附近窗口，或改用 @@ -" + hintLine
-                + " @@ 并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。"
-            : "请立即调用 read_file 查看目标行附近窗口，或改用带行号的 @@ -<line> @@ 头并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。";
+                ? "请立即调用 read_file 查看第 " + hintLine + " 行附近窗口，或改用 @@ -" + hintLine
+                        + " @@ 并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。"
+                : "请立即调用 read_file 查看目标行附近窗口，或改用带行号的 @@ -<line> @@ 头并附带候选片段中前后 3 行唯一上下文，切勿继续重试相同的裸 @@ hunk。";
         return PATCH_FAILURE_MARKER + " " + pathLabel + " 已连续 " + consecutiveFailures + " 次补丁失败。" + actionHint;
     }
 
     public static String formatEditFailureWarning(String displayPath, int consecutiveFailures,
-        boolean editFileEnabled) {
-        String pathLabel = displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
-        String recovery = editFileEnabled ? "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。"
-            : "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再拆分为更小、单文件的 apply_patch hunk 完成修改。";
+                                                  boolean editFileEnabled) {
+        String pathLabel = formatPathLabel(displayPath);
+        String recovery = editFileEnabled
+                ? "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再改用聚焦的 edit_file 完成修改。"
+                : "请先 read_file 精确读取目标行段（或按错误中的匹配行号定位），再拆分为更小、单文件的 apply_patch hunk 完成修改。";
         return "[自纠偏提示] " + pathLabel + " 已连续编辑失败 " + consecutiveFailures + " 次，不要继续猜原文或重发整份大补丁：" + recovery;
+    }
+
+    private static String formatPathLabel(String displayPath) {
+        return displayPath == null || displayPath.isBlank() ? "目标文件" : "文件 " + displayPath;
     }
 
     private static Path normalize(Path file) {
@@ -178,7 +185,7 @@ public final class EditOscillationTracker {
             try {
                 return abs.toRealPath();
             } catch (IOException error) {
-                LOGGER.debug("解析编辑振荡路径失败，回退规范路径: {}", file, error);
+                log.debug("解析编辑振荡路径失败，回退规范路径: {}", file, error);
             }
         }
         return abs;

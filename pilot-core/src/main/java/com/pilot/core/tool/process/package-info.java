@@ -1,4 +1,4 @@
 /**
- * 进程查看与终止工具。
+ * 进程查看工具：提供跨平台的本机只读进程视图
  */
 package com.pilot.core.tool.process;

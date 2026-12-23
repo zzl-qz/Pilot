@@ -1,32 +1,33 @@
 package com.pilot.core.tool.runtime;
 
-import java.util.List;
-import java.util.Optional;
-
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
+import java.util.List;
+import java.util.Optional;
+
 /**
- * 工具调用幂等账本。
- *
- * <p>重启接管后，模型可能重新提出「和崩溃前完全一样」的写文件调用。如果直接再执行一次，
- * 会把已经写好的文件再覆盖一遍；如果内容相同倒是无害，但当文件又被用户改过时就会覆盖人工修改。
- * 账本记录「本次运行里这个调用成功过、写出的内容指纹是什么」，重放前再核对文件现状，
- * 只有仍与记录一致时才复用结果。
- *
- * <p>只对写文件类工具启用重放：命令重跑是预期行为（测试要重新执行），不能当成重复调用丢弃。
+ * 工具调用幂等账本：记录运行期内成功写文件调用的结果与内容指纹，
+ * 重启接管重放前核对文件现状，仅在磁盘未漂移时复用结果，避免覆盖人工修改
+ * <p>
+ * 仅对写文件类工具启用重放，命令类工具每次重跑属于预期行为。
  */
 public interface ToolCallJournal {
 
     /**
-     * @param fingerprint 工具名 + 参数规范化后的哈希
-     * @param postHash    写完之后的文件内容指纹；无法计算时为空串
-     * @param replayable  是否允许复用（只有写文件成功的结果为 true）
+     * 已落账的调用记录（fingerprint 为工具名与规范化参数哈希，postHash 为写后文件指纹，replayable 仅写文件成功时为 true）
      */
-    record Recorded(String result, List<String> changedPaths, List<String> checks, String fingerprint, String postHash,
-        boolean replayable) {
+    record Recorded(
+            String result,
+            List<String> changedPaths,
+            List<String> checks,
+            String fingerprint,
+            String postHash,
+            boolean replayable) {
+
         public Recorded {
             changedPaths = Copies.list(changedPaths);
             checks = Copies.list(checks);
@@ -35,24 +36,35 @@ public interface ToolCallJournal {
         }
     }
 
-    /** 没有记录、或记录不再适用时返回空，调用方正常执行。 */
+    /**
+     * 查询可复用的历史执行记录；无记录或记录已失效时返回空，由调用方正常执行
+     */
     Optional<Recorded> replay(String runId, ToolCall call);
 
-    /** 实现方按自己的方式计算写出内容的现状指纹（服务端知道工作区路径）。 */
+    /**
+     * 记录本次工具执行结果，由实现方结合工作区路径计算写出内容的现状指纹
+     */
     void record(String runId, ToolCall call, String result, List<String> changedPaths, List<String> checks,
-        boolean replayable);
+                boolean replayable);
 
-    /** Persist a bounded, non-replayable observation for recovery without re-executing the tool. */
+    /**
+     * 持久化有界的不可重放观察记录，供故障恢复直接读取而不重跑工具
+     */
     default void recordObservation(String runId, ToolCall call, String result) {
     }
 
-    /** Retrieve the exact recorded observation for a model call id, if retained. */
+    /**
+     * 按模型调用编号取回已留存的原始观察输出
+     */
     default Optional<String> observation(String runId, String callId) {
         return Optional.empty();
     }
 
     int deleteBySession(String sessionId);
 
+    /**
+     * 空账本实现：不记录也不重放
+     */
     static ToolCallJournal none() {
         return new ToolCallJournal() {
             @Override
@@ -62,7 +74,7 @@ public interface ToolCallJournal {
 
             @Override
             public void record(String runId, ToolCall call, String result, List<String> changedPaths,
-                List<String> checks, boolean replayable) {
+                               List<String> checks, boolean replayable) {
             }
 
             @Override
@@ -81,10 +93,12 @@ public interface ToolCallJournal {
         };
     }
 
-    /** 工具名 + 规范化参数（键排序、去空白）的 SHA-256，忽略 callId。 */
+    /**
+     * 计算工具名 + 规范化参数（键排序、去空白）的 SHA-256 指纹，忽略 callId
+     */
     static String fingerprint(ToolCall call) {
+        Checks.isNotNull(call, "call 不能为空");
         return Sha256.hex(
-            call.name() + "\0" + ToolSupport.argumentSignature(call.args(), value -> String.valueOf(value).strip()));
+                call.name() + "\0" + ToolSupport.argumentSignature(call.args(), value -> String.valueOf(value).strip()));
     }
-
 }

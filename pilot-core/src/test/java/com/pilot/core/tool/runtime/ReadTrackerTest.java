@@ -237,4 +237,31 @@ class ReadTrackerTest {
         String afterExternalDrift = tracker.checkEdit(file, List.of(new ReadGuard.LineChange(61, 61, 0)));
         assertTrue(afterExternalDrift.contains("尚未读取"), afterExternalDrift);
     }
+
+    @Test
+    void observedEditShiftsObservedLineRangesAndSnippetActivityAgesOutDedupWindow() throws Exception {
+        Path file = directory.resolve("Shift.java");
+        Path probe = directory.resolve("Probe.java");
+        Files.writeString(file, "line\n".repeat(100));
+        Files.writeString(probe, "probe\n");
+        ReadTracker tracker = new ReadTracker();
+        String stamp = tracker.observationStamp(file);
+        assertTrue(tracker.observedRead(file, stamp, 10, 30, 100));
+
+        // 在第 5..6 行净增 4 行后，原已读区间 [10, 30] 应平移为 [14, 34]，且未读区域仍受拦截
+        Files.writeString(file, "line\n".repeat(104));
+        tracker.observedEdit(file, List.of(new ReadGuard.LineChange(5, 6, 4)));
+        assertEquals("", tracker.checkEdit(file, List.of(new ReadGuard.LineChange(14, 34, 0))));
+        assertTrue(tracker.checkEdit(file, List.of(new ReadGuard.LineChange(1, 5, 0))).contains("尚未读取"));
+
+        // 连续片段观察（observedSnippet）同样推进去重活动窗口
+        String nextStamp = tracker.observationStamp(file);
+        tracker.recordDelivered(file, nextStamp, 1, 50, 104);
+        assertEquals(1.0, tracker.checkDelivered(file, nextStamp, 1, 50).overlapRatio(), 0.001);
+        for (int i = 0; i < ReadTracker.DEDUP_RECENT_ACTIVITY_WINDOW; i++) {
+            tracker.observedSnippet(probe);
+        }
+        assertEquals(0.0, tracker.checkDelivered(file, nextStamp, 1, 50).overlapRatio(), 0.001);
+        assertTrue(tracker.isObservedForTargetedEdit(probe));
+    }
 }
