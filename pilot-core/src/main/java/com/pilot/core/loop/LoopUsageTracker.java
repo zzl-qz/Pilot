@@ -15,25 +15,24 @@ import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.ToolDefinition;
 
 /**
- * 一次 run 内累计模型用量：请求开始先推在途估算，响应回来后用端点 usage 校准，未完成失败则回滚在途估算。
- *
- * <p>所有对外的数字都通过 {@link RunUsageUpdated} 事件推送，界面只依赖事件，不读这里的字段。
+ * 单次运行内的模型用量累计器：请求发出时推送在途估算，收到响应后以端点 usage 校准，
+ * 传输失败或取消则回滚在途估算；所有对外数字均通过 {@link RunUsageUpdated} 事件发布
  */
-final class LoopUsageTracker {
-    private final Consumer<SessionEvent> events;
-    /** 每拿到一次端点用量就回传，用来记录本 run 是否出现过缓存命中。 */
-    private final Consumer<ModelUsage> observer;
-    private final Supplier<ModelCapacity> capacity;
-    private int requests;
-    private long inputTokens;
-    private long outputTokens;
-    private long cachedInputTokens;
-    private long pendingInput;
-    private long lastEstimatedInput;
-    private boolean inFlight;
-    private int contextTokens;
-    private int contextLimit = 1;
-    private boolean allExact = true;
+class LoopUsageTracker {
+
+    private final Consumer<SessionEvent> events; // 用量更新事件输出通道
+    private final Consumer<ModelUsage> observer; // 端点实报用量回调（用于观测缓存命中）
+    private final Supplier<ModelCapacity> capacity; // 当前活跃模型窗口容量提供者
+    private int requests; // 已完成的计费模型请求数
+    private long inputTokens; // 累计输入 token 数
+    private long outputTokens; // 累计输出 token 数
+    private long cachedInputTokens; // 累计精确观测到的缓存命中输入 token 数
+    private long pendingInput; // 当前在途请求的估算输入 token 数
+    private long lastEstimatedInput; // 最近一次请求的本地估算输入 token 数
+    private boolean inFlight; // 当前是否存在尚未结束的在途请求
+    private int contextTokens; // 最近一次请求的上下文占用 token 数
+    private int contextLimit = 1; // 当前生效的上下文输入上限
+    private boolean allExact = true; // 历史所有已完成请求是否均为端点精确计费
 
     LoopUsageTracker(Consumer<SessionEvent> events, Consumer<ModelUsage> observer, Supplier<ModelCapacity> capacity) {
         this.events = events;
@@ -62,8 +61,7 @@ final class LoopUsageTracker {
             observer.accept(reported);
             inputTokens += reported.inputTokens() > 0 ? reported.inputTokens() : pendingInput;
             outputTokens += reported.outputTokens();
-            // 缓存命中只有在端点真的给出了输入用量时才可信；回落到本地估算的那一步
-            // 没有缓存观测，计入会让命中率虚高。
+            // 仅在端点给出精确输入用量时累加缓存命中，避免本地估算拉偏命中率
             if (reported.exact() && reported.inputTokens() > 0) {
                 cachedInputTokens += reported.cachedInputTokens();
             }
@@ -81,8 +79,7 @@ final class LoopUsageTracker {
         if (!inFlight && pendingInput <= 0) {
             return;
         }
-        // 请求在收到服务端计费响应前即失败（连接异常/EOF/流中断/取消），回滚在途估算，
-        // 避免向 run.usage 虚增未计费的 inputTokens 与 modelRequests、拉低缓存命中率或破坏 exact。
+        // 请求在收到计费响应前失败或取消时回滚在途估算，防止虚增请求数与输入 token
         inFlight = false;
         pendingInput = 0;
         publish(requests > 0 && allExact);

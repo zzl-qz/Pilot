@@ -16,31 +16,47 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
 import com.pilot.core.plan.PlanItem;
 
+import lombok.Getter;
+
 /**
- * 一轮回复被接受后的收尾：完成门催办、部分交付说明、lint 放行说明与最终事件。
- *
- * <p>只决定“怎么结束这一轮”；是否该结束仍由 {@link CompletionGate}、执行策略与 Stop 钩子决定，
- * 那些判断留在 {@code AgentLoop.completeTurn}。
+ * 回复被接受后的收尾装配器：负责完成门催办/停机、部分交付说明、lint 放行提示与最终结束事件输出；
+ * 是否允许结束的门禁判断留在完成评估器中
  */
-final class RunFinisher {
+class RunFinisher {
+
     @FunctionalInterface
     interface FinalBlockEmitter {
         void emit(String content, String reasoning, Consumer<SessionEvent> events);
     }
 
-    /** 收尾阶段所需的门禁与提示状态信号。 */
-    record Policy(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
-        BooleanSupplier goalVerified) {
+    /**
+     * 收尾阶段所需的门禁与提示状态信号
+     */
+    @Getter
+    static class Policy {
+
+        private final Supplier<String> lintNote; // 非阻断 lint 摘要提供者
+        private final BooleanSupplier stopsOnLintFailure; // lint 失败是否阻断交付
+        private final BooleanSupplier completionChecks; // 是否启用严格完成检查
+        private final BooleanSupplier goalVerified; // 是否已通过 Goal 独立核验
+
+        Policy(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
+            BooleanSupplier goalVerified) {
+            this.lintNote = lintNote;
+            this.stopsOnLintFailure = stopsOnLintFailure;
+            this.completionChecks = completionChecks;
+            this.goalVerified = goalVerified == null ? () -> false : goalVerified;
+        }
     }
 
-    private final Supplier<String> lintNote;
-    private final BooleanSupplier stopsOnLintFailure;
-    private final BooleanSupplier completionChecks;
-    private final BooleanSupplier goalVerified;
-    private final FinalBlockEmitter finalBlock;
-    private final UnaryOperator<List<Message>> conversation;
-    private final Consumer<Consumer<SessionEvent>> rejectDraft;
-    private final Consumer<List<Message>> checkpoint;
+    private final Supplier<String> lintNote; // 非阻断 lint 摘要
+    private final BooleanSupplier stopsOnLintFailure; // lint 失败是否阻断
+    private final BooleanSupplier completionChecks; // 严格完成检查开关
+    private final BooleanSupplier goalVerified; // Goal 独立核验标记
+    private final FinalBlockEmitter finalBlock; // 终态文本块发布回调
+    private final UnaryOperator<List<Message>> conversation; // 对话历史裁剪投影
+    private final Consumer<Consumer<SessionEvent>> rejectDraft; // 草稿撤回回调
+    private final Consumer<List<Message>> checkpoint; // 记忆快照落盘回调
 
     RunFinisher(Supplier<String> lintNote, BooleanSupplier stopsOnLintFailure, BooleanSupplier completionChecks,
         FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
@@ -51,17 +67,19 @@ final class RunFinisher {
 
     RunFinisher(Policy policy, FinalBlockEmitter finalBlock, UnaryOperator<List<Message>> conversation,
         Consumer<Consumer<SessionEvent>> rejectDraft, Consumer<List<Message>> checkpoint) {
-        this.lintNote = policy.lintNote();
-        this.stopsOnLintFailure = policy.stopsOnLintFailure();
-        this.completionChecks = policy.completionChecks();
-        this.goalVerified = policy.goalVerified() == null ? () -> false : policy.goalVerified();
+        this.lintNote = policy.getLintNote();
+        this.stopsOnLintFailure = policy.getStopsOnLintFailure();
+        this.completionChecks = policy.getCompletionChecks();
+        this.goalVerified = policy.getGoalVerified();
         this.finalBlock = finalBlock;
         this.conversation = conversation;
         this.rejectDraft = rejectDraft;
         this.checkpoint = checkpoint;
     }
 
-    /** 完成门 halt：保留已生成文本，按真实阻断/缺验证类型发出 BLOCKED 或 PARTIAL 结束事件。 */
+    /**
+     * 处理完成门催办或 halt：非 halt 时撤回草稿注入引导续跑，halt 时保留正文并输出 BLOCKED 或 PARTIAL 结束事件
+     */
     AgentLoop.Result nudge(CompletionGate.Nudge nudge, String content, String reasoning, List<PlanItem> plan,
         LoopContext context) {
         List<Message> messages = context.messages();
@@ -87,7 +105,9 @@ final class RunFinisher {
             changed, checksOut, plan);
     }
 
-    /** 收尾：非阻断提示、真实未完成/阻塞的“部分交付”标注，最后发出 COMPLETED/PARTIAL 事件。 */
+    /**
+     * 正式收尾：附加上下文非阻断提示或部分交付说明，并发布 RunCompleted 或 RunEnded(PARTIAL) 事件
+     */
     AgentLoop.Result finish(String content, String reasoning, String summary, PlanSummary planSummary,
         LoopContext context, boolean readOnlySession, boolean verifiedDelivery) {
         List<Message> messages = context.messages();
@@ -101,7 +121,7 @@ final class RunFinisher {
         String lintSummary = lintNote.get();
         boolean showLintNote =
             !changed.isEmpty() && lintSummary != null && !lintSummary.isBlank() && !stopsOnLintFailure.getAsBoolean();
-        // 只要存在明确标记为 blocked 的计划步骤（非只读会话、且未经 Goal 独立核验通过），即使默认关闭严格收尾门禁也绝不伪装成 RunCompleted。
+        // 非只读会话且未经 Goal 独立核验时，只要存在 blocked 计划项就绝不伪装成 RunCompleted
         boolean blockedIncomplete = !readOnlySession && !verifiedByGoal && hasBlocked;
         boolean openIncomplete =
             completionEnabled && !readOnlySession && !verifiedByGoal && hasOpen && !verifiedDelivery;
@@ -112,9 +132,9 @@ final class RunFinisher {
             String partial = appendPartialSummary(content, planSummary);
             messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
             finalBlock.emit(partial, reasoning, events);
-            events.accept(
-                RunEnded.of(RunOutcome.PARTIAL, RunFailureCode.TASK_INCOMPLETE.name(), partial, changed, checksOut,
-                    planSummary.plan(), hasBlocked ? List.of("处理阻塞项后继续", "查看本轮差异") : List.of("查看本轮差异", "继续执行未完成步骤")));
+            events.accept(RunEnded.of(RunOutcome.PARTIAL, RunFailureCode.TASK_INCOMPLETE.name(), partial, changed,
+                checksOut, planSummary.plan(),
+                hasBlocked ? List.of("处理阻塞项后继续", "查看本轮差异") : List.of("查看本轮差异", "继续执行未完成步骤")));
             return new AgentLoop.Result(partial, RunFailureCode.TASK_INCOMPLETE.name(), conversation.apply(messages),
                 changed, checksOut, planSummary.plan());
         }
