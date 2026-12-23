@@ -30,23 +30,25 @@ import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
 /**
- * 封装单步模型调用的请求装配、流式复读熔断、超窗自救、非法工具 JSON 纠偏、备用预设故障转移、
- * 重试退避与系统休眠唤醒补偿，将底层弹性 RPC 状态机从 {@link AgentLoop} 主循环剥离。
+ * 专门负责“把一次请求安全发给模型并拿回结果”，把重试和各种自救逻辑从 {@link AgentLoop} 拆出来。
+ * <p>一次请求按顺序过四道弯：① 查取消/用户插话/超时与预算策略 → ② 整理窗口（超了就缩历史、撤临时提醒）
+ * → ③ 流式收回复并实时盯紧正文和思考过程有没有逐行复读（发现立刻掐断）→ ④ 报错后按原因分流自救
+ * （超长自动缩历史重发、坏图抠图或降纯文本、工具 JSON 坏了提示重吐、网络/临时错退避重试、检测休眠唤醒、切备用模型）。
  */
 final class LoopModelCaller {
-    /** 等待重试时拆成小段，取消能在这段时间内停下来。 */
+    /** 重试等待时每次只睡 250ms，这样用户点取消或插话时最多等这么久就能立刻停。 */
     private static final long RETRY_SLICE_MS = 250L;
-    /** 同一轮里允许因复读中止并重试的次数；第二次仍然复读说明不是偶发抖动。 */
+    /** 同一轮最多因为模型逐行复读打断重来 2 次；第二次还复读就说明真卡死了，直接停。 */
     private static final int MAX_REPEAT_ABORTS = 2;
-    /** 同一请求里允许模型因非法工具调用 JSON 纠偏重试的最大次数。 */
+    /** 模型吐出的工具参数 JSON 坏了，最多提示它重来 3 次。 */
     private static final int MAX_MALFORMED_TOOL_RETRIES = 3;
-    /** 同一请求里因损坏图片被模型接口 HTTP 400 拒绝后，自动剥离并重试的最大次数。 */
+    /** 接口报图片解不开（HTTP 400）时，自动抠掉坏图重发最多试 2 次。 */
     private static final int MAX_INVALID_IMAGE_RETRIES = 2;
-    /** 墙钟与单调钟（或预期休眠片）差值达到此阈值时判定发生系统休眠唤醒。 */
+    /** 系统墙钟比程序单调钟多跳了 15 秒以上，就判定电脑刚合盖休眠醒过来。 */
     private static final long SLEEP_JUMP_THRESHOLD_MS = 15_000L;
-    /** 系统休眠唤醒后给网络接口重新关联（Wi-Fi/DHCP/DNS）的最小稳定等待。 */
+    /** 电脑刚睡醒时 Wi-Fi 和 DNS 往往还没连稳，先多等 2 秒再重发，省得白撞一次断网。 */
     private static final long WAKEUP_RECONNECT_DELAY_MS = 2_000L;
-    /** 超时重试时单次自适应放宽倍率（上限在传输层封顶至总超时）。 */
+    /** 遇到超时失败重试时，把这次请求的超时放宽到 1.5 倍（不会超过底层总上限）。 */
     private static final double TIMEOUT_RETRY_SCALE = 1.5;
     private static final long NANOS_PER_MS = 1_000_000L;
     private static final String REPEAT_GUIDANCE = "上一次回复陷入逐行重复（同一行连续出现多次），已中止。请重新组织答案：不要重复相同句子或列表项，直接推进未完成的部分。";
@@ -56,7 +58,7 @@ final class LoopModelCaller {
     record ModelTurn(ModelResponse response, AgentLoop.Result stop) {
     }
 
-    /** 与 {@link AgentLoop} 交互的窄回调边界，避免双向字段耦合。 */
+    /** {@link AgentLoop} 暴露给这里的回调集合，只传需要的几个动作，避免两边直接互拿对方字段。 */
     interface Host {
         boolean cancelled();
 
@@ -95,11 +97,11 @@ final class LoopModelCaller {
     private RetryBudget retryBudget = RetryBudget.fromSystemProperties();
     private LongSupplier wallClock = System::currentTimeMillis;
     private LongSupplier monoClock = System::nanoTime;
-    /** 同一端点连续连接级失败的次数；成功一次就清零，避免跨故障累积。 */
+    /** 同一地址连续连不上/断流的次数；只要成功一次就清零，免得以前的小抖动攒到后面误判。 */
     private int connectionFailures;
-    /** 当前运行已确认所选模型不支持视觉输入时，后续轮次提前剥离图片附件并保留路径引用。 */
+    /** 一旦发现当前模型压根不支持看图，本轮后续请求直接提前把图片换成路径文字，省得每步都撞 400。 */
     private boolean textOnlyModelFallback;
-    /** 当前通用模型端点已切换为文本标签工具协议降级。 */
+    /** 端点不支持原生工具调用（或连着把工具 JSON 吐坏）时，改用文本标签格式跟模型约定怎么调工具。 */
     private boolean textToolFallback;
 
     LoopModelCaller(ModelClient client, ToolRegistry tools, LoopContextFitter fitter, Host host,
@@ -115,7 +117,7 @@ final class LoopModelCaller {
         return client.profile() != null && client.profile().supportsTextToolFallback();
     }
 
-    /** 重置仅作用于单次运行的降级开关，避免通用模型文本工具协议跨轮污染。 */
+    /** 新开一轮前把“纯文本/文本工具”这两个临时退路开关清零，免得影响下一轮。 */
     void beginRun() {
         textToolFallback = false;
         textOnlyModelFallback = false;
@@ -130,6 +132,7 @@ final class LoopModelCaller {
         this.monoClock = Objects.requireNonNull(monoClock, "monoClock must not be null");
     }
 
+    /** 发起一次模型请求（带全套自救循环）：只有拿回有效回复、用户取消或彻底救不回来时才返回/抛异常。 */
     ModelTurn call(List<Message> messages, Consumer<SessionEvent> events, LoopUsageTracker usage,
         RuntimeGuidance runtimeGuidance) {
         CallState state = new CallState(wallClock.getAsLong(), monoClock.getAsLong());
@@ -152,6 +155,7 @@ final class LoopModelCaller {
                 host.blockAssembler().onBeforeModelCall(events);
                 usage.start(request, fitter.admissionLimit(), tools.definitions());
                 ModelResponse response = streamModelResponse(request, events, state.timeoutScale);
+                // 这次请求成功拿回结果了：用真实 token 校准本地估算、前推已缓存边界，再把重试计数和临时提醒都清掉。
                 usage.finish(response);
                 fitter.recordObservedUsage(usage.lastEstimatedInput(), response == null ? null : response.usage());
                 fitter.markObserved(messages.size());
@@ -190,6 +194,7 @@ final class LoopModelCaller {
         return true;
     }
 
+    /** 问一下执行策略：耗时和有效 token 预算还够不够（超了会直接抛 Stop 停掉），顺便拿回策略想提醒模型的话。 */
     private String preparePolicyGuidance(List<Message> messages) {
         ExecutionPolicy policy = host.executionPolicy();
         if (policy == null) {
@@ -199,6 +204,7 @@ final class LoopModelCaller {
         return policy.requestGuidance();
     }
 
+    /** 真正拼出要发给模型的消息列表：顺手补齐悬空工具调用、算总大小，超了就先缩历史，还超就撤掉临时提醒再缩一次。 */
     private List<Message> prepareModelRequest(List<Message> messages, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, String policyGuidance, CallState state) {
         PlanGate planGate = host.planGate();
@@ -213,7 +219,8 @@ final class LoopModelCaller {
         if (planReminder != null) {
             runtimeGuidance.add(planReminder);
         }
-        state.retainedGuidance = RuntimeGuidance.merge(state.retainedGuidance, runtimeGuidance.render(policyGuidance));
+        String effectivePolicy = state.overflowRetries > 0 ? null : policyGuidance;
+        state.retainedGuidance = RuntimeGuidance.merge(state.retainedGuidance, runtimeGuidance.render(effectivePolicy));
         RequestBudget.closeDanglingToolCalls(messages);
         host.refreshTaskContext(messages);
         List<Message> request = host.requestMessages(messages, state.retainedGuidance);
@@ -223,8 +230,10 @@ final class LoopModelCaller {
             request = host.requestMessages(messages, state.retainedGuidance);
             admission = fitter.assessBudget(request);
         }
+        // 历史压完还是塞不下，就先把非必需的临时提醒和阶段提示撤掉再压一次，尽量保住用户的真实对话。
         if (!admission.fits() && (hasText(state.retainedGuidance) || host.hasPhaseHint())) {
             state.retainedGuidance = null;
+            runtimeGuidance.clear();
             host.clearPhaseHint();
             fitter.fitHistoryToInputBudget(messages, events, null);
             request = host.requestMessages(messages, null);
@@ -238,6 +247,7 @@ final class LoopModelCaller {
         return request;
     }
 
+    /** 真正发流式请求：必要时把工具塞进文本标签格式，同时边收正文和思考过程边查有没有逐行复读，一发现马上抛异常掐断。 */
     private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events,
         double timeoutScale) {
         StreamRepeatGuard repeatGuard = new StreamRepeatGuard();
@@ -246,44 +256,27 @@ final class LoopModelCaller {
         List<Message> effectiveMessages =
             useTextProtocol ? TextToolCallProtocol.adaptRequest(request, tools.definitions()) : request;
         List<ToolDefinition> effectiveTools = useTextProtocol ? List.of() : tools.definitions();
-        Supplier<ModelResponse> call = () -> client.chat(effectiveMessages, effectiveTools, delta -> {
-            if (delta == null || delta.isEmpty()) {
-                return;
-            }
-            int repeated = repeatGuard.accept(delta);
-            Checks.isTrue(repeated <= 0, StreamRepeatException::new);
-            forwardLiveText(delta, events);
-        }, delta -> {
-            if (delta == null || delta.isEmpty()) {
-                return;
-            }
-            int repeated = reasoningRepeatGuard.accept(delta);
-            Checks.isTrue(repeated <= 0, StreamRepeatException::new);
-            forwardLiveReasoning(delta, events);
-        });
+        Supplier<ModelResponse> call = () -> client.chat(effectiveMessages, effectiveTools,
+            delta -> acceptLiveDelta(delta, repeatGuard, () -> host.blockAssembler().onTextDelta(delta, events)),
+            delta -> acceptLiveDelta(delta, reasoningRepeatGuard,
+                () -> host.blockAssembler().onReasoningDelta(delta, events)));
         ModelResponse raw = timeoutScale > 1.0 ? ModelRequestScope.withTimeoutScale(timeoutScale, call) : call.get();
-        if (useTextProtocol) {
-            return TextToolCallProtocol.parseResponse(raw, tools.definitions());
-        }
-        return raw;
+        return useTextProtocol ? TextToolCallProtocol.parseResponse(raw, tools.definitions()) : raw;
     }
 
-    private void forwardLiveText(String delta, Consumer<SessionEvent> events) {
+    private static void acceptLiveDelta(String delta, StreamRepeatGuard guard, Runnable forward) {
+        if (delta == null || delta.isEmpty()) {
+            return;
+        }
+        Checks.isTrue(guard.accept(delta) <= 0, StreamRepeatException::new);
         try {
-            host.blockAssembler().onTextDelta(delta, events);
+            forward.run();
         } catch (RuntimeException ignored) {
-            // 块预览失败不影响这一次模型请求
+            // 块/推理预览失败不影响这一次模型请求
         }
     }
 
-    private void forwardLiveReasoning(String delta, Consumer<SessionEvent> events) {
-        try {
-            host.blockAssembler().onReasoningDelta(delta, events);
-        } catch (RuntimeException ignored) {
-            // 推理块预览失败不影响这一次模型请求
-        }
-    }
-
+    /** 模型复读被掐断后的处理：先清中断标记、通知前端丢掉刚才半截草稿，连着复读 2 次就直接停，否则加句提醒重来。 */
     private void handleStreamRepeat(Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance, CallState state) {
         Thread.interrupted();
         state.repeatAborts++;
@@ -295,6 +288,7 @@ final class LoopModelCaller {
         events.accept(new RunContinued(1, 1, "模型输出陷入逐行重复，已中止本次生成并重试"));
     }
 
+    /** 所有模型调用异常都在这里分流：按先处理取消/协议兼容、再处理超长/坏图/坏 JSON、最后走重试和切备用模型的顺序来。 */
     private ModelTurn handleModelException(RuntimeException e, List<Message> messages, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, CallState state) {
         if (e instanceof RequestBudget.BudgetExceeded) {
@@ -318,7 +312,7 @@ final class LoopModelCaller {
         }
         ModelFailureKind kind = ModelRetryPolicy.classify(e, client.profile());
         if (kind == ModelFailureKind.CONTEXT_OVERFLOW) {
-            return handleContextOverflow(messages, events, state);
+            return handleContextOverflow(messages, events, runtimeGuidance, state);
         }
         if (kind == ModelFailureKind.INVALID_IMAGE) {
             return handleInvalidImage(e, messages, events, state);
@@ -327,12 +321,14 @@ final class LoopModelCaller {
             handleMalformedToolCall(e, events, runtimeGuidance, state);
             return null;
         }
+        // 没点取消却收到中断（比如底层连接被掐），当作临时错误走重试，别直接判死刑。
         if (kind == ModelFailureKind.INTERRUPTED) {
             kind = ModelFailureKind.TRANSIENT;
         }
         return handleRetryableOrFailover(e, kind, messages, events, runtimeGuidance, state);
     }
 
+    /** 决定是直接切备用模型、等一会儿重试还是彻底报错；主模型重连一次还失败就会提前尝试切备用模型，超时失败则把超时放宽 1.5 倍。 */
     private ModelTurn handleRetryableOrFailover(RuntimeException e, ModelFailureKind kind, List<Message> messages,
         Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance, CallState state) {
         String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -356,8 +352,7 @@ final class LoopModelCaller {
                 state.attempt = 0;
                 return null;
             }
-            // 网络类失败重试到熔断也不是永久错误：记 MODEL_NETWORK，服务层会按「可重连续跑」接手，
-            // 而不是让用户看到一条失败后只能手动点继续
+            // 网络出错就算重试次数用完也不算永久失败：标成 MODEL_NETWORK，外层服务看到后会按“网络恢复自动续跑”接手。
             throw kind == ModelFailureKind.NETWORK
                 ? new ExecutionPolicy.Stop(RunFailureCode.MODEL_NETWORK, stop.getMessage()) : stop;
         }
@@ -378,9 +373,15 @@ final class LoopModelCaller {
         return null;
     }
 
-    private ModelTurn handleContextOverflow(List<Message> messages, Consumer<SessionEvent> events, CallState state) {
+    /** 服务端嫌上下文太长：清掉非必要临时提醒与阶段提示，先按常规预算缩，缩不动再强压到 70%，最多救 2 次；还是塞不下就告诉用户缩输入。 */
+    private ModelTurn handleContextOverflow(List<Message> messages, Consumer<SessionEvent> events,
+        RuntimeGuidance runtimeGuidance, CallState state) {
         state.overflowRetries++;
+        boolean droppedGuidance =
+            hasText(state.retainedGuidance) || hasText(runtimeGuidance.render(null)) || host.hasPhaseHint();
         state.retainedGuidance = null;
+        runtimeGuidance.clear();
+        host.clearPhaseHint();
         if (state.overflowRetries > 2) {
             return new ModelTurn(null, new AgentLoop.Result("模型服务端连续拒绝了超长输入。已多次收缩历史，仍然放不下。请缩小输入或拆分任务后继续。",
                 RunFailureCode.CONTEXT_TOO_LARGE.name(), host.conversation(messages)));
@@ -391,7 +392,7 @@ final class LoopModelCaller {
         if (!shrunk) {
             shrunk = fitter.forceShrinkForServerOverflow(messages, events);
         }
-        if (!shrunk) {
+        if (!shrunk && !droppedGuidance) {
             return new ModelTurn(null, new AgentLoop.Result("模型服务端拒绝了超长输入，但历史已没有可以再收缩的记录。请缩小输入或拆分任务后继续。",
                 RunFailureCode.CONTEXT_TOO_LARGE.name(), host.conversation(messages)));
         }
@@ -399,6 +400,7 @@ final class LoopModelCaller {
         return null;
     }
 
+    /** 接口拒收图片：如果是纯文本模型压根不认图，就把所有图换成路径文字；如果是单张图坏了，第一次精准抠坏图，第二次全清。 */
     private ModelTurn handleInvalidImage(RuntimeException e, List<Message> messages, Consumer<SessionEvent> events,
         CallState state) {
         state.invalidImageRetries++;
@@ -425,6 +427,7 @@ final class LoopModelCaller {
         return null;
     }
 
+    /** 模型吐的工具参数 JSON 坏了：记下错误摘要让它重写合法 JSON；通用模型连坏 2 次直接切文本工具格式试试。 */
     private void handleMalformedToolCall(RuntimeException error, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, CallState state) {
         state.malformedToolRetries++;
@@ -445,6 +448,7 @@ final class LoopModelCaller {
             .accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES, "工具调用参数 JSON 非法，已提示模型重发"));
     }
 
+    /** 尝试切到下一个备用模型预设；切成功后重置重试计时、断连次数和兼容退路，给新模型一次全新机会。 */
     private boolean tryFailover(Throwable failure, Consumer<SessionEvent> events) {
         String switched = client.failover(failure);
         if (!hasText(switched)) {
@@ -459,6 +463,7 @@ final class LoopModelCaller {
         return true;
     }
 
+    /** 算下次重试等多久，顺便拦住连续断连（3 次连不上就不硬耗等待时间）；刚从休眠醒来时至少等 2 秒让网络连稳。 */
     private RetryBudget.Decision nextRetryDecision(RuntimeException error, String reason, boolean wokeFromSleep) {
         if (!wokeFromSleep) {
             connectionFailures = ModelRetryPolicy.connectionLost(reason) ? connectionFailures + 1 : 0;
@@ -494,6 +499,7 @@ final class LoopModelCaller {
         return 0L;
     }
 
+    /** 对比系统墙钟和程序单调钟发现电脑刚从休眠醒来时，把休眠时间从重试超时里扣掉并清零断连计数，防开盖就误判超时。 */
     private boolean compensateWakeupIfDetected(long[] clockMark, long expectedMs, Consumer<SessionEvent> events) {
         long sleptMs = detectSleepWakeup(clockMark, expectedMs);
         if (sleptMs <= 0L) {
@@ -505,6 +511,7 @@ final class LoopModelCaller {
         return true;
     }
 
+    /** 分段睡完重试等待时间：没在服务端强制冷却期时，收到用户插话或刚睡醒都可以提前结束等待立刻重发。 */
     private boolean pause(long delayMs, long[] clockMark, Consumer<SessionEvent> events, boolean cooldown,
         BooleanSupplier steering) {
         long waited = 0;
@@ -513,7 +520,7 @@ final class LoopModelCaller {
             if (host.cancelled()) {
                 return false;
             }
-            // 收到纠偏立即更新任务。服务端仍在冷却时先保留输入，避免抢在允许时间前发下一次请求。
+            // 用户插话了就先把新要求塞进历史；如果服务端还在限流冷却或刚睡醒，先忍着别抢跑，等够时间再发。
             if (steering.getAsBoolean() && !cooldown) {
                 return !host.cancelled();
             }

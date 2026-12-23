@@ -1,6 +1,7 @@
 package com.pilot.core.loop;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -9,9 +10,13 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.block.assembly.AssistantBlockAssembler;
+import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
@@ -23,6 +28,7 @@ import com.pilot.core.model.ProviderStreamSupport;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.plan.PlanItem;
 import com.pilot.core.tool.ToolRegistry;
 
 class LoopModelCallerResilienceTest {
@@ -87,5 +93,165 @@ class LoopModelCallerResilienceTest {
         int summaryIdx = retryGuidance.indexOf("错误摘要：");
         String summaryPart = retryGuidance.substring(summaryIdx + "错误摘要：".length());
         assertTrue(summaryPart.length() <= 210, "错误摘要应受截断上限约束：" + summaryPart.length());
+    }
+
+    @Test
+    void contextOverflowRecoveryClearsRuntimeGuidanceAndPhaseHintBeforeRetry() {
+        List<List<Message>> capturedRequests = new ArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = (messages, tools) -> {
+            capturedRequests.add(List.copyOf(messages));
+            if (calls.incrementAndGet() == 1) {
+                throw new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "HTTP 400：context_length_exceeded");
+            }
+            return new ModelResponse("ok", List.of(), ModelUsage.unknown(), ModelResponse.FinishReason.STOP);
+        };
+        ToolRegistry tools = new ToolRegistry();
+        ToolExecutor executor =
+            new ToolExecutor(tools, new PolicyPermissionGate(PermissionMode.READ_ONLY), ApprovalBroker.denyAll());
+        AgentLoop.Config config = new AgentLoop.Config(4, 3, "sys", List::of, 100_000, false);
+        String[] phaseHintHolder = {"[阶段提示] 冗长的阶段说明".repeat(30)};
+        LoopContextFitter fitter =
+            new LoopContextFitter(client, tools, config, executor, null, new LoopContextFitter.Callbacks(() -> null,
+                () -> null, (msgs, guidance) -> buildRequestWithGuidance(msgs, guidance, phaseHintHolder[0])));
+        LoopModelCaller caller = new LoopModelCaller(client, tools, fitter, stubHost(phaseHintHolder), millis -> {
+        });
+
+        List<Message> messages = new ArrayList<>(List.of(Message.system("sys"), Message.user("继续")));
+        fitter.seedObserved(messages, false);
+        RuntimeGuidance guidance = new RuntimeGuidance();
+        String bloatedGuidance = "[臃肿运行时提示]" + "重复提醒".repeat(120);
+        guidance.add(bloatedGuidance);
+
+        LoopModelCaller.ModelTurn turn = caller.call(messages, ignored -> {
+        }, new LoopUsageTracker(ignored -> {
+        }, ignored -> {
+        }, client::capacity), guidance);
+
+        assertNull(turn.stop());
+        assertEquals("ok", turn.response().content());
+        assertEquals(2, capturedRequests.size());
+        assertTrue(capturedRequests.get(0).stream().anyMatch(m -> m.content().contains("[臃肿运行时提示]")),
+            "首次请求应包含 runtimeGuidance");
+        assertTrue(capturedRequests.get(0).stream().anyMatch(m -> m.content().contains("[阶段提示]")), "首次请求应包含 phaseHint");
+        assertFalse(capturedRequests.get(1).stream().anyMatch(m -> m.content().contains("[臃肿运行时提示]")),
+            "超窗自救重试不得把已清掉的 runtimeGuidance 重新合回");
+        assertFalse(capturedRequests.get(1).stream().anyMatch(m -> m.content().contains("[阶段提示]")),
+            "超窗自救重试不得保留 phaseHint");
+    }
+
+    @Test
+    void contextOverflowStopsImmediatelyAfterDroppingGuidanceIfStillOverflowingWithoutShrinkableHistory() {
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = (messages, tools) -> {
+            calls.incrementAndGet();
+            throw new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "HTTP 400：context_length_exceeded");
+        };
+        ToolRegistry tools = new ToolRegistry();
+        ToolExecutor executor =
+            new ToolExecutor(tools, new PolicyPermissionGate(PermissionMode.READ_ONLY), ApprovalBroker.denyAll());
+        AgentLoop.Config config = new AgentLoop.Config(4, 3, "sys", List::of, 100_000, false);
+        String[] phaseHintHolder = {null};
+        LoopContextFitter fitter =
+            new LoopContextFitter(client, tools, config, executor, null, new LoopContextFitter.Callbacks(() -> null,
+                () -> null, (msgs, guidance) -> buildRequestWithGuidance(msgs, guidance, phaseHintHolder[0])));
+        LoopModelCaller caller = new LoopModelCaller(client, tools, fitter, stubHost(phaseHintHolder), millis -> {
+        });
+
+        List<Message> messages = new ArrayList<>(List.of(Message.system("sys"), Message.user("继续")));
+        fitter.seedObserved(messages, false);
+        RuntimeGuidance guidance = new RuntimeGuidance();
+        guidance.add("[大段提示]" + "提示".repeat(200));
+
+        LoopModelCaller.ModelTurn turn = caller.call(messages, ignored -> {
+        }, new LoopUsageTracker(ignored -> {
+        }, ignored -> {
+        }, client::capacity), guidance);
+
+        assertEquals(RunFailureCode.CONTEXT_TOO_LARGE.name(), turn.stop().failureCode());
+        assertEquals(2, calls.get(), "第一次扔掉 guidance 后允许重试一次；第二次既无 guidance 又缩不动历史时必须立刻停止");
+    }
+
+    private static List<Message> buildRequestWithGuidance(List<Message> messages, String guidance, String phaseHint) {
+        List<Message> request = new ArrayList<>(messages);
+        String combined = RuntimeGuidance.merge(phaseHint, guidance);
+        if (combined != null && !combined.isBlank()) {
+            request.add(Message.ephemeralRuntime(combined));
+        }
+        return request;
+    }
+
+    private static LoopModelCaller.Host stubHost(String[] phaseHintHolder) {
+        PlanGate planGate = new PlanGate();
+        AssistantBlockAssembler assembler = new AssistantBlockAssembler("run-test");
+        return new LoopModelCaller.Host() {
+            @Override
+            public boolean cancelled() {
+                return false;
+            }
+
+            @Override
+            public AgentLoop.Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
+                return new AgentLoop.Result("cancelled", RunFailureCode.CANCELLED.name(), List.copyOf(messages));
+            }
+
+            @Override
+            public boolean applySteering(List<Message> messages, Consumer<SessionEvent> events, Message input) {
+                return false;
+            }
+
+            @Override
+            public Message pollPendingInput() {
+                return null;
+            }
+
+            @Override
+            public ExecutionPolicy executionPolicy() {
+                return null;
+            }
+
+            @Override
+            public List<PlanItem> planSnapshot() {
+                return List.of();
+            }
+
+            @Override
+            public PlanGate planGate() {
+                return planGate;
+            }
+
+            @Override
+            public void refreshTaskContext(List<Message> messages) {
+            }
+
+            @Override
+            public List<Message> requestMessages(List<Message> messages, String guidance) {
+                return buildRequestWithGuidance(messages, guidance, phaseHintHolder[0]);
+            }
+
+            @Override
+            public boolean hasPhaseHint() {
+                return phaseHintHolder[0] != null && !phaseHintHolder[0].isBlank();
+            }
+
+            @Override
+            public void clearPhaseHint() {
+                phaseHintHolder[0] = null;
+            }
+
+            @Override
+            public void consumePhaseHintTurn() {
+            }
+
+            @Override
+            public AssistantBlockAssembler blockAssembler() {
+                return assembler;
+            }
+
+            @Override
+            public List<Message> conversation(List<Message> messages) {
+                return List.copyOf(messages);
+            }
+        };
     }
 }
