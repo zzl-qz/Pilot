@@ -1,15 +1,5 @@
 package com.pilot.core.tool.search;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Supplier;
-
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.search.WebSearchModels.ProviderOutcome;
@@ -19,40 +9,69 @@ import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ArgsBinder;
 import com.pilot.kit.tool.ArgsBindingException;
 import com.pilot.kit.tool.ToolMeta;
-
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
 import tools.jackson.databind.ObjectMapper;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Supplier;
+
 /**
- * 只读联网搜索工具。
- *
- * <p>支持多提供商（博查 / Tavily / Brave / Serper / Exa / 本机或自建 SearXNG）
- * 以及免密钥官方公开只读 API 兜底（Wikipedia / GitHub / StackOverflow / arXiv）。
+ * 只读联网搜索工具
+ * <p>
+ * 支持多提供商故障转移（博查 / Tavily / Brave / Serper / Exa / 本机或自建 SearXNG）
+ * 以及免密钥官方公开只读 API 兜底（Wikipedia / GitHub / StackOverflow / HackerNews / arXiv / OpenAlex）。
  */
 @ToolMeta(name = ToolNames.WEB_SEARCH, parallelSafe = true)
-public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args> {
-    public record Args(@Param(desc = "搜索关键词，尽量具体明确") String query,
-        @Param(desc = "返回结果数量，1 到 15，默认 8", required = false) Integer count,
-        @Param(desc = "搜索分类：general（综合）、news（新闻）、it（技术/代码）、science（学术）", required = false, enumValues = {
-            "general", "news", "it", "science"}) String category,
-        @Param(desc = "时间范围过滤：day、week、month 或 year", required = false,
-            enumValues = {"day", "week", "month", "year"}) String time_range,
-        @Param(desc = "语言偏好：zh（中文）、en（英文）或 all", required = false, enumValues = {"zh", "en", "all"}) String language,
-        @Param(desc = "限定站点域名，例如 docs.spring.io 或 github.com", required = false) String site,
-        @Param(desc = "结果页码，1 到 5，默认 1", required = false) Integer page){
+public class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args> {
+
+    public record Args(
+            @Param(desc = "搜索关键词，尽量具体明确") String query,
+            @Param(desc = "返回结果数量，1 到 15，默认 8", required = false) Integer count,
+            @Param(desc = "搜索分类：general（综合）、news（新闻）、it（技术/代码）、science（学术）", required = false,
+                    enumValues = {"general", "news", "it", "science"}) String category,
+            @Param(desc = "时间范围过滤：day、week、month 或 year", required = false,
+                    enumValues = {"day", "week", "month", "year"}) String time_range,
+            @Param(desc = "语言偏好：zh（中文）、en（英文）或 all", required = false,
+                    enumValues = {"zh", "en", "all"}) String language,
+            @Param(desc = "限定站点域名，例如 docs.spring.io 或 github.com", required = false) String site,
+            @Param(desc = "结果页码，1 到 5，默认 1", required = false) Integer page) {
     }
 
-    public static final URI DEFAULT_ENDPOINT = WebSearchConfig.DEFAULT_ENDPOINT;
-    public static final Duration DEFAULT_TIMEOUT = WebSearchConfig.DEFAULT_TIMEOUT;
-    private static final Duration COOLDOWN_DURATION = Duration.ofSeconds(45);
-    private static final int MAX_COOLDOWN_ENTRIES = 64;
-
-    private final Supplier<HttpClient> clientSupplier;
-    private final ObjectMapper mapper;
-    private final Supplier<WebSearchConfig> configSupplier;
-    private final ConcurrentHashMap<String, CooldownEntry> cooldowns = new ConcurrentHashMap<>();
-
-    private record CooldownEntry(long expiresAtNanos, String reason) {
+    /**
+     * 结构化执行报告，供工具输出格式化与设置页实时测试接口共用
+     */
+    public record SearchReport(
+            boolean ok,
+            String sourceId,
+            String sourceLabel,
+            List<String> triedSources,
+            List<SearchHit> hits,
+            List<String> answers,
+            List<String> infoboxes,
+            List<String> suggestions,
+            List<String> warnings,
+            String error,
+            String formattedText,
+            long elapsedMs) {
     }
+
+    public static final URI DEFAULT_ENDPOINT = WebSearchConfig.DEFAULT_ENDPOINT; // 默认本机 SearXNG 地址
+    public static final Duration DEFAULT_TIMEOUT = WebSearchConfig.DEFAULT_TIMEOUT; // 默认单次搜索超时
+
+    private static final Duration COOLDOWN_DURATION = Duration.ofSeconds(45); // 硬失败后的短时熔断冷却时长
+    private static final int MAX_COOLDOWN_ENTRIES = 64; // 冷却表容量上限
+
+    private final Supplier<HttpClient> clientSupplier; // 动态 HTTP 客户端提供器（支持代理热切换）
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final Supplier<WebSearchConfig> configSupplier; // 动态搜索配置提供器
+    private final ConcurrentHashMap<String, CooldownEntry> cooldowns = new ConcurrentHashMap<>(); // 提供商短时冷却表
 
     public WebSearchTool(HttpClient client, ObjectMapper mapper) {
         this(client, mapper, DEFAULT_ENDPOINT);
@@ -63,39 +82,29 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
     }
 
     public WebSearchTool(HttpClient client, ObjectMapper mapper, URI endpoint, Duration timeout) {
-        this(client, mapper, WebSearchConfig.searxngOnly(endpoint, Objects.requireNonNull(timeout)));
+        this(client, mapper, WebSearchConfig.searxngOnly(endpoint, Checks.isNotNull(timeout, "搜索请求超时不能为空")));
     }
 
     public WebSearchTool(HttpClient client, ObjectMapper mapper, WebSearchConfig config) {
-        this(() -> Objects.requireNonNull(client), mapper, () -> Objects.requireNonNull(config));
+        this(() -> Checks.isNotNull(client, "HTTP 客户端不能为空"), mapper,
+                () -> Checks.isNotNull(config, "搜索配置不能为空"));
     }
 
     public WebSearchTool(HttpClient client, ObjectMapper mapper, Supplier<WebSearchConfig> configSupplier) {
-        this(() -> Objects.requireNonNull(client), mapper, configSupplier);
+        this(() -> Checks.isNotNull(client, "HTTP 客户端不能为空"), mapper, configSupplier);
     }
 
     public WebSearchTool(Supplier<HttpClient> clientSupplier, ObjectMapper mapper,
-        Supplier<WebSearchConfig> configSupplier) {
+            Supplier<WebSearchConfig> configSupplier) {
         super(Args.class);
-        this.clientSupplier = Objects.requireNonNull(clientSupplier);
+        this.clientSupplier = Checks.isNotNull(clientSupplier, "HTTP 客户端提供器不能为空");
         this.mapper = mapper;
-        this.configSupplier = Objects.requireNonNull(configSupplier);
-    }
-
-    /** 结构化执行报告，供工具输出格式化与设置页实时测试接口共用。 */
-    public record SearchReport(boolean ok, String sourceId, String sourceLabel, List<String> triedSources,
-        List<SearchHit> hits, List<String> answers, List<String> infoboxes, List<String> suggestions,
-        List<String> warnings, String error, String formattedText, long elapsedMs) {
+        this.configSupplier = Checks.isNotNull(configSupplier, "搜索配置提供器不能为空");
     }
 
     @Override
     public String execute(Args args) {
         return executeDetailed(args, false).formattedText();
-    }
-
-    private static SearchReport failure(String message) {
-        return new SearchReport(false, "", "", List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-            message, "ERROR: " + message, 0L);
     }
 
     public SearchReport executeDetailed(Map<String, Object> args) {
@@ -115,17 +124,21 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
         String query = args == null ? null : args.query();
         if (query == null || query.isBlank()) {
             return new SearchReport(false, "", "", List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
-                "缺少参数 query", "ERROR: 缺少参数 query", elapsedMs(startNanos));
+                    "缺少参数 query", "ERROR: 缺少参数 query", elapsedMs(startNanos));
         }
-        int count = args.count() == null ? 8 : args.count();
+
+        int count = args.count() == null ? WebSearchModels.DEFAULT_COUNT : args.count();
         int page = args.page() == null ? 1 : args.page();
-        SearchRequest request =
-            new SearchRequest(query, count, args.category(), args.time_range(), args.language(), args.site(), page);
-        WebSearchConfig config = Objects.requireNonNull(configSupplier.get(), "搜索配置不能为空");
-        HttpClient client = Objects.requireNonNull(clientSupplier.get(), "HTTP 客户端不能为空");
+        SearchRequest request = new SearchRequest(
+                query, count, args.category(), args.time_range(), args.language(), args.site(), page);
+        WebSearchConfig config = Checks.isNotNull(configSupplier.get(), "搜索配置不能为空");
+        HttpClient client = Checks.isNotNull(clientSupplier.get(), "HTTP 客户端不能为空");
+
         List<WebSearchProvider> plan = buildExecutionPlan(config);
         List<String> tried = new ArrayList<>();
         List<ProviderOutcome> failedOrEmpty = new ArrayList<>();
+
+        // 按执行计划逐个尝试搜索源，支持短时冷却跳过、主源补齐与自动回退
         try {
             for (int i = 0; i < plan.size(); i++) {
                 WebSearchProvider current = plan.get(i);
@@ -134,36 +147,38 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
                     CooldownEntry cooling = activeCooldown(fp);
                     if (cooling != null) {
                         failedOrEmpty.add(ProviderOutcome.failure(current.id(), current.label(),
-                            "短时冷却中（" + cooling.reason() + "），已自动跳过", false, false));
+                                "短时冷却中（" + cooling.getReason() + "），已自动跳过", false, false));
                         continue;
                     }
                 }
+
                 tried.add(current.id());
                 ProviderOutcome outcome = WebSearchClients.execute(client, mapper, config, current, request);
                 if (outcome.hasContent()) {
                     cooldowns.remove(fp);
                     boolean augmented = false;
-                    if (current == WebSearchProvider.SEARXNG && config.fallbackEnabled()
-                        && outcome.hits().size() < Math.min(3, request.count()) && i + 1 < plan.size()
-                        && plan.get(i + 1) == WebSearchProvider.PUBLIC) {
+                    if (shouldSupplementWithPublic(current, config, outcome, request, plan, i)) {
                         tried.add(WebSearchProvider.PUBLIC.id());
-                        ProviderOutcome supplement =
-                            WebSearchClients.execute(client, mapper, config, WebSearchProvider.PUBLIC, request);
+                        ProviderOutcome supplement = WebSearchClients.execute(
+                                client, mapper, config, WebSearchProvider.PUBLIC, request);
                         if (!supplement.hits().isEmpty()) {
                             outcome = mergeSupplementalOutcome(outcome, supplement, request);
                             augmented = true;
                         }
                     }
+
                     List<String> warnings = new ArrayList<>();
                     if (!failedOrEmpty.isEmpty()) {
-                        warnings.add(buildFallbackNotice(outcome.sourceLabel(), failedOrEmpty));
+                        warnings.add(WebSearchFormatter.buildFallbackNotice(outcome.sourceLabel(), failedOrEmpty));
                     }
                     warnings.addAll(outcome.warnings());
-                    String text = formatSuccess(outcome, warnings, !failedOrEmpty.isEmpty() && !augmented);
+                    String text = WebSearchFormatter.formatSuccess(
+                            outcome, warnings, !failedOrEmpty.isEmpty() && !augmented);
                     return new SearchReport(true, outcome.sourceId(), outcome.sourceLabel(), List.copyOf(tried),
-                        outcome.hits(), outcome.answers(), outcome.infoboxes(), outcome.suggestions(),
-                        List.copyOf(warnings), null, text, elapsedMs(startNanos));
+                            outcome.hits(), outcome.answers(), outcome.infoboxes(), outcome.suggestions(),
+                            List.copyOf(warnings), null, text, elapsedMs(startNanos));
                 }
+
                 if (!bypassCooldown && outcome.hardFailure() && outcome.error() != null) {
                     recordCooldown(fp, outcome.error());
                 }
@@ -172,9 +187,19 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new SearchReport(false, "", "", List.copyOf(tried), List.of(), List.of(), List.of(), List.of(),
-                List.of(), "搜索请求被中断", "ERROR: 搜索请求被中断", elapsedMs(startNanos));
+                    List.of(), "搜索请求被中断", "ERROR: 搜索请求被中断", elapsedMs(startNanos));
         }
-        return buildNoResultReport(plan, tried, failedOrEmpty, config, elapsedMs(startNanos));
+
+        return WebSearchFormatter.buildNoResultReport(plan, tried, failedOrEmpty, config, elapsedMs(startNanos));
+    }
+
+    private static boolean shouldSupplementWithPublic(WebSearchProvider current, WebSearchConfig config,
+            ProviderOutcome outcome, SearchRequest request, List<WebSearchProvider> plan, int index) {
+        return current == WebSearchProvider.SEARXNG
+                && config.fallbackEnabled()
+                && outcome.hits().size() < Math.min(3, request.count())
+                && index + 1 < plan.size()
+                && plan.get(index + 1) == WebSearchProvider.PUBLIC;
     }
 
     private boolean hasActiveFallback(List<WebSearchProvider> plan, int index, WebSearchConfig config) {
@@ -191,7 +216,7 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
         if (entry == null) {
             return null;
         }
-        if (System.nanoTime() >= entry.expiresAtNanos()) {
+        if (System.nanoTime() >= entry.getExpiresAtNanos()) {
             cooldowns.remove(fingerprint, entry);
             return null;
         }
@@ -201,7 +226,7 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
     private void recordCooldown(String fingerprint, String reason) {
         if (cooldowns.size() >= MAX_COOLDOWN_ENTRIES) {
             long now = System.nanoTime();
-            cooldowns.entrySet().removeIf(e -> now >= e.getValue().expiresAtNanos());
+            cooldowns.entrySet().removeIf(e -> now >= e.getValue().getExpiresAtNanos());
             if (cooldowns.size() >= MAX_COOLDOWN_ENTRIES) {
                 cooldowns.clear();
             }
@@ -210,17 +235,18 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
     }
 
     private static ProviderOutcome mergeSupplementalOutcome(ProviderOutcome primary, ProviderOutcome supplement,
-        SearchRequest request) {
+            SearchRequest request) {
         List<SearchHit> combined = new ArrayList<>(primary.hits().size() + supplement.hits().size());
         combined.addAll(primary.hits());
         combined.addAll(supplement.hits());
-        List<SearchHit> merged =
-            WebSearchModels.deduplicateAndRank(combined, request.count(), request.query(), request.site());
+        List<SearchHit> merged = WebSearchModels.deduplicateAndRank(
+                combined, request.count(), request.query(), request.site());
         List<String> warnings = new ArrayList<>(primary.warnings());
         warnings.add("主源命中偏少，已合并公开只读知识源结果补齐");
         return new ProviderOutcome(primary.sourceId() + "+" + supplement.sourceId(),
-            primary.sourceLabel() + " + " + supplement.sourceLabel() + "（自动补齐）", merged, primary.answers(),
-            primary.infoboxes(), primary.suggestions(), warnings, null, false, false);
+                primary.sourceLabel() + " + " + supplement.sourceLabel() + "（自动补齐）",
+                merged, primary.answers(), primary.infoboxes(), primary.suggestions(),
+                warnings, null, false, false);
     }
 
     private static List<WebSearchProvider> buildExecutionPlan(WebSearchConfig config) {
@@ -254,151 +280,24 @@ public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchToo
         return plan;
     }
 
-    private static String buildFallbackNotice(String activeLabel, List<ProviderOutcome> earlier) {
-        List<String> reasons = new ArrayList<>();
-        for (ProviderOutcome outcome : earlier) {
-            String detail = summarizeFailure(outcome);
-            reasons.add(outcome.sourceLabel() + (detail.isEmpty() ? "无结果" : "：" + detail));
-        }
-        return "已自动回退到 " + activeLabel + "（" + String.join("；", reasons) + "）";
-    }
-
-    private static String formatSuccess(ProviderOutcome outcome, List<String> warnings, boolean fallbackUsed) {
-        StringBuilder out = new StringBuilder();
-        out.append("搜索来源: ").append(outcome.sourceLabel());
-        if (fallbackUsed) {
-            out.append("（自动回退）");
-        }
-        out.append("\n\n");
-        if (!outcome.answers().isEmpty()) {
-            out.append("直接回答:\n");
-            for (String answer : outcome.answers()) {
-                out.append("- ").append(answer).append('\n');
-            }
-            out.append('\n');
-        }
-        if (!outcome.infoboxes().isEmpty()) {
-            out.append("知识摘要:\n");
-            for (String box : outcome.infoboxes()) {
-                out.append("- ").append(box).append('\n');
-            }
-            out.append('\n');
-        }
-        List<SearchHit> hits = outcome.hits();
-        for (int i = 0; i < hits.size(); i++) {
-            SearchHit hit = hits.get(i);
-            String title = hit.title().isEmpty() ? "(无标题)" : hit.title();
-            out.append(i + 1).append(". ");
-            if (!hit.url().isEmpty()) {
-                out.append('[').append(escapeMarkdownText(title)).append("](").append(escapeMarkdownUrl(hit.url()))
-                    .append(')');
-            } else {
-                out.append(title);
-            }
-            StringBuilder meta = new StringBuilder();
-            if (!hit.publishedDate().isEmpty()) {
-                meta.append(hit.publishedDate());
-            }
-            if (!hit.engines().isEmpty()) {
-                if (!meta.isEmpty()) {
-                    meta.append(" · ");
-                }
-                meta.append(String.join(", ", hit.engines()));
-            }
-            if (!meta.isEmpty()) {
-                out.append(" · ").append(meta);
-            }
-            out.append('\n');
-            if (!hit.snippet().isEmpty()) {
-                out.append("   ").append(hit.snippet()).append('\n');
-            }
-            out.append('\n');
-        }
-        if (!outcome.suggestions().isEmpty()) {
-            out.append("相关搜索建议: ").append(String.join(" / ", outcome.suggestions())).append('\n');
-        }
-        if (!warnings.isEmpty()) {
-            out.append("诊断提示: ").append(String.join("；", warnings)).append('\n');
-        }
-        return out.toString().stripTrailing();
-    }
-
-    private static String escapeMarkdownText(String text) {
-        return text.replace("[", "\\[").replace("]", "\\]");
-    }
-
-    private static String escapeMarkdownUrl(String url) {
-        return url.replace(" ", "%20").replace("(", "%28").replace(")", "%29");
-    }
-
-    private static SearchReport buildNoResultReport(List<WebSearchProvider> plan, List<String> tried,
-        List<ProviderOutcome> outcomes, WebSearchConfig config, long elapsedMs) {
-        List<String> allWarnings = new ArrayList<>();
-        boolean anySuccessResponse = false;
-        for (ProviderOutcome outcome : outcomes) {
-            allWarnings.addAll(outcome.warnings());
-            if (outcome.error() == null) {
-                anySuccessResponse = true;
-            }
-        }
-        // 单一 SearXNG 模式保持既有确定性错误文案，兼容旧调用与测试。
-        if (plan.size() == 1 && plan.get(0) == WebSearchProvider.SEARXNG && outcomes.size() == 1) {
-            ProviderOutcome only = outcomes.get(0);
-            if (only.error() != null) {
-                return new SearchReport(false, only.sourceId(), only.sourceLabel(), List.copyOf(tried), List.of(),
-                    List.of(), List.of(), List.of(), List.copyOf(allWarnings), only.error(), "ERROR: " + only.error(),
-                    elapsedMs);
-            }
-            StringBuilder msg = new StringBuilder("未找到网页结果。");
-            if (!only.warnings().isEmpty()) {
-                msg.append("\n诊断提示: ").append(String.join("；", only.warnings()));
-            }
-            if (!only.suggestions().isEmpty()) {
-                msg.append("\n相关搜索建议: ").append(String.join(" / ", only.suggestions()));
-            }
-            return new SearchReport(true, only.sourceId(), only.sourceLabel(), List.copyOf(tried), List.of(), List.of(),
-                List.of(), only.suggestions(), List.copyOf(allWarnings), null, msg.toString(), elapsedMs);
-        }
-
-        List<String> summaryParts = new ArrayList<>();
-        List<String> suggestions = new ArrayList<>();
-        for (ProviderOutcome outcome : outcomes) {
-            String detail = summarizeFailure(outcome);
-            summaryParts.add(outcome.sourceLabel() + "（" + (detail.isEmpty() ? "返回 0 条结果" : detail) + "）");
-            for (String item : outcome.suggestions()) {
-                if (!suggestions.contains(item) && suggestions.size() < 5) {
-                    suggestions.add(item);
-                }
-            }
-        }
-        String hint = "建议：可在「设置 → 搜索」配置博查/Tavily/Brave/Serper/Exa 搜索 API 密钥，或检查网络代理与本机 SearXNG 状态。";
-        if (anySuccessResponse) {
-            StringBuilder text = new StringBuilder("未找到网页结果。\n已尝试来源: ").append(String.join("；", summaryParts));
-            if (!suggestions.isEmpty()) {
-                text.append("\n相关搜索建议: ").append(String.join(" / ", suggestions));
-            }
-            if (!config.hasApiKey(config.provider()) && config.configuredApiProviders().isEmpty()) {
-                text.append('\n').append(hint);
-            }
-            return new SearchReport(true, "", "", List.copyOf(tried), List.of(), List.of(), List.of(), suggestions,
-                List.copyOf(allWarnings), null, text.toString(), elapsedMs);
-        }
-        String error = "所有搜索来源均不可用：" + String.join("；", summaryParts) + "。" + hint;
-        return new SearchReport(false, "", "", List.copyOf(tried), List.of(), List.of(), List.of(), suggestions,
-            List.copyOf(allWarnings), error, "ERROR: " + error, elapsedMs);
-    }
-
-    private static String summarizeFailure(ProviderOutcome outcome) {
-        if (outcome.error() != null && !outcome.error().isBlank()) {
-            return outcome.error();
-        }
-        if (!outcome.warnings().isEmpty()) {
-            return String.join("；", outcome.warnings());
-        }
-        return "";
+    private static SearchReport failure(String message) {
+        return new SearchReport(false, "", "", List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+                message, "ERROR: " + message, 0L);
     }
 
     private static long elapsedMs(long startNanos) {
         return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+    }
+
+    @Getter
+    private static class CooldownEntry {
+
+        private final long expiresAtNanos; // 冷却失效纳秒时间戳
+        private final String reason; // 触发冷却的原始错误摘要
+
+        CooldownEntry(long expiresAtNanos, String reason) {
+            this.expiresAtNanos = expiresAtNanos;
+            this.reason = reason;
+        }
     }
 }

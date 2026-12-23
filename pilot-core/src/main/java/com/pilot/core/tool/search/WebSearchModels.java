@@ -1,47 +1,90 @@
 package com.pilot.core.tool.search;
 
+import com.pilot.kit.util.Copies;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+
 import java.net.URI;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.kit.util.Copies;
-
-/** 联网搜索请求、命中条目、站点过滤、相关性重排与来源结果模型。 */
+/**
+ * 联网搜索请求、命中条目与来源执行结果模型
+ */
 public final class WebSearchModels {
-    public static final int DEFAULT_COUNT = 8;
-    public static final int MAX_COUNT = 15;
-    public static final int MAX_PAGE = 5;
 
-    private static final Set<String> TRACKING_PARAMS =
-        Set.of("spm", "fbclid", "gclid", "msclkid", "yclid", "mc_cid", "mc_eid", "ref_src", "ref_url", "igshid", "si");
-    private static final Set<String> STOP_WORDS = Set.of("the", "and", "for", "with", "how", "what", "why", "when",
-        "where", "from", "into", "that", "this", "are", "was", "were", "can", "use", "using", "about", "site");
-    private static final Pattern ASCII_TOKEN = Pattern.compile("[a-z0-9][a-z0-9._+-]{1,}");
+    public static final int DEFAULT_COUNT = 8; // 默认返回命中条数
+    public static final int MAX_COUNT = 15; // 单次最大返回命中条数
+    public static final int MAX_PAGE = 5; // 允许翻页的最大页码
+
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+"); // 站点域名空白清理模式
+    private static final List<String> TECHNICAL_KEYWORDS = List.of(
+            "java", "python", "typescript", "javascript", "rust", "golang", "spring", "react", "docker",
+            "kubernetes", "git", "linux", "macos", "windows", "api", "sdk", "cli", "error", "exception",
+            "stacktrace", "github", "npm", "maven", "gradle", "sql", "http", "ssl", "tls"); // 技术检索判定关键词
 
     private WebSearchModels() {
     }
 
-    public record SearchRequest(String query, int count, String category, String timeRange, String language,
-        String site, int page) {
+    /**
+     * 归一化后的单次联网检索请求参数
+     */
+    @Getter
+    @EqualsAndHashCode
+    public static class SearchRequest {
 
-        public SearchRequest {
-            query = query == null ? "" : query.strip();
-            count = Math.max(1, Math.min(MAX_COUNT, count <= 0 ? DEFAULT_COUNT : count));
-            category = normalizeCategory(category);
-            timeRange = normalizeTimeRange(timeRange);
-            language = normalizeLanguage(language);
-            site = normalizeSite(site);
-            page = Math.max(1, Math.min(MAX_PAGE, page <= 0 ? 1 : page));
+        private final String query; // 原始搜索关键词
+        private final int count; // 目标返回条数（1..15）
+        private final String category; // 归一化搜索分类（general/news/it/science）
+        private final String timeRange; // 归一化时间范围（day/week/month/year 或空）
+        private final String language; // 归一化语言偏好（zh/en/all 或空）
+        private final String site; // 归一化限定站点域名
+        private final int page; // 归一化页码（1..5）
+
+        public SearchRequest(String query, int count, String category, String timeRange, String language, String site,
+                int page) {
+            this.query = query == null ? "" : query.strip();
+            this.count = Math.max(1, Math.min(MAX_COUNT, count <= 0 ? DEFAULT_COUNT : count));
+            this.category = normalizeCategory(category);
+            this.timeRange = normalizeTimeRange(timeRange);
+            this.language = normalizeLanguage(language);
+            this.site = normalizeSite(site);
+            this.page = Math.max(1, Math.min(MAX_PAGE, page <= 0 ? 1 : page));
         }
 
+        public String query() {
+            return query;
+        }
+
+        public int count() {
+            return count;
+        }
+
+        public String category() {
+            return category;
+        }
+
+        public String timeRange() {
+            return timeRange;
+        }
+
+        public String language() {
+            return language;
+        }
+
+        public String site() {
+            return site;
+        }
+
+        public int page() {
+            return page;
+        }
+
+        /**
+         * 构造附带 {@code site:} 限定的最终查询词
+         */
         public String effectiveQuery() {
             if (site.isEmpty()) {
                 return query;
@@ -67,14 +110,19 @@ public final class WebSearchModels {
                 return true;
             }
             String lower = query.toLowerCase(Locale.ROOT);
-            for (String token : List.of("java", "python", "typescript", "javascript", "rust", "golang", "spring",
-                "react", "docker", "kubernetes", "git", "linux", "macos", "windows", "api", "sdk", "cli", "error",
-                "exception", "stacktrace", "github", "npm", "maven", "gradle", "sql", "http", "ssl", "tls")) {
+            for (String token : TECHNICAL_KEYWORDS) {
                 if (lower.contains(token)) {
                     return true;
                 }
             }
             return false;
+        }
+
+        @Override
+        public String toString() {
+            return "SearchRequest[query=" + query + ", count=" + count + ", category=" + category
+                    + ", timeRange=" + timeRange + ", language=" + language + ", site=" + site
+                    + ", page=" + page + "]";
         }
 
         private static String normalizeCategory(String raw) {
@@ -136,14 +184,14 @@ public final class WebSearchModels {
                         text = parsed.getHost();
                     }
                 } catch (IllegalArgumentException ignored) {
-                    // 保留原始文本继续清理
+                    // 非标准 URL 保留原始文本继续按域名段清理
                 }
             }
             int slash = text.indexOf('/');
             if (slash > 0) {
                 text = text.substring(0, slash);
             }
-            text = text.replaceAll("\\s+", "").toLowerCase(Locale.ROOT);
+            text = WHITESPACE.matcher(text).replaceAll("").toLowerCase(Locale.ROOT);
             while (text.startsWith(".")) {
                 text = text.substring(1);
             }
@@ -151,8 +199,12 @@ public final class WebSearchModels {
         }
     }
 
+    /**
+     * 单条搜索命中结果（跨包对外暴露并直接用于 JSON 响应序列化）
+     */
     public record SearchHit(String title, String url, String snippet, String publishedDate, List<String> engines,
-        double score) {
+            double score) {
+
         public SearchHit {
             title = title == null ? "" : collapseSpace(title);
             url = url == null ? "" : url.strip();
@@ -162,22 +214,89 @@ public final class WebSearchModels {
         }
     }
 
-    public record ProviderOutcome(String sourceId, String sourceLabel, List<SearchHit> hits, List<String> answers,
-        List<String> infoboxes, List<String> suggestions, List<String> warnings, String error, boolean down,
-        boolean timeout, boolean hardFailure) {
+    /**
+     * 单个搜索提供商的执行结果（含命中条目、直接回答、诊断提示与失败分类）
+     */
+    @Getter
+    @EqualsAndHashCode
+    public static class ProviderOutcome {
+
+        private final String sourceId; // 提供商标识
+        private final String sourceLabel; // 提供商展示名称
+        private final List<SearchHit> hits; // 排序去重后的命中结果
+        private final List<String> answers; // 直接回答摘要列表
+        private final List<String> infoboxes; // 知识卡片摘要列表
+        private final List<String> suggestions; // 相关搜索建议列表
+        private final List<String> warnings; // 诊断与降级提示
+        private final String error; // 失败原因（正常响应为 null）
+        private final boolean down; // 是否因目标连接不可达失败
+        private final boolean timeout; // 是否因请求超时失败
+        private final boolean hardFailure; // 是否触发短时熔断冷却的硬失败
 
         public ProviderOutcome(String sourceId, String sourceLabel, List<SearchHit> hits, List<String> answers,
-            List<String> infoboxes, List<String> suggestions, List<String> warnings, String error, boolean down,
-            boolean timeout) {
+                List<String> infoboxes, List<String> suggestions, List<String> warnings, String error, boolean down,
+                boolean timeout) {
             this(sourceId, sourceLabel, hits, answers, infoboxes, suggestions, warnings, error, down, timeout, down);
         }
 
-        public ProviderOutcome {
-            hits = Copies.list(hits);
-            answers = Copies.list(answers);
-            infoboxes = Copies.list(infoboxes);
-            suggestions = Copies.list(suggestions);
-            warnings = Copies.list(warnings);
+        public ProviderOutcome(String sourceId, String sourceLabel, List<SearchHit> hits, List<String> answers,
+                List<String> infoboxes, List<String> suggestions, List<String> warnings, String error, boolean down,
+                boolean timeout, boolean hardFailure) {
+            this.sourceId = sourceId;
+            this.sourceLabel = sourceLabel;
+            this.hits = Copies.list(hits);
+            this.answers = Copies.list(answers);
+            this.infoboxes = Copies.list(infoboxes);
+            this.suggestions = Copies.list(suggestions);
+            this.warnings = Copies.list(warnings);
+            this.error = error;
+            this.down = down;
+            this.timeout = timeout;
+            this.hardFailure = hardFailure;
+        }
+
+        public String sourceId() {
+            return sourceId;
+        }
+
+        public String sourceLabel() {
+            return sourceLabel;
+        }
+
+        public List<SearchHit> hits() {
+            return hits;
+        }
+
+        public List<String> answers() {
+            return answers;
+        }
+
+        public List<String> infoboxes() {
+            return infoboxes;
+        }
+
+        public List<String> suggestions() {
+            return suggestions;
+        }
+
+        public List<String> warnings() {
+            return warnings;
+        }
+
+        public String error() {
+            return error;
+        }
+
+        public boolean down() {
+            return down;
+        }
+
+        public boolean timeout() {
+            return timeout;
+        }
+
+        public boolean hardFailure() {
+            return hardFailure;
         }
 
         public boolean hasContent() {
@@ -185,271 +304,45 @@ public final class WebSearchModels {
         }
 
         public static ProviderOutcome failure(String sourceId, String sourceLabel, String error, boolean down,
-            boolean timeout) {
+                boolean timeout) {
             return new ProviderOutcome(sourceId, sourceLabel, List.of(), List.of(), List.of(), List.of(), List.of(),
-                error, down, timeout, down);
+                    error, down, timeout, down);
         }
 
         public static ProviderOutcome hardFailure(String sourceId, String sourceLabel, String error) {
             return new ProviderOutcome(sourceId, sourceLabel, List.of(), List.of(), List.of(), List.of(), List.of(),
-                error, false, false, true);
+                    error, false, false, true);
+        }
+
+        @Override
+        public String toString() {
+            return "ProviderOutcome[sourceId=" + sourceId + ", sourceLabel=" + sourceLabel
+                    + ", hits=" + hits.size() + ", error=" + error + ", down=" + down
+                    + ", timeout=" + timeout + ", hardFailure=" + hardFailure + "]";
         }
     }
 
     public static List<SearchHit> deduplicateAndRank(List<SearchHit> rawHits, int limit) {
-        return deduplicateAndRank(rawHits, limit, "", "");
+        return WebSearchRanker.deduplicateAndRank(rawHits, limit, "", "");
     }
 
-    /**
-     * 规范化 URL 去重、严格站点域名过滤、多引擎交叉加权与轻量查询词相关性重排。
-     */
     public static List<SearchHit> deduplicateAndRank(List<SearchHit> rawHits, int limit, String query, String site) {
-        if (rawHits == null || rawHits.isEmpty()) {
-            return List.of();
-        }
-        String normalizedSite = site == null ? "" : site.strip().toLowerCase(Locale.ROOT);
-        Map<String, MergedHit> merged = new LinkedHashMap<>();
-        int index = 0;
-        for (SearchHit hit : rawHits) {
-            if (hit == null || (hit.title().isEmpty() && hit.url().isEmpty())) {
-                continue;
-            }
-            if (!normalizedSite.isEmpty() && !matchesSite(hit.url(), normalizedSite)) {
-                continue;
-            }
-            String key =
-                hit.url().isEmpty() ? "title:" + hit.title().toLowerCase(Locale.ROOT) : canonicalUrl(hit.url());
-            MergedHit existing = merged.get(key);
-            if (existing == null) {
-                merged.put(key, new MergedHit(hit, index));
-            } else {
-                existing.merge(hit);
-            }
-            index++;
-        }
-        List<String> tokens = extractQueryTokens(query);
-        List<MergedHit> ranked = new ArrayList<>(merged.values());
-        ranked.sort(Comparator.comparingDouble((MergedHit item) -> item.effectiveScore(tokens)).reversed()
-            .thenComparingInt(item -> item.firstIndex));
-        List<SearchHit> result = new ArrayList<>(Math.min(limit, ranked.size()));
-        for (MergedHit item : ranked) {
-            if (result.size() >= limit) {
-                break;
-            }
-            result.add(item.toHit(tokens));
-        }
-        return List.copyOf(result);
+        return WebSearchRanker.deduplicateAndRank(rawHits, limit, query, site);
     }
 
-    /** 判断命中 URL 是否归属于限定站点或其子域名。 */
     public static boolean matchesSite(String rawUrl, String site) {
-        if (site == null || site.isBlank()) {
-            return true;
-        }
-        if (rawUrl == null || rawUrl.isBlank()) {
-            return false;
-        }
-        try {
-            URI uri = URI.create(rawUrl.strip());
-            String host = uri.getHost();
-            if (host == null || host.isBlank()) {
-                return false;
-            }
-            String lowerHost = host.toLowerCase(Locale.ROOT);
-            String lowerSite = site.strip().toLowerCase(Locale.ROOT);
-            return lowerHost.equals(lowerSite) || lowerHost.endsWith("." + lowerSite);
-        } catch (IllegalArgumentException e) {
-            return false;
-        }
+        return WebSearchRanker.matchesSite(rawUrl, site);
     }
 
     static List<String> extractQueryTokens(String query) {
-        if (query == null || query.isBlank()) {
-            return List.of();
-        }
-        LinkedHashSet<String> tokens = new LinkedHashSet<>();
-        String lower = query.toLowerCase(Locale.ROOT);
-        Matcher ascii = ASCII_TOKEN.matcher(lower);
-        while (ascii.find()) {
-            String token = ascii.group();
-            if (!STOP_WORDS.contains(token) && !token.startsWith("site:")) {
-                tokens.add(token);
-            }
-        }
-        StringBuilder hanRun = new StringBuilder();
-        for (int i = 0; i < query.length(); i++) {
-            char ch = query.charAt(i);
-            if (Character.UnicodeScript.of(ch) == Character.UnicodeScript.HAN) {
-                hanRun.append(ch);
-            } else {
-                addHanTokens(hanRun, tokens);
-            }
-        }
-        addHanTokens(hanRun, tokens);
-        return List.copyOf(tokens);
+        return WebSearchRanker.extractQueryTokens(query);
     }
 
-    private static void addHanTokens(StringBuilder run, Set<String> out) {
-        int len = run.length();
-        if (len == 0) {
-            return;
-        }
-        if (len <= 4) {
-            out.add(run.toString());
-        } else {
-            for (int i = 0; i < len - 1 && out.size() < 16; i++) {
-                out.add(run.substring(i, i + 2));
-            }
-        }
-        run.setLength(0);
-    }
-
-    /** 规范化 URL：统一小写 host、移除默认端口/片段/跟踪参数和尾部斜杠。 */
     public static String canonicalUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.isBlank()) {
-            return "";
-        }
-        String trimmed = rawUrl.strip();
-        try {
-            URI uri = URI.create(trimmed);
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            if (scheme.isEmpty() || host.isEmpty()) {
-                return trimmed;
-            }
-            int port = uri.getPort();
-            boolean defaultPort = ("http".equals(scheme) && port == 80) || ("https".equals(scheme) && port == 443);
-            String path = uri.getRawPath() == null ? "" : uri.getRawPath();
-            while (path.length() > 1 && path.endsWith("/")) {
-                path = path.substring(0, path.length() - 1);
-            }
-            if ("/".equals(path)) {
-                path = "";
-            }
-            String query = filterTrackingQuery(uri.getRawQuery());
-            StringBuilder out = new StringBuilder();
-            out.append(scheme).append("://").append(host);
-            if (port > 0 && !defaultPort) {
-                out.append(':').append(port);
-            }
-            out.append(path);
-            if (!query.isEmpty()) {
-                out.append('?').append(query);
-            }
-            return out.toString();
-        } catch (IllegalArgumentException e) {
-            return trimmed;
-        }
-    }
-
-    private static String filterTrackingQuery(String rawQuery) {
-        if (rawQuery == null || rawQuery.isBlank()) {
-            return "";
-        }
-        List<String> kept = new ArrayList<>();
-        for (String pair : rawQuery.split("&")) {
-            if (pair.isEmpty()) {
-                continue;
-            }
-            int eq = pair.indexOf('=');
-            String name = (eq >= 0 ? pair.substring(0, eq) : pair).toLowerCase(Locale.ROOT);
-            if (name.startsWith("utm_") || TRACKING_PARAMS.contains(name)) {
-                continue;
-            }
-            kept.add(pair);
-        }
-        return String.join("&", kept);
+        return WebSearchRanker.canonicalUrl(rawUrl);
     }
 
     public static String collapseSpace(String text) {
-        if (text == null || text.isBlank()) {
-            return "";
-        }
-        return text.replaceAll("\\s+", " ").strip();
-    }
-
-    private static final class MergedHit {
-        private final int firstIndex;
-        private String title;
-        private String url;
-        private String snippet;
-        private String publishedDate;
-        private final LinkedHashSet<String> engines = new LinkedHashSet<>();
-        private double baseScore;
-        private int duplicates;
-
-        private MergedHit(SearchHit hit, int firstIndex) {
-            this.firstIndex = firstIndex;
-            this.title = hit.title();
-            this.url = hit.url();
-            this.snippet = hit.snippet();
-            this.publishedDate = hit.publishedDate();
-            this.engines.addAll(hit.engines());
-            this.baseScore = hit.score();
-        }
-
-        private void merge(SearchHit other) {
-            duplicates++;
-            if (other.title().length() > title.length()) {
-                title = other.title();
-            }
-            if (url.isEmpty() || (!other.url().isEmpty() && other.url().length() < url.length())) {
-                url = other.url();
-            }
-            if (other.snippet().length() > snippet.length()) {
-                snippet = other.snippet();
-            }
-            if (publishedDate.isEmpty() && !other.publishedDate().isEmpty()) {
-                publishedDate = other.publishedDate();
-            }
-            engines.addAll(other.engines());
-            baseScore = Math.max(baseScore, other.score());
-        }
-
-        private double effectiveScore(List<String> tokens) {
-            double multiEngineBoost = Math.max(0, engines.size() - 1) * 0.25 + duplicates * 0.35;
-            double lexicalBoost = lexicalRelevance(tokens);
-            double rankPrior = 0.25 / (1.0 + firstIndex * 0.2);
-            return baseScore + multiEngineBoost + lexicalBoost + rankPrior;
-        }
-
-        private double lexicalRelevance(List<String> tokens) {
-            if (tokens.isEmpty()) {
-                return 0.0;
-            }
-            String lowerTitle = title.toLowerCase(Locale.ROOT);
-            String lowerUrl = url.toLowerCase(Locale.ROOT);
-            String lowerSnippet = snippet.toLowerCase(Locale.ROOT);
-            int titleMatches = 0;
-            int urlMatches = 0;
-            int snippetMatches = 0;
-            int anyMatches = 0;
-            for (String token : tokens) {
-                boolean inTitle = lowerTitle.contains(token);
-                boolean inUrl = lowerUrl.contains(token);
-                boolean inSnippet = lowerSnippet.contains(token);
-                if (inTitle) {
-                    titleMatches++;
-                }
-                if (inUrl) {
-                    urlMatches++;
-                }
-                if (inSnippet) {
-                    snippetMatches++;
-                }
-                if (inTitle || inUrl || inSnippet) {
-                    anyMatches++;
-                }
-            }
-            if (anyMatches == 0) {
-                return -0.85;
-            }
-            double total = tokens.size();
-            return 1.2 * (titleMatches / total) + 0.5 * (urlMatches / total) + 0.6 * (snippetMatches / total);
-        }
-
-        private SearchHit toHit(List<String> tokens) {
-            return new SearchHit(title, url, snippet, publishedDate, List.copyOf(engines), effectiveScore(tokens));
-        }
+        return WebSearchRanker.collapseSpace(text);
     }
 }

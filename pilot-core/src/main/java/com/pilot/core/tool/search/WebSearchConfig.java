@@ -1,5 +1,7 @@
 package com.pilot.core.tool.search;
 
+import com.pilot.kit.util.Checks;
+
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -7,40 +9,63 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
-
-import com.pilot.kit.util.Checks;
 
 /**
- * 联网搜索运行时配置。
- *
- * <p>覆盖 {@code toString()} 以避免日志或异常堆栈输出明文 API Key。
+ * 联网搜索运行时配置
+ * <p>
+ * 覆盖 {@code toString()} 以避免日志或异常堆栈输出明文 API Key。
  */
-public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI apiEndpoint, URI searxngEndpoint,
-    Duration timeout, boolean fallbackEnabled, Map<WebSearchProvider, String> providerKeys, PublicSources publicSources,
-    Map<WebSearchProvider, URI> providerEndpoints) {
-    public static final URI DEFAULT_ENDPOINT = URI.create("http://127.0.0.1:8888");
-    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(20);
+public record WebSearchConfig(
+        WebSearchProvider provider,
+        String apiKey,
+        URI apiEndpoint,
+        URI searxngEndpoint,
+        Duration timeout,
+        boolean fallbackEnabled,
+        Map<WebSearchProvider, String> providerKeys,
+        PublicSources publicSources,
+        Map<WebSearchProvider, URI> providerEndpoints) {
 
-    /** 免密钥公开只读官方 API 的基址集合；测试可替换为本机模拟服务。 */
-    public record PublicSources(URI wikipediaZh, URI wikipediaEn, URI github, URI stackExchange, URI arxiv,
-        URI hackerNews, URI openAlex) {
-        public static final PublicSources DEFAULT = new PublicSources(URI.create("https://zh.wikipedia.org/w/api.php"),
-            URI.create("https://en.wikipedia.org/w/api.php"), URI.create("https://api.github.com/search/repositories"),
-            URI.create("https://api.stackexchange.com/2.3/search/advanced"),
-            URI.create("https://export.arxiv.org/api/query"), URI.create("https://hn.algolia.com/api/v1/search"),
-            URI.create("https://api.openalex.org/works"));
+    public static final URI DEFAULT_ENDPOINT = URI.create("http://127.0.0.1:8888"); // 本机 SearXNG 默认地址
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(20); // 单次搜索请求默认超时
+
+    /**
+     * 免密钥公开只读官方 API 基址集合（测试可替换为本机模拟服务）
+     */
+    public record PublicSources(
+            URI wikipediaZh,
+            URI wikipediaEn,
+            URI github,
+            URI stackExchange,
+            URI arxiv,
+            URI hackerNews,
+            URI openAlex) {
+
+        public static final PublicSources DEFAULT = new PublicSources(
+                URI.create("https://zh.wikipedia.org/w/api.php"),
+                URI.create("https://en.wikipedia.org/w/api.php"),
+                URI.create("https://api.github.com/search/repositories"),
+                URI.create("https://api.stackexchange.com/2.3/search/advanced"),
+                URI.create("https://export.arxiv.org/api/query"),
+                URI.create("https://hn.algolia.com/api/v1/search"),
+                URI.create("https://api.openalex.org/works"));
 
         public PublicSources(URI wikipediaZh, URI wikipediaEn, URI github, URI stackExchange, URI arxiv) {
             this(wikipediaZh, wikipediaEn, github, stackExchange, arxiv, null, null);
         }
     }
 
-    public WebSearchConfig(WebSearchProvider provider, String apiKey, URI apiEndpoint, URI searxngEndpoint,
-        Duration timeout, boolean fallbackEnabled, Map<WebSearchProvider, String> providerKeys,
-        PublicSources publicSources) {
+    public WebSearchConfig(
+            WebSearchProvider provider,
+            String apiKey,
+            URI apiEndpoint,
+            URI searxngEndpoint,
+            Duration timeout,
+            boolean fallbackEnabled,
+            Map<WebSearchProvider, String> providerKeys,
+            PublicSources publicSources) {
         this(provider, apiKey, apiEndpoint, searxngEndpoint, timeout, fallbackEnabled, providerKeys, publicSources,
-            Map.of());
+                Map.of());
     }
 
     public WebSearchConfig {
@@ -48,19 +73,23 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         apiKey = apiKey == null ? "" : apiKey.strip();
         apiEndpoint = apiEndpoint == null ? null : stripTrailingSlash(apiEndpoint);
         searxngEndpoint = searxngEndpoint == null ? DEFAULT_ENDPOINT : stripTrailingSlash(searxngEndpoint);
-        timeout = Objects.requireNonNull(timeout == null ? DEFAULT_TIMEOUT : timeout);
-        Checks.isTrue(!timeout.isZero() && !timeout.isNegative(), () -> new IllegalArgumentException("搜索请求超时必须为正数"));
+        timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+        Checks.isTrue(!timeout.isZero() && !timeout.isNegative(), "搜索请求超时必须为正数");
+
+        // 清洗分提供商密钥表，仅保留需要密钥且非空的条目
         Map<WebSearchProvider, String> cleanedKeys = new EnumMap<>(WebSearchProvider.class);
         if (providerKeys != null) {
             for (Map.Entry<WebSearchProvider, String> entry : providerKeys.entrySet()) {
-                if (entry.getKey() != null && entry.getKey().requiresApiKey() && entry.getValue() != null
-                    && !entry.getValue().isBlank()) {
+                if (entry.getKey() != null && entry.getKey().requiresApiKey()
+                        && entry.getValue() != null && !entry.getValue().isBlank()) {
                     cleanedKeys.put(entry.getKey(), entry.getValue().strip());
                 }
             }
         }
         providerKeys = Map.copyOf(cleanedKeys);
         publicSources = publicSources == null ? PublicSources.DEFAULT : publicSources;
+
+        // 清洗分提供商自定义端点表并去除尾部多余斜杠
         Map<WebSearchProvider, URI> cleanedEndpoints = new EnumMap<>(WebSearchProvider.class);
         if (providerEndpoints != null) {
             for (Map.Entry<WebSearchProvider, URI> entry : providerEndpoints.entrySet()) {
@@ -72,10 +101,12 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         providerEndpoints = Map.copyOf(cleanedEndpoints);
     }
 
-    /** 兼容旧单端点 SearXNG 构造器：不自动回退外部公开源，确保离线与单元测试行为确定。 */
+    /**
+     * 兼容旧单端点 SearXNG 构造器：不自动回退外部公开源，确保离线与单元测试行为确定
+     */
     public static WebSearchConfig searxngOnly(URI endpoint, Duration timeout) {
         return new WebSearchConfig(WebSearchProvider.SEARXNG, "", null, endpoint, timeout, false, Map.of(),
-            PublicSources.DEFAULT, Map.of());
+                PublicSources.DEFAULT, Map.of());
     }
 
     public String resolveApiKey(WebSearchProvider target) {
@@ -99,7 +130,9 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         return !resolveApiKey(target).isBlank();
     }
 
-    /** 按优先级列出所有已配置密钥的商用搜索提供商，供 AUTO 模式逐个故障转移。 */
+    /**
+     * 按优先级列出所有已配置密钥的商用搜索提供商，供 AUTO 模式逐个故障转移
+     */
     public List<WebSearchProvider> configuredApiProviders() {
         List<WebSearchProvider> list = new ArrayList<>();
         for (WebSearchProvider candidate : WebSearchProvider.apiProviders()) {
@@ -117,7 +150,9 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         return List.copyOf(list);
     }
 
-    /** AUTO 模式下按固定顺序挑选首个已配置密钥的搜索 API。 */
+    /**
+     * AUTO 模式下按固定顺序挑选首个已配置密钥的搜索 API
+     */
     public WebSearchProvider resolveAutoApiProvider() {
         List<WebSearchProvider> list = configuredApiProviders();
         return list.isEmpty() ? null : list.get(0);
@@ -131,7 +166,7 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
             return providerEndpoints.get(target);
         }
         if (apiEndpoint != null
-            && (target == provider || (provider == WebSearchProvider.AUTO && inferGenericApiProvider() == target))) {
+                && (target == provider || (provider == WebSearchProvider.AUTO && inferGenericApiProvider() == target))) {
             return apiEndpoint;
         }
         if (target != null && !target.defaultEndpoint().isBlank()) {
@@ -140,11 +175,27 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         return searxngEndpoint;
     }
 
-    /** 用于短时熔断冷却键的不含明文密钥指纹：换 Key 或换端点后立即失效。 */
+    /**
+     * 生成不含明文密钥的短时冷却指纹：换 Key 或换端点后立即失效
+     */
     public String fingerprintFor(WebSearchProvider target) {
         URI endpoint = resolveEndpoint(target);
         String key = resolveApiKey(target);
         return target.id() + "|" + (endpoint == null ? "" : endpoint) + "|" + key.hashCode() + ":" + key.length();
+    }
+
+    /**
+     * 将密钥脱敏为首尾掩码形式，避免在配置视图与日志中泄漏明文
+     */
+    public static String maskSecret(String secret) {
+        if (secret == null || secret.isBlank()) {
+            return "";
+        }
+        String trimmed = secret.strip();
+        if (trimmed.length() <= 8) {
+            return "••••";
+        }
+        return trimmed.substring(0, Math.min(6, trimmed.length())) + "…" + trimmed.substring(trimmed.length() - 4);
     }
 
     private WebSearchProvider inferGenericApiProvider() {
@@ -175,15 +226,6 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         return null;
     }
 
-    public static String maskSecret(String secret) {
-        if (secret == null || secret.isBlank()) {
-            return "";
-        }
-        String trimmed = secret.strip();
-        return trimmed.length() <= 8 ? "••••"
-            : trimmed.substring(0, Math.min(6, trimmed.length())) + "…" + trimmed.substring(trimmed.length() - 4);
-    }
-
     private static URI stripTrailingSlash(URI uri) {
         String text = uri.toString();
         while (text.endsWith("/") && text.length() > "http://a".length()) {
@@ -194,9 +236,9 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
 
     @Override
     public String toString() {
-        return "WebSearchConfig[provider=" + provider + ", apiKey=" + maskSecret(apiKey) + ", apiEndpoint="
-            + apiEndpoint + ", providerEndpoints=" + providerEndpoints.keySet() + ", searxngEndpoint=" + searxngEndpoint
-            + ", timeout=" + timeout + ", fallbackEnabled=" + fallbackEnabled + ", providerKeys="
-            + providerKeys.keySet() + "]";
+        return "WebSearchConfig[provider=" + provider + ", apiKey=" + maskSecret(apiKey)
+                + ", apiEndpoint=" + apiEndpoint + ", providerEndpoints=" + providerEndpoints.keySet()
+                + ", searxngEndpoint=" + searxngEndpoint + ", timeout=" + timeout
+                + ", fallbackEnabled=" + fallbackEnabled + ", providerKeys=" + providerKeys.keySet() + "]";
     }
 }
