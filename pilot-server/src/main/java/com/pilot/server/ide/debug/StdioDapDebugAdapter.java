@@ -5,9 +5,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -16,7 +14,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 
-import com.pilot.server.ide.debug.DapStdioTransport.ScopeRef;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.debug.DapProtocolMapper.ExceptionFilters;
+import com.pilot.server.ide.debug.DapProtocolMapper.PreparedBreakpoints;
+import com.pilot.server.ide.debug.DapProtocolMapper.ScopeRef;
 import com.pilot.server.ide.debug.DebugAdapterSupport.ConsoleRingBuffer;
 import com.pilot.server.ide.debug.DebugAdapterSupport.EventDispatcher;
 import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
@@ -31,27 +32,51 @@ import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 
-/** 标准 Stdio Debug Adapter Protocol (DAP) 扩展适配器：无硬编码运行时接入 debugpy/dlv/lldb-dap 等外部调试器。 */
-final class StdioDapDebugAdapter extends DebugAdapter {
-    private static final int DEFAULT_TIMEOUT_MS = 10_000;
-    private static final long INITIALIZED_WAIT_MS = 1_500L;
+/**
+ * 标准 Stdio Debug Adapter Protocol (DAP) 扩展适配器：无硬编码运行时接入 debugpy/dlv/lldb-dap 等外部调试器；
+ * 报文构造与领域映射下沉至 {@link DapProtocolMapper}，帧传输下沉至 {@link DapStdioTransport}。
+ */
+@Slf4j
+class StdioDapDebugAdapter extends DebugAdapter {
 
-    private final DapStdioTransport transport;
-    private final ConcurrentHashMap<String, List<BreakpointResult>> breakpointsByPath = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, List<ScopeRef>> scopesByFrame = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, Map<String, Integer>> varScopeByFrame = new ConcurrentHashMap<>();
-    private final CompletableFuture<Void> initializedEvent = new CompletableFuture<>();
-    private final ExecutorService eventWorker;
+    private static final int DEFAULT_TIMEOUT_MS = 10_000; // 默认 DAP 请求超时毫秒数
+    private static final long INITIALIZED_WAIT_MS = 1_500L; // 等待 initialized 事件的超时上限
+    private static final long DISCONNECT_WAIT_MS = 1_500L; // 优雅断开连接等待上限
 
-    private volatile int pausedThreadId = 1;
-    private volatile int topFrameId = -1;
-    private volatile String caughtFilterId = "caught";
-    private volatile String uncaughtFilterId = "uncaught";
+    private final DapStdioTransport transport; // Stdio Content-Length 帧传输层
+    private final ConcurrentHashMap<String, List<BreakpointResult>> breakpointsByPath = new ConcurrentHashMap<>(); // 按文件缓存的断点结果
+    private final ConcurrentHashMap<String, List<ScopeRef>> scopesByFrame = new ConcurrentHashMap<>(); // 栈帧作用域缓存
+    private final ConcurrentHashMap<String, Map<String, Integer>> varScopeByFrame = new ConcurrentHashMap<>(); // 变量名 -> 作用域容器引用缓存
+    private final CompletableFuture<Void> initializedEvent = new CompletableFuture<>(); // initialized 握手信号
+    private final ExecutorService eventWorker; // 异步处理 stopped 事件栈顶抓取的执行器
 
-    record DapInitConfig(Map<String, Object> launchArgs, Map<String, List<BreakpointSpec>> initialBps,
-        Map<Path, String> bpPaths, ExceptionBreakpointState initialExc, int timeoutMs) {
+    private volatile int pausedThreadId = 1; // 当前暂停线程 ID
+    private volatile int topFrameId = -1; // 最近栈顶帧 ID
+    private volatile String caughtFilterId = "caught"; // 已捕获异常过滤器名
+    private volatile String uncaughtFilterId = "uncaught"; // 未捕获异常过滤器名
+
+    @Getter
+    static class DapInitConfig {
+
+        private final Map<String, Object> launchArgs; // 透传给 launch/attach 请求的参数
+        private final Map<String, List<BreakpointSpec>> initialBps; // 初始断点定义表
+        private final Map<Path, String> bpPaths; // 校验后的断点绝对路径 -> 相对路径映射
+        private final ExceptionBreakpointState initialExc; // 初始异常断点开关
+        private final int timeoutMs; // 请求超时毫秒数
+
+        DapInitConfig(Map<String, Object> launchArgs, Map<String, List<BreakpointSpec>> initialBps,
+            Map<Path, String> bpPaths, ExceptionBreakpointState initialExc, int timeoutMs) {
+            this.launchArgs = launchArgs;
+            this.initialBps = initialBps;
+            this.bpPaths = bpPaths;
+            this.initialExc = initialExc;
+            this.timeoutMs = timeoutMs;
+        }
+
         static DapInitConfig minimal(int timeoutMs) {
             return new DapInitConfig(Map.of(), Map.of(), Map.of(), ExceptionBreakpointState.NONE, timeoutMs);
         }
@@ -61,16 +86,14 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         OutputStream toAdapter, int timeoutMs) {
         super(meta, proc);
         this.eventWorker = Executors.newSingleThreadExecutor(
-            Thread.ofPlatform().daemon(true).name("pilot-dap-evt-" + meta.debugId()).factory());
-        this.transport = new DapStdioTransport(meta.debugId(), fromAdapter, toAdapter, timeoutMs, this::handleEvent,
+            Thread.ofPlatform().daemon(true).name("pilot-dap-evt-" + meta.getDebugId()).factory());
+        this.transport = new DapStdioTransport(meta.getDebugId(), fromAdapter, toAdapter, timeoutMs, this::handleEvent,
             this::finishTerminated);
     }
 
     static StdioDapDebugAdapter launch(String debugId, Path workspaceRoot, Path workdir, List<String> dapCommand,
         DapInitConfig cfg) {
-        if (dapCommand == null || dapCommand.isEmpty()) {
-            throw new IllegalArgumentException("DAP 模式必须提供 dapCommand");
-        }
+        Checks.isTrue(dapCommand != null && !dapCommand.isEmpty(), "DAP 模式必须提供 dapCommand");
         Process process;
         try {
             ProcessBuilder builder = new ProcessBuilder(dapCommand);
@@ -79,12 +102,11 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         } catch (IOException e) {
             throw new IllegalStateException("启动 DAP 适配器进程失败: " + e.getMessage(), e);
         }
+
         ConsoleRingBuffer console = new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY);
         EventDispatcher events = new EventDispatcher(debugId);
-        startOutputPump("pilot-dap-err-" + debugId, process.getErrorStream(), line -> {
-            var entry = console.append("stderr", line);
-            events.emit("output", "stderr", null, null, Map.of("seq", entry.seq(), "stream", "stderr", "text", line));
-        });
+        startOutputPump("pilot-dap-err-" + debugId, process.getErrorStream(),
+            line -> DebugProcessSupport.emitConsole(console, events, "stderr", line));
         AdapterTarget meta = new AdapterTarget(debugId, DebugRuntime.DAP, DebugMode.LAUNCH, workspaceRoot,
             "DAP " + dapCommand.get(0), String.join(" ", dapCommand));
         ProcessContext proc = new ProcessContext(process, console, events);
@@ -100,7 +122,7 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         OutputStream toAdapter, DapInitConfig cfg) {
         DapInitConfig effective = cfg == null ? DapInitConfig.minimal(DEFAULT_TIMEOUT_MS) : cfg;
         StdioDapDebugAdapter adapter =
-            new StdioDapDebugAdapter(meta, proc, fromAdapter, toAdapter, effective.timeoutMs());
+            new StdioDapDebugAdapter(meta, proc, fromAdapter, toAdapter, effective.getTimeoutMs());
         adapter.transport.startReader();
         try {
             adapter.initializeHandshake(effective);
@@ -112,12 +134,13 @@ final class StdioDapDebugAdapter extends DebugAdapter {
     }
 
     private void initializeHandshake(DapInitConfig cfg) {
-        Map<String, Object> initArgs =
-            Map.of("clientID", "pilot-ide", "clientName", "Pilot IDE", "adapterID", "pilot-dap", "pathFormat", "path",
-                "linesStartAt1", true, "columnsStartAt1", true, "supportsVariableType", true);
-        detectExceptionFilters(transport.sendRequest("initialize", initArgs));
+        JsonNode caps = transport.sendRequest("initialize", DapProtocolMapper.buildInitializeArguments());
+        ExceptionFilters detected = DapProtocolMapper.detectExceptionFilters(caps, caughtFilterId, uncaughtFilterId);
+        this.caughtFilterId = detected.getCaughtFilterId();
+        this.uncaughtFilterId = detected.getUncaughtFilterId();
+
         String startCmd = mode == DebugMode.ATTACH ? "attach" : "launch";
-        Map<String, Object> startArgs = cfg.launchArgs() == null ? Map.of() : cfg.launchArgs();
+        Map<String, Object> startArgs = cfg.getLaunchArgs() == null ? Map.of() : cfg.getLaunchArgs();
         CompletableFuture<JsonNode> startFuture = transport.sendRequestAsync(startCmd, startArgs);
         CompletableFuture.anyOf(initializedEvent, startFuture)
             .completeOnTimeout(null, INITIALIZED_WAIT_MS, TimeUnit.MILLISECONDS).join();
@@ -125,32 +148,16 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         if (state == DebugSessionState.STARTING) {
             state = DebugSessionState.RUNNING;
         }
-        installInitialBreakpoints(cfg.initialBps(), cfg.bpPaths());
-        if (cfg.initialExc() != null && (cfg.initialExc().caught() || cfg.initialExc().uncaught())) {
-            setExceptionBreakpoints(cfg.initialExc().caught(), cfg.initialExc().uncaught());
+        installInitialBreakpoints(cfg.getInitialBps(), cfg.getBpPaths());
+        if (cfg.getInitialExc() != null && (cfg.getInitialExc().caught() || cfg.getInitialExc().uncaught())) {
+            setExceptionBreakpoints(cfg.getInitialExc().caught(), cfg.getInitialExc().uncaught());
         }
         try {
             transport.sendRequest("configurationDone", Map.of());
         } catch (RuntimeException e) {
-            LOG.debug("DAP configurationDone 忽略/不支持: {}", e.getMessage());
+            log.debug("DAP configurationDone 忽略/不支持: {}", e.getMessage());
         }
         transport.awaitResponse(startCmd, startFuture);
-    }
-
-    private void detectExceptionFilters(JsonNode caps) {
-        JsonNode filters = caps.path("exceptionBreakpointFilters");
-        if (!filters.isArray()) {
-            return;
-        }
-        for (JsonNode item : filters) {
-            String id = item.path("filter").asString("");
-            String lower = id.toLowerCase(Locale.ROOT);
-            if ("all".equals(lower) || "raised".equals(lower) || "caught".equals(lower)) {
-                caughtFilterId = id;
-            } else if ("uncaught".equals(lower) || "unhandled".equals(lower)) {
-                uncaughtFilterId = id;
-            }
-        }
     }
 
     @Override
@@ -163,30 +170,14 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         ensureActive();
         String normRel = relativePath.replace('\\', '/');
         Path canonical = canonicalPath(resolvedFile);
-        List<Map<String, Object>> wireBps = new ArrayList<>();
-        List<BreakpointSpec> enabled = new ArrayList<>();
-        List<BreakpointResult> disabled = new ArrayList<>();
-        for (BreakpointSpec spec : specs == null ? List.<BreakpointSpec>of() : specs) {
-            if (spec.line() < 1 || !spec.isEnabled()) {
-                disabled.add(new BreakpointResult("dap-bp-disabled-" + spec.line(), normRel, spec.line(), false,
-                    spec.line() < 1 ? "无效行号" : "已禁用"));
-                continue;
-            }
-            enabled.add(spec);
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("line", spec.line());
-            if (spec.hasCondition()) {
-                item.put("condition", spec.condition());
-            }
-            if (spec.hasLogMessage()) {
-                item.put("logMessage", spec.logMessage());
-            }
-            wireBps.add(item);
-        }
+        PreparedBreakpoints prepared = DapProtocolMapper.prepareBreakpoints(normRel, specs);
+
         Map<String, Object> source = Map.of("path", canonical.toString(), "name", canonical.getFileName().toString());
-        JsonNode returned = transport.sendRequest("setBreakpoints", Map.of("source", source, "breakpoints", wireBps))
-            .path("breakpoints");
-        List<BreakpointResult> results = DapStdioTransport.mapBreakpointResults(normRel, enabled, returned, disabled);
+        JsonNode returned =
+            transport.sendRequest("setBreakpoints", Map.of("source", source, "breakpoints", prepared.getWireBreakpoints()))
+                .path("breakpoints");
+        List<BreakpointResult> results = DapProtocolMapper.mapBreakpointResults(normRel, prepared.getEnabledSpecs(),
+            returned, prepared.getDisabledResults());
         if (results.isEmpty()) {
             breakpointsByPath.remove(normRel);
         } else {
@@ -198,13 +189,8 @@ final class StdioDapDebugAdapter extends DebugAdapter {
     @Override
     public ExceptionBreakpointState setExceptionBreakpoints(boolean caught, boolean uncaught) {
         ensureActive();
-        List<String> filters = new ArrayList<>();
-        if (caught) {
-            filters.add(caughtFilterId);
-        }
-        if (uncaught && !filters.contains(uncaughtFilterId)) {
-            filters.add(uncaughtFilterId);
-        }
+        List<String> filters =
+            DapProtocolMapper.buildExceptionFilters(caught, uncaught, caughtFilterId, uncaughtFilterId);
         transport.sendRequest("setExceptionBreakpoints", Map.of("filters", filters));
         ExceptionBreakpointState next = new ExceptionBreakpointState(caught, uncaught);
         this.exceptionBreakpoints = next;
@@ -227,11 +213,7 @@ final class StdioDapDebugAdapter extends DebugAdapter {
     @Override
     protected void doStep(StepKind kind) {
         ensurePaused();
-        String cmd = switch (kind) {
-            case OVER -> "next";
-            case INTO -> "stepIn";
-            case OUT -> "stepOut";
-        };
+        String cmd = DapProtocolMapper.mapStepCommand(kind);
         transport.sendRequest(cmd, Map.of("threadId", pausedThreadId));
         markRunning(cmd);
     }
@@ -248,13 +230,13 @@ final class StdioDapDebugAdapter extends DebugAdapter {
             return;
         }
         try {
-            transport.sendRequestAsync("disconnect", Map.of("terminateDebuggee", terminateTarget)).get(1_500L,
-                TimeUnit.MILLISECONDS);
+            transport.sendRequestAsync("disconnect", Map.of("terminateDebuggee", terminateTarget))
+                .get(DISCONNECT_WAIT_MS, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            LOG.debug("DAP disconnect 收尾异常 debugId={}: {}", debugId, e.getMessage());
+            log.debug("DAP disconnect 收尾异常 debugId={}: {}", debugId, e.getMessage());
         }
         String reason = terminateTarget ? "terminated" : "disconnected";
         transport.close(reason);
@@ -267,19 +249,19 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         if (state == DebugSessionState.TERMINATED || state == DebugSessionState.FAILED) {
             return List.of();
         }
-        return DapStdioTransport.mapThreads(transport.sendRequest("threads", Map.of()).path("threads"), pausedThreadId,
+        return DapProtocolMapper.mapThreads(transport.sendRequest("threads", Map.of()).path("threads"), pausedThreadId,
             state);
     }
 
     @Override
     public List<StackFrameInfo> frames(String threadId) {
         ensureActive();
-        int tid = DapStdioTransport.parseIntOrDefault(threadId, pausedThreadId);
+        int tid = DapProtocolMapper.parseIntOrDefault(threadId, pausedThreadId);
         JsonNode arr = transport.sendRequest("stackTrace", Map.of("threadId", tid, "startFrame", 0, "levels", 50))
             .path("stackFrames");
-        List<StackFrameInfo> out = DapStdioTransport.mapFrames(arr, workspaceRoot);
+        List<StackFrameInfo> out = DapProtocolMapper.mapFrames(arr, workspaceRoot);
         if (!out.isEmpty()) {
-            topFrameId = DapStdioTransport.parseIntOrDefault(out.get(0).frameId(), topFrameId);
+            topFrameId = DapProtocolMapper.parseIntOrDefault(out.get(0).frameId(), topFrameId);
         }
         return out;
     }
@@ -288,7 +270,7 @@ final class StdioDapDebugAdapter extends DebugAdapter {
     public List<VariableInfo> variables(String frameId, String variablesReference) {
         ensurePaused();
         if (variablesReference != null && !variablesReference.isBlank()) {
-            int ref = DapStdioTransport.parseIntOrDefault(variablesReference, 0);
+            int ref = DapProtocolMapper.parseIntOrDefault(variablesReference, 0);
             return ref <= 0 ? List.of() : fetchDapVariables(ref);
         }
         int fid = resolveFrameId(frameId);
@@ -298,12 +280,12 @@ final class StdioDapDebugAdapter extends DebugAdapter {
         Map<String, Integer> varToScope = new ConcurrentHashMap<>();
         List<VariableInfo> out = new ArrayList<>();
         for (ScopeRef scope : scopes) {
-            if (scope.variablesReference() <= 0 || (scope.expensive() && !out.isEmpty())) {
+            if (scope.getVariablesReference() <= 0 || (scope.isExpensive() && !out.isEmpty())) {
                 continue;
             }
-            for (VariableInfo var : fetchDapVariables(scope.variablesReference())) {
+            for (VariableInfo var : fetchDapVariables(scope.getVariablesReference())) {
                 out.add(var);
-                varToScope.putIfAbsent(var.name(), scope.variablesReference());
+                varToScope.putIfAbsent(var.name(), scope.getVariablesReference());
             }
         }
         varScopeByFrame.put(frameKey, varToScope);
@@ -341,14 +323,8 @@ final class StdioDapDebugAdapter extends DebugAdapter {
             return EvaluateResult.failure("表达式不能为空");
         }
         try {
-            Map<String, Object> args = new LinkedHashMap<>();
-            args.put("expression", expression.strip());
-            args.put("context", "repl");
-            int fid = resolveFrameId(frameId);
-            if (fid >= 0) {
-                args.put("frameId", fid);
-            }
-            JsonNode body = transport.sendRequest("evaluate", args);
+            JsonNode body =
+                transport.sendRequest("evaluate", DapProtocolMapper.buildEvaluateArguments(expression, resolveFrameId(frameId)));
             int ref = body.path("variablesReference").asInt(0);
             return EvaluateResult.success(body.path("result").asString(""), body.path("type").asString("unknown"),
                 ref > 0 ? String.valueOf(ref) : null, ref > 0);
@@ -358,16 +334,16 @@ final class StdioDapDebugAdapter extends DebugAdapter {
     }
 
     private List<ScopeRef> fetchScopes(int frameId) {
-        return DapStdioTransport.mapScopes(transport.sendRequest("scopes", Map.of("frameId", frameId)).path("scopes"));
+        return DapProtocolMapper.mapScopes(transport.sendRequest("scopes", Map.of("frameId", frameId)).path("scopes"));
     }
 
     private List<VariableInfo> fetchDapVariables(int variablesReference) {
-        return DapStdioTransport.mapVariables(
+        return DapProtocolMapper.mapVariables(
             transport.sendRequest("variables", Map.of("variablesReference", variablesReference)).path("variables"));
     }
 
     private int resolveVariableContainerRef(String frameId, String scope, String varName) {
-        int explicitRef = DapStdioTransport.parseIntOrDefault(scope, -1);
+        int explicitRef = DapProtocolMapper.parseIntOrDefault(scope, -1);
         if (explicitRef > 0) {
             return explicitRef;
         }
@@ -378,19 +354,11 @@ final class StdioDapDebugAdapter extends DebugAdapter {
             return mapped.get(varName);
         }
         List<ScopeRef> scopes = scopesByFrame.computeIfAbsent(frameKey, k -> fetchScopes(fid));
-        if (scope != null && !scope.isBlank()) {
-            for (ScopeRef s : scopes) {
-                if (s.variablesReference() > 0 && s.name().equalsIgnoreCase(scope.strip())) {
-                    return s.variablesReference();
-                }
-            }
-        }
-        return scopes.stream().filter(s -> s.variablesReference() > 0).mapToInt(ScopeRef::variablesReference)
-            .findFirst().orElse(-1);
+        return DapProtocolMapper.findScopeRef(scopes, scope);
     }
 
     private int resolveFrameId(String frameId) {
-        int parsed = DapStdioTransport.parseIntOrDefault(frameId, -1);
+        int parsed = DapProtocolMapper.parseIntOrDefault(frameId, -1);
         if (parsed >= 0) {
             return parsed;
         }
@@ -398,7 +366,7 @@ final class StdioDapDebugAdapter extends DebugAdapter {
             return topFrameId;
         }
         List<StackFrameInfo> frames = frames(null);
-        return frames.isEmpty() ? 0 : DapStdioTransport.parseIntOrDefault(frames.get(0).frameId(), 0);
+        return frames.isEmpty() ? 0 : DapProtocolMapper.parseIntOrDefault(frames.get(0).frameId(), 0);
     }
 
     private void markRunning(String reason) {
@@ -420,7 +388,7 @@ final class StdioDapDebugAdapter extends DebugAdapter {
                 appendOutput("stderr".equals(cat) ? "stderr" : "stdout", body.path("output").asString(""));
             }
             case "terminated", "exited" -> finishTerminated(eventName);
-            default -> LOG.trace("忽略未处理 DAP 事件: {}", eventName);
+            default -> log.trace("忽略未处理 DAP 事件: {}", eventName);
         }
     }
 
@@ -443,12 +411,12 @@ final class StdioDapDebugAdapter extends DebugAdapter {
                     List<StackFrameInfo> frames = frames(String.valueOf(pausedThreadId));
                     currentLocation = frames.isEmpty() ? null : frames.get(0);
                 } catch (RuntimeException e) {
-                    LOG.debug("DAP stopped 后读取栈顶失败: {}", e.getMessage());
+                    log.debug("DAP stopped 后读取栈顶失败: {}", e.getMessage());
                 }
                 events.emit("paused", reason, String.valueOf(pausedThreadId), currentLocation, extra);
             });
         } catch (RejectedExecutionException e) {
-            LOG.debug("DAP 事件工作线程已关闭: {}", e.getMessage());
+            log.debug("DAP 事件工作线程已关闭: {}", e.getMessage());
         }
     }
 

@@ -6,10 +6,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,40 +16,37 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.kit.wire.Jsons;
-import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
-import com.pilot.server.ide.debug.DebugModels.BreakpointSpec;
-import com.pilot.server.ide.debug.DebugModels.DebugSessionState;
-import com.pilot.server.ide.debug.DebugModels.DebugThread;
-import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
-import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 
-/** 标准 DAP Stdio Content-Length 帧编解码与请求/响应/事件传输层。 */
-final class DapStdioTransport {
-    private static final Logger LOG = LoggerFactory.getLogger(DapStdioTransport.class);
+/**
+ * 标准 DAP Stdio Content-Length 帧编解码与请求/响应/事件传输层。
+ */
+@Slf4j
+class DapStdioTransport {
 
-    private final String debugId;
-    private final InputStream input;
-    private final OutputStream output;
-    private final int timeoutMs;
-    private final Object writeLock = new Object();
-    private final AtomicInteger seqGen = new AtomicInteger();
-    private final AtomicBoolean closed = new AtomicBoolean(false);
-    private final ConcurrentHashMap<Integer, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
-    private final BiConsumer<String, JsonNode> onEvent;
-    private final Consumer<String> onClosed;
+    private static final int DEFAULT_TIMEOUT_MS = 10_000; // 默认单次请求超时毫秒数
+    private static final int MAX_TIMEOUT_MS = 60_000; // 最大单次请求超时毫秒数
+
+    private final String debugId; // 归属调试会话 ID
+    private final InputStream input; // 来自外部适配器的缓冲输入流
+    private final OutputStream output; // 写往外部适配器的输出流
+    private final int timeoutMs; // 同步等待响应上限
+    private final Object writeLock = new Object(); // 帧写入互斥锁
+    private final AtomicInteger seqGen = new AtomicInteger(); // 递增报文序号
+    private final AtomicBoolean closed = new AtomicBoolean(false); // 传输关闭标记
+    private final ConcurrentHashMap<Integer, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>(); // 在途请求表
+    private final BiConsumer<String, JsonNode> onEvent; // DAP 事件回调
+    private final Consumer<String> onClosed; // 读取结束关闭回调
 
     DapStdioTransport(String debugId, InputStream input, OutputStream output, int timeoutMs,
         BiConsumer<String, JsonNode> onEvent, Consumer<String> onClosed) {
         this.debugId = debugId;
         this.input = new BufferedInputStream(input);
         this.output = output;
-        this.timeoutMs = timeoutMs <= 0 ? 10_000 : Math.min(timeoutMs, 60_000);
+        this.timeoutMs = timeoutMs <= 0 ? DEFAULT_TIMEOUT_MS : Math.min(timeoutMs, MAX_TIMEOUT_MS);
         this.onEvent = onEvent;
         this.onClosed = onClosed;
     }
@@ -145,7 +139,7 @@ final class DapStdioTransport {
                 handleIncoming(new String(frame, StandardCharsets.UTF_8));
             }
         } catch (IOException e) {
-            LOG.debug("DAP 读取流结束 debugId={}: {}", debugId, e.getMessage());
+            log.debug("DAP 读取流结束 debugId={}: {}", debugId, e.getMessage());
         } finally {
             closed.set(true);
             failPending("exited");
@@ -158,14 +152,14 @@ final class DapStdioTransport {
         try {
             msg = Jsons.readTree(json);
         } catch (RuntimeException e) {
-            LOG.debug("忽略非法 DAP JSON 消息: {}", e.getMessage());
+            log.debug("忽略非法 DAP JSON 消息: {}", e.getMessage());
             return;
         }
         switch (msg.path("type").asString("")) {
             case "response" -> handleResponse(msg);
             case "event" -> onEvent.accept(msg.path("event").asString(""), msg.path("body"));
             case "request" -> replyUnsupportedReverseRequest(msg);
-            default -> LOG.trace("忽略未知 DAP 消息类型: {}", msg.path("type").asString(""));
+            default -> log.trace("忽略未知 DAP 消息类型: {}", msg.path("type").asString(""));
         }
     }
 
@@ -192,7 +186,7 @@ final class DapStdioTransport {
         try {
             writeFrame(resp);
         } catch (IOException e) {
-            LOG.debug("回复 DAP 反向请求失败: {}", e.getMessage());
+            log.debug("回复 DAP 反向请求失败: {}", e.getMessage());
         }
     }
 
@@ -208,12 +202,12 @@ final class DapStdioTransport {
         try {
             output.close();
         } catch (IOException e) {
-            LOG.debug("关闭 DAP 输出流异常: {}", e.getMessage());
+            log.debug("关闭 DAP 输出流异常: {}", e.getMessage());
         }
         try {
             input.close();
         } catch (IOException e) {
-            LOG.debug("关闭 DAP 输入流异常: {}", e.getMessage());
+            log.debug("关闭 DAP 输入流异常: {}", e.getMessage());
         }
     }
 
@@ -229,90 +223,5 @@ final class DapStdioTransport {
             buf.write(b);
         }
         return buf.size() == 0 ? null : buf.toString(StandardCharsets.US_ASCII);
-    }
-
-    record ScopeRef(String name, int variablesReference, boolean expensive) {
-    }
-
-    static List<BreakpointResult> mapBreakpointResults(String normRel, List<BreakpointSpec> enabled, JsonNode returned,
-        List<BreakpointResult> seed) {
-        List<BreakpointResult> out = new ArrayList<>(seed);
-        for (int i = 0; i < enabled.size(); i++) {
-            BreakpointSpec spec = enabled.get(i);
-            JsonNode node = returned.isArray() && i < returned.size() ? returned.get(i) : null;
-            String id = node != null && !node.path("id").isMissingNode() ? node.path("id").asString("dap-bp-" + i)
-                : "dap-bp-" + normRel + ":" + spec.line();
-            int line = node != null ? node.path("line").asInt(spec.line()) : spec.line();
-            boolean verified = node == null || node.path("verified").asBoolean(true);
-            String msg = node != null ? node.path("message").asString(null) : null;
-            out.add(new BreakpointResult(id, normRel, line, verified, msg));
-        }
-        return List.copyOf(out);
-    }
-
-    static List<DebugThread> mapThreads(JsonNode arr, int pausedThreadId, DebugSessionState state) {
-        if (!arr.isArray()) {
-            return List.of();
-        }
-        List<DebugThread> out = new ArrayList<>(arr.size());
-        for (JsonNode t : arr) {
-            int id = t.path("id").asInt(1);
-            boolean current = id == pausedThreadId;
-            out.add(new DebugThread(String.valueOf(id), t.path("name").asString("thread-" + id), state.wire(),
-                state == DebugSessionState.PAUSED && current, current));
-        }
-        return List.copyOf(out);
-    }
-
-    static List<StackFrameInfo> mapFrames(JsonNode arr, Path workspaceRoot) {
-        if (!arr.isArray()) {
-            return List.of();
-        }
-        List<StackFrameInfo> out = new ArrayList<>(arr.size());
-        for (JsonNode sf : arr) {
-            int fid = sf.path("id").asInt(0);
-            String rawPath = sf.path("source").path("path").asString(sf.path("source").path("name").asString(""));
-            Path resolved = DebugAdapter.fromFileUrl(rawPath);
-            String rel = resolved == null ? null : DebugAdapter.toRelativePath(workspaceRoot, resolved);
-            out.add(new StackFrameInfo(String.valueOf(fid), sf.path("name").asString("frame"), "",
-                rel != null ? rel : rawPath, sf.path("line").asInt(0), rel != null));
-        }
-        return List.copyOf(out);
-    }
-
-    static List<ScopeRef> mapScopes(JsonNode arr) {
-        if (!arr.isArray()) {
-            return List.of();
-        }
-        List<ScopeRef> out = new ArrayList<>(arr.size());
-        for (JsonNode s : arr) {
-            out.add(new ScopeRef(s.path("name").asString("Locals"), s.path("variablesReference").asInt(0),
-                s.path("expensive").asBoolean(false)));
-        }
-        return List.copyOf(out);
-    }
-
-    static List<VariableInfo> mapVariables(JsonNode arr) {
-        if (!arr.isArray()) {
-            return List.of();
-        }
-        List<VariableInfo> out = new ArrayList<>(arr.size());
-        for (JsonNode v : arr) {
-            int childRef = v.path("variablesReference").asInt(0);
-            out.add(new VariableInfo(v.path("name").asString(""), v.path("value").asString(""),
-                v.path("type").asString("unknown"), childRef > 0 ? String.valueOf(childRef) : null, childRef > 0));
-        }
-        return List.copyOf(out);
-    }
-
-    static int parseIntOrDefault(String raw, int fallback) {
-        if (raw == null || raw.isBlank()) {
-            return fallback;
-        }
-        try {
-            return Integer.parseInt(raw.strip());
-        } catch (NumberFormatException e) {
-            return fallback;
-        }
     }
 }

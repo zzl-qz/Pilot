@@ -1,29 +1,27 @@
 package com.pilot.server.ide.debug;
 
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.debug.DebugModels.AttachRequest;
 import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
 import com.pilot.server.ide.debug.DebugModels.BreakpointSpec;
+import com.pilot.server.ide.debug.DebugModels.DebugMode;
+import com.pilot.server.ide.debug.DebugModels.DebugRuntime;
 import com.pilot.server.ide.debug.DebugModels.DebugSessionState;
+import com.pilot.server.ide.debug.DebugModels.DebugThread;
+import com.pilot.server.ide.debug.DebugModels.EvaluateResult;
 import com.pilot.server.ide.debug.DebugModels.ExceptionBreakpointState;
+import com.pilot.server.ide.debug.DebugModels.LaunchRequest;
 import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
-import com.pilot.server.ide.debug.JavaJdiSupport.SourceMeta;
-import com.sun.jdi.AbsentInformationException;
+import com.pilot.server.ide.debug.DebugModels.VariableInfo;
+import com.pilot.server.ide.debug.JavaJdiBreakpointRegistry.ManagedBp;
+import com.pilot.server.ide.debug.JavaJdiSupport.FrameRef;
 import com.sun.jdi.IncompatibleThreadStateException;
-import com.sun.jdi.Location;
-import com.sun.jdi.ReferenceType;
 import com.sun.jdi.StackFrame;
 import com.sun.jdi.ThreadReference;
 import com.sun.jdi.VMDisconnectedException;
@@ -37,81 +35,71 @@ import com.sun.jdi.event.StepEvent;
 import com.sun.jdi.event.VMDeathEvent;
 import com.sun.jdi.event.VMDisconnectEvent;
 import com.sun.jdi.event.VMStartEvent;
-import com.sun.jdi.request.BreakpointRequest;
-import com.sun.jdi.request.ClassPrepareRequest;
-import com.sun.jdi.request.EventRequest;
-import com.sun.jdi.request.EventRequestManager;
-import com.sun.jdi.request.ExceptionRequest;
-import com.sun.jdi.request.StepRequest;
 
-/** 基于 JDK 内置 JDI/JDWP 的真实 Java 调试适配器（Launch/Attach、延迟类加载断点、异常断点、条件与日志断点、单步、变量修改与现场求值）。 */
-final class JavaJdiDebugAdapter extends DebugAdapter {
-    private static final List<String> STEP_EXCLUDES = List.of("java.*", "javax.*", "jdk.*", "sun.*", "com.sun.*");
-    private static final Map<Integer,
-        String> THREAD_STATES = Map.of(ThreadReference.THREAD_STATUS_RUNNING, "running",
-            ThreadReference.THREAD_STATUS_SLEEPING, "sleeping", ThreadReference.THREAD_STATUS_WAIT, "waiting",
-            ThreadReference.THREAD_STATUS_MONITOR, "monitor", ThreadReference.THREAD_STATUS_NOT_STARTED, "not_started",
-            ThreadReference.THREAD_STATUS_ZOMBIE, "zombie");
-    private static final String BP_PROP = "pilot.bp";
+import lombok.extern.slf4j.Slf4j;
 
-    private final boolean stopOnEntry;
-    private final JavaJdiEvaluator evaluator = new JavaJdiEvaluator();
-    private final List<Path> sourceRoots;
-    private final Object jdiLock = new Object();
-    private final AtomicInteger bpSeq = new AtomicInteger();
-    private final Map<String, List<ManagedBp>> breakpointsByPath = new ConcurrentHashMap<>();
-    private final Map<String, ClassPrepareRequest> prepareByPath = new ConcurrentHashMap<>();
-    private final VirtualMachine vm;
-    private volatile ThreadReference pausedThread;
-    private volatile EventSet pausedEventSet;
-    private volatile boolean pausedByEvent;
+/**
+ * 基于 JDK 内置 JDI/JDWP 的 Java 调试适配器（Launch/Attach、单步控制、事件循环、变量修改与现场求值）；
+ * 断点与源码映射下沉至 {@link JavaJdiBreakpointRegistry}，线程/单步/变量辅助下沉至 {@link JavaJdiSupport}。
+ */
+@Slf4j
+class JavaJdiDebugAdapter extends DebugAdapter {
+
+    private static final int MAX_TCP_PORT = 65_535; // 有效 TCP 端口上限
+
+    private final boolean stopOnEntry; // 是否在入口事件自动暂停
+    private final JavaJdiEvaluator evaluator = new JavaJdiEvaluator(); // 变量展开与表达式求值器
+    private final JavaJdiBreakpointRegistry breakpointRegistry; // 断点与源码路径注册表
+    private final Object jdiLock = new Object(); // JDI 并发访问互斥锁
+    private final VirtualMachine vm; // 目标 JVM 连接实例
+    private volatile ThreadReference pausedThread; // 当前暂停线程
+    private volatile EventSet pausedEventSet; // 当前挂起事件集
+    private volatile boolean pausedByEvent; // 当前暂停是否来源于 JDI 事件
 
     private JavaJdiDebugAdapter(AdapterTarget meta, ProcessContext proc, boolean stopOnEntry, VirtualMachine vm) {
         super(meta, proc);
         this.stopOnEntry = stopOnEntry;
         this.vm = vm;
-        this.sourceRoots = JavaJdiSupport.discoverSourceRoots(this.workspaceRoot);
+        this.breakpointRegistry = new JavaJdiBreakpointRegistry(this.workspaceRoot);
     }
 
     static JavaJdiDebugAdapter launch(String debugId, Path workspaceRoot, Path workdir, String classpath,
-        DebugModels.LaunchRequest req, Map<Path, String> bpPaths) {
-        if (req.mainClass() == null || req.mainClass().isBlank()) {
-            throw new IllegalArgumentException("Java Launch 模式必须提供 mainClass");
-        }
+        LaunchRequest req, Map<Path, String> bpPaths) {
+        String mainClass = Checks.isNotBlank(req.mainClass(), "Java Launch 模式必须提供 mainClass");
         int port = allocateFreePort();
         List<String> cmd = JavaJdiSupport.buildLaunchCommand(port, classpath, req);
         StringBuilder stderr = new StringBuilder();
         ProcessContext proc = launchProcessContext(debugId, cmd, workdir, req.env(), stderr);
         try {
             VirtualMachine vm =
-                JavaJdiSupport.attachVm("127.0.0.1", port, req.effectiveTimeoutMs(), proc.process(), stderr);
-            AdapterTarget meta = new AdapterTarget(debugId, DebugModels.DebugRuntime.JAVA, DebugModels.DebugMode.LAUNCH,
-                workspaceRoot, req.mainClass().strip(), "127.0.0.1:" + port);
+                JavaJdiSupport.attachVm("127.0.0.1", port, req.effectiveTimeoutMs(), proc.getProcess(), stderr);
+            AdapterTarget meta =
+                new AdapterTarget(debugId, DebugRuntime.JAVA, DebugMode.LAUNCH, workspaceRoot, mainClass,
+                    "127.0.0.1:" + port);
             return startConnected(meta, proc, req.shouldStopOnEntry(), vm, req.initialBreakpoints(), bpPaths,
                 ExceptionBreakpointState.NONE);
         } catch (RuntimeException e) {
-            destroyProcessTree(proc.process());
+            destroyProcessTree(proc.getProcess());
             throw e;
         }
     }
 
-    static JavaJdiDebugAdapter attach(String debugId, Path workspaceRoot, DebugModels.AttachRequest req,
+    static JavaJdiDebugAdapter attach(String debugId, Path workspaceRoot, AttachRequest req,
         Map<Path, String> bpPaths) {
         return attachManaged(debugId, workspaceRoot, req, ProcessContext.detached(debugId), null, bpPaths,
             ExceptionBreakpointState.NONE);
     }
 
-    static JavaJdiDebugAdapter attachManaged(String debugId, Path workspaceRoot, DebugModels.AttachRequest req,
-        ProcessContext proc, StringBuilder stderr, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
-        if (req.port() == null || req.port() < 1 || req.port() > 65_535) {
-            throw new IllegalArgumentException("Attach 模式必须提供有效端口（1-65535）");
-        }
+    static JavaJdiDebugAdapter attachManaged(String debugId, Path workspaceRoot, AttachRequest req, ProcessContext proc,
+        StringBuilder stderr, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
+        Checks.isTrue(req.port() != null && req.port() >= 1 && req.port() <= MAX_TCP_PORT,
+            "Attach 模式必须提供有效端口（1-65535）");
         String host = req.effectiveHost();
         String addr = host + ":" + req.port();
-        Process child = proc == null ? null : proc.process();
+        Process child = proc == null ? null : proc.getProcess();
         VirtualMachine vm = JavaJdiSupport.attachVm(host, req.port(), req.effectiveTimeoutMs(), child, stderr);
-        DebugModels.DebugMode mode = child != null ? DebugModels.DebugMode.LAUNCH : DebugModels.DebugMode.ATTACH;
-        AdapterTarget meta = new AdapterTarget(debugId, DebugModels.DebugRuntime.JAVA, mode, workspaceRoot,
+        DebugMode mode = child != null ? DebugMode.LAUNCH : DebugMode.ATTACH;
+        AdapterTarget meta = new AdapterTarget(debugId, DebugRuntime.JAVA, mode, workspaceRoot,
             (child != null ? "Launch " : "Attach ") + addr, addr);
         return startConnected(meta, proc == null ? ProcessContext.detached(debugId) : proc, false, vm,
             req.initialBreakpoints(), bpPaths, initialExc);
@@ -126,7 +114,7 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
         if (initialExc != null && (initialExc.caught() || initialExc.uncaught())) {
             adapter.setExceptionBreakpoints(initialExc.caught(), initialExc.uncaught());
         }
-        Thread.ofPlatform().daemon(true).name("pilot-jdi-events-" + meta.debugId()).start(adapter::runEventLoop);
+        Thread.ofPlatform().daemon(true).name("pilot-jdi-events-" + meta.getDebugId()).start(adapter::runEventLoop);
         return adapter;
     }
 
@@ -137,48 +125,9 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
 
     @Override
     public List<BreakpointResult> setBreakpoints(Path resolvedFile, String relativePath, List<BreakpointSpec> specs) {
-        String normRel = relativePath.replace('\\', '/');
-        SourceMeta meta = JavaJdiSupport.parseJavaSourceMeta(canonicalPath(resolvedFile));
         return callJdi(() -> {
             ensureActive();
-            EventRequestManager erm = vm.eventRequestManager();
-            List<ManagedBp> old = breakpointsByPath.remove(normRel);
-            if (old != null) {
-                old.forEach(b -> erm.deleteEventRequests(List.copyOf(b.requests)));
-            }
-            ClassPrepareRequest oldPrep = prepareByPath.remove(normRel);
-            if (oldPrep != null) {
-                erm.deleteEventRequest(oldPrep);
-            }
-            List<ManagedBp> created = new ArrayList<>();
-            List<BreakpointResult> results = new ArrayList<>();
-            List<ReferenceType> loaded = vm.allClasses();
-            for (BreakpointSpec spec : specs == null ? List.<BreakpointSpec>of() : specs) {
-                String bpId = "jbp-" + bpSeq.incrementAndGet();
-                if (spec.line() < 1 || !spec.isEnabled()) {
-                    results
-                        .add(new BreakpointResult(bpId, normRel, spec.line(), false, spec.line() < 1 ? "无效行号" : "已禁用"));
-                    continue;
-                }
-                ManagedBp bp = ManagedBp.create(bpId, normRel, meta, spec);
-                created.add(bp);
-                loaded.stream().filter(ref -> JavaJdiSupport.matchesType(bp.meta, ref))
-                    .forEach(ref -> bindBreakpointLocked(bp, ref));
-                results.add(bp.toResult());
-            }
-            if (!created.isEmpty()) {
-                breakpointsByPath.put(normRel, created);
-                ClassPrepareRequest req = erm.createClassPrepareRequest();
-                if (vm.canUseSourceNameFilters()) {
-                    req.addSourceNameFilter(meta.fileName());
-                } else {
-                    req.addClassFilter(meta.fqn() + "*");
-                }
-                req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-                req.enable();
-                prepareByPath.put(normRel, req);
-            }
-            return List.copyOf(results);
+            return breakpointRegistry.replaceBreakpoints(vm, resolvedFile, relativePath, specs);
         }, List.of());
     }
 
@@ -187,16 +136,7 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
         ExceptionBreakpointState next = new ExceptionBreakpointState(caught, uncaught);
         return callJdi(() -> {
             ensureActive();
-            EventRequestManager erm = vm.eventRequestManager();
-            List<ExceptionRequest> prior = List.copyOf(erm.exceptionRequests());
-            if (!prior.isEmpty()) {
-                erm.deleteEventRequests(prior);
-            }
-            if (caught || uncaught) {
-                ExceptionRequest req = erm.createExceptionRequest(null, caught, uncaught);
-                req.setSuspendPolicy(EventRequest.SUSPEND_EVENT_THREAD);
-                req.enable();
-            }
+            breakpointRegistry.applyExceptionBreakpoints(vm, caught, uncaught);
             this.exceptionBreakpoints = next;
             events.emit("exception_breakpoints", "updated", null, null, Map.of("caught", caught, "uncaught", uncaught));
             return next;
@@ -205,16 +145,14 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
 
     @Override
     public Map<String, List<BreakpointResult>> allBreakpoints() {
-        Map<String, List<BreakpointResult>> out = new LinkedHashMap<>();
-        breakpointsByPath.forEach((p, list) -> out.put(p, list.stream().map(ManagedBp::toResult).toList()));
-        return Map.copyOf(out);
+        return breakpointRegistry.allBreakpoints();
     }
 
     @Override
     public void resume() {
         callJdi(() -> {
             ensureActive();
-            deleteStepRequestsLocked();
+            JavaJdiSupport.deleteStepRequests(vm);
             resumeLocked();
             return null;
         }, null);
@@ -222,24 +160,11 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
 
     @Override
     protected void doStep(StepKind kind) {
-        int depth = switch (kind) {
-            case OVER -> StepRequest.STEP_OVER;
-            case INTO -> StepRequest.STEP_INTO;
-            case OUT -> StepRequest.STEP_OUT;
-        };
         callJdi(() -> {
             ensurePaused();
-            if (pausedThread == null) {
-                throw new IllegalStateException("未定位到暂停线程");
-            }
-            deleteStepRequestsLocked();
-            StepRequest req = vm.eventRequestManager().createStepRequest(pausedThread, StepRequest.STEP_LINE, depth);
-            req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-            req.addCountFilter(1);
-            if (kind == StepKind.INTO) {
-                STEP_EXCLUDES.forEach(req::addClassExclusionFilter);
-            }
-            req.enable();
+            Checks.isNotNull(pausedThread, () -> new IllegalStateException("未定位到暂停线程"));
+            JavaJdiSupport.deleteStepRequests(vm);
+            JavaJdiSupport.createStepRequest(vm, pausedThread, kind);
             resumeLocked();
             return null;
         }, null);
@@ -251,7 +176,7 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
             ensureActive();
             if (state != DebugSessionState.PAUSED) {
                 vm.suspend();
-                enterPausedLocked(null, resolveThreadLocked(null), "pause", false);
+                enterPausedLocked(null, JavaJdiSupport.resolveThread(vm, pausedThread, null), "pause", false, Map.of());
             }
             return null;
         }, null);
@@ -270,7 +195,7 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
                     vm.dispose();
                 }
             } catch (RuntimeException e) {
-                LOG.debug("关闭 JDI VM 异常 debugId={}: {}", debugId, e.getMessage());
+                log.debug("关闭 JDI VM 异常 debugId={}: {}", debugId, e.getMessage());
             }
         }
         destroyProcessTree(launchedProcess);
@@ -278,23 +203,16 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
     }
 
     @Override
-    public List<DebugModels.DebugThread> threads() {
-        return callJdi(() -> {
-            if (state == DebugSessionState.TERMINATED || state == DebugSessionState.FAILED) {
-                return List.of();
-            }
-            return vm.allThreads().stream()
-                .map(t -> new DebugModels.DebugThread(String.valueOf(t.uniqueID()), t.name(),
-                    THREAD_STATES.getOrDefault(t.status(), "unknown"), t.isSuspended(), t.equals(pausedThread)))
-                .toList();
-        }, List.of());
+    public List<DebugThread> threads() {
+        return callJdi(() -> state == DebugSessionState.TERMINATED || state == DebugSessionState.FAILED ? List.of()
+            : JavaJdiSupport.mapThreads(vm, pausedThread), List.of());
     }
 
     @Override
     public List<StackFrameInfo> frames(String threadId) {
         return callJdi(() -> {
             ensureActive();
-            ThreadReference thread = resolveThreadLocked(threadId);
+            ThreadReference thread = JavaJdiSupport.resolveThread(vm, pausedThread, threadId);
             if (thread == null || !thread.isSuspended()) {
                 return List.of();
             }
@@ -302,21 +220,21 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
             List<StackFrameInfo> out = new ArrayList<>(raw.size());
             String tid = String.valueOf(thread.uniqueID());
             for (int i = 0; i < raw.size(); i++) {
-                out.add(toFrameInfo(tid + ":" + i, raw.get(i).location()));
+                out.add(breakpointRegistry.toFrameInfo(tid + ":" + i, raw.get(i).location()));
             }
             return List.copyOf(out);
         }, List.of());
     }
 
     @Override
-    public List<DebugModels.VariableInfo> variables(String frameId, String variablesReference) {
+    public List<VariableInfo> variables(String frameId, String variablesReference) {
         return callJdi(() -> {
             ensurePaused();
             if (variablesReference != null && !variablesReference.isBlank()) {
                 return evaluator.expandReference(pausedThread, variablesReference, pausedByEvent);
             }
-            FrameRef ref = parseFrameRefLocked(frameId);
-            return evaluator.inspectFrameVariables(ref.thread(), ref.index());
+            FrameRef ref = JavaJdiSupport.parseFrameRef(vm, pausedThread, frameId);
+            return evaluator.inspectFrameVariables(ref.getThread(), ref.getIndex());
         }, List.of());
     }
 
@@ -324,18 +242,18 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
     public SetVariableResult setVariable(String frameId, String scope, String name, String value) {
         return callJdi(() -> {
             ensurePaused();
-            FrameRef ref = parseFrameRefLocked(frameId);
-            return JavaJdiSupport.setFrameVariable(vm, ref.thread(), ref.index(), scope, name, value);
+            FrameRef ref = JavaJdiSupport.parseFrameRef(vm, pausedThread, frameId);
+            return JavaJdiSupport.setFrameVariable(vm, ref.getThread(), ref.getIndex(), scope, name, value);
         }, SetVariableResult.failure(name, "目标 JVM 已断开连接"));
     }
 
     @Override
-    public DebugModels.EvaluateResult evaluate(String frameId, String expression) {
+    public EvaluateResult evaluate(String frameId, String expression) {
         return callJdi(() -> {
             ensurePaused();
-            FrameRef ref = parseFrameRefLocked(frameId);
-            return evaluator.evaluate(ref.thread(), ref.index(), expression, pausedByEvent);
-        }, DebugModels.EvaluateResult.failure("目标 JVM 已断开连接"));
+            FrameRef ref = JavaJdiSupport.parseFrameRef(vm, pausedThread, frameId);
+            return evaluator.evaluate(ref.getThread(), ref.getIndex(), expression, pausedByEvent);
+        }, EvaluateResult.failure("目标 JVM 已断开连接"));
     }
 
     private <T> T callJdi(JdiAction<T> action, T disconnectedFallback) {
@@ -369,7 +287,7 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
             Thread.currentThread().interrupt();
             markJdiTerminated("interrupted");
         } catch (RuntimeException e) {
-            LOG.warn("JDI 事件循环异常 debugId={}: {}", debugId, e.getMessage());
+            log.warn("JDI 事件循环异常 debugId={}: {}", debugId, e.getMessage());
             errorMessage = e.getMessage();
             markJdiTerminated("error");
         }
@@ -382,18 +300,18 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
                 enterPausedLocked(set, start.thread(), "entry", true, Map.of());
                 resume = false;
             } else if (event instanceof ClassPrepareEvent p) {
-                onClassPreparedLocked(p.referenceType());
+                breakpointRegistry.onClassPrepared(vm, p.referenceType(), events);
             } else if (event instanceof BreakpointEvent bp && !handleBreakpointEventLocked(set, bp)) {
                 resume = false;
             } else if (event instanceof ExceptionEvent exc) {
-                deleteStepRequestsLocked();
+                JavaJdiSupport.deleteStepRequests(vm);
                 String desc = JavaJdiSupport.describeException(exc);
                 appendOutput("stderr", "[异常中断] " + desc);
                 enterPausedLocked(set, exc.thread(), "exception", true,
                     Map.of("description", desc, "exception", desc, "caught", exc.catchLocation() != null));
                 resume = false;
             } else if (event instanceof StepEvent step) {
-                deleteStepRequestsLocked();
+                JavaJdiSupport.deleteStepRequests(vm);
                 enterPausedLocked(set, step.thread(), "step", true, Map.of());
                 resume = false;
             } else if (event instanceof VMDeathEvent || event instanceof VMDisconnectEvent) {
@@ -404,44 +322,27 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
         return resume;
     }
 
-    private void onClassPreparedLocked(ReferenceType refType) {
-        breakpointsByPath.values().stream().flatMap(List::stream)
-            .filter(bp -> JavaJdiSupport.matchesType(bp.meta, refType) && !bp.boundTypes.contains(refType))
-            .forEach(bp -> {
-                boolean wasVerified = bp.verified.get();
-                bindBreakpointLocked(bp, refType);
-                if (!wasVerified && bp.verified.get()) {
-                    events.emit("breakpoint_verified", "class_prepare", null, null,
-                        Map.of("id", bp.id, "path", bp.relativePath, "line", bp.spec.line(), "verified", true));
-                }
-            });
-    }
-
     private boolean handleBreakpointEventLocked(EventSet set, BreakpointEvent event) {
-        ManagedBp bp =
-            event.request() != null && event.request().getProperty(BP_PROP) instanceof ManagedBp m ? m : null;
-        if (bp != null && bp.spec.hasCondition()) {
+        ManagedBp bp = breakpointRegistry.resolveEventBreakpoint(event);
+        if (bp != null && bp.getSpec().hasCondition()) {
             try {
-                if (!evaluator.evaluateCondition(event.thread(), 0, bp.spec.condition(), true)) {
+                if (!evaluator.evaluateCondition(event.thread(), 0, bp.getSpec().condition(), true)) {
                     return true;
                 }
             } catch (RuntimeException e) {
-                appendOutput("stderr", "[断点条件求值失败 " + bp.relativePath + ":" + bp.spec.line() + "] " + e.getMessage());
+                appendOutput("stderr",
+                    "[断点条件求值失败 " + bp.getRelativePath() + ":" + bp.getSpec().line() + "] " + e.getMessage());
                 return true;
             }
         }
-        if (bp != null && bp.spec.hasLogMessage()) {
-            appendOutput("logpoint",
-                interpolateLogMessage(bp.spec.logMessage(), expr -> evaluator.evaluate(event.thread(), 0, expr, true)));
+        if (bp != null && bp.getSpec().hasLogMessage()) {
+            appendOutput("logpoint", interpolateLogMessage(bp.getSpec().logMessage(),
+                expr -> evaluator.evaluate(event.thread(), 0, expr, true)));
             return true;
         }
-        deleteStepRequestsLocked();
+        JavaJdiSupport.deleteStepRequests(vm);
         enterPausedLocked(set, event.thread(), "breakpoint", true, Map.of());
         return false;
-    }
-
-    private void enterPausedLocked(EventSet set, ThreadReference thread, String reason, boolean byEvent) {
-        enterPausedLocked(set, thread, reason, byEvent, Map.of());
     }
 
     private void enterPausedLocked(EventSet set, ThreadReference thread, String reason, boolean byEvent,
@@ -455,10 +356,10 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
         currentLocation = null;
         try {
             if (thread != null && thread.frameCount() > 0) {
-                currentLocation = toFrameInfo(thread.uniqueID() + ":0", thread.frame(0).location());
+                currentLocation = breakpointRegistry.toFrameInfo(thread.uniqueID() + ":0", thread.frame(0).location());
             }
         } catch (IncompatibleThreadStateException e) {
-            LOG.debug("读取栈顶位置失败: {}", e.getMessage());
+            log.debug("读取栈顶位置失败: {}", e.getMessage());
         }
         state = DebugSessionState.PAUSED;
         events.emit("paused", reason, currentThreadId(), currentLocation, extra);
@@ -482,70 +383,6 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
         events.emit("resumed", "resume", tid, null, Map.of());
     }
 
-    private void deleteStepRequestsLocked() {
-        List<StepRequest> existing = List.copyOf(vm.eventRequestManager().stepRequests());
-        if (!existing.isEmpty()) {
-            vm.eventRequestManager().deleteEventRequests(existing);
-        }
-    }
-
-    private void bindBreakpointLocked(ManagedBp bp, ReferenceType ref) {
-        try {
-            List<Location> locs = ref.locationsOfLine(bp.spec.line());
-            if (locs.isEmpty()) {
-                return;
-            }
-            BreakpointRequest req = vm.eventRequestManager().createBreakpointRequest(locs.get(0));
-            req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
-            req.putProperty(BP_PROP, bp);
-            req.enable();
-            bp.requests.add(req);
-            bp.boundTypes.add(ref);
-            bp.verified.set(true);
-            bp.message.set(null);
-        } catch (AbsentInformationException e) {
-            bp.message.set("类缺少行号调试信息（请使用 javac -g 编译）");
-        }
-    }
-
-    private StackFrameInfo toFrameInfo(String frameId, Location loc) {
-        String className = loc.declaringType().name();
-        String rawSource;
-        try {
-            rawSource = loc.sourcePath().replace('\\', '/');
-        } catch (AbsentInformationException e) {
-            String outer = className.contains("$") ? className.substring(0, className.indexOf('$')) : className;
-            rawSource = outer.replace('.', '/') + ".java";
-        }
-        String srcPath = rawSource;
-        String mapped = sourceRoots.stream().map(r -> r.resolve(srcPath)).filter(Files::isRegularFile)
-            .map(p -> toRelativePath(workspaceRoot, p)).filter(r -> r != null).findFirst()
-            .orElseGet(() -> breakpointsByPath.values().stream().flatMap(List::stream)
-                .filter(bp -> className.equals(bp.meta.fqn()) || className.startsWith(bp.meta.fqn() + "$"))
-                .map(bp -> bp.relativePath).findFirst().orElse(null));
-        return new StackFrameInfo(frameId, loc.method().name(), className, mapped != null ? mapped : srcPath,
-            loc.lineNumber(), mapped != null);
-    }
-
-    private FrameRef parseFrameRefLocked(String frameId) {
-        if (frameId == null || frameId.isBlank()) {
-            return new FrameRef(pausedThread, 0);
-        }
-        int sep = frameId.lastIndexOf(':');
-        ThreadReference t = sep > 0 ? resolveThreadLocked(frameId.substring(0, sep)) : pausedThread;
-        int idx = Integer.parseInt(sep > 0 ? frameId.substring(sep + 1) : frameId);
-        return new FrameRef(t != null ? t : pausedThread, Math.max(0, idx));
-    }
-
-    private ThreadReference resolveThreadLocked(String threadId) {
-        if (threadId != null && !threadId.isBlank()) {
-            return vm.allThreads().stream().filter(t -> String.valueOf(t.uniqueID()).equals(threadId)).findFirst()
-                .orElse(pausedThread);
-        }
-        return pausedThread != null ? pausedThread : vm.allThreads().stream().filter(t -> "main".equals(t.name()))
-            .findFirst().orElseGet(() -> vm.allThreads().isEmpty() ? null : vm.allThreads().get(0));
-    }
-
     private void markJdiTerminated(String reason) {
         pausedEventSet = null;
         pausedThread = null;
@@ -556,21 +393,5 @@ final class JavaJdiDebugAdapter extends DebugAdapter {
     @FunctionalInterface
     private interface JdiAction<T> {
         T run() throws IncompatibleThreadStateException;
-    }
-
-    private record FrameRef(ThreadReference thread, int index) {
-    }
-
-    private record ManagedBp(String id, String relativePath, SourceMeta meta, BreakpointSpec spec,
-        List<BreakpointRequest> requests, Set<ReferenceType> boundTypes, AtomicBoolean verified,
-        AtomicReference<String> message) {
-        static ManagedBp create(String id, String rel, SourceMeta meta, BreakpointSpec spec) {
-            return new ManagedBp(id, rel, meta, spec, new ArrayList<>(), new HashSet<>(), new AtomicBoolean(false),
-                new AtomicReference<>("等待类加载后自动绑定"));
-        }
-
-        BreakpointResult toResult() {
-            return new BreakpointResult(id, relativePath, spec.line(), verified.get(), message.get());
-        }
     }
 }

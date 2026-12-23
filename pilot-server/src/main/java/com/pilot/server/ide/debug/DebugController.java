@@ -49,30 +49,33 @@ import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 import com.pilot.server.session.lookup.SessionLookup;
 
-/** IDE 调试控制器：提供 Java JDI、Node Inspector 与 Stdio DAP 调试的 REST 控制接口、SSE 事件流与 AI 断点现场快照。 */
+/**
+ * IDE 调试控制器：提供 Java JDI、Node Inspector 与 Stdio DAP 调试的 REST 控制接口、SSE 事件流与 AI 断点现场快照。
+ */
 @RestController
 @RequestMapping("/api")
 public class DebugController {
-    private static final String SESSION_BASE = "/sessions/{id}/ide/debug";
-    private static final String DIRECT_BASE = "/ide/debug/sessions";
 
-    private final SessionService sessions;
-    private final DebugSessionManager manager;
-    private final ProjectRepository projects;
-    private final AgentProperties properties;
+    private static final String SESSION_BASE = "/sessions/{id}/ide/debug"; // 会话作用域调试接口前缀
+    private static final String DIRECT_BASE = "/ide/debug/sessions"; // Direct 模式调试接口前缀
+
+    private final SessionService sessions; // 聊天会话服务
+    private final DebugSessionManager manager; // 调试会话管理器
+    private final ProjectRepository projects; // 可选项目仓储（用于校验 Direct 授权目录）
+    private final AgentProperties properties; // 可选全局配置（用于校验默认工作区）
 
     @Autowired
     public DebugController(SessionService sessions, DebugSessionManager manager,
         ObjectProvider<ProjectRepository> projects, ObjectProvider<AgentProperties> properties) {
-        this.sessions = sessions;
-        this.manager = manager;
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.manager = Checks.isNotNull(manager, "manager 不能为空");
         this.projects = projects == null ? null : projects.getIfAvailable();
         this.properties = properties == null ? null : properties.getIfAvailable();
     }
 
     public DebugController(SessionService sessions, DebugSessionManager manager) {
-        this.sessions = sessions;
-        this.manager = manager;
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.manager = Checks.isNotNull(manager, "manager 不能为空");
         this.projects = null;
         this.properties = null;
     }
@@ -256,19 +259,16 @@ public class DebugController {
         return Path.of(workspace);
     }
 
-    /** Direct 调试接口仅允许在已注册会话工作区、项目绑定目录或默认配置工作区内启动目标进程，防止任意目录 RCE。 */
+    /** Direct 调试接口仅允许在已注册会话工作区、项目绑定目录或默认配置工作区内启动目标进程，防止任意目录执行 */
     private void requireRegisteredDirectWorkspace(LaunchDebugRequest request) {
-        if (request == null || request.workspace() == null || request.workspace().isBlank()) {
-            throw new IllegalArgumentException("缺少启动工作区 workspace");
-        }
-        Path target = canonicalOrNull(request.workspace());
-        if (target == null || !Files.isDirectory(target)) {
-            throw new IllegalArgumentException("工作区目录不存在: " + request.workspace());
-        }
+        String rawWorkspace = Checks.isNotBlank(request == null ? null : request.workspace(), "缺少启动工作区 workspace");
+        Path target = canonicalOrNull(rawWorkspace);
+        Checks.isTrue(target != null && Files.isDirectory(target), "工作区目录不存在: " + request.workspace());
         if (isAllowedDirectRoot(target)) {
             return;
         }
-        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Direct 调试工作区未在已注册会话或项目中授权: " + request.workspace());
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+            "Direct 调试工作区未在已注册会话或项目中授权: " + request.workspace());
     }
 
     private boolean isAllowedDirectRoot(Path target) {

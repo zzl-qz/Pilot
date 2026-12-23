@@ -1,32 +1,15 @@
 package com.pilot.server.ide.debug;
 
-import java.io.BufferedReader;
-import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.URI;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.Arrays;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.regex.Pattern;
-import java.util.stream.Collectors;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.exec.ProcessSupport;
-import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.ide.debug.DebugAdapterSupport.ConsoleRingBuffer;
 import com.pilot.server.ide.debug.DebugAdapterSupport.EventDispatcher;
 import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
@@ -43,38 +26,71 @@ import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 
-/** 调试适配器抽象基类：统一生命周期状态、控制台输出缓冲、SSE 事件分发、子进程树回收与跨平台路径/URL 规范化。 */
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 调试适配器抽象基类：统一生命周期状态、控制台输出缓冲、事件分发与终止钩子；
+ * 进程管理与跨平台路径规范化分别下沉至 {@link DebugProcessSupport} 与 {@link DebugPathSupport}。
+ */
+@Slf4j
 public abstract class DebugAdapter implements AutoCloseable {
-    protected static final Logger LOG = LoggerFactory.getLogger(DebugAdapter.class);
-    static final int DEFAULT_CONSOLE_CAPACITY = 500;
-    private static final Pattern JS_REGEX_META = Pattern.compile("([\\\\^$.*+?()\\[\\]{}|])");
 
-    protected final String debugId;
-    protected final DebugRuntime runtime;
-    protected final DebugMode mode;
-    protected final Path workspaceRoot;
-    protected final String label;
-    protected final String target;
-    protected final long startedAt = System.currentTimeMillis();
-    protected final ConsoleRingBuffer console;
-    protected final EventDispatcher events;
-    protected final AtomicBoolean closed = new AtomicBoolean(false);
-    protected final Process launchedProcess;
-    private final CopyOnWriteArrayList<Runnable> terminateHooks = new CopyOnWriteArrayList<>();
+    static final int DEFAULT_CONSOLE_CAPACITY = 500; // 控制台默认环形缓冲容量
 
-    protected volatile DebugSessionState state = DebugSessionState.STARTING;
-    protected volatile Long endedAt;
-    protected volatile String errorMessage;
-    protected volatile String lastPauseReason;
-    protected volatile String lastPauseDescription;
-    protected volatile StackFrameInfo currentLocation;
-    protected volatile ExceptionBreakpointState exceptionBreakpoints = ExceptionBreakpointState.NONE;
+    protected final String debugId; // 调试会话唯一标识
+    protected final DebugRuntime runtime; // 调试运行时类型
+    protected final DebugMode mode; // 启动或附着模式
+    protected final Path workspaceRoot; // 规范化后的工作区根目录
+    protected final String label; // 会话展示标题
+    protected final String target; // 目标连接地址或命令
+    protected final long startedAt = System.currentTimeMillis(); // 启动时间戳
+    protected final ConsoleRingBuffer console; // 控制台输出缓冲
+    protected final EventDispatcher events; // 实时事件分发器
+    protected final AtomicBoolean closed = new AtomicBoolean(false); // 关闭幂等标记
+    protected final Process launchedProcess; // 启动的被调试子进程
+    private final CopyOnWriteArrayList<Runnable> terminateHooks = new CopyOnWriteArrayList<>(); // 终止清理钩子
 
-    record AdapterTarget(String debugId, DebugRuntime runtime, DebugMode mode, Path workspaceRoot, String label,
-        String target) {
+    protected volatile DebugSessionState state = DebugSessionState.STARTING; // 当前会话状态
+    protected volatile Long endedAt; // 结束时间戳
+    protected volatile String errorMessage; // 最近错误原因
+    protected volatile String lastPauseReason; // 最近暂停原因
+    protected volatile String lastPauseDescription; // 最近暂停详情描述
+    protected volatile StackFrameInfo currentLocation; // 当前栈顶源码位置
+    protected volatile ExceptionBreakpointState exceptionBreakpoints = ExceptionBreakpointState.NONE; // 异常断点状态
+
+    @Getter
+    static class AdapterTarget {
+        private final String debugId; // 调试会话 ID
+        private final DebugRuntime runtime; // 调试运行时
+        private final DebugMode mode; // 启动模式
+        private final Path workspaceRoot; // 工作区根目录
+        private final String label; // 展示标签
+        private final String target; // 调试目标
+
+        AdapterTarget(String debugId, DebugRuntime runtime, DebugMode mode, Path workspaceRoot, String label,
+            String target) {
+            this.debugId = Checks.isNotBlank(debugId, "debugId 不能为空");
+            this.runtime = Checks.isNotNull(runtime, "runtime 不能为空");
+            this.mode = Checks.isNotNull(mode, "mode 不能为空");
+            this.workspaceRoot = Checks.isNotNull(workspaceRoot, "workspaceRoot 不能为空");
+            this.label = label;
+            this.target = target;
+        }
     }
 
-    record ProcessContext(Process process, ConsoleRingBuffer console, EventDispatcher events) {
+    @Getter
+    static class ProcessContext {
+        private final Process process; // 关联子进程，附着模式为 null
+        private final ConsoleRingBuffer console; // 控制台缓冲
+        private final EventDispatcher events; // 事件分发器
+
+        ProcessContext(Process process, ConsoleRingBuffer console, EventDispatcher events) {
+            this.process = process;
+            this.console = console;
+            this.events = events;
+        }
+
         static ProcessContext detached(String debugId) {
             return new ProcessContext(null, new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY),
                 new EventDispatcher(debugId));
@@ -82,16 +98,18 @@ public abstract class DebugAdapter implements AutoCloseable {
     }
 
     protected DebugAdapter(AdapterTarget meta, ProcessContext proc) {
-        this.debugId = meta.debugId();
-        this.runtime = meta.runtime();
-        this.mode = meta.mode();
-        this.workspaceRoot = canonicalPath(meta.workspaceRoot());
-        this.label = meta.label();
-        this.target = meta.target();
-        this.launchedProcess = proc == null ? null : proc.process();
-        this.console =
-            proc != null && proc.console() != null ? proc.console() : new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY);
-        this.events = proc != null && proc.events() != null ? proc.events() : new EventDispatcher(meta.debugId());
+        Checks.isNotNull(meta, "meta 不能为空");
+        this.debugId = meta.getDebugId();
+        this.runtime = meta.getRuntime();
+        this.mode = meta.getMode();
+        this.workspaceRoot = DebugPathSupport.canonicalPath(meta.getWorkspaceRoot());
+        this.label = meta.getLabel();
+        this.target = meta.getTarget();
+        this.launchedProcess = proc == null ? null : proc.getProcess();
+        this.console = proc != null && proc.getConsole() != null ? proc.getConsole()
+            : new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY);
+        this.events =
+            proc != null && proc.getEvents() != null ? proc.getEvents() : new EventDispatcher(meta.getDebugId());
     }
 
     public String debugId() {
@@ -235,8 +253,7 @@ public abstract class DebugAdapter implements AutoCloseable {
     }
 
     protected void appendOutput(String stream, String text) {
-        ConsoleEntry entry = console.append(stream, text);
-        events.emit("output", stream, null, null, Map.of("seq", entry.seq(), "stream", stream, "text", entry.text()));
+        DebugProcessSupport.emitConsole(console, events, stream, text);
     }
 
     protected void installInitialBreakpoints(Map<String, List<BreakpointSpec>> raw, Map<Path, String> resolvedToRel) {
@@ -260,16 +277,13 @@ public abstract class DebugAdapter implements AutoCloseable {
     }
 
     protected void ensureActive() {
-        if (state == DebugSessionState.TERMINATED || state == DebugSessionState.FAILED) {
-            throw new IllegalStateException("调试会话已结束");
-        }
+        Checks.isTrue(state != DebugSessionState.TERMINATED && state != DebugSessionState.FAILED,
+            () -> new IllegalStateException("调试会话已结束"));
     }
 
     protected void ensurePaused() {
         ensureActive();
-        if (state != DebugSessionState.PAUSED) {
-            throw new IllegalStateException("当前未处于断点或单步暂停状态");
-        }
+        Checks.isTrue(state == DebugSessionState.PAUSED, () -> new IllegalStateException("当前未处于断点或单步暂停状态"));
     }
 
     protected boolean transitionTerminated(String reason) {
@@ -297,209 +311,51 @@ public abstract class DebugAdapter implements AutoCloseable {
         try {
             hook.run();
         } catch (RuntimeException e) {
-            LOG.debug("执行调试会话终止钩子异常 debugId={}: {}", debugId, e.getMessage());
+            log.debug("执行调试会话终止钩子异常 debugId={}: {}", debugId, e.getMessage());
         }
     }
 
-    /** 启动调试子进程并把 stdout/stderr 实时接入控制台缓冲、SSE 事件与启动阶段错误尾部。 */
     static ProcessContext launchProcessContext(String debugId, List<String> cmd, Path workdir, Map<String, String> env,
         StringBuilder stderrTail) {
-        ConsoleRingBuffer console = new ConsoleRingBuffer(DEFAULT_CONSOLE_CAPACITY);
-        EventDispatcher events = new EventDispatcher(debugId);
-        Process process;
-        try {
-            ProcessBuilder builder = new ProcessBuilder(cmd);
-            builder.directory(workdir.toFile());
-            if (env != null && !env.isEmpty()) {
-                builder.environment().putAll(env);
-            }
-            process = builder.start();
-        } catch (IOException e) {
-            throw new IllegalStateException("启动调试子进程失败: " + e.getMessage(), e);
-        }
-        startOutputPump("pilot-dbg-" + debugId + "-out", process.getInputStream(),
-            line -> emitConsole(console, events, "stdout", line));
-        startOutputPump("pilot-dbg-" + debugId + "-err", process.getErrorStream(), line -> {
-            emitConsole(console, events, "stderr", line);
-            if (stderrTail != null) {
-                synchronized (stderrTail) {
-                    if (stderrTail.length() < 2_000) {
-                        stderrTail.append(line).append('\n');
-                    }
-                }
-            }
-        });
-        return new ProcessContext(process, console, events);
+        return DebugProcessSupport.launchProcessContext(debugId, cmd, workdir, env, stderrTail);
     }
 
-    private static void emitConsole(ConsoleRingBuffer console, EventDispatcher events, String stream, String text) {
-        ConsoleEntry entry = console.append(stream, text);
-        events.emit("output", stream, null, null, Map.of("seq", entry.seq(), "stream", stream, "text", entry.text()));
-    }
-
-    /** 在本机回环地址分配一个临时空闲 TCP 端口。 */
     static int allocateFreePort() {
-        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
-            socket.setReuseAddress(true);
-            return socket.getLocalPort();
-        } catch (IOException e) {
-            throw new IllegalStateException("无法分配本地调试端口: " + e.getMessage(), e);
-        }
+        return DebugProcessSupport.allocateFreePort();
     }
 
-    /** 彻底销毁调试目标子进程及其全部后代进程，避免跨平台僵尸进程残留。 */
     static void destroyProcessTree(Process process) {
-        ProcessSupport.terminate(process);
+        DebugProcessSupport.destroyProcessTree(process);
     }
 
-    /** 启动守护线程持续读取子进程输出流并转发给行处理器。 */
     static Thread startOutputPump(String threadName, InputStream input, Consumer<String> onLine) {
-        return Thread.ofPlatform().daemon(true).name(threadName).start(() -> {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    onLine.accept(line);
-                }
-            } catch (IOException e) {
-                LOG.debug("调试输出流读取结束 ({}): {}", threadName, e.getMessage());
-            }
-        });
+        return DebugProcessSupport.startOutputPump(threadName, input, onLine);
     }
 
-    static void sleepQuietly(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    @FunctionalInterface
-    interface RetryProbe<T> {
-        T attempt() throws Exception;
-    }
-
-    /** 带短退避重试的连接探测：若关联子进程提前退出则立即失败，超时返回详细原因。 */
-    static <T> T waitWithRetry(String label, int timeoutMs, Process proc, StringBuilder stderr, RetryProbe<T> probe) {
-        long deadline = System.currentTimeMillis() + Math.max(500, timeoutMs);
-        long delayMs = 80L;
-        Exception last = null;
-        while (System.currentTimeMillis() < deadline) {
-            if (proc != null && !proc.isAlive()) {
-                String tail = stderr == null ? "" : stderr.toString().strip();
-                throw new IllegalStateException(
-                    label + " 调试进程提前退出（exit=" + proc.exitValue() + "）" + (tail.isEmpty() ? "" : ": " + tail));
-            }
-            try {
-                T result = probe.attempt();
-                if (result != null) {
-                    return result;
-                }
-            } catch (Exception e) {
-                last = e;
-            }
-            sleepQuietly(Math.min(delayMs, Math.max(20L, deadline - System.currentTimeMillis())));
-            delayMs = Math.min(delayMs + 60L, 300L);
-        }
-        String detail = "timeout";
-        if (last != null) {
-            detail = last.getMessage() == null ? last.getClass().getSimpleName() : last.getMessage();
-        }
-        throw new IllegalStateException(label + " 连接超时（" + timeoutMs + "ms）: " + detail, last);
-    }
-
-    /** 将本地路径安全规范为 realPath（若存在），避免 macOS /var 符号链或 Windows 8.3 短名导致路径失配。 */
     static Path canonicalPath(Path path) {
-        Path normalized = path.toAbsolutePath().normalize();
-        if (Files.exists(normalized)) {
-            try {
-                return normalized.toRealPath();
-            } catch (IOException e) {
-                LOG.debug("解析真实路径失败 {}: {}", normalized, e.getMessage());
-            }
-        }
-        return normalized;
+        return DebugPathSupport.canonicalPath(path);
     }
 
-    /** 将绝对路径转换为工作区内以 {@code /} 分隔的相对路径；越出工作区时返回 {@code null}。 */
     static String toRelativePath(Path workspaceRoot, Path candidate) {
-        if (workspaceRoot == null || candidate == null) {
-            return null;
-        }
-        Path root = canonicalPath(workspaceRoot);
-        Path target = canonicalPath(candidate);
-        if (target.startsWith(root)) {
-            return root.relativize(target).toString().replace('\\', '/');
-        }
-        if (HostOs.isWindows()) {
-            String rootText = root.toString().replace('\\', '/').toLowerCase(Locale.ROOT);
-            String targetText = target.toString().replace('\\', '/');
-            String prefix = rootText.endsWith("/") ? rootText : rootText + "/";
-            if (targetText.toLowerCase(Locale.ROOT).startsWith(prefix)) {
-                return targetText.substring(prefix.length());
-            }
-        }
-        return null;
+        return DebugPathSupport.toRelativePath(workspaceRoot, candidate);
     }
 
-    /** 将本地文件路径规范为标准三斜杠 {@code file:///...} URI（兼容 Windows 盘符与 POSIX 路径）。 */
     static String toFileUrl(Path path) {
-        String ascii = canonicalPath(path).toUri().toASCIIString();
-        if (ascii.startsWith("file:/") && !ascii.startsWith("file:///")) {
-            return "file:///" + ascii.substring("file:/".length());
-        }
-        return ascii;
+        return DebugPathSupport.toFileUrl(path);
     }
 
-    /** 将 {@code file://} URI 或普通本地路径解析为 {@link Path}；不可解析时返回 {@code null}。 */
     static Path fromFileUrl(String rawUrl) {
-        if (rawUrl == null || rawUrl.isBlank()) {
-            return null;
-        }
-        String trimmed = rawUrl.strip();
-        if (trimmed.regionMatches(true, 0, "file:", 0, 5)) {
-            try {
-                String normalized = trimmed.startsWith("file:/") && !trimmed.startsWith("file:///")
-                    ? "file:///" + trimmed.substring("file:/".length()) : trimmed;
-                return canonicalPath(Path.of(URI.create(normalized)));
-            } catch (IllegalArgumentException e) {
-                LOG.debug("无法解析 file URL {}: {}", trimmed, e.getMessage());
-                return null;
-            }
-        }
-        if (trimmed.contains("://") || trimmed.startsWith("node:") || trimmed.startsWith("internal/")) {
-            return null;
-        }
-        try {
-            return canonicalPath(Path.of(trimmed));
-        } catch (InvalidPathException e) {
-            LOG.debug("无法解析源码路径 {}: {}", trimmed, e.getMessage());
-            return null;
-        }
+        return DebugPathSupport.fromFileUrl(rawUrl);
     }
 
-    /** 生成兼容 POSIX/Windows {@code file:///} URL（含空格与编码）与原生路径的 JS RegExp {@code urlRegex}。 */
     static String buildJsUrlRegex(Path canonicalFile) {
-        return buildJsUrlRegexFor(toFileUrl(canonicalFile), canonicalFile.toString());
+        return DebugPathSupport.buildJsUrlRegex(canonicalFile);
     }
 
     static String buildJsUrlRegexFor(String fileUrl, String rawPath) {
-        return "^(?:" + escapeJsPathRegex(fileUrl) + "|" + escapeJsPathRegex(rawPath.replace('\\', '/')) + ")$";
+        return DebugPathSupport.buildJsUrlRegexFor(fileUrl, rawPath);
     }
 
-    private static String escapeJsPathRegex(String text) {
-        String prefix = text.startsWith("file:///") ? "file:///" : "";
-        String body = text.substring(prefix.length());
-        String drive = "";
-        if (body.length() >= 2 && Character.isLetter(body.charAt(0)) && body.charAt(1) == ':') {
-            drive = "[" + Character.toUpperCase(body.charAt(0)) + Character.toLowerCase(body.charAt(0)) + "]:";
-            body = body.substring(2);
-        }
-        return prefix + drive + Arrays.stream(body.split("/", -1))
-            .map(seg -> JS_REGEX_META.matcher(seg).replaceAll("\\\\$1")).collect(Collectors.joining("[/\\\\]"));
-    }
-
-    /** 跨运行时日志断点插值：将模板中的 {@code {expr}} 交给求值回调并替换为文本。 */
     static String interpolateLogMessage(String template, Function<String, EvaluateResult> evaluator) {
         return DebugAdapterSupport.interpolateLogMessage(template, evaluator);
     }

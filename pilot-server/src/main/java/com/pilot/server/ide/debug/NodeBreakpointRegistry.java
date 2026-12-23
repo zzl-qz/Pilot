@@ -1,0 +1,120 @@
+package com.pilot.server.ide.debug;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.pilot.server.ide.debug.DebugAdapterSupport.EventDispatcher;
+import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
+import com.pilot.server.ide.debug.DebugModels.BreakpointSpec;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.JsonNode;
+
+/**
+ * Node.js V8 Inspector (CDP) 断点注册表：负责按文件替换断点、解析 scriptParsed 后延迟绑定的位置并匹配命中日志断点。
+ */
+@Slf4j
+class NodeBreakpointRegistry {
+
+    private final ConcurrentHashMap<String, List<NodeBp>> breakpointsByPath = new ConcurrentHashMap<>(); // 按相对路径分组的断点
+    private final ConcurrentHashMap<String, NodeBp> breakpointsByCdpId = new ConcurrentHashMap<>(); // 按 CDP ID 索引的断点
+
+    /** 按文件替换全部行断点并通过 CDP 同步到 V8 Inspector */
+    List<BreakpointResult> replaceBreakpoints(NodeCdpTransport transport, Path resolvedFile, String relativePath,
+        List<BreakpointSpec> specs) {
+        String normRel = relativePath.replace('\\', '/');
+        List<NodeBp> prev = breakpointsByPath.remove(normRel);
+        if (prev != null) {
+            prev.forEach(old -> {
+                breakpointsByCdpId.remove(old.getCdpId());
+                try {
+                    transport.send("Debugger.removeBreakpoint", Map.of("breakpointId", old.getCdpId()));
+                } catch (RuntimeException e) {
+                    log.debug("移除旧 Node 断点失败 {}: {}", old.getCdpId(), e.getMessage());
+                }
+            });
+        }
+
+        List<NodeBp> created = new ArrayList<>();
+        List<BreakpointResult> results = new ArrayList<>();
+        String urlRegex = DebugPathSupport.buildJsUrlRegex(DebugPathSupport.canonicalPath(resolvedFile));
+        for (BreakpointSpec spec : specs == null ? List.<BreakpointSpec>of() : specs) {
+            if (spec.line() < 1 || !spec.isEnabled()) {
+                results.add(new BreakpointResult("nbp-disabled-" + spec.line(), normRel, spec.line(), false,
+                    spec.line() < 1 ? "无效行号" : "已禁用"));
+                continue;
+            }
+            Map<String, Object> params =
+                new LinkedHashMap<>(Map.of("lineNumber", spec.line() - 1, "urlRegex", urlRegex));
+            if (spec.hasCondition()) {
+                params.put("condition", spec.condition());
+            }
+            JsonNode res = transport.send("Debugger.setBreakpointByUrl", params);
+            String cdpBpId = res.path("breakpointId").asString("");
+            JsonNode locs = res.path("locations");
+            boolean verified = locs.isArray() && !locs.isEmpty();
+            int line = verified ? locs.get(0).path("lineNumber").asInt(spec.line() - 1) + 1 : spec.line();
+            NodeBp bp = new NodeBp(cdpBpId, normRel, spec, new AtomicInteger(line), new AtomicBoolean(verified));
+            created.add(bp);
+            if (!cdpBpId.isEmpty()) {
+                breakpointsByCdpId.put(cdpBpId, bp);
+            }
+            results.add(bp.toResult());
+        }
+        if (!created.isEmpty()) {
+            breakpointsByPath.put(normRel, created);
+        }
+        return List.copyOf(results);
+    }
+
+    Map<String, List<BreakpointResult>> allBreakpoints() {
+        Map<String, List<BreakpointResult>> out = new LinkedHashMap<>();
+        breakpointsByPath.forEach((p, list) -> out.put(p, list.stream().map(NodeBp::toResult).toList()));
+        return Map.copyOf(out);
+    }
+
+    /** 处理 Debugger.breakpointResolved 事件，更新实际绑定行号并推送验证事件 */
+    void onBreakpointResolved(JsonNode params, EventDispatcher events) {
+        NodeBp bp = breakpointsByCdpId.get(params.path("breakpointId").asString(""));
+        if (bp != null && bp.getVerified().compareAndSet(false, true)) {
+            int resolvedLine = params.path("location").path("lineNumber").asInt(bp.getLine().get() - 1) + 1;
+            bp.getLine().set(resolvedLine);
+            events.emit("breakpoint_verified", "script_parsed", null, null,
+                Map.of("id", bp.getCdpId(), "path", bp.getRelativePath(), "line", resolvedLine, "verified", true));
+        }
+    }
+
+    List<NodeBp> findHitBreakpoints(List<String> hitIds) {
+        return hitIds.stream().map(breakpointsByCdpId::get).filter(bp -> bp != null).toList();
+    }
+
+    @Getter
+    static class NodeBp {
+
+        private final String cdpId; // V8 返回的断点标识
+        private final String relativePath; // 工作区相对路径
+        private final BreakpointSpec spec; // 断点原始规约
+        private final AtomicInteger line; // 已解析的实际行号
+        private final AtomicBoolean verified; // 是否已成功绑定脚本位置
+
+        NodeBp(String cdpId, String relativePath, BreakpointSpec spec, AtomicInteger line, AtomicBoolean verified) {
+            this.cdpId = cdpId;
+            this.relativePath = relativePath;
+            this.spec = spec;
+            this.line = line;
+            this.verified = verified;
+        }
+
+        BreakpointResult toResult() {
+            return new BreakpointResult(cdpId, relativePath, line.get(), verified.get(),
+                verified.get() ? null : "等待脚本加载后自动绑定");
+        }
+    }
+}

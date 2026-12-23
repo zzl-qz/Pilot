@@ -15,11 +15,9 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.ide.debug.DebugModels.BreakpointSpec;
 import com.pilot.server.ide.debug.DebugModels.ConsoleEntry;
 import com.pilot.server.ide.debug.DebugModels.DebugEvent;
@@ -27,9 +25,16 @@ import com.pilot.server.ide.debug.DebugModels.EvaluateResult;
 import com.pilot.server.ide.debug.DebugModels.LaunchDebugRequest;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 
-/** 调试适配器共享基础组件：有界控制台环形缓冲、线程安全事件分发与日志断点模板插值。 */
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 调试适配器共享基础组件：路径/命令校验、日志断点插值、有界控制台环形缓冲与线程安全事件分发。
+ */
+@Slf4j
 final class DebugAdapterSupport {
-    private static final Logger LOG = LoggerFactory.getLogger(DebugAdapterSupport.class);
+
+    private static final int MIN_CONSOLE_CAPACITY = 16; // 控制台环形缓冲最小容量
+    private static final int DEFAULT_TAIL_LIMIT = 40; // 默认拉取近期输出行数
 
     private DebugAdapterSupport() {
     }
@@ -39,9 +44,7 @@ final class DebugAdapterSupport {
             return validator.root();
         }
         Path dir = validator.resolve(rawDir.strip());
-        if (!Files.isDirectory(dir)) {
-            throw new IllegalArgumentException("工作目录不存在或不是目录: " + rawDir);
-        }
+        Checks.isTrue(Files.isDirectory(dir), "工作目录不存在或不是目录: " + rawDir);
         return dir;
     }
 
@@ -102,7 +105,7 @@ final class DebugAdapterSupport {
         throw new IllegalArgumentException("DAP 模式必须提供 dapCommand 或 command");
     }
 
-    /** 跨运行时日志断点插值：将模板中的 {@code {expr}} 交给求值回调并替换为文本。 */
+    /** 跨运行时日志断点插值：将模板中的 {expr} 交给求值回调并替换为文本 */
     static String interpolateLogMessage(String template, Function<String, EvaluateResult> evaluator) {
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < template.length(); i++) {
@@ -152,14 +155,15 @@ final class DebugAdapterSupport {
         return value == null ? "null" : value;
     }
 
-    /** 线程安全的有界控制台输出环形缓冲区。 */
-    static final class ConsoleRingBuffer {
-        private final int capacity;
-        private final Deque<ConsoleEntry> entries = new ArrayDeque<>();
-        private final AtomicLong sequence = new AtomicLong();
+    /** 线程安全的有界控制台输出环形缓冲区 */
+    static class ConsoleRingBuffer {
+
+        private final int capacity; // 最大保留条数
+        private final Deque<ConsoleEntry> entries = new ArrayDeque<>(); // 环形条目队列
+        private final AtomicLong sequence = new AtomicLong(); // 递增序号生成器
 
         ConsoleRingBuffer(int capacity) {
-            this.capacity = Math.max(16, capacity);
+            this.capacity = Math.max(MIN_CONSOLE_CAPACITY, capacity);
         }
 
         synchronized ConsoleEntry append(String stream, String text) {
@@ -173,16 +177,17 @@ final class DebugAdapterSupport {
         }
 
         synchronized List<ConsoleEntry> tail(int limit) {
-            int max = limit <= 0 ? 40 : Math.min(limit, capacity);
+            int max = limit <= 0 ? DEFAULT_TAIL_LIMIT : Math.min(limit, capacity);
             return entries.stream().skip(Math.max(0L, entries.size() - max)).toList();
         }
     }
 
-    /** 线程安全的调试事件分发器。 */
-    static final class EventDispatcher {
-        private final String debugId;
-        private final AtomicLong sequence = new AtomicLong();
-        private final CopyOnWriteArrayList<Consumer<DebugEvent>> listeners = new CopyOnWriteArrayList<>();
+    /** 线程安全的调试事件分发器 */
+    static class EventDispatcher {
+
+        private final String debugId; // 归属调试会话 ID
+        private final AtomicLong sequence = new AtomicLong(); // 事件序号生成器
+        private final CopyOnWriteArrayList<Consumer<DebugEvent>> listeners = new CopyOnWriteArrayList<>(); // 已注册监听器
 
         EventDispatcher(String debugId) {
             this.debugId = debugId;
@@ -208,7 +213,7 @@ final class DebugAdapterSupport {
                 try {
                     listener.accept(event);
                 } catch (RuntimeException e) {
-                    LOG.debug("调试事件监听器执行异常 debugId={} type={}: {}", debugId, type, e.getMessage());
+                    log.debug("调试事件监听器执行异常 debugId={} type={}: {}", debugId, type, e.getMessage());
                 }
             }
             return event;

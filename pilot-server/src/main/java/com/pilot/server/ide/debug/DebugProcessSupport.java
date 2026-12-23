@@ -1,0 +1,144 @@
+package com.pilot.server.ide.debug;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import com.pilot.core.exec.ProcessSupport;
+import com.pilot.server.ide.debug.DebugAdapter.ProcessContext;
+import com.pilot.server.ide.debug.DebugAdapterSupport.ConsoleRingBuffer;
+import com.pilot.server.ide.debug.DebugAdapterSupport.EventDispatcher;
+import com.pilot.server.ide.debug.DebugModels.ConsoleEntry;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 调试子进程启动、回环端口分配、输出流泵送、连接重试与进程树销毁工具。
+ */
+@Slf4j
+final class DebugProcessSupport {
+
+    private static final int STDERR_TAIL_LIMIT = 2_000; // 启动错误尾部保留字符上限
+    private static final long INITIAL_RETRY_DELAY_MS = 80L; // 连接探测初始退避间隔
+    private static final long RETRY_DELAY_STEP_MS = 60L; // 连接探测退避步长
+    private static final long MAX_RETRY_DELAY_MS = 300L; // 连接探测最大退避间隔
+
+    private DebugProcessSupport() {
+    }
+
+    @FunctionalInterface
+    interface RetryProbe<T> {
+        T attempt() throws Exception;
+    }
+
+    /** 启动调试子进程并把 stdout/stderr 实时接入控制台缓冲、SSE 事件与启动错误尾部 */
+    static ProcessContext launchProcessContext(String debugId, List<String> cmd, Path workdir, Map<String, String> env,
+        StringBuilder stderrTail) {
+        ConsoleRingBuffer console = new ConsoleRingBuffer(DebugAdapter.DEFAULT_CONSOLE_CAPACITY);
+        EventDispatcher events = new EventDispatcher(debugId);
+        Process process;
+        try {
+            ProcessBuilder builder = new ProcessBuilder(cmd);
+            builder.directory(workdir.toFile());
+            if (env != null && !env.isEmpty()) {
+                builder.environment().putAll(env);
+            }
+            process = builder.start();
+        } catch (IOException e) {
+            throw new IllegalStateException("启动调试子进程失败: " + e.getMessage(), e);
+        }
+
+        startOutputPump("pilot-dbg-" + debugId + "-out", process.getInputStream(),
+            line -> emitConsole(console, events, "stdout", line));
+        startOutputPump("pilot-dbg-" + debugId + "-err", process.getErrorStream(), line -> {
+            emitConsole(console, events, "stderr", line);
+            if (stderrTail != null) {
+                synchronized (stderrTail) {
+                    if (stderrTail.length() < STDERR_TAIL_LIMIT) {
+                        stderrTail.append(line).append('\n');
+                    }
+                }
+            }
+        });
+        return new ProcessContext(process, console, events);
+    }
+
+    static void emitConsole(ConsoleRingBuffer console, EventDispatcher events, String stream, String text) {
+        ConsoleEntry entry = console.append(stream, text);
+        events.emit("output", stream, null, null, Map.of("seq", entry.seq(), "stream", stream, "text", entry.text()));
+    }
+
+    /** 在本机回环地址分配一个临时空闲 TCP 端口 */
+    static int allocateFreePort() {
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            socket.setReuseAddress(true);
+            return socket.getLocalPort();
+        } catch (IOException e) {
+            throw new IllegalStateException("无法分配本地调试端口: " + e.getMessage(), e);
+        }
+    }
+
+    /** 彻底销毁调试目标子进程及其全部后代进程，避免跨平台孤儿进程残留 */
+    static void destroyProcessTree(Process process) {
+        ProcessSupport.terminate(process);
+    }
+
+    /** 启动守护线程持续读取子进程输出流并转发给行处理器 */
+    static Thread startOutputPump(String threadName, InputStream input, Consumer<String> onLine) {
+        return Thread.ofPlatform().daemon(true).name(threadName).start(() -> {
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    onLine.accept(line);
+                }
+            } catch (IOException e) {
+                log.debug("调试输出流读取结束 ({}): {}", threadName, e.getMessage());
+            }
+        });
+    }
+
+    static void sleepQuietly(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** 带短退避重试的连接探测：子进程提前退出时立即失败，超时后附带最近错误详情 */
+    static <T> T waitWithRetry(String label, int timeoutMs, Process proc, StringBuilder stderr, RetryProbe<T> probe) {
+        long deadline = System.currentTimeMillis() + Math.max(500, timeoutMs);
+        long delayMs = INITIAL_RETRY_DELAY_MS;
+        Exception last = null;
+        while (System.currentTimeMillis() < deadline) {
+            if (proc != null && !proc.isAlive()) {
+                String tail = stderr == null ? "" : stderr.toString().strip();
+                throw new IllegalStateException(
+                    label + " 调试进程提前退出（exit=" + proc.exitValue() + "）" + (tail.isEmpty() ? "" : ": " + tail));
+            }
+            try {
+                T result = probe.attempt();
+                if (result != null) {
+                    return result;
+                }
+            } catch (Exception e) {
+                last = e;
+            }
+            sleepQuietly(Math.min(delayMs, Math.max(20L, deadline - System.currentTimeMillis())));
+            delayMs = Math.min(delayMs + RETRY_DELAY_STEP_MS, MAX_RETRY_DELAY_MS);
+        }
+        String detail = "timeout";
+        if (last != null) {
+            detail = last.getMessage() == null ? last.getClass().getSimpleName() : last.getMessage();
+        }
+        throw new IllegalStateException(label + " 连接超时（" + timeoutMs + "ms）: " + detail, last);
+    }
+}

@@ -13,10 +13,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.debug.DebugAdapter.StepKind;
+import com.pilot.server.ide.debug.DebugModels.DebugThread;
 import com.pilot.server.ide.debug.DebugModels.LaunchRequest;
 import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.sun.jdi.AbsentInformationException;
@@ -37,18 +37,61 @@ import com.sun.jdi.VirtualMachine;
 import com.sun.jdi.connect.AttachingConnector;
 import com.sun.jdi.connect.Connector;
 import com.sun.jdi.event.ExceptionEvent;
+import com.sun.jdi.request.EventRequest;
+import com.sun.jdi.request.StepRequest;
 
-/** Java JDI 辅助组件：源码根目录探测、包名匹配、异常详情提取与运行态变量修改。 */
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Java JDI 辅助组件：启动命令拼装、Socket 附着、线程/单步控制、源码根目录探测、包名匹配与运行态变量修改。
+ */
+@Slf4j
 final class JavaJdiSupport {
-    private static final Logger LOG = LoggerFactory.getLogger(JavaJdiSupport.class);
-    private static final Pattern PACKAGE_DECL = Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;");
+
+    private static final String SOCKET_ATTACH_TRANSPORT = "dt_socket"; // JDWP Socket 传输层名
+    private static final String SOCKET_ATTACH_SUFFIX = ".SocketAttach"; // JDI SocketAttach 连接器名称后缀
+    private static final int MAX_SUBMODULE_SCAN = 32; // 最多探测的子模块目录数量
+    private static final List<String> STEP_EXCLUDES =
+        List.of("java.*", "javax.*", "jdk.*", "sun.*", "com.sun.*"); // StepInto 跳过的 JDK 包前缀
+    private static final Map<Integer, String> THREAD_STATES = Map.of(ThreadReference.THREAD_STATUS_RUNNING, "running",
+        ThreadReference.THREAD_STATUS_SLEEPING, "sleeping", ThreadReference.THREAD_STATUS_WAIT, "waiting",
+        ThreadReference.THREAD_STATUS_MONITOR, "monitor", ThreadReference.THREAD_STATUS_NOT_STARTED, "not_started",
+        ThreadReference.THREAD_STATUS_ZOMBIE, "zombie"); // JDI 线程状态映射表
+    private static final Pattern PACKAGE_DECL =
+        Pattern.compile("(?m)^\\s*package\\s+([\\w.]+)\\s*;"); // Java 源文件包声明匹配
     private static final Set<String> PRIMITIVES =
-        Set.of("boolean", "byte", "short", "int", "long", "float", "double", "char");
+        Set.of("boolean", "byte", "short", "int", "long", "float", "double", "char"); // Java 原始类型名
+    private static final Set<String> STRING_LIKE_TYPES =
+        Set.of(String.class.getName(), CharSequence.class.getName(), Object.class.getName()); // 支持字符串字面量直接赋值的引用类型
 
     private JavaJdiSupport() {
     }
 
-    record SourceMeta(String fqn, String pkgPrefix, String fileName) {
+    @Getter
+    static class SourceMeta {
+
+        private final String fqn; // 主类全限定名
+        private final String pkgPrefix; // 包名前缀（含尾点或空串）
+        private final String fileName; // 源文件名
+
+        SourceMeta(String fqn, String pkgPrefix, String fileName) {
+            this.fqn = fqn;
+            this.pkgPrefix = pkgPrefix;
+            this.fileName = fileName;
+        }
+    }
+
+    @Getter
+    static class FrameRef {
+
+        private final ThreadReference thread; // 目标线程引用
+        private final int index; // 栈帧深度下标
+
+        FrameRef(ThreadReference thread, int index) {
+            this.thread = thread;
+            this.index = index;
+        }
     }
 
     static List<String> buildLaunchCommand(int port, String classpath, LaunchRequest req) {
@@ -71,10 +114,10 @@ final class JavaJdiSupport {
 
     static VirtualMachine attachVm(String host, int port, int timeoutMs, Process proc, StringBuilder stderr) {
         AttachingConnector conn = Bootstrap.virtualMachineManager().attachingConnectors().stream()
-            .filter(c -> "com.sun.jdi.SocketAttach".equals(c.name())
-                || (c.transport() != null && "dt_socket".equals(c.transport().name())))
+            .filter(c -> (c.name() != null && c.name().endsWith(SOCKET_ATTACH_SUFFIX))
+                || (c.transport() != null && SOCKET_ATTACH_TRANSPORT.equals(c.transport().name())))
             .findFirst().orElseThrow(() -> new IllegalStateException("当前 JDK 未提供 JDI SocketAttachingConnector"));
-        return DebugAdapter.waitWithRetry("JDWP " + host + ":" + port, timeoutMs, proc, stderr, () -> {
+        return DebugProcessSupport.waitWithRetry("JDWP " + host + ":" + port, timeoutMs, proc, stderr, () -> {
             Map<String, Connector.Argument> args = conn.defaultArguments();
             args.get("hostname").setValue(host);
             args.get("port").setValue(String.valueOf(port));
@@ -85,16 +128,64 @@ final class JavaJdiSupport {
         });
     }
 
+    static void deleteStepRequests(VirtualMachine vm) {
+        List<StepRequest> existing = List.copyOf(vm.eventRequestManager().stepRequests());
+        if (!existing.isEmpty()) {
+            vm.eventRequestManager().deleteEventRequests(existing);
+        }
+    }
+
+    static void createStepRequest(VirtualMachine vm, ThreadReference thread, StepKind kind) {
+        int depth = switch (kind) {
+            case OVER -> StepRequest.STEP_OVER;
+            case INTO -> StepRequest.STEP_INTO;
+            case OUT -> StepRequest.STEP_OUT;
+        };
+        StepRequest req = vm.eventRequestManager().createStepRequest(thread, StepRequest.STEP_LINE, depth);
+        req.setSuspendPolicy(EventRequest.SUSPEND_ALL);
+        req.addCountFilter(1);
+        if (kind == StepKind.INTO) {
+            STEP_EXCLUDES.forEach(req::addClassExclusionFilter);
+        }
+        req.enable();
+    }
+
+    static List<DebugThread> mapThreads(VirtualMachine vm, ThreadReference pausedThread) {
+        return vm.allThreads().stream()
+            .map(t -> new DebugThread(String.valueOf(t.uniqueID()), t.name(),
+                THREAD_STATES.getOrDefault(t.status(), "unknown"), t.isSuspended(), t.equals(pausedThread)))
+            .toList();
+    }
+
+    static ThreadReference resolveThread(VirtualMachine vm, ThreadReference pausedThread, String threadId) {
+        if (threadId != null && !threadId.isBlank()) {
+            return vm.allThreads().stream().filter(t -> String.valueOf(t.uniqueID()).equals(threadId)).findFirst()
+                .orElse(pausedThread);
+        }
+        return pausedThread != null ? pausedThread : vm.allThreads().stream().filter(t -> "main".equals(t.name()))
+            .findFirst().orElseGet(() -> vm.allThreads().isEmpty() ? null : vm.allThreads().get(0));
+    }
+
+    static FrameRef parseFrameRef(VirtualMachine vm, ThreadReference pausedThread, String frameId) {
+        if (frameId == null || frameId.isBlank()) {
+            return new FrameRef(pausedThread, 0);
+        }
+        int sep = frameId.lastIndexOf(':');
+        ThreadReference thread = sep > 0 ? resolveThread(vm, pausedThread, frameId.substring(0, sep)) : pausedThread;
+        int idx = Integer.parseInt(sep > 0 ? frameId.substring(sep + 1) : frameId);
+        return new FrameRef(thread != null ? thread : pausedThread, Math.max(0, idx));
+    }
+
     static List<Path> discoverSourceRoots(Path root) {
         List<Path> roots = new ArrayList<>(List.of(root));
         Stream.of("src/main/java", "src/test/java", "src").map(root::resolve).filter(Files::isDirectory)
             .forEach(roots::add);
         try (Stream<Path> dirs = Files.list(root)) {
-            dirs.filter(Files::isDirectory).limit(32)
+            dirs.filter(Files::isDirectory).limit(MAX_SUBMODULE_SCAN)
                 .flatMap(sub -> Stream.of(sub.resolve("src/main/java"), sub.resolve("src/test/java")))
                 .filter(Files::isDirectory).forEach(roots::add);
         } catch (IOException e) {
-            LOG.debug("扫描 Java 源码根目录失败: {}", e.getMessage());
+            log.debug("扫描 Java 源码根目录失败: {}", e.getMessage());
         }
         return List.copyOf(roots);
     }
@@ -108,7 +199,7 @@ final class JavaJdiSupport {
                 Matcher m = PACKAGE_DECL.matcher(Files.readString(file, StandardCharsets.UTF_8));
                 pkg = m.find() ? m.group(1).strip() : "";
             } catch (IOException e) {
-                LOG.debug("读取 Java 包名失败 {}: {}", file, e.getMessage());
+                log.debug("读取 Java 包名失败 {}: {}", file, e.getMessage());
             }
         }
         return new SourceMeta(pkg.isEmpty() ? stem : pkg + "." + stem, pkg.isEmpty() ? "" : pkg + ".", name);
@@ -116,16 +207,16 @@ final class JavaJdiSupport {
 
     static boolean matchesType(SourceMeta meta, ReferenceType ref) {
         String name = ref.name();
-        if (name.equals(meta.fqn()) || name.startsWith(meta.fqn() + "$")) {
+        if (name.equals(meta.getFqn()) || name.startsWith(meta.getFqn() + "$")) {
             return true;
         }
         int dot = name.lastIndexOf('.');
         String refPkg = dot < 0 ? "" : name.substring(0, dot + 1);
-        if (meta.pkgPrefix().equals(refPkg)) {
+        if (meta.getPkgPrefix().equals(refPkg)) {
             try {
-                return meta.fileName().equals(ref.sourceName());
+                return meta.getFileName().equals(ref.sourceName());
             } catch (AbsentInformationException e) {
-                LOG.debug("类型缺少 sourceName {}: {}", name, e.getMessage());
+                log.debug("类型缺少 sourceName {}: {}", name, e.getMessage());
             }
         }
         return false;
@@ -144,7 +235,7 @@ final class JavaJdiSupport {
                 return typeName + ": " + msg.value();
             }
         } catch (RuntimeException e) {
-            LOG.debug("读取异常 detailMessage 失败 {}: {}", typeName, e.getMessage());
+            log.debug("读取异常 detailMessage 失败 {}: {}", typeName, e.getMessage());
         }
         return typeName;
     }
@@ -190,7 +281,7 @@ final class JavaJdiSupport {
         try {
             return frame.visibleVariableByName(name);
         } catch (AbsentInformationException e) {
-            LOG.debug("读取局部变量符号失败 {}: {}", name, e.getMessage());
+            log.debug("读取局部变量符号失败 {}: {}", name, e.getMessage());
             return null;
         }
     }
@@ -223,10 +314,11 @@ final class JavaJdiSupport {
     static Value toJdiValue(VirtualMachine vm, String typeName, String rawValue) {
         String s = rawValue.strip();
         if ("null".equals(s)) {
-            if (PRIMITIVES.contains(typeName)) {
-                throw new IllegalArgumentException("原始类型 " + typeName + " 不能赋值为 null");
-            }
+            Checks.isTrue(!PRIMITIVES.contains(typeName), "原始类型 " + typeName + " 不能赋值为 null");
             return null;
+        }
+        if (STRING_LIKE_TYPES.contains(typeName)) {
+            return vm.mirrorOf(unquoteString(s));
         }
         return switch (typeName) {
             case "boolean" -> vm.mirrorOf(parseBooleanStrict(s));
@@ -237,7 +329,6 @@ final class JavaJdiSupport {
             case "float" -> vm.mirrorOf(Float.parseFloat(stripSuffix(s, 'F')));
             case "double" -> vm.mirrorOf(Double.parseDouble(stripSuffix(s, 'D')));
             case "char" -> vm.mirrorOf(parseChar(s));
-            case "java.lang.String", "java.lang.CharSequence", "java.lang.Object" -> vm.mirrorOf(unquoteString(s));
             default -> throw new IllegalArgumentException("暂不支持直接赋值为类型: " + typeName);
         };
     }
@@ -262,9 +353,7 @@ final class JavaJdiSupport {
 
     private static char parseChar(String s) {
         String inner = unquoteString(s);
-        if (inner.length() != 1) {
-            throw new IllegalArgumentException("非法 char 值: " + s);
-        }
+        Checks.isTrue(inner.length() == 1, "非法 char 值: " + s);
         return inner.charAt(0);
     }
 

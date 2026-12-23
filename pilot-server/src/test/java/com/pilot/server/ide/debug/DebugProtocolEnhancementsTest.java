@@ -58,10 +58,12 @@ import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 import com.pilot.server.ide.debug.StdioDapDebugAdapter.DapInitConfig;
 import com.pilot.server.security.LocalControlTestConfig;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** Wave 2 Track 2D 调试深度补强测试：Stdio DAP、异常断点、运行时修改变量 setVariable 与服务端原子 Launch+Attach 清理。 */
+@Slf4j
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
 @Import(LocalControlTestConfig.class)
@@ -449,7 +451,7 @@ class DebugProtocolEnhancementsTest {
                     handleMockDapRequest(cmd, req, out, seq, sourceFile, exceptionFilters, vars);
                 }
             } catch (IOException e) {
-                DebugAdapter.LOG.debug("测试 Mock DAP 服务结束: {}", e.getMessage());
+                log.debug("测试 Mock DAP 服务结束: {}", e.getMessage());
             }
         });
     }
