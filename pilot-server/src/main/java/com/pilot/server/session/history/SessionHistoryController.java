@@ -43,34 +43,44 @@ import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
+/**
+ * 会话历史分页与实时事件流接口：支持首屏尾页加载、锚点上下文窗口直达、单条大事件按需拉取与 SSE 断线重连。
+ */
+@Slf4j
 @RestController
 @RequestMapping("/api/sessions")
-@RequiredArgsConstructor
 public class SessionHistoryController {
-    private static final int MAX_TURN_ALIGN_EXTRA = 120;
-    private static final int MAX_MIN_TURNS_EVENTS = 320;
-    private static final int MAX_EMBEDDED_RUN_CHANGES = 20;
-    private static final Set<String> TURN_BOUNDARY_TYPES = Set.of(EventType.RUN_STARTED.wireName(), "user.message");
+
+    private static final int MAX_PAGE_LIMIT = 500; // 单页历史事件数量上限
+    private static final int MAX_MIN_TURNS = 20; // 首屏最少轮次扩张上限
+    private static final int MAX_TURN_ALIGN_EXTRA = 120; // 对齐轮次边界的最多向前补查条数
+    private static final int MAX_MIN_TURNS_EVENTS = 320; // 凑齐最少轮次时的总事件数安全上限
+    private static final int MAX_EMBEDDED_RUN_CHANGES = 20; // 单页随附运行改动摘要的轮次上限
+    private static final int MAX_EVENT_BYTES = 8 * 1024 * 1024; // 单条事件按需拉取的序列化字节上限
+    private static final int COMPACT_PREVIEW_CODE_POINTS = 80; // 紧凑工具摘要预览字符上限
+    private static final Set<String> TURN_BOUNDARY_TYPES = Set.of(EventType.RUN_STARTED.wireName(), "user.message"); // 轮次边界事件类型
     private static final Set<String> RUN_END_TYPES = Set.of(EventType.RUN_COMPLETED.wireName(),
-        EventType.RUN_ENDED.wireName(), EventType.RUN_FAILED.wireName(), EventType.RUN_CANCELLED.wireName());
+        EventType.RUN_ENDED.wireName(), EventType.RUN_FAILED.wireName(), EventType.RUN_CANCELLED.wireName()); // 轮次结束事件类型
 
-    private final SessionService sessions;
-    private final ObjectMapper objectMapper;
-    private final SseStreamTransport eventTransport;
-    private final EventStreamLimits eventLimits;
-    private final ObjectProvider<RunSnapshotService> snapshotsProvider;
+    private final SessionService sessions; // 会话事件与订阅服务
+    private final ObjectMapper objectMapper; // 事件与控制帧 JSON 序列化器
+    private final SseStreamTransport eventTransport; // SSE 底层异步传输管理
+    private final EventStreamLimits eventLimits; // 事件流发送队列与超时限额
+    private final ObjectProvider<RunSnapshotService> snapshotsProvider; // 可选运行改动快照提供器
 
-    /**
-     * 历史事件分页：界面首屏只取尾部一页，避免长会话一次性回放上千条事件。
-     *
-     * @param before            只返回序号小于它的历史，便于向上翻页
-     * @param after             只返回序号大于它的历史，便于窗口回收后向下翻页
-     * @param around            锚点直达：一次取回该序号前后上下文窗口（供搜索结果与远距书签 1 跳直达）
-     * @param alignTurns        向更早方向对齐到最近的 {@code run.started}/{@code user.message} 边界（带安全上限），防止将单个 Turn 拦腰截断
-     * @param includeRunChanges 批量随页附带本页已保存快照的变更统计摘要（去 diff 正文），消除前端 N+1 请求与二次撑高
-     */
+    public SessionHistoryController(SessionService sessions, ObjectMapper objectMapper,
+        SseStreamTransport eventTransport, EventStreamLimits eventLimits,
+        ObjectProvider<RunSnapshotService> snapshotsProvider) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.objectMapper = Checks.isNotNull(objectMapper, "objectMapper 不能为空");
+        this.eventTransport = Checks.isNotNull(eventTransport, "eventTransport 不能为空");
+        this.eventLimits = Checks.isNotNull(eventLimits, "eventLimits 不能为空");
+        this.snapshotsProvider = Checks.isNotNull(snapshotsProvider, "snapshotsProvider 不能为空");
+    }
+
+    /** 历史事件分页查询，支持 before/after 翻页、around 锚点上下文、轮次对齐及随页改动摘要。 */
     @GetMapping("/{id}/history")
     public HistoryResponse history(@PathVariable String id,
         @RequestParam(name = "limit", defaultValue = "60") int limit,
@@ -89,48 +99,28 @@ public class SessionHistoryController {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "around 必须大于等于 1"));
         Checks.isTrue(around == null || around != Long.MAX_VALUE,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "around 超出有效范围"));
-        int capped = Math.max(1, Math.min(limit, 500));
+
+        int capped = Math.max(1, Math.min(limit, MAX_PAGE_LIMIT));
         long revision = sessions.historyRevision(id);
+
+        // 1. 按游标模式拉取基础事件窗口，并在需要时扩展至最少轮次与轮次起始边界
         List<EventEnvelope> page;
         if (around != null) {
-            int beforeQuota = Math.max(1, capped / 2);
-            int afterQuota = Math.max(0, capped - beforeQuota);
-            List<EventEnvelope> head = sessions.eventsPage(id, around + 1, beforeQuota);
-            List<EventEnvelope> tail = afterQuota > 0 ? sessions.eventsPageAfter(id, around, afterQuota) : List.of();
-            if (tail.size() < afterQuota && !head.isEmpty() && head.getFirst().sequence() > 1) {
-                int extra = afterQuota - tail.size();
-                List<EventEnvelope> moreHead = sessions.eventsPage(id, head.getFirst().sequence(), extra);
-                List<EventEnvelope> combined = new ArrayList<>(moreHead.size() + head.size() + tail.size());
-                combined.addAll(moreHead);
-                combined.addAll(head);
-                combined.addAll(tail);
-                page = combined;
-            } else if (head.size() < beforeQuota && !tail.isEmpty()) {
-                int extra = beforeQuota - head.size();
-                List<EventEnvelope> moreTail = sessions.eventsPageAfter(id, tail.getLast().sequence(), extra);
-                List<EventEnvelope> combined = new ArrayList<>(head.size() + tail.size() + moreTail.size());
-                combined.addAll(head);
-                combined.addAll(tail);
-                combined.addAll(moreTail);
-                page = combined;
-            } else {
-                List<EventEnvelope> combined = new ArrayList<>(head.size() + tail.size());
-                combined.addAll(head);
-                combined.addAll(tail);
-                page = combined;
-            }
+            page = fetchAroundPage(id, around, capped);
         } else if (after != null) {
             page = sessions.eventsPageAfter(id, after, capped);
         } else {
             page = sessions.eventsPage(id, before, capped);
             if (minTurns > 0 && !page.isEmpty()) {
-                page = expandToMinTurns(id, page, Math.min(minTurns, 20), capped);
+                page = expandToMinTurns(id, page, Math.min(minTurns, MAX_MIN_TURNS), capped);
             }
         }
         if (alignTurns && after == null && !page.isEmpty() && page.getFirst().sequence() > 1
             && !TURN_BOUNDARY_TYPES.contains(page.getFirst().type())) {
             page = alignToTurnStart(id, page);
         }
+
+        // 2. 计算翻页标记、紧凑工具视图与运行改动摘要，并二次核对历史版本一致性
         long latestSequence = sessions.latestSequence(id);
         boolean hasNewer = !page.isEmpty() && page.getLast().sequence() < latestSequence;
         boolean hasMore = after != null ? hasNewer : !page.isEmpty() && page.getFirst().sequence() > 1;
@@ -143,6 +133,123 @@ public class SessionHistoryController {
         return new HistoryResponse(responseEvents, hasMore, hasNewer, total, revision, runChanges);
     }
 
+    /** 查询事件流投递与传输层的运行时指标。 */
+    @GetMapping("/stream-metrics")
+    public Map<String, Object> streamMetrics() {
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("delivery", sessions.streamMetrics());
+        metrics.put("transport", eventTransport.metrics());
+        return metrics;
+    }
+
+    /** 按序号与历史版本拉取单条完整事件（供前端对大事件引用按需加载）。 */
+    @GetMapping("/{id}/events/{sequence}")
+    public Map<String, Object> referencedEvent(@PathVariable String id, @PathVariable long sequence,
+        @RequestParam long revision) {
+        SessionLookup.require(sessions, id);
+        Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
+        List<EventEnvelope> page = sessions.replayPage(id, sequence - 1, sequence, 1);
+        Checks.isTrue(!page.isEmpty() && page.getFirst().sequence() == sequence,
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "事件已不存在"));
+        EventEnvelope event = page.getFirst();
+        Checks.isTrue(objectMapper.writeValueAsBytes(event).length <= MAX_EVENT_BYTES,
+            () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "单条事件超过 8 MiB，请检查事件数据"));
+        Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
+        return Map.of("event", event, "historyRevision", revision);
+    }
+
+    /** SSE 事件流（服务端单向推送），支持 Last-Event-ID 请求头或 after 查询参数断线重连。 */
+    @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public void events(@PathVariable String id, @RequestParam(name = "after", required = false) Long after,
+        @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId,
+        @RequestParam(name = "revision", required = false) Long expectedRevision, HttpServletRequest request,
+        HttpServletResponse response) throws IOException {
+        SessionLookup.require(sessions, id);
+        long parsedLastId = parseLastEventId(lastEventId);
+        long cursor = Math.max(0L, after != null ? after : parsedLastId);
+        long revision = sessions.historyRevision(id);
+        AtomicReference<EventSubscription> subscription = new AtomicReference<>();
+        CompletableFuture<Void> registered = new CompletableFuture<>();
+        AtomicReference<AsyncEventStream> transport = new AtomicReference<>();
+        Runnable finish = () -> finishStream(transport.get(), id, revision, subscription.get());
+
+        AsyncEventStream stream = new AsyncEventStream(eventTransport, request, response, eventLimits.queueBytes(),
+            Duration.ofMillis(eventLimits.sendMillis()), () -> {
+                EventSubscription current = subscription.get();
+                if (current != null) {
+                    current.close();
+                }
+            }, () -> {
+                if (sessions.historyRevision(id) != revision) {
+                    finish.run();
+                }
+            });
+        transport.set(stream);
+        if (expectedRevision != null && expectedRevision != revision) {
+            sendControl(stream, "stream.reset", id, Map.of("historyRevision", revision));
+            stream.finish();
+            return;
+        }
+        sendControl(stream, "stream.ready", id, Map.of("historyRevision", revision));
+        try {
+            EventSubscription handle = sessions.subscribe(id, cursor, revision,
+                envelope -> Checks.isTrue(stream.send(envelope.type(), Long.toString(envelope.sequence()),
+                    objectMapper.writeValueAsString(envelope)), () -> new IllegalStateException("事件流已关闭")),
+                reference -> Checks.isTrue(
+                    sendControl(stream, "stream.event", id,
+                        Map.of("sequence", reference.sequence(), "historyRevision", revision)),
+                    () -> new IllegalStateException("事件流已关闭")),
+                snapshot -> Checks.isTrue(sendControl(stream, "stream.preview", id, snapshot),
+                    () -> new IllegalStateException("事件流已关闭")),
+                () -> registered.thenRun(finish));
+            subscription.set(handle);
+            registered.complete(null);
+            if (stream.isClosed()) {
+                handle.close();
+            }
+            if (handle.isClosed()) {
+                finish.run();
+            }
+        } catch (SessionService.HistoryChangedException failure) {
+            finish.run();
+        } catch (RuntimeException failure) {
+            log.debug("建立事件订阅失败，sessionId={}: {}", id, failure.getMessage());
+            sendControl(stream, "stream.error", id, Map.of("message", "无法建立事件订阅，请稍后刷新"));
+            stream.finish();
+        } finally {
+            registered.complete(null);
+        }
+    }
+
+    private List<EventEnvelope> fetchAroundPage(String sessionId, long around, int capped) {
+        int beforeQuota = Math.max(1, capped / 2);
+        int afterQuota = Math.max(0, capped - beforeQuota);
+        List<EventEnvelope> head = sessions.eventsPage(sessionId, around + 1, beforeQuota);
+        List<EventEnvelope> tail = afterQuota > 0 ? sessions.eventsPageAfter(sessionId, around, afterQuota) : List.of();
+        if (tail.size() < afterQuota && !head.isEmpty() && head.getFirst().sequence() > 1) {
+            int extra = afterQuota - tail.size();
+            List<EventEnvelope> moreHead = sessions.eventsPage(sessionId, head.getFirst().sequence(), extra);
+            List<EventEnvelope> combined = new ArrayList<>(moreHead.size() + head.size() + tail.size());
+            combined.addAll(moreHead);
+            combined.addAll(head);
+            combined.addAll(tail);
+            return combined;
+        }
+        if (head.size() < beforeQuota && !tail.isEmpty()) {
+            int extra = beforeQuota - head.size();
+            List<EventEnvelope> moreTail = sessions.eventsPageAfter(sessionId, tail.getLast().sequence(), extra);
+            List<EventEnvelope> combined = new ArrayList<>(head.size() + tail.size() + moreTail.size());
+            combined.addAll(head);
+            combined.addAll(tail);
+            combined.addAll(moreTail);
+            return combined;
+        }
+        List<EventEnvelope> combined = new ArrayList<>(head.size() + tail.size());
+        combined.addAll(head);
+        combined.addAll(tail);
+        return combined;
+    }
+
     private List<EventEnvelope> expandToMinTurns(String sessionId, List<EventEnvelope> initial, int targetTurns,
         int chunkLimit) {
         List<EventEnvelope> current = initial;
@@ -150,8 +257,7 @@ public class SessionHistoryController {
         int maxEvents = Math.max(current.size(), MAX_MIN_TURNS_EVENTS);
         while (boundaries < targetTurns && !current.isEmpty() && current.getFirst().sequence() > 1
             && current.size() < maxEvents) {
-            int remaining = maxEvents - current.size();
-            int fetch = Math.min(chunkLimit, remaining);
+            int fetch = Math.min(chunkLimit, maxEvents - current.size());
             List<EventEnvelope> older = sessions.eventsPage(sessionId, current.getFirst().sequence(), fetch);
             if (older.isEmpty()) {
                 break;
@@ -165,7 +271,7 @@ public class SessionHistoryController {
         return current;
     }
 
-    private int countTurnBoundaries(List<EventEnvelope> events) {
+    private static int countTurnBoundaries(List<EventEnvelope> events) {
         int count = 0;
         for (EventEnvelope event : events) {
             if (TURN_BOUNDARY_TYPES.contains(event.type())) {
@@ -220,112 +326,12 @@ public class SessionHistoryController {
                 summaries.put(runId,
                     new ChangeService.RunChangeReport(report.runId(), report.workspace(), report.gitRepository(), files,
                         report.added(), report.removed(), report.truncated(), report.error(), report.snapshot()));
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException e) {
                 // 单轮快照损坏不影响整页历史读取；前端会按需回退单轮查询
+                log.debug("读取单轮运行改动摘要失败，跳过，runId={}: {}", runId, e.getMessage());
             }
         }
         return summaries;
-    }
-
-    /**
-     * @param hasMore    向更早方向（after 模式下为更新方向）是否还有事件
-     * @param hasNewer   当前页尾部之后是否还有更新事件（锚点直达 / 历史回看时用于提示「回到最新」）
-     * @param total      该会话的事件总数
-     * @param runChanges 随页附带的本页运行改动摘要（未请求时省略）
-     */
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record HistoryResponse(List<?> events, boolean hasMore, boolean hasNewer, int total, long historyRevision,
-        Map<String, ChangeService.RunChangeReport> runChanges) {
-        public HistoryResponse(List<?> events, boolean hasMore, int total, long historyRevision) {
-            this(events, hasMore, false, total, historyRevision, null);
-        }
-    }
-
-    @GetMapping("/stream-metrics")
-    public Map<String, Object> streamMetrics() {
-        Map<String, Object> metrics = new LinkedHashMap<>();
-        metrics.put("delivery", sessions.streamMetrics());
-        metrics.put("transport", eventTransport.metrics());
-        return metrics;
-    }
-
-    @GetMapping("/{id}/events/{sequence}")
-    public Map<String, Object> referencedEvent(@PathVariable String id, @PathVariable long sequence,
-        @RequestParam long revision) {
-        SessionLookup.require(sessions, id);
-        Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
-        var page = sessions.replayPage(id, sequence - 1, sequence, 1);
-        Checks.isTrue(!page.isEmpty() && page.getFirst().sequence() == sequence,
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "事件已不存在"));
-        var event = page.getFirst();
-        Checks.isTrue(objectMapper.writeValueAsBytes(event).length <= 8 * 1024 * 1024,
-            () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "单条事件超过 8 MiB，请检查事件数据"));
-        Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
-        return Map.of("event", event, "historyRevision", revision);
-    }
-
-    /**
-     * SSE 事件流（服务端 → 客户端单向推送）。
-     * 支持 {@code Last-Event-ID} 请求头或 {@code after} 查询参数作为游标，用于断线重连。
-     */
-    @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public void events(@PathVariable String id, @RequestParam(name = "after", required = false) Long after,
-        @RequestHeader(name = "Last-Event-ID", required = false) String lastEventId,
-        @RequestParam(name = "revision", required = false) Long expectedRevision, HttpServletRequest request,
-        HttpServletResponse response) throws IOException {
-        SessionLookup.require(sessions, id);
-        long parsedLastId = parseLastEventId(lastEventId);
-        long cursor = Math.max(0L, after != null ? after : parsedLastId);
-        long revision = sessions.historyRevision(id);
-        AtomicReference<EventSubscription> subscription = new AtomicReference<>();
-        var registered = new CompletableFuture<Void>();
-        AtomicReference<AsyncEventStream> transport = new AtomicReference<>();
-        Runnable finish = () -> finishStream(transport.get(), id, revision, subscription.get());
-        var stream = new AsyncEventStream(eventTransport, request, response, eventLimits.queueBytes(),
-            Duration.ofMillis(eventLimits.sendMillis()), () -> {
-                var current = subscription.get();
-                if (current != null) {
-                    current.close();
-                }
-            }, () -> {
-                if (sessions.historyRevision(id) != revision) {
-                    finish.run();
-                }
-            });
-        transport.set(stream);
-        if (expectedRevision != null && expectedRevision != revision) {
-            sendControl(stream, "stream.reset", id, Map.of("historyRevision", revision));
-            stream.finish();
-            return;
-        }
-        sendControl(stream, "stream.ready", id, Map.of("historyRevision", revision));
-        try {
-            var handle = sessions.subscribe(id, cursor, revision,
-                envelope -> Checks.isTrue(stream.send(envelope.type(), Long.toString(envelope.sequence()),
-                    objectMapper.writeValueAsString(envelope)), () -> new IllegalStateException("事件流已关闭")),
-                reference -> Checks.isTrue(
-                    sendControl(stream, "stream.event", id,
-                        Map.of("sequence", reference.sequence(), "historyRevision", revision)),
-                    () -> new IllegalStateException("事件流已关闭")),
-                snapshot -> Checks.isTrue(sendControl(stream, "stream.preview", id, snapshot),
-                    () -> new IllegalStateException("事件流已关闭")),
-                () -> registered.thenRun(finish));
-            subscription.set(handle);
-            registered.complete(null);
-            if (stream.isClosed()) {
-                handle.close();
-            }
-            if (handle.isClosed()) {
-                finish.run();
-            }
-        } catch (SessionService.HistoryChangedException failure) {
-            finish.run();
-        } catch (RuntimeException failure) {
-            sendControl(stream, "stream.error", id, Map.of("message", "无法建立事件订阅，请稍后刷新"));
-            stream.finish();
-        } finally {
-            registered.complete(null);
-        }
     }
 
     private void finishStream(AsyncEventStream stream, String id, long revision, EventSubscription subscription) {
@@ -356,9 +362,9 @@ public class SessionHistoryController {
             if (preview == null) {
                 return event;
             }
-            var compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
-                event.runId(), new ToolCompleted(completed.callId(), preview, completed.latencyMs()), event.version(),
-                event.previewId(), event.previewOffset());
+            EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(),
+                event.sessionId(), event.runId(), new ToolCompleted(completed.callId(), preview, completed.latencyMs()),
+                event.version(), event.previewId(), event.previewOffset());
             return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
         }
         if (event.payload() instanceof AssistantBlockEvent block && block.kind() == AssistantBlockKind.TOOL
@@ -367,11 +373,12 @@ public class SessionHistoryController {
             if (preview == null) {
                 return event;
             }
-            var compactBlock = new AssistantBlockEvent(block.blockId(), block.ordinal(), block.kind(), block.revision(),
-                block.delta(), block.text(), block.toolCall().compactBody(preview), block.settled(), block.aborted(),
-                block.phase());
-            var compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
-                event.runId(), compactBlock, event.version(), event.previewId(), event.previewOffset());
+            AssistantBlockEvent compactBlock = new AssistantBlockEvent(block.blockId(), block.ordinal(), block.kind(),
+                block.revision(), block.delta(), block.text(), block.toolCall().compactBody(preview), block.settled(),
+                block.aborted(), block.phase());
+            EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(),
+                event.sessionId(), event.runId(), compactBlock, event.version(), event.previewId(),
+                event.previewOffset());
             return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
         }
         return event;
@@ -383,7 +390,8 @@ public class SessionHistoryController {
         }
         try {
             return Math.max(0L, Long.parseLong(raw.strip()));
-        } catch (NumberFormatException ignored) {
+        } catch (NumberFormatException e) {
+            log.debug("忽略非法 Last-Event-ID 头: {}", raw);
             return 0L;
         }
     }
@@ -392,7 +400,16 @@ public class SessionHistoryController {
         if (summary == null || summary.isEmpty()) {
             return null;
         }
-        int end = summary.offsetByCodePoints(0, Math.min(80, summary.codePointCount(0, summary.length())));
+        int end = summary.offsetByCodePoints(0,
+            Math.min(COMPACT_PREVIEW_CODE_POINTS, summary.codePointCount(0, summary.length())));
         return summary.substring(0, end).lines().findFirst().orElse("");
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record HistoryResponse(List<?> events, boolean hasMore, boolean hasNewer, int total, long historyRevision,
+        Map<String, ChangeService.RunChangeReport> runChanges) {
+        public HistoryResponse(List<?> events, boolean hasMore, int total, long historyRevision) {
+            this(events, hasMore, false, total, historyRevision, null);
+        }
     }
 }
