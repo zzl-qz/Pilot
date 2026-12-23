@@ -107,7 +107,7 @@
   border-color: var(--accent-border);
 }
 
-/* JetBrains IDEA 编辑器行号槽绿色启动三角（▶）与快捷启动菜单 */
+/* JetBrains IDEA 编辑器绿色启动三角（▶，位于行号右侧、折叠箭头左侧）与快捷启动菜单 */
 .cm-ide-run-gutter { width: 18px; }
 .cm-ide-run-gutter .cm-gutterElement { display: flex; align-items: center; justify-content: center; padding: 0; }
 

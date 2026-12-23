@@ -262,7 +262,7 @@ export function createPilotEditorTheme(): Extension {
       '.cm-activeLine': { backgroundColor: 'color-mix(in srgb, var(--surface-hover) 90%, transparent)' },
       '.cm-gutters': { backgroundColor: 'var(--surface-subtle)', color: 'var(--ink-tertiary)', borderRight: '1px solid var(--border-subtle)', userSelect: 'none' },
       '.cm-activeLineGutter': { backgroundColor: 'var(--surface-active)', color: 'var(--ink-primary)' },
-      '.cm-lineNumbers .cm-gutterElement': { paddingInline: 'var(--space-2) var(--space-1)', minWidth: '34px', fontSize: 'var(--text-xs)' },
+      '.cm-lineNumbers .cm-gutterElement': { paddingInline: 'var(--space-2) var(--space-1)', minWidth: '34px', fontSize: 'var(--text-xs)', cursor: 'pointer' },
       '.cm-foldGutter .cm-gutterElement': { paddingInline: 'var(--space-1)', color: 'var(--ink-tertiary)' },
       '.cm-matchingBracket, .cm-nonmatchingBracket': { backgroundColor: 'var(--accent-surface)', outline: '1px solid var(--accent-border)', borderRadius: '2px' },
       '.cm-selectionMatch': { backgroundColor: 'color-mix(in srgb, var(--accent-primary) 14%, transparent)' },
@@ -373,10 +373,15 @@ export const breakpointsField = StateField.define<RangeSet<GutterMarker>>({
 
 export function resolveBreakpointPopoverAnchor(
   hostRect: { top: number; left: number; width: number; height: number },
-  targetRect: { bottom: number; left: number }
+  targetRect: { top?: number; bottom: number; left: number; height?: number },
+  pointer?: { clientX?: number; clientY?: number }
 ): { top: number; left: number } {
-  const rawTop = targetRect.bottom - hostRect.top + 4;
-  const rawLeft = targetRect.left - hostRect.left + 20;
+  const targetHeight = targetRect.height ?? (targetRect.top != null ? targetRect.bottom - targetRect.top : 0);
+  const usePointerY = targetHeight > 48 && pointer?.clientY != null && Number.isFinite(pointer.clientY);
+  const rawTop = usePointerY ? pointer!.clientY! - hostRect.top + 8 : targetRect.bottom - hostRect.top + 4;
+  const rawLeft = usePointerY && pointer?.clientX != null && Number.isFinite(pointer.clientX)
+    ? pointer.clientX - hostRect.left + 12
+    : targetRect.left - hostRect.left + 20;
   const maxTop = hostRect.height > 260
     ? hostRect.height - 236
     : hostRect.height - Math.min(236, Math.max(0, hostRect.height - 16));
@@ -389,39 +394,48 @@ export function resolveBreakpointPopoverAnchor(
   };
 }
 
-export function createBreakpointGutterExtension(handlers?: BreakpointGutterHandlers): Extension {
+function createBreakpointGutterDomHandlers(handlers?: BreakpointGutterHandlers) {
   const resolveAnchor = (view: EditorView, event: Event) => {
     const hostRect = view.dom.getBoundingClientRect();
     const target = event.target instanceof HTMLElement ? event.target.getBoundingClientRect() : hostRect;
-    return resolveBreakpointPopoverAnchor(hostRect, target);
+    const mouse = event as Partial<MouseEvent>;
+    return resolveBreakpointPopoverAnchor(hostRect, target, {
+      clientX: typeof mouse.clientX === 'number' ? mouse.clientX : undefined,
+      clientY: typeof mouse.clientY === 'number' ? mouse.clientY : undefined
+    });
   };
+  return {
+    mousedown(view: EditorView, line: { from: number }, event: Event) {
+      if (!handlers) return false;
+      const mouse = event as MouseEvent;
+      if (mouse.button !== 0 || mouse.metaKey || mouse.ctrlKey || mouse.altKey) return false;
+      const lineNo = view.state.doc.lineAt(line.from).number;
+      mouse.preventDefault();
+      if (mouse.shiftKey) {
+        handlers.onEdit(lineNo, resolveAnchor(view, event));
+        return true;
+      }
+      handlers.onToggle(lineNo);
+      return true;
+    },
+    contextmenu(view: EditorView, line: { from: number }, event: Event) {
+      if (!handlers) return false;
+      event.preventDefault();
+      handlers.onEdit(view.state.doc.lineAt(line.from).number, resolveAnchor(view, event));
+      return true;
+    }
+  };
+}
+
+export function createBreakpointGutterExtension(handlers?: BreakpointGutterHandlers): Extension {
   return [
     breakpointsField,
     gutter({
       class: 'cm-ide-bp-gutter',
+      renderEmptyElements: true,
       markers: (view) => view.state.field(breakpointsField),
       initialSpacer: () => bpSpacer,
-      domEventHandlers: {
-        mousedown(view, line, event) {
-          if (!handlers) return false;
-          const mouse = event as MouseEvent;
-          if (mouse.button !== 0) return false;
-          const lineNo = view.state.doc.lineAt(line.from).number;
-          if (mouse.shiftKey) {
-            mouse.preventDefault();
-            handlers.onEdit(lineNo, resolveAnchor(view, event));
-            return true;
-          }
-          handlers.onToggle(lineNo);
-          return true;
-        },
-        contextmenu(view, line, event) {
-          if (!handlers) return false;
-          event.preventDefault();
-          handlers.onEdit(view.state.doc.lineAt(line.from).number, resolveAnchor(view, event));
-          return true;
-        }
-      }
+      domEventHandlers: createBreakpointGutterDomHandlers(handlers)
     })
   ];
 }
@@ -528,9 +542,9 @@ export function createIdeEditableExtensions(options: {
   const indentExt = options.indentCompartment ? options.indentCompartment.of(indentBase) : indentBase;
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
+    lineNumbers({ domEventHandlers: createBreakpointGutterDomHandlers(options.breakpointHandlers) }),
     createGutterRunExtension(options.onGutterRun),
     runnableAttrExt,
-    lineNumbers(),
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     history(),
