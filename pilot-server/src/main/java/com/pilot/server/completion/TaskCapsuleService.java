@@ -21,22 +21,30 @@ import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
 import com.pilot.server.workspace.ChangeService;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 任务胶囊：把一次任务的契约、证据、改动和下一步打包，换模型、换人或换机器后还能接着干。
- *
- * <p>导入只恢复任务契约和交接说明，不自动应用 diff。工作区差异必须先由人或新 Agent 审阅，
- * 否则所谓“交接”就会变成绕过审批的自动写入。
+ * 任务胶囊服务：打包任务契约、验证证据、文件改动与下一步供跨模型/跨机器交接。
+ * 导入仅恢复任务契约与交接说明，不自动应用来源 diff，避免绕过人工审阅落盘。
  */
 @Service
-@RequiredArgsConstructor
 public class TaskCapsuleService {
-    private final CompletionBundleService completion;
-    private final SessionService sessions;
-    private final TaskControlService tasks;
-    private final ProjectRepository projects;
-    private final ConversationRepository conversations;
+
+    private static final int CAPSULE_VERSION = 1; // 当前支持的胶囊协议版本号
+    private static final int MAX_TITLE_GOAL_CHARS = 60; // 交接会话标题中保留的目标最大字符数
+
+    private final CompletionBundleService completion; // 完成包构建服务
+    private final SessionService sessions; // 会话创建服务
+    private final TaskControlService tasks; // 任务契约恢复服务
+    private final ProjectRepository projects; // 项目仓储（校验导入目标项目）
+    private final ConversationRepository conversations; // 对话仓储（写入首条交接说明）
+
+    public TaskCapsuleService(CompletionBundleService completion, SessionService sessions, TaskControlService tasks,
+        ProjectRepository projects, ConversationRepository conversations) {
+        this.completion = Checks.isNotNull(completion, "CompletionBundleService 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.tasks = Checks.isNotNull(tasks, "TaskControlService 不能为空");
+        this.projects = Checks.isNotNull(projects, "ProjectRepository 不能为空");
+        this.conversations = Checks.isNotNull(conversations, "ConversationRepository 不能为空");
+    }
 
     public record Capsule(int version, String exportedAt, String sourceSessionId,
         CompletionBundleService.CompletionBundle completion) {
@@ -55,25 +63,31 @@ public class TaskCapsuleService {
         }
     }
 
+    /** 导出指定会话的任务交接胶囊。 */
     public Capsule export(String sessionId) {
-        return new Capsule(1, Instant.now().toString(), sessionId, completion.build(sessionId));
+        return new Capsule(CAPSULE_VERSION, Instant.now().toString(), sessionId, completion.build(sessionId));
     }
 
+    /** 将任务胶囊导入目标项目，恢复契约与交接上下文但不应用来源差异。 */
     public ImportResult importCapsule(Capsule capsule, String projectId, String workspaceOverride) {
-        Checks.isTrue(capsule != null && capsule.completion() != null,
-            () -> new IllegalArgumentException("胶囊缺少 completion 内容"));
-        Checks.isTrue(capsule.version() == 1, () -> new IllegalArgumentException("不支持的胶囊版本：" + capsule.version()));
+        Checks.isTrue(capsule != null && capsule.completion() != null, "胶囊缺少 completion 内容");
+        Checks.isTrue(capsule.version() == CAPSULE_VERSION, "不支持的胶囊版本：" + capsule.version());
         CompletionBundleService.CompletionBundle bundle = capsule.completion();
-        Checks.isNotBlank(bundle.goal(), () -> new IllegalArgumentException("胶囊缺少原始目标"));
+        Checks.isNotBlank(bundle.goal(), "胶囊缺少原始目标");
+
         Project project =
             projects.find(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在：" + projectId));
         String workspace = resolveWorkspace(project, workspaceOverride);
-        String title = "交接：" + Texts.oneLine(bundle.goal(), 60);
+        String title = "交接：" + Texts.oneLine(bundle.goal(), MAX_TITLE_GOAL_CHARS);
+
+        // 创建交接会话、恢复任务契约并写入只读交接上下文
         Session session = sessions.createSession(title, workspace, project.id(), false);
         TaskControlService.TaskContract task =
             tasks.start(session.id(), bundle.goal(), bundle.constraints(), bundle.acceptance());
         tasks.status(session.id(), TaskControlStatus.WAITING);
         conversations.save(session.id(), List.of(Message.user(handoffText(capsule))));
+
+        // 汇总风险提示，显式提醒未应用差异、工作区变更与未完成状态
         List<String> warnings = new ArrayList<>();
         if (!bundle.changes().isEmpty()) {
             warnings.add("交接包含 " + bundle.changes().size() + " 个文件差异，未自动应用；请在新工作区审阅后再决定是否落盘。");
@@ -88,8 +102,9 @@ public class TaskCapsuleService {
             TaskControlStatus.WAITING.name(), "已恢复任务契约与交接说明；差异未自动应用。", warnings);
     }
 
-    /** 给模型看的交接说明；控制在可读完的长度，完整差异仍以胶囊 JSON 为准。 */
+    /** 生成给模型阅读的交接说明；控制在可读完的长度，完整差异以胶囊 JSON 为准。 */
     public String handoffText(Capsule capsule) {
+        Checks.isTrue(capsule != null && capsule.completion() != null, "胶囊缺少 completion 内容");
         CompletionBundleService.CompletionBundle bundle = capsule.completion();
         StringBuilder text = new StringBuilder();
         text.append("[任务交接胶囊]\n");
@@ -133,10 +148,9 @@ public class TaskCapsuleService {
         if (workspace == null || workspace.isBlank()) {
             workspace = project.primaryFolder();
         }
-        Checks.isTrue(workspace != null && !workspace.isBlank(),
-            () -> new IllegalArgumentException("目标项目没有绑定工作区，请显式传 workspace"));
-        Path path = Path.of(workspace).toAbsolutePath().normalize();
-        Checks.isTrue(Files.isDirectory(path), () -> new IllegalArgumentException("目标工作区不是目录：" + path));
+        String resolved = Checks.isNotBlank(workspace, "目标项目没有绑定工作区，请显式传 workspace");
+        Path path = Path.of(resolved).toAbsolutePath().normalize();
+        Checks.isTrue(Files.isDirectory(path), "目标工作区不是目录：" + path);
         return path.toString();
     }
 

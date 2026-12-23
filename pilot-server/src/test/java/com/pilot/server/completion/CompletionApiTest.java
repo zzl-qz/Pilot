@@ -19,6 +19,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -26,6 +27,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.validation.ValidationEvidence;
@@ -38,8 +40,8 @@ import tools.jackson.databind.json.JsonMapper;
 /** 完成凭证/策略/胶囊的 HTTP 契约；同时验证 Spring 装配没有漏 bean。 */
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
-@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@Import(LocalControlTestConfig.class)
+@WindowsJdkLoopbackSensitive
 class CompletionApiTest {
     private static final Path DATA =
         Path.of(System.getProperty("java.io.tmpdir"), "pilot-completion-api-" + UUID.randomUUID());

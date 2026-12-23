@@ -210,6 +210,81 @@ class CompletionBundleAndCapsuleTest {
         assertTrue(md.contains("完成桌面截图验收"), md);
     }
 
+    @Test
+    void constructorsAndNullGuardsRejectNullArguments() {
+        var statusService = new ValidationStatusService(ledger);
+        var policyService = new VerificationPolicyService();
+        var snapshots = new RunSnapshotService(new ObjectMapper(), new PilotDataDir(temp.resolve(".pilot2").toString()));
+
+        assertThrows(IllegalArgumentException.class,
+            () -> new CompletionBundleService(null, tasks, ledger, statusService, policyService, snapshots));
+        assertThrows(IllegalArgumentException.class,
+            () -> new CompletionBundleService(sessions, null, ledger, statusService, policyService, snapshots));
+        assertThrows(IllegalArgumentException.class,
+            () -> new CompletionBundleService(sessions, tasks, null, statusService, policyService, snapshots));
+        assertThrows(IllegalArgumentException.class,
+            () -> new CompletionBundleService(sessions, tasks, ledger, null, policyService, snapshots));
+        assertThrows(IllegalArgumentException.class,
+            () -> new CompletionBundleService(sessions, tasks, ledger, statusService, policyService, null));
+
+        // policies 为可选依赖：为空时按未配置处理，不影响完成包与核验流程
+        var withoutPolicy = new CompletionBundleService(sessions, tasks, ledger, statusService, null, snapshots);
+        recordEvidence("mvn -q test → exit 0");
+        var bundle = withoutPolicy.build(session.id());
+        assertFalse(bundle.policy().configured());
+        assertTrue(withoutPolicy.markdown(bundle).contains("未配置 `pilot.policy.yaml`"));
+
+        assertThrows(IllegalArgumentException.class, () -> completion.markdown(null));
+        assertThrows(IllegalArgumentException.class, () -> new CompletionController(null, completion));
+        assertThrows(IllegalArgumentException.class, () -> new CompletionController(sessions, null));
+        assertThrows(IllegalArgumentException.class,
+            () -> new TaskCapsuleService(null, sessions, tasks, projects, conversations));
+        assertThrows(IllegalArgumentException.class,
+            () -> new TaskCapsuleService(completion, null, tasks, projects, conversations));
+        assertThrows(IllegalArgumentException.class,
+            () -> new TaskCapsuleService(completion, sessions, null, projects, conversations));
+        assertThrows(IllegalArgumentException.class,
+            () -> new TaskCapsuleService(completion, sessions, tasks, null, conversations));
+        assertThrows(IllegalArgumentException.class,
+            () -> new TaskCapsuleService(completion, sessions, tasks, projects, null));
+        assertThrows(IllegalArgumentException.class, () -> new TaskCapsuleController(null, capsules));
+        assertThrows(IllegalArgumentException.class, () -> new TaskCapsuleController(sessions, null));
+        assertThrows(IllegalArgumentException.class, () -> capsules.handoffText(null));
+    }
+
+    @Test
+    void capsuleImportValidatesWorkspaceAndWarnsOnWorkspaceMismatch() throws Exception {
+        var capsule = capsules.export(session.id());
+        Path targetWorkspace = Files.createDirectories(temp.resolve("other-workspace"));
+
+        var imported = capsules.importCapsule(capsule, "prj_test", targetWorkspace.toString());
+        assertEquals(targetWorkspace.toAbsolutePath().normalize().toString(), imported.workspace());
+        assertTrue(imported.warnings().stream().anyMatch(warning -> warning.contains("来源工作区")));
+
+        Path missingDir = temp.resolve("does-not-exist");
+        assertThrows(IllegalArgumentException.class,
+            () -> capsules.importCapsule(capsule, "prj_test", missingDir.toString()));
+        assertThrows(IllegalArgumentException.class, () -> capsules.importCapsule(null, "prj_test", null));
+    }
+
+    @Test
+    void controllersDelegateBundleVerifyExportAndImportEndpoints() {
+        recordEvidence("mvn -q test → exit 0");
+        CompletionController completionController = new CompletionController(sessions, completion);
+        TaskCapsuleController capsuleController = new TaskCapsuleController(sessions, capsules);
+
+        var bundle = completionController.bundle(session.id());
+        assertEquals("实现订单接口", bundle.goal());
+        assertTrue(completionController.markdown(session.id()).contains("# 完成凭证"));
+        assertEquals("verified", completionController.verify(session.id()).status());
+
+        var exported = capsuleController.export(session.id());
+        assertEquals(session.id(), exported.sourceSessionId());
+        var imported = capsuleController.importCapsule("prj_test", null, exported);
+        assertTrue(imported.sessionId().startsWith("ses_"));
+        assertEquals(TaskControlStatus.WAITING.name(), imported.status());
+    }
+
     private void recordEvidence(String check) {
         List<String> files = List.of("src/App.java");
         String candidate = WorkspaceFingerprint.of(workspace, files);
