@@ -12,24 +12,26 @@ import java.util.Set;
 import com.pilot.core.browser.BrowserTool;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.kit.util.Copies;
+import lombok.Getter;
 
 /**
- * 确定性交付前完成验证清单（Completion Verification Checklist）：
- * 统一核验构建/语法清洁、测试回归（杜绝以单个窄测掩盖未决模块失败）与 UI 实测证据
- * （0 控制台报错、0 失败网络请求及截图路径），输出可复现的 Markdown 核验清单。
+ * 确定性交付前完成验证清单：统一核验构建语法、测试回归（杜绝窄测掩盖未决模块失败）与 UI 实测证据，
+ * 输出可复现的 Markdown 核验清单
  */
 public final class CompletionVerificationChecklist {
-    private static final Set<String> UI_EXTENSIONS =
-        Set.of(".html", ".htm", ".css", ".scss", ".sass", ".less", ".jsx", ".tsx", ".vue", ".svelte");
-    private static final List<String> UI_PATH_SEGMENTS =
-        List.of("/frontend/", "/templates/", "/static/", "/webapp/", "/public/", "/views/", "/components/", "/pages/");
-    private static final Set<String> UI_SCRIPT_EXTENSIONS = Set.of(".js", ".mjs", ".ts");
+
+    private static final Set<String> UI_EXTENSIONS = Set.of(
+            ".html", ".htm", ".css", ".scss", ".sass", ".less", ".jsx", ".tsx", ".vue", ".svelte"); // 必然触及 UI 的文件扩展名
+    private static final List<String> UI_PATH_SEGMENTS = List.of(
+            "/frontend/", "/templates/", "/static/", "/webapp/", "/public/", "/views/", "/components/", "/pages/"); // 前端静态与页面目录段
+    private static final Set<String> UI_SCRIPT_EXTENSIONS = Set.of(".js", ".mjs", ".ts"); // 前端目录下的脚本扩展名
 
     public enum ItemStatus {
         PASS, FAIL, WARN, NOT_APPLICABLE
     }
 
     public record CheckItem(String id, String label, ItemStatus status, String detail) {
+
         public CheckItem {
             id = Copies.trimmed(id);
             label = Copies.trimmed(label);
@@ -39,8 +41,9 @@ public final class CompletionVerificationChecklist {
     }
 
     public record Input(Set<String> changedFiles, List<String> verificationChecks, int syntaxErrors,
-        TestFailureClassifier.Classification latestFailure, BrowserTool.BrowserRuntimeHealth browserHealth,
-        String screenshotPath, boolean uiVerificationRequired) {
+            TestFailureClassifier.Classification latestFailure, BrowserTool.BrowserRuntimeHealth browserHealth,
+            String screenshotPath, boolean uiVerificationRequired) {
+
         public Input {
             changedFiles = changedFiles == null ? Set.of() : Set.copyOf(changedFiles);
             verificationChecks = Copies.list(verificationChecks);
@@ -52,14 +55,15 @@ public final class CompletionVerificationChecklist {
             return new Builder();
         }
 
-        public static final class Builder {
-            private Set<String> changedFiles = Set.of();
-            private List<String> verificationChecks = List.of();
-            private int syntaxErrors;
-            private TestFailureClassifier.Classification latestFailure;
-            private BrowserTool.BrowserRuntimeHealth browserHealth;
-            private String screenshotPath = "";
-            private boolean uiVerificationRequired;
+        public static class Builder {
+
+            private Set<String> changedFiles = Set.of(); // 本轮改动文件路径集合
+            private List<String> verificationChecks = List.of(); // 已记录的验证命令摘要列表
+            private int syntaxErrors; // 未修复的语法/编译错误数量
+            private TestFailureClassifier.Classification latestFailure; // 最近一次失败的根因分类
+            private BrowserTool.BrowserRuntimeHealth browserHealth; // 浏览器运行态健康快照
+            private String screenshotPath = ""; // 页面实测截图留证路径
+            private boolean uiVerificationRequired; // 是否强制要求完成 UI 实测验证
 
             public Builder changedFiles(Collection<String> files) {
                 this.changedFiles = files == null ? Set.of() : new LinkedHashSet<>(files);
@@ -98,12 +102,13 @@ public final class CompletionVerificationChecklist {
 
             public Input build() {
                 return new Input(changedFiles, verificationChecks, syntaxErrors, latestFailure, browserHealth,
-                    screenshotPath, uiVerificationRequired);
+                        screenshotPath, uiVerificationRequired);
             }
         }
     }
 
     public record Result(boolean passed, List<CheckItem> items, List<String> blockers) {
+
         public Result {
             items = Copies.list(items);
             blockers = Copies.list(blockers);
@@ -114,7 +119,7 @@ public final class CompletionVerificationChecklist {
             out.append("### 交付前验证清单（").append(passed ? "PASS" : "FAIL").append("）\n");
             for (CheckItem item : items) {
                 out.append("- ").append(markerFor(item.status())).append(' ').append(item.label()).append("：")
-                    .append(item.detail()).append('\n');
+                        .append(item.detail()).append('\n');
             }
             if (!blockers.isEmpty()) {
                 out.append("\n待解决阻塞项：\n");
@@ -135,8 +140,22 @@ public final class CompletionVerificationChecklist {
         }
     }
 
-    private record ParsedCheck(String raw, String command, VerificationCheck.Kind kind, boolean failed,
-        boolean narrowed) {
+    @Getter
+    private static class ParsedCheck {
+
+        private final String raw; // 原始验证摘要行
+        private final String command; // 提取出的命令主体
+        private final VerificationCheck.Kind kind; // 验证命令分类
+        private final boolean failed; // 本条记录是否失败或无测试
+        private final boolean narrowed; // 是否为窄范围单测过滤命令
+
+        ParsedCheck(String raw, String command, VerificationCheck.Kind kind, boolean failed, boolean narrowed) {
+            this.raw = raw;
+            this.command = command;
+            this.kind = kind;
+            this.failed = failed;
+            this.narrowed = narrowed;
+        }
     }
 
     private CompletionVerificationChecklist() {
@@ -148,8 +167,13 @@ public final class CompletionVerificationChecklist {
         boolean touchesUi = touchesUiFiles(safe.changedFiles());
         List<ParsedCheck> parsed = parseChecks(safe.verificationChecks());
 
-        List<CheckItem> items = List.of(evaluateBuildAndSyntax(safe, touchesCode, parsed),
-            evaluateTestsAndRegressions(safe, touchesCode, parsed), evaluateUiVerification(safe, touchesUi));
+        // 1. 分别评估构建语法、测试回归与 UI 实测三项核心门禁
+        List<CheckItem> items = List.of(
+                evaluateBuildAndSyntax(safe, touchesCode, parsed),
+                evaluateTestsAndRegressions(safe, touchesCode, parsed),
+                evaluateUiVerification(safe, touchesUi));
+
+        // 2. 汇总所有 FAIL 条目作为阻塞清单
         List<String> blockers = new ArrayList<>();
         for (CheckItem item : items) {
             if (item.status() == ItemStatus.FAIL) {
@@ -159,7 +183,9 @@ public final class CompletionVerificationChecklist {
         return new Result(blockers.isEmpty(), items, blockers);
     }
 
-    /** 判断改动文件是否触及前端模板、样式、页面组件或静态前端脚本。 */
+    /**
+     * 判断改动文件是否触及前端模板、样式、页面组件或静态前端脚本
+     */
     public static boolean touchesUiFiles(Collection<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) {
             return false;
@@ -179,17 +205,28 @@ public final class CompletionVerificationChecklist {
         return false;
     }
 
+    static boolean isNarrowedTestCommand(String command) {
+        if (command == null || command.isBlank()) {
+            return false;
+        }
+        String lower = command.toLowerCase(Locale.ROOT);
+        return lower.contains("-dtest=") || lower.contains("-dit.test=") || lower.contains("--test-name-pattern")
+                || lower.contains(" --tests ") || lower.contains(" -t ") || lower.contains(" -k ")
+                || lower.contains("::");
+    }
+
     private static CheckItem evaluateBuildAndSyntax(Input input, boolean touchesCode, List<ParsedCheck> parsed) {
         if (input.syntaxErrors() > 0) {
             return new CheckItem("build_syntax", "构建与语法", ItemStatus.FAIL,
-                "存在 " + input.syntaxErrors() + " 处未修复语法/编译错误");
+                    "存在 " + input.syntaxErrors() + " 处未修复语法/编译错误");
         }
         List<String> unaddressedBuildFailures = findUnaddressedFailures(parsed, true);
         if (!unaddressedBuildFailures.isEmpty()) {
             return new CheckItem("build_syntax", "构建与语法", ItemStatus.FAIL,
-                "存在未修复的构建失败：" + String.join("；", unaddressedBuildFailures));
+                    "存在未修复的构建失败：" + String.join("；", unaddressedBuildFailures));
         }
-        boolean hasPassingBuildOrTest = parsed.stream().anyMatch(c -> !c.failed() && isBuildOrTestKind(c.kind()));
+        boolean hasPassingBuildOrTest = parsed.stream()
+                .anyMatch(c -> !c.isFailed() && isBuildOrTestKind(c.getKind()));
         if (!touchesCode && !hasPassingBuildOrTest) {
             return new CheckItem("build_syntax", "构建与语法", ItemStatus.NOT_APPLICABLE, "未修改可验证源码");
         }
@@ -201,8 +238,9 @@ public final class CompletionVerificationChecklist {
 
     private static CheckItem evaluateTestsAndRegressions(Input input, boolean touchesCode, List<ParsedCheck> parsed) {
         List<String> unaddressedFailures = findUnaddressedFailures(parsed, false);
-        boolean hasNarrowPass = parsed.stream().anyMatch(c -> !c.failed() && c.narrowed());
-        boolean hasPassingTest = parsed.stream().anyMatch(c -> !c.failed() && c.kind() == VerificationCheck.Kind.TEST);
+        boolean hasNarrowPass = parsed.stream().anyMatch(c -> !c.isFailed() && c.isNarrowed());
+        boolean hasPassingTest = parsed.stream()
+                .anyMatch(c -> !c.isFailed() && c.getKind() == VerificationCheck.Kind.TEST);
         if (!unaddressedFailures.isEmpty()) {
             StringBuilder detail = new StringBuilder("存在未决测试失败（");
             detail.append(String.join("；", unaddressedFailures)).append('）');
@@ -211,7 +249,7 @@ public final class CompletionVerificationChecklist {
             }
             if (input.latestFailure() != null && input.latestFailure().isEnvironmentConflict()) {
                 detail.append("；根因分类：").append(input.latestFailure().category().name()).append("（")
-                    .append(input.latestFailure().reason()).append('）');
+                        .append(input.latestFailure().reason()).append('）');
             }
             return new CheckItem("tests_regression", "测试回归", ItemStatus.FAIL, detail.toString());
         }
@@ -263,32 +301,32 @@ public final class CompletionVerificationChecklist {
         return new CheckItem("ui_runtime", "UI 实测验证", ItemStatus.PASS, "0 控制台报错，0 页面异常，0 失败网络请求" + shotSuffix);
     }
 
-    /** 找出未被同范围或更广范围通过记录覆盖的失败命令；统一委托 {@link VerificationCheck#supersedes} 判定覆盖关系。 */
+    // 找出未被同范围或更广范围通过记录覆盖的失败命令；统一委托 VerificationCheck.supersedes 判定覆盖关系
     private static List<String> findUnaddressedFailures(List<ParsedCheck> parsed, boolean buildOnly) {
         Map<String, ParsedCheck> activeFailures = new LinkedHashMap<>();
         for (ParsedCheck check : parsed) {
-            boolean matchesType =
-                buildOnly ? check.kind() == VerificationCheck.Kind.BUILD : check.kind() == VerificationCheck.Kind.TEST;
+            boolean matchesType = buildOnly ? check.getKind() == VerificationCheck.Kind.BUILD
+                    : check.getKind() == VerificationCheck.Kind.TEST;
             if (!matchesType) {
                 continue;
             }
-            if (check.failed()) {
-                activeFailures.put(check.command(), check);
+            if (check.isFailed()) {
+                activeFailures.put(check.getCommand(), check);
             } else {
                 clearCoveredFailures(activeFailures, check);
             }
         }
-        return activeFailures.values().stream().map(ParsedCheck::raw).toList();
+        return activeFailures.values().stream().map(ParsedCheck::getRaw).toList();
     }
 
     private static void clearCoveredFailures(Map<String, ParsedCheck> activeFailures, ParsedCheck passing) {
-        String passingKey = VerificationCheck.commandKey(passing.command());
+        String passingKey = VerificationCheck.commandKey(passing.getCommand());
         activeFailures.entrySet().removeIf(entry -> {
             ParsedCheck failing = entry.getValue();
-            if (failing.command().equals(passing.command())) {
+            if (failing.getCommand().equals(passing.getCommand())) {
                 return true;
             }
-            return VerificationCheck.supersedes(passingKey, VerificationCheck.commandKey(failing.command()));
+            return VerificationCheck.supersedes(passingKey, VerificationCheck.commandKey(failing.getCommand()));
         });
     }
 
@@ -308,15 +346,6 @@ public final class CompletionVerificationChecklist {
             out.add(new ParsedCheck(trimmed, cmd, kind, failed, narrowed));
         }
         return out;
-    }
-
-    static boolean isNarrowedTestCommand(String command) {
-        if (command == null || command.isBlank()) {
-            return false;
-        }
-        String lower = command.toLowerCase(Locale.ROOT);
-        return lower.contains("-dtest=") || lower.contains("-dit.test=") || lower.contains("--test-name-pattern")
-            || lower.contains(" --tests ") || lower.contains(" -t ") || lower.contains(" -k ") || lower.contains("::");
     }
 
     private static boolean isBuildOrTestKind(VerificationCheck.Kind kind) {

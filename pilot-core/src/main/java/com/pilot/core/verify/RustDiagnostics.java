@@ -2,42 +2,61 @@ package com.pilot.core.verify;
 
 import java.util.List;
 
+import lombok.Getter;
+
 /**
- * rustc 与 cargo test 诊断解析（纯逐行线性扫描，不使用正则）。
- *
- * <p>rustc 默认把错误头与位置拆成两行（{@code error[E0407]: msg} 换行 {@code --> path:line:col}），
- * cargo test 的 panic 则按 {@code ---- name stdout ----} 分组；必须单独配对解析，
- * 否则不同编译错误会全部退化成同一条兜底摘要，进而产生相同失败签名误触发连败熔断。
+ * rustc 与 cargo test 诊断解析器（纯逐行线性扫描，不使用正则）：
+ * 配对两行式编译错误与按用例分组的 panic 输出，防止不同错误退化成同一兜底签名
  */
 final class RustDiagnostics {
-    static final String COMPILER_SUITE = "rustc";
-    static final String TEST_SUITE = "cargo-test";
-    private static final String ERROR_KEYWORD = "error";
-    private static final String LOCATION_ARROW = "-->";
-    private static final String THREAD_PREFIX = "thread ";
-    private static final String PANIC_MARKER = " panicked at ";
-    private static final String LEGACY_PANIC_SEPARATOR = "', ";
-    private static final String TEST_HEADER_PREFIX = "---- ";
-    private static final String TEST_HEADER_SUFFIX = " stdout ----";
-    private static final String NOTE_PREFIX = "note:";
-    private static final String DEFAULT_PANIC_MESSAGE = "panicked";
-    private static final char ERROR_CODE_LETTER = 'E';
-    private static final int MAX_ERROR_CODE_DIGITS = 5;
-    /** 9 位以内的十进制行号不会溢出 int，超长数字视为非位置信息。 */
-    private static final int MAX_LINE_DIGITS = 9;
-    /** panic 头之后最多向下找几行正文，避免把后续用例的输出误当作本次 panic 消息。 */
-    private static final int PANIC_MESSAGE_LOOKAHEAD = 6;
 
-    private record Header(String code, String message) {
+    static final String COMPILER_SUITE = "rustc"; // 编译器诊断套件名
+    static final String TEST_SUITE = "cargo-test"; // 测试 panic 诊断套件名
+
+    private static final String ERROR_KEYWORD = "error"; // rustc 错误行前缀
+    private static final String LOCATION_ARROW = "-->"; // rustc 位置指示箭头
+    private static final String THREAD_PREFIX = "thread "; // panic 线程行前缀
+    private static final String PANIC_MARKER = " panicked at "; // panic 位置分隔标记
+    private static final String LEGACY_PANIC_SEPARATOR = "', "; // 旧版 rustc panic 消息与位置分隔符
+    private static final String TEST_HEADER_PREFIX = "---- "; // cargo test 输出分组头前缀
+    private static final String TEST_HEADER_SUFFIX = " stdout ----"; // cargo test 输出分组头后缀
+    private static final String NOTE_PREFIX = "note:"; // panic 尾部附加提示前缀
+    private static final String DEFAULT_PANIC_MESSAGE = "panicked"; // 无法提取正文时的默认 panic 消息
+    private static final char ERROR_CODE_LETTER = 'E'; // rustc 错误码首字母
+    private static final int MAX_ERROR_CODE_DIGITS = 5; // rustc 错误码最大数字位数
+    private static final int MAX_LINE_DIGITS = 9; // 十进制行号上限位数（9 位内不会溢出 int）
+    private static final int PANIC_MESSAGE_LOOKAHEAD = 6; // panic 头之后最多向下扫描的正文行数
+
+    @Getter
+    private static class Header {
+
+        private final String code; // 错误码（如 E0407），无错误码时为空串
+        private final String message; // 错误描述文本
+
+        Header(String code, String message) {
+            this.code = code;
+            this.message = message;
+        }
     }
 
-    private record Location(String file, int line) {
+    @Getter
+    private static class Location {
+
+        private final String file; // 源码文件路径
+        private final int line; // 报错行号
+
+        Location(String file, int line) {
+            this.file = file;
+            this.line = line;
+        }
     }
 
     private RustDiagnostics() {
     }
 
-    /** 配对 {@code error[Exxxx]: msg} / {@code error: msg} 与紧随其后的 {@code --> file:line:col}；warning 不计入失败。 */
+    /**
+     * 配对 `error[Exxxx]: msg` / `error: msg` 与紧随其后的 `--> file:line:col`；warning 不计入失败
+     */
     static void collectCompilerErrors(String output, List<TestFailureDetail> target) {
         List<String> lines = output.lines().toList();
         for (int i = 0; i < lines.size(); i++) {
@@ -47,25 +66,27 @@ final class RustDiagnostics {
             }
             Location location = i + 1 < lines.size() ? parseArrowLocation(lines.get(i + 1)) : null;
             // 无错误码且无位置的是 cargo 汇总行（could not compile / aborting due to），不代表独立错误
-            if (location == null && header.code().isEmpty()) {
+            if (location == null && header.getCode().isEmpty()) {
                 continue;
             }
-            String file = location == null ? "" : location.file();
-            int line = location == null ? 0 : location.line();
-            target.add(new TestFailureDetail(COMPILER_SUITE, header.code(), file, line, header.message()));
+            String file = location == null ? "" : location.getFile();
+            int line = location == null ? 0 : location.getLine();
+            target.add(new TestFailureDetail(COMPILER_SUITE, header.getCode(), file, line, header.getMessage()));
         }
     }
 
-    /** 提取 cargo test 的 panic 用例名、panic 位置与首行消息，兼容新版（位置在前）与旧版（消息在前）格式。 */
+    /**
+     * 提取 cargo test 的 panic 用例名、位置与首行消息，兼容新版（位置在前）与旧版（消息在前）格式
+     */
     static void collectTestPanics(String output, List<TestFailureDetail> target, int limit) {
         List<String> lines = output.lines().toList();
         String currentTest = "";
         for (int i = 0; i < lines.size() && target.size() < limit; i++) {
             String line = lines.get(i).strip();
             if (line.startsWith(TEST_HEADER_PREFIX) && line.endsWith(TEST_HEADER_SUFFIX)
-                && line.length() > TEST_HEADER_PREFIX.length() + TEST_HEADER_SUFFIX.length()) {
-                currentTest =
-                    line.substring(TEST_HEADER_PREFIX.length(), line.length() - TEST_HEADER_SUFFIX.length()).strip();
+                    && line.length() > TEST_HEADER_PREFIX.length() + TEST_HEADER_SUFFIX.length()) {
+                currentTest = line.substring(TEST_HEADER_PREFIX.length(),
+                        line.length() - TEST_HEADER_SUFFIX.length()).strip();
                 continue;
             }
             int markerIndex = line.indexOf(PANIC_MARKER);
@@ -74,8 +95,8 @@ final class RustDiagnostics {
             }
             String testName = currentTest.isEmpty() ? threadName(line) : currentTest;
             String rest = line.substring(markerIndex + PANIC_MARKER.length()).strip();
-            TestFailureDetail detail =
-                rest.startsWith("'") ? legacyPanic(testName, rest) : modernPanic(testName, rest, lines, i + 1);
+            TestFailureDetail detail = rest.startsWith("'") ? legacyPanic(testName, rest)
+                    : modernPanic(testName, rest, lines, i + 1);
             if (detail != null) {
                 target.add(detail);
             }
@@ -89,8 +110,8 @@ final class RustDiagnostics {
             return null;
         }
         String message = panicMessage(lines, nextIndex);
-        return new TestFailureDetail(TEST_SUITE, testName, location.file(), location.line(),
-            message.isEmpty() ? DEFAULT_PANIC_MESSAGE : message);
+        return new TestFailureDetail(TEST_SUITE, testName, location.getFile(), location.getLine(),
+                message.isEmpty() ? DEFAULT_PANIC_MESSAGE : message);
     }
 
     private static TestFailureDetail legacyPanic(String testName, String rest) {
@@ -100,19 +121,19 @@ final class RustDiagnostics {
         }
         Location location = parseLocation(rest.substring(separator + LEGACY_PANIC_SEPARATOR.length()));
         String message = rest.substring(1, separator).strip();
-        String file = location == null ? "" : location.file();
-        int line = location == null ? 0 : location.line();
+        String file = location == null ? "" : location.getFile();
+        int line = location == null ? 0 : location.getLine();
         return new TestFailureDetail(TEST_SUITE, testName, file, line,
-            message.isEmpty() ? DEFAULT_PANIC_MESSAGE : message);
+                message.isEmpty() ? DEFAULT_PANIC_MESSAGE : message);
     }
 
-    /** panic 头后的正文可能先有空行与 {@code ====} 分隔线，取第一条有意义的文本。 */
+    // panic 头后的正文可能先有空行与 ==== 分隔线，取第一条有意义的文本
     private static String panicMessage(List<String> lines, int start) {
         int end = Math.min(lines.size(), start + PANIC_MESSAGE_LOOKAHEAD);
         for (int i = start; i < end; i++) {
             String candidate = lines.get(i).strip();
             if (candidate.startsWith(NOTE_PREFIX) || candidate.startsWith(THREAD_PREFIX)
-                || candidate.startsWith(TEST_HEADER_PREFIX)) {
+                    || candidate.startsWith(TEST_HEADER_PREFIX)) {
                 return "";
             }
             if (!candidate.isEmpty() && !isRepeatedChar(candidate, '=')) {
@@ -152,7 +173,7 @@ final class RustDiagnostics {
     private static boolean isErrorCode(String code) {
         int digits = code.length() - 1;
         return digits > 0 && digits <= MAX_ERROR_CODE_DIGITS && code.charAt(0) == ERROR_CODE_LETTER
-            && isDigits(code.substring(1), MAX_ERROR_CODE_DIGITS);
+                && isDigits(code.substring(1), MAX_ERROR_CODE_DIGITS);
     }
 
     private static Location parseArrowLocation(String line) {
@@ -163,7 +184,7 @@ final class RustDiagnostics {
         return parseLocation(stripped.substring(LOCATION_ARROW.length()).strip());
     }
 
-    /** 从右往左剥离 {@code :line[:col]}，Windows 盘符（{@code C:\...}）与反斜杠路径不会被误拆。 */
+    // 从右往左剥离 :line[:col]，Windows 盘符（C:\...）与反斜杠路径不会被误拆
     private static Location parseLocation(String text) {
         String location = text.strip();
         int lastColon = location.lastIndexOf(':');

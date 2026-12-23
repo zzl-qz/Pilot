@@ -1,3 +1,4 @@
-// 已遵守 Clean Code 规范版本：v1.0
-/** 结构化验证适配器与定向增量验证协调器：解析测试/编译机器报告并写入 RunLedger。 */
+/**
+ * 结构化验证、项目测试探测、失败诊断分类与 E2E 验收运行支撑
+ */
 package com.pilot.core.verify;

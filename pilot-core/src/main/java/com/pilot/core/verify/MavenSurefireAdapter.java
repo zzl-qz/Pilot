@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.verify;
 
 import java.io.IOException;
@@ -23,32 +22,37 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.parsers.ParserConfigurationException;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
-import org.xml.sax.SAXException;
-
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
+import lombok.extern.slf4j.Slf4j;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
 
 /**
- * Maven Surefire 结构化验证适配器：支持单模块与多模块 {@code TEST-*.xml} 机器报告及防重复计数的控制台汇总。
+ * Maven Surefire 结构化验证适配器：支持单模块与多模块 TEST-*.xml 机器报告及防重复计数的控制台汇总
  */
-public final class MavenSurefireAdapter implements VerifyAdapter {
-    private static final Logger LOGGER = LoggerFactory.getLogger(MavenSurefireAdapter.class);
-    private static final Pattern SUMMARY_PATTERN =
-        Pattern.compile("(?m)^(?:\\[INFO\\]|\\[ERROR\\])?\\s*Tests run:\\s*(\\d+),\\s*Failures:\\s*(\\d+),"
-            + "\\s*Errors:\\s*(\\d+),\\s*Skipped:\\s*(\\d+)\\s*$");
+@Slf4j
+public class MavenSurefireAdapter implements VerifyAdapter {
 
-    private static final class Counters {
-        int passed;
-        int failed;
-        int skipped;
+    private static final Pattern SUMMARY_PATTERN = Pattern.compile(
+            "(?m)^(?:\\[INFO\\]|\\[ERROR\\])?\\s*Tests run:\\s*(\\d+),\\s*Failures:\\s*(\\d+),"
+                    + "\\s*Errors:\\s*(\\d+),\\s*Skipped:\\s*(\\d+)\\s*$"); // Surefire 聚合汇总行（排除单类 -- in 行）
+    private static final int MAX_MODULE_SCAN_DEPTH = 6; // 多模块目录递归扫描最大深度
+    private static final long MAX_REPORT_BYTES = 16L * 1024 * 1024; // 单个 XML 报告快照哈希大小上限
+    private static final Set<String> SKIPPED_SCAN_DIRS = Set.of(
+            ".git", "node_modules", "src", ".idea", ".gradle", "dist", "build", "out", ".venv", "venv",
+            ".pilot"); // 扫描 Surefire 报告时跳过的目录
+
+    private static class Counters {
+
+        int passed; // 通过用例数
+        int failed; // 失败与错误用例总数
+        int skipped; // 跳过用例数
     }
 
     @Override
@@ -66,9 +70,11 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         return parseOutput(workspace, rawOutput, exitCode, null);
     }
 
-    /** 解析 Surefire XML 与控制台摘要；指定 {@code notBefore} 时自动忽略早于本轮命令启动前的陈旧 XML 报告。 */
+    /**
+     * 解析 Surefire XML 与控制台摘要；指定 notBefore 时自动忽略早于本轮命令启动前的陈旧 XML 报告
+     */
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
-        // 控制台汇总属于本次进程。工作区内的 XML 可能是别的模块或上次运行留下的。
+        // 控制台汇总属于本次进程；工作区内的 XML 可能是别的模块或上次运行留下的
         if (recognizes(Copies.text(rawOutput))) {
             return parseConsoleSummary(rawOutput, exitCode);
         }
@@ -83,7 +89,9 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         return parseConsoleSummary(Copies.text(rawOutput), exitCode);
     }
 
-    /** 启动前固定各报告的内容与时间，在进程结束时核对一次。轮询旧任务不能读到后来运行的报告。 */
+    /**
+     * 启动前固定各报告的内容与时间，在进程结束时核对一次，防止轮询旧任务读到后续运行的报告
+     */
     public static Supplier<VerifyReport> trackReports(Path root, String command) {
         var selected = VerificationCheck.mavenTestModules(command);
         if (selected.isEmpty()) {
@@ -92,14 +100,21 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         List<String> modules = selected.get();
         Map<Path, String> before = stamps(root, modules);
         return () -> {
-            var after = stamps(root, modules);
-            List<Path> fresh = after.entrySet().stream().filter(e -> !e.getValue().equals(before.get(e.getKey())))
-                .map(Map.Entry::getKey).sorted().toList();
+            Map<Path, String> after = stamps(root, modules);
+            List<Path> fresh = after.entrySet().stream()
+                    .filter(e -> !e.getValue().equals(before.get(e.getKey())))
+                    .map(Map.Entry::getKey)
+                    .sorted()
+                    .toList();
             if (fresh.isEmpty()) {
                 return new VerifyReport("maven-surefire", false, 0, 0, 0, List.of(), "所选模块没有新测试报告");
             }
             return new MavenSurefireAdapter().parseXmlReports(fresh, 0);
         };
+    }
+
+    static boolean recognizes(String output) {
+        return SUMMARY_PATTERN.matcher(output).find();
     }
 
     private static Map<Path, String> stamps(Path root, List<String> modules) {
@@ -117,11 +132,11 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         }
         for (Path file : reports) {
             try {
-                if (file.toRealPath().startsWith(root) && Files.size(file) <= 16L * 1024 * 1024) {
+                if (file.toRealPath().startsWith(root) && Files.size(file) <= MAX_REPORT_BYTES) {
                     result.put(file, Files.getLastModifiedTime(file) + "|" + Sha256.hex(file));
                 }
             } catch (IOException transientReport) {
-                LOGGER.debug("未取得测试报告快照 {}", file, transientReport);
+                log.debug("未取得测试报告快照 {}", file, transientReport);
             }
         }
         return result;
@@ -138,7 +153,7 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
     }
 
     private void parseSingleXmlReport(DocumentBuilder builder, Path xmlFile, Counters counters,
-        List<TestFailureDetail> failures) {
+            List<TestFailureDetail> failures) {
         try {
             Document document = builder.parse(xmlFile.toFile());
             Element root = document.getDocumentElement();
@@ -150,10 +165,10 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
             counters.skipped += skipped;
             collectTestcaseFailures(root, failures);
         } catch (IOException | SAXException | NumberFormatException exception) {
-            LOGGER.warn("解析 Surefire XML {} 失败", xmlFile, exception);
+            log.warn("解析 Surefire XML {} 失败", xmlFile, exception);
             counters.failed++;
             failures.add(new TestFailureDetail(xmlFile.getFileName().toString(), "", xmlFile.toString(), 0,
-                "Failed to parse Surefire XML: " + exception.getMessage()));
+                    "Failed to parse Surefire XML: " + exception.getMessage()));
         }
     }
 
@@ -164,14 +179,14 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
             Element failureNode = findFailureElement(testCase);
             if (failureNode != null) {
                 failures.add(new TestFailureDetail(testCase.getAttribute("classname"), testCase.getAttribute("name"),
-                    "", 0, resolveFailureMessage(failureNode)));
+                        "", 0, resolveFailureMessage(failureNode)));
             }
         }
     }
 
     private VerifyReport parseConsoleSummary(String rawOutput, int exitCode) {
         Counters counters = new Counters();
-        // 行尾锚定只匹配最终聚合行（跳过带 "-- in ClassName" 的单类行），避免同一套测试被重复累加两遍。
+        // 行尾锚定只匹配最终聚合行（跳过带 "-- in ClassName" 的单类行），避免同一套测试被重复累加两遍
         Matcher matcher = SUMMARY_PATTERN.matcher(rawOutput);
         while (matcher.find()) {
             accumulateConsoleMatch(matcher, counters);
@@ -189,16 +204,16 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
     }
 
     private VerifyReport buildFinalReport(String sourceLabel, Counters counters, List<TestFailureDetail> failures,
-        int exitCode) {
+            int exitCode) {
         if (exitCode != 0 && failures.isEmpty()) {
             failures.add(new TestFailureDetail("maven", "", "", 0, "Maven exited with code " + exitCode));
         }
         int effectiveFailed = Math.max(counters.failed, failures.size());
         boolean isPassed = exitCode == 0 && effectiveFailed == 0 && counters.passed > 0;
         String summary = sourceLabel + ": passed=" + counters.passed + ", failed=" + effectiveFailed + ", skipped="
-            + counters.skipped;
+                + counters.skipped;
         return new VerifyReport(getAdapterName(), isPassed, counters.passed, effectiveFailed, counters.skipped,
-            failures, summary);
+                failures, summary);
     }
 
     private static List<Path> findSurefireXmlFiles(Path workspace, Instant notBefore) {
@@ -211,14 +226,6 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         discovered.sort(Path::compareTo);
         return discovered;
     }
-
-    static boolean recognizes(String output) {
-        return SUMMARY_PATTERN.matcher(output).find();
-    }
-
-    private static final int MAX_MODULE_SCAN_DEPTH = 6;
-    private static final Set<String> SKIPPED_SCAN_DIRS =
-        Set.of(".git", "node_modules", "src", ".idea", ".gradle", "dist", "build", "out", ".venv", "venv", ".pilot");
 
     private static void collectSubmoduleXmlFiles(Path workspace, List<Path> discovered, Instant cutoff) {
         try {
@@ -245,7 +252,7 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
                 }
             });
         } catch (IOException exception) {
-            LOGGER.warn("扫描多模块目录 {} 失败", workspace, exception);
+            log.warn("扫描多模块目录 {} 失败", workspace, exception);
         }
     }
 
@@ -256,7 +263,7 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
         try (Stream<Path> entries = Files.list(reportsDir)) {
             entries.filter(entry -> isSurefireXml(entry, cutoff)).forEach(discovered::add);
         } catch (IOException exception) {
-            LOGGER.warn("列举 Surefire 目录 {} 失败", reportsDir, exception);
+            log.warn("列举 Surefire 目录 {} 失败", reportsDir, exception);
         }
     }
 
@@ -286,7 +293,7 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
             factory.setExpandEntityReferences(false);
             return factory.newDocumentBuilder();
         } catch (ParserConfigurationException exception) {
-            throw new IllegalStateException("Cannot configure secure XML parser: " + exception.getMessage(), exception);
+            throw new IllegalStateException("无法初始化安全 XML 解析器：" + exception.getMessage(), exception);
         }
     }
 
@@ -315,7 +322,7 @@ public final class MavenSurefireAdapter implements VerifyAdapter {
             return 0;
         }
         int parsed = Integer.parseInt(raw.strip());
-        Checks.isTrue(parsed >= 0, () -> new NumberFormatException("Negative XML attribute " + name + "=" + parsed));
+        Checks.isTrue(parsed >= 0, () -> new NumberFormatException("XML 属性值不能为负数: " + name + "=" + parsed));
         return parsed;
     }
 

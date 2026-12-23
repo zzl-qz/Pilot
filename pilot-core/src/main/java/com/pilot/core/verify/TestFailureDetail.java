@@ -1,12 +1,12 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.verify;
 
 import com.pilot.kit.util.Copies;
 
 /**
- * 单条结构化测试或编译失败定位信息。
+ * 单条结构化测试或编译失败定位信息
  */
 public record TestFailureDetail(String suiteName, String testName, String filePath, int lineNumber, String message) {
+
     public TestFailureDetail {
         suiteName = Copies.trimmed(suiteName);
         testName = Copies.trimmed(testName);
@@ -16,9 +16,7 @@ public record TestFailureDetail(String suiteName, String testName, String filePa
     }
 
     /**
-     * 生成可供账本与提示词直接复用的单行失败摘要。
-     *
-     * <p>示例：{@code String line = detail.formatSummary();}
+     * 生成可供账本与提示词直接复用的单行失败摘要
      */
     public String formatSummary() {
         String identity = formatIdentity();

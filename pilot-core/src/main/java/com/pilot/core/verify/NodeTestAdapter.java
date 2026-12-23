@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.verify;
 
 import java.nio.file.Files;
@@ -11,28 +10,31 @@ import java.util.regex.Pattern;
 import com.pilot.kit.util.Copies;
 
 /**
- * Node / Vitest / Jest / Mocha 结构化验证适配器：支持 JSON、TAP（含缩进子测试）与文本汇总指标，零测试输出默认失败关闭。
+ * Node / Vitest / Jest / Mocha 结构化验证适配器：支持 JSON、TAP（含缩进子测试）与文本汇总指标，零测试输出默认失败关闭
  */
-public final class NodeTestAdapter implements VerifyAdapter {
-    private static final Pattern ANSI_ESCAPE = Pattern.compile("\\u001B\\[[0-9;]*[A-Za-z]");
-    private static final Pattern TAP_PASS_PATTERN = Pattern.compile("(?m)^\\s*#\\s*pass\\s+(\\d+)\\s*$");
-    private static final Pattern TAP_FAIL_PATTERN = Pattern.compile("(?m)^\\s*#\\s*fail\\s+(\\d+)\\s*$");
-    private static final Pattern TAP_SKIP_PATTERN = Pattern.compile("(?m)^\\s*#\\s*skipped\\s+(\\d+)\\s*$");
-    private static final Pattern TAP_NOT_OK_PATTERN = Pattern.compile("(?m)^\\s*not ok\\s+\\d+(?:\\s*-)?\\s*(.+)$");
-    private static final Pattern TAP_HEADER_PATTERN = Pattern.compile("(?m)^\\s*TAP version\\s+\\d+\\s*$");
-    private static final Pattern JSON_PASSED_PATTERN = Pattern.compile("\"numPassedTests\"\\s*:\\s*(\\d+)");
-    private static final Pattern JSON_FAILED_PATTERN = Pattern.compile("\"numFailedTests\"\\s*:\\s*(\\d+)");
-    private static final Pattern JSON_PENDING_PATTERN = Pattern.compile("\"numPendingTests\"\\s*:\\s*(\\d+)");
-    private static final Pattern VITEST_SUMMARY_LINE = Pattern.compile("(?m)^\\s*Tests\\s+([^:\\r\\n]+)$");
-    private static final Pattern JEST_SUMMARY_LINE = Pattern.compile("(?m)^\\s*Tests:\\s+([^\\r\\n]+)$");
-    private static final Pattern MOCHA_PASSING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+passing\\b");
-    private static final Pattern MOCHA_FAILING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+failing\\b");
-    private static final Pattern MOCHA_PENDING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+pending\\b");
-    private static final Pattern COUNT_PASSED = Pattern.compile("(\\d+)\\s+passed\\b");
-    private static final Pattern COUNT_FAILED = Pattern.compile("(\\d+)\\s+failed\\b");
-    private static final Pattern COUNT_SKIPPED = Pattern.compile("(\\d+)\\s+(?:skipped|pending|todo)\\b");
-    private static final Pattern FAILURE_TITLE_PATTERN =
-        Pattern.compile("(?m)^\\s*(?:[×✕●]\\s+|\\d+\\)\\s+|FAIL\\s+)(.+)$");
+public class NodeTestAdapter implements VerifyAdapter {
+
+    private static final int MAX_TEXT_FAILURES = 20; // 文本汇总模式最多采集的失败标题条数
+    private static final Pattern ANSI_ESCAPE = Pattern.compile("\\u001B\\[[0-9;]*[A-Za-z]"); // ANSI 控制转义序列
+    private static final Pattern TAP_PASS_PATTERN = Pattern.compile("(?m)^\\s*#\\s*pass\\s+(\\d+)\\s*$"); // TAP 通过数行
+    private static final Pattern TAP_FAIL_PATTERN = Pattern.compile("(?m)^\\s*#\\s*fail\\s+(\\d+)\\s*$"); // TAP 失败数行
+    private static final Pattern TAP_SKIP_PATTERN = Pattern.compile("(?m)^\\s*#\\s*skipped\\s+(\\d+)\\s*$"); // TAP 跳过数行
+    private static final Pattern TAP_NOT_OK_PATTERN = Pattern.compile(
+            "(?m)^\\s*not ok\\s+\\d+(?:\\s*-)?\\s*(.+)$"); // TAP 失败用例行
+    private static final Pattern TAP_HEADER_PATTERN = Pattern.compile("(?m)^\\s*TAP version\\s+\\d+\\s*$"); // TAP 协议头
+    private static final Pattern JSON_PASSED_PATTERN = Pattern.compile("\"numPassedTests\"\\s*:\\s*(\\d+)"); // JSON 通过数字段
+    private static final Pattern JSON_FAILED_PATTERN = Pattern.compile("\"numFailedTests\"\\s*:\\s*(\\d+)"); // JSON 失败数字段
+    private static final Pattern JSON_PENDING_PATTERN = Pattern.compile("\"numPendingTests\"\\s*:\\s*(\\d+)"); // JSON 跳过数字段
+    private static final Pattern VITEST_SUMMARY_LINE = Pattern.compile("(?m)^\\s*Tests\\s+([^:\\r\\n]+)$"); // Vitest 汇总行
+    private static final Pattern JEST_SUMMARY_LINE = Pattern.compile("(?m)^\\s*Tests:\\s+([^\\r\\n]+)$"); // Jest 汇总行
+    private static final Pattern MOCHA_PASSING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+passing\\b"); // Mocha 通过数
+    private static final Pattern MOCHA_FAILING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+failing\\b"); // Mocha 失败数
+    private static final Pattern MOCHA_PENDING_PATTERN = Pattern.compile("(?m)^\\s*(\\d+)\\s+pending\\b"); // Mocha 跳过数
+    private static final Pattern COUNT_PASSED = Pattern.compile("(\\d+)\\s+passed\\b"); // 文本汇总通过数
+    private static final Pattern COUNT_FAILED = Pattern.compile("(\\d+)\\s+failed\\b"); // 文本汇总失败数
+    private static final Pattern COUNT_SKIPPED = Pattern.compile("(\\d+)\\s+(?:skipped|pending|todo)\\b"); // 文本汇总跳过数
+    private static final Pattern FAILURE_TITLE_PATTERN = Pattern.compile(
+            "(?m)^\\s*(?:[×✕●]\\s+|\\d+\\)\\s+|FAIL\\s+)(.+)$"); // 文本模式失败用例标题行
 
     @Override
     public String getAdapterName() {
@@ -47,16 +49,20 @@ public final class NodeTestAdapter implements VerifyAdapter {
     @Override
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
         String output = ANSI_ESCAPE.matcher(Copies.text(rawOutput)).replaceAll("");
+
+        // 1. 优先解析 JSON 报告；若混合输出里存在 TAP 失败，不让 JSON 掩盖 TAP 失败
         if (JSON_PASSED_PATTERN.matcher(output).find() || JSON_FAILED_PATTERN.matcher(output).find()) {
             VerifyReport json = parseJestOrVitestJson(output, exitCode);
             if (TAP_FAIL_PATTERN.matcher(output).find() || TAP_NOT_OK_PATTERN.matcher(output).find()) {
                 VerifyReport tap = parseTapOutput(output, exitCode);
-                if (tap.failedCount() > 0 || json.failedCount() == 0 && tap.isPassed()) {
+                if (tap.failedCount() > 0 || (json.failedCount() == 0 && tap.isPassed())) {
                     return tap;
                 }
             }
             return json;
         }
+
+        // 2. 依次回退 TAP 格式与 Jest / Vitest / Mocha 文本汇总格式
         if (hasTapMarkers(output)) {
             return parseTapOutput(output, exitCode);
         }
@@ -64,9 +70,16 @@ public final class NodeTestAdapter implements VerifyAdapter {
         return runnerSummary != null ? runnerSummary : parseTapOutput(output, exitCode);
     }
 
+    static boolean recognizes(String text) {
+        return TAP_PASS_PATTERN.matcher(text).find() || TAP_FAIL_PATTERN.matcher(text).find()
+                || JSON_PASSED_PATTERN.matcher(text).find() || JSON_FAILED_PATTERN.matcher(text).find()
+                || JEST_SUMMARY_LINE.matcher(text).find() || VITEST_SUMMARY_LINE.matcher(text).find()
+                || MOCHA_PASSING_PATTERN.matcher(text).find() || MOCHA_FAILING_PATTERN.matcher(text).find();
+    }
+
     private static boolean hasTapMarkers(String output) {
         return TAP_PASS_PATTERN.matcher(output).find() || TAP_FAIL_PATTERN.matcher(output).find()
-            || TAP_NOT_OK_PATTERN.matcher(output).find() || TAP_HEADER_PATTERN.matcher(output).find();
+                || TAP_NOT_OK_PATTERN.matcher(output).find() || TAP_HEADER_PATTERN.matcher(output).find();
     }
 
     private VerifyReport parseTextSummaryRunner(String output, int exitCode) {
@@ -100,7 +113,7 @@ public final class NodeTestAdapter implements VerifyAdapter {
     }
 
     private VerifyReport buildTextReport(String label, int passed, int failed, int skipped, String fullOutput,
-        int exitCode) {
+            int exitCode) {
         List<TestFailureDetail> failures = collectTextFailures(label, fullOutput);
         if ((failed > 0 || exitCode != 0) && failures.isEmpty()) {
             String message = failed > 0 ? "Failed tests: " + failed : label + " exited with " + exitCode;
@@ -118,7 +131,7 @@ public final class NodeTestAdapter implements VerifyAdapter {
     private static List<TestFailureDetail> collectTextFailures(String suite, String output) {
         List<TestFailureDetail> failures = new ArrayList<>();
         Matcher matcher = FAILURE_TITLE_PATTERN.matcher(output);
-        while (matcher.find() && failures.size() < 20) {
+        while (matcher.find() && failures.size() < MAX_TEXT_FAILURES) {
             String title = matcher.group(1).strip();
             if (!title.isEmpty()) {
                 failures.add(new TestFailureDetail(suite, title, "", 0, "Test assertion failed"));
@@ -169,13 +182,6 @@ public final class NodeTestAdapter implements VerifyAdapter {
             failures.add(new TestFailureDetail("node-tap", matcher.group(1).strip(), "", 0, "TAP assertion failed"));
         }
         return failures;
-    }
-
-    static boolean recognizes(String text) {
-        return TAP_PASS_PATTERN.matcher(text).find() || TAP_FAIL_PATTERN.matcher(text).find()
-            || JSON_PASSED_PATTERN.matcher(text).find() || JSON_FAILED_PATTERN.matcher(text).find()
-            || JEST_SUMMARY_LINE.matcher(text).find() || VITEST_SUMMARY_LINE.matcher(text).find()
-            || MOCHA_PASSING_PATTERN.matcher(text).find() || MOCHA_FAILING_PATTERN.matcher(text).find();
     }
 
     private static int sumCounts(Pattern pattern, String text) {
