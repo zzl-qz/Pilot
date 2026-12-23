@@ -1,5 +1,8 @@
 package com.pilot.core.quality;
 
+import com.pilot.core.lint.SourceFiles;
+import com.pilot.core.util.FileNames;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -8,45 +11,50 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import com.pilot.core.lint.SourceFiles;
-import com.pilot.core.util.FileNames;
-
 /**
- * 边界加固和性能结论的证据门。
- * 规范问题交给仓库自己的 lint，这里只核对「说完善了边界却没改测试」和「口头宣称性能提升却没有数据」。
+ * 边界加固与性能结论的硬证据门禁：
+ * 规范问题交给仓库自带 lint，这里只核对“要求完善边界却未更新测试”和“口头宣称性能提升却无数据支撑”
  */
-public final class RefactorEvidenceGate {
-    private static final Set<String> CODE_EXTS = Set.of("java", "kt", "kts", "js", "jsx", "ts", "tsx", "mjs", "cjs",
-        "py", "go", "rs", "cs", "cpp", "cc", "c", "h", "swift");
+public class RefactorEvidenceGate {
 
-    private static final List<String> READ_ONLY_HINTS = List.of("本轮只读", "本次只读", "本任务只读", "仅做只读", "只分析不修改", "只输出方案",
-        "不改代码", "不修改业务代码", "不要修改任何仓库文件", "不得修改任何仓库文件", "不要修改任何文件", "不得修改任何文件", "do not modify any files",
-        "do not change any files", "do not edit any files", "this task is read-only", "read-only");
-
-    private static final List<String> STRONG_CONSULT_PHRASES = List.of("重构方案", "重构建议", "重构思路", "优化建议", "优化方案", "优化空间",
-        "怎么优化", "如何优化", "怎么重构", "如何重构", "只给建议", "先不改", "先别改", "有哪些问题", "评估一下");
-    private static final List<String> CONSULT_HINTS =
-        List.of("建议", "评估", "分析", "意见", "思路", "方案", "对比", "解释", "为什么", "是否", "怎么看", "判断一下", "调研", "有哪些", "看看怎么",
-            "suggest", "advice", "opinion", "evaluate", "compare", "explain", "analyze", "analyse");
-    private static final List<String> DIRECT_EDIT_PHRASES =
-        List.of("并重构", "并修复", "并修改", "并清理", "并优化", "并完善", "并补充", "直接重构", "直接修改", "直接修复", "请重构", "请修复", "请清理", "动手");
-
-    private static final List<String> CLEANUP_HINTS = List.of("老项目", "旧项目", "历史代码", "存量", "重构", "精简", "去重", "重复代码",
-        "消除重复", "魔法值", "魔法数", "消除魔法值", "清理魔法值", "硬编码", "内聚", "坏味道", "refactor", "legacy", "deduplicate",
-        "duplicate code", "magic number", "magic value", "clean up");
-    private static final List<String> PERF_HINTS =
-        List.of("性能优化", "提升性能", "优化性能", "性能问题", "性能瓶颈", "慢查询", "耗时", "吞吐", "n+1", "内存泄漏", "benchmark",
-            "optimize performance", "performance optimization", "bottleneck", "latency", "throughput");
-    private static final List<String> BOUNDARY_HINTS = List.of("边界情况", "边界条件", "极端情况", "异常路径", "鲁棒性", "健壮性", "容错",
-        "edge case", "edge cases", "boundary condition", "boundary case", "robustness", "corner case");
-
-    private static final List<String> PERF_CLAIM_HINTS = List.of("性能提升", "性能大幅", "耗时降低", "耗时减少", "响应更快", "速度更快", "运行更快",
-        "吞吐提升", "提速", "performance improved", "faster execution", "latency reduced");
+    private static final Set<String> CODE_EXTS = Set.of(
+            "java", "kt", "kts", "js", "jsx", "ts", "tsx", "mjs", "cjs",
+            "py", "go", "rs", "cs", "cpp", "cc", "c", "h", "swift"); // 可执行代码文件后缀
+    private static final List<String> READ_ONLY_HINTS = List.of(
+            "本轮只读", "本次只读", "本任务只读", "仅做只读", "只分析不修改", "只输出方案",
+            "不改代码", "不修改业务代码", "不要修改任何仓库文件", "不得修改任何仓库文件",
+            "不要修改任何文件", "不得修改任何文件", "do not modify any files",
+            "do not change any files", "do not edit any files", "this task is read-only", "read-only"); // 只读任务提示词
+    private static final List<String> STRONG_CONSULT_PHRASES = List.of(
+            "重构方案", "重构建议", "重构思路", "优化建议", "优化方案", "优化空间",
+            "怎么优化", "如何优化", "怎么重构", "如何重构", "只给建议", "先不改", "先别改", "有哪些问题", "评估一下"); // 强咨询短语
+    private static final List<String> CONSULT_HINTS = List.of(
+            "建议", "评估", "分析", "意见", "思路", "方案", "对比", "解释", "为什么", "是否", "怎么看",
+            "判断一下", "调研", "有哪些", "看看怎么",
+            "suggest", "advice", "opinion", "evaluate", "compare", "explain", "analyze", "analyse"); // 常规咨询关键词
+    private static final List<String> DIRECT_EDIT_PHRASES = List.of(
+            "并重构", "并修复", "并修改", "并清理", "并优化", "并完善", "并补充",
+            "直接重构", "直接修改", "直接修复", "请重构", "请修复", "请清理", "动手"); // 明确动工修改短语
+    private static final List<String> CLEANUP_HINTS = List.of(
+            "老项目", "旧项目", "历史代码", "存量", "重构", "精简", "去重", "重复代码", "消除重复",
+            "魔法值", "魔法数", "消除魔法值", "清理魔法值", "硬编码", "内聚", "坏味道",
+            "refactor", "legacy", "deduplicate", "duplicate code", "magic number", "magic value", "clean up"); // 代码清理意图词
+    private static final List<String> PERF_HINTS = List.of(
+            "性能优化", "提升性能", "优化性能", "性能问题", "性能瓶颈", "慢查询", "耗时", "吞吐",
+            "n+1", "内存泄漏", "benchmark", "optimize performance", "performance optimization",
+            "bottleneck", "latency", "throughput"); // 性能优化意图词
+    private static final List<String> BOUNDARY_HINTS = List.of(
+            "边界情况", "边界条件", "极端情况", "异常路径", "鲁棒性", "健壮性", "容错",
+            "edge case", "edge cases", "boundary condition", "boundary case", "robustness", "corner case"); // 边界加固意图词
+    private static final List<String> PERF_CLAIM_HINTS = List.of(
+            "性能提升", "性能大幅", "耗时降低", "耗时减少", "响应更快", "速度更快", "运行更快",
+            "吞吐提升", "提速", "performance improved", "faster execution", "latency reduced"); // 候选答复性能收益宣称词
     private static final Pattern CONCRETE_PERF_PROOF = Pattern.compile(
-        "(?i)(?:\\b\\d+(?:\\.\\d+)?\\s*(?:ms|ns|us|s|%|倍|x|ops|qps|tps|kb|mb)\\b|->|→|O\\([1nN]|n\\+1|批量|预编译|复用"
-            + "|StringBuilder|有界|缓存|未跑.*(?:基准|压测)|未做.*(?:基准|压测)|静态消除|not benchmarked)");
+            "(?i)(?:\\b\\d+(?:\\.\\d+)?\\s*(?:ms|ns|us|s|%|倍|x|ops|qps|tps|kb|mb)\\b|->|→|O\\([1nN]|n\\+1|批量|预编译|复用"
+                    + "|StringBuilder|有界|缓存|未跑.*(?:基准|压测)|未做.*(?:基准|压测)|静态消除|not benchmarked)"); // 可核验性能证据模式
 
     public record Intent(boolean cleanup, boolean performance, boolean boundary) {
+
         public static final Intent NONE = new Intent(false, false, false);
 
         public boolean active() {
@@ -54,7 +62,7 @@ public final class RefactorEvidenceGate {
         }
     }
 
-    private final Intent intent;
+    private final Intent intent; // 当前任务目标识别出的重构/性能/边界意图
 
     public RefactorEvidenceGate(String goal) {
         this.intent = classify(goal);
@@ -69,7 +77,7 @@ public final class RefactorEvidenceGate {
             return Intent.NONE;
         }
         String lower = goal.toLowerCase(Locale.ROOT);
-        if (isConsultationOrReadOnly(goal, lower)) {
+        if (isConsultationOrReadOnly(lower)) {
             return Intent.NONE;
         }
         boolean cleanup = containsAny(lower, CLEANUP_HINTS);
@@ -79,7 +87,7 @@ public final class RefactorEvidenceGate {
     }
 
     public String evaluate(Path workspaceRoot, Set<String> changedFiles, Map<String, TextChange> qualityChanges,
-        boolean hasPassingVerification, String candidateAnswer) {
+            boolean hasPassingVerification, String candidateAnswer) {
         boolean perfClaimed = claimsPerformanceGain(candidateAnswer);
         if (!intent.active() && !perfClaimed) {
             return null;
@@ -99,7 +107,7 @@ public final class RefactorEvidenceGate {
             if (!hasPassingVerification) {
                 gaps.add("性能优化或性能提升结论缺少已通过的测试/命令执行记录；请实际运行验证或基准命令取得证据");
             } else if (lacksConcretePerfProof(candidateAnswer)) {
-                gaps.add("候选结论存在无数据支撑的性能提升表述；请补充前后真实耗时/调用次数/复杂度消减证据，" + "未做压测的部分必须如实说明，严禁夸大或捏造收益");
+                gaps.add("候选结论存在无数据支撑的性能提升表述；请补充前后真实耗时/调用次数/复杂度消减证据，未做压测的部分必须如实说明，严禁夸大或捏造收益");
             }
         }
         if (gaps.isEmpty()) {
@@ -138,7 +146,7 @@ public final class RefactorEvidenceGate {
         return !CONCRETE_PERF_PROOF.matcher(candidateAnswer).find();
     }
 
-    private static boolean isConsultationOrReadOnly(String goal, String lower) {
+    private static boolean isConsultationOrReadOnly(String lower) {
         if (containsAny(lower, READ_ONLY_HINTS)) {
             return true;
         }

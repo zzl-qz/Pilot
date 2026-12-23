@@ -1,5 +1,8 @@
 package com.pilot.core.quality;
 
+import com.pilot.core.util.Texts;
+import com.pilot.core.workspace.PathValidator;
+
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -10,16 +13,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 
-import com.pilot.core.util.Texts;
-import com.pilot.core.workspace.PathValidator;
-
 /**
- * 安全有界的工作区源码读取器。
- * 拒绝符号链接、超大文件、二进制与非 UTF-8 编码，使用有界流读取防止并发膨胀导致 OOM。
+ * 安全有界的工作区源码读取器：
+ * 拒绝符号链接、超大文件、二进制与非 UTF-8 编码，使用有界流读取防止并发膨胀导致 OOM
  */
 public final class WorkspaceTexts {
-    /** 单文件最大读取上限（与运行快照对齐）。 */
-    public static final int MAX_BYTES = 8 * 1024 * 1024;
+
+    public static final int MAX_BYTES = 8 * 1024 * 1024; // 单文件最大读取上限（与运行快照对齐）
 
     private WorkspaceTexts() {
     }
@@ -56,7 +56,10 @@ public final class WorkspaceTexts {
     }
 
     private static String decodeUtf8(byte[] bytes) throws CharacterCodingException {
-        return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        return StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString();
     }
 }

@@ -1,5 +1,8 @@
 package com.pilot.core.quality;
 
+import com.pilot.core.quality.VerificationScope.ParsedCommand;
+import lombok.Getter;
+
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -7,255 +10,85 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 非 JVM 工具链（Pytest / Go / Cargo）窄范围到宽范围验证覆盖判定，配合 {@link VerificationScope} 使用。
+ * 非 JVM 工具链（Pytest / Go / Cargo / Node）窄范围到宽范围验证覆盖判定，配合 {@link VerificationScope} 使用
  */
 final class NativeTestScope {
-    private static final Set<String> PYTEST_NOISE = Set.of("-q", "--quiet", "-v", "-vv", "-vvv", "--verbose", "-s",
-        "--capture=no", "-x", "--exitfirst", "--no-header", "--no-summary");
-    private static final Set<String> PYTEST_NOISE_VALUE_FLAGS = Set.of("--tb", "--maxfail", "--durations", "--color");
-    private static final Set<String> PYTEST_VALUE_FLAGS = Set.of("-c", "--rootdir", "-o", "--confcutdir", "--ignore",
-        "--ignore-glob", "--deselect", "-n", "--junitxml", "--tb", "--maxfail", "--durations", "--color");
-    private static final Set<String> GO_NOISE = Set.of("-v", "-failfast", "-count=1");
-    private static final Set<String> GO_VALUE_FLAGS =
-        Set.of("-tags", "-timeout", "-parallel", "-p", "-pkgdir", "-C", "-count", "-coverprofile", "-covermode");
-    private static final Set<String> CARGO_NOISE = Set.of("-q", "--quiet", "-v", "-vv", "--verbose", "--no-fail-fast");
-    private static final Set<String> CARGO_VALUE_FLAGS = Set.of("--features", "--manifest-path", "--target",
-        "--target-dir", "--profile", "--test", "--bin", "--example", "--bench", "--color", "-j", "--jobs");
-    private static final Set<String> CARGO_BIN_NOISE = Set.of("--nocapture", "--show-output");
-    private static final Set<String> NODE_PKG_MANAGERS = Set.of("npm", "pnpm", "yarn", "bun");
-    private static final Set<String> NODE_RUNNERS = Set.of("npx", "pnpx", "bunx");
-    private static final Set<String> JS_TEST_TOOLS = Set.of("jest", "vitest", "mocha");
-    private static final Set<String> JS_WATCH_OR_LIST =
-        Set.of("--list", "--listtests", "--list-tests", "--watch", "-w", "--watchall");
-    private static final Set<String> JS_NOISE = Set.of("--runinband", "--silent", "--verbose", "--bail",
-        "--passwithnotests", "--no-cache", "--ci", "--run", "run", "--exit");
-    private static final Set<String> JS_SELECTOR_FLAGS =
-        Set.of("--prefix", "--dir", "--cwd", "-c", "--filter", "-f", "--workspace", "-w");
+
+    private static final Set<String> PYTHON_ENV_RUNNERS = Set.of("uv", "poetry", "pipenv"); // Python 虚拟环境运行器
+    private static final Set<String> PYTHON_EXECUTABLES = Set.of("python", "python3"); // Python 解释器可执行名
+    private static final Set<String> PYTEST_NOISE = Set.of(
+            "-q", "--quiet", "-v", "-vv", "-vvv", "--verbose", "-s",
+            "--capture=no", "-x", "--exitfirst", "--no-header", "--no-summary"); // 不影响范围的 pytest 参数
+    private static final Set<String> PYTEST_NOISE_VALUE_FLAGS = Set.of(
+            "--tb", "--maxfail", "--durations", "--color"); // 带值但不影响范围的 pytest 选项
+    private static final Set<String> PYTEST_VALUE_FLAGS = Set.of(
+            "-c", "--rootdir", "-o", "--confcutdir", "--ignore", "--ignore-glob", "--deselect",
+            "-n", "--junitxml", "--tb", "--maxfail", "--durations", "--color"); // 带值 pytest 选项
+    private static final Set<String> GO_NOISE = Set.of("-v", "-failfast", "-count=1"); // 不影响范围的 go test 参数
+    private static final Set<String> GO_VALUE_FLAGS = Set.of(
+            "-tags", "-timeout", "-parallel", "-p", "-pkgdir", "-C", "-count", "-coverprofile", "-covermode"); // 带值 go test 选项
+    private static final Set<String> CARGO_NOISE = Set.of(
+            "-q", "--quiet", "-v", "-vv", "--verbose", "--no-fail-fast"); // 不影响范围的 cargo test 参数
+    private static final Set<String> CARGO_VALUE_FLAGS = Set.of(
+            "--features", "--manifest-path", "--target", "--target-dir", "--profile",
+            "--test", "--bin", "--example", "--bench", "--color", "-j", "--jobs"); // 带值 cargo test 选项
+    private static final Set<String> CARGO_BIN_NOISE = Set.of("--nocapture", "--show-output"); // 透传给测试二进制的输出选项
 
     private NativeTestScope() {
     }
 
-    static boolean supersedes(VerificationScope.ParsedCommand passing, VerificationScope.ParsedCommand failing) {
+    static boolean supersedes(ParsedCommand passing, ParsedCommand failing) {
         List<String> passPytest = unwrapPytestArgs(passing);
         List<String> failPytest = unwrapPytestArgs(failing);
         if (passPytest != null && failPytest != null) {
             return pytestSupersedes(passPytest, failPytest);
         }
-        if ("go".equals(passing.executable()) && "go".equals(failing.executable())) {
-            return goSupersedes(passing.args(), failing.args());
+        if ("go".equals(passing.getExecutable()) && "go".equals(failing.getExecutable())) {
+            return goSupersedes(passing.getArgs(), failing.getArgs());
         }
-        if ("cargo".equals(passing.executable()) && "cargo".equals(failing.executable())) {
-            return cargoSupersedes(passing.args(), failing.args());
+        if ("cargo".equals(passing.getExecutable()) && "cargo".equals(failing.getExecutable())) {
+            return cargoSupersedes(passing.getArgs(), failing.getArgs());
         }
-        return nodeSupersedes(passing, failing);
+        return NodeTestScope.supersedes(passing, failing);
     }
 
-    /* ---------- Node / Jest / Vitest / Mocha ---------- */
-
-    private record NodeScope(String projectSelector, String runner, boolean fullSuite, List<String> targets,
-        String nameFilter) {
-    }
-
-    private static boolean nodeSupersedes(VerificationScope.ParsedCommand passing,
-        VerificationScope.ParsedCommand failing) {
-        NodeScope pass = parseNodeScope(passing);
-        NodeScope fail = parseNodeScope(failing);
-        if (pass == null || fail == null || !pass.projectSelector.equals(fail.projectSelector)) {
-            return false;
-        }
-        if (pass.fullSuite) {
-            return true;
-        }
-        if (fail.fullSuite || !pass.runner.equals(fail.runner)) {
-            return false;
-        }
-        if (!pass.nameFilter.isEmpty() && !pass.nameFilter.equals(fail.nameFilter)) {
-            return false;
-        }
-        if (pass.targets.isEmpty()) {
-            return true;
-        }
-        return !fail.targets.isEmpty()
-            && fail.targets.stream().allMatch(ft -> pass.targets.stream().anyMatch(pt -> nodeTargetCovers(pt, ft)));
-    }
-
-    private static NodeScope parseNodeScope(VerificationScope.ParsedCommand cmd) {
-        String exec = cmd.executable();
-        List<String> args = cmd.args();
-        if ("node".equals(exec)) {
-            return parseNodeBuiltinTest(args);
-        }
-        if (JS_TEST_TOOLS.contains(exec)) {
-            return parseJsRunnerScope("", exec, args);
-        }
-        if (NODE_RUNNERS.contains(exec)) {
-            if (args.isEmpty()) {
-                return null;
-            }
-            String tool = VerificationCheck.bare(args.getFirst().toLowerCase(Locale.ROOT));
-            return JS_TEST_TOOLS.contains(tool) ? parseJsRunnerScope("", tool, args.subList(1, args.size())) : null;
-        }
-        return NODE_PKG_MANAGERS.contains(exec) && !args.isEmpty() ? parsePackageManagerNodeScope(args) : null;
-    }
-
-    private static NodeScope parsePackageManagerNodeScope(List<String> args) {
-        String[] projectHolder = {""};
-        int idx = consumePackageManagerPrefix(args, projectHolder);
-        if (idx >= args.size()) {
-            return null;
-        }
-        String project = projectHolder[0];
-        List<String> rest = args.subList(idx, args.size());
-        String first = rest.getFirst().toLowerCase(Locale.ROOT);
-        if ("exec".equals(first) && rest.size() >= 2) {
-            String tool = VerificationCheck.bare(rest.get(1).toLowerCase(Locale.ROOT));
-            return JS_TEST_TOOLS.contains(tool) ? parseJsRunnerScope(project, tool, rest.subList(2, rest.size()))
-                : null;
-        }
-        if (JS_TEST_TOOLS.contains(first)) {
-            return parseJsRunnerScope(project, first, rest.subList(1, rest.size()));
-        }
-        int scriptIdx = "run".equals(first) ? 1 : 0;
-        if (scriptIdx >= rest.size() || !"test".equals(rest.get(scriptIdx).toLowerCase(Locale.ROOT))) {
-            return null;
-        }
-        NodeScope parsed = parseJsRunnerScope(project, "pkg-test", rest.subList(scriptIdx + 1, rest.size()));
-        if (parsed == null) {
-            return null;
-        }
-        boolean isFull = parsed.targets.isEmpty() && parsed.nameFilter.isEmpty();
-        return new NodeScope(project, isFull ? "pkg-test" : parsed.runner, isFull, parsed.targets, parsed.nameFilter);
-    }
-
-    private static int consumePackageManagerPrefix(List<String> args, String[] projectHolder) {
-        int idx = 0;
-        while (idx < args.size()) {
-            String tok = args.get(idx);
-            String lower = tok.toLowerCase(Locale.ROOT);
-            if (JS_SELECTOR_FLAGS.contains(lower) && idx + 1 < args.size()) {
-                projectHolder[0] = args.get(idx + 1).strip();
-                idx += 2;
-            } else if (isEqualsSelectorFlag(lower)) {
-                projectHolder[0] = tok.substring(tok.indexOf('=') + 1).strip();
-                idx++;
-            } else if ("-s".equals(lower) || "--silent".equals(lower) || "--if-present".equals(lower)) {
-                idx++;
-            } else {
-                break;
-            }
-        }
-        return idx;
-    }
-
-    private static boolean isEqualsSelectorFlag(String lower) {
-        return lower.startsWith("--prefix=") || lower.startsWith("--filter=") || lower.startsWith("--workspace=")
-            || lower.startsWith("--dir=") || lower.startsWith("--cwd=");
-    }
-
-    private static NodeScope parseNodeBuiltinTest(List<String> args) {
-        if (!args.contains("--test")) {
-            return null;
-        }
-        List<String> targets = new ArrayList<>();
-        String nameFilter = "";
-        for (int i = 0; i < args.size(); i++) {
-            String tok = args.get(i);
-            if ("--test".equals(tok) || "--".equals(tok)) {
-                continue;
-            }
-            if ("--test-name-pattern".equals(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                nameFilter = args.get(++i).strip();
-            } else if (tok.startsWith("--test-name-pattern=")) {
-                nameFilter = tok.substring("--test-name-pattern=".length()).strip();
-            } else if (!tok.startsWith("-")) {
-                targets.add(VerificationScope.normalizeRelPath(tok));
-            }
-        }
-        return new NodeScope("", "node-test", false, List.copyOf(targets), nameFilter);
-    }
-
-    private static NodeScope parseJsRunnerScope(String project, String runner, List<String> args) {
-        List<String> targets = new ArrayList<>();
-        String nameFilter = "";
-        for (int i = 0; i < args.size(); i++) {
-            String tok = args.get(i);
-            String lower = tok.toLowerCase(Locale.ROOT);
-            if ("--".equals(tok) || JS_NOISE.contains(lower)) {
-                continue;
-            }
-            if (JS_WATCH_OR_LIST.contains(lower) || ("vitest".equals(runner) && "list".equals(lower))) {
-                return null;
-            }
-            if ("-t".equals(tok) || "--testNamePattern".equals(tok) || "--grep".equals(tok) || "-g".equals(tok)) {
-                if (i + 1 >= args.size()) {
-                    return null;
-                }
-                nameFilter = args.get(++i).strip();
-            } else if (tok.startsWith("--testNamePattern=") || tok.startsWith("--grep=")) {
-                nameFilter = tok.substring(tok.indexOf('=') + 1).strip();
-            } else if (Set.of("-c", "--config", "--reporter", "--testPathPattern", "--maxWorkers").contains(tok)
-                && i + 1 < args.size()) {
-                if ("--testPathPattern".equals(tok)) {
-                    targets.add(args.get(++i).strip());
-                } else {
-                    i++;
-                }
-            } else if (!tok.startsWith("-")) {
-                targets.add(VerificationScope.normalizeRelPath(tok));
-            }
-        }
-        return new NodeScope(project, runner, false, List.copyOf(targets), nameFilter);
-    }
-
-    private static boolean nodeTargetCovers(String passTarget, String failTarget) {
-        return passTarget.equals(failTarget) || ".".equals(passTarget) || failTarget.startsWith(passTarget + "/");
-    }
-
-    /* ---------- Pytest ---------- */
-
-    private static List<String> unwrapPytestArgs(VerificationScope.ParsedCommand cmd) {
-        String exec = cmd.executable();
-        List<String> args = cmd.args();
-        if (Set.of("uv", "poetry", "pipenv").contains(exec)) {
+    private static List<String> unwrapPytestArgs(ParsedCommand cmd) {
+        String exec = cmd.getExecutable();
+        List<String> args = cmd.getArgs();
+        if (PYTHON_ENV_RUNNERS.contains(exec)) {
             if (args.size() < 2 || !"run".equals(args.getFirst())) {
                 return null;
             }
-            exec = VerificationCheck.bare(args.get(1).toLowerCase(Locale.ROOT));
+            exec = ShellCommandSupport.bare(args.get(1).toLowerCase(Locale.ROOT));
             args = args.subList(2, args.size());
         }
         if ("pytest".equals(exec)) {
             return args;
         }
-        if (Set.of("python", "python3").contains(exec) && args.size() >= 2 && "-m".equals(args.getFirst())
-            && "pytest".equals(args.get(1))) {
+        if (PYTHON_EXECUTABLES.contains(exec) && args.size() >= 2
+                && "-m".equals(args.getFirst()) && "pytest".equals(args.get(1))) {
             return args.subList(2, args.size());
         }
         return null;
     }
 
-    private record PytestScope(List<String> targets, String kExpr, String mExpr, Set<String> extraOptions) {
-    }
-
     private static boolean pytestSupersedes(List<String> passingArgs, List<String> failingArgs) {
         PytestScope passing = parsePytestScope(passingArgs);
         PytestScope failing = parsePytestScope(failingArgs);
-        if (passing == null || failing == null || !passing.extraOptions.equals(failing.extraOptions)) {
+        if (passing == null || failing == null || !passing.getExtraOptions().equals(failing.getExtraOptions())) {
             return false;
         }
-        if (!passing.kExpr.isEmpty() && !passing.kExpr.equals(failing.kExpr)) {
+        if (!passing.getKExpr().isEmpty() && !passing.getKExpr().equals(failing.getKExpr())) {
             return false;
         }
-        if (!passing.mExpr.isEmpty() && !passing.mExpr.equals(failing.mExpr)) {
+        if (!passing.getMExpr().isEmpty() && !passing.getMExpr().equals(failing.getMExpr())) {
             return false;
         }
-        if (passing.targets.isEmpty()) {
+        if (passing.getTargets().isEmpty()) {
             return true;
         }
-        return !failing.targets.isEmpty() && failing.targets.stream()
-            .allMatch(ft -> passing.targets.stream().anyMatch(pt -> pytestTargetCovers(pt, ft)));
+        return !failing.getTargets().isEmpty() && failing.getTargets().stream()
+                .allMatch(ft -> passing.getTargets().stream().anyMatch(pt -> pytestTargetCovers(pt, ft)));
     }
 
     private static PytestScope parsePytestScope(List<String> args) {
@@ -303,13 +136,13 @@ final class NativeTestScope {
 
     private static boolean isPytestNoise(String tok) {
         return PYTEST_NOISE.contains(tok) || tok.startsWith("--tb=") || tok.startsWith("--maxfail=")
-            || tok.startsWith("--durations=") || tok.startsWith("--color=");
+                || tok.startsWith("--durations=") || tok.startsWith("--color=");
     }
 
     private static String normalizePytestTarget(String raw) {
         int nodeSep = raw.indexOf("::");
         return nodeSep >= 0 ? VerificationScope.normalizeRelPath(raw.substring(0, nodeSep)) + raw.substring(nodeSep)
-            : VerificationScope.normalizeRelPath(raw);
+                : VerificationScope.normalizeRelPath(raw);
     }
 
     private static boolean pytestTargetCovers(String passTarget, String failTarget) {
@@ -317,25 +150,20 @@ final class NativeTestScope {
             return true;
         }
         return passTarget.contains("::") ? failTarget.startsWith(passTarget + "::")
-            : failTarget.startsWith(passTarget + "/") || failTarget.startsWith(passTarget + "::");
-    }
-
-    /* ---------- Go ---------- */
-
-    private record GoScope(List<String> packages, String runFilter, Set<String> extraOptions) {
+                : failTarget.startsWith(passTarget + "/") || failTarget.startsWith(passTarget + "::");
     }
 
     private static boolean goSupersedes(List<String> passingArgs, List<String> failingArgs) {
         GoScope passing = parseGoScope(passingArgs);
         GoScope failing = parseGoScope(failingArgs);
-        if (passing == null || failing == null || !passing.extraOptions.equals(failing.extraOptions)) {
+        if (passing == null || failing == null || !passing.getExtraOptions().equals(failing.getExtraOptions())) {
             return false;
         }
-        if (!passing.runFilter.isEmpty() && !passing.runFilter.equals(failing.runFilter)) {
+        if (!passing.getRunFilter().isEmpty() && !passing.getRunFilter().equals(failing.getRunFilter())) {
             return false;
         }
-        return failing.packages.stream()
-            .allMatch(fp -> passing.packages.stream().anyMatch(pp -> goPackageCovers(pp, fp)));
+        return failing.getPackages().stream()
+                .allMatch(fp -> passing.getPackages().stream().anyMatch(pp -> goPackageCovers(pp, fp)));
     }
 
     private static GoScope parseGoScope(List<String> args) {
@@ -397,31 +225,18 @@ final class NativeTestScope {
         return false;
     }
 
-    /* ---------- Cargo ---------- */
-
-    private record CargoScope(boolean workspaceAll, Set<String> packages, String filter, Set<String> extraOptions,
-        Set<String> binaryArgs) {
-    }
-
-    private static final class CargoBuilder {
-        boolean workspaceAll;
-        final Set<String> packages = new HashSet<>();
-        final Set<String> extraOptions = new HashSet<>();
-        final Set<String> binaryArgs = new HashSet<>();
-        String filter = "";
-    }
-
     private static boolean cargoSupersedes(List<String> passingArgs, List<String> failingArgs) {
         CargoScope passing = parseCargoScope(passingArgs);
         CargoScope failing = parseCargoScope(failingArgs);
-        if (passing == null || failing == null || !passing.extraOptions.equals(failing.extraOptions)
-            || !passing.binaryArgs.equals(failing.binaryArgs)) {
+        if (passing == null || failing == null || !passing.getExtraOptions().equals(failing.getExtraOptions())
+                || !passing.getBinaryArgs().equals(failing.getBinaryArgs())) {
             return false;
         }
-        boolean packagesCovered = passing.workspaceAll || (passing.packages.isEmpty() && !failing.workspaceAll)
-            || (!failing.packages.isEmpty() && passing.packages.containsAll(failing.packages));
-        return packagesCovered && (passing.filter.isEmpty() || passing.filter.equals(failing.filter)
-            || failing.filter.startsWith(passing.filter + "::"));
+        boolean packagesCovered = passing.isWorkspaceAll()
+                || (passing.getPackages().isEmpty() && !failing.isWorkspaceAll())
+                || (!failing.getPackages().isEmpty() && passing.getPackages().containsAll(failing.getPackages()));
+        return packagesCovered && (passing.getFilter().isEmpty() || passing.getFilter().equals(failing.getFilter())
+                || failing.getFilter().startsWith(passing.getFilter() + "::"));
     }
 
     private static CargoScope parseCargoScope(List<String> args) {
@@ -441,8 +256,8 @@ final class NativeTestScope {
         if (sep >= 0 && !consumeCargoBinaryArgs(args.subList(sep + 1, args.size()), b.binaryArgs)) {
             return null;
         }
-        return new CargoScope(b.workspaceAll, Set.copyOf(b.packages), b.filter, Set.copyOf(b.extraOptions),
-            Set.copyOf(b.binaryArgs));
+        return new CargoScope(b.workspaceAll, Set.copyOf(b.packages), b.filter,
+                Set.copyOf(b.extraOptions), Set.copyOf(b.binaryArgs));
     }
 
     private static int consumeCargoToken(List<String> args, int i, int end, CargoBuilder b) {
@@ -503,5 +318,63 @@ final class NativeTestScope {
             }
         }
         return true;
+    }
+
+    @Getter
+    private static class PytestScope {
+
+        private final List<String> targets; // 测试路径或节点集合
+        private final String kExpr; // -k 关键字表达式
+        private final String mExpr; // -m 标记表达式
+        private final Set<String> extraOptions; // 其余影响语义的参数集合
+
+        PytestScope(List<String> targets, String kExpr, String mExpr, Set<String> extraOptions) {
+            this.targets = targets;
+            this.kExpr = kExpr;
+            this.mExpr = mExpr;
+            this.extraOptions = extraOptions;
+        }
+    }
+
+    @Getter
+    private static class GoScope {
+
+        private final List<String> packages; // 测试包路径列表
+        private final String runFilter; // -run 正则过滤条件
+        private final Set<String> extraOptions; // 其余影响语义的参数集合
+
+        GoScope(List<String> packages, String runFilter, Set<String> extraOptions) {
+            this.packages = packages;
+            this.runFilter = runFilter;
+            this.extraOptions = extraOptions;
+        }
+    }
+
+    @Getter
+    private static class CargoScope {
+
+        private final boolean workspaceAll; // 是否覆盖整个 workspace
+        private final Set<String> packages; // -p/--package 选中的包集合
+        private final String filter; // 测试名过滤前缀
+        private final Set<String> extraOptions; // 其余 cargo 参数集合
+        private final Set<String> binaryArgs; // 透传给测试二进制的参数集合
+
+        CargoScope(boolean workspaceAll, Set<String> packages, String filter, Set<String> extraOptions,
+                Set<String> binaryArgs) {
+            this.workspaceAll = workspaceAll;
+            this.packages = packages;
+            this.filter = filter;
+            this.extraOptions = extraOptions;
+            this.binaryArgs = binaryArgs;
+        }
+    }
+
+    private static class CargoBuilder {
+
+        boolean workspaceAll;
+        final Set<String> packages = new HashSet<>();
+        final Set<String> extraOptions = new HashSet<>();
+        final Set<String> binaryArgs = new HashSet<>();
+        String filter = "";
     }
 }
