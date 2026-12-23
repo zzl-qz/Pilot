@@ -1,5 +1,19 @@
 package com.pilot.core.tool.code;
 
+import com.pilot.core.index.CodeIndex;
+import com.pilot.core.index.SymbolEntry;
+import com.pilot.core.tool.Availability;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.file.FastSyntaxDiagnostics;
+import com.pilot.core.util.FileNames;
+import com.pilot.core.util.Texts;
+import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.JsonNode;
+
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.FileSystems;
@@ -11,66 +25,51 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.index.CodeIndex;
-import com.pilot.core.index.SymbolEntry;
-import com.pilot.core.tool.Availability;
-import com.pilot.core.tool.BoundTool;
-import com.pilot.core.tool.file.FastSyntaxDiagnostics;
-import com.pilot.core.util.FileNames;
-import com.pilot.core.util.Texts;
-import com.pilot.core.workspace.PathValidator;
-import com.pilot.kit.schema.Param;
-import com.pilot.kit.tool.ToolMeta;
-
-import tools.jackson.databind.JsonNode;
-
-/** 文件结构大纲、跨文件符号与路由定义定位、引用影响面分析与多模块 Repo Map 工具（LSP 就绪时优先复用，未就绪时 30ms 内零配置结构降级）。 */
+/**
+ * 代码结构与符号导航工具：支持单文件大纲、跨文件符号与路由定义定位、引用影响面分析与多模块 Repo Map，
+ * LSP 已热启动时优先复用语义结果，未就绪时毫秒级回退本地结构索引
+ */
+@Slf4j
 @ToolMeta(name = CodeSymbolTool.NAME,
-    description = "代码结构与符号导航：支持单文件大纲（传 path，附带 HTTP 路由标注）、"
-        + "跨文件定义查找与搜索（传 query 或 mode=\"definition\"/\"search\"，支持类/record/接口/方法/函数/导出及 HTTP 路由端点，可配 path/glob/kind）、"
-        + "跨文件引用与影响面分析（mode=\"references\" 配 query，秒级查出定义、调用文件/行号与影响面统计），"
-        + "或生成多模块确定性代码骨架（mode=\"map\"，含模块/入口/路由/前端入口与引用热度核心符号，可配 path/glob/max_chars）。"
-        + "LSP 已热启动时优先复用语义结果，否则毫秒级回退本地结构索引；摸清陌生模块、查路由/定义或评估影响面时优先调用，可与其他只读工具并行。",
-    readOnly = true, parallelSafe = true)
-public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Args> {
-    public static final String NAME = "code_symbol";
-    private static final Logger LOGGER = LoggerFactory.getLogger(CodeSymbolTool.class);
-    private static final Duration INDEX_COOLDOWN = Duration.ofSeconds(2);
-    private static final int MAX_REFERENCE_LINES = 60;
+        description = "代码结构与符号导航：支持单文件大纲（传 path，附带 HTTP 路由标注）、"
+                + "跨文件定义查找与搜索（传 query 或 mode=\"definition\"/\"search\"，支持类/record/接口/方法/函数/导出及 HTTP 路由端点，可配 path/glob/kind）、"
+                + "跨文件引用与影响面分析（mode=\"references\" 配 query，秒级查出定义、调用文件/行号与影响面统计），"
+                + "或生成多模块确定性代码骨架（mode=\"map\"，含模块/入口/路由/前端入口与引用热度核心符号，可配 path/glob/max_chars）。"
+                + "LSP 已热启动时优先复用语义结果，否则毫秒级回退本地结构索引；摸清陌生模块、查路由/定义或评估影响面时优先调用，可与其他只读工具并行。",
+        readOnly = true, parallelSafe = true)
+public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Args> {
+
+    public static final String NAME = "code_symbol"; // 工具注册名称
+    private static final Duration INDEX_COOLDOWN = Duration.ofSeconds(2); // 增量刷新 CodeIndex 的冷却窗口
+    private static final int MAX_REFERENCE_LINES = 60; // LSP 过滤结果最多展示条数
 
     public record Args(
-        @Param(desc = "相对路径：单文件时输出结构大纲；目录或配合 query/mode=definition/mode=references/mode=map 时限定扫描范围",
-            required = false) String path,
-        @Param(desc = "可选，跨文件搜索符号名或 HTTP 路由路径（如 OrderService、/api/runtime-summary），或配合 mode=references 指定符号名",
-            required = false) String query,
-        @Param(desc = "可选，配合 query、mode=definition、mode=references 或 mode=map 过滤文件，如 *.ts、*.py 或 **/*.tsx",
-            required = false) String glob,
-        @Param(desc = "可选，按符号类型过滤：class / record / interface / enum / method / function / type / export / route",
-            required = false) String kind,
-        @Param(
-            desc = "可选模式：outline（单文件大纲）/ definition（精确定义定位）/ search（跨文件符号与路由搜索）/ references（跨文件引用与影响面）/ map（多模块仓库代码骨架）；省略时按参数自动推断",
-            required = false, enumValues = {
-                "outline", "definition", "search", "references", "map"}) String mode,
-        @Param(desc = "可选，仅 mode=map 生效，代码骨架字符预算（500–16000，默认 3600）", required = false, min = 500,
-            max = 16000) Integer max_chars){
+            @Param(desc = "相对路径：单文件时输出结构大纲；目录或配合 query/mode=definition/mode=references/mode=map 时限定扫描范围",
+                    required = false) String path,
+            @Param(desc = "可选，跨文件搜索符号名或 HTTP 路由路径（如 OrderService、/api/runtime-summary），或配合 mode=references 指定符号名",
+                    required = false) String query,
+            @Param(desc = "可选，配合 query、mode=definition、mode=references 或 mode=map 过滤文件，如 *.ts、*.py 或 **/*.tsx",
+                    required = false) String glob,
+            @Param(desc = "可选，按符号类型过滤：class / record / interface / enum / method / function / type / export / route",
+                    required = false) String kind,
+            @Param(desc = "可选模式：outline（单文件大纲）/ definition（精确定义定位）/ search（跨文件符号与路由搜索）/ references（跨文件引用与影响面）/ map（多模块仓库代码骨架）；省略时按参数自动推断",
+                    required = false, enumValues = {"outline", "definition", "search", "references", "map"}) String mode,
+            @Param(desc = "可选，仅 mode=map 生效，代码骨架字符预算（500–16000，默认 3600）",
+                    required = false, min = 500, max = 16000) Integer max_chars) {
     }
 
-    private final PathValidator paths;
-    private final Supplier<Boolean> ready;
-    private final Function<String, String> outline;
-    private final FileOutline extractor;
-    private final RepoMapBuilder repoMap;
-    private final LspManager lspManager;
-    private final Object indexLock = new Object();
-    private volatile CodeIndex codeIndex;
+    private final PathValidator paths; // 工作区路径校验器（纯委托模式为 null）
+    private final Supplier<Boolean> ready; // 可用性探针
+    private final Function<String, String> outline; // 单文件大纲提取函数
+    private final FileOutline extractor; // 本地结构索引与导航引擎
+    private final RepoMapBuilder repoMap; // 仓库代码骨架构建器
+    private final LspManager lspManager; // 可选 LSP 管理器
+    private final Object indexLock = new Object(); // 延迟初始化 CodeIndex 互斥锁
+    private volatile CodeIndex codeIndex; // 延迟构建的跨文件符号索引
 
     public CodeSymbolTool(PathValidator paths) {
         this(paths, RepoMapCache.shared(), null);
@@ -86,8 +85,8 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
 
     CodeSymbolTool(PathValidator paths, RepoMapCache cache, LspManager lspManager) {
         super(Args.class);
-        PathValidator validated = Objects.requireNonNull(paths, "paths must not be null");
-        RepoMapCache effectiveCache = Objects.requireNonNull(cache, "cache must not be null");
+        PathValidator validated = Checks.isNotNull(paths, "路径校验器不能为空");
+        RepoMapCache effectiveCache = Checks.isNotNull(cache, "解析缓存不能为空");
         FileOutline local = new FileOutline(validated, effectiveCache);
         this.paths = validated;
         this.ready = () -> true;
@@ -124,6 +123,7 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
         String mode = args.mode() == null ? "" : args.mode().strip().toLowerCase(Locale.ROOT);
         int maxChars = args.max_chars() == null ? RepoMapBuilder.DEFAULT_MAX_CHARS : args.max_chars();
 
+        // 按显式模式或参数形态分发执行
         if ("map".equals(mode)) {
             return repoMap == null ? "ERROR: 当前符号提取器不支持 repo map，请传入 path" : repoMap.build(path, glob, maxChars);
         }
@@ -145,6 +145,8 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
         if (mode.isEmpty() && repoMap != null && isExistingDirectory(path)) {
             return repoMap.build(path, glob, maxChars);
         }
+
+        // 单文件大纲优先复用已热启动的 LSP，不可用时回退本地结构大纲
         String lspOutline = tryLspOutline(path);
         if (lspOutline != null) {
             return lspOutline;
@@ -162,7 +164,7 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             return lspResult;
         }
         return exactFirst ? extractor.findDefinition(query, path, glob, kind)
-            : extractor.search(query, path, glob, kind);
+                : extractor.search(query, path, glob, kind);
     }
 
     private String executeReferences(String query, String pathScope, String glob) {
@@ -208,7 +210,7 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             local.refreshWorkspace(INDEX_COOLDOWN);
             return local;
         } catch (IOException | RuntimeException e) {
-            LOGGER.debug("CodeSymbolTool 刷新 CodeIndex 失败，回退 FileOutline: {}", e.getMessage());
+            log.debug("CodeSymbolTool 刷新 CodeIndex 失败，回退 FileOutline: {}", e.getMessage());
             return null;
         }
     }
@@ -241,7 +243,7 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             JsonNode result = client.references(defFile, langId, Math.max(0, def.startLine() - 1), col, true);
             return formatFilteredLspReferences(query, result, pathScope, glob);
         } catch (IOException e) {
-            LOGGER.debug("LSP references 回退 CodeIndex {}: {}", query, e.getMessage());
+            log.debug("LSP references 回退 CodeIndex {}: {}", query, e.getMessage());
             return null;
         }
     }
@@ -275,14 +277,14 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
                     break;
                 }
             } catch (RuntimeException e) {
-                LOGGER.debug("忽略非法 LSP 引用 URI {}: {}", uri, e.getMessage());
+                log.debug("忽略非法 LSP 引用 URI {}: {}", uri, e.getMessage());
             }
         }
         if (lines.isEmpty()) {
             return null;
         }
         return "引用与影响面（LSP 精确引用，query=\"" + query + "\"，涉及 " + refFiles.size() + " 个文件，" + lines.size() + " 处）：\n"
-            + String.join("\n", lines);
+                + String.join("\n", lines);
     }
 
     private int locateColumnZeroBased(Path file, int oneBasedLine, String symbol) {
@@ -293,7 +295,7 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
                 return Math.max(0, lines.get(oneBasedLine - 1).indexOf(symbol));
             }
         } catch (IOException e) {
-            LOGGER.debug("定位符号列号失败 {}: {}", file, e.getMessage());
+            log.debug("定位符号列号失败 {}: {}", file, e.getMessage());
         }
         return 0;
     }
@@ -325,14 +327,14 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
                 return LspTool.formatDocumentSymbols(paths.display(file), result);
             }
         } catch (IOException error) {
-            LOGGER.debug("LSP documentSymbols 回退本地结构索引 {}: {}", rawPath, error.getMessage());
+            log.debug("LSP documentSymbols 回退本地结构索引 {}: {}", rawPath, error.getMessage());
         }
         return null;
     }
 
     private String tryLspWorkspaceSearch(String query, String path, String glob, String kind) {
         if (lspManager == null || paths == null || query.isEmpty() || query.startsWith("/")
-            || "route".equalsIgnoreCase(kind)) {
+                || "route".equalsIgnoreCase(kind)) {
             return null;
         }
         LspClient client = lspManager.anyRunningClient();
@@ -349,13 +351,13 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             }
             return formatFilteredLspWorkspaceSymbols(query, result, path, glob, kind);
         } catch (IOException error) {
-            LOGGER.debug("LSP workspaceSymbols 回退本地结构索引 {}: {}", query, error.getMessage());
+            log.debug("LSP workspaceSymbols 回退本地结构索引 {}: {}", query, error.getMessage());
             return null;
         }
     }
 
     private String formatFilteredLspWorkspaceSymbols(String query, JsonNode result, String pathScope, String glob,
-        String kind) {
+                                                     String kind) {
         PathMatcher matcher = compileGlob(glob);
         String wantKind = kind.toLowerCase(Locale.ROOT);
         List<String> lines = new ArrayList<>();
@@ -371,14 +373,16 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             }
             JsonNode start = sym.path("location").path("range").path("start");
             String pos = start.isObject()
-                ? ":" + (start.path("line").asInt(0) + 1) + ":" + (start.path("character").asInt(0) + 1) : "";
+                    ? ":" + (start.path("line").asInt(0) + 1) + ":" + (start.path("character").asInt(0) + 1)
+                    : "";
             lines.add(rel + pos + " [" + symKind + "] " + sym.path("name").asText(""));
             if (lines.size() >= MAX_REFERENCE_LINES) {
                 break;
             }
         }
-        return lines.isEmpty() ? null
-            : "工作区符号（query=\"" + query + "\"，共 " + lines.size() + " 项）：\n" + String.join("\n", lines);
+        return lines.isEmpty()
+                ? null
+                : "工作区符号（query=\"" + query + "\"，共 " + lines.size() + " 项）：\n" + String.join("\n", lines);
     }
 
     private String displayUriOrNull(String rawUri) {

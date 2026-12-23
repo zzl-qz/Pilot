@@ -1,5 +1,7 @@
 package com.pilot.core.tool.code;
 
+import lombok.Getter;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -8,29 +10,62 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 多语言 HTTP 路由端点与架构角色线性提取器：不依赖 LSP，零回溯正则，
- * 支持 Java/Kotlin (Spring/JAX-RS)、JS/TS (Express/Fastify/Hono/Next.js)、Python (FastAPI/Flask)、Go 与 Rust。
+ * 多语言 HTTP 路由端点与架构角色线性提取器：零回溯正则，
+ * 支持 Java/Kotlin (Spring/JAX-RS)、JS/TS (Express/Fastify/Hono/Next.js)、Python (FastAPI/Flask)、Go 与 Rust
  */
 final class RouteExtractor {
-    static final int MAX_LINE_CHARS = 1_024;
-    private static final int MAX_LOOKAHEAD_LINES = 6;
+
+    static final int MAX_LINE_CHARS = 1_024; // 单行扫描长度上限（防压缩产物干扰）
+    private static final int MAX_LOOKAHEAD_LINES = 6; // 装饰器/属性向后查找处理函数的最大行数
     private static final Set<String> HTTP_VERBS = Set.of("get", "post", "put", "delete", "patch", "head", "options");
-    private static final Set<String> ROUTER_RECEIVERS =
-        Set.of("app", "router", "server", "api", "fastify", "hono", "mux", "r", "e", "v1");
+    private static final List<String> COMMON_HTTP_VERBS = List.of("GET", "POST", "PUT", "DELETE", "PATCH");
+    private static final List<String> AXUM_HTTP_VERBS = List.of("get", "post", "put", "delete", "patch");
+    private static final Set<String> ROUTER_RECEIVERS = Set.of(
+            "app", "router", "server", "api", "fastify", "hono", "mux", "r", "e", "v1");
 
     enum ArchRole {
         ENTRYPOINT, CONTROLLER, SERVICE, FRONTEND_ENTRY
     }
 
-    record RouteEndpoint(int line, String httpMethod, String path, String handlerName) {
+    /**
+     * 提取到的单条 HTTP 路由端点
+     */
+    @Getter
+    static class RouteEndpoint {
+
+        private final int line; // 1-based 源码行号
+        private final String httpMethod; // HTTP 方法（如 GET/POST/ANY）
+        private final String path; // 路由路径
+        private final String handlerName; // 处理函数或方法名（可为空串）
+
+        RouteEndpoint(int line, String httpMethod, String path, String handlerName) {
+            this.line = line;
+            this.httpMethod = httpMethod;
+            this.path = path;
+            this.handlerName = handlerName;
+        }
+
         String displayLabel() {
             String base = httpMethod + " " + path;
             return handlerName == null || handlerName.isBlank() ? base : base + " -> " + handlerName;
         }
     }
 
-    record FileArchitecture(List<RouteEndpoint> routes, Set<ArchRole> roles) {
+    /**
+     * 单文件识别出的路由集合与架构角色
+     */
+    @Getter
+    static class FileArchitecture {
+
         static final FileArchitecture EMPTY = new FileArchitecture(List.of(), Set.of());
+
+        private final List<RouteEndpoint> routes; // 文件内的路由端点列表
+        private final Set<ArchRole> roles; // 文件承担的架构角色集合
+
+        FileArchitecture(List<RouteEndpoint> routes, Set<ArchRole> roles) {
+            this.routes = routes;
+            this.roles = roles;
+        }
     }
 
     private RouteExtractor() {
@@ -53,7 +88,7 @@ final class RouteExtractor {
             roles.add(ArchRole.CONTROLLER);
         }
         return new FileArchitecture(List.copyOf(routes),
-            roles.isEmpty() ? Set.of() : Collections.unmodifiableSet(roles));
+                roles.isEmpty() ? Set.of() : Collections.unmodifiableSet(roles));
     }
 
     private static List<RouteEndpoint> extractJsTs(String[] lines, EnumSet<ArchRole> roles) {
@@ -61,7 +96,7 @@ final class RouteExtractor {
         FileOutline.scanCStyleLines(lines, (i, raw) -> {
             String trimmed = raw.strip();
             if (trimmed.contains(".listen(") || trimmed.contains("createServer(") || trimmed.contains("createRoot(")
-                || trimmed.contains("createApp(")) {
+                    || trimmed.contains("createApp(")) {
                 roles.add(ArchRole.ENTRYPOINT);
             }
             RouteEndpoint nextHandler = matchNextJsRouteHandler(i + 1, trimmed);
@@ -81,7 +116,7 @@ final class RouteExtractor {
         if (!trimmed.startsWith("export ")) {
             return null;
         }
-        for (String verb : List.of("GET", "POST", "PUT", "DELETE", "PATCH")) {
+        for (String verb : COMMON_HTTP_VERBS) {
             if (trimmed.contains("function " + verb + "(") || trimmed.contains("const " + verb + " =")) {
                 return new RouteEndpoint(lineNumber, verb, "(file-route)", verb);
             }
@@ -101,7 +136,7 @@ final class RouteExtractor {
                 continue;
             }
             if ((trimmed.contains("__name__") && trimmed.contains("__main__")) || trimmed.contains("FastAPI(")
-                || trimmed.contains("Flask(")) {
+                    || trimmed.contains("Flask(")) {
                 roles.add(ArchRole.ENTRYPOINT);
             }
             if (trimmed.startsWith("@")) {
@@ -139,7 +174,7 @@ final class RouteExtractor {
     }
 
     private static String extractPythonRouteMethod(String decorator) {
-        for (String verb : List.of("GET", "POST", "PUT", "DELETE", "PATCH")) {
+        for (String verb : COMMON_HTTP_VERBS) {
             if (decorator.contains("\"" + verb + "\"") || decorator.contains("'" + verb + "'")) {
                 return verb;
             }
@@ -229,11 +264,11 @@ final class RouteExtractor {
             return null;
         }
         return new RouteEndpoint(lineIndex + 1, verbToken.toUpperCase(Locale.ROOT), path,
-            findNextRustFnName(lines, lineIndex + 1));
+                findNextRustFnName(lines, lineIndex + 1));
     }
 
     private static String detectRustAxumVerb(String args) {
-        for (String verb : List.of("get", "post", "put", "delete", "patch")) {
+        for (String verb : AXUM_HTTP_VERBS) {
             if (args.contains(verb + "(")) {
                 return verb.toUpperCase(Locale.ROOT);
             }
@@ -253,7 +288,9 @@ final class RouteExtractor {
         return "";
     }
 
-    /** 线性识别 Express/Fastify/Hono/Gin/Chi/net/http 风格 `receiver.verb("/path", handler)` 路由注册。 */
+    /**
+     * 线性识别 Express/Fastify/Hono/Gin/Chi/net/http 风格的路由注册调用
+     */
     private static RouteEndpoint matchMethodCallRoute(int lineNumber, String trimmed, boolean goMode) {
         int dot = 0;
         while ((dot = trimmed.indexOf('.', dot)) >= 0) {
@@ -292,7 +329,7 @@ final class RouteExtractor {
         }
         String lower = receiver.toLowerCase(Locale.ROOT);
         return ROUTER_RECEIVERS.contains(lower) || lower.endsWith("router") || lower.endsWith("routes")
-            || lower.endsWith("group") || lower.endsWith("app");
+                || lower.endsWith("group") || lower.endsWith("app");
     }
 
     private static String extractSecondArgHandler(String argText) {

@@ -1,5 +1,10 @@
 package com.pilot.core.tool.code;
 
+import com.pilot.core.tool.code.RouteExtractor.ArchRole;
+import com.pilot.core.tool.code.RouteExtractor.RouteEndpoint;
+import lombok.Getter;
+import lombok.Setter;
+
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -8,37 +13,53 @@ import java.util.Map;
 
 /**
  * JVM（Java / Kotlin）HTTP 路由与架构角色提取器：识别 Spring MVC/WebFlux、JAX-RS 注解路由、
- * 类内常量路径拼装以及 SpringBoot/main/Service/Controller 角色。
+ * 类内常量路径拼装以及 SpringBoot/main/Service/Controller 角色
  */
 final class JvmRouteExtractor {
-    private static final int MAX_LOOKAHEAD_LINES = 6;
-    private static final Map<String, String> SPRING_MAPPING_METHODS = Map.of("@GetMapping", "GET", "@PostMapping",
-        "POST", "@PutMapping", "PUT", "@DeleteMapping", "DELETE", "@PatchMapping", "PATCH", "@RequestMapping", "ANY");
-    private static final Map<String, String> JAXRS_VERB_ANNOTATIONS =
-        Map.of("@GET", "GET", "@POST", "POST", "@PUT", "PUT", "@DELETE", "DELETE", "@PATCH", "PATCH");
 
-    private static final class ScanState {
-        String classBasePath = "";
-        String pendingJaxRsVerb = "";
-        String pendingJaxRsPath = "";
-        boolean seenClassDecl;
+    private static final int MAX_LOOKAHEAD_LINES = 6; // 路由注解向后查找处理方法的最大行数
+    private static final List<String> SPRING_REQUEST_VERBS = List.of("GET", "POST", "PUT", "DELETE", "PATCH");
+    private static final Map<String, String> SPRING_MAPPING_METHODS = Map.of(
+            "@GetMapping", "GET",
+            "@PostMapping", "POST",
+            "@PutMapping", "PUT",
+            "@DeleteMapping", "DELETE",
+            "@PatchMapping", "PATCH",
+            "@RequestMapping", "ANY");
+    private static final Map<String, String> JAXRS_VERB_ANNOTATIONS = Map.of(
+            "@GET", "GET",
+            "@POST", "POST",
+            "@PUT", "PUT",
+            "@DELETE", "DELETE",
+            "@PATCH", "PATCH");
+
+    /**
+     * 单文件扫描期间的类前缀路径与待绑定 JAX-RS 状态
+     */
+    @Getter
+    @Setter
+    private static class ScanState {
+
+        private String classBasePath = ""; // 类级别公共路由前缀
+        private String pendingJaxRsVerb = ""; // 待绑定到下一方法的 JAX-RS 动词
+        private String pendingJaxRsPath = ""; // 待绑定到下一方法的 JAX-RS 路径
+        private boolean seenClassDecl; // 是否已进入类体声明之后
     }
 
     private JvmRouteExtractor() {
     }
 
-    static List<RouteExtractor.RouteEndpoint> extract(String[] lines, List<FileOutline.Symbol> symbols,
-        EnumSet<RouteExtractor.ArchRole> roles) {
+    static List<RouteEndpoint> extract(String[] lines, List<FileOutline.Symbol> symbols, EnumSet<ArchRole> roles) {
         Map<String, String> stringConstants = collectJavaStringConstants(lines);
         Map<Integer, FileOutline.Symbol> symbolByLine = indexSymbolsByLine(symbols);
-        List<RouteExtractor.RouteEndpoint> routes = new ArrayList<>();
+        List<RouteEndpoint> routes = new ArrayList<>();
         ScanState state = new ScanState();
 
         FileOutline.scanCStyleLines(lines, (i, raw) -> {
             String trimmed = raw.strip();
             detectRoles(trimmed, roles);
-            if (!state.seenClassDecl && isTypeDeclaration(trimmed)) {
-                state.seenClassDecl = true;
+            if (!state.isSeenClassDecl() && isTypeDeclaration(trimmed)) {
+                state.setSeenClassDecl(true);
             }
             if (trimmed.startsWith("@")) {
                 handleAnnotationLine(lines, i, trimmed, state, stringConstants, symbolByLine, routes);
@@ -50,68 +71,70 @@ final class JvmRouteExtractor {
     }
 
     private static void handleAnnotationLine(String[] lines, int lineIndex, String trimmed, ScanState state,
-        Map<String, String> constants, Map<Integer, FileOutline.Symbol> symbolByLine,
-        List<RouteExtractor.RouteEndpoint> routes) {
+                                             Map<String, String> constants,
+                                             Map<Integer, FileOutline.Symbol> symbolByLine,
+                                             List<RouteEndpoint> routes) {
         String jaxVerb = matchJaxRsVerb(trimmed);
         if (!jaxVerb.isEmpty()) {
-            state.pendingJaxRsVerb = jaxVerb;
+            state.setPendingJaxRsVerb(jaxVerb);
         }
         if (trimmed.startsWith("@Path(")) {
             String pathArg = extractAnnotationPath(trimmed, constants);
-            if (!state.seenClassDecl) {
-                state.classBasePath = pathArg;
+            if (!state.isSeenClassDecl()) {
+                state.setClassBasePath(pathArg);
             } else {
-                state.pendingJaxRsPath = pathArg;
+                state.setPendingJaxRsPath(pathArg);
             }
             return;
         }
-        RouteExtractor.RouteEndpoint springRoute = parseSpringMapping(lines, lineIndex, trimmed, state.seenClassDecl,
-            state.classBasePath, constants, symbolByLine);
+        RouteEndpoint springRoute = parseSpringMapping(lines, lineIndex, trimmed, state.isSeenClassDecl(),
+                state.getClassBasePath(), constants, symbolByLine);
         if (springRoute == null) {
             return;
         }
-        if (!state.seenClassDecl) {
-            state.classBasePath = springRoute.path();
+        if (!state.isSeenClassDecl()) {
+            state.setClassBasePath(springRoute.getPath());
         } else {
             routes.add(springRoute);
         }
     }
 
-    private static void flushPendingJaxRs(int lineIndex, ScanState state, Map<Integer, FileOutline.Symbol> symbolByLine,
-        List<RouteExtractor.RouteEndpoint> routes) {
-        if (!state.seenClassDecl || (state.pendingJaxRsVerb.isEmpty() && state.pendingJaxRsPath.isEmpty())) {
+    private static void flushPendingJaxRs(int lineIndex, ScanState state,
+                                          Map<Integer, FileOutline.Symbol> symbolByLine, List<RouteEndpoint> routes) {
+        if (!state.isSeenClassDecl()
+                || (state.getPendingJaxRsVerb().isEmpty() && state.getPendingJaxRsPath().isEmpty())) {
             return;
         }
         FileOutline.Symbol handler = symbolByLine.get(lineIndex + 1);
-        if (handler == null || FileOutline.isTypeKind(handler.kind())) {
+        if (handler == null || FileOutline.isTypeKind(handler.getKind())) {
             return;
         }
-        String verb = state.pendingJaxRsVerb.isEmpty() ? "ANY" : state.pendingJaxRsVerb;
-        String fullPath = RouteExtractor.joinPaths(state.classBasePath, state.pendingJaxRsPath);
+        String verb = state.getPendingJaxRsVerb().isEmpty() ? "ANY" : state.getPendingJaxRsVerb();
+        String fullPath = RouteExtractor.joinPaths(state.getClassBasePath(), state.getPendingJaxRsPath());
         if (!fullPath.isEmpty()) {
-            routes.add(new RouteExtractor.RouteEndpoint(lineIndex + 1, verb, fullPath, handler.name()));
+            routes.add(new RouteEndpoint(lineIndex + 1, verb, fullPath, handler.getName()));
         }
-        state.pendingJaxRsVerb = "";
-        state.pendingJaxRsPath = "";
+        state.setPendingJaxRsVerb("");
+        state.setPendingJaxRsPath("");
     }
 
-    private static void detectRoles(String trimmed, EnumSet<RouteExtractor.ArchRole> roles) {
+    private static void detectRoles(String trimmed, EnumSet<ArchRole> roles) {
         if (trimmed.startsWith("@SpringBootApplication") || trimmed.contains("public static void main(")
-            || trimmed.startsWith("fun main(")) {
-            roles.add(RouteExtractor.ArchRole.ENTRYPOINT);
+                || trimmed.startsWith("fun main(")) {
+            roles.add(ArchRole.ENTRYPOINT);
         }
         if (trimmed.startsWith("@RestController") || trimmed.startsWith("@Controller")
-            || trimmed.startsWith("@Path(")) {
-            roles.add(RouteExtractor.ArchRole.CONTROLLER);
+                || trimmed.startsWith("@Path(")) {
+            roles.add(ArchRole.CONTROLLER);
         }
         if (trimmed.startsWith("@Service") || trimmed.startsWith("@Repository")) {
-            roles.add(RouteExtractor.ArchRole.SERVICE);
+            roles.add(ArchRole.SERVICE);
         }
     }
 
     private static boolean isTypeDeclaration(String trimmed) {
         return trimmed.contains(" class ") || trimmed.contains(" interface ") || trimmed.contains(" record ")
-            || trimmed.startsWith("class ") || trimmed.startsWith("interface ") || trimmed.startsWith("record ");
+                || trimmed.startsWith("class ") || trimmed.startsWith("interface ") || trimmed.startsWith("record ");
     }
 
     private static String matchJaxRsVerb(String trimmed) {
@@ -124,9 +147,9 @@ final class JvmRouteExtractor {
         return "";
     }
 
-    private static RouteExtractor.RouteEndpoint parseSpringMapping(String[] lines, int lineIndex, String trimmed,
-        boolean insideClass, String classBasePath, Map<String, String> constants,
-        Map<Integer, FileOutline.Symbol> symbolByLine) {
+    private static RouteEndpoint parseSpringMapping(String[] lines, int lineIndex, String trimmed, boolean insideClass,
+                                                    String classBasePath, Map<String, String> constants,
+                                                    Map<Integer, FileOutline.Symbol> symbolByLine) {
         String matchedAnn = null;
         String defaultVerb = null;
         for (Map.Entry<String, String> entry : SPRING_MAPPING_METHODS.entrySet()) {
@@ -144,16 +167,16 @@ final class JvmRouteExtractor {
         String verb = "@RequestMapping".equals(matchedAnn) ? parseSpringRequestMethod(joined) : defaultVerb;
         String rawPath = extractAnnotationPath(joined, constants);
         if (!insideClass) {
-            return rawPath.isEmpty() ? null : new RouteExtractor.RouteEndpoint(lineIndex + 1, verb, rawPath, "");
+            return rawPath.isEmpty() ? null : new RouteEndpoint(lineIndex + 1, verb, rawPath, "");
         }
         String fullPath = RouteExtractor.joinPaths(classBasePath, rawPath);
         if (fullPath.isEmpty()) {
             return null;
         }
         FileOutline.Symbol handler = findNextMethodSymbol(symbolByLine, lineIndex + 1);
-        int targetLine = handler != null ? handler.line() : lineIndex + 1;
-        String handlerName = handler != null ? handler.name() : "";
-        return new RouteExtractor.RouteEndpoint(targetLine, verb, fullPath, handlerName);
+        int targetLine = handler != null ? handler.getLine() : lineIndex + 1;
+        String handlerName = handler != null ? handler.getName() : "";
+        return new RouteEndpoint(targetLine, verb, fullPath, handlerName);
     }
 
     private static String joinAnnotationCall(String[] lines, int startIndex, String firstLine) {
@@ -173,7 +196,7 @@ final class JvmRouteExtractor {
     }
 
     private static String parseSpringRequestMethod(String ann) {
-        for (String verb : List.of("GET", "POST", "PUT", "DELETE", "PATCH")) {
+        for (String verb : SPRING_REQUEST_VERBS) {
             if (ann.contains("RequestMethod." + verb)) {
                 return verb;
             }
@@ -361,10 +384,10 @@ final class JvmRouteExtractor {
     }
 
     private static FileOutline.Symbol findNextMethodSymbol(Map<Integer, FileOutline.Symbol> symbolByLine,
-        int afterLine) {
+                                                           int afterLine) {
         for (int line = afterLine; line <= afterLine + MAX_LOOKAHEAD_LINES; line++) {
             FileOutline.Symbol sym = symbolByLine.get(line);
-            if (sym != null && !FileOutline.isTypeKind(sym.kind())) {
+            if (sym != null && !FileOutline.isTypeKind(sym.getKind())) {
                 return sym;
             }
         }
@@ -377,7 +400,7 @@ final class JvmRouteExtractor {
         }
         Map<Integer, FileOutline.Symbol> byLine = new HashMap<>(symbols.size());
         for (FileOutline.Symbol sym : symbols) {
-            byLine.putIfAbsent(sym.line(), sym);
+            byLine.putIfAbsent(sym.getLine(), sym);
         }
         return byLine;
     }

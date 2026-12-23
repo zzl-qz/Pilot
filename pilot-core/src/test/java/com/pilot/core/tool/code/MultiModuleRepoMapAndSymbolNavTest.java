@@ -173,6 +173,9 @@ class MultiModuleRepoMapAndSymbolNavTest {
         assertTrue(warmDef.contains("RuntimeSummary.java"), warmDef);
         assertTrue(defMs < 30L, "热缓存结构定义查找应 <30ms，实际=" + defMs + "ms");
 
+        // 预热懒加载的 CodeIndex（此前仅调用了 outline/definition/search），再测量热缓存引用查找耗时
+        assertTrue(tool.execute(Map.of("mode", "references", "query", "RuntimeSummary"))
+            .contains("AdminConfigController.java"));
         long startRef = System.nanoTime();
         String warmRef = tool.execute(Map.of("mode", "references", "query", "RuntimeSummary"));
         long refMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startRef);

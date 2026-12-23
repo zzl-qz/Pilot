@@ -1,22 +1,4 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.code;
-
-import java.io.IOException;
-import java.net.URI;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.TreeSet;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.pilot.core.index.CodeGraph;
 import com.pilot.core.index.CodeIndex;
@@ -31,33 +13,53 @@ import com.pilot.core.verify.VerifyCoordinator;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
-
+import com.pilot.kit.util.Checks;
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 
-/**
- * 并行只读工具：分析修改某个符号或文件后的影响半径（定义位置、带行号调用点、关联测试与增量测试命令）。
- */
-@ToolMeta(name = ToolNames.IMPACT_RADIUS, parallelSafe = true,
-    description = "分析改动某个符号（symbol）或文件（path）后的影响半径：返回定义位置、带行号的直接引用调用点、关联测试文件与推荐增量测试命令。")
-public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusTool.Args> {
-    public static final String NAME = ToolNames.IMPACT_RADIUS;
-    private static final Logger LOGGER = LoggerFactory.getLogger(ImpactRadiusTool.class);
-    private static final Duration REFRESH_COOLDOWN = Duration.ofSeconds(2);
-    private static final int MAX_CALL_SITES_PER_FILE = 6;
-    private static final long MAX_CALL_SITE_FILE_BYTES = 512L * 1024;
+import java.io.IOException;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 
-    /** {@code impact_radius} 工具参数（支持按符号名或按文件相对路径分析）。 */
-    public record Args(@Param(required = false, desc = "要分析影响范围的符号名称（类、接口、函数或方法名）；与 path 二选一") String symbol,
-        @Param(required = false, desc = "可选：工作区相对文件路径，按文件内所有定义符号聚合文件级影响半径") String path) {
+/**
+ * 并行只读工具：分析修改某个符号或文件后的影响半径（定义位置、带行号调用点、关联测试与增量测试命令）
+ */
+@Slf4j
+@ToolMeta(name = ToolNames.IMPACT_RADIUS, parallelSafe = true,
+        description = "分析改动某个符号（symbol）或文件（path）后的影响半径：返回定义位置、带行号的直接引用调用点、关联测试文件与推荐增量测试命令。")
+public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusTool.Args> {
+
+    public static final String NAME = ToolNames.IMPACT_RADIUS; // 工具注册名称
+    private static final Duration REFRESH_COOLDOWN = Duration.ofSeconds(2); // 全仓索引刷新冷却窗口
+    private static final int MAX_CALL_SITES_PER_FILE = 6; // 单文件最多展示的引用调用行号数
+    private static final long MAX_CALL_SITE_FILE_BYTES = 512L * 1024; // 扫描调用点的单文件体积上限
+
+    public record Args(
+            @Param(required = false, desc = "要分析影响范围的符号名称（类、接口、函数或方法名）；与 path 二选一") String symbol,
+            @Param(required = false, desc = "可选：工作区相对文件路径，按文件内所有定义符号聚合文件级影响半径") String path) {
+
         public Args(String symbol) {
             this(symbol, null);
         }
     }
 
-    private final PathValidator pathValidator;
-    private final CodeIndex codeIndex;
-    private final CodeGraph codeGraph;
-    private final LspManager lspManager;
+    private final PathValidator pathValidator; // 工作区路径校验器
+    private final CodeIndex codeIndex; // 本地代码符号与引用索引
+    private final CodeGraph codeGraph; // 基于索引构建的调用影响图
+    private final LspManager lspManager; // 可选 LSP 管理器（热启动时补充精确引用行号）
+
+    public ImpactRadiusTool(PathValidator pathValidator) {
+        this(pathValidator, new CodeIndex(Checks.isNotNull(pathValidator, "路径校验器不能为空").root()), null);
+    }
 
     public ImpactRadiusTool(PathValidator pathValidator, CodeIndex codeIndex) {
         this(pathValidator, codeIndex, null);
@@ -65,14 +67,10 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
 
     public ImpactRadiusTool(PathValidator pathValidator, CodeIndex codeIndex, LspManager lspManager) {
         super(Args.class);
-        this.pathValidator = Objects.requireNonNull(pathValidator, "pathValidator must not be null");
-        this.codeIndex = Objects.requireNonNull(codeIndex, "codeIndex must not be null");
+        this.pathValidator = Checks.isNotNull(pathValidator, "路径校验器不能为空");
+        this.codeIndex = Checks.isNotNull(codeIndex, "代码索引不能为空");
         this.codeGraph = new CodeGraph(this.codeIndex);
         this.lspManager = lspManager;
-    }
-
-    public ImpactRadiusTool(PathValidator pathValidator) {
-        this(pathValidator, new CodeIndex(Objects.requireNonNull(pathValidator, "pathValidator").root()), null);
     }
 
     @Override
@@ -89,14 +87,31 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
             codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
             ImpactReport report = codeGraph.analyzeImpactRadius(rawSymbol, this::isVisible);
             Set<String> targetNames = Set.of(rawSymbol);
-            List<String> changedScope =
-                report.definitions().stream().map(SymbolEntry::relativePath).distinct().toList();
+            List<String> changedScope = report.definitions().stream().map(SymbolEntry::relativePath).distinct().toList();
             return formatReport(report, collectCallSites(report, targetNames), changedScope);
         } catch (IOException | RuntimeException failure) {
             String target = rawSymbol.isEmpty() ? rawPath : rawSymbol;
-            LOGGER.warn("impact_radius 分析 {} 失败", target, failure);
+            log.warn("impact_radius 分析 {} 失败", target, failure);
             return "ERROR: impact_radius failed for \"" + target + "\": " + failure.getMessage();
         }
+    }
+
+    static boolean containsIdentifier(String line, String identifier) {
+        if (Texts.isBlank(line) || Texts.isBlank(identifier)) {
+            return false;
+        }
+        int len = identifier.length();
+        int idx = line.indexOf(identifier);
+        while (idx >= 0) {
+            boolean leftOk = idx == 0 || !isIdentChar(line.charAt(idx - 1));
+            int end = idx + len;
+            boolean rightOk = end >= line.length() || !isIdentChar(line.charAt(end));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            idx = line.indexOf(identifier, idx + 1);
+        }
+        return false;
     }
 
     private String analyzeByPath(String rawPath) throws IOException {
@@ -138,7 +153,7 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
         try {
             defFile = pathValidator.resolve(primary.relativePath());
         } catch (RuntimeException e) {
-            LOGGER.debug("跳过无法解析的定义路径 {}: {}", primary.relativePath(), e.getMessage());
+            log.debug("跳过无法解析的定义路径 {}: {}", primary.relativePath(), e.getMessage());
             return;
         }
         LspClient client = lspManager.runningClientFor(defFile);
@@ -158,7 +173,7 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
                 }
             }
         } catch (IOException e) {
-            LOGGER.debug("热 LSP references 查询失败，回退本地索引: {}", e.getMessage());
+            log.debug("热 LSP references 查询失败，回退本地索引: {}", e.getMessage());
         }
     }
 
@@ -178,7 +193,7 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
                 linesByFile.computeIfAbsent(rel, ignored -> new TreeSet<>()).add(line);
             }
         } catch (RuntimeException e) {
-            LOGGER.debug("跳过非法 LSP URI {}: {}", uri, e.getMessage());
+            log.debug("跳过非法 LSP URI {}: {}", uri, e.getMessage());
         }
     }
 
@@ -186,11 +201,10 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
         try {
             List<String> lines = readDecodedLines(file);
             if (oneBasedLine >= 1 && oneBasedLine <= lines.size()) {
-                int idx = lines.get(oneBasedLine - 1).indexOf(symbolName);
-                return Math.max(0, idx);
+                return Math.max(0, lines.get(oneBasedLine - 1).indexOf(symbolName));
             }
         } catch (IOException e) {
-            LOGGER.debug("读取符号定义行失败 {}: {}", file, e.getMessage());
+            log.debug("读取符号定义行失败 {}: {}", file, e.getMessage());
         }
         return 0;
     }
@@ -214,36 +228,9 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
                 }
             }
         } catch (IOException | RuntimeException e) {
-            LOGGER.debug("扫描调用点行号失败 {}: {}", relativePath, e.getMessage());
+            log.debug("扫描调用点行号失败 {}: {}", relativePath, e.getMessage());
         }
         return matched;
-    }
-
-    static boolean containsIdentifier(String line, String identifier) {
-        if (Texts.isBlank(line) || Texts.isBlank(identifier)) {
-            return false;
-        }
-        int len = identifier.length();
-        int idx = line.indexOf(identifier);
-        while (idx >= 0) {
-            boolean leftOk = idx == 0 || !isIdentChar(line.charAt(idx - 1));
-            int end = idx + len;
-            boolean rightOk = end >= line.length() || !isIdentChar(line.charAt(end));
-            if (leftOk && rightOk) {
-                return true;
-            }
-            idx = line.indexOf(identifier, idx + 1);
-        }
-        return false;
-    }
-
-    private static boolean isIdentChar(char ch) {
-        return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$';
-    }
-
-    private static List<String> readDecodedLines(Path file) throws IOException {
-        String text = FastSyntaxDiagnostics.decodeText(Files.readAllBytes(file));
-        return text.replace("\r\n", "\n").replace('\r', '\n').lines().toList();
     }
 
     private String formatReport(ImpactReport report, Map<String, Set<Integer>> callSites, List<String> changedScope) {
@@ -252,8 +239,8 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
         appendDefinitions(output, report.definitions());
         appendReferencingSection(output, report.referencingFiles(), callSites);
         appendPathSection(output, "Affected test files", report.affectedTestFiles());
-        List<String> recommended =
-            VerifyCoordinator.recommendCommandsForTests(pathValidator.root(), changedScope, report.affectedTestFiles());
+        List<String> recommended = VerifyCoordinator.recommendCommandsForTests(
+                pathValidator.root(), changedScope, report.affectedTestFiles());
         if (!recommended.isEmpty()) {
             appendPathSection(output, "Recommended test commands", recommended);
         }
@@ -263,6 +250,15 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
     private boolean isVisible(String relativePath) {
         Path candidate = pathValidator.root().resolve(relativePath).normalize();
         return pathValidator.allows(candidate);
+    }
+
+    private static boolean isIdentChar(char ch) {
+        return Character.isLetterOrDigit(ch) || ch == '_' || ch == '$';
+    }
+
+    private static List<String> readDecodedLines(Path file) throws IOException {
+        String text = FastSyntaxDiagnostics.decodeText(Files.readAllBytes(file));
+        return text.replace("\r\n", "\n").replace('\r', '\n').lines().toList();
     }
 
     private static void appendDefinitions(StringBuilder output, List<SymbolEntry> definitions) {
@@ -277,7 +273,7 @@ public final class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRad
     }
 
     private static void appendReferencingSection(StringBuilder output, List<String> paths,
-        Map<String, Set<Integer>> callSites) {
+                                                 Map<String, Set<Integer>> callSites) {
         output.append("Referencing files (").append(paths.size()).append("):\n");
         if (paths.isEmpty()) {
             output.append("  (none)\n");
