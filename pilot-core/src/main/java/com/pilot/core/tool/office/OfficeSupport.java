@@ -1,19 +1,10 @@
 package com.pilot.core.tool.office;
 
-import java.awt.Font;
-import java.awt.GraphicsEnvironment;
-import java.awt.image.BufferedImage;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-
-import javax.imageio.ImageIO;
-
+import com.pilot.core.message.Attachment;
+import com.pilot.core.tool.runtime.ToolArtifacts;
+import com.pilot.core.util.FileNames;
+import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDPage;
@@ -29,40 +20,54 @@ import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.xslf.usermodel.XMLSlideShow;
+import org.apache.poi.xslf.usermodel.XSLFShape;
+import org.apache.poi.xslf.usermodel.XSLFSlide;
 import org.apache.poi.xslf.usermodel.XSLFTextShape;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+import org.apache.poi.xwpf.usermodel.IBodyElement;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
-
-import com.pilot.core.message.Attachment;
-import com.pilot.core.tool.runtime.ToolArtifacts;
-import com.pilot.core.util.FileNames;
-import com.pilot.core.util.Sha256;
-import com.pilot.kit.util.Checks;
-
 import tools.jackson.databind.JsonNode;
 
-/** office 与 read_file 共用的限额、OOXML 防护和四类文件的文本抽取。 */
+import javax.imageio.ImageIO;
+import java.awt.Font;
+import java.awt.GraphicsEnvironment;
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+/**
+ * office 与 read_file 共用的限额校验、OOXML 安全加固、PDF 渲染辅助与四类文档纯文本抽取
+ */
 public final class OfficeSupport {
 
-    static final long MAX_SPEC_BYTES = 2_000_000L;
-    static final long MAX_OFFICE_BYTES = 20_000_000L;
-    static final int MAX_TEXT_CHARS = 30_000;
-    static final int MAX_INSPECT_CHARS = 24_000;
-    static final int MAX_BLOCKS = 400;
-    static final int MAX_TABLE_CELLS = 5_000;
-    static final int MAX_TEXT_LENGTH = 20_000;
+    static final long MAX_SPEC_BYTES = 2_000_000L; // 规格 JSON 文件大小上限
+    static final long MAX_OFFICE_BYTES = 20_000_000L; // Office/PDF 文件大小上限
+    static final int MAX_TEXT_CHARS = 30_000; // 纯文本读回最大字符数
+    static final int MAX_INSPECT_CHARS = 24_000; // inspect JSON 展示最大字符数
+    static final int MAX_BLOCKS = 400; // 单文档允许的内容块数量上限
+    static final int MAX_TABLE_CELLS = 5_000; // 单文档表格单元格总数上限
+    static final int MAX_TEXT_LENGTH = 20_000; // 单个文本块字符数上限
 
-    private static volatile boolean zipHardened;
-    private static volatile boolean fontRegistered;
+    private static volatile boolean zipHardened; // OOXML zip 防护初始化标记
+    private static volatile boolean fontRegistered; // AWT 中文字体注册初始化标记
 
     private OfficeSupport() {
     }
 
-    /** OOXML 是 zip：显式给出膨胀比、单条目、条目数和文本上限，避免只靠文件大小挡 zip bomb。 */
+    /**
+     * 显式收紧 OOXML zip 膨胀比、单条目大小、条目数与文本上限，防范 zip bomb
+     */
     public static void hardenZip() {
         if (zipHardened) {
             return;
@@ -79,6 +84,9 @@ public final class OfficeSupport {
         }
     }
 
+    /**
+     * 将超大尺寸 PDF 页面的渲染 DPI 限制在安全像素边界内，防止单页光栅化 OOM
+     */
     public static float boundedPdfDpi(PDPage page, float requestedDpi) {
         PDRectangle mediaBox = page.getMediaBox();
         if (mediaBox == null) {
@@ -87,7 +95,7 @@ public final class OfficeSupport {
         PDRectangle box = mediaBox;
         PDRectangle cropBox = page.getCropBox();
         if (cropBox != null && cropBox.getWidth() > 0 && cropBox.getHeight() > 0
-            && (cropBox.getWidth() < mediaBox.getWidth() || cropBox.getHeight() < mediaBox.getHeight())) {
+                && (cropBox.getWidth() < mediaBox.getWidth() || cropBox.getHeight() < mediaBox.getHeight())) {
             box = cropBox;
         }
         double width = Math.max(1.0, box.getWidth());
@@ -101,9 +109,12 @@ public final class OfficeSupport {
         double pixelsPerPoint = requestedDpi / 72.0;
         double scale = Math.min(1.0, Math.min(8192.0 / (width * pixelsPerPoint), 8192.0 / (height * pixelsPerPoint)));
         scale = Math.min(scale, Math.sqrt(32_000_000.0 / (width * height * pixelsPerPoint * pixelsPerPoint)));
-        return (float)(requestedDpi * scale);
+        return (float) (requestedDpi * scale);
     }
 
+    /**
+     * 安全格式化单元格文本：公式求值异常或遇到循环引用时降级返回原始公式文本
+     */
     public static String safeCellText(Cell cell, DataFormatter formatter, FormulaEvaluator evaluator) {
         if (cell.getCellType() != CellType.FORMULA) {
             return formatter.formatCellValue(cell).strip();
@@ -122,46 +133,44 @@ public final class OfficeSupport {
     }
 
     public static BufferedImage renderPdfPage(PDFRenderer renderer, PDPage page, int pageIndex, float requestedDpi)
-        throws IOException {
+            throws IOException {
         return renderer.renderImageWithDPI(pageIndex, boundedPdfDpi(page, requestedDpi));
     }
 
     public static BufferedImage renderPdfPage(PDFRenderer renderer, PDPage page, int pageIndex, float requestedDpi,
-        ImageType imageType) throws IOException {
+            ImageType imageType) throws IOException {
         return renderer.renderImageWithDPI(pageIndex, boundedPdfDpi(page, requestedDpi), imageType);
     }
 
-    /** PDF 逐页渲染结果：输出目录、实际成功渲染的页数以及附带的图片附件。 */
+    /**
+     * PDF 逐页渲染结果：输出目录、实际成功渲染的页数以及附带图片（跨包公共契约，保留 Java record）
+     */
     public record RenderedPdf(Path directory, int renderedPages, List<Attachment> images) {
     }
 
     /**
-     * 基于绝对路径、文件大小、最后修改时间与总页数生成稳定的 PDF 渲染缓存键，
-     * 避免同名覆盖复用旧图或高页数截断碰撞。
+     * 基于绝对路径、文件大小、最后修改时间与总页数生成稳定的 PDF 渲染缓存键，避免覆盖或页数碰撞
      */
     public static String pdfCacheKey(Path file, int pages) throws IOException {
-        var sha = Sha256.newDigest();
+        MessageDigest sha = Sha256.newDigest();
         sha.update(file.toAbsolutePath().toString().getBytes(StandardCharsets.UTF_8));
-        sha.update((byte)0);
+        sha.update((byte) 0);
         sha.update(Long.toString(Files.size(file)).getBytes(StandardCharsets.UTF_8));
-        sha.update((byte)0);
+        sha.update((byte) 0);
         sha.update(Long.toString(Files.getLastModifiedTime(file).toMillis()).getBytes(StandardCharsets.UTF_8));
-        sha.update((byte)0);
+        sha.update((byte) 0);
         sha.update(Integer.toString(pages).getBytes(StandardCharsets.UTF_8));
         return Sha256.finishHex(sha).substring(0, 32);
     }
 
     /**
-     * 解析 PDF 页码或范围（如 {@code "3"}、{@code "2-5"}）。
-     *
-     * @param defaultPages 入参为空时的默认最大页数
-     * @param maxPages     单次允许的最大页数
-     * @param clampUpper   {@code true} 时超出上限或总页数自动裁剪；{@code false} 时直接抛异常拒绝
+     * 解析 PDF 页码或范围（如 {@code "3"}、{@code "2-5"}）；clampUpper 为 true 时自动裁剪上界，否则拒绝
      */
     public static int[] parsePageRange(Object rawValue, int total, int defaultPages, int maxPages, boolean clampUpper) {
         if (rawValue == null || rawValue.toString().isBlank()) {
-            return new int[] {1, Math.min(total, defaultPages)};
+            return new int[]{1, Math.min(total, defaultPages)};
         }
+
         String text = rawValue.toString().strip();
         int start;
         int end;
@@ -176,28 +185,33 @@ public final class OfficeSupport {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("pages 必须是页码或范围，例如 \"3\" 或 \"2-5\"");
         }
-        Checks.isTrue(start >= 1 && end >= start && start <= total,
-            () -> new IllegalArgumentException("pages 超出范围: " + text));
+
+        Checks.isTrue(start >= 1 && end >= start && start <= total, "pages 超出范围: " + text);
         if (clampUpper) {
             end = Math.min(end, Math.min(total, start + maxPages - 1));
         } else {
-            Checks.isTrue(end <= total && end - start + 1 <= maxPages,
-                () -> new IllegalArgumentException("pages 超出范围: " + text));
+            Checks.isTrue(end <= total && end - start + 1 <= maxPages, "pages 超出范围: " + text);
         }
-        return new int[] {start, end};
+        return new int[]{start, end};
     }
 
+    /**
+     * PDF 逐页渲染配置选项（跨包公共契约，保留 Java record）
+     */
     public record PdfRenderOptions(String artifactPrefix, float dpi, long maxPngBytes, int maxImages,
-        boolean stopAtMaxImages) {
+            boolean stopAtMaxImages) {
     }
 
-    /** 按闭区间逐页渲染 PDF 到产物目录（按内容摘要去重），并按上限返回图片附件。 */
+    /**
+     * 按闭区间逐页渲染 PDF 到产物目录（按内容摘要去重），并按上限返回图片附件
+     */
     public static RenderedPdf renderPdfPages(PDDocument document, Path source, int[] range, PdfRenderOptions options)
-        throws IOException {
+            throws IOException {
         Path dir = ToolArtifacts.directory(options.artifactPrefix() + pdfCacheKey(source, document.getNumberOfPages()));
         PDFRenderer renderer = new PDFRenderer(document);
         List<Attachment> images = new ArrayList<>();
         int rendered = 0;
+
         for (int page = range[0]; page <= range[1]; page++) {
             if (options.stopAtMaxImages() && images.size() >= options.maxImages()) {
                 break;
@@ -217,26 +231,25 @@ public final class OfficeSupport {
     }
 
     static void bounded(Path file, long limit) throws IOException {
-        Checks.isTrue(Files.isRegularFile(file) && Files.size(file) <= limit,
-            () -> new IllegalArgumentException("文件不存在或超过大小限制 " + limit));
+        Checks.isTrue(Files.isRegularFile(file) && Files.size(file) <= limit, "文件不存在或超过大小限制 " + limit);
     }
 
     static void requireArray(JsonNode node, int min, int max, String field) {
-        Checks.isTrue(node.isArray() && node.size() >= min && node.size() <= max,
-            () -> new IllegalArgumentException(field + " 数量须为 " + min + "–" + max));
+        Checks.isTrue(node.isArray() && node.size() >= min && node.size() <= max, field + " 数量须为 " + min + "–" + max);
     }
 
-    /** 规格里的字符串一律显式取，避免把对象/数组/超长文本塞进产物。 */
+    /**
+     * 显式读取规格 JSON 字符串字段，校验类型与最大长度上限
+     */
     static String text(JsonNode node, String field, int maxLength, boolean required) {
         JsonNode value = node == null ? null : node.path(field);
         if (value == null || value.isNull() || value.isMissingNode()) {
-            Checks.isTrue(!required, () -> new IllegalArgumentException("缺少字段 " + field));
+            Checks.isTrue(!required, "缺少字段 " + field);
             return "";
         }
-        Checks.isTrue(value.isTextual(), () -> new IllegalArgumentException(field + " 必须是字符串"));
-        String text = value.asText();
-        Checks.isTrue(text.length() <= maxLength,
-            () -> new IllegalArgumentException(field + " 超过 " + maxLength + " 字符上限"));
+        Checks.isTrue(value.isString(), field + " 必须是字符串");
+        String text = value.asString();
+        Checks.isTrue(text.length() <= maxLength, field + " 超过 " + maxLength + " 字符上限");
         return text;
     }
 
@@ -255,7 +268,9 @@ public final class OfficeSupport {
         return isOoxml(file) || ".pdf".equals(extension(file));
     }
 
-    /** 独立读回：把四类二进制文件抽成可核对的纯文本，不做任何排版还原。 */
+    /**
+     * 独立读回：把四类二进制文档抽成可核对的纯文本，不还原排版
+     */
     public static String extractText(Path file) throws IOException {
         hardenZip();
         bounded(file, MAX_OFFICE_BYTES);
@@ -274,7 +289,7 @@ public final class OfficeSupport {
         hardenZip();
         try (InputStream in = Files.newInputStream(file); XSSFWorkbook book = new XSSFWorkbook(in)) {
             DataFormatter formatter = new DataFormatter(Locale.ROOT);
-            var evaluator = book.getCreationHelper().createFormulaEvaluator();
+            FormulaEvaluator evaluator = book.getCreationHelper().createFormulaEvaluator();
             for (Sheet sheet : book) {
                 out.append("[sheet] ").append(sheet.getSheetName()).append('\n');
                 for (Row row : sheet) {
@@ -293,9 +308,9 @@ public final class OfficeSupport {
         StringBuilder out = new StringBuilder();
         hardenZip();
         try (InputStream in = Files.newInputStream(file); XMLSlideShow deck = new XMLSlideShow(in)) {
-            for (var slide : deck.getSlides()) {
+            for (XSLFSlide slide : deck.getSlides()) {
                 out.append("[slide ").append(slide.getSlideNumber()).append("]\n");
-                for (var shape : slide.getShapes()) {
+                for (XSLFShape shape : slide.getShapes()) {
                     if (shape instanceof XSLFTextShape textShape) {
                         out.append(textShape.getText()).append('\n');
                     }
@@ -309,7 +324,7 @@ public final class OfficeSupport {
         StringBuilder out = new StringBuilder();
         hardenZip();
         try (InputStream in = Files.newInputStream(file); XWPFDocument document = new XWPFDocument(in)) {
-            for (var element : document.getBodyElements()) {
+            for (IBodyElement element : document.getBodyElements()) {
                 if (element instanceof XWPFParagraph paragraph) {
                     out.append(paragraph.getText()).append('\n');
                 } else if (element instanceof XWPFTable table) {
@@ -339,7 +354,9 @@ public final class OfficeSupport {
         }
     }
 
-    /** AWT 渲染 PPT 时尽力注册一份系统中文 TrueType 字体；失败不影响原有回退与明确提示。 */
+    /**
+     * AWT 渲染 PPT 时尽力注册一份系统中文 TrueType 字体；失败不影响回退与明确提示
+     */
     static void ensureCjkFontRegistered() {
         if (fontRegistered) {
             return;
@@ -358,7 +375,7 @@ public final class OfficeSupport {
                     GraphicsEnvironment.getLocalGraphicsEnvironment().registerFont(font);
                     return;
                 } catch (Exception ignored) {
-                    // 字体不可用是能力缺失，不是错误；渲染结果文本会提示模型核对缺字。
+                    // 字体不可用属于能力缺失，不中断渲染；结果文本会提示核对缺字
                 }
             }
         }

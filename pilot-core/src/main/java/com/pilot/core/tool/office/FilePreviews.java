@@ -1,5 +1,12 @@
 package com.pilot.core.tool.office;
 
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.rendering.ImageType;
+import org.apache.pdfbox.rendering.PDFRenderer;
+import org.apache.poi.xslf.usermodel.XSLFSlide;
+
+import javax.imageio.ImageIO;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
@@ -13,31 +20,27 @@ import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.stream.IntStream;
 
-import javax.imageio.ImageIO;
-
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.rendering.ImageType;
-import org.apache.pdfbox.rendering.PDFRenderer;
-import org.apache.poi.xslf.usermodel.XSLFSlide;
-
 /**
- * 文件工作台的 PDF 逐页高清预览与 {@link OfficeTool} 幻灯片自检渲染。
- *
- * <p>DOCX / XLSX / PPTX 的界面预览已统一由浏览器端跨平台 OOXML 高保真引擎渲染，不再在服务端使用
- * AWT {@code Graphics2D} 拼画分页快照；本类仅保留 PDF（PDFBox）逐页光栅化及 {@code office render_pptx} 所需的单页绘制。
+ * 文件工作台的 PDF 逐页高清预览与 {@link OfficeTool} 幻灯片自检渲染
+ * <p>
+ * DOCX / XLSX / PPTX 的界面预览统一由浏览器端跨平台 OOXML 引擎渲染，不再在服务端使用 AWT 拼画分页快照；
+ * 本类仅保留 PDF 逐页光栅化以及 {@code office render_pptx} 所需的单页绘制。
  */
 public final class FilePreviews {
-    /** 单次预览最多生成 30 页，避免大文件拖垮会话。 */
-    public static final int MAX_PAGES = 30;
-    private static final String META_FILE = ".preview-meta";
-    private static final float PDF_DPI = 144f;
-    private static final Object[] LOCKS = IntStream.range(0, 32).mapToObj(i -> new Object()).toArray();
-    private static final Color PAPER = Color.WHITE;
+
+    public static final int MAX_PAGES = 30; // 单次预览最多生成页数，避免大文件拖垮会话
+
+    private static final String META_FILE = ".preview-meta"; // 预览缓存元信息文件名
+    private static final float PDF_DPI = 144f; // PDF 预览默认渲染分辨率
+    private static final Object[] LOCKS = IntStream.range(0, 32).mapToObj(i -> new Object()).toArray(); // 按输出目录哈希分段的渲染锁
+    private static final Color PAPER = Color.WHITE; // 幻灯片绘制底色
 
     private FilePreviews() {
     }
 
+    /**
+     * 预览生成结果（跨包对外暴露，保留 Java record 契约）
+     */
     public record Result(int pages, String notice) {
     }
 
@@ -50,6 +53,7 @@ public final class FilePreviews {
                 default -> new Result(0, "当前格式不支持服务端分页快照预览");
             };
         }
+
         Path normalizedDir = directory.toAbsolutePath().normalize();
         Object lock = LOCKS[(normalizedDir.hashCode() & Integer.MAX_VALUE) % LOCKS.length];
         synchronized (lock) {
@@ -75,8 +79,9 @@ public final class FilePreviews {
                 return null;
             }
             int pages = Integer.parseInt(lines.get(0).strip());
-            if (pages < 1 || !Files.isRegularFile(directory.resolve("page-1.png"))
-                || !Files.isRegularFile(directory.resolve("page-" + pages + ".png"))) {
+            if (pages < 1
+                    || !Files.isRegularFile(directory.resolve("page-1.png"))
+                    || !Files.isRegularFile(directory.resolve("page-" + pages + ".png"))) {
                 return null;
             }
             String notice = String.join("\n", lines.subList(1, lines.size()));
@@ -95,6 +100,7 @@ public final class FilePreviews {
             Files.writeString(temp, result.pages() + "\n" + result.notice(), StandardCharsets.UTF_8);
             Files.move(temp, directory.resolve(META_FILE), StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException ignored) {
+            // 缓存元数据写入失败不影响本次已生成的 PNG 返回
         }
     }
 
@@ -105,8 +111,8 @@ public final class FilePreviews {
             PDFRenderer renderer = new PDFRenderer(document);
             renderer.setSubsamplingAllowed(true);
             for (int page = 1; page <= total; page++) {
-                BufferedImage img =
-                    OfficeSupport.renderPdfPage(renderer, document.getPage(page - 1), page - 1, PDF_DPI, ImageType.RGB);
+                BufferedImage img = OfficeSupport.renderPdfPage(
+                        renderer, document.getPage(page - 1), page - 1, PDF_DPI, ImageType.RGB);
                 writeAtomic(img, directory.resolve("page-" + page + ".png"));
             }
             String notice = "按 PDF 原始版式高清渲染" + (rawPages > MAX_PAGES ? "，仅前 " + MAX_PAGES + " 页" : "");
@@ -114,7 +120,9 @@ public final class FilePreviews {
         }
     }
 
-    /** 供 {@link OfficeTool} 执行 {@code render_pptx} 视觉自检使用。 */
+    /**
+     * 供 {@link OfficeTool} 执行 {@code render_pptx} 视觉自检使用
+     */
     static BufferedImage renderSlide(XSLFSlide slide, Dimension size) {
         int outW = Math.max(1, size.width);
         int outH = Math.max(1, size.height);

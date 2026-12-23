@@ -1,5 +1,21 @@
 package com.pilot.core.tool.office;
 
+import com.pilot.core.nativebridge.PilotNativePdf;
+import com.pilot.core.tool.ToolResult;
+import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.wire.Jsons;
+import org.apache.pdfbox.Loader;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.PDPageContentStream;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.font.PDFont;
+import org.apache.pdfbox.pdmodel.font.PDType0Font;
+import org.apache.pdfbox.text.PDFTextStripper;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.file.Files;
@@ -9,69 +25,63 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import org.apache.pdfbox.Loader;
-import org.apache.pdfbox.pdmodel.PDDocument;
-import org.apache.pdfbox.pdmodel.PDPage;
-import org.apache.pdfbox.pdmodel.PDPageContentStream;
-import org.apache.pdfbox.pdmodel.common.PDRectangle;
-import org.apache.pdfbox.pdmodel.font.PDFont;
-import org.apache.pdfbox.pdmodel.font.PDType0Font;
-import org.apache.pdfbox.text.PDFTextStripper;
-
-import com.pilot.core.nativebridge.PilotNativePdf;
-import com.pilot.core.tool.ToolResult;
-import com.pilot.core.workspace.PathValidator;
-import com.pilot.kit.util.Checks;
-import com.pilot.kit.wire.Jsons;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
-/** PDF：优先使用 Rust 嵌入式 Typst 出版级排版引擎，不可用时无缝回退 PDFBox；支持逐页渲染与文本读回。 */
+/**
+ * PDF 生成、检查与逐页渲染工具：优先调用 Rust 嵌入式 Typst 引擎，不可用时无缝回退 PDFBox
+ */
 final class OfficePdf {
 
-    private static final ObjectMapper JSON = Jsons.mapper();
-    private static final float LEFT = 50f;
-    private static final float RIGHT = 50f;
-    private static final float TOP = 790f;
-    private static final float BOTTOM = 50f;
-    private static final float LEADING = 16f;
-    private static final float DPI = 110f;
-    private static final int MAX_PAGES = 40;
-    private static final long MAX_PNG_BYTES = 5L * 1024 * 1024;
-    private static final int MAX_MARKDOWN_CHARS = 200_000;
+    private static final ObjectMapper JSON = Jsons.mapper(); // 读回结果 JSON 序列化器
+    private static final float LEFT = 50f; // A4 左边距（pt）
+    private static final float RIGHT = 50f; // A4 右边距（pt）
+    private static final float TOP = 790f; // A4 起始基线纵坐标（pt）
+    private static final float BOTTOM = 50f; // A4 下边距（pt）
+    private static final float LEADING = 16f; // 最小行距（pt）
+    private static final float DPI = 110f; // render_pdf 输出分辨率
+    private static final int MAX_PAGES = 40; // render_pdf 允许的最大页数
+    private static final long MAX_PNG_BYTES = 5L * 1024 * 1024; // 单页渲染 PNG 大小上限
+    private static final int MAX_MARKDOWN_CHARS = 200_000; // Markdown 源码最大字符数
 
     private OfficePdf() {
     }
 
-    /** @return 引擎与字体来源说明，随生成结果一起回给模型，便于判断是否做了 CJK 嵌入。 */
+    /**
+     * 生成 PDF 文件并返回引擎与字体来源说明，便于调用方核对是否已完成 CJK 字体嵌入
+     */
     static String create(Path target, JsonNode spec, PathValidator paths) throws IOException {
         String title = OfficeSupport.text(spec, "title", 500, false);
         String markdown = OfficeSupport.text(spec, "markdown", MAX_MARKDOWN_CHARS, false);
-        List<OfficeBlocks.Block> blocks =
-            spec.has("blocks") || markdown.isBlank() ? OfficeBlocks.parse(spec, "blocks") : List.of();
+        List<OfficeBlocks.Block> blocks = spec.has("blocks") || markdown.isBlank()
+                ? OfficeBlocks.parse(spec, "blocks")
+                : List.of();
         String configuredFont = OfficeSupport.text(spec, "font_path", 500, false);
-        List<Path> explicitFonts = configuredFont.isBlank() ? List.of() : OfficeFonts.candidates(paths, configuredFont);
+        List<Path> explicitFonts = configuredFont.isBlank()
+                ? List.of()
+                : OfficeFonts.candidates(paths, configuredFont);
         String combinedText = OfficeBlocks.allText(title, blocks) + markdown;
         boolean needsCjk = OfficeFonts.needsEmbeddedFont(combinedText);
 
-        Optional<String> nativeResult =
-            tryCreateWithTypst(target, spec, title, markdown, blocks, explicitFonts, needsCjk);
+        // 1. 优先尝试原生 Typst 引擎排版
+        Optional<String> nativeResult = tryCreateWithTypst(
+                target, spec, title, markdown, blocks, explicitFonts, needsCjk);
         if (nativeResult.isPresent()) {
             return nativeResult.get();
         }
+
+        // 2. 回退到纯 Java PDFBox 排版
         List<OfficeBlocks.Block> fallbackBlocks = blocks.isEmpty() ? markdownToFallbackBlocks(markdown) : blocks;
         return createWithPdfBox(target, title, fallbackBlocks, paths, configuredFont, needsCjk);
     }
 
     private static Optional<String> tryCreateWithTypst(Path target, JsonNode spec, String title, String markdown,
-        List<OfficeBlocks.Block> blocks, List<Path> explicitFonts, boolean needsCjk) throws IOException {
+            List<OfficeBlocks.Block> blocks, List<Path> explicitFonts, boolean needsCjk) throws IOException {
         if (!PilotNativePdf.isAvailable()) {
             return Optional.empty();
         }
+
         List<PilotNativePdf.BlockSpec> nativeBlocks = new ArrayList<>(blocks.size());
         for (OfficeBlocks.Block block : blocks) {
-            nativeBlocks.add(new PilotNativePdf.BlockSpec(block.type(), block.text(), block.level(), block.rows(), ""));
+            nativeBlocks.add(new PilotNativePdf.BlockSpec(
+                    block.getType(), block.getText(), block.getLevel(), block.getRows(), ""));
         }
         String subtitle = OfficeSupport.text(spec, "subtitle", 500, false);
         String author = OfficeSupport.text(spec, "author", 200, false);
@@ -80,32 +90,35 @@ final class OfficePdf {
         Boolean toc = spec.path("toc").isBoolean() ? spec.path("toc").asBoolean() : null;
         List<String> fontPaths = explicitFonts.stream().map(p -> p.toAbsolutePath().toString()).toList();
 
-        var request = new PilotNativePdf.RenderRequest(title, subtitle, author, markdown, nativeBlocks, pageSize,
-            marginMm, toc, fontPaths, List.of());
+        PilotNativePdf.RenderRequest request = new PilotNativePdf.RenderRequest(
+                title, subtitle, author, markdown, nativeBlocks, pageSize, marginMm, toc, fontPaths, List.of());
         Optional<PilotNativePdf.RenderResult> rendered = PilotNativePdf.renderDocument(request);
         if (rendered.isEmpty()) {
             return Optional.empty();
         }
+
         PilotNativePdf.RenderResult result = rendered.get();
         if (needsCjk && !result.cjkReady()) {
-            // 未加载到覆盖中文的字体时不静默交付缺字 PDF，交由 PDFBox 给出明确提示。
+            // 未加载到覆盖中文的字体时不静默交付缺字 PDF，交由 PDFBox 给出明确提示
             return Optional.empty();
         }
         Files.write(target, result.pdfBytes());
-        String fontLabel = result.fontsLoaded().isEmpty() ? "Typst 内置字体"
-            : String.join(", ", result.fontsLoaded().stream().limit(3).toList());
-        return Optional
-            .of("引擎=typst（原生排版，页数=" + result.pages() + "，字体=" + fontLabel + (needsCjk ? "，已嵌入 CJK" : "，纯 ASCII") + "）");
+        String fontLabel = result.fontsLoaded().isEmpty()
+                ? "Typst 内置字体"
+                : String.join(", ", result.fontsLoaded().stream().limit(3).toList());
+        return Optional.of("引擎=typst（原生排版，页数=" + result.pages() + "，字体=" + fontLabel
+                + (needsCjk ? "，已嵌入 CJK" : "，纯 ASCII") + "）");
     }
 
     private static String createWithPdfBox(Path target, String title, List<OfficeBlocks.Block> blocks,
-        PathValidator paths, String configuredFont, boolean needsCjk) throws IOException {
+            PathValidator paths, String configuredFont, boolean needsCjk) throws IOException {
         if (!needsCjk) {
             return write(target, title, blocks, null);
         }
+
         List<Path> candidates = OfficeFonts.candidates(paths, configuredFont);
-        Checks.isTrue(!candidates.isEmpty(), () -> new IllegalArgumentException(OfficeFonts.missingFontHint()));
-        // 字体存在不等于可加载、也不等于覆盖所需字形：每个候选用独立文档试生成，全失败才报错。
+        Checks.isTrue(!candidates.isEmpty(), OfficeFonts.missingFontHint());
+        // 字体存在不等于可加载或覆盖全部字形：逐个候选用独立文档试写，全失败才报错
         IOException last = null;
         for (Path candidate : candidates) {
             try {
@@ -114,8 +127,8 @@ final class OfficePdf {
                 last = e;
             }
         }
-        throw new IllegalArgumentException(OfficeFonts.missingFontHint() + " 已尝试 " + candidates.size() + " 个字体，最后错误："
-            + (last == null ? "未知" : last.getMessage()));
+        throw new IllegalArgumentException(OfficeFonts.missingFontHint()
+                + " 已尝试 " + candidates.size() + " 个字体，最后错误：" + (last == null ? "未知" : last.getMessage()));
     }
 
     private static List<OfficeBlocks.Block> markdownToFallbackBlocks(String markdown) {
@@ -142,29 +155,30 @@ final class OfficePdf {
     }
 
     private static String write(Path target, String title, List<OfficeBlocks.Block> blocks, Path fontPath)
-        throws IOException {
+            throws IOException {
         try (PDDocument document = new PDDocument()) {
-            OfficeFonts.FontHandle handle =
-                fontPath == null ? OfficeFonts.standard(document) : OfficeFonts.load(document, fontPath);
+            OfficeFonts.FontHandle handle = fontPath == null
+                    ? OfficeFonts.standard()
+                    : OfficeFonts.load(document, fontPath);
             try (OutputStream out = Files.newOutputStream(target)) {
                 try {
-                    PageWriter writer = new PageWriter(document, handle.font());
+                    PageWriter writer = new PageWriter(document, handle.getFont());
                     if (!title.isBlank()) {
                         writer.line(title, 18f);
                         writer.line("", 11f);
                     }
                     for (OfficeBlocks.Block block : blocks) {
-                        switch (block.type()) {
-                            case "heading" -> writer.line(block.text(), block.level() == 1 ? 16f : 13f);
-                            case "paragraph" -> writer.line(block.text(), 11f);
-                            case "bullet" -> writer.line("• " + block.text(), 11f);
+                        switch (block.getType()) {
+                            case "heading" -> writer.line(block.getText(), block.getLevel() == 1 ? 16f : 13f);
+                            case "paragraph" -> writer.line(block.getText(), 11f);
+                            case "bullet" -> writer.line("• " + block.getText(), 11f);
                             case "page_break" -> writer.newPage();
-                            case "table" -> writer.table(block.rows());
-                            default -> throw new IllegalArgumentException("不支持的块类型：" + block.type());
+                            case "table" -> writer.table(block.getRows());
+                            default -> throw new IllegalArgumentException("不支持的块类型：" + block.getType());
                         }
                     }
                     writer.finish();
-                    if (handle.font() instanceof PDType0Font embedded && embedded.willBeSubset()) {
+                    if (handle.getFont() instanceof PDType0Font embedded && embedded.willBeSubset()) {
                         embedded.subset();
                     }
                     document.save(out);
@@ -174,7 +188,7 @@ final class OfficePdf {
             } finally {
                 handle.close();
             }
-            return "字体=" + handle.source() + (fontPath == null ? "（纯 ASCII）" : "（已嵌入）");
+            return "字体=" + handle.getSource() + (fontPath == null ? "（纯 ASCII）" : "（已嵌入）");
         }
     }
 
@@ -189,34 +203,43 @@ final class OfficePdf {
                 stripper.setEndPage(Math.min(pages, 10));
                 text = stripper.getText(document);
             }
-            return JSON.writeValueAsString(Map.of("parsed", true, "format", "pdf", "pages", pages, "text", text));
+            return JSON.writeValueAsString(Map.of(
+                    "parsed", true,
+                    "format", "pdf",
+                    "pages", pages,
+                    "text", text));
         }
     }
 
-    /** 逐页渲染到产物目录（按内容摘要去重），首四页作为图片回传。 */
+    /**
+     * 逐页渲染 PDF 到产物目录（按内容摘要去重），并附带前四页图片用于视觉自检
+     */
     static ToolResult render(Path file, Object pagesArg) throws IOException {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
             int total = document.getNumberOfPages();
-            Checks.isTrue(total >= 1 && total <= MAX_PAGES,
-                () -> new IllegalArgumentException("PDF 页数须为 1–" + MAX_PAGES + "，当前 " + total));
+            Checks.isTrue(total >= 1 && total <= MAX_PAGES, "PDF 页数须为 1–" + MAX_PAGES + "，当前 " + total);
             int[] range = OfficeSupport.parsePageRange(pagesArg, total, total, MAX_PAGES, false);
             OfficeSupport.RenderedPdf result = OfficeSupport.renderPdfPages(document, file, range,
-                new OfficeSupport.PdfRenderOptions("office-pdf/", DPI, MAX_PNG_BYTES, 4, false));
+                    new OfficeSupport.PdfRenderOptions("office-pdf/", DPI, MAX_PNG_BYTES, 4, false));
             String text = "已渲染 " + result.renderedPages() + " 页，图片目录：" + result.directory()
-                + "。每次只附前四页，其余页用 pages 指定范围分段渲染；图片在产物目录，不能用 read_file 读取。" + "PDF 渲染不检验 Word 排版。";
+                    + "。每次只附前四页，其余页用 pages 指定范围分段渲染；图片在产物目录，不能用 read_file 读取。"
+                    + "PDF 渲染不检验 Word 排版。";
             return new ToolResult(text, List.of(),
-                List.of("office render_pdf " + file.getFileName() + " → " + result.renderedPages() + " 页"),
-                result.images());
+                    List.of("office render_pdf " + file.getFileName() + " → " + result.renderedPages() + " 页"),
+                    result.images());
         }
     }
 
-    /** 简单 A4 垂直排版：按字体实际宽度折行，超出下边距自动翻页。 */
-    private static final class PageWriter {
-        private final PDDocument document;
-        private final PDFont font;
-        private PDPageContentStream stream;
-        private float y;
+    /**
+     * 简单 A4 垂直排版写入器：按字体实际宽度折行，超出下边距自动翻页
+     */
+    private static class PageWriter {
+
+        private final PDDocument document; // 目标 PDF 文档
+        private final PDFont font; // 当前使用的 PDF 字体
+        private PDPageContentStream stream; // 当前页绘制内容流
+        private float y; // 当前文本基线纵坐标
 
         private PageWriter(PDDocument document, PDFont font) throws IOException {
             this.document = document;
@@ -264,12 +287,15 @@ final class OfficePdf {
                     wrappedCells.add(wrapped);
                     maxLines = Math.max(maxLines, wrapped.size());
                 }
+
                 float rowH = padY * 2 + maxLines * lineStep;
                 if (y - rowH < BOTTOM) {
                     newPage();
                 }
                 float topY = y + 9f;
                 float bottomY = topY - rowH;
+
+                // 绘制表头底色、外框与列分割线
                 if (header) {
                     stream.setNonStrokingColor(0.95f, 0.96f, 0.97f);
                     stream.addRect(LEFT, bottomY, tableW, rowH);
@@ -285,17 +311,18 @@ final class OfficePdf {
                     stream.lineTo(cx, topY);
                     stream.stroke();
                 }
+
+                // 逐格写入折行后的文本
                 for (int c = 0; c < cols; c++) {
                     float cellLeft = LEFT + c * colW;
                     List<String> cellLines = wrappedCells.get(c);
                     for (int li = 0; li < cellLines.size(); li++) {
-                        String txt = cellLines.get(li);
                         stream.beginText();
                         stream.setFont(font, fontSize);
-                        stream.setNonStrokingColor(header ? 0.07f : 0.20f, header ? 0.09f : 0.24f,
-                            header ? 0.15f : 0.30f);
+                        stream.setNonStrokingColor(
+                                header ? 0.07f : 0.20f, header ? 0.09f : 0.24f, header ? 0.15f : 0.30f);
                         stream.newLineAtOffset(cellLeft + padX, topY - padY - 8.5f - li * lineStep);
-                        stream.showText(txt);
+                        stream.showText(cellLines.get(li));
                         stream.endText();
                     }
                 }
