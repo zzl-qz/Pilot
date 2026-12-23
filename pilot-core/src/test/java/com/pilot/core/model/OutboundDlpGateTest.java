@@ -21,7 +21,8 @@ import java.util.concurrent.Flow;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
-import com.pilot.kit.provider.WireRequest;
+import com.pilot.kit.provider.model.WireMessage;
+import com.pilot.kit.provider.model.WireRequest;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -229,14 +230,14 @@ class OutboundDlpGateTest {
         String secret = "AKIDz8krbsJ5yKBZQpn74WFkmLPx3EXAMPLE";
         WireRequest req = new WireRequest("gemini-2.5-pro",
             List.of(
-                new WireRequest.WireMessage("system", "frozen system sk-keep-1234567890", List.of(), "", "", List.of()),
-                new WireRequest.WireMessage("user", "credential " + secret, List.of(), "", "", List.of())),
+                new WireMessage("system", "frozen system sk-keep-1234567890", List.of(), "", "", List.of()),
+                new WireMessage("user", "credential " + secret, List.of(), "", "", List.of())),
             List.of(), Duration.ofSeconds(10), Duration.ofSeconds(10), Map.of());
 
         WireRequest redacted = OutboundDlpGate.guardWireRequest(REMOTE_GEMINI, req, OutboundDlpGate.Mode.REDACT);
-        assertEquals("frozen system sk-keep-1234567890", redacted.messages().get(0).content());
-        assertFalse(redacted.messages().get(1).content().contains(secret));
-        assertTrue(redacted.messages().get(1).content().contains("***"));
+        assertEquals("frozen system sk-keep-1234567890", redacted.getMessages().get(0).getContent());
+        assertFalse(redacted.getMessages().get(1).getContent().contains(secret));
+        assertTrue(redacted.getMessages().get(1).getContent().contains("***"));
 
         assertThrows(ModelClientException.class,
             () -> OutboundDlpGate.guardWireRequest(REMOTE_GEMINI, req, OutboundDlpGate.Mode.BLOCK));

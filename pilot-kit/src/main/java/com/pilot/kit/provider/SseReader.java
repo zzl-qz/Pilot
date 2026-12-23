@@ -1,5 +1,9 @@
 package com.pilot.kit.provider;
 
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+import lombok.Setter;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -12,26 +16,46 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import com.pilot.kit.util.Checks;
-
 /**
- * 统一的受限 SSE 流读取与非 SSE JSON 兜底器（P3）。
- * 被 OpenAI Chat、Anthropic Messages、OpenAI Responses 及任意自定义 {@link WireAdapter} 共同复用，
- * 避免每家客户端各自重复实现行长限制、event/data 拼接与首行 JSON 回退逻辑。
+ * 受限 SSE 流读取与非 SSE JSON 兜底解析工具
  */
 public final class SseReader {
+
     public static final int DEFAULT_MAX_LINE_CHARS = 1024 * 1024;
     public static final int DEFAULT_MAX_JSON_BYTES = 32 * 1024 * 1024;
     public static final Limits DEFAULT_LIMITS = new Limits(DEFAULT_MAX_LINE_CHARS, DEFAULT_MAX_JSON_BYTES);
 
-    public record Frame(String event, String data) {
+    @Getter
+    @Setter
+    public static class Frame {
+        private String event; // 事件名（来自 event: 行）
+        private String data; // 事件正文（多行 data: 用换行拼接）
+
+        public Frame() {
+        }
+
+        public Frame(String event, String data) {
+            this.event = event;
+            this.data = data;
+        }
     }
 
-    public record Limits(int maxLineChars, int maxJsonBytes) {
+    @Getter
+    @Setter
+    public static class Limits {
+        private int maxLineChars; // 单行允许的最大字符数
+        private int maxJsonBytes; // 完整 JSON 兜底响应的最大字节数
+
+        public Limits() {
+        }
+
+        public Limits(int maxLineChars, int maxJsonBytes) {
+            this.maxLineChars = maxLineChars;
+            this.maxJsonBytes = maxJsonBytes;
+        }
     }
 
-    /** 单行或兜底 JSON 超过上限时抛出的受检异常，供上层按永久性响应超限归类。 */
-    public static final class LimitExceededException extends IOException {
+    public static class LimitExceededException extends IOException {
         public LimitExceededException(String message) {
             super(message);
         }
@@ -40,7 +64,6 @@ public final class SseReader {
     private SseReader() {
     }
 
-    /** 响应头明确声明为 JSON 且非 SSE 时返回 true。 */
     public static boolean isJsonContentType(HttpHeaders headers) {
         if (headers == null) {
             return false;
@@ -49,7 +72,6 @@ public final class SseReader {
         return type.contains("application/json") && !type.contains("text/event-stream");
     }
 
-    /** 响应头为 HTML 错误页时返回 true。 */
     public static boolean isHtmlContentType(HttpHeaders headers) {
         if (headers == null) {
             return false;
@@ -58,21 +80,27 @@ public final class SseReader {
         return type.contains("text/html");
     }
 
-    /** 按字节上限读取完整 JSON 响应体。 */
+    /**
+     * 按字节上限读取完整 JSON 响应体
+     */
     public static String readLimitedJson(InputStream body, int maxBytes) throws IOException {
         byte[] bytes = body.readNBytes(maxBytes + 1);
-        Checks.isTrue(bytes.length <= maxBytes, () -> new LimitExceededException("响应正文超过 " + maxBytes + " 字节上限"));
+        Checks.isTrue(bytes.length <= maxBytes,
+                () -> new LimitExceededException("响应正文超过 " + maxBytes + " 字节上限"));
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    /** 按字符上限读取剩余文本（用于流式接口返回完整 JSON 时的兜底读取）。 */
+    /**
+     * 按字符上限读取剩余文本（用于流式接口意外返回完整 JSON 时的兜底读取）
+     */
     public static String readLimitedRemaining(BufferedReader reader, int maxLineChars, int remainingChars)
-        throws IOException {
+            throws IOException {
         StringBuilder out = new StringBuilder();
         int cap = Math.max(0, remainingChars);
         String line;
         while ((line = readLine(reader, maxLineChars)) != null) {
-            Checks.isTrue(out.length() + line.length() + 1 <= cap, () -> new LimitExceededException("JSON 响应超过上限"));
+            Checks.isTrue(out.length() + line.length() + 1 <= cap,
+                    () -> new LimitExceededException("JSON 响应超过上限"));
             if (!out.isEmpty()) {
                 out.append('\n');
             }
@@ -81,9 +109,13 @@ public final class SseReader {
         return out.toString();
     }
 
-    /** 与 BufferedReader.readLine 一致的换行规则，但在超长行分配完成前立即拒绝。 */
+    /**
+     * 按标准换行规则读取单行，在超过最大字符数前立即拒绝
+     */
     public static String readLine(BufferedReader reader, int maxChars) throws IOException {
-        Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new InterruptedIOException("SSE 读取被中断"));
+        Checks.isTrue(!Thread.currentThread().isInterrupted(),
+                () -> new InterruptedIOException("SSE 读取被中断"));
+
         StringBuilder result = new StringBuilder();
         int value;
         while ((value = reader.read()) != -1) {
@@ -98,38 +130,41 @@ public final class SseReader {
                 return result.toString();
             }
             Checks.isTrue(result.length() < maxChars,
-                () -> new LimitExceededException("SSE 行超过 " + maxChars + " 字符上限"));
-            result.append((char)value);
+                    () -> new LimitExceededException("SSE 行超过 " + maxChars + " 字符上限"));
+            result.append((char) value);
         }
         return result.isEmpty() ? null : result.toString();
     }
 
     /**
-     * 按标准 SSE（{@code event:} / {@code data:} / 空行分帧）读取流；
-     * 若尚未收到任何帧前首行以 {@code &#123;} 开头，则自动作为完整 JSON 交给 {@code onBufferedJson} 处理。
+     * 按标准 SSE（event / data / 空行分帧）读取流；首行若以 '{' 开头则自动转交 JSON 兜底回调
      */
     public static <R> R readEventStream(InputStream body, Limits limits, Consumer<Frame> onFrame,
-        Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
+                                        Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
         return readEventStream(body, limits, onFrame, null, onBufferedJson, onEnd);
     }
 
     /**
-     * 按标准 SSE 读取流，并在收到注释心跳行（如 {@code : ping} / {@code : keepalive}）时回调 {@code onHeartbeat}。
+     * 按标准 SSE 读取流，并在收到注释心跳行（如 : ping）时回调 onHeartbeat
      */
     public static <R> R readEventStream(InputStream body, Limits limits, Consumer<Frame> onFrame, Runnable onHeartbeat,
-        Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
+                                        Function<String, R> onBufferedJson, Supplier<R> onEnd) throws IOException {
         Limits active = limits == null ? DEFAULT_LIMITS : limits;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
             String eventName = "";
             StringBuilder data = new StringBuilder();
             boolean sawFrame = false;
             String line;
-            while ((line = readLine(reader, active.maxLineChars())) != null) {
+
+            while ((line = readLine(reader, active.getMaxLineChars())) != null) {
+                // 尚未收到任何 SSE 帧前直接遇到 JSON 对象，按完整 JSON 响应兜底处理
                 if (data.isEmpty() && !sawFrame && line.stripLeading().startsWith("{")) {
-                    String rest =
-                        readLimitedRemaining(reader, active.maxLineChars(), active.maxJsonBytes() - line.length() - 1);
+                    int remaining = active.getMaxJsonBytes() - line.length() - 1;
+                    String rest = readLimitedRemaining(reader, active.getMaxLineChars(), remaining);
                     return onBufferedJson.apply(rest.isEmpty() ? line : line + "\n" + rest);
                 }
+
+                // 空行表示一帧结束，派发当前已收集的 event + data
                 if (line.isBlank()) {
                     if (!data.isEmpty() || !eventName.isEmpty()) {
                         sawFrame = true;
@@ -139,12 +174,15 @@ public final class SseReader {
                     data.setLength(0);
                     continue;
                 }
+
+                // 冒号开头的注释行视为服务端心跳
                 if (line.startsWith(":")) {
                     if (onHeartbeat != null) {
                         onHeartbeat.run();
                     }
                     continue;
                 }
+
                 if (line.startsWith("event:")) {
                     eventName = line.substring(6).strip();
                 } else if (line.startsWith("data:")) {
@@ -154,6 +192,7 @@ public final class SseReader {
                     data.append(line.substring(5).stripLeading());
                 }
             }
+
             if (!data.isEmpty() || !eventName.isEmpty()) {
                 onFrame.accept(new Frame(eventName, data.toString()));
             }

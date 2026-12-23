@@ -1,4 +1,4 @@
-package com.pilot.kit.provider;
+package com.pilot.kit.provider.gemini;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -10,16 +10,22 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Gemini FunctionDeclaration 专用 JSON Schema 降级清洗器：
- * 解析 {@code $ref}，展开 {@code allOf} / {@code anyOf} / {@code oneOf}，转换 {@code const}，
- * 清理 {@code patternProperties} 与非标准 {@code format}，避免复杂 MCP Schema 触发 HTTP 400。
+ * Gemini FunctionDeclaration 专用 JSON Schema 降级清洗器
+ * <p>
+ * 解析 $ref、展开 allOf/anyOf/oneOf、转换 const，并剔除 patternProperties 与非标准 format。
  */
 final class GeminiSchemaSanitizer {
-    private static final Set<String> UNSUPPORTED_SCHEMA_KEYS =
-        Set.of("additionalProperties", "$schema", "$id", "default", "exclusiveMinimum", "exclusiveMaximum", "examples",
-            "$defs", "definitions", "title", "propertyNames", "dependencies", "dependentRequired", "if", "then", "else",
-            "not", "minProperties", "maxProperties", "uniqueItems", "contentEncoding", "contentMediaType", "readOnly",
-            "writeOnly", "deprecated", "patternProperties");
+
+    private static final Set<String> UNSUPPORTED_SCHEMA_KEYS = Set.of(
+            "additionalProperties", "$schema", "$id", "default", "exclusiveMinimum", "exclusiveMaximum",
+            "examples", "$defs", "definitions", "title", "propertyNames", "dependencies",
+            "dependentRequired", "if", "then", "else", "not", "minProperties", "maxProperties",
+            "uniqueItems", "contentEncoding", "contentMediaType", "readOnly", "writeOnly",
+            "deprecated", "patternProperties");
+
+    private static final Set<String> HANDLED_COMBINATOR_KEYS = Set.of(
+            "const", "$ref", "anyOf", "oneOf", "allOf");
+
     private static final Set<String> ALLOWED_STRING_FORMATS = Set.of("enum", "date-time");
     private static final Set<String> ALLOWED_INTEGER_FORMATS = Set.of("int32", "int64");
     private static final Set<String> ALLOWED_NUMBER_FORMATS = Set.of("float", "double");
@@ -28,6 +34,9 @@ final class GeminiSchemaSanitizer {
     private GeminiSchemaSanitizer() {
     }
 
+    /**
+     * 清洗传入的 JSON Schema，输出符合 Gemini FunctionDeclaration 约束的副本
+     */
     static Map<String, Object> sanitize(Map<String, Object> schema) {
         Map<String, Map<String, Object>> defs = collectDefs(schema);
         return sanitizeNode(schema, defs, new HashSet<>(), 0);
@@ -37,22 +46,26 @@ final class GeminiSchemaSanitizer {
     private static Map<String, Map<String, Object>> collectDefs(Map<String, Object> schema) {
         Map<String, Map<String, Object>> defs = new LinkedHashMap<>();
         for (String key : List.of("$defs", "definitions")) {
-            if (schema.get(key) instanceof Map<?, ?> rawDefs) {
-                for (Map.Entry<?, ?> entry : rawDefs.entrySet()) {
-                    if (entry.getValue() instanceof Map<?, ?> defMap) {
-                        defs.put(String.valueOf(entry.getKey()), (Map<String, Object>)defMap);
-                    }
+            if (!(schema.get(key) instanceof Map<?, ?> rawDefs)) {
+                continue;
+            }
+            for (Map.Entry<?, ?> entry : rawDefs.entrySet()) {
+                if (entry.getValue() instanceof Map<?, ?> defMap) {
+                    defs.put(String.valueOf(entry.getKey()), (Map<String, Object>) defMap);
                 }
             }
         }
         return defs;
     }
 
-    private static Map<String, Object> sanitizeNode(Map<String, Object> schema, Map<String, Map<String, Object>> defs,
-        Set<String> visiting, int depth) {
+    private static Map<String, Object> sanitizeNode(Map<String, Object> schema,
+                                                    Map<String, Map<String, Object>> defs,
+                                                    Set<String> visiting, int depth) {
         if (depth >= MAX_SCHEMA_DEPTH) {
             return fallbackType(schema);
         }
+
+        // 优先展开 $ref、allOf 与 anyOf/oneOf 组合子
         if (schema.get("$ref") instanceof String ref) {
             return resolveRef(ref, schema, defs, visiting, depth);
         }
@@ -63,11 +76,15 @@ final class GeminiSchemaSanitizer {
         if (union instanceof List<?> branches && !branches.isEmpty()) {
             return collapseUnion(schema, branches, defs, visiting, depth);
         }
+
+        // 逐项复制并清洗兼容属性
         Map<String, Object> out = new LinkedHashMap<>();
         boolean hadPatternProperties = schema.containsKey("patternProperties");
         for (Map.Entry<String, Object> entry : schema.entrySet()) {
             applySchemaEntry(entry.getKey(), entry.getValue(), out, defs, visiting, depth);
         }
+
+        // 补齐 const / patternProperties 降级与 format/enum 裁剪
         if (schema.containsKey("const")) {
             applyConst(schema.get("const"), out);
         }
@@ -80,9 +97,9 @@ final class GeminiSchemaSanitizer {
 
     @SuppressWarnings("unchecked")
     private static void applySchemaEntry(String key, Object value, Map<String, Object> out,
-        Map<String, Map<String, Object>> defs, Set<String> visiting, int depth) {
-        if (value == null || UNSUPPORTED_SCHEMA_KEYS.contains(key) || "const".equals(key) || "$ref".equals(key)
-            || "anyOf".equals(key) || "oneOf".equals(key) || "allOf".equals(key)) {
+                                         Map<String, Map<String, Object>> defs,
+                                         Set<String> visiting, int depth) {
+        if (value == null || UNSUPPORTED_SCHEMA_KEYS.contains(key) || HANDLED_COMBINATOR_KEYS.contains(key)) {
             return;
         }
         if ("type".equals(key) && value instanceof List<?> list) {
@@ -94,45 +111,28 @@ final class GeminiSchemaSanitizer {
             for (Map.Entry<?, ?> prop : props.entrySet()) {
                 if (prop.getValue() instanceof Map<?, ?> nested) {
                     cleanProps.put(String.valueOf(prop.getKey()),
-                        sanitizeNode((Map<String, Object>)nested, defs, visiting, depth + 1));
+                            sanitizeNode((Map<String, Object>) nested, defs, visiting, depth + 1));
                 }
             }
             out.put("properties", cleanProps);
             return;
         }
         if ("items".equals(key) && value instanceof Map<?, ?> nested) {
-            out.put("items", sanitizeNode((Map<String, Object>)nested, defs, visiting, depth + 1));
+            out.put("items", sanitizeNode((Map<String, Object>) nested, defs, visiting, depth + 1));
             return;
         }
         out.put(key, value);
     }
 
-    private static void collapseTypeArray(List<?> list, Map<String, Object> out) {
-        String primary = null;
-        boolean nullable = false;
-        for (Object item : list) {
-            String t = String.valueOf(item);
-            if ("null".equals(t)) {
-                nullable = true;
-            } else if (primary == null) {
-                primary = t;
-            }
-        }
-        if (primary != null) {
-            out.put("type", primary);
-        }
-        if (nullable) {
-            out.put("nullable", true);
-        }
-    }
-
     private static Map<String, Object> resolveRef(String ref, Map<String, Object> outer,
-        Map<String, Map<String, Object>> defs, Set<String> visiting, int depth) {
+                                                  Map<String, Map<String, Object>> defs,
+                                                  Set<String> visiting, int depth) {
         String name = extractRefName(ref);
         Map<String, Object> target = name.isEmpty() ? null : defs.get(name);
         if (target == null || !visiting.add(name)) {
             return fallbackType(outer);
         }
+
         try {
             Map<String, Object> merged = new LinkedHashMap<>(target);
             for (Map.Entry<String, Object> entry : outer.entrySet()) {
@@ -159,29 +159,28 @@ final class GeminiSchemaSanitizer {
     private static Map<String, Object> mergeAllOf(Map<String, Object> outer, List<?> branches) {
         Map<String, Object> merged = new LinkedHashMap<>(outer);
         merged.remove("allOf");
+
         Map<String, Object> properties = new LinkedHashMap<>();
         if (merged.get("properties") instanceof Map<?, ?> existing) {
-            existing.forEach((k, v) -> properties.put(String.valueOf(k), v));
+            for (Map.Entry<?, ?> entry : existing.entrySet()) {
+                properties.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
         }
+
         Set<String> required = new LinkedHashSet<>();
-        if (merged.get("required") instanceof List<?> req) {
-            req.forEach(item -> required.add(String.valueOf(item)));
+        if (merged.get("required") instanceof List<?> existingReq) {
+            for (Object item : existingReq) {
+                required.add(String.valueOf(item));
+            }
         }
+
         for (Object branch : branches) {
-            if (!(branch instanceof Map<?, ?> map)) {
+            if (!(branch instanceof Map<?, ?> branchMap)) {
                 continue;
             }
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                String k = String.valueOf(entry.getKey());
-                if ("properties".equals(k) && entry.getValue() instanceof Map<?, ?> subProps) {
-                    subProps.forEach((pk, pv) -> properties.put(String.valueOf(pk), pv));
-                } else if ("required".equals(k) && entry.getValue() instanceof List<?> subReq) {
-                    subReq.forEach(item -> required.add(String.valueOf(item)));
-                } else if (!merged.containsKey(k) && entry.getValue() != null) {
-                    merged.put(k, entry.getValue());
-                }
-            }
+            mergeAllOfBranch(branchMap, merged, properties, required);
         }
+
         if (!properties.isEmpty()) {
             merged.put("properties", properties);
             merged.putIfAbsent("type", "object");
@@ -192,22 +191,45 @@ final class GeminiSchemaSanitizer {
         return merged;
     }
 
+    private static void mergeAllOfBranch(Map<?, ?> branchMap, Map<String, Object> merged,
+                                         Map<String, Object> properties, Set<String> required) {
+        for (Map.Entry<?, ?> entry : branchMap.entrySet()) {
+            String key = String.valueOf(entry.getKey());
+            Object value = entry.getValue();
+
+            if ("properties".equals(key) && value instanceof Map<?, ?> subProps) {
+                for (Map.Entry<?, ?> prop : subProps.entrySet()) {
+                    properties.put(String.valueOf(prop.getKey()), prop.getValue());
+                }
+            } else if ("required".equals(key) && value instanceof List<?> subReq) {
+                for (Object item : subReq) {
+                    required.add(String.valueOf(item));
+                }
+            } else if (!merged.containsKey(key) && value != null) {
+                merged.put(key, value);
+            }
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> collapseUnion(Map<String, Object> outer, List<?> branches,
-        Map<String, Map<String, Object>> defs, Set<String> visiting, int depth) {
+                                                     Map<String, Map<String, Object>> defs,
+                                                     Set<String> visiting, int depth) {
         boolean nullable = false;
         List<Map<String, Object>> nonNull = new ArrayList<>();
+
         for (Object item : branches) {
             if (!(item instanceof Map<?, ?> raw)) {
                 continue;
             }
-            Map<String, Object> branch = (Map<String, Object>)raw;
+            Map<String, Object> branch = (Map<String, Object>) raw;
             if ("null".equals(branch.get("type"))) {
                 nullable = true;
             } else {
                 nonNull.add(branch);
             }
         }
+
         List<String> stringLiterals = extractStringUnionLiterals(nonNull);
         Map<String, Object> resolved;
         if (!stringLiterals.isEmpty()) {
@@ -219,6 +241,7 @@ final class GeminiSchemaSanitizer {
         } else {
             resolved = fallbackType(outer);
         }
+
         if (outer.get("description") instanceof String desc && !desc.isBlank()) {
             resolved.putIfAbsent("description", desc);
         }
@@ -234,14 +257,14 @@ final class GeminiSchemaSanitizer {
         }
         List<String> values = new ArrayList<>();
         for (Map<String, Object> branch : branches) {
-            if (branch.get("const") instanceof String s) {
-                values.add(s);
+            if (branch.get("const") instanceof String literal) {
+                values.add(literal);
             } else if ("string".equals(branch.get("type")) && branch.get("enum") instanceof List<?> items) {
                 for (Object item : items) {
-                    if (!(item instanceof String s)) {
+                    if (!(item instanceof String literal)) {
                         return List.of();
                     }
-                    values.add(s);
+                    values.add(literal);
                 }
             } else {
                 return List.of();
@@ -250,10 +273,29 @@ final class GeminiSchemaSanitizer {
         return values;
     }
 
+    private static void collapseTypeArray(List<?> list, Map<String, Object> out) {
+        String primary = null;
+        boolean nullable = false;
+        for (Object item : list) {
+            String typeName = String.valueOf(item);
+            if ("null".equals(typeName)) {
+                nullable = true;
+            } else if (primary == null) {
+                primary = typeName;
+            }
+        }
+        if (primary != null) {
+            out.put("type", primary);
+        }
+        if (nullable) {
+            out.put("nullable", true);
+        }
+    }
+
     private static void applyConst(Object constant, Map<String, Object> out) {
-        if (constant instanceof String s) {
+        if (constant instanceof String literal) {
             out.putIfAbsent("type", "string");
-            out.put("enum", List.of(s));
+            out.put("enum", List.of(literal));
             return;
         }
         if (constant instanceof Boolean) {
@@ -265,13 +307,15 @@ final class GeminiSchemaSanitizer {
         } else {
             out.putIfAbsent("type", "string");
         }
-        String existing = out.get("description") instanceof String d ? d : "";
+
+        String existing = out.get("description") instanceof String desc ? desc : "";
         String note = "const: " + constant;
         out.put("description", existing.isBlank() ? note : existing + " (" + note + ")");
     }
 
     private static void pruneIncompatibleFormatAndEnum(Map<String, Object> out) {
         String type = out.get("type") instanceof String t ? t.toLowerCase(Locale.ROOT) : "";
+
         if (out.get("format") instanceof String fmt) {
             boolean allowed = switch (type) {
                 case "string" -> ALLOWED_STRING_FORMATS.contains(fmt);
@@ -283,6 +327,7 @@ final class GeminiSchemaSanitizer {
                 out.remove("format");
             }
         }
+
         if (out.get("enum") instanceof List<?> values && !"string".equals(type)) {
             if (type.isEmpty() && values.stream().allMatch(String.class::isInstance)) {
                 out.put("type", "string");

@@ -1,16 +1,16 @@
 package com.pilot.kit.tool;
 
-import java.util.Map;
-
 import com.pilot.kit.schema.SchemaGen;
 
+import java.util.Map;
+
 /**
- * 类型化工具接口（P4）：通过 Java record + {@code @Param} 一次性声明参数 Schema 与强类型入参，
- * 默认由 {@link SchemaGen} 自动生成 JSON Schema，消除 {@code parameters()} 与 {@code execute()} 两套字符串键名。
+ * 类型化工具接口：通过参数 record 与 {@code @Param} 注解同时声明 Schema 与强类型入参
  *
  * @param <T> 参数 record 类型
  */
 public interface TypedTool<T> {
+
     String name();
 
     Class<T> argsType();

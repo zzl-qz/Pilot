@@ -33,10 +33,11 @@ public final class ExternalPluginTool implements Tool {
     /** 构造与核心 {@link Contracts} 版本校验及环境变量筛选器绑定的跨进程插件宿主。 */
     public static PluginHost createHost(ObjectMapper mapper, Set<String> allowedPermissions,
         Supplier<Map<String, String>> hostEnvSupplier) {
+        PluginHost.HostEnvProvider envProvider = hostEnvSupplier == null ? null : hostEnvSupplier::get;
         return new PluginHost(mapper, reqs -> {
             Contracts.Check check = Contracts.check(reqs);
             return check.satisfied() ? null : check.describe();
-        }, allowedPermissions, hostEnvSupplier);
+        }, allowedPermissions, envProvider);
     }
 
     /** 将宿主内所有当前存活的插件工具导出为 {@link Tool} 列表。 */
@@ -49,34 +50,36 @@ public final class ExternalPluginTool implements Tool {
         if (allowedPluginIds == null || allowedPluginIds.isEmpty()) {
             return List.of();
         }
-        return host.listTools().stream().filter(spec -> allowedPluginIds.contains(spec.pluginId()))
+        return host.listTools().stream().filter(spec -> allowedPluginIds.contains(spec.getPluginId()))
             .<Tool>map(spec -> new ExternalPluginTool(host, spec)).toList();
     }
 
     @Override
     public String name() {
-        return "ext_" + spec.pluginId().replace('-', '_') + "_" + spec.name();
+        return "ext_" + spec.getPluginId().replace('-', '_') + "_" + spec.getName();
     }
 
     @Override
     public String description() {
-        return spec.description().isBlank() ? "外部插件工具 " + spec.pluginId() + "/" + spec.name() : spec.description();
+        return spec.getDescription().isBlank()
+            ? "外部插件工具 " + spec.getPluginId() + "/" + spec.getName()
+            : spec.getDescription();
     }
 
     @Override
     public Map<String, Object> parameters() {
-        return spec.parameters();
+        return spec.getParameters();
     }
 
     @Override
     public boolean readOnly() {
-        return spec.readOnly();
+        return spec.isReadOnly();
     }
 
     @Override
     public String execute(Map<String, Object> args) {
         try {
-            return host.callTool(spec.pluginId(), spec.name(), args);
+            return host.callTool(spec.getPluginId(), spec.getName(), args);
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }

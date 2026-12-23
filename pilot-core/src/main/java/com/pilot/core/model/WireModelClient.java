@@ -14,13 +14,19 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
-import com.pilot.kit.provider.GeminiGenerateContentAdapter;
 import com.pilot.kit.provider.SseReader;
 import com.pilot.kit.provider.WireAdapter;
 import com.pilot.kit.provider.WireClient;
+import com.pilot.kit.provider.WireDeltaSink;
 import com.pilot.kit.provider.WireMiddleware;
-import com.pilot.kit.provider.WireRequest;
-import com.pilot.kit.provider.WireResponse;
+import com.pilot.kit.provider.gemini.GeminiGenerateContentAdapter;
+import com.pilot.kit.provider.model.WireAttachment;
+import com.pilot.kit.provider.model.WireMessage;
+import com.pilot.kit.provider.model.WireRequest;
+import com.pilot.kit.provider.model.WireResponse;
+import com.pilot.kit.provider.model.WireTool;
+import com.pilot.kit.provider.model.WireToolCall;
+import com.pilot.kit.provider.model.WireUsage;
 
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -148,7 +154,7 @@ public final class WireModelClient implements ModelClient {
         Consumer<String> safeText = wrapCallback(textDelta, callbackFailure);
         Consumer<String> safeReasoning = wrapCallback(reasoningDelta, callbackFailure);
         try {
-            WireResponse.DeltaSink sink = new WireResponse.DeltaSink(safeText, safeReasoning);
+            WireDeltaSink sink = new WireDeltaSink(safeText, safeReasoning);
             return toModelResponse(wireClient.stream(toWireRequest(messages, tools), sink));
         } catch (RequestBudget.BudgetExceeded budget) {
             throw budget;
@@ -180,9 +186,9 @@ public final class WireModelClient implements ModelClient {
         guarded = ConversationProtocolSanitizer.sanitize(guarded,
             ModelProfile.PROVIDER_GEMINI.equals(profile.provider()) ? ConversationProtocolSanitizer.ProviderKind.GEMINI
                 : ConversationProtocolSanitizer.ProviderKind.GENERIC);
-        List<WireRequest.WireMessage> wireMessages = guarded.stream().map(this::toWireMessage).toList();
-        List<WireRequest.WireTool> wireTools = tools == null ? List.of()
-            : tools.stream().map(t -> new WireRequest.WireTool(t.name(), t.description(), t.parameters())).toList();
+        List<WireMessage> wireMessages = guarded.stream().map(this::toWireMessage).toList();
+        List<WireTool> wireTools = tools == null ? List.of()
+            : tools.stream().map(t -> new WireTool(t.name(), t.description(), t.parameters())).toList();
         Map<String, Object> attrs = new LinkedHashMap<>();
         attrs.put("maxOutputTokens", capacity().outputTokens());
         if (ModelRequestScope.current().toolsDisabled()) {
@@ -209,15 +215,15 @@ public final class WireModelClient implements ModelClient {
             ProviderStreamSupport.scaleTimeout(idleTimeout, requestTimeout), attrs);
     }
 
-    private WireRequest.WireMessage toWireMessage(Message msg) {
+    private WireMessage toWireMessage(Message msg) {
         String stored = source == null && !ReasoningEnvelope.bound(msg.reasoningContent()) ? msg.reasoningContent()
             : ReasoningEnvelope.forSource(msg.reasoningContent(), source);
         Map<String, String> signatures = ReasoningEnvelope.decodeGeminiSignatures(mapper, stored);
-        List<WireRequest.WireToolCall> calls = msg.toolCalls() == null ? List.of()
-            : msg.toolCalls().stream().map(tc -> new WireRequest.WireToolCall(tc.callId(), tc.name(), tc.args(),
+        List<WireToolCall> calls = msg.toolCalls() == null ? List.of()
+            : msg.toolCalls().stream().map(tc -> new WireToolCall(tc.callId(), tc.name(), tc.args(),
                 signatures.getOrDefault(tc.callId(), ""))).toList();
         StringBuilder content = new StringBuilder(msg.content() == null ? "" : msg.content());
-        List<WireRequest.WireAttachment> attachments = new java.util.ArrayList<>();
+        List<WireAttachment> attachments = new java.util.ArrayList<>();
         if (msg.attachments() != null) {
             for (Attachment att : msg.attachments()) {
                 if (att == null || !att.image()) {
@@ -225,7 +231,7 @@ public final class WireModelClient implements ModelClient {
                 }
                 ModelHttp.ContentPart part = ModelHttp.imagePart(att);
                 if (part instanceof ModelHttp.ImagePart img) {
-                    attachments.add(new WireRequest.WireAttachment(img.mimeType(), img.base64(), att.name()));
+                    attachments.add(new WireAttachment(img.mimeType(), img.base64(), att.name()));
                 } else if (part instanceof ModelHttp.TextPart fallback && !fallback.text().isBlank()) {
                     if (!content.isEmpty()) {
                         content.append('\n');
@@ -234,28 +240,29 @@ public final class WireModelClient implements ModelClient {
                 }
             }
         }
-        return new WireRequest.WireMessage(msg.role(), content.toString(), calls, msg.toolCallId(),
+        return new WireMessage(msg.role(), content.toString(), calls, msg.toolCallId(),
             ReasoningEnvelope.displayText(stored), attachments);
     }
 
     private ModelResponse toModelResponse(WireResponse res) {
         List<ToolCall> calls =
-            res.toolCalls().stream().map(tc -> new ToolCall(tc.callId(), tc.name(), tc.args())).toList();
+            res.getToolCalls().stream().map(tc -> new ToolCall(tc.getCallId(), tc.getName(), tc.getArgs())).toList();
         Map<String, String> signatures = new LinkedHashMap<>();
-        for (WireRequest.WireToolCall tc : res.toolCalls()) {
-            if (tc.callId() != null && !tc.callId().isBlank() && tc.thoughtSignature() != null
-                && !tc.thoughtSignature().isBlank()) {
-                signatures.put(tc.callId(), tc.thoughtSignature());
+        for (WireToolCall tc : res.getToolCalls()) {
+            if (tc.getCallId() != null && !tc.getCallId().isBlank() && tc.getThoughtSignature() != null
+                && !tc.getThoughtSignature().isBlank()) {
+                signatures.put(tc.getCallId(), tc.getThoughtSignature());
             }
         }
-        WireResponse.WireUsage wu = res.usage();
+        WireUsage wu = res.getUsage();
         ModelUsage usage =
-            wu != null && wu.reported() ? new ModelUsage(wu.inputTokens(), wu.outputTokens(), wu.reasoningTokens(),
-                wu.cachedInputTokens(), 0L, true, wu.cacheReadObserved(), false) : ModelUsage.unknown();
+            wu != null && wu.isReported() ? new ModelUsage(wu.getInputTokens(), wu.getOutputTokens(),
+                wu.getReasoningTokens(), wu.getCachedInputTokens(), 0L, true, wu.isCacheReadObserved(), false)
+                : ModelUsage.unknown();
         ModelResponse.FinishReason finish = !calls.isEmpty() ? ModelResponse.FinishReason.TOOL_CALLS
-            : ModelResponse.FinishReason.fromWire(res.finishReason());
-        String reasoning = ReasoningEnvelope.encodeGeminiThought(mapper, res.reasoning(), signatures);
-        return new ModelResponse(res.content(), calls, usage, finish,
+            : ModelResponse.FinishReason.fromWire(res.getFinishReason());
+        String reasoning = ReasoningEnvelope.encodeGeminiThought(mapper, res.getReasoning(), signatures);
+        return new ModelResponse(res.getContent(), calls, usage, finish,
             source == null ? reasoning : ReasoningEnvelope.bind(reasoning, source));
     }
 
@@ -264,8 +271,8 @@ public final class WireModelClient implements ModelClient {
             return existing;
         }
         if (error instanceof WireAdapter.WireHttpException httpErr) {
-            ModelFailureKind kind = ModelFailureSignals.statusKind(httpErr.statusCode(), httpErr.getMessage());
-            return ModelClientException.httpError(kind, httpErr.statusCode(), httpErr.retryAfterMs(),
+            ModelFailureKind kind = ModelFailureSignals.statusKind(httpErr.getStatusCode(), httpErr.getMessage());
+            return ModelClientException.httpError(kind, httpErr.getStatusCode(), httpErr.getRetryAfterMs(),
                 httpErr.getMessage());
         }
         if (error.getCause() instanceof SseReader.LimitExceededException) {

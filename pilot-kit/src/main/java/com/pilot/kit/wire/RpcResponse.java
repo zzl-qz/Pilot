@@ -1,13 +1,34 @@
 package com.pilot.kit.wire;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import lombok.Getter;
+import lombok.Setter;
 
 /**
- * JSON-RPC 2.0 响应信封（P5）。
+ * JSON-RPC 2.0 响应信封
  */
+@Getter
+@Setter
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record RpcResponse(String jsonrpc, Object id, Object result, RpcError error) {
+@JsonAutoDetect(isGetterVisibility = JsonAutoDetect.Visibility.NONE)
+public class RpcResponse {
+
+    private String jsonrpc; // 协议版本号
+    private Object id; // 对应请求标识
+    private Object result; // 成功返回结果
+    private RpcError error; // 失败错误对象
+
+    public RpcResponse() {
+    }
+
+    public RpcResponse(String jsonrpc, Object id, Object result, RpcError error) {
+        this.jsonrpc = jsonrpc;
+        this.id = id;
+        this.result = result;
+        this.error = error;
+    }
+
     public static RpcResponse ok(Object id, Object result) {
         return new RpcResponse(RpcRequest.VERSION, id, result, null);
     }
@@ -20,7 +41,6 @@ public record RpcResponse(String jsonrpc, Object id, Object result, RpcError err
         return new RpcResponse(RpcRequest.VERSION, id, null, error);
     }
 
-    @JsonIgnore
     public boolean isError() {
         return error != null;
     }

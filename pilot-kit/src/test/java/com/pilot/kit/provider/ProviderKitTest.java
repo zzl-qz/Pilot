@@ -16,6 +16,12 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.kit.provider.gemini.GeminiGenerateContentAdapter;
+import com.pilot.kit.provider.model.WireAttachment;
+import com.pilot.kit.provider.model.WireMessage;
+import com.pilot.kit.provider.model.WireRequest;
+import com.pilot.kit.provider.model.WireResponse;
+import com.pilot.kit.provider.model.WireTool;
 import com.pilot.kit.test.SseFixtureRecorder;
 import com.pilot.kit.test.SseFixtureServer;
 
@@ -33,8 +39,8 @@ class ProviderKitTest {
             SseReader.DEFAULT_LIMITS, frames::add, raw -> "json:" + raw, () -> "ok");
         assertEquals("ok", done);
         assertEquals(1, frames.size());
-        assertEquals("delta", frames.getFirst().event());
-        assertEquals("line1\nline2", frames.getFirst().data());
+        assertEquals("delta", frames.getFirst().getEvent());
+        assertEquals("line1\nline2", frames.getFirst().getData());
 
         String fallbackJson = "{\"hello\":1}\n";
         String fallback =
@@ -87,19 +93,19 @@ class ProviderKitTest {
             StringBuilder text = new StringBuilder();
             StringBuilder thought = new StringBuilder();
             WireRequest req = new WireRequest("gemini-2.5-pro",
-                List.of(WireRequest.WireMessage.system("你是助手"), WireRequest.WireMessage.user("检查 README")),
-                List.of(new WireRequest.WireTool("read_file", "读取文件", Map.of("type", "object"))), Duration.ofSeconds(5),
+                List.of(WireMessage.system("你是助手"), WireMessage.user("检查 README")),
+                List.of(new WireTool("read_file", "读取文件", Map.of("type", "object"))), Duration.ofSeconds(5),
                 Duration.ofSeconds(5), Map.of());
 
-            WireResponse res = client.stream(req, new WireResponse.DeltaSink(text::append, thought::append));
+            WireResponse res = client.stream(req, new WireDeltaSink(text::append, thought::append));
             assertEquals("先检索。", thought.toString());
             assertEquals("结果如下：", text.toString());
-            assertEquals("tool_calls", res.finishReason());
-            assertEquals(1, res.toolCalls().size());
-            assertEquals("read_file", res.toolCalls().getFirst().name());
-            assertEquals("README.md", res.toolCalls().getFirst().args().get("path"));
-            assertEquals(12L, res.usage().inputTokens());
-            assertEquals(4L, res.usage().cachedInputTokens());
+            assertEquals("tool_calls", res.getFinishReason());
+            assertEquals(1, res.getToolCalls().size());
+            assertEquals("read_file", res.getToolCalls().getFirst().getName());
+            assertEquals("README.md", res.getToolCalls().getFirst().getArgs().get("path"));
+            assertEquals(12L, res.getUsage().getInputTokens());
+            assertEquals(4L, res.getUsage().getCachedInputTokens());
             assertEquals(List.of("budget", "metrics", "metrics"), trace);
             assertTrue(server.requests().getFirst().path().contains("gemini-2.5-pro:streamGenerateContent"));
         }
@@ -117,16 +123,16 @@ class ProviderKitTest {
             server.enqueue(new SseFixtureRecorder.RecordedResponse(200, "application/json", Map.of(),
                 "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}"));
 
-            var imgMsg = new WireRequest.WireMessage("user", "看图修复", List.of(), null, "",
-                List.of(new WireRequest.WireAttachment("image/png", "iVBORw0KGgo=", "shot.png")));
+            WireMessage imgMsg = new WireMessage("user", "看图修复", List.of(), null, "",
+                List.of(new WireAttachment("image/png", "iVBORw0KGgo=", "shot.png")));
             Map<String, Object> rawSchema = Map.of("type", "object", "additionalProperties", false, "properties",
                 Map.of("path", Map.of("type", List.of("string", "null"), "default", "a.txt")));
             WireRequest req1 = new WireRequest("gemini-3-pro", List.of(imgMsg),
-                List.of(new WireRequest.WireTool("edit_file", "改文件", rawSchema)), Duration.ofSeconds(5),
+                List.of(new WireTool("edit_file", "改文件", rawSchema)), Duration.ofSeconds(5),
                 Duration.ofSeconds(5), Map.of("maxOutputTokens", 8192, "thinkingMode", "auto"));
 
-            WireResponse res1 = client.stream(req1, WireResponse.DeltaSink.NOOP);
-            assertEquals("sig_abc123", res1.toolCalls().getFirst().thoughtSignature());
+            WireResponse res1 = client.stream(req1, WireDeltaSink.NOOP);
+            assertEquals("sig_abc123", res1.getToolCalls().getFirst().getThoughtSignature());
 
             var req1Json = MAPPER.readTree(server.requests().getFirst().body());
             assertEquals("image/png",
@@ -141,9 +147,9 @@ class ProviderKitTest {
             WireRequest req2 =
                 new WireRequest("gemini-3-pro",
                     List.of(imgMsg,
-                        new WireRequest.WireMessage("assistant", "", res1.toolCalls(), null, res1.reasoning(),
+                        new WireMessage("assistant", "", res1.getToolCalls(), null, res1.getReasoning(),
                             List.of()),
-                        new WireRequest.WireMessage("tool", "ok", List.of(), "fc_sig", "", List.of())),
+                        new WireMessage("tool", "ok", List.of(), "fc_sig", "", List.of())),
                     List.of(), Duration.ofSeconds(5), Duration.ofSeconds(5), Map.of("thinkingMode", "off"));
             client.call(req2);
 

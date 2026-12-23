@@ -37,14 +37,14 @@ class PluginHostTest {
             reqs -> reqs.stream().allMatch("ext.plugin_host@1"::equals) ? null : "不支持的契约", Set.of("read_only"))) {
             // 1. 加载 Node/TS 插件并调用
             PluginHost.LoadedPlugin ts = host.loadFromManifest(tsManifest, root);
-            assertEquals("hello-ts", ts.manifest().id());
-            assertEquals(2, ts.tools().size());
+            assertEquals("hello-ts", ts.getManifest().getId());
+            assertEquals(2, ts.getTools().size());
             assertTrue(host.callTool("hello-ts", "hello_greet", Map.of("name", "Pilot")).contains("你好，Pilot"));
             assertEquals("lines=2 chars=5", host.callTool("hello-ts", "word_count", Map.of("text", "ab\ncd")));
 
             // 2. 在同一宿主内动态追加 Python 插件
             PluginHost.LoadedPlugin py = host.loadFromManifest(pyManifest, root);
-            assertEquals("hello-py", py.manifest().id());
+            assertEquals("hello-py", py.getManifest().getId());
             assertEquals("count=3 sum=6", host.callTool("hello-py", "py_stats", Map.of("numbers", List.of(1, 2, 3))));
 
             // 3. 免重启卸载 hello-ts，hello-py 不受影响，之后可再次热加载 hello-ts

@@ -46,17 +46,17 @@ import lombok.extern.slf4j.Slf4j;
 public final class ExternalPluginService implements AutoCloseable {
     public record ToolSummary(String toolName, String rawName, String description, boolean readOnly) {
         static ToolSummary from(PluginToolSpec spec) {
-            String full = "ext_" + spec.pluginId().replace('-', '_') + "_" + spec.name();
-            return new ToolSummary(full, spec.name(), spec.description(), spec.readOnly());
+            String full = "ext_" + spec.getPluginId().replace('-', '_') + "_" + spec.getName();
+            return new ToolSummary(full, spec.getName(), spec.getDescription(), spec.isReadOnly());
         }
     }
 
     public record PluginSummary(String id, String version, boolean alive, List<String> permissions,
         List<ToolSummary> tools) {
         static PluginSummary from(PluginHost.LoadedPlugin loaded) {
-            PluginManifest manifest = loaded.manifest();
-            return new PluginSummary(manifest.id(), manifest.version(), loaded.alive(), manifest.permissions(),
-                loaded.tools().stream().map(ToolSummary::from).toList());
+            PluginManifest manifest = loaded.getManifest();
+            return new PluginSummary(manifest.getId(), manifest.getVersion(), loaded.isAlive(),
+                manifest.getPermissions(), loaded.getTools().stream().map(ToolSummary::from).toList());
         }
     }
 
@@ -140,9 +140,10 @@ public final class ExternalPluginService implements AutoCloseable {
     private String loadManifestEntry(Path manifest, Path workdir, String label) {
         try {
             PluginHost.LoadedPlugin loaded = host.loadFromManifest(manifest, workdir);
-            String pluginId = loaded.manifest().id();
+            String pluginId = loaded.getManifest().getId();
             loadErrors.remove(pluginId);
-            log.info("已加载{}{}@{}（{} 个工具）", label, pluginId, loaded.manifest().version(), loaded.tools().size());
+            log.info("已加载{}{}@{}（{} 个工具）", label, pluginId, loaded.getManifest().getVersion(),
+                loaded.getTools().size());
             return pluginId;
         } catch (IOException | RuntimeException e) {
             String key = workdir.getFileName().toString();
@@ -182,8 +183,8 @@ public final class ExternalPluginService implements AutoCloseable {
         Path normalized = manifestPath.toAbsolutePath().normalize();
         Path effectiveWorkdir = workdir == null ? normalized.getParent() : workdir.toAbsolutePath().normalize();
         PluginHost.LoadedPlugin loaded = host.loadFromManifest(normalized, effectiveWorkdir);
-        globalPluginIds.add(loaded.manifest().id());
-        loadErrors.remove(loaded.manifest().id());
+        globalPluginIds.add(loaded.getManifest().getId());
+        loadErrors.remove(loaded.getManifest().getId());
         return PluginSummary.from(loaded);
     }
 
@@ -302,8 +303,8 @@ public final class ExternalPluginService implements AutoCloseable {
         }
         try {
             PluginManifest parsed = PluginManifest.load(JsonsHolder.MAPPER, manifest);
-            if (host.find(parsed.id()).map(PluginHost.LoadedPlugin::alive).orElse(false)) {
-                return parsed.id();
+            if (host.find(parsed.getId()).map(PluginHost.LoadedPlugin::isAlive).orElse(false)) {
+                return parsed.getId();
             }
             return loadManifestEntry(manifest, normalizedDir, "插件包外部工具 ");
         } catch (IOException | RuntimeException e) {

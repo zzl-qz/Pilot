@@ -361,9 +361,9 @@ class WireModelClientTest {
             Message.user("go"), Message.assistant("",
                 List.of(new ToolCall(compoundId, "read_file", Map.of("path", "A.java"))), storedReasoning),
             Message.tool(compoundId, "ok")), List.of());
-        assertEquals("call_gem_9", wireReq.messages().get(1).toolCalls().getFirst().callId());
-        assertEquals("sig-cross-9", wireReq.messages().get(1).toolCalls().getFirst().thoughtSignature());
-        assertFalse(wireReq.messages().get(2).toolCallId().contains("|"));
-        assertEquals("call_gem_9", wireReq.messages().get(2).toolCallId());
+        assertEquals("call_gem_9", wireReq.getMessages().get(1).getToolCalls().getFirst().getCallId());
+        assertEquals("sig-cross-9", wireReq.getMessages().get(1).getToolCalls().getFirst().getThoughtSignature());
+        assertFalse(wireReq.getMessages().get(2).getToolCallId().contains("|"));
+        assertEquals("call_gem_9", wireReq.getMessages().get(2).getToolCallId());
     }
 }

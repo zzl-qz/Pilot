@@ -36,8 +36,8 @@ import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.agent.EnableToolsTool;
-import com.pilot.kit.provider.GeminiGenerateContentAdapter;
-import com.pilot.kit.provider.WireRequest;
+import com.pilot.kit.provider.gemini.GeminiGenerateContentAdapter;
+import com.pilot.kit.provider.model.WireRequest;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;

@@ -49,4 +49,19 @@ class ChecksTest {
         assertEquals("null", assertThrows(IllegalArgumentException.class,
             () -> Checks.isNotBlank(null, () -> new IllegalArgumentException("null"))).getMessage());
     }
+
+    @Test
+    void messageOverloadsThrowIllegalArgumentException() {
+        Checks.isTrue(true, "unused");
+        assertEquals("bad cond", assertThrows(IllegalArgumentException.class,
+            () -> Checks.isTrue(false, "bad cond")).getMessage());
+
+        assertEquals("ok", Checks.isNotNull("ok", "unused"));
+        assertEquals("null val", assertThrows(IllegalArgumentException.class,
+            () -> Checks.isNotNull(null, "null val")).getMessage());
+
+        assertEquals("trimmed", Checks.isNotBlank(" trimmed ", "unused"));
+        assertEquals("blank val", assertThrows(IllegalArgumentException.class,
+            () -> Checks.isNotBlank("  ", "blank val")).getMessage());
+    }
 }

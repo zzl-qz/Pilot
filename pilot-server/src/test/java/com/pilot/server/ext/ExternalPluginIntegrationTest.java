@@ -66,9 +66,9 @@ class ExternalPluginIntegrationTest {
             String loadJson = MAPPER.writeValueAsString(Map.of("jsonrpc", "2.0", "id", 1, "method", "plugins.load",
                 "params", Map.of("manifestPath", tsManifest.toString(), "workdir", root.toString())));
             RpcResponse loadRes = assertInstanceOf(RpcResponse.class, rpc.handle(loadJson).getBody());
-            assertFalse(loadRes.isError(), String.valueOf(loadRes.error()));
+            assertFalse(loadRes.isError(), String.valueOf(loadRes.getError()));
             ExternalPluginService.PluginSummary summary =
-                assertInstanceOf(ExternalPluginService.PluginSummary.class, loadRes.result());
+                assertInstanceOf(ExternalPluginService.PluginSummary.class, loadRes.getResult());
             assertEquals("hello-ts", summary.id());
             assertTrue(summary.alive());
             assertEquals(2, summary.tools().size());
@@ -88,7 +88,7 @@ class ExternalPluginIntegrationTest {
             RpcResponse listRes = assertInstanceOf(RpcResponse.class,
                 rpc.handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"plugins.list\",\"params\":{}}").getBody());
             ExternalPluginService.Snapshot snap =
-                assertInstanceOf(ExternalPluginService.Snapshot.class, listRes.result());
+                assertInstanceOf(ExternalPluginService.Snapshot.class, listRes.getResult());
             assertEquals(1, snap.plugins().size());
 
             RpcResponse unloadRes = assertInstanceOf(RpcResponse.class, rpc.handle(

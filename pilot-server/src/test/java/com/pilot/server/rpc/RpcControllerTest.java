@@ -54,9 +54,9 @@ class RpcControllerTest {
         RpcResponse listRes = assertInstanceOf(RpcResponse.class, controller
             .handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sessions.list\",\"params\":{\"limit\":10}}").getBody());
         assertFalse(listRes.isError());
-        PageResult<RpcController.SessionSummary> page = assertInstanceOf(PageResult.class, listRes.result());
-        assertEquals(1, page.total());
-        assertEquals(created.id(), page.items().getFirst().sessionId());
+        PageResult<RpcController.SessionSummary> page = assertInstanceOf(PageResult.class, listRes.getResult());
+        assertEquals(1, page.getTotal());
+        assertEquals(created.id(), page.getItems().getFirst().sessionId());
 
         // 3. sessions.get 不存在返回 NOT_FOUND
         RpcResponse missing =
@@ -65,12 +65,12 @@ class RpcControllerTest {
                     "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"sessions.get\",\"params\":{\"sessionId\":\"none\"}}")
                     .getBody());
         assertTrue(missing.isError());
-        assertEquals(RpcError.NOT_FOUND, missing.error().code());
+        assertEquals(RpcError.NOT_FOUND, missing.getError().getCode());
 
         // 4. 缺必填参数返回 INVALID_PARAMS
         RpcResponse badParams = assertInstanceOf(RpcResponse.class,
             controller.handle("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"sessions.get\",\"params\":{}}").getBody());
-        assertEquals(RpcError.INVALID_PARAMS, badParams.error().code());
+        assertEquals(RpcError.INVALID_PARAMS, badParams.getError().getCode());
 
         // 5. 批量请求
         List<RpcResponse> batch = assertInstanceOf(List.class,

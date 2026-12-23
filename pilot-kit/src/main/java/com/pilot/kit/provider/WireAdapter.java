@@ -1,45 +1,54 @@
 package com.pilot.kit.provider;
 
+import com.pilot.kit.provider.model.WireFeature;
+import com.pilot.kit.provider.model.WireRequest;
+import com.pilot.kit.provider.model.WireResponse;
+import lombok.Getter;
+
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.util.Set;
 
 /**
- * 单厂商协议适配器接口（P3）：只负责线格式编解码与特性声明，
- * 传输、SSE 拆帧、超时、重试、缓存与度量全部交给 {@link WireClient} 与 {@link SseReader}。
+ * 单厂商模型协议适配器接口：只负责请求编码、响应解码与能力声明
  */
 public interface WireAdapter {
-    /** 协议唯一标识（如 openai-chat / anthropic-messages / gemini-generate-content）。 */
+
     String id();
 
-    /** 声明该适配器原生支持的特性集合。 */
     Set<WireFeature> features();
 
-    /** 将协议无关请求编码为具体厂商 HTTP 请求。 */
     HttpRequest buildRequest(WireRequest request, boolean stream);
 
-    /** 解析非流式（或流式端点兜底返回的）完整 JSON 响应。 */
     WireResponse parseJson(String rawJson, WireRequest request);
 
-    /** 打开本次流式解码器，逐帧消费 {@link SseReader.Frame} 并产出最终 {@link WireResponse}。 */
-    StreamDecoder openStream(WireRequest request, WireResponse.DeltaSink sink);
+    StreamDecoder openStream(WireRequest request, WireDeltaSink sink);
 
-    /** 将非 2xx HTTP 响应翻译为带状态码与退避信息的异常。 */
+    /**
+     * 将非 2xx HTTP 响应翻译为带状态码与退避时间的异常
+     */
     default WireHttpException translateHttpError(int statusCode, HttpHeaders headers, String rawBody) {
         long retryAfterMs = parseRetryAfterMs(headers);
+        String bodyText = rawBody == null ? "" : rawBody.strip();
         return new WireHttpException(statusCode, retryAfterMs,
-            id() + " 返回 HTTP " + statusCode + "：" + (rawBody == null ? "" : rawBody.strip()));
+                id() + " 返回 HTTP " + statusCode + "：" + bodyText);
     }
 
     interface StreamDecoder {
+
         void onFrame(SseReader.Frame frame);
 
         WireResponse finish();
     }
 
-    final class WireHttpException extends RuntimeException {
-        private final int statusCode;
-        private final long retryAfterMs;
+    /**
+     * 上游 HTTP 错误异常（携带状态码与 Retry-After 毫秒数）
+     */
+    @Getter
+    class WireHttpException extends RuntimeException {
+
+        private final int statusCode; // HTTP 状态码
+        private final long retryAfterMs; // 上游建议退避毫秒数（无则为 -1）
 
         public WireHttpException(int statusCode, long retryAfterMs, String message) {
             super(message);
@@ -47,35 +56,32 @@ public interface WireAdapter {
             this.retryAfterMs = retryAfterMs;
         }
 
-        public int statusCode() {
-            return statusCode;
-        }
-
-        public long retryAfterMs() {
-            return retryAfterMs;
-        }
-
-        public boolean retryable() {
+        public boolean isRetryable() {
             return statusCode == 429 || statusCode == 408 || statusCode >= 500;
         }
     }
 
+    /**
+     * 解析响应头中的 retry-after-ms 或秒级 retry-after，解析失败返回 -1
+     */
     static long parseRetryAfterMs(HttpHeaders headers) {
         if (headers == null) {
             return -1L;
         }
+
         String ms = headers.firstValue("retry-after-ms").orElse("");
         if (!ms.isBlank()) {
             try {
                 return Math.max(0L, Long.parseLong(ms.strip()));
             } catch (NumberFormatException ignored) {
-                // 回退秒级 Retry-After
+                // 回退解析秒级 Retry-After
             }
         }
-        String sec = headers.firstValue("retry-after").orElse("");
-        if (!sec.isBlank()) {
+
+        String seconds = headers.firstValue("retry-after").orElse("");
+        if (!seconds.isBlank()) {
             try {
-                return Math.max(0L, (long)Math.ceil(Double.parseDouble(sec.strip()) * 1000.0));
+                return Math.max(0L, (long) Math.ceil(Double.parseDouble(seconds.strip()) * 1000.0));
             } catch (NumberFormatException ignored) {
                 return -1L;
             }

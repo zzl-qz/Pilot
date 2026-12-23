@@ -207,7 +207,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
                 isReasoningModel(model), timeout, idleTimeout, firstEventTimeout, heartbeatLimit);
             return ProviderStreamSupport.streamEventSse(httpClient,
                 request.header("Accept", "text/event-stream").build(), streamTimeouts,
-                frame -> accumulator.dispatch(frame.event(), frame.data()),
+                frame -> accumulator.dispatch(frame.getEvent(), frame.getData()),
                 raw -> emitBufferedJson(raw, textDelta, reasoningDelta), accumulator::finish);
         } catch (ModelClientException failure) {
             if (!stream || !accumulator.started()) {

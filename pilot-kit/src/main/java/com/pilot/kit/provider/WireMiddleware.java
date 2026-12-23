@@ -1,39 +1,48 @@
 package com.pilot.kit.provider;
 
-import java.util.function.LongConsumer;
+import com.pilot.kit.provider.model.WireRequest;
+import com.pilot.kit.provider.model.WireResponse;
 
 /**
- * 统一 Provider 调用链中间件接口（P3）：按固定顺序组装 budget -> retry -> cache -> metrics。
+ * 统一 Provider 调用链中间件接口（按需串联预算、重试、脱敏、度量等横切能力）
  */
 @FunctionalInterface
 public interface WireMiddleware {
+
     @FunctionalInterface
     interface Next {
-        WireResponse proceed(WireRequest request, WireResponse.DeltaSink sink);
+        WireResponse proceed(WireRequest request, WireDeltaSink sink);
     }
 
-    WireResponse intercept(WireRequest request, WireResponse.DeltaSink sink, Next next);
+    @FunctionalInterface
+    interface BackoffSleeper {
+        void sleep(long delayMillis);
+    }
 
-    /** 默认重试中间件：对 429 / 408 / 5xx 按有限次数退避重试，避免业务层重复写重试循环。 */
-    static WireMiddleware retry(int maxAttempts, LongConsumer sleeper) {
+    WireResponse intercept(WireRequest request, WireDeltaSink sink, Next next);
+
+    /**
+     * 默认重试中间件：对 429 / 408 / 5xx 错误按有限次数退避重试
+     */
+    static WireMiddleware retry(int maxAttempts, BackoffSleeper sleeper) {
         int attempts = Math.max(1, maxAttempts);
         return (request, sink, next) -> {
-            WireAdapter.WireHttpException last = null;
+            WireAdapter.WireHttpException lastError = null;
             for (int attempt = 1; attempt <= attempts; attempt++) {
                 try {
                     return next.proceed(request, sink);
                 } catch (WireAdapter.WireHttpException e) {
-                    last = e;
-                    if (!e.retryable() || attempt >= attempts) {
+                    lastError = e;
+                    if (!e.isRetryable() || attempt >= attempts) {
                         throw e;
                     }
-                    long delay = e.retryAfterMs() >= 0 ? e.retryAfterMs() : 200L * attempt;
+                    long delay = e.getRetryAfterMs() >= 0 ? e.getRetryAfterMs() : 200L * attempt;
                     if (sleeper != null && delay > 0) {
-                        sleeper.accept(delay);
+                        sleeper.sleep(delay);
                     }
                 }
             }
-            throw last;
+            throw lastError;
         };
     }
 }

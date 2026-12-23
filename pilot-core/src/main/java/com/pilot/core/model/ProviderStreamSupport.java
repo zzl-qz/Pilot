@@ -183,9 +183,9 @@ public final class ProviderStreamSupport {
                 return onBufferedJson.apply(SseReader.readLimitedJson(response.body(), BoundedHttp.JSON_BYTES));
             }
             return SseReader.readEventStream(response.body(), STREAM_LIMITS, frame -> {
-                if ("ping".equalsIgnoreCase(frame.event())) {
+                if ("ping".equalsIgnoreCase(frame.getEvent())) {
                     response.recordHeartbeat();
-                } else if (frame.data() != null && !frame.data().isBlank()) {
+                } else if (frame.getData() != null && !frame.getData().isBlank()) {
                     response.recordProgress();
                 }
                 onFrame.accept(frame);

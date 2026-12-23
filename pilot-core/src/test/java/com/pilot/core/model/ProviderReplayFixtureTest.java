@@ -213,10 +213,10 @@ class ProviderReplayFixtureTest {
                 .gemini(HTTP, MAPPER, URI.create(server.url("/v1beta")), "k", "gemini-2.5-pro", Duration.ofSeconds(5))
                 .withThinking("enabled", 1024, "high");
             var attrs = ModelRequestScope.withReasoningEffort("off", () -> gemini.toWireRequest(PROMPT, List.of()))
-                .attributes();
+                .getAttributes();
             assertEquals("off", attrs.get("thinkingMode"));
             assertFalse(attrs.containsKey("thinkingBudgetTokens"));
-            assertEquals("enabled", gemini.toWireRequest(PROMPT, List.of()).attributes().get("thinkingMode"));
+            assertEquals("enabled", gemini.toWireRequest(PROMPT, List.of()).getAttributes().get("thinkingMode"));
         }
     }
 

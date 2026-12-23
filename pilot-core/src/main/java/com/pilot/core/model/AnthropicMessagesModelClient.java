@@ -167,7 +167,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             resolveEffectiveThinking().active() || adapter().providerThinking(), timeout, idleTimeout,
             firstEventTimeout, heartbeatLimit);
         return ProviderStreamSupport.streamEventSse(httpClient, request, streamTimeouts,
-            frame -> accumulator.dispatch(frame.event(), frame.data()),
+            frame -> accumulator.dispatch(frame.getEvent(), frame.getData()),
             raw -> emitBufferedJson(raw, textDelta, reasoningDelta), accumulator::finish);
     }
 

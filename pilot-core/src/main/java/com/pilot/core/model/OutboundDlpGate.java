@@ -14,7 +14,9 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.kit.provider.WireMiddleware;
-import com.pilot.kit.provider.WireRequest;
+import com.pilot.kit.provider.model.WireMessage;
+import com.pilot.kit.provider.model.WireRequest;
+import com.pilot.kit.provider.model.WireToolCall;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
@@ -148,18 +150,18 @@ public final class OutboundDlpGate {
             return request;
         }
         ScanContext ctx = new ScanContext();
-        List<WireRequest.WireMessage> messages = request.messages();
-        List<WireRequest.WireMessage> updated = null;
+        List<WireMessage> messages = request.getMessages();
+        List<WireMessage> updated = null;
         for (int i = 0; i < messages.size(); i++) {
-            WireRequest.WireMessage msg = messages.get(i);
+            WireMessage msg = messages.get(i);
             // 首条系统指令保持原样，守住 KV-Cache 前缀稳定性（ADR-108）
-            if (i == 0 && isSystemRole(msg.role())) {
+            if (i == 0 && isSystemRole(msg.getRole())) {
                 if (updated != null) {
                     updated.add(msg);
                 }
                 continue;
             }
-            WireRequest.WireMessage cleanMsg = sanitizeWireMessage(msg, ctx);
+            WireMessage cleanMsg = sanitizeWireMessage(msg, ctx);
             if (cleanMsg != msg && updated == null) {
                 updated = new ArrayList<>(messages.size());
                 for (int j = 0; j < i; j++) {
@@ -174,8 +176,8 @@ public final class OutboundDlpGate {
             return request;
         }
         reportOrBlockHit(endpoint, effectiveMode, ctx);
-        return new WireRequest(request.model(), updated == null ? messages : List.copyOf(updated), request.tools(),
-            request.timeout(), request.idleTimeout(), request.attributes());
+        return new WireRequest(request.getModel(), updated == null ? messages : List.copyOf(updated),
+            request.getTools(), request.getTimeout(), request.getIdleTimeout(), request.getAttributes());
     }
 
     private static Set<String> reportOrBlockHit(URI endpoint, Mode effectiveMode, ScanContext ctx) {
@@ -194,23 +196,23 @@ public final class OutboundDlpGate {
     }
 
     @SuppressWarnings("unchecked")
-    private static WireRequest.WireMessage sanitizeWireMessage(WireRequest.WireMessage msg, ScanContext ctx) {
-        String cleanContent = sanitizeString(msg.content(), ctx);
-        boolean changed = !cleanContent.equals(msg.content());
-        List<WireRequest.WireToolCall> calls = msg.toolCalls();
-        List<WireRequest.WireToolCall> updatedCalls = null;
+    private static WireMessage sanitizeWireMessage(WireMessage msg, ScanContext ctx) {
+        String cleanContent = sanitizeString(msg.getContent(), ctx);
+        boolean changed = !cleanContent.equals(msg.getContent());
+        List<WireToolCall> calls = msg.getToolCalls();
+        List<WireToolCall> updatedCalls = null;
         for (int i = 0; i < calls.size(); i++) {
-            WireRequest.WireToolCall call = calls.get(i);
-            Object cleanArgsObj = sanitizeValue(call.args(), ctx);
-            if (cleanArgsObj != call.args()) {
+            WireToolCall call = calls.get(i);
+            Object cleanArgsObj = sanitizeValue(call.getArgs(), ctx);
+            if (cleanArgsObj != call.getArgs()) {
                 if (updatedCalls == null) {
                     updatedCalls = new ArrayList<>(calls.size());
                     for (int j = 0; j < i; j++) {
                         updatedCalls.add(calls.get(j));
                     }
                 }
-                updatedCalls.add(new WireRequest.WireToolCall(call.callId(), call.name(),
-                    (Map<String, Object>)cleanArgsObj, call.thoughtSignature()));
+                updatedCalls.add(new WireToolCall(call.getCallId(), call.getName(),
+                    (Map<String, Object>)cleanArgsObj, call.getThoughtSignature()));
                 changed = true;
             } else if (updatedCalls != null) {
                 updatedCalls.add(call);
@@ -219,9 +221,9 @@ public final class OutboundDlpGate {
         if (!changed) {
             return msg;
         }
-        return new WireRequest.WireMessage(msg.role(), cleanContent,
-            updatedCalls == null ? calls : List.copyOf(updatedCalls), msg.toolCallId(), msg.reasoning(),
-            msg.attachments());
+        return new WireMessage(msg.getRole(), cleanContent,
+            updatedCalls == null ? calls : List.copyOf(updatedCalls), msg.getToolCallId(), msg.getReasoning(),
+            msg.getAttachments());
     }
 
     private static Object sanitizeTopLevel(Object payload, ScanContext ctx) {
