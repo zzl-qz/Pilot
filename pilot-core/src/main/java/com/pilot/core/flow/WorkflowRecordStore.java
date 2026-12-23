@@ -1,5 +1,13 @@
 package com.pilot.core.flow;
 
+import com.pilot.core.flow.WorkflowGuard.RequestCategory;
+import com.pilot.core.plan.PlanItem;
+import com.pilot.core.util.FileTrees;
+import com.pilot.core.verify.CompletionVerificationChecklist;
+import com.pilot.core.verify.TestFailureClassifier;
+import com.pilot.kit.wire.Jsons;
+import lombok.extern.slf4j.Slf4j;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,40 +19,35 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.plan.PlanItem;
-import com.pilot.core.util.FileTrees;
-import com.pilot.core.verify.CompletionVerificationChecklist;
-import com.pilot.core.verify.TestFailureClassifier;
-import com.pilot.kit.wire.Jsons;
-
 /**
- * 工作区可追溯流程记录存储：把计划文档与独立验证记录持久化到 {@code <workspace>/.pilot/workflows/<sessionId>/}，
- * 既与业务源码隔离又可随工作区直接查阅、复核与追溯。
+ * 工作区可追溯流程记录存储：将计划文档、独立验证报告与阶段快照持久化到 {@code <workspace>/.pilot/workflows/<sessionId>/}
  */
+@Slf4j
 public final class WorkflowRecordStore {
-    private static final Logger LOG = LoggerFactory.getLogger(WorkflowRecordStore.class);
-    private static final DateTimeFormatter TIME_FMT =
-        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(ZoneId.systemDefault());
 
-    public record PlanDocument(String sessionId, String goal, WorkflowGuard.RequestCategory category,
-        String categoryReason, String summary, String testStrategy, List<PlanItem> plan, String approvalStatus,
-        String approvalFeedback) {
+    private static final DateTimeFormatter TIME_FMT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss z").withZone(ZoneId.systemDefault()); // 记录时间戳格式
+
+    public record PlanDocument(String sessionId, String goal, RequestCategory category, String categoryReason,
+                               String summary, String testStrategy, List<PlanItem> plan, String approvalStatus,
+                               String approvalFeedback) {
     }
 
     public record VerificationAttempt(int attempt, String command, int exitCode, boolean passed,
-        String failureFingerprint, String summary, String outputExcerpt) {
+                                      String failureFingerprint, String summary, String outputExcerpt) {
     }
 
     public record VerificationDocument(String sessionId, String goal, String ecosystem, String detectedCommand,
-        boolean hasExistingTests, List<String> changedFiles, List<VerificationAttempt> attempts, String finalStatus) {
+                                       boolean hasExistingTests, List<String> changedFiles,
+                                       List<VerificationAttempt> attempts, String finalStatus) {
     }
 
-    /** 持久化到工作区的阶段状态快照，用于跨续跑（MAX_STEPS / /goal / PAUSED / 重启）恢复已审批态。 */
+    /**
+     * 持久化到工作区的阶段状态快照，用于跨续跑与服务重启后恢复已审批实施态
+     */
     public record WorkflowState(String sessionId, String phase, String category, String categoryReason, String summary,
-        String testStrategy, String approvalFeedback, String persistedPlanPath, String updatedAt) {
+                                String testStrategy, String approvalFeedback, String persistedPlanPath,
+                                String updatedAt) {
     }
 
     private WorkflowRecordStore() {
@@ -66,7 +69,9 @@ public final class WorkflowRecordStore {
         return workflowDir(workspace, sessionId).resolve("state.json");
     }
 
-    /** 原子落盘工作流状态，供续跑与服务重启后恢复已获批实施阶段。 */
+    /**
+     * 原子落盘工作流状态快照
+     */
     public static void saveState(Path workspace, WorkflowState state) {
         if (workspace == null || state == null) {
             return;
@@ -75,11 +80,13 @@ public final class WorkflowRecordStore {
             String json = Jsons.mapper().writeValueAsString(state);
             writeUtf8(statePath(workspace, state.sessionId()), json);
         } catch (RuntimeException e) {
-            LOG.warn("序列化工作流状态失败 ({}): {}", state.sessionId(), e.getMessage());
+            log.warn("序列化工作流状态失败 ({}): {}", state.sessionId(), e.getMessage());
         }
     }
 
-    /** 读取最近一次持久化的工作流状态快照；文件不存在或损坏时返回空。 */
+    /**
+     * 读取最近一次持久化的工作流状态快照；文件不存在或损坏时返回空
+     */
     public static Optional<WorkflowState> loadState(Path workspace, String sessionId) {
         if (workspace == null || sessionId == null || sessionId.isBlank()) {
             return Optional.empty();
@@ -90,15 +97,17 @@ public final class WorkflowRecordStore {
         }
         try {
             WorkflowState state =
-                Jsons.mapper().readValue(Files.readString(target, StandardCharsets.UTF_8), WorkflowState.class);
+                    Jsons.mapper().readValue(Files.readString(target, StandardCharsets.UTF_8), WorkflowState.class);
             return Optional.ofNullable(state);
         } catch (IOException | RuntimeException e) {
-            LOG.debug("读取工作流状态失败 ({}): {}", target, e.getMessage());
+            log.debug("读取工作流状态失败 ({}): {}", target, e.getMessage());
             return Optional.empty();
         }
     }
 
-    /** 开启全新任务时清理旧会话的工作流状态，避免旧审批态串到新任务。 */
+    /**
+     * 开启全新任务时清理旧会话的工作流状态，避免旧审批态串到新任务
+     */
     public static void clearState(Path workspace, String sessionId) {
         if (workspace == null || sessionId == null || sessionId.isBlank()) {
             return;
@@ -106,29 +115,31 @@ public final class WorkflowRecordStore {
         try {
             Files.deleteIfExists(statePath(workspace, sessionId));
         } catch (IOException e) {
-            LOG.debug("清理旧工作流状态失败 ({}): {}", sessionId, e.getMessage());
+            log.debug("清理旧工作流状态失败 ({}): {}", sessionId, e.getMessage());
         }
     }
 
-    /** 持久化编码前实施计划（含任务分解、每步验证方式与用户审批状态），返回相对工作区路径。 */
+    /**
+     * 持久化编码前实施计划（含任务分解、每步验证方式与审批状态），返回相对工作区路径
+     */
     public static String savePlan(Path workspace, PlanDocument document) {
         if (workspace == null || document == null) {
             return "";
         }
         Path target = planPath(workspace, document.sessionId());
-        String markdown = renderPlanMarkdown(document);
-        writeUtf8(target, markdown);
+        writeUtf8(target, renderPlanMarkdown(document));
         return relativePath(workspace, target);
     }
 
-    /** 持久化独立验证记录（真实测试命令、每轮尝试退出码、失败指纹、输出摘要与终态），返回相对工作区路径。 */
+    /**
+     * 持久化独立验证记录（真实测试命令、退出码、失败指纹与终态），返回相对工作区路径
+     */
     public static String saveVerification(Path workspace, VerificationDocument document) {
         if (workspace == null || document == null) {
             return "";
         }
         Path target = verificationPath(workspace, document.sessionId());
-        String markdown = renderVerificationMarkdown(document);
-        writeUtf8(target, markdown);
+        writeUtf8(target, renderVerificationMarkdown(document));
         return relativePath(workspace, target);
     }
 
@@ -152,6 +163,8 @@ public final class WorkflowRecordStore {
         if (!safe(doc.summary()).isBlank()) {
             out.append("\n## 方案摘要\n\n").append(safe(doc.summary())).append('\n');
         }
+
+        // 输出带验证方式与备注的任务分解表
         out.append("\n## 任务分解与每步验证方式\n\n");
         out.append("| # | 状态 | 步骤 | 验证方式 | 备注 |\n");
         out.append("|---|---|---|---|---|\n");
@@ -159,8 +172,8 @@ public final class WorkflowRecordStore {
         for (int i = 0; i < items.size(); i++) {
             PlanItem item = items.get(i);
             out.append("| ").append(i + 1).append(" | `").append(item.status()).append("` | ")
-                .append(escapeCell(item.step())).append(" | ").append(escapeCell(item.verification())).append(" | ")
-                .append(escapeCell(item.note())).append(" |\n");
+                    .append(escapeCell(item.step())).append(" | ").append(escapeCell(item.verification())).append(" | ")
+                    .append(escapeCell(item.note())).append(" |\n");
         }
         if (!safe(doc.testStrategy()).isBlank()) {
             out.append("\n## 整体验证策略\n\n").append(safe(doc.testStrategy())).append('\n');
@@ -173,7 +186,7 @@ public final class WorkflowRecordStore {
     }
 
     public static String renderVerificationMarkdown(VerificationDocument doc,
-        CompletionVerificationChecklist.Result checklist) {
+                                                    CompletionVerificationChecklist.Result checklist) {
         StringBuilder out = new StringBuilder();
         out.append("# 独立验证记录（Verification Report）\n\n");
         out.append("- 会话 ID：`").append(safe(doc.sessionId())).append("`\n");
@@ -191,24 +204,26 @@ public final class WorkflowRecordStore {
                 out.append("- `").append(path).append("`\n");
             }
         }
+
+        // 逐轮输出验证命令执行结果与失败摘要
         out.append("\n## 验证执行轨迹\n\n");
         List<VerificationAttempt> attempts = doc.attempts() == null ? List.of() : doc.attempts();
         if (attempts.isEmpty()) {
             out.append("_尚未执行测试命令。_\n");
-        } else {
-            for (VerificationAttempt attempt : attempts) {
-                out.append("### 第 ").append(attempt.attempt()).append(" 轮：`").append(safe(attempt.command()))
+            return out.toString();
+        }
+        for (VerificationAttempt attempt : attempts) {
+            out.append("### 第 ").append(attempt.attempt()).append(" 轮：`").append(safe(attempt.command()))
                     .append("` → exit ").append(attempt.exitCode()).append(attempt.passed() ? "（通过）" : "（失败）")
                     .append("\n\n");
-                if (!safe(attempt.failureFingerprint()).isBlank()) {
-                    out.append("- 失败指纹：`").append(attempt.failureFingerprint()).append("`\n");
-                }
-                if (!safe(attempt.summary()).isBlank()) {
-                    out.append("- 摘要：").append(attempt.summary()).append('\n');
-                }
-                if (!safe(attempt.outputExcerpt()).isBlank()) {
-                    out.append("\n```text\n").append(attempt.outputExcerpt().strip()).append("\n```\n\n");
-                }
+            if (!safe(attempt.failureFingerprint()).isBlank()) {
+                out.append("- 失败指纹：`").append(attempt.failureFingerprint()).append("`\n");
+            }
+            if (!safe(attempt.summary()).isBlank()) {
+                out.append("- 摘要：").append(attempt.summary()).append('\n');
+            }
+            if (!safe(attempt.outputExcerpt()).isBlank()) {
+                out.append("\n```text\n").append(attempt.outputExcerpt().strip()).append("\n```\n\n");
             }
         }
         return out.toString();
@@ -223,35 +238,39 @@ public final class WorkflowRecordStore {
         if (doc.attempts() != null) {
             for (VerificationAttempt attempt : doc.attempts()) {
                 String cmd = safe(attempt.command());
-                String check = cmd + " → exit " + attempt.exitCode();
-                if (!attempt.passed() && attempt.exitCode() == 0) {
-                    check = cmd + " → TEST_REPORT_FAILED（" + safe(attempt.summary()) + "）";
-                }
+                String check = !attempt.passed() && attempt.exitCode() == 0
+                        ? cmd + " → TEST_REPORT_FAILED（" + safe(attempt.summary()) + "）"
+                        : cmd + " → exit " + attempt.exitCode();
                 checks.add(check);
                 if (!attempt.passed()) {
                     latestFailure = TestFailureClassifier.classify("", check,
-                        safe(attempt.summary()) + "\n" + safe(attempt.outputExcerpt()), List.of());
+                            safe(attempt.summary()) + "\n" + safe(attempt.outputExcerpt()), List.of());
                 }
             }
         }
         return CompletionVerificationChecklist.evaluate(CompletionVerificationChecklist.Input.builder()
-            .changedFiles(doc.changedFiles()).verificationChecks(checks).latestFailure(latestFailure).build());
+                .changedFiles(doc.changedFiles())
+                .verificationChecks(checks)
+                .latestFailure(latestFailure)
+                .build());
     }
 
     private static void writeUtf8(Path target, String content) {
         try {
             FileTrees.writeAtomic(target, content);
         } catch (IOException e) {
-            LOG.warn("写入工作流追溯文件失败 ({}): {}", target, e.getMessage());
+            log.warn("写入工作流追溯文件失败 ({}): {}", target, e.getMessage());
         }
     }
 
     private static String relativePath(Path workspace, Path target) {
         try {
-            return workspace.toAbsolutePath().normalize().relativize(target.toAbsolutePath().normalize()).toString()
-                .replace('\\', '/');
+            return workspace.toAbsolutePath().normalize()
+                    .relativize(target.toAbsolutePath().normalize())
+                    .toString()
+                    .replace('\\', '/');
         } catch (IllegalArgumentException e) {
-            LOG.debug("无法计算相对路径 ({}): {}", target, e.getMessage());
+            log.debug("无法计算相对路径 ({}): {}", target, e.getMessage());
             return target.toString().replace('\\', '/');
         }
     }
