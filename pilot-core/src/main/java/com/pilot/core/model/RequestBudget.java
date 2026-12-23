@@ -102,6 +102,9 @@ public final class RequestBudget {
         messages.addAll(repaired);
     }
 
+    /**
+     * 检查工具是否缺结果，缺的话就补一条调用中断
+     */
     private static List<Message> repairedDanglingToolCalls(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
             return messages;

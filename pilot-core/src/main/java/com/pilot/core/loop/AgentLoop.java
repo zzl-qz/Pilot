@@ -695,8 +695,9 @@ public final class AgentLoop {
         List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
+        // 用户输入
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
-        rejectedDrafts.clear();
+        rejectedDrafts.clear(); // 清理已撤回回复
         pendingInitialGuidance = "";
         List<Message> messages = seed(history);
         // 顺序不能乱：先拿旧历史初始化上下文边界，记下本轮起点，再把这条新 user 消息加进去；
@@ -853,6 +854,10 @@ public final class AgentLoop {
     /**
      * 带原始目标续跑。服务层从持久任务契约传入 goal，使只读调研的完成门在进程重启或
      * 用户显式继续后仍能按同一个目标核对覆盖范围。
+     * 相较于run，resume没有用户输入。
+     * 区分：
+     *   1. 用户自己输入“请继续任务”走的其实是普通的run
+     *   2. 但是如果是直接点击继续，虽然界面会出现“请继续任务”的占位符，但是其实是调用到resume
      */
     public Result resume(List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint,
         String goal) {
@@ -863,6 +868,7 @@ public final class AgentLoop {
         // 续跑顺序不能乱：先把旧历史按恢复模式标好，再把上次进程崩掉留下的悬空 tool_calls 补齐结果（不然调模型会直接 400 报错），
         // 最后从历史里把 CompletionGate 之前已经跑过的检查和改动记录还原出来。
         contextFitter.seedObserved(messages, true);
+        // @focus 这里就是崩溃对齐半截工具调用
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
         this.activeGoal = goal == null ? "" : goal;
@@ -889,6 +895,9 @@ public final class AgentLoop {
         return "本轮为续跑/新预算分段，之前的步数或预算上限已重置。不要重复上一条未完成、PARTIAL 或预算耗尽的停止摘要；请直接对照剩余未完成项调用工具继续推进并验证，直至任务真正完成。";
     }
 
+    /**
+     * 通过一个List的方式，将这个systemPrompt先加上，再将本轮对话的历史添加到末尾
+     */
     private List<Message> seed(List<Message> history) {
         List<Message> messages = new ArrayList<>();
         messages.add(Message.system(config.systemPrompt()));
