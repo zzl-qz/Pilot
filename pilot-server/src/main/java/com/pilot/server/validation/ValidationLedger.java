@@ -28,27 +28,23 @@ import com.pilot.server.store.StorageHealthService;
 
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话级校验证据账本。
- *
- * <p>解决的问题是「报告通过，但产物已经变了」：完成声明必须能对应一条仍覆盖当前产物的证据。
- * 证据按候选指纹保存，查询时用当前指纹比对，因此旧证据不会在代码变化后继续生效。
- *
- * <p>落盘为会话级 JSON（{@code .pilot/validation/<session>.json}），保留最近 {@value #MAX_ENTRIES} 条；
- * 写盘失败只降级为「本次会话诊断不可复核」，不阻断任务。
+ * 会话级校验证据账本：按候选产物指纹持久化最近 {@value #MAX_ENTRIES} 条校验证据（{@code .pilot/validation/<session>.json}），
+ * 查询时核对当前指纹防止旧证据失效后仍被误判为通过；写盘失败时降级标记存储健康而不阻断任务
  */
 @Component
 @Slf4j
 public class ValidationLedger {
-    static final int MAX_ENTRIES = 50;
-    private static final int MAX_STATES = 2048;
+
+    static final int MAX_ENTRIES = 50; // 单会话保留的最近证据上限
+    private static final int MAX_STATES = 2048; // 内存状态缓存容量上限
 
     /**
-     * @param current 最近一条证据是否覆盖当前产物
-     * @param reason  不可用的原因；可用时为空串
-     * @param code    原因的分类代号，供界面直接判断，不必匹配中文文案
+     * 校验证据核对报告（受 schema-types.json 协议契约保护）
      */
     public record Report(boolean current, String reason, String code, String currentCandidateHash,
         ValidationEvidence latest, List<ValidationEvidence> recent) {
@@ -59,25 +55,16 @@ public class ValidationLedger {
         }
     }
 
-    private record Stored(String sessionId, List<ValidationEvidence> entries) {
-        private Stored {
-            entries = Copies.list(entries);
-        }
-    }
-
-    private record State(List<ValidationEvidence> entries, String issue) {
-    }
-
-    private final PilotDataDir dataDir;
-    private final ObjectMapper mapper;
-    private final SqliteStore sqlite;
-    private final StorageHealthService storageHealth;
-    private final ConcurrentMap<String, State> states = new ConcurrentHashMap<>();
+    private final PilotDataDir dataDir; // 数据目录解析器
+    private final ObjectMapper mapper; // JSON 序列化器
+    private final SqliteStore sqlite; // SQLite 兜底挂起标记存储（可选）
+    private final StorageHealthService storageHealth; // 存储健康降级登记服务
+    private final ConcurrentMap<String, State> states = new ConcurrentHashMap<>(); // 会话级证据与降级状态缓存
 
     @Autowired
     public ValidationLedger(PilotDataDir dataDir, ObjectMapper mapper, ObjectProvider<SqliteStore> store,
         StorageHealthService storageHealth) {
-        this(dataDir, mapper, store.getIfAvailable(), storageHealth);
+        this(dataDir, mapper, store == null ? null : store.getIfAvailable(), storageHealth);
     }
 
     public ValidationLedger(PilotDataDir dataDir, ObjectMapper mapper) {
@@ -85,15 +72,15 @@ public class ValidationLedger {
     }
 
     public ValidationLedger(PilotDataDir dataDir, ObjectMapper mapper, ObjectProvider<SqliteStore> store) {
-        this(dataDir, mapper, store.getIfAvailable(), new StorageHealthService());
+        this(dataDir, mapper, store == null ? null : store.getIfAvailable(), new StorageHealthService());
     }
 
     private ValidationLedger(PilotDataDir dataDir, ObjectMapper mapper, SqliteStore sqlite,
         StorageHealthService storageHealth) {
-        this.dataDir = dataDir;
-        this.mapper = mapper;
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
         this.sqlite = sqlite;
-        this.storageHealth = storageHealth;
+        this.storageHealth = storageHealth == null ? new StorageHealthService() : storageHealth;
     }
 
     @PostConstruct
@@ -114,6 +101,7 @@ public class ValidationLedger {
         }
     }
 
+    /** 追加一条校验证据并原子落盘，超过上限时淘汰最旧记录 */
     public synchronized void record(ValidationEvidence evidence) {
         if (evidence == null || evidence.sessionId() == null) {
             return;
@@ -138,8 +126,9 @@ public class ValidationLedger {
         }
     }
 
+    /** 返回会话已记录的最近校验证据列表 */
     public List<ValidationEvidence> recent(String sessionId) {
-        return state(sessionId).entries();
+        return state(sessionId).getEntries();
     }
 
     private State state(String sessionId) {
@@ -163,21 +152,17 @@ public class ValidationLedger {
         states.put(sessionId, state);
     }
 
-    /** 当前产物是否有可用的通过证据。 */
+    /** 核对当前产物是否存在可用的通过证据 */
     public Report report(String sessionId, String currentCandidateHash) {
         return report(sessionId, currentCandidateHash, currentCandidateHash != null && !currentCandidateHash.isBlank());
     }
 
-    /**
-     * 当前产物是否有可用的通过证据。
-     *
-     * @param hasVerifiableChanges 当账本尚无记录时，区分「确实改动了可验证代码但未验证」与「本轮没有需要校验的代码改动」。
-     */
+    /** 核对当前产物是否存在可用的通过证据；账本为空时按 hasVerifiableChanges 区分无改动与缺证据 */
     public Report report(String sessionId, String currentCandidateHash, boolean hasVerifiableChanges) {
         State state = state(sessionId);
-        List<ValidationEvidence> entries = state.entries();
-        if (state.issue() != null) {
-            return new Report(false, state.issue(), ValidationReason.STORAGE_DEGRADED, currentCandidateHash,
+        List<ValidationEvidence> entries = state.getEntries();
+        if (state.getIssue() != null) {
+            return new Report(false, state.getIssue(), ValidationReason.STORAGE_DEGRADED, currentCandidateHash,
                 entries.isEmpty() ? null : entries.getLast(), entries);
         }
         if (entries.isEmpty()) {
@@ -190,12 +175,12 @@ public class ValidationLedger {
         return evaluateEntry(entries.getLast(), currentCandidateHash, entries);
     }
 
-    /** 核对指定的历史证据（如按单份交付成果匹配到的证据）是否仍覆盖当前产物。 */
+    /** 核对指定的历史证据（如按单份交付成果匹配到的证据）是否仍覆盖当前产物 */
     public Report report(String sessionId, ValidationEvidence target, String currentCandidateHash) {
         State state = state(sessionId);
-        List<ValidationEvidence> entries = state.entries();
-        if (state.issue() != null) {
-            return new Report(false, state.issue(), ValidationReason.STORAGE_DEGRADED, currentCandidateHash,
+        List<ValidationEvidence> entries = state.getEntries();
+        if (state.getIssue() != null) {
+            return new Report(false, state.getIssue(), ValidationReason.STORAGE_DEGRADED, currentCandidateHash,
                 target != null ? target : (entries.isEmpty() ? null : entries.getLast()), entries);
         }
         if (entries.isEmpty() || target == null) {
@@ -217,12 +202,13 @@ public class ValidationLedger {
             return new Report(false, "这一轮没有跑完校验", ValidationReason.SKIPPED, currentCandidateHash, target, entries);
         }
         if (!target.passed()) {
-            // 状态码留给 reason code，用户文案不要夹英文 raw status。
+            // 状态码留给 reason code，用户文案避免夹带英文原始状态
             return new Report(false, "最近一次校验没有通过", ValidationReason.FAILED, currentCandidateHash, target, entries);
         }
         return new Report(true, "", ValidationReason.OK, currentCandidateHash, target, entries);
     }
 
+    /** 删除指定会话的校验证据文件与内存缓存 */
     public synchronized int deleteBySession(String sessionId) {
         Path file = file(sessionId);
         List<ValidationEvidence> previous = recent(sessionId);
@@ -243,6 +229,7 @@ public class ValidationLedger {
         }
     }
 
+    /** 清理早于截止时间且不属于活跃会话的过期证据文件 */
     public synchronized int purgeOlderThan(Instant cutoff, Set<String> activeSessions) {
         Path directory = dataDir.file("validation");
         if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
@@ -272,9 +259,9 @@ public class ValidationLedger {
             List<ValidationEvidence> entries = List.of();
             if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
                 Stored stored = mapper.readValue(Files.readString(file, StandardCharsets.UTF_8), Stored.class);
-                Checks.isTrue(stored != null && sessionId.equals(stored.sessionId()),
+                Checks.isTrue(stored != null && sessionId.equals(stored.getSessionId()),
                     () -> new IOException("会话与证据文件不匹配"));
-                entries = stored.entries();
+                entries = stored.getEntries();
             }
             if (Files.exists(marker(sessionId), LinkOption.NOFOLLOW_LINKS)
                 || sqlite != null && sqlite.validationPending(sessionId)) {
@@ -293,12 +280,12 @@ public class ValidationLedger {
     }
 
     private void recoverHealth() {
-        if (states.values().stream().noneMatch(state -> state.issue() != null)) {
+        if (states.values().stream().noneMatch(state -> state.getIssue() != null)) {
             storageHealth.recovered("validation");
         }
     }
 
-    /** 先留下写入意图，即使旧记录仍在，重启后也能识别未完成的写入。 */
+    // 先写入挂起意图标记，确保异常中断重启后仍能识别未完成的落盘
     private void beginUpdate(String sessionId) throws IOException {
         Path marker = marker(sessionId);
         try {
@@ -335,5 +322,35 @@ public class ValidationLedger {
 
     private static String sanitize(String value) {
         return value == null ? "unknown" : value.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    @Getter
+    @Setter
+    private static class Stored {
+        private String sessionId; // 所属会话 ID
+        private List<ValidationEvidence> entries = List.of(); // 落盘证据列表
+
+        Stored() {
+        }
+
+        Stored(String sessionId, List<ValidationEvidence> entries) {
+            this.sessionId = sessionId;
+            this.entries = Copies.list(entries);
+        }
+
+        public void setEntries(List<ValidationEvidence> entries) {
+            this.entries = Copies.list(entries);
+        }
+    }
+
+    @Getter
+    private static class State {
+        private final List<ValidationEvidence> entries; // 缓存的证据列表
+        private final String issue; // 当前降级或写入中原因，正常时为 null
+
+        State(List<ValidationEvidence> entries, String issue) {
+            this.entries = entries;
+            this.issue = issue;
+        }
     }
 }

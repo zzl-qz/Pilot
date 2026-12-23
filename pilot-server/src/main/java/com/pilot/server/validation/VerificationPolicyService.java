@@ -23,32 +23,22 @@ import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Copies;
 
+import lombok.Getter;
+
 /**
- * 验证策略即代码：从工作区 {@code pilot.policy.yaml} 读取“哪些路径必须跑哪些检查”。
- *
- * <p>这是完成门的服务端输入，不是提示词：模型说完成时，任务状态会按这里的规则检查；
- * 缺检查就落到 {@link com.pilot.server.run.TaskControlStatus#VERIFICATION_FAILED}，
- * 不能靠自然语言解释绕过。
- *
- * <p>策略文件不存在时视为“未配置”，不改变现有行为；文件存在但无法解析时 fail-closed，
- * 明确报错比静默放行更安全。
+ * 项目验证策略服务：从工作区 {@code pilot.policy.yaml}（或 {@code .pilot/policy.yaml}）读取路径与必跑检查规则。
+ * 缺失必需检查时任务控制状态落为 VERIFICATION_FAILED；策略文件不存在视为未配置，存在但解析失败则 fail-closed 报错
  */
 @Service
 public class VerificationPolicyService {
-    static final String ROOT_POLICY = "pilot.policy.yaml";
-    static final String HIDDEN_POLICY = ".pilot/policy.yaml";
-    private static final long MAX_POLICY_BYTES = 256 * 1024;
+
+    static final String ROOT_POLICY = "pilot.policy.yaml"; // 工作区根目录策略文件
+    static final String HIDDEN_POLICY = ".pilot/policy.yaml"; // 工作区隐藏目录策略文件
+    private static final long MAX_POLICY_BYTES = 256 * 1024; // 策略文件体积上限（256 KiB）
     private static final Pattern EXIT_ZERO = Pattern.compile("^(.*?)\\s*(?:→|->)\\s*exit\\s+0\\s*$", Pattern.DOTALL);
 
     /**
-     * @param configured  是否读到策略文件
-     * @param source      策略文件的工作区相对路径
-     * @param requirement all / any
-     * @param required    命中的必跑命令（去重，保留策略顺序）
-     * @param matchedFiles 触发规则的改动文件
-     * @param satisfied   已有退出码 0 记录覆盖的命令
-     * @param missing     缺失的命令
-     * @param error       解析/校验错误；非空时 {@link #satisfied()} 为 false
+     * 策略核对报告（跨包公开契约）
      */
     public record PolicyReport(boolean configured, String source, String requirement, boolean allowOverride,
         List<String> required, List<String> matchedFiles, List<String> satisfied, List<String> missing, String error,
@@ -72,22 +62,18 @@ public class VerificationPolicyService {
                 || ("any".equals(requirement) ? !satisfied.isEmpty() : missing.isEmpty())));
         }
 
+        /** 未配置策略时的默认通过报告 */
         public static PolicyReport notConfigured() {
             return new PolicyReport(false, "", "all", false, List.of(), List.of(), List.of(), List.of(), "");
         }
 
+        /** 策略文件解析或路径校验失败时的阻断报告 */
         public static PolicyReport malformed(String source, String error) {
             return new PolicyReport(true, source, "all", false, List.of(), List.of(), List.of(), List.of(), error);
         }
     }
 
-    private record Rule(String pattern, List<String> commands) {
-    }
-
-    private record Parsed(List<Rule> rules, String requirement, boolean allowOverride, String error) {
-    }
-
-    /** 读取并执行策略；工作区为空或没有策略文件时返回未配置。 */
+    /** 读取并执行工作区验证策略；工作区为空或无策略文件时返回未配置 */
     public PolicyReport evaluate(Path workspace, List<String> changedFiles, List<String> checks) {
         Path root = workspace == null ? null : workspace.toAbsolutePath().normalize();
         Path file = policyFile(root);
@@ -95,6 +81,8 @@ public class VerificationPolicyService {
             return PolicyReport.notConfigured();
         }
         String source = relative(root, file);
+
+        // 解析真实路径并防止符号链接越界指向工作区外部
         try {
             file = file.toRealPath();
             if (!file.startsWith(root.toRealPath())) {
@@ -103,31 +91,36 @@ public class VerificationPolicyService {
         } catch (IOException | SecurityException unavailable) {
             return PolicyReport.malformed(source, "无法确认工作区内的策略文件路径");
         }
+
         Parsed parsed = parse(file);
-        if (!parsed.error().isBlank()) {
-            return PolicyReport.malformed(source, parsed.error());
+        if (!parsed.getError().isBlank()) {
+            return PolicyReport.malformed(source, parsed.getError());
         }
+
+        // 按策略规则顺序收集命中的改动文件与必跑命令
         List<String> files = normalizePaths(changedFiles);
         LinkedHashSet<String> required = new LinkedHashSet<>();
         LinkedHashSet<String> matched = new LinkedHashSet<>();
-        for (Rule rule : parsed.rules()) {
-            boolean hit = files.stream().anyMatch(path -> globMatches(rule.pattern(), path));
-            if (!hit) {
+        for (Rule rule : parsed.getRules()) {
+            List<String> hits = files.stream().filter(path -> globMatches(rule.getPattern(), path)).toList();
+            if (hits.isEmpty()) {
                 continue;
             }
-            files.stream().filter(path -> globMatches(rule.pattern(), path)).forEach(matched::add);
-            required.addAll(rule.commands());
+            matched.addAll(hits);
+            required.addAll(rule.getCommands());
         }
-        var passing = passingCommands(checks);
+
+        // 对照已通过检查集合计算满足与缺失项
+        Set<String> passing = passingCommands(checks);
         List<String> satisfied =
             required.stream().filter(command -> passing.contains(normalizeCommand(command))).toList();
         List<String> missing =
             required.stream().filter(command -> !passing.contains(normalizeCommand(command))).toList();
-        return new PolicyReport(true, source, parsed.requirement(), parsed.allowOverride(), List.copyOf(required),
+        return new PolicyReport(true, source, parsed.getRequirement(), parsed.isAllowOverride(), List.copyOf(required),
             List.copyOf(matched), satisfied, missing, "");
     }
 
-    /** 在模型交付前反馈项目必需检查的缺口，结束后的账本校验仍然保留。 */
+    /** 在模型交付前反馈项目必需检查的缺口，已满足时返回空串 */
     public String deliveryGap(Path workspace, List<String> changedFiles, List<String> checks) {
         PolicyReport report = evaluate(workspace, changedFiles, checks);
         if (report.passed()) {
@@ -141,9 +134,9 @@ public class VerificationPolicyService {
         return "当前改动尚未满足 " + report.source() + " 的要求，" + requirement + "。\n" + missing;
     }
 
-    /** 同一检查只认最新结果。参数可能跳过执行或缩小用例范围，不能仅比较命令前缀。 */
+    // 同一检查只认最新执行结果，防止缩小范围或失败后被旧通过记录覆盖
     private static Set<String> passingCommands(List<String> checks) {
-        var commands = new LinkedHashSet<String>();
+        Set<String> commands = new LinkedHashSet<>();
         for (String check : checks == null ? List.<String>of() : checks) {
             if (check == null || check.isBlank()) {
                 continue;
@@ -178,12 +171,13 @@ public class VerificationPolicyService {
         String text;
         try {
             if (Files.size(file) > MAX_POLICY_BYTES) {
-                return new Parsed(List.of(), "all", false, "策略文件超过 256 KB");
+                return Parsed.error("策略文件超过 256 KB");
             }
             text = Files.readString(file, StandardCharsets.UTF_8).replace("\uFEFF", "");
         } catch (IOException e) {
-            return new Parsed(List.of(), "all", false, "读取策略文件失败：" + e.getMessage());
+            return Parsed.error("读取策略文件失败：" + e.getMessage());
         }
+
         Object loaded;
         try {
             LoaderOptions options = new LoaderOptions();
@@ -193,41 +187,44 @@ public class VerificationPolicyService {
             options.setCodePointLimit((int)MAX_POLICY_BYTES);
             loaded = new Yaml(new SafeConstructor(options)).load(text);
         } catch (YAMLException e) {
-            return new Parsed(List.of(), "all", false, "策略 YAML 无效：" + e.getMessage());
+            return Parsed.error("策略 YAML 无效：" + e.getMessage());
         }
         if (loaded == null) {
             return new Parsed(List.of(), "all", false, "");
         }
         if (!(loaded instanceof Map<?, ?> root)) {
-            return new Parsed(List.of(), "all", false, "策略顶层必须是字段映射");
+            return Parsed.error("策略顶层必须是字段映射");
         }
-        Object checks = root.get("checks");
+
+        // 解析 checks 规则映射或命令列表
         List<Rule> rules = new ArrayList<>();
-        String error = parseChecks(checks, rules);
+        String error = parseChecks(root.get("checks"), rules);
         if (!error.isBlank()) {
-            return new Parsed(List.of(), "all", false, error);
+            return Parsed.error(error);
         }
+
+        // 解析 completion 完成门槛配置
         String requirement = "all";
         boolean allowOverride = false;
         Object completion = root.get("completion");
         if (completion != null) {
             if (!(completion instanceof Map<?, ?> map)) {
-                return new Parsed(List.of(), "all", false, "completion 必须是字段映射");
+                return Parsed.error("completion 必须是字段映射");
             }
             Object require = map.get("require");
             if (require != null) {
                 String value = String.valueOf(require).strip().toLowerCase(Locale.ROOT);
                 if (!"all".equals(value) && !"any".equals(value)) {
-                    return new Parsed(List.of(), "all", false, "completion.require 只接受 all / any");
+                    return Parsed.error("completion.require 只接受 all / any");
                 }
                 requirement = value;
             }
             Object override = map.get("allowOverride");
             if (override != null) {
-                if (!(override instanceof Boolean)) {
-                    return new Parsed(List.of(), "all", false, "completion.allowOverride 必须是布尔值");
+                if (!(override instanceof Boolean flag)) {
+                    return Parsed.error("completion.allowOverride 必须是布尔值");
                 }
-                allowOverride = (Boolean)override;
+                allowOverride = flag;
             }
         }
         return new Parsed(List.copyOf(rules), requirement, allowOverride, "");
@@ -307,7 +304,7 @@ public class VerificationPolicyService {
         }).filter(path -> !path.isEmpty()).distinct().toList();
     }
 
-    /** 与 gitignore 接近的 glob：** 跨目录，* 单段，? 单字符；无通配符按目录前缀匹配。 */
+    /** 路径 glob 匹配：** 跨目录，* 单段，? 单字符；无通配符时按精确路径或目录前缀匹配 */
     static boolean globMatches(String pattern, String path) {
         if (pattern == null || path == null) {
             return false;
@@ -359,6 +356,36 @@ public class VerificationPolicyService {
             return root.relativize(file).toString().replace('\\', '/');
         } catch (RuntimeException e) {
             return file.toString();
+        }
+    }
+
+    @Getter
+    private static class Rule {
+        private final String pattern; // 路径匹配模式
+        private final List<String> commands; // 命中的必跑命令
+
+        Rule(String pattern, List<String> commands) {
+            this.pattern = pattern;
+            this.commands = commands;
+        }
+    }
+
+    @Getter
+    private static class Parsed {
+        private final List<Rule> rules; // 策略规则列表
+        private final String requirement; // 完成要求（all / any）
+        private final boolean allowOverride; // 是否允许覆盖缺失项
+        private final String error; // 解析或校验错误
+
+        Parsed(List<Rule> rules, String requirement, boolean allowOverride, String error) {
+            this.rules = rules;
+            this.requirement = requirement;
+            this.allowOverride = allowOverride;
+            this.error = error;
+        }
+
+        static Parsed error(String message) {
+            return new Parsed(List.of(), "all", false, message);
         }
     }
 }

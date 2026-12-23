@@ -15,16 +15,14 @@ import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 
 /**
- * 工作区产物的稳定指纹。
- *
- * <p>用于把校验结果绑定到「当时那份文件内容」。文件被删、被改、新增，指纹都会变，
- * 所以旧证据不会在代码变化后继续被当成通过。只读取文件，不修改任何东西。
+ * 工作区产物与运行环境的只读稳定指纹工具：将校验结果绑定到当时文件内容，文件发生增删改后指纹立即变化
  */
 public final class WorkspaceFingerprint {
+
     private WorkspaceFingerprint() {
     }
 
-    /** 没有改动文件时返回空串：它和任何非空指纹都不相等，语义是「没有可校验的产物」。 */
+    /** 计算指定相对路径集合的组合 SHA-256 指纹；无有效路径时返回空串表示无可校验产物 */
     public static String of(Path workspace, List<String> paths) {
         if (workspace == null || paths == null || paths.isEmpty()) {
             return "";
@@ -59,12 +57,12 @@ public final class WorkspaceFingerprint {
         return entries.isEmpty() ? "" : Sha256.hex(String.join("\n", entries));
     }
 
-    /** 当前运行环境指纹（操作系统 / CPU 架构 / JDK 主版本），用于绑定校验证据。 */
+    /** 当前宿主机运行环境指纹（操作系统 / CPU 架构 / JDK 主版本） */
     public static String environmentFingerprint() {
         return environmentFingerprint(null);
     }
 
-    /** 优先记录工作区实际匹配的目标 JDK 版本（无匹配时回退宿主机 JVM），用于准确绑定校验证据。 */
+    /** 计算绑定工作区的运行环境指纹：优先采用工作区匹配的目标 JDK 主版本，无匹配时回退宿主机 JVM */
     public static String environmentFingerprint(Path workspace) {
         return environmentFingerprint(workspace, ProjectToolchainResolver::findInstalledJdk, System.getenv("JAVA_HOME"));
     }

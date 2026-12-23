@@ -22,55 +22,52 @@ import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.SessionRepository;
-
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.util.Checks;
 
 /**
- * 用量聚合：把落库的 {@code run.usage} 累计快照聚成日/会话两个视角，供设置页成本面板展示。
- *
- * <p>{@code run.usage} 是 run 内累计快照（每请求更新一次、含子代理归集），直接求和会把同一
- * run 的中间快照重复计入——必须每个 run 只取最后一条。事件按时间有序读入，Map 覆盖即得末值。
- *
- * <p>只覆盖主 Agent 与已归集的子 Agent（spawn/dispatch 都注入同一 run 级 sink）；
- * 中断 run 的最后快照也计入（已发生的成本不该因为中断就消失）。
+ * 用量聚合服务：将落库的 {@code run.usage} 累计快照按日、会话与模型维度汇总。
+ * 每次运行仅取最后一条累计快照去重，覆盖主代理、已归集子代理以及中途中断运行的已发生成本
  */
 @Service
-@RequiredArgsConstructor
 public class UsageService {
 
-    /** 单个 run 的末值快照。 */
-    record RunTotal(String sessionId, String runId, Instant timestamp, RunUsageUpdated usage) {
-    }
-
-    /** 聚合结果：日序列 + 会话 Top + 合计。cachedInputTokens 与 inputTokens 同口径（总输入含缓存）。 */
+    /** 按日汇总条目（受 schema-types.json 协议契约保护） */
     record DayTotal(LocalDate date, int requests, long inputTokens, long outputTokens, long cachedInputTokens) {
     }
 
+    /** 按会话汇总条目（受 schema-types.json 协议契约保护） */
     record SessionTotal(String sessionId, String title, int requests, long inputTokens, long outputTokens,
         long cachedInputTokens, Summary details) {
     }
 
+    /** 按模型与服务商汇总条目（/api/usage 响应内嵌项） */
     record ModelTotal(String model, String provider, int requests, long inputTokens, long outputTokens,
         long cachedInputTokens, long cacheWriteTokens, Map<String, BigDecimal> costs) {
     }
 
+    /** 用量聚合报告（受 schema-types.json 协议契约保护） */
     record UsageReport(int days, List<DayTotal> daily, List<SessionTotal> sessions, long totalRequests,
         long totalInputTokens, long totalOutputTokens, long totalCachedInputTokens, Summary details,
         List<ModelTotal> byModel) {
     }
 
-    private static final int MAX_SESSION_ROWS = 10;
-    private static final ZoneId ZONE = ZoneId.systemDefault();
+    private static final int MAX_SESSION_ROWS = 10; // 会话 Top 展示上限
+    private static final ZoneId ZONE = ZoneId.systemDefault(); // 按本地时区划分统计日边界
 
-    private final SessionRepository repository;
-    private final SessionService sessions;
+    private final SessionRepository repository; // 会话事件仓储
+    private final SessionService sessions; // 会话元数据查询服务
 
-    /**
-     * @param days 聚合窗口天数；夹在 1-90，超大窗口会拖慢启动页
-     */
+    public UsageService(SessionRepository repository, SessionService sessions) {
+        this.repository = Checks.isNotNull(repository, "repository 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+    }
+
+    /** 汇总指定天数窗口（夹在 1-90 天）内的日序列、会话 Top、模型分布与总用量 */
     public UsageReport report(int days) {
         int window = Math.max(1, Math.min(90, days));
         Instant since = Instant.now().minusSeconds((long)window * 24 * 3600);
+
+        // 逐个 run 取末值快照，分别累加至日、会话与全局维度
         Map<LocalDate, Totals> byDay = new LinkedHashMap<>();
         Map<String, Totals> bySession = new LinkedHashMap<>();
         Totals all = new Totals();
@@ -86,6 +83,7 @@ public class UsageService {
             Totals day = entry.getValue();
             return new DayTotal(entry.getKey(), day.requestCount(), day.input, day.output, day.cached);
         }).toList();
+
         List<SessionTotal> sessionTotals =
             bySession.entrySet().stream().sorted(Comparator.comparingLong((Map.Entry<String, Totals> entry) -> {
                 Totals total = entry.getValue();
@@ -124,7 +122,7 @@ public class UsageService {
             .thenComparingInt(t -> -t.requests).thenComparing(t -> t.model)).map(ModelTotals::toRecord).toList();
     }
 
-    /** 今日预算和用量面板按同一规则去重，日期边界使用系统本地时区。 */
+    /** 统计本地时区今日已发生的美元费用，与用量面板按同一末值快照规则去重 */
     public double todayUsdCost() {
         Instant startOfDay = LocalDate.now(ZONE).atStartOfDay(ZONE).toInstant();
         Totals today = new Totals();
@@ -136,6 +134,9 @@ public class UsageService {
 
     private Collection<EventEnvelope> lastSnapshots(Instant since) {
         List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), since);
+        if (events == null || events.isEmpty()) {
+            return List.of();
+        }
 
         // 每 run 取最后一条快照（事件升序读入，覆盖即末值）
         Map<String, EventEnvelope> lastByRun = new LinkedHashMap<>();
@@ -147,19 +148,19 @@ public class UsageService {
         return lastByRun.values();
     }
 
-    /** 历史快照可能只记命中数。总量保留它们，命中率只使用同时有分子和分母的快照。 */
-    private static final class Totals {
-        long requests;
-        long input;
-        long output;
-        long cached;
-        int observedRequests;
-        int pricedRequests;
-        long observedInput;
-        long writes;
-        long observedCached;
-        boolean exact = true;
-        final Map<String, BigDecimal> costs = new LinkedHashMap<>();
+    // 累计统计桶：总量保留全部快照，缓存命中率仅统计同时具分子与分母的观测样本
+    private static class Totals {
+        long requests; // 模型请求总次数
+        long input; // 总输入 token
+        long output; // 总输出 token
+        long cached; // 总缓存命中 token
+        int observedRequests; // 有缓存观测的请求数
+        int pricedRequests; // 有计费记录的请求数
+        long observedInput; // 有缓存观测的输入 token
+        long writes; // 缓存写入 token
+        long observedCached; // 观测到的缓存读取 token
+        boolean exact = true; // 全部快照是否均为精确计量
+        final Map<String, BigDecimal> costs = new LinkedHashMap<>(); // 分币种累计费用
 
         void add(RunUsageUpdated usage) {
             requests += usage.modelRequests();
@@ -167,7 +168,7 @@ public class UsageService {
             output += usage.outputTokens();
             cached += usage.cachedInputTokens();
             exact &= usage.exact();
-            var detail = usage.details();
+            Summary detail = usage.details();
             if (detail == null) {
                 return;
             }
@@ -191,15 +192,15 @@ public class UsageService {
         }
     }
 
-    private static final class ModelTotals {
-        final String model;
-        final String provider;
-        int requests;
-        long input;
-        long output;
-        long cached;
-        long cacheWrite;
-        final Map<String, BigDecimal> costs = new LinkedHashMap<>();
+    private static class ModelTotals {
+        final String model; // 模型名称
+        final String provider; // 服务商标识
+        int requests; // 请求次数
+        long input; // 输入 token
+        long output; // 输出 token
+        long cached; // 缓存命中 token
+        long cacheWrite; // 缓存写入 token
+        final Map<String, BigDecimal> costs = new LinkedHashMap<>(); // 分币种累计费用
 
         private ModelTotals(String model, String provider) {
             this.model = model;
