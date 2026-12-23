@@ -2,10 +2,8 @@ package com.pilot.core.tool.command;
 
 import java.io.IOException;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -17,51 +15,101 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.exec.OsSandbox;
-import com.pilot.kit.wire.Jsons;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
- * 受管服务启动计划器：负责启动请求校验、结合工作区探测结果解析首选回环端口（空闲优先，冲突降级）、
- * 改写 Python/Node CLI 端口参数，以及在就绪探测期从日志动态识别实际监听端口并重定目标。
+ * 受管服务启动计划器：负责启动请求校验、结合工作区探测结果解析首选回环端口（空闲优先，冲突降级），
+ * 以及在就绪探测期从日志动态识别实际监听端口并重定目标
  */
+@Slf4j
 final class ServiceLaunchPlanner {
-    private static final Logger LOG = LoggerFactory.getLogger(ServiceLaunchPlanner.class);
-    private static final long MAX_MANIFEST_BYTES = 64L * 1024L;
-    private static final int MAX_READY_PATTERN_CHARS = 256;
-    private static final int ACTUAL_PORT_LOG_TAIL_CHARS = 8_192;
-    private static final Set<String> CLI_PORT_FRAMEWORKS = Set.of("vite", "next", "nuxt", "nuxi", "astro");
-    private static final Set<String> NODE_PACKAGE_MANAGERS =
-        Set.of("npm", "npm.cmd", "pnpm", "pnpm.cmd", "yarn", "yarn.cmd", "bun");
-    private static final Set<String> MAVEN_COMMANDS = Set.of("mvn", "mvn.cmd", "mvnw", "mvnw.cmd");
-    private static final Set<String> GRADLE_COMMANDS = Set.of("gradle", "gradle.bat", "gradlew", "gradlew.bat");
-    private static final Pattern HOST_PORT_TOKEN = Pattern.compile("^([^:\\s]+:)?(\\d{2,5})$");
-    private static final Pattern EMBEDDED_SERVER_PORT = Pattern.compile("(--server\\.port=)(\\d{2,5})\\b");
+
+    private static final int MAX_READY_PATTERN_CHARS = 256; // readyPattern 正则长度上限
+    private static final int ACTUAL_PORT_LOG_TAIL_CHARS = 8_192; // 识别实际监听端口时读取的日志尾部字符上限
     private static final List<Pattern> ACTUAL_PORT_PATTERNS = List.of(Pattern.compile(
         "(?i)listening\\s+on\\s+(?:https?://)?(?:0\\.0\\.0\\.0|127\\.0\\.0\\.1|localhost|\\[::\\]|\\[::1\\]):(\\d{1,5})\\b"),
         Pattern.compile("(?i)Local:\\s+https?://(?:127\\.0\\.0\\.1|localhost|\\[::1\\]):(\\d{1,5})\\b"),
         Pattern.compile("(?i)Tomcat\\s+started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b"),
         Pattern.compile("(?i)Netty\\s+started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b"),
-        Pattern.compile("(?i)started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b"));
+        Pattern.compile("(?i)started\\s+on\\s+port(?:\\(s\\)|s)?:?\\s*(\\d{1,5})\\b")); // 常见服务启动日志端口提取模式
 
-    record ValidatedStart(String sessionId, String runId, String name, RunCommandTool launcher,
-        RunCommandTool.Prepared prepared, String portEnv, String rawReadyUrl, Pattern readyPattern,
-        String rawReadyPattern, int readyTimeoutSeconds, ServiceHarness.StartRequest request, String error) {
+    @Getter
+    static class ValidatedStart {
+        private final String sessionId; // 规范化后的会话标识
+        private final String runId; // 规范化后的运行标识
+        private final String name; // 规范化后的服务名
+        private final RunCommandTool launcher; // 服务启动命令执行器
+        private final RunCommandTool.Prepared prepared; // 通过安全校验的命令准备结果
+        private final String portEnv; // 端口环境变量名
+        private final String rawReadyUrl; // 原始就绪探活 URL（可空）
+        private final Pattern readyPattern; // 编译后的日志就绪正则（可空）
+        private final String rawReadyPattern; // 原始日志就绪正则文本（可空）
+        private final int readyTimeoutSeconds; // 就绪探活超时秒数
+        private final ServiceHarness.StartRequest request; // 原始启动请求
+        private final String error; // 校验失败原因（通过时为 null）
+
+        ValidatedStart(String sessionId, String runId, String name, RunCommandTool launcher,
+            RunCommandTool.Prepared prepared, String portEnv, String rawReadyUrl, Pattern readyPattern,
+            String rawReadyPattern, int readyTimeoutSeconds, ServiceHarness.StartRequest request, String error) {
+            this.sessionId = sessionId;
+            this.runId = runId;
+            this.name = name;
+            this.launcher = launcher;
+            this.prepared = prepared;
+            this.portEnv = portEnv;
+            this.rawReadyUrl = rawReadyUrl;
+            this.readyPattern = readyPattern;
+            this.rawReadyPattern = rawReadyPattern;
+            this.readyTimeoutSeconds = readyTimeoutSeconds;
+            this.request = request;
+            this.error = error;
+        }
+
         static ValidatedStart error(String message) {
             return new ValidatedStart(null, null, null, null, null, null, null, null, null, 0, null, message);
         }
     }
 
-    record LaunchPlan(Integer resolvedPort, String injectedPortEnv, ServiceReadinessProbe.ProbeSpec spec,
-        List<String> effectiveCommand, Map<String, String> injectedEnv, String error) {
+    @Getter
+    static class LaunchPlan {
+        private final Integer resolvedPort; // 实际分配的回环端口（可空）
+        private final String injectedPortEnv; // 实际注入的端口环境变量名（可空）
+        private final ServiceReadinessProbe.ProbeSpec spec; // 最终生效的就绪探活规格
+        private final List<String> effectiveCommand; // 端口参数改写后的执行命令
+        private final Map<String, String> injectedEnv; // 附加注入的环境变量映射
+        private final String error; // 规划失败原因（成功时为 null）
+
+        LaunchPlan(Integer resolvedPort, String injectedPortEnv, ServiceReadinessProbe.ProbeSpec spec,
+            List<String> effectiveCommand, Map<String, String> injectedEnv, String error) {
+            this.resolvedPort = resolvedPort;
+            this.injectedPortEnv = injectedPortEnv;
+            this.spec = spec;
+            this.effectiveCommand = effectiveCommand;
+            this.injectedEnv = injectedEnv;
+            this.error = error;
+        }
+
         static LaunchPlan error(String message) {
             return new LaunchPlan(null, null, null, List.of(), Map.of(), message);
         }
     }
 
-    record AdoptedPort(int port, String url, String readyCheck, ServiceReadinessProbe.ProbeResult result) {
+    @Getter
+    static class AdoptedPort {
+        private final int port; // 从日志识别并采纳的实际监听端口（未采纳为 0）
+        private final String url; // 采纳后的服务访问地址
+        private final String readyCheck; // 采纳后的就绪检查描述
+        private final ServiceReadinessProbe.ProbeResult result; // 对应探活结果
+
+        AdoptedPort(int port, String url, String readyCheck, ServiceReadinessProbe.ProbeResult result) {
+            this.port = port;
+            this.url = url;
+            this.readyCheck = readyCheck;
+            this.result = result;
+        }
     }
 
     private ServiceLaunchPlanner() {
@@ -110,45 +158,48 @@ final class ServiceLaunchPlanner {
     }
 
     static LaunchPlan prepare(ValidatedStart v) {
+        // 1. 结合工作区项目探测结果确定首选端口并完成回环防冲突解析
         ProjectServiceDetector.DetectedService inferred =
-            inferServiceForWorkdir(v.prepared().workdir(), v.request().command(), v.portEnv());
-        Integer preferredPort = v.request().port() != null ? v.request().port()
-            : (v.request().autoPort() && inferred != null && inferred.defaultPort() > 0 ? inferred.defaultPort()
+            inferServiceForWorkdir(v.getPrepared().workdir(), v.getRequest().command(), v.getPortEnv());
+        Integer preferredPort = v.getRequest().port() != null ? v.getRequest().port()
+            : (v.getRequest().autoPort() && inferred != null && inferred.defaultPort() > 0 ? inferred.defaultPort()
                 : null);
         Integer resolvedPort;
         ServiceReadinessProbe.ValidatedReadyUrl validatedReadyUrl;
         try {
-            resolvedPort = ServiceReadinessProbe.resolveServicePort(preferredPort, v.request().autoPort());
+            resolvedPort = ServiceReadinessProbe.resolveServicePort(preferredPort, v.getRequest().autoPort());
             validatedReadyUrl =
-                ServiceReadinessProbe.resolveRuntimeReadyUrl(v.rawReadyUrl(), v.portEnv(), resolvedPort);
+                ServiceReadinessProbe.resolveRuntimeReadyUrl(v.getRawReadyUrl(), v.getPortEnv(), resolvedPort);
         } catch (IOException | IllegalStateException | IllegalArgumentException e) {
             return LaunchPlan.error(e.getMessage());
         }
-        Integer effectiveReadyPort = v.request().readyPort();
-        if (effectiveReadyPort == null && validatedReadyUrl == null && v.readyPattern() == null
+
+        // 2. 组装探活规格、环境变量注入与 CLI 端口参数改写
+        Integer effectiveReadyPort = v.getRequest().readyPort();
+        if (effectiveReadyPort == null && validatedReadyUrl == null && v.getReadyPattern() == null
             && resolvedPort != null) {
             effectiveReadyPort = resolvedPort;
         }
-        var spec = new ServiceReadinessProbe.ProbeSpec(validatedReadyUrl, effectiveReadyPort, v.readyPattern(),
-            v.rawReadyPattern());
-
-        Map<String, String> injectedEnv = new LinkedHashMap<>(v.request().env());
-        String injectedPortEnv = resolvedPort == null ? null : v.portEnv();
+        var spec = new ServiceReadinessProbe.ProbeSpec(validatedReadyUrl, effectiveReadyPort, v.getReadyPattern(),
+            v.getRawReadyPattern());
+        Map<String, String> injectedEnv = new LinkedHashMap<>(v.getRequest().env());
+        String injectedPortEnv = resolvedPort == null ? null : v.getPortEnv();
         if (resolvedPort != null) {
             String portStr = String.valueOf(resolvedPort);
-            injectedEnv.put(v.portEnv(), portStr);
-            if (v.request().portEnv() == null && inferred != null && inferred.portEnv() != null
-                && !inferred.portEnv().equalsIgnoreCase(v.portEnv())
+            injectedEnv.put(v.getPortEnv(), portStr);
+            if (v.getRequest().portEnv() == null && inferred != null && inferred.portEnv() != null
+                && !inferred.portEnv().equalsIgnoreCase(v.getPortEnv())
                 && ServiceReadinessProbe.resolvePortEnv(inferred.portEnv()) != null) {
                 injectedEnv.putIfAbsent(inferred.portEnv(), portStr);
             }
-            if (v.request().portEnv() == null
-                && isSpringBootOrJavaJar(v.prepared().command(), v.prepared().workdir(), inferred)) {
+            if (v.getRequest().portEnv() == null
+                && isSpringBootOrJavaJar(v.getPrepared().command(), v.getPrepared().workdir(), inferred)) {
                 injectedEnv.putIfAbsent("SERVER_PORT", portStr);
             }
         }
         List<String> effectiveCommand = resolvedPort != null
-            ? applyAllocatedPort(v.prepared().command(), v.prepared().workdir(), resolvedPort) : v.prepared().command();
+            ? applyAllocatedPort(v.getPrepared().command(), v.getPrepared().workdir(), resolvedPort)
+            : v.getPrepared().command();
         return new LaunchPlan(resolvedPort, injectedPortEnv, spec, effectiveCommand, Map.copyOf(injectedEnv), null);
     }
 
@@ -179,248 +230,36 @@ final class ServiceLaunchPlanner {
     }
 
     static List<String> applyAllocatedPort(List<String> command, Path workdir, int resolvedPort) {
-        if (command == null || command.isEmpty() || resolvedPort < 1 || resolvedPort > 65535) {
-            return command;
-        }
-        int prefixLen = isCmdShellWrapper(command) ? 2 : 0;
-        if (command.size() <= prefixLen) {
-            return command;
-        }
-        List<String> inner = new ArrayList<>(command.subList(prefixLen, command.size()));
-        List<String> rewritten = rewriteInnerCommandPort(inner, workdir, resolvedPort);
-        if (rewritten == inner) {
-            return command;
-        }
-        if (prefixLen == 0) {
-            return List.copyOf(rewritten);
-        }
-        List<String> out = new ArrayList<>(prefixLen + rewritten.size());
-        out.addAll(command.subList(0, prefixLen));
-        out.addAll(rewritten);
-        return List.copyOf(out);
-    }
-
-    private static List<String> rewriteInnerCommandPort(List<String> tokens, Path workdir, int port) {
-        String head = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
-        if (containsToken(tokens, "uvicorn") || (containsToken(tokens, "flask") && containsToken(tokens, "run"))) {
-            return replaceOrAppendPortFlag(tokens, port, false);
-        }
-        int runserverIdx = indexOfToken(tokens, "runserver");
-        if (runserverIdx > 0 && containsToken(tokens, "manage.py")) {
-            return rewriteDjangoRunserverPort(tokens, runserverIdx, port);
-        }
-        if (CLI_PORT_FRAMEWORKS.contains(head) || ServiceRecipeSupport.isDirectViteScriptInvocation(tokens)) {
-            List<String> updated = replaceOrAppendPortFlag(tokens, port, false);
-            return ServiceRecipeSupport.isViteCommand(head, tokens)
-                ? ServiceRecipeSupport.ensureViteLoopbackHost(updated, "", false) : updated;
-        }
-        if (NODE_PACKAGE_MANAGERS.contains(head)) {
-            int scriptIndex = packageScriptIndex(tokens);
-            String scriptName = scriptIndex >= 0 ? tokens.get(scriptIndex) : null;
-            String scriptBody = findCliPortNodeScriptBody(workdir, scriptName);
-            if (scriptBody != null) {
-                boolean isPnpm = "pnpm".equals(head) || "pnpm.cmd".equals(head);
-                List<String> normalized =
-                    isPnpm ? ServiceRecipeSupport.stripPnpmDoubleDash(tokens, scriptIndex) : tokens;
-                boolean needsDoubleDash = "npm".equals(head) || "npm.cmd".equals(head);
-                List<String> updated = replaceOrAppendPortFlag(normalized, port, needsDoubleDash);
-                return ServiceRecipeSupport.invokesVite(scriptBody)
-                    ? ServiceRecipeSupport.ensureViteLoopbackHost(updated, scriptBody, needsDoubleDash) : updated;
-            }
-        }
-        if (isSpringBootOrJavaJar(tokens, workdir, null)) {
-            return rewriteSpringBootPort(tokens, port);
-        }
-        return tokens;
+        return ServiceCommandPortRewriter.applyAllocatedPort(command, workdir, resolvedPort);
     }
 
     static boolean isSpringBootOrJavaJar(List<String> tokens, Path workdir,
         ProjectServiceDetector.DetectedService inferred) {
-        if (inferred != null
-            && ("java-spring-boot".equals(inferred.kind()) || "SERVER_PORT".equalsIgnoreCase(inferred.portEnv()))) {
-            return true;
-        }
-        if (tokens == null || tokens.isEmpty()) {
-            return false;
-        }
-        int start = isCmdShellWrapper(tokens) ? 2 : 0;
-        if (start >= tokens.size()) {
-            return false;
-        }
-        String head = CommandPolicy.leaf(tokens.get(start)).toLowerCase(Locale.ROOT);
-        if (("java".equals(head) || "java.exe".equals(head)) && containsToken(tokens, "-jar")) {
-            return true;
-        }
-        if (MAVEN_COMMANDS.contains(head)) {
-            return tokens.subList(start + 1, tokens.size()).stream()
-                .anyMatch(t -> t.toLowerCase(Locale.ROOT).contains("spring-boot:run"));
-        }
-        if (GRADLE_COMMANDS.contains(head)) {
-            return tokens.subList(start + 1, tokens.size()).stream()
-                .anyMatch(t -> "bootRun".equals(t) || t.endsWith(":bootRun"));
-        }
-        return false;
+        return ServiceCommandPortRewriter.isSpringBootOrJavaJar(tokens, workdir, inferred);
     }
 
-    private static List<String> rewriteSpringBootPort(List<String> tokens, int port) {
-        String portStr = String.valueOf(port);
-        List<String> out = new ArrayList<>(tokens);
-        boolean changed = false;
-        for (int i = 1; i < out.size(); i++) {
-            String tok = out.get(i);
-            if ("--server.port".equals(tok) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
-                out.set(++i, portStr);
-                changed = true;
-            } else if (hasNumericFlagValue(tok, "--server.port=")) {
-                out.set(i, "--server.port=" + portStr);
-                changed = true;
-            } else if (hasNumericFlagValue(tok, "-Dserver.port=")) {
-                out.set(i, "-Dserver.port=" + portStr);
-                changed = true;
-            } else if (tok.startsWith("-Dspring-boot.run.arguments=") || tok.startsWith("--args=")) {
-                Matcher m = EMBEDDED_SERVER_PORT.matcher(tok);
-                if (m.find()) {
-                    out.set(i, m.replaceAll("$1" + portStr));
-                    changed = true;
-                }
-            }
-        }
-        return changed ? out : tokens;
-    }
-
-    private static boolean hasNumericFlagValue(String tok, String prefix) {
-        return tok.startsWith(prefix) && tok.substring(prefix.length()).matches("\\d{2,5}");
-    }
-
-    private static List<String> replaceOrAppendPortFlag(List<String> tokens, int port, boolean insertDoubleDash) {
-        String portStr = String.valueOf(port);
-        List<String> out = new ArrayList<>(tokens);
-        boolean replaced = false;
-        for (int i = 1; i < out.size(); i++) {
-            String tok = out.get(i);
-            if ("--port".equals(tok) || "-p".equals(tok)) {
-                if (i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
-                    out.set(i + 1, portStr);
-                    replaced = true;
-                }
-            } else if (tok.startsWith("--port=") && tok.substring("--port=".length()).matches("\\d{2,5}")) {
-                out.set(i, "--port=" + portStr);
-                replaced = true;
-            }
-        }
-        if (replaced) {
-            return out;
-        }
-        if (insertDoubleDash && !out.contains("--")) {
-            out.add("--");
-        }
-        out.add("--port");
-        out.add(portStr);
-        return out;
-    }
-
-    private static List<String> rewriteDjangoRunserverPort(List<String> tokens, int runserverIdx, int port) {
-        List<String> out = new ArrayList<>(tokens);
-        for (int i = runserverIdx + 1; i < out.size(); i++) {
-            String tok = out.get(i);
-            Matcher m = tok.startsWith("-") ? null : HOST_PORT_TOKEN.matcher(tok);
-            if (m != null && m.matches()) {
-                out.set(i, (m.group(1) == null ? "" : m.group(1)) + port);
-                return out;
-            }
-        }
-        out.add("127.0.0.1:" + port);
-        return out;
-    }
-
-    private static int packageScriptIndex(List<String> tokens) {
-        if (tokens.size() >= 3 && "run".equalsIgnoreCase(tokens.get(1))) {
-            return 2;
-        }
-        if (tokens.size() >= 2 && !tokens.get(1).startsWith("-") && !"exec".equalsIgnoreCase(tokens.get(1))
-            && !"install".equalsIgnoreCase(tokens.get(1)) && !"test".equalsIgnoreCase(tokens.get(1))) {
-            return 1;
-        }
-        return -1;
-    }
-
-    @SuppressWarnings("unchecked")
-    private static String findCliPortNodeScriptBody(Path workdir, String scriptName) {
-        if (workdir == null || scriptName == null || scriptName.isBlank()) {
-            return null;
-        }
-        Path pkg = workdir.resolve("package.json");
-        if (!Files.isRegularFile(pkg)) {
-            return null;
-        }
-        try {
-            if (Files.size(pkg) > MAX_MANIFEST_BYTES) {
-                return null;
-            }
-            Map<String, Object> manifest =
-                Jsons.mapper().readValue(Files.readString(pkg, StandardCharsets.UTF_8), Map.class);
-            if (manifest == null || !(manifest.get("scripts") instanceof Map<?, ?> scripts)) {
-                return null;
-            }
-            Object raw = scripts.get(scriptName);
-            String body = raw == null ? "" : String.valueOf(raw).strip();
-            String lower = body.toLowerCase(Locale.ROOT);
-            for (String fw : CLI_PORT_FRAMEWORKS) {
-                if (Pattern.compile("(?i)(?:^|[\\s&;/\\\\])" + Pattern.quote(fw) + "(?:$|[\\s\"'])").matcher(lower)
-                    .find()) {
-                    return body;
-                }
-            }
-            return null;
-        } catch (IOException | RuntimeException e) {
-            LOG.debug("读取 package.json 判断 CLI 端口框架失败 ({}): {}", pkg, e.getMessage());
-            return null;
-        }
-    }
-
-    private static boolean isCmdShellWrapper(List<String> command) {
-        if (command.size() < 3 || !"/c".equalsIgnoreCase(command.get(1))) {
-            return false;
-        }
-        String head = CommandPolicy.leaf(command.getFirst()).toLowerCase(Locale.ROOT);
-        return "cmd".equals(head) || "cmd.exe".equals(head);
-    }
-
-    private static boolean containsToken(List<String> tokens, String needle) {
-        return indexOfToken(tokens, needle) >= 0;
-    }
-
-    private static int indexOfToken(List<String> tokens, String needle) {
-        for (int i = 0; i < tokens.size(); i++) {
-            if (needle.equals(CommandPolicy.leaf(tokens.get(i)).toLowerCase(Locale.ROOT))) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static String normalizeCommand(String command) {
-        return command == null ? "" : command.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
-    }
-
-    /** 执行一次就绪探测；主探测未就绪且日志模式已满足时，自动从日志识别实际监听端口并动态重定目标。 */
+    /**
+     * 执行一次就绪探测；主探测未就绪且日志模式已满足时，自动从日志识别实际监听端口并动态重定目标
+     */
     static AdoptedPort evaluateWithActualPort(ServiceReadinessProbe probe, CommandTaskManager taskManager,
         String sessionId, String taskId, ServiceReadinessProbe.ProbeSpec spec,
         ServiceReadinessProbe.PatternTracker patternTracker, long remainingMs) {
         ServiceReadinessProbe.ProbeResult primary =
             probe.evaluateOnce(taskManager, sessionId, taskId, spec, patternTracker, remainingMs);
-        if (primary.state() != ServiceReadinessProbe.ProbeState.NOT_READY || !patternTracker.isMatched()) {
+        if (primary.getState() != ServiceReadinessProbe.ProbeState.NOT_READY || !patternTracker.isMatched()) {
             return new AdoptedPort(0, "", "", primary);
         }
         AdoptedPort adopted = probeActualBoundPort(probe, taskManager, sessionId, taskId, spec, remainingMs);
-        return adopted != null && (adopted.result().state() != ServiceReadinessProbe.ProbeState.NOT_READY
-            || !adopted.result().reason().isBlank()) ? adopted : new AdoptedPort(0, "", "", primary);
+        return adopted != null && (adopted.getResult().getState() != ServiceReadinessProbe.ProbeState.NOT_READY
+            || !adopted.getResult().getReason().isBlank()) ? adopted : new AdoptedPort(0, "", "", primary);
     }
 
-    /** 在主探活未就绪时，从服务日志识别实际监听端口并动态探测（避免服务忽略 PORT 环境变量时白等超时）。 */
+    /**
+     * 在主探活未就绪时，从服务日志识别实际监听端口并动态探测（避免服务忽略 PORT 环境变量时白等超时）
+     */
     static AdoptedPort probeActualBoundPort(ServiceReadinessProbe probe, CommandTaskManager taskManager,
         String sessionId, String taskId, ServiceReadinessProbe.ProbeSpec spec, long remainingMs) {
-        if (spec.readyUrl() == null && spec.readyPort() == null) {
+        if (spec.getReadyUrl() == null && spec.getReadyPort() == null) {
             return null;
         }
         List<Integer> candidates =
@@ -428,7 +267,8 @@ final class ServiceLaunchPlanner {
         if (candidates.isEmpty()) {
             return null;
         }
-        Integer currentPort = spec.readyUrl() != null ? Integer.valueOf(spec.readyUrl().port()) : spec.readyPort();
+        Integer currentPort =
+            spec.getReadyUrl() != null ? Integer.valueOf(spec.getReadyUrl().getPort()) : spec.getReadyPort();
         ServiceReadinessProbe.ProbeResult lastAlternate = null;
         for (int actualPort : candidates) {
             if (currentPort != null && actualPort == currentPort) {
@@ -438,10 +278,10 @@ final class ServiceLaunchPlanner {
             if (adopted == null) {
                 continue;
             }
-            if (adopted.result().state() != ServiceReadinessProbe.ProbeState.NOT_READY) {
+            if (adopted.getResult().getState() != ServiceReadinessProbe.ProbeState.NOT_READY) {
                 return adopted;
             }
-            lastAlternate = adopted.result();
+            lastAlternate = adopted.getResult();
         }
         return lastAlternate == null ? null : new AdoptedPort(0, "", "", lastAlternate);
     }
@@ -453,31 +293,9 @@ final class ServiceLaunchPlanner {
             String text = tail == null || tail.text() == null ? "" : tail.text().strip();
             return maxLines > 0 ? tailLastLines(text, maxLines) : text;
         } catch (RuntimeException e) {
-            LOG.debug("读取受管服务日志尾部 {} 失败：{}", taskId, e.getMessage());
+            log.debug("读取受管服务日志尾部 {} 失败：{}", taskId, e.getMessage());
             return "";
         }
-    }
-
-    private static AdoptedPort probeCandidatePort(ServiceReadinessProbe probe, ServiceReadinessProbe.ProbeSpec spec,
-        int actualPort, long remainingMs) {
-        if (spec.readyUrl() != null) {
-            ServiceReadinessProbe.ValidatedReadyUrl rewritten = rewriteReadyUrlPort(spec.readyUrl(), actualPort);
-            if (rewritten == null) {
-                return null;
-            }
-            ServiceReadinessProbe.ProbeResult res = probe.probeHttpLoopback(rewritten, Math.max(100L, remainingMs));
-            String check =
-                res.state() == ServiceReadinessProbe.ProbeState.READY ? new ServiceReadinessProbe.ProbeSpec(rewritten,
-                    spec.readyPort() != null ? Integer.valueOf(actualPort) : null, spec.readyPattern(),
-                    spec.rawPattern()).describe() : spec.describe();
-            return new AdoptedPort(actualPort, rewritten.uri().toString(), check, res);
-        }
-        if (!ServiceReadinessProbe.probeTcpLoopback(actualPort, Math.max(50L, remainingMs))) {
-            return null;
-        }
-        var updatedSpec = new ServiceReadinessProbe.ProbeSpec(null, actualPort, spec.readyPattern(), spec.rawPattern());
-        return new AdoptedPort(actualPort, ServiceReadinessProbe.computeServiceUrl(null, actualPort),
-            updatedSpec.describe(), ServiceReadinessProbe.ProbeResult.READY);
     }
 
     static List<Integer> extractBoundPorts(String logText) {
@@ -495,7 +313,7 @@ final class ServiceLaunchPlanner {
                         ports.add(port);
                     }
                 } catch (NumberFormatException e) {
-                    LOG.debug("忽略无法解析的日志端口片段：{}", m.group(1));
+                    log.debug("忽略无法解析的日志端口片段：{}", m.group(1));
                 }
             }
         }
@@ -507,15 +325,15 @@ final class ServiceLaunchPlanner {
         if (target == null || port < 1 || port > 65535) {
             return null;
         }
-        URI uri = target.uri();
-        String host = "::1".equals(target.host()) ? "[::1]" : target.host();
+        URI uri = target.getUri();
+        String host = "::1".equals(target.getHost()) ? "[::1]" : target.getHost();
         String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
         String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
-        String rewritten = target.scheme() + "://" + host + ":" + port + path + query;
+        String rewritten = target.getScheme() + "://" + host + ":" + port + path + query;
         try {
             return ServiceReadinessProbe.validateLoopbackReadyUrl(rewritten);
         } catch (IllegalArgumentException e) {
-            LOG.debug("重写就绪探测端口失败 ({}): {}", rewritten, e.getMessage());
+            log.debug("重写就绪探测端口失败 ({}): {}", rewritten, e.getMessage());
             return null;
         }
     }
@@ -528,6 +346,34 @@ final class ServiceLaunchPlanner {
         String[] lines = trimmed.split("\\R");
         return lines.length <= maxLines ? trimmed
             : String.join("\n", Arrays.copyOfRange(lines, lines.length - maxLines, lines.length));
+    }
+
+    private static AdoptedPort probeCandidatePort(ServiceReadinessProbe probe, ServiceReadinessProbe.ProbeSpec spec,
+        int actualPort, long remainingMs) {
+        if (spec.getReadyUrl() != null) {
+            ServiceReadinessProbe.ValidatedReadyUrl rewritten = rewriteReadyUrlPort(spec.getReadyUrl(), actualPort);
+            if (rewritten == null) {
+                return null;
+            }
+            ServiceReadinessProbe.ProbeResult res = probe.probeHttpLoopback(rewritten, Math.max(100L, remainingMs));
+            String check = res.getState() == ServiceReadinessProbe.ProbeState.READY
+                ? new ServiceReadinessProbe.ProbeSpec(rewritten,
+                    spec.getReadyPort() != null ? Integer.valueOf(actualPort) : null, spec.getReadyPattern(),
+                    spec.getRawPattern()).describe()
+                : spec.describe();
+            return new AdoptedPort(actualPort, rewritten.getUri().toString(), check, res);
+        }
+        if (!ServiceReadinessProbe.probeTcpLoopback(actualPort, Math.max(50L, remainingMs))) {
+            return null;
+        }
+        var updatedSpec =
+            new ServiceReadinessProbe.ProbeSpec(null, actualPort, spec.getReadyPattern(), spec.getRawPattern());
+        return new AdoptedPort(actualPort, ServiceReadinessProbe.computeServiceUrl(null, actualPort),
+            updatedSpec.describe(), ServiceReadinessProbe.ProbeResult.READY);
+    }
+
+    private static String normalizeCommand(String command) {
+        return command == null ? "" : command.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
     private static String validatePortsEnvAndReadyUrl(ServiceHarness.StartRequest request, String portEnv) {

@@ -3,70 +3,83 @@ package com.pilot.core.tool.command;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
-import java.net.InetSocketAddress;
 import java.net.ProxySelector;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntPredicate;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.exec.OsSandbox;
-import com.pilot.core.util.HostOs;
-import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
-/**
- * 受管本地服务的端口防冲突分配、严格回环 SSRF 校验与有界 HTTP/TCP/日志就绪探活协作器。
- */
-final class ServiceReadinessProbe implements AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger(ServiceReadinessProbe.class);
-    static final String DEFAULT_PORT_ENV = "PORT";
-    static final String DEFAULT_RUN_ID = "_default";
-    private static final int HTTP_PROBE_TIMEOUT_MS = 2_000;
-    private static final int TCP_PROBE_TIMEOUT_MS = 500;
-    private static final int PORT_CHECK_TIMEOUT_MS = 100;
-    private static final long PORT_OWNER_DIAG_TIMEOUT_MS = 1_200L;
-    private static final int PORT_OWNER_MAX_OUTPUT_BYTES = 64 * 1024;
-    private static final Pattern SS_USER_PATTERN = Pattern.compile("\"([^\"]+)\",pid=(\\d+)");
-    private static final Pattern NETSTAT_LINE_PATTERN =
-        Pattern.compile("(?i)^\\s*TCP\\s+\\S+:(\\d{1,5})\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$");
-    private static final int MAX_PORT_ALLOC_ATTEMPTS = 16;
-    private static final int PATTERN_OVERLAP_CHARS = 512;
-    private static final int PATTERN_BUFFER_MAX_CHARS = 32_768;
-    private static final int MAX_PATTERN_CHUNKS_PER_POLL = 16;
-    private static final Pattern SERVICE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
-    static final Pattern ENV_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$");
-    private static final Set<String> STRICT_LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "::1");
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
-    record ValidatedReadyUrl(URI uri, String scheme, String host, int port) {
-    }
+/**
+ * 受管本地服务就绪探测协作器：负责严格回环 SSRF 校验、有界 HTTP/TCP/日志就绪探活，以及通用参数规范化与停止等待
+ */
+@Slf4j
+class ServiceReadinessProbe implements AutoCloseable {
+
+    static final String DEFAULT_PORT_ENV = "PORT"; // 默认端口环境变量名
+    static final String DEFAULT_RUN_ID = "_default"; // 未传 runId 时的默认归属标识
+    static final Pattern ENV_NAME_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,63}$"); // 合法环境变量名格式
+
+    private static final int HTTP_PROBE_TIMEOUT_MS = 2_000; // 单次 HTTP 探活请求超时毫秒数
+    private static final int TCP_PROBE_TIMEOUT_MS = 500; // 单次 TCP 探活连接超时毫秒数
+    private static final int PATTERN_OVERLAP_CHARS = 512; // 日志模式滑动窗口保留重叠字符数
+    private static final int PATTERN_BUFFER_MAX_CHARS = 32_768; // 日志模式滑动窗口最大字符数
+    private static final int MAX_PATTERN_CHUNKS_PER_POLL = 16; // 单轮轮询最多追平的日志分片数
+    private static final Pattern SERVICE_NAME_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"); // 合法服务名格式
+    private static final Set<String> STRICT_LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "::1"); // 允许探测的严格回环主机集合
 
     enum ProbeState {
         READY, NOT_READY, SSRF_REJECTED
     }
 
-    record ProbeResult(ProbeState state, String reason) {
-        static final ProbeResult READY = new ProbeResult(ProbeState.READY, "");
-        static final ProbeResult NOT_READY = new ProbeResult(ProbeState.NOT_READY, "");
+    @FunctionalInterface
+    interface PortBinder {
+        void bind(int port) throws IOException;
+    }
+
+    @Getter
+    static class ValidatedReadyUrl {
+        private final URI uri; // 通过回环安全校验的目标 URI
+        private final String scheme; // 规范化后的协议名（http / https）
+        private final String host; // 规范化后的回环主机名（IPv6 不含方括号）
+        private final int port; // 显式或协议默认端口
+
+        ValidatedReadyUrl(URI uri, String scheme, String host, int port) {
+            this.uri = uri;
+            this.scheme = scheme;
+            this.host = host;
+            this.port = port;
+        }
+    }
+
+    @Getter
+    static class ProbeResult {
+        static final ProbeResult READY = new ProbeResult(ProbeState.READY, ""); // 探活已通过
+        static final ProbeResult NOT_READY = new ProbeResult(ProbeState.NOT_READY, ""); // 暂未就绪且无额外说明
+
+        private final ProbeState state; // 探测结果状态
+        private final String reason; // 失败或未就绪诊断说明
+
+        ProbeResult(ProbeState state, String reason) {
+            this.state = state;
+            this.reason = reason;
+        }
 
         static ProbeResult notReady(String reason) {
             return new ProbeResult(ProbeState.NOT_READY, reason == null ? "" : reason);
@@ -77,12 +90,20 @@ final class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
-    @FunctionalInterface
-    interface PortBinder {
-        void bind(int port) throws IOException;
-    }
+    @Getter
+    static class ProbeSpec {
+        private final ValidatedReadyUrl readyUrl; // HTTP 回环探活目标（可空）
+        private final Integer readyPort; // TCP 回环探活端口（可空）
+        private final Pattern readyPattern; // 编译后的日志就绪正则（可空）
+        private final String rawPattern; // 原始日志就绪正则文本（可空）
 
-    record ProbeSpec(ValidatedReadyUrl readyUrl, Integer readyPort, Pattern readyPattern, String rawPattern) {
+        ProbeSpec(ValidatedReadyUrl readyUrl, Integer readyPort, Pattern readyPattern, String rawPattern) {
+            this.readyUrl = readyUrl;
+            this.readyPort = readyPort;
+            this.readyPattern = readyPattern;
+            this.rawPattern = rawPattern;
+        }
+
         boolean hasAny() {
             return readyUrl != null || readyPort != null || readyPattern != null;
         }
@@ -90,7 +111,7 @@ final class ServiceReadinessProbe implements AutoCloseable {
         String describe() {
             List<String> parts = new ArrayList<>();
             if (readyUrl != null) {
-                parts.add("http:" + readyUrl.uri());
+                parts.add("http:" + readyUrl.getUri());
             }
             if (readyPort != null) {
                 parts.add("tcp:127.0.0.1:" + readyPort);
@@ -102,11 +123,11 @@ final class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
-    static final class PatternTracker {
-        private final Pattern pattern;
-        private long offset;
-        private final StringBuilder window = new StringBuilder();
-        private boolean matched;
+    static class PatternTracker {
+        private final Pattern pattern; // 目标日志正则（可空表示无需匹配）
+        private final StringBuilder window = new StringBuilder(); // 增量滚动日志匹配窗口
+        private long offset; // 下一次增量读取的日志偏移量
+        private boolean matched; // 是否已匹配目标日志模式
 
         PatternTracker(Pattern pattern) {
             this.pattern = pattern;
@@ -138,10 +159,10 @@ final class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
-    private final HttpClient httpClient;
+    private final HttpClient httpClient; // 本机明文回环专用 HTTP/1.1 探活客户端
 
     ServiceReadinessProbe() {
-        // 本机明文回环探活锁定 HTTP/1.1，避免 Java HttpClient 默认发 h2c 升级请求导致 Vite/Node 等纯 HTTP/1.1 服务挂起超时。
+        // 本机明文回环探活锁定 HTTP/1.1，避免 Java HttpClient 默认发 h2c 升级请求导致 Vite/Node 等纯 HTTP/1.1 服务挂起超时
         this.httpClient =
             HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).followRedirects(HttpClient.Redirect.NEVER)
                 .proxy(ProxySelector.of(null)).connectTimeout(Duration.ofMillis(HTTP_PROBE_TIMEOUT_MS)).build();
@@ -152,33 +173,34 @@ final class ServiceReadinessProbe implements AutoCloseable {
         if (!patternTracker.check(taskManager, sessionId, taskId)) {
             return ProbeResult.notReady("日志尚未匹配 readyPattern");
         }
-        if (spec.readyPort() != null && !probeTcpLoopback(spec.readyPort(), Math.max(50L, remainingMs))) {
-            return ProbeResult.notReady("TCP 端口 127.0.0.1:" + spec.readyPort() + " 连接被拒绝");
+        if (spec.getReadyPort() != null && !probeTcpLoopback(spec.getReadyPort(), Math.max(50L, remainingMs))) {
+            return ProbeResult.notReady("TCP 端口 127.0.0.1:" + spec.getReadyPort() + " 连接被拒绝");
         }
-        return spec.readyUrl() != null ? probeHttpLoopback(spec.readyUrl(), Math.max(100L, remainingMs))
+        return spec.getReadyUrl() != null ? probeHttpLoopback(spec.getReadyUrl(), Math.max(100L, remainingMs))
             : ProbeResult.READY;
     }
 
     ProbeResult probeHttpLoopback(ValidatedReadyUrl target, long remainingMs) {
         long timeoutMs = Math.max(100L, Math.min(HTTP_PROBE_TIMEOUT_MS, remainingMs));
         try {
-            HttpRequest req = HttpRequest.newBuilder(target.uri()).GET().timeout(Duration.ofMillis(timeoutMs)).build();
+            HttpRequest req =
+                HttpRequest.newBuilder(target.getUri()).GET().timeout(Duration.ofMillis(timeoutMs)).build();
             HttpResponse<Void> resp = httpClient.send(req, HttpResponse.BodyHandlers.discarding());
             int code = resp.statusCode();
-            if ((code >= 200 && code < 300) || (code >= 400 && code < 500 && isBareRootPath(target.uri()))) {
+            if ((code >= 200 && code < 300) || (code >= 400 && code < 500 && isBareRootPath(target.getUri()))) {
                 return ProbeResult.READY;
             }
             return code >= 300 && code < 400
                 ? evaluateRedirect(target, resp.headers().firstValue("Location").orElse("").strip(), code)
-                : ProbeResult.notReady("HTTP " + code + " (" + target.uri() + ")");
+                : ProbeResult.notReady("HTTP " + code + " (" + target.getUri() + ")");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return ProbeResult.NOT_READY;
         } catch (HttpTimeoutException e) {
-            LOGGER.debug("HTTP 就绪探测超时（{}）：{}", target.uri(), e.getMessage());
-            return ProbeResult.notReady("HTTP 探测超时 (" + target.uri() + ")");
+            log.debug("HTTP 就绪探测超时（{}）：{}", target.getUri(), e.getMessage());
+            return ProbeResult.notReady("HTTP 探测超时 (" + target.getUri() + ")");
         } catch (IOException | RuntimeException e) {
-            LOGGER.debug("HTTP 就绪探测暂未就绪（{}）：{}", target.uri(), e.getMessage());
+            log.debug("HTTP 就绪探测暂未就绪（{}）：{}", target.getUri(), e.getMessage());
             return ProbeResult.notReady(describeHttpError(target, e));
         }
     }
@@ -189,241 +211,51 @@ final class ServiceReadinessProbe implements AutoCloseable {
             && (uri.getRawQuery() == null || uri.getRawQuery().isEmpty());
     }
 
-    private static String describeHttpError(ValidatedReadyUrl target, Exception e) {
-        if (isConnectRefused(e)) {
-            return "连接被拒绝 (" + target.uri() + ")";
-        }
-        String msg = e.getMessage();
-        return "HTTP 探测失败 (" + target.uri() + "): "
-            + (msg == null || msg.isBlank() ? e.getClass().getSimpleName() : msg);
-    }
-
-    private static boolean isConnectRefused(Throwable e) {
-        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
-            String msg = cur.getMessage();
-            if (cur instanceof ConnectException
-                || (msg != null && msg.toLowerCase(Locale.ROOT).contains("connection refused"))) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static ProbeResult evaluateRedirect(ValidatedReadyUrl target, String location, int statusCode) {
-        if (location.isEmpty()) {
-            return ProbeResult.notReady("HTTP " + statusCode + " 缺少 Location (" + target.uri() + ")");
-        }
-        ValidatedReadyUrl redirected;
-        try {
-            redirected = validateLoopbackReadyUrl(target.uri().resolve(location).toString());
-        } catch (IllegalArgumentException e) {
-            return ProbeResult.ssrfRejected("readyUrl 触发非回环或非法重定向（" + location + "），已拒绝（防 SSRF）");
-        }
-        if (!redirected.scheme().equals(target.scheme()) || !redirected.host().equals(target.host())
-            || redirected.port() != target.port()) {
-            return ProbeResult.ssrfRejected("readyUrl 触发跨源/跨端口重定向（" + location + "），已拒绝（防 SSRF）");
-        }
-        return ProbeResult.READY;
-    }
-
     static boolean probeTcpLoopback(int port, long remainingMs) {
         int timeoutMs = (int)Math.max(50L, Math.min(TCP_PROBE_TIMEOUT_MS, remainingMs));
-        return tryTcpConnect("127.0.0.1", port, timeoutMs) || tryTcpConnect("::1", port, Math.min(150, timeoutMs));
-    }
-
-    private static boolean tryTcpConnect(String host, int port, int timeoutMs) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(InetAddress.getByName(host), port), timeoutMs);
-            return true;
-        } catch (IOException | RuntimeException e) {
-            return false;
-        }
+        return ServicePortAllocator.tryTcpConnect("127.0.0.1", port, timeoutMs)
+            || ServicePortAllocator.tryTcpConnect("::1", port, Math.min(150, timeoutMs));
     }
 
     static Integer resolveServicePort(Integer requestedPort, boolean autoPort) throws IOException {
-        if (requestedPort == null || (autoPort && !isLoopbackPortFree(requestedPort))) {
-            return autoPort ? allocateLoopbackPort() : null;
-        }
-        if (isLoopbackPortFree(requestedPort)) {
-            return requestedPort;
-        }
-        String owner = diagnosePortOwner(requestedPort);
-        String note = owner.isEmpty() ? "" : "（占用进程：" + owner + "）";
-        throw new IllegalStateException("端口 " + requestedPort + " 已被占用" + note + "；可改传 autoPort=true 自动分配空闲回环端口");
+        return ServicePortAllocator.resolveServicePort(requestedPort, autoPort);
     }
 
     static String diagnosePortOwner(int port) {
-        if (port < 1 || port > 65535) {
-            return "";
-        }
-        try {
-            Map<Long,
-                String> owners = HostOs.isWindows()
-                    ? parseNetstatOutput(runDiagnosticCommand(List.of("netstat", "-ano", "-p", "TCP")), port)
-                    : parseLsofOutput(
-                        runDiagnosticCommand(List.of("lsof", "-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-F", "pcn")));
-            if (!HostOs.isWindows() && owners.isEmpty()) {
-                owners = parseSsOutput(runDiagnosticCommand(List.of("ss", "-ltnp", "sport", "=", ":" + port)));
-            }
-            return formatPortOwners(owners);
-        } catch (RuntimeException e) {
-            LOGGER.debug("诊断端口 {} 占用进程失败：{}", port, e.getMessage());
-            return "";
-        }
+        return ServicePortAllocator.diagnosePortOwner(port);
     }
 
     static Map<Long, String> parseLsofOutput(String output) {
-        Map<Long, String> owners = new LinkedHashMap<>();
-        Long currentPid = null;
-        for (String line : output == null || output.isBlank() ? new String[0] : output.split("\\R")) {
-            if (line.length() < 2) {
-                continue;
-            }
-            String value = line.substring(1).strip();
-            if (line.charAt(0) == 'p') {
-                currentPid = parsePositiveLong(value);
-                if (currentPid != null) {
-                    owners.putIfAbsent(currentPid, "");
-                }
-            } else if (line.charAt(0) == 'c' && currentPid != null && !value.isEmpty()) {
-                owners.put(currentPid, value);
-            }
-        }
-        return owners;
+        return ServicePortAllocator.parseLsofOutput(output);
     }
 
     static Map<Long, String> parseSsOutput(String output) {
-        Map<Long, String> owners = new LinkedHashMap<>();
-        Matcher m = output == null || output.isBlank() ? null : SS_USER_PATTERN.matcher(output);
-        while (m != null && m.find()) {
-            Long pid = parsePositiveLong(m.group(2));
-            if (pid != null) {
-                owners.putIfAbsent(pid, m.group(1));
-            }
-        }
-        return owners;
+        return ServicePortAllocator.parseSsOutput(output);
     }
 
     static Map<Long, String> parseNetstatOutput(String output, int port) {
-        Map<Long, String> owners = new LinkedHashMap<>();
-        for (String line : output == null || output.isBlank() ? new String[0] : output.split("\\R")) {
-            Matcher m = NETSTAT_LINE_PATTERN.matcher(line);
-            if (m.matches()) {
-                Long foundPort = parsePositiveLong(m.group(1));
-                Long pid = parsePositiveLong(m.group(2));
-                if (foundPort != null && foundPort.intValue() == port && pid != null) {
-                    owners.putIfAbsent(pid, "");
-                }
-            }
-        }
-        return owners;
-    }
-
-    private static Long parsePositiveLong(String raw) {
-        try {
-            long value = Long.parseLong(raw);
-            return value > 0 ? value : null;
-        } catch (NumberFormatException e) {
-            LOGGER.debug("忽略无法解析的端口诊断数字：{}", raw);
-            return null;
-        }
+        return ServicePortAllocator.parseNetstatOutput(output, port);
     }
 
     static String formatPortOwners(Map<Long, String> owners) {
-        if (owners == null || owners.isEmpty()) {
-            return "";
-        }
-        return owners.entrySet().stream().limit(3).map(entry -> {
-            long pid = entry.getKey();
-            String fallback = entry.getValue() == null ? "" : entry.getValue().strip();
-            String resolved =
-                ProcessHandle.of(pid).map(h -> h.info().commandLine().orElse(h.info().command().orElse(""))).orElse("");
-            String display = !resolved.isBlank() ? Texts.oneLine(resolved, 96) : fallback;
-            return display.isEmpty() ? "PID " + pid : "PID " + pid + " (" + display + ")";
-        }).reduce((a, b) -> a + ", " + b).orElse("");
-    }
-
-    private static String runDiagnosticCommand(List<String> command) {
-        Process proc = null;
-        try {
-            proc = new ProcessBuilder(command).redirectErrorStream(true).start();
-            byte[] buf = proc.getInputStream().readNBytes(PORT_OWNER_MAX_OUTPUT_BYTES);
-            if (!proc.waitFor(PORT_OWNER_DIAG_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                proc.destroyForcibly();
-                return "";
-            }
-            return new String(buf, StandardCharsets.UTF_8);
-        } catch (IOException | InterruptedException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            if (proc != null) {
-                proc.destroyForcibly();
-            }
-            return "";
-        }
+        return ServicePortAllocator.formatPortOwners(owners);
     }
 
     static boolean isLoopbackPortFree(int port) {
-        return isLoopbackPortFree(port, ServiceReadinessProbe::isPortListening,
-            p -> tryBind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), p)),
-            p -> tryBind(new InetSocketAddress(p)));
+        return ServicePortAllocator.isLoopbackPortFree(port);
     }
 
     static boolean isLoopbackPortFree(int port, IntPredicate listeningCheck, PortBinder loopbackBind,
         PortBinder wildcardBind) {
-        if (port < 1 || port > 65535 || OsSandbox.protectedLocalPorts().contains(port) || listeningCheck.test(port)) {
-            return false;
-        }
-        try {
-            loopbackBind.bind(port);
-            return true;
-        } catch (IOException e) {
-            if (!isPermissionDenied(e)) {
-                LOGGER.debug("回环端口 {} 试绑失败，判定为已占用：{}", port, e.getMessage());
-                return false;
-            }
-            try {
-                wildcardBind.bind(port);
-                return true;
-            } catch (IOException wildcardError) {
-                LOGGER.debug("通配端口 {} 试绑失败，判定为不可用：{}", port, wildcardError.getMessage());
-                return false;
-            }
-        }
-    }
-
-    private static void tryBind(InetSocketAddress address) throws IOException {
-        try (ServerSocket socket = new ServerSocket()) {
-            socket.setReuseAddress(true);
-            socket.bind(address);
-        }
+        return ServicePortAllocator.isLoopbackPortFree(port, listeningCheck, loopbackBind, wildcardBind);
     }
 
     static boolean isPermissionDenied(IOException e) {
-        String msg = e == null || e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
-        return !msg.contains("address already in use") && !msg.contains("in use") && (msg.contains("permission denied")
-            || msg.contains("access is denied") || msg.contains("eacces") || msg.contains("operation not permitted"));
-    }
-
-    private static boolean isPortListening(int port) {
-        return tryTcpConnect("127.0.0.1", port, PORT_CHECK_TIMEOUT_MS)
-            || tryTcpConnect("::1", port, PORT_CHECK_TIMEOUT_MS);
+        return ServicePortAllocator.isPermissionDenied(e);
     }
 
     static int allocateLoopbackPort() throws IOException {
-        Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
-        InetAddress loopback = InetAddress.getByName("127.0.0.1");
-        for (int attempt = 0; attempt < MAX_PORT_ALLOC_ATTEMPTS; attempt++) {
-            try (ServerSocket socket = new ServerSocket()) {
-                socket.setReuseAddress(false);
-                socket.bind(new InetSocketAddress(loopback, 0));
-                if (socket.getLocalPort() > 0 && !protectedPorts.contains(socket.getLocalPort())) {
-                    return socket.getLocalPort();
-                }
-            }
-        }
-        throw new IOException("无法分配空闲本机回环端口");
+        return ServicePortAllocator.allocateLoopbackPort();
     }
 
     static boolean hasPortPlaceholder(String rawUrl, String portEnv) {
@@ -455,7 +287,9 @@ final class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
-    /** 严格校验 readyUrl 仅允许本机回环（127.0.0.1 / localhost / ::1），拒绝公网、内网非回环、用户信息与受保护端口。 */
+    /**
+     * 严格校验 readyUrl 仅允许本机回环（127.0.0.1 / localhost / ::1），拒绝公网、内网非回环、用户信息与受保护端口
+     */
     static ValidatedReadyUrl validateLoopbackReadyUrl(String rawUrl) {
         URI uri = parseStrictHttpUri(rawUrl);
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
@@ -465,78 +299,23 @@ final class ServiceReadinessProbe implements AutoCloseable {
         return new ValidatedReadyUrl(uri, scheme, host, port);
     }
 
-    private static URI parseStrictHttpUri(String rawUrl) {
-        String trimmed = Checks.isNotBlank(rawUrl, () -> new IllegalArgumentException("readyUrl 不能为空"));
-        Checks.isTrue(trimmed.indexOf('\\') < 0 && trimmed.indexOf('\r') < 0 && trimmed.indexOf('\n') < 0,
-            () -> new IllegalArgumentException("readyUrl 包含非法字符：" + trimmed));
-        URI uri;
-        try {
-            uri = new URI(trimmed);
-        } catch (URISyntaxException e) {
-            throw new IllegalArgumentException("readyUrl 格式不合法：" + trimmed);
-        }
-        String rawAuthority = uri.getRawAuthority();
-        Checks.isTrue(
-            uri.getRawUserInfo() == null && uri.getUserInfo() == null && rawAuthority != null && !rawAuthority.isBlank()
-                && rawAuthority.indexOf('@') < 0,
-            () -> new IllegalArgumentException("readyUrl 缺少合法主机或包含非法认证段（防 SSRF）：" + trimmed));
-        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        Checks.isTrue("http".equals(scheme) || "https".equals(scheme),
-            () -> new IllegalArgumentException("readyUrl 仅支持 http/https 协议：" + trimmed));
-        return uri;
-    }
-
-    private static String normalizeLoopbackHost(String rawHost, String rawUrl) {
-        String host = Checks.isNotBlank(rawHost, () -> new IllegalArgumentException("readyUrl 缺少主机名：" + rawUrl))
-            .toLowerCase(Locale.ROOT);
-        if (host.startsWith("[") && host.endsWith("]")) {
-            host = host.substring(1, host.length() - 1);
-        }
-        String checkedHost = host;
-        Checks.isTrue(STRICT_LOOPBACK_HOSTS.contains(checkedHost),
-            () -> new IllegalArgumentException("readyUrl 仅允许本机回环地址（127.0.0.1 / localhost / [::1]），已拒绝非回环地址：" + rawUrl));
-        return checkedHost;
-    }
-
-    private static int resolveValidatedPort(URI uri, String scheme) {
-        int port = uri.getPort() > 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
-        Checks.isTrue(port >= 1 && port <= 65535,
-            () -> new IllegalArgumentException("readyUrl 端口超出有效范围（1-65535）：" + port));
-        Checks.isTrue(!OsSandbox.protectedLocalPorts().contains(port),
-            () -> new IllegalArgumentException("readyUrl 禁止探测 Pilot 受保护控制端口（" + port + "）"));
-        return port;
-    }
-
-    private static void verifyLoopbackDns(String host) {
-        try {
-            InetAddress[] resolved = InetAddress.getAllByName(host);
-            Checks.isTrue(resolved.length > 0, () -> new IllegalArgumentException("readyUrl 主机无法解析为回环地址：" + host));
-            for (InetAddress address : resolved) {
-                Checks.isTrue(address.isLoopbackAddress(),
-                    () -> new IllegalArgumentException("readyUrl 主机解析到非回环地址，已拒绝（防 SSRF）：" + host));
-            }
-        } catch (IOException e) {
-            throw new IllegalArgumentException("readyUrl 回环主机解析失败：" + host);
-        }
-    }
-
     static ValidatedReadyUrl resolveRuntimeReadyUrl(String rawReadyUrl, String portEnv, Integer resolvedPort) {
         if (rawReadyUrl == null) {
             return null;
         }
         String effective =
             resolvedPort != null ? applyPortPlaceholder(rawReadyUrl, portEnv, resolvedPort) : rawReadyUrl;
-        Checks.isTrue(!hasPortPlaceholder(effective, portEnv),
-            () -> new IllegalArgumentException("readyUrl 包含端口占位符，但未设置 port 或 autoPort=true"));
+        Checks.isTrue(!hasPortPlaceholder(effective, portEnv), "readyUrl 包含端口占位符，但未设置 port 或 autoPort=true");
         return validateLoopbackReadyUrl(effective);
     }
 
     static Integer displayPortOf(Integer resolvedPort, ValidatedReadyUrl readyUrl, Integer readyPort) {
-        return resolvedPort != null ? resolvedPort : (readyUrl != null ? Integer.valueOf(readyUrl.port()) : readyPort);
+        return resolvedPort != null ? resolvedPort
+            : (readyUrl != null ? Integer.valueOf(readyUrl.getPort()) : readyPort);
     }
 
     static String computeServiceUrl(ValidatedReadyUrl readyUrl, Integer port) {
-        return readyUrl != null ? readyUrl.uri().toString() : (port == null ? "" : "http://127.0.0.1:" + port);
+        return readyUrl != null ? readyUrl.getUri().toString() : (port == null ? "" : "http://127.0.0.1:" + port);
     }
 
     static String normalizeSession(String sessionId) {
@@ -556,9 +335,9 @@ final class ServiceReadinessProbe implements AutoCloseable {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_PORT_ENV;
         }
-        String t = raw.strip();
-        return ENV_NAME_PATTERN.matcher(t).matches() && CommandPolicy.unsafeEnv(t) == null
-            && !CommandPolicy.isBlockedPrefixEnv(t) ? t : null;
+        String trimmed = raw.strip();
+        return ENV_NAME_PATTERN.matcher(trimmed).matches() && CommandPolicy.unsafeEnv(trimmed) == null
+            && !CommandPolicy.isBlockedPrefixEnv(trimmed) ? trimmed : null;
     }
 
     static boolean sleepBounded(long millis) {
@@ -575,7 +354,7 @@ final class ServiceReadinessProbe implements AutoCloseable {
         try {
             taskManager.stop(sessionId, taskId);
         } catch (RuntimeException e) {
-            LOGGER.debug("停止受管服务任务 {} 时出现状态偏差：{}", taskId, e.getMessage());
+            log.debug("停止受管服务任务 {} 时出现状态偏差：{}", taskId, e.getMessage());
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stopWaitMs);
         while (System.nanoTime() < deadline) {
@@ -585,7 +364,7 @@ final class ServiceReadinessProbe implements AutoCloseable {
                     break;
                 }
             } catch (RuntimeException e) {
-                LOGGER.debug("等待服务停止时读取任务 {} 失败：{}", taskId, e.getMessage());
+                log.debug("等待服务停止时读取任务 {} 失败：{}", taskId, e.getMessage());
                 break;
             }
         }
@@ -594,5 +373,90 @@ final class ServiceReadinessProbe implements AutoCloseable {
     @Override
     public void close() {
         httpClient.close();
+    }
+
+    private static String describeHttpError(ValidatedReadyUrl target, Exception e) {
+        if (isConnectRefused(e)) {
+            return "连接被拒绝 (" + target.getUri() + ")";
+        }
+        String msg = e.getMessage();
+        return "HTTP 探测失败 (" + target.getUri() + "): "
+            + (msg == null || msg.isBlank() ? e.getClass().getSimpleName() : msg);
+    }
+
+    private static boolean isConnectRefused(Throwable e) {
+        for (Throwable cur = e; cur != null; cur = cur.getCause()) {
+            String msg = cur.getMessage();
+            if (cur instanceof ConnectException
+                || (msg != null && msg.toLowerCase(Locale.ROOT).contains("connection refused"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static ProbeResult evaluateRedirect(ValidatedReadyUrl target, String location, int statusCode) {
+        if (location.isEmpty()) {
+            return ProbeResult.notReady("HTTP " + statusCode + " 缺少 Location (" + target.getUri() + ")");
+        }
+        ValidatedReadyUrl redirected;
+        try {
+            redirected = validateLoopbackReadyUrl(target.getUri().resolve(location).toString());
+        } catch (IllegalArgumentException e) {
+            return ProbeResult.ssrfRejected("readyUrl 触发非回环或非法重定向（" + location + "），已拒绝（防 SSRF）");
+        }
+        if (!redirected.getScheme().equals(target.getScheme()) || !redirected.getHost().equals(target.getHost())
+            || redirected.getPort() != target.getPort()) {
+            return ProbeResult.ssrfRejected("readyUrl 触发跨源/跨端口重定向（" + location + "），已拒绝（防 SSRF）");
+        }
+        return ProbeResult.READY;
+    }
+
+    private static URI parseStrictHttpUri(String rawUrl) {
+        String trimmed = Checks.isNotBlank(rawUrl, "readyUrl 不能为空");
+        Checks.isTrue(trimmed.indexOf('\\') < 0 && trimmed.indexOf('\r') < 0 && trimmed.indexOf('\n') < 0,
+            "readyUrl 包含非法字符：" + trimmed);
+        URI uri;
+        try {
+            uri = new URI(trimmed);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException("readyUrl 格式不合法：" + trimmed);
+        }
+        String rawAuthority = uri.getRawAuthority();
+        Checks.isTrue(uri.getRawUserInfo() == null && uri.getUserInfo() == null && rawAuthority != null
+            && !rawAuthority.isBlank() && rawAuthority.indexOf('@') < 0,
+            "readyUrl 缺少合法主机或包含非法认证段（防 SSRF）：" + trimmed);
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        Checks.isTrue("http".equals(scheme) || "https".equals(scheme), "readyUrl 仅支持 http/https 协议：" + trimmed);
+        return uri;
+    }
+
+    private static String normalizeLoopbackHost(String rawHost, String rawUrl) {
+        String host = Checks.isNotBlank(rawHost, "readyUrl 缺少主机名：" + rawUrl).toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        Checks.isTrue(STRICT_LOOPBACK_HOSTS.contains(host),
+            "readyUrl 仅允许本机回环地址（127.0.0.1 / localhost / [::1]），已拒绝非回环地址：" + rawUrl);
+        return host;
+    }
+
+    private static int resolveValidatedPort(URI uri, String scheme) {
+        int port = uri.getPort() > 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
+        Checks.isTrue(port >= 1 && port <= 65535, "readyUrl 端口超出有效范围（1-65535）：" + port);
+        Checks.isTrue(!OsSandbox.protectedLocalPorts().contains(port), "readyUrl 禁止探测 Pilot 受保护控制端口（" + port + "）");
+        return port;
+    }
+
+    private static void verifyLoopbackDns(String host) {
+        try {
+            InetAddress[] resolved = InetAddress.getAllByName(host);
+            Checks.isTrue(resolved.length > 0, "readyUrl 主机无法解析为回环地址：" + host);
+            for (InetAddress address : resolved) {
+                Checks.isTrue(address.isLoopbackAddress(), "readyUrl 主机解析到非回环地址，已拒绝（防 SSRF）：" + host);
+            }
+        } catch (IOException e) {
+            throw new IllegalArgumentException("readyUrl 回环主机解析失败：" + host);
+        }
     }
 }

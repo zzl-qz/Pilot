@@ -7,19 +7,22 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.PilotTemp;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.wire.Jsons;
 
-/** 自动学习的配方属于 Pilot 本机数据，不应修改被操作的项目。 */
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * Pilot 本机运行期服务配方存储：自动学习的启动配方保存在本机数据目录，不修改被操作的项目工作区
+ */
+@Slf4j
 final class RuntimeServiceRecipeStore {
-    private static final Logger LOG = LoggerFactory.getLogger(RuntimeServiceRecipeStore.class);
-    private static final long MAX_BYTES = 64L * 1024L;
-    static final String SOURCE = "Pilot 本机服务记录";
+
+    static final String SOURCE = "Pilot 本机服务记录"; // 探测结果展示来源名称
+
+    private static final long MAX_BYTES = 64L * 1024L; // 单个项目配方缓存最大允许字节数
 
     private RuntimeServiceRecipeStore() {
     }
@@ -38,7 +41,7 @@ final class RuntimeServiceRecipeStore {
             }
             return Files.readString(file, StandardCharsets.UTF_8);
         } catch (IOException | RuntimeException e) {
-            LOG.debug("读取本机服务配方失败 ({}): {}", workspace, e.getMessage());
+            log.debug("读取本机服务配方失败 ({}): {}", workspace, e.getMessage());
             return "";
         }
     }
@@ -65,7 +68,7 @@ final class RuntimeServiceRecipeStore {
             Files.createDirectories(file.getParent());
             FileTrees.writeAtomic(file, json);
         } catch (IOException | RuntimeException e) {
-            LOG.debug("持久化本机服务配方失败 ({}): {}", workspace, e.getMessage());
+            log.debug("持久化本机服务配方失败 ({}): {}", workspace, e.getMessage());
         }
     }
 }

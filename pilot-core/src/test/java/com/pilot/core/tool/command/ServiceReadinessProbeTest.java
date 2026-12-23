@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.SandboxMode;
@@ -121,14 +122,14 @@ class ServiceReadinessProbeTest {
             ServiceReadinessProbe.validateLoopbackReadyUrl("http://127.0.0.1:60783/_manage/health?detail=1");
         ServiceReadinessProbe.ValidatedReadyUrl rewritten = ServiceLaunchPlanner.rewriteReadyUrlPort(orig, 80);
         assertNotNull(rewritten);
-        assertEquals(80, rewritten.port());
-        assertEquals("http://127.0.0.1:80/_manage/health?detail=1", rewritten.uri().toString());
+        assertEquals(80, rewritten.getPort());
+        assertEquals("http://127.0.0.1:80/_manage/health?detail=1", rewritten.getUri().toString());
 
         ServiceReadinessProbe.ValidatedReadyUrl ipv6 =
             ServiceReadinessProbe.validateLoopbackReadyUrl("http://[::1]:60783/health");
         ServiceReadinessProbe.ValidatedReadyUrl rewrittenV6 = ServiceLaunchPlanner.rewriteReadyUrlPort(ipv6, 8080);
         assertNotNull(rewrittenV6);
-        assertEquals("http://[::1]:8080/health", rewrittenV6.uri().toString());
+        assertEquals("http://[::1]:8080/health", rewrittenV6.getUri().toString());
 
         assertNull(ServiceLaunchPlanner.rewriteReadyUrlPort(orig, 0));
     }
@@ -159,29 +160,29 @@ class ServiceReadinessProbeTest {
             // 裸根路径返回 404 / 401（如 API 网关或鉴权控制台）应判定为 HTTP 服务就绪
             rootStatus.set(404);
             assertEquals(ServiceReadinessProbe.ProbeState.READY,
-                probe.probeHttpLoopback(bareRootSlash, 2_000L).state());
+                probe.probeHttpLoopback(bareRootSlash, 2_000L).getState());
             assertEquals(ServiceReadinessProbe.ProbeState.READY,
-                probe.probeHttpLoopback(bareRootEmpty, 2_000L).state());
+                probe.probeHttpLoopback(bareRootEmpty, 2_000L).getState());
 
             rootStatus.set(401);
             assertEquals(ServiceReadinessProbe.ProbeState.READY,
-                probe.probeHttpLoopback(bareRootSlash, 2_000L).state());
+                probe.probeHttpLoopback(bareRootSlash, 2_000L).getState());
 
             // 裸根路径返回 500 仍应判定为未就绪，继续重试
             rootStatus.set(500);
             ServiceReadinessProbe.ProbeResult root500 = probe.probeHttpLoopback(bareRootSlash, 2_000L);
-            assertEquals(ServiceReadinessProbe.ProbeState.NOT_READY, root500.state());
-            assertTrue(root500.reason().contains("HTTP 500"), root500.reason());
+            assertEquals(ServiceReadinessProbe.ProbeState.NOT_READY, root500.getState());
+            assertTrue(root500.getReason().contains("HTTP 500"), root500.getReason());
 
             // 显式健康路径返回 404 必须仍判定为未就绪，返回 200 才就绪
             healthStatus.set(404);
             ServiceReadinessProbe.ProbeResult health404 = probe.probeHttpLoopback(explicitHealth, 2_000L);
-            assertEquals(ServiceReadinessProbe.ProbeState.NOT_READY, health404.state());
-            assertTrue(health404.reason().contains("HTTP 404"), health404.reason());
+            assertEquals(ServiceReadinessProbe.ProbeState.NOT_READY, health404.getState());
+            assertTrue(health404.getReason().contains("HTTP 404"), health404.getReason());
 
             healthStatus.set(200);
             assertEquals(ServiceReadinessProbe.ProbeState.READY,
-                probe.probeHttpLoopback(explicitHealth, 2_000L).state());
+                probe.probeHttpLoopback(explicitHealth, 2_000L).getState());
         } finally {
             server.stop(0);
         }
@@ -218,7 +219,7 @@ class ServiceReadinessProbeTest {
                     ServiceReadinessProbe.validateLoopbackReadyUrl("http://127.0.0.1:" + port + "/");
                 ServiceReadinessProbe.ProbeResult result = probe.probeHttpLoopback(target, 2_000L);
                 acceptThread.join(2_000L);
-                assertEquals(ServiceReadinessProbe.ProbeState.READY, result.state(), result.reason());
+                assertEquals(ServiceReadinessProbe.ProbeState.READY, result.getState(), result.getReason());
                 assertTrue(requestLine.get().endsWith("HTTP/1.1"), requestLine.get());
                 assertFalse(sawUpgradeHeader.get(), "回环明文探活不应携带 h2c Upgrade 头");
             }
@@ -255,7 +256,7 @@ class ServiceReadinessProbeTest {
     }
 
     @Test
-    void injectsServerPortAndRewritesSpringBootOrJavaJarPortFlags(@org.junit.jupiter.api.io.TempDir Path dir)
+    void injectsServerPortAndRewritesSpringBootOrJavaJarPortFlags(@TempDir Path dir)
         throws Exception {
         Files.writeString(dir.resolve("pom.xml"), """
             <project><dependencies>
@@ -266,14 +267,14 @@ class ServiceReadinessProbeTest {
         var req = new ServiceHarness.StartRequest("sess_sb", "run_1", "api", "java -jar app.jar --server.port=8080",
             paths, null, 8080, true, null, Map.of(), null, null, null, 10, null, () -> SandboxMode.DANGER_FULL_ACCESS);
         var validated = ServiceLaunchPlanner.validateStartRequest(req);
-        assertEquals(null, validated.error(), String.valueOf(validated.error()));
+        assertEquals(null, validated.getError(), String.valueOf(validated.getError()));
         var plan = ServiceLaunchPlanner.prepare(validated);
-        assertEquals(null, plan.error(), String.valueOf(plan.error()));
-        assertNotNull(plan.resolvedPort());
-        assertEquals(String.valueOf(plan.resolvedPort()), plan.injectedEnv().get("SERVER_PORT"),
+        assertEquals(null, plan.getError(), String.valueOf(plan.getError()));
+        assertNotNull(plan.getResolvedPort());
+        assertEquals(String.valueOf(plan.getResolvedPort()), plan.getInjectedEnv().get("SERVER_PORT"),
             "即使显式传了 port 且未传 portEnv，Spring Boot / java -jar 也必须自动注入 SERVER_PORT");
-        assertTrue(plan.effectiveCommand().contains("--server.port=" + plan.resolvedPort()),
-            "应改写 --server.port 为实际分配端口：" + plan.effectiveCommand());
+        assertTrue(plan.getEffectiveCommand().contains("--server.port=" + plan.getResolvedPort()),
+            "应改写 --server.port 为实际分配端口：" + plan.getEffectiveCommand());
 
         // mvn spring-boot:run 带 -Dspring-boot.run.arguments=--server.port=8080 同样改写
         List<String> rewrittenMvn = ServiceLaunchPlanner.applyAllocatedPort(
