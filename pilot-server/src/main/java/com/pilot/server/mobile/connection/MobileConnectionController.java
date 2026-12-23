@@ -1,6 +1,7 @@
 package com.pilot.server.mobile.connection;
 
 import java.net.URI;
+import java.util.regex.Pattern;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -19,38 +20,62 @@ import com.pilot.server.security.AccessControl;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 
-import lombok.RequiredArgsConstructor;
-
-/** 本机管理入口。远程配对手机不能转授其他设备；禁止跨来源网页创建配对凭证。 */
+/**
+ * 手机连接本机管理入口：远程配对手机不能转授其他设备，并禁止跨来源网页创建配对凭证。
+ */
 @RestController
 @RequestMapping("/api/mobile/connection")
-@RequiredArgsConstructor
 public class MobileConnectionController {
-    private final MobileConnectionService service;
 
+    private static final Pattern DEVICE_ID_PATTERN = Pattern.compile("[A-Za-z0-9_-]{20,128}"); // 已配对设备标识格式
+
+    private final MobileConnectionService service; // 手机连接桥生命周期与代理调用服务
+
+    public MobileConnectionController(MobileConnectionService service) {
+        this.service = Checks.isNotNull(service, "service 不能为空");
+    }
+
+    /** 查询连接桥当前状态、配对信息与已授权设备列表 */
     @GetMapping
     public ResponseEntity<JsonNode> status(HttpServletRequest request) {
         return call(request, "status", null);
     }
 
+    /** 申请新的手机配对码与二维码载荷 */
     @PostMapping("/pair")
     public ResponseEntity<JsonNode> pair(HttpServletRequest request, @RequestBody(required = false) JsonNode body) {
         return call(request, "pair", body);
     }
 
+    /** 触发移动端连接运行环境的异步检查与自动补全 */
     @PostMapping("/repair")
     public ResponseEntity<JsonNode> repair(HttpServletRequest request) {
         return call(request, "repair", null);
     }
 
+    /** 撤销指定已配对移动设备的访问授权 */
     @PostMapping("/revoke")
     public ResponseEntity<JsonNode> revoke(HttpServletRequest request, @RequestBody JsonNode body) {
-        Checks.isTrue(body.path("id").asText("").matches("[A-Za-z0-9_-]{20,128}"),
+        String deviceId = body == null ? "" : body.path("id").asText("");
+        Checks.isTrue(DEVICE_ID_PATTERN.matcher(deviceId).matches(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "设备标识无效"));
         return call(request, "revoke", body);
     }
 
     private ResponseEntity<JsonNode> call(HttpServletRequest request, String operation, JsonNode body) {
+        verifyLocalOrigin(request);
+        try {
+            return ResponseEntity.ok().header("Cache-Control", "no-store").body(service.request(operation, body));
+        } catch (IllegalStateException e) {
+            // 默认 Spring 错误页可能不包含异常原因；本机管理接口显式返回经过服务层控制的提示
+            JsonNode failure = JsonNodeFactory.instance.objectNode().put("code", "MOBILE_CONNECTION_UNAVAILABLE")
+                .put("message", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Cache-Control", "no-store")
+                .body(failure);
+        }
+    }
+
+    private static void verifyLocalOrigin(HttpServletRequest request) {
         Checks.isTrue(AccessControl.isLoopback(request.getRemoteAddr()),
             () -> new ResponseStatusException(HttpStatus.FORBIDDEN, "请在运行 Pilot 的电脑上管理配对设备"));
         String origin = request.getHeader("Origin");
@@ -64,15 +89,6 @@ public class MobileConnectionController {
                 () -> new IllegalArgumentException("site"));
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请从 Pilot 工作台管理设备");
-        }
-        try {
-            return ResponseEntity.ok().header("Cache-Control", "no-store").body(service.request(operation, body));
-        } catch (IllegalStateException e) {
-            // 默认 Spring 错误页可能不包含异常原因；本机管理接口显式返回经过服务层控制的提示。
-            JsonNode failure = JsonNodeFactory.instance.objectNode().put("code", "MOBILE_CONNECTION_UNAVAILABLE")
-                .put("message", e.getMessage());
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).header("Cache-Control", "no-store")
-                .body(failure);
         }
     }
 }

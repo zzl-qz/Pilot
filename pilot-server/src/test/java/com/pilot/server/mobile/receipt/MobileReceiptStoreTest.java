@@ -301,4 +301,23 @@ class MobileReceiptStoreTest {
         assertEquals(1, store.status().unconfirmed());
     }
 
+    @Test
+    void stateJsonPreservesWireFormatAndRejectsCorruptionOrMissingStateWithReceipts() throws Exception {
+        var store = store(10);
+        String token = store.issue(PEER);
+        execute(store, token, new AtomicInteger());
+        Path stateFile = directory.resolve("mobile/receipts/state.json");
+        var json = new ObjectMapper().readTree(Files.readString(stateFile, StandardCharsets.UTF_8));
+        assertTrue(json.path("key").asString("").matches("[a-f0-9]{64}"));
+        assertEquals(time.get(), json.path("floor").asLong(-1L));
+
+        // 损坏 state.json 必须拒绝恢复
+        Files.writeString(stateFile, "{\"key\":\"bad\",\"floor\":-1}", StandardCharsets.UTF_8);
+        assertThrows(IOException.class, () -> store(10).status());
+
+        // 已有回执文件但 state.json 缺失时不得重新生成签名密钥
+        Files.delete(stateFile);
+        assertThrows(IOException.class, () -> store(10).status());
+    }
+
 }
