@@ -404,7 +404,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       viewRef.current?.dispatch({ effects: effect }); mergeRef.current?.a.dispatch({ effects: effect });
     });
     return () => { alive = false; };
-  }, [activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  }, [activePath, activeDiffMode, activeLoading, shouldMountCodeMirror, effectiveDiffBase, keymapScheme]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !activeTab || activeTab.loading || !shouldMountCodeMirror) return;
@@ -413,8 +413,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     applyingExternalRef.current = true;
     try { view.dispatch({ changes: change }); } finally { applyingExternalRef.current = false; }
   }, [activeTab?.content, activeTab?.loading, shouldMountCodeMirror]);
-  useEffect(() => { if (viewRef.current && activePath && shouldMountCodeMirror) viewRef.current.dispatch({ effects: setBreakpointsEffect.of(fileBreakpoints) }); }, [fileBreakpoints, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-  useEffect(() => { if (viewRef.current && activePath && !activeLoading && shouldMountCodeMirror) viewRef.current.dispatch({ effects: setGutterRunnablesEffect.of(detectGutterRunnables(activePath, viewRef.current.state.doc)) }); }, [activePath, activeTab?.content, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  useEffect(() => { if (viewRef.current && activePath && shouldMountCodeMirror) viewRef.current.dispatch({ effects: setBreakpointsEffect.of(fileBreakpoints) }); }, [fileBreakpoints, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror, effectiveDiffBase, keymapScheme]);
+  useEffect(() => { if (viewRef.current && activePath && !activeLoading && shouldMountCodeMirror) viewRef.current.dispatch({ effects: setGutterRunnablesEffect.of(detectGutterRunnables(activePath, viewRef.current.state.doc)) }); }, [activePath, activeTab?.content, activeDiffMode, activeLoading, shouldMountCodeMirror, effectiveDiffBase, keymapScheme]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !activePath || !shouldMountCodeMirror) return;
@@ -422,8 +422,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       const clamped = Math.min(view.state.doc.lines, Math.max(1, pausedLineInTab));
       view.dispatch({ effects: [setPausedLineEffect.of(clamped), EditorView.scrollIntoView(view.state.doc.line(clamped).from, { y: 'center' })] });
     } else view.dispatch({ effects: setPausedLineEffect.of(null) });
-  }, [pausedLineInTab, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
-  useEffect(() => { if (viewRef.current && activePath && shouldMountCodeMirror) viewRef.current.dispatch(setDiagnostics(viewRef.current.state, toCodeMirrorDiagnostics(viewRef.current.state.doc, fileDiagnostics))); }, [fileDiagnostics, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+  }, [pausedLineInTab, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror, effectiveDiffBase, keymapScheme]);
+  useEffect(() => { if (viewRef.current && activePath && shouldMountCodeMirror) viewRef.current.dispatch(setDiagnostics(viewRef.current.state, toCodeMirrorDiagnostics(viewRef.current.state.doc, fileDiagnostics))); }, [fileDiagnostics, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror, effectiveDiffBase, keymapScheme]);
 
   // 仅在 revealNonce 递增（搜索/诊断/跳转定位）时消费一次；依赖里刻意不含 cursorLine/cursorCol
   useEffect(() => {
@@ -489,7 +489,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
             ) : (
               <div className={`ide-stage-split${isSplitView ? ' is-split' : ''}`}>
                 <div className={`ide-editor-pane${showCodeEditorPane ? '' : ' is-hidden'}`}>
-                  <div ref={hostRef} className="ide-cm-host" data-diff-mode={activeDiffMode} aria-label={isTextEditor ? '代码编辑区（点击行号槽切换断点）' : undefined} />
+                  <div ref={hostRef} className="ide-cm-host" data-diff-mode={activeDiffMode} aria-label={isTextEditor ? '代码编辑区（点击行号或左侧断点槽切换断点）' : undefined} />
                 </div>
                 {showPreviewPane && (
                   <div className="ide-preview-pane" data-preview-category={descriptor.category}>

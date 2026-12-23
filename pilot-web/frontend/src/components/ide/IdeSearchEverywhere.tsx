@@ -17,6 +17,7 @@ import {
   type DoubleShiftTracker, type IdeKeyEventLike, type IdeShortcutAction, type IdeShortcutBinding
 } from '../../lib/ide/ide-keymap.js';
 import { useIdeStore, type IdeSearchModalKind } from '../../lib/ide/ide-store.js';
+import { isIdeTextTab } from '../../lib/ide/ide-store-runtime.js';
 import { Icon } from '../Icon.js';
 import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon, IdeRunKindIcon, IdeSymbolBadge } from './IdeIcons.js';
@@ -101,6 +102,7 @@ export function useIdeGlobalShortcuts(options: {
       if (action === 'run-current') { ide.triggerRunCommand('run'); return; }
       if (action === 'debug-current') { ide.triggerRunCommand('debug'); return; }
       if (action === 'stop-current') { ide.triggerRunCommand('stop'); return; }
+      if (action === 'toggle-breakpoint') { ide.toggleCurrentLineBreakpoint(sessionId); return; }
       if (action === 'toggle-ide-mode') { onToggleIdeMode?.(); return; }
       if (!sessionId) return;
       if (action === 'debug-resume') { void ide.controlDebugSession(sessionId, 'resume'); return; }
@@ -126,14 +128,17 @@ export function useIdeGlobalShortcuts(options: {
         }
         return;
       }
+      if (event.defaultPrevented) return;
       const state = useIdeStore.getState();
+      const activeTab = state.tabs.find((t) => t.path === state.activeTabPath) ?? state.tabs[0] ?? null;
       const action = matchIdeGlobalShortcut(keyEvent, {
         keymap: state.keymap,
         searchModal: state.searchModal,
         activeDebugId: state.activeDebugId,
+        hasActiveTextTab: isIdeTextTab(activeTab),
         modalBlocking: isModalBlockingShortcuts()
       });
-      if (!action) return;
+      if (!action || (action === 'toggle-breakpoint' && event.repeat)) return;
       event.preventDefault();
       handleAction(action);
     };
@@ -210,24 +215,15 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
 
   useEffect(() => {
     if (!modal) return;
-    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-      previousFocusRef.current = document.activeElement;
-    }
-    setQuery('');
-    setActiveIndex(0);
-    setError('');
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) previousFocusRef.current = document.activeElement;
+    setQuery(''); setActiveIndex(0); setError('');
     if (modal === 'everywhere') setScopeTab('all');
-    const raf = typeof requestAnimationFrame === 'function'
-      ? requestAnimationFrame(() => inputRef.current?.focus())
-      : 0;
+    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => inputRef.current?.focus()) : 0;
     return () => { if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf); };
   }, [modal]);
 
   useEffect(() => {
-    if (fallbackWsRef.current !== workspace) {
-      fallbackWsRef.current = workspace;
-      setFallbackFiles(null);
-    }
+    if (fallbackWsRef.current !== workspace) { fallbackWsRef.current = workspace; setFallbackFiles(null); }
   }, [workspace]);
 
   const parsed = useMemo(
@@ -304,6 +300,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       { id: 'act:diff-inline', kind: 'action', title: '切换行内 Diff 对比视图', subtitle: '在当前编辑器内嵌展示增删变更块', badge: '视图', actionId: 'diff-inline' },
       { id: 'act:outline', kind: 'action', title: '查看当前文件大纲', subtitle: '快速跳转到类、函数与方法定义', badge: '导航', shortcut: shortcutOf('file-structure'), actionId: 'outline' },
       { id: 'act:recent', kind: 'action', title: '查看最近打开的文件', subtitle: '快速在最近编辑的文件间切换', badge: '导航', shortcut: shortcutOf('recent-files'), actionId: 'recent' },
+      { id: 'act:toggle-breakpoint', kind: 'action', title: '切换当前行断点 (Toggle Breakpoint)', subtitle: '在当前激活编辑器光标所在行设置或取消调试断点', badge: '断点', shortcut: shortcutOf('toggle-breakpoint'), actionId: 'toggle-breakpoint' },
       { id: 'act:open-debug', kind: 'action', title: '打开调试面板', subtitle: '展开底部调试工作台，管理断点、调用栈与变量', badge: '调试', actionId: 'open-debug' },
       { id: 'act:debug-current', kind: 'action', title: 'Debug 当前配置', subtitle: '以断点调试模式启动当前选中的运行配置', badge: '调试', shortcut: shortcutOf('debug-current'), actionId: 'debug-current' },
       { id: 'act:dock', kind: 'action', title: '切换底部运行/调试/终端面板', subtitle: '展开或收起底部工具窗', badge: '面板', shortcut: formatShortcutSpec('Mod+J'), actionId: 'toggle-dock' },
@@ -461,6 +458,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       else if (entry.actionId === 'diagnostics' && sessionId) { ide.setBottomDock(true, 'problems'); await ide.loadDiagnostics(sessionId); }
       else if (entry.actionId === 'diff-split' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'split');
       else if (entry.actionId === 'diff-inline' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'inline');
+      else if (entry.actionId === 'toggle-breakpoint') ide.toggleCurrentLineBreakpoint(sessionId);
       else if (entry.actionId === 'open-debug') ide.setBottomDock(true, 'debug');
       else if (entry.actionId === 'debug-current') ide.triggerRunCommand('debug');
       else if (entry.actionId === 'toggle-dock') ide.setBottomDock(!ide.bottomDockOpen);
@@ -564,7 +562,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
                     {(entry.kind === 'file' || entry.kind === 'reference') && <IdeFileIcon name={entry.path?.split('/').pop() || entry.title} />}
                     {entry.kind === 'symbol' && <IdeSymbolBadge kind={entry.symbolKind || entry.badge || 'symbol'} />}
                     {entry.kind === 'run' && (entry.runMode === 'debug' ? <IdeIcon name="bug" /> : <IdeRunKindIcon kind={entry.runKind || 'shell'} />)}
-                    {entry.kind === 'action' && (entry.actionId === 'open-debug' || entry.actionId === 'debug-current'
+                    {entry.kind === 'action' && (entry.actionId === 'open-debug' || entry.actionId === 'debug-current' || entry.actionId === 'toggle-breakpoint'
                       ? <IdeIcon name="bug" />
                       : <IdeIcon name={entry.actionId === 'find-in-files' ? 'find-in-files' : 'sparkle'} colored />)}
                   </span>

@@ -79,10 +79,12 @@ const { navigateToDiff, setWorkbenchIdeMode } = await import('../src/lib/navigat
 const { buildIdeEditorKeyBindings } = await import('../src/components/ide/ide-auto-brackets.js');
 const { resolveWorkbenchIdeShortcut } = await import('../src/components/shell/useWorkbenchShell.js');
 const { shouldHistoryPopoverHandleEnter } = await import('../src/components/ide/IdeSessionHistoryPopover.js');
-const { IdeRunBar } = await import('../src/components/ide/IdeRunBar.js');
+const { IdeRunBar, findFailedRunExit } = await import('../src/components/ide/IdeRunBar.js');
 const { IdeBottomDock } = await import('../src/components/ide/IdeBottomDock.js');
+const { DebugBreakpointsPane } = await import('../src/components/ide/IdeDebugSubViews.js');
 const { IdeEditorStatusBar } = await import('../src/components/ide/IdeEditorChrome.js');
 const { IdeSearchEverywhere } = await import('../src/components/ide/IdeSearchEverywhere.js');
+const { matchIdeGlobalShortcut } = await import('../src/lib/ide/ide-keymap.js');
 const { resolveBreakpointPopoverAnchor } = await import('../src/components/ide/codemirror-theme.js');
 const { resolvePopoverSessionId } = await import('../src/components/ide/IdeRunBarPopovers.js');
 
@@ -398,6 +400,113 @@ test('Trap #6a 断点浮层锚点钳位 + IdeAttachPopover 自动 ensureSession 
     }));
     assert.match(seHtml, /导航后退（上一光标位置）/);
     assert.match(seHtml, /导航前进（下一光标位置）/);
+    assert.match(seHtml, /切换当前行断点/);
   });
   useIdeStore.getState().resetIdeState();
+});
+
+test('断点交互重构与全量防回归：断点槽顺序/悬停预告/锚点/Diff同步/竞态防复活/快捷入口/失败早停', async () => {
+  // 1) .cm-ide-bp-gutter 开启 renderEmptyElements: true 且紧贴 lineNumbers，.cm-ide-run-gutter 移到行号右侧，ide.css 具备悬停红点预告
+  const themeTs = readFileSync(resolve(ROOT, 'src/components/ide/codemirror-theme.ts'), 'utf8');
+  assert.match(themeTs, /class:\s*'cm-ide-bp-gutter'[\s\S]*?renderEmptyElements:\s*true/, '断点槽必须开启 renderEmptyElements: true');
+  assert.match(themeTs, /lineNumbers\(\{\s*domEventHandlers:\s*createBreakpointGutterDomHandlers\(/, '行号槽必须绑定点击/右键断点处理器');
+  const bpIdx = themeTs.indexOf('createBreakpointGutterExtension(options.breakpointHandlers)');
+  const lnIdx = themeTs.indexOf('lineNumbers({ domEventHandlers: createBreakpointGutterDomHandlers(options.breakpointHandlers) })');
+  const runIdx = themeTs.indexOf('createGutterRunExtension(options.onGutterRun)');
+  assert.ok(bpIdx > 0 && lnIdx > bpIdx && runIdx > lnIdx, '.cm-ide-bp-gutter 必须紧贴 .cm-lineNumbers，.cm-ide-run-gutter 必须位于行号右侧');
+
+  const ideCss = readFileSync(resolve(ROOT, 'src/components/ide/ide.css'), 'utf8');
+  assert.match(ideCss, /\.cm-ide-bp-gutter\s*\{[^}]*width:\s*18px;/);
+  assert.match(ideCss, /\.cm-ide-bp-gutter\s+\.cm-gutterElement\s*\{[^}]*cursor:\s*pointer;[^}]*position:\s*relative;/);
+  assert.match(ideCss, /\.cm-ide-bp-gutter\s+\.cm-gutterElement:not\(:has\(\.ide-bp-dot\)\):hover::after\s*\{[^}]*background:\s*var\(--status-danger-ink\);[^}]*opacity:\s*0\.38;/);
+  assert.match(ideCss, /\.cm-lineNumbers\s+\.cm-gutterElement:hover\s*\{[^}]*color:\s*var\(--ink-primary\);/);
+
+  // 2) BUG-3: targetRect 高度异常（点到容器而非单行）时按 pointer.clientY 精确定位，不掉到屏幕底部
+  const tallHost = { top: 100, left: 40, width: 900, height: 600 };
+  const containerTarget = { top: 100, bottom: 700, left: 40, height: 600 };
+  const byPointer = resolveBreakpointPopoverAnchor(tallHost, containerTarget, { clientX: 52, clientY: 180 });
+  assert.equal(byPointer.top, 88, 'targetRect.height > 48 时应回退使用 clientY 相对 hostRect.top 精确定位');
+  assert.equal(byPointer.left, 24);
+
+  // 3) BUG-4: CodeMirrorEditor 同步 effect 包含 effectiveDiffBase 与 keymapScheme
+  const editorTsx = readFileSync(resolve(ROOT, 'src/components/ide/CodeMirrorEditor.tsx'), 'utf8');
+  assert.match(editorTsx, /setBreakpointsEffect\.of\(fileBreakpoints\)[\s\S]*?\[fileBreakpoints,[^\]]*effectiveDiffBase,\s*keymapScheme\]/);
+  assert.match(editorTsx, /setGutterRunnablesEffect\.of\([\s\S]*?effectiveDiffBase,\s*keymapScheme\]/);
+  assert.match(editorTsx, /setPausedLineEffect\.of\([\s\S]*?effectiveDiffBase,\s*keymapScheme\]/);
+  assert.match(editorTsx, /setDiagnostics\([\s\S]*?effectiveDiffBase,\s*keymapScheme\]/);
+
+  // 4) UX-5: DebugBreakpointsPane 包含 #ide-debug-toggle-current-bp，IdeEditorChrome 包含 #ide-menu-toggle-bp，全局快捷键在有文本标签时放行 Mod+F8 / F9
+  const chromeTsx = readFileSync(resolve(ROOT, 'src/components/ide/IdeEditorChrome.tsx'), 'utf8');
+  assert.match(chromeTsx, /id="ide-menu-toggle-bp"/);
+  assert.equal(matchIdeGlobalShortcut({ key: 'F8', metaKey: true }, { keymap: 'jetbrains', platform: 'MacIntel', hasActiveTextTab: true }), 'toggle-breakpoint');
+  assert.equal(matchIdeGlobalShortcut({ key: 'F9' }, { keymap: 'vscode', platform: 'Win32', hasActiveTextTab: true }), 'toggle-breakpoint');
+  assert.equal(matchIdeGlobalShortcut({ key: 'F9' }, { keymap: 'vscode', platform: 'Win32', hasActiveTextTab: false }), null);
+
+  withLiveSsrStores(() => {
+    const emptyBpHtml = renderToStaticMarkup(React.createElement(DebugBreakpointsPane, {
+      sessionId: 'sess-1', allBreakpoints: [], onJumpToFile: () => {}
+    }));
+    assert.match(emptyBpHtml, /id="ide-debug-toggle-current-bp"/);
+    assert.match(emptyBpHtml, /点击编辑器行号或左侧断点槽即可设置\/取消断点/);
+    const filledBpHtml = renderToStaticMarkup(React.createElement(DebugBreakpointsPane, {
+      sessionId: 'sess-1', allBreakpoints: [{ path: 'src/App.java', line: 12, enabled: true }], onJumpToFile: () => {}
+    }));
+    assert.match(filledBpHtml, /id="ide-debug-toggle-current-bp"/);
+  });
+
+  // 5) BUG-6: syncActiveDebugBreakpoints 过期响应不得复活已删除断点；attachDebugSession 携带 initialBreakpoints 且未变更时跳过冗余同步
+  const prevFetch = fetchHandler;
+  try {
+    useIdeStore.getState().resetIdeState();
+    useIdeStore.setState({ activeDebugId: 'dbg-race' });
+    let resolveSlowSync = null;
+    let syncCallCount = 0;
+    fetchHandler = async (url, init = {}) => {
+      if (url.includes('/breakpoints')) {
+        syncCallCount += 1;
+        const parsed = JSON.parse(init.body || '{}');
+        if (parsed.breakpoints?.length === 1) {
+          return await new Promise((resolve) => {
+            resolveSlowSync = () => resolve(jsonResponse([{ path: 'src/App.java', line: 15, verified: true }]));
+          });
+        }
+        return jsonResponse([]);
+      }
+      if (url.includes('/debug/attach')) {
+        return jsonResponse({ debugId: 'dbg-attached', runtime: 'java', state: 'running', port: 5005 });
+      }
+      return jsonResponse({});
+    };
+
+    useIdeStore.getState().toggleBreakpoint('src/App.java', 15, { sessionId: 'sess-1' });
+    assert.equal(useIdeStore.getState().breakpoints['src/App.java']?.length, 1);
+    // 在首次同步未返回前用户立即删除断点
+    useIdeStore.getState().toggleBreakpoint('src/App.java', 15, { sessionId: 'sess-1' });
+    assert.equal(useIdeStore.getState().breakpoints['src/App.java'], undefined);
+    // 慢响应晚到，必须被序号守卫丢弃，不能复活已删断点
+    resolveSlowSync?.();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(useIdeStore.getState().breakpoints['src/App.java'], undefined, '过期 syncBreakpoints 响应不得复活用户已删除的断点');
+
+    // attachDebugSession 已携带 initialBreakpoints 且期间未变更，应跳过紧跟的冗余 syncActiveDebugBreakpoints
+    useIdeStore.getState().toggleBreakpoint('src/App.java', 20);
+    syncCallCount = 0;
+    await useIdeStore.getState().attachDebugSession('sess-1', {
+      kind: 'java_jdi',
+      port: 5005,
+      breakpoints: [{ path: 'src/App.java', line: 20, enabled: true }]
+    });
+    assert.equal(syncCallCount, 0, 'attachDebug 已携带 initialBreakpoints 且未变更时不应重复触发 syncActiveDebugBreakpoints');
+  } finally {
+    fetchHandler = prevFetch;
+    useIdeStore.getState().resetIdeState();
+  }
+
+  // 6) IdeRunBar 异常退出早停检测
+  assert.deepEqual(
+    findFailedRunExit([{ taskId: 't-1', status: 'FAILED', exitCode: 1 }], [], 't-1', 'cfg-1'),
+    { status: 'failed', exitCode: 1 }
+  );
+  assert.equal(findFailedRunExit([{ taskId: 't-1', status: 'EXITED', exitCode: 0 }], [], 't-1', 'cfg-1'), null);
+  assert.equal(findFailedRunExit([{ taskId: 't-1', status: 'RUNNING', exitCode: null }], [], 't-1', 'cfg-1'), null);
 });

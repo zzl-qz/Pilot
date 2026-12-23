@@ -36,9 +36,25 @@ const AI_DETECT_RUN_PROMPT = [
 type PopoverMode = 'configs' | 'attach' | 'edit' | null;
 
 const ATTACH_RETRY_DELAYS_MS = [260, 450, 700, 1000, 1400, 1800, 2200, 2600, 3000];
+const waitMs = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-function waitMs(ms: number): Promise<void> {
-  return new Promise((resolve) => { setTimeout(resolve, ms); });
+export function findFailedRunExit(
+  commandTasks: ReadonlyArray<{ id?: string; taskId?: string; status?: string; exitCode?: number | null }>,
+  activeRuns: readonly ActiveRun[],
+  taskId?: string,
+  configId?: string
+): { status: string; exitCode: number | null } | null {
+  const check = (statusRaw?: string, exitCode?: number | null) => {
+    const status = String(statusRaw || '').trim().toLowerCase();
+    return (status === 'exited' || status === 'failed') && exitCode !== 0 ? { status, exitCode: exitCode ?? null } : null;
+  };
+  if (taskId) {
+    const task = commandTasks.find((t) => (t.taskId || t.id) === taskId);
+    const hit = task ? check(task.status, task.exitCode) : null;
+    if (hit) return hit;
+  }
+  const run = activeRuns.find((r) => (taskId && r.taskId === taskId) || (!taskId && configId && r.configId === configId));
+  return run ? check(run.status, run.exitCode) : null;
 }
 
 /** 极简单行不折行（36px，≤6 视觉锚点）IDE 顶栏：左侧栏开关 + 运行组合控件 + 单一搜索条 + 底栏与 Agent 开关。 */
@@ -94,46 +110,38 @@ export function IdeRunBar({
     };
   }, [popover]);
 
-  const selectedConfig = useMemo<ExtendedRunConfig | null>(() => {
-    if (runConfigs.length === 0) return null;
-    return runConfigs.find((cfg) => cfg.id === selectedConfigId) ?? runConfigs[0];
-  }, [runConfigs, selectedConfigId]);
-
+  const selectedConfig = useMemo<ExtendedRunConfig | null>(
+    () => (runConfigs.length === 0 ? null : (runConfigs.find((cfg) => cfg.id === selectedConfigId) ?? runConfigs[0])),
+    [runConfigs, selectedConfigId]
+  );
   const runningByConfig = useMemo(() => {
     const map = new Map<string, ActiveRun>();
-    for (const run of activeRuns) {
-      if (isActiveRunStatus(run.status)) map.set(run.configId, run);
-    }
+    for (const run of activeRuns) if (isActiveRunStatus(run.status)) map.set(run.configId, run);
     return map;
   }, [activeRuns]);
-
-  const selectedActiveRun = useMemo(
-    () => findActiveRunForConfig(selectedConfig, runningByConfig, runConfigs),
-    [selectedConfig, runningByConfig, runConfigs]
-  );
+  const selectedActiveRun = useMemo(() => findActiveRunForConfig(selectedConfig, runningByConfig, runConfigs), [selectedConfig, runningByConfig, runConfigs]);
   const activeRunCount = runningByConfig.size;
-  const debugKind = useMemo(
-    () => resolveRunDebugKind(selectedConfig, runConfigs),
-    [selectedConfig, runConfigs]
-  );
+  const debugKind = useMemo(() => resolveRunDebugKind(selectedConfig, runConfigs), [selectedConfig, runConfigs]);
   const canDebugSelected = debugKind === 'java_jdi' || debugKind === 'node_inspector';
-  const errorCount = useMemo(
-    () => diagnostics.filter((item) => item.severity === 'error').length,
-    [diagnostics]
-  );
+  const errorCount = useMemo(() => diagnostics.filter((item) => item.severity === 'error').length, [diagnostics]);
 
   const attachWithRetry = useCallback(async (
-    sid: string,
-    port: number,
-    kind: string,
-    label: string,
-    token: number
+    sid: string, port: number, kind: string, label: string, token: number, taskId?: string, configId?: string
   ): Promise<boolean> => {
     const ide = useIdeStore.getState();
     const breakpoints: BreakpointSpec[] = Object.values(ide.breakpoints).flat().filter((bp) => bp.enabled);
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < ATTACH_RETRY_DELAYS_MS.length; attempt += 1) {
       if (attachCancelRef.current !== token) return false;
+      if (attempt > 0) await useStore.getState().loadCommandTasks().catch(() => undefined);
+      if (attachCancelRef.current !== token) return false;
+      const failed = findFailedRunExit(useStore.getState().commandTasks || [], useIdeStore.getState().activeRuns, taskId, configId);
+      if (failed) {
+        const codeText = failed.exitCode != null ? `（退出码 ${failed.exitCode}）` : '';
+        useIdeStore.getState().setBottomDock(true, 'run');
+        useIdeStore.getState().setNotice({ tone: 'danger', text: `${label} 启动或构建已异常退出${codeText}，已停止等待调试连接并切回运行控制台` });
+        return false;
+      }
       setAttachProgress(`连接调试 ${label} :${port} (${attempt + 1}/${ATTACH_RETRY_DELAYS_MS.length})…`);
       try {
         await ide.attachDebugSession(sid, { runtime: kind, kind, host: '127.0.0.1', port, name: label, breakpoints });
@@ -200,7 +208,7 @@ export function IdeRunBar({
             ? run.debugKind
             : resolveRunDebugKind(childCfg, allConfigs);
           if (effectiveKind === 'none') effectiveKind = debugKind !== 'none' ? debugKind : 'java_jdi';
-          return attachWithRetry(sid, run.debugPort!, effectiveKind, childCfg?.name || run.name || config.name, token);
+          return attachWithRetry(sid, run.debugPort!, effectiveKind, childCfg?.name || run.name || config.name, token, run.taskId, run.configId);
         }));
         if (attachCancelRef.current === token) {
           setAttachProgress('');
@@ -332,27 +340,11 @@ export function IdeRunBar({
   const handleDeleteConfig = async (config: ExtendedRunConfig) => {
     const sid = await resolveSessionId();
     if (!sid) return;
-    try {
-      await useIdeStore.getState().deleteRunConfig(sid, config.id);
-      useIdeStore.getState().setNotice({ tone: 'info', text: `已删除配置：${config.name}` });
-    } catch (err) {
-      useIdeStore.getState().setNotice({ tone: 'danger', text: `删除配置失败：${errorInfo(err).message}` });
-    }
+    try { await useIdeStore.getState().deleteRunConfig(sid, config.id); useIdeStore.getState().setNotice({ tone: 'info', text: `已删除配置：${config.name}` }); }
+    catch (err) { useIdeStore.getState().setNotice({ tone: 'danger', text: `删除配置失败：${errorInfo(err).message}` }); }
   };
-
-  const handleRefreshConfigs = () => {
-    void resolveSessionId().then((sid) => {
-      if (sid) return useIdeStore.getState().loadRunConfigs(sid);
-      return undefined;
-    });
-  };
-
-  const handleAiDetectRun = onSendToChat
-    ? () => {
-      setPopover(null);
-      void onSendToChat(AI_DETECT_RUN_PROMPT);
-    }
-    : undefined;
+  const handleRefreshConfigs = () => { void resolveSessionId().then((sid) => (sid ? useIdeStore.getState().loadRunConfigs(sid) : undefined)); };
+  const handleAiDetectRun = onSendToChat ? () => { setPopover(null); void onSendToChat(AI_DETECT_RUN_PROMPT); } : undefined;
 
   const quickOpenHint = formatShortcutSpec('Mod+P');
   const searchHint = formatIdeShortcut('search-everywhere', keymap);

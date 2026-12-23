@@ -37,6 +37,27 @@ interface IdeEditorToolbarProps {
   onDownload: () => void;
 }
 
+function ToolbarMenuItem({
+  id,
+  label,
+  shortcut,
+  disabled,
+  onSelect
+}: {
+  id?: string;
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  onSelect: () => void;
+}) {
+  return (
+    <ActionButton id={id} role="menuitem" size="xs" variant="ghost" className="ide-ctx-item" disabled={disabled} onClick={onSelect}>
+      <span>{label}</span>
+      {shortcut && <kbd className="ide-kbd">{shortcut}</kbd>}
+    </ActionButton>
+  );
+}
+
 /** 26px 极简面包屑与上下文操作条：无重复搜索/大纲按钮，脏改时浮现保存，低频动作收入 ··· 菜单。 */
 export function IdeEditorToolbar({
   sessionId,
@@ -66,6 +87,7 @@ export function IdeEditorToolbar({
 
   const breadcrumb = splitBreadcrumbPath(activeTab.path);
   const outlineHint = formatIdeShortcut('file-structure', keymap);
+  const bpHint = formatIdeShortcut('toggle-breakpoint', keymap);
   const saveHint = formatShortcutSpec('Mod+S');
   const showDiffControls = isTextEditor && descriptor.supportsDiff && (hasDiff || activeDiffMode !== 'code');
   const canSave = isTextEditor && !activeTab.readOnly;
@@ -205,20 +227,12 @@ export function IdeEditorToolbar({
             <div className="ide-toolbar-more-menu" role="menu" aria-label="文件更多操作">
               {canSave && (
                 <>
-                  <ActionButton
-                    role="menuitem"
-                    size="xs"
-                    variant="ghost"
-                    className="ide-ctx-item"
+                  <ToolbarMenuItem
+                    label="保存文件"
+                    shortcut={saveHint}
                     disabled={!activeTab.dirty || activeTab.saving}
-                    onClick={() => {
-                      setMoreOpen(false);
-                      void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path);
-                    }}
-                  >
-                    <span>保存文件</span>
-                    <kbd className="ide-kbd">{saveHint}</kbd>
-                  </ActionButton>
+                    onSelect={() => { setMoreOpen(false); void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path); }}
+                  />
                   <ActionButton
                     id="ide-menu-autosave-toggle"
                     role="menuitemcheckbox"
@@ -241,74 +255,34 @@ export function IdeEditorToolbar({
                 </>
               )}
               {isTextEditor && (
-                <ActionButton
-                  role="menuitem"
-                  size="xs"
-                  variant="ghost"
-                  className="ide-ctx-item"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    useIdeStore.getState().setSearchModal('outline');
-                  }}
-                >
-                  <span>符号大纲</span>
-                  <kbd className="ide-kbd">{outlineHint}</kbd>
-                </ActionButton>
+                <>
+                  <ToolbarMenuItem
+                    id="ide-menu-toggle-bp"
+                    label="切换当前行断点"
+                    shortcut={bpHint}
+                    onSelect={() => { setMoreOpen(false); useIdeStore.getState().toggleCurrentLineBreakpoint(sessionId); }}
+                  />
+                  <ToolbarMenuItem
+                    label="符号大纲"
+                    shortcut={outlineHint}
+                    onSelect={() => { setMoreOpen(false); useIdeStore.getState().setSearchModal('outline'); }}
+                  />
+                </>
               )}
               {isTextEditor && hasDiff && (
-                <ActionButton
-                  role="menuitem"
-                  size="xs"
-                  variant="ghost"
-                  className="ide-ctx-item"
-                  onClick={() => {
-                    setMoreOpen(false);
-                    onToggleReview();
-                  }}
-                >
-                  <span>{reviewActive ? '退出原地审阅' : '逐块审阅改动'}</span>
-                </ActionButton>
+                <ToolbarMenuItem
+                  label={reviewActive ? '退出原地审阅' : '逐块审阅改动'}
+                  onSelect={() => { setMoreOpen(false); onToggleReview(); }}
+                />
               )}
-              <ActionButton
-                role="menuitem"
-                size="xs"
-                variant="ghost"
-                className="ide-ctx-item"
-                onClick={() => {
-                  setMoreOpen(false);
-                  void useIdeStore.getState().openFile(sessionId, workspace, activeTab.path, { reload: true });
-                }}
-              >
-                <span>从磁盘重新加载</span>
-              </ActionButton>
+              <ToolbarMenuItem
+                label="从磁盘重新加载"
+                onSelect={() => { setMoreOpen(false); void useIdeStore.getState().openFile(sessionId, workspace, activeTab.path, { reload: true }); }}
+              />
               <div className="ide-ctx-sep" role="separator" />
-              <ActionButton
-                role="menuitem"
-                size="xs"
-                variant="ghost"
-                className="ide-ctx-item"
-                onClick={() => { setMoreOpen(false); onOpenNative('open'); }}
-              >
-                <span>使用系统应用打开</span>
-              </ActionButton>
-              <ActionButton
-                role="menuitem"
-                size="xs"
-                variant="ghost"
-                className="ide-ctx-item"
-                onClick={() => { setMoreOpen(false); onOpenNative('reveal'); }}
-              >
-                <span>在文件管理器中显示</span>
-              </ActionButton>
-              <ActionButton
-                role="menuitem"
-                size="xs"
-                variant="ghost"
-                className="ide-ctx-item"
-                onClick={() => { setMoreOpen(false); onDownload(); }}
-              >
-                <span>下载文件</span>
-              </ActionButton>
+              <ToolbarMenuItem label="使用系统应用打开" onSelect={() => { setMoreOpen(false); onOpenNative('open'); }} />
+              <ToolbarMenuItem label="在文件管理器中显示" onSelect={() => { setMoreOpen(false); onOpenNative('reveal'); }} />
+              <ToolbarMenuItem label="下载文件" onSelect={() => { setMoreOpen(false); onDownload(); }} />
             </div>
           )}
         </div>

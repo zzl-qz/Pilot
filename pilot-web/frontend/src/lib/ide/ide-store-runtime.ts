@@ -1,3 +1,4 @@
+import { describeIdeFile } from '../../components/ide/ide-file-types.js';
 import { normalizePath } from '../diff.js';
 import { errorInfo } from '../errors.js';
 import {
@@ -5,16 +6,23 @@ import {
   type ActiveRun, type DebugEvaluateResult
 } from './ide-api.js';
 import {
-  clampPos, groupDiagnostics, mutateToggleBreakpoint, mutateUpdateBreakpoint, writeBreakpoints
+  clampPos, groupDiagnostics, mutateToggleBreakpoint, mutateUpdateBreakpoint, writeBreakpoints,
+  type IdeTab
 } from './ide-persistence.js';
 import type { IdeState } from './ide-store.js';
+
+export function isIdeTextTab(tab: IdeTab | null | undefined): boolean {
+  if (!tab || tab.loading || tab.binary) return false;
+  const desc = describeIdeFile(tab.path, { kind: tab.fileKind, mimeType: tab.mimeType, binary: tab.binary, truncated: tab.truncated });
+  return desc.kind === 'text' && !(tab.truncated && !tab.content);
+}
 
 type IdeSet = (recipe: (draft: IdeState) => void) => void;
 type IdeGet = () => IdeState;
 
 type IdeRuntimeActions = Pick<
   IdeState,
-  | 'toggleBreakpoint' | 'updateBreakpoint' | 'clearBreakpoints'
+  | 'toggleBreakpoint' | 'toggleCurrentLineBreakpoint' | 'updateBreakpoint' | 'clearBreakpoints'
   | 'loadDiagnostics' | 'loadOutline' | 'resolveDefinition' | 'findReferences'
   | 'loadRunConfigs' | 'saveRunConfig' | 'deleteRunConfig' | 'startRunConfig' | 'stopRunConfig' | 'selectRunConfig'
   | 'syncActiveDebugBreakpoints' | 'launchDebugSession' | 'attachDebugSession' | 'controlDebugSession'
@@ -27,6 +35,18 @@ export function createIdeRuntimeActions(
   get: IdeGet,
   getActiveWorkspace: () => string
 ): IdeRuntimeActions {
+  const bpSyncSeq = new Map<string, number>();
+  let bpMutationVersion = 0;
+  const bumpBpSeq = (filePath?: string) => {
+    bpMutationVersion += 1;
+    if (filePath) {
+      bpSyncSeq.set(filePath, (bpSyncSeq.get(filePath) ?? 0) + 1);
+      return;
+    }
+    for (const key of new Set([...bpSyncSeq.keys(), ...Object.keys(get().breakpoints)])) {
+      bpSyncSeq.set(key, (bpSyncSeq.get(key) ?? 0) + 1);
+    }
+  };
   const withDirtyContent = <T extends { path: string; content?: string }>(params: T): T => {
     if (params.content !== undefined) return params;
     const clean = normalizePath(params.path);
@@ -38,19 +58,39 @@ export function createIdeRuntimeActions(
     toggleBreakpoint(path, line, opts) {
       const cleanPath = normalizePath(path);
       if (!cleanPath) return;
+      bumpBpSeq(cleanPath);
       set((d) => { mutateToggleBreakpoint(d.breakpoints, cleanPath, clampPos(line), opts); });
       writeBreakpoints(get().workspaceKey, get().breakpoints);
       if (opts?.sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(opts.sessionId, cleanPath);
     },
+    toggleCurrentLineBreakpoint(sessionId) {
+      const state = get();
+      const tab = state.tabs.find((item) => item.path === state.activeTabPath) ?? state.tabs[0] ?? null;
+      if (!tab) {
+        state.setNotice({ tone: 'info', text: '请先在编辑器中打开代码文件后再设置断点' });
+        return false;
+      }
+      if (!isIdeTextTab(tab)) {
+        state.setNotice({ tone: 'warn', text: `${tab.title} 为只读预览或二进制文件，不支持设置断点` });
+        return false;
+      }
+      const line = clampPos(tab.cursorLine);
+      state.toggleBreakpoint(tab.path, line, { sessionId });
+      const activeNow = (get().breakpoints[tab.path] ?? []).some((bp) => bp.line === line);
+      state.setNotice({ tone: 'ok', text: `${activeNow ? '已设置' : '已取消'}断点：${tab.title}:${line}` });
+      return true;
+    },
     updateBreakpoint(path, line, patch, sessionId) {
       const cleanPath = normalizePath(path);
       if (!cleanPath) return;
+      bumpBpSeq(cleanPath);
       set((d) => { mutateUpdateBreakpoint(d.breakpoints, cleanPath, clampPos(line), patch); });
       writeBreakpoints(get().workspaceKey, get().breakpoints);
       if (sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(sessionId, cleanPath);
     },
     clearBreakpoints(path, sessionId) {
       const cleanPath = path ? normalizePath(path) : '';
+      bumpBpSeq(cleanPath || undefined);
       set((d) => { if (cleanPath) delete d.breakpoints[cleanPath]; else d.breakpoints = {}; });
       writeBreakpoints(get().workspaceKey, get().breakpoints);
       if (sessionId && get().activeDebugId) void get().syncActiveDebugBreakpoints(sessionId, cleanPath || undefined);
@@ -132,10 +172,18 @@ export function createIdeRuntimeActions(
     async syncActiveDebugBreakpoints(sessionId, path) {
       const debugId = get().activeDebugId;
       if (!debugId) return;
-      for (const filePath of path ? [normalizePath(path)] : Object.keys(get().breakpoints)) {
+      const targets = path ? [normalizePath(path)] : Object.keys(get().breakpoints);
+      for (const filePath of targets) {
+        if (!filePath) continue;
+        const seq = (bpSyncSeq.get(filePath) ?? 0) + 1;
+        bpSyncSeq.set(filePath, seq);
+        const snapshot = get().breakpoints[filePath] ?? [];
         try {
-          const synced = await ideApi.syncBreakpoints(sessionId, debugId, filePath, get().breakpoints[filePath] ?? []);
-          set((d) => { if (synced.length > 0) d.breakpoints[filePath] = synced; });
+          const synced = await ideApi.syncBreakpoints(sessionId, debugId, filePath, snapshot);
+          if (bpSyncSeq.get(filePath) !== seq || get().activeDebugId !== debugId) continue;
+          set((d) => {
+            if (synced.length > 0 && (d.breakpoints[filePath]?.length ?? 0) > 0) d.breakpoints[filePath] = synced;
+          });
         } catch (error) { void error; }
       }
     },
@@ -146,8 +194,17 @@ export function createIdeRuntimeActions(
     },
     async attachDebugSession(sessionId, payload) {
       await get().saveAllDirtyTabs(sessionId, getActiveWorkspace(), { silent: true });
+      const beforeBreakpoints = get().breakpoints;
+      const beforeVersion = bpMutationVersion;
+      const sentInitialBps = Boolean(
+        (payload.initialBreakpoints && Object.keys(payload.initialBreakpoints).length > 0)
+        || (payload.breakpoints && payload.breakpoints.some((bp) => bp.enabled))
+      );
       const session = await ideApi.attachDebug(sessionId, payload);
-      get().applyDebugSession(session); await get().syncActiveDebugBreakpoints(sessionId); return session;
+      get().applyDebugSession(session);
+      const unchanged = bpMutationVersion === beforeVersion && get().breakpoints === beforeBreakpoints;
+      if (!(sentInitialBps && unchanged)) await get().syncActiveDebugBreakpoints(sessionId);
+      return session;
     },
     async controlDebugSession(sessionId, action) {
       const debugId = get().activeDebugId;

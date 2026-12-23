@@ -61,6 +61,7 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   saveActiveTab: (sessionId: string | null, workspace: string, targetPath?: string, opts?: { force?: boolean; silent?: boolean }) => Promise<boolean>;
   saveAllDirtyTabs: (sessionId: string | null, workspace: string, opts?: { silent?: boolean; onlyPath?: string }) => Promise<boolean>;
   toggleBreakpoint: (path: string, line: number, opts?: ToggleBpOpts) => void;
+  toggleCurrentLineBreakpoint: (sessionId?: string | null) => boolean;
   updateBreakpoint: (path: string, line: number, patch: Partial<Omit<BreakpointSpec, 'path' | 'line'>>, sessionId?: string | null) => void;
   clearBreakpoints: (path?: string, sessionId?: string | null) => void;
   loadDiagnostics: (sessionId: string, path?: string) => Promise<IdeDiagnostic[]>;

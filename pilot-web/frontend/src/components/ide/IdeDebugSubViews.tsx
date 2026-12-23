@@ -416,26 +416,37 @@ interface BreakpointsPaneProps {
 }
 
 export function DebugBreakpointsPane({ sessionId, allBreakpoints, onJumpToFile }: BreakpointsPaneProps) {
-  if (allBreakpoints.length === 0) {
-    return (
-      <div className="ide-debug-col-body">
-        <div className="ide-debug-note">暂无断点。点击编辑器行号左侧红点槽即可设置断点，右键可设条件/日志断点。</div>
-      </div>
-    );
-  }
+  const handleToggleCurrentLine = () => {
+    useIdeStore.getState().toggleCurrentLineBreakpoint(sessionId);
+  };
   return (
     <div className="ide-debug-col-body">
       <div className="ide-bp-list-head">
         <span>共 {allBreakpoints.length} 个断点</span>
-        <ActionButton
-          size="xs"
-          variant="ghost"
-          onClick={() => useIdeStore.getState().clearBreakpoints(undefined, sessionId)}
-        >
-          全部清除
-        </ActionButton>
+        <div className="ide-bp-head-actions">
+          <ActionButton
+            id="ide-debug-toggle-current-bp"
+            size="xs"
+            variant="subtle"
+            title="在当前激活编辑器光标所在行设置或取消断点"
+            onClick={handleToggleCurrentLine}
+          >
+            + 当前行断点
+          </ActionButton>
+          {allBreakpoints.length > 0 && (
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              onClick={() => useIdeStore.getState().clearBreakpoints(undefined, sessionId)}
+            >
+              全部清除
+            </ActionButton>
+          )}
+        </div>
       </div>
-      {allBreakpoints.map((bp) => {
+      {allBreakpoints.length === 0 ? (
+        <div className="ide-debug-note">暂无断点。点击编辑器行号或左侧断点槽即可设置/取消断点，右键可设条件/日志断点。</div>
+      ) : allBreakpoints.map((bp) => {
         const fileName = bp.path.split('/').pop() || bp.path;
         return (
           <div key={`${bp.path}:${bp.line}`} className={`ide-bp-row${bp.enabled ? '' : ' is-disabled'}`}>

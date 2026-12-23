@@ -172,21 +172,23 @@ export interface IdeGlobalShortcutContext {
   keymap: IdeKeymapScheme;
   searchModal?: unknown;
   activeDebugId?: string | null;
+  hasActiveTextTab?: boolean;
   modalBlocking?: boolean;
   platform?: string;
 }
 
 /**
  * 全局 IDE 快捷键解析：跟随用户当前键位方案（JetBrains / VS Code），
- * 并跳过只在编辑器焦点内或调试会话中才成立的动作。
+ * 并跳过只在编辑器焦点内或调试会话中才成立的动作（有打开文本标签时允许 toggle-breakpoint 全局直达）。
  */
 export function matchIdeGlobalShortcut(
   event: IdeKeyEventLike,
-  { keymap, searchModal, activeDebugId, modalBlocking, platform }: IdeGlobalShortcutContext,
+  { keymap, searchModal, activeDebugId, hasActiveTextTab, modalBlocking, platform }: IdeGlobalShortcutContext,
 ): IdeShortcutAction | null {
   if (searchModal || modalBlocking) return null;
   const action = matchIdeShortcut(event, keymap, platform);
-  if (!action || ['go-to-definition', 'find-references', 'toggle-breakpoint', 'quick-fix'].includes(action)) return null;
+  if (!action || ['go-to-definition', 'find-references', 'quick-fix'].includes(action)) return null;
+  if (action === 'toggle-breakpoint' && !hasActiveTextTab) return null;
   if (action.startsWith('debug-') && action !== 'debug-current' && !activeDebugId) return null;
   return action;
 }
