@@ -2,14 +2,17 @@ package com.pilot.server.permission;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.message.ToolCall;
@@ -141,7 +144,7 @@ class EffectivePermissionResolverTest {
     }
 
     @Test
-    void sessionOverridesPersistAcrossResolverRestart(@org.junit.jupiter.api.io.TempDir Path tempDir) {
+    void sessionOverridesPersistAcrossResolverRestart(@TempDir Path tempDir) {
         PermissionSettings global = settings(PermissionMode.AUTO, true);
         var dataDir = new PilotDataDir(tempDir.toString());
 
@@ -163,6 +166,18 @@ class EffectivePermissionResolverTest {
         var afterClear = third.resolve("ses_restart_1");
         assertEquals(SandboxMode.WORKSPACE_WRITE, afterClear.sandboxMode());
         assertEquals(EffectivePermissionResolver.Source.GLOBAL, afterClear.sandboxSource());
+    }
+
+    @Test
+    void rejectsNullGlobalSettingsAndIgnoresCorruptOverridesFile(@TempDir Path tempDir) throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> new EffectivePermissionResolver(null, null, null, null));
+
+        var dataDir = new PilotDataDir(tempDir.toString());
+        Files.writeString(dataDir.file("session-permissions.json"), "{broken-json");
+        PermissionSettings global = settings(PermissionMode.ASK, true);
+        EffectivePermissionResolver resolver = new EffectivePermissionResolver(global, null, null, null, dataDir);
+        assertEquals(PermissionMode.ASK, resolver.resolve("ses_any").mode());
+        assertEquals(EffectivePermissionResolver.Source.GLOBAL, resolver.resolve("ses_any").modeSource());
     }
 
     private static PermissionSettings settings(PermissionMode mode, boolean sandbox) {

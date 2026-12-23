@@ -23,21 +23,16 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.workspace.WorkspaceService;
 
 /**
- * 工作区权限规则的读写入口：
- * <ul>
- *   <li>{@code deny} 与 {@code ask} 写入工作区 {@code .pilot/settings.json}；</li>
- *   <li>{@code allow} 写入用户侧受信任的 {@code ~/.pilot/workspace-allow.json}（按工作区路径隔离），
- *       既保证用户点击「始终允许」或设置保存后立即在当轮生效，又阻止不可信 Git 仓库通过 {@code .pilot/settings.json} 偷渡放行规则；</li>
- *   <li>{@code POST /api/permission-rules/allow-session} 写入会话级内存临时允许，随会话结束自动失效；</li>
- *   <li>所有放行入口均禁止将 {@link PermissionTier#OUT_OF_SANDBOX_IRREVERSIBLE} 写入自动放行记忆。</li>
- * </ul>
+ * 工作区权限规则读写接口：deny/ask 写入工作区 .pilot/settings.json，allow 隔离写入用户侧受信任的
+ * ~/.pilot/workspace-allow.json，并支持会话级内存临时允许；所有放行入口均禁止记录沙箱外不可逆操作。
  */
 @RestController
 @RequestMapping("/api/permission-rules")
 public class PermissionRulesController {
-    private final WorkspaceService workspaces;
-    private final Supplier<Path> userConfigDir;
-    private final SessionPermissionMemory sessionMemory;
+
+    private final WorkspaceService workspaces; // 工作区目录校验与定位服务
+    private final Supplier<Path> userConfigDir; // 用户级配置目录提供者（支持测试注入）
+    private final SessionPermissionMemory sessionMemory; // 会话级临时允许内存存储
 
     @Autowired
     public PermissionRulesController(WorkspaceService workspaces, SessionPermissionMemory sessionMemory) {
@@ -50,29 +45,22 @@ public class PermissionRulesController {
 
     PermissionRulesController(WorkspaceService workspaces, Supplier<Path> userConfigDir,
         SessionPermissionMemory sessionMemory) {
-        this.workspaces = workspaces;
-        this.userConfigDir = userConfigDir;
+        this.workspaces = Checks.isNotNull(workspaces, "workspaces 不能为空");
+        this.userConfigDir = Checks.isNotNull(userConfigDir, "userConfigDir 不能为空");
         this.sessionMemory = sessionMemory == null ? new SessionPermissionMemory() : sessionMemory;
     }
 
+    /** 读取指定工作区当前生效的规则视图及用户级继承规则。 */
     @GetMapping
     public RulesResponse get(@RequestParam("workspace") String workspace) {
-        try {
-            return current(workspaces.requireDirectory(workspace));
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        return current(requireWorkspaceDir(workspace));
     }
 
+    /** 全量更新工作区的 deny/ask 与用户侧受信任 allow 规则，并拒绝写入不可逆放行规则。 */
     @PutMapping
     public RulesResponse update(@RequestBody(required = false) RulesRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
-        Path workspace;
-        try {
-            workspace = workspaces.requireDirectory(request.workspace());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        Path workspace = requireWorkspaceDir(request.workspace());
         if (request.allow() != null) {
             for (String rule : request.allow()) {
                 validatePersistentAllowRule(rule);
@@ -91,15 +79,10 @@ public class PermissionRulesController {
     /** 原子追加单条受信任放行规则，供审批卡片「本工作区始终允许」调用，禁止将不可逆操作写入永久放行。 */
     @PostMapping("/allow")
     public RulesResponse appendAllow(@RequestBody(required = false) AppendAllowRequest request) {
-        Checks.isTrue(request != null && request.rule() != null && !request.rule().isBlank(),
+        Checks.isNotBlank(request == null ? null : request.rule(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "规则不能为空"));
         validatePersistentAllowRule(request.rule());
-        Path workspace;
-        try {
-            workspace = workspaces.requireDirectory(request.workspace());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        Path workspace = requireWorkspaceDir(request.workspace());
         Path userDir = userConfigDir.get();
         try {
             PermissionRuleStore.appendTrustedWorkspaceAllow(userDir, workspace, request.rule());
@@ -113,18 +96,24 @@ public class PermissionRulesController {
     @PostMapping("/allow-session")
     public SessionAllowResponse allowForSession(@RequestBody(required = false) SessionAllowRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
-        Checks.isTrue(request.sessionId() != null && !request.sessionId().isBlank(),
+        String cleanSessionId = Checks.isNotBlank(request.sessionId(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "sessionId 不能为空"));
-        Checks.isTrue(request.tool() != null && !request.tool().isBlank(),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "tool 不能为空"));
+        Checks.isNotBlank(request.tool(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "tool 不能为空"));
         String remembered;
         try {
-            remembered = sessionMemory.remember(request.sessionId(), request.tool(), request.pattern());
+            remembered = sessionMemory.remember(cleanSessionId, request.tool(), request.pattern());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
-        String cleanSessionId = request.sessionId().strip();
         return new SessionAllowResponse(cleanSessionId, remembered, sessionMemory.list(cleanSessionId));
+    }
+
+    private Path requireWorkspaceDir(String rawWorkspace) {
+        try {
+            return workspaces.requireDirectory(rawWorkspace);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
     }
 
     private static void validatePersistentAllowRule(String rawRule) {
@@ -132,10 +121,8 @@ public class PermissionRulesController {
             return;
         }
         PermissionTier tier = PermissionTier.classifyRule(rawRule);
-        if (!tier.allowsBatchOrAutoAllow()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "沙箱外不可逆操作（" + tier.label() + "）禁止写入永久放行规则：" + rawRule.strip());
-        }
+        Checks.isTrue(tier.allowsBatchOrAutoAllow(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            "沙箱外不可逆操作（" + tier.label() + "）禁止写入永久放行规则：" + rawRule.strip()));
     }
 
     private RulesResponse current(Path workspace) {
@@ -150,10 +137,7 @@ public class PermissionRulesController {
     }
 
     /**
-     * @param file       工作区规则文件路径（存放 deny / ask）
-     * @param allowFile  用户侧受信任的工作区放行规则文件路径（存放 allow）
-     * @param loadIssues 读取时遇到的问题（含工作区不可信 allow 警告）；非空时界面展示
-     * @param inherited  用户级（{@code ~/.pilot/settings.json}）已生效的全局规则，只读展示
+     * 工作区权限规则响应载荷（file 存 deny/ask，allowFile 存受信任 allow，inherited 为只读用户级规则）。
      */
     public record RulesResponse(String workspace, String file, String allowFile, List<String> allow, List<String> deny,
         List<String> ask, List<String> loadIssues, InheritedRules inherited) {

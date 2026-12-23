@@ -3,7 +3,6 @@ package com.pilot.server.permission;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
@@ -19,21 +18,40 @@ import com.pilot.core.permission.PermissionTier;
 import com.pilot.core.tool.Tool;
 import com.pilot.kit.util.Checks;
 
+import lombok.Getter;
+
 /**
- * 会话级临时允许记忆（线程安全内存存储）：
- * 按 {@code sessionId} 记录用户在当前会话内临时放行的工具、命令前缀或目录模式，
- * 随会话结束或 {@link #forget(String)} 清理，绝不落盘，且严格拒绝记录
- * {@link PermissionTier#OUT_OF_SANDBOX_IRREVERSIBLE} 级别操作。
+ * 会话级临时允许记忆（线程安全内存存储）：按 sessionId 记录当前会话内临时放行的工具、命令前缀或目录模式，
+ * 随会话结束或 {@link #forget(String)} 清理，绝不落盘，且严格拒绝记录不可逆操作。
  */
 @Component
-public final class SessionPermissionMemory {
-    private record SessionEntry(List<String> rules, PermissionRules compiled) {
+public class SessionPermissionMemory {
+
+    @Getter
+    private static class SessionEntry {
+        private final List<String> rules; // 规范化后的会话临时允许规则列表
+        private final PermissionRules compiled; // 已编译的会话临时允许规则集
+
+        private SessionEntry(List<String> rules, PermissionRules compiled) {
+            this.rules = rules;
+            this.compiled = compiled;
+        }
     }
 
-    private record NormalizedSpec(String tool, String pattern, String rule) {
+    @Getter
+    private static class NormalizedSpec {
+        private final String tool; // 规范化后的工具名
+        private final String pattern; // 规范化后的匹配模式
+        private final String rule; // 组合后的完整规则文本
+
+        private NormalizedSpec(String tool, String pattern, String rule) {
+            this.tool = tool;
+            this.pattern = pattern;
+            this.rule = rule;
+        }
     }
 
-    private final ConcurrentMap<String, SessionEntry> sessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, SessionEntry> sessions = new ConcurrentHashMap<>(); // 会话 ID 到临时允许规则的映射
 
     /** 记录某会话的临时放行规则，返回规范化后的规则文本。 */
     public String remember(String sessionId, String tool, String pattern) {
@@ -42,27 +60,26 @@ public final class SessionPermissionMemory {
 
     /** 记录某会话的临时放行规则，同时校验显式传入与规则推导出的安全层级。 */
     public String remember(String sessionId, String tool, String pattern, PermissionTier explicitTier) {
-        String cleanSessionId = Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId 不能为空"));
+        String cleanSessionId = Checks.isNotBlank(sessionId, "sessionId 不能为空");
         NormalizedSpec spec = normalize(tool, pattern);
-        if (explicitTier != null && !explicitTier.allowsBatchOrAutoAllow()) {
-            throw new IllegalArgumentException("沙箱外不可逆操作（" + explicitTier.label() + "）禁止写入会话级临时允许记忆：" + spec.rule());
-        }
-        PermissionTier classified = PermissionTier.classifyRule(spec.tool(), spec.pattern());
-        if (!classified.allowsBatchOrAutoAllow()) {
-            throw new IllegalArgumentException("沙箱外不可逆操作（" + classified.label() + "）禁止写入会话级临时允许记忆：" + spec.rule());
-        }
+        Checks.isTrue(explicitTier == null || explicitTier.allowsBatchOrAutoAllow(),
+            "沙箱外不可逆操作（" + (explicitTier == null ? "" : explicitTier.label()) + "）禁止写入会话级临时允许记忆：" + spec.getRule());
+        PermissionTier classified = PermissionTier.classifyRule(spec.getTool(), spec.getPattern());
+        Checks.isTrue(classified.allowsBatchOrAutoAllow(),
+            "沙箱外不可逆操作（" + classified.label() + "）禁止写入会话级临时允许记忆：" + spec.getRule());
+
         sessions.compute(cleanSessionId, (ignored, existing) -> {
-            List<String> next = existing == null ? new ArrayList<>() : new ArrayList<>(existing.rules());
-            if (!next.contains(spec.rule())) {
-                next.add(spec.rule());
+            List<String> next = existing == null ? new ArrayList<>() : new ArrayList<>(existing.getRules());
+            if (!next.contains(spec.getRule())) {
+                next.add(spec.getRule());
             }
             List<String> immutable = List.copyOf(next);
             return new SessionEntry(immutable, PermissionRules.allowOnly(immutable));
         });
-        return spec.rule();
+        return spec.getRule();
     }
 
-    /** 检查某次工具调用是否命中该会话的临时允许记忆；不可逆调用永远返回 {@code false}。 */
+    /** 检查某次工具调用是否命中该会话的临时允许记忆；不可逆调用永远返回 false。 */
     public boolean isAllowed(String sessionId, ToolCall call) {
         if (sessionId == null || sessionId.isBlank() || call == null) {
             return false;
@@ -75,16 +92,13 @@ public final class SessionPermissionMemory {
         if (!callTier.allowsBatchOrAutoAllow()) {
             return false;
         }
-        PermissionResult evaluated = entry.compiled().evaluate(call);
+        PermissionResult evaluated = entry.getCompiled().evaluate(call);
         return evaluated != null && evaluated.decision() == PermissionDecision.ALLOW;
     }
 
-    /**
-     * 将会话级临时允许记忆叠加到基础 {@link PermissionGate} 上，供运行装配层接入。
-     * 仅对非不可逆、非 {@link Tool#confirm} 的 {@code ASK} 生效，绝不覆盖 {@code DENY}。
-     */
+    /** 将会话级临时允许记忆叠加到基础 {@link PermissionGate} 上；仅对非不可逆、非 confirm 的 ASK 生效，绝不覆盖 DENY。 */
     public PermissionGate wrap(PermissionGate base, String sessionId) {
-        Objects.requireNonNull(base, "base permissionGate must not be null");
+        Checks.isNotNull(base, "base 权限门禁不能为空");
         if (sessionId == null || sessionId.isBlank()) {
             return base;
         }
@@ -123,7 +137,7 @@ public final class SessionPermissionMemory {
             return List.of();
         }
         SessionEntry entry = sessions.get(sessionId.strip());
-        return entry == null ? List.of() : entry.rules();
+        return entry == null ? List.of() : entry.getRules();
     }
 
     /** 清理某会话的全部临时允许记忆（会话结束或删除时调用）。 */
@@ -140,7 +154,7 @@ public final class SessionPermissionMemory {
     }
 
     private static NormalizedSpec normalize(String rawTool, String rawPattern) {
-        String tool = Checks.isNotBlank(rawTool, () -> new IllegalArgumentException("tool 不能为空"));
+        String tool = Checks.isNotBlank(rawTool, "tool 不能为空");
         String pattern = rawPattern == null ? "" : rawPattern.strip();
         if (pattern.isEmpty()) {
             int open = tool.indexOf('(');
@@ -149,14 +163,10 @@ public final class SessionPermissionMemory {
                 tool = tool.substring(0, open).strip();
             }
         }
-        if (tool.isEmpty()) {
-            throw new IllegalArgumentException("tool 不能为空");
-        }
+        Checks.isTrue(!tool.isEmpty(), "tool 不能为空");
         String lowerTool = tool.toLowerCase(Locale.ROOT);
         if (ToolNames.RUN_COMMAND.equals(lowerTool) && !pattern.isEmpty()) {
-            if (hasCompoundShellControl(pattern)) {
-                throw new IllegalArgumentException("命令前缀不能包含复合 Shell 控制符：" + pattern);
-            }
+            Checks.isTrue(!hasCompoundShellControl(pattern), "命令前缀不能包含复合 Shell 控制符：" + pattern);
             if (!pattern.contains("*")) {
                 pattern = pattern + ":*";
             }

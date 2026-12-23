@@ -1,6 +1,6 @@
 package com.pilot.server.permission;
 
-import java.util.Objects;
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.springframework.stereotype.Component;
@@ -8,42 +8,41 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.SettingsStore;
 
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 当前生效的权限档位。默认与 Codex / OpenCode 一致：完全放行（{@code AUTO}）。
- *
- * <p>优先级：库中保存的用户选择 &gt; 配置文件 {@code pilot.agent.permission-mode}。
- * 通过 {@code PUT /api/settings/permission-mode} 切换后立即生效并落盘，重启后仍然保留；
- * 想回到配置文件的值，删除 {@code settings} 表里的 {@code agent.permission-mode} 行即可。
+ * 全局生效的权限档位与命令沙箱模式；优先级为「库中用户选择 > 配置文件默认值」，在线切换后立即生效并落盘。
  */
 @Component
 @Slf4j
 public class PermissionSettings {
-    private static final String KEY = "agent.permission-mode";
-    private static final String SANDBOX_KEY = "permission.sandbox-enabled";
-    private static final String SANDBOX_MODE_KEY = "permission.sandbox-mode";
 
-    private final SettingsStore store;
-    private final AtomicReference<PermissionMode> mode;
-    private final AtomicReference<SandboxMode> sandboxMode;
-    private final AtomicReference<PermissionMode> lastReported = new AtomicReference<>();
+    private static final String KEY = "agent.permission-mode"; // 权限档位持久化键
+    private static final String SANDBOX_KEY = "permission.sandbox-enabled"; // 兼容旧版的布尔沙箱开关键
+    private static final String SANDBOX_MODE_KEY = "permission.sandbox-mode"; // 命令沙箱模式持久化键
+
+    private final SettingsStore store; // 键值配置存储
+    private final AtomicReference<PermissionMode> mode; // 当前生效权限档位
+    private final AtomicReference<SandboxMode> sandboxMode; // 当前生效命令沙箱模式
+    private final AtomicReference<PermissionMode> lastReported = new AtomicReference<>(); // 上次打印日志的档位
 
     public PermissionSettings(AgentProperties properties, SettingsStore store) {
-        this.store = store;
+        Checks.isNotNull(properties, "properties 不能为空");
+        this.store = Checks.isNotNull(store, "store 不能为空");
         this.mode = new AtomicReference<>(restore(properties.permissionMode()));
         this.sandboxMode = new AtomicReference<>(restoreSandboxMode());
         OsSandbox.setModeSupplier(this::sandboxMode);
-        OsSandbox.setEnabledSupplier(() -> sandboxMode.get().sandboxed());
+        OsSandbox.setEnabledSupplier(this::sandboxEnabled);
     }
 
     public PermissionMode mode() {
         PermissionMode current = mode.get();
         PermissionMode effective = current == null ? PermissionMode.AUTO : current;
-        // 只读档位下每次写入与命令都会被拒绝，任务几乎不可能做完；档位变化时提示一次即可。
+        // 仅在档位变化时提示一次，避免热路径刷屏
         if (effective != lastReported.getAndSet(effective)) {
             log.info("权限档位生效值: {}", effective);
             if (effective == PermissionMode.READ_ONLY) {
@@ -55,7 +54,7 @@ public class PermissionSettings {
 
     /** 保存并立即生效；返回切换前的档位。 */
     public PermissionMode update(PermissionMode next) {
-        Objects.requireNonNull(next, "mode must not be null");
+        Checks.isNotNull(next, "权限档位不能为空");
         store.save(KEY, next.name());
         return mode.getAndSet(next);
     }
@@ -73,7 +72,7 @@ public class PermissionSettings {
 
     /** 保存沙箱模式并立即生效；返回切换前的模式。 */
     public SandboxMode updateSandboxMode(SandboxMode next) {
-        Objects.requireNonNull(next, "sandbox mode must not be null");
+        Checks.isNotNull(next, "沙箱模式不能为空");
         store.save(SANDBOX_MODE_KEY, next.name());
         store.save(SANDBOX_KEY, Boolean.toString(next.sandboxed()));
         return sandboxMode.getAndSet(next);
@@ -93,12 +92,12 @@ public class PermissionSettings {
             log.info("命令沙箱模式使用库中保存的值: {}", parsed);
             return parsed;
         }
-        // 旧版本只存布尔：true 视为工作区可写，false 视为完全访问。
+        // 兼容旧版布尔开关：true 视为工作区可写，false 视为完全访问
         String legacy = store.find(SANDBOX_KEY).orElse(null);
         if (legacy != null && !legacy.isBlank()) {
             return Boolean.parseBoolean(legacy.strip()) ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
         }
-        // 没选过：平台能建立沙箱就默认工作区可写；建立不了则显式完全访问（有标签，不静默）。
+        // 未显式配置时，平台支持沙箱则默认工作区可写，否则显式回退完全访问
         return OsSandbox.sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 
@@ -111,7 +110,7 @@ public class PermissionSettings {
 
     private static PermissionMode parse(String saved, PermissionMode fallback) {
         try {
-            PermissionMode restored = PermissionMode.valueOf(saved.strip().toUpperCase());
+            PermissionMode restored = PermissionMode.valueOf(saved.strip().toUpperCase(Locale.ROOT));
             log.info("权限档位使用库中保存的值: {}", restored);
             return restored;
         } catch (IllegalArgumentException e) {

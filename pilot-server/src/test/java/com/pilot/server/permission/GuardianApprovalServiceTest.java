@@ -3,6 +3,7 @@ package com.pilot.server.permission;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -46,6 +47,7 @@ class GuardianApprovalServiceTest {
         assertSame(delegate, service.wrap(delegate,
             new GuardianApprovalService.WrapContext("s1", new ToolRegistry(), List::of, event -> {
             })));
+        assertThrows(IllegalArgumentException.class, () -> service.wrap(null, null));
     }
 
     @Test

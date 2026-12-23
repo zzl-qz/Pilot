@@ -2,6 +2,7 @@ package com.pilot.server.permission;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -74,6 +75,17 @@ class PermissionSettingsTest {
         assertEquals(SandboxMode.DANGER_FULL_ACCESS,
             new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxMode());
         assertFalse(new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+    }
+
+    @Test
+    void rejectsNullArgumentsWithIllegalArgumentException() {
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        assertThrows(IllegalArgumentException.class, () -> new PermissionSettings(null, store));
+        assertThrows(IllegalArgumentException.class, () -> new PermissionSettings(properties(PermissionMode.AUTO), null));
+
+        PermissionSettings settings = new PermissionSettings(properties(PermissionMode.AUTO), store);
+        assertThrows(IllegalArgumentException.class, () -> settings.update(null));
+        assertThrows(IllegalArgumentException.class, () -> settings.updateSandboxMode(null));
     }
 
     private static AgentProperties properties(PermissionMode mode) {

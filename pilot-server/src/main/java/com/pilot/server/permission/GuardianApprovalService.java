@@ -1,11 +1,10 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.permission;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -21,36 +20,23 @@ import com.pilot.core.model.ModelClient;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.SecretScrubber;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.model.ModelClientProvider;
 import com.pilot.server.model.ModelSettings;
 
 /**
  * 服务端 Guardian 审批装配服务：按 Opt-in 配置将轻量只读模型、工具硬红线守卫与审计事件接入会话审批链路。
- *
- * <p>示例：{@code ApprovalBroker wrapped = guardianService.wrap(sessionApprovals, tools, () -> history, sink);}
  */
-public final class GuardianApprovalService {
-    private static final int MAX_AUDIT_HISTORY = 200;
-    private static final int MAX_PARENT_STEPS = 6;
-    private static final int MAX_STEP_CHARS = 240;
+public class GuardianApprovalService {
 
-    private final GuardianApprovalProperties properties;
-    private final ModelClient modelClient;
-    private final ModelSettings modelSettings;
-    private final Deque<GuardianAuditEvent> auditHistory = new ArrayDeque<>();
+    private static final int MAX_AUDIT_HISTORY = 200; // 内存中保留的近期审计事件上限
+    private static final int MAX_PARENT_STEPS = 6; // 传给审查模型的父会话近期消息条数上限
+    private static final int MAX_STEP_CHARS = 240; // 单条摘要消息截断字符数上限
 
-    /** 构造 Guardian 审批装配服务。示例：{@code new GuardianApprovalService(props, modelClient, modelSettings);} */
-    public GuardianApprovalService(GuardianApprovalProperties properties, ModelClient modelClient,
-        ModelSettings modelSettings) {
-        this.properties = properties == null ? GuardianApprovalProperties.disabled() : properties;
-        this.modelClient = modelClient;
-        this.modelSettings = modelSettings;
-    }
-
-    /** 判断当前实例是否具备启用条件（显式开启且可用模型客户端非空）。示例：{@code if (service.isActive()) { ... }} */
-    public boolean isActive() {
-        return properties.isEnabled() && modelClient != null;
-    }
+    private final GuardianApprovalProperties properties; // Guardian 审批配置
+    private final ModelClient modelClient; // 模型客户端或按运行模型路由的提供者
+    private final ModelSettings modelSettings; // 运行时模型配置（用于回落 childModel）
+    private final Deque<GuardianAuditEvent> auditHistory = new ArrayDeque<>(); // 近期审计事件环形队列
 
     /** 会话级 Guardian 包装上下文：汇聚会话 ID、工具注册表、父会话历史与事件输出。 */
     public record WrapContext(String sessionId, ToolRegistry tools, Supplier<List<Message>> historySupplier,
@@ -60,13 +46,21 @@ public final class GuardianApprovalService {
         }
     }
 
-    /**
-     * 按配置决定是否用 Guardian 装饰会话级审批代理；关闭时直接原样透传零开销。
-     *
-     * <p>示例：{@code ApprovalBroker broker = service.wrap(base, new WrapContext("s1", tools, () -> history, sink));}
-     */
+    public GuardianApprovalService(GuardianApprovalProperties properties, ModelClient modelClient,
+        ModelSettings modelSettings) {
+        this.properties = properties == null ? GuardianApprovalProperties.disabled() : properties;
+        this.modelClient = modelClient;
+        this.modelSettings = modelSettings;
+    }
+
+    /** 判断当前实例是否具备启用条件（显式开启且可用模型客户端非空）。 */
+    public boolean isActive() {
+        return properties.isEnabled() && modelClient != null;
+    }
+
+    /** 按配置决定是否用 Guardian 装饰会话级审批代理；关闭时直接原样透传零开销。 */
     public ApprovalBroker wrap(ApprovalBroker delegate, WrapContext context) {
-        Objects.requireNonNull(delegate, "delegate must not be null");
+        Checks.isNotNull(delegate, "delegate 不能为空");
         if (!isActive()) {
             return delegate;
         }
@@ -82,7 +76,7 @@ public final class GuardianApprovalService {
         return new GuardianApprovalBroker(delegate, reviewer, options);
     }
 
-    /** 返回近期记录的 Guardian 审计事件快照（按时间升序）。示例：{@code List<GuardianAuditEvent> logs = service.recentAuditEvents();} */
+    /** 返回近期记录的 Guardian 审计事件快照（按时间升序）。 */
     public synchronized List<GuardianAuditEvent> recentAuditEvents() {
         return List.copyOf(auditHistory);
     }
@@ -139,11 +133,8 @@ public final class GuardianApprovalService {
                 steps.add(formatted);
             }
         }
-        List<String> chronological = new ArrayList<>(steps.size());
-        for (int i = steps.size() - 1; i >= 0; i--) {
-            chronological.add(steps.get(i));
-        }
-        return chronological;
+        Collections.reverse(steps);
+        return steps;
     }
 
     private static String formatStep(Message message) {

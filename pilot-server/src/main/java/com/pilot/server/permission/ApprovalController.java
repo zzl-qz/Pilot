@@ -22,20 +22,23 @@ import com.pilot.core.hook.HookTrustStore;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.browser.BrowserDomainTrustStore;
 
-/** 客户端 → 服务端的审批入口：唤醒在 callId 上阻塞的 Agent 线程，并在放行前原子写入域名或钩子信任授权。 */
+/**
+ * 客户端审批入口：唤醒在 callId 上阻塞的 Agent 线程，并在放行前原子写入域名或钩子信任授权。
+ */
 @RestController
 @RequestMapping("/api/approvals")
 public class ApprovalController {
-    private static final String SCOPE_SESSION_DOMAIN = "session_domain";
-    private static final String SCOPE_ALWAYS_DOMAIN = "always_domain";
-    private static final String SCOPE_ALWAYS_HOOK = "always_hook";
 
-    private final ApprovalBroker approvals;
-    private BrowserDomainTrustStore browserDomainTrust;
-    private HookTrustStore hookTrustStore;
+    private static final String SCOPE_SESSION_DOMAIN = "session_domain"; // 当前会话内放行该浏览器域名
+    private static final String SCOPE_ALWAYS_DOMAIN = "always_domain"; // 永久放行该浏览器域名
+    private static final String SCOPE_ALWAYS_HOOK = "always_hook"; // 永久信任该工作区钩子指纹
+
+    private final ApprovalBroker approvals; // 审批注册表与线程唤醒代理
+    private BrowserDomainTrustStore browserDomainTrust; // 可选的浏览器域名信任存储
+    private HookTrustStore hookTrustStore; // 可选的工作区钩子指纹信任存储
 
     public ApprovalController(ApprovalBroker approvals) {
-        this.approvals = approvals;
+        this.approvals = Checks.isNotNull(approvals, "approvals 不能为空");
     }
 
     @Autowired(required = false)
@@ -48,22 +51,27 @@ public class ApprovalController {
         this.hookTrustStore = hookTrustStore;
     }
 
+    /** 处理单条待审批请求，放行前按 trustScope 原子写入域名或钩子信任授权。 */
     @PostMapping("/{callId}")
     public ApprovalResponse resolve(@PathVariable String callId,
         @RequestBody(required = false) ApprovalRequest request) {
-        Checks.isTrue(request != null,
+        Checks.isNotNull(request,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "body with approved=true/false is required"));
+
+        // 放行前先落盘信任授权，确保唤醒后立刻可见
         PendingApproval pending = request.approved() ? approvals.find(callId).orElse(null) : null;
         if (pending != null) {
             applyBrowserDomainTrust(pending, request.trustScope());
             applyHookTrust(pending, request.trustScope());
         }
+
         boolean resolved = approvals.resolve(callId, request.approved(), request.reason());
         Checks.isTrue(resolved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND,
             "no pending approval for callId " + callId + "（可能已超时或已处理）"));
         return new ApprovalResponse(callId, request.approved(), true);
     }
 
+    /** 列出当前所有等待人工确认的审批请求。 */
     @GetMapping
     public List<PendingApproval> pending() {
         return approvals.pending();

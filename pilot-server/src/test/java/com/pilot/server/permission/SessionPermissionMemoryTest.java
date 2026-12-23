@@ -95,5 +95,6 @@ class SessionPermissionMemoryTest {
             PermissionDecision.DENY, readOnlyWrapped
                 .check(new ToolCall("c5", "edit_file", Map.of("path", "src/App.java")), writeTool).decision(),
             "会话记忆不得覆盖 READ_ONLY 的 DENY");
+        assertThrows(IllegalArgumentException.class, () -> memory.wrap(null, "ses_1"));
     }
 }

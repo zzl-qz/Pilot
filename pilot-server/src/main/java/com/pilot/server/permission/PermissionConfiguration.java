@@ -5,14 +5,17 @@ import org.springframework.context.annotation.Configuration;
 
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.kit.util.Checks;
 
 /**
- * 权限网关装配。健康检查和设置接口读取同一个档位。
+ * 权限网关装配；健康检查与设置接口共享同一生效权限档位。
  */
 @Configuration(proxyBeanMethods = false)
 public class PermissionConfiguration {
+
     @Bean
     PermissionGate permissionGate(PermissionSettings settings) {
+        Checks.isNotNull(settings, "settings 不能为空");
         return new PolicyPermissionGate(settings::mode, settings::sandboxEnabled);
     }
 }

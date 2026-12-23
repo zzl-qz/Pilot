@@ -2,20 +2,15 @@ package com.pilot.server.permission;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -28,18 +23,25 @@ import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.ObjectMapper;
+
+import lombok.extern.slf4j.Slf4j;
 
 /**
- * 生效权限解析器：按 {@code 会话显式覆盖 > 项目安全预设(Project.permissionMode / sandboxEnabled) > 全局 PermissionSettings}
- * 计算单次运行的权限档位与 OS 沙箱开关，供 {@code AgentRunPreparation} 统一装配会话级 {@link PermissionGate}。
+ * 生效权限解析器：按「会话显式覆盖 > 项目安全预设 > 全局 PermissionSettings」计算单次运行的权限档位与 OS 沙箱开关，
+ * 供运行准备阶段统一装配会话级 {@link PermissionGate}。
  */
 @Component
-public final class EffectivePermissionResolver {
-    /** 生效值的配置来源，便于日志、诊断或前端展示当前命中哪一层级。 */
+@Slf4j
+public class EffectivePermissionResolver {
+
+    /** 生效值的配置来源，便于日志、诊断或前端展示当前命中层级。 */
     public enum Source {
         SESSION, PROJECT, GLOBAL
     }
@@ -58,7 +60,7 @@ public final class EffectivePermissionResolver {
         }
     }
 
-    /** 会话级显式覆盖（任一字段为 {@code null} 表示该项不覆盖，继续向下回落）。 */
+    /** 会话级显式覆盖（任一字段为 null 表示该项不覆盖，继续向下回落）。 */
     public record SessionOverride(PermissionMode permissionMode, SandboxMode sandboxMode) {
         public static final SessionOverride NONE = new SessionOverride(null, null);
 
@@ -67,26 +69,25 @@ public final class EffectivePermissionResolver {
         }
     }
 
-    private static final Logger LOG = LoggerFactory.getLogger(EffectivePermissionResolver.class);
-    private static final JsonMapper JSON = JsonMapper.builder().build();
-    private static final String OVERRIDES_FILE_NAME = "session-permissions.json";
+    private static final ObjectMapper JSON = Jsons.mapper(); // 共享线程安全 JSON 编解码器
+    private static final String OVERRIDES_FILE_NAME = "session-permissions.json"; // 会话覆盖持久化文件名
 
-    private final PermissionSettings globalSettings;
-    private final ObjectProvider<ProjectRepository> projectsProvider;
-    private final ObjectProvider<SessionService> sessionsProvider;
-    private final ObjectProvider<SessionPermissionMemory> sessionMemoryProvider;
-    private final ProjectRepository directProjects;
-    private final SessionService directSessions;
-    private final SessionPermissionMemory directSessionMemory;
-    private final Path storageFile;
-    private final Object persistenceLock = new Object();
-    private final ConcurrentMap<String, SessionOverride> sessionOverrides = new ConcurrentHashMap<>();
+    private final PermissionSettings globalSettings; // 全局权限档位与沙箱配置
+    private final ObjectProvider<ProjectRepository> projectsProvider; // Spring 容器内的项目仓储延迟提供者
+    private final ObjectProvider<SessionService> sessionsProvider; // Spring 容器内的会话服务延迟提供者
+    private final ObjectProvider<SessionPermissionMemory> sessionMemoryProvider; // Spring 容器内的会话临时允许记忆提供者
+    private final ProjectRepository directProjects; // 非容器/测试直连的项目仓储
+    private final SessionService directSessions; // 非容器/测试直连的会话服务
+    private final SessionPermissionMemory directSessionMemory; // 非容器/测试直连的会话临时允许记忆
+    private final Path storageFile; // 会话覆盖落盘文件（为 null 时仅驻留内存）
+    private final Object persistenceLock = new Object(); // 串行化快照生成与原子写盘
+    private final ConcurrentMap<String, SessionOverride> sessionOverrides = new ConcurrentHashMap<>(); // 会话级显式覆盖表
 
     @Autowired
     public EffectivePermissionResolver(PermissionSettings globalSettings,
         ObjectProvider<ProjectRepository> projectsProvider, ObjectProvider<SessionService> sessionsProvider,
         ObjectProvider<SessionPermissionMemory> sessionMemoryProvider, ObjectProvider<PilotDataDir> dataDirProvider) {
-        this.globalSettings = Objects.requireNonNull(globalSettings, "globalSettings must not be null");
+        this.globalSettings = Checks.isNotNull(globalSettings, "globalSettings 不能为空");
         this.projectsProvider = projectsProvider;
         this.sessionsProvider = sessionsProvider;
         this.sessionMemoryProvider = sessionMemoryProvider;
@@ -107,7 +108,7 @@ public final class EffectivePermissionResolver {
     /** 供单测验证跨重启会话权限/沙箱覆盖持久化。 */
     public EffectivePermissionResolver(PermissionSettings globalSettings, ProjectRepository projects,
         SessionService sessions, SessionPermissionMemory sessionMemory, PilotDataDir dataDir) {
-        this.globalSettings = Objects.requireNonNull(globalSettings, "globalSettings must not be null");
+        this.globalSettings = Checks.isNotNull(globalSettings, "globalSettings 不能为空");
         this.projectsProvider = null;
         this.sessionsProvider = null;
         this.sessionMemoryProvider = null;
@@ -134,9 +135,7 @@ public final class EffectivePermissionResolver {
     }
 
     public void setSessionOverride(String sessionId, PermissionMode permissionMode, Boolean sandboxEnabled) {
-        SandboxMode mode = sandboxEnabled == null ? null
-            : sandboxEnabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
-        setSessionOverride(sessionId, permissionMode, mode);
+        setSessionOverride(sessionId, permissionMode, toSandboxMode(sandboxEnabled));
     }
 
     /** 清除指定会话的显式覆盖（会话结束或用户切回继承时调用）。 */
@@ -161,10 +160,7 @@ public final class EffectivePermissionResolver {
         return resolve(sessionId, null, (SandboxMode)null);
     }
 
-    /**
-     * 按会话 ID 计算当前生效配置；若调用方提供了当次运行的显式覆盖（如 plan 模式强制 {@code READ_ONLY} 或
-     * unattended fullAccess 强制 {@code AUTO}），优先于会话存储覆盖、项目预设与全局设置。
-     */
+    /** 按会话 ID 与当次运行显式覆盖（如 plan 只读或无人值守完全放行）计算生效配置。 */
     public EffectivePermission resolve(String sessionId, PermissionMode explicitModeOverride,
         SandboxMode explicitSandboxOverride) {
         SessionOverride stored = sessionOverride(sessionId);
@@ -177,13 +173,12 @@ public final class EffectivePermissionResolver {
     /** 兼容旧调用方：布尔覆盖映射成工作区可写 / 完全访问。 */
     public EffectivePermission resolve(String sessionId, PermissionMode explicitModeOverride,
         Boolean explicitSandboxOverride) {
-        SandboxMode mode = explicitSandboxOverride == null ? null
-            : explicitSandboxOverride ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
-        return resolve(sessionId, explicitModeOverride, mode);
+        return resolve(sessionId, explicitModeOverride, toSandboxMode(explicitSandboxOverride));
     }
 
     /** 纯函数合并：会话显式覆盖 > 项目安全预设 > 全局 {@link PermissionSettings}。 */
     public EffectivePermission resolve(SessionOverride sessionOverride, Project project) {
+        // 1. 解析生效权限档位
         PermissionMode mode;
         Source modeSource;
         PermissionMode projectMode = project == null ? null : parsePermissionMode(project.permissionMode());
@@ -198,6 +193,7 @@ public final class EffectivePermissionResolver {
             modeSource = Source.GLOBAL;
         }
 
+        // 2. 解析生效命令沙箱模式
         SandboxMode sandboxMode;
         Source sandboxSource;
         if (sessionOverride != null && sessionOverride.sandboxMode() != null) {
@@ -210,6 +206,7 @@ public final class EffectivePermissionResolver {
             sandboxMode = globalSettings.sandboxMode();
             sandboxSource = Source.GLOBAL;
         }
+
         return new EffectivePermission(mode, sandboxMode, modeSource, sandboxSource);
     }
 
@@ -232,7 +229,7 @@ public final class EffectivePermissionResolver {
         return memory == null ? policyGate : memory.wrap(policyGate, sessionId);
     }
 
-    /** 解析权限档位字符串；空或非法值返回 {@code null}（调用方视为未配置，继续向下回落）。 */
+    /** 解析权限档位字符串；空或非法值返回 null（调用方视为未配置，继续向下回落）。 */
     public static PermissionMode parsePermissionMode(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -294,14 +291,14 @@ public final class EffectivePermissionResolver {
                     return;
                 }
                 PermissionMode mode = parsePermissionMode(node.path("permissionMode").asString(null));
-                SandboxMode sandbox = parseSandboxMode(node.path("sandboxMode").asString(null));
+                SandboxMode sandbox = SandboxMode.parse(node.path("sandboxMode").asString(null), null);
                 SessionOverride override = new SessionOverride(mode, sandbox);
                 if (!override.isEmpty()) {
                     sessionOverrides.put(sessionId, override);
                 }
             });
         } catch (IOException | RuntimeException e) {
-            LOG.warn("读取持久化会话权限覆盖失败（忽略并继续启动） {}: {}", storageFile, e.getMessage());
+            log.warn("读取持久化会话权限覆盖失败（忽略并继续启动） {}: {}", storageFile, e.getMessage());
         }
     }
 
@@ -325,32 +322,17 @@ public final class EffectivePermissionResolver {
                 snapshot.put(sessionId, entry);
             });
             try {
-                Path parent = storageFile.getParent();
-                if (parent != null) {
-                    Files.createDirectories(parent);
-                }
-                Path tmp = storageFile.resolveSibling(storageFile.getFileName() + ".tmp");
-                Files.writeString(tmp, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(snapshot),
-                    StandardCharsets.UTF_8);
-                try {
-                    Files.move(tmp, storageFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                } catch (AtomicMoveNotSupportedException fallback) {
-                    Files.move(tmp, storageFile, StandardCopyOption.REPLACE_EXISTING);
-                }
+                FileTrees.writeAtomic(storageFile, JSON.writerWithDefaultPrettyPrinter().writeValueAsString(snapshot));
             } catch (IOException | RuntimeException e) {
-                LOG.warn("写入会话权限覆盖失败 {}: {}", storageFile, e.getMessage());
+                log.warn("写入会话权限覆盖失败 {}: {}", storageFile, e.getMessage());
             }
         }
     }
 
-    private static SandboxMode parseSandboxMode(String raw) {
-        if (raw == null || raw.isBlank()) {
+    private static SandboxMode toSandboxMode(Boolean enabled) {
+        if (enabled == null) {
             return null;
         }
-        try {
-            return SandboxMode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException invalid) {
-            return null;
-        }
+        return enabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 }
