@@ -3,14 +3,33 @@ package com.pilot.core.loop;
 import java.util.ArrayList;
 import java.util.List;
 
-/** 追踪同一工具调用与结果连续不变或二元交替震荡（A-B-A-B）的次数，用于无进展提醒与中止。 */
-final class RepeatState {
-    private static final int MAX_WINDOW = 12;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
 
-    private record Entry(String signature, List<String> results) {
+/**
+ * 重复工具调用追踪器：统计连续相同调用与结果或二元交替震荡（A-B-A-B）次数，支撑无进展提醒与熔断
+ */
+class RepeatState {
+
+    private static final int MAX_WINDOW = 12; // 滑动历史窗口最大轮数
+
+    /**
+     * 单轮工具调用签名与归一化结果快照
+     */
+    @Getter
+    @EqualsAndHashCode
+    private static class Entry {
+
+        private final String signature; // 本轮工具批次签名
+        private final List<String> results; // 剥离自纠偏后缀后的结果列表
+
+        private Entry(String signature, List<String> results) {
+            this.signature = signature;
+            this.results = results;
+        }
     }
 
-    private final List<Entry> history = new ArrayList<>();
+    private final List<Entry> history = new ArrayList<>(); // 最近调用滑动窗口
 
     int record(String signature, List<ToolExecutor.Outcome> outcomes) {
         List<String> results = outcomes.stream().map(outcome -> normalizeOutcome(outcome.result())).toList();

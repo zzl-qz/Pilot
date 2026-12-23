@@ -6,24 +6,38 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Optional;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.util.Sha256;
 
-/**
- * 超长工具输出的会话级溢出落盘器：在无账本模式下首次写入对话历史前将完整原文保存到临时目录并返回可恢复
- * {@code spill_id} 句柄，让模型通过 {@code read_tool_output} 分页或按关键词检索，避免大段原始输出反复拖累上下文与前缀缓存。
- */
-final class ToolOutputSpillover {
-    private static final Logger LOGGER = LoggerFactory.getLogger(ToolOutputSpillover.class);
-    static final String HANDLE_PREFIX = "[完整输出已溢出保存至: ";
-    private static final int MAX_SEGMENT_CHARS = 64;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
-    record Spilled(Path file, String spillId) {
+/**
+ * 超长工具输出的会话级溢出落盘器：在无账本模式下将完整原文写入临时目录并返回可恢复的 spill_id 句柄，
+ * 供 read_tool_output 分页或按关键词检索，避免大段原始输出持续占用上下文
+ */
+@Slf4j
+class ToolOutputSpillover {
+
+    static final String HANDLE_PREFIX = "[完整输出已溢出保存至: "; // 溢出句柄固定前缀，供压缩阶段线性扫描保留
+
+    private static final int MAX_SEGMENT_CHARS = 64; // 溢出文件名安全段的最大字符数
+
+    /**
+     * 已落盘的溢出输出定位信息
+     */
+    @Getter
+    static class Spilled {
+
+        private final Path file; // 落盘后的完整绝对路径
+        private final String spillId; // 供 read_tool_output 检索的相对句柄标识
+
+        Spilled(Path file, String spillId) {
+            this.file = file;
+            this.spillId = spillId;
+        }
     }
 
-    private final Path baseDir;
+    private final Path baseDir; // 溢出落盘根目录
 
     private ToolOutputSpillover(Path baseDir) {
         this.baseDir = baseDir.toAbsolutePath().normalize();
@@ -42,7 +56,7 @@ final class ToolOutputSpillover {
     }
 
     Optional<Path> spill(String runKey, String toolName, String callId, String content) {
-        return spillWithId(runKey, toolName, callId, content).map(Spilled::file);
+        return spillWithId(runKey, toolName, callId, content).map(Spilled::getFile);
     }
 
     Optional<Spilled> spillWithId(String runKey, String toolName, String callId, String content) {
@@ -67,7 +81,7 @@ final class ToolOutputSpillover {
             Files.writeString(target, content, StandardCharsets.UTF_8);
             return Optional.of(new Spilled(target, safeRun + "/" + fileName));
         } catch (IOException | RuntimeException error) {
-            LOGGER.debug("工具输出溢出落盘失败（{} / {}）: {}", toolName, callId, error.getMessage());
+            log.debug("工具输出溢出落盘失败（{} / {}）: {}", toolName, callId, error.getMessage());
             return Optional.empty();
         }
     }
@@ -77,11 +91,13 @@ final class ToolOutputSpillover {
     }
 
     static String formatHandle(Spilled spilled) {
-        return HANDLE_PREFIX + spilled.file().toAbsolutePath().normalize() + "；spill_id=" + spilled.spillId()
-            + "；可用 read_tool_output(spill_id=\"" + spilled.spillId() + "\") 分页或按 query 检索原文]";
+        return HANDLE_PREFIX + spilled.getFile().toAbsolutePath().normalize() + "；spill_id=" + spilled.getSpillId()
+            + "；可用 read_tool_output(spill_id=\"" + spilled.getSpillId() + "\") 分页或按 query 检索原文]";
     }
 
-    /** 线性扫描提取已有溢出句柄行，供后续高水位压缩保留恢复线索，避免使用递归回溯正则。 */
+    /**
+     * 线性扫描提取已有溢出句柄行，供高水位压缩保留恢复线索，避免回溯正则风险
+     */
     static String extractHandle(String text) {
         if (text == null || text.isEmpty()) {
             return "";

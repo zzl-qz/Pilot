@@ -11,16 +11,16 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolPaths;
 
 /**
- * 工具调用参数里「读了哪些文件、改了哪些文件」的集中解析。
- *
- * <p>优先使用工具自己声明的资源（{@link Tool#readPaths}/{@link Tool#writtenPaths}）；
- * 没有声明或拿不到工具实例时，回退到按工具名认识参数键。两条路径最终都经过同样的路径校验。
+ * 工具调用读写路径与目标描述解析工具：优先采信工具自声明资源，缺省时按工具名参数约定回退并统一校验路径形状
  */
 final class ToolCallPaths {
+
     private ToolCallPaths() {
     }
 
-    /** callId → 「工具名 目标」，用于占位符里告诉模型这条输出原本是什么。 */
+    /**
+     * 生成「工具名 目标」短描述，供压缩占位符与上下文钉子还原原调用语义
+     */
     static String describe(ToolCall call) {
         Map<String, Object> args = call.args();
         Object target = args == null ? null : args.get("path");
@@ -47,7 +47,9 @@ final class ToolCallPaths {
         return target == null ? call.name() : call.name() + " " + target;
     }
 
-    /** 按工具声明归类；工具没有声明资源时回退到按名称解析。 */
+    /**
+     * 按工具声明归集读写路径；工具未声明或查不到实例时回退到按工具名解析
+     */
     static void collectTouched(ToolCall call, Set<String> read, Set<String> modified, Function<String, Tool> lookup) {
         Map<String, Object> args = call.args();
         if (args == null) {

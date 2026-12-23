@@ -5,15 +5,14 @@ import java.util.function.Supplier;
 import com.pilot.core.message.Message;
 
 /**
- * 审批通过不等于仍可执行；开始产生副作用前再消费一次控制信号。
- *
- * <p>工具执行前调用 {@link #get()}，返回非 null 时按“跳过且不回填错误”处理；
- * 执行期间收到的用户纠正保存在 {@link #correction()}，由调用方在整批结果补齐后追加。
+ * 工具真正产生副作用前的最终控制信号守卫：在审批通过后再次消费取消与用户插话信号，
+ * 返回非空原因时跳过本次调用，捕获到的用户纠正留待批次补齐后追加
  */
-final class ToolStartGuard implements Supplier<String> {
-    private final Cancellation cancellation;
-    private final Supplier<Message> pendingInput;
-    private Message correction;
+class ToolStartGuard implements Supplier<String> {
+
+    private final Cancellation cancellation; // 运行取消检测器
+    private final Supplier<Message> pendingInput; // 待消费的用户插话队列供给器
+    private Message correction; // 执行前捕获到的用户纠正消息
 
     ToolStartGuard(Cancellation cancellation, Supplier<Message> pendingInput) {
         this.cancellation = cancellation;

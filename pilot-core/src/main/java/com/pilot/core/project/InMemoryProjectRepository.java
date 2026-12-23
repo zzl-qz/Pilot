@@ -9,9 +9,12 @@ import java.util.concurrent.ConcurrentMap;
 
 import com.pilot.core.exec.SandboxMode;
 
-/** 进程内项目存储：无数据库模式与测试使用。 */
-public final class InMemoryProjectRepository implements ProjectRepository {
-    private final ConcurrentMap<String, Project> projects = new ConcurrentHashMap<>();
+/**
+ * 进程内项目存储实现：用于无数据库模式与单元测试
+ */
+public class InMemoryProjectRepository implements ProjectRepository {
+
+    private final ConcurrentMap<String, Project> projects = new ConcurrentHashMap<>(); // 内存项目索引（key 为项目 ID）
 
     @Override
     public Project create(String id, String name, List<String> folders, String baseCommit, Instant now) {

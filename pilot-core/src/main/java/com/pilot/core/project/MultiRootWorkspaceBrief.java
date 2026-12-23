@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.project;
 
 import java.io.IOException;
@@ -11,26 +10,25 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.tool.code.RepoMapBuilder;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.RealPaths;
 import com.pilot.kit.util.Copies;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
- * 多根工作区（{@code extraRoots} / {@code project_folders}）联合紧凑 RepoMap 与跨根路径提示生成器。
- *
- * <p>当项目绑定多个目录（如后端 API + 前端 Web + 移动端 App）时，按严格字典序为每个额外根目录分配均衡字符预算，
- * 输出确定性、总预算可控的多根骨架摘要与跨根绝对路径使用指引；单根工作区或带 {@code AgentScope} 隔离时返回空结果。
+ * 多根工作区联合紧凑 RepoMap 与跨根路径提示生成器：按严格字典序为每个额外根目录分配均衡字符预算，
+ * 输出确定性、预算可控的多根骨架摘要；单根工作区或带 AgentScope 隔离时返回空结果
  */
+@Slf4j
 public final class MultiRootWorkspaceBrief {
-    public static final int DEFAULT_MAX_CHARS = 3_000;
-    public static final int MIN_MAX_CHARS = 600;
-    public static final int MAX_MAX_CHARS = 12_000;
-    private static final int MAX_FALLBACK_ENTRIES = 8;
-    private static final Logger LOGGER = LoggerFactory.getLogger(MultiRootWorkspaceBrief.class);
+
+    public static final int DEFAULT_MAX_CHARS = 3_000; // 默认总字符预算
+    public static final int MIN_MAX_CHARS = 600; // 允许的最小字符预算
+    public static final int MAX_MAX_CHARS = 12_000; // 允许的最大字符预算
+
+    private static final int MAX_FALLBACK_ENTRIES = 8; // RepoMap 失败时顶层目录回退列表上限
 
     public record RootEntry(String alias, String normalizedPath, boolean isPrimary, String compactMap) {
         public RootEntry {
@@ -53,9 +51,7 @@ public final class MultiRootWorkspaceBrief {
     }
 
     /**
-     * 基于 {@link Project} 绑定的文件夹列表生成多根工作区摘要。
-     *
-     * <p>示例：{@code BriefResult result = MultiRootWorkspaceBrief.buildFromProject(project, 3000);}
+     * 基于项目绑定的文件夹列表生成多根工作区摘要
      */
     public static BriefResult buildFromProject(Project project, int totalCharBudget) {
         if (project == null || project.folders().size() < 2) {
@@ -67,9 +63,7 @@ public final class MultiRootWorkspaceBrief {
     }
 
     /**
-     * 基于 {@link PathValidator} 生成多根工作区摘要；带 {@code AgentScope} 隔离时自动拒绝暴露额外根目录。
-     *
-     * <p>示例：{@code BriefResult result = MultiRootWorkspaceBrief.buildForValidator(validator, 3000);}
+     * 基于路径校验器生成多根工作区摘要；带 AgentScope 隔离时拒绝暴露额外根目录
      */
     public static BriefResult buildForValidator(PathValidator validator, int totalCharBudget) {
         if (validator == null || validator.scope() != null || validator.roots().size() < 2) {
@@ -80,9 +74,7 @@ public final class MultiRootWorkspaceBrief {
     }
 
     /**
-     * 为主根与额外根目录集合生成确定性、字典序稳定且总预算可控的多根 RepoMap 摘要。
-     *
-     * <p>示例：{@code BriefResult result = MultiRootWorkspaceBrief.build(backendDir, List.of(webDir, mobileDir), 3000);}
+     * 为主根与额外根目录集合生成确定性、字典序稳定且总预算可控的多根 RepoMap 摘要
      */
     public static BriefResult build(Path primaryRoot, List<Path> extraRoots, int totalCharBudget) {
         if (primaryRoot == null || extraRoots == null || extraRoots.isEmpty()) {
@@ -133,7 +125,7 @@ public final class MultiRootWorkspaceBrief {
                 return truncateAtLineBoundary(compactMap.strip(), charBudget);
             }
         } catch (RuntimeException scanError) {
-            LOGGER.debug("生成额外根目录 {} 的紧凑 RepoMap 失败，回退顶层目录列表", rootPath, scanError);
+            log.debug("生成额外根目录 {} 的紧凑 RepoMap 失败，回退顶层目录列表", rootPath, scanError);
         }
         return buildTopLevelFallback(rootPath, charBudget);
     }
@@ -149,10 +141,10 @@ public final class MultiRootWorkspaceBrief {
 
     private static List<String> listSortedTopEntries(Path rootPath) {
         try (Stream<Path> listing = Files.list(rootPath)) {
-            return listing.map(entry -> formatTopEntry(entry)).filter(name -> !name.startsWith("."))
+            return listing.map(MultiRootWorkspaceBrief::formatTopEntry).filter(name -> !name.startsWith("."))
                 .sorted(String::compareTo).limit(MAX_FALLBACK_ENTRIES).toList();
         } catch (IOException ioError) {
-            LOGGER.debug("读取目录 {} 顶层条目失败", rootPath, ioError);
+            log.debug("读取目录 {} 顶层条目失败", rootPath, ioError);
             return List.of();
         }
     }
