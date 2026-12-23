@@ -185,8 +185,8 @@ class AgentProfileCatalogTest {
             ---
             角色
             """);
-        assertTrue(parsed.writable());
-        assertEquals(List.of("git push"), parsed.denyCommands());
+        assertTrue(parsed.isWritable());
+        assertEquals(List.of("git push"), parsed.getDenyCommands());
     }
 
     @Test
@@ -219,9 +219,9 @@ class AgentProfileCatalogTest {
             ---
             实现原则
             """);
-        assertEquals("gpt-5-codex", extended.model());
-        assertEquals("worktree", extended.isolation());
-        assertEquals(25, extended.maxSteps());
+        assertEquals("gpt-5-codex", extended.getModel());
+        assertEquals("worktree", extended.getIsolation());
+        assertEquals(25, extended.getMaxSteps());
         Assertions.assertThrows(IllegalArgumentException.class,
             () -> AgentFrontmatter.parse("---\ndescription: d\nisolation: container\n---\nbody"));
         Assertions.assertThrows(IllegalArgumentException.class,
@@ -245,11 +245,11 @@ class AgentProfileCatalogTest {
         var colonAndComments = AgentFrontmatter.parse("\ufeff---\r\n" + "description: Frontend expert: React & Vite\r\n"
             + "files: [\"a,b\", **/*.tsx] # inline comment\r\n" + "deny-files:\r\n" + "  - **/.env # secret\r\n"
             + "commands: [yes, no]\r\n" + "writable: true\r\n" + "---\r\n" + "正文字段\r\n");
-        assertEquals("Frontend expert: React & Vite", colonAndComments.description());
-        assertEquals(List.of("a,b", "**/*.tsx"), colonAndComments.files());
-        assertEquals(List.of("**/.env"), colonAndComments.denyFiles());
-        assertEquals(List.of("yes", "no"), colonAndComments.commands());
-        assertTrue(colonAndComments.writable());
+        assertEquals("Frontend expert: React & Vite", colonAndComments.getDescription());
+        assertEquals(List.of("a,b", "**/*.tsx"), colonAndComments.getFiles());
+        assertEquals(List.of("**/.env"), colonAndComments.getDenyFiles());
+        assertEquals(List.of("yes", "no"), colonAndComments.getCommands());
+        assertTrue(colonAndComments.isWritable());
 
         var blockDesc = AgentFrontmatter.parse("""
             ---
@@ -260,9 +260,9 @@ class AgentProfileCatalogTest {
             ---
             正文
             """);
-        assertTrue(blockDesc.description().contains("- **bold** item"), blockDesc.description());
-        assertTrue(blockDesc.description().contains("- *italic* item"), blockDesc.description());
-        assertFalse(blockDesc.description().contains("'- **bold**"), blockDesc.description());
+        assertTrue(blockDesc.getDescription().contains("- **bold** item"), blockDesc.getDescription());
+        assertTrue(blockDesc.getDescription().contains("- *italic* item"), blockDesc.getDescription());
+        assertFalse(blockDesc.getDescription().contains("'- **bold**"), blockDesc.getDescription());
 
         Assertions.assertThrows(IllegalArgumentException.class,
             () -> AgentFrontmatter.parse("---\ndescription: ok\nwritable: on\n---\nbody"));

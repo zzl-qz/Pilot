@@ -32,22 +32,22 @@ class SkillFrontmatterTest {
             ---
             正文内容
             """);
-        assertEquals("commit-review", parsed.name());
-        assertEquals("审阅未提交改动并按风险输出问题清单。", parsed.description());
-        assertEquals("/review", parsed.command());
-        assertEquals("[文件路径或关注点]", parsed.argumentHint());
-        assertEquals(List.of("read_file", "search_text", "run_command"), parsed.allowedTools());
-        assertEquals("正文内容", parsed.body());
+        assertEquals("commit-review", parsed.getName());
+        assertEquals("审阅未提交改动并按风险输出问题清单。", parsed.getDescription());
+        assertEquals("/review", parsed.getCommand());
+        assertEquals("[文件路径或关注点]", parsed.getArgumentHint());
+        assertEquals(List.of("read_file", "search_text", "run_command"), parsed.getAllowedTools());
+        assertEquals("正文内容", parsed.getBody());
     }
 
     @Test
     void onlyDescriptionIsRequired() {
         var parsed = SkillFrontmatter.parse(MINIMAL);
-        assertNull(parsed.name());
-        assertNull(parsed.command());
-        assertNull(parsed.argumentHint());
-        assertEquals(List.of(), parsed.allowedTools());
-        assertEquals("# 正文\n指引内容", parsed.body());
+        assertNull(parsed.getName());
+        assertNull(parsed.getCommand());
+        assertNull(parsed.getArgumentHint());
+        assertEquals(List.of(), parsed.getAllowedTools());
+        assertEquals("# 正文\n指引内容", parsed.getBody());
     }
 
     @Test
@@ -80,9 +80,9 @@ class SkillFrontmatterTest {
             ---
             正文
             """);
-        assertEquals("portable-skill", parsed.name());
-        assertEquals("Read the source and verify the result.", parsed.description());
-        assertEquals(List.of("read_file", "run_command"), parsed.allowedTools());
+        assertEquals("portable-skill", parsed.getName());
+        assertEquals("Read the source and verify the result.", parsed.getDescription());
+        assertEquals(List.of("read_file", "run_command"), parsed.getAllowedTools());
         assertThrows(IllegalArgumentException.class, () -> SkillFrontmatter
             .parse("---\ndescription: x\nmetadata: !!java.net.URL [https://example.com]\n---\n正文"));
         assertThrows(IllegalArgumentException.class,
@@ -109,7 +109,7 @@ class SkillFrontmatterTest {
         assertThrows(IllegalArgumentException.class,
             () -> SkillFrontmatter.parse("---\ndescription: " + "长".repeat(2049) + "\n---\n正文"));
         assertEquals(2048,
-            SkillFrontmatter.parse("---\ndescription: " + "长".repeat(2048) + "\n---\n正文").description().length());
+            SkillFrontmatter.parse("---\ndescription: " + "长".repeat(2048) + "\n---\n正文").getDescription().length());
     }
 
     @Test
@@ -118,7 +118,7 @@ class SkillFrontmatterTest {
             () -> SkillFrontmatter.parse("---\ndescription: x\ncommand: review\n---\n正文"));
         assertThrows(IllegalArgumentException.class,
             () -> SkillFrontmatter.parse("---\ndescription: x\ncommand: /Review\n---\n正文"));
-        assertNull(SkillFrontmatter.parse("---\ndescription: x\ncommand:\n---\n正文").command());
+        assertNull(SkillFrontmatter.parse("---\ndescription: x\ncommand:\n---\n正文").getCommand());
     }
 
     @Test
@@ -130,10 +130,11 @@ class SkillFrontmatterTest {
     @Test
     void allowedToolsAcceptsListFormsAndRejectsDuplicates() {
         assertEquals(List.of("read_file"),
-            SkillFrontmatter.parse("---\ndescription: x\nallowed-tools: read_file\n---\n正文").allowedTools());
+            SkillFrontmatter.parse("---\ndescription: x\nallowed-tools: read_file\n---\n正文").getAllowedTools());
         assertEquals(List.of("read_file", "run_command"), SkillFrontmatter
-            .parse("---\ndescription: x\nallowed-tools: read_file, run_command\n---\n正文").allowedTools());
-        assertEquals(List.of(), SkillFrontmatter.parse("---\ndescription: x\nallowed-tools:\n---\n正文").allowedTools());
+            .parse("---\ndescription: x\nallowed-tools: read_file, run_command\n---\n正文").getAllowedTools());
+        assertEquals(List.of(),
+            SkillFrontmatter.parse("---\ndescription: x\nallowed-tools:\n---\n正文").getAllowedTools());
         assertThrows(IllegalArgumentException.class,
             () -> SkillFrontmatter.parse("---\ndescription: x\nallowed-tools: [read_file\n---\n正文"));
         assertThrows(IllegalArgumentException.class,
@@ -143,14 +144,14 @@ class SkillFrontmatterTest {
     @Test
     void bodyIsStrippedOfFrontmatterAndSurroundingWhitespace() {
         var parsed = SkillFrontmatter.parse("---\ndescription: x\n---\n\n正文内容\n\n");
-        assertEquals("正文内容", parsed.body());
-        assertFalse(parsed.eager());
+        assertEquals("正文内容", parsed.getBody());
+        assertFalse(parsed.isEager());
     }
 
     @Test
     void eagerAcceptsBooleanAndRejectsNonBoolean() {
-        assertTrue(SkillFrontmatter.parse("---\ndescription: x\neager: true\n---\n正文").eager());
-        assertFalse(SkillFrontmatter.parse("---\ndescription: x\neager: false\n---\n正文").eager());
+        assertTrue(SkillFrontmatter.parse("---\ndescription: x\neager: true\n---\n正文").isEager());
+        assertFalse(SkillFrontmatter.parse("---\ndescription: x\neager: false\n---\n正文").isEager());
         assertThrows(IllegalArgumentException.class,
             () -> SkillFrontmatter.parse("---\ndescription: x\neager: \"yes\"\n---\n正文"));
     }

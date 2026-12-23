@@ -1,12 +1,8 @@
 package com.pilot.core.multi.profile;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-import java.util.regex.Pattern;
-
+import com.pilot.core.util.Frontmatter;
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
 import org.yaml.snakeyaml.DumperOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
@@ -15,62 +11,97 @@ import org.yaml.snakeyaml.nodes.Tag;
 import org.yaml.snakeyaml.representer.Representer;
 import org.yaml.snakeyaml.resolver.Resolver;
 
-import com.pilot.core.util.Frontmatter;
-import com.pilot.kit.util.Checks;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
- * 代理定义文件 {@code <name>.md} 头部 YAML frontmatter 解析器。
- *
- * <p>键白名单：{@code name} / {@code description} / {@code tools} / {@code files} /
- * {@code deny-files} / {@code commands} / {@code deny-commands} / {@code writable}。
- * 语法、未知键或取值非法一律抛 {@link IllegalArgumentException}，由 {@link AgentProfileCatalog}
- * 捕获后把该代理记为无效——宁可排除一个坏代理，也不让半解析的角色进入派发。
+ * 代理定义文件（<name>.md）头部 YAML frontmatter 解析器
+ * <p>
+ * 仅接受白名单内的字段键；语法错误、未知键或取值非法一律抛出 IllegalArgumentException，
+ * 由 AgentProfileCatalog 捕获并记入无效条目，避免半解析角色进入派发。
  */
 final class AgentFrontmatter {
 
-    private static final List<String> KEYS = List.of("name", "description", "tools", "files", "deny-files", "commands",
-        "deny-commands", "writable", "model", "isolation", "max-steps");
+    private static final List<String> KEYS = List.of("name", "description", "tools", "files", "deny-files",
+            "commands", "deny-commands", "writable", "model", "isolation", "max-steps");
     private static final Set<String> LIST_KEYS = Set.of("tools", "files", "deny-files", "commands", "deny-commands");
     private static final Set<String> SCALAR_TEXT_KEYS = Set.of("name", "description", "model", "isolation");
     private static final Pattern YAML_NULL = Pattern.compile("^(?:~|null|Null|NULL|)$");
     private static final Pattern BLOCK_SCALAR_HEADER = Pattern.compile("^[|>][+-]?\\d*[+-]?(?:\\s+#.*)?$");
     private static final int MAX_DESCRIPTION_CHARS = 500;
-    private static final int MAX_HEADER_CHARS = 16_384;
+    private static final int MAX_HEADER_CHARS = Frontmatter.MAX_HEADER_CHARS;
 
     private AgentFrontmatter() {
     }
 
-    /** 解析结果：frontmatter 各键与剥离声明头之后的正文（角色提示词）。 */
-    record Parsed(String name, String description, List<String> tools, List<String> files, List<String> denyFiles,
-        List<String> commands, List<String> denyCommands, boolean writable, String model, String isolation,
-        int maxSteps, String body) {
+    /**
+     * frontmatter 各键解析结果与剥离声明头后的角色提示词正文
+     */
+    @Getter
+    static class Parsed {
+        private final String name; // 可选名称声明（须与文件名一致）
+        private final String description; // 触发描述（必填）
+        private final List<String> tools; // 允许的工具白名单
+        private final List<String> files; // 可读文件白名单
+        private final List<String> denyFiles; // 禁止访问文件黑名单
+        private final List<String> commands; // 允许执行的命令白名单
+        private final List<String> denyCommands; // 禁止执行的命令黑名单
+        private final boolean writable; // 是否声明可写
+        private final String model; // 可选指定模型
+        private final String isolation; // 隔离方式（none / worktree / 空串）
+        private final int maxSteps; // 可选步数上限（0 表示未指定）
+        private final String body; // 角色提示词正文
+
+        Parsed(String name, String description, List<String> tools, List<String> files, List<String> denyFiles,
+               List<String> commands, List<String> denyCommands, boolean writable, String model, String isolation,
+               int maxSteps, String body) {
+            this.name = name;
+            this.description = description;
+            this.tools = tools;
+            this.files = files;
+            this.denyFiles = denyFiles;
+            this.commands = commands;
+            this.denyCommands = denyCommands;
+            this.writable = writable;
+            this.model = model;
+            this.isolation = isolation;
+            this.maxSteps = maxSteps;
+            this.body = body;
+        }
     }
 
     /**
-     * 解析代理定义全文。
-     *
-     * @throws IllegalArgumentException 缺少分隔符、未知键、重复键、description 缺失或超限
+     * 解析代理定义全文；缺少分隔符、未知键、重复键或字段非法时抛出 IllegalArgumentException
      */
     static Parsed parse(String text) {
         Frontmatter.Split split = Frontmatter.split(text, "代理定义");
         String header = preprocessHeader(split.headerLines());
-        Checks.isTrue(header.length() <= MAX_HEADER_CHARS,
-            () -> new IllegalArgumentException("frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限"));
+        Checks.isTrue(header.length() <= MAX_HEADER_CHARS, "frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限");
+
+        // 1. 解析 YAML 映射并校验字段白名单
         Map<?, ?> values = parseYamlMap(header);
         for (Object rawKey : values.keySet()) {
             String key = String.valueOf(rawKey);
             Checks.isTrue(KEYS.contains(key),
-                () -> new IllegalArgumentException("不支持的键：" + key + "（只支持 " + String.join(" / ", KEYS) + "）"));
+                    "不支持的键：" + key + "（只支持 " + String.join(" / ", KEYS) + "）");
         }
+
+        // 2. 校验基础标量字段（name 可选但不可为空，description 必填且限长）
         String name = stringValue(values, "name");
         Checks.isTrue(!values.containsKey("name") || (name != null && !name.isEmpty()),
-            () -> new IllegalArgumentException("name 为空（以文件名为准，可不写）"));
+                "name 为空（以文件名为准，可不写）");
         String description = stringValue(values, "description");
-        Checks.isTrue(values.containsKey("description"), () -> new IllegalArgumentException("缺少 description（必填）"));
+        Checks.isTrue(values.containsKey("description"), "缺少 description（必填）");
         Checks.isTrue(description != null && !description.isEmpty(),
-            () -> new IllegalArgumentException("description 必填：模型靠它判断何时引用该代理"));
-        Checks.isTrue(description.length() <= MAX_DESCRIPTION_CHARS, () -> new IllegalArgumentException(
-            "description 超过 " + MAX_DESCRIPTION_CHARS + " 字符上限（当前 " + description.length() + "）"));
+                "description 必填：模型靠它判断何时引用该代理");
+        Checks.isTrue(description.length() <= MAX_DESCRIPTION_CHARS,
+                "description 超过 " + MAX_DESCRIPTION_CHARS + " 字符上限（当前 " + description.length() + "）");
+
+        // 3. 解析权限清单与可选运行时扩展字段
         List<String> tools = listValue(values.get("tools"), "tools");
         List<String> files = listValue(values.get("files"), "files");
         List<String> denyFiles = listValue(values.get("deny-files"), "deny-files");
@@ -80,9 +111,9 @@ final class AgentFrontmatter {
         String model = stringValue(values, "model");
         String isolation = parseIsolation(values.get("isolation"));
         int maxSteps = parseMaxSteps(values.get("max-steps"));
-        String body = split.body();
+
         return new Parsed(name, description, tools, files, denyFiles, commands, denyCommands, writable,
-            model == null ? "" : model, isolation, maxSteps, body);
+                model == null ? "" : model, isolation, maxSteps, split.body());
     }
 
     private static Map<?, ?> parseYamlMap(String header) {
@@ -91,19 +122,21 @@ final class AgentFrontmatter {
         Object loaded;
         try {
             loaded = new Yaml(new SafeConstructor(options), new Representer(dumper), dumper, options,
-                new StringOnlyResolver()).load(header);
+                    new StringOnlyResolver()).load(header);
         } catch (YAMLException failure) {
             throw new IllegalArgumentException("frontmatter YAML 无效：" + failure.getMessage());
         }
         if (loaded == null) {
             return Map.of();
         }
-        Checks.isTrue(loaded instanceof Map<?, ?>, () -> new IllegalArgumentException("frontmatter 必须是字段映射"));
-        return (Map<?, ?>)loaded;
+        Checks.isTrue(loaded instanceof Map<?, ?>, "frontmatter 必须是字段映射");
+        return (Map<?, ?>) loaded;
     }
 
-    /** 禁用 YAML 1.1 隐式布尔/数字/日期转换，避免 yes/no/on/off 在列表或文本字段里被改写。 */
-    private static final class StringOnlyResolver extends Resolver {
+    /**
+     * 禁用 YAML 1.1 隐式布尔/数字/日期转换，避免 yes/no/on/off 在列表或文本字段里被改写
+     */
+    private static class StringOnlyResolver extends Resolver {
         @Override
         protected void addImplicitResolvers() {
             addImplicitResolver(Tag.NULL, YAML_NULL, "~nN\0");
@@ -112,14 +145,15 @@ final class AgentFrontmatter {
 
     /**
      * 预处理 frontmatter 行：
-     * 1) 保留多行块标量（如 {@code description: |}）内部文本原样不动；
-     * 2) 兼容未加引号且含 {@code ": "} 的单行文本值（如 {@code description: Frontend: React}）；
-     * 3) 兼容未加引号且以 {@code *} 开头的列表 glob（如 {@code deny-files: [**}{@code /.env]}），避免被 YAML 误判为别名。
+     * 1) 保留多行块标量内部文本原样不动；
+     * 2) 兼容未加引号且含 ": " 的单行文本值；
+     * 3) 兼容未加引号且以 * 开头的列表 glob，避免被 YAML 误判为别名。
      */
     private static String preprocessHeader(List<String> headerLines) {
         StringBuilder out = new StringBuilder();
         String currentKey = null;
         int blockScalarIndent = -1;
+
         for (int i = 0; i < headerLines.size(); i++) {
             if (i > 0) {
                 out.append('\n');
@@ -127,6 +161,8 @@ final class AgentFrontmatter {
             String line = headerLines.get(i);
             int indent = leadingSpaces(line);
             String trimmed = line.strip();
+
+            // 块标量内部行原样透传，直到缩进回退到声明层或更外层
             if (blockScalarIndent >= 0) {
                 if (trimmed.isEmpty() || indent > blockScalarIndent) {
                     out.append(line);
@@ -171,6 +207,7 @@ final class AgentFrontmatter {
         if (!LIST_KEYS.contains(key) || rawValue.isEmpty() || isQuoted(rawValue)) {
             return line;
         }
+
         String valueNoComment = stripInlineComment(rawValue);
         if (valueNoComment.startsWith("[") && valueNoComment.endsWith("]")) {
             String inner = valueNoComment.substring(1, valueNoComment.length() - 1);
@@ -210,7 +247,9 @@ final class AgentFrontmatter {
         return value.startsWith("'") || value.startsWith("\"");
     }
 
-    /** 剥离引号外的 YAML 行内注释（{@code #} 前须有空白）。 */
+    /**
+     * 剥离引号外的 YAML 行内注释（# 前须有空白）
+     */
     private static String stripInlineComment(String value) {
         char quote = 0;
         for (int i = 0; i < value.length(); i++) {
@@ -232,7 +271,9 @@ final class AgentFrontmatter {
         return value;
     }
 
-    /** 按引号外的逗号拆分 YAML 流式数组项，避免破坏引号内的逗号。 */
+    /**
+     * 按引号外的逗号拆分 YAML 流式数组项，避免破坏引号内的逗号
+     */
     private static List<String> splitFlowItems(String inner) {
         List<String> result = new ArrayList<>();
         int start = 0;
@@ -267,11 +308,13 @@ final class AgentFrontmatter {
         if (value == null) {
             return null;
         }
-        Checks.isTrue(value instanceof String, () -> new IllegalArgumentException(key + " 必须是文本"));
-        return ((String)value).strip();
+        Checks.isTrue(value instanceof String, key + " 必须是文本");
+        return ((String) value).strip();
     }
 
-    /** 兼容 YAML 列表与逗号分隔文本；仅按逗号拆分以保留带空格的命令前缀（如 {@code mvn test}）。 */
+    /**
+     * 兼容 YAML 列表与逗号分隔文本；仅按逗号拆分以保留带空格的命令前缀（如 mvn test）
+     */
     private static List<String> listValue(Object raw, String key) {
         if (raw == null) {
             return List.of();
@@ -282,8 +325,8 @@ final class AgentFrontmatter {
                 if (entry == null) {
                     continue;
                 }
-                Checks.isTrue(entry instanceof String, () -> new IllegalArgumentException(key + " 的元素必须是文本：" + entry));
-                String item = ((String)entry).strip();
+                Checks.isTrue(entry instanceof String, key + " 的元素必须是文本：" + entry);
+                String item = ((String) entry).strip();
                 if (!item.isEmpty()) {
                     items.add(item);
                 }
@@ -298,8 +341,7 @@ final class AgentFrontmatter {
         } else {
             throw new IllegalArgumentException(key + " 必须是列表或逗号分隔文本");
         }
-        Checks.isTrue(items.stream().distinct().count() == items.size(),
-            () -> new IllegalArgumentException(key + " 存在重复项：" + raw));
+        Checks.isTrue(items.stream().distinct().count() == items.size(), key + " 存在重复项：" + raw);
         return List.copyOf(items);
     }
 
@@ -307,8 +349,8 @@ final class AgentFrontmatter {
         if (raw == null) {
             return false;
         }
-        Checks.isTrue(raw instanceof String, () -> new IllegalArgumentException("writable 只接受 true/false：" + raw));
-        String text = ((String)raw).strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue(raw instanceof String, "writable 只接受 true/false：" + raw);
+        String text = ((String) raw).strip().toLowerCase(Locale.ROOT);
         return switch (text) {
             case "true", "yes", "1" -> true;
             case "false", "no", "0", "" -> false;
@@ -320,9 +362,8 @@ final class AgentFrontmatter {
         if (raw == null) {
             return "";
         }
-        Checks.isTrue(raw instanceof String,
-            () -> new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw));
-        String text = ((String)raw).strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue(raw instanceof String, "isolation 只接受 none 或 worktree：" + raw);
+        String text = ((String) raw).strip().toLowerCase(Locale.ROOT);
         return switch (text) {
             case "", "none", "worktree" -> text;
             default -> throw new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw);
@@ -333,8 +374,8 @@ final class AgentFrontmatter {
         if (raw == null) {
             return 0;
         }
-        Checks.isTrue(raw instanceof String, () -> new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw));
-        String text = ((String)raw).strip();
+        Checks.isTrue(raw instanceof String, "max-steps 必须是 2 到 60 之间的整数：" + raw);
+        String text = ((String) raw).strip();
         if (text.isEmpty()) {
             return 0;
         }
@@ -344,8 +385,7 @@ final class AgentFrontmatter {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
         }
-        Checks.isTrue(parsed >= 2 && parsed <= 60,
-            () -> new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw));
+        Checks.isTrue(parsed >= 2 && parsed <= 60, "max-steps 必须是 2 到 60 之间的整数：" + raw);
         return parsed;
     }
 }
