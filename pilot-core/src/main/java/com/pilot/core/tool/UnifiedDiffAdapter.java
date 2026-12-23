@@ -1,22 +1,55 @@
 package com.pilot.core.tool;
 
+import com.pilot.kit.util.Copies;
+import lombok.Getter;
+
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * 通用补丁格式归一化：剥离外层 Markdown 代码围栏，并把标准 Git / Unified Diff
- * （{@code diff --git} / {@code --- a/... +++ b/...}）无损转换为 Codex V4A 补丁格式，
- * 使任意模型家族调用 {@code apply_patch} 都能一次通过。
- *
- * <p>全部线性扫描（零正则回溯），已在 V4A 格式下的输入原样透传。
+ * 通用补丁格式归一化：剥离外层 Markdown 代码围栏，并将标准 Git / Unified Diff
+ * 无损转换为 Codex V4A 补丁格式，全过程采用线性扫描（零正则回溯），已在 V4A 格式下的输入原样透传
  */
 public final class UnifiedDiffAdapter {
-    private static final String BEGIN_PATCH = "*** Begin Patch";
-    private static final String END_PATCH = "*** End Patch";
+
+    private static final String BEGIN_PATCH = "*** Begin Patch"; // V4A 补丁起止标记（开始）
+    private static final String END_PATCH = "*** End Patch"; // V4A 补丁起止标记（结束）
+    private static final String DEV_NULL = "/dev/null"; // Unified Diff 新增/删除占位路径
 
     private UnifiedDiffAdapter() {
     }
 
+    /**
+     * 解析出的 Unified Diff hunk 新旧行数计数
+     */
+    @Getter
+    private static class HunkCounts {
+        private final int oldCount; // 旧文件参与行数（上下文 + 删除）
+        private final int newCount; // 新文件参与行数（上下文 + 新增）
+
+        HunkCounts(int oldCount, int newCount) {
+            this.oldCount = oldCount;
+            this.newCount = newCount;
+        }
+    }
+
+    /**
+     * 单个范围段（L[,N]）的解析结果
+     */
+    @Getter
+    private static class HunkSpan {
+        private final int count; // 当前段覆盖行数
+        private final int nextIndex; // 解析结束后的下一个字符位置
+
+        HunkSpan(int count, int nextIndex) {
+            this.count = count;
+            this.nextIndex = nextIndex;
+        }
+    }
+
+    /**
+     * 归一化补丁文本：剥离代码围栏、补齐裸 V4A 起止标记，或将 Unified/Git Diff 转为 V4A 补丁
+     */
     public static String normalize(String rawPatch) {
         if (rawPatch == null) {
             return "";
@@ -27,6 +60,8 @@ public final class UnifiedDiffAdapter {
         if (first < 0) {
             return stripped;
         }
+
+        // 1. 完整 V4A 原样透传，裸 V4A 自动补齐 Begin/End 包装
         String head = lines.get(first).strip();
         if (BEGIN_PATCH.equals(head)) {
             return stripped;
@@ -34,6 +69,8 @@ public final class UnifiedDiffAdapter {
         if (startsWithBareV4aHeader(head)) {
             return wrapBareV4a(lines, first);
         }
+
+        // 2. 标准 Unified / Git Diff 转换为 V4A 格式，非 diff 文本原样交由下游报错
         if (!looksLikeUnifiedDiff(lines, first)) {
             return stripped;
         }
@@ -41,8 +78,9 @@ public final class UnifiedDiffAdapter {
     }
 
     private static boolean startsWithBareV4aHeader(String head) {
-        return head.startsWith("*** Update File: ") || head.startsWith("*** Add File: ")
-            || head.startsWith("*** Delete File: ");
+        return head.startsWith("*** Update File: ")
+                || head.startsWith("*** Add File: ")
+                || head.startsWith("*** Delete File: ");
     }
 
     private static String wrapBareV4a(List<String> lines, int first) {
@@ -90,7 +128,7 @@ public final class UnifiedDiffAdapter {
 
     private static String translateUnifiedToV4a(List<String> lines, int start) {
         List<String> out = new ArrayList<>();
-        out.add("*** Begin Patch");
+        out.add(BEGIN_PATCH);
         int i = start;
         while (i < lines.size()) {
             String line = lines.get(i);
@@ -108,11 +146,12 @@ public final class UnifiedDiffAdapter {
             }
             i++;
         }
-        out.add("*** End Patch");
+        out.add(END_PATCH);
         return String.join("\n", out);
     }
 
     private static int parseFileSection(List<String> lines, int start, List<String> out) {
+        // 1. 扫描文件头元信息（rename / --- / +++），遇到 @@ 或下一文件头停止
         int i = start;
         String oldPath = null;
         String newPath = null;
@@ -120,10 +159,7 @@ public final class UnifiedDiffAdapter {
         String renameTo = null;
         while (i < lines.size()) {
             String line = lines.get(i);
-            if (line.startsWith("diff --git ")) {
-                break;
-            }
-            if (line.startsWith("@@")) {
+            if (line.startsWith("diff --git ") || line.startsWith("@@")) {
                 break;
             }
             if (line.startsWith("rename from ")) {
@@ -137,6 +173,8 @@ public final class UnifiedDiffAdapter {
             }
             i++;
         }
+
+        // 2. 判定新增、删除或更新（含重命名）并消费对应正文
         boolean isAdd = isDevNull(oldPath) && !isDevNull(newPath);
         boolean isDelete = !isDevNull(oldPath) && isDevNull(newPath);
         if (isAdd) {
@@ -147,6 +185,7 @@ public final class UnifiedDiffAdapter {
             out.add("*** Delete File: " + oldPath);
             return skipUntilNextFile(lines, i);
         }
+
         String targetOld = !isDevNull(oldPath) ? oldPath : renameFrom;
         String targetNew = !isDevNull(newPath) ? newPath : renameTo;
         if (targetOld == null || targetOld.isBlank()) {
@@ -168,8 +207,8 @@ public final class UnifiedDiffAdapter {
                 break;
             }
             if (line.startsWith("@@")) {
-                int[] counts = parseUnifiedHunkCounts(line);
-                newRemaining = counts != null ? counts[1] : 0;
+                HunkCounts counts = parseUnifiedHunkCounts(line);
+                newRemaining = counts != null ? counts.getNewCount() : 0;
                 i++;
                 continue;
             }
@@ -202,9 +241,9 @@ public final class UnifiedDiffAdapter {
                 continue;
             }
             if (line.startsWith("@@")) {
-                int[] counts = parseUnifiedHunkCounts(line);
-                oldRemaining = counts != null ? counts[0] : 0;
-                newRemaining = counts != null ? counts[1] : 0;
+                HunkCounts counts = parseUnifiedHunkCounts(line);
+                oldRemaining = counts != null ? counts.getOldCount() : 0;
+                newRemaining = counts != null ? counts.getNewCount() : 0;
                 out.add(line);
             } else if (line.startsWith(" ") || line.isEmpty()) {
                 out.add(line.isEmpty() ? " " : line);
@@ -243,53 +282,48 @@ public final class UnifiedDiffAdapter {
         if (line.startsWith("diff --git ")) {
             return true;
         }
+        // 处于活跃 hunk 内部时，不把正文里的 --- / +++ 误判为新文件头（如 Markdown/YAML frontmatter）
         if (inActiveHunk || !line.startsWith("--- ") || index + 1 >= lines.size()) {
             return false;
         }
         String next = lines.get(index + 1);
-        return next.startsWith("+++ ") && looksLikeDiffFilePath(line.substring(4))
-            && looksLikeDiffFilePath(next.substring(4));
+        return next.startsWith("+++ ")
+                && looksLikeDiffFilePath(line.substring(4))
+                && looksLikeDiffFilePath(next.substring(4));
     }
 
-    /** 线性解析统一差异 hunk 行数（@@ -L[,N] +L[,N] @@），用于判断当前是否处于有效 hunk 剩余行内。 */
-    private static int[] parseUnifiedHunkCounts(String line) {
+    /**
+     * 线性解析统一差异 hunk 行数（@@ -L[,N] +L[,N] @@），用于跟踪活跃 hunk 剩余行数
+     */
+    private static HunkCounts parseUnifiedHunkCounts(String line) {
         if (!line.startsWith("@@")) {
             return null;
         }
-        int pos = 2;
         int len = line.length();
-        while (pos < len && line.charAt(pos) == ' ') {
-            pos++;
-        }
+        int pos = skipSpaces(line, 2);
         if (pos >= len || line.charAt(pos) != '-') {
             return null;
         }
-        int[] oldRange = parseHunkSpan(line, pos + 1);
-        if (oldRange == null) {
+        HunkSpan oldSpan = parseHunkSpan(line, pos + 1);
+        if (oldSpan == null) {
             return null;
         }
-        pos = oldRange[2];
-        while (pos < len && line.charAt(pos) == ' ') {
-            pos++;
-        }
+        pos = skipSpaces(line, oldSpan.getNextIndex());
         if (pos >= len || line.charAt(pos) != '+') {
             return null;
         }
-        int[] newRange = parseHunkSpan(line, pos + 1);
-        if (newRange == null) {
+        HunkSpan newSpan = parseHunkSpan(line, pos + 1);
+        if (newSpan == null) {
             return null;
         }
-        pos = newRange[2];
-        while (pos < len && line.charAt(pos) == ' ') {
-            pos++;
-        }
+        pos = skipSpaces(line, newSpan.getNextIndex());
         if (pos + 1 >= len || line.charAt(pos) != '@' || line.charAt(pos + 1) != '@') {
             return null;
         }
-        return new int[] {oldRange[1], newRange[1]};
+        return new HunkCounts(oldSpan.getCount(), newSpan.getCount());
     }
 
-    private static int[] parseHunkSpan(String line, int start) {
+    private static HunkSpan parseHunkSpan(String line, int start) {
         int len = line.length();
         int i = start;
         int startNum = 0;
@@ -312,7 +346,16 @@ public final class UnifiedDiffAdapter {
                 return null;
             }
         }
-        return new int[] {startNum, count, i};
+        return new HunkSpan(count, i);
+    }
+
+    private static int skipSpaces(String line, int start) {
+        int pos = start;
+        int len = line.length();
+        while (pos < len && line.charAt(pos) == ' ') {
+            pos++;
+        }
+        return pos;
     }
 
     private static boolean looksLikeDiffFilePath(String raw) {
@@ -320,7 +363,7 @@ public final class UnifiedDiffAdapter {
         if (cleaned.isEmpty()) {
             return false;
         }
-        if ("/dev/null".equals(cleaned) || "dev/null".equals(cleaned)) {
+        if (DEV_NULL.equals(cleaned) || "dev/null".equals(cleaned)) {
             return true;
         }
         if (cleaned.indexOf('/') < 0 && cleaned.indexOf('.') < 0) {
@@ -340,7 +383,7 @@ public final class UnifiedDiffAdapter {
     }
 
     private static String stripDiffHeaderMeta(String raw) {
-        String cleaned = raw == null ? "" : raw.strip();
+        String cleaned = Copies.trimmed(raw);
         int tab = cleaned.indexOf('\t');
         if (tab >= 0) {
             cleaned = cleaned.substring(0, tab).strip();
@@ -352,16 +395,21 @@ public final class UnifiedDiffAdapter {
     }
 
     private static boolean isIgnoredMetaLine(String line) {
-        return line.startsWith("index ") || line.startsWith("old mode ") || line.startsWith("new mode ")
-            || line.startsWith("deleted file mode ") || line.startsWith("new file mode ")
-            || line.startsWith("similarity index ") || line.startsWith("dissimilarity index ")
-            || line.startsWith("copy from ") || line.startsWith("copy to ");
+        return line.startsWith("index ")
+                || line.startsWith("old mode ")
+                || line.startsWith("new mode ")
+                || line.startsWith("deleted file mode ")
+                || line.startsWith("new file mode ")
+                || line.startsWith("similarity index ")
+                || line.startsWith("dissimilarity index ")
+                || line.startsWith("copy from ")
+                || line.startsWith("copy to ");
     }
 
     private static String parseDiffPath(String raw) {
         String cleaned = stripDiffHeaderMeta(raw);
-        if ("/dev/null".equals(cleaned) || "dev/null".equals(cleaned)) {
-            return "/dev/null";
+        if (DEV_NULL.equals(cleaned) || "dev/null".equals(cleaned)) {
+            return DEV_NULL;
         }
         if (cleaned.startsWith("a/") || cleaned.startsWith("b/")) {
             return cleaned.substring(2);
@@ -370,7 +418,7 @@ public final class UnifiedDiffAdapter {
     }
 
     private static boolean isDevNull(String path) {
-        return path == null || path.isBlank() || "/dev/null".equals(path);
+        return path == null || path.isBlank() || DEV_NULL.equals(path);
     }
 
     private static int firstNonBlank(List<String> lines) {

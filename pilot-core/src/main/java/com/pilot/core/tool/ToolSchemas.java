@@ -4,12 +4,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 拼工具参数说明（JSON Schema）的小工具。
- * 每个工具都要告诉模型自己收哪些参数，最常见的就是下面这几种写法，
- * 统一放这里，省得到处手写 Map.of("type", "string", "description", ...)。
- * 带枚举、取值范围、数组元素的少数写法仍然直接用 Map.of。
+ * 常用工具参数 JSON Schema 构造助手（枚举、取值范围、数组元素等特殊结构直接使用 Map.of）
  */
 public final class ToolSchemas {
+
     private ToolSchemas() {
     }
 
@@ -25,8 +23,14 @@ public final class ToolSchemas {
         return Map.of("type", "boolean", "description", description);
     }
 
-    /** 一个参数对象：列出每个参数、哪些必填，并且不接受没列出的参数。 */
+    /**
+     * 构造严格对象 Schema：声明字段与必填列表，拒绝未定义字段
+     */
     public static Map<String, Object> object(Map<String, ?> properties, List<String> required) {
-        return Map.of("type", "object", "properties", properties, "required", required, "additionalProperties", false);
+        return Map.of(
+                "type", "object",
+                "properties", properties,
+                "required", required,
+                "additionalProperties", false);
     }
 }
