@@ -3,6 +3,7 @@ package com.pilot.server.model;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.net.SocketTimeoutException;
@@ -19,6 +20,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
 
@@ -305,5 +307,64 @@ class ModelFailoverTest {
         // 备用链耗尽后返回空字符串且不循环
         assertEquals("",
             runClient.failover(ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "overloaded")));
+    }
+
+    @Test
+    void failbackProbeDoesNotReplayBackupAfterPartialStreamDeltaEmitted() {
+        SettingsStore store = memoryStore();
+        ModelSettings settings = new ModelSettings(
+            new ModelProperties("sk-primary", "https://primary.example/v1", "primary-stream", List.of()), store);
+        var backup = new ModelProfileStore.FallbackTarget("b1", "备用流",
+            new ModelSettings.Snapshot("https://b1.example/v1", "backup-stream", "k1", null, null, ""));
+
+        AtomicLong nowMs = new AtomicLong(1_000L);
+        Clock fakeClock = new Clock() {
+            @Override
+            public ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return Instant.ofEpochMilli(nowMs.get());
+            }
+        };
+        AtomicInteger backupCalls = new AtomicInteger();
+        ModelClientProvider provider = new ModelClientProvider(settings, snap -> new ModelClient() {
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                return chat(messages, tools, null, null);
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
+                Consumer<String> reasoning) {
+                if ("backup-stream".equals(snap.model())) {
+                    backupCalls.incrementAndGet();
+                    return new ModelResponse("from-backup", List.of(), ModelUsage.unknown(),
+                        ModelResponse.FinishReason.STOP);
+                }
+                if (text != null) {
+                    text.accept("partial-delta");
+                }
+                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, 0L, "mid-stream drop");
+            }
+        }).withFallbackChain(ignored -> List.of(backup)).withFailbackPolicy(fakeClock, Duration.ofSeconds(10));
+
+        ModelClient runClient = provider.forRun();
+        assertEquals("备用流（backup-stream）",
+            runClient.failover(ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, 0L, "rate_limit")));
+        nowMs.addAndGet(15_000L);
+
+        StringBuilder received = new StringBuilder();
+        assertThrows(ModelClientException.class,
+            () -> runClient.chat(List.of(Message.user("hi")), List.of(), received::append));
+        assertEquals("partial-delta", received.toString());
+        assertEquals(0, backupCalls.get(), "主模型已流出局部增量后绝不切备用重放");
     }
 }
