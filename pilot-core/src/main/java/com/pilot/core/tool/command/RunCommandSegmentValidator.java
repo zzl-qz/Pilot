@@ -1,0 +1,443 @@
+package com.pilot.core.tool.command;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+import com.pilot.core.permission.SensitiveFileGuard;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator;
+
+import lombok.Getter;
+
+/**
+ * 纯 Java 回退命令链逐段安全校验器：
+ * 负责剥离前置 cd、校验内联 cd/xargs、逐段策略与作用域判定及 stdout/stdin/stderr 重定向路径校验
+ */
+final class RunCommandSegmentValidator {
+
+    private static final int MAX_TOKENS = 512; // 单段命令允许的最大参数个数
+    private static final Set<String> DYNAMIC_EVAL_COMMANDS = Set.of("eval", "source", ".");
+    private static final Set<String> DELETE_COMMANDS = Set.of("rm", "rmdir", "del", "erase", "unlink");
+
+    @Getter
+    static class LeadingCdResult {
+
+        private final Path workdir; // 剥离前置 cd 后的工作目录
+        private final String error; // 校验失败原因（成功时为 null）
+
+        LeadingCdResult(Path workdir, String error) {
+            this.workdir = workdir;
+            this.error = error;
+        }
+    }
+
+    @Getter
+    static class FallbackCheckSummary {
+
+        private final List<SegmentCheck> checks; // 各命令段校验结果
+        private final List<Path> segmentWorkdirs; // 各段生效的工作目录快照
+        private final boolean readOnly; // 整条命令链是否只读
+        private final boolean trackChanges; // 是否需要追踪工作区文件变更
+        private final String hostInstallReason; // 命中的宿主机安装出沙箱原因
+        private final String confirmReason; // 命中的高危确认原因
+        private final boolean redirected; // 是否包含任意重定向
+        private final String error; // 校验失败错误（成功时为 null）
+
+        FallbackCheckSummary(List<SegmentCheck> checks, List<Path> segmentWorkdirs, boolean readOnly,
+            boolean trackChanges, String hostInstallReason, String confirmReason, boolean redirected, String error) {
+            this.checks = checks;
+            this.segmentWorkdirs = segmentWorkdirs;
+            this.readOnly = readOnly;
+            this.trackChanges = trackChanges;
+            this.hostInstallReason = hostInstallReason;
+            this.confirmReason = confirmReason;
+            this.redirected = redirected;
+            this.error = error;
+        }
+    }
+
+    @Getter
+    static class SegmentCheck {
+
+        private final List<String> tokens; // 规范化后的原始段参数
+        private final List<String> effectiveTokens; // 拆壳后的实际命令参数
+        private final Map<String, String> env; // 命令前缀环境变量
+        private final boolean readOnly; // 当前段是否只读
+        private final boolean trackChanges; // 当前段是否需要追踪文件变更
+        private final Path redirect; // stdout 重定向目标文件
+        private final boolean append; // stdout 是否追加写入
+        private final Path inputRedirect; // stdin 输入重定向源文件
+        private final Path stderrRedirect; // stderr 重定向目标文件
+        private final boolean stderrAppend; // stderr 是否追加写入
+        private final Path cdTarget; // 非首段 cd 解析后的目录
+        private final String hostInstallReason; // 宿主机安装出沙箱原因
+        private final String confirmReason; // 高危二次确认原因
+        private final String error; // 校验失败错误
+
+        SegmentCheck(List<String> tokens, List<String> effectiveTokens, Map<String, String> env, boolean readOnly,
+            boolean trackChanges, Path redirect, boolean append, Path inputRedirect, Path stderrRedirect,
+            boolean stderrAppend, Path cdTarget, String hostInstallReason, String confirmReason, String error) {
+            this.tokens = tokens;
+            this.effectiveTokens = effectiveTokens;
+            this.env = env;
+            this.readOnly = readOnly;
+            this.trackChanges = trackChanges;
+            this.redirect = redirect;
+            this.append = append;
+            this.inputRedirect = inputRedirect;
+            this.stderrRedirect = stderrRedirect;
+            this.stderrAppend = stderrAppend;
+            this.cdTarget = cdTarget;
+            this.hostInstallReason = hostInstallReason;
+            this.confirmReason = confirmReason;
+            this.error = error;
+        }
+
+        static SegmentCheck error(String message) {
+            return new SegmentCheck(List.of(), List.of(), Map.of(), false, false, null, false, null, null, false, null,
+                null, null, message);
+        }
+    }
+
+    private RunCommandSegmentValidator() {
+    }
+
+    static LeadingCdResult stripLeadingCd(PathValidator paths, List<CommandChain.Segment> segments,
+        List<String> operators, Path workdir) {
+        Path current = workdir;
+        while (!segments.isEmpty() && "cd".equals(segments.getFirst().tokens().getFirst())) {
+            List<String> cd = segments.getFirst().tokens();
+            int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(cd);
+            if (segments.size() == 1 || targetIdx < 0
+                || !("&&".equals(operators.getFirst()) || ";".equals(operators.getFirst()))) {
+                return new LeadingCdResult(current,
+                    "ERROR: cd 只能写成命令开头的 \"cd 目录 && 命令\"；目录不会保留到下一次调用，请改用 workdir 参数");
+            }
+            String cdTarget = cd.get(targetIdx);
+            try {
+                current = paths.resolve(current.resolve(cdTarget).toString());
+            } catch (RuntimeException e) {
+                return new LeadingCdResult(current, "ERROR: cd 目标无效：" + e.getMessage());
+            }
+            if (!Files.isDirectory(current)) {
+                return new LeadingCdResult(current, "ERROR: cd 目标不是现有目录：" + cdTarget);
+            }
+            segments.removeFirst();
+            operators.removeFirst();
+        }
+        return new LeadingCdResult(current, null);
+    }
+
+    static FallbackCheckSummary checkFallbackSegments(PathValidator paths, List<CommandChain.Segment> segments,
+        List<String> operators, Path workdir, boolean enforceScope) {
+        List<SegmentCheck> checks = new ArrayList<>(segments.size());
+        List<List<String>> effectiveSegments = new ArrayList<>(segments.size());
+        List<Path> segmentWorkdirs = new ArrayList<>(segments.size());
+        boolean readOnly = true;
+        boolean trackChanges = false;
+        String hostInstallReason = null;
+        String firstConfirm = null;
+        Path activeWorkdir = workdir;
+
+        for (int idx = 0; idx < segments.size(); idx++) {
+            CommandChain.Segment segment = segments.get(idx);
+            SegmentCheck check;
+            if (isStandaloneCdSegment(segment)) {
+                check = checkInlineCdSegment(paths, segment, idx, segments.size(), operators, activeWorkdir);
+            } else {
+                String xargsErr = checkFallbackXargs(paths, segment, activeWorkdir, effectiveSegments);
+                check = xargsErr != null ? SegmentCheck.error(xargsErr)
+                    : checkSegment(paths, segment, activeWorkdir, enforceScope);
+            }
+            if (check.getError() != null) {
+                return new FallbackCheckSummary(List.of(), List.of(), false, false, null, null, false,
+                    "ERROR: " + check.getError());
+            }
+            if (check.getCdTarget() != null) {
+                activeWorkdir = check.getCdTarget();
+            }
+            checks.add(check);
+            effectiveSegments.add(check.getEffectiveTokens());
+            segmentWorkdirs.add(activeWorkdir);
+            readOnly &= check.isReadOnly();
+            trackChanges |= check.isTrackChanges();
+            hostInstallReason = hostInstallReason != null ? hostInstallReason : check.getHostInstallReason();
+            firstConfirm = firstConfirm != null ? firstConfirm : check.getConfirmReason();
+        }
+
+        String confirmReason =
+            firstConfirm != null ? firstConfirm : CommandRiskGuard.confirmChainReason(effectiveSegments);
+        readOnly &= confirmReason == null;
+        boolean redirected = checks.stream()
+            .anyMatch(c -> c.getRedirect() != null || c.getInputRedirect() != null || c.getStderrRedirect() != null)
+            || segments.stream().anyMatch(s -> RunCommandScriptBuilder.isNullDeviceRedirect(s.redirectTo())
+                || RunCommandScriptBuilder.isNullDeviceRedirect(s.redirectFrom()));
+        return new FallbackCheckSummary(checks, segmentWorkdirs, readOnly, trackChanges, hostInstallReason,
+            confirmReason, redirected, null);
+    }
+
+    /**
+     * 单个命令段的全部静态校验，通过后返回规范化参数与只读/变更追踪属性
+     */
+    static SegmentCheck checkSegment(PathValidator paths, CommandChain.Segment segment, Path workdir,
+        boolean enforceScope) {
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
+        if (prefix.error() != null) {
+            return SegmentCheck.error(prefix.error());
+        }
+        List<String> tokens = prefix.tokens();
+        if (tokens.size() > MAX_TOKENS) {
+            return SegmentCheck.error("参数过多（上限 " + MAX_TOKENS + " 个）");
+        }
+        if (RunCommandScriptBuilder.isEnvironmentAssignment(tokens)) {
+            String assignToken = tokens.getFirst();
+            String rawName = assignToken.substring(0, assignToken.indexOf('='));
+            String envName = rawName.regionMatches(true, 0, "$env:", 0, 5) ? rawName.substring(5) : rawName;
+            if (CommandPolicy.isBlockedPrefixEnv(envName)) {
+                return SegmentCheck.error("禁止通过命令前缀覆盖或设置 " + envName);
+            }
+        }
+        String executable = CommandPolicy.leaf(tokens.get(0));
+        if (executable.indexOf('(') >= 0 || executable.indexOf(')') >= 0) {
+            return SegmentCheck.error("不支持括号，它会被当成子 shell");
+        }
+        boolean hasSeparator = tokens.get(0).indexOf('/') >= 0 || tokens.get(0).indexOf('\\') >= 0;
+        boolean wrapper = "mvnw".equals(executable) || "gradlew".equals(executable);
+        if (wrapper || (!hasSeparator && !executable.equals(tokens.get(0)))) {
+            tokens = new ArrayList<>(tokens);
+            tokens.set(0, executable);
+        }
+
+        // 1. 拆解 env/nice 等包装器并解析生效工作目录
+        CommandPolicy.Unwrapped unwrapped = CommandPolicy.unwrapWrappers(tokens);
+        if (unwrapped.error() != null) {
+            return SegmentCheck.error(unwrapped.error());
+        }
+        CommandPolicy.ChdirResolution chdir =
+            CommandPolicy.resolveEnvChdirs(unwrapped.chdirs(), workdir, paths, Map.of());
+        if (chdir.error() != null) {
+            return SegmentCheck.error(chdir.error());
+        }
+        Path effectiveWorkdir = chdir.workdir();
+        List<String> effectiveTokens = unwrapped.tokens().isEmpty() ? tokens : unwrapped.tokens();
+        String effectiveExecutable = CommandPolicy.leaf(effectiveTokens.getFirst());
+        if (DYNAMIC_EVAL_COMMANDS.contains(effectiveExecutable)) {
+            return SegmentCheck.error("禁止通过 " + effectiveExecutable + " 动态求值或加载脚本");
+        }
+
+        // 2. 校验安全红线、自保护、敏感重定向与确认/禁用策略
+        String stdinText = segment.stdinText();
+        String blocked = CommandPolicy.blocked(effectiveTokens, effectiveWorkdir, paths, stdinText);
+        if (blocked != null) {
+            return SegmentCheck.error(blocked);
+        }
+        String selfProtection = SelfProtection.check(effectiveTokens, stdinText);
+        if (selfProtection != null) {
+            return SegmentCheck.error(selfProtection);
+        }
+        String hostInstallReason = CommandPolicy.hostInstallEscalationReason(effectiveTokens);
+        String confirmReason = resolveConfirmReason(effectiveTokens, stdinText, segment);
+        if (confirmReason == null) {
+            String forbidden = CommandPolicy.forbidden(effectiveTokens);
+            if (forbidden != null) {
+                return SegmentCheck.error(forbidden);
+            }
+        }
+
+        // 3. 校验子代理作用域、包管理器目录参数与参数边界
+        AgentScope scope = enforceScope ? paths.scope() : null;
+        String scopeError = checkScopeAndArgs(paths, scope, tokens, effectiveTokens, effectiveWorkdir, segment);
+        if (scopeError != null) {
+            return SegmentCheck.error(scopeError);
+        }
+
+        // 4. 判定变更追踪与 git/文件写权限边界
+        boolean trackChanges = !(tokens.size() == 2 && CommandPolicy.INSPECTION_FLAGS.contains(tokens.get(1))
+            && CommandPolicy.isSafeInspectionFlagCall(tokens.getFirst(), executable, tokens.get(1)));
+        if (CommandPolicy.INSPECTION.contains(executable) || "curl".equals(executable)) {
+            trackChanges = false;
+        }
+        if ("git".equals(effectiveExecutable)) {
+            int subIndex = CommandRiskGuard.gitSubcommandIndex(effectiveTokens);
+            String sub = subIndex > 0 ? effectiveTokens.get(subIndex).toLowerCase(Locale.ROOT) : "";
+            if (CommandPolicy.GIT_READONLY.contains(sub)) {
+                trackChanges = false;
+            } else {
+                if (scope != null && !scope.writable()) {
+                    return SegmentCheck.error("只读任务不允许 git " + sub + "，改动请通过沙箱写工具提交");
+                }
+                if (CommandPolicy.GIT_WRITE.contains(sub)) {
+                    String problem = RunCommandArgChecks.checkGitWrite(effectiveTokens, sub, subIndex, effectiveWorkdir,
+                        paths);
+                    if (problem != null) {
+                        return SegmentCheck.error(problem);
+                    }
+                }
+            }
+        }
+        if (scope != null && !scope.writable() && (CommandPolicy.FILE_MUTATORS.contains(effectiveExecutable)
+            || DELETE_COMMANDS.contains(effectiveExecutable))) {
+            return SegmentCheck.error("只读任务不允许 " + effectiveExecutable + "，改动请通过沙箱写工具提交");
+        }
+
+        // 5. 解析并校验 stdout/stdin/stderr 重定向路径
+        return finalizeSegmentRedirects(paths, segment, workdir, tokens, effectiveTokens, prefix.env(), trackChanges,
+            hostInstallReason, confirmReason);
+    }
+
+    private static boolean isStandaloneCdSegment(CommandChain.Segment segment) {
+        return !segment.tokens().isEmpty() && "cd".equals(segment.tokens().getFirst());
+    }
+
+    private static SegmentCheck checkInlineCdSegment(PathValidator paths, CommandChain.Segment segment, int index,
+        int totalSegments, List<String> operators, Path activeWorkdir) {
+        List<String> tokens = segment.tokens();
+        int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(tokens);
+        if (targetIdx < 0 || segment.redirectTo() != null || segment.redirectFrom() != null
+            || segment.stderrRedirectTo() != null) {
+            return SegmentCheck.error("cd 必须写成 \"cd 目录\"，不能带重定向或多余参数");
+        }
+        if ((index > 0 && "|".equals(operators.get(index - 1)))
+            || (index < operators.size() && "|".equals(operators.get(index)))) {
+            return SegmentCheck.error("cd 不能与管道 | 混用，请改用 && 或 ; 连接");
+        }
+        if (index == totalSegments - 1) {
+            return SegmentCheck.error("cd 不能放在命令末尾；目录不会保留到下一次调用");
+        }
+        String rawTarget = tokens.get(targetIdx);
+        if (rawTarget.isBlank() || "-".equals(rawTarget) || rawTarget.startsWith("~")) {
+            return SegmentCheck.error("cd 目标必须在工作区内：" + rawTarget);
+        }
+        Path resolved;
+        try {
+            resolved = paths.resolve(activeWorkdir.resolve(rawTarget).toString());
+        } catch (RuntimeException e) {
+            return SegmentCheck.error("cd 目标无效：" + e.getMessage());
+        }
+        if (Files.exists(resolved) && !Files.isDirectory(resolved)) {
+            return SegmentCheck.error("cd 目标不是目录：" + rawTarget);
+        }
+        return new SegmentCheck(tokens, tokens, Map.of(), true, false, null, false, null, null, false, resolved, null,
+            null, null);
+    }
+
+    private static String checkFallbackXargs(PathValidator paths, CommandChain.Segment segment, Path workdir,
+        List<List<String>> priorSegments) {
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
+        if (prefix.error() != null || prefix.tokens().isEmpty()) {
+            return null;
+        }
+        CommandPolicy.Unwrapped unwrapped = CommandPolicy.unwrapWrappers(prefix.tokens());
+        if (unwrapped.error() != null) {
+            return unwrapped.error();
+        }
+        CommandPolicy.ChdirResolution chdir =
+            CommandPolicy.resolveEnvChdirs(unwrapped.chdirs(), workdir, paths, Map.of());
+        if (chdir.error() != null) {
+            return chdir.error();
+        }
+        return CommandPolicy.checkXargs(unwrapped, chdir.workdir(), paths, priorSegments);
+    }
+
+    private static String resolveConfirmReason(List<String> effectiveTokens, String stdinText,
+        CommandChain.Segment segment) {
+        String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText);
+        if (confirmReason == null && segment.redirectTo() != null
+            && SensitiveFileGuard.isSensitivePath(segment.redirectTo())) {
+            confirmReason = "高危命令需二次确认：重定向输出目标属于疑似敏感凭据或密钥文件（" + segment.redirectTo() + "）";
+        }
+        if (confirmReason == null && segment.redirectFrom() != null
+            && SensitiveFileGuard.isSensitivePath(segment.redirectFrom())) {
+            confirmReason = "高危命令需二次确认：输入重定向源文件属于疑似敏感凭据或密钥文件（" + segment.redirectFrom() + "）";
+        }
+        if (confirmReason == null && segment.stderrRedirectTo() != null
+            && SensitiveFileGuard.isSensitivePath(segment.stderrRedirectTo())) {
+            confirmReason = "高危命令需二次确认：标准错误重定向目标属于疑似敏感凭据或密钥文件（" + segment.stderrRedirectTo() + "）";
+        }
+        return confirmReason;
+    }
+
+    private static String checkScopeAndArgs(PathValidator paths, AgentScope scope, List<String> tokens,
+        List<String> effectiveTokens, Path effectiveWorkdir, CommandChain.Segment segment) {
+        if (scope != null && !scope.writable()
+            && ((segment.redirectTo() != null && !RunCommandScriptBuilder.isNullDeviceRedirect(segment.redirectTo()))
+                || segment.stderrRedirectTo() != null)) {
+            return "只读任务不允许输出重定向写文件";
+        }
+        if (scope != null && (!scope.allowsCommandArgs(tokens) || !scope.allowsCommandArgs(effectiveTokens))) {
+            return scope.commandHint(String.join(" ", tokens));
+        }
+        String selectorProblem = RunCommandArgChecks.checkPackageDirectory(effectiveTokens, effectiveWorkdir, paths);
+        if (selectorProblem != null) {
+            return selectorProblem;
+        }
+        return CommandPolicy.arguments(effectiveTokens, effectiveWorkdir, paths);
+    }
+
+    private static SegmentCheck finalizeSegmentRedirects(PathValidator paths, CommandChain.Segment segment,
+        Path workdir, List<String> tokens, List<String> effectiveTokens, Map<String, String> env,
+        boolean trackChanges, String hostInstallReason, String confirmReason) {
+        boolean effectiveTrack = trackChanges;
+        Path redirect = null;
+        if (segment.redirectTo() != null && !RunCommandScriptBuilder.isNullDeviceRedirect(segment.redirectTo())) {
+            try {
+                redirect = paths.resolveWritable(workdir.resolve(segment.redirectTo()).toString());
+            } catch (RuntimeException e) {
+                return SegmentCheck.error("输出重定向必须写在工作区内：" + segment.redirectTo());
+            }
+            if (Files.isDirectory(redirect)) {
+                return SegmentCheck.error("输出重定向目标不能是目录：" + segment.redirectTo());
+            }
+            effectiveTrack = true;
+        }
+
+        Path inputRedirect = null;
+        if (segment.redirectFrom() != null && !RunCommandScriptBuilder.isNullDeviceRedirect(segment.redirectFrom())) {
+            String rawInput = segment.redirectFrom();
+            if (CurlCommandPolicy.isSafeTempFile(rawInput)) {
+                inputRedirect = Path.of(rawInput.strip()).toAbsolutePath().normalize();
+            } else {
+                try {
+                    inputRedirect = paths.resolve(workdir.resolve(rawInput).toString());
+                } catch (RuntimeException e) {
+                    return SegmentCheck.error("输入重定向源文件必须在工作区或临时目录内：" + rawInput);
+                }
+            }
+            if (Files.isDirectory(inputRedirect)) {
+                return SegmentCheck.error("输入重定向源文件不能是目录：" + rawInput);
+            }
+        }
+
+        Path stderrRedirect = null;
+        if (segment.stderrRedirectTo() != null) {
+            String rawErr = segment.stderrRedirectTo();
+            if (CurlCommandPolicy.isSafeTempFile(rawErr)) {
+                stderrRedirect = Path.of(rawErr.strip()).toAbsolutePath().normalize();
+            } else {
+                try {
+                    stderrRedirect = paths.resolveWritable(workdir.resolve(rawErr).toString());
+                } catch (RuntimeException e) {
+                    return SegmentCheck.error("标准错误重定向目标必须在工作区或临时目录内：" + rawErr);
+                }
+                effectiveTrack = true;
+            }
+            if (Files.isDirectory(stderrRedirect)) {
+                return SegmentCheck.error("标准错误重定向目标不能是目录：" + rawErr);
+            }
+        }
+
+        boolean segmentReadOnly = redirect == null && stderrRedirect == null && confirmReason == null
+            && CommandPolicy.readOnly(tokens) && CommandPolicy.readOnly(effectiveTokens);
+        if (segmentReadOnly) {
+            effectiveTrack = false;
+        }
+        return new SegmentCheck(tokens, effectiveTokens, env, segmentReadOnly, effectiveTrack, redirect,
+            segment.append(), inputRedirect, stderrRedirect, segment.stderrAppend(), null, hostInstallReason,
+            confirmReason, null);
+    }
+}

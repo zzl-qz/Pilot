@@ -1,0 +1,220 @@
+package com.pilot.core.tool.command;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
+
+import com.pilot.core.exec.BuildToolEnvironment;
+import com.pilot.core.exec.OsSandbox;
+import com.pilot.core.exec.SandboxMode;
+import com.pilot.core.tool.command.RunCommandSegmentValidator.SegmentCheck;
+import com.pilot.core.tool.command.RunCommandTool.CommandLaunch;
+import com.pilot.core.tool.command.RunCommandTool.DirectArgvLaunch;
+import com.pilot.core.tool.command.RunCommandTool.Prepared;
+import com.pilot.core.util.HostOs;
+import com.pilot.core.util.PilotTemp;
+import com.pilot.core.workspace.PathValidator;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 命令进程构造与 OS 沙箱装配工具：
+ * 负责临时超长 PowerShell 脚本落盘、OS 沙箱包装、受限子进程环境装配及直接 argv 启动构造
+ */
+@Slf4j
+final class RunCommandLauncher {
+
+    private static final boolean WINDOWS = HostOs.isWindows();
+    private static final Set<String> NODE_JS_TOOLS = Set.of("npm", "npx", "pnpm", "yarn", "bun", "corepack", "node");
+
+    private RunCommandLauncher() {
+    }
+
+    /**
+     * 按与 run_command 相同的安全策略与 OS 沙箱边界校验直接参数数组（无 shell 解释、杜绝命令注入）
+     */
+    static DirectArgvLaunch prepareDirectArgv(PathValidator paths, Path workingDir, List<String> argv,
+        BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
+        if (paths == null) {
+            return DirectArgvLaunch.error("缺少工作区路径校验器");
+        }
+        String argvError = RunCommandArgChecks.validateDirectArgv(argv);
+        if (argvError != null) {
+            return DirectArgvLaunch.error(argvError);
+        }
+        Path resolvedWorkdir = RunCommandArgChecks.resolveDirectWorkdir(paths, workingDir);
+        if (resolvedWorkdir == null) {
+            return DirectArgvLaunch.error("工作目录越界或不存在: " + workingDir);
+        }
+        SegmentCheck check = RunCommandSegmentValidator.checkSegment(paths,
+            new CommandChain.Segment(List.copyOf(argv), true), resolvedWorkdir, true);
+        String policyError = RunCommandArgChecks.directArgvPolicyError(check);
+        if (policyError != null) {
+            return DirectArgvLaunch.error(policyError);
+        }
+        List<String> actual =
+            RunCommandScriptBuilder.withWrapper(paths.root(), check.getTokens(), System.getenv("PATH"), resolvedWorkdir);
+        SandboxMode mode = RunCommandPlanner.resolveConfiguredSandboxMode(sandboxEnabled, sandboxMode);
+        CommandLaunch launch =
+            launch(paths, mode, true, actual, resolvedWorkdir, check.getEnv(), false, false, actual, null);
+        if (launch.builder() == null) {
+            return DirectArgvLaunch.error(launch.label() == null ? "构造受限进程失败" : launch.label());
+        }
+        return new DirectArgvLaunch(launch.builder(), String.join(" ", check.getTokens()), null);
+    }
+
+    /**
+     * 为受管本地服务构造带 OS 沙箱与受限环境变量的 ProcessBuilder
+     */
+    static CommandLaunch launchForService(PathValidator paths, SandboxMode configuredMode, Prepared prepared,
+        List<String> overrideCommand, Map<String, String> extraEnv) {
+        Map<String, String> merged = new LinkedHashMap<>(prepared.env());
+        if (extraEnv != null && !extraEnv.isEmpty()) {
+            merged.putAll(extraEnv);
+        }
+        List<String> effective =
+            overrideCommand == null || overrideCommand.isEmpty() ? prepared.command() : overrideCommand;
+        return launch(paths, configuredMode, true, effective, prepared.workdir(), merged, false,
+            prepared.discardStderr(), prepared.toolHintTokens(), prepared.pendingPowerShellScript());
+    }
+
+    /**
+     * 装配子进程启动器：先过滤凭据并补齐工具链，仅在用户本次明确批准出沙箱时才跳过 OsSandbox 包装
+     */
+    static CommandLaunch launch(PathValidator paths, SandboxMode configuredMode, boolean managedServiceMode,
+        List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed, boolean discardStderr,
+        List<String> toolHintTokens, String pendingPowerShellScript) {
+        Path tempScriptFile = null;
+        List<String> effectiveCommand = command;
+        if (pendingPowerShellScript != null) {
+            try {
+                tempScriptFile = materializeTempPowerShellScript(paths.root(), pendingPowerShellScript);
+                effectiveCommand = replaceTempScriptPlaceholder(command, tempScriptFile);
+            } catch (IOException e) {
+                return new CommandLaunch(null, "无法写入临时 PowerShell 脚本：" + e.getMessage(), null, null);
+            }
+        }
+
+        OsSandbox.Launch sandbox = wrapCommandForLaunch(paths, configuredMode, effectiveCommand, workdir, unsandboxed);
+        if (sandbox.command().isEmpty()) {
+            deleteTempFileQuietly(tempScriptFile);
+            return new CommandLaunch(null, sandbox.label(), null, null);
+        }
+
+        ProcessBuilder builder = new ProcessBuilder(sandbox.command()).directory(workdir.toFile());
+        if (discardStderr) {
+            builder.redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD);
+        } else {
+            builder.redirectErrorStream(true);
+        }
+
+        applyLaunchEnvironment(paths.root(), managedServiceMode, builder.environment(), effectiveCommand,
+            sandbox.command(), toolHintTokens, workdir, sandbox.enforced(), extra);
+        if (sandbox.tempDir() != null) {
+            String isolatedTemp = sandbox.tempDir().toString();
+            builder.environment().put("TMPDIR", isolatedTemp);
+            builder.environment().put("TEMP", isolatedTemp);
+            builder.environment().put("TMP", isolatedTemp);
+        }
+        return new CommandLaunch(builder, sandbox.label(), sandbox.profileFile(), tempScriptFile);
+    }
+
+    static void deleteTempFileQuietly(Path file) {
+        if (file == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException e) {
+            log.debug("清理临时 PowerShell 脚本失败：{}", e.getMessage());
+        }
+    }
+
+    private static OsSandbox.Launch wrapCommandForLaunch(PathValidator paths, SandboxMode configuredMode,
+        List<String> effectiveCommand, Path workdir, boolean unsandboxed) {
+        if (unsandboxed) {
+            return new OsSandbox.Launch(effectiveCommand, "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）", false);
+        }
+        String prepareError = OsSandbox.prepareWindowsWorkspace(paths.root(), paths.roots(), configuredMode);
+        if (prepareError != null) {
+            return new OsSandbox.Launch(List.of(), prepareError, false);
+        }
+        return OsSandbox.wrap(effectiveCommand, paths.root(), paths.roots(), configuredMode, workdir);
+    }
+
+    private static void applyLaunchEnvironment(Path workspace, boolean managedServiceMode, Map<String, String> env,
+        List<String> effectiveCommand, List<String> actualCommand, List<String> toolHintTokens, Path workdir,
+        boolean sandboxEnforced, Map<String, String> extra) {
+        CommandRuntimeEnvironment.prepareEnvironment(env, workspace, workdir, managedServiceMode);
+        List<String> hintTokens = toolHintTokens == null || toolHintTokens.isEmpty() ? actualCommand : toolHintTokens;
+        if (sandboxEnforced && (referencesNodeJsTool(effectiveCommand) || referencesNodeJsTool(hintTokens))) {
+            CommandRuntimeEnvironment.applySandboxedNpmUserConfigGuard(env, WINDOWS);
+        }
+        BuildToolEnvironment.applyTo(env, hintTokens, workdir);
+        BuildToolEnvironment.applyMavenIncrementalGuard(env, hintTokens, workdir);
+        if (extra == null) {
+            return;
+        }
+        for (Map.Entry<String, String> entry : extra.entrySet()) {
+            String key = entry.getKey();
+            if (key == null || entry.getValue() == null || CommandPolicy.isBlockedPrefixEnv(key)) {
+                continue;
+            }
+            if ("JAVA_HOME".equalsIgnoreCase(key)) {
+                BuildToolEnvironment.applyExplicitJavaHome(env, entry.getValue());
+            } else {
+                env.put(key, entry.getValue());
+            }
+        }
+    }
+
+    private static Path materializeTempPowerShellScript(Path workspaceRoot, String scriptText) throws IOException {
+        Path root = workspaceRoot.toAbsolutePath().normalize();
+        String dirName = "sandbox-" + Integer.toUnsignedString(root.toString().hashCode());
+        Path base = PilotTemp.root().toAbsolutePath().normalize();
+        Path targetDir = !base.startsWith(root) ? PilotTemp.directory(dirName)
+            : Path.of(System.getProperty("java.io.tmpdir", "/tmp")).toAbsolutePath().normalize().resolve(dirName);
+        Files.createDirectories(targetDir);
+        Path scriptFile = targetDir.resolve("pilot-cmd-" + UUID.randomUUID() + ".ps1");
+        Files.writeString(scriptFile, scriptText, StandardCharsets.UTF_8);
+        return scriptFile;
+    }
+
+    private static List<String> replaceTempScriptPlaceholder(List<String> command, Path scriptFile) {
+        List<String> replaced = new ArrayList<>(command.size());
+        for (String arg : command) {
+            replaced.add(RunCommandScriptBuilder.WINDOWS_TEMP_SCRIPT_PLACEHOLDER.equals(arg)
+                ? scriptFile.toString() : arg);
+        }
+        return List.copyOf(replaced);
+    }
+
+    private static boolean referencesNodeJsTool(List<String> command) {
+        if (command == null || command.isEmpty()) {
+            return false;
+        }
+        for (String token : command) {
+            if (token == null || token.isBlank()) {
+                continue;
+            }
+            if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(token))) {
+                return true;
+            }
+            for (String part : token.split("[^A-Za-z0-9._-]+")) {
+                if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(part))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+}

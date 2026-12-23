@@ -11,9 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import java.util.stream.Stream;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
 import com.pilot.core.exec.ProjectToolchainResolver;
@@ -21,10 +19,16 @@ import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.util.HostOs;
 
-/** Prepares the environment and executable paths used to launch commands. */
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 命令子进程运行环境准备工具：负责清理敏感环境变量、补齐跨平台开发 PATH、匹配项目工具链（JDK/venv/node_modules/.bin）
+ * 与解析本机可执行文件及构建 wrapper
+ */
+@Slf4j
 final class CommandRuntimeEnvironment {
-    private static final Logger LOG = LoggerFactory.getLogger(CommandRuntimeEnvironment.class);
-    private static final int WRAPPER_INSPECT_BYTES = 16_384;
+
+    private static final int WRAPPER_INSPECT_BYTES = 16_384; // 检查 wrapper 脚本前缀时读取的字节上限
 
     private CommandRuntimeEnvironment() {
     }
@@ -53,8 +57,12 @@ final class CommandRuntimeEnvironment {
         prepareEnvironment(environment, null, null, pilotJavaHome, windows, managedServiceMode, true);
     }
 
+    /**
+     * 按跨平台规则清洗并组装子进程环境变量，优先保留工作区声明的工具链并规避沙箱内凭据/缓存冲突
+     */
     static void prepareEnvironment(Map<String, String> environment, Path workspace, Path workdir, String pilotJavaHome,
         boolean windows, boolean managedServiceMode, boolean augmentDeveloperPath) {
+        // 1. 过滤非白名单环境变量，隔离宿主凭据与无关上下文
         EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
         environment.keySet().removeIf(key -> !sanitizer.allowed(key));
 
@@ -67,11 +75,11 @@ final class CommandRuntimeEnvironment {
             }
         }
 
+        // 2. 匹配项目声明的 JDK；已有有效 JAVA_HOME 必须保留，避免被 Pilot 自带 JDK 或最小 JRE 覆盖
         String javaHomeKey = findKey(environment, "JAVA_HOME");
         String existingJavaHome = environment.get(javaHomeKey);
         boolean matchedProjectJdk =
             applyWorkspaceJdk(environment, workspace, javaHomeKey, pathKey, existingJavaHome, windows);
-        // 已有有效 JAVA_HOME（如用户项目配置的 JDK 8/11/17）必须保留，避免被 Pilot 自身的 JDK 25 或 jlink 最小 JRE 劫持。
         if (!matchedProjectJdk && !isValidJavaHome(existingJavaHome, false, windows)
             && isValidJavaHome(pilotJavaHome, true, windows)) {
             String bin = Path.of(pilotJavaHome, "bin").toString();
@@ -79,14 +87,15 @@ final class CommandRuntimeEnvironment {
             prependPath(environment, pathKey, bin);
         }
 
+        // 3. 注入随包分发的工具目录、工作区本地 node/venv 及 Node/pnpm 沙箱护栏
         String bundledBin = RuntimeEnvironment.bundledBinPath().strip();
         if (!bundledBin.isBlank()) {
             prependPath(environment, pathKey, bundledBin);
         }
-
         applyWorkspaceLocalBins(environment, workspace, workdir, pathKey, windows);
         applyNodePnpmSandboxGuard(environment, workspace, workdir, windows);
 
+        // 4. 补齐非交互与 UTF-8 输出默认值；受管开发服务不强制保留 CI 标志
         if (managedServiceMode) {
             removeIgnoreCase(environment, "CI");
         }
@@ -98,6 +107,91 @@ final class CommandRuntimeEnvironment {
         if (!windows && !environment.containsKey("LANG") && !environment.containsKey("LC_ALL")) {
             environment.put("LANG", "en_US.UTF-8");
         }
+    }
+
+    /**
+     * 将 npm/pnpm userconfig 指向空设备（/dev/null 或 NUL），防止沙箱内读取宿主 ~/.npmrc 触发 EPERM 误报
+     */
+    static void applySandboxedNpmUserConfigGuard(Map<String, String> environment, boolean windows) {
+        String nullConfig = windows ? "NUL" : "/dev/null";
+        if (!containsKeyIgnoreCase(environment, "npm_config_userconfig")) {
+            environment.put("npm_config_userconfig", nullConfig);
+        }
+        if (!containsKeyIgnoreCase(environment, "pnpm_config_userconfig")) {
+            environment.put("pnpm_config_userconfig", nullConfig);
+        }
+    }
+
+    static boolean isValidJavaHome(String dir, boolean requireCompiler, boolean windows) {
+        if (dir == null || dir.isBlank()) {
+            return false;
+        }
+        try {
+            Path bin = Path.of(dir.strip(), "bin");
+            String javaBin = windows ? "java.exe" : "java";
+            if (!Files.isRegularFile(bin.resolve(javaBin))) {
+                return false;
+            }
+            if (!requireCompiler) {
+                return true;
+            }
+            String javacBin = windows ? "javac.exe" : "javac";
+            return Files.isRegularFile(bin.resolve(javacBin));
+        } catch (InvalidPathException e) {
+            return false;
+        }
+    }
+
+    static Path resolveOnPath(String name, String path, boolean windows) {
+        return resolveOnPath(name, path, null, null, windows);
+    }
+
+    /**
+     * 结合工作区本地工具链与给定 PATH 解析目标可执行文件；非法文件名按未找到处理，交给后续命令校验给出清晰错误
+     */
+    static Path resolveOnPath(String name, String path, Path workspace, Path workdir, boolean windows) {
+        try {
+            Map<String, String> environment = new HashMap<>();
+            boolean hasPath = path != null && !path.isBlank();
+            environment.put("PATH", hasPath ? path : "");
+            boolean hostWindows = HostOs.isWindows();
+            prepareEnvironment(environment, workspace, workdir, System.getProperty("java.home"), windows, false,
+                hasPath && windows == hostWindows);
+
+            Stream<Path> directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
+            return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)
+                .findFirst().orElse(null);
+        } catch (RuntimeException invalidName) {
+            return null;
+        }
+    }
+
+    static Path findWrapper(Path workspace, String baseName, boolean windows) {
+        List<String> names = windows ? List.of(baseName + ".cmd", baseName + ".bat") : List.of(baseName);
+        for (String name : names) {
+            Path candidate = workspace.resolve(name);
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * 检查 JAR 模式的 mvnw/gradlew 是否缺失配套 wrapper jar（纯脚本模式不受影响）
+     */
+    static boolean isWrapperMissingJar(Path workspace, Path wrapper, String baseName) {
+        if (workspace == null || wrapper == null || !Files.isRegularFile(wrapper)) {
+            return false;
+        }
+        String text = readPrefix(wrapper);
+        if ("mvnw".equals(baseName) && (text.contains("maven-wrapper.jar") || text.contains("MavenWrapperMain"))) {
+            return !Files.isRegularFile(workspace.resolve(".mvn").resolve("wrapper").resolve("maven-wrapper.jar"));
+        }
+        if ("gradlew".equals(baseName) && (text.contains("gradle-wrapper.jar") || text.contains("GradleWrapperMain"))) {
+            return !Files.isRegularFile(workspace.resolve("gradle").resolve("wrapper").resolve("gradle-wrapper.jar"));
+        }
+        return false;
     }
 
     private static boolean applyWorkspaceJdk(Map<String, String> environment, Path workspace, String javaHomeKey,
@@ -116,7 +210,7 @@ final class CommandRuntimeEnvironment {
                     return true;
                 }
             } catch (InvalidPathException e) {
-                LOG.debug("现有 JAVA_HOME 路径无效，改为按项目声明版本 {} 自动查找 JDK: {}", target, e.getMessage());
+                log.debug("现有 JAVA_HOME 路径无效，改为按项目声明版本 {} 自动查找 JDK: {}", target, e.getMessage());
             }
         }
         Optional<Path> matched = ProjectToolchainResolver.findInstalledJdk(target);
@@ -152,7 +246,7 @@ final class CommandRuntimeEnvironment {
         if (!isNodePnpmWorkspace(workspace, workdir)) {
             return;
         }
-        // pnpm v8/v9 读取 npm_config_*，pnpm v10/v11 改为读取 pnpm_config_*，双写以全版本护住本地 node_modules。
+        // pnpm v8/v9 读取 npm_config_*，v10/v11 改为读取 pnpm_config_*，双写以兼容全版本
         if (!containsKeyIgnoreCase(environment, "npm_config_verify_deps_before_run")) {
             environment.put("npm_config_verify_deps_before_run", "false");
         }
@@ -160,21 +254,6 @@ final class CommandRuntimeEnvironment {
             environment.put("pnpm_config_verify_deps_before_run", "false");
         }
         applySandboxedNpmUserConfigGuard(environment, windows);
-    }
-
-    /**
-     * OS 沙箱禁止读取宿主 {@code ~/.npmrc} 以保护私仓令牌；将 {@code userconfig} 指向空设备（{@code /dev/null} / {@code NUL}）
-     * 可避免 {@code npm}/{@code npx}/{@code pnpm} 在启动时因读取 {@code ~/.npmrc} 触发 {@code EPERM} 与 {@code host-cache} 误报，
-     * 同时不放开任何宿主凭据文件。
-     */
-    static void applySandboxedNpmUserConfigGuard(Map<String, String> environment, boolean windows) {
-        String nullConfig = windows ? "NUL" : "/dev/null";
-        if (!containsKeyIgnoreCase(environment, "npm_config_userconfig")) {
-            environment.put("npm_config_userconfig", nullConfig);
-        }
-        if (!containsKeyIgnoreCase(environment, "pnpm_config_userconfig")) {
-            environment.put("pnpm_config_userconfig", nullConfig);
-        }
     }
 
     private static boolean isNodePnpmWorkspace(Path workspace, Path workdir) {
@@ -228,78 +307,6 @@ final class CommandRuntimeEnvironment {
             }
         }
         return fallback;
-    }
-
-    static boolean isValidJavaHome(String dir, boolean requireCompiler, boolean windows) {
-        if (dir == null || dir.isBlank()) {
-            return false;
-        }
-        try {
-            Path bin = Path.of(dir.strip(), "bin");
-            String javaBin = windows ? "java.exe" : "java";
-            if (!Files.isRegularFile(bin.resolve(javaBin))) {
-                return false;
-            }
-            if (!requireCompiler) {
-                return true;
-            }
-            String javacBin = windows ? "javac.exe" : "javac";
-            return Files.isRegularFile(bin.resolve(javacBin));
-        } catch (InvalidPathException e) {
-            return false;
-        }
-    }
-
-    static Path resolveOnPath(String name, String path, boolean windows) {
-        return resolveOnPath(name, path, null, null, windows);
-    }
-
-    static Path resolveOnPath(String name, String path, Path workspace, Path workdir, boolean windows) {
-        try {
-            Map<String, String> environment = new HashMap<>();
-            boolean hasPath = path != null && !path.isBlank();
-            environment.put("PATH", hasPath ? path : "");
-            boolean hostWindows = HostOs.isWindows();
-            prepareEnvironment(environment, workspace, workdir, System.getProperty("java.home"), windows, false,
-                hasPath && windows == hostWindows);
-
-            var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
-            return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)
-                .findFirst().orElse(null);
-        } catch (RuntimeException invalidName) {
-            // 命令段可能不是文件名（如 $env:TEMP=... 或含冒号的表达式），按"PATH 上没有"处理，
-            // 交给后续 shell/命令校验给出可读错误，而不是抛 InvalidPathException 终止整个运行。
-            return null;
-        }
-    }
-
-    static Path findWrapper(Path workspace, String baseName, boolean windows) {
-        List<String> names = windows ? List.of(baseName + ".cmd", baseName + ".bat") : List.of(baseName);
-        for (String name : names) {
-            Path candidate = workspace.resolve(name);
-            if (Files.isRegularFile(candidate)) {
-                return candidate;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 检查 JAR 模式的 mvnw/gradlew 是否缺失配套 wrapper jar（例如仓库 .gitignore 忽略了 maven-wrapper.jar）。
-     * 自定义脚本或 Maven Wrapper 3.2+ only-script 不引用 wrapper jar，不受此判断影响。
-     */
-    static boolean isWrapperMissingJar(Path workspace, Path wrapper, String baseName) {
-        if (workspace == null || wrapper == null || !Files.isRegularFile(wrapper)) {
-            return false;
-        }
-        String text = readPrefix(wrapper);
-        if ("mvnw".equals(baseName) && (text.contains("maven-wrapper.jar") || text.contains("MavenWrapperMain"))) {
-            return !Files.isRegularFile(workspace.resolve(".mvn").resolve("wrapper").resolve("maven-wrapper.jar"));
-        }
-        if ("gradlew".equals(baseName) && (text.contains("gradle-wrapper.jar") || text.contains("GradleWrapperMain"))) {
-            return !Files.isRegularFile(workspace.resolve("gradle").resolve("wrapper").resolve("gradle-wrapper.jar"));
-        }
-        return false;
     }
 
     private static String readPrefix(Path file) {
