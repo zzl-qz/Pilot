@@ -6,19 +6,19 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 一次运行里给写入结果附上同目录名字。
- * 每个生产源码文件只提示一次，整轮最多 {@link #MAX_FILES} 个，避免反复提醒把模型拖进改写循环。
+ * 单次运行内的同目录导出名提示器：每个生产源码文件只提示一次，
+ * 整轮最多提示 {@link #MAX_FILES} 个文件，避免反复提醒把模型拖进改写循环
  */
-public final class SiblingHints {
-    /** 一轮里最多提示这么多个文件；再多就不再扫描。 */
-    public static final int MAX_FILES = 8;
+public class SiblingHints {
+
+    public static final int MAX_FILES = 8; // 单轮最多提示的生产源码文件数
     static final String TAIL = "只供对照。业务域或量纲对不上就不要引用，也不要为此新建包装或反复改写。每个文件本轮只提示一次。";
 
-    private final Set<String> seen = new LinkedHashSet<>();
-    private int shown;
+    private final Set<String> seen = new LinkedHashSet<>(); // 本轮已扫描过的相对路径集合
+    private int shown; // 本轮已发出提示的文件计数
 
     /**
-     * 为本批改动附上还没提示过的同目录名字。没有可提示的内容时返回空串，不改变工具成败。
+     * 为本批改动附上尚未提示过的同目录名字；无可提示内容时返回空串，不影响写入工具成败
      */
     public synchronized String note(Path workspace, List<String> changedPaths) {
         if (workspace == null || changedPaths == null || changedPaths.isEmpty() || shown >= MAX_FILES) {

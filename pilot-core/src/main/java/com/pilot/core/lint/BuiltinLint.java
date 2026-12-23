@@ -12,37 +12,46 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 浅检查：仓库没有自己的 lint 时，只看本次新行里的裸数字和重复字符串。
- * 仓库已经有 lint 时不使用。不理解业务，也不做跨文件克隆。
+ * 仓库未配置自有 lint 时的内置浅检查：仅检查本次新增行中的裸数字与重复字符串，
+ * 不理解业务语义，也不做跨文件克隆扫描
  */
 final class BuiltinLint {
-    private static final Set<String> ALLOWED_NUMBERS = Set.of("0", "1", "-1", "2", "10", "100");
-    private static final Pattern NUMBER = Pattern.compile("(?<![\\w.])-?\\d+(?:\\.\\d+)?(?![\\w.])");
-    private static final Pattern STRING = Pattern.compile("\"[^\"\\\\]{5,80}\"|'[^'\\\\]{5,80}'");
-    private static final int REPEAT_LIMIT = 3;
+
+    private static final Set<String> ALLOWED_NUMBERS = Set.of("0", "1", "-1", "2", "10", "100"); // 允许直接出现的常见基数
+    private static final Pattern NUMBER = Pattern.compile("(?<![\\w.])-?\\d+(?:\\.\\d+)?(?![\\w.])"); // 独立数值字面量
+    private static final Pattern STRING = Pattern.compile("\"[^\"\\\\]{5,80}\"|'[^'\\\\]{5,80}'"); // 5~80 字符的字面量串
+    private static final int REPEAT_LIMIT = 3; // 同字符串在文件内重复出现阈值
+    private static final int MAX_FINDINGS = 8; // 单文件最多返回的浅检查条数
 
     private BuiltinLint() {
     }
 
+    /**
+     * 扫描本次新增代码中的裸数字与高频重复字符串，返回最多 8 条简明提示
+     */
     static List<String> scan(String path, String before, String after) {
         List<String> added = addedLines(before, after);
         if (added.isEmpty()) {
             return List.of();
         }
         List<String> out = new ArrayList<>();
+
+        // 1. 扫描本次新增行里的业务裸数字（先线性脱敏字符串字面量，避免长串引发回溯）
         for (String line : added) {
             if (isComment(line)) {
                 continue;
             }
-            String code = ReuseScan.maskStringLiterals(line);
+            String code = ReuseTextSupport.maskStringLiterals(line);
             Matcher numbers = NUMBER.matcher(code);
             if (numbers.find() && !ALLOWED_NUMBERS.contains(numbers.group())) {
                 out.add(path + ": 裸数字 " + numbers.group() + "。业务阈值建议写成有名字的常量；一次性的值可以保留");
-                if (out.size() >= 8) {
+                if (out.size() >= MAX_FINDINGS) {
                     return List.copyOf(out);
                 }
             }
         }
+
+        // 2. 统计整份文件内重复出现达到阈值且本次新增行涉及的字符串字面量
         Map<String, Integer> counts = new LinkedHashMap<>();
         Matcher strings = STRING.matcher(after == null ? "" : after);
         while (strings.find()) {
@@ -54,7 +63,7 @@ final class BuiltinLint {
                 continue;
             }
             out.add(path + ": 字符串 " + entry.getKey() + " 出现 " + entry.getValue() + " 次。同一概念建议提成常量");
-            if (out.size() >= 8) {
+            if (out.size() >= MAX_FINDINGS) {
                 break;
             }
         }
@@ -73,7 +82,9 @@ final class BuiltinLint {
         return numbers;
     }
 
-    /** 按多重集差集遍历本次新增行（1-based 行号 + 去首尾空白文本），过滤条件由调用方决定。 */
+    /**
+     * 按多重集差集遍历本次新增行（1-based 行号与去首尾空白文本），过滤条件由调用方决定
+     */
     static void diffAdded(String before, String after, Predicate<String> include, BiConsumer<Integer, String> onAdded) {
         Map<String, Integer> existing = new LinkedHashMap<>();
         for (String line : lines(before)) {
@@ -101,7 +112,7 @@ final class BuiltinLint {
     private static boolean isComment(String line) {
         String trimmed = line.strip();
         return trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")
-            || trimmed.startsWith("/*");
+                || trimmed.startsWith("/*");
     }
 
     static List<String> lines(String text) {

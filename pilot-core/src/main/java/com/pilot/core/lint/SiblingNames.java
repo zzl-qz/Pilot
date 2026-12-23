@@ -13,29 +13,33 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
- * 从同目录的生产源码里抽出少量导出名字，供写入结果对照。
- * 只读短行，不解析压缩产物，任何读失败都返回空串。
+ * 同目录生产源码导出名抽取器：仅读取短行并跳过压缩产物，供写入结果对照复用；
+ * 任何越界或读失败均安全返回空串
  */
 final class SiblingNames {
-    static final int MAX_SIBLINGS = 8;
-    static final int MAX_NAMES_PER_FILE = 6;
-    static final int MAX_NAMES = 24;
-    private static final int MAX_FILE_BYTES = 48 * 1024;
-    private static final int MAX_LINE_CHARS = 180;
-    private static final int MAX_LINES = 500;
-    private static final int LIST_LIMIT = 40;
-    private static final Pattern CONSTANT = Pattern.compile("\\b([A-Z][A-Z0-9_]{2,40})\\b\\s*=");
-    private static final Pattern METHOD = Pattern
-        .compile("\\b(?:public|protected)\\s+(?:static\\s+)?[\\w<>,.?\\[\\]]+\\s+([a-z][A-Za-z0-9]{1,40})\\s*\\(");
+
+    static final int MAX_SIBLINGS = 8; // 最多汇总的同目录兄弟文件数
+    static final int MAX_NAMES_PER_FILE = 6; // 单文件最多提取的导出名数
+    static final int MAX_NAMES = 24; // 单次提示最多返回的导出名总数
+
+    private static final int MAX_FILE_BYTES = 48 * 1024; // 单文件体积上限（48KB）
+    private static final int MAX_LINE_CHARS = 180; // 单行最大长度，过滤压缩/生成代码行
+    private static final int MAX_LINES = 500; // 单文件最多扫描行数
+    private static final int LIST_LIMIT = 40; // 同目录最多枚举条目数
+    private static final Pattern CONSTANT = Pattern.compile("\\b([A-Z][A-Z0-9_]{2,40})\\b\\s*="); // 大写常量声明
+    private static final Pattern METHOD = Pattern.compile(
+            "\\b(?:public|protected)\\s+(?:static\\s+)?[\\w<>,.?\\[\\]]+\\s+([a-z][A-Za-z0-9]{1,40})\\s*\\(");
     private static final Pattern EXPORTED = Pattern.compile(
-        "^\\s*export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const|class|type|interface|enum)\\s+([A-Za-z_]\\w{0,40})");
-    private static final Pattern PYTHON = Pattern.compile("^def\\s+([a-z_]\\w{1,40})\\s*\\(");
-    private static final Pattern GO = Pattern.compile("^func\\s+(?:\\([^)]{0,80}\\)\\s+)?([A-Z]\\w{1,40})\\s*\\(");
+            "^\\s*export\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const|class|type|interface|enum)\\s+([A-Za-z_]\\w{0,40})");
+    private static final Pattern PYTHON = Pattern.compile("^def\\s+([a-z_]\\w{1,40})\\s*\\("); // Python 顶层函数
+    private static final Pattern GO = Pattern.compile("^func\\s+(?:\\([^)]{0,80}\\)\\s+)?([A-Z]\\w{1,40})\\s*\\("); // Go 导出函数
 
     private SiblingNames() {
     }
 
-    /** 同目录其他生产源码的名字；没有、越界或读失败时返回空串。 */
+    /**
+     * 提取同目录其他生产源码的导出名字；无匹配、越界或读取失败时返回空串
+     */
     static String describe(Path workspace, String relativePath) {
         try {
             return scan(workspace, relativePath);
@@ -96,7 +100,7 @@ final class SiblingNames {
                 }
                 String line = raw.strip();
                 if (line.length() > MAX_LINE_CHARS || line.startsWith("//") || line.startsWith("*")
-                    || line.startsWith("/*") || line.startsWith("#")) {
+                        || line.startsWith("/*") || line.startsWith("#")) {
                     continue;
                 }
                 collect(EXPORTED.matcher(line), names);
