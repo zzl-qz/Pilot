@@ -2,7 +2,6 @@ package com.pilot.server.plugin;
 
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -10,6 +9,7 @@ import org.springframework.stereotype.Service;
 
 import com.pilot.core.plugin.PluginBundle;
 import com.pilot.core.plugin.PluginBundleRegistry;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.PilotDataDir;
 
@@ -19,8 +19,8 @@ import com.pilot.server.store.PilotDataDir;
 @Service
 public class PluginBundleService {
 
-    private final Path userPluginsRoot;
-    private final AgentProperties agentProperties;
+    private final Path userPluginsRoot; // 用户级插件包安装根目录
+    private final AgentProperties agentProperties; // Agent 默认工作区配置
 
     @Autowired
     public PluginBundleService(AgentProperties agentProperties, PilotDataDir dataDir) {
@@ -29,8 +29,8 @@ public class PluginBundleService {
 
     public PluginBundleService(Path userPluginsRoot, AgentProperties agentProperties) {
         this.userPluginsRoot =
-            Objects.requireNonNull(userPluginsRoot, "userPluginsRoot must not be null").toAbsolutePath().normalize();
-        this.agentProperties = Objects.requireNonNull(agentProperties, "agentProperties must not be null");
+            Checks.isNotNull(userPluginsRoot, "用户插件根目录不能为空").toAbsolutePath().normalize();
+        this.agentProperties = Checks.isNotNull(agentProperties, "AgentProperties 不能为空");
     }
 
     private static Path resolveUserPluginsRoot(PilotDataDir dataDir) {

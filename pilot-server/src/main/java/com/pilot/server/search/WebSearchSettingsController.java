@@ -26,27 +26,34 @@ import com.pilot.server.model.ModelRuntimeSettings;
 
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 联网搜索设置与实时测试接口。
- *
- * <p>API Key 只写不读，任何响应都不回传明文密钥。
+ * 联网搜索设置与实时测试接口：API Key 只写不读，任何响应均不回传明文密钥。
  */
 @RestController
 @RequestMapping("/api/settings/web-search")
-@RequiredArgsConstructor
 public class WebSearchSettingsController {
-    private final WebSearchSettings settings;
-    private final ObjectMapper mapper;
-    private final ObjectProvider<LocalSearchRuntime> runtimeProvider;
-    private final ObjectProvider<ModelRuntimeSettings> modelRuntimeProvider;
 
+    private final WebSearchSettings settings; // 联网搜索运行时设置服务
+    private final ObjectMapper mapper; // 搜索工具 JSON 编解码器
+    private final ObjectProvider<LocalSearchRuntime> runtimeProvider; // 本机原生搜索运行时（可选）
+    private final ObjectProvider<ModelRuntimeSettings> modelRuntimeProvider; // 当前模型运行时配置（可选）
+
+    public WebSearchSettingsController(WebSearchSettings settings, ObjectMapper mapper,
+        ObjectProvider<LocalSearchRuntime> runtimeProvider,
+        ObjectProvider<ModelRuntimeSettings> modelRuntimeProvider) {
+        this.settings = Checks.isNotNull(settings, "WebSearchSettings 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+        this.runtimeProvider = Checks.isNotNull(runtimeProvider, "LocalSearchRuntime 提供器不能为空");
+        this.modelRuntimeProvider = Checks.isNotNull(modelRuntimeProvider, "ModelRuntimeSettings 提供器不能为空");
+    }
+
+    /** 读取当前联网搜索设置、各提供商脱敏状态与本机运行时状态 */
     @GetMapping
     public WebSearchSettings.View get() {
         return currentView();
     }
 
+    /** 更新联网搜索设置并持久化生效 */
     @PutMapping
     public WebSearchSettings.View update(@RequestBody(required = false) UpdateRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
@@ -54,13 +61,14 @@ public class WebSearchSettingsController {
         return currentView();
     }
 
+    /** 清除指定提供商或当前提供商的已保存 API Key */
     @DeleteMapping("/api-key")
     public WebSearchSettings.View clearApiKey(@RequestParam(required = false) String provider) {
         settings.clearApiKey(provider);
         return currentView();
     }
 
-    /** 只读实时搜索测试：支持叠加当前表单中尚未保存的字段；不落盘、不回传密钥，始终绕过短时冷却。 */
+    /** 只读实时搜索测试：支持叠加当前表单中尚未保存的字段；不落盘、不回传密钥，始终绕过短时冷却 */
     @PostMapping("/test")
     public TestResponse test(@RequestBody(required = false) TestRequest request) {
         String query = request == null || request.query() == null || request.query().isBlank() ? "Spring Boot 3"
@@ -74,6 +82,7 @@ public class WebSearchSettingsController {
                 runtime.ensureStarted();
             }
         }
+
         HttpClient tempClient =
             request != null && request.proxy() != null ? settings.createTemporaryClientIfNeeded(request.proxy()) : null;
         try {
@@ -95,7 +104,7 @@ public class WebSearchSettingsController {
         }
     }
 
-    /** 同步托管 SearXNG 配置并尝试重启本机 SearXNG 进程。 */
+    /** 重启本机托管搜索网关并返回最新视图 */
     @PostMapping("/restart-local")
     public WebSearchSettings.View restartLocal() {
         LocalSearchRuntime runtime = Checks.isNotNull(runtimeProvider.getIfAvailable(),

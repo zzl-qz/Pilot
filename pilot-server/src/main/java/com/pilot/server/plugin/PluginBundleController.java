@@ -21,19 +21,22 @@ import com.pilot.core.session.SessionService;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
  * 插件五件套目录包生命周期 REST 接口：列表/详情、本地目录安装、启用/禁用与卸载。
  */
 @RestController
 @RequestMapping("/api/plugins")
-@RequiredArgsConstructor
 public class PluginBundleController {
 
-    private final PluginBundleService plugins;
-    private final SessionService sessions;
+    private final PluginBundleService plugins; // 插件目录包管理服务
+    private final SessionService sessions; // 会话工作区查询服务
 
+    public PluginBundleController(PluginBundleService plugins, SessionService sessions) {
+        this.plugins = Checks.isNotNull(plugins, "PluginBundleService 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+    }
+
+    /** 列出当前会话工作区与用户级已安装的全部插件包 */
     @GetMapping
     public PluginsResponse list(@RequestParam(name = "sessionId", required = false) String sessionId) {
         String workspace = SessionLookup.workspaceOrNull(sessions, sessionId);
@@ -42,6 +45,7 @@ public class PluginBundleController {
             plugins.userRoot().toString());
     }
 
+    /** 查询单个插件包详情与五件套组件统计 */
     @GetMapping("/{id}")
     public PluginPayload inspect(@PathVariable("id") String id,
         @RequestParam(name = "sessionId", required = false) String sessionId) {
@@ -52,6 +56,7 @@ public class PluginBundleController {
         return PluginPayload.of(bundle);
     }
 
+    /** 从本地目录安装或覆盖安装插件包 */
     @PostMapping("/install")
     public PluginPayload install(@RequestBody(required = false) InstallRequest request) {
         String rawPath = request == null ? null : request.sourcePath();
@@ -73,18 +78,21 @@ public class PluginBundleController {
         }
     }
 
+    /** 启用指定插件包 */
     @PostMapping("/{id}/enable")
     public PluginPayload enable(@PathVariable("id") String id,
         @RequestParam(name = "sessionId", required = false) String sessionId) {
         return toggle(id, sessionId, true);
     }
 
+    /** 禁用指定插件包 */
     @PostMapping("/{id}/disable")
     public PluginPayload disable(@PathVariable("id") String id,
         @RequestParam(name = "sessionId", required = false) String sessionId) {
         return toggle(id, sessionId, false);
     }
 
+    /** 卸载指定插件包 */
     @DeleteMapping("/{id}")
     public UninstallResponse uninstall(@PathVariable("id") String id,
         @RequestParam(name = "scope", required = false) String scope,

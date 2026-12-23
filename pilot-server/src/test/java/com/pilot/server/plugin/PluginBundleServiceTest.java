@@ -135,6 +135,21 @@ class PluginBundleServiceTest {
     }
 
     @Test
+    void rejectsNullConstructorDependenciesWithChineseMessage() {
+        IllegalArgumentException missingRoot =
+            assertThrows(IllegalArgumentException.class, () -> new PluginBundleService((Path)null, agentProperties));
+        assertTrue(missingRoot.getMessage().contains("用户插件根目录不能为空"));
+
+        IllegalArgumentException missingProps =
+            assertThrows(IllegalArgumentException.class, () -> new PluginBundleService(userPlugins, null));
+        assertTrue(missingProps.getMessage().contains("AgentProperties 不能为空"));
+
+        IllegalArgumentException missingService =
+            assertThrows(IllegalArgumentException.class, () -> new PluginBundleController(null, null));
+        assertTrue(missingService.getMessage().contains("PluginBundleService 不能为空"));
+    }
+
+    @Test
     void activeBundleDiscoversAcrossSkillsAgentsHooksAndMcp() throws IOException {
         Path source = createSampleBundle("full-discovery");
         service.install(workspace.toString(), source, PluginBundle.SCOPE_WORKSPACE, false);

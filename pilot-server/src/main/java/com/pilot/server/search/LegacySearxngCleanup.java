@@ -17,41 +17,39 @@ import java.util.concurrent.TimeoutException;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.runtime.SourceLayout;
 import com.pilot.server.store.PilotDataDir;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 清理旧版 Pilot 启动并遗留的本机 SearXNG 进程。
- *
- * <p>当前版本改用进程内 Rust 搜索引擎，不再启动外部 SearXNG；但升级前遗留的受管进程仍可能占用本机搜索端口。
- * 它不归用户自建服务管理，Pilot 启动和退出时都应结束它，避免脱离 Pilot 生命周期继续驻留。
+ * 清理旧版 Pilot 启动并遗留的本机 SearXNG 进程：
+ * 当前版本改用进程内 Rust 搜索引擎，不再启动外部 SearXNG；Pilot 启停时自动结束受管遗留进程，避免端口占用与进程驻留。
  */
 @Slf4j
-final class LegacySearxngCleanup {
+class LegacySearxngCleanup {
+
     private static final String PID_FILE = "searxng.pid";
     private static final String LAUNCH_MARKER = "searxng-run";
     private static final String MODULE_MARKER = "searx.webapp";
 
-    private final Set<Path> managedRoots;
-    private final Set<Path> sourceDirs;
+    private final Set<Path> managedRoots; // Pilot 托管的旧版 SearXNG 数据根目录集合
+    private final Set<Path> sourceDirs; // 识别受管进程所用的源码目录集合
 
     LegacySearxngCleanup(WebSearchProperties properties, PilotDataDir dataDir) {
-        this(discoverManagedRoots(dataDir), discoverSourceDirs(properties, dataDir));
+        this(discoverManagedRoots(Checks.isNotNull(dataDir, "PilotDataDir 不能为空")),
+            discoverSourceDirs(Checks.isNotNull(properties, "搜索默认配置不能为空"), dataDir));
     }
 
     LegacySearxngCleanup(Set<Path> managedRoots, Set<Path> sourceDirs) {
-        this.managedRoots = managedRoots;
-        this.sourceDirs = sourceDirs;
+        this.managedRoots = Checks.isNotNull(managedRoots, "托管根目录集合不能为空");
+        this.sourceDirs = Checks.isNotNull(sourceDirs, "源码目录集合不能为空");
     }
 
-    /**
-     * 结束旧版 Pilot 托管、由指定 source 启动的 SearXNG 进程；用户自建或其他程序的进程不会命中。
-     *
-     * @return 是否找到并结束了受管遗留进程
-     */
+    /** 结束旧版 Pilot 托管、由指定源码目录启动的 SearXNG 进程；用户自建或其他程序进程不会命中 */
     boolean terminateIfPresent(InetSocketAddress address) {
         if (address == null || sourceDirs.isEmpty()) {
             return false;
@@ -61,6 +59,8 @@ final class LegacySearxngCleanup {
             deleteStalePidFiles();
             return false;
         }
+
+        // 先温和终止主进程与子进程，超时未退出时再强制结束
         log.info("检测到旧版 Pilot 遗留的本机 SearXNG 进程（{} 个），正在结束", targets.size());
         List<ProcessHandle> descendants = descendants(targets);
         for (ProcessHandle target : targets) {
@@ -78,6 +78,7 @@ final class LegacySearxngCleanup {
             remaining.forEach(ProcessHandle::destroyForcibly);
             stopped = waitUntilStopped(address, targets, Duration.ofSeconds(2));
         }
+
         deleteStalePidFiles();
         if (stopped) {
             log.info("旧版本机 SearXNG 已清理，后续由进程内原生搜索引擎接管");
@@ -103,13 +104,13 @@ final class LegacySearxngCleanup {
             return targets;
         }
 
-        // Windows 上 ProcessHandle.Info 可能不提供命令行；回退到系统进程列表，否则旧版遗留进程识别不到。
+        // Windows 上 ProcessHandle.Info 可能不提供命令行，回退到系统进程列表以避免漏检遗留进程
         for (ProcessRecord record : operatingSystemProcesses()) {
-            if (record.pid() == currentPid || !seen.add(record.pid())) {
+            if (record.getPid() == currentPid || !seen.add(record.getPid())) {
                 continue;
             }
-            if (matchesManaged(record.commandLine())) {
-                ProcessHandle.of(record.pid()).filter(ProcessHandle::isAlive).ifPresent(targets::add);
+            if (matchesManaged(record.getCommandLine())) {
+                ProcessHandle.of(record.getPid()).filter(ProcessHandle::isAlive).ifPresent(targets::add);
             }
         }
         return targets;
@@ -147,7 +148,8 @@ final class LegacySearxngCleanup {
             } else {
                 builder = new ProcessBuilder("ps", "-axww", "-o", "pid=,command=");
             }
-            var captured = ProcessSupport.captureStdoutUtf8(builder, Duration.ofSeconds(8), 4_000_000);
+            ProcessSupport.CapturedOutput captured =
+                ProcessSupport.captureStdoutUtf8(builder, Duration.ofSeconds(8), 4_000_000);
             return captured.exitCode() == 0 ? captured.output() : "";
         } catch (IOException e) {
             log.debug("读取系统进程列表失败：{}", e.getMessage());
@@ -185,10 +187,7 @@ final class LegacySearxngCleanup {
         return processes;
     }
 
-    private record ProcessRecord(long pid, String commandLine) {
-    }
-
-    /** 判断命令行是否来自指定 Pilot 托管源码目录下的 SearXNG，避免误杀其他 Python 进程。 */
+    /** 判断命令行是否来自指定 Pilot 托管源码目录下的 SearXNG，避免误杀其他 Python 进程 */
     static boolean matchesCommand(String commandLine, Path source) {
         if (commandLine == null || commandLine.isBlank() || source == null) {
             return false;
@@ -283,6 +282,17 @@ final class LegacySearxngCleanup {
             } catch (IOException e) {
                 log.debug("清理旧版 SearXNG PID 文件失败：{}", e.getMessage());
             }
+        }
+    }
+
+    @Getter
+    private static class ProcessRecord {
+        private final long pid; // 操作系统进程号
+        private final String commandLine; // 进程完整启动命令行
+
+        ProcessRecord(long pid, String commandLine) {
+            this.pid = pid;
+            this.commandLine = commandLine;
         }
     }
 }

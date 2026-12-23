@@ -16,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.function.Supplier;
 
 import com.pilot.core.nativebridge.PilotNativeWebSearch;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -23,15 +24,15 @@ import com.sun.net.httpserver.HttpServer;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 进程内回环 HTTP 搜索网关（兼容 SearXNG JSON 协议），底层直连 Rust {@link PilotNativeWebSearch}。
- *
- * <p>零 Python、零虚拟环境、冷启动 &lt;10ms；仅监听本机回环地址，对外暴露 {@code /search} 与 {@code /healthz}。
+ * 进程内回环 HTTP 搜索网关（兼容 SearXNG JSON 协议），底层直连 Rust PilotNativeWebSearch：
+ * 零 Python、零虚拟环境、冷启动 &lt;10ms；仅监听本机回环地址，对外暴露 /search 与 /healthz。
  */
 @Slf4j
-final class LocalSearchGateway {
-    private static final int DEFAULT_MAX_RESULTS = 15;
-    private static final int HARD_MAX_RESULTS = 30;
-    private static final int MAX_QUERY_CHARS = 512;
+class LocalSearchGateway {
+
+    private static final int DEFAULT_MAX_RESULTS = 15; // 默认单次返回结果数
+    private static final int HARD_MAX_RESULTS = 30; // 单次查询硬上限结果数
+    private static final int MAX_QUERY_CHARS = 512; // 查询关键词最大字符数
 
     interface SearchBackend {
         boolean isAvailable();
@@ -51,11 +52,11 @@ final class LocalSearchGateway {
         }
     };
 
-    private final HttpServer server;
-    private final ExecutorService executor;
-    private final SearchBackend backend;
-    private final Supplier<String> proxySupplier;
-    private volatile boolean active;
+    private final HttpServer server; // 轻量内嵌 HTTP 服务端
+    private final ExecutorService executor; // 虚拟线程请求执行器
+    private final SearchBackend backend; // 底层原生搜索后端
+    private final Supplier<String> proxySupplier; // 动态出网代理读取回调
+    private volatile boolean active; // 网关当前运行状态
 
     private LocalSearchGateway(HttpServer server, ExecutorService executor, SearchBackend backend,
         Supplier<String> proxySupplier) {
@@ -68,6 +69,8 @@ final class LocalSearchGateway {
 
     static LocalSearchGateway start(InetSocketAddress address, SearchBackend backend, Supplier<String> proxySupplier)
         throws IOException {
+        Checks.isNotNull(address, "监听地址不能为空");
+        Checks.isNotNull(backend, "搜索后端不能为空");
         HttpServer httpServer = HttpServer.create(address, 0);
         ExecutorService exec = Executors.newVirtualThreadPerTaskExecutor();
         httpServer.setExecutor(exec);
@@ -120,8 +123,8 @@ final class LocalSearchGateway {
             int maxResults = parseCount(params.get("count"));
             String proxy = proxySupplier == null ? "" : proxySupplier.get();
 
-            var req = new PilotNativeWebSearch.QueryRequest(query, List.of(), category, language, maxResults, null,
-                null, proxy);
+            PilotNativeWebSearch.QueryRequest req = new PilotNativeWebSearch.QueryRequest(query, List.of(), category,
+                language, maxResults, null, null, proxy);
             Optional<PilotNativeWebSearch.QueryResult> outcome = backend.query(req);
             if (outcome.isEmpty()) {
                 writeJson(exchange, 503, Map.of("error", "Native Rust websearch engine returned no result"));
