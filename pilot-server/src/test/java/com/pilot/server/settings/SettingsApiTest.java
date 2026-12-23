@@ -21,12 +21,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.security.LocalControlTestConfig;
 import com.sun.net.httpserver.HttpServer;
 
@@ -35,8 +37,8 @@ import com.sun.net.httpserver.HttpServer;
     properties = {"pilot.store=memory", "pilot.model.timeout-seconds=120", "pilot.model.idle-timeout-seconds=60",
         "pilot.model.connect-timeout-seconds=4", "pilot.model.options=primary-test,alternate-test"})
 @AutoConfigureMockMvc
-@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@Import(LocalControlTestConfig.class)
+@WindowsJdkLoopbackSensitive
 class SettingsApiTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-settings-api-test");
 

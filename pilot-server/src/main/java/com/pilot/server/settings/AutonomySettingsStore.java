@@ -36,7 +36,7 @@ public class AutonomySettingsStore {
     public static final long MAX_STALL_TIMEOUT_SECONDS = 3_600L;
     public static final long DEFAULT_STALL_TIMEOUT_SECONDS = 180L;
 
-    private static final String FILE_NAME = "autonomy-settings.json";
+    private static final String FILE_NAME = "autonomy-settings.json"; // 持久化配置文件名
 
     /** 与前端 {@code AutonomySettings} 精确对齐的 5 字段快照。 */
     public record AutonomySettings(boolean autoResumeGoals, boolean autoWakeMaster, boolean watchdogEnabled,
@@ -53,10 +53,10 @@ public class AutonomySettingsStore {
         Long watchdogIntervalMs, Long stallTimeoutSeconds) {
     }
 
-    private final PilotDataDir dataDir;
-    private final ObjectMapper mapper;
-    private final AutonomySettings defaults;
-    private volatile AutonomySettings cached;
+    private final PilotDataDir dataDir; // 数据根目录
+    private final ObjectMapper mapper; // JSON 序列化器
+    private final AutonomySettings defaults; // 启动配置默认值
+    private volatile AutonomySettings cached; // 内存缓存的当前生效设置
 
     @Autowired
     public AutonomySettingsStore(PilotDataDir dataDir, ObjectMapper mapper,
@@ -65,8 +65,8 @@ public class AutonomySettingsStore {
         @Value("${pilot.coordination.watchdog-enabled:true}") boolean defaultWatchdogEnabled,
         @Value("${pilot.coordination.watchdog-ms:15000}") long defaultWatchdogIntervalMs,
         @Value("${pilot.coordination.stall-timeout-seconds:180}") long defaultStallTimeoutSeconds) {
-        this.dataDir = Checks.isNotNull(dataDir, () -> new IllegalArgumentException("dataDir must not be null"));
-        this.mapper = Checks.isNotNull(mapper, () -> new IllegalArgumentException("mapper must not be null"));
+        this.dataDir = Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
         this.defaults = new AutonomySettings(defaultAutoResumeGoals, defaultAutoWakeMaster, defaultWatchdogEnabled,
             defaultWatchdogIntervalMs, defaultStallTimeoutSeconds);
     }
@@ -92,7 +92,7 @@ public class AutonomySettingsStore {
 
     /** 校验、硬钳制并原子持久化更新后的无人值守与看门狗设置，立即对运行时生效。 */
     public synchronized AutonomySettings update(AutonomySettingsUpdate request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(request, "请求体不能为空");
         AutonomySettings current = read();
         AutonomySettings next = new AutonomySettings(
             request.autoResumeGoals() != null ? request.autoResumeGoals() : current.autoResumeGoals(),

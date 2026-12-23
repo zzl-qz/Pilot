@@ -2,6 +2,7 @@ package com.pilot.server.settings;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -131,5 +132,12 @@ class AutonomySettingsControllerTest {
     void rejectsEmptyRequestBodyWithBadRequest() throws Exception {
         mvc.perform(put("/api/settings/autonomy").contentType(MediaType.APPLICATION_JSON))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        assertThrows(IllegalArgumentException.class, () -> new AutonomySettingsStore(null, mapper));
+        assertThrows(IllegalArgumentException.class, () -> new AutonomySettingsStore(dataDir, null));
+        assertThrows(IllegalArgumentException.class, () -> new AutonomySettingsController(null));
     }
 }

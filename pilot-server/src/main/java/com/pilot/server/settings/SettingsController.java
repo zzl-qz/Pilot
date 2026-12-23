@@ -2,7 +2,9 @@ package com.pilot.server.settings;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -27,33 +29,40 @@ import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.usage.BudgetSettings;
 import com.pilot.server.voice.VoiceLimits;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 运行时设置：权限档位与模型配置。
+ * 运行时设置接口：管理权限档位、沙箱、费用预算、工作流开关与模型配置。
  *
- * <p>两者都立即对后续请求生效并落盘，不需要重启服务；
- * API Key 只返回「是否已配置」和掩码，不回传明文。
+ * <p>变更立即生效并落盘，API Key 仅返回是否已配置与掩码，不回传明文。
  */
 @RestController
 @RequestMapping("/api/settings")
-@RequiredArgsConstructor
 public class SettingsController {
-    private final PermissionSettings permissions;
-    private final CompletionGateSettings completionGate;
-    private final ModelSettings models;
-    private final ModelCatalogService catalog;
-    private final AttachmentLimits attachmentLimits;
-    private final VoiceLimits voiceLimits;
-    private BudgetSettings budgetSettings;
-    private WorkflowSettings workflowSettings;
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private final PermissionSettings permissions; // 权限档位与沙箱配置
+    private final CompletionGateSettings completionGate; // 交付前完成校验开关
+    private final ModelSettings models; // 模型端点、密钥与分层模型配置
+    private final ModelCatalogService catalog; // 远端与本地可用模型探测服务
+    private final AttachmentLimits attachmentLimits; // 附件上传配额配置
+    private final VoiceLimits voiceLimits; // 语音输入配额配置
+    private BudgetSettings budgetSettings; // 可选费用预算配置
+    private WorkflowSettings workflowSettings; // 可选编码前计划审批配置
+
+    public SettingsController(PermissionSettings permissions, CompletionGateSettings completionGate,
+        ModelSettings models, ModelCatalogService catalog, AttachmentLimits attachmentLimits, VoiceLimits voiceLimits) {
+        this.permissions = Checks.isNotNull(permissions, "PermissionSettings 不能为空");
+        this.completionGate = Checks.isNotNull(completionGate, "CompletionGateSettings 不能为空");
+        this.models = Checks.isNotNull(models, "ModelSettings 不能为空");
+        this.catalog = Checks.isNotNull(catalog, "ModelCatalogService 不能为空");
+        this.attachmentLimits = Checks.isNotNull(attachmentLimits, "AttachmentLimits 不能为空");
+        this.voiceLimits = Checks.isNotNull(voiceLimits, "VoiceLimits 不能为空");
+    }
+
+    @Autowired(required = false)
     public void setBudgetSettings(BudgetSettings budgetSettings) {
         this.budgetSettings = budgetSettings;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Autowired(required = false)
     public void setWorkflowSettings(WorkflowSettings workflowSettings) {
         this.workflowSettings = workflowSettings;
     }
@@ -66,9 +75,9 @@ public class SettingsController {
     @PutMapping("/permission-mode")
     public SettingsResponse updatePermissionMode(@RequestBody(required = false) PermissionRequest request) {
         String raw = Checks.isNotBlank(request == null ? null : request.mode(),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "mode must not be blank"));
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "权限档位不能为空"));
         try {
-            permissions.update(PermissionMode.valueOf(raw.toUpperCase()));
+            permissions.update(PermissionMode.valueOf(raw.toUpperCase(Locale.ROOT)));
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "未知权限档位: " + request.mode() + "，可选: " + Arrays.toString(PermissionMode.values()));
@@ -79,7 +88,7 @@ public class SettingsController {
     @PutMapping("/completion-checks")
     public SettingsResponse updateCompletionChecks(@RequestBody(required = false) CompletionChecksRequest request) {
         Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled 不能为空"));
         completionGate.update(enabled);
         return current();
     }
@@ -87,7 +96,7 @@ public class SettingsController {
     @PutMapping("/plan-approval")
     public SettingsResponse updatePlanApproval(@RequestBody(required = false) PlanApprovalRequest request) {
         Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled 不能为空"));
         Checks.isNotNull(workflowSettings,
             () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "工作流配置未就绪"));
         workflowSettings.updatePlanApprovalBeforeEdit(enabled);
@@ -125,10 +134,7 @@ public class SettingsController {
         return current();
     }
 
-    /**
-     * 修改模型配置：字段留空表示保持原值，因此只改模型名时不必重填端点与 Key。
-     * 保存后下一次模型调用即生效。
-     */
+    /** 修改模型配置：字段留空表示保持原值，保存后下一次模型调用即生效。 */
     @PutMapping("/model")
     public SettingsResponse updateModel(@RequestBody(required = false) ModelRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
@@ -147,25 +153,14 @@ public class SettingsController {
         return current();
     }
 
-    /**
-     * 明确清除已保存的 API Key（幂等）。
-     *
-     * <p>与 PUT 里「apiKey 留空表示保持原值」区分开：清除是一个不会被误解的独立动作。
-     * 清除结果会落盘并覆盖配置文件/环境变量里的默认值，重启后也不会自动回填。
-     */
+    /** 明确清除已保存的 API Key（幂等），落盘覆盖环境变量默认值，重启后不再自动回填。 */
     @DeleteMapping("/model/api-key")
     public SettingsResponse clearModelApiKey() {
         models.update(null, null, null, true);
         return current();
     }
 
-    /**
-     * 获取端点上的可用模型清单：填好端点（和密钥）后不必再手抄模型名。
-     *
-     * <p>端点与密钥留空时回退到已保存值；请求由服务端代发，避免 CORS
-     * 和浏览器直连第三方网关。探测只读：不落盘、不改当前配置、不回传密钥。
-     * 上游失败（无效密钥、无此路由、超时等）映射 502，把具体原因带回响应体。
-     */
+    /** 服务端代发探测端点上的可用模型清单（只读、不落盘、不回传密钥）；上游失败映射 502。 */
     @PostMapping("/model/models")
     public ModelsResponse listModels(@RequestBody(required = false) ModelsRequest request) {
         String endpoint = request == null ? null : request.endpoint();
@@ -218,10 +213,7 @@ public class SettingsController {
     public record BudgetRequest(Double runCostCapUsd, Double dailyCostCapUsd) {
     }
 
-    /**
-     * Jackson 3 对「缺失字段 + 基本类型」会按 null 处理并报错，
-     * 所以 {@code clearApiKey} 用包装类型，缺省视为不清理。
-     */
+    /** Jackson 3 对缺失基本类型按 null 报错，故 clearApiKey 使用包装类型，缺省视为不清理。 */
     public record ModelRequest(String endpoint, String model, String apiKey, Boolean clearApiKey, Long contextTokens,
         Integer maxOutputTokens, String childModel, String browserModel, String planningModel, String executionModel) {
         public ModelRequest(String endpoint, String model, String apiKey, Boolean clearApiKey, Long contextTokens,
@@ -230,10 +222,7 @@ public class SettingsController {
         }
     }
 
-    /**
-     * 探测入参：两个字段都留空表示用已保存的端点与密钥。
-     * 密钥只在这次请求里用一下，不落盘、不回传。
-     */
+    /** 探测入参：端点与密钥留空时回退到已保存配置，仅当次使用不落盘。 */
     public record ModelsRequest(String endpoint, String apiKey) {
     }
 

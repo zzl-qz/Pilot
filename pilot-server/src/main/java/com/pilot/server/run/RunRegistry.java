@@ -21,18 +21,17 @@ import com.pilot.kit.util.Copies;
 /**
  * 进程内活跃运行索引：用于断线重连后校准界面状态，并强制同一物理工作区的写互斥。
  *
- * <p>{@link #claim} 是抢占式入口：同一会话已经有运行、或同一/重叠物理目录已有其他写运行占锁时不会覆盖。
- * {@code plan} 只读运行可与其他会话并行，仍与工作区回退/切分支/交回等独占操作互斥。
- * {@link #register} 保留同会话覆盖语义，供内部「自动续跑」在旧 run 尚未注销时接管槽位。
+ * <p>{@link #claim} 为抢占式入口，只读 {@code plan} 运行可与其他会话并行，但仍与工作区独占操作互斥；
+ * {@link #register} 保留同会话覆盖语义，供内部自动续跑在旧 run 尚未注销时接管槽位。
  */
 @Component
 public class RunRegistry {
-    private final ConcurrentMap<String, String> sessionToRun = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, String> runToSession = new ConcurrentHashMap<>();
 
-    private final Map<String, RunLock> runLocks = new HashMap<>();
-    private final Map<String, List<String>> workspaceOperations = new HashMap<>();
-    private final ActiveRunAwakeGuard awakeGuard;
+    private final ConcurrentMap<String, String> sessionToRun = new ConcurrentHashMap<>(); // 会话到当前活跃运行的映射
+    private final ConcurrentMap<String, String> runToSession = new ConcurrentHashMap<>(); // 活跃运行到所属会话的反向映射
+    private final Map<String, RunLock> runLocks = new HashMap<>(); // 各活跃运行持有的目录锁集合
+    private final Map<String, List<String>> workspaceOperations = new HashMap<>(); // 回退/切分支等独占操作锁
+    private final ActiveRunAwakeGuard awakeGuard; // 活跃运行期间的系统防休眠守卫
 
     public RunRegistry() {
         this(ActiveRunAwakeGuard.noop());
@@ -43,11 +42,26 @@ public class RunRegistry {
         this.awakeGuard = awakeGuard == null ? ActiveRunAwakeGuard.noop() : awakeGuard;
     }
 
-    /**
-     * 抢占会话的运行槽位（默认写模式）。
-     *
-     * @return false 表示该会话已有运行，或目标工作区已被其他写运行/独占操作占住
-     */
+    /** 正在使用某个工作区的一次运行或独占操作。 */
+    public record Occupant(String runId, String sessionId, boolean readOnly, boolean operation) {
+        public Occupant(String runId, String sessionId) {
+            this(runId, sessionId, false, false);
+        }
+    }
+
+    /** 一次活跃运行持有的目录集合与读写模式。 */
+    public record RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly,
+        boolean collaborative) {
+        public RunLock {
+            workspaces = Copies.list(workspaces);
+        }
+
+        public RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly) {
+            this(runId, sessionId, workspaces, readOnly, false);
+        }
+    }
+
+    /** 抢占会话的运行槽位（默认写模式）；返回 false 表示已有运行或工作区被占用。 */
     public boolean claim(String runId, String sessionId) {
         return claim(runId, sessionId, List.of(), false);
     }
@@ -65,11 +79,13 @@ public class RunRegistry {
     }
 
     /**
-     * 抢占运行槽位；{@code collaborative = true} 表示用户明确启用同目录协同并行（如非 Git 目录多会话协同），
-     * 允许与其他写运行共存（仍与独占操作互斥），并把同目录活跃写运行统一升级为协同态以激活文件级原子认领。
+     * 抢占运行槽位；{@code collaborative = true} 时允许同目录多会话协同写并行，
+     * 并把重叠活跃写锁统一升级为协同态以激活文件级原子认领。
      */
     public synchronized boolean claim(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
         boolean collaborative) {
+        Checks.isNotNull(runId, "runId 不能为空");
+        Checks.isNotNull(sessionId, "sessionId 不能为空");
         List<String> keys = workspaceKeys(workspaces);
         if (hasConflictingOperation(runId, keys)) {
             return false;
@@ -112,8 +128,11 @@ public class RunRegistry {
 
     public synchronized void register(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
         boolean collaborative) {
+        Checks.isNotNull(runId, "runId 不能为空");
+        Checks.isNotNull(sessionId, "sessionId 不能为空");
         List<String> keys = workspaceKeys(workspaces);
-        Checks.isTrue(!hasConflictingOperation(runId, keys), () -> new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作"));
+        Checks.isTrue(!hasConflictingOperation(runId, keys),
+            () -> new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作"));
         Checks.isTrue(readOnly || collaborative || !hasConflictingWriteRun(runId, sessionId, keys),
             () -> new IllegalStateException("工作区正被其他会话写入，不能并发修改同一目录"));
         if (!readOnly && collaborative) {
@@ -137,10 +156,6 @@ public class RunRegistry {
         syncAwakeGuard();
     }
 
-    private void syncAwakeGuard() {
-        awakeGuard.onActiveRunsChanged(runToSession.size());
-    }
-
     /** 删除会话时清掉可能残留的槽位。 */
     public synchronized void forget(String sessionId) {
         String runId = sessionToRun.remove(sessionId);
@@ -159,11 +174,9 @@ public class RunRegistry {
     }
 
     public synchronized boolean lockWorkspace(String operationId, List<Path> workspaces, String allowedRunId) {
+        Checks.isNotNull(operationId, "operationId 不能为空");
         List<String> keys = workspaceKeys(workspaces);
-        if (keys.isEmpty()) {
-            return false;
-        }
-        if (hasConflictingOperation(operationId, keys)) {
+        if (keys.isEmpty() || hasConflictingOperation(operationId, keys)) {
             return false;
         }
         for (RunLock lock : runLocks.values()) {
@@ -176,7 +189,7 @@ public class RunRegistry {
         return true;
     }
 
-    /** 与给定工作区重叠的一次活跃运行；用于把 409 的占用方告诉用户。 */
+    /** 与给定工作区重叠的一次活跃运行或独占操作，用于向用户说明 409 冲突占用方。 */
     public synchronized Optional<Occupant> occupier(Path workspace) {
         if (workspace == null) {
             return Optional.empty();
@@ -219,7 +232,7 @@ public class RunRegistry {
         return Optional.empty();
     }
 
-    /** 当前运行锁的只读快照，供工作区总览如实呈现谁占着写锁、谁在只读运行。 */
+    /** 当前运行锁的只读快照，供工作区总览展示写锁与只读运行分布。 */
     public synchronized List<RunLock> activeLocks() {
         return List.copyOf(runLocks.values());
     }
@@ -236,14 +249,7 @@ public class RunRegistry {
         return overlapsAny(workspaceKeys(first), workspaceKeys(second));
     }
 
-    /** 正在使用某个工作区的一次运行或独占操作。 */
-    public record Occupant(String runId, String sessionId, boolean readOnly, boolean operation) {
-        public Occupant(String runId, String sessionId) {
-            this(runId, sessionId, false, false);
-        }
-    }
-
-    /** 该物理工作区当前是否存在 2 个及以上并发写会话（用于动态启用文件级原子认领守卫，单会话零开销）。 */
+    /** 判断物理工作区当前是否存在 2 个及以上并发写会话，用于按需激活文件级原子认领守卫。 */
     public synchronized boolean hasConcurrentWriters(Path workspace) {
         if (workspace == null) {
             return false;
@@ -261,7 +267,18 @@ public class RunRegistry {
         return false;
     }
 
-    /** 当前工作区是否已有其他协同写会话正在运行。 */
+    public Optional<String> activeRun(String sessionId) {
+        return sessionId == null ? Optional.empty() : Optional.ofNullable(sessionToRun.get(sessionId));
+    }
+
+    public synchronized Map<String, String> activeRuns() {
+        return Map.copyOf(runToSession);
+    }
+
+    private void syncAwakeGuard() {
+        awakeGuard.onActiveRunsChanged(runToSession.size());
+    }
+
     private void promoteOverlappingWriteLocks(List<String> keys) {
         if (keys.isEmpty()) {
             return;
@@ -272,18 +289,6 @@ public class RunRegistry {
                 runLocks.put(entry.getKey(),
                     new RunLock(lock.runId(), lock.sessionId(), lock.workspaces(), false, true));
             }
-        }
-    }
-
-    /** 一次活跃运行持有的目录集合与读写模式。 */
-    public record RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly,
-        boolean collaborative) {
-        public RunLock {
-            workspaces = Copies.list(workspaces);
-        }
-
-        public RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly) {
-            this(runId, sessionId, workspaces, readOnly, false);
         }
     }
 
@@ -347,18 +352,10 @@ public class RunRegistry {
         return false;
     }
 
-    /** 父目录与子目录共享文件，并发写与恢复期间必须使用同一套互斥边界。 */
+    /** 父目录与子目录共享文件，并发写与恢复期间统一使用前缀包含作为互斥边界。 */
     private static boolean overlaps(String first, String second) {
         Path left = Path.of(first);
         Path right = Path.of(second);
         return left.startsWith(right) || right.startsWith(left);
-    }
-
-    public Optional<String> activeRun(String sessionId) {
-        return sessionId == null ? Optional.empty() : Optional.ofNullable(sessionToRun.get(sessionId));
-    }
-
-    public synchronized Map<String, String> activeRuns() {
-        return Map.copyOf(runToSession);
     }
 }

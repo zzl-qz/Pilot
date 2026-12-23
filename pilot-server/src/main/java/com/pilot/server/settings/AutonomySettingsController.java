@@ -12,15 +12,18 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.settings.AutonomySettingsStore.AutonomySettings;
 import com.pilot.server.settings.AutonomySettingsStore.AutonomySettingsUpdate;
 
-import lombok.RequiredArgsConstructor;
-
-/** 无人值守与看门狗运行时可视化设置接口。 */
+/**
+ * 无人值守与看门狗运行时可视化设置接口。
+ */
 @RestController
 @RequestMapping("/api/settings/autonomy")
-@RequiredArgsConstructor
 public class AutonomySettingsController {
 
-    private final AutonomySettingsStore store;
+    private final AutonomySettingsStore store; // 无人值守配置持久化存储
+
+    public AutonomySettingsController(AutonomySettingsStore store) {
+        this.store = Checks.isNotNull(store, "AutonomySettingsStore 不能为空");
+    }
 
     @GetMapping
     public AutonomySettings read() {

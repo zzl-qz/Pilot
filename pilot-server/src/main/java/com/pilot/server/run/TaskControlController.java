@@ -15,16 +15,22 @@ import com.pilot.server.session.lookup.SessionLookup;
 
 import tools.jackson.databind.node.NullNode;
 
-import lombok.RequiredArgsConstructor;
-
-/** 用户可随时查看任务依据，空闲时编辑约束和验收证据。 */
+/**
+ * 任务契约读写接口：随时查看当前任务依据，空闲时允许编辑约束与验收证据。
+ */
 @RestController
 @RequestMapping("/api/sessions/{id}/task")
-@RequiredArgsConstructor
 public class TaskControlController {
-    private final SessionService sessions;
-    private final RunStarter runs;
-    private final TaskControlService tasks;
+
+    private final SessionService sessions; // 会话存在性校验服务
+    private final RunStarter runs; // 运行槽位占位与唤醒入口
+    private final TaskControlService tasks; // 任务契约读写服务
+
+    public TaskControlController(SessionService sessions, RunStarter runs, TaskControlService tasks) {
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.runs = Checks.isNotNull(runs, "RunStarter 不能为空");
+        this.tasks = Checks.isNotNull(tasks, "TaskControlService 不能为空");
+    }
 
     @GetMapping
     public Object get(@PathVariable String id) {
@@ -53,7 +59,7 @@ public class TaskControlController {
         } finally {
             runs.abandon(slot);
         }
-        // 编辑占位释放后才允许队列接棒，否则下一件事永远抢不到运行槽。
+        // 编辑占位释放后才允许队列接棒，否则下一件事永远抢不到运行槽
         if (completedTransition) {
             runs.requirementsUpdated(id);
         }

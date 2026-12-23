@@ -8,9 +8,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 class RunRegistryTest {
-    @org.junit.jupiter.api.io.TempDir
+    @TempDir
     Path root;
 
     @Test
@@ -99,6 +100,26 @@ class RunRegistryTest {
         registry.unregister("run-plan");
         registry.unregister("run-b");
         Assertions.assertTrue(registry.lockWorkspace("op-1", repo));
+    }
+
+    @Test
+    void promotesOverlappingWritersForCollaborativeModeAndSupportsAllowedRunOperationLock() throws Exception {
+        RunRegistry registry = new RunRegistry();
+        Path repo = Files.createDirectories(root.resolve("collab-repo"));
+
+        Assertions.assertTrue(registry.claim("run-1", "ses-1", List.of(repo), false, false));
+        Assertions.assertFalse(registry.hasConcurrentWriters(repo));
+        Assertions.assertTrue(registry.lockWorkspace("op-self", repo, "run-1"));
+        registry.unregister("op-self");
+
+        Assertions.assertTrue(registry.claim("run-2", "ses-2", List.of(repo), false, true));
+        Assertions.assertTrue(registry.hasConcurrentWriters(repo));
+        Assertions.assertTrue(registry.lockOfSession("ses-1").orElseThrow().collaborative());
+        Assertions.assertTrue(registry.lockOfSession("ses-2").orElseThrow().collaborative());
+
+        Assertions.assertThrows(IllegalArgumentException.class, () -> registry.claim(null, "ses-3"));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> registry.claim("run-3", null));
+        Assertions.assertThrows(IllegalArgumentException.class, () -> registry.lockWorkspace(null, repo));
     }
 
 }

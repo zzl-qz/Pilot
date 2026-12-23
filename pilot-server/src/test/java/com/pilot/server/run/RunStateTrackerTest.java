@@ -259,4 +259,12 @@ class RunStateTrackerTest {
         assertEquals(RunCheckpoint.STATUS_SUPERSEDED, repository.find("run_paused_next").orElseThrow().status());
         assertEquals(RunCheckpoint.STATUS_RUNNING, repository.find("run_fresh").orElseThrow().status());
     }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        RunCheckpointRepository repository = new InMemoryRunCheckpointRepository();
+        assertThrows(IllegalArgumentException.class,
+            () -> new RunStateTracker(null, "inst", new StorageHealthService()));
+        assertThrows(IllegalArgumentException.class, () -> new RunStateTracker(repository, "inst", null));
+    }
 }

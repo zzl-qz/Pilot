@@ -1,6 +1,7 @@
 package com.pilot.server.settings;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -70,5 +71,19 @@ class HealthControllerTest {
         var degraded = controller.health();
         Assertions.assertFalse(degraded.storageHealthy());
         assertEquals(0, degraded.activeRuns());
+    }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        AgentProperties agent = mock(AgentProperties.class);
+        ModelSettings model = mock(ModelSettings.class);
+        PermissionSettings permission = mock(PermissionSettings.class);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ToolRegistry> registry = mock(ObjectProvider.class);
+
+        assertThrows(IllegalArgumentException.class, () -> new HealthController(null, model, permission, registry));
+        assertThrows(IllegalArgumentException.class, () -> new HealthController(agent, null, permission, registry));
+        assertThrows(IllegalArgumentException.class, () -> new HealthController(agent, model, null, registry));
+        assertThrows(IllegalArgumentException.class, () -> new HealthController(agent, model, permission, null));
     }
 }

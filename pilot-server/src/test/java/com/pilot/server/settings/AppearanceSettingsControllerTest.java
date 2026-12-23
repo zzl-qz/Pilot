@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.settings;
 
 import static org.hamcrest.Matchers.containsString;

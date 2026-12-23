@@ -5,12 +5,14 @@ import static com.pilot.core.session.model.RunCheckpoint.DEFAULT_LEASE;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.LongSupplier;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -31,6 +33,7 @@ import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.repository.RunCheckpointRepository;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.StorageHealthService;
@@ -38,55 +41,52 @@ import com.pilot.server.store.StorageHealthService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 把运行推进过程写成可恢复的调度状态，并用租约防止重复接管。
+ * 运行调度检查点追踪器：把运行推进过程写成可恢复状态，并用租约与定时心跳防止多实例并发接管同一会话。
  *
- * <p>事件流回答「发生过什么」，这里回答「现在在哪、下一步做什么、谁有权继续」。
- * 每次工具开始/结束、等待审批、重试都会更新检查点；运行结束时释放租约但保留记录，
- * 便于诊断「上次成功步骤」。
- *
- * <p>租约有效期为 {@value RunCheckpoint#DEFAULT_LEASE_SECONDS} 秒，每 {@value #HEARTBEAT_DELAY_MS} 毫秒续租。
- * 续租失败说明另一个实例已经接管或数据库不可写，
- * 此时停止在本实例上继续把状态当成权威，避免两边同时写同一会话。
+ * <p>租约有效期为 {@value RunCheckpoint#DEFAULT_LEASE_SECONDS} 秒，每 {@value #HEARTBEAT_DELAY_MS} 毫秒续租；
+ * 续租失败时记录丢租状态，避免本实例继续把本地状态当成权威。
  */
 @Component
 @Slf4j
 public class RunStateTracker {
-    private DataMaintenance maintenance = new DataMaintenance();
-
-    @org.springframework.beans.factory.annotation.Autowired
-    void useMaintenance(PilotDataDir dataDir) {
-        this.maintenance = dataDir.maintenance();
-    }
 
     public static final long LEASE_SECONDS = RunCheckpoint.DEFAULT_LEASE_SECONDS;
-    private static final long HEARTBEAT_DELAY_MS = LEASE_SECONDS * 1_000L / 3;
-    private static final long INITIAL_HEARTBEAT_DELAY_MS = LEASE_SECONDS * 1_000L / 2;
+
+    private static final long HEARTBEAT_DELAY_MS = LEASE_SECONDS * 1_000L / 3; // 定期续租间隔（毫秒）
+    private static final long INITIAL_HEARTBEAT_DELAY_MS = LEASE_SECONDS * 1_000L / 2; // 首次心跳延迟（毫秒）
+    private static final int MAX_LOST_LEASES = 2048; // 内存中保留的丢租诊断记录上限
 
     /** 启动恢复时展示给用户的一条接管信息。 */
     public record RecoveryEntry(String runId, String sessionId, String step, String lastSuccessfulStep,
         String nextAction, String workspace, String leaseState, Instant updatedAt) {
     }
 
-    private final RunCheckpointRepository repository;
-    private final StorageHealthService storageHealth;
-    private final String instanceId;
-    private final ConcurrentMap<String, String> activeRuns = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, String> lostLeases = new ConcurrentHashMap<>();
-    private static final int MAX_LOST_LEASES = 2048;
-    private LongSupplier wallClock = System::currentTimeMillis;
-    private volatile long lastHeartbeatMs = System.currentTimeMillis();
+    private final RunCheckpointRepository repository; // 检查点仓储
+    private final StorageHealthService storageHealth; // 存储健康度上报服务
+    private final String instanceId; // 当前服务实例标识
+    private final ConcurrentMap<String, String> activeRuns = new ConcurrentHashMap<>(); // 本实例持租活跃运行（runId -> sessionId）
+    private final ConcurrentMap<String, String> lostLeases = new ConcurrentHashMap<>(); // 已丢租或落盘失败的运行诊断表
+    private DataMaintenance maintenance = new DataMaintenance(); // 存储维护窗口读写锁
+    private LongSupplier wallClock = System::currentTimeMillis; // 墙钟时间源（供休眠唤醒测试注入）
+    private volatile long lastHeartbeatMs = System.currentTimeMillis(); // 上一次心跳续租的墙钟时间戳
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public RunStateTracker(RunCheckpointRepository repository,
         @Value("${pilot.instance.id:}") String configuredInstanceId, StorageHealthService storageHealth) {
-        this.repository = repository;
-        this.storageHealth = storageHealth;
+        this.repository = Checks.isNotNull(repository, "RunCheckpointRepository 不能为空");
+        this.storageHealth = Checks.isNotNull(storageHealth, "StorageHealthService 不能为空");
         this.instanceId = configuredInstanceId == null || configuredInstanceId.isBlank()
             ? "pilot-" + UUID.randomUUID().toString().substring(0, 8) : configuredInstanceId.strip();
     }
 
     public RunStateTracker(RunCheckpointRepository repository, String configuredInstanceId) {
         this(repository, configuredInstanceId, new StorageHealthService());
+    }
+
+    @Autowired
+    void useMaintenance(PilotDataDir dataDir) {
+        Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
+        this.maintenance = dataDir.maintenance();
     }
 
     public String instanceId() {
@@ -98,7 +98,7 @@ public class RunStateTracker {
         begin(sessionId, runId, workspace, RunCheckpoint.MODE_ACT, null, runId, List.of());
     }
 
-    /** 新运行开始（带完整可恢复模式/技能/幂等账本组/延迟工具快照）。 */
+    /** 新运行开始（带完整可恢复模式、技能、幂等账本组与延迟工具快照）。 */
     public void begin(String sessionId, String runId, String workspace, String executionMode, String skill,
         String journalGroupId, List<String> deferredTools) {
         Instant now = Instant.now();
@@ -143,48 +143,16 @@ public class RunStateTracker {
         }
     }
 
-    /** 根据事件推进检查点；未知事件忽略。 */
+    /** 根据事件推进检查点；文本增量等不影响调度的事件直接忽略以减少写盘。 */
     public void onEvent(String sessionId, String runId, SessionEvent event) {
         if (event == null || sessionId == null || runId == null || !affectsCheckpoint(event)) {
-            // 文本增量占事件的绝大多数，且不改变调度状态：连读库都省掉
             return;
         }
         try {
-            RunCheckpoint current = repository.find(runId)
-                .orElseGet(() -> RunCheckpoint.start(runId, sessionId, null, instanceId, Instant.now(), DEFAULT_LEASE));
             Instant now = Instant.now();
-            RunCheckpoint updated = switch (event) {
-                case RunStarted ignored -> current.advance(current.step(), current.lastToolCallId(), "收到任务输入",
-                    "请求模型决定下一步", RunCheckpoint.PHASE_MODEL, now);
-                case ToolStarted started -> current.advance(current.step(), started.callId(),
-                    current.lastSuccessfulStep(), "等待工具 " + started.name() + " 返回", RunCheckpoint.PHASE_TOOL, now);
-                case ToolCompleted completed -> current.advance(current.step() + 1, completed.callId(),
-                    "工具调用成功：" + Texts.oneLine(completed.resultSummary(), 120), "根据工具结果决定下一步", RunCheckpoint.PHASE_MODEL,
-                    now);
-                case ApprovalRequired approval ->
-                    current.advance(current.step(), current.lastToolCallId(), current.lastSuccessfulStep(),
-                        "等待用户批准 " + approval.name(), RunCheckpoint.PHASE_WAITING_APPROVAL, now);
-                case ApprovalResolved ignored -> current.advance(current.step(), current.lastToolCallId(),
-                    current.lastSuccessfulStep(), "继续执行已批准的工具", RunCheckpoint.PHASE_TOOL, now);
-                case RunRetrying retrying ->
-                    current.advance(current.step(), current.lastToolCallId(), current.lastSuccessfulStep(),
-                        "等待模型恢复后重试（第 " + retrying.attempt() + " 次）", RunCheckpoint.PHASE_MODEL, now);
-                case RunCompleted ignored -> current.advance(current.step(), current.lastToolCallId(), "本轮已完成",
-                    "等待用户验收或下一轮输入", RunCheckpoint.PHASE_FINISHED, now).status(RunCheckpoint.STATUS_COMPLETED, now);
-                case RunEnded ended -> current
-                    .advance(current.step(), current.lastToolCallId(), "本轮结束：" + ended.outcome(),
-                        ended.outcome().resumable() ? "可继续执行" : "按终态处理", RunCheckpoint.PHASE_FINISHED, now)
-                    .status(ended.outcome().checkpointStatus(), now);
-                case RunCancelled ignored ->
-                    current.advance(current.step(), current.lastToolCallId(), "运行已被取消，进度与对话已保存", "确认后可继续执行",
-                        RunCheckpoint.PHASE_FINISHED, now).status(RunCheckpoint.STATUS_INTERRUPTED, now);
-                case RunFailed failed -> current.advance(current.step(), current.lastToolCallId(),
-                    current.lastSuccessfulStep() == null ? "本轮未成功完成任何步骤" : current.lastSuccessfulStep(),
-                    failed.retryable() ? "确认原因后可继续执行" : "按失败原因处理后重新开始", RunCheckpoint.PHASE_FINISHED, now)
-                    .status(failed.retryable() ? RunCheckpoint.STATUS_INTERRUPTED : RunCheckpoint.STATUS_FAILED, now);
-                // 文本增量等事件不影响调度状态：不写库，否则每个 token 都会产生一次落盘
-                default -> null;
-            };
+            RunCheckpoint current = repository.find(runId)
+                .orElseGet(() -> RunCheckpoint.start(runId, sessionId, null, instanceId, now, DEFAULT_LEASE));
+            RunCheckpoint updated = advanceForEvent(current, event, now);
             if (updated != null && !updated.equals(current)) {
                 repository.save(updated);
             }
@@ -212,7 +180,7 @@ public class RunStateTracker {
         }
     }
 
-    /** 读取会话最近一次检查点（优先活跃/可恢复项，否则取最新终态），供 /continue 保留执行模式与账本组。 */
+    /** 读取会话最近一次检查点（优先活跃/可恢复项，否则取最新终态），供续跑保留执行模式与账本组。 */
     public Optional<RunCheckpoint> latest(String sessionId) {
         try {
             Optional<RunCheckpoint> active = repository.activeForSession(sessionId);
@@ -251,26 +219,13 @@ public class RunStateTracker {
         return lostLeases.containsKey(runId);
     }
 
-    private synchronized void recordLostLease(String runId, String state) {
-        if (lostLeases.size() >= MAX_LOST_LEASES) {
-            lostLeases.keySet().stream().filter(key -> !activeRuns.containsKey(key)).findAny()
-                .ifPresent(lostLeases::remove);
-        }
-        lostLeases.put(runId, state);
-    }
-
     public String leaseState(String runId) {
         return lostLeases.get(runId);
     }
 
     /**
-     * 启动恢复：把上次遗留的运行标记为中断并释放租约，返回可接管的运行清单。
-     *
-     * <p>不删除检查点：用户需要看到「上次做到哪一步、下一步本来要做什么」。
-     *
-     * <p>只上报「上次退出时确实在跑」的运行（RUNNING / PAUSED）。检查点被标成 INTERRUPTED
-     * 说明上一次启动已经收敛过它，再报一次只是噪音——同一条记录会在每次启动时重复出现，
-     * 让真正的新中断淹没在旧账里。这类检查点只顺手释放可能残留的租约，不进清单。
+     * 启动恢复：把上次退出时仍在运行或暂停的检查点收敛为中断并释放租约，返回接管清单；
+     * 已收敛的 INTERRUPTED 检查点仅释放残留过期租约，不重复上报且不刷新 updated_at。
      */
     public List<RecoveryEntry> recoverAfterRestart() {
         Instant now = Instant.now();
@@ -283,25 +238,8 @@ public class RunStateTracker {
             if (alreadyConverged && checkpoint.owner() == null) {
                 continue;
             }
-            String leaseState;
-            try {
-                boolean leasedByOther = checkpoint.leasedByOther(instanceId, now);
-                if (leasedByOther && checkpoint.leaseActive(now)) {
-                    continue;
-                }
-                if (!instanceId.equals(checkpoint.owner())
-                    && !repository.claimLease(checkpoint.runId(), instanceId, now, DEFAULT_LEASE)) {
-                    continue;
-                }
-                Instant releaseStamp = alreadyConverged ? checkpoint.updatedAt() : now;
-                repository.releaseLease(checkpoint.runId(), instanceId, RunCheckpoint.STATUS_INTERRUPTED, releaseStamp);
-                leaseState = checkpoint.owner() != null && !instanceId.equals(checkpoint.owner())
-                    ? "上一个租约属于其他实例（" + checkpoint.owner() + "），已接管过期租约并收敛为中断" : "已释放本机遗留租约";
-            } catch (RuntimeException e) {
-                leaseState = "租约收敛失败：" + e.getMessage();
-                persistenceFailure(checkpoint.runId(), "收敛运行租约失败", e);
-            }
-            if (alreadyConverged) {
+            String leaseState = convergeCheckpointLease(checkpoint, alreadyConverged, now);
+            if (leaseState == null || alreadyConverged) {
                 continue;
             }
             entries.add(new RecoveryEntry(checkpoint.runId(), checkpoint.sessionId(), "第 " + checkpoint.step() + " 步",
@@ -315,7 +253,7 @@ public class RunStateTracker {
 
     /** 注入墙钟供休眠唤醒续租测试使用。 */
     void withWallClock(LongSupplier wallClock) {
-        this.wallClock = wallClock;
+        this.wallClock = Checks.isNotNull(wallClock, "墙钟提供者不能为空");
         this.lastHeartbeatMs = wallClock.getAsLong();
     }
 
@@ -337,7 +275,7 @@ public class RunStateTracker {
             log.info("检测到系统休眠唤醒（距上次心跳约 {} 秒），立即续租 {} 个活跃运行", Math.max(1L, gapMs / 1_000L), activeRuns.size());
         }
         Instant now = Instant.ofEpochMilli(nowMs);
-        for (var entry : activeRuns.entrySet()) {
+        for (Map.Entry<String, String> entry : activeRuns.entrySet()) {
             String runId = entry.getKey();
             try {
                 if (repository.renewLease(runId, instanceId, now, DEFAULT_LEASE)) {
@@ -355,12 +293,73 @@ public class RunStateTracker {
         }
     }
 
+    private String convergeCheckpointLease(RunCheckpoint checkpoint, boolean alreadyConverged, Instant now) {
+        try {
+            if (checkpoint.leasedByOther(instanceId, now) && checkpoint.leaseActive(now)) {
+                return null;
+            }
+            if (!instanceId.equals(checkpoint.owner())
+                && !repository.claimLease(checkpoint.runId(), instanceId, now, DEFAULT_LEASE)) {
+                return null;
+            }
+            Instant releaseStamp = alreadyConverged ? checkpoint.updatedAt() : now;
+            repository.releaseLease(checkpoint.runId(), instanceId, RunCheckpoint.STATUS_INTERRUPTED, releaseStamp);
+            return checkpoint.owner() != null && !instanceId.equals(checkpoint.owner())
+                ? "上一个租约属于其他实例（" + checkpoint.owner() + "），已接管过期租约并收敛为中断" : "已释放本机遗留租约";
+        } catch (RuntimeException e) {
+            persistenceFailure(checkpoint.runId(), "收敛运行租约失败", e);
+            return "租约收敛失败：" + e.getMessage();
+        }
+    }
+
+    private synchronized void recordLostLease(String runId, String state) {
+        if (lostLeases.size() >= MAX_LOST_LEASES) {
+            lostLeases.keySet().stream().filter(key -> !activeRuns.containsKey(key)).findAny()
+                .ifPresent(lostLeases::remove);
+        }
+        lostLeases.put(runId, state);
+    }
+
     private void persistenceFailure(String runId, String action, RuntimeException cause) {
         if (runId != null) {
             recordLostLease(runId, action);
         }
         storageHealth.markDegraded("run-checkpoint", runId == null ? action : action + "：" + runId);
         log.warn("{}，运行 {}", action, runId, cause);
+    }
+
+    private static RunCheckpoint advanceForEvent(RunCheckpoint current, SessionEvent event, Instant now) {
+        return switch (event) {
+            case RunStarted ignored -> current.advance(current.step(), current.lastToolCallId(), "收到任务输入",
+                "请求模型决定下一步", RunCheckpoint.PHASE_MODEL, now);
+            case ToolStarted started -> current.advance(current.step(), started.callId(),
+                current.lastSuccessfulStep(), "等待工具 " + started.name() + " 返回", RunCheckpoint.PHASE_TOOL, now);
+            case ToolCompleted completed -> current.advance(current.step() + 1, completed.callId(),
+                "工具调用成功：" + Texts.oneLine(completed.resultSummary(), 120), "根据工具结果决定下一步", RunCheckpoint.PHASE_MODEL,
+                now);
+            case ApprovalRequired approval ->
+                current.advance(current.step(), current.lastToolCallId(), current.lastSuccessfulStep(),
+                    "等待用户批准 " + approval.name(), RunCheckpoint.PHASE_WAITING_APPROVAL, now);
+            case ApprovalResolved ignored -> current.advance(current.step(), current.lastToolCallId(),
+                current.lastSuccessfulStep(), "继续执行已批准的工具", RunCheckpoint.PHASE_TOOL, now);
+            case RunRetrying retrying ->
+                current.advance(current.step(), current.lastToolCallId(), current.lastSuccessfulStep(),
+                    "等待模型恢复后重试（第 " + retrying.attempt() + " 次）", RunCheckpoint.PHASE_MODEL, now);
+            case RunCompleted ignored -> current.advance(current.step(), current.lastToolCallId(), "本轮已完成",
+                "等待用户验收或下一轮输入", RunCheckpoint.PHASE_FINISHED, now).status(RunCheckpoint.STATUS_COMPLETED, now);
+            case RunEnded ended -> current
+                .advance(current.step(), current.lastToolCallId(), "本轮结束：" + ended.outcome(),
+                    ended.outcome().resumable() ? "可继续执行" : "按终态处理", RunCheckpoint.PHASE_FINISHED, now)
+                .status(ended.outcome().checkpointStatus(), now);
+            case RunCancelled ignored ->
+                current.advance(current.step(), current.lastToolCallId(), "运行已被取消，进度与对话已保存", "确认后可继续执行",
+                    RunCheckpoint.PHASE_FINISHED, now).status(RunCheckpoint.STATUS_INTERRUPTED, now);
+            case RunFailed failed -> current.advance(current.step(), current.lastToolCallId(),
+                current.lastSuccessfulStep() == null ? "本轮未成功完成任何步骤" : current.lastSuccessfulStep(),
+                failed.retryable() ? "确认原因后可继续执行" : "按失败原因处理后重新开始", RunCheckpoint.PHASE_FINISHED, now)
+                .status(failed.retryable() ? RunCheckpoint.STATUS_INTERRUPTED : RunCheckpoint.STATUS_FAILED, now);
+            default -> null;
+        };
     }
 
     private static boolean affectsCheckpoint(SessionEvent event) {
@@ -370,7 +369,7 @@ public class RunStateTracker {
             || event instanceof RunFailed;
     }
 
-    /** 运行结束状态可能是任务状态，也可能是失败码；这里归并成检查点的四种终态。 */
+    /** 将任务状态或失败码归并为检查点的四种终态。 */
     private static String terminalStatus(String status) {
         if (TaskControlStatus.COMPLETED.is(status)) {
             return RunCheckpoint.STATUS_COMPLETED;
@@ -388,5 +387,4 @@ public class RunStateTracker {
         }
         return RunCheckpoint.STATUS_FAILED;
     }
-
 }

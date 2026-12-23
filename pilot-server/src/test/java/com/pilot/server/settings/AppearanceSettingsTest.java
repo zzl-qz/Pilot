@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.settings;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -173,6 +172,15 @@ class AppearanceSettingsTest {
         assertFalse(cleared.hasCustomImage());
         assertEquals("", cleared.recommendedAccent());
         assertFalse(Files.exists(storedPath));
+    }
+
+    @Test
+    void rejectsNullDependenciesOnConstruction() {
+        PilotDataDir dataDir = new PilotDataDir(tempDir.resolve(".pilot").toString());
+        assertThrows(IllegalArgumentException.class, () -> new AppearanceSettings(null, dataDir));
+        assertThrows(IllegalArgumentException.class,
+            () -> new AppearanceSettings(new InMemorySettingsStore(), null));
+        assertThrows(IllegalArgumentException.class, () -> new AppearanceSettingsController(null));
     }
 
     private static AppearanceSettings createSqliteSettings(Path dbFile, PilotDataDir dataDir) {

@@ -17,29 +17,24 @@ import com.pilot.core.util.HostOs;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 服务端活跃运行防休眠守卫（跨平台：macOS / Linux / Windows）。
+ * 服务端活跃运行防休眠守卫（跨平台支持 macOS / Linux / Windows）。
  *
- * <p>当进程内存在至少 1 个活跃 Agent 运行时阻止系统空闲休眠，最后一个运行结束或服务停机时立刻释放：
- * <ul>
- *   <li>macOS：使用 {@code caffeinate -i -w <pid>} 阻止系统空闲休眠（允许息屏，且随 JVM 退出自动释放）；</li>
- *   <li>Linux：使用 {@code systemd-inhibit --what=idle --mode=block ... cat} 通过 stdin 管道保活，
- *       释放或 JVM 异常终止时管道 EOF 自动退出释放锁；</li>
- *   <li>Windows：使用 {@code powershell.exe} 调用 {@code kernel32!SetThreadExecutionState} 设置
- *       {@code ES_CONTINUOUS | ES_SYSTEM_REQUIRED} 并阻塞等待 stdin EOF，在 {@code finally} 中恢复状态；</li>
- *   <li>极简容器/无权限/缺少系统工具时记录一次提示并优雅降级，绝不阻塞或中断正常任务。</li>
- * </ul>
+ * <p>活跃运行数从 0 变为正数时优先通过 JDK 25 FFM 原生调用或平台命令（macOS {@code caffeinate}、
+ * Linux {@code systemd-inhibit}、Windows {@code SetThreadExecutionState}）阻止系统空闲休眠；
+ * 最后一个运行结束或服务关闭时立即释放，缺少工具或权限时静默降级不阻塞任务。
  */
 @Component
 @Slf4j
 public class ActiveRunAwakeGuard implements AutoCloseable {
-    private static final long STOP_WAIT_MILLIS = 500L;
+
+    private static final long STOP_WAIT_MILLIS = 500L; // 等待防休眠子进程退出的超时毫秒数
     private static final String MAC_CAFFEINATE = "caffeinate";
     private static final String LINUX_SYSTEMD_INHIBIT = "systemd-inhibit";
     private static final String LINUX_HOLD_COMMAND = "cat";
     private static final String WINDOWS_POWERSHELL = "powershell.exe";
     private static final String INHIBIT_WHO = "Pilot";
     private static final String INHIBIT_WHY = "Pilot active agent run";
-    // 使用无符号十进制常量避免 Windows PowerShell 5.1 将 0x80000001 解析为负 Int32 导致类型转换失败。
+    // 使用无符号十进制常量避免 Windows PowerShell 5.1 将 0x80000001 解析为负 Int32 导致类型转换失败
     private static final String WINDOWS_KEEP_AWAKE_SCRIPT = "Add-Type -Namespace Pilot -Name Power -MemberDefinition "
         + "'[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint esFlags);'; "
         + "[Pilot.Power]::SetThreadExecutionState([uint32]2147483649) | Out-Null; "
@@ -59,14 +54,14 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         InhibitorHandle start(List<String> command, boolean gracefulStdinEof) throws IOException;
     }
 
-    private final boolean enabled;
-    private final String osName;
-    private final long pid;
-    private final InhibitorStarter starter;
-    private final boolean allowNativeFfm;
-    private InhibitorHandle active;
-    private boolean unavailable;
-    private boolean closed;
+    private final boolean enabled; // 是否启用防休眠守卫
+    private final String osName; // 目标操作系统名称
+    private final long pid; // 当前 JVM 进程号（macOS caffeinate -w 使用）
+    private final InhibitorStarter starter; // 防休眠子进程启动器
+    private final boolean allowNativeFfm; // 是否允许优先尝试原生 FFM 防休眠接口
+    private InhibitorHandle active; // 当前持有的防休眠句柄
+    private boolean unavailable; // 平台不支持或命令缺失后的熔断标记
+    private boolean closed; // 服务停机关闭标记
 
     @Autowired
     public ActiveRunAwakeGuard(@Value("${pilot.awake.enabled:true}") boolean enabled) {
@@ -89,7 +84,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
     /** 单测或显式关闭场景使用的空实现：绝不拉起任何系统进程。 */
     public static ActiveRunAwakeGuard noop() {
         return new ActiveRunAwakeGuard(false, "", 0L, (command, gracefulStdinEof) -> {
-            throw new IllegalStateException("noop guard must not start inhibitor processes");
+            throw new IllegalStateException("空实现防休眠守卫不应启动系统进程");
         });
     }
 
@@ -130,14 +125,17 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         if (unavailable) {
             return;
         }
+
+        // 优先走原生 FFM 断言，避免额外拉起子进程
         if (allowNativeFfm) {
-            var nativeAwake = PilotNativeSystem.acquireAwake();
+            Optional<PilotNativeSystem.AwakeResult> nativeAwake = PilotNativeSystem.acquireAwake();
             if (nativeAwake.isPresent() && nativeAwake.get().active()) {
                 active = new NativeFfmAwakeHandle();
                 log.debug("已通过 JDK 25 FFM 启用原生防休眠断言（backend={}）", nativeAwake.get().backend());
                 return;
             }
         }
+
         Optional<List<String>> command = resolveCommand(osName, pid);
         if (command.isEmpty()) {
             unavailable = true;
@@ -188,9 +186,9 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         return new SystemProcessHandle(process, gracefulStdinEof);
     }
 
-    private static final class SystemProcessHandle implements InhibitorHandle {
-        private final Process process;
-        private final boolean gracefulStdinEof;
+    private static class SystemProcessHandle implements InhibitorHandle {
+        private final Process process; // 防休眠子进程句柄
+        private final boolean gracefulStdinEof; // 是否优先通过关闭 stdin EOF 优雅退出
 
         private SystemProcessHandle(Process process, boolean gracefulStdinEof) {
             this.process = process;
@@ -230,8 +228,8 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         }
     }
 
-    private static final class NativeFfmAwakeHandle implements InhibitorHandle {
-        private volatile boolean held = true;
+    private static class NativeFfmAwakeHandle implements InhibitorHandle {
+        private volatile boolean held = true; // 本句柄是否仍逻辑持有原生断言
 
         @Override
         public boolean isAlive() {

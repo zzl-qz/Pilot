@@ -3,6 +3,7 @@ package com.pilot.server.run;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -283,6 +284,43 @@ class InterruptedRunRecoveryTest {
             .withTaskControls(tasks).withResumeCircuitBreaker(new GoalResumeCircuitBreaker(dataDir, mapper))
             .withResumeLauncher(launchedOn::add).afterSingletonsInstantiated();
         assertEquals(List.of(goalSession.id()), launchedOn, "动态开启 autoResumeGoals 后必须立即生效触发续跑");
+    }
+
+    @Test
+    void resetClearsCircuitBreakerAndAuxiliaryRecoveryTypesRespectContracts(@TempDir Path tempDir) {
+        PilotDataDir dataDir = new PilotDataDir(tempDir.toString());
+        JsonMapper mapper = JsonMapper.builder().build();
+        GoalResumeCircuitBreaker breaker = new GoalResumeCircuitBreaker(dataDir, mapper);
+        Instant t0 = Instant.parse("2026-12-16T06:00:00Z");
+
+        assertTrue(breaker.evaluateAndRecord("ses_reset", t0).allowed());
+        assertEquals(1, breaker.state("ses_reset").resumeAttempts());
+        breaker.reset("ses_reset");
+        assertEquals(0, breaker.state("ses_reset").resumeAttempts());
+        assertFalse(breaker.evaluateAndRecord(" ", t0).allowed());
+
+        RecoveryReportService report = new RecoveryReportService();
+        assertFalse(report.latest().completed());
+        assertEquals(0, report.latest().count());
+        RunStateTracker.RecoveryEntry entry =
+            new RunStateTracker.RecoveryEntry("run_1", "ses_1", "第 2 步", "编译完成", "继续测试", "/ws", "已释放本机遗留租约", t0);
+        report.record("inst-1", List.of(entry), "已收敛 1 个遗留运行");
+        assertTrue(report.latest().completed());
+        assertEquals(1, report.latest().count());
+
+        WorkspaceBusyException emptyBusy = new WorkspaceBusyException(null);
+        assertEquals(RunStarter.WorkspaceConflict.CODE, emptyBusy.code());
+        assertTrue(emptyBusy.fields().isEmpty());
+        RunStarter.WorkspaceConflict conflict = new RunStarter.WorkspaceConflict(RunStarter.WorkspaceConflict.CODE,
+            "ses_a", "会话 A", "run_a", "/ws", true, false, "工作区正被占用");
+        WorkspaceBusyException detailedBusy = new WorkspaceBusyException(conflict);
+        assertEquals("ses_a", detailedBusy.fields().get("occupantSessionId"));
+        assertEquals("run_a", detailedBusy.fields().get("occupantRunId"));
+
+        SessionService sessions = new SessionService(Clock.systemUTC());
+        assertThrows(IllegalArgumentException.class, () -> new InterruptedRunRecovery(null, sessions));
+        assertThrows(IllegalArgumentException.class, () -> new InterruptedRunRecovery(RunRepository.noop(), null));
+        assertFalse(GoalAutoResumeConfiguration.launchGoalAutoResume(null, null, "ses_1"));
     }
 
     private static void startGoal(TaskControlService tasks, String sessionId, String phase) {

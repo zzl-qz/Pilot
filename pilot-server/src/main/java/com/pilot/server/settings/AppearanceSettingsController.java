@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.settings;
 
 import java.io.IOException;
@@ -28,32 +27,29 @@ import com.pilot.server.settings.AppearanceSettings.BackgroundUpdate;
 import com.pilot.server.settings.AppearanceSettings.StoredBackgroundFile;
 import com.pilot.server.settings.AppearanceSettings.UploadPayload;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
-/** 工作台外观与自定义背景图接口：在 {@code .pilot} 持久化，供 Web 与桌面端共享。 */
+/**
+ * 工作台外观与自定义背景图接口：在 {@code .pilot} 持久化，供 Web 与桌面端共享。
+ */
 @RestController
 @RequestMapping("/api/settings/appearance")
-@RequiredArgsConstructor
 @Slf4j
 public class AppearanceSettingsController {
-    private final AppearanceSettings appearanceSettings;
 
-    /**
-     * 读取当前背景图配置与自定义图片状态。
-     *
-     * <p>示例：{@code BackgroundSnapshot snapshot = controller.readAppearance();}
-     */
+    private final AppearanceSettings appearanceSettings; // 外观与背景图设置服务
+
+    public AppearanceSettingsController(AppearanceSettings appearanceSettings) {
+        this.appearanceSettings = Checks.isNotNull(appearanceSettings, "AppearanceSettings 不能为空");
+    }
+
+    /** 读取当前背景图配置与自定义图片状态。 */
     @GetMapping
     public BackgroundSnapshot readAppearance() {
         return appearanceSettings.readSnapshot();
     }
 
-    /**
-     * 更新背景模式、内置壁纸、显示范围、可见度或模糊度设置。
-     *
-     * <p>示例：{@code controller.updateAppearance(new BackgroundUpdate("preset", "aurora-mist", "thread", 35, 4, null));}
-     */
+    /** 更新背景模式、内置壁纸、显示范围、可见度或模糊度设置。 */
     @PutMapping
     public BackgroundSnapshot updateAppearance(@RequestBody(required = false) BackgroundUpdate request) {
         BackgroundUpdate validRequest =
@@ -61,11 +57,7 @@ public class AppearanceSettingsController {
         return appearanceSettings.updateSettings(validRequest);
     }
 
-    /**
-     * 上传并校验自定义背景图片（PNG / JPEG / WebP / GIF，最大 10 MB）。
-     *
-     * <p>示例：{@code controller.uploadBackground(file, "sky");}
-     */
+    /** 上传并校验自定义背景图片（PNG / JPEG / WebP / GIF，最大 10 MB）。 */
     @PostMapping(value = "/background", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> uploadBackground(@RequestParam("file") MultipartFile file,
         @RequestParam(value = "recommendedAccent", required = false) String recommendedAccent) {
@@ -86,21 +78,13 @@ public class AppearanceSettingsController {
         }
     }
 
-    /**
-     * 删除已保存的自定义背景图片并恢复默认纯色背景。
-     *
-     * <p>示例：{@code BackgroundSnapshot snapshot = controller.deleteBackground();}
-     */
+    /** 删除已保存的自定义背景图片并恢复默认纯色背景。 */
     @DeleteMapping("/background")
     public BackgroundSnapshot deleteBackground() {
         return appearanceSettings.clearCustomBackground();
     }
 
-    /**
-     * 读取当前已持久化的自定义背景图片二进制内容。
-     *
-     * <p>示例：{@code ResponseEntity<Resource> response = controller.readBackgroundImage("v1");}
-     */
+    /** 读取当前已持久化的自定义背景图片二进制内容。 */
     @GetMapping("/background")
     public ResponseEntity<Resource> readBackgroundImage(@RequestParam(value = "v", required = false) String version) {
         Optional<StoredBackgroundFile> stored = appearanceSettings.resolveCustomBackgroundFile();

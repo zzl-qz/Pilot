@@ -7,9 +7,13 @@ import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
 
-/** HTTP 与定时器共用的已占位投递入口；调用前 claimRun，失败必释放。 */
+/**
+ * HTTP 与定时器共用的已占位投递工具：调用前需先 {@code claimRun}，投递异常时确保释放槽位并补发失败事件。
+ */
 public final class RunSubmissionService {
+
     private RunSubmissionService() {
     }
 
@@ -35,6 +39,8 @@ public final class RunSubmissionService {
 
     private static void submit(SessionService sessions, RunStarter runs, String sessionId, String runId,
         RunStarted started, Runnable action) {
+        Checks.isNotNull(sessions, "SessionService 不能为空");
+        Checks.isNotNull(runs, "RunStarter 不能为空");
         try {
             sessions.publish(sessionId, runId, started);
             action.run();
@@ -44,7 +50,7 @@ public final class RunSubmissionService {
                 sessions.publish(sessionId, runId,
                     new RunFailed(RunFailureCode.START_FAILED, "启动失败：" + e.getMessage(), true));
             } catch (RuntimeException reportingFailure) {
-                // 回执失败不能盖过原始投递异常，也不能丢掉第二次失败的诊断信息。
+                // 回执失败不能盖过原始投递异常，也不能丢掉第二次失败的诊断信息
                 if (reportingFailure != e) {
                     e.addSuppressed(reportingFailure);
                 }

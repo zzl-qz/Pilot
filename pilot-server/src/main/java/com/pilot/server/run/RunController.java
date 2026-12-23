@@ -17,16 +17,22 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.workspace.ChangeService;
 import com.pilot.server.workspace.RunSnapshotService;
 
-import lombok.RequiredArgsConstructor;
-
-/** 运行控制：取消执行、回滚改动与查看本轮改动。 */
+/**
+ * 运行控制接口：取消执行、暂停任务、查看本轮文件改动与按快照回滚。
+ */
 @RestController
 @RequestMapping("/api/runs")
-@RequiredArgsConstructor
 public class RunController {
-    private final RunStarter runStarter;
-    private final RunSnapshotService snapshots;
-    private final ChangeService changes;
+
+    private final RunStarter runStarter; // 运行控制与工作区锁入口
+    private final RunSnapshotService snapshots; // 运行前后文件快照服务
+    private final ChangeService changes; // 实时工作区差异计算服务
+
+    public RunController(RunStarter runStarter, RunSnapshotService snapshots, ChangeService changes) {
+        this.runStarter = Checks.isNotNull(runStarter, "RunStarter 不能为空");
+        this.snapshots = Checks.isNotNull(snapshots, "RunSnapshotService 不能为空");
+        this.changes = Checks.isNotNull(changes, "ChangeService 不能为空");
+    }
 
     @PostMapping("/{runId}/cancel")
     public CancelResponse cancel(@PathVariable String runId) {
@@ -59,7 +65,7 @@ public class RunController {
             if (!summary) {
                 return report;
             }
-            var files = report.files().stream()
+            List<ChangeService.RunFileChange> files = report.files().stream()
                 .map(file -> file.diff() == null || file.diff().isEmpty() ? file : new ChangeService.RunFileChange(
                     file.path(), file.status(), file.added(), file.removed(), null, file.note(), file.countsKnown()))
                 .toList();
@@ -78,8 +84,8 @@ public class RunController {
         String operationId = "restore_" + UUID.randomUUID();
         Path workspace = Path.of(meta.workspace());
         Checks.isTrue(runStarter.lockWorkspace(operationId, workspace),
-            () -> new ResponseStatusException(HttpStatus.CONFLICT,
-                "工作区仍有任务在运行，请结束后再回滚" + runStarter.workspaceOccupant(workspace).map(name -> "；占用方：" + name).orElse("")));
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "工作区仍有任务在运行，请结束后再回滚"
+                + runStarter.workspaceOccupant(workspace).map(name -> "；占用方：" + name).orElse("")));
         try {
             return snapshots.rollback(runId);
         } catch (IllegalArgumentException e) {

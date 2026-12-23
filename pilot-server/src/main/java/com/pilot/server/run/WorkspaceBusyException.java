@@ -6,10 +6,11 @@ import java.util.Map;
 import com.pilot.server.api.StructuredConflict;
 
 /**
- * 工作区写锁冲突：另一会话或独占操作正占着同一/重叠物理目录，返回结构化 409 供前端一键切 worktree、协同并行、排队或改 plan。
+ * 工作区写锁冲突异常：另一会话或独占操作占用重叠物理目录时抛出，映射为结构化 HTTP 409 响应。
  */
-public final class WorkspaceBusyException extends IllegalStateException implements StructuredConflict {
-    private final RunStarter.WorkspaceConflict conflict;
+public class WorkspaceBusyException extends IllegalStateException implements StructuredConflict {
+
+    private final RunStarter.WorkspaceConflict conflict; // 结构化冲突上下文详情
 
     public WorkspaceBusyException(RunStarter.WorkspaceConflict conflict) {
         super(conflict == null ? "工作区正被其他会话写入" : conflict.message());

@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.server.settings;
 
 import java.io.IOException;
@@ -14,30 +13,50 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import com.pilot.core.util.ImageFiles;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.settings.AppearanceSettings.BackgroundPayloadTooLargeException;
 import com.pilot.server.settings.AppearanceSettings.StoredBackgroundFile;
 import com.pilot.server.settings.AppearanceSettings.UploadPayload;
 import com.pilot.server.store.PilotDataDir;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-/** 负责 {@code .pilot/appearance/} 目录下的自定义背景图片校验、原子落盘与旧文件清理。 */
+/**
+ * 负责 {@code .pilot/appearance/} 目录下的自定义背景图片校验、原子落盘与旧文件清理。
+ */
 @Slf4j
-final class AppearanceBackgroundStorage {
-    private static final int MAX_NAME_LENGTH = 80;
-    private static final Map<String, String> ALLOWED_IMAGE_MIMES =
-        Map.of("image/png", "png", "image/jpeg", "jpg", "image/webp", "webp", "image/gif", "gif");
-    private static final Pattern SAFE_STORED_FILE = Pattern.compile("^background-[A-Za-z0-9_-]+\\.(png|jpg|webp|gif)$");
+class AppearanceBackgroundStorage {
 
-    private final Path appearanceDirectory;
+    private static final int MAX_NAME_LENGTH = 80; // 展示文件名最大保留长度
+    private static final Map<String, String> ALLOWED_IMAGE_MIMES =
+        Map.of("image/png", "png", "image/jpeg", "jpg", "image/webp", "webp", "image/gif", "gif"); // 允许落盘的背景图 MIME 与扩展名映射
+    private static final Pattern SAFE_STORED_FILE = Pattern.compile("^background-[A-Za-z0-9_-]+\\.(png|jpg|webp|gif)$"); // 磁盘背景文件名白名单格式
+    private static final Pattern CONTROL_CHARS = Pattern.compile("[\\p{Cntrl}]"); // 控制字符清洗正则
+
+    @Getter
+    static class WrittenImage {
+        private final String fileName; // 落盘文件名
+        private final String mimeType; // 探测到的实际 MIME 类型
+        private final String displayName; // 清洗后的展示文件名
+        private final String version; // 用于缓存失效控制的版本号
+
+        WrittenImage(String fileName, String mimeType, String displayName, String version) {
+            this.fileName = fileName;
+            this.mimeType = mimeType;
+            this.displayName = displayName;
+            this.version = version;
+        }
+    }
+
+    private final Path appearanceDirectory; // 背景图片持久化根目录
 
     AppearanceBackgroundStorage(PilotDataDir dataDir) {
+        Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
         this.appearanceDirectory = dataDir.file("appearance").toAbsolutePath().normalize();
     }
 
-    record WrittenImage(String fileName, String mimeType, String displayName, String version) {
-    }
-
+    /** 校验上传图片内容与尺寸后原子写入磁盘，并清理此前遗留的背景文件。 */
     WrittenImage writeValidatedImage(UploadPayload payload) {
         byte[] bytes = validateUploadBytes(payload);
         ImageFiles.Inspection inspection = inspectUploadImage(bytes);
@@ -45,12 +64,14 @@ final class AppearanceBackgroundStorage {
         String shortUuid = UUID.randomUUID().toString().replace("-", "").substring(0, 8);
         String version = System.currentTimeMillis() + "-" + shortUuid;
         String fileName = "background-" + version + "." + extension;
+
         writeAtomically(fileName, bytes);
         String displayName = sanitizeDisplayName(payload.originalFilename(), extension);
         deleteOtherBackgroundFiles(fileName);
         return new WrittenImage(fileName, inspection.detectedMime(), displayName, version);
     }
 
+    /** 校验白名单文件名并解析磁盘背景图片，防止路径穿越。 */
     Optional<StoredBackgroundFile> resolveStoredFile(String fileName, String mimeType, String version) {
         if (!SAFE_STORED_FILE.matcher(fileName).matches() || !ALLOWED_IMAGE_MIMES.containsKey(mimeType)) {
             return Optional.empty();
@@ -83,19 +104,15 @@ final class AppearanceBackgroundStorage {
 
     private static ImageFiles.Inspection inspectUploadImage(byte[] bytes) {
         ImageFiles.Inspection inspection = ImageFiles.inspect(bytes);
-        if (!inspection.valid()) {
-            throw new IllegalArgumentException("不支持或损坏的背景图片：" + inspection.reason());
-        }
-        if (!ALLOWED_IMAGE_MIMES.containsKey(inspection.detectedMime())) {
-            throw new IllegalArgumentException(
-                "不支持的图片类型 \"" + inspection.detectedMime() + "\"：仅支持 PNG、JPEG、WebP 或 GIF");
-        }
+        Checks.isTrue(inspection.valid(), "不支持或损坏的背景图片：" + inspection.reason());
+        Checks.isTrue(ALLOWED_IMAGE_MIMES.containsKey(inspection.detectedMime()),
+            "不支持的图片类型 \"" + inspection.detectedMime() + "\"：仅支持 PNG、JPEG、WebP 或 GIF");
+
         int limit = AppearanceSettings.MAX_BACKGROUND_DIMENSION;
-        if (inspection.width() <= 0 || inspection.height() <= 0 || inspection.width() > limit
-            || inspection.height() > limit) {
-            throw new IllegalArgumentException(
-                "图片尺寸 " + inspection.width() + "x" + inspection.height() + " 超出上限：最大允许 " + limit + "x" + limit);
-        }
+        boolean validSize = inspection.width() > 0 && inspection.height() > 0 && inspection.width() <= limit
+            && inspection.height() <= limit;
+        Checks.isTrue(validSize,
+            "图片尺寸 " + inspection.width() + "x" + inspection.height() + " 超出上限：最大允许 " + limit + "x" + limit);
         return inspection;
     }
 
@@ -144,7 +161,7 @@ final class AppearanceBackgroundStorage {
         String stripped = rawName.replace('\\', '/');
         int lastSlash = stripped.lastIndexOf('/');
         String baseName = lastSlash >= 0 ? stripped.substring(lastSlash + 1) : stripped;
-        String clean = baseName.replaceAll("[\\p{Cntrl}]", "_").strip();
+        String clean = CONTROL_CHARS.matcher(baseName).replaceAll("_").strip();
         if (clean.isEmpty()) {
             return "background." + extension;
         }

@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -13,6 +14,7 @@ import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.DependsOn;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -25,58 +27,81 @@ import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.RunRepository;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.settings.AutonomySettingsStore;
+import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
+import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 启动时的状态收敛：进程重启后，上一次运行不可能继续，必须把「运行」和「会话」一起收敛。
- *
- * <p>只改 runs 表是不够的——会话状态由事件驱动，缺了 {@code run.failed} 事件，
- * 会话会永远停在 RUNNING，客户端回放历史后一直显示「正在处理」。
- * 这里对每个被中断的运行补一条 {@code RunFailed("INTERRUPTED")}，事件驱动状态迁移到
- * {@code SessionStatus.INTERRUPTED}，界面即可显示「已中断 · 可继续」。
- *
- * <p>第二轮收敛检查点：释放上次遗留的租约、把状态标成 INTERRUPTED，并记录「停在第几步、
- * 下一步是什么」。默认只做安全接管准备，不自动重放工具调用；当显式开启
- * {@code pilot.recovery.auto-resume-goals=true} 且注入了 {@code resumeLauncher} 时，
- * 才对活跃未完成的 {@code GOAL} 会话在持久化崩溃环熔断保护下触发有界自动续跑。
+ * 启动状态收敛与运行期看门狗：进程重启后统一收敛中断的运行、会话、文件快照与检查点租约；
+ * 当开启 {@code pilot.recovery.auto-resume-goals} 且注入续跑器时，在持久化崩溃环熔断保护下自动续跑未完成的 Goal 会话。
  */
 @Component
-@org.springframework.context.annotation.DependsOn("historyEditCoordinator")
+@DependsOn("historyEditCoordinator")
 @Slf4j
 public class InterruptedRunRecovery implements SmartInitializingSingleton {
-    private com.pilot.server.store.DataMaintenance maintenance = new com.pilot.server.store.DataMaintenance();
-    private PilotDataDir dataDir;
+
+    private static final String MESSAGE = "服务重启导致本次运行中断，对话记忆已保留，可点「继续执行」接着跑。";
+    private static final String STALE_HEARTBEAT_MESSAGE = "运行长时间没有心跳，已中断。进度已保存，可点「继续执行」接着跑。";
+
+    @Getter
+    private static class AutoResumeSummary {
+        static final AutoResumeSummary NONE = new AutoResumeSummary(0, 0);
+
+        private final int resumed; // 本轮触发自动续跑的 Goal 会话数
+        private final int circuitBroken; // 命中崩溃环熔断而阻断的会话数
+
+        AutoResumeSummary(int resumed, int circuitBroken) {
+            this.resumed = resumed;
+            this.circuitBroken = circuitBroken;
+        }
+    }
+
+    private final RunRepository runs; // 运行表仓储
+    private final SessionService sessions; // 会话事件与状态服务
+    private final RunStateTracker tracker; // 可选运行检查点追踪器
+    private final RecoveryReportService report; // 可选启动恢复报告服务
+    private DataMaintenance maintenance = new DataMaintenance(); // 存储维护窗口读写锁
+    private PilotDataDir dataDir; // 数据根目录（供熔断状态落盘）
+    private RunRegistry registry; // 可选进程内活跃运行索引
+    private RunSnapshotService snapshots; // 可选运行文件快照服务
+    private TaskControlService taskControls; // 可选任务契约服务
+    private ObjectMapper mapper; // 可选 JSON 序列化器
+    private Consumer<String> resumeLauncher; // 可选 Goal 自动续跑启动器
+    private GoalResumeCircuitBreaker circuitBreaker; // 延迟构建的崩溃环熔断器
+    private AutonomySettingsStore autonomySettings; // 可选动态无人值守设置
+    private Clock clock = Clock.systemUTC(); // 时钟（支持单测注入）
+    private boolean autoResumeGoals = true; // 默认是否允许重启后自动续跑 Goal
+    private Boolean autoResumeOverride; // 显式覆盖开关（优先于动态配置）
+    private int maxAutoResumes = GoalResumeCircuitBreaker.DEFAULT_MAX_AUTO_RESUMES; // 单会话最大自动续跑次数
+    private long rapidCrashWindowSeconds = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_WINDOW_SECONDS; // 快速崩溃判定窗口（秒）
+    private int rapidCrashThreshold = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_THRESHOLD; // 快速崩溃触发熔断阈值
+
+    /** 兼容测试与无检查点场景。 */
+    public InterruptedRunRecovery(RunRepository runs, SessionService sessions) {
+        this(runs, sessions, null, null);
+    }
+
+    @Autowired
+    public InterruptedRunRecovery(RunRepository runs, SessionService sessions, RunStateTracker tracker,
+        RecoveryReportService report) {
+        this.runs = Checks.isNotNull(runs, "RunRepository 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.tracker = tracker;
+        this.report = report;
+    }
 
     @Autowired
     void useMaintenance(PilotDataDir dataDir) {
-        this.dataDir = dataDir;
+        this.dataDir = Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
         this.maintenance = dataDir.maintenance();
     }
-
-    private static final String MESSAGE = "服务重启导致本次运行中断，对话记忆已保留，可点「继续执行」接着跑。";
-
-    private final RunRepository runs;
-    private final SessionService sessions;
-    private final RunStateTracker tracker;
-    private final RecoveryReportService report;
-    private RunRegistry registry;
-    private com.pilot.server.workspace.RunSnapshotService snapshots;
-    private TaskControlService taskControls;
-    private ObjectMapper mapper;
-    private Consumer<String> resumeLauncher;
-    private GoalResumeCircuitBreaker circuitBreaker;
-    private AutonomySettingsStore autonomySettings;
-    private Clock clock = Clock.systemUTC();
-    private boolean autoResumeGoals = true;
-    private Boolean autoResumeOverride;
-    private int maxAutoResumes = GoalResumeCircuitBreaker.DEFAULT_MAX_AUTO_RESUMES;
-    private long rapidCrashWindowSeconds = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_WINDOW_SECONDS;
-    private int rapidCrashThreshold = GoalResumeCircuitBreaker.DEFAULT_RAPID_CRASH_THRESHOLD;
 
     @Autowired(required = false)
     void useRegistry(RunRegistry registry) {
@@ -84,7 +109,7 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
     }
 
     @Autowired(required = false)
-    void useSnapshots(com.pilot.server.workspace.RunSnapshotService snapshots) {
+    void useSnapshots(RunSnapshotService snapshots) {
         this.snapshots = snapshots;
     }
 
@@ -117,20 +142,6 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         this.maxAutoResumes = maxAutoResumes;
         this.rapidCrashWindowSeconds = rapidCrashWindowSeconds;
         this.rapidCrashThreshold = rapidCrashThreshold;
-    }
-
-    /** 兼容测试与无检查点场景。 */
-    public InterruptedRunRecovery(RunRepository runs, SessionService sessions) {
-        this(runs, sessions, null, null);
-    }
-
-    @Autowired
-    public InterruptedRunRecovery(RunRepository runs, SessionService sessions, RunStateTracker tracker,
-        RecoveryReportService report) {
-        this.runs = runs;
-        this.sessions = sessions;
-        this.tracker = tracker;
-        this.report = report;
     }
 
     public InterruptedRunRecovery withAutoResumeGoals(boolean enabled) {
@@ -180,68 +191,63 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         return this;
     }
 
-    /** 在 Web 服务开始接收请求前处理旧状态，避免把刚刚续跑的任务也标为中断。 */
+    /** 在 Web 服务开始接收请求前收敛旧状态，避免误伤刚刚续跑的新任务。 */
     @Override
     public void afterSingletonsInstantiated() {
-        try (var activity = maintenance.activity()) {
+        try (DataMaintenance.Scope activity = maintenance.activity()) {
             recover();
         }
     }
 
-    private record AutoResumeSummary(int resumed, int circuitBroken) {
-        static final AutoResumeSummary NONE = new AutoResumeSummary(0, 0);
+    /**
+     * 运行期看门狗：工作线程意外终止且未写终态事件时，仅在内存无活跃运行且检查点租约已过期时补发中断事件。
+     */
+    @Scheduled(fixedDelayString = "${pilot.recovery.watchdog-ms:30000}",
+        initialDelayString = "${pilot.recovery.watchdog-ms:30000}")
+    public void sweepStaleRuns() {
+        if (tracker == null || registry == null
+            || "false".equalsIgnoreCase(System.getProperty("pilot.recovery.watchdog"))) {
+            return;
+        }
+        try {
+            Instant now = clock.instant();
+            for (Session session : sessions.list()) {
+                if (!inFlight(session) || registry.activeRun(session.id()).isPresent()) {
+                    continue;
+                }
+                Optional<RunCheckpoint> checkpoint = tracker.current(session.id());
+                if (checkpoint.isPresent() && checkpoint.get().leaseActive(now)) {
+                    continue;
+                }
+                String runId = checkpoint.map(RunCheckpoint::runId).orElse("run_recovered-" + UUID.randomUUID());
+                if (snapshots != null) {
+                    try {
+                        snapshots.recoverInterruptedRun(runId);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+                closeSession(session.id(), runId, STALE_HEARTBEAT_MESSAGE);
+            }
+        } catch (RuntimeException e) {
+            log.warn("运行期收敛失败", e);
+        }
     }
 
     private void recover() {
         Instant now = clock.instant();
-        List<InterruptedRun> interrupted = runs.markInterrupted(now);
-        Set<String> handled = new HashSet<>();
         Set<String> interruptedRunIds = new HashSet<>();
         Set<String> runningInterruptedSessions = new LinkedHashSet<>();
-        for (InterruptedRun run : interrupted) {
-            interruptedRunIds.add(run.runId());
-            // 空白会话（从未发过消息）没有被中断的运行可言：给它补 run.failed 只会在界面上
-            // 凭空造出一张「运行已中断 · 继续执行」的卡片，所以直接跳过，状态留原样。
-            if (skippable(run.sessionId())) {
-                continue;
-            }
-            if (isRunningSession(run.sessionId())) {
-                runningInterruptedSessions.add(run.sessionId());
-            }
-            handled.add(run.sessionId());
-            closeSession(run.sessionId(), run.runId());
-        }
-        // runs 表可能压根没有对应记录（例如 run 行没写成或事件丢失），仍要收敛会话状态
-        for (Session session : sessions.list()) {
-            if (session.status().terminal() || handled.contains(session.id()) || !inFlight(session)) {
-                continue;
-            }
-            if (session.status() == SessionStatus.RUNNING) {
-                runningInterruptedSessions.add(session.id());
-            }
-            // 有检查点时用检查点里的 runId，界面才能把「继续」关联到同一次运行
-            String runId =
-                tracker == null ? null : tracker.current(session.id()).map(RunCheckpoint::runId).orElse(null);
-            if (runId != null) {
-                interruptedRunIds.add(runId);
-            }
-            closeSession(session.id(), runId == null ? "run_recovered-" + UUID.randomUUID() : runId);
-        }
+
+        // 收敛 runs 表残留运行与状态停留在进行中的会话
+        convergeInterruptedSessions(now, interruptedRunIds, runningInterruptedSessions);
         if (tracker != null) {
             for (RunCheckpoint checkpoint : tracker.resumable()) {
                 interruptedRunIds.add(checkpoint.runId());
             }
         }
-        if (snapshots != null && !interruptedRunIds.isEmpty()) {
-            try {
-                int converged = snapshots.recoverAllInterruptedRuns(interruptedRunIds);
-                if (converged > 0) {
-                    log.info("已收敛 {} 个崩溃中断运行的文件快照，检查点可继续回退", converged);
-                }
-            } catch (RuntimeException e) {
-                log.warn("崩溃中断快照收敛失败", e);
-            }
-        }
+        convergeSnapshots(interruptedRunIds);
+
+        // 释放遗留检查点租约并生成接管清单
         List<RunStateTracker.RecoveryEntry> entries = List.of();
         String trackerFailure = null;
         if (tracker != null) {
@@ -252,9 +258,64 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
                 trackerFailure = "检查点恢复失败：" + e.getMessage();
             }
         }
-        // 必须在租约、快照和会话状态全部收敛完成后，再评估是否触发有界 Goal 自动续跑。
+
+        // 必须在租约、快照和会话状态全部收敛完成后，再评估是否触发有界 Goal 自动续跑
         AutoResumeSummary resumeSummary = isAutoResumeGoalsEnabled()
             ? autoResumeInterruptedGoals(runningInterruptedSessions, now) : AutoResumeSummary.NONE;
+        recordRecoveryReport(entries, trackerFailure, resumeSummary);
+    }
+
+    private void convergeInterruptedSessions(Instant now, Set<String> interruptedRunIds,
+        Set<String> runningInterruptedSessions) {
+        List<InterruptedRun> interrupted = runs.markInterrupted(now);
+        Set<String> handled = new HashSet<>();
+        for (InterruptedRun run : interrupted) {
+            interruptedRunIds.add(run.runId());
+            // 空白或非进行中会话跳过补中断，避免界面凭空出现可继续卡片
+            Optional<Session> found = sessions.find(run.sessionId());
+            if (found.isEmpty() || !inFlight(found.get())) {
+                continue;
+            }
+            if (found.get().status() == SessionStatus.RUNNING) {
+                runningInterruptedSessions.add(run.sessionId());
+            }
+            handled.add(run.sessionId());
+            closeSession(run.sessionId(), run.runId(), MESSAGE);
+        }
+
+        // runs 表缺少对应记录时仍需收敛会话状态
+        for (Session session : sessions.list()) {
+            if (session.status().terminal() || handled.contains(session.id()) || !inFlight(session)) {
+                continue;
+            }
+            if (session.status() == SessionStatus.RUNNING) {
+                runningInterruptedSessions.add(session.id());
+            }
+            String runId =
+                tracker == null ? null : tracker.current(session.id()).map(RunCheckpoint::runId).orElse(null);
+            if (runId != null) {
+                interruptedRunIds.add(runId);
+            }
+            closeSession(session.id(), runId == null ? "run_recovered-" + UUID.randomUUID() : runId, MESSAGE);
+        }
+    }
+
+    private void convergeSnapshots(Set<String> interruptedRunIds) {
+        if (snapshots == null || interruptedRunIds.isEmpty()) {
+            return;
+        }
+        try {
+            int converged = snapshots.recoverAllInterruptedRuns(interruptedRunIds);
+            if (converged > 0) {
+                log.info("已收敛 {} 个崩溃中断运行的文件快照，检查点可继续回退", converged);
+            }
+        } catch (RuntimeException e) {
+            log.warn("崩溃中断快照收敛失败", e);
+        }
+    }
+
+    private void recordRecoveryReport(List<RunStateTracker.RecoveryEntry> entries, String trackerFailure,
+        AutoResumeSummary resumeSummary) {
         if (tracker == null || report == null) {
             return;
         }
@@ -263,8 +324,8 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
             return;
         }
         String note = entries.isEmpty() ? "没有需要接管的遗留运行" : "已收敛 " + entries.size() + " 个遗留运行";
-        if (resumeSummary.resumed() > 0 || resumeSummary.circuitBroken() > 0) {
-            note += "；Goal 自动续跑 " + resumeSummary.resumed() + " 个，崩溃环熔断 " + resumeSummary.circuitBroken() + " 个";
+        if (resumeSummary.getResumed() > 0 || resumeSummary.getCircuitBroken() > 0) {
+            note += "；Goal 自动续跑 " + resumeSummary.getResumed() + " 个，崩溃环熔断 " + resumeSummary.getCircuitBroken() + " 个";
         }
         report.record(tracker.instanceId(), entries, note);
         log.info("启动恢复完成：{}", note);
@@ -310,7 +371,7 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         if (task == null || task.execution() == null || !ExecutionMode.GOAL.is(task.execution().mode())) {
             return false;
         }
-        // TaskControlRecovery 可能在同一次启动中先于本组件把 ACTIVE 改为 INTERRUPTED；两者均代表重启前活跃未完成。
+        // TaskControlRecovery 可能在同一次启动中先于本组件把 ACTIVE 改为 INTERRUPTED；两者均代表重启前活跃未完成
         if (!WireEnum.in(task.status(), TaskControlStatus.ACTIVE, TaskControlStatus.INTERRUPTED)) {
             return false;
         }
@@ -327,61 +388,10 @@ public class InterruptedRunRecovery implements SmartInitializingSingleton {
         return circuitBreaker;
     }
 
-    /**
-     * 运行期看门狗。启动收敛只跑一次；工作线程中途死掉、又没写终态事件时，界面会一直转圈。
-     * 内存里已经没有这个会话的运行，而且租约也过期了，才补中断。正在跑的任务租约还在，不会被误关。
-     */
-    @Scheduled(fixedDelayString = "${pilot.recovery.watchdog-ms:30000}",
-        initialDelayString = "${pilot.recovery.watchdog-ms:30000}")
-    public void sweepStaleRuns() {
-        if (tracker == null || registry == null
-            || "false".equalsIgnoreCase(System.getProperty("pilot.recovery.watchdog"))) {
-            return;
-        }
-        try {
-            Instant now = clock.instant();
-            for (Session session : sessions.list()) {
-                if (!inFlight(session) || registry.activeRun(session.id()).isPresent()) {
-                    continue;
-                }
-                var checkpoint = tracker.current(session.id());
-                if (checkpoint.isPresent() && checkpoint.get().leaseActive(now)) {
-                    continue;
-                }
-                String runId = checkpoint.map(RunCheckpoint::runId).orElse("run_recovered-" + UUID.randomUUID());
-                if (snapshots != null) {
-                    try {
-                        snapshots.recoverInterruptedRun(runId);
-                    } catch (RuntimeException ignored) {
-                    }
-                }
-                closeSession(session.id(), runId, "运行长时间没有心跳，已中断。进度已保存，可点「继续执行」接着跑。");
-            }
-        } catch (RuntimeException e) {
-            log.warn("运行期收敛失败", e);
-        }
-    }
-
-    /** 会话有没有「正在进行中」的一轮：只有这种状态才可能被重启打断。 */
+    /** 仅正在运行或等待审批的非空白会话可能被重启打断。 */
     private static boolean inFlight(Session session) {
-        if (session.isBlank()) {
-            return false;
-        }
-        return session.status() == SessionStatus.RUNNING || session.status() == SessionStatus.WAITING_APPROVAL;
-    }
-
-    private boolean isRunningSession(String sessionId) {
-        return sessions.find(sessionId).map(session -> !session.isBlank() && session.status() == SessionStatus.RUNNING)
-            .orElse(false);
-    }
-
-    /** 空白会话（或状态本来就不在进行中）跳过收敛：避免给从没跑过的对话补中断事件。 */
-    private boolean skippable(String sessionId) {
-        return sessions.find(sessionId).map(session -> !inFlight(session)).orElse(true);
-    }
-
-    private void closeSession(String sessionId, String runId) {
-        closeSession(sessionId, runId, MESSAGE);
+        return !session.isBlank()
+            && (session.status() == SessionStatus.RUNNING || session.status() == SessionStatus.WAITING_APPROVAL);
     }
 
     private void closeSession(String sessionId, String runId, String message) {

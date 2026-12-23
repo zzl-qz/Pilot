@@ -8,19 +8,14 @@ import org.springframework.stereotype.Component;
 import com.pilot.kit.util.Copies;
 
 /**
- * 最近一次启动恢复的结果。
- *
- * <p>恢复不是「启动时悄悄跑一下」：用户需要看到哪些运行被接管、停在第几步、
- * 下一步本来要做什么、租约是怎么处理的，才能判断能不能直接继续。
+ * 最近一次启动恢复结果的内存报告，供界面与诊断页展示被接管的遗留运行及租约处理详情。
  */
 @Component
 public class RecoveryReportService {
-    private volatile Snapshot snapshot = new Snapshot(Instant.EPOCH, "", List.of(), "尚未执行启动恢复", false);
 
-    /**
-     * @param completed      本次启动是否已经跑过恢复
-     * @param degradedReason 恢复过程中不致命的问题（例如检查点写不进去）
-     */
+    private volatile Snapshot snapshot = new Snapshot(Instant.EPOCH, "", List.of(), "尚未执行启动恢复", false); // 最近一次启动恢复快照
+
+    /** 启动恢复快照：记录恢复时间、实例标识、被接管条目清单、摘要说明与是否已完成。 */
     public record Snapshot(Instant recoveredAt, String instanceId, List<RunStateTracker.RecoveryEntry> entries,
         String note, boolean completed) {
         public Snapshot {

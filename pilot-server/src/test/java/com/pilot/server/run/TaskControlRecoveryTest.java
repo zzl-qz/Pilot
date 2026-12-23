@@ -2,6 +2,7 @@ package com.pilot.server.run;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -56,5 +57,7 @@ class TaskControlRecoveryTest {
         recovery.afterSingletonsInstantiated();
         assertEquals("PAUSED", restarted.load(ids.get("PAUSED")).status());
         assertEquals("INTERRUPTED", restarted.load(ids.get("ACTIVE")).status());
+        assertThrows(IllegalArgumentException.class, () -> new TaskControlRecovery(null, restarted));
+        assertThrows(IllegalArgumentException.class, () -> new TaskControlRecovery(sessions, null));
     }
 }

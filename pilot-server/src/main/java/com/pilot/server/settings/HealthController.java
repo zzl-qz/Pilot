@@ -19,6 +19,7 @@ import com.pilot.core.nativebridge.PilotNativeLibrary;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.frontend.FrontendStartup;
 import com.pilot.server.model.ModelSettings;
@@ -26,20 +27,31 @@ import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.runtime.SourceLayout;
 import com.pilot.server.store.SqliteStore;
 
-import lombok.RequiredArgsConstructor;
+import lombok.Getter;
 
-/** 运行状态：当前模型、权限档位、可用工具、原生引擎状态、存储健康度与活跃运行数。 */
+/**
+ * 运行状态接口：返回当前模型、权限档位、可用工具、原生引擎状态、存储健康度与活跃运行数。
+ */
 @RestController
 @RequestMapping("/api/health")
-@RequiredArgsConstructor
 public class HealthController {
-    private static volatile Boolean frontendStale;
 
-    private final AgentProperties agentProperties;
-    private final ModelSettings modelSettings;
-    private final PermissionSettings permissionSettings;
-    private final ObjectProvider<ToolRegistry> toolRegistry;
-    private ObjectProvider<SqliteStore> sqliteStore;
+    private static final long FRONTEND_STALE_TOLERANCE_MS = 2_000L; // 前端源码与打包产物的时间容差
+    private static volatile Boolean frontendStale; // 缓存一次前端构建产物过期检测结果
+
+    private final AgentProperties agentProperties; // 默认工作区配置
+    private final ModelSettings modelSettings; // 模型配置快照入口
+    private final PermissionSettings permissionSettings; // 权限档位配置
+    private final ObjectProvider<ToolRegistry> toolRegistry; // 可选工具注册表提供者
+    private ObjectProvider<SqliteStore> sqliteStore; // 可选 SQLite 存储提供者
+
+    public HealthController(AgentProperties agentProperties, ModelSettings modelSettings,
+        PermissionSettings permissionSettings, ObjectProvider<ToolRegistry> toolRegistry) {
+        this.agentProperties = Checks.isNotNull(agentProperties, "AgentProperties 不能为空");
+        this.modelSettings = Checks.isNotNull(modelSettings, "ModelSettings 不能为空");
+        this.permissionSettings = Checks.isNotNull(permissionSettings, "PermissionSettings 不能为空");
+        this.toolRegistry = Checks.isNotNull(toolRegistry, "ToolRegistry Provider 不能为空");
+    }
 
     @Autowired(required = false)
     void setSqliteStore(ObjectProvider<SqliteStore> sqliteStore) {
@@ -51,12 +63,18 @@ public class HealthController {
         ToolRegistry registry = toolRegistry.getIfAvailable();
         List<String> tools = registry == null ? List.of() : registry.tools().stream().map(Tool::name).toList();
         String workspace = agentProperties.workspace();
+        // 非本机回环请求隐藏服务端绝对工作区路径，避免局域网暴露目录结构
         if (request != null && !isLoopback(request.getRemoteAddr())) {
             workspace = "";
         }
         StorageSnapshot storage = probeStorage();
         return new HealthResponse("ok", modelSettings.snapshot().model(), tools, permissionSettings.mode().name(),
-            workspace, frontendStale(), sandboxStatus(), nativeEngineStatus(), storage.healthy(), storage.activeRuns());
+            workspace, frontendStale(), sandboxStatus(), nativeEngineStatus(), storage.isHealthy(),
+            storage.getActiveRuns());
+    }
+
+    public HealthResponse health() {
+        return health(null);
     }
 
     private StorageSnapshot probeStorage() {
@@ -78,12 +96,7 @@ public class HealthController {
         return new NativeEngineStatus(available, available ? "native" : "fallback", version);
     }
 
-    /**
-     * 沙箱状态：是否启用、能不能建立、隔离强度、失败时该跑什么修复命令。
-     *
-     * <p>Windows 的受限令牌按 DSH 的判定只能算 partial（硬链接、读盘不受限），界面和诊断页必须如实显示，
-     * 不能当成 full。
-     */
+    /** 沙箱状态：是否启用、能否建立、隔离强度与修复提示（Windows 受限令牌如实标记为 partial）。 */
     private static SandboxStatus sandboxStatus() {
         boolean windows = HostOs.isWindows();
         boolean enabled = OsSandbox.isSandboxEnabled();
@@ -95,21 +108,12 @@ public class HealthController {
             OsSandbox.platformSandboxSummary(), repair);
     }
 
-    public HealthResponse health() {
-        return health(null);
-    }
-
     private static boolean isLoopback(String address) {
         return address != null
             && (address.startsWith("127.") || "::1".equals(address) || "0:0:0:0:0:0:0:1".equalsIgnoreCase(address));
     }
 
-    /**
-     * 源码明显新于已构建的 static 资源时提示界面。
-     *
-     * <p>这只在仓库内运行（能找到 frontend/src）时有意义；打包后的桌面端没有源码，直接返回 false。
-     * 结果缓存一次，健康检查不应每次遍历整棵源码树。
-     */
+    /** 仅在仓库源码模式下检测一次前端构建产物是否落后，避免每次健康检查全量扫描源码树。 */
     private static boolean frontendStale() {
         Boolean cached = frontendStale;
         if (cached != null) {
@@ -133,7 +137,7 @@ public class HealthController {
         Path source = SourceLayout.frontendDirectory(root).resolve("src");
         Path assets = staticSource.resolve("assets");
         try {
-            return newest(source) > newest(assets) + 2_000L;
+            return newest(source) > newest(assets) + FRONTEND_STALE_TOLERANCE_MS;
         } catch (IOException | RuntimeException e) {
             return false;
         }
@@ -145,7 +149,15 @@ public class HealthController {
         }
     }
 
-    private record StorageSnapshot(boolean healthy, int activeRuns) {
+    @Getter
+    private static class StorageSnapshot {
+        private final boolean healthy; // 存储是否可正常响应查询
+        private final int activeRuns; // 数据库记录的活跃运行数
+
+        StorageSnapshot(boolean healthy, int activeRuns) {
+            this.healthy = healthy;
+            this.activeRuns = activeRuns;
+        }
     }
 
     public record NativeEngineStatus(boolean available, String mode, String version) {
@@ -161,13 +173,7 @@ public class HealthController {
         }
     }
 
-    /**
-     * @param enabled     用户是否开启了沙箱
-     * @param available   当前机器上这条沙箱链路是否真的能建立
-     * @param enforcement full 或 partial（Windows 受限令牌只能是 partial）
-     * @param detail      平台态摘要，例如“未找到 pilot-sandbox.exe”
-     * @param repairHint  失败时的修复命令
-     */
+    /** 沙箱状态摘要：是否启用、链路可用性、隔离强度（full/partial）及失败修复命令。 */
     public record SandboxStatus(boolean enabled, boolean available, String mode, String enforcement, String detail,
         String repairHint) {
     }
