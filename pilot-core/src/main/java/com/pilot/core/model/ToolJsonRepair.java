@@ -1,7 +1,6 @@
 package com.pilot.core.model;
 
 import com.pilot.core.util.Texts;
-
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.json.JsonReadFeature;
 import tools.jackson.databind.DeserializationFeature;
@@ -10,19 +9,22 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 
 /**
- * 畸形或兼容中转包装的 {@code tool_call} 参数 JSON 确定性安全修复器：
- * 支持解包双重编码对象字符串、仅在字符串字面量内转义原始控制字符与修复非法单反斜杠转义（如 Windows 路径），
- * 同时严格保留重复键、冲突双对象与截断 JSON 拒绝。
+ * 畸形或兼容中转包装的 tool_call 参数 JSON 确定性安全修复器：
+ * 支持解包双重编码对象字符串、在字符串字面量内转义原始控制字符与非法单反斜杠（如 Windows 路径），
+ * 同时严格保留重复键、冲突双对象与截断 JSON 拒绝
  */
 final class ToolJsonRepair {
-    private static final int MAX_PARSE_DETAIL_CHARS = 140;
+
+    private static final int MAX_PARSE_DETAIL_CHARS = 140; // 解析错误详情截断长度上限
 
     private ToolJsonRepair() {
     }
 
     static JsonNode parseToolObject(ObjectMapper mapper, String raw, String toolName) {
-        ObjectReader reader = mapper.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-            .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY).with(JsonReadFeature.ALLOW_TRAILING_COMMA);
+        ObjectReader reader = mapper.reader()
+                .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                .with(JsonReadFeature.ALLOW_TRAILING_COMMA);
         try {
             JsonNode parsed = reader.readTree(raw);
             JsonNode resolved = unwrapObjectNode(reader, parsed);
@@ -30,7 +32,7 @@ final class ToolJsonRepair {
                 return resolved;
             }
             throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
-                formatMessage(toolName, "参数必须为 JSON 对象", null, raw));
+                    formatMessage(toolName, "参数必须为 JSON 对象", null, raw));
         } catch (ModelClientException e) {
             throw e;
         } catch (RuntimeException primaryFailure) {
@@ -39,7 +41,7 @@ final class ToolJsonRepair {
                 return repaired;
             }
             throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
-                formatMessage(toolName, "参数不是合法 JSON", primaryFailure, raw), primaryFailure);
+                    formatMessage(toolName, "参数不是合法 JSON", primaryFailure, raw), primaryFailure);
         }
     }
 
@@ -122,7 +124,9 @@ final class ToolJsonRepair {
         return text;
     }
 
-    /** 仅在 JSON 字符串字面量内转义裸换行/回车/制表符与非法单反斜杠（如 Windows 路径 {@code \U} / {@code \p}）。 */
+    /**
+     * 仅在 JSON 字符串字面量内转义裸换行/回车/制表符与非法单反斜杠（如 Windows 路径 \U / \p）
+     */
     static String sanitizeJsonStringLiterals(String text) {
         StringBuilder out = new StringBuilder(text.length() + 16);
         boolean inString = false;
@@ -153,7 +157,7 @@ final class ToolJsonRepair {
                 out.append("\\t");
                 i++;
             } else if (c < 0x20) {
-                out.append(String.format("\\u%04x", (int)c));
+                out.append(String.format("\\u%04x", (int) c));
                 i++;
             } else {
                 out.append(c);
@@ -227,7 +231,7 @@ final class ToolJsonRepair {
                 if (depth == 0) {
                     String tail = text.substring(i + 1).stripLeading();
                     if (tail.contains("{") || tail.contains("}") || tail.contains("[") || tail.contains("]")
-                        || tail.startsWith(",") || tail.startsWith("\"")) {
+                            || tail.startsWith(",") || tail.startsWith("\"")) {
                         return null;
                     }
                     return text.substring(0, i + 1);
@@ -258,7 +262,8 @@ final class ToolJsonRepair {
             return "";
         }
         String message = cause instanceof JacksonException je && je.getOriginalMessage() != null
-            ? je.getOriginalMessage() : cause.getMessage();
+                ? je.getOriginalMessage()
+                : cause.getMessage();
         if (message == null || message.isBlank()) {
             return "";
         }

@@ -1,5 +1,11 @@
 package com.pilot.core.model;
 
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.kit.wire.Jsons;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -10,43 +16,34 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import com.pilot.core.message.Message;
-import com.pilot.core.message.ToolCall;
-import com.pilot.kit.wire.Jsons;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
 /**
- * 通用模型文本工具协议降级：仅对 {@link ModelProfile#PROVIDER_GENERIC} 生效，
- * 且仅在当前运行内发生「端点明确拒绝原生 tools」或「连续两次返回非法工具调用 JSON」时切换；
- * 官方供应商（OpenAI / Anthropic / Gemini / DeepSeek）与正常正文/代码示例绝不触发或解析此协议。
+ * 通用模型文本工具协议降级：仅对 generic 端点生效，且仅在端点明确拒绝原生 tools 或连续返回非法工具调用 JSON 时切换；
+ * 官方供应商与正常正文/代码示例绝不触发或解析此协议
  */
 public final class TextToolCallProtocol {
+
     private static final ObjectMapper JSON = Jsons.mapper();
     private static final Pattern TOOL_CALL_BLOCK = Pattern.compile("(?is)<tool_call\\b[^>]*>([\\s\\S]*?)</tool_call>");
-
     private static final Pattern OPEN_CALL = Pattern.compile("(?is)<tool_call\\b[^>]*>\\s*\\{");
 
     private TextToolCallProtocol() {
     }
 
     /**
-     * 将包含工具调用与工具结果的消息历史转换为纯文本对话，并在尾部附带一次性文本工具协议说明。
+     * 将包含工具调用与工具结果的消息历史转换为纯文本对话，并在尾部附带一次性文本工具协议说明
      */
     public static List<Message> adaptRequest(List<Message> messages, List<ToolDefinition> tools) {
         List<Message> base = messages == null ? List.of() : messages;
         if (tools == null || tools.isEmpty()) {
             return List.copyOf(base);
         }
-        ArrayList<Message> adapted = new ArrayList<>(base.size() + 1);
+        List<Message> adapted = new ArrayList<>(base.size() + 1);
         for (Message msg : base) {
             if ("assistant".equals(msg.role()) && !msg.toolCalls().isEmpty()) {
                 adapted.add(rewriteAssistantWithTextCalls(msg));
             } else if ("tool".equals(msg.role())) {
                 String callId = msg.toolCallId() == null ? "" : msg.toolCallId().replace("\"", "");
-                adapted.add(
-                    Message.user("<tool_result call_id=\"" + callId + "\">\n" + msg.content() + "\n</tool_result>"));
+                adapted.add(Message.user("<tool_result call_id=\"" + callId + "\">\n" + msg.content() + "\n</tool_result>"));
             } else {
                 adapted.add(msg);
             }
@@ -55,7 +52,9 @@ public final class TextToolCallProtocol {
         return List.copyOf(adapted);
     }
 
-    /** 检查正文在 Markdown 围栏代码块和行内反引号代码之外是否存在成对的 {@code <tool_call>...</tool_call>}。 */
+    /**
+     * 检查正文在 Markdown 围栏代码块和行内反引号代码之外是否存在成对的 tool_call 标签
+     */
     public static boolean containsToolCallTag(String content) {
         if (content == null || content.isEmpty()) {
             return false;
@@ -71,12 +70,12 @@ public final class TextToolCallProtocol {
     }
 
     /**
-     * 解析响应正文中 Markdown 围栏与行内反引号代码之外的 {@code <tool_call>...</tool_call>} 块，
-     * 返回剥离有效调用块并置 {@link ModelResponse.FinishReason#TOOL_CALLS} 的新响应；无合法调用时原样返回。
+     * 解析响应正文中 Markdown 围栏与行内反引号代码之外的 tool_call 块，
+     * 返回剥离有效调用块并置 TOOL_CALLS 结束原因的新响应；无合法调用时原样返回
      */
     public static ModelResponse parseResponse(ModelResponse response, List<ToolDefinition> allowedTools) {
         if (response == null || response.finishReason() != ModelResponse.FinishReason.STOP
-            || (response.toolCalls() != null && !response.toolCalls().isEmpty())) {
+                || (response.toolCalls() != null && !response.toolCalls().isEmpty())) {
             return response;
         }
         String content = response.content();
@@ -86,18 +85,16 @@ public final class TextToolCallProtocol {
         Set<String> allowed = allowedTools.stream().map(ToolDefinition::name).collect(Collectors.toSet());
         List<ToolCall> calls = new ArrayList<>();
         List<int[]> stripRanges = new ArrayList<>();
-        int seq = 0;
         for (int[] span : parseableSpans(content)) {
             Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
             matcher.region(span[0], span[1]);
             int cursor = span[0];
             while (matcher.find()) {
                 cursor = matcher.end();
-                ToolCall parsed = parseSingleCall(matcher.group(1), allowed, seq + 1);
+                ToolCall parsed = parseSingleCall(matcher.group(1), allowed);
                 if (parsed == null) {
                     continue;
                 }
-                seq++;
                 calls.add(parsed);
                 stripRanges.add(new int[] {matcher.start(), matcher.end()});
             }
@@ -110,7 +107,7 @@ public final class TextToolCallProtocol {
         }
         String cleaned = stripRanges(content, stripRanges);
         return new ModelResponse(cleaned, List.copyOf(calls), response.usage(), ModelResponse.FinishReason.TOOL_CALLS,
-            response.reasoningContent());
+                response.reasoningContent());
     }
 
     private static Message rewriteAssistantWithTextCalls(Message msg) {
@@ -126,11 +123,12 @@ public final class TextToolCallProtocol {
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("name", call.name());
             payload.put("arguments", call.args() == null ? Map.of() : call.args());
-            body.append("<tool_call>").append(JSON.writeValueAsString(CanonicalJson.ordered(payload)))
-                .append("</tool_call>");
+            body.append("<tool_call>")
+                    .append(JSON.writeValueAsString(CanonicalJson.ordered(payload)))
+                    .append("</tool_call>");
         }
         return new Message(msg.role(), body.toString(), List.of(), msg.toolCallId(), msg.attachments(),
-            msg.imagePositions(), msg.reasoningContent());
+                msg.imagePositions(), msg.reasoningContent());
     }
 
     private static String buildInstruction(List<ToolDefinition> tools) {
@@ -152,7 +150,7 @@ public final class TextToolCallProtocol {
         return sb.toString().stripTrailing();
     }
 
-    private static ToolCall parseSingleCall(String rawBody, Set<String> allowed, int nextSeq) {
+    private static ToolCall parseSingleCall(String rawBody, Set<String> allowed) {
         JsonNode root = ModelHttp.parseToolObject(JSON, rawBody.strip());
         String name = firstText(root, "name", "tool", "function");
         if (name.isBlank() || !allowed.contains(name)) {
@@ -166,7 +164,7 @@ public final class TextToolCallProtocol {
             argsNode = root.get("parameters");
         }
         return new ToolCall("text_call_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12), name,
-            ModelHttp.parseToolArgs(JSON, argsNode));
+                ModelHttp.parseToolArgs(JSON, argsNode));
     }
 
     private static String firstText(JsonNode node, String... keys) {
@@ -182,15 +180,13 @@ public final class TextToolCallProtocol {
         return "";
     }
 
-    /**
-     * 按行追踪 Markdown 围栏代码块（``` / ~~~）与行内反引号代码片段，返回可解析文本工具标签的闭开区间列表。
-     */
+    // 按行追踪 Markdown 围栏代码块（``` / ~~~）与行内反引号代码片段，返回可解析文本工具标签的闭开区间列表
     private static List<int[]> parseableSpans(String text) {
         List<int[]> nonFenced = nonFencedSpans(text);
         if (nonFenced.isEmpty()) {
             return List.of();
         }
-        ArrayList<int[]> spans = new ArrayList<>(nonFenced.size());
+        List<int[]> spans = new ArrayList<>(nonFenced.size());
         for (int[] block : nonFenced) {
             appendNonInlineCodeSpans(text, block[0], block[1], spans);
         }
@@ -246,11 +242,9 @@ public final class TextToolCallProtocol {
         return -1;
     }
 
-    /**
-     * 按行追踪 Markdown 围栏代码块（``` / ~~~），返回所有位于围栏外的闭开区间 {@code [start, end)} 并合并相邻行。
-     */
+    // 按行追踪 Markdown 围栏代码块（``` / ~~~），返回所有位于围栏外的闭开区间 [start, end) 并合并相邻行
     private static List<int[]> nonFencedSpans(String text) {
-        ArrayList<int[]> spans = new ArrayList<>();
+        List<int[]> spans = new ArrayList<>();
         int len = text.length();
         int idx = 0;
         boolean inFence = false;
@@ -260,8 +254,9 @@ public final class TextToolCallProtocol {
         while (idx < len) {
             int lineEnd = text.indexOf('\n', idx);
             int nextIdx = lineEnd >= 0 ? lineEnd + 1 : len;
-            int trimmedEnd = lineEnd >= 0 && lineEnd > idx && text.charAt(lineEnd - 1) == '\r' ? lineEnd - 1
-                : (lineEnd >= 0 ? lineEnd : len);
+            int trimmedEnd = lineEnd >= 0 && lineEnd > idx && text.charAt(lineEnd - 1) == '\r'
+                    ? lineEnd - 1
+                    : (lineEnd >= 0 ? lineEnd : len);
             int fenceRun = leadingFenceRun(text, idx, trimmedEnd);
             if (!inFence) {
                 if (fenceRun >= 3) {

@@ -8,16 +8,20 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** 同一模型、协议、地址与凭证的可选参数拒绝记录。只接受调用方已实际发送的字段。 */
-public final class ModelParameterState {
+/**
+ * 同一模型、协议、地址与凭证的可选参数拒绝记录：仅追踪并裁剪调用方已实际发送的可选字段
+ */
+public class ModelParameterState {
+
     private static final List<String> OPTIONAL = List.of("thinking", "output_config", "reasoning", "include",
-        "reasoning_effort", "enable_thinking", "reasoning_split", "reasoning_format", "include_reasoning",
-        "preserve_thinking", "tool_choice", "stream_options", "tool_stream", "prompt_cache_key");
+            "reasoning_effort", "enable_thinking", "reasoning_split", "reasoning_format", "include_reasoning",
+            "preserve_thinking", "tool_choice", "stream_options", "tool_stream", "prompt_cache_key");
     private static final List<String> NESTED = List.of("thinking.clear_thinking", "output_config.effort",
-        "reasoning.enabled", "reasoning.effort", "reasoning.summary");
-    // 同步调用的错误只与本线程刚发出的字段有关，不保留提示、工具参数或凭证。
+            "reasoning.enabled", "reasoning.effort", "reasoning.summary");
+
+    // 同步调用的错误只与本线程刚发出的字段有关，不保留提示、工具参数或凭证
     private final ThreadLocal<Set<String>> sent = new ThreadLocal<>();
-    private final Set<String> rejected = ConcurrentHashMap.newKeySet();
+    private final Set<String> rejected = ConcurrentHashMap.newKeySet(); // 已确认被端点拒绝的字段集合
 
     public boolean disabled(String field) {
         return rejected.contains(field);
@@ -36,7 +40,7 @@ public final class ModelParameterState {
     }
 
     void project(Map<String, Object> body, boolean toolsDisabled, boolean explicitCache, boolean requiredEffort) {
-        var excluded = Set.copyOf(rejected);
+        Set<String> excluded = Set.copyOf(rejected);
         Set<String> fields = new TreeSet<>();
         if (explicitCache && !excluded.contains("cache_control") && hasCacheMarker(body)) {
             fields.add("cache_control");
@@ -61,7 +65,7 @@ public final class ModelParameterState {
                 fields.add(field);
                 continue;
             }
-            var remaining = new LinkedHashMap<>(value);
+            Map<Object, Object> remaining = new LinkedHashMap<>(value);
             remaining.remove(key);
             if (remaining.isEmpty()) {
                 body.remove(parent);
@@ -83,6 +87,20 @@ public final class ModelParameterState {
         sent.set(fields);
     }
 
+    boolean rejectSent(Throwable failure) {
+        Set<String> fields = sent.get();
+        sent.remove();
+        if (fields == null) {
+            return false;
+        }
+        List<String> matches = fields.stream()
+                .filter(field -> ModelHttp.rejectsParameter(failure, field))
+                .map(field -> "reasoning.encrypted_content".equals(field) ? "include" : field)
+                .distinct()
+                .toList();
+        return matches.size() == 1 && reject(matches.getFirst());
+    }
+
     private static boolean hasCacheMarker(Object value) {
         if (value instanceof List<?> list) {
             return list.stream().anyMatch(ModelParameterState::hasCacheMarker);
@@ -91,18 +109,7 @@ public final class ModelParameterState {
             return false;
         }
         return map.containsKey("cache_control") || hasCacheMarker(map.get("messages"))
-            || hasCacheMarker(map.get("system")) || hasCacheMarker(map.get("content"))
-            || hasCacheMarker(map.get("tools"));
-    }
-
-    boolean rejectSent(Throwable failure) {
-        var fields = sent.get();
-        sent.remove();
-        if (fields == null) {
-            return false;
-        }
-        var matches = fields.stream().filter(field -> ModelHttp.rejectsParameter(failure, field))
-            .map(field -> "reasoning.encrypted_content".equals(field) ? "include" : field).distinct().toList();
-        return matches.size() == 1 && reject(matches.getFirst());
+                || hasCacheMarker(map.get("system")) || hasCacheMarker(map.get("content"))
+                || hasCacheMarker(map.get("tools"));
     }
 }

@@ -1,11 +1,14 @@
 package com.pilot.core.model;
 
-import java.util.Set;
-
 import com.pilot.core.message.ToolNames;
 
-/** Maps local tool names to provider-managed capabilities hidden from the model's function-tool list. */
+import java.util.Set;
+
+/**
+ * 将本地工具名映射到由模型服务端原生接管的能力，用于从模型函数工具清单中隐藏重复定义
+ */
 public final class NativeToolNames {
+
     private NativeToolNames() {
     }
 
@@ -14,6 +17,6 @@ public final class NativeToolNames {
             return false;
         }
         return (ToolNames.WEB_SEARCH.equals(name) && capabilities.contains(NativeCapability.WEB_SEARCH))
-            || (ToolNames.WEB_FETCH.equals(name) && capabilities.contains(NativeCapability.WEB_FETCH));
+                || (ToolNames.WEB_FETCH.equals(name) && capabilities.contains(NativeCapability.WEB_FETCH));
     }
 }

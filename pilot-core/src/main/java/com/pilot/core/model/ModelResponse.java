@@ -1,12 +1,16 @@
 package com.pilot.core.model;
 
+import com.pilot.core.message.ToolCall;
+
 import java.util.List;
 import java.util.Locale;
 
-import com.pilot.core.message.ToolCall;
-
+/**
+ * 单次模型调用的结构化响应：包含可见正文、工具调用、归一化用量、结束原因与推理内容
+ */
 public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage usage, FinishReason finishReason,
-    String reasoningContent) {
+        String reasoningContent) {
+
     public enum FinishReason {
         STOP, TOOL_CALLS, LENGTH, CONTENT_FILTER, ERROR, UNKNOWN;
 
@@ -35,7 +39,9 @@ public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage
         this(content, toolCalls, usage, finishReason, "");
     }
 
-    /** 兼容测试和第三方 ModelClient：没有 usage 时由 AgentLoop 做本地估算。 */
+    /**
+     * 兼容测试和第三方 ModelClient：没有 usage 时由调用方做本地估算
+     */
     public ModelResponse(String content, List<ToolCall> toolCalls) {
         this(content, toolCalls, ModelUsage.unknown(), inferred(toolCalls));
     }
@@ -44,10 +50,12 @@ public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage
         this(content, toolCalls, usage, inferred(toolCalls));
     }
 
-    /** 部分中转会在没有最终答案或完整工具调用时发成功终态，不能将其报告为任务完成。 */
+    /**
+     * 校验响应非空输出：部分中转在无正文也无完整工具调用时返回成功终态，不得报告为任务完成
+     */
     ModelResponse requireOutput() {
         if ((finishReason == FinishReason.STOP && content.isBlank() || finishReason == FinishReason.TOOL_CALLS)
-            && toolCalls.isEmpty()) {
+                && toolCalls.isEmpty()) {
             throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型未返回可用正文或完整工具调用，当前任务尚未完成");
         }
         return this;

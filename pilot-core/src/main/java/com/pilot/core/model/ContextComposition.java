@@ -1,5 +1,12 @@
 package com.pilot.core.model;
 
+import com.pilot.core.message.Attachment;
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
+import com.pilot.kit.wire.Jsons;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -7,29 +14,26 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import com.pilot.core.message.Attachment;
-import com.pilot.core.message.Message;
-import com.pilot.core.message.ToolNames;
-import com.pilot.kit.wire.Jsons;
-
-import tools.jackson.databind.ObjectMapper;
-
-/** 对实际请求做可复核的文本估算；图片采用保守容量估值，厂商隐藏开销不伪造为精确 token。 */
+/**
+ * 请求上下文构成估算：对实际请求做可复核的文本估算，图片采用保守容量估值，不将厂商隐藏开销伪造为精确 Token
+ */
 public record ContextComposition(long totalTokens, boolean estimated, int attachments, List<Part> parts) {
+
     public record Part(String category, String label, long tokens) {
     }
 
     public record Source(String category, String text) {
     }
 
-    /**
-     * 系统提示词中「可跨轮次缓存的静态前缀」与「随会话/记忆/技能变化的动态后缀」之间的分界标记。
-     * Anthropic / OpenAI-Compatible 适配器在此边界处放置 prompt cache 断点，避免记忆或技能变更击穿静态前缀缓存。
-     */
+    // 系统提示词静态前缀与动态后缀分界标记，供提示词缓存在此放置断点
     public static final String DYNAMIC_SYSTEM_BOUNDARY = "[Dynamic session context]";
     private static final String RUNTIME_SYSTEM_BOUNDARY = "[Runtime task context]";
+    private static final Map<String, String> LABELS = labels();
+    private static final ObjectMapper JSON = Jsons.mapper();
 
-    /** 返回系统提示词中静态前缀与动态上下文分界符的起始偏移；未出现返回 -1。 */
+    /**
+     * 返回系统提示词中静态前缀与动态上下文分界符的起始偏移；未出现返回 -1
+     */
     public static int dynamicBoundaryIndex(String systemPrompt) {
         if (systemPrompt == null || systemPrompt.isEmpty()) {
             return -1;
@@ -42,8 +46,78 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
         return dynamicAt > 0 ? dynamicAt : runtimeAt;
     }
 
-    private static final Map<String, String> LABELS = labels();
-    private static final ObjectMapper JSON = Jsons.mapper();
+    public static ContextComposition estimate(List<Message> messages, List<ToolDefinition> tools,
+            List<Source> sources) {
+        Map<String, Long> totals = new LinkedHashMap<>();
+        Map<String, String> calledTools = new HashMap<>();
+        int attachments = 0;
+        int lastRealUser = Message.lastRealUserTurnIndex(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            attachments += (int) message.attachments().stream().filter(Attachment::image).count();
+            String remaining = message.content();
+            if (message.role().equals("system") || message.role().equals("developer")) {
+                for (Source source : sources == null ? List.<Source>of() : sources) {
+                    if (source.text() == null || source.text().isEmpty()) {
+                        continue;
+                    }
+                    int at = remaining.indexOf(source.text());
+                    if (at >= 0) {
+                        add(totals, source.category(), source.text());
+                        remaining = remaining.substring(0, at) + remaining.substring(at + source.text().length());
+                    }
+                }
+                add(totals, remaining.stripLeading().startsWith("[Runtime") ? "runtime" : "system", remaining);
+            } else {
+                String category = message.isEphemeralRuntimeContext()
+                        ? "runtime"
+                        : remaining.startsWith("[上下文交接摘要")
+                                ? "summary"
+                                : remaining.startsWith("[已激活技能")
+                                        || remaining.startsWith("（用户为本任务指定了技能 ")
+                                        || ToolNames.USE_SKILL.equals(calledTools.get(message.toolCallId()))
+                                                ? "skills"
+                                                : "conversation";
+                add(totals, category, remaining);
+            }
+            if (i > lastRealUser) {
+                String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
+                if (!reasoning.isBlank()) {
+                    add(totals, "conversation", reasoning);
+                }
+            }
+            for (ToolCall call : message.toolCalls()) {
+                calledTools.put(call.callId(), call.name());
+                add(totals, "conversation", call.name() + JSON.writeValueAsString(CanonicalJson.ordered(call.args())));
+            }
+        }
+        for (ToolDefinition tool : tools == null ? List.<ToolDefinition>of() : tools) {
+            String category = tool.name().startsWith("mcp")
+                    ? "mcp"
+                    : ToolNames.SPAWN_AGENT.equals(tool.name()) ? "agents" : "tools";
+            add(totals, category, tool.name() + tool.description()
+                    + JSON.writeValueAsString(CanonicalJson.ordered(tool.parameters())));
+        }
+        if (attachments > 0) {
+            totals.put("conversation", totals.getOrDefault("conversation", 0L) + attachments * 1_024L);
+        }
+        List<Part> result = new ArrayList<>();
+        LABELS.forEach((key, label) -> {
+            if (totals.getOrDefault(key, 0L) > 0) {
+                result.add(new Part(key, label, totals.get(key)));
+            }
+        });
+        long total = result.stream().mapToLong(Part::tokens).sum();
+        return new ContextComposition(total, true, attachments, List.copyOf(result));
+    }
+
+    /**
+     * 估算完整可见请求（含消息、工具定义与系统提示词来源分段）
+     */
+    public static ContextComposition estimateRequest(List<Message> messages, List<ToolDefinition> tools,
+            List<Source> sources) {
+        return estimate(messages, tools, sources);
+    }
 
     private static Map<String, String> labels() {
         Map<String, String> map = new LinkedHashMap<>();
@@ -59,73 +133,7 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
         return Collections.unmodifiableMap(map);
     }
 
-    public static ContextComposition estimate(List<Message> messages, List<ToolDefinition> tools,
-        List<Source> sources) {
-        Map<String, Long> totals = new LinkedHashMap<>();
-        Map<String, String> calledTools = new HashMap<>();
-        int attachments = 0;
-        int lastRealUser = Message.lastRealUserTurnIndex(messages);
-        for (int i = 0; i < messages.size(); i++) {
-            Message message = messages.get(i);
-            attachments += (int)message.attachments().stream().filter(Attachment::image).count();
-            String remaining = message.content();
-            if (message.role().equals("system") || message.role().equals("developer")) {
-                for (Source source : sources == null ? List.<Source>of() : sources) {
-                    if (source.text() == null || source.text().isEmpty()) {
-                        continue;
-                    }
-                    int at = remaining.indexOf(source.text());
-                    if (at >= 0) {
-                        add(totals, source.category(), source.text());
-                        remaining = remaining.substring(0, at) + remaining.substring(at + source.text().length());
-                    }
-                }
-                add(totals, remaining.stripLeading().startsWith("[Runtime") ? "runtime" : "system", remaining);
-            } else {
-                String category = message.isEphemeralRuntimeContext() ? "runtime"
-                    : remaining.startsWith("[上下文交接摘要") ? "summary"
-                        : remaining.startsWith("[已激活技能") || remaining.startsWith("（用户为本任务指定了技能 ")
-                            || ToolNames.USE_SKILL.equals(calledTools.get(message.toolCallId())) ? "skills"
-                                : "conversation";
-                add(totals, category, remaining);
-            }
-            if (i > lastRealUser) {
-                String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
-                if (!reasoning.isBlank()) {
-                    add(totals, "conversation", reasoning);
-                }
-            }
-            for (var call : message.toolCalls()) {
-                calledTools.put(call.callId(), call.name());
-                add(totals, "conversation", call.name() + JSON.writeValueAsString(CanonicalJson.ordered(call.args())));
-            }
-        }
-        for (ToolDefinition tool : tools == null ? List.<ToolDefinition>of() : tools) {
-            String category =
-                tool.name().startsWith("mcp") ? "mcp" : ToolNames.SPAWN_AGENT.equals(tool.name()) ? "agents" : "tools";
-            add(totals, category,
-                tool.name() + tool.description() + JSON.writeValueAsString(CanonicalJson.ordered(tool.parameters())));
-        }
-        if (attachments > 0) {
-            totals.put("conversation", totals.getOrDefault("conversation", 0L) + attachments * 1_024L);
-        }
-        List<Part> result = new ArrayList<>();
-        LABELS.forEach((key, label) -> {
-            if (totals.getOrDefault(key, 0L) > 0) {
-                result.add(new Part(key, label, totals.get(key)));
-            }
-        });
-        long total = result.stream().mapToLong(Part::tokens).sum();
-        return new ContextComposition(total, true, attachments, List.copyOf(result));
-    }
-
-    /** Estimate the complete visible request, including tools and provenance sources. */
-    public static ContextComposition estimateRequest(List<Message> messages, List<ToolDefinition> tools,
-        List<Source> sources) {
-        return estimate(messages, tools, sources);
-    }
-
     private static void add(Map<String, Long> totals, String category, String text) {
-        totals.merge(LABELS.containsKey(category) ? category : "system", (long)TokenEstimate.of(text), Long::sum);
+        totals.merge(LABELS.containsKey(category) ? category : "system", (long) TokenEstimate.of(text), Long::sum);
     }
 }

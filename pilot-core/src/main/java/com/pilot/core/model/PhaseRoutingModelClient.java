@@ -1,39 +1,32 @@
 package com.pilot.core.model;
 
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.kit.util.Checks;
+import lombok.extern.slf4j.Slf4j;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.message.Message;
-import com.pilot.core.message.ToolCall;
-import com.pilot.core.message.ToolNames;
-import com.pilot.core.model.diagnostics.ModelRequestScope;
+import java.util.function.Function;
 
 /**
- * 规划模型与执行模型分离调度客户端。
- *
- * <p>对齐 Antigravity 阶段路由策略：
- * <ol>
- *   <li>初始处于 {@link Phase#PLANNING}，使用推理能力强的规划模型分析代码库并制定计划；</li>
- *   <li>计划落定或进入实际编码阶段后自动切换到更快、更省配额的执行模型（{@link Phase#EXECUTION}）；</li>
- *   <li>当执行模型触发构建/测试失败、连续工具错误或陷入重复卡顿时，自动将控制权交回规划模型
- *       （{@link Phase#REPLAN}）重新诊断与拆解，再交还执行模型推进。</li>
- * </ol>
+ * 规划模型与执行模型分离调度客户端：初始由强规划模型制定方案，进入实际编码后切至执行模型，
+ * 遇到验证失败或连续工具出错时自动交回规划模型重评估与复核
  */
-public final class PhaseRoutingModelClient implements ModelClient {
-    private static final Logger LOGGER = LoggerFactory.getLogger(PhaseRoutingModelClient.class);
-    private static final int MAX_REPLAN_DIAGNOSTIC_TURNS = 3;
+@Slf4j
+public class PhaseRoutingModelClient implements ModelClient {
+
+    private static final int MAX_REPLAN_DIAGNOSTIC_TURNS = 3; // 重规划阶段只读排查的最大连续轮数
     private static final Set<String> READ_ONLY_DIAGNOSTIC_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
-        ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline", "read_tool_output");
+            ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline", "read_tool_output");
 
     public enum Phase {
         PLANNING, EXECUTION, REPLAN, VERIFY
@@ -42,30 +35,34 @@ public final class PhaseRoutingModelClient implements ModelClient {
     public record Transition(Phase from, Phase to, String reason) {
     }
 
-    private final ModelClient plannerClient;
-    private final ModelClient executorClient;
-    private volatile ModelClient reviewClient;
-    private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.PLANNING);
-    private final AtomicInteger consecutiveFailures = new AtomicInteger();
-    private final AtomicInteger plannerTurnsRemaining = new AtomicInteger();
-    private final AtomicInteger replanTurnsUsed = new AtomicInteger();
-    private final AtomicInteger escalationCount = new AtomicInteger();
-    private final List<Transition> transitions = new CopyOnWriteArrayList<>();
-    private volatile Consumer<Transition> transitionListener;
-    private volatile String previousModel;
+    private final ModelClient plannerClient; // 强规划与复核模型客户端
+    private final ModelClient executorClient; // 日常编码执行模型客户端
+    private volatile ModelClient reviewClient; // 可选独立异构代码审阅客户端
+    private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.PLANNING); // 当前所处阶段
+    private final AtomicInteger consecutiveFailures = new AtomicInteger(); // 执行阶段连续失败计数
+    private final AtomicInteger plannerTurnsRemaining = new AtomicInteger(); // 规划模型剩余保留轮数
+    private final AtomicInteger replanTurnsUsed = new AtomicInteger(); // 当前重规划已消耗轮数
+    private final AtomicInteger escalationCount = new AtomicInteger(); // 升级回规划模型的累计次数
+    private final List<Transition> transitions = new CopyOnWriteArrayList<>(); // 阶段流转历史
+    private volatile Consumer<Transition> transitionListener; // 阶段切换回调监听
+    private volatile String previousModel; // 上一次调用使用的模型标识
 
     public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient) {
         this(plannerClient, executorClient, null);
     }
 
-    /** 创建支持独立异构审阅模型的阶段路由客户端。示例：{@code new PhaseRoutingModelClient(planner, executor, reviewer);} */
+    /**
+     * 创建支持独立异构审阅模型的阶段路由客户端
+     */
     public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient, ModelClient reviewClient) {
-        this.plannerClient = Objects.requireNonNull(plannerClient, "plannerClient must not be null");
-        this.executorClient = Objects.requireNonNull(executorClient, "executorClient must not be null");
+        this.plannerClient = Checks.isNotNull(plannerClient, "plannerClient 不能为空");
+        this.executorClient = Checks.isNotNull(executorClient, "executorClient 不能为空");
         this.reviewClient = reviewClient;
     }
 
-    /** 从任意 {@link DelegatingModelClient} 包装链（如外层 {@link MeteredModelClient}）中解包出阶段路由器。 */
+    /**
+     * 从任意 DelegatingModelClient 包装链（如外层 MeteredModelClient）中解包出阶段路由器
+     */
     public static PhaseRoutingModelClient unwrap(ModelClient client) {
         ModelClient current = client;
         while (current instanceof DelegatingModelClient delegating) {
@@ -79,22 +76,23 @@ public final class PhaseRoutingModelClient implements ModelClient {
         return this;
     }
 
-    /** 绑定专用异构独立代码审阅客户端（可选）。示例：{@code router.withReviewClient(claudeClient);} */
+    /**
+     * 绑定专用异构独立代码审阅客户端（可选）
+     */
     public PhaseRoutingModelClient withReviewClient(ModelClient reviewClient) {
         this.reviewClient = reviewClient;
         return this;
     }
 
-    /** 返回显式配置的独立审阅客户端（未配置时为 {@code null}）。示例：{@code ModelClient client = router.reviewClient();} */
+    /**
+     * 返回显式配置的独立审阅客户端（未配置时为 null）
+     */
     public ModelClient reviewClient() {
         return reviewClient;
     }
 
     /**
-     * 选择最适合执行独立对抗 Diff 审阅的客户端：优先显式 {@code reviewClient}，其次跨家族异构的
-     * {@code plannerClient} / {@code executorClient}，最后回落 {@code plannerClient}。
-     *
-     * <p>示例：{@code ModelClient reviewer = router.selectReviewClient(executor);}
+     * 选择最适合执行独立对抗 Diff 审阅的客户端：优先显式 reviewClient，其次跨家族异构客户端，最后回落 plannerClient
      */
     public ModelClient selectReviewClient(ModelClient authorClient) {
         if (reviewClient != null) {
@@ -111,9 +109,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
     }
 
     /**
-     * 判断作者模型与审阅模型是否属于不同模型家族（跨家族对抗审阅），避免同族盲区。
-     *
-     * <p>示例：{@code boolean crossFamily = PhaseRoutingModelClient.isHeterogeneous(gptProfile, claudeProfile);}
+     * 判断作者模型与审阅模型是否属于不同模型家族（跨家族对抗审阅），避免同族盲区
      */
     public static boolean isHeterogeneous(ModelProfile authorProfile, ModelProfile reviewerProfile) {
         if (authorProfile == null || reviewerProfile == null) {
@@ -130,16 +126,16 @@ public final class PhaseRoutingModelClient implements ModelClient {
             return true;
         }
         String authorModel =
-            authorProfile.model() == null ? "" : authorProfile.model().strip().toLowerCase(Locale.ROOT);
+                authorProfile.model() == null ? "" : authorProfile.model().strip().toLowerCase(Locale.ROOT);
         String reviewerModel =
-            reviewerProfile.model() == null ? "" : reviewerProfile.model().strip().toLowerCase(Locale.ROOT);
+                reviewerProfile.model() == null ? "" : reviewerProfile.model().strip().toLowerCase(Locale.ROOT);
         return !authorModel.isEmpty() && !reviewerModel.isEmpty() && !authorModel.equals(reviewerModel);
     }
 
     private static String canonicalFamilyGroup(ModelProfile profile) {
         String family = profile.modelFamily();
         if (ModelProfile.FAMILY_GPT_5.equals(family) || ModelProfile.FAMILY_GPT_6.equals(family)
-            || ModelProfile.FAMILY_CODEX.equals(family) || ModelProfile.supportsOpenAiCacheKey(profile.model())) {
+                || ModelProfile.FAMILY_CODEX.equals(family) || ModelProfile.supportsOpenAiCacheKey(profile.model())) {
             return ModelProfile.PROVIDER_OPENAI;
         }
         if (!ModelProfile.FAMILY_UNKNOWN.equals(family)) {
@@ -157,7 +153,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
             return ModelProfile.PROVIDER_ANTHROPIC;
         }
         if (ModelProfile.PROVIDER_GENERIC.equals(normalized) || ModelProfile.PROVIDER_OPENROUTER.equals(normalized)
-            || ModelProfile.AUTO.equals(normalized)) {
+                || ModelProfile.AUTO.equals(normalized)) {
             return "";
         }
         return normalized;
@@ -175,7 +171,9 @@ public final class PhaseRoutingModelClient implements ModelClient {
         return new ArrayList<>(transitions);
     }
 
-    /** 规划阶段落定（建立计划/发布实施计划或已开始写入代码）后，自动切至执行模型。 */
+    /**
+     * 规划阶段落定后切换至执行模型
+     */
     public void switchToExecution(String reason) {
         Phase prev = phase.get();
         if (prev == Phase.EXECUTION) {
@@ -190,7 +188,9 @@ public final class PhaseRoutingModelClient implements ModelClient {
         }
     }
 
-    /** 执行模型卡住、触发重复提醒或验证持续失败时，立即把控制权交回规划模型重评估。 */
+    /**
+     * 执行模型卡住、触发重复提醒或验证持续失败时，立即将控制权交回规划模型重评估
+     */
     public void escalateToPlanner(String reason) {
         Phase prev = phase.get();
         consecutiveFailures.set(0);
@@ -201,7 +201,9 @@ public final class PhaseRoutingModelClient implements ModelClient {
         recordTransition(prev, Phase.REPLAN, reason == null || reason.isBlank() ? "执行阶段受阻，交回规划模型" : reason);
     }
 
-    /** 交付前复核/验收阶段切回强规划模型复核结果。 */
+    /**
+     * 交付前复核/验收阶段切回强规划模型复核结果
+     */
     public void enterVerify(String reason) {
         Phase prev = phase.get();
         consecutiveFailures.set(0);
@@ -211,7 +213,9 @@ public final class PhaseRoutingModelClient implements ModelClient {
         recordTransition(prev, Phase.VERIFY, reason == null || reason.isBlank() ? "进入交付前复核阶段，切回规划模型" : reason);
     }
 
-    /** 观察每步工具结果以驱动阶段自动流转。 */
+    /**
+     * 观察每步工具结果以驱动阶段自动流转
+     */
     public void onToolOutcome(String toolName, boolean failed, boolean hasCodeChange, boolean verificationFailed) {
         if (verificationFailed) {
             escalateToPlanner("验证失败（" + toolName + "），交回规划模型分析根因");
@@ -225,7 +229,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
             return;
         }
         consecutiveFailures.set(0);
-        // 仅当真正开始修改代码时才自动切到执行模型；update_plan / publish_artifact 属于规划期，不得跳过审批提前切走。
+        // 仅当真正开始修改代码时才自动切到执行模型；update_plan / publish_artifact 属于规划期，不得跳过审批提前切走
         if (hasCodeChange) {
             plannerTurnsRemaining.set(0);
             switchToExecution("已获准进入实施（" + toolName + "），切换至执行模型");
@@ -247,13 +251,15 @@ public final class PhaseRoutingModelClient implements ModelClient {
         }
         int used = replanTurnsUsed.incrementAndGet();
         if (isReadOnlyDiagnosticTurn(response) && used < MAX_REPLAN_DIAGNOSTIC_TURNS) {
-            // 规划模型仅在只读排查根因时保留 REPLAN/VERIFY，避免读完一个文件就被踢回弱执行模型
+            // 规划模型仅在只读排查根因时保留 REPLAN/VERIFY，避免读完一个文件就被踢回执行模型
             plannerTurnsRemaining.set(1);
             return;
         }
         if (plannerTurnsRemaining.decrementAndGet() <= 0) {
             if (phase.compareAndSet(current, Phase.EXECUTION)) {
-                String msg = current == Phase.VERIFY ? "规划模型完成交付前复核，交回执行模型" : "规划模型完成重规划，交回执行模型继续执行";
+                String msg = current == Phase.VERIFY
+                        ? "规划模型完成交付前复核，交回执行模型"
+                        : "规划模型完成重规划，交回执行模型继续执行";
                 recordTransition(current, Phase.EXECUTION, msg);
             }
         }
@@ -274,7 +280,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
     private void recordTransition(Phase from, Phase to, String reason) {
         Transition transition = new Transition(from, to, reason);
         transitions.add(transition);
-        LOGGER.info("模型阶段切换: {} -> {} ({})", from, to, reason);
+        log.info("模型阶段切换: {} -> {} ({})", from, to, reason);
         Consumer<Transition> listener = this.transitionListener;
         if (listener != null) {
             listener.accept(transition);
@@ -318,22 +324,21 @@ public final class PhaseRoutingModelClient implements ModelClient {
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
-        return invoke(messages, target -> target.chat(prepareOutbound(messages, target), tools));
+        return invoke(target -> target.chat(prepareOutbound(messages, target), tools));
     }
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta) {
-        return invoke(messages, target -> target.chat(prepareOutbound(messages, target), tools, textDelta));
+        return invoke(target -> target.chat(prepareOutbound(messages, target), tools, textDelta));
     }
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
-        Consumer<String> reasoningDelta) {
-        return invoke(messages,
-            target -> target.chat(prepareOutbound(messages, target), tools, textDelta, reasoningDelta));
+            Consumer<String> reasoningDelta) {
+        return invoke(target -> target.chat(prepareOutbound(messages, target), tools, textDelta, reasoningDelta));
     }
 
-    private ModelResponse invoke(List<Message> messages, java.util.function.Function<ModelClient, ModelResponse> call) {
+    private ModelResponse invoke(Function<ModelClient, ModelResponse> call) {
         Phase activePhase = phase.get();
         ModelClient target = activeClient(activePhase);
         ModelResponse response = ModelRequestScope.withPhase(activePhase.name(), () -> call.apply(target));

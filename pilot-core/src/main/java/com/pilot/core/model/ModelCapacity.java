@@ -1,22 +1,29 @@
 package com.pilot.core.model;
 
+import com.pilot.kit.util.Checks;
+
 import java.net.URI;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
-import com.pilot.kit.util.Checks;
-
-/** 模型容量和输入限制。只有已核验的官方端点与型号可采用厂商窗口，字符上限仍由上下文策略管理。 */
+/**
+ * 模型容量与输入限制：仅已核验的官方端点与型号采用厂商窗口上限，字符上限仍由上下文策略管理
+ */
 public record ModelCapacity(long contextTokens, long inputTokens, int outputTokens, long marginTokens, int imageTokens,
-    Limits limits) {
-    /** DeepSeek 的 models 接口提供精确计数。GLM 文档仅列 1M、200K、128K，按十进制保守取值。 */
-    public enum Limits {
-        CUSTOM(0, 0, Integer.MAX_VALUE), DEEPSEEK_FLASH(1_048_576, 393_216, 600), DEEPSEEK_PRO(1_048_576, 393_216, 0),
-        GLM_47(200_000, 128_000, 0), GLM_52_53(1_000_000, 128_000, 0), GLM_54(1_000_000, 128_000, Integer.MAX_VALUE);
+        Limits limits) {
 
-        private final long context;
-        private final int output;
-        final int maxImages;
+    // DeepSeek 的 models 接口提供精确计数；GLM 文档仅列 1M/200K/128K，按十进制保守取值
+    public enum Limits {
+        CUSTOM(0, 0, Integer.MAX_VALUE),
+        DEEPSEEK_FLASH(1_048_576, 393_216, 600),
+        DEEPSEEK_PRO(1_048_576, 393_216, 0),
+        GLM_47(200_000, 128_000, 0),
+        GLM_52_53(1_000_000, 128_000, 0),
+        GLM_54(1_000_000, 128_000, Integer.MAX_VALUE);
+
+        private final long context; // 官方上下文窗口上限
+        private final int output; // 官方单次输出上限
+        final int maxImages; // 单次请求允许的最大图片数
 
         Limits(long context, int output, int maxImages) {
             this.context = context;
@@ -33,37 +40,76 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         }
     }
 
+    private static final AtomicReference<ModelCapacity> ACTIVE = new AtomicReference<>();
+
     public ModelCapacity(long contextTokens, long inputTokens, int outputTokens, long marginTokens, int imageTokens) {
         this(contextTokens, inputTokens, outputTokens, marginTokens, imageTokens, Limits.CUSTOM);
     }
 
     public ModelCapacity {
         limits = limits == null ? Limits.CUSTOM : limits;
-        Checks.isTrue(
-            contextTokens >= 1 && inputTokens >= 1 && outputTokens >= 1 && marginTokens >= 0 && imageTokens >= 1
-                && outputTokens < contextTokens && marginTokens < contextTokens - outputTokens,
-            () -> new IllegalArgumentException("模型容量配置无效：窗口必须大于输出预留与安全余量之和"));
+        Checks.isTrue(contextTokens >= 1 && inputTokens >= 1 && outputTokens >= 1 && marginTokens >= 0
+                && imageTokens >= 1 && outputTokens < contextTokens && marginTokens < contextTokens - outputTokens,
+                "模型容量配置无效：窗口必须大于输出预留与安全余量之和");
     }
 
     public long inputBudget() {
         return Math.min(inputTokens, contextTokens - outputTokens - marginTokens);
     }
 
-    /** 保留用户或进程缩小的预算。官方输出上限只用于夹取配置，不自动增大输出预留。 */
+    /**
+     * 按端点与型号解析容量：保留用户或进程缩小的预算，官方输出上限只用于夹取配置，不自动增大输出预留
+     */
     public static ModelCapacity forEndpoint(String endpoint, String model, Long contextTokens, Integer outputTokens) {
         Limits limits = limitsFor(endpoint, model);
         if (limits == Limits.CUSTOM) {
             return of(contextTokens, outputTokens);
         }
         long context = Math.min(limits.context,
-            contextTokens == null || contextTokens < 1 ? value("context-tokens", limits.context) : contextTokens);
+                contextTokens == null || contextTokens < 1 ? value("context-tokens", limits.context) : contextTokens);
         long input = Math.min(context, value("input-tokens", context));
-        int output = (int)Math.min(limits.output,
-            outputTokens == null || outputTokens < 1 ? value("output-tokens", 16_000) : outputTokens);
+        int output = (int) Math.min(limits.output,
+                outputTokens == null || outputTokens < 1 ? value("output-tokens", 16_000) : outputTokens);
         ModelCapacity configured = of(context, input, output);
-        int image =
-            limits == Limits.DEEPSEEK_FLASH ? Math.toIntExact(value("image-tokens", 1024)) : configured.imageTokens();
+        int image = limits == Limits.DEEPSEEK_FLASH
+                ? Math.toIntExact(value("image-tokens", 1024))
+                : configured.imageTokens();
         return new ModelCapacity(context, input, configured.outputTokens(), configured.marginTokens(), image, limits);
+    }
+
+    /**
+     * 按本次模型配置组装容量：空字段回落进程默认值，输出预留过大时夹到窗口可容纳范围
+     */
+    public static ModelCapacity of(Long contextTokens, Integer outputTokens) {
+        return of(contextTokens, contextTokens, outputTokens);
+    }
+
+    public static ModelCapacity of(Long contextTokens, Long inputTokens, Integer outputTokens) {
+        ModelCapacity defaults = configured();
+        long context = contextTokens == null || contextTokens < 1 ? defaults.contextTokens() : contextTokens;
+        long input = inputTokens == null || inputTokens < 1 ? defaults.inputTokens() : inputTokens;
+        int output = outputTokens == null || outputTokens < 1 ? defaults.outputTokens() : outputTokens;
+        int cappedOutput = (int) Math.min(output, Math.max(1, context / 2));
+        long margin = Math.min(defaults.marginTokens(), Math.max(0, context - cappedOutput - 1));
+        return new ModelCapacity(context, input, cappedOutput, margin, defaults.imageTokens());
+    }
+
+    /**
+     * 当前激活的模型容量快照；未显式激活时回落进程默认配置
+     */
+    public static ModelCapacity active() {
+        ModelCapacity value = ACTIVE.get();
+        return value == null ? configured() : value;
+    }
+
+    public static void activate(ModelCapacity capacity) {
+        ACTIVE.set(capacity);
+    }
+
+    public static ModelCapacity configured() {
+        return new ModelCapacity(value("context-tokens", 128000), value("input-tokens", 128000),
+                Math.toIntExact(value("output-tokens", 16000)), value("margin-tokens", 8000),
+                Math.toIntExact(value("image-tokens", 2048)));
     }
 
     private static URI standardHttpsEndpoint(String endpoint) {
@@ -77,7 +123,7 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
             return null;
         }
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
-            || (uri.getPort() != -1 && uri.getPort() != 443)) {
+                || (uri.getPort() != -1 && uri.getPort() != 443)) {
             return null;
         }
         return uri;
@@ -91,12 +137,12 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         String path = uri.getRawPath().replaceFirst("/$", "");
         String name = model.strip().toLowerCase(Locale.ROOT);
         if (ModelProfile.HOST_DEEPSEEK.equalsIgnoreCase(uri.getHost()) && DeepSeekParameters.preserved(name)
-            && (path.matches("(?:/v1|/beta)?(?:/chat/completions|/responses)?")
-                || path.matches("/anthropic(?:/v1)?(?:/messages)?"))) {
+                && (path.matches("(?:/v1|/beta)?(?:/chat/completions|/responses)?")
+                        || path.matches("/anthropic(?:/v1)?(?:/messages)?"))) {
             return "deepseek-v4-pro".equals(name) ? Limits.DEEPSEEK_PRO : Limits.DEEPSEEK_FLASH;
         }
         if (ModelProfile.glmHost(uri) && (path.matches("/api/(?:coding/)?paas/v4(?:/chat/completions)?")
-            || path.matches("/api/anthropic(?:/v1)?(?:/messages)?") || path.matches("/api/v1(?:/responses)?"))) {
+                || path.matches("/api/anthropic(?:/v1)?(?:/messages)?") || path.matches("/api/v1(?:/responses)?"))) {
             return switch (name) {
                 case "glm-4.7", "glm-4.7-flash", "glm-4.7-flashx" -> Limits.GLM_47;
                 case "glm-5.2", "glm-5.3" -> Limits.GLM_52_53;
@@ -107,45 +153,11 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         return Limits.CUSTOM;
     }
 
-    /**
-     * 按本次模型配置组装容量。空的字段回落到进程默认值；输出预留过大时夹到窗口能放下的范围，避免配置写错直接把服务打崩。
-     */
-    public static ModelCapacity of(Long contextTokens, Integer outputTokens) {
-        return of(contextTokens, contextTokens, outputTokens);
-    }
-
-    public static ModelCapacity of(Long contextTokens, Long inputTokens, Integer outputTokens) {
-        ModelCapacity defaults = configured();
-        long context = contextTokens == null || contextTokens < 1 ? defaults.contextTokens() : contextTokens;
-        long input = inputTokens == null || inputTokens < 1 ? defaults.inputTokens() : inputTokens;
-        int output = outputTokens == null || outputTokens < 1 ? defaults.outputTokens() : outputTokens;
-        int cappedOutput = (int)Math.min(output, Math.max(1, context / 2));
-        long margin = Math.min(defaults.marginTokens(), Math.max(0, context - cappedOutput - 1));
-        return new ModelCapacity(context, input, cappedOutput, margin, defaults.imageTokens());
-    }
-
-    private static final AtomicReference<ModelCapacity> ACTIVE = new AtomicReference<>();
-
-    /** 当前模型设置覆盖进程默认值。没有设置时用 {@link #configured()}。 */
-    public static ModelCapacity active() {
-        ModelCapacity value = ACTIVE.get();
-        return value == null ? configured() : value;
-    }
-
-    public static void activate(ModelCapacity capacity) {
-        ACTIVE.set(capacity);
-    }
-
-    public static ModelCapacity configured() {
-        return new ModelCapacity(value("context-tokens", 128000), value("input-tokens", 128000),
-            Math.toIntExact(value("output-tokens", 16000)), value("margin-tokens", 8000),
-            Math.toIntExact(value("image-tokens", 2048)));
-    }
-
     private static long value(String key, long fallback) {
         String property = System.getProperty("pilot.model." + key);
-        String text = property == null ? System.getenv("PILOT_MODEL_" + key.toUpperCase(Locale.ROOT).replace('-', '_'))
-            : property;
+        String text = property == null
+                ? System.getenv("PILOT_MODEL_" + key.toUpperCase(Locale.ROOT).replace('-', '_'))
+                : property;
         return text == null || text.isBlank() ? fallback : Long.parseLong(text);
     }
 }

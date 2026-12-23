@@ -1,7 +1,17 @@
 package com.pilot.core.model;
 
+import com.pilot.core.message.Message;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+import com.pilot.kit.wire.Jsons;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
+
 import java.util.List;
-import java.util.Objects;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -12,32 +22,39 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-import com.pilot.core.message.Message;
-import com.pilot.core.model.diagnostics.ModelRequestScope;
-import com.pilot.core.util.Sha256;
-import com.pilot.kit.util.Copies;
-import com.pilot.kit.wire.Jsons;
+/**
+ * 覆盖主调用、压缩、子代理和失败尝试的统一记账与前缀连续性观测边界
+ */
+@Slf4j
+public class MeteredModelClient extends DelegatingModelClient {
 
-import tools.jackson.databind.ObjectMapper;
-
-/** 覆盖主调用、压缩、子代理和失败尝试的统一记账边界。 */
-public final class MeteredModelClient extends DelegatingModelClient {
     private static final ObjectMapper JSON = Jsons.mapper();
-    private final String group;
-    private final String purpose;
-    private final List<ContextComposition.Source> sources;
-    private final Consumer<RequestReport> sink;
-    private final ConcurrentHashMap<String, Baseline> previous = new ConcurrentHashMap<>();
-    private volatile String previousModel;
-    private volatile String traceSessionId = "";
-    private volatile String traceRunId = "";
-    private volatile Supplier<Set<NativeCapability>> nativeToolPolicy = () -> Set.of(NativeCapability.values());
 
-    private record Baseline(String model, String tools, List<String> messages) {
+    private final String group; // 提示词缓存分组标识
+    private final String purpose; // 默认请求用途（如 main、subagent、compaction）
+    private final List<ContextComposition.Source> sources; // 系统提示词来源分段清单
+    private final Consumer<RequestReport> sink; // 单次请求报告接收器
+    private final ConcurrentHashMap<String, Baseline> previous = new ConcurrentHashMap<>(); // 按用途与线程记录的上轮稳定前缀基线
+    private volatile String previousModel; // 上一次实际调用的模型名
+    private volatile String traceSessionId = ""; // 调试落盘关联会话 ID
+    private volatile String traceRunId = ""; // 调试落盘关联运行 ID
+    private volatile Supplier<Set<NativeCapability>> nativeToolPolicy = () -> Set.of(NativeCapability.values()); // 每次请求生效的原生工具白名单策略
+
+    @Getter
+    private static class Baseline {
+        private final String model; // 供应商与模型复合标识
+        private final String tools; // 工具清单摘要指纹
+        private final List<String> messages; // 稳定历史消息哈希序列
+
+        private Baseline(String model, String tools, List<String> messages) {
+            this.model = model;
+            this.tools = tools;
+            this.messages = messages;
+        }
     }
 
     public MeteredModelClient(ModelClient delegate, String group, String purpose,
-        List<ContextComposition.Source> sources, Consumer<RequestReport> sink) {
+            List<ContextComposition.Source> sources, Consumer<RequestReport> sink) {
         super(delegate);
         this.group = group;
         this.purpose = purpose;
@@ -45,30 +62,37 @@ public final class MeteredModelClient extends DelegatingModelClient {
         this.sink = sink;
     }
 
-    /** 绑定当前会话与运行 ID，供调试级完整请求落盘按 sessionId/runId 归档（默认关闭时无额外开销）。 */
+    /**
+     * 绑定当前会话与运行 ID，供调试级完整请求落盘按 sessionId/runId 归档（默认关闭时无额外开销）
+     */
     public MeteredModelClient withRunContext(String sessionId, String runId) {
         this.traceSessionId = sessionId == null ? "" : sessionId;
         this.traceRunId = runId == null ? "" : runId;
         return this;
     }
 
-    /** 在每次请求（含重试）开始时读取工作区规则，底层客户端可安全地由多个会话共用。 */
+    /**
+     * 在每次请求（含重试）开始时读取工作区规则，底层客户端可安全地由多个会话共用
+     */
     public MeteredModelClient withNativeToolPolicy(Supplier<Set<NativeCapability>> policy) {
-        nativeToolPolicy = Objects.requireNonNull(policy);
+        this.nativeToolPolicy = Checks.isNotNull(policy, "policy 不能为空");
         return this;
     }
 
     @Override
     public Set<NativeCapability> nativeCapabilities() {
         Set<NativeCapability> allowed = nativeToolPolicy.get();
-        return NativeCapability.permitted(delegate().nativeCapabilities()).stream().filter(allowed::contains)
-            .collect(Collectors.toUnmodifiableSet());
+        return NativeCapability.permitted(delegate().nativeCapabilities()).stream()
+                .filter(allowed::contains)
+                .collect(Collectors.toUnmodifiableSet());
     }
 
-    /** 观察一次已获准的请求用量。预算和请求用途由调用方决定。 */
+    /**
+     * 观察一次已获准的请求用量；预算和请求用途由调用方决定
+     */
     public static ModelClient observeUsage(ModelClient delegate, Runnable beforeRequest,
-        BiConsumer<Long, ModelUsage> afterRequest) {
-        // 能力与降级由 DelegatingModelClient 统一穿透，这里只负责记账与 before/after 钩子。
+            BiConsumer<Long, ModelUsage> afterRequest) {
+        // 能力与降级由 DelegatingModelClient 统一穿透，这里只负责记账与 before/after 钩子
         return new DelegatingModelClient(delegate) {
             @Override
             public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
@@ -77,7 +101,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
 
             @Override
             public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
-                Consumer<String> reasoning) {
+                    Consumer<String> reasoning) {
                 beforeRequest.run();
                 long started = System.nanoTime();
                 ModelResponse response = null;
@@ -86,7 +110,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
                     return response;
                 } finally {
                     afterRequest.accept(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started),
-                        response == null ? ModelUsage.unknown() : response.usage());
+                            response == null ? ModelUsage.unknown() : response.usage());
                 }
             }
         };
@@ -104,12 +128,12 @@ public final class MeteredModelClient extends DelegatingModelClient {
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
-        Consumer<String> reasoning) {
+            Consumer<String> reasoning) {
         return invoke(messages, tools, text, reasoning, true);
     }
 
     private ModelResponse invoke(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
-        Consumer<String> reasoning, boolean streaming) {
+            Consumer<String> reasoning, boolean streaming) {
         ModelClient target = delegate().snapshot();
         ModelProfile targetProfile = target.profile();
         String model = targetProfile == null ? "" : targetProfile.model();
@@ -126,7 +150,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
                 return attempt(target, outbound, tools, text, reasoning, streaming, first);
             } catch (RuntimeException failure) {
                 if (attempt != 0 || first.get() >= 0 || Thread.currentThread().isInterrupted()
-                    || !target.disableRejectedCache(failure)) {
+                        || !target.disableRejectedCache(failure)) {
                     throw failure;
                 }
             }
@@ -134,14 +158,14 @@ public final class MeteredModelClient extends DelegatingModelClient {
     }
 
     private ModelResponse attempt(ModelClient target, List<Message> messages, List<ToolDefinition> tools,
-        Consumer<String> text, Consumer<String> reasoning, boolean streaming, AtomicLong first) {
+            Consumer<String> text, Consumer<String> reasoning, boolean streaming, AtomicLong first) {
         ModelProfile profile = target.profile();
         String phaseBeforeCall = target instanceof PhaseRoutingModelClient phased ? phased.currentPhase().name() : "";
         long startedAt = System.currentTimeMillis();
         long started = System.nanoTime();
         ContextComposition composition = ContextComposition.estimate(messages, tools, sources);
         String actualPurpose =
-            ModelRequestScope.current().purpose().isBlank() ? purpose : ModelRequestScope.current().purpose();
+                ModelRequestScope.current().purpose().isBlank() ? purpose : ModelRequestScope.current().purpose();
         RequestReport.Prefix prefix = inspect(profile, messages, tools, actualPurpose);
         ModelResponse response = null;
         String status = "failed";
@@ -164,33 +188,33 @@ public final class MeteredModelClient extends DelegatingModelClient {
             };
             Set<NativeCapability> allowed = nativeToolPolicy.get();
             if ("subagent".equals(purpose)) {
-                // 子代理只继承其实际工具白名单，不能靠原生实现恢复被裁掉的联网工具。
+                // 子代理只继承其实际工具白名单，不能靠原生实现恢复被裁掉的联网工具
                 allowed = allowed.stream()
-                    .filter(cap -> tools != null && tools.stream().anyMatch(tool -> cap.toolName().equals(tool.name())))
-                    .collect(Collectors.toUnmodifiableSet());
+                        .filter(cap -> tools != null && tools.stream().anyMatch(tool -> cap.toolName().equals(tool.name())))
+                        .collect(Collectors.toUnmodifiableSet());
             }
-            var names = allowed.stream().map(NativeCapability::toolName).collect(Collectors.toUnmodifiableSet());
-            var request = new ModelRequestScope.State(actualPurpose, group, false, traceSessionId, traceRunId, "",
-                names::contains);
+            Set<String> names = allowed.stream().map(NativeCapability::toolName).collect(Collectors.toUnmodifiableSet());
+            ModelRequestScope.State request = new ModelRequestScope.State(actualPurpose, group, false, traceSessionId,
+                    traceRunId, "", names::contains);
             response = ModelRequestScope.within(request,
-                () -> streaming ? target.chat(messages, tools, onText, onReasoning) : target.chat(messages, tools));
+                    () -> streaming ? target.chat(messages, tools, onText, onReasoning) : target.chat(messages, tools));
             status = "completed";
             return response;
         } finally {
             ModelUsage usage = resolveReportedUsage(response, composition);
             String effectiveEffort = ModelRequestScope.current().reasoningEffort();
             String scopedPhase = ModelRequestScope.currentPhase();
-            String effectivePhase =
-                !phaseBeforeCall.isBlank() ? phaseBeforeCall : (!scopedPhase.isBlank() ? scopedPhase : actualPurpose);
+            String effectivePhase = !phaseBeforeCall.isBlank()
+                    ? phaseBeforeCall
+                    : (!scopedPhase.isBlank() ? scopedPhase : actualPurpose);
             RequestReport report = new RequestReport(UUID.randomUUID().toString(), actualPurpose, profile.model(),
-                profile.provider(), startedAt, elapsed(started), first.get() < 0 ? null : first.get(), status, usage,
-                composition, profile.pricing().estimate(usage), prefix,
-                effectiveEffort == null || effectiveEffort.isBlank() ? null : effectiveEffort, effectivePhase);
+                    profile.provider(), startedAt, elapsed(started), first.get() < 0 ? null : first.get(), status,
+                    usage, composition, profile.pricing().estimate(usage), prefix,
+                    effectiveEffort == null || effectiveEffort.isBlank() ? null : effectiveEffort, effectivePhase);
             try {
                 sink.accept(report);
             } catch (RuntimeException failure) {
-                System.getLogger(MeteredModelClient.class.getName()).log(System.Logger.Level.WARNING,
-                    "模型请求统计写入失败，未重放已完成的模型请求", failure);
+                log.warn("模型请求统计写入失败，未重放已完成的模型请求", failure);
             }
         }
     }
@@ -205,50 +229,53 @@ public final class MeteredModelClient extends DelegatingModelClient {
         }
         if (!usage.exact()) {
             return new ModelUsage(Math.max(composition.totalTokens(), usage.inputTokens()), usage.outputTokens(),
-                usage.reasoningTokens(), false);
+                    usage.reasoningTokens(), false);
         }
         return usage;
     }
 
     private RequestReport.Prefix inspect(ModelProfile profile, List<Message> messages, List<ToolDefinition> tools,
-        String purpose) {
-        String toolHash = hash(JSON.writeValueAsString(CanonicalJson.ordered(tools == null ? List.of()
-            : tools.stream().map(
-                t -> java.util.Map.of("name", t.name(), "description", t.description(), "parameters", t.parameters()))
-                .toList())));
-        List<
-            String> hashes =
-                messages.stream()
-                    .map(message -> hash(JSON.writeValueAsString(CanonicalJson.ordered(java.util.Map.of("role",
-                        message.role(), "text", message.content(), "calls",
-                        message.toolCalls().stream()
-                            .map(c -> java.util.Map.of("id", c.callId(), "name", c.name(), "args", c.args())).toList(),
-                        "result", message.toolCallId() == null ? "" : message.toolCallId(), "attachments",
-                        message.attachments(), "positions", message.imagePositions())))))
-                    .toList();
+            String purpose) {
+        String toolHash = hash(JSON.writeValueAsString(CanonicalJson.ordered(tools == null
+                ? List.of()
+                : tools.stream()
+                        .map(t -> Map.of("name", t.name(), "description", t.description(), "parameters", t.parameters()))
+                        .toList())));
+        List<String> hashes = messages.stream()
+                .map(message -> hash(JSON.writeValueAsString(CanonicalJson.ordered(Map.of(
+                        "role", message.role(),
+                        "text", message.content(),
+                        "calls", message.toolCalls().stream()
+                                .map(c -> Map.of("id", c.callId(), "name", c.name(), "args", c.args()))
+                                .toList(),
+                        "result", message.toolCallId() == null ? "" : message.toolCallId(),
+                        "attachments", message.attachments(),
+                        "positions", message.imagePositions())))))
+                .toList();
         int stableEnd = messages.size();
         while (stableEnd > 0 && isTrailingEphemeral(messages.get(stableEnd - 1))) {
             stableEnd--;
         }
         List<String> stableHashes = hashes.subList(0, stableEnd);
-        // 子代理并发不互相比较；每个线程/用途只保留稳定历史前缀摘要，避免尾部瞬态提示退场被误报为 history_changed。
+        // 子代理并发不互相比较；每个线程/用途只保留稳定历史前缀摘要，避免尾部瞬态提示退场被误报为 history_changed
         String key = purpose + ":" + Thread.currentThread().threadId();
-        Baseline old = previous.put(key,
-            new Baseline(profile.provider() + ":" + profile.model(), toolHash, List.copyOf(stableHashes)));
+        String modelKey = profile.provider() + ":" + profile.model();
+        Baseline old = previous.put(key, new Baseline(modelKey, toolHash, List.copyOf(stableHashes)));
         String reason = "initial";
         int common = 0;
         if (old != null) {
-            if (!old.model().equals(profile.provider() + ":" + profile.model())) {
+            if (!old.getModel().equals(modelKey)) {
                 reason = "model_changed";
-            } else if (!old.tools().equals(toolHash)) {
+            } else if (!old.getTools().equals(toolHash)) {
                 reason = "tools_changed";
             } else {
-                while (common < stableHashes.size() && common < old.messages().size()
-                    && stableHashes.get(common).equals(old.messages().get(common))) {
+                while (common < stableHashes.size() && common < old.getMessages().size()
+                        && stableHashes.get(common).equals(old.getMessages().get(common))) {
                     common++;
                 }
-                reason = common == old.messages().size() ? "append_only"
-                    : common == 0 ? "instructions_changed" : "history_changed";
+                reason = common == old.getMessages().size()
+                        ? "append_only"
+                        : common == 0 ? "instructions_changed" : "history_changed";
             }
         }
         return new RequestReport.Prefix(profile.cacheMode(), hash(toolHash + String.join("", hashes)), common, reason);
@@ -259,7 +286,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
             return true;
         }
         return "user".equals(message.role()) && message.content() != null
-            && message.content().stripLeading().startsWith(Message.MODEL_SWITCH_MARKER);
+                && message.content().stripLeading().startsWith(Message.MODEL_SWITCH_MARKER);
     }
 
     public static String hash(String value) {
