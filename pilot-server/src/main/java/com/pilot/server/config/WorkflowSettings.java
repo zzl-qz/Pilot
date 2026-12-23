@@ -12,20 +12,19 @@ import com.pilot.server.store.SettingsStore;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 研发工作流配置：控制默认智能直行、按需触发编码前计划审批、简单修改快车道与编码中阶段检查点。
- *
- * <p>默认 {@code planApprovalBeforeEdit = false}（智能直行：普通明确任务直接定位并实施，{@code /plan}、只读声明与显式计划请求仍先确认）；
- * 开启后恢复「每次编码前强制分类与计划审批」。通过 {@code PUT /api/settings/plan-approval} 切换后立即生效并落盘。
+ * 研发工作流配置：控制默认智能直行、编码前计划审批卡点与简单修改快车道；
+ * 计划审批开关支持运行时切换并持久化。
  */
-@Component
 @Slf4j
+@Component
 public class WorkflowSettings {
-    static final String PLAN_APPROVAL_KEY = "agent.plan-approval-before-edit";
 
-    private final boolean enabled;
-    private final boolean fastTrackSimpleEdit;
-    private final SettingsStore store;
-    private final AtomicBoolean planApprovalBeforeEdit;
+    static final String PLAN_APPROVAL_KEY = "agent.plan-approval-before-edit"; // 编码前计划审批持久化配置键
+
+    private final boolean enabled; // 工作流总开关
+    private final boolean fastTrackSimpleEdit; // 简单修改快车道开关
+    private final SettingsStore store; // 可选持久化设置存储（测试或离线构造时允许为 null）
+    private final AtomicBoolean planApprovalBeforeEdit; // 当前生效的编码前计划审批开关
 
     public WorkflowSettings(boolean enabled, boolean fastTrackSimpleEdit, boolean defaultPlanApprovalBeforeEdit,
         SettingsStore store) {
@@ -44,33 +43,37 @@ public class WorkflowSettings {
             storeProvider == null ? null : storeProvider.getIfAvailable());
     }
 
-    /** 兼容既有强约束工作流测试：默认开启编码前计划审批卡点。 */
+    /** 兼容既有强约束工作流测试：默认开启编码前计划审批卡点 */
     public static WorkflowSettings defaults() {
         return new WorkflowSettings(true, false, true, (SettingsStore)null);
     }
 
-    /** 默认产品态（智能直行）：普通修改免审批直达实施，仅 /plan、只读要求或显式方案请求先确认。 */
+    /** 默认产品态（智能直行）：普通修改免审批直达实施，仅 /plan、只读要求或显式方案请求先确认 */
     public static WorkflowSettings smartDefaults() {
         return new WorkflowSettings(true, true, false, (SettingsStore)null);
     }
 
+    /** 返回完全关闭工作流门控的配置实例 */
     public static WorkflowSettings disabled() {
         return new WorkflowSettings(false, false, false, (SettingsStore)null);
     }
 
+    /** 是否启用研发工作流 */
     public boolean enabled() {
         return enabled;
     }
 
+    /** 是否启用简单修改快车道 */
     public boolean fastTrackSimpleEdit() {
         return fastTrackSimpleEdit;
     }
 
+    /** 是否在每次编码前强制计划审批 */
     public boolean planApprovalBeforeEdit() {
         return planApprovalBeforeEdit.get();
     }
 
-    /** 保存编码前计划审批开关并立即生效；返回切换前的状态。 */
+    /** 保存编码前计划审批开关并立即生效，返回切换前的状态 */
     public boolean updatePlanApprovalBeforeEdit(boolean next) {
         if (store != null) {
             store.save(PLAN_APPROVAL_KEY, Boolean.toString(next));

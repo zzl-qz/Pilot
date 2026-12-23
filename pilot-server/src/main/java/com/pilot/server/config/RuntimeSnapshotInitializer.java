@@ -9,14 +9,13 @@ import com.pilot.core.runtime.ClasspathSelfHeal;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 源码态启动时给当前 classpath 里的 class 拍一份快照。
- *
- * <p>运行中的服务从 {@code target/classes} 加载类，agent 的构建失败会先删掉模块 class；没有快照时下一个
- * 懒加载就是 {@code NoClassDefFoundError}。jar 启动时 classpath 没有目录项，这里会自动是空操作。
+ * 源码态启动时为当前 classpath 下的 class 文件建立快照，防止构建失败清空 target/classes 后懒加载触发 NoClassDefFoundError；
+ * jar 启动时 classpath 无目录项，自动跳过。
  */
 @Slf4j
 @Component
 public class RuntimeSnapshotInitializer {
+
     @PostConstruct
     void prepare() {
         int files = ClasspathSelfHeal.ensureSnapshot();

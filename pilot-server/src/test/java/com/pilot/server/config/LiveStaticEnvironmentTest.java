@@ -11,8 +11,10 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.mock.env.MockEnvironment;
 
+import com.pilot.server.WindowsJdkLoopbackSensitive;
+
 @SpringBootTest(properties = "pilot.store=memory")
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@WindowsJdkLoopbackSensitive
 class LiveStaticEnvironmentTest {
     @Autowired
     private Environment environment;

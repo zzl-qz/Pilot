@@ -8,16 +8,16 @@ import com.pilot.core.exec.ExecutionBackends;
 import com.pilot.core.exec.ExecutionIsolation;
 import com.pilot.core.exec.ExecutionLimits;
 import com.pilot.core.exec.ExecutionSettings;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
 /**
- * 命令执行隔离装配。
- *
- * <p>配置为 {@code container} 但容器不可用时，这里不会静默退回本地执行：
- * {@link ExecutionBackends.Selection#degraded()} 会保持 true，诊断接口与日志都会显示原因。
+ * 命令执行隔离装配；配置为 container 但容器不可用时不静默退回本地，保持 degraded 状态以暴露诊断原因。
  */
 @Configuration(proxyBeanMethods = false)
 public class ExecutionConfiguration {
+
+    private static final String COMMAND_NETWORK_PROPERTY = "pilot.execution.command-network"; // 命令网络访问系统属性键
 
     @Bean
     ExecutionSettings executionSettings(PilotDataDir dataDir,
@@ -31,10 +31,11 @@ public class ExecutionConfiguration {
         @Value("${pilot.execution.pids-limit:" + ExecutionLimits.DEFAULT_PIDS + "}") int pidsLimit,
         @Value("${pilot.execution.timeout-seconds:" + ExecutionLimits.DEFAULT_TIMEOUT_SECONDS
             + "}") int timeoutSeconds) {
-        if (System.getProperty("pilot.execution.command-network") == null) {
-            System.setProperty("pilot.execution.command-network", Boolean.toString(commandNetwork));
+        Checks.isNotNull(dataDir, "dataDir 不能为空");
+        if (System.getProperty(COMMAND_NETWORK_PROPERTY) == null) {
+            System.setProperty(COMMAND_NETWORK_PROPERTY, Boolean.toString(commandNetwork));
         }
-        var limits = new ExecutionLimits(timeoutSeconds, ExecutionLimits.defaults().maxOutputBytes(),
+        ExecutionLimits limits = new ExecutionLimits(timeoutSeconds, ExecutionLimits.defaults().maxOutputBytes(),
             Math.max(ExecutionLimits.MIN_MEMORY_MB, memoryMb), Math.max(0.1, cpus),
             Math.max(ExecutionLimits.MIN_PIDS, pidsLimit));
         return new ExecutionSettings(ExecutionIsolation.parse(isolation), image, runtime, network, limits,
@@ -43,6 +44,6 @@ public class ExecutionConfiguration {
 
     @Bean
     ExecutionBackends.Selection executionSelection(ExecutionSettings settings) {
-        return ExecutionBackends.select(settings);
+        return ExecutionBackends.select(Checks.isNotNull(settings, "settings 不能为空"));
     }
 }

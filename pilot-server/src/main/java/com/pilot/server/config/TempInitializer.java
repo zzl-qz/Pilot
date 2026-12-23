@@ -9,38 +9,38 @@ import jakarta.annotation.PreDestroy;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.util.PilotTemp;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 把临时根目录钉在数据目录下的 {@code tmp/}，并清掉 7 天前的沙箱/冒烟残留。
- *
- * <p>这样只要 {@code pilot.data.dir} / {@code PILOT_DATA_DIR} 指到别的盘，沙箱私有临时目录、LSP 数据
- * 就不会再散落到系统临时目录（Windows 上通常在 C 盘）。显式配了 {@code pilot.temp.dir} /
- * {@code PILOT_TEMP_DIR} 时不覆盖。
+ * 将临时根目录收敛到数据目录下的 tmp/ 并清理过期残留；显式配置 pilot.temp.dir 或 PILOT_TEMP_DIR 时不覆盖。
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class TempInitializer {
-    static final String DATA_DIR_PROPERTY = "pilot.data.dir";
-    private static final Duration RETENTION = Duration.ofDays(7);
 
-    private final PilotDataDir dataDir;
+    static final String DATA_DIR_PROPERTY = "pilot.data.dir"; // 数据目录系统属性键
+    private static final Duration RETENTION = Duration.ofDays(7); // 临时目录默认保留周期（7 天）
 
-    private String previousDataDir;
-    private String appliedDataDir;
-    private String previousTempDir;
-    private String appliedTempDir;
+    private final PilotDataDir dataDir; // 服务端持久化数据目录
+    private String previousDataDir; // 初始化前原有的数据目录系统属性值
+    private String appliedDataDir; // 本实例写入的数据目录系统属性值
+    private String previousTempDir; // 初始化前原有的临时目录系统属性值
+    private String appliedTempDir; // 本实例写入的临时目录系统属性值
+
+    public TempInitializer(PilotDataDir dataDir) {
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
+    }
 
     @PostConstruct
     void prepare() {
-        // 让 core 里的路径解析和 Spring 解析出来的数据目录保持一致（application.yaml 里的默认值不进系统属性）。
+        // 将 Spring 解析的数据目录同步到系统属性，供 core 路径解析保持一致
         previousDataDir = System.getProperty(DATA_DIR_PROPERTY);
         appliedDataDir = dataDir.root().toString();
         System.setProperty(DATA_DIR_PROPERTY, appliedDataDir);
+
         boolean configured = !System.getProperty(PilotTemp.PROPERTY, "").isBlank()
             || (System.getenv(PilotTemp.ENV) != null && !System.getenv(PilotTemp.ENV).isBlank());
         if (!configured) {
@@ -48,6 +48,7 @@ public class TempInitializer {
             appliedTempDir = dataDir.file("tmp").toString();
             System.setProperty(PilotTemp.PROPERTY, appliedTempDir);
         }
+
         int removed = PilotTemp.cleanupOlderThan(RETENTION);
         if (removed > 0) {
             log.info("清理了 {} 个过期的临时目录（保留 {} 天）", removed, RETENTION.toDays());

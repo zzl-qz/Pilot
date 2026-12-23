@@ -5,37 +5,37 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.lint.LintGate;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SettingsStore;
 
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 当前生效的严格收尾门禁开关。默认关闭（普通对话直接交付，不撤回流式草稿）。
- *
- * <p>优先级：库中保存的用户开关 &gt; 配置文件 {@code pilot.agent.completion-checks}（默认 {@code false}）。
- * 通过 {@code PUT /api/settings/completion-checks} 切换后立即生效并落盘，重启后仍然保留；
- * Goal 模式独立核验与用户显式配置的 Stop 钩子始终生效，不受此开关关闭影响。
+ * 当前生效的严格收尾门禁开关（默认关闭）；优先级为库中持久化设置高于配置文件默认值，
+ * Goal 独立核验与显式 Stop 钩子不受此开关关闭影响。
  */
-@Component
 @Slf4j
+@Component
 public class CompletionGateSettings {
-    static final String KEY = "agent.completion-checks";
 
-    private final AgentProperties properties;
-    private final SettingsStore store;
-    private final AtomicBoolean enabled;
+    static final String KEY = "agent.completion-checks"; // 严格收尾门禁持久化配置键
+
+    private final AgentProperties properties; // Agent 启动配置
+    private final SettingsStore store; // 持久化设置存储
+    private final AtomicBoolean enabled; // 当前生效的严格收尾门禁状态
 
     public CompletionGateSettings(AgentProperties properties, SettingsStore store) {
-        this.properties = properties;
-        this.store = store;
-        this.enabled = new AtomicBoolean(restore(properties.completionChecksEnabled()));
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.enabled = new AtomicBoolean(restore(this.properties.completionChecksEnabled()));
     }
 
+    /** 返回当前是否开启严格收尾门禁 */
     public boolean enabled() {
         return enabled.get();
     }
 
-    /** 保存并立即生效；返回切换前的状态。 */
+    /** 持久化并立即应用严格收尾门禁开关，返回切换前状态 */
     public boolean update(boolean next) {
         store.save(KEY, Boolean.toString(next));
         boolean previous = enabled.getAndSet(next);
@@ -45,12 +45,12 @@ public class CompletionGateSettings {
         return previous;
     }
 
-    /** 是否启用仓库收尾规范检查：开启严格收尾门禁或显式配置 lint-gate-enabled=true 时启用。 */
+    /** 是否启用仓库收尾规范检查（严格收尾门禁开启或显式启用 lint 门禁时为 true） */
     public boolean lintGateEnabled() {
         return enabled() || properties.lintGateEnabledValue();
     }
 
-    /** 按当前生效开关构造规范检查门禁；关闭时返回 {@link LintGate#disabled()}。 */
+    /** 按当前生效开关构造规范检查门禁，关闭时返回禁用门禁 */
     public LintGate effectiveLintGate() {
         return properties.lintGate(lintGateEnabled());
     }
