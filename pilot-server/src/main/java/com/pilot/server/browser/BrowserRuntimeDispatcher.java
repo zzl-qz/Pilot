@@ -1,0 +1,221 @@
+package com.pilot.server.browser;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+import com.pilot.core.browser.BrowserBackend;
+import com.pilot.core.browser.PlaywrightBackend;
+import com.pilot.core.tool.Availability;
+import com.pilot.kit.util.Checks;
+
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * 浏览器运行时的双后端（Playwright / Ego Lite）命令分发、控制态同步与外部 CDP 发现桥接。
+ */
+class BrowserRuntimeDispatcher {
+
+    private final BrowserRuntime runtime; // 所属浏览器运行时
+    private final BrowserHome browserHome; // 浏览器运行目录
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final BrowserRuntimeConfig config; // 配置与引擎模式查询
+    private final BrowserRuntimeSessionRegistry sessions; // 会话状态与镜像订阅注册表
+    private final BrowserRuntimeLauncher launcher; // sidecar 生命周期与后端持有者
+    private volatile EgoBrowserBackend egoBackend; // 延迟初始化的 Ego Lite 外部桥接后端
+    private volatile BrowserCdpDiscovery cdpDiscovery; // 按需初始化的外部 CDP 探测与拉起协作器
+
+    BrowserRuntimeDispatcher(BrowserRuntime runtime, BrowserHome browserHome, ObjectMapper mapper,
+        BrowserRuntimeConfig config, BrowserRuntimeSessionRegistry sessions, BrowserRuntimeLauncher launcher) {
+        this.runtime = Checks.isNotNull(runtime, "runtime 不能为空");
+        this.browserHome = Checks.isNotNull(browserHome, "browserHome 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+        this.config = Checks.isNotNull(config, "config 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.launcher = Checks.isNotNull(launcher, "launcher 不能为空");
+    }
+
+    Availability availability() {
+        if (!config.isEnabled()) {
+            return Availability.unavailable(BrowserRuntime.DISABLED_REASON);
+        }
+        if (config.usingEgoEngine()) {
+            return egoBackend().availability();
+        }
+        PlaywrightBackend current = launcher.backend();
+        return current == null ? Availability.unavailable(launcher.pendingReason()) : current.availability();
+    }
+
+    BrowserBackend.Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+        if (config.usingEgoEngine()) {
+            return egoBackend().execute(sessionId, command, timeout);
+        }
+        runtime.ensurePrepared();
+        PlaywrightBackend current = launcher.backend();
+        Checks.isNotNull(current, () -> new BrowserBackend.BrowserException("浏览器当前不可用：" + availability().reason()));
+        return current.execute(sessionId, command, timeout);
+    }
+
+    void closeSession(String sessionId) {
+        sessions.clearSession(sessionId);
+        forEachActiveBackend(target -> target.closeSession(sessionId));
+    }
+
+    String currentUrl(String sessionId) {
+        if (config.usingEgoEngine()) {
+            return egoBackend().currentUrl(sessionId);
+        }
+        PlaywrightBackend current = launcher.backend();
+        return current == null ? null : current.currentUrl(sessionId);
+    }
+
+    void closeSessionTree(String parentSessionId) {
+        String parent = parentSessionId == null ? "" : parentSessionId.strip();
+        if (parent.isEmpty()) {
+            return;
+        }
+        for (String childId : sessions.childSessionIdsOf(parent)) {
+            closeSession(childId);
+        }
+        closeSession(parent);
+    }
+
+    void registerChildSession(String parentSessionId, String childBrowserSessionId, String agentId, String label) {
+        sessions.registerChildSession(parentSessionId, childBrowserSessionId, agentId, label, egoBackend);
+    }
+
+    void clearOverlay(String sessionId) {
+        sessions.recordControlState(sessionId, false, "");
+        forEachActiveBackend(target -> target.clearOverlay(sessionId));
+    }
+
+    void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
+        sessions.recordControlState(sessionId, active, status);
+        forEachActiveBackend(target -> target.setAgentControl(sessionId, active, status, resume));
+    }
+
+    void releaseSessionControls(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        for (String target : sessions.collectControlTargets(sessionId, egoBackend)) {
+            releaseTurnControl(target);
+        }
+    }
+
+    void releaseTurnControl(String sessionId) {
+        sessions.recordControlState(sessionId, false, "");
+        forEachActiveBackend(target -> target.releaseTurnControl(sessionId));
+    }
+
+    void stopControl(String sessionId) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            sessions.recordControlState(sessionId, false, "");
+            sessions.setInteractionsPaused(sessionId, true);
+        }
+        forEachActiveBackend(target -> target.stopControl(sessionId));
+    }
+
+    void invalidateRefs(String sessionId) {
+        forEachActiveBackend(target -> target.invalidateRefs(sessionId));
+    }
+
+    void mirrorControl(String sessionId, boolean start, int maxWidth, int quality) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            if (start) {
+                sessions.recordMirrorSubscription(sessionId, maxWidth, quality, true);
+                runtime.ensurePrepared();
+            } else {
+                sessions.removeMirrorSubscription(sessionId);
+            }
+        }
+        PlaywrightBackend current = launcher.backend();
+        if (current != null) {
+            current.mirrorControl(sessionId, start, maxWidth, quality);
+        }
+    }
+
+    void mirrorCapture(String sessionId, boolean capture, int maxWidth, int quality) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            sessions.recordMirrorSubscription(sessionId, maxWidth, quality, capture);
+            if (capture) {
+                runtime.ensurePrepared();
+            }
+        }
+        PlaywrightBackend current = launcher.backend();
+        if (current != null) {
+            current.mirrorControl(sessionId, true, maxWidth, quality, capture);
+        }
+    }
+
+    void focusPage(String sessionId) {
+        if (config.usingEgoEngine()) {
+            egoBackend().focusPage(sessionId);
+            return;
+        }
+        runtime.ensurePrepared();
+        PlaywrightBackend current = launcher.backend();
+        if (current != null) {
+            current.focusPage(sessionId);
+        }
+    }
+
+    EgoBrowserBackend egoBackend() {
+        EgoBrowserBackend current = egoBackend;
+        if (current != null) {
+            return current;
+        }
+        synchronized (runtime) {
+            if (egoBackend == null) {
+                EgoBrowserBackend created = new EgoBrowserBackend(mapper, config::currentEgoHostPolicy);
+                sessions.syncLabelsTo(created);
+                egoBackend = created;
+            }
+            return egoBackend;
+        }
+    }
+
+    BrowserRuntime.CdpProbeResult probeCdpEndpoint(String rawEndpoint) {
+        return cdpDiscovery().probe(rawEndpoint);
+    }
+
+    List<BrowserRuntime.CdpDiscoveryCandidate> discoverCdpEndpoints() {
+        return cdpDiscovery().discover(browserHome.directory());
+    }
+
+    List<BrowserRuntime.CdpDiscoveryCandidate> discoverCdpEndpoints(Map<String, String> candidates) {
+        return cdpDiscovery().discover(candidates);
+    }
+
+    BrowserRuntime.LaunchCdpResult launchLocalDebugChrome(int requestedPort) {
+        BrowserCdpDiscovery.LaunchHooks hooks = new BrowserCdpDiscovery.LaunchHooks(runtime::isDesktopAvailable,
+            runtime::resolveLocalBrowserExecutable, runtime::startDetachedProcess, runtime::cdpLaunchPollIntervalMs,
+            runtime::cdpLaunchTimeoutMs);
+        return cdpDiscovery().launchLocalDebugChrome(requestedPort, browserHome.directory(), hooks);
+    }
+
+    private void forEachActiveBackend(Consumer<BrowserBackend> action) {
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            action.accept(ego);
+        }
+        PlaywrightBackend current = launcher.backend();
+        if (current != null) {
+            action.accept(current);
+        }
+    }
+
+    private BrowserCdpDiscovery cdpDiscovery() {
+        BrowserCdpDiscovery current = cdpDiscovery;
+        if (current != null) {
+            return current;
+        }
+        synchronized (runtime) {
+            if (cdpDiscovery == null) {
+                cdpDiscovery = new BrowserCdpDiscovery(mapper);
+            }
+            return cdpDiscovery;
+        }
+    }
+}

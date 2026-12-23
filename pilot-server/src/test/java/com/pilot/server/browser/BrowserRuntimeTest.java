@@ -49,6 +49,7 @@ import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.runtime.RuntimeMirrors;
@@ -59,7 +60,7 @@ import com.sun.net.httpserver.HttpServer;
 
 import tools.jackson.databind.ObjectMapper;
 
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@WindowsJdkLoopbackSensitive
 class BrowserRuntimeTest {
     @TempDir
     Path data;

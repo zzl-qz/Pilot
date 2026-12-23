@@ -4,10 +4,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -19,16 +21,23 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -37,9 +46,14 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserCommand;
+import com.pilot.core.browser.BrowserEventListener;
+import com.pilot.core.browser.PlaywrightBackend;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.tool.Availability;
+import com.pilot.server.runtime.RuntimeMirrors;
+import com.pilot.server.store.InMemorySettingsStore;
+import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -238,5 +252,178 @@ class BrowserParallelAndStopTest {
         Map<String, Object> bad = strict.newTab("s1", Map.of("openedBy", "bot"));
         assertTrue(Boolean.FALSE.equals(bad.get("ok")));
         verifyNoInteractions(unused);
+    }
+
+    @Test
+    void runtimeConfigMergesHostsPersistentProfileAndTrustedDomainsWithoutLoopback(@TempDir Path tempDir) {
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        BrowserSettings settings = new BrowserSettings(store, "", false);
+        settings.update("", true, "b.com, *.c.com");
+        BrowserDomainTrustStore trust = new BrowserDomainTrustStore(store, settings);
+        trust.updateTrustedDomains("trusted.example, b.com");
+
+        BrowserHome home = new BrowserHome(new PilotDataDir(tempDir.toString()), "");
+        BrowserRuntime rt = new BrowserRuntime(home, MAPPER, RuntimeMirrors.defaults(), true, false, false, true, true,
+            "", -1, "a.com, *.b.com", "bad.com", "");
+        rt.setBrowserSettings(settings);
+        rt.setDomainTrust(trust);
+        rt.setSensitiveRules("bank.example", "safe.bank.example", 1024L);
+
+        Map<String, String> builtinEnv = rt.sidecarEnvironment(tempDir, true);
+        assertEquals("true", builtinEnv.get("PILOT_BROWSER_PERSISTENT_PROFILE"));
+        assertEquals(tempDir.resolve("profile").toAbsolutePath().normalize().toString(),
+            builtinEnv.get("PILOT_BROWSER_PROFILE_DIR"));
+        assertEquals("a.com,*.b.com,b.com,*.c.com,trusted.example", builtinEnv.get("PILOT_BROWSER_ALLOW_HOSTS"));
+        assertEquals("bad.com", builtinEnv.get("PILOT_BROWSER_DENY_HOSTS"));
+        assertEquals("bank.example", builtinEnv.get("PILOT_BROWSER_SENSITIVE_HOSTS"));
+        assertEquals("safe.bank.example", builtinEnv.get("PILOT_BROWSER_SENSITIVE_ALLOW_HOSTS"));
+        assertEquals("1024", builtinEnv.get("PILOT_BROWSER_MAX_DOWNLOAD_BYTES"));
+
+        // 外部 CDP 模式下不注入内置持久化档案环境变量
+        Map<String, String> cdpEnv =
+            rt.sidecarEnvironment(tempDir, false, null, null, "http://127.0.0.1:9222", true, "b.com");
+        assertFalse(cdpEnv.containsKey("PILOT_BROWSER_PERSISTENT_PROFILE"));
+        assertEquals("http://127.0.0.1:9222", cdpEnv.get("PILOT_BROWSER_CDP"));
+        assertEquals("false", cdpEnv.get("PILOT_BROWSER_HEADLESS"));
+    }
+
+    @Test
+    void runtimeHotSwitchReplaysMirrorDiscardsStaleGenerationAndManagesSessionTree(@TempDir Path tempDir)
+        throws Exception {
+        Path homeDir = Files.createDirectories(tempDir.resolve("rt-home"));
+        Files.createDirectories(homeDir.resolve("node_modules").resolve("playwright-core"));
+        Path fakeNode = Files.createFile(tempDir.resolve("fake-node"));
+
+        List<PlaywrightBackend> created = new CopyOnWriteArrayList<>();
+        CountDownLatch firstReady = new CountDownLatch(1);
+        CountDownLatch secondProbing = new CountDownLatch(1);
+        CountDownLatch releaseSecond = new CountDownLatch(1);
+        CountDownLatch thirdReady = new CountDownLatch(1);
+        AtomicInteger seq = new AtomicInteger();
+
+        BrowserRuntime rt = new BrowserRuntime(new BrowserHome(new PilotDataDir(tempDir.toString()), homeDir.toString()),
+            MAPPER, RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "") {
+            @Override
+            Path resolveNodeExecutable() {
+                return fakeNode;
+            }
+
+            @Override
+            PlaywrightBackend createBackend(Path node, Path script, Path dir, long idleMillis,
+                Map<String, String> environment) {
+                PlaywrightBackend backend = mock(PlaywrightBackend.class);
+                int idx = seq.incrementAndGet();
+                when(backend.availability()).thenReturn(Availability.ready());
+                when(backend.probe()).thenAnswer(inv -> {
+                    if (idx == 1) {
+                        firstReady.countDown();
+                    } else if (idx == 2) {
+                        secondProbing.countDown();
+                        try {
+                            releaseSecond.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return Availability.unavailable("stale");
+                    } else if (idx == 3) {
+                        thirdReady.countDown();
+                    }
+                    return Availability.ready();
+                });
+                created.add(backend);
+                return backend;
+            }
+        };
+
+        BrowserEventListener listener = mock(BrowserEventListener.class);
+        rt.setEventListener(listener);
+        try {
+            rt.start();
+            assertTrue(firstReady.await(5, TimeUnit.SECONDS));
+            long deadline = System.currentTimeMillis() + 5_000;
+            while (!rt.availability().available() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertTrue(rt.availability().available());
+            verify(created.get(0), atLeastOnce()).setEventListener(listener);
+
+            // 会话泳道注册、父会话暂停态继承、控制态释放与子树关闭
+            rt.registerChildSession("p1", "p1::browser::c1", "agent-1", "子代理");
+            assertEquals("p1", rt.parentSessionOf("p1::browser::c1"));
+            assertEquals(2, rt.activeLanes("p1").size());
+            rt.setInteractionsPaused("p1", true);
+            assertTrue(rt.interactionsPaused("p1::browser::c1"));
+            rt.recordControlState("p1::browser::c1", true, "点击按钮");
+            assertEquals("点击按钮", rt.agentControlStatus("p1::browser::c1"));
+            rt.releaseSessionControls("p1");
+            assertFalse(rt.agentControlled("p1::browser::c1"));
+            rt.closeSessionTree("p1");
+            assertEquals(1, rt.activeLanes("p1").size());
+            verify(created.get(0)).closeSession("p1::browser::c1");
+            verify(created.get(0)).closeSession("p1");
+
+            // 活跃镜像订阅在连续热切换与陈旧代际丢弃后应自动重放到最新后端
+            rt.mirrorControl("p2", true, 1280, 72);
+            rt.updateCdpEndpoint("http://127.0.0.1:9222");
+            assertTrue(secondProbing.await(5, TimeUnit.SECONDS));
+            rt.updateCdpEndpoint("http://127.0.0.1:9333");
+            releaseSecond.countDown();
+            assertTrue(thirdReady.await(5, TimeUnit.SECONDS));
+            deadline = System.currentTimeMillis() + 5_000;
+            while (!rt.availability().available() && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertEquals("http://127.0.0.1:9333", rt.activeCdpEndpoint());
+            verify(created.get(0)).close();
+            verify(created.get(1), timeout(3000)).close();
+            verify(created.get(2), timeout(3000)).mirrorControl("p2", true, 1280, 72, true);
+        } finally {
+            rt.stop();
+        }
+    }
+
+    @Test
+    void runtimeLazyModeDefersPreparationAndDisabledRuntimeThrowsBrowserException(@TempDir Path tempDir)
+        throws Exception {
+        Path lazyHome = Files.createDirectories(tempDir.resolve("lazy-home"));
+        AtomicInteger prepareCalls = new AtomicInteger();
+        CountDownLatch prepared = new CountDownLatch(1);
+        BrowserRuntime lazyRt = new BrowserRuntime(
+            new BrowserHome(new PilotDataDir(tempDir.toString()), lazyHome.toString()), MAPPER,
+            RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "") {
+            @Override
+            boolean isLocallyReadyWithoutDownload(String effectiveCdp) {
+                return false;
+            }
+
+            @Override
+            Path resolveNodeExecutable() {
+                prepareCalls.incrementAndGet();
+                prepared.countDown();
+                return null;
+            }
+        };
+        lazyRt.setLazy(true);
+        try {
+            lazyRt.start();
+            assertTrue(lazyRt.isLazy());
+            assertTrue(lazyRt.isLazyDeferred());
+            assertEquals(0, prepareCalls.get());
+            lazyRt.mirrorControl("ses-lazy", true, 1280, 72);
+            assertTrue(prepared.await(3, TimeUnit.SECONDS));
+            assertFalse(lazyRt.isLazyDeferred());
+            assertEquals(1, prepareCalls.get());
+        } finally {
+            lazyRt.stop();
+        }
+
+        BrowserRuntime disabled = new BrowserRuntime(new BrowserHome(new PilotDataDir(tempDir.toString()), ""), MAPPER,
+            RuntimeMirrors.defaults(), false, false, false, true, true, "", -1, "", "", "");
+        disabled.start();
+        assertFalse(disabled.availability().available());
+        BrowserBackend.BrowserException error = assertThrows(BrowserBackend.BrowserException.class,
+            () -> disabled.execute("s", Map.of("op", "snapshot"), Duration.ofSeconds(1)));
+        assertTrue(error.getMessage().startsWith("浏览器当前不可用："));
+        disabled.stop();
     }
 }
