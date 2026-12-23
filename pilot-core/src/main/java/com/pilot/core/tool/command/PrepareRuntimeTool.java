@@ -8,6 +8,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
@@ -23,33 +25,39 @@ import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
-/** 在明确批准后准备工作区私有 Python 环境；固定来源/配方，不接受任意安装命令。 */
+/**
+ * 在明确批准后准备工作区私有 Python 环境；固定来源与配方，不接受任意安装命令
+ */
 @ToolMeta(name = ToolNames.PREPARE_RUNTIME)
-public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
+public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
+
     public record Args(@Param(desc = "plan 查看计划、prepare 创建环境、cleanup 清理环境", enumValues = {
         "plan", "prepare", "cleanup"}) String action,
         @Param(desc = "依赖配方", required = false, enumValues = {"excel", "slides", "documents"}) String recipe,
-        @Param(desc = "cleanup 要清理的环境 ID", required = false) String env_id){
+        @Param(desc = "cleanup 要清理的环境 ID", required = false) String env_id) {
+    }
+
+    @FunctionalInterface
+    public interface Runner {
+        int run(List<String> command, Path workdir, Path log) throws Exception;
     }
 
     private static final ObjectMapper MAPPER = Jsons.mapper();
-    private static final String STATUS_FILE = "status.txt";
-    /** 写进状态文件的标记，只给人排查环境问题用，程序不回读。 */
+    private static final Pattern ENV_ID_PATTERN = Pattern.compile("env_[a-f0-9-]{36}"); // 合法环境目录 ID 格式
+    private static final String STATUS_FILE = "status.txt"; // 排查用状态标记文件，不供程序回读
     private static final String STATUS_PREPARING = "PREPARING";
     private static final String STATUS_READY = "READY";
     private static final String STATUS_CLEANED = "CLEANED";
     private static final String STATUS_FAILED_PREFIX = "FAILED: ";
     private static final Map<String, String> PACKAGES =
         Map.of("excel", "openpyxl==3.1.5", "slides", "python-pptx==1.0.2", "documents", "python-docx==1.2.0");
-    private final PathValidator paths;
-    private final Runner runner;
-    private final List<String> python;
-    private final boolean windows;
+    private static final Map<String, String> VERIFY_MODULES =
+        Map.of("excel", "openpyxl", "slides", "pptx", "documents", "docx");
 
-    @FunctionalInterface
-    public interface Runner {
-        int run(List<String> command, Path workdir, Path log) throws Exception;
-    }
+    private final PathValidator paths; // 工作区路径校验器
+    private final Runner runner; // 外部进程执行回调
+    private final List<String> python; // 已探测到的宿主机 Python 命令
+    private final boolean windows; // 是否 Windows 平台布局
 
     public PrepareRuntimeTool(PathValidator paths) {
         this(paths, HostOs.isWindows());
@@ -61,9 +69,9 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
 
     public PrepareRuntimeTool(PathValidator paths, Runner runner, List<String> python, boolean windows) {
         super(Args.class);
-        this.paths = paths;
-        this.runner = runner;
-        this.python = List.copyOf(python);
+        this.paths = Checks.isNotNull(paths, "路径校验器不能为空");
+        this.runner = Checks.isNotNull(runner, "命令执行器不能为空");
+        this.python = List.copyOf(Checks.isNotNull(python, "Python 命令列表不能为空"));
         this.windows = windows;
     }
 
@@ -91,67 +99,28 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
         return PACKAGES.containsKey(recipe) ? plan(recipe) : "未知环境配方，执行时将拒绝：" + recipe;
     }
 
-    private String plan(String recipe) {
-        String dependency = Checks.isNotNull(PACKAGES.get(recipe), () -> new IllegalArgumentException("未知配方"));
-        return "配方=" + recipe + "，依赖=" + dependency + "\n来源=https://pypi.org/simple（仅 wheel，拒绝源码构建）；传递依赖由安装报告记录版本和下载哈希。"
-            + "\n执行=" + python + " -m venv --copies；仅写 " + paths.root().resolve(".pilot-task-envs")
-            + " 下的新环境，不修改全局 PATH 或系统 Python。需要联网，安装后运行包导入检查。失败删除 venv，保留日志和状态；cleanup 可移除。"
-            + (python.isEmpty() ? "\n当前未发现 Python；prepare 不会执行。可使用内置 office 或由用户安装 Python。" : "");
-    }
-
     @Override
     public String execute(Args args) {
         Path bucket = null;
+        String action = args == null ? null : args.action();
+        String recipe = args == null ? null : args.recipe();
         try {
-            String action = args == null ? null : args.action();
-            String recipe = args == null ? null : args.recipe();
             if ("plan".equals(action)) {
                 return plan(recipe);
             }
             if ("cleanup".equals(action)) {
-                String id = args == null ? null : args.env_id();
-                Checks.isTrue(id != null && id.matches("env_[a-f0-9-]{36}"),
-                    () -> new IllegalArgumentException("无效 env_id"));
-                bucket = managedBucket(id);
-                Path manifest = bucket.resolve("manifest.json");
-                Checks.isTrue(Files.isRegularFile(manifest), () -> new IllegalArgumentException("找不到该环境的准备记录"));
-                FileTrees.deleteIfExists(bucket.resolve("venv"));
-                mark(bucket, STATUS_CLEANED);
-                return "已清理 " + id + "，保留准备记录与日志";
+                return executeCleanup(args.env_id());
             }
-            Checks.isTrue("prepare".equals(action), () -> new IllegalArgumentException("未知 action"));
+            Checks.isTrue("prepare".equals(action), "未知 action");
             String details = plan(recipe);
             if (python.isEmpty()) {
                 return "ERROR: 未发现 Python，可使用内置 office 工具或请用户安装 Python 后重试";
             }
             String id = "env_" + UUID.randomUUID();
             bucket = managedBucket(id);
-            Files.createDirectories(bucket);
-            Files.writeString(bucket.resolve("manifest.json"),
-                MAPPER.writeValueAsString(Map.of("env_id", id, "recipe", recipe, "plan", details)));
-            mark(bucket, STATUS_PREPARING);
-            Path environment = bucket.resolve("venv");
-            List<String> create = new ArrayList<>(python);
-            create.addAll(List.of("-I", "-m", "venv", "--copies", environment.toString()));
-            Checks.isTrue(runner.run(create, paths.root(), bucket.resolve("prepare.log")) == 0,
-                () -> new IOException("venv 创建失败"));
-            Path executable = environment.resolve(windows ? "Scripts/python.exe" : "bin/python");
-            List<String> install = List.of(executable.toString(), "-I", "-m", "pip", "--isolated",
-                "--disable-pip-version-check", "install", "--no-input", "--no-cache-dir", "--only-binary=:all:",
-                "--index-url", "https://pypi.org/simple", "--report", bucket.resolve("install-report.json").toString(),
-                PACKAGES.get(recipe));
-            Checks.isTrue(runner.run(install, paths.root(), bucket.resolve("install.log")) == 0,
-                () -> new IOException("依赖安装失败"));
-            String module = Map.of("excel", "openpyxl", "slides", "pptx", "documents", "docx").get(recipe);
-            Checks.isTrue(
-                runner.run(List.of(executable.toString(), "-I", "-c", "import " + module + "; print('IMPORT_OK')"),
-                    paths.root(), bucket.resolve("verify.log")) == 0,
-                () -> new IOException("依赖导入验证失败"));
-            mark(bucket, STATUS_READY);
-            return "环境准备并导入验证通过：env_id=" + id + "\nPython=" + executable + "\n记录=" + paths.display(bucket)
-                + "；仅验证环境可用，尚未验证任务产物。";
+            return executePrepare(bucket, id, recipe, details);
         } catch (Exception e) {
-            if (bucket != null && !"cleanup".equals(args == null ? null : args.action())) {
+            if (bucket != null && !"cleanup".equals(action)) {
                 try {
                     FileTrees.deleteIfExists(bucket.resolve("venv"));
                     mark(bucket, STATUS_FAILED_PREFIX + e.getMessage());
@@ -166,15 +135,8 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
         }
     }
 
-    private Path managedBucket(String id) {
-        Path lexical = paths.root().resolve(".pilot-task-envs").resolve(id).normalize();
-        Path resolved = paths.resolve(".pilot-task-envs/" + id);
-        Checks.isTrue(lexical.equals(resolved), () -> new IllegalArgumentException("环境目录不能经符号链接重定向"));
-        return resolved;
-    }
-
     static List<String> findPython(String path, boolean windows) {
-        var directories = ExecutablePath.directories(path);
+        Stream<Path> directories = ExecutablePath.directories(path);
         String primary = windows ? "python.exe" : "python3";
         String fallback = windows ? "py.exe" : "python";
         return ExecutablePath.candidates(directories, primary, fallback).filter(Files::isRegularFile)
@@ -182,6 +144,64 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
             .map(candidate -> windows && candidate.getFileName().toString().equals(fallback)
                 ? List.of(candidate.toString(), "-3") : List.of(candidate.toString()))
             .orElseGet(List::of);
+    }
+
+    private String plan(String recipe) {
+        String dependency = Checks.isNotNull(PACKAGES.get(recipe), "未知配方");
+        return "配方=" + recipe + "，依赖=" + dependency + "\n来源=https://pypi.org/simple（仅 wheel，拒绝源码构建）；传递依赖由安装报告记录版本和下载哈希。"
+            + "\n执行=" + python + " -m venv --copies；仅写 " + paths.root().resolve(".pilot-task-envs")
+            + " 下的新环境，不修改全局 PATH 或系统 Python。需要联网，安装后运行包导入检查。失败删除 venv，保留日志和状态；cleanup 可移除。"
+            + (python.isEmpty() ? "\n当前未发现 Python；prepare 不会执行。可使用内置 office 或由用户安装 Python。" : "");
+    }
+
+    private String executeCleanup(String id) throws IOException {
+        Checks.isTrue(id != null && ENV_ID_PATTERN.matcher(id).matches(), "无效 env_id");
+        Path bucket = managedBucket(id);
+        Path manifest = bucket.resolve("manifest.json");
+        Checks.isTrue(Files.isRegularFile(manifest), "找不到该环境的准备记录");
+        FileTrees.deleteIfExists(bucket.resolve("venv"));
+        mark(bucket, STATUS_CLEANED);
+        return "已清理 " + id + "，保留准备记录与日志";
+    }
+
+    private String executePrepare(Path bucket, String id, String recipe, String details) throws Exception {
+        Files.createDirectories(bucket);
+        Files.writeString(bucket.resolve("manifest.json"),
+            MAPPER.writeValueAsString(Map.of("env_id", id, "recipe", recipe, "plan", details)));
+        mark(bucket, STATUS_PREPARING);
+
+        // 1. 创建隔离虚拟环境
+        Path environment = bucket.resolve("venv");
+        List<String> create = new ArrayList<>(python);
+        create.addAll(List.of("-I", "-m", "venv", "--copies", environment.toString()));
+        Checks.isTrue(runner.run(create, paths.root(), bucket.resolve("prepare.log")) == 0,
+            () -> new IOException("venv 创建失败"));
+
+        // 2. 从官方 PyPI 仅安装预编译 wheel
+        Path executable = environment.resolve(windows ? "Scripts/python.exe" : "bin/python");
+        List<String> install = List.of(executable.toString(), "-I", "-m", "pip", "--isolated",
+            "--disable-pip-version-check", "install", "--no-input", "--no-cache-dir", "--only-binary=:all:",
+            "--index-url", "https://pypi.org/simple", "--report", bucket.resolve("install-report.json").toString(),
+            PACKAGES.get(recipe));
+        Checks.isTrue(runner.run(install, paths.root(), bucket.resolve("install.log")) == 0,
+            () -> new IOException("依赖安装失败"));
+
+        // 3. 验证目标模块可正常导入
+        String module = VERIFY_MODULES.get(recipe);
+        Checks.isTrue(
+            runner.run(List.of(executable.toString(), "-I", "-c", "import " + module + "; print('IMPORT_OK')"),
+                paths.root(), bucket.resolve("verify.log")) == 0,
+            () -> new IOException("依赖导入验证失败"));
+        mark(bucket, STATUS_READY);
+        return "环境准备并导入验证通过：env_id=" + id + "\nPython=" + executable + "\n记录=" + paths.display(bucket)
+            + "；仅验证环境可用，尚未验证任务产物。";
+    }
+
+    private Path managedBucket(String id) {
+        Path lexical = paths.root().resolve(".pilot-task-envs").resolve(id).normalize();
+        Path resolved = paths.resolve(".pilot-task-envs/" + id);
+        Checks.isTrue(lexical.equals(resolved), "环境目录不能经符号链接重定向");
+        return resolved;
     }
 
     private static void mark(Path bucket, String status) throws IOException {
@@ -204,5 +224,4 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
             }
         }
     }
-
 }

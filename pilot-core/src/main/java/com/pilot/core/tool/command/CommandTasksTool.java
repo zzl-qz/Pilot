@@ -1,35 +1,32 @@
 package com.pilot.core.tool.command;
 
 import java.util.List;
-import java.util.Objects;
 
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
- * 列出本机所有会话的命令任务，运行中的排在前面。
- *
- * <p>命令任务按会话隔离，但会话关掉后进程仍可能在跑；换一个会话时模型只有这张表能知道
- * 「那是谁的、还活着没有」，然后带着 {@code ownerSessionId} 去查 command_status、command_logs
- * 或 stop_command。只读，不会停止任何进程。
+ * 只读列出本机全部会话的受管命令任务（运行中置顶），便于跨会话按 ownerSessionId 接管查状态、读日志或停止
  */
 @ToolMeta(name = CommandTasksTool.NAME, parallelSafe = true)
-public final class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTasksTool.Args> {
+public class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTasksTool.Args> {
+
     public static final String NAME = "command_tasks";
-    private static final int DEFAULT_LIMIT = 20;
-    private static final int MAX_LIMIT = 128;
-    private static final int COMMAND_MAX_CHARS = 120;
+    private static final int DEFAULT_LIMIT = 20; // 默认最多列出条数
+    private static final int MAX_LIMIT = 128; // 单次查询最大条数
+    private static final int COMMAND_MAX_CHARS = 120; // 表格中命令列截断长度
 
     public record Args(@Param(required = false, desc = "是否连已结束的任务一起列出，默认 true") Boolean includeFinished,
         @Param(required = false, min = 1, max = MAX_LIMIT, clamp = true, desc = "最多列出多少条，默认 20，最大 128") Integer limit) {
     }
 
-    private final CommandTaskManager tasks;
+    private final CommandTaskManager tasks; // 命令任务管理器
 
     public CommandTasksTool(CommandTaskManager tasks) {
         super(Args.class);
-        this.tasks = Objects.requireNonNull(tasks);
+        this.tasks = Checks.isNotNull(tasks, "命令任务管理器不能为空");
     }
 
     @Override
@@ -52,14 +49,14 @@ public final class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTa
         for (CommandTaskManager.Task task : shown) {
             result.append(task.taskId()).append('\t').append(task.sessionId()).append('\t').append(task.status())
                 .append('\t').append(task.background()).append('\t').append(task.pid() == null ? "" : task.pid())
-                .append('\t').append(task.workdir()).append('\t').append(command(task.command())).append('\n');
+                .append('\t').append(task.workdir()).append('\t').append(truncateCommand(task.command())).append('\n');
         }
         result.append("\n不属于当前会话的任务：查状态、读日志、停止时把该行的会话作为 ownerSessionId 传进去。")
             .append("服务重启后仍在运行的任务一律标为 INTERRUPTED，那是旧进程所有权已失效，不要按旧 PID 操作。");
         return result.toString();
     }
 
-    private static String command(String command) {
+    private static String truncateCommand(String command) {
         return command.length() <= COMMAND_MAX_CHARS ? command : command.substring(0, COMMAND_MAX_CHARS) + "…";
     }
 }

@@ -12,21 +12,43 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.stream.Stream;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
-/** 轻量跨平台文件状态追踪器（用于 Headless CLI 与隔离环境，防止 run_command 改文件逃逸验证门禁）。 */
-final class FileStatChangeTracker implements CommandChangeTracker {
-    private static final Logger LOG = LoggerFactory.getLogger(FileStatChangeTracker.class);
-    private static final int MAX_DEPTH = 10;
+/**
+ * 轻量跨平台文件状态追踪器（用于 Headless CLI 与隔离环境，防止 run_command 改文件逃逸验证门禁）
+ */
+@Slf4j
+class FileStatChangeTracker implements CommandChangeTracker {
+
+    private static final int MAX_DEPTH = 10; // 工作区目录遍历最大深度
     private static final Set<String> IGNORED = Set.of(".git", "node_modules", "target", "build", "dist", "out",
-        ".gradle", ".idea", ".venv", "venv", "__pycache__", ".pilot");
-    private final ConcurrentMap<String, Snapshot> snapshots = new ConcurrentHashMap<>();
+        ".gradle", ".idea", ".venv", "venv", "__pycache__", ".pilot"); // 忽略的构建产物与依赖目录
 
-    private record Entry(long size, long modifiedMillis) {
+    private final ConcurrentMap<String, WorkspaceSnapshot> snapshots = new ConcurrentHashMap<>(); // 命令前文件基线表
+
+    @Getter
+    @EqualsAndHashCode
+    private static class FileEntry {
+        private final long size; // 文件字节数
+        private final long modifiedMillis; // 最后修改时间戳（毫秒）
+
+        FileEntry(long size, long modifiedMillis) {
+            this.size = size;
+            this.modifiedMillis = modifiedMillis;
+        }
     }
 
-    private record Snapshot(Path root, Map<String, Entry> files) {
+    @Getter
+    private static class WorkspaceSnapshot {
+        private final Path root; // 规范化的工作区根目录
+        private final Map<String, FileEntry> files; // 相对路径到文件状态映射
+
+        WorkspaceSnapshot(Path root, Map<String, FileEntry> files) {
+            this.root = root;
+            this.files = files;
+        }
     }
 
     @Override
@@ -36,7 +58,7 @@ final class FileStatChangeTracker implements CommandChangeTracker {
         }
         Path root = workspace.toAbsolutePath().normalize();
         String id = UUID.randomUUID().toString();
-        snapshots.put(id, new Snapshot(root, scan(root)));
+        snapshots.put(id, new WorkspaceSnapshot(root, scan(root)));
         return new Handle("stat", id);
     }
 
@@ -45,18 +67,18 @@ final class FileStatChangeTracker implements CommandChangeTracker {
         if (handle == null || !handle.active()) {
             return Result.empty();
         }
-        Snapshot before = snapshots.remove(handle.id());
+        WorkspaceSnapshot before = snapshots.remove(handle.id());
         if (before == null) {
             return Result.empty();
         }
-        Map<String, Entry> after = scan(before.root());
+        Map<String, FileEntry> after = scan(before.getRoot());
         ArrayList<String> changed = new ArrayList<>();
         after.forEach((path, entry) -> {
-            if (!entry.equals(before.files().get(path))) {
+            if (!entry.equals(before.getFiles().get(path))) {
                 changed.add(path);
             }
         });
-        before.files().keySet().forEach(path -> {
+        before.getFiles().keySet().forEach(path -> {
             if (!after.containsKey(path)) {
                 changed.add(path);
             }
@@ -64,17 +86,17 @@ final class FileStatChangeTracker implements CommandChangeTracker {
         return new Result(changed, true, "");
     }
 
-    private static Map<String, Entry> scan(Path root) {
-        Map<String, Entry> map = new HashMap<>();
+    private static Map<String, FileEntry> scan(Path root) {
+        Map<String, FileEntry> map = new HashMap<>();
         try (Stream<Path> walk = Files.walk(root, MAX_DEPTH)) {
             walk.filter(Files::isRegularFile).forEach(file -> recordFile(root, file, map));
         } catch (IOException e) {
-            LOG.debug("扫描工作区文件变更失败: {}", e.getMessage());
+            log.debug("扫描工作区文件变更失败: {}", e.getMessage());
         }
         return map;
     }
 
-    private static void recordFile(Path root, Path file, Map<String, Entry> map) {
+    private static void recordFile(Path root, Path file, Map<String, FileEntry> map) {
         Path rel = root.relativize(file);
         for (int i = 0; i < rel.getNameCount() - 1; i++) {
             if (IGNORED.contains(rel.getName(i).toString())) {
@@ -83,9 +105,9 @@ final class FileStatChangeTracker implements CommandChangeTracker {
         }
         try {
             map.put(rel.toString().replace('\\', '/'),
-                new Entry(Files.size(file), Files.getLastModifiedTime(file).toMillis()));
+                new FileEntry(Files.size(file), Files.getLastModifiedTime(file).toMillis()));
         } catch (IOException e) {
-            LOG.trace("跳过不可读文件 {}: {}", file, e.getMessage());
+            log.trace("跳过不可读文件 {}: {}", file, e.getMessage());
         }
     }
 }

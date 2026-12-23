@@ -4,10 +4,10 @@ import java.nio.file.Path;
 import java.util.List;
 
 /**
- * Tracks workspace files around a command without pretending build products are source edits.
- * Implementations may persist the opaque handle so a background command can finish in a later run.
+ * 命令执行前后工作区文件变更追踪契约；支持将句柄持久化以供后台命令在后续轮次完成核对
  */
 public interface CommandChangeTracker {
+
     Handle begin(Path workspace);
 
     Result finish(Handle handle);
@@ -53,7 +53,9 @@ public interface CommandChangeTracker {
         };
     }
 
-    /** 轻量跨平台文件状态追踪器（用于 Headless CLI 与隔离环境，避免 run_command 改文件逃逸验证门禁）。 */
+    /**
+     * 轻量跨平台文件状态追踪器（用于 Headless CLI 与隔离环境，避免 run_command 改文件逃逸验证门禁）
+     */
     static CommandChangeTracker fileStats() {
         return new FileStatChangeTracker();
     }
