@@ -1,13 +1,5 @@
 package com.pilot.core.verify;
 
-import java.io.IOException;
-import java.nio.file.Path;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ProducesCheck;
@@ -17,26 +9,33 @@ import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.kit.util.Checks;
 
-/**
- * 可执行 E2E 验收契约工具（工具名对齐 {@link ToolNames#RUN_E2E_SPEC}）：
- * 支持内联运行或加载 {@code .pilot/e2e/<name>.json}，支持运行时 {@code vars} 覆盖、跨步骤变量提取插值
- * 与多步浏览器交互旅程，可选落盘为回归契约，并输出可追溯的 Markdown 证据报告。
- */
-public final class RunE2eSpecTool implements Tool, ProducesCheck {
-    public static final String TOOL_NAME = ToolNames.RUN_E2E_SPEC;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
-    private final Path workspace;
-    private final String defaultSessionId;
-    private final E2eSpecRunner runner;
+/**
+ * 可执行 E2E 验收契约工具（对齐 ToolNames.RUN_E2E_SPEC）：支持内联运行或加载 `.pilot/e2e/<name>.json`、运行时变量覆盖、沉淀回归契约与 Markdown 报告输出
+ */
+public class RunE2eSpecTool implements Tool, ProducesCheck {
+
+    public static final String TOOL_NAME = ToolNames.RUN_E2E_SPEC; // 工具注册名
+
+    private final Path workspace; // 规范化后的工作区根目录
+    private final String defaultSessionId; // 默认报告落盘会话 ID
+    private final E2eSpecRunner runner; // 底层 E2E 契约运行引擎
 
     public RunE2eSpecTool(Path workspace, String defaultSessionId) {
         this(workspace, defaultSessionId, new E2eSpecRunner());
     }
 
     public RunE2eSpecTool(Path workspace, String defaultSessionId, E2eSpecRunner runner) {
-        this.workspace = Objects.requireNonNull(workspace, "workspace must not be null").toAbsolutePath().normalize();
-        this.defaultSessionId =
-            defaultSessionId == null || defaultSessionId.isBlank() ? "default" : defaultSessionId.strip();
+        this.workspace = Checks.isNotNull(workspace, "workspace 不能为空").toAbsolutePath().normalize();
+        this.defaultSessionId = defaultSessionId == null || defaultSessionId.isBlank()
+                ? "default"
+                : defaultSessionId.strip();
         this.runner = runner == null ? new E2eSpecRunner() : runner;
     }
 
@@ -48,24 +47,24 @@ public final class RunE2eSpecTool implements Tool, ProducesCheck {
     @Override
     public String description() {
         return "执行结构化 E2E 验收契约（支持 http 本机回环断言、无 shell 注入 command 断言、file_persistence 落盘断言、"
-            + "browser_assertion 多步浏览器交互与运行态断言，以及跨步骤 extractJsonPath/extractRegex 变量提取与 {{varName}} 插值）。"
-            + "可传入内联 spec 或加载 .pilot/e2e/<name>.json，支持运行时 vars 覆盖端口/基址、saveAs 沉淀回归套件并自动生成 "
-            + ".pilot/workflows/<sessionId>/e2e-report.md。";
+                + "browser_assertion 多步浏览器交互与运行态断言，以及跨步骤 extractJsonPath/extractRegex 变量提取与 {{varName}} 插值）。"
+                + "可传入内联 spec 或加载 .pilot/e2e/<name>.json，支持运行时 vars 覆盖端口/基址、saveAs 沉淀回归套件并自动生成 "
+                + ".pilot/workflows/<sessionId>/e2e-report.md。";
     }
 
     @Override
     public Map<String, Object> parameters() {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("spec",
-            Map.of("type", "object", "description",
-                "内联 E2E 验收契约 JSON 对象，包含 name、description、suiteTimeoutMs、vars（可选默认变量表）、scenarios（最多 50 条，"
-                    + "支持 extractJsonPath/extractRegex 与 browserAssertion.actions 最多 20 步交互）"));
+        properties.put("spec", Map.of(
+                "type", "object",
+                "description", "内联 E2E 验收契约 JSON 对象，包含 name、description、suiteTimeoutMs、vars（可选默认变量表）、"
+                        + "scenarios（最多 50 条，支持 extractJsonPath/extractRegex 与 browserAssertion.actions 最多 20 步交互）"));
         properties.put("specJson", ToolSchemas.string("内联 E2E 验收契约 JSON 字符串（与 spec 二选一）"));
         properties.put("specPath", ToolSchemas.string("工作区 .pilot/e2e/ 下的契约名称或相对路径（如 smoke 或 .pilot/e2e/smoke.json）"));
-        properties.put("vars",
-            Map.of("type", "object", "description",
-                "可选：运行时模板变量键值对（如 {\"baseUrl\":\"http://127.0.0.1:54321\"}），与契约内置 vars 合并且运行时优先，"
-                    + "让 .pilot/e2e/*.json 脱离写死端口复用"));
+        properties.put("vars", Map.of(
+                "type", "object",
+                "description", "可选：运行时模板变量键值对（如 {\"baseUrl\":\"http://127.0.0.1:54321\"}），"
+                        + "与契约内置 vars 合并且运行时优先，让 .pilot/e2e/*.json 脱离写死端口复用"));
         properties.put("saveAs", ToolSchemas.string("可选：将本次内联契约持久化保存到 .pilot/e2e/<saveAs>.json 沉淀为回归套件"));
         properties.put("sessionId", ToolSchemas.string("可选：用于保存 .pilot/workflows/<sessionId>/e2e-report.md 的会话 ID"));
         return ToolSchemas.object(properties, List.of());
@@ -84,19 +83,19 @@ public final class RunE2eSpecTool implements Tool, ProducesCheck {
     @Override
     public ToolResult executeResult(Map<String, Object> args) {
         try {
+            // 1. 解析契约与运行时覆盖变量，落盘前先校验合并后的变量表合法性
             E2eAcceptanceSpec spec = resolveSpec(args);
             Map<String, String> runtimeVars = resolveRuntimeVars(args);
-            // 落盘前先校验合并后的变量表合法性，避免因非法运行时参数污染工作区
             E2eTemplateVars.initialContext(spec.vars(), runtimeVars);
+
+            // 2. 按需将契约沉淀到 .pilot/e2e/，并执行验收生成报告
             String saveAs = ToolSupport.stringArg(args, "saveAs");
-            String savedSpecPath = "";
-            if (saveAs != null) {
-                savedSpecPath = E2eSpecRunner.saveSpec(workspace, saveAs, spec);
-            }
+            String savedSpecPath = saveAs != null ? E2eSpecRunner.saveSpec(workspace, saveAs, spec) : "";
             String sessionId = ToolSupport.stringArg(args, "sessionId");
             String effectiveSession = sessionId == null ? defaultSessionId : sessionId;
             E2eSpecReport report = runner.run(workspace, spec, effectiveSession, runtimeVars);
 
+            // 3. 拼装工具摘要文本与验收检查行
             StringBuilder text = new StringBuilder();
             if (!savedSpecPath.isBlank()) {
                 text.append("契约已沉淀至：").append(savedSpecPath).append('\n');
@@ -107,8 +106,8 @@ public final class RunE2eSpecTool implements Tool, ProducesCheck {
             List<String> changed = savedSpecPath.isBlank() ? List.of() : List.of(savedSpecPath);
             return new ToolResult(text.toString(), changed, checkLine == null ? List.of() : List.of(checkLine));
         } catch (IOException | RuntimeException e) {
-            return ToolResult
-                .text("ERROR: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            return ToolResult.text(
+                    "ERROR: " + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
         }
     }
 
@@ -140,7 +139,7 @@ public final class RunE2eSpecTool implements Tool, ProducesCheck {
         }
         Object specObj = args.get("spec");
         if (specObj instanceof Map<?, ?> map) {
-            return E2eAcceptanceSpec.fromMap((Map<String, Object>)map);
+            return E2eAcceptanceSpec.fromMap((Map<String, Object>) map);
         }
         if (specObj instanceof String inline && !inline.isBlank()) {
             return E2eAcceptanceSpec.parse(inline);
@@ -161,18 +160,18 @@ public final class RunE2eSpecTool implements Tool, ProducesCheck {
             return Map.of();
         }
         Object raw = args.get("vars");
-        Checks.isTrue(raw instanceof Map<?, ?>, () -> new IllegalArgumentException("vars 必须是字符串键值对对象"));
-        Map<?, ?> rawMap = (Map<?, ?>)raw;
+        Checks.isTrue(raw instanceof Map<?, ?>, "vars 必须是字符串键值对对象");
+        Map<?, ?> rawMap = (Map<?, ?>) raw;
         if (rawMap.isEmpty()) {
             return Map.of();
         }
         Map<String, String> resolved = new LinkedHashMap<>(rawMap.size());
         for (Map.Entry<?, ?> entry : rawMap.entrySet()) {
-            Checks.isTrue(entry.getKey() instanceof String, () -> new IllegalArgumentException("vars 变量名必须为字符串"));
-            String key = (String)entry.getKey();
+            Checks.isTrue(entry.getKey() instanceof String, "vars 变量名必须为字符串");
+            String key = (String) entry.getKey();
             Object value = entry.getValue();
             Checks.isTrue(value instanceof String || value instanceof Number || value instanceof Boolean,
-                () -> new IllegalArgumentException("vars 中变量 " + key + " 的值必须为标量（字符串/数字/布尔）"));
+                    "vars 中变量 " + key + " 的值必须为标量（字符串/数字/布尔）");
             resolved.put(key, String.valueOf(value));
         }
         return Collections.unmodifiableMap(resolved);
