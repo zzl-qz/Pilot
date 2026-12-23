@@ -143,6 +143,11 @@ class BrowserHomeTest {
         assertEquals(fakeHome.resolve(".pilot").resolve("run").resolve("desktop-browser.json"),
             unixHome.desktopEndpoint());
 
+        BrowserHome darwinHome = new BrowserHome(new PilotDataDir(null), null, null, null, "Darwin",
+            fakeLocalAppData.toString(), fakeHome.toString());
+        assertEquals(fakeHome.resolve(".pilot").resolve("run").resolve("desktop-browser.json"),
+            darwinHome.desktopEndpoint());
+
         BrowserHome winHome = new BrowserHome(new PilotDataDir(null), null, null, null, "Windows 11",
             fakeLocalAppData.toString(), fakeHome.toString());
         assertEquals(fakeLocalAppData.resolve("Pilot").resolve("run").resolve("desktop-browser.json"),

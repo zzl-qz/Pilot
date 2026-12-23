@@ -27,16 +27,20 @@ import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
-/** 浏览器多账号隔离档案与会话下载抽屉存储（独立于用户系统 Chrome，落盘在 {@code <browserHome>/profiles/}）。 */
+/**
+ * 浏览器多账号隔离档案与会话下载抽屉存储：独立于用户系统 Chrome，落盘在 browserHome/profiles 目录下。
+ */
 @Service
 @Slf4j
 public class BrowserProfileService {
-    public static final String DEFAULT_PROFILE_ID = "default";
-    private static final int MAX_PROFILES = 32;
-    private static final int MAX_DOWNLOADS = 50;
-    private static final Pattern SAFE_ID = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,31}$");
-    private static final Pattern SAFE_HOST = Pattern.compile("^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$");
-    private static final Pattern NON_SEGMENT = Pattern.compile("[^a-z0-9_-]+");
+
+    public static final String DEFAULT_PROFILE_ID = "default"; // 默认不可删除账号档案 ID
+
+    private static final int MAX_PROFILES = 32; // 最大隔离档案数量
+    private static final int MAX_DOWNLOADS = 50; // 单会话保留的最大下载记录条数
+    private static final Pattern SAFE_ID = Pattern.compile("^[a-z0-9][a-z0-9_-]{0,31}$"); // 合法档案 ID
+    private static final Pattern SAFE_HOST = Pattern.compile("^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$"); // 合法主机名
+    private static final Pattern NON_SEGMENT = Pattern.compile("[^a-z0-9_-]+"); // 下载目录名非法字符
 
     public record BrowserProfile(String id, String label, Instant createdAt, Instant lastUsedAt,
         boolean hasStorageState) {
@@ -50,26 +54,26 @@ public class BrowserProfileService {
         String state, String securityStatus, String securityReason, String timestamp) {
     }
 
-    private final Path browserHomeDir;
-    private final Path profilesRoot;
-    private final Path catalogFile;
-    private final ObjectMapper mapper;
-    private final Object lock = new Object();
-    private final LinkedHashMap<String, BrowserProfile> profiles = new LinkedHashMap<>();
-    private final Map<String, String> siteBindings = new LinkedHashMap<>();
-    private final ConcurrentMap<String, List<DownloadRecord>> downloads = new ConcurrentHashMap<>();
-    private String activeProfileId = DEFAULT_PROFILE_ID;
+    private final Path browserHomeDir; // 浏览器运行根目录
+    private final Path profilesRoot; // 多账号档案根目录
+    private final Path catalogFile; // 档案清单持久化文件
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final Object lock = new Object(); // 档案读写互斥锁
+    private final LinkedHashMap<String, BrowserProfile> profiles = new LinkedHashMap<>(); // 有序账号档案表
+    private final Map<String, String> siteBindings = new LinkedHashMap<>(); // 域名到档案 ID 绑定表
+    private final ConcurrentMap<String, List<DownloadRecord>> downloads = new ConcurrentHashMap<>(); // 会话下载抽屉缓存
+    private String activeProfileId = DEFAULT_PROFILE_ID; // 当前激活的默认档案 ID
 
     @Autowired
     public BrowserProfileService(BrowserHome browserHome, ObjectMapper mapper) {
-        this(browserHome.directory(), mapper);
+        this(Checks.isNotNull(browserHome, "BrowserHome 不能为空").directory(), mapper);
     }
 
     public BrowserProfileService(Path browserHomeDir, ObjectMapper mapper) {
-        this.browserHomeDir = browserHomeDir.toAbsolutePath().normalize();
+        this.browserHomeDir = Checks.isNotNull(browserHomeDir, "浏览器运行目录不能为空").toAbsolutePath().normalize();
         this.profilesRoot = this.browserHomeDir.resolve("profiles").normalize();
         this.catalogFile = this.profilesRoot.resolve("profiles.json").normalize();
-        this.mapper = mapper;
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
         loadCatalog();
     }
 
@@ -77,6 +81,7 @@ public class BrowserProfileService {
         return browserHomeDir;
     }
 
+    /** 返回全部账号档案、当前激活档案与站点绑定快照（实时探测 storage-state.json 存在性） */
     public ProfileCatalog catalog() {
         synchronized (lock) {
             ensureDefault();
@@ -89,14 +94,14 @@ public class BrowserProfileService {
         }
     }
 
+    /** 创建新的隔离账号档案并可选绑定初始站点域名列表 */
     public BrowserProfile createProfile(String rawId, String rawLabel, List<String> sites) {
         String id = validateProfileId(rawId);
         String raw = Copies.trimmedOr(rawLabel, id);
         synchronized (lock) {
             ensureDefault();
-            Checks.isTrue(!profiles.containsKey(id), () -> new IllegalArgumentException("账号档案已存在：" + id));
-            Checks.isTrue(profiles.size() < MAX_PROFILES,
-                () -> new IllegalArgumentException("账号档案数量已达上限（最多 " + MAX_PROFILES + " 个）"));
+            Checks.isTrue(!profiles.containsKey(id), "账号档案已存在：" + id);
+            Checks.isTrue(profiles.size() < MAX_PROFILES, "账号档案数量已达上限（最多 " + MAX_PROFILES + " 个）");
             try {
                 Files.createDirectories(profileDirectory(id));
             } catch (IOException e) {
@@ -113,10 +118,11 @@ public class BrowserProfileService {
         }
     }
 
+    /** 将指定域名绑定到已存在的账号档案 */
     public Map<String, String> bindSite(String rawProfileId, String rawHostOrUrl) {
         String id = validateProfileId(rawProfileId);
         String host = normalizeHost(rawHostOrUrl);
-        Checks.isTrue(!host.isEmpty(), () -> new IllegalArgumentException("请输入有效的站点域名或地址"));
+        Checks.isTrue(!host.isEmpty(), "请输入有效的站点域名或地址");
         synchronized (lock) {
             touchLocked(id);
             siteBindings.put(host, id);
@@ -125,6 +131,7 @@ public class BrowserProfileService {
         }
     }
 
+    /** 按域名逐级回退匹配绑定档案，未命中时返回当前激活档案 */
     public String resolveProfileForHost(String rawHostOrUrl) {
         synchronized (lock) {
             ensureDefault();
@@ -140,6 +147,7 @@ public class BrowserProfileService {
         }
     }
 
+    /** 切换当前激活档案并刷新最近使用时间 */
     public String setActiveProfile(String rawProfileId) {
         String id = validateProfileId(rawProfileId);
         synchronized (lock) {
@@ -150,9 +158,10 @@ public class BrowserProfileService {
         }
     }
 
+    /** 删除指定非默认档案及其孤立目录，并清理关联站点绑定 */
     public boolean deleteProfile(String rawProfileId) {
         String id = validateProfileId(rawProfileId);
-        Checks.isTrue(!DEFAULT_PROFILE_ID.equals(id), () -> new IllegalArgumentException("默认档案不能删除"));
+        Checks.isTrue(!DEFAULT_PROFILE_ID.equals(id), "默认档案不能删除");
         Path dir;
         synchronized (lock) {
             ensureDefault();
@@ -173,6 +182,7 @@ public class BrowserProfileService {
         return true;
     }
 
+    /** 校验档案 ID 合法且存在，不存在时抛出 IllegalStateException */
     public String requireExistingProfileId(String rawId) {
         String id = validateProfileId(rawId);
         synchronized (lock) {
@@ -191,8 +201,8 @@ public class BrowserProfileService {
     }
 
     public Path sessionDownloadsDir(String sessionId) {
-        String safe = NON_SEGMENT.matcher(Copies.trimmed(sessionId).toLowerCase(Locale.ROOT)).replaceAll("-")
-            .replaceAll("^-+|-+$", "");
+        String collapsed = NON_SEGMENT.matcher(Copies.trimmed(sessionId).toLowerCase(Locale.ROOT)).replaceAll("-");
+        String safe = stripEdgeChar(collapsed, '-');
         String leaf = safe.isEmpty() ? DEFAULT_PROFILE_ID : safe.substring(0, Math.min(48, safe.length()));
         return containedChild(browserHomeDir.resolve("downloads").normalize(), leaf, "会话下载目录越界");
     }
@@ -234,8 +244,7 @@ public class BrowserProfileService {
 
     public static String validateProfileId(String rawId) {
         String candidate = Copies.trimmed(rawId);
-        Checks.isTrue(SAFE_ID.matcher(candidate).matches(),
-            () -> new IllegalArgumentException("无效的档案 ID（仅允许小写字母、数字、下划线或连字符，长度 1-32）"));
+        Checks.isTrue(SAFE_ID.matcher(candidate).matches(), "无效的档案 ID（仅允许小写字母、数字、下划线或连字符，长度 1-32）");
         return candidate;
     }
 
@@ -246,7 +255,7 @@ public class BrowserProfileService {
         }
         try {
             String host = URI.create(text.contains("://") ? text : "http://" + text).getHost();
-            String clean = host == null ? "" : host.strip().toLowerCase(Locale.ROOT).replaceAll("\\.+$", "");
+            String clean = host == null ? "" : stripTrailingChar(host.strip().toLowerCase(Locale.ROOT), '.');
             return "localhost".equals(clean) || SAFE_HOST.matcher(clean).matches() ? clean : "";
         } catch (IllegalArgumentException ignored) {
             return "";
@@ -270,8 +279,28 @@ public class BrowserProfileService {
 
     private static Path containedChild(Path root, String leaf, String message) {
         Path resolved = root.resolve(leaf).normalize();
-        Checks.isTrue(resolved.startsWith(root) && !resolved.equals(root), () -> new IllegalArgumentException(message));
+        Checks.isTrue(resolved.startsWith(root) && !resolved.equals(root), message);
         return resolved;
+    }
+
+    private static String stripEdgeChar(String text, char target) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && text.charAt(start) == target) {
+            start++;
+        }
+        while (end > start && text.charAt(end - 1) == target) {
+            end--;
+        }
+        return text.substring(start, end);
+    }
+
+    private static String stripTrailingChar(String text, char target) {
+        int end = text.length();
+        while (end > 0 && text.charAt(end - 1) == target) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 
     private JsonNode readJson(String raw) {
@@ -294,8 +323,9 @@ public class BrowserProfileService {
                                 p.createdAt() == null ? Instant.now() : p.createdAt(),
                                 p.lastUsedAt() == null ? Instant.now() : p.lastUsedAt(), false)));
                     Copies.map(s.siteBindings()).forEach((k, v) -> {
-                        if (!normalizeHost(k).isEmpty() && profiles.containsKey(Copies.trimmed(v))) {
-                            siteBindings.put(normalizeHost(k), Copies.trimmed(v));
+                        String normalizedHost = normalizeHost(k);
+                        if (!normalizedHost.isEmpty() && profiles.containsKey(Copies.trimmed(v))) {
+                            siteBindings.put(normalizedHost, Copies.trimmed(v));
                         }
                     });
                     activeProfileId = Copies.trimmedOr(s.activeProfileId(), DEFAULT_PROFILE_ID);

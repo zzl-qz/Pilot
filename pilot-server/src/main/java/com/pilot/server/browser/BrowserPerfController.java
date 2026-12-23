@@ -18,21 +18,28 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
-/** 浏览器性能审计（CWV / CDP Trace / Lighthouse / 堆快照 / 节流）与过程录像导出端点。 */
+/**
+ * 浏览器性能审计（CWV / CDP Trace / Lighthouse / 堆快照 / 节流）与过程录像导出端点。
+ */
 @RestController
 @RequestMapping("/api/sessions")
-@RequiredArgsConstructor
 public class BrowserPerfController {
+
     private static final MediaType VIDEO_MP4 = MediaType.parseMediaType("video/mp4");
     private static final MediaType VIDEO_WEBM = MediaType.parseMediaType("video/webm");
 
-    private final SessionService sessions;
-    private final BrowserPerfAndExportService perfService;
+    private final SessionService sessions; // 会话存在性校验服务
+    private final BrowserPerfAndExportService perfService; // 性能审计与录像导出服务
 
+    public BrowserPerfController(SessionService sessions, BrowserPerfAndExportService perfService) {
+        this.sessions = Checks.isNotNull(sessions, "SessionService 不能为空");
+        this.perfService = Checks.isNotNull(perfService, "BrowserPerfAndExportService 不能为空");
+    }
+
+    /** 执行页面 CWV 性能审计并可选采集 CDP Trace */
     @PostMapping("/{id}/browser/perf-audit")
     public Map<String, Object> perfAudit(@PathVariable String id,
         @RequestBody(required = false) Map<String, Object> body) {
@@ -42,6 +49,7 @@ public class BrowserPerfController {
         return perfService.perfAudit(id, browserSessionId(body), trace, duration == null ? null : duration.intValue());
     }
 
+    /** 执行 Lighthouse 或内置性能评分审计 */
     @PostMapping("/{id}/browser/lighthouse")
     public Map<String, Object> lighthouse(@PathVariable String id,
         @RequestBody(required = false) Map<String, Object> body) {
@@ -50,6 +58,7 @@ public class BrowserPerfController {
         return perfService.lighthouseAudit(id, browserSessionId(body), forceBuiltin);
     }
 
+    /** 采集 V8 堆快照 */
     @PostMapping("/{id}/browser/heap-snapshot")
     public Map<String, Object> heapSnapshot(@PathVariable String id,
         @RequestBody(required = false) Map<String, Object> body) {
@@ -58,6 +67,7 @@ public class BrowserPerfController {
         return perfService.heapSnapshot(id, browserSessionId(body), maxBytes == null ? null : maxBytes.longValue());
     }
 
+    /** 下发 CPU 与网络节流模拟 */
     @PostMapping("/{id}/browser/throttle")
     public Map<String, Object> throttle(@PathVariable String id,
         @RequestBody(required = false) Map<String, Object> body) {
@@ -68,6 +78,7 @@ public class BrowserPerfController {
         return perfService.emulateThrottle(id, browserSessionId(body), cpuRate, networkPreset);
     }
 
+    /** 将过程录像转码导出为 MP4 或 WebM */
     @PostMapping("/{id}/browser/recordings/{recordingId}/export")
     public Map<String, Object> exportRecording(@PathVariable String id, @PathVariable String recordingId,
         @RequestBody(required = false) Map<String, Object> body) {
@@ -76,6 +87,7 @@ public class BrowserPerfController {
         return perfService.exportRecording(id, recordingId, format);
     }
 
+    /** 下载受控导出目录下的录像、Trace 或堆快照文件 */
     @GetMapping("/{id}/browser/exports/{filename}")
     public ResponseEntity<FileSystemResource> downloadExport(@PathVariable String id, @PathVariable String filename) {
         SessionLookup.require(sessions, id);

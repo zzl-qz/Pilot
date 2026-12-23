@@ -5,9 +5,6 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
-import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -20,53 +17,55 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.browser.BrowserEvidenceRecord;
-import com.pilot.core.exec.ProcessSupport;
-import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.util.FileTrees;
-import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.core.type.TypeReference;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
-/** 浏览器性能审计代理与过程录像视频转码导出服务（MP4 / WebM）。 */
+/**
+ * 浏览器性能审计代理与过程录像视频转码导出服务（CWV / Trace / Lighthouse / 堆快照 / 节流 / MP4 / WebM）。
+ */
 @Service
 @Slf4j
 public class BrowserPerfAndExportService {
-    private static final Set<String> NETWORK_PRESETS = Set.of("none", "fast-3g", "slow-3g", "offline");
-    private static final Set<String> VIDEO_FORMATS = Set.of("mp4", "webm");
-    private static final Pattern SAFE_EXPORT_NAME =
-        Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.(mp4|webm|heapsnapshot|json)$");
-    private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
-    private static final Duration TRANSCODE_TIMEOUT = Duration.ofSeconds(90);
-    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
-    private final BrowserControlService browserControl;
-    private final BrowserEvidenceService evidence;
-    private final Path exportsRoot;
-    private final ObjectMapper mapper;
-    private final FfmpegRunner ffmpegRunner;
+    private static final Set<String> NETWORK_PRESETS = Set.of("none", "fast-3g", "slow-3g", "offline"); // 合法网络节流档位
+    private static final Set<String> VIDEO_FORMATS = Set.of("mp4", "webm"); // 支持的视频导出格式
+    private static final Pattern SAFE_EXPORT_NAME =
+        Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.(mp4|webm|heapsnapshot|json)$"); // 安全导出文件名
+    private static final Pattern UNSAFE_SEGMENT = Pattern.compile("[^A-Za-z0-9._-]"); // 路径段非法字符
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {}; // JSON 对象泛型
+
+    private final BrowserControlService browserControl; // 浏览器控制与 sidecar 调度入口
+    private final BrowserEvidenceService evidence; // 会话证据与录像文件查询服务
+    private final Path exportsRoot; // 导出文件根目录
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final FfmpegRunner ffmpegRunner; // 视频转码执行器
 
     @Autowired
     public BrowserPerfAndExportService(BrowserControlService browserControl, BrowserEvidenceService evidence,
         PilotDataDir dataDir, ObjectMapper mapper) {
-        this(browserControl, evidence, dataDir.file("browser-evidence", "exports"), mapper,
-            systemFfmpeg(ffmpegBinaryName()));
+        this(browserControl, evidence,
+            Checks.isNotNull(dataDir, "PilotDataDir 不能为空").file("browser-evidence", "exports"), mapper,
+            BrowserPerfVideoExporter.systemFfmpeg(BrowserPerfVideoExporter.ffmpegBinaryName()));
     }
 
     BrowserPerfAndExportService(BrowserControlService browserControl, BrowserEvidenceService evidence, Path exportsRoot,
         ObjectMapper mapper, FfmpegRunner ffmpegRunner) {
-        this.browserControl = browserControl;
+        this.browserControl = Checks.isNotNull(browserControl, "BrowserControlService 不能为空");
         this.evidence = evidence;
-        this.exportsRoot = exportsRoot.toAbsolutePath().normalize();
-        this.mapper = mapper;
-        this.ffmpegRunner = ffmpegRunner;
+        this.exportsRoot = Checks.isNotNull(exportsRoot, "导出根目录不能为空").toAbsolutePath().normalize();
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+        this.ffmpegRunner = Checks.isNotNull(ffmpegRunner, "FfmpegRunner 不能为空");
     }
 
+    /** 执行页面性能审计，可选附带 CDP Trace 采集与下载地址拼接 */
     public Map<String, Object> perfAudit(String sessionId, String browserSessionId, boolean trace,
         Integer traceDurationMs) {
         Map<String, Object> args = new LinkedHashMap<>();
@@ -88,11 +87,13 @@ public class BrowserPerfAndExportService {
         return res;
     }
 
+    /** 执行 Lighthouse 或内置 CDP 审计 */
     public Map<String, Object> lighthouseAudit(String sessionId, String browserSessionId, boolean forceBuiltin) {
         return invokeSidecarJson(sessionId, browserSessionId, "lighthouse_audit",
             forceBuiltin ? Map.of("forceBuiltin", true) : Map.of());
     }
 
+    /** 采集 V8 堆快照并补齐受控下载路径 */
     public Map<String, Object> heapSnapshot(String sessionId, String browserSessionId, Long maxBytes) {
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("evidenceDir", sessionExportDir(sessionId, true).toString());
@@ -106,6 +107,7 @@ public class BrowserPerfAndExportService {
         return res;
     }
 
+    /** 下发 CPU 与网络节流模拟配置 */
     public Map<String, Object> emulateThrottle(String sessionId, String browserSessionId, Double cpuRate,
         String networkPreset) {
         String preset =
@@ -119,6 +121,7 @@ public class BrowserPerfAndExportService {
             Map.of("cpuRate", clampedCpu, "networkPreset", preset));
     }
 
+    /** 将指定过程录像（支持 latest）转码导出为 MP4 或 WebM 视频；缺少 ffmpeg 时优雅降级 */
     public Map<String, Object> exportRecording(String sessionId, String recordingId, String rawFormat) {
         String format = rawFormat == null || rawFormat.isBlank() ? "mp4" : rawFormat.strip().toLowerCase(Locale.ROOT);
         if (!VIDEO_FORMATS.contains(format)) {
@@ -139,10 +142,12 @@ public class BrowserPerfAndExportService {
         return transcodeReplay(sessionId, effectiveId, replayPath.get(), format, replayUrl);
     }
 
+    /** 校验导出文件名是否安全，禁止路径穿越与未允许的扩展名 */
     public boolean isSafeExportFilename(String filename) {
         return filename != null && !filename.contains("..") && SAFE_EXPORT_NAME.matcher(filename).matches();
     }
 
+    /** 定位受控导出目录下的具体文件，拒绝符号链接与目录逃逸 */
     public Optional<Path> resolveExportFile(String sessionId, String filename) {
         if (sessionId == null || sessionId.isBlank() || !isSafeExportFilename(filename)) {
             return Optional.empty();
@@ -155,22 +160,40 @@ public class BrowserPerfAndExportService {
         return Optional.of(file);
     }
 
+    ReplayData parseReplayFrames(Path replayFile) throws IOException {
+        return BrowserPerfVideoExporter.parseReplayFrames(mapper, replayFile);
+    }
+
+    static String ffmpegBinaryName() {
+        return BrowserPerfVideoExporter.ffmpegBinaryName();
+    }
+
+    static String ffmpegInstallHint() {
+        return BrowserPerfVideoExporter.ffmpegInstallHint();
+    }
+
+    static FfmpegRunner systemFfmpeg(String binary) {
+        return BrowserPerfVideoExporter.systemFfmpeg(binary);
+    }
+
     private Map<String, Object> transcodeReplay(String sessionId, String effectiveId, Path replayFile, String format,
         String replayUrl) {
         Path tempDir = null;
         Path outFile = null;
         try {
             ReplayData replay = parseReplayFrames(replayFile);
-            if (replay.frames().isEmpty()) {
+            if (replay.getFrames().isEmpty()) {
                 return Map.of("ok", false, "format", format, "error", "录像中不包含可导出的页面画面帧。", "replayUrl", replayUrl);
             }
             tempDir = Files.createTempDirectory("pilot-video-export-");
-            Path concatList = writeConcatFrames(tempDir, replay.frames());
+            Path concatList = BrowserPerfVideoExporter.writeConcatFrames(tempDir, replay.getFrames());
             Path sessionDir = sessionExportDir(sessionId, true);
             String filename = "rec-" + sanitizeSegment(effectiveId) + "-" + System.currentTimeMillis() + "." + format;
             outFile = sessionDir.resolve(filename).toAbsolutePath().normalize();
-            Checks.isTrue(outFile.startsWith(sessionDir), () -> new IllegalArgumentException("非法导出路径"));
-            String error = ffmpegRunner.transcode(concatList, outFile, format, replay.width(), replay.height());
+            Checks.isTrue(outFile.startsWith(sessionDir), "非法导出路径");
+
+            String error =
+                ffmpegRunner.transcode(concatList, outFile, format, replay.getWidth(), replay.getHeight());
             if (error != null || !Files.isRegularFile(outFile) || Files.size(outFile) == 0L) {
                 Files.deleteIfExists(outFile);
                 return Map.of("ok", false, "format", format, "error", "视频转码失败：" + (error == null ? "空输出" : error),
@@ -178,7 +201,7 @@ public class BrowserPerfAndExportService {
             }
             return Map.of("ok", true, "format", format, "filename", filename, "path", outFile.toString(), "downloadUrl",
                 sessionPath(sessionId, "exports", filename), "sizeBytes", Files.size(outFile), "frameCount",
-                replay.frames().size());
+                replay.getFrames().size());
         } catch (IOException | RuntimeException e) {
             if (outFile != null) {
                 FileTrees.deleteBestEffort(outFile);
@@ -190,94 +213,6 @@ public class BrowserPerfAndExportService {
                 FileTrees.deleteBestEffort(tempDir);
             }
         }
-    }
-
-    ReplayData parseReplayFrames(Path replayFile) throws IOException {
-        JsonNode root = mapper.readTree(replayFile.toFile());
-        List<ExtractedFrame> raw = new ArrayList<>();
-        int width = root.path("viewport").path("width").asInt(0);
-        int height = root.path("viewport").path("height").asInt(0);
-        Path parentDir = replayFile.toAbsolutePath().normalize().getParent();
-        Path artifactsRoot = ToolArtifacts.directory("browser").toAbsolutePath().normalize();
-        for (JsonNode frame : root.path("frames")) {
-            ExtractedFrame parsed =
-                frame != null && frame.isObject() ? parseFrame(frame, parentDir, artifactsRoot) : null;
-            if (parsed != null) {
-                width = width <= 0 ? frame.path("w").asInt(0) : width;
-                height = height <= 0 ? frame.path("h").asInt(0) : height;
-                raw.add(parsed);
-            }
-        }
-        int firstReal = 0;
-        for (int i = 0; i < raw.size(); i++) {
-            if (!raw.get(i).url().isBlank() && !"about:blank".equals(raw.get(i).url())) {
-                firstReal = i;
-                break;
-            }
-        }
-        return new ReplayData(List.copyOf(raw.subList(firstReal, raw.size())), width, height);
-    }
-
-    private ExtractedFrame parseFrame(JsonNode frame, Path parentDir, Path artifactsRoot) {
-        long offsetMs = frame.has("offsetMs") ? frame.path("offsetMs").asLong(0L) : frame.path("ts").asLong(0L);
-        String url = frame.path("url").asString("");
-        String data = frame.path("data").asString("").strip();
-        if (!data.isBlank()) {
-            String ext = "jpg";
-            if (data.startsWith("data:") && data.indexOf(',') > 0) {
-                int comma = data.indexOf(',');
-                ext = data.substring(0, comma).toLowerCase(Locale.ROOT).contains("image/png") ? "png" : "jpg";
-                data = data.substring(comma + 1);
-            }
-            try {
-                byte[] bytes = Base64.getDecoder().decode(data);
-                if (bytes.length >= 2 && bytes[0] == (byte)0x89 && bytes[1] == 0x50) {
-                    ext = "png";
-                }
-                return bytes.length == 0 ? null : new ExtractedFrame(offsetMs, url, ext, bytes);
-            } catch (IllegalArgumentException e) {
-                log.debug("忽略非法 Base64 录像帧: {}", e.getMessage());
-                return null;
-            }
-        }
-        String rawPath = frame.path("path").asString("");
-        if (rawPath.isBlank()) {
-            return null;
-        }
-        Path file = Path.of(rawPath).toAbsolutePath().normalize();
-        boolean allowed = (parentDir != null && file.startsWith(parentDir)) || file.startsWith(artifactsRoot);
-        if (!allowed || Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
-            return null;
-        }
-        try {
-            byte[] bytes = Files.readAllBytes(file);
-            String ext = file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png") ? "png" : "jpg";
-            return bytes.length == 0 ? null : new ExtractedFrame(offsetMs, url, ext, bytes);
-        } catch (IOException e) {
-            log.debug("读取录像引用帧失败 {}: {}", file, e.getMessage());
-            return null;
-        }
-    }
-
-    private Path writeConcatFrames(Path tempDir, List<ExtractedFrame> frames) throws IOException {
-        StringBuilder concat = new StringBuilder("ffconcat version 1.0\n");
-        String lastFile = "";
-        for (int i = 0; i < frames.size(); i++) {
-            ExtractedFrame cur = frames.get(i);
-            String name = String.format(Locale.ROOT, "frame-%05d.%s", i, cur.ext());
-            Files.write(tempDir.resolve(name), cur.bytes());
-            long ms =
-                i + 1 < frames.size() ? Math.clamp(frames.get(i + 1).offsetMs() - cur.offsetMs(), 40L, 2000L) : 500L;
-            concat.append("file '").append(name).append("'\nduration ")
-                .append(String.format(Locale.ROOT, "%.3f\n", ms / 1000.0));
-            lastFile = name;
-        }
-        if (!lastFile.isEmpty()) {
-            concat.append("file '").append(lastFile).append("'\n");
-        }
-        Path listFile = tempDir.resolve("list.txt");
-        FileTrees.writeAtomic(listFile, concat.toString());
-        return listFile;
     }
 
     private String resolveRecordingId(String sessionId, String recordingId) {
@@ -338,7 +273,7 @@ public class BrowserPerfAndExportService {
 
     private Path sessionExportDir(String sessionId, boolean create) {
         Path dir = exportsRoot.resolve(sanitizeSegment(sessionId)).toAbsolutePath().normalize();
-        Checks.isTrue(dir.startsWith(exportsRoot), () -> new IllegalArgumentException("非法会话编号: " + sessionId));
+        Checks.isTrue(dir.startsWith(exportsRoot), "非法会话编号: " + sessionId);
         if (create) {
             try {
                 return Files.createDirectories(dir);
@@ -350,7 +285,7 @@ public class BrowserPerfAndExportService {
     }
 
     private static String sanitizeSegment(String value) {
-        String cleaned = value == null ? "" : value.replaceAll("[^A-Za-z0-9._-]", "_");
+        String cleaned = value == null ? "" : UNSAFE_SEGMENT.matcher(value).replaceAll("_");
         return cleaned.isBlank() || ".".equals(cleaned) || "..".equals(cleaned) ? "default" : cleaned;
     }
 
@@ -360,77 +295,42 @@ public class BrowserPerfAndExportService {
         return "/api/sessions/" + sid + "/browser/" + kind + "/" + leaf;
     }
 
-    static String ffmpegBinaryName() {
-        return HostOs.isWindows() ? "ffmpeg.exe" : "ffmpeg";
-    }
+    /** 解析后的单帧画面数据 */
+    @Getter
+    @Setter
+    static class ExtractedFrame {
+        private long offsetMs; // 相对起始时间偏移（毫秒）
+        private String url; // 当前帧页面地址
+        private String ext; // 图像扩展名（jpg / png）
+        private byte[] bytes; // 图像原始字节
 
-    static String ffmpegInstallHint() {
-        if (HostOs.isMac()) {
-            return "macOS 可运行: brew install ffmpeg";
+        ExtractedFrame(long offsetMs, String url, String ext, byte[] bytes) {
+            this.offsetMs = offsetMs;
+            this.url = url;
+            this.ext = ext;
+            this.bytes = bytes;
         }
-        return HostOs.isWindows() ? "Windows 可运行: winget install Gyan.FFmpeg 或 choco install ffmpeg"
-            : "Linux 可运行: sudo apt install ffmpeg 或 sudo dnf install ffmpeg";
     }
 
-    static FfmpegRunner systemFfmpeg(String binary) {
-        return new FfmpegRunner() {
-            @Override
-            public boolean isAvailable() {
-                try {
-                    return ProcessSupport.captureUtf8(new ProcessBuilder(binary, "-version"), PROBE_TIMEOUT, 4096)
-                        .exitCode() == 0;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return false;
-                } catch (Exception e) {
-                    log.debug("探测 ffmpeg 不可用 ({}): {}", binary, e.getMessage());
-                    return false;
-                }
-            }
+    /** 解析后的过程录像帧序列与视口尺寸 */
+    @Getter
+    @Setter
+    static class ReplayData {
+        private List<ExtractedFrame> frames; // 有序有效画面帧
+        private int width; // 视口宽度
+        private int height; // 视口高度
 
-            @Override
-            public String transcode(Path concatList, Path outputFile, String format, int width, int height) {
-                int w = Math.max(2, (width / 2) * 2);
-                int h = Math.max(2, (height / 2) * 2);
-                String vf = width > 0 && height > 0
-                    ? String.format(Locale.ROOT,
-                        "scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2", w, h, w, h)
-                    : "scale=trunc(iw/2)*2:trunc(ih/2)*2";
-                List<String> cmd = new ArrayList<>(
-                    List.of(binary, "-y", "-f", "concat", "-safe", "0", "-i", concatList.toString(), "-vf", vf));
-                cmd.addAll("webm".equals(format) ? List.of("-c:v", "libvpx", "-b:v", "1M")
-                    : List.of("-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags", "+faststart"));
-                cmd.add(outputFile.toString());
-                try {
-                    ProcessSupport.CapturedOutput out = ProcessSupport.captureUtf8(
-                        new ProcessBuilder(cmd).directory(concatList.getParent().toFile()), TRANSCODE_TIMEOUT, 8192);
-                    if (out.exitCode() == 0) {
-                        return null;
-                    }
-                    String[] lines = (out.output() == null ? "" : out.output().strip()).split("\\R");
-                    String tail = lines.length == 0 || lines[lines.length - 1].isBlank() ? "退出码 " + out.exitCode()
-                        : lines[lines.length - 1].strip();
-                    return tail.length() > 200 ? tail.substring(0, 200) : tail;
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    return "视频转码被中断";
-                } catch (Exception e) {
-                    return e.getMessage() == null ? "执行 ffmpeg 超时或异常" : e.getMessage();
-                }
-            }
-        };
-    }
-
-    record ExtractedFrame(long offsetMs, String url, String ext, byte[] bytes) {
-    }
-
-    record ReplayData(List<ExtractedFrame> frames, int width, int height) {
+        ReplayData(List<ExtractedFrame> frames, int width, int height) {
+            this.frames = frames;
+            this.width = width;
+            this.height = height;
+        }
     }
 
     interface FfmpegRunner {
         boolean isAvailable();
 
-        /** 返回 {@code null} 表示成功，否则返回错误原因。 */
+        /** 返回 null 表示成功，否则返回错误原因 */
         String transcode(Path concatList, Path outputFile, String format, int width, int height);
     }
 }

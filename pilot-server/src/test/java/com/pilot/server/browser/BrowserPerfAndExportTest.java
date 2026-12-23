@@ -61,13 +61,13 @@ class BrowserPerfAndExportTest {
         mapper.writeValue(replayFile.toFile(), payload);
 
         BrowserPerfAndExportService.ReplayData parsed = service.parseReplayFrames(replayFile);
-        assertEquals(64, parsed.width());
-        assertEquals(48, parsed.height());
-        assertEquals(2, parsed.frames().size());
-        assertEquals("jpg", parsed.frames().get(0).ext());
-        assertEquals(150L, parsed.frames().get(0).offsetMs());
-        assertEquals("png", parsed.frames().get(1).ext());
-        assertEquals(450L, parsed.frames().get(1).offsetMs());
+        assertEquals(64, parsed.getWidth());
+        assertEquals(48, parsed.getHeight());
+        assertEquals(2, parsed.getFrames().size());
+        assertEquals("jpg", parsed.getFrames().get(0).getExt());
+        assertEquals(150L, parsed.getFrames().get(0).getOffsetMs());
+        assertEquals("png", parsed.getFrames().get(1).getExt());
+        assertEquals(450L, parsed.getFrames().get(1).getOffsetMs());
     }
 
     @Test

@@ -22,13 +22,14 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.security.LocalControlGuard;
 import com.sun.net.httpserver.HttpServer;
 
 /** {@link BrowserSettingsController} 接口契约测试：读取、热更新、SSRF 拦截与只读 CDP 探测。 */
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.browser.enabled=false", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@WindowsJdkLoopbackSensitive
 class BrowserSettingsControllerTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-browser-settings-api-test");
 

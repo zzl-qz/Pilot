@@ -14,6 +14,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import org.springframework.core.io.ClassPathResource;
@@ -30,17 +31,19 @@ import com.pilot.server.runtime.SourceLayout;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 浏览器 sidecar 脚本释放、{@code playwright-core}/Chromium 依赖安装以及跨平台节点与桌面会话探测。
- *
- * <p>sidecar 依赖模块列表统一复用 {@link PlaywrightBackend#SIDECAR_SUPPORT_FILES}，杜绝多处清单漂移。
+ * 浏览器 sidecar 脚本释放、playwright-core/Chromium 依赖安装以及跨平台 Node.js 与桌面会话探测工具。
+ * sidecar 依赖模块列表统一复用 {@link PlaywrightBackend#SIDECAR_SUPPORT_FILES}，杜绝多处清单漂移。
  */
 @Slf4j
 final class BrowserProvisioner {
-    static final String PLAYWRIGHT_VERSION = "1.64.1";
-    static final String SCRIPT_NAME = "browser-sidecar.mjs";
-    private static final String SCRIPT_RESOURCE = "browser/browser-sidecar.mjs";
-    private static final Duration NPM_INSTALL_TIMEOUT = Duration.ofMinutes(5);
-    private static final Duration CHROMIUM_INSTALL_TIMEOUT = Duration.ofMinutes(15);
+
+    static final String PLAYWRIGHT_VERSION = "1.64.1"; // 锁定的 playwright-core 版本
+    static final String SCRIPT_NAME = "browser-sidecar.mjs"; // 释放后的主 sidecar 脚本名
+
+    private static final String SCRIPT_RESOURCE = "browser/browser-sidecar.mjs"; // 类路径资源位置
+    private static final Duration NPM_INSTALL_TIMEOUT = Duration.ofMinutes(5); // npm 安装超时
+    private static final Duration CHROMIUM_INSTALL_TIMEOUT = Duration.ofMinutes(15); // Chromium 下载超时
+    private static final Pattern SEMVER_SPLIT = Pattern.compile("[.-]"); // 语义化版本号切分
 
     @FunctionalInterface
     interface CommandRunner {
@@ -50,6 +53,7 @@ final class BrowserProvisioner {
     private BrowserProvisioner() {
     }
 
+    /** 安装指定版本的 playwright-core（主源失败时自动按备用 npm 源重试） */
     static boolean installPlaywright(Path home, Path node, RuntimeMirrors mirrors, CommandRunner runner) {
         Path npm = sibling(node, "npm");
         if (npm == null) {
@@ -70,6 +74,7 @@ final class BrowserProvisioner {
         return false;
     }
 
+    /** 下载内置 Chromium 二进制（失败时回落备用镜像重试） */
     static boolean installChromium(Path home, Path node, Path browsers, RuntimeMirrors mirrors, CommandRunner runner) {
         Path cli = home.resolve("node_modules").resolve("playwright-core").resolve("cli.js");
         if (!Files.isRegularFile(cli)) {
@@ -88,6 +93,7 @@ final class BrowserProvisioner {
         return runner.run(home, node, CHROMIUM_INSTALL_TIMEOUT, command, mirror) == 0 && hasChromium(browsers);
     }
 
+    /** 检查指定 browsers 目录下是否已有已解压的 chromium-* 目录 */
     static boolean hasChromium(Path browsers) {
         if (!Files.isDirectory(browsers)) {
             return false;
@@ -100,6 +106,7 @@ final class BrowserProvisioner {
         }
     }
 
+    /** 未显式配置 browserHome 且处于源码仓库内时，尝试只读复用主仓库的 .pilot/browser 依赖 */
     static Path sharedRepositoryRuntime(BrowserHome browserHome, Path home, Path workingDirectory) {
         if (browserHome.explicitlyConfigured() || workingDirectory == null) {
             return null;
@@ -116,6 +123,7 @@ final class BrowserProvisioner {
         return Files.isDirectory(candidate.resolve("node_modules").resolve("playwright-core")) ? candidate : null;
     }
 
+    /** 解析 Chromium 落盘路径：显式配置优先，否则回落到 home/browsers */
     static Path browsersPath(Path home, String browsersDir) {
         if (browsersDir == null || browsersDir.isEmpty()) {
             return home.resolve("browsers");
@@ -125,6 +133,7 @@ final class BrowserProvisioner {
             : SourceLayout.workingDirectory().resolve(configured).normalize();
     }
 
+    /** 执行依赖安装命令并将日志写入 home/install.log */
     static int runCommand(Path home, Path node, Duration timeout, List<String> command,
         Map<String, String> environment) {
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -135,6 +144,7 @@ final class BrowserProvisioner {
         return ProcessSupport.runLogged(builder, home.resolve("install.log"), timeout, log);
     }
 
+    /** 将打包在 classpath 中的 sidecar 主脚本及支撑模块按需同步到目标目录 */
     static void writeSidecarScripts(Path script) throws IOException {
         for (String name : PlaywrightBackend.SIDECAR_SUPPORT_FILES) {
             Path target = script.resolveSibling(name);
@@ -155,6 +165,7 @@ final class BrowserProvisioner {
         Files.copy(new ByteArrayInputStream(bundled), script, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /** 按需写入固定版本的 sidecar package.json */
     static void writePackageJson(Path home) throws IOException {
         String json = """
             {
@@ -173,6 +184,7 @@ final class BrowserProvisioner {
         Files.writeString(file, json, StandardCharsets.UTF_8);
     }
 
+    /** 基于操作系统原生信号判断当前是否拥有交互式桌面会话 */
     static boolean desktopAvailable(String osName, Map<String, String> environment) {
         Map<String, String> env = environment == null ? Map.of() : environment;
         if (HostOs.isWindows(osName)) {
@@ -185,6 +197,7 @@ final class BrowserProvisioner {
         return nonBlank(env.get("DISPLAY")) || nonBlank(env.get("WAYLAND_DISPLAY"));
     }
 
+    /** 按内置运行时 -> PATH -> 版本管理器 -> 系统默认路径优先级查找本机 Node.js */
     static Path findNode() {
         String rawHome = System.getProperty("user.home", "");
         Path userHome = nonBlank(rawHome) ? Path.of(rawHome) : null;
@@ -288,7 +301,7 @@ final class BrowserProvisioner {
 
     private static int[] parseSemver(String raw) {
         String cleaned = raw.startsWith("v") || raw.startsWith("V") ? raw.substring(1) : raw;
-        String[] parts = cleaned.split("[.-]");
+        String[] parts = SEMVER_SPLIT.split(cleaned);
         int[] nums = new int[3];
         for (int i = 0; i < Math.min(3, parts.length); i++) {
             try {
