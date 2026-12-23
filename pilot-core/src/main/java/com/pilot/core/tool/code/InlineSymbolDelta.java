@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.code;
 
 import java.nio.file.Files;
@@ -15,21 +14,28 @@ import com.pilot.core.index.CodeIndex;
 import com.pilot.core.index.SymbolEntry;
 
 /**
- * 符号签名变更与基线状态管理：对比编辑前后文件符号，仅提取发生移除或签名变化的符号增量。
+ * 符号签名变更与基线状态管理：对比编辑前后文件符号，仅提取发生移除或签名变化的符号增量
  */
 final class InlineSymbolDelta {
+
+    private static final int MAX_SYMBOL_BASELINE_FILES = 256; // 符号基线 LRU 缓存容量上限
+
     record SymbolChange(String symbolName, String changeKind, SymbolEntry afterSymbol) {
     }
 
-    static final class SemanticState {
-        private final Map<String, List<SymbolEntry>> symbolBaselines =
-            Collections.synchronizedMap(new LinkedHashMap<>(32, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, List<SymbolEntry>> eldest) {
-                    return size() > 256;
-                }
-            });
-        private volatile CodeIndex lazySingleFileIndex;
+    /**
+     * 跨 run 复用的符号基线缓存与单文件懒加载代码索引
+     */
+    static class SemanticState {
+
+        private final Map<String, List<SymbolEntry>> symbolBaselines = Collections.synchronizedMap(
+                new LinkedHashMap<>(32, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, List<SymbolEntry>> eldest) {
+                        return size() > MAX_SYMBOL_BASELINE_FILES;
+                    }
+                }); // 按规范路径索引的文件符号快照 LRU 表
+        private volatile CodeIndex lazySingleFileIndex; // 缺少全局索引时按需初始化的轻量单文件索引
 
         List<SymbolEntry> symbolBaseline(String fileKey) {
             return symbolBaselines.get(fileKey);
@@ -84,14 +90,14 @@ final class InlineSymbolDelta {
     }
 
     private static void detectSingleSymbolDelta(SymbolEntry previous, List<SymbolEntry> matches,
-        List<SymbolChange> deltas) {
+            List<SymbolChange> deltas) {
         if (matches == null || matches.isEmpty()) {
             deltas.add(new SymbolChange(previous.name(), "已移除", null));
             return;
         }
         String previousSignature = normalizeSignature(previous.signature());
-        boolean isUnchanged =
-            matches.stream().anyMatch(candidate -> normalizeSignature(candidate.signature()).equals(previousSignature));
+        boolean isUnchanged = matches.stream()
+                .anyMatch(candidate -> normalizeSignature(candidate.signature()).equals(previousSignature));
         if (!isUnchanged) {
             deltas.add(new SymbolChange(previous.name(), "签名变更", matches.getFirst()));
         }

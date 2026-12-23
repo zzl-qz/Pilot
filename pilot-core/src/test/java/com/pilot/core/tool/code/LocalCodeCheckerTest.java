@@ -33,7 +33,7 @@ class LocalCodeCheckerTest {
         CodeSymbolTool symbols = new CodeSymbolTool(checker::available, checker::outline);
 
         assertTrue(checker.available());
-        assertEquals(List.of("tsc", "--noEmit", "--pretty", "false"), checker.resolvePlanForTest("").command());
+        assertEquals(List.of("tsc", "--noEmit", "--pretty", "false"), checker.resolvePlanForTest("").getCommand());
         assertTrue(diagnostics.execute(Map.of()).contains("App.ts:1: 类型不匹配"));
         assertTrue(symbols.execute(Map.of("path", "App.ts")).contains("App.ts:1: save"));
 
@@ -108,7 +108,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker rust = new LocalCodeChecker(workspace, "cargo"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan rustPlan = rust.resolvePlanForTest("");
         assertNotNull(rustPlan);
-        assertEquals(List.of("cargo", "check", "--tests", "--message-format=short"), rustPlan.command());
+        assertEquals(List.of("cargo", "check", "--tests", "--message-format=short"), rustPlan.getCommand());
         assertEquals("", rust.diagnose(""));
 
         assertTrue(rust.diagnose("../outside.rs").startsWith("ERROR:"));
@@ -140,7 +140,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker gradle = new LocalCodeChecker(gradleDir, "gradle"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan plan = gradle.resolvePlanForTest("");
         assertNotNull(plan);
-        assertEquals(List.of("gradle", "compileTestJava", "--console=plain"), plan.command());
+        assertEquals(List.of("gradle", "compileTestJava", "--console=plain"), plan.getCommand());
     }
 
     @Test
@@ -170,7 +170,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker withTsc = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan tsPlan = withTsc.resolvePlanForTest("web/src/app.ts");
         assertNotNull(tsPlan);
-        assertEquals(List.of("tsc", "-b", "--noEmit", "--pretty", "false"), tsPlan.command());
+        assertEquals(List.of("tsc", "-b", "--noEmit", "--pretty", "false"), tsPlan.getCommand());
 
         // Gradle 多模块仓库：针对子模块文件限定 :services:billing:compileTestJava
         Path gradleRoot = Files.createDirectories(workspace.resolve("gradle-mono"));
@@ -182,7 +182,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker gradle = new LocalCodeChecker(gradleRoot, "gradle"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan gPlan = gradle.resolvePlanForTest("services/billing/src/main/java/Bill.java");
         assertNotNull(gPlan);
-        assertEquals(List.of("gradle", ":services:billing:compileTestJava", "--console=plain"), gPlan.command());
+        assertEquals(List.of("gradle", ":services:billing:compileTestJava", "--console=plain"), gPlan.getCommand());
     }
 
     @Test
@@ -228,7 +228,7 @@ class LocalCodeCheckerTest {
             + ":1\nconst a = {;\n           ^\n\nSyntaxError: Unexpected token ';'\n");
         LocalCodeChecker.CheckPlan plan = checker.resolvePlanForTest("public/app.js");
         assertNotNull(plan);
-        assertEquals(List.of("node", "--check", "public/app.js"), plan.command());
+        assertEquals(List.of("node", "--check", "public/app.js"), plan.getCommand());
         LocalCodeChecker.StructuredResult res = checker.diagnoseStructured("public/app.js");
         assertEquals(1, res.entries().size());
         assertEquals("public/app.js", res.entries().getFirst().path());
@@ -253,8 +253,8 @@ class LocalCodeCheckerTest {
         LocalCodeChecker.CheckPlan plan =
             checker.resolvePlanForTest("backend/service-a/src/main/java/com/demo/ServiceA.java");
         assertNotNull(plan);
-        assertEquals(backend.toAbsolutePath().normalize(), plan.workingDir());
-        assertEquals(List.of("mvn", "test-compile", "-B", "-pl", "service-a", "-am"), plan.command());
+        assertEquals(backend.toAbsolutePath().normalize(), plan.getWorkingDir());
+        assertEquals(List.of("mvn", "test-compile", "-B", "-pl", "service-a", "-am"), plan.getCommand());
 
         // 进程内 Java 语法检查不因引用兄弟模块符号误报，但立即捕获真实语法错误
         assertTrue(LocalCodeChecker.checkJavaSyntax(validJava, "backend/service-a/src/main/java/com/demo/ServiceA.java")
@@ -288,11 +288,15 @@ class LocalCodeCheckerTest {
         LocalCodeChecker checker = new LocalCodeChecker(workspace, name -> false, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan fullPlan = checker.resolvePlanForTest("apps/crm_web/src/App.tsx");
         assertNotNull(fullPlan);
-        assertEquals(workspace.resolve("apps/crm_web").toAbsolutePath().normalize(), fullPlan.workingDir());
-        assertTrue(fullPlan.command().getFirst().replace('\\', '/').endsWith("node_modules/.bin/" + tscShim()),
-            fullPlan.command().toString());
+        assertEquals(workspace.resolve("apps/crm_web").toAbsolutePath().normalize(), fullPlan.getWorkingDir());
+        String resolvedTsc = HostOs.isWindows() ? fullPlan.getCommand().get(2) : fullPlan.getCommand().getFirst();
+        if (HostOs.isWindows()) {
+            assertEquals(List.of("cmd", "/c"), fullPlan.getCommand().subList(0, 2));
+        }
+        assertTrue(resolvedTsc.replace('\\', '/').endsWith("node_modules/.bin/" + tscShim()),
+            fullPlan.getCommand().toString());
         assertEquals(List.of("-b", "--noEmit", "--pretty", "false"),
-            fullPlan.command().subList(fullPlan.command().size() - 4, fullPlan.command().size()));
+            fullPlan.getCommand().subList(fullPlan.getCommand().size() - 4, fullPlan.getCommand().size()));
         // 内联 3s 快速路径跳过含 references 的 solution tsconfig，避免每次编辑白烧 3.07s 静默超时
         assertEquals(null, checker.resolvePlanForFile(appFile));
 
@@ -305,7 +309,7 @@ class LocalCodeCheckerTest {
         assertEquals(null, checker.resolvePlanForFile(bigPkg.resolve("File0.tsx")));
         LocalCodeChecker.CheckPlan bigFullPlan = checker.resolvePlanForTest("apps/large_web/src/File0.tsx");
         assertNotNull(bigFullPlan);
-        assertEquals(workspace.resolve("apps/large_web").toAbsolutePath().normalize(), bigFullPlan.workingDir());
+        assertEquals(workspace.resolve("apps/large_web").toAbsolutePath().normalize(), bigFullPlan.getWorkingDir());
 
         // 3. 小型 TS 子包：正常走内联；一旦真实超时熔断则跳过同项目后续内联，但显式 code_diagnostics 仍可用
         Path smallPkg = Files.createDirectories(workspace.resolve("apps/small_web/src"));
@@ -336,8 +340,8 @@ class LocalCodeCheckerTest {
             checkerA.findLocalPythonBinary(dotVenvProj, "pyright", true).toAbsolutePath().normalize());
         LocalCodeChecker.CheckPlan planA = checkerA.resolvePlanForTest("app.py");
         assertNotNull(planA);
-        assertEquals("pyright", planA.label());
-        assertTrue(planA.command().getFirst().replace('\\', '/').contains(".venv/"), planA.command().toString());
+        assertEquals("pyright", planA.getLabel());
+        assertTrue(planA.getCommand().getFirst().replace('\\', '/').contains(".venv/"), planA.getCommand().toString());
         assertTrue(Files.isRegularFile(appA));
 
         // venv/ 内的 ruff 也优先于全局 pyright/ruff
@@ -356,8 +360,8 @@ class LocalCodeCheckerTest {
             checkerB.findLocalPythonBinary(venvProj, "ruff", true).toAbsolutePath().normalize());
         LocalCodeChecker.CheckPlan planB = checkerB.resolvePlanForTest("main.py");
         assertNotNull(planB);
-        assertEquals("ruff", planB.label());
-        assertTrue(planB.command().getFirst().replace('\\', '/').contains("venv/"), planB.command().toString());
+        assertEquals("ruff", planB.getLabel());
+        assertTrue(planB.getCommand().getFirst().replace('\\', '/').contains("venv/"), planB.getCommand().toString());
     }
 
     @Test
@@ -494,8 +498,8 @@ class LocalCodeCheckerTest {
         LocalCodeChecker.CheckPlan ktPlan =
             gradleChecker.resolvePlanForTest("pilot-mobile/app/src/main/kotlin/Main.kt");
         assertNotNull(ktPlan);
-        assertEquals(mobile.toAbsolutePath().normalize(), ktPlan.workingDir());
-        assertEquals(List.of("gradle", ":app:compileTestKotlin", "--console=plain"), ktPlan.command());
+        assertEquals(mobile.toAbsolutePath().normalize(), ktPlan.getWorkingDir());
+        assertEquals(List.of("gradle", ":app:compileTestKotlin", "--console=plain"), ktPlan.getCommand());
 
         // 3. TS solution tsconfig 引用具体子配置时走 -p <ref> --noEmit
         Path tsProj = Files.createDirectories(workspace.resolve("web-ref"));
@@ -508,7 +512,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker tsChecker = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan jsxPlan = tsChecker.resolvePlanForTest("web-ref/src/App.jsx");
         assertNotNull(jsxPlan);
-        assertEquals(List.of("tsc", "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false"), jsxPlan.command());
+        assertEquals(List.of("tsc", "-p", "tsconfig.app.json", "--noEmit", "--pretty", "false"), jsxPlan.getCommand());
 
         // 4. Go 目录参数自动补 /...
         Path goProj = Files.createDirectories(workspace.resolve("go-app"));
@@ -517,7 +521,7 @@ class LocalCodeCheckerTest {
         LocalCodeChecker goChecker = new LocalCodeChecker(workspace, "go"::equals, (dir, cmd) -> "");
         LocalCodeChecker.CheckPlan goDirPlan = goChecker.resolvePlanForTest("go-app/internal");
         assertNotNull(goDirPlan);
-        assertEquals(List.of("go", "vet", "./internal/..."), goDirPlan.command());
+        assertEquals(List.of("go", "vet", "./internal/..."), goDirPlan.getCommand());
 
         // 5. Maven 祖先 pom.xml 不含 <modules> 时不误判为聚合根
         Path nonAggRoot = Files.createDirectories(workspace.resolve("non-agg"));
@@ -530,22 +534,22 @@ class LocalCodeCheckerTest {
         LocalCodeChecker.CheckPlan standalonePlan =
             mvnChecker.resolvePlanForTest("non-agg/standalone/src/main/java/A.java");
         assertNotNull(standalonePlan);
-        assertEquals(nonAggRoot.resolve("standalone").toAbsolutePath().normalize(), standalonePlan.workingDir());
-        assertEquals(List.of("mvn", "test-compile", "-B"), standalonePlan.command());
+        assertEquals(nonAggRoot.resolve("standalone").toAbsolutePath().normalize(), standalonePlan.getWorkingDir());
+        assertEquals(List.of("mvn", "test-compile", "-B"), standalonePlan.getCommand());
 
         // 6. Python 支持 basedpyright、mypy 与 python -m py_compile 兜底
         Path pyProj = Files.createDirectories(workspace.resolve("py-chain"));
         Files.writeString(pyProj.resolve("pyproject.toml"), "[project]\nname='p'\n");
         Files.writeString(pyProj.resolve("mod.py"), "def f(:\n");
         LocalCodeChecker based = new LocalCodeChecker(workspace, "basedpyright"::equals, (dir, cmd) -> "");
-        assertEquals("basedpyright", based.resolvePlanForTest("py-chain/mod.py").label());
+        assertEquals("basedpyright", based.resolvePlanForTest("py-chain/mod.py").getLabel());
         LocalCodeChecker mypy = new LocalCodeChecker(workspace, "mypy"::equals, (dir, cmd) -> "");
-        assertEquals("mypy", mypy.resolvePlanForTest("py-chain/mod.py").label());
+        assertEquals("mypy", mypy.resolvePlanForTest("py-chain/mod.py").getLabel());
         LocalCodeChecker pyCompile =
             new LocalCodeChecker(workspace, name -> "python3".equals(name) || "python".equals(name),
                 (dir, cmd) -> "Sorry: IndentationError: unexpected indent (mod.py, line 1)\n");
         LocalCodeChecker.CheckPlan compilePlan = pyCompile.resolvePlanForTest("py-chain/mod.py");
-        assertEquals("py_compile", compilePlan.label());
+        assertEquals("py_compile", compilePlan.getLabel());
         assertEquals("py-chain/mod.py:1: IndentationError: unexpected indent", pyCompile.diagnose("py-chain/mod.py"));
     }
 

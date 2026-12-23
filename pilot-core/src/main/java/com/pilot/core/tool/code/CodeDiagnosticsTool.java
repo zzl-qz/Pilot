@@ -11,26 +11,33 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
-/** 改完代码后的行级诊断。没有检查器时不向模型声明。 */
+/**
+ * 改完代码后的行级诊断工具：按需执行本地编译或类型检查并截断输出；工作区无检查器时不向模型暴露
+ */
 @ToolMeta(name = CodeDiagnosticsTool.NAME, description = "查看已改文件或项目的行级编译/类型诊断。每行格式为 文件:行号: 说明。没有检查器时不要调用。",
-    readOnly = true, parallelSafe = true)
-public final class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnosticsTool.Args> {
-    public static final String NAME = "code_diagnostics";
-    static final String NO_DIAGNOSTICS = "无诊断错误。";
-    private static final int MAX_LINES = 50;
-    private static final int FALLBACK_TAIL_LINES = 8;
+        readOnly = true, parallelSafe = true)
+public class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnosticsTool.Args> {
+
+    public static final String NAME = "code_diagnostics"; // 工具注册名
+
+    static final String NO_DIAGNOSTICS = "无诊断错误。"; // 零诊断时的统一通过文案
+
+    private static final int MAX_LINES = 50; // 单次诊断最多保留的输出行数
+    private static final int FALLBACK_TAIL_LINES = 8; // 无结构化行时兜底截取的尾部行数
 
     public record Args(@Param(required = false, desc = "可选，只检查这个相对路径所在模块或文件") String path) {
     }
 
-    private final Supplier<String> checker;
-    private final Function<String, String> diagnose;
+    private final Supplier<String> checker; // 就绪探针或静态输出提供器
+    private final Function<String, String> diagnose; // 按相对路径执行真实检查的委托函数
 
     public CodeDiagnosticsTool(Supplier<String> checker) {
         this(checker, null);
     }
 
-    /** ready 用非空文本表示检查器存在；diagnose 非空时按路径真正执行检查。 */
+    /**
+     * ready 用非空文本表示检查器存在；diagnose 非空时按路径真正执行检查
+     */
     public CodeDiagnosticsTool(Supplier<String> ready, Function<String, String> diagnose) {
         super(Args.class);
         this.checker = ready == null ? () -> "" : ready;
@@ -49,18 +56,17 @@ public final class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDi
         if (ready == null || ready.isBlank()) {
             return "ERROR: 没有可用的代码检查器";
         }
-        String path = args.path() == null ? "" : args.path();
+        String path = args == null || args.path() == null ? "" : args.path();
         String text = diagnose == null ? ready : diagnose.apply(path);
         if (text == null || text.isBlank()) {
             return NO_DIAGNOSTICS;
         }
         String trimmed = text.strip();
-        if (trimmed.startsWith("ERROR:")) {
+        if (trimmed.startsWith("ERROR:") || trimmed.startsWith("无诊断错误")) {
             return trimmed;
         }
-        if (trimmed.startsWith("无诊断错误")) {
-            return trimmed;
-        }
+
+        // 提取结构化诊断行并在超过上限时截断提示
         List<String> lines = collectDiagnosticLines(trimmed);
         if (lines.isEmpty()) {
             return NO_DIAGNOSTICS;
@@ -98,12 +104,12 @@ public final class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDi
             return true;
         }
         if (line.startsWith("当前文件无诊断错误") || line.startsWith("主源码编译失败") || line.startsWith("WARNING")
-            || line.startsWith("ERROR") || line.startsWith("[ERROR]") || line.startsWith("[WARNING]")) {
+                || line.startsWith("ERROR") || line.startsWith("[ERROR]") || line.startsWith("[WARNING]")) {
             return true;
         }
         String lower = line.toLowerCase(Locale.ROOT);
         return lower.startsWith("caused by") || lower.startsWith("build fail") || lower.startsWith("compilation fail")
-            || lower.contains("编译失败") || lower.contains("构建失败") || lower.contains("cannot find symbol")
-            || lower.contains("找不到符号");
+                || lower.contains("编译失败") || lower.contains("构建失败") || lower.contains("cannot find symbol")
+                || lower.contains("找不到符号");
     }
 }

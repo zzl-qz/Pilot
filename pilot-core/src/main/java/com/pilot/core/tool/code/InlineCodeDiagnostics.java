@@ -6,12 +6,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,77 +17,90 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
 
 import com.pilot.core.index.CodeIndex;
+import com.pilot.core.tool.code.InlineCodeDiagnosticFormatter.ErrorAccumulator;
 import com.pilot.core.tool.file.PostEditDiagnostics;
 import com.pilot.core.util.FileNames;
-import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
+import lombok.Getter;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 写盘后内联增量诊断器：在短超时预算（默认 3000ms）内结合进程内 JSON 校验、已热启动的 {@link LspManager}
- * 与快速单文件/单包级 {@link LocalCodeChecker}（含 {@code node --check}），仅回传本次净新增阻塞级 ERROR（Top 5）。
+ * 写盘后内联增量诊断器：在短超时预算（默认 3000ms）内串联进程内 JSON/Java 语法校验、已热启动 LSP
+ * 与快速单文件/单包级本地检查器，仅回传本次净新增阻塞级 ERROR（Top 5）及关联语义影响
  */
-public final class InlineCodeDiagnostics implements PostEditDiagnostics {
-    public static final long DEFAULT_BUDGET_MILLIS = 3_000L;
-    public static final long DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS = 150L;
-    private static final int MAX_REPORTED_ERRORS = 5;
-    private static final int MAX_OUTPUT_CHARS = 900;
-    private static final int MAX_BATCH_FILES = 6;
-    private static final int MAX_MESSAGE_CHARS = 160;
-    private static final long MIN_LSP_BUDGET_MILLIS = 50L;
-    private static final long MIN_CLI_BUDGET_MILLIS = 80L;
-    private static final long JS_BASELINE_BUDGET_MILLIS = 600L;
-    private static final long DEFAULT_COOLDOWN_MILLIS = 15_000L;
-    private static final int MAX_BASELINE_FILES = 256;
-    private static final int MAX_COOLDOWN_KEYS = 128;
-    private static final boolean WINDOWS = HostOs.isWindows();
+public class InlineCodeDiagnostics implements PostEditDiagnostics {
 
-    record Budgets(long budgetMillis, long cooldownMillis, long semanticImpactBudgetMillis) {
-        static final Budgets DEFAULTS =
-            new Budgets(DEFAULT_BUDGET_MILLIS, DEFAULT_COOLDOWN_MILLIS, DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS);
+    public static final long DEFAULT_BUDGET_MILLIS = 3_000L; // 单次写盘内联诊断默认超时预算
+    public static final long DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS = 150L; // 编辑后增量语义影响默认超时预算
+
+    private static final int MAX_BATCH_FILES = 6; // 单次内联诊断最多处理的写入文件数
+    private static final int MAX_MESSAGE_CHARS = 160; // 单条阻塞错误正文最大展示字符数
+    private static final long MIN_LSP_BUDGET_MILLIS = 50L; // 查询热 LSP 诊断所需的最小剩余预算
+    private static final long DEFAULT_COOLDOWN_MILLIS = 15_000L; // 超时后的项目级默认退避冷却时长
+    private static final int MAX_BASELINE_FILES = 256; // 共享状态最多缓存的文件错误基线数
+    private static final int MAX_COOLDOWN_KEYS = 128; // 共享状态最多缓存的冷却项目键数
+
+    /**
+     * 内联诊断与语义影响超时预算配置
+     */
+    @Getter
+    static class Budgets {
+
+        static final Budgets DEFAULTS = new Budgets(
+                DEFAULT_BUDGET_MILLIS, DEFAULT_COOLDOWN_MILLIS, DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS); // 默认预算组合
+
+        private final long budgetMillis; // 单次写盘内联诊断总预算（毫秒）
+        private final long cooldownMillis; // CLI 超时后的项目级冷却时长（毫秒）
+        private final long semanticImpactBudgetMillis; // 语义影响分析独立预算（毫秒）
+
+        Budgets(long budgetMillis, long cooldownMillis, long semanticImpactBudgetMillis) {
+            this.budgetMillis = budgetMillis;
+            this.cooldownMillis = cooldownMillis;
+            this.semanticImpactBudgetMillis = semanticImpactBudgetMillis;
+        }
     }
 
-    private final PathValidator paths;
-    private final LocalCodeChecker checker;
-    private final LspManager lspManager;
-    private final SharedState state;
-    private final InlineSemanticImpact semanticImpact;
-    private final long budgetMillis;
-    private final long cooldownMillis;
+    private final PathValidator paths; // 工作区路径边界校验与展示器
+    private final LspManager lspManager; // 暖 LSP 客户端管理器
+    private final SharedState state; // 跨 run 共享基线与冷却状态
+    private final InlineCodeCliRunner cliRunner; // 快速 CLI 检查批量调度器
+    private final InlineSemanticImpact semanticImpact; // 低预算增量语义影响分析器
+    private final long budgetMillis; // 单次写盘总超时预算（毫秒）
 
     public InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager) {
         this(paths, checker, lspManager, new SharedState(), null, Budgets.DEFAULTS);
     }
 
     public InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager,
-        SharedState state) {
+            SharedState state) {
         this(paths, checker, lspManager, state, null, Budgets.DEFAULTS);
     }
 
     public InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager,
-        SharedState state, CodeIndex codeIndex) {
+            SharedState state, CodeIndex codeIndex) {
         this(paths, checker, lspManager, state, codeIndex, Budgets.DEFAULTS);
     }
 
     InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager, SharedState state,
-        long budgetMillis, long cooldownMillis) {
+            long budgetMillis, long cooldownMillis) {
         this(paths, checker, lspManager, state, null,
-            new Budgets(budgetMillis, cooldownMillis, DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS));
+                new Budgets(budgetMillis, cooldownMillis, DEFAULT_SEMANTIC_IMPACT_BUDGET_MILLIS));
     }
 
     InlineCodeDiagnostics(PathValidator paths, LocalCodeChecker checker, LspManager lspManager, SharedState state,
-        CodeIndex codeIndex, Budgets budgets) {
-        this.paths = Objects.requireNonNull(paths, "paths must not be null");
-        this.checker = checker;
+            CodeIndex codeIndex, Budgets budgets) {
+        this.paths = Checks.isNotNull(paths, "路径校验器不能为空");
         this.lspManager = lspManager;
         this.state = state == null ? new SharedState() : state;
         Budgets effective = budgets == null ? Budgets.DEFAULTS : budgets;
-        this.budgetMillis = Math.max(50L, effective.budgetMillis());
-        this.cooldownMillis = Math.max(1_000L, effective.cooldownMillis());
+        this.budgetMillis = Math.max(50L, effective.getBudgetMillis());
+        long effectiveCooldown = Math.max(1_000L, effective.getCooldownMillis());
+        this.cliRunner = new InlineCodeCliRunner(this.paths, checker, this.state, this.budgetMillis, effectiveCooldown);
         this.semanticImpact = new InlineSemanticImpact(this.paths, this.lspManager, this.state, codeIndex,
-            effective.semanticImpactBudgetMillis());
+                effective.getSemanticImpactBudgetMillis());
     }
 
     @Override
@@ -108,37 +119,11 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 continue;
             }
             count++;
-            if (!Files.exists(file)) {
-                baselines.put(key, List.of());
-                continue;
-            }
-            if (LocalCodeChecker.isJsonFile(file)) {
-                baselines.put(key, checkJsonBlockingErrors(file, paths.display(file)));
-                continue;
-            }
-            boolean hasWarmLsp = lspManager != null && lspManager.runningClientFor(file) != null;
-            if (hasWarmLsp) {
-                Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
-                if (lspBaseline.isPresent()) {
-                    baselines.put(key, lspBaseline.get());
-                    continue;
-                }
-            }
-            if (LocalCodeChecker.isJavaFile(file)) {
-                baselines.put(key, checkJavaSyntaxBlockingErrors(file, paths.display(file)));
-                continue;
-            }
-            List<BlockingError> cached = state.baseline(key);
-            if (cached != null) {
-                baselines.put(key, cached);
-                continue;
-            }
-            Optional<List<BlockingError>> jsBaseline = fastJavaScriptBaseline(file, key);
-            jsBaseline.ifPresent(errors -> baselines.put(key, errors));
+            captureSingleFileBaseline(file, key, baselines);
         }
         InlineSemanticImpact.BaselineData semanticBaseline = semanticImpact.captureBaseline(files);
         return baselines.isEmpty() && semanticBaseline.isEmpty() ? null
-            : new BaselineSnapshot(baselines, semanticBaseline);
+                : new BaselineSnapshot(baselines, semanticBaseline);
     }
 
     @Override
@@ -156,25 +141,78 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
             return "";
         }
         BaselineSnapshot snapshot = baseline instanceof BaselineSnapshot snap ? snap : null;
-        Map<String, List<BlockingError>> baselines = snapshot != null ? snapshot.byFileKey() : Map.of();
+        Map<String, List<BlockingError>> baselines = snapshot != null ? snapshot.getByFileKey() : Map.of();
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis);
 
         List<TargetFile> nonJsonTargets = new ArrayList<>();
         List<TargetFile> remainingForCli = new ArrayList<>();
-        List<BlockingError> reported = new ArrayList<>();
-        boolean[] flags = {true, false}; // [0]=allFromDelta, [1]=hasAnyError
+        ErrorAccumulator accumulator = new ErrorAccumulator();
 
-        // 优先级 0：进程内 JSON 语法解析（< 1ms，零外部进程开销，精准写前/写后增量）
+        // 1. 优先级 0：进程内 JSON 语法解析（零外部进程开销，精准写前/写后增量）
         for (TargetFile target : targets) {
             if (!LocalCodeChecker.isJsonFile(target.path())) {
                 nonJsonTargets.add(target);
                 continue;
             }
-            recordTargetErrors(target, checkJsonBlockingErrors(target.path(), target.displayPath()), baselines,
-                reported, flags);
+            accumulator.record(target,
+                    InlineCodeDiagnosticFormatter.checkJsonBlockingErrors(target.path(), target.displayPath()),
+                    baselines, state);
         }
 
-        // 优先级 1：已热启动的 LSP 客户端（毫秒级）；未热启动时异步触发后台懒预热并立即回退本地快速检查
+        // 2. 优先级 1：已热启动的 LSP 客户端；未热启动时异步触发后台预热并回退快速本地检查
+        runWarmLspPass(nonJsonTargets, remainingForCli, baselines, accumulator, deadlineNanos);
+
+        // 3. 优先级 2：按检查计划去重执行快速单文件/单包级 CLI 检查
+        cliRunner.executeFastBatches(remainingForCli, deadlineNanos, baselines, accumulator);
+
+        // 4. 合并阻塞级错误报告与低预算增量语义影响摘要
+        String errorReport = accumulator.formatReport();
+        String impactReport = semanticImpact.collectReport(
+                targets, snapshot == null ? null : snapshot.getSemantic(), deadlineNanos);
+        if (impactReport.isEmpty()) {
+            return errorReport;
+        }
+        return errorReport.isEmpty() ? impactReport : errorReport + "\n" + impactReport;
+    }
+
+    static List<BlockingError> computeDelta(List<BlockingError> before, List<BlockingError> after) {
+        return InlineCodeDiagnosticFormatter.computeDelta(before, after);
+    }
+
+    static String canonicalFileKey(Path file) {
+        return InlineCodeDiagnosticFormatter.canonicalPathKey(file);
+    }
+
+    private void captureSingleFileBaseline(Path file, String key, Map<String, List<BlockingError>> baselines) {
+        if (!Files.exists(file)) {
+            baselines.put(key, List.of());
+            return;
+        }
+        if (LocalCodeChecker.isJsonFile(file)) {
+            baselines.put(key, InlineCodeDiagnosticFormatter.checkJsonBlockingErrors(file, paths.display(file)));
+            return;
+        }
+        if (lspManager != null && lspManager.runningClientFor(file) != null) {
+            Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
+            if (lspBaseline.isPresent()) {
+                baselines.put(key, lspBaseline.get());
+                return;
+            }
+        }
+        if (LocalCodeChecker.isJavaFile(file)) {
+            baselines.put(key, InlineCodeDiagnosticFormatter.checkJavaSyntaxBlockingErrors(file, paths.display(file)));
+            return;
+        }
+        List<BlockingError> cached = state.baseline(key);
+        if (cached != null) {
+            baselines.put(key, cached);
+            return;
+        }
+        cliRunner.fastJavaScriptBaseline(file, key).ifPresent(errors -> baselines.put(key, errors));
+    }
+
+    private void runWarmLspPass(List<TargetFile> nonJsonTargets, List<TargetFile> remainingForCli,
+            Map<String, List<BlockingError>> baselines, ErrorAccumulator accumulator, long deadlineNanos) {
         for (int i = 0; i < nonJsonTargets.size(); i++) {
             if (Thread.currentThread().isInterrupted()) {
                 break;
@@ -185,11 +223,11 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 if (lspManager != null) {
                     lspManager.warmUpAsync(target.path());
                 }
-                fallbackAfterLspMiss(target, remainingForCli, baselines, reported, flags);
+                fallbackAfterLspMiss(target, remainingForCli, baselines, accumulator);
                 continue;
             }
             lspManager.notifyFileChanged(target.path());
-            long remainingMs = remainingMillis(deadlineNanos);
+            long remainingMs = InlineCodeCliRunner.remainingMillis(deadlineNanos);
             if (remainingMs < MIN_LSP_BUDGET_MILLIS) {
                 notifyRemainingChanges(nonJsonTargets, i + 1);
                 break;
@@ -201,82 +239,22 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 break;
             }
             if (lspResult.isEmpty()) {
-                fallbackAfterLspMiss(target, remainingForCli, baselines, reported, flags);
+                fallbackAfterLspMiss(target, remainingForCli, baselines, accumulator);
                 continue;
             }
-            recordTargetErrors(target, lspResult.get(), baselines, reported, flags);
+            accumulator.record(target, lspResult.get(), baselines, state);
         }
-
-        // 优先级 2：快速单文件/单包级 LocalCodeChecker（按检查计划去重，项目级 (kind, workingDir) 冷却）
-        if (checker != null && !remainingForCli.isEmpty() && !Thread.currentThread().isInterrupted()
-            && remainingMillis(deadlineNanos) >= MIN_CLI_BUDGET_MILLIS) {
-            Map<PlanKey, PlanBatch> batches = groupByFastPlan(remainingForCli);
-            for (PlanBatch batch : batches.values()) {
-                if (Thread.currentThread().isInterrupted()) {
-                    break;
-                }
-                long remainingMs = remainingMillis(deadlineNanos);
-                if (remainingMs < MIN_CLI_BUDGET_MILLIS) {
-                    break;
-                }
-                String projectKey = projectCooldownKey(batch.plan().kind(), batch.plan().workingDir());
-                if (state.isCoolingDown(projectKey) || !state.tryEnter(projectKey)) {
-                    continue;
-                }
-                LocalCodeChecker.StructuredOutcome outcome;
-                try {
-                    outcome = checker.executeStructured(batch.plan(), remainingMs);
-                } finally {
-                    state.exit(projectKey);
-                }
-                if (Thread.currentThread().isInterrupted()) {
-                    break;
-                }
-                if (outcome.timedOut()) {
-                    state.markTimedOut(projectKey, cooldownMillis);
-                    continue;
-                }
-                if (outcome.exitCode() != 0 && outcome.entries().isEmpty()) {
-                    continue;
-                }
-                for (TargetFile target : batch.files()) {
-                    recordTargetErrors(target, filterCheckerErrors(outcome.entries(), target), baselines, reported,
-                        flags);
-                }
-            }
-        }
-
-        String errorReport = (!flags[1] || reported.isEmpty()) ? "" : formatReport(reported, flags[0]);
-        String impactReport =
-            semanticImpact.collectReport(targets, snapshot == null ? null : snapshot.semantic(), deadlineNanos);
-        if (impactReport.isEmpty()) {
-            return errorReport;
-        }
-        return errorReport.isEmpty() ? impactReport : errorReport + "\n" + impactReport;
     }
 
     private void fallbackAfterLspMiss(TargetFile target, List<TargetFile> remainingForCli,
-        Map<String, List<BlockingError>> baselines, List<BlockingError> reported, boolean[] flags) {
+            Map<String, List<BlockingError>> baselines, ErrorAccumulator accumulator) {
         if (LocalCodeChecker.isJavaFile(target.path())) {
-            recordTargetErrors(target, checkJavaSyntaxBlockingErrors(target.path(), target.displayPath()), baselines,
-                reported, flags);
+            accumulator.record(target,
+                    InlineCodeDiagnosticFormatter.checkJavaSyntaxBlockingErrors(target.path(), target.displayPath()),
+                    baselines, state);
             return;
         }
         remainingForCli.add(target);
-    }
-
-    private void recordTargetErrors(TargetFile target, List<BlockingError> errors,
-        Map<String, List<BlockingError>> baselines, List<BlockingError> reported, boolean[] flags) {
-        state.putBaseline(target.fileKey(), errors);
-        List<BlockingError> before = baselines.get(target.fileKey());
-        List<BlockingError> selected = before != null ? computeDelta(before, errors) : errors;
-        if (!selected.isEmpty()) {
-            flags[1] = true;
-            if (before == null) {
-                flags[0] = false;
-            }
-            reported.addAll(selected);
-        }
     }
 
     private List<TargetFile> collectTargets(List<Path> writtenFiles) {
@@ -297,47 +275,9 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         return targets;
     }
 
-    private static List<BlockingError> checkJsonBlockingErrors(Path file, String displayPath) {
-        return LocalCodeChecker.checkJsonSyntax(file, displayPath).stream()
-            .map(entry -> new BlockingError(displayPath, entry.line(), entry.column(), entry.message())).toList();
-    }
-
-    private static List<BlockingError> checkJavaSyntaxBlockingErrors(Path file, String displayPath) {
-        return LocalCodeChecker.checkJavaSyntax(file, displayPath).stream()
-            .map(entry -> new BlockingError(displayPath, entry.line(), entry.column(), entry.message())).toList();
-    }
-
-    /** 单文件 node --check 写前基线（仅在未缓存且未退避时以短预算执行，保证首次编辑即可精准做前后差集）。 */
-    private Optional<List<BlockingError>> fastJavaScriptBaseline(Path file, String fileKey) {
-        if (checker == null) {
-            return Optional.empty();
-        }
-        LocalCodeChecker.CheckPlan plan = checker.resolvePlanForFile(file);
-        if (plan == null || plan.kind() != LocalCodeChecker.Kind.JAVASCRIPT) {
-            return Optional.empty();
-        }
-        String cooldownKey = projectCooldownKey(plan.kind(), plan.workingDir());
-        if (state.isCoolingDown(cooldownKey)) {
-            return Optional.empty();
-        }
-        long budget = Math.min(JS_BASELINE_BUDGET_MILLIS, budgetMillis);
-        LocalCodeChecker.StructuredOutcome outcome = checker.executeStructured(plan, budget);
-        if (outcome.timedOut()) {
-            state.markTimedOut(cooldownKey, cooldownMillis);
-            return Optional.empty();
-        }
-        if (outcome.exitCode() != 0 && outcome.entries().isEmpty()) {
-            return Optional.empty();
-        }
-        TargetFile target = new TargetFile(file, fileKey, paths.display(file));
-        return Optional.of(filterCheckerErrors(outcome.entries(), target));
-    }
-
-    private static String projectCooldownKey(LocalCodeChecker.Kind kind, Path workingDir) {
-        return kind + "|" + canonicalPathKey(workingDir);
-    }
-
-    /** LSP 未启动时返回空；已热启动但尚未打开该文件时以极短预算预拉一次基线，避免首次编辑把存量错当新增。 */
+    /**
+     * LSP 未启动时返回空；已热启动但尚未打开该文件时以极短预算预拉基线，避免首次编辑把存量错当新增
+     */
     private Optional<List<BlockingError>> warmLspBaseline(Path file) {
         if (lspManager == null) {
             return Optional.empty();
@@ -348,7 +288,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
         List<JsonNode> cached = client.cachedDiagnostics(file);
         if (cached != null) {
-            return Optional.of(extractLspErrors(paths.display(file), cached));
+            return Optional.of(InlineCodeDiagnosticFormatter.extractLspErrors(paths.display(file), cached));
         }
         String langId = LspManager.languageIdForExtension(FileNames.extension(file));
         if (langId.isEmpty() || client.isDocumentOpen(file)) {
@@ -356,7 +296,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
         try {
             return client.diagnostics(file, langId, Duration.ofMillis(150L))
-                .map(items -> extractLspErrors(paths.display(file), items));
+                    .map(items -> InlineCodeDiagnosticFormatter.extractLspErrors(paths.display(file), items));
         } catch (IOException | RuntimeException ignored) {
             return Optional.empty();
         }
@@ -369,128 +309,10 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
         try {
             Optional<List<JsonNode>> nodes = client.diagnostics(target.path(), langId, Duration.ofMillis(budgetMs));
-            return nodes.map(items -> extractLspErrors(target.displayPath(), items));
+            return nodes.map(items -> InlineCodeDiagnosticFormatter.extractLspErrors(target.displayPath(), items));
         } catch (IOException | RuntimeException ignored) {
             return Optional.empty();
         }
-    }
-
-    private Map<PlanKey, PlanBatch> groupByFastPlan(List<TargetFile> files) {
-        Map<PlanKey, PlanBatch> batches = new LinkedHashMap<>();
-        for (TargetFile target : files) {
-            LocalCodeChecker.CheckPlan plan = checker.resolvePlanForFile(target.path());
-            if (plan == null || !LocalCodeChecker.isFastInlineKind(plan.kind())) {
-                continue;
-            }
-            PlanKey key = new PlanKey(plan.kind(), canonicalPathKey(plan.workingDir()), plan.command());
-            batches.computeIfAbsent(key, ignored -> new PlanBatch(plan, new ArrayList<>())).files().add(target);
-        }
-        return batches;
-    }
-
-    private List<BlockingError> filterCheckerErrors(List<LocalCodeChecker.DiagnosticEntry> entries, TargetFile target) {
-        if (entries == null || entries.isEmpty()) {
-            return List.of();
-        }
-        String checkerRel = checker.toRelativeSlash(target.path());
-        List<BlockingError> matched = new ArrayList<>();
-        for (LocalCodeChecker.DiagnosticEntry entry : entries) {
-            if (entry.severity() != LocalCodeChecker.Severity.ERROR) {
-                continue;
-            }
-            if (LocalCodeChecker.samePath(entry.path(), checkerRel)
-                || LocalCodeChecker.samePath(entry.path(), target.displayPath())) {
-                matched.add(new BlockingError(target.displayPath(), entry.line(), entry.column(), entry.message()));
-            }
-        }
-        return matched.isEmpty() ? List.of() : List.copyOf(matched);
-    }
-
-    private static List<BlockingError> extractLspErrors(String displayPath, List<JsonNode> nodes) {
-        return InlineSemanticImpact.extractLspErrors(displayPath, nodes);
-    }
-
-    /**
-     * 抗行号平移的多重集增量对比：先消去 (行号, 规范消息) 完全一致的存量错误，
-     * 再按规范消息频次消去因上方插删行产生行号平移的存量错误，余下即本次净新增错误。
-     */
-    static List<BlockingError> computeDelta(List<BlockingError> before, List<BlockingError> after) {
-        if (after == null || after.isEmpty()) {
-            return List.of();
-        }
-        if (before == null || before.isEmpty()) {
-            return after;
-        }
-        Map<String, Integer> exactBefore = new HashMap<>();
-        Map<String, Integer> messageBefore = new HashMap<>();
-        for (BlockingError err : before) {
-            String normMsg = normalizeMessage(err.message());
-            exactBefore.merge(err.line() + "|" + normMsg, 1, Integer::sum);
-            messageBefore.merge(normMsg, 1, Integer::sum);
-        }
-        List<BlockingError> unmatched = new ArrayList<>();
-        for (BlockingError err : after) {
-            String normMsg = normalizeMessage(err.message());
-            String exactKey = err.line() + "|" + normMsg;
-            Integer exactCount = exactBefore.get(exactKey);
-            if (exactCount != null && exactCount > 0) {
-                exactBefore.put(exactKey, exactCount - 1);
-                decrement(messageBefore, normMsg);
-                continue;
-            }
-            unmatched.add(err);
-        }
-        List<BlockingError> added = new ArrayList<>();
-        for (BlockingError err : unmatched) {
-            String normMsg = normalizeMessage(err.message());
-            Integer msgCount = messageBefore.get(normMsg);
-            if (msgCount != null && msgCount > 0) {
-                messageBefore.put(normMsg, msgCount - 1);
-                continue;
-            }
-            added.add(err);
-        }
-        return added;
-    }
-
-    private static void decrement(Map<String, Integer> counts, String key) {
-        Integer current = counts.get(key);
-        if (current != null && current > 0) {
-            counts.put(key, current - 1);
-        }
-    }
-
-    private static String normalizeMessage(String message) {
-        return message == null ? "" : message.replaceAll("\\s+", " ").strip();
-    }
-
-    private static String formatReport(List<BlockingError> rawErrors, boolean allFromDelta) {
-        Map<String, BlockingError> unique = new LinkedHashMap<>();
-        for (BlockingError error : rawErrors) {
-            unique.putIfAbsent(error.format(), error);
-        }
-        List<BlockingError> deduped = new ArrayList<>(unique.values());
-        int total = deduped.size();
-        int limit = Math.min(total, MAX_REPORTED_ERRORS);
-        String prefix = allFromDelta ? "[内联诊断] 本次新增 " : "[内联诊断] 本文件存在 ";
-        int reservedHeaderLen = (prefix + total + " 处错误（显示前 " + limit + " 条）：").length();
-
-        StringBuilder body = new StringBuilder();
-        int shown = 0;
-        for (int i = 0; i < limit; i++) {
-            String line = "\n" + deduped.get(i).format();
-            if (shown > 0 && reservedHeaderLen + body.length() + line.length() > MAX_OUTPUT_CHARS) {
-                break;
-            }
-            body.append(line);
-            shown++;
-        }
-        String header = total > shown ? prefix + total + " 处错误（显示前 " + shown + " 条）：" : prefix + total + " 处错误：";
-        return header + body;
-    }
-
-    private static long remainingMillis(long deadlineNanos) {
-        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
     }
 
     private void notifyRemainingChanges(List<TargetFile> targets, int fromIndex) {
@@ -504,25 +326,7 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
     }
 
-    static String canonicalFileKey(Path file) {
-        return InlineSemanticImpact.canonicalPathKey(file, WINDOWS);
-    }
-
-    private static String canonicalPathKey(Path path) {
-        return InlineSemanticImpact.canonicalPathKey(path, WINDOWS);
-    }
-
     record TargetFile(Path path, String fileKey, String displayPath) {
-    }
-
-    private record PlanKey(LocalCodeChecker.Kind kind, String workingDirKey, List<String> command) {
-    }
-
-    private record PlanBatch(LocalCodeChecker.CheckPlan plan, List<TargetFile> files) {
-    }
-
-    private record BaselineSnapshot(Map<String, List<BlockingError>> byFileKey,
-        InlineSemanticImpact.BaselineData semantic) {
     }
 
     record BlockingError(String path, int line, int column, String message) {
@@ -532,25 +336,43 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
     }
 
-    /** 工作区级共享状态：跨 run 复用文件错误基线、超时冷却表与并发防重入集合，所有结构均有严格容量上界。 */
-    public static final class SharedState {
-        private final LongSupplier clockMillis;
-        private final Map<String, List<BlockingError>> baselines =
-            Collections.synchronizedMap(new LinkedHashMap<>(32, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, List<BlockingError>> eldest) {
-                    return size() > MAX_BASELINE_FILES;
-                }
-            });
-        private final Map<String, Long> cooldownUntil =
-            Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
-                    return size() > MAX_COOLDOWN_KEYS;
-                }
-            });
-        private final Set<String> inFlight = ConcurrentHashMap.newKeySet();
-        private final InlineSymbolDelta.SemanticState semanticState = new InlineSymbolDelta.SemanticState();
+    /**
+     * 写前基线快照（合并文件诊断错误与语义符号基线）
+     */
+    @Getter
+    private static class BaselineSnapshot {
+
+        private final Map<String, List<BlockingError>> byFileKey; // 按规范路径索引的文件错误基线
+        private final InlineSemanticImpact.BaselineData semantic; // 写前符号与关联引用错误基线
+
+        BaselineSnapshot(Map<String, List<BlockingError>> byFileKey, InlineSemanticImpact.BaselineData semantic) {
+            this.byFileKey = byFileKey;
+            this.semantic = semantic;
+        }
+    }
+
+    /**
+     * 工作区级共享状态：跨 run 复用文件错误基线、超时冷却表与并发防重入集合，所有结构均有严格容量上界
+     */
+    public static class SharedState {
+
+        private final LongSupplier clockMillis; // 毫秒时钟源（单测可注入可控虚拟时钟）
+        private final Map<String, List<BlockingError>> baselines = Collections.synchronizedMap(
+                new LinkedHashMap<>(32, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, List<BlockingError>> eldest) {
+                        return size() > MAX_BASELINE_FILES;
+                    }
+                }); // 文件级错误基线 LRU 缓存
+        private final Map<String, Long> cooldownUntil = Collections.synchronizedMap(
+                new LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+                        return size() > MAX_COOLDOWN_KEYS;
+                    }
+                }); // 项目级超时退避截止时间戳 LRU 表
+        private final Set<String> inFlight = ConcurrentHashMap.newKeySet(); // 正在执行的项目检查防重入集合
+        private final InlineSymbolDelta.SemanticState semanticState = new InlineSymbolDelta.SemanticState(); // 符号基线与单文件索引共享状态
 
         public SharedState() {
             this(System::currentTimeMillis);
