@@ -16,11 +16,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.event.RunFailureCode;
+import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -171,6 +174,109 @@ class ToolTurnTest {
 
         assertEquals(1, maxInFlight.get(), "overlapping normalized targets must execute serially");
         assertEquals(List.of("w1", "w2"), messages.stream().map(Message::toolCallId).toList());
+    }
+
+    @Test
+    void lexicallyEquivalentWritePathsAndRootOverlapStaySerial() {
+        List<List<String>> conflictingBatches = List.of(
+            List.of("src/Foo.java", "src/./Foo.java", "src//Foo.java", "src/a/../Foo.java", "src\\a\\..\\Foo.java"),
+            List.of("/", "/tmp/Foo.java"), List.of("/", "src/Foo.java"), List.of("C:\\", "c:/src/Foo.java"),
+            List.of("../Outside.java", "src/Other.java"), List.of(".", "src/Other.java"));
+        for (List<String> paths : conflictingBatches) {
+            AtomicInteger inFlight = new AtomicInteger();
+            AtomicInteger maxInFlight = new AtomicInteger();
+            ToolExecutor executor = newExecutor(new WriteOverlapProbe(inFlight, maxInFlight));
+            List<Message> messages = new ArrayList<>();
+            ToolTurn.Callbacks callbacks = new ToolTurn.Callbacks(
+                (toolCall, outcome) -> messages.add(Message.tool(toolCall.callId(), outcome.result())), msg -> {
+                }, outcomes -> {
+                }, () -> {
+                }, () -> null);
+            ToolTurn.ParallelPolicy parallel = new ToolTurn.ParallelPolicy(true, c -> false,
+                c -> Set.of(String.valueOf(c.args().get("path"))), () -> () -> {
+                });
+            ToolTurn turn =
+                new ToolTurn(new ToolTurn.Runtime(executor, Cancellation.none(), () -> null, null, parallel, callbacks),
+                    newContext(messages));
+
+            List<ToolCall> calls = new ArrayList<>();
+            for (int i = 0; i < paths.size(); i++) {
+                calls.add(new ToolCall("w" + i, ToolNames.EDIT_FILE, Map.of("path", paths.get(i))));
+            }
+            turn.run(calls);
+
+            assertEquals(1, maxInFlight.get(), "冲突写路径必须严格串行化：" + paths);
+            assertEquals(paths.size(), messages.size());
+        }
+    }
+
+    @Test
+    void disjointLexicallyNormalizedAndDifferentDriveWritePathsRunInParallel() {
+        CountDownLatch bothEntered = new CountDownLatch(2);
+        AtomicBoolean observedConcurrency = new AtomicBoolean(false);
+        ToolExecutor executor = newExecutor(new ParallelWriteStub(bothEntered, observedConcurrency));
+        List<Message> messages = new ArrayList<>();
+        ToolTurn.Callbacks callbacks = new ToolTurn.Callbacks(
+            (toolCall, outcome) -> messages.add(Message.tool(toolCall.callId(), outcome.result())), msg -> {
+            }, outcomes -> {
+            }, () -> {
+            }, () -> null);
+        ToolTurn.ParallelPolicy parallel = new ToolTurn.ParallelPolicy(true, c -> false,
+            c -> Set.of(String.valueOf(c.args().get("path"))), () -> () -> {
+            });
+        ToolTurn turn =
+            new ToolTurn(new ToolTurn.Runtime(executor, Cancellation.none(), () -> null, null, parallel, callbacks),
+                newContext(messages));
+
+        turn.run(List.of(new ToolCall("w1", ToolNames.EDIT_FILE, Map.of("path", "C:\\src\\a\\..\\Alpha.java")),
+            new ToolCall("w2", ToolNames.EDIT_FILE, Map.of("path", "D:\\src\\.\\Beta.java"))));
+
+        assertTrue(observedConcurrency.get(), "不同盘符且不重叠的归一化路径应允许并行写");
+        assertEquals(List.of("w1", "w2"), messages.stream().map(Message::toolCallId).toList());
+    }
+
+    @Test
+    void parallelBatchUsesPrivateLocksAndNeverDeadlocksOnExternalMonitors() throws Exception {
+        List<Message> messages = new ArrayList<>();
+        List<SessionEvent> receivedEvents = new CopyOnWriteArrayList<>();
+        Consumer<SessionEvent> externalEvents = receivedEvents::add;
+        AtomicBoolean firstPoll = new AtomicBoolean(false);
+        Supplier<Message> externalPendingInput = () -> firstPoll.compareAndSet(false, true) ? null : null;
+        ToolExecutor executor = newExecutor(new ParallelReadLatch(new CountDownLatch(2), new AtomicBoolean()));
+        ToolTurn.Callbacks callbacks = new ToolTurn.Callbacks(
+            (toolCall, outcome) -> messages.add(Message.tool(toolCall.callId(), outcome.result())), msg -> {
+            }, outcomes -> {
+            }, () -> {
+            }, () -> null);
+        LoopContext context = new LoopContext(messages, externalEvents, history -> {
+        }, new LinkedHashSet<>(), new ArrayList<>(), new RuntimeGuidance(), Set.of());
+        ToolTurn turn = new ToolTurn(new ToolTurn.Runtime(executor, Cancellation.none(), externalPendingInput, null,
+            ToolTurn.ParallelPolicy.readOnly(true, c -> true), callbacks), context);
+
+        CountDownLatch monitorsHeld = new CountDownLatch(1);
+        CountDownLatch releaseMonitors = new CountDownLatch(1);
+        Thread holder = Thread.ofVirtual().start(() -> {
+            synchronized (externalEvents) {
+                synchronized (externalPendingInput) {
+                    monitorsHeld.countDown();
+                    try {
+                        releaseMonitors.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        });
+        assertTrue(monitorsHeld.await(2, TimeUnit.SECONDS));
+        try {
+            ToolTurn.Result result = turn.run(List.of(call("r1"), call("r2")));
+            assertNull(result.cancelled());
+            assertEquals(2, messages.size());
+            assertFalse(receivedEvents.isEmpty(), "并行事件仍应正常投递");
+        } finally {
+            releaseMonitors.countDown();
+            holder.join(2_000);
+        }
     }
 
     @Test
