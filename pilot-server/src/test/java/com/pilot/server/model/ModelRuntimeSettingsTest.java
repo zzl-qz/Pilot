@@ -16,6 +16,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.model.MeteredModelClient;
@@ -238,5 +240,39 @@ class ModelRuntimeSettingsTest {
                 new ModelRuntimeSettings.Options("generic", "auto", "", null, null, "short", "openai-responses", null)),
             "官方 Anthropic 主机名不能被通用兼容端点配置绕过协议校验");
         assertTrue(runtime.anthropicMessages(models.snapshot()), "默认 auto 仍按端点识别 Messages 协议");
+    }
+
+    @Test
+    void runtimeControllerMapsValidationErrorsToBadRequestAndResolverHandlesTrailingSlashesAndSearchPreference() {
+        var store = new InMemorySettingsStore();
+        var models = new ModelSettings(
+            new ModelProperties("key", "https://api.openai.com/v1/responses///", "gpt-4o-mini", null), store);
+        var json = new JsonMapper();
+        var runtime = new ModelRuntimeSettings(store, models, json);
+        var controller = new ModelRuntimeController(runtime);
+
+        assertEquals("openai-responses", controller.current().effectiveProtocol());
+        assertTrue(runtime.nativeWebSearch(models.snapshot()));
+
+        runtime.setSearchPreference(() -> true);
+        assertFalse(runtime.nativeWebSearch(models.snapshot()));
+        assertTrue(controller.current().webSearchSource().contains("Pilot 自配置搜索"));
+
+        var updated = controller.update(new ModelRuntimeController.Update("gpt-4o-mini",
+            "https://api.openai.com/v1/responses///", new ModelRuntimeSettings.Options("openai", "auto", "", null, null,
+                "local", "local", null, 300L, 90L)));
+        assertEquals("local", updated.effective().compactionMode());
+        assertEquals(300L, updated.timeouts().totalSeconds());
+
+        var badRequest = assertThrows(ResponseStatusException.class,
+            () -> controller.update(new ModelRuntimeController.Update("stale-model",
+                "https://api.openai.com/v1/responses///", ModelRuntimeSettings.Options.defaults())));
+        assertEquals(HttpStatus.BAD_REQUEST, badRequest.getStatusCode());
+
+        var nullBody = assertThrows(ResponseStatusException.class, () -> controller.update(null));
+        assertEquals(HttpStatus.BAD_REQUEST, nullBody.getStatusCode());
+
+        assertThrows(RuntimeException.class,
+            () -> json.readValue("{\"timeoutSeconds\":12.5}", ModelRuntimeSettings.Options.class));
     }
 }

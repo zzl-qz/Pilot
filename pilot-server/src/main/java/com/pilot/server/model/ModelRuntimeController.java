@@ -8,14 +8,22 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.util.Checks;
 
+/**
+ * 当前模型运行时参数查询与更新接口。
+ */
 @RestController
 @RequestMapping("/api/settings/model/runtime")
-@RequiredArgsConstructor
-public final class ModelRuntimeController {
-    private final ModelRuntimeSettings settings;
+public class ModelRuntimeController {
 
+    private final ModelRuntimeSettings settings; // 模型运行时设置服务
+
+    public ModelRuntimeController(ModelRuntimeSettings settings) {
+        this.settings = Checks.isNotNull(settings, "settings 不能为空");
+    }
+
+    /** 读取当前生效模型的运行时选项、协议、能力与超时视图 */
     @GetMapping
     public ModelRuntimeSettings.View current() {
         return settings.current();
@@ -24,10 +32,12 @@ public final class ModelRuntimeController {
     public record Update(String model, String endpoint, ModelRuntimeSettings.Options options) {
     }
 
+    /** 保存当前模型的运行时选项，校验失败时返回 400 */
     @PutMapping
     public ModelRuntimeSettings.View update(@RequestBody Update value) {
         try {
-            return settings.update(value.model(), value.endpoint(), value.options());
+            Update body = Checks.isNotNull(value, "请求体不能为空");
+            return settings.update(body.model(), body.endpoint(), body.options());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }

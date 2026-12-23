@@ -19,34 +19,35 @@ import com.pilot.server.store.SettingsStore;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 多模型配置预设管理（本地 Ollama、免费路由、主力模型、子代理模型等）。
- *
- * <p>API Key 只持久化在本地 {@link SettingsStore} 中，对外仅返回 {@code apiKeySet} 与掩码，
- * 绝不向浏览器或日志暴露明文密钥。
+ * 多模型配置预设管理（本地 Ollama、免费路由、主力模型、子代理模型等）：
+ * API Key 仅持久化在本地 SettingsStore 中，对外仅返回存在态与脱敏掩码。
  */
 @Component
 @Slf4j
 public class ModelProfileStore {
+
     private static final String KEY_PROFILES = "model.profiles";
     private static final String KEY_ACTIVE = "model.active-profile";
     private static final String KEY_FALLBACK = "model.fallback-profile";
-    private static final int MAX_PROFILES = 30;
-    private static final int MAX_NAME_LENGTH = 60;
+    private static final int MAX_PROFILES = 30; // 允许保存的最大模型预设数
+    private static final int MAX_NAME_LENGTH = 60; // 预设名称最大字符长度
 
-    private final SettingsStore store;
-    private final ModelSettings models;
-    private final ObjectMapper mapper;
-    private final List<StoredProfile> profiles = new ArrayList<>();
-    private String activeProfileId = "";
-    private String fallbackProfileId = "";
+    private final SettingsStore store; // 持久化设置存储
+    private final ModelSettings models; // 当前生效模型配置
+    private final ObjectMapper mapper; // 预设列表 JSON 编解码器
+    private final List<StoredProfile> profiles = new ArrayList<>(); // 内存中的有序预设列表
+    private String activeProfileId = ""; // 最近一次激活的预设 ID
+    private String fallbackProfileId = ""; // 自动故障转移备用预设 ID
 
     public ModelProfileStore(SettingsStore store, ModelSettings models, ObjectMapper mapper) {
-        this.store = store;
-        this.models = models;
-        this.mapper = mapper;
+        this.store = Checks.isNotNull(store, "SettingsStore 不能为空");
+        this.models = Checks.isNotNull(models, "ModelSettings 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
         restore();
     }
 
@@ -54,27 +55,24 @@ public class ModelProfileStore {
         ModelSettings.Snapshot current = models.snapshot();
         String effectiveActive = resolveEffectiveActive(current);
         String effectiveFallback = resolveEffectiveFallback();
-        List<ProfileView> views = profiles.stream().map(
-            profile -> toView(profile, profile.id().equals(effectiveActive), profile.id().equals(effectiveFallback)))
-            .toList();
+        List<ProfileView> views = profiles.stream().map(profile -> toView(profile,
+            profile.getId().equals(effectiveActive), profile.getId().equals(effectiveFallback))).toList();
         return new ProfilesView(effectiveActive, effectiveFallback, views);
     }
 
     public synchronized ProfilesView create(SaveRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
-        Checks.isTrue(profiles.size() < MAX_PROFILES,
-            () -> new IllegalArgumentException("模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）"));
+        Checks.isNotNull(request, "请求体不能为空");
+        Checks.isTrue(profiles.size() < MAX_PROFILES, "模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）");
         String name = requireValidName(request.name());
         ensureUniqueName(name, null);
         String endpoint = requireHttpEndpoint(request.endpoint());
-        String model = Checks.isNotBlank(request.model(), () -> new IllegalArgumentException("模型名称不能为空"));
+        String model = Checks.isNotBlank(request.model(), "模型名称不能为空");
         String apiKey = resolveCreateKey(request);
-        Long context = positiveLong(request.contextTokens());
-        Integer output = positiveInt(request.maxOutputTokens());
-        String child = Copies.trimmed(request.childModel());
 
         String id = "prof_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        StoredProfile created = new StoredProfile(id, name, endpoint, model, apiKey, context, output, child);
+        StoredProfile created = new StoredProfile(id, name, endpoint, model, apiKey,
+            positiveLong(request.contextTokens()), positiveInt(request.maxOutputTokens()),
+            Copies.trimmed(request.childModel()));
         profiles.add(created);
         if (Boolean.TRUE.equals(request.activate())) {
             models.applySnapshot(toSnapshot(created));
@@ -85,33 +83,35 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView update(String id, SaveRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(request, "请求体不能为空");
         int index = requireIndex(id);
         StoredProfile existing = profiles.get(index);
-        String name = Texts.isBlank(request.name()) ? existing.name() : requireValidName(request.name());
-        ensureUniqueName(name, existing.id());
+        String name = Texts.isBlank(request.name()) ? existing.getName() : requireValidName(request.name());
+        ensureUniqueName(name, existing.getId());
         String endpoint =
-            Texts.isBlank(request.endpoint()) ? existing.endpoint() : requireHttpEndpoint(request.endpoint());
-        String model = Texts.isBlank(request.model()) ? existing.model() : request.model().strip();
+            Texts.isBlank(request.endpoint()) ? existing.getEndpoint() : requireHttpEndpoint(request.endpoint());
+        String model = Texts.isBlank(request.model()) ? existing.getModel() : request.model().strip();
+
         String apiKey;
         if (Boolean.TRUE.equals(request.clearApiKey())) {
             apiKey = "";
         } else if (!Texts.isBlank(request.apiKey())) {
             apiKey = request.apiKey().strip();
         } else {
-            apiKey = EndpointSecurity.sameOrigin(existing.endpoint(), endpoint) ? existing.apiKey() : "";
+            apiKey = EndpointSecurity.sameOrigin(existing.getEndpoint(), endpoint) ? existing.getApiKey() : "";
         }
         Long context =
-            request.contextTokens() == null ? existing.contextTokens() : positiveLong(request.contextTokens());
+            request.contextTokens() == null ? existing.getContextTokens() : positiveLong(request.contextTokens());
         Integer output =
-            request.maxOutputTokens() == null ? existing.maxOutputTokens() : positiveInt(request.maxOutputTokens());
-        String child = request.childModel() == null ? existing.childModel() : request.childModel().strip();
+            request.maxOutputTokens() == null ? existing.getMaxOutputTokens() : positiveInt(request.maxOutputTokens());
+        String child = request.childModel() == null ? existing.getChildModel() : request.childModel().strip();
 
-        StoredProfile updated = new StoredProfile(existing.id(), name, endpoint, model, apiKey, context, output, child);
+        StoredProfile updated =
+            new StoredProfile(existing.getId(), name, endpoint, model, apiKey, context, output, child);
         profiles.set(index, updated);
         if (Boolean.TRUE.equals(request.activate())) {
             models.applySnapshot(toSnapshot(updated));
-            activeProfileId = updated.id();
+            activeProfileId = updated.getId();
         }
         persist();
         return list();
@@ -134,12 +134,12 @@ public class ModelProfileStore {
         int index = requireIndex(id);
         StoredProfile target = profiles.get(index);
         models.applySnapshot(toSnapshot(target));
-        activeProfileId = target.id();
+        activeProfileId = target.getId();
         persist();
         return list();
     }
 
-    /** 指定或清除主模型失败时自动切换的备用预设；传空或空白表示取消自动故障转移。 */
+    /** 指定或清除主模型失败时自动切换的备用预设；传空或空白表示取消自动故障转移 */
     public synchronized ProfilesView setFallback(String id) {
         if (Texts.isBlank(id)) {
             fallbackProfileId = "";
@@ -147,12 +147,12 @@ public class ModelProfileStore {
             return list();
         }
         int index = requireIndex(id);
-        fallbackProfileId = profiles.get(index).id();
+        fallbackProfileId = profiles.get(index).getId();
         persist();
         return list();
     }
 
-    /** 解析当前配置对应的自动故障转移目标；未配置、已删除或与当前模型/端点一致时返回空。 */
+    /** 解析当前配置对应的自动故障转移目标；未配置、已删除或与当前模型/端点一致时返回空 */
     public synchronized Optional<FallbackTarget> fallbackTarget(ModelSettings.Snapshot current) {
         if (Texts.isBlank(fallbackProfileId)) {
             return Optional.empty();
@@ -162,11 +162,25 @@ public class ModelProfileStore {
             return Optional.empty();
         }
         StoredProfile target = profiles.get(index);
-        if (current != null && target.endpoint().equals(Copies.trimmed(current.endpoint()))
-            && target.model().equals(Copies.trimmed(current.model()))) {
+        if (current != null && target.getEndpoint().equals(Copies.trimmed(current.endpoint()))
+            && target.getModel().equals(Copies.trimmed(current.model()))) {
             return Optional.empty();
         }
-        return Optional.of(new FallbackTarget(target.id(), target.name(), toSnapshot(target)));
+        return Optional.of(new FallbackTarget(target.getId(), target.getName(), toSnapshot(target)));
+    }
+
+    /** 按预设 ID 或名称查找对应的完整模型快照（支持跨端点规划/执行拆模与定时任务指定档位） */
+    public synchronized Optional<ModelSettings.Snapshot> findSnapshot(String idOrName) {
+        if (Texts.isBlank(idOrName)) {
+            return Optional.empty();
+        }
+        String target = idOrName.strip();
+        for (StoredProfile profile : profiles) {
+            if (profile.getId().equals(target) || profile.getName().equalsIgnoreCase(target)) {
+                return Optional.of(toSnapshot(profile));
+            }
+        }
+        return Optional.empty();
     }
 
     private String resolveCreateKey(SaveRequest request) {
@@ -189,10 +203,10 @@ public class ModelProfileStore {
             return "";
         }
         for (StoredProfile profile : profiles) {
-            if (profile.id().equals(activeProfileId)) {
-                boolean matches = profile.endpoint().equals(Copies.trimmed(current.endpoint()))
-                    && profile.model().equals(Copies.trimmed(current.model()));
-                return matches ? profile.id() : "";
+            if (profile.getId().equals(activeProfileId)) {
+                boolean matches = profile.getEndpoint().equals(Copies.trimmed(current.endpoint()))
+                    && profile.getModel().equals(Copies.trimmed(current.model()));
+                return matches ? profile.getId() : "";
             }
         }
         return "";
@@ -208,7 +222,7 @@ public class ModelProfileStore {
         }
         String needle = id.strip();
         for (int i = 0; i < profiles.size(); i++) {
-            if (profiles.get(i).id().equals(needle)) {
+            if (profiles.get(i).getId().equals(needle)) {
                 return i;
             }
         }
@@ -223,11 +237,10 @@ public class ModelProfileStore {
 
     private void ensureUniqueName(String name, String ignoreId) {
         for (StoredProfile profile : profiles) {
-            if (profile.id().equals(ignoreId)) {
+            if (profile.getId().equals(ignoreId)) {
                 continue;
             }
-            Checks.isTrue(!profile.name().equalsIgnoreCase(name),
-                () -> new IllegalArgumentException("预设名称已存在：" + name));
+            Checks.isTrue(!profile.getName().equalsIgnoreCase(name), "预设名称已存在：" + name);
         }
     }
 
@@ -242,12 +255,12 @@ public class ModelProfileStore {
             List<StoredProfile> loaded = mapper.readValue(raw, new TypeReference<List<StoredProfile>>() {});
             if (loaded != null) {
                 for (StoredProfile item : loaded) {
-                    if (item != null && !Texts.isBlank(item.id()) && !Texts.isBlank(item.name())
-                        && !Texts.isBlank(item.endpoint()) && !Texts.isBlank(item.model())) {
-                        profiles.add(new StoredProfile(item.id().strip(), item.name().strip(), item.endpoint().strip(),
-                            item.model().strip(), item.apiKey() == null ? "" : item.apiKey(),
-                            positiveLong(item.contextTokens()), positiveInt(item.maxOutputTokens()),
-                            Copies.trimmed(item.childModel())));
+                    if (item != null && !Texts.isBlank(item.getId()) && !Texts.isBlank(item.getName())
+                        && !Texts.isBlank(item.getEndpoint()) && !Texts.isBlank(item.getModel())) {
+                        profiles.add(new StoredProfile(item.getId().strip(), item.getName().strip(),
+                            item.getEndpoint().strip(), item.getModel().strip(),
+                            item.getApiKey() == null ? "" : item.getApiKey(), positiveLong(item.getContextTokens()),
+                            positiveInt(item.getMaxOutputTokens()), Copies.trimmed(item.getChildModel())));
                     }
                 }
             }
@@ -266,41 +279,26 @@ public class ModelProfileStore {
         }
     }
 
-    /** 按预设 ID 或名称查找对应的完整模型快照（支持跨端点/跨供应商规划-执行拆模与定时任务指定模型档）。 */
-    public synchronized Optional<ModelSettings.Snapshot> findSnapshot(String idOrName) {
-        if (Texts.isBlank(idOrName)) {
-            return Optional.empty();
-        }
-        String target = idOrName.strip();
-        for (StoredProfile profile : profiles) {
-            if (profile.id().equals(target) || profile.name().equalsIgnoreCase(target)) {
-                return Optional.of(toSnapshot(profile));
-            }
-        }
-        return Optional.empty();
-    }
-
     private static ModelSettings.Snapshot toSnapshot(StoredProfile profile) {
-        return new ModelSettings.Snapshot(profile.endpoint(), profile.model(), profile.apiKey(),
-            profile.contextTokens(), profile.maxOutputTokens(), profile.childModel());
+        return new ModelSettings.Snapshot(profile.getEndpoint(), profile.getModel(), profile.getApiKey(),
+            profile.getContextTokens(), profile.getMaxOutputTokens(), profile.getChildModel());
     }
 
     private static ProfileView toView(StoredProfile profile, boolean active, boolean fallback) {
         ModelSettings.Snapshot snap = toSnapshot(profile);
-        return new ProfileView(profile.id(), profile.name(), profile.endpoint(), profile.model(), snap.hasApiKey(),
-            snap.maskedApiKey(), profile.contextTokens(), profile.maxOutputTokens(), profile.childModel(), active,
-            fallback);
+        return new ProfileView(profile.getId(), profile.getName(), profile.getEndpoint(), profile.getModel(),
+            snap.hasApiKey(), snap.maskedApiKey(), profile.getContextTokens(), profile.getMaxOutputTokens(),
+            profile.getChildModel(), active, fallback);
     }
 
     private static String requireValidName(String name) {
-        String trimmed = Checks.isNotBlank(name, () -> new IllegalArgumentException("预设名称不能为空"));
-        Checks.isTrue(trimmed.length() <= MAX_NAME_LENGTH,
-            () -> new IllegalArgumentException("预设名称不能超过 " + MAX_NAME_LENGTH + " 个字符"));
+        String trimmed = Checks.isNotBlank(name, "预设名称不能为空");
+        Checks.isTrue(trimmed.length() <= MAX_NAME_LENGTH, "预设名称不能超过 " + MAX_NAME_LENGTH + " 个字符");
         return trimmed;
     }
 
     private static String requireHttpEndpoint(String endpoint) {
-        String trimmed = Checks.isNotBlank(endpoint, () -> new IllegalArgumentException("模型端点不能为空"));
+        String trimmed = Checks.isNotBlank(endpoint, "模型端点不能为空");
         URI uri;
         try {
             uri = URI.create(trimmed);
@@ -308,8 +306,7 @@ public class ModelProfileStore {
             throw new IllegalArgumentException("模型端点不是合法 URL：" + trimmed);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        Checks.isTrue("http".equals(scheme) || "https".equals(scheme),
-            () -> new IllegalArgumentException("模型端点必须是 http/https 地址：" + trimmed));
+        Checks.isTrue("http".equals(scheme) || "https".equals(scheme), "模型端点必须是 http/https 地址：" + trimmed);
         return trimmed;
     }
 
@@ -322,7 +319,7 @@ public class ModelProfileStore {
     }
 
     @ApiStatus(value = 404, fallback = "未找到指定的模型预设")
-    public static final class NotFoundException extends RuntimeException {
+    public static class NotFoundException extends RuntimeException {
         public NotFoundException(String message) {
             super(message);
         }
@@ -351,12 +348,38 @@ public class ModelProfileStore {
         }
     }
 
-    private record StoredProfile(String id, String name, String endpoint, String model, String apiKey,
-        Long contextTokens, Integer maxOutputTokens, String childModel) {
+    /** 本地持久化模型预设条目（保持原 JSON 键名兼容，toString 脱敏密钥） */
+    @Getter
+    @Setter
+    private static class StoredProfile {
+        private String id; // 预设唯一 ID
+        private String name; // 预设展示名称
+        private String endpoint; // 模型接口地址
+        private String model; // 模型名称
+        private String apiKey; // 本地保存的密钥
+        private Long contextTokens; // 自定义上下文窗口上限
+        private Integer maxOutputTokens; // 自定义单次输出上限
+        private String childModel; // 子代理模型名
+
+        StoredProfile() {
+        }
+
+        StoredProfile(String id, String name, String endpoint, String model, String apiKey, Long contextTokens,
+            Integer maxOutputTokens, String childModel) {
+            this.id = id;
+            this.name = name;
+            this.endpoint = endpoint;
+            this.model = model;
+            this.apiKey = apiKey;
+            this.contextTokens = contextTokens;
+            this.maxOutputTokens = maxOutputTokens;
+            this.childModel = childModel;
+        }
+
         @Override
         public String toString() {
             return "StoredProfile[id=" + id + ", name=" + name + ", endpoint=" + endpoint + ", model=" + model
-                + ", apiKey=" + (apiKey != null && !apiKey.isBlank() ? "***" : "") + "]";
+                + ", apiKey=" + (!Texts.isBlank(apiKey) ? "***" : "") + "]";
         }
     }
 }

@@ -1,6 +1,8 @@
 package com.pilot.server.model;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -9,11 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.nio.file.Path;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -21,6 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import com.pilot.server.security.LocalControlTestConfig;
+import com.pilot.server.store.InMemorySettingsStore;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -28,7 +33,7 @@ import tools.jackson.databind.ObjectMapper;
 /** 多模型预设接口测试：创建、继承密钥、脱敏、编辑、一键切换与删除。 */
 @SpringBootTest(properties = {"pilot.store=memory"})
 @AutoConfigureMockMvc
-@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
+@Import(LocalControlTestConfig.class)
 class ModelProfilesControllerTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-model-profiles-test");
 
@@ -111,5 +116,38 @@ class ModelProfilesControllerTest {
         mvc.perform(delete("/api/settings/model/profiles/" + localId)).andExpect(status().isOk())
             .andExpect(jsonPath("$.fallbackProfileId").value("")).andExpect(jsonPath("$.profiles.length()").value(1));
         mvc.perform(delete("/api/settings/model/profiles/prof_nonexistent")).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void persistedProfilesKeepJsonWireFormatAndIgnoreCorruptStore() {
+        var store = new InMemorySettingsStore();
+        var models =
+            new ModelSettings(new ModelProperties("k", "https://api.example.com/v1", "gpt-default", List.of()), store);
+        store.save("model.profiles",
+            "[{\"id\":\"prof_legacy1\",\"name\":\"历史档位\",\"endpoint\":\"https://legacy.example/v1\","
+                + "\"model\":\"claude-sonnet-4-6\",\"apiKey\":\"sk-legacy-secret-1234\",\"contextTokens\":200000,"
+                + "\"maxOutputTokens\":8192,\"childModel\":\"claude-haiku-4-5\"}]");
+
+        var restored = new ModelProfileStore(store, models, mapper);
+        var listed = restored.list();
+        assertEquals(1, listed.profiles().size());
+        var profile = listed.profiles().getFirst();
+        assertEquals("prof_legacy1", profile.id());
+        assertEquals("历史档位", profile.name());
+        assertTrue(profile.apiKeySet());
+        assertFalse(profile.apiKeyMasked().contains("legacy-secret"));
+        assertEquals(200000L, profile.contextTokens());
+        assertEquals(8192, profile.maxOutputTokens());
+        assertEquals("claude-haiku-4-5", profile.childModel());
+
+        var found = restored.findSnapshot("历史档位").orElseThrow();
+        assertEquals("sk-legacy-secret-1234", found.apiKey());
+        assertEquals("claude-sonnet-4-6", found.model());
+
+        // 损坏的持久化内容应静默忽略，不阻塞服务启动
+        var corruptStore = new InMemorySettingsStore();
+        corruptStore.save("model.profiles", "{broken-json");
+        var corruptRestored = new ModelProfileStore(corruptStore, models, mapper);
+        assertTrue(corruptRestored.list().profiles().isEmpty());
     }
 }

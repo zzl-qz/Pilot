@@ -15,44 +15,46 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.model.ModelCatalog;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
+
 /**
- * 代理后端探测「可用模型」与本机免密钥模型服务清单。
- *
- * <p>浏览器不能直接请求第三方模型服务的 {@code /models}（跨域、自签证书，
- * 而且把已保存密钥发回前端是安全红线），由后端复用意图一致的 HTTP 客户端代查。
- *
- * <p>密钥只在内存里过一遍：探测不落盘、不进日志、不改当前配置；
- * 本机扫描固定不带任何已保存密钥，防止云端密钥泄漏到本机端口。
+ * 代理后端探测「可用模型」与本机免密钥模型服务清单：
+ * 密钥只在内存过一遍，不落盘、不进日志；本机扫描固定不附带已保存密钥，防止云端密钥泄漏到本机端口。
  */
 @Component
 public class ModelCatalogService {
-    private static final Duration LOCAL_SCAN_TIMEOUT = Duration.ofMillis(1200);
+
+    private static final Duration LOCAL_SCAN_TIMEOUT = Duration.ofMillis(1200); // 单端口本机探测超时
+    private static final long FUTURE_TIMEOUT_BUFFER_MS = 150L; // 异步等待兜底余量
     private static final List<LocalService> LOCAL_SERVICES =
         List.of(new LocalService("Ollama", "http://127.0.0.1:11434/v1"),
             new LocalService("LM Studio", "http://127.0.0.1:1234/v1"),
             new LocalService("llama.cpp", "http://127.0.0.1:8080/v1"),
             new LocalService("vLLM", "http://127.0.0.1:8000/v1"));
 
-    private final ModelSettings settings;
-    private final ObjectMapper objectMapper;
-    private final HttpClient httpClient;
+    private final ModelSettings settings; // 当前模型配置（仅单端点探测需要，纯本机扫描允许为空）
+    private final ObjectMapper objectMapper; // 模型目录 JSON 编解码器
+    private final HttpClient httpClient; // 复用的模型 HTTP 客户端
 
     public ModelCatalogService(ModelSettings settings, ObjectMapper objectMapper,
         @Qualifier("modelHttpClient") HttpClient httpClient) {
         this.settings = settings;
-        this.objectMapper = objectMapper;
-        this.httpClient = httpClient;
+        this.objectMapper = Checks.isNotNull(objectMapper, "ObjectMapper 不能为空");
+        this.httpClient = Checks.isNotNull(httpClient, "HttpClient 不能为空");
     }
 
+    /** 拉取指定或已保存端点的可用模型名列表 */
     public List<String> fetchAvailableModels(String endpoint, String apiKey) {
-        ModelSettings.Snapshot target = settings.probeTarget(endpoint, apiKey);
+        ModelSettings activeSettings = Checks.isNotNull(settings, "ModelSettings 不能为空");
+        ModelSettings.Snapshot target = activeSettings.probeTarget(endpoint, apiKey);
         return ModelCatalog.fetch(httpClient, objectMapper, URI.create(target.endpoint()), target.apiKey());
     }
 
-    /** 并发低超时扫描本机常见免密钥回环服务；离线、超时或非模型服务静默跳过，绝不附带已保存密钥。 */
+    /** 并发低超时扫描本机常见免密钥回环服务；离线、超时或非模型服务静默跳过，绝不附带已保存密钥 */
     public List<LocalModelService> scanLocalServices() {
         return scanLocalServices(LOCAL_SERVICES, LOCAL_SCAN_TIMEOUT);
     }
@@ -67,8 +69,9 @@ public class ModelCatalogService {
             for (LocalService service : targets) {
                 probes.add(CompletableFuture.supplyAsync(() -> probeLocal(service, effective), executor));
             }
+            long waitMs = effective.toMillis() + FUTURE_TIMEOUT_BUFFER_MS;
             return probes.stream()
-                .map(probe -> probe.completeOnTimeout(null, effective.toMillis() + 150L, TimeUnit.MILLISECONDS)
+                .map(probe -> probe.completeOnTimeout(null, waitMs, TimeUnit.MILLISECONDS)
                     .exceptionally(error -> null).join())
                 .filter(Objects::nonNull).toList();
         }
@@ -77,8 +80,8 @@ public class ModelCatalogService {
     private LocalModelService probeLocal(LocalService service, Duration timeout) {
         try {
             List<String> found =
-                ModelCatalog.fetch(httpClient, objectMapper, URI.create(service.endpoint()), null, timeout);
-            return new LocalModelService(service.name(), service.endpoint(), found);
+                ModelCatalog.fetch(httpClient, objectMapper, URI.create(service.getEndpoint()), null, timeout);
+            return new LocalModelService(service.getName(), service.getEndpoint(), found);
         } catch (RuntimeException e) {
             return null;
         }
@@ -87,6 +90,15 @@ public class ModelCatalogService {
     public record LocalModelService(String name, String endpoint, List<String> models) {
     }
 
-    record LocalService(String name, String endpoint) {
+    /** 待探测的本机回环模型服务描述 */
+    @Getter
+    static class LocalService {
+        private final String name; // 服务名称（如 Ollama / LM Studio）
+        private final String endpoint; // 回环兼容接口地址
+
+        LocalService(String name, String endpoint) {
+            this.name = name;
+            this.endpoint = endpoint;
+        }
     }
 }
