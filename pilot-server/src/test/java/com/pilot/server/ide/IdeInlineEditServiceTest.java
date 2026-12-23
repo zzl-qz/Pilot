@@ -239,6 +239,16 @@ class IdeInlineEditServiceTest {
         controller.shutdown();
     }
 
+    @Test
+    void enforcesNonNullConstructorContracts() {
+        assertThrows(IllegalArgumentException.class, () -> new IdeInlineEditService(null));
+        ModelClient stub =
+            new StubModelClient(TEST_PROFILE, (messages, tools, delta) -> new ModelResponse("ok", List.of()));
+        IdeInlineEditService service = new IdeInlineEditService(stub);
+        assertThrows(IllegalArgumentException.class, () -> new IdeInlineEditController(null, new ObjectMapper()));
+        assertThrows(IllegalArgumentException.class, () -> new IdeInlineEditController(service, null));
+    }
+
     @FunctionalInterface
     private interface ChatHandler {
         ModelResponse handle(List<Message> messages, List<ToolDefinition> tools, Consumer<String> delta);

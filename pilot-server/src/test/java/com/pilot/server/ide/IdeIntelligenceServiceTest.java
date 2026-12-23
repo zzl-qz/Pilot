@@ -585,6 +585,26 @@ class IdeIntelligenceServiceTest {
         assertEquals(legacyItem, deserialized);
     }
 
+    @Test
+    void enforcesChecksAssertionsAndExtractsDiagnosticCodesAcrossToolchains() {
+        assertThrows(IllegalArgumentException.class, () -> new IdeIntelligenceService(null));
+        assertThrows(IllegalArgumentException.class,
+            () -> new IdeIntelligenceService(null, LocalCodeChecker::installed));
+        assertThrows(IllegalArgumentException.class,
+            () -> new LspNavigationBridge((LspNavigationBridge.QueryExecutor)null));
+        assertThrows(IllegalArgumentException.class,
+            () -> new LspNavigationBridge((LspNavigationBridge.DraftQueryExecutor)null));
+        assertThrows(IllegalArgumentException.class, () -> new IdeIntelligenceIndexNavigator(null, null));
+        assertThrows(IllegalArgumentException.class, () -> new IdeIntelligenceController(null, null, null));
+
+        assertEquals("TS2322", IdeIntelligenceService.extractDiagnosticCode("error TS2322: mismatch"));
+        assertEquals("E0308", IdeIntelligenceService.extractDiagnosticCode("mismatched types [E0308]"));
+        assertEquals("F401", IdeIntelligenceService.extractDiagnosticCode("F401 imported but unused"));
+        assertEquals("reportGeneralTypeIssues",
+            IdeIntelligenceService.extractDiagnosticCode("Type mismatch (reportGeneralTypeIssues)"));
+        assertEquals("", IdeIntelligenceService.extractDiagnosticCode("   "));
+    }
+
     private static LspNavigationBridge noLspBridge() {
         return new LspNavigationBridge((validator, file, line, col, refs) -> null);
     }

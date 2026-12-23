@@ -2,7 +2,6 @@ package com.pilot.server.ide;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,18 +16,22 @@ import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.multi.UnifiedDiff;
 import com.pilot.kit.util.Checks;
 
+import lombok.Getter;
+
 /**
  * IDE 行内自然语言代码改写服务（Cmd/Ctrl+K）：在禁用工具的只读作用域内请求模型生成替换片段，
  * 不落盘、不获取工作区写锁，完成 Markdown 围栏剥离、原始缩进保持与行级 Unified Diff 计算。
  */
 @Service
 public class IdeInlineEditService {
-    static final int MAX_CONTEXT_CHARS = 3_000;
-    static final String SCOPE_PURPOSE = "ide-inline-edit";
-    static final String CACHE_GROUP_PREFIX = "ide:inline-edit:";
 
-    private static final Pattern OPENING_FENCE = Pattern.compile("^(`{3,}|~{3,})[A-Za-z0-9_.+-]*\\s*$");
-    private static final Pattern HUNK_HEADER = Pattern.compile("(?m)^@@ -(\\d+)(,\\d+)? \\+(\\d+)(,\\d+)? @@");
+    static final int MAX_CONTEXT_CHARS = 3_000; // 前后文上下文各自最大字符预算
+    static final String SCOPE_PURPOSE = "ide-inline-edit"; // 模型请求作用域用途标识
+    static final String CACHE_GROUP_PREFIX = "ide:inline-edit:"; // 提示词缓存分组前缀
+
+    private static final Pattern OPENING_FENCE = Pattern.compile("^(`{3,}|~{3,})[A-Za-z0-9_.+-]*\\s*$"); // 开头代码围栏
+    private static final Pattern HUNK_HEADER = Pattern.compile("(?m)^@@ -(\\d+)(,\\d+)? \\+(\\d+)(,\\d+)? @@"); // Unified Diff 块头
+    private static final Pattern LEADING_PATH_PREFIX = Pattern.compile("^(?:\\./|/)++"); // 路径前导斜杠与 ./
 
     private static final String SYSTEM_PROMPT = """
         You are Pilot's inline code editing engine.
@@ -40,26 +43,27 @@ public class IdeInlineEditService {
         4. Keep edits minimal, safe, idiomatic, and consistent with surrounding code.
         """;
 
-    private final ModelClient modelClient;
+    private final ModelClient modelClient; // 行内改写使用的模型客户端
 
     public IdeInlineEditService(ModelClient modelClient) {
-        this.modelClient = Objects.requireNonNull(modelClient, "modelClient must not be null");
+        this.modelClient = Checks.isNotNull(modelClient, "modelClient 不能为空");
     }
 
-    /** 校验入参：拒绝空请求体与空白改写指令。 */
+    /** 校验入参：拒绝空请求体与空白改写指令 */
     public InlineEditRequest validate(InlineEditRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少行内改写请求参数"));
-        Checks.isNotBlank(request.instruction(), () -> new IllegalArgumentException("请输入自然语言改写指令"));
+        Checks.isNotNull(request, "缺少行内改写请求参数");
+        Checks.isNotBlank(request.instruction(), "请输入自然语言改写指令");
         return request;
     }
 
-    /** 非流式执行行内代码改写并返回替换文本与 Unified Diff。 */
+    /** 非流式执行行内代码改写并返回替换文本与 Unified Diff */
     public InlineEditResponse edit(String sessionId, InlineEditRequest request) {
         return streamEdit(sessionId, request, null);
     }
 
-    /** 流式执行行内代码改写：边接收模型增量边回调 {@code onDelta}，完成后返回完整改写结果与 Diff。 */
+    /** 流式执行行内代码改写：边接收模型增量边回调 onDelta，完成后返回完整改写结果与 Diff */
     public InlineEditResponse streamEdit(String sessionId, InlineEditRequest request, Consumer<String> onDelta) {
+        // 1. 校验请求并组装禁用工具的提示词消息
         InlineEditRequest valid = validate(request);
         long startNanos = System.nanoTime();
         String safePath = normalizePath(valid.path());
@@ -68,14 +72,16 @@ public class IdeInlineEditService {
         int startLine = valid.startLine() == null || valid.startLine() < 1 ? 1 : valid.startLine();
         List<Message> messages = buildMessages(valid, safePath, startLine);
 
+        // 2. 在只读请求作用域内调用模型（支持增量流式回调）
         InvocationOutcome outcome = ModelRequestScope.within(SCOPE_PURPOSE, CACHE_GROUP_PREFIX + safePath, true,
             safeSessionId, "", "", () -> invokeModel(messages, onDelta));
 
-        String replacement = postProcessReplacement(outcome.rawText(), selection);
+        // 3. 后处理替换片段（去围栏、保缩进与换行风格）并生成偏移后的 Unified Diff
+        String replacement = postProcessReplacement(outcome.getRawText(), selection);
         String unifiedDiff = buildUnifiedDiff(safePath, selection, replacement, startLine);
         int[] counts = UnifiedDiff.countChanges(unifiedDiff);
         long latencyMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
-        return new InlineEditResponse(replacement, unifiedDiff, counts[0], counts[1], outcome.model(), latencyMs);
+        return new InlineEditResponse(replacement, unifiedDiff, counts[0], counts[1], outcome.getModel(), latencyMs);
     }
 
     private InvocationOutcome invokeModel(List<Message> messages, Consumer<String> onDelta) {
@@ -276,7 +282,7 @@ public class IdeInlineEditService {
         if (path == null || path.isBlank()) {
             return "untitled";
         }
-        String clean = path.replace('\\', '/').strip().replaceAll("^(?:\\./|/)++", "");
+        String clean = LEADING_PATH_PREFIX.matcher(path.replace('\\', '/').strip()).replaceAll("");
         return clean.isEmpty() ? "untitled" : clean;
     }
 
@@ -290,7 +296,15 @@ public class IdeInlineEditService {
         return startLine + (int)normalizeNewlines(selection).chars().filter(ch -> ch == '\n').count();
     }
 
-    private record InvocationOutcome(String rawText, String model) {
+    @Getter
+    private static class InvocationOutcome {
+        private final String rawText; // 模型返回的原始文本
+        private final String model; // 实际执行请求的模型名
+
+        InvocationOutcome(String rawText, String model) {
+            this.rawText = rawText;
+            this.model = model;
+        }
     }
 
     public record InlineEditRequest(String path, String language, String instruction, String beforeSelection,

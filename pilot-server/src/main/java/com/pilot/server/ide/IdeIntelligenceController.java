@@ -23,19 +23,24 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
  * IDE 智能代码导航与诊断 REST 接口：暴露 Search Everywhere、文件大纲、跳转定义/查找引用、
- * 结构化诊断与异常堆栈解析；所有端点均校验会话归属与 {@link PathValidator} 工作区路径边界。
+ * 全文搜索、文件树变更、结构化诊断与异常堆栈解析；所有端点均校验会话归属与 {@link PathValidator} 路径边界。
  */
 @RestController
 @RequestMapping("/api/sessions/{id}/ide")
-@RequiredArgsConstructor
 public class IdeIntelligenceController {
-    private final SessionService sessions;
-    private final IdeIntelligenceService ide;
-    private final StackTraceAnalyzer stackTraceAnalyzer;
+
+    private final SessionService sessions; // 会话查询服务
+    private final IdeIntelligenceService ide; // 代码智能索引与诊断服务
+    private final StackTraceAnalyzer stackTraceAnalyzer; // 异常堆栈解析器
+
+    public IdeIntelligenceController(SessionService sessions, IdeIntelligenceService ide,
+        StackTraceAnalyzer stackTraceAnalyzer) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.ide = Checks.isNotNull(ide, "ide 不能为空");
+        this.stackTraceAnalyzer = Checks.isNotNull(stackTraceAnalyzer, "stackTraceAnalyzer 不能为空");
+    }
 
     @GetMapping("/search-everywhere")
     public IdeIntelligenceService.SearchEverywhereResponse searchEverywhere(@PathVariable String id,
@@ -65,8 +70,8 @@ public class IdeIntelligenceController {
     public IdeIntelligenceService.NavigationResponse definitionDraft(@PathVariable String id,
         @RequestBody(required = false) NavigationRequest request) {
         Path workspace = requireWorkspace(id);
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
-        int line = Checks.isNotNull(request.line(), () -> new IllegalArgumentException("行号 line 必须是 >= 1 的整数"));
+        Checks.isNotNull(request, "缺少请求参数");
+        int line = Checks.isNotNull(request.line(), "行号 line 必须是 >= 1 的整数");
         return ide.definition(workspace, request.path(), line, request.column(), request.symbol(), request.content());
     }
 
@@ -83,8 +88,8 @@ public class IdeIntelligenceController {
     public IdeIntelligenceService.NavigationResponse referencesDraft(@PathVariable String id,
         @RequestBody(required = false) NavigationRequest request) {
         Path workspace = requireWorkspace(id);
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
-        int line = Checks.isNotNull(request.line(), () -> new IllegalArgumentException("行号 line 必须是 >= 1 的整数"));
+        Checks.isNotNull(request, "缺少请求参数");
+        int line = Checks.isNotNull(request.line(), "行号 line 必须是 >= 1 的整数");
         return ide.references(workspace, request.path(), line, request.column(), request.symbol(), request.content());
     }
 
@@ -106,7 +111,7 @@ public class IdeIntelligenceController {
     public IdeFileOperations.FsMutationResult createPath(@PathVariable String id,
         @RequestBody(required = false) FsCreateRequest request) {
         Path workspace = requireWorkspace(id);
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        Checks.isNotNull(request, "缺少请求参数");
         IdeFileOperations.FsMutationResult result = IdeFileOperations.create(new PathValidator(workspace),
             request.path(), Boolean.TRUE.equals(request.directory()));
         ide.symbolCache().invalidate(workspace);
@@ -117,7 +122,7 @@ public class IdeIntelligenceController {
     public IdeFileOperations.FsMutationResult renamePath(@PathVariable String id,
         @RequestBody(required = false) FsRenameRequest request) {
         Path workspace = requireWorkspace(id);
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        Checks.isNotNull(request, "缺少请求参数");
         IdeFileOperations.FsMutationResult result =
             IdeFileOperations.rename(new PathValidator(workspace), request.fromPath(), request.toPath());
         ide.symbolCache().invalidate(workspace);
@@ -128,7 +133,7 @@ public class IdeIntelligenceController {
     public IdeFileOperations.FsMutationResult deletePath(@PathVariable String id,
         @RequestBody(required = false) FsDeleteRequest request) {
         Path workspace = requireWorkspace(id);
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少请求参数"));
+        Checks.isNotNull(request, "缺少请求参数");
         IdeFileOperations.FsMutationResult result =
             IdeFileOperations.delete(new PathValidator(workspace), request.path());
         ide.symbolCache().invalidate(workspace);

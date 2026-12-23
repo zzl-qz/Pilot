@@ -3,7 +3,6 @@ package com.pilot.server.ide;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -26,29 +25,32 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
 import com.pilot.server.ide.IdeInlineEditService.InlineEditRequest;
 import com.pilot.server.ide.IdeInlineEditService.InlineEditResponse;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.extern.slf4j.Slf4j;
-
-/** IDE 行内自然语言代码改写控制器（Cmd/Ctrl+K）：支持草稿态与会话态的同步 JSON 与 SSE 流式接口。 */
+/**
+ * IDE 行内自然语言代码改写控制器（Cmd/Ctrl+K）：支持草稿态与会话态的同步 JSON 与 SSE 流式接口。
+ */
 @RestController
 @RequestMapping("/api/ide")
 @Slf4j
 public class IdeInlineEditController {
-    private static final long SSE_TIMEOUT_MS = 120_000L;
 
-    private final IdeInlineEditService service;
-    private final ObjectMapper objectMapper;
-    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-    private final Set<SseEmitter> activeEmitters = ConcurrentHashMap.newKeySet();
+    private static final long SSE_TIMEOUT_MS = 120_000L; // 行内改写 SSE 超时时间（120s）
+
+    private final IdeInlineEditService service; // 行内代码改写服务
+    private final ObjectMapper objectMapper; // SSE 事件负载 JSON 序列化器
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor(); // 虚拟线程流式执行池
+    private final Set<SseEmitter> activeEmitters = ConcurrentHashMap.newKeySet(); // 活跃 SSE 订阅集合（停机回收用）
 
     public IdeInlineEditController(IdeInlineEditService service, ObjectMapper objectMapper) {
-        this.service = Objects.requireNonNull(service, "service must not be null");
-        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        this.service = Checks.isNotNull(service, "service 不能为空");
+        this.objectMapper = Checks.isNotNull(objectMapper, "objectMapper 不能为空");
     }
 
     @PostMapping("/inline-edit")
@@ -92,11 +94,14 @@ public class IdeInlineEditController {
     }
 
     private ResponseEntity<SseEmitter> startStream(String sessionId, InlineEditRequest request) {
+        // 1. 先同步校验请求体，确保非法入参直接返回 400 JSON 而非开启 SSE 流
         InlineEditRequest validated = service.validate(request);
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
         activeEmitters.add(emitter);
         AtomicBoolean closed = new AtomicBoolean(false);
         AtomicReference<Thread> workerRef = new AtomicReference<>();
+
+        // 2. 绑定断连/超时/错误清理回调并提交虚拟线程任务
         Runnable cancel = () -> {
             closed.set(true);
             activeEmitters.remove(emitter);

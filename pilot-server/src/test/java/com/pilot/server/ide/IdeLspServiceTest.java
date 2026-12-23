@@ -3,6 +3,7 @@ package com.pilot.server.ide;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -143,5 +144,38 @@ class IdeLspServiceTest {
             assertTrue(status.servers().stream().anyMatch(s -> "java".equals(s.language())));
             assertTrue(status.servers().stream().anyMatch(s -> "typescript".equals(s.language())));
         }
+    }
+
+    @Test
+    void parsesDocumentChangesAndEnforcesConstructorAssertions() throws Exception {
+        Path target = Files.writeString(temp.resolve("Demo.ts"), "const x = 1;\n");
+        String uri = target.toAbsolutePath().normalize().toUri().toString();
+        JsonNode payload = Jsons.readTree("""
+            [
+              {
+                "title": "Fix via documentChanges",
+                "kind": "quickfix",
+                "edit": {
+                  "documentChanges": [
+                    {
+                      "textDocument": { "uri": "%s" },
+                      "edits": [
+                        { "range": { "start": { "line": 0, "character": 6 }, "end": { "line": 0, "character": 7 } }, "newText": "count" }
+                      ]
+                    }
+                  ]
+                }
+              }
+            ]
+            """.formatted(uri));
+
+        List<IdeLspService.CodeActionItem> actions = IdeLspProtocolCodec.parseCodeActions(payload, target);
+        assertEquals(1, actions.size());
+        assertEquals("Fix via documentChanges", actions.get(0).title());
+        assertEquals(7, actions.get(0).edits().get(0).startColumn());
+        assertEquals("count", actions.get(0).edits().get(0).newText());
+
+        assertThrows(IllegalArgumentException.class, () -> new IdeLspService(null, false));
+        assertThrows(IllegalArgumentException.class, () -> new IdeLspController(null, null));
     }
 }

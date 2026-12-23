@@ -1,2 +1,4 @@
-/** IDE 代码导航、Search Everywhere、多语言大纲、双引擎定义/引用查询、结构化诊断与异常堆栈解析引擎。 */
+/**
+ * IDE 代码智能引擎、实时 LSP 语义桥接、行内代码改写、多语言符号索引与异常堆栈解析。
+ */
 package com.pilot.server.ide;

@@ -22,17 +22,20 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiErrors;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
  * IDE 实时 LSP REST 控制器：提供语言服务器状态查询、Hover 悬停类型、Alt+Enter CodeAction 快速修复及实时草稿诊断。
  */
 @RestController
 @RequestMapping("/api/sessions/{id}/ide/lsp")
-@RequiredArgsConstructor
 public class IdeLspController {
-    private final SessionService sessions;
-    private final IdeLspService lsp;
+
+    private final SessionService sessions; // 会话查询服务
+    private final IdeLspService lsp; // 实时 LSP 语义服务
+
+    public IdeLspController(SessionService sessions, IdeLspService lsp) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.lsp = Checks.isNotNull(lsp, "lsp 不能为空");
+    }
 
     @GetMapping("/status")
     public IdeLspService.LspStatusResponse status(@PathVariable String id) {
@@ -42,14 +45,14 @@ public class IdeLspController {
     @PostMapping("/hover")
     public IdeLspService.HoverResponse hover(@PathVariable String id,
         @RequestBody(required = false) HoverRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少 hover 请求参数"));
+        Checks.isNotNull(request, "缺少 hover 请求参数");
         return lsp.hover(requireWorkspace(id), request.path(), request.line(), request.column(), request.content());
     }
 
     @PostMapping("/code-actions")
     public IdeLspService.CodeActionsResponse codeActions(@PathVariable String id,
         @RequestBody(required = false) CodeActionsRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少 code-actions 请求参数"));
+        Checks.isNotNull(request, "缺少 code-actions 请求参数");
         return lsp.codeActions(requireWorkspace(id), request.path(), request.line(), request.column(),
             request.endLine(), request.endColumn(), request.content());
     }
@@ -57,7 +60,7 @@ public class IdeLspController {
     @PostMapping("/diagnostics")
     public IdeLspService.LiveDiagnosticsResponse liveDiagnostics(@PathVariable String id,
         @RequestBody(required = false) LiveDiagRequest request) {
-        Checks.isNotNull(request, () -> new IllegalArgumentException("缺少 diagnostics 请求参数"));
+        Checks.isNotNull(request, "缺少 diagnostics 请求参数");
         return lsp.liveDiagnostics(requireWorkspace(id), request.path(), request.content());
     }
 

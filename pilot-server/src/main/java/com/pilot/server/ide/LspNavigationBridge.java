@@ -12,9 +12,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.tool.code.LspClient;
 import com.pilot.core.tool.code.LspManager;
 import com.pilot.core.tool.code.LspPool;
@@ -22,37 +19,42 @@ import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.IdeIntelligenceService.NavigationLocation;
 
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 
 /**
  * LSP 导航桥接层：基于 {@link LspPool} 与 {@link LspManager} 优先查询本机已安装的语言服务器，
- * 将 {@code Location} / {@code LocationLink} 规范化为工作区相对路径，并在不可用或异常时触发短冷却以便无缝降级。
+ * 将 Location / LocationLink 规范化为工作区相对路径，并在不可用或异常时触发短冷却以便无缝降级。
  */
-final class LspNavigationBridge implements AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger(LspNavigationBridge.class);
-    private static final long FAILURE_COOLDOWN_MS = 60_000L;
-    private static final int MAX_LSP_RESULTS = 200;
-    private static final int MAX_PREVIEW_CHARS = 160;
+@Slf4j
+class LspNavigationBridge implements AutoCloseable {
 
-    /** 供测试替换 LSP 查询后端，生产默认直接调用 {@link LspPool} / {@link LspManager}。 */
+    private static final long FAILURE_COOLDOWN_MS = 60_000L; // LSP 查询异常后的冷却窗口（60s）
+    private static final int MAX_LSP_RESULTS = 200; // 单次 LSP 导航返回上限
+    private static final int MAX_PREVIEW_CHARS = 160; // 预览行截断长度
+
+    /** 供测试替换 LSP 查询后端，生产默认直接调用 {@link LspPool} / {@link LspManager} */
     @FunctionalInterface
     interface QueryExecutor {
         JsonNode execute(PathValidator validator, Path file, int zeroBasedLine, int zeroBasedCol, boolean references)
             throws IOException;
     }
 
-    /** 供测试替换支持未保存草稿透传的 LSP 查询后端。 */
+    /** 供测试替换支持未保存草稿透传的 LSP 查询后端 */
     @FunctionalInterface
     interface DraftQueryExecutor {
         JsonNode execute(PathValidator validator, Path file, int zeroBasedLine, int zeroBasedCol, boolean references,
             String contentOverride) throws IOException;
     }
 
-    private final LspPool lspPool;
-    private final boolean ownsPool;
-    private final DraftQueryExecutor executor;
-    private final ConcurrentMap<String, Long> cooldownUntil = new ConcurrentHashMap<>();
+    private final LspPool lspPool; // 共享或独占的 LSP 进程池（自定义执行器模式下为 null）
+    private final boolean ownsPool; // 是否由当前桥接层负责关闭 lspPool
+    private final DraftQueryExecutor executor; // 实际执行 LSP 定义/引用查询的后端
+    private final ConcurrentMap<String, Long> cooldownUntil = new ConcurrentHashMap<>(); // 按工作区+语言记录失败冷却截止时间戳
 
     LspNavigationBridge(LspPool lspPool) {
         this(lspPool, lspPool == null);
@@ -65,46 +67,43 @@ final class LspNavigationBridge implements AutoCloseable {
     }
 
     LspNavigationBridge(QueryExecutor customExecutor) {
-        this((validator, file, line, col, refs, ignoredContent) -> customExecutor.execute(validator, file, line, col,
-            refs));
+        this(wrapExecutor(Checks.isNotNull(customExecutor, "customExecutor 不能为空")));
     }
 
     LspNavigationBridge(DraftQueryExecutor customExecutor) {
         this.lspPool = null;
         this.ownsPool = false;
-        this.executor = customExecutor;
+        this.executor = Checks.isNotNull(customExecutor, "customExecutor 不能为空");
     }
 
     LspPool pool() {
         return lspPool;
     }
 
-    /** 查询 LSP 跳转定义；语言服务器未安装、冷却中、失败或无结果时返回空列表供上层降级。 */
-    List<IdeIntelligenceService.NavigationLocation> definition(PathValidator validator, Path file, int oneBasedLine,
-        int oneBasedCol) {
+    /** 查询 LSP 跳转定义；语言服务器未安装、冷却中、失败或无结果时返回空列表供上层降级 */
+    List<NavigationLocation> definition(PathValidator validator, Path file, int oneBasedLine, int oneBasedCol) {
         return definition(validator, file, oneBasedLine, oneBasedCol, null);
     }
 
-    /** 查询 LSP 跳转定义（支持传入未保存草稿内容同步给语言服务器）。 */
-    List<IdeIntelligenceService.NavigationLocation> definition(PathValidator validator, Path file, int oneBasedLine,
-        int oneBasedCol, String contentOverride) {
+    /** 查询 LSP 跳转定义（支持传入未保存草稿内容同步给语言服务器） */
+    List<NavigationLocation> definition(PathValidator validator, Path file, int oneBasedLine, int oneBasedCol,
+        String contentOverride) {
         return query(validator, file, oneBasedLine, oneBasedCol, false, contentOverride);
     }
 
-    /** 查询 LSP 全部引用；语言服务器未安装、冷却中、失败或无结果时返回空列表供上层降级。 */
-    List<IdeIntelligenceService.NavigationLocation> references(PathValidator validator, Path file, int oneBasedLine,
-        int oneBasedCol) {
+    /** 查询 LSP 全部引用；语言服务器未安装、冷却中、失败或无结果时返回空列表供上层降级 */
+    List<NavigationLocation> references(PathValidator validator, Path file, int oneBasedLine, int oneBasedCol) {
         return references(validator, file, oneBasedLine, oneBasedCol, null);
     }
 
-    /** 查询 LSP 全部引用（支持传入未保存草稿内容同步给语言服务器）。 */
-    List<IdeIntelligenceService.NavigationLocation> references(PathValidator validator, Path file, int oneBasedLine,
-        int oneBasedCol, String contentOverride) {
+    /** 查询 LSP 全部引用（支持传入未保存草稿内容同步给语言服务器） */
+    List<NavigationLocation> references(PathValidator validator, Path file, int oneBasedLine, int oneBasedCol,
+        String contentOverride) {
         return query(validator, file, oneBasedLine, oneBasedCol, true, contentOverride);
     }
 
-    private List<IdeIntelligenceService.NavigationLocation> query(PathValidator validator, Path file, int oneBasedLine,
-        int oneBasedCol, boolean references, String contentOverride) {
+    private List<NavigationLocation> query(PathValidator validator, Path file, int oneBasedLine, int oneBasedCol,
+        boolean references, String contentOverride) {
         String cooldownKey = cooldownKey(validator.root(), file);
         if (isCoolingDown(cooldownKey)) {
             return List.of();
@@ -119,8 +118,8 @@ final class LspNavigationBridge implements AutoCloseable {
             return parseLocations(validator, result, references ? "reference" : "definition", file, contentOverride);
         } catch (IOException | RuntimeException e) {
             cooldownUntil.put(cooldownKey, System.currentTimeMillis() + FAILURE_COOLDOWN_MS);
-            LOGGER.debug("LSP {} 查询失败，已降级到符号索引引擎（{}）：{}", references ? "references" : "definition", file.getFileName(),
-                e.getMessage());
+            log.debug("LSP {} 查询失败，已降级到符号索引引擎（{}）：{}", references ? "references" : "definition",
+                file.getFileName(), e.getMessage());
             return List.of();
         }
     }
@@ -146,18 +145,22 @@ final class LspNavigationBridge implements AutoCloseable {
         return client.definition(file, spec.languageId(), zeroLine, zeroCol, contentOverride);
     }
 
+    private static DraftQueryExecutor wrapExecutor(QueryExecutor customExecutor) {
+        return (validator, file, line, col, refs, ignoredContent) -> customExecutor.execute(validator, file, line, col,
+            refs);
+    }
+
     private static boolean hasJavaBuildDescriptor(Path root) {
         return Files.exists(root.resolve("pom.xml")) || Files.exists(root.resolve("build.gradle"))
             || Files.exists(root.resolve("build.gradle.kts"));
     }
 
-    static List<IdeIntelligenceService.NavigationLocation> parseLocations(PathValidator validator, JsonNode result,
-        String defaultKind) {
+    static List<NavigationLocation> parseLocations(PathValidator validator, JsonNode result, String defaultKind) {
         return parseLocations(validator, result, defaultKind, null, null);
     }
 
-    static List<IdeIntelligenceService.NavigationLocation> parseLocations(PathValidator validator, JsonNode result,
-        String defaultKind, Path draftFile, String contentOverride) {
+    static List<NavigationLocation> parseLocations(PathValidator validator, JsonNode result, String defaultKind,
+        Path draftFile, String contentOverride) {
         List<JsonNode> nodes = collectLocationNodes(result);
         if (nodes.isEmpty()) {
             return List.of();
@@ -166,12 +169,12 @@ final class LspNavigationBridge implements AutoCloseable {
         if (draftFile != null && contentOverride != null) {
             lineCache.put(canonicalPathKey(draftFile), SourceLexHelper.splitLines(contentOverride));
         }
-        Map<String, IdeIntelligenceService.NavigationLocation> unique = new LinkedHashMap<>();
+        Map<String, NavigationLocation> unique = new LinkedHashMap<>();
         for (JsonNode item : nodes) {
             if (unique.size() >= MAX_LSP_RESULTS) {
                 break;
             }
-            IdeIntelligenceService.NavigationLocation loc = toLocation(validator, item, defaultKind, lineCache);
+            NavigationLocation loc = toLocation(validator, item, defaultKind, lineCache);
             if (loc != null) {
                 String dedupKey = loc.path() + ":" + loc.line() + ":" + loc.column();
                 unique.putIfAbsent(dedupKey, loc);
@@ -185,7 +188,7 @@ final class LspNavigationBridge implements AutoCloseable {
         try {
             return Files.exists(normalized) ? normalized.toRealPath().toString() : normalized.toString();
         } catch (IOException e) {
-            LOGGER.debug("规范化草稿文件路径失败 {}: {}", file, e.getMessage());
+            log.debug("规范化草稿文件路径失败 {}: {}", file, e.getMessage());
             return normalized.toString();
         }
     }
@@ -207,8 +210,8 @@ final class LspNavigationBridge implements AutoCloseable {
         return nodes;
     }
 
-    private static IdeIntelligenceService.NavigationLocation toLocation(PathValidator validator, JsonNode item,
-        String defaultKind, Map<String, List<String>> lineCache) {
+    private static NavigationLocation toLocation(PathValidator validator, JsonNode item, String defaultKind,
+        Map<String, List<String>> lineCache) {
         String rawUri = item.has("targetUri") ? item.path("targetUri").asText("") : item.path("uri").asText("");
         if (rawUri.isBlank()) {
             return null;
@@ -221,11 +224,10 @@ final class LspNavigationBridge implements AutoCloseable {
             return null;
         }
         String preview = "";
-        if (resolved.insideWorkspace() && resolved.file() != null) {
-            preview = loadPreviewLine(resolved.file(), line, lineCache);
+        if (resolved.isInsideWorkspace() && resolved.getFile() != null) {
+            preview = loadPreviewLine(resolved.getFile(), line, lineCache);
         }
-        return new IdeIntelligenceService.NavigationLocation(resolved.displayPath(), line, col, preview, defaultKind,
-            "lsp");
+        return new NavigationLocation(resolved.getDisplayPath(), line, col, preview, defaultKind, "lsp");
     }
 
     private static JsonNode selectRange(JsonNode item) {
@@ -248,7 +250,7 @@ final class LspNavigationBridge implements AutoCloseable {
             }
             return new ResolvedUri(canonical.toString().replace('\\', '/'), null, false);
         } catch (IOException | RuntimeException e) {
-            LOGGER.debug("解析 LSP 位置 URI 失败 {}: {}", rawUri, e.getMessage());
+            log.debug("解析 LSP 位置 URI 失败 {}: {}", rawUri, e.getMessage());
             return null;
         }
     }
@@ -294,6 +296,16 @@ final class LspNavigationBridge implements AutoCloseable {
         }
     }
 
-    private record ResolvedUri(String displayPath, Path file, boolean insideWorkspace) {
+    @Getter
+    private static class ResolvedUri {
+        private final String displayPath; // 工作区相对路径或规范化绝对路径
+        private final Path file; // 工作区内实体文件（越界时为 null）
+        private final boolean insideWorkspace; // 是否位于当前工作区内
+
+        ResolvedUri(String displayPath, Path file, boolean insideWorkspace) {
+            this.displayPath = displayPath;
+            this.file = file;
+            this.insideWorkspace = insideWorkspace;
+        }
     }
 }
