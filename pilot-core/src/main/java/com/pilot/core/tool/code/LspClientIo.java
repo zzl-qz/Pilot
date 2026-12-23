@@ -8,16 +8,15 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.util.HostOs;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
- * {@link LspClient} 的底层 URI 归一化与流排空/关闭辅助。
+ * LSP 底层 URI 归一化与通信流排空关闭工具
  */
+@Slf4j
 final class LspClientIo {
-    private static final Logger LOGGER = LoggerFactory.getLogger(LspClientIo.class);
 
     private LspClientIo() {
     }
@@ -32,11 +31,13 @@ final class LspClientIo {
                 // 丢弃语言服务器调试 stderr，避免阻塞管道
             }
         } catch (IOException error) {
-            LOGGER.debug("LSP stderr 排空流结束: {}", error.getMessage());
+            log.debug("LSP stderr 排空流结束: {}", error.getMessage());
         }
     }
 
-    /** 统一 URI 索引键：解决 macOS /var 与 /private/var 符号链接及 Windows 盘符大小写差异。 */
+    /**
+     * 统一 URI 索引键：解决 macOS /var 与 /private/var 软链及 Windows 盘符大小写差异
+     */
     static String canonicalUriKey(String rawUri) {
         if (rawUri == null || rawUri.isBlank()) {
             return "";
@@ -52,8 +53,7 @@ final class LspClientIo {
     }
 
     /**
-     * 只做词法归一（不解析符号链接）：文件被删除或移动后，打开时的路径仍能与之匹配，
-     * 否则 macOS {@code /var}↔{@code /private/var} 会让「已打开」判定在删除后失效。
+     * 仅做词法归一（不解析软链）：文件删除或移动后仍能匹配打开时登记的路径键
      */
     static String lexicalUriKey(String rawUri) {
         if (rawUri == null || rawUri.isBlank()) {
@@ -74,7 +74,7 @@ final class LspClientIo {
         try {
             closeable.close();
         } catch (IOException error) {
-            LOGGER.debug("关闭 LSP 通信流时出现异常: {}", error.getMessage());
+            log.debug("关闭 LSP 通信流时出现异常: {}", error.getMessage());
         }
     }
 }

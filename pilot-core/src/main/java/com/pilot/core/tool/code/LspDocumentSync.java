@@ -14,36 +14,56 @@ import java.util.function.LongSupplier;
 
 import com.pilot.core.util.Sha256;
 
+import lombok.Getter;
+
 /**
- * 已打开文档的版本管理与生命周期通知（LSP 3.17）。
- *
- * <p>协议要求 {@code didSave} 只能发给已经 {@code didOpen} 的文档，且保存前必须先把磁盘内容同步到服务端
- * （{@code didChange}），否则服务器会在旧 buffer 上跑保存检查；文件被删除时要先 {@code didClose} 再用
- * {@code FileChangeType.Deleted} 通知，不能按「修改」处理。
+ * 已打开文档的版本管理与生命周期通知（LSP 3.17）：严格遵守 didOpen -> didChange -> didSave 与 didClose 顺序
  */
-final class LspDocumentSync {
-    static final int FILE_CREATED = 1;
-    static final int FILE_CHANGED = 2;
-    static final int FILE_DELETED = 3;
+class LspDocumentSync {
+
+    static final int FILE_CREATED = 1; // LSP FileChangeType.Created
+    static final int FILE_CHANGED = 2; // LSP FileChangeType.Changed
+    static final int FILE_DELETED = 3; // LSP FileChangeType.Deleted
 
     @FunctionalInterface
     interface Notifier {
         void notify(String method, Object params) throws IOException;
     }
 
-    private record DocumentState(int version, String contentHash, long syncedSeq) {
+    @Getter
+    private static class DocumentState {
+        private final int version; // 已同步至服务端的文档版本号
+        private final String contentHash; // 上次同步文本的 SHA-256 摘要
+        private final long syncedSeq; // 同步前记录的诊断基线序号
+
+        private DocumentState(int version, String contentHash, long syncedSeq) {
+            this.version = version;
+            this.contentHash = contentHash;
+            this.syncedSeq = syncedSeq;
+        }
     }
 
-    /** 一次文档同步的基线：诊断快照必须比它新、且版本不低于它才算「改动之后」。 */
-    record SyncState(int version, long baselineSeq, String uriKey) {
+    /**
+     * 单次文档同步基线：诊断快照必须比 baselineSeq 新且版本不低于 version 才算“改动之后”
+     */
+    @Getter
+    static class SyncState {
+        private final int version; // 当前同步后的文档版本号
+        private final long baselineSeq; // 本次同步对应的诊断序号基线
+        private final String uriKey; // 规范化后的文档 URI 键
+
+        SyncState(int version, long baselineSeq, String uriKey) {
+            this.version = version;
+            this.baselineSeq = baselineSeq;
+            this.uriKey = uriKey;
+        }
     }
 
-    private final ConcurrentMap<String, DocumentState> openedDocuments = new ConcurrentHashMap<>();
-    /** 词法 URI（不解析软链）：文件被删除后仍能识别「这个文档曾经打开过」。 */
-    private final Set<String> openedLexicalUris = ConcurrentHashMap.newKeySet();
-    private final Object lock = new Object();
-    private final Notifier notifier;
-    private final LongSupplier diagnosticSequence;
+    private final ConcurrentMap<String, DocumentState> openedDocuments = new ConcurrentHashMap<>(); // 规范化 URI 对应的已打开文档状态
+    private final Set<String> openedLexicalUris = ConcurrentHashMap.newKeySet(); // 词法 URI 集合（文件删除后仍可判定曾打开）
+    private final Object lock = new Object(); // 防止并发首次访问重复发送 didOpen 的互斥锁
+    private final Notifier notifier; // 底层 JSON-RPC 通知发送器
+    private final LongSupplier diagnosticSequence; // 当前诊断到达序号探针
 
     LspDocumentSync(Notifier notifier, LongSupplier diagnosticSequence) {
         this.notifier = notifier;
@@ -58,7 +78,9 @@ final class LspDocumentSync {
         syncTracked(file, languageId, contentOverride);
     }
 
-    /** 加锁防止并发首次访问重复发送 {@code didOpen}。 */
+    /**
+     * 加锁同步文档内容并在必要时发送 didOpen 或 didChange，返回对应诊断新鲜度基线
+     */
     SyncState syncTracked(Path file, String languageId, String contentOverride) throws IOException {
         Path normalized = file.toAbsolutePath().normalize();
         String uri = normalized.toUri().toString();
@@ -80,11 +102,11 @@ final class LspDocumentSync {
                 openedLexicalUris.add(LspClientIo.lexicalUriKey(uri));
                 return new SyncState(1, baselineSeq, uriKey);
             }
-            if (previous.contentHash().equals(hash)) {
-                return new SyncState(previous.version(), previous.syncedSeq(), uriKey);
+            if (previous.getContentHash().equals(hash)) {
+                return new SyncState(previous.getVersion(), previous.getSyncedSeq(), uriKey);
             }
             long baselineSeq = diagnosticSequence.getAsLong();
-            int nextVersion = previous.version() + 1;
+            int nextVersion = previous.getVersion() + 1;
             Map<String, Object> docId = Map.of("uri", uri, "version", nextVersion);
             notifier.notify("textDocument/didChange",
                 Map.of("textDocument", docId, "contentChanges", List.of(Map.of("text", text))));

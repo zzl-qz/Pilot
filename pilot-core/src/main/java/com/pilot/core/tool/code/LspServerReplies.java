@@ -8,8 +8,11 @@ import java.util.Map;
 
 import tools.jackson.databind.JsonNode;
 
-/** 服务端主动请求的应答体构造（LSP 3.17）：形状错了服务器会当成协议错误。 */
+/**
+ * 服务端主动请求的协议应答体构造工具（LSP 3.17）
+ */
 final class LspServerReplies {
+
     private LspServerReplies() {
     }
 
@@ -20,15 +23,17 @@ final class LspServerReplies {
         switch (method) {
             case "workspace/configuration" -> reply.put("result", configurationValues(message.get("params")));
             case "workspace/workspaceFolders" -> reply.put("result", workspaceFolders(workspace));
-            // 服务端发起的编辑请求必须有结构化结果；返回 null 会被当成协议错误
-            case "workspace/applyEdit" ->
-                reply.put("result", Map.of("applied", false, "failureReason", "Pilot 不接受服务端直接改文件，请把修改作为工具调用交给用户确认"));
+            // 服务端发起的编辑请求必须返回结构化结果；直接返回 null 会被视为协议错误
+            case "workspace/applyEdit" -> reply.put("result",
+                Map.of("applied", false, "failureReason", "Pilot 不接受服务端直接改文件，请把修改作为工具调用交给用户确认"));
             default -> reply.put("result", null);
         }
         return reply;
     }
 
-    /** 必须与 {@code params.items} 等长：每项返回 null 表示「用服务器默认配置」。 */
+    /**
+     * 按 params.items 等长填充 null，通知服务端沿用默认配置
+     */
     private static List<Object> configurationValues(JsonNode params) {
         JsonNode items = params == null ? null : params.get("items");
         int count = items != null && items.isArray() ? items.size() : 0;

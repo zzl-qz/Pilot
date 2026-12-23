@@ -1,16 +1,13 @@
 package com.pilot.core.tool.code;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -18,44 +15,36 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.exec.BuildToolEnvironment;
-import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.FileNames;
-import com.pilot.core.util.HostOs;
-import com.pilot.core.util.PilotTemp;
-import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;
-import com.pilot.kit.util.Copies;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
- * 跨平台 LSP 语言服务器管理器：按 (langKey, projectRoot) 发现并复用本机语言服务器，
- * 区分冷启动握手超时与请求超时，支持连续崩溃熔断退避与 Java Lombok {@code -javaagent} 自动注入。
+ * 跨平台 LSP 语言服务器管理器：按 (langKey, projectRoot) 缓存并复用本机语言服务器，
+ * 支持异步非阻塞后台预热、连续崩溃熔断冷却与文件变更生命周期广播
  */
-public final class LspManager implements AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger(LspManager.class);
-    private static final boolean WINDOWS = HostOs.isWindows();
-    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
-    private static final Duration JAVA_HANDSHAKE_TIMEOUT = Duration.ofSeconds(45);
-    private static final Duration RUST_HANDSHAKE_TIMEOUT = Duration.ofSeconds(35);
-    private static final Duration DEFAULT_HANDSHAKE_TIMEOUT = Duration.ofSeconds(15);
-    private static final Duration WARMUP_DIAG_TIMEOUT = Duration.ofSeconds(2);
-    private static final long RAPID_CRASH_WINDOW_MS = 30_000L;
-    private static final int MAX_RAPID_CRASHES = 2;
-    private static final long MAX_MANIFEST_BYTES = 256L * 1024;
-    static final long DEFAULT_MISSING_BINARY_COOLDOWN_MS = 10L * 60_000L;
-    static final long DEFAULT_STARTUP_FAILURE_COOLDOWN_MS = 2L * 60_000L;
+@Slf4j
+public class LspManager implements AutoCloseable {
 
+    static final long DEFAULT_MISSING_BINARY_COOLDOWN_MS = 10L * 60_000L; // 缺失语言服务器二进制时的默认冷却时长
+    static final long DEFAULT_STARTUP_FAILURE_COOLDOWN_MS = 2L * 60_000L; // 启动或握手失败时的默认冷却时长
+
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10); // 默认请求超时时间
+    private static final Duration WARMUP_DIAG_TIMEOUT = Duration.ofSeconds(2); // 预热后初始化诊断同步超时时间
+    private static final long RAPID_CRASH_WINDOW_MS = 30_000L; // 判定快速连续崩溃的时间窗口
+    private static final int MAX_RAPID_CRASHES = 2; // 触发熔断退避的连续崩溃次数阈值
+
+    /**
+     * 语言服务器描述规格（跨包公共契约，供 pilot-server IDE 与导航桥接复用）
+     */
     public record ServerSpec(String languageKey, String languageId, List<String> command, String installHint,
         Path projectRoot) {
+
         public ServerSpec(String languageKey, String languageId, List<String> command, String installHint) {
             this(languageKey, languageId, command, installHint, null);
         }
-    }
-
-    private record CrashState(long startedAtMs, int consecutiveCrashes) {
     }
 
     @FunctionalInterface
@@ -63,20 +52,31 @@ public final class LspManager implements AutoCloseable {
         LspClient start(Path projectRoot, ServerSpec spec, Duration timeout) throws IOException;
     }
 
-    private final Path workspace;
-    private final Function<String, List<String>> customCommandResolver;
-    private final Duration timeout;
-    private final ClientFactory clientFactory;
-    private final LongSupplier clockMillis;
-    private final long missingBinaryCooldownMs;
-    private final long startupFailureCooldownMs;
-    private final ConcurrentMap<String, LspClient> clients = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Object> instanceLocks = new ConcurrentHashMap<>();
-    private final Set<String> warmingInstances = ConcurrentHashMap.newKeySet();
-    private final ConcurrentMap<String, Thread> warmUpThreads = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Long> warmUpBlockedUntilMs = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, CrashState> crashStates = new ConcurrentHashMap<>();
-    private final AtomicBoolean closed = new AtomicBoolean(false);
+    @Getter
+    private static class CrashState {
+        private final long startedAtMs; // 最近一次启动或记录崩溃的时间戳
+        private final int consecutiveCrashes; // 连续崩溃累计次数
+
+        private CrashState(long startedAtMs, int consecutiveCrashes) {
+            this.startedAtMs = startedAtMs;
+            this.consecutiveCrashes = consecutiveCrashes;
+        }
+    }
+
+    private final Path workspace; // 规范化的工作区根目录
+    private final Function<String, List<String>> customCommandResolver; // 测试或自定义命令解析器（可空）
+    private final Duration timeout; // 单个 LSP 请求默认超时
+    private final ClientFactory clientFactory; // 语言服务器进程启动工厂
+    private final LongSupplier clockMillis; // 毫秒时钟来源（便于测试推进冷却期）
+    private final long missingBinaryCooldownMs; // 缺失二进制熔断冷却毫秒数
+    private final long startupFailureCooldownMs; // 启动失败熔断冷却毫秒数
+    private final ConcurrentMap<String, LspClient> clients = new ConcurrentHashMap<>(); // (langKey, projectRoot) 对应存活客户端
+    private final ConcurrentMap<String, Object> instanceLocks = new ConcurrentHashMap<>(); // 按实例键隔离的启动同步锁
+    private final Set<String> warmingInstances = ConcurrentHashMap.newKeySet(); // 正在后台预热的实例键集合
+    private final ConcurrentMap<String, Thread> warmUpThreads = new ConcurrentHashMap<>(); // 活跃预热虚拟线程登记表
+    private final ConcurrentMap<String, Long> warmUpBlockedUntilMs = new ConcurrentHashMap<>(); // 实例冷却截止时间戳
+    private final ConcurrentMap<String, CrashState> crashStates = new ConcurrentHashMap<>(); // 实例连续崩溃计数状态
+    private final AtomicBoolean closed = new AtomicBoolean(false); // 管理器是否已关闭
 
     public LspManager(Path workspace) {
         this(workspace, null, DEFAULT_TIMEOUT);
@@ -90,7 +90,7 @@ public final class LspManager implements AutoCloseable {
     LspManager(Path workspace, Function<String, List<String>> customCommandResolver, Duration timeout,
         ClientFactory clientFactory, LongSupplier clockMillis, long missingBinaryCooldownMs,
         long startupFailureCooldownMs) {
-        this.workspace = Objects.requireNonNull(workspace, "workspace must not be null").toAbsolutePath().normalize();
+        this.workspace = Checks.isNotNull(workspace, "工作区路径不能为空").toAbsolutePath().normalize();
         this.customCommandResolver = customCommandResolver;
         this.timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
         this.clientFactory = clientFactory == null ? (root, spec, reqTimeout) -> LspClient.startProcess(root,
@@ -100,69 +100,38 @@ public final class LspManager implements AutoCloseable {
         this.startupFailureCooldownMs = Math.max(1_000L, startupFailureCooldownMs);
     }
 
-    /** 区分冷启动握手超时（jdtls 45s、rust-analyzer 35s）与请求超时，避免重型语言服务器冷启动被误杀。 */
     static Duration handshakeTimeoutFor(String langKey, Duration requestTimeout) {
-        Duration req = requestTimeout == null ? DEFAULT_TIMEOUT : requestTimeout;
-        Duration floor = switch (langKey == null ? "" : langKey) {
-            case "java" -> JAVA_HANDSHAKE_TIMEOUT;
-            case "rust" -> RUST_HANDSHAKE_TIMEOUT;
-            default -> DEFAULT_HANDSHAKE_TIMEOUT;
-        };
-        return req.compareTo(floor) > 0 ? req : floor;
+        return LspServerDiscovery.handshakeTimeoutFor(langKey, requestTimeout);
     }
 
     public static String languageIdForExtension(String ext) {
-        String lower = ext == null ? "" : ext.toLowerCase(Locale.ROOT);
-        return switch (lower) {
-            case "ts", "mts", "cts" -> "typescript";
-            case "tsx" -> "typescriptreact";
-            case "js", "mjs", "cjs" -> "javascript";
-            case "jsx" -> "javascriptreact";
-            case "py" -> "python";
-            case "go" -> "go";
-            case "rs" -> "rust";
-            case "c", "h" -> "c";
-            case "cc", "cpp", "cxx", "hpp", "hh" -> "cpp";
-            case "java" -> "java";
-            default -> "";
-        };
+        return LspServerDiscovery.languageIdForExtension(ext);
     }
 
     public static String languageKeyForExtension(String ext) {
-        String id = languageIdForExtension(ext);
-        return switch (id) {
-            case "typescript", "typescriptreact", "javascript", "javascriptreact" -> "typescript";
-            case "c", "cpp" -> "cpp";
-            default -> id;
-        };
+        return LspServerDiscovery.languageKeyForExtension(ext);
     }
 
+    /**
+     * 为指定文件探测对应语言服务器规格、所属子工程根目录与启动命令
+     */
     public ServerSpec detectForFile(Path file) {
-        String ext = FileNames.extension(file.getFileName().toString());
-        String langKey = languageKeyForExtension(ext);
-        String langId = languageIdForExtension(ext);
-        if (langKey.isEmpty()) {
-            return new ServerSpec("", "", List.of(), "暂不支持 ." + ext + " 的 LSP 协议，请使用 code_symbol / search_text");
-        }
-        Path projectRoot = resolveProjectRoot(langKey, file);
-        if (customCommandResolver != null) {
-            return new ServerSpec(langKey, langId, Copies.list(customCommandResolver.apply(langKey)),
-                installHint(langKey), projectRoot);
-        }
-        return new ServerSpec(langKey, langId, resolveServerCommand(langKey, file.getParent(), projectRoot),
-            installHint(langKey), projectRoot);
+        return LspServerDiscovery.detectForFile(workspace, customCommandResolver, file);
     }
 
+    /**
+     * 汇总内置支持语言的当前运行、预热或本机可用状态
+     */
     public Map<String, String> statusSummary() {
         Map<String, String> status = new LinkedHashMap<>();
-        for (String lang : List.of("typescript", "python", "go", "rust", "cpp", "java")) {
+        for (String lang : LspServerDiscovery.SUPPORTED_LANGUAGES) {
             if (hasAliveClientForLanguage(lang)) {
                 status.put(lang, "running");
             } else if (isWarming(lang)) {
                 status.put(lang, "warming");
             } else {
                 List<String> cmd = customCommandResolver != null ? customCommandResolver.apply(lang)
-                    : resolveServerCommand(lang, workspace, workspace);
+                    : LspServerDiscovery.resolveServerCommand(workspace, lang, workspace, workspace);
                 status.put(lang,
                     (cmd != null && !cmd.isEmpty()) ? "available (" + cmd.getFirst() + ")" : "not installed");
             }
@@ -170,6 +139,9 @@ public final class LspManager implements AutoCloseable {
         return status;
     }
 
+    /**
+     * 查询文件对应的已热启动客户端；不会触发冷启动
+     */
     public LspClient runningClientFor(Path file) {
         if (file == null || file.getFileName() == null) {
             return null;
@@ -192,6 +164,9 @@ public final class LspManager implements AutoCloseable {
         return null;
     }
 
+    /**
+     * 返回当前任一存活的语言服务器客户端（供未指定路径的 workspace_symbols 复用）
+     */
     public LspClient anyRunningClient() {
         for (LspClient client : clients.values()) {
             if (client.isAlive()) {
@@ -201,6 +176,9 @@ public final class LspManager implements AutoCloseable {
         return null;
     }
 
+    /**
+     * 向已运行的语言服务器同步文件修改或删除生命周期事件
+     */
     public void notifyFileChanged(Path file) {
         LspClient client = runningClientFor(file);
         if (client == null) {
@@ -220,10 +198,13 @@ public final class LspManager implements AutoCloseable {
             }
             client.didChangeWatchedFiles(file, LspClient.FILE_CHANGED);
         } catch (IOException error) {
-            LOGGER.debug("通知 LSP 文件变更失败 {}: {}", file, error.getMessage());
+            log.debug("通知 LSP 文件变更失败 {}: {}", file, error.getMessage());
         }
     }
 
+    /**
+     * 异步触发后台非阻塞预热；同一实例预热中或处于熔断冷却期时立即去重返回 false
+     */
     public boolean warmUpAsync(Path file) {
         if (closed.get() || file == null || file.getFileName() == null) {
             return false;
@@ -264,6 +245,83 @@ public final class LspManager implements AutoCloseable {
     boolean isWarmUpCoolingDown(String langKey) {
         return langKey != null && !langKey.isEmpty() && warmUpBlockedUntilMs.keySet().stream()
             .anyMatch(k -> k.startsWith(langKey + "|") && isInstanceCoolingDown(k));
+    }
+
+    /**
+     * 获取或按需冷启动指定规格的语言服务器客户端；连续秒崩时触发熔断拒绝重复拉起
+     */
+    public LspClient clientFor(ServerSpec spec) throws IOException {
+        Checks.isTrue(!closed.get(), () -> new IOException("LspManager 已关闭"));
+        Checks.isTrue(spec != null && !spec.command().isEmpty(),
+            () -> new IOException(spec == null ? "未知语言服务器" : spec.installHint()));
+        Path projectRoot = spec.projectRoot() == null ? workspace : spec.projectRoot().toAbsolutePath().normalize();
+        String key = instanceKey(spec.languageKey(), projectRoot);
+        Object lock = instanceLocks.computeIfAbsent(key, ignored -> new Object());
+        synchronized (lock) {
+            Checks.isTrue(!closed.get(), () -> new IOException("LspManager 已关闭"));
+
+            // 1. 复用存活客户端；发现已退出实例则清理并登记崩溃状态
+            LspClient existing = clients.get(key);
+            if (existing != null && existing.isAlive()) {
+                return existing;
+            }
+            if (existing != null) {
+                clients.remove(key, existing);
+                existing.close();
+                recordCrash(key, true);
+            }
+            if (isInstanceCoolingDown(key)) {
+                throw new IOException("LSP 服务器连续崩溃已触发熔断冷却（" + spec.languageKey() + "）");
+            }
+
+            // 2. 启动新实例并在关闭竞态下即时回收
+            try {
+                LspClient started = clientFactory.start(projectRoot, spec, timeout);
+                if (closed.get()) {
+                    started.close();
+                    throw new IOException("LspManager 已关闭");
+                }
+                clients.put(key, started);
+                warmUpBlockedUntilMs.remove(key);
+                CrashState prev = crashStates.get(key);
+                crashStates.put(key,
+                    new CrashState(clockMillis.getAsLong(), prev == null ? 0 : prev.getConsecutiveCrashes()));
+                return started;
+            } catch (IOException | RuntimeException failure) {
+                recordCrash(key, false);
+                throw failure;
+            }
+        }
+    }
+
+    void registerClientForTest(String languageKey, LspClient client) {
+        clients.put(instanceKey(languageKey, workspace), client);
+    }
+
+    Path resolveProjectRoot(String langKey, Path file) {
+        return LspServerDiscovery.resolveProjectRoot(workspace, langKey, file);
+    }
+
+    static List<String> buildJdtlsCommand(Path projectRoot, Path jdtlsBinary) {
+        return LspServerDiscovery.buildJdtlsCommand(projectRoot, jdtlsBinary);
+    }
+
+    static List<String> buildJdtlsCommand(Path projectRoot, Path jdtlsBinary, Path lombokJar) {
+        return LspServerDiscovery.buildJdtlsCommand(projectRoot, jdtlsBinary, lombokJar);
+    }
+
+    static Path findLombokJar(Path projectRoot, Path m2Repo, Path gradleCache) {
+        return LspServerDiscovery.findLombokJar(projectRoot, m2Repo, gradleCache);
+    }
+
+    @Override
+    public void close() {
+        closed.set(true);
+        warmUpThreads.values().forEach(Thread::interrupt);
+        warmUpThreads.clear();
+        List<LspClient> toClose = new ArrayList<>(clients.values());
+        clients.clear();
+        toClose.forEach(LspClient::close);
     }
 
     private boolean isInstanceCoolingDown(String key) {
@@ -308,13 +366,13 @@ public final class LspManager implements AutoCloseable {
                 try {
                     started.diagnostics(file, spec.languageId(), WARMUP_DIAG_TIMEOUT);
                 } catch (IOException | RuntimeException syncError) {
-                    LOGGER.debug("LSP 后台预热初始化诊断同步失败 {}: {}", file, syncError.getMessage());
+                    log.debug("LSP 后台预热初始化诊断同步失败 {}: {}", file, syncError.getMessage());
                 }
             }
         } catch (IOException | RuntimeException failure) {
             if (!closed.get()) {
                 warmUpBlockedUntilMs.putIfAbsent(key, clockMillis.getAsLong() + startupFailureCooldownMs);
-                LOGGER.debug("LSP 后台预热失败 [{}]: {}", key, failure.getMessage());
+                log.debug("LSP 后台预热失败 [{}]: {}", key, failure.getMessage());
             }
         } finally {
             warmUpThreads.remove(key, Thread.currentThread());
@@ -328,54 +386,14 @@ public final class LspManager implements AutoCloseable {
         }
     }
 
-    public LspClient clientFor(ServerSpec spec) throws IOException {
-        Checks.isTrue(!closed.get(), () -> new IOException("LspManager 已关闭"));
-        Checks.isTrue(spec != null && !spec.command().isEmpty(),
-            () -> new IOException(spec == null ? "未知语言服务器" : spec.installHint()));
-        Path projectRoot = spec.projectRoot() == null ? workspace : spec.projectRoot().toAbsolutePath().normalize();
-        String key = instanceKey(spec.languageKey(), projectRoot);
-        Object lock = instanceLocks.computeIfAbsent(key, ignored -> new Object());
-        synchronized (lock) {
-            Checks.isTrue(!closed.get(), () -> new IOException("LspManager 已关闭"));
-            LspClient existing = clients.get(key);
-            if (existing != null && existing.isAlive()) {
-                return existing;
-            }
-            if (existing != null) {
-                clients.remove(key, existing);
-                existing.close();
-                recordCrash(key, true);
-            }
-            if (isInstanceCoolingDown(key)) {
-                throw new IOException("LSP 服务器连续崩溃已触发熔断冷却（" + spec.languageKey() + "）");
-            }
-            try {
-                LspClient started = clientFactory.start(projectRoot, spec, timeout);
-                if (closed.get()) {
-                    started.close();
-                    throw new IOException("LspManager 已关闭");
-                }
-                clients.put(key, started);
-                warmUpBlockedUntilMs.remove(key);
-                CrashState prev = crashStates.get(key);
-                crashStates.put(key,
-                    new CrashState(clockMillis.getAsLong(), prev == null ? 0 : prev.consecutiveCrashes()));
-                return started;
-            } catch (IOException | RuntimeException failure) {
-                recordCrash(key, false);
-                throw failure;
-            }
-        }
-    }
-
     private void recordCrash(String key, boolean requireRapidWindow) {
         long now = clockMillis.getAsLong();
         CrashState prev = crashStates.get(key);
-        if (requireRapidWindow && (prev == null || now - prev.startedAtMs() >= RAPID_CRASH_WINDOW_MS)) {
+        if (requireRapidWindow && (prev == null || now - prev.getStartedAtMs() >= RAPID_CRASH_WINDOW_MS)) {
             crashStates.remove(key);
             return;
         }
-        int crashes = prev == null ? 1 : prev.consecutiveCrashes() + 1;
+        int crashes = prev == null ? 1 : prev.getConsecutiveCrashes() + 1;
         crashStates.put(key, new CrashState(now, crashes));
         if (crashes >= MAX_RAPID_CRASHES) {
             warmUpBlockedUntilMs.put(key,
@@ -383,216 +401,7 @@ public final class LspManager implements AutoCloseable {
         }
     }
 
-    void registerClientForTest(String languageKey, LspClient client) {
-        clients.put(instanceKey(languageKey, workspace), client);
-    }
-
     private String instanceKey(String langKey, Path projectRoot) {
-        Path root = (projectRoot == null ? workspace : projectRoot).toAbsolutePath().normalize();
-        String norm = root.toString().replace('\\', '/');
-        return langKey + "|" + (WINDOWS ? norm.toLowerCase(Locale.ROOT) : norm);
-    }
-
-    /** 沿文件目录向上解析最近语言清单根，支持多语言 Monorepo 子工程独立 LSP 实例。 */
-    Path resolveProjectRoot(String langKey, Path file) {
-        if (file == null) {
-            return workspace;
-        }
-        Path normalized = file.toAbsolutePath().normalize();
-        Path startDir = Files.isDirectory(normalized) ? normalized : normalized.getParent();
-        if (startDir == null || !startDir.startsWith(workspace)) {
-            return workspace;
-        }
-        Path resolved = switch (langKey) {
-            case "rust" -> findRustRoot(startDir);
-            case "go" -> findAncestorManifest(startDir, List.of("go.mod"));
-            case "typescript" -> {
-                Path ts = findAncestorManifest(startDir, List.of("tsconfig.json"));
-                yield ts != null ? ts : findAncestorManifest(startDir, List.of("package.json"));
-            }
-            case "python" -> findAncestorManifest(startDir,
-                List.of("pyproject.toml", "pyrightconfig.json", "setup.py", "requirements.txt"));
-            case "java" -> findJavaRoot(startDir);
-            case "cpp" ->
-                findAncestorManifest(startDir, List.of("compile_commands.json", "CMakeLists.txt", "Makefile"));
-            default -> workspace;
-        };
-        return resolved != null ? resolved : workspace;
-    }
-
-    private Path findRustRoot(Path startDir) {
-        Path nearest = null;
-        for (Path cur = startDir; cur != null && cur.startsWith(workspace); cur = parentInWorkspace(cur)) {
-            Path cargo = cur.resolve("Cargo.toml");
-            if (Files.isRegularFile(cargo)) {
-                nearest = nearest == null ? cur : nearest;
-                if (readBounded(cargo).contains("[workspace]")) {
-                    return cur;
-                }
-            }
-        }
-        return nearest;
-    }
-
-    private Path findJavaRoot(Path startDir) {
-        Path pomDir = findAncestorManifest(startDir, List.of("pom.xml"));
-        if (pomDir != null) {
-            Path root = pomDir;
-            for (Path cur = parentInWorkspace(pomDir); cur != null; cur = parentInWorkspace(cur)) {
-                Path pom = cur.resolve("pom.xml");
-                if (Files.isRegularFile(pom) && readBounded(pom).contains("<modules>")) {
-                    root = cur;
-                }
-            }
-            return root;
-        }
-        return findAncestorManifest(startDir,
-            List.of("settings.gradle.kts", "settings.gradle", "build.gradle.kts", "build.gradle"));
-    }
-
-    private Path findAncestorManifest(Path startDir, List<String> manifests) {
-        for (Path cur = startDir; cur != null && cur.startsWith(workspace); cur = parentInWorkspace(cur)) {
-            for (String name : manifests) {
-                if (Files.isRegularFile(cur.resolve(name))) {
-                    return cur;
-                }
-            }
-        }
-        return null;
-    }
-
-    private Path parentInWorkspace(Path cur) {
-        return cur == null || cur.equals(workspace) ? null : cur.getParent();
-    }
-
-    private List<String> resolveServerCommand(String langKey, Path nearDir, Path projectRoot) {
-        Path root = projectRoot == null ? workspace : projectRoot;
-        return switch (langKey) {
-            case "typescript" -> {
-                Path bin = NodeBinaries.find(nearDir, workspace, "typescript-language-server");
-                Path effective = bin != null ? bin : resolveOnPath("typescript-language-server");
-                yield effective != null ? wrapExecutable(effective, List.of("--stdio")) : List.of();
-            }
-            case "python" -> {
-                for (String bin : List.of("basedpyright-langserver", "pyright-langserver")) {
-                    Path resolved = resolvePythonServer(bin, root);
-                    if (resolved != null) {
-                        yield wrapExecutable(resolved, List.of("--stdio"));
-                    }
-                }
-                Path pylsp = resolvePythonServer("pylsp", root);
-                yield pylsp != null ? wrapExecutable(pylsp, List.of()) : List.of();
-            }
-            case "go" -> wrapOptional(resolveOnPath("gopls"), List.of());
-            case "rust" -> wrapOptional(resolveOnPath("rust-analyzer"), List.of());
-            case "cpp" -> wrapOptional(resolveOnPath("clangd"), List.of());
-            case "java" -> buildJdtlsCommand(root, resolveOnPath("jdtls"));
-            default -> List.of();
-        };
-    }
-
-    static List<String> buildJdtlsCommand(Path projectRoot, Path jdtlsBinary) {
-        return buildJdtlsCommand(projectRoot, jdtlsBinary, BuildToolEnvironment.findLombokJar(projectRoot));
-    }
-
-    static List<String> buildJdtlsCommand(Path projectRoot, Path jdtlsBinary, Path lombokJar) {
-        if (jdtlsBinary == null) {
-            return List.of();
-        }
-        List<String> args = new ArrayList<>();
-        Path dataDir = jdtlsDataDir(projectRoot);
-        if (dataDir != null) {
-            args.add("-data");
-            args.add(dataDir.toString());
-        }
-        if (lombokJar != null) {
-            args.add("--jvm-arg=-javaagent:" + lombokJar.toAbsolutePath().normalize());
-        }
-        return wrapExecutable(jdtlsBinary, args);
-    }
-
-    static Path findLombokJar(Path projectRoot, Path m2Repo, Path gradleCache) {
-        return BuildToolEnvironment.findLombokJar(projectRoot, m2Repo, gradleCache);
-    }
-
-    private Path resolvePythonServer(String binary, Path projectRoot) {
-        String binDir = WINDOWS ? "Scripts" : "bin";
-        List<Path> venvDirs = new ArrayList<>();
-        if (projectRoot != null && !projectRoot.equals(workspace)) {
-            venvDirs.add(projectRoot.resolve(".venv").resolve(binDir));
-            venvDirs.add(projectRoot.resolve("venv").resolve(binDir));
-        }
-        venvDirs.add(workspace.resolve(".venv").resolve(binDir));
-        venvDirs.add(workspace.resolve("venv").resolve(binDir));
-        Path local = ExecutablePath.executableCandidates(venvDirs.stream(), binary, WINDOWS)
-            .filter(Files::isRegularFile).findFirst().orElse(null);
-        return local != null ? local : resolveOnPath(binary);
-    }
-
-    private static String readBounded(Path file) {
-        try {
-            return Files.isRegularFile(file) && Files.size(file) <= MAX_MANIFEST_BYTES
-                ? Files.readString(file, StandardCharsets.UTF_8) : "";
-        } catch (IOException | RuntimeException ignored) {
-            return "";
-        }
-    }
-
-    private static Path jdtlsDataDir(Path projectRoot) {
-        String hash = Sha256.hex(projectRoot.toString().getBytes(StandardCharsets.UTF_8)).substring(0, 16);
-        try {
-            return PilotTemp.directory("jdtls/" + hash);
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private static Path resolveOnPath(String binary) {
-        String path = ExecutablePath.inherited(System.getenv());
-        if (path == null || path.isBlank()) {
-            return null;
-        }
-        return ExecutablePath.executableCandidates(ExecutablePath.directories(path), binary, WINDOWS)
-            .filter(Files::isRegularFile).findFirst().orElse(null);
-    }
-
-    private static List<String> wrapOptional(Path executable, List<String> args) {
-        return executable == null ? List.of() : wrapExecutable(executable, args);
-    }
-
-    private static List<String> wrapExecutable(Path executable, List<String> args) {
-        List<String> cmd = new ArrayList<>();
-        String lower = executable.getFileName().toString().toLowerCase(Locale.ROOT);
-        if (WINDOWS && (lower.endsWith(".cmd") || lower.endsWith(".bat"))) {
-            cmd.add("cmd.exe");
-            cmd.add("/c");
-        }
-        cmd.add(executable.toAbsolutePath().toString());
-        cmd.addAll(args);
-        return List.copyOf(cmd);
-    }
-
-    private static String installHint(String langKey) {
-        return switch (langKey) {
-            case "typescript" ->
-                "未找到 typescript-language-server；可改用 code_symbol / code_diagnostics，或安装 typescript-language-server";
-            case "python" ->
-                "未找到 pyright-langserver / basedpyright-langserver / pylsp；可改用 code_symbol / code_diagnostics";
-            case "go" -> "未找到 gopls；可改用 code_symbol / code_diagnostics，或安装 gopls";
-            case "rust" -> "未找到 rust-analyzer；可改用 code_symbol / code_diagnostics";
-            case "cpp" -> "未找到 clangd；可改用 code_symbol / code_diagnostics";
-            case "java" -> "未找到 jdtls；可改用 code_symbol / code_diagnostics（Maven/Gradle）";
-            default -> "当前语言暂未配置本地 LSP 服务器；请改用 code_symbol / search_text";
-        };
-    }
-
-    @Override
-    public void close() {
-        closed.set(true);
-        warmUpThreads.values().forEach(Thread::interrupt);
-        warmUpThreads.clear();
-        List<LspClient> toClose = new ArrayList<>(clients.values());
-        clients.clear();
-        toClose.forEach(LspClient::close);
+        return LspServerDiscovery.instanceKey(workspace, langKey, projectRoot);
     }
 }

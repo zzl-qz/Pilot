@@ -1,55 +1,36 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.code;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 
+import lombok.extern.slf4j.Slf4j;
+
 /**
- * 有上限的 LSP 管理器池：按 LRU 淘汰并主动关闭溢出实例，支持单个临时 worktree 实例显式释放，防止语言服务器进程泄漏。
+ * 有上限的 LSP 管理器池：按 LRU 淘汰并主动关闭溢出实例，支持单个临时 worktree 实例显式释放，防止语言服务器进程泄漏
  */
-public final class LspPool implements AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger(LspPool.class);
-    public static final int DEFAULT_MAX_CACHED = 16;
+@Slf4j
+public class LspPool implements AutoCloseable {
 
-    private final int maxCached;
-    private final Map<String, LspManager> cachedManagers;
-    private final List<LspManager> transientManagers = new ArrayList<>();
-    private final Object poolLock = new Object();
-    private boolean isClosed;
+    public static final int DEFAULT_MAX_CACHED = 16; // 默认最大缓存管理器容量
 
-    /**
-     * 使用默认容量（16）创建 LSP 管理器池。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * try (LspPool pool = new LspPool()) {
-     *     LspManager manager = pool.acquireCachedManager(Path.of("."));
-     * }
-     * }</pre>
-     */
+    private final int maxCached; // 缓存池与临时实例容量上限
+    private final Map<String, LspManager> cachedManagers; // 按工作区路径键索引的 LRU 缓存表
+    private final List<LspManager> transientManagers = new ArrayList<>(); // 临时 worktree 受追踪管理器列表
+    private final Object poolLock = new Object(); // 并发访问池状态的互斥锁
+    private boolean isClosed; // 池是否已关闭
+
     public LspPool() {
         this(DEFAULT_MAX_CACHED);
     }
 
-    /**
-     * 创建指定最大缓存容量的 LSP 管理器池。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * LspPool pool = new LspPool(8);
-     * }</pre>
-     */
     public LspPool(int maxCached) {
         Checks.isTrue(maxCached >= 1,
             () -> new IllegalArgumentException("Invalid maxCached \"%d\": expected integer >= 1".formatted(maxCached)));
@@ -58,12 +39,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 获取或创建指定工作区的缓存 LSP 管理器；超出上限时自动淘汰并关闭最久未使用的实例。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * LspManager manager = pool.acquireCachedManager(Path.of("/workspace"));
-     * }</pre>
+     * 获取或创建指定工作区的缓存 LSP 管理器；超出上限时自动淘汰并关闭最久未使用的实例
      */
     public LspManager acquireCachedManager(Path workspaceRoot) {
         Path normalized = requireWorkspaceRoot(workspaceRoot);
@@ -84,12 +60,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 查询已存在的缓存 LSP 管理器，不会触发冷创建。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * LspManager existing = pool.findCachedManager(Path.of("/workspace"));
-     * }</pre>
+     * 查询已存在的缓存 LSP 管理器，不会触发冷创建
      */
     public LspManager findCachedManager(Path workspaceRoot) {
         Path normalized = requireWorkspaceRoot(workspaceRoot);
@@ -99,12 +70,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 为临时 worktree 创建受追踪的非缓存 LSP 管理器；超出上限时自动淘汰最老临时实例。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * LspManager tempManager = pool.createTransientManager(Path.of("/tmp/worktree"));
-     * }</pre>
+     * 为临时 worktree 创建受追踪的非缓存 LSP 管理器；超出上限时自动淘汰最老临时实例
      */
     public LspManager createTransientManager(Path workspaceRoot) {
         Path normalized = requireWorkspaceRoot(workspaceRoot);
@@ -122,12 +88,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 显式释放并关闭单个临时 worktree LSP 管理器，避免长驻服务内存与子进程累积。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * pool.releaseTransientManager(tempManager);
-     * }</pre>
+     * 显式释放并关闭单个临时 worktree LSP 管理器，避免长驻服务内存与子进程累积
      */
     public void releaseTransientManager(LspManager manager) {
         if (manager == null) {
@@ -140,12 +101,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 返回当前缓存池中的管理器数量。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * int count = pool.countCachedManagers();
-     * }</pre>
+     * 返回当前缓存池中的管理器数量
      */
     public int countCachedManagers() {
         synchronized (poolLock) {
@@ -154,12 +110,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 返回当前存活的临时 worktree 管理器数量。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * int transientCount = pool.countTransientManagers();
-     * }</pre>
+     * 返回当前存活的临时 worktree 管理器数量
      */
     public int countTransientManagers() {
         synchronized (poolLock) {
@@ -168,12 +119,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     /**
-     * 关闭池内全部缓存及临时 LSP 管理器并禁止后续新建实例。
-     *
-     * <p>示例：
-     * <pre>{@code
-     * pool.close();
-     * }</pre>
+     * 关闭池内全部缓存及临时 LSP 管理器并禁止后续新建实例
      */
     @Override
     public void close() {
@@ -191,15 +137,14 @@ public final class LspPool implements AutoCloseable {
     }
 
     private void ensureOpenLocked() {
-        Checks.isTrue(!isClosed,
-            () -> new IllegalStateException("LspPool is closed: expected open LspPool before acquiring managers"));
+        Checks.isTrue(!isClosed, () -> new IllegalStateException("LspPool 已关闭，无法继续获取管理器"));
     }
 
     private LspManager evictEldestLocked() {
         if (cachedManagers.size() <= maxCached) {
             return null;
         }
-        var iterator = cachedManagers.entrySet().iterator();
+        Iterator<Map.Entry<String, LspManager>> iterator = cachedManagers.entrySet().iterator();
         if (!iterator.hasNext()) {
             return null;
         }
@@ -209,9 +154,7 @@ public final class LspPool implements AutoCloseable {
     }
 
     private static Path requireWorkspaceRoot(Path workspaceRoot) {
-        Objects.requireNonNull(workspaceRoot,
-            "Invalid workspaceRoot \"null\": expected non-null workspace directory Path");
-        return workspaceRoot.toAbsolutePath().normalize();
+        return Checks.isNotNull(workspaceRoot, "工作区根目录不能为空").toAbsolutePath().normalize();
     }
 
     private static String buildWorkspaceKey(Path normalizedRoot) {
@@ -226,7 +169,7 @@ public final class LspPool implements AutoCloseable {
         try {
             manager.close();
         } catch (RuntimeException closeError) {
-            LOGGER.warn("Closing LSP manager failed during {}", reason, closeError);
+            log.warn("关闭 LSP 管理器失败（阶段={}）", reason, closeError);
         }
     }
 }

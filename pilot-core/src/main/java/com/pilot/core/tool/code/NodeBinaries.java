@@ -7,18 +7,18 @@ import java.util.List;
 import com.pilot.core.util.HostOs;
 
 /**
- * 解析工作区 {@code node_modules/.bin} 下的本机可执行文件。
- *
- * <p>本地诊断器与 LSP 管理器都要启动 TypeScript 工具；Windows 需要补 {@code .cmd}/{@code .exe}/{@code .bat}
- * 后缀，两个入口必须用同一套规则，否则一边找得到、另一边报“未安装”。
+ * 工作区 node_modules/.bin 跨平台可执行文件查找工具：统一本地诊断器与 LSP 管理器的 Windows 后缀解析规则
  */
 final class NodeBinaries {
-    private static final List<String> WINDOWS_SUFFIXES = List.of(".cmd", ".exe", ".bat");
+
+    private static final List<String> WINDOWS_SUFFIXES = List.of(".cmd", ".exe", ".bat"); // Windows Node 包装脚本后缀顺序
 
     private NodeBinaries() {
     }
 
-    /** 从 {@code startDir} 向上找到 {@code workspace}（含）为止，返回第一个可执行文件；找不到返回 {@code null}。 */
+    /**
+     * 从 startDir 向上查找到 workspace（含）为止，返回首个命中的可执行文件；找不到返回 null
+     */
     static Path find(Path startDir, Path workspace, String binary) {
         Path cursor = startDir != null && startDir.startsWith(workspace) ? startDir : workspace;
         while (cursor != null && cursor.startsWith(workspace)) {
@@ -34,7 +34,9 @@ final class NodeBinaries {
         return null;
     }
 
-    /** 只查给定目录的 {@code node_modules/.bin}，不向上。 */
+    /**
+     * 仅检查给定目录下的 node_modules/.bin，不向上回溯
+     */
     static Path inDirectory(Path directory, String binary) {
         Path binDir = directory.resolve("node_modules").resolve(".bin");
         if (!Files.isDirectory(binDir)) {

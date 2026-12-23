@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.code;
 
 import java.io.IOException;
@@ -15,29 +14,28 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.index.CodeGraph;
 import com.pilot.core.index.SymbolEntry;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 
 /**
- * 暖 LSP 跨文件引用与诊断 Delta 桥接器：在严格剩余预算内拉取引用文件与新增诊断，超时立即优雅跳过。
+ * 暖 LSP 跨文件引用与诊断 Delta 桥接器：在严格剩余预算内拉取引用文件与新增诊断，超时立即优雅跳过
  */
-final class InlineLspImpactBridge {
-    private static final Logger LOGGER = LoggerFactory.getLogger(InlineLspImpactBridge.class);
-    private static final long MIN_LSP_SLICE_MILLIS = 20L;
-    private static final int MAX_IMPACT_LINES = 5;
-    private static final int MAX_REF_DIAG_FILES = 3;
+@Slf4j
+class InlineLspImpactBridge {
 
-    private final PathValidator paths;
-    private final LspManager lspManager;
-    private final InlineCodeDiagnostics.SharedState state;
+    private static final long MIN_LSP_SLICE_MILLIS = 20L; // 允许发起单次低预算 LSP 查询的最短剩余时间片
+    private static final int MAX_IMPACT_LINES = 5; // 单次语义影响报告最多展示的条数
+    private static final int MAX_REF_DIAG_FILES = 3; // 单次跨文件诊断最多检查的关联文件数
+
+    private final PathValidator paths; // 工作区路径与可见性校验器
+    private final LspManager lspManager; // 工作区 LSP 管理器（可空）
+    private final InlineCodeDiagnostics.SharedState state; // 跨 run 复用的错误基线共享状态
 
     InlineLspImpactBridge(PathValidator paths, LspManager lspManager, InlineCodeDiagnostics.SharedState state) {
         this.paths = paths;
@@ -93,97 +91,12 @@ final class InlineLspImpactBridge {
         }
     }
 
-    private void appendSingleFileDelta(LspClient client, Path refFile, InlineSemanticImpact.BaselineData baseline,
-        List<String> lines) {
-        String refKey = InlineCodeDiagnostics.canonicalFileKey(refFile);
-        List<InlineCodeDiagnostics.BlockingError> fromSnapshot = baseline.refErrorsByFileKey().get(refKey);
-        List<InlineCodeDiagnostics.BlockingError> before = fromSnapshot != null ? fromSnapshot : state.baseline(refKey);
-        List<InlineCodeDiagnostics.BlockingError> after = queryRefErrors(client, refFile, MIN_LSP_SLICE_MILLIS * 2);
-        if (after == null) {
-            return;
-        }
-        state.putBaseline(refKey, after);
-        if (before == null) {
-            return;
-        }
-        for (InlineCodeDiagnostics.BlockingError added : InlineCodeDiagnostics.computeDelta(before, after)) {
-            if (lines.size() >= MAX_IMPACT_LINES) {
-                return;
-            }
-            lines.add("关联诊断新增 " + added.format());
-        }
-    }
-
-    private List<InlineCodeDiagnostics.BlockingError> queryRefErrors(LspClient client, Path refFile,
-        long timeoutMillis) {
-        String displayPath = paths.display(refFile);
-        String languageId = LspManager.languageIdForExtension(FileNames.extension(refFile));
-        if (!languageId.isEmpty()) {
-            try {
-                Optional<List<JsonNode>> fresh =
-                    client.diagnostics(refFile, languageId, Duration.ofMillis(timeoutMillis));
-                if (fresh.isPresent()) {
-                    return extractLspErrors(displayPath, fresh.get());
-                }
-            } catch (IOException | RuntimeException failure) {
-                LOGGER.debug("跨文件 LSP 诊断超时或失败 ({}): {}", displayPath, failure.getMessage());
-            }
-        }
-        List<JsonNode> cached = client.cachedDiagnostics(refFile);
-        return cached == null ? null : extractLspErrors(displayPath, cached);
-    }
-
-    private Set<String> requestReferences(LspClient client, InlineCodeDiagnostics.TargetFile target, SymbolEntry symbol,
-        long timeoutMillis) {
-        int lineIndex = Math.max(0, symbol.startLine() - 1);
-        int columnIndex = findSymbolColumnZeroBased(target.path(), symbol.startLine(), symbol.name());
-        Map<String,
-            Object> params = Map.of("textDocument",
-                Map.of("uri", target.path().toAbsolutePath().normalize().toUri().toString()), "position",
-                Map.of("line", lineIndex, "character", columnIndex), "context", Map.of("includeDeclaration", false));
-        try {
-            JsonNode refsNode = client.request("textDocument/references", params, Duration.ofMillis(timeoutMillis));
-            return extractRefPaths(refsNode, target.displayPath().replace('\\', '/'));
-        } catch (IOException | RuntimeException failure) {
-            LOGGER.debug("低预算 LSP 引用查询跳过 ({}): {}", symbol.name(), failure.getMessage());
-            return Set.of();
-        }
-    }
-
-    private Set<String> extractRefPaths(JsonNode refsNode, String editedPath) {
-        if (refsNode == null || !refsNode.isArray()) {
-            return Set.of();
-        }
-        Set<String> refPaths = new LinkedHashSet<>();
-        for (JsonNode refNode : refsNode) {
-            resolveRefPath(refNode.path("uri").asText(""), editedPath).ifPresent(refPaths::add);
-        }
-        return refPaths;
-    }
-
-    private Optional<String> resolveRefPath(String uriText, String editedPath) {
-        if (uriText.isBlank()) {
-            return Optional.empty();
-        }
-        try {
-            Path refPath = Path.of(URI.create(uriText)).toAbsolutePath().normalize();
-            if (!paths.allows(refPath)) {
-                return Optional.empty();
-            }
-            String relative = paths.display(refPath).replace('\\', '/');
-            return relative.equals(editedPath) ? Optional.empty() : Optional.of(relative);
-        } catch (IllegalArgumentException invalidUri) {
-            LOGGER.debug("跳过非本地 LSP 引用 URI ({}): {}", uriText, invalidUri.getMessage());
-            return Optional.empty();
-        }
-    }
-
     Path resolveAllowedFile(String relativePath) {
         try {
             Path resolved = paths.resolve(relativePath);
             return Files.isRegularFile(resolved) && paths.allows(resolved) ? resolved : null;
         } catch (RuntimeException invalidPath) {
-            LOGGER.debug("跳过不可解析引用路径 ({}): {}", relativePath, invalidPath.getMessage());
+            log.debug("跳过不可解析引用路径 ({}): {}", relativePath, invalidPath.getMessage());
             return null;
         }
     }
@@ -217,23 +130,11 @@ final class InlineLspImpactBridge {
             try {
                 normalized = existing.toRealPath().resolve(existing.relativize(normalized)).normalize();
             } catch (IOException failure) {
-                LOGGER.debug("规范化路径回退 ({}): {}", normalized, failure.getMessage());
+                log.debug("规范化路径回退 ({}): {}", normalized, failure.getMessage());
             }
         }
         String text = normalized.toString().replace('\\', '/');
         return isWindows ? text.toLowerCase(Locale.ROOT) : text;
-    }
-
-    private static int findSymbolColumnZeroBased(Path file, int oneBasedLine, String symbolName) {
-        try {
-            List<String> lines = Files.readAllLines(file);
-            if (oneBasedLine >= 1 && oneBasedLine <= lines.size()) {
-                return Math.max(0, lines.get(oneBasedLine - 1).indexOf(symbolName));
-            }
-        } catch (IOException readFailure) {
-            LOGGER.debug("读取符号列偏移失败 ({}): {}", file, readFailure.getMessage());
-        }
-        return 0;
     }
 
     static String formatSymbolImpactLine(InlineSymbolDelta.SymbolChange delta, Set<String> refPaths) {
@@ -257,6 +158,103 @@ final class InlineLspImpactBridge {
             output.append("\n- ").append(Texts.oneLine(lines.get(i), 160));
         }
         return output.toString();
+    }
+
+    private void appendSingleFileDelta(LspClient client, Path refFile, InlineSemanticImpact.BaselineData baseline,
+        List<String> lines) {
+        String refKey = InlineCodeDiagnostics.canonicalFileKey(refFile);
+        List<InlineCodeDiagnostics.BlockingError> fromSnapshot = baseline.refErrorsByFileKey().get(refKey);
+        List<InlineCodeDiagnostics.BlockingError> before = fromSnapshot != null ? fromSnapshot : state.baseline(refKey);
+        List<InlineCodeDiagnostics.BlockingError> after = queryRefErrors(client, refFile, MIN_LSP_SLICE_MILLIS * 2);
+        if (after == null) {
+            return;
+        }
+        state.putBaseline(refKey, after);
+        if (before == null) {
+            return;
+        }
+        for (InlineCodeDiagnostics.BlockingError added : InlineCodeDiagnostics.computeDelta(before, after)) {
+            if (lines.size() >= MAX_IMPACT_LINES) {
+                return;
+            }
+            lines.add("关联诊断新增 " + added.format());
+        }
+    }
+
+    private List<InlineCodeDiagnostics.BlockingError> queryRefErrors(LspClient client, Path refFile,
+        long timeoutMillis) {
+        String displayPath = paths.display(refFile);
+        String languageId = LspManager.languageIdForExtension(FileNames.extension(refFile));
+        if (!languageId.isEmpty()) {
+            try {
+                Optional<List<JsonNode>> fresh =
+                    client.diagnostics(refFile, languageId, Duration.ofMillis(timeoutMillis));
+                if (fresh.isPresent()) {
+                    return extractLspErrors(displayPath, fresh.get());
+                }
+            } catch (IOException | RuntimeException failure) {
+                log.debug("跨文件 LSP 诊断超时或失败 ({}): {}", displayPath, failure.getMessage());
+            }
+        }
+        List<JsonNode> cached = client.cachedDiagnostics(refFile);
+        return cached == null ? null : extractLspErrors(displayPath, cached);
+    }
+
+    private Set<String> requestReferences(LspClient client, InlineCodeDiagnostics.TargetFile target, SymbolEntry symbol,
+        long timeoutMillis) {
+        int lineIndex = Math.max(0, symbol.startLine() - 1);
+        int columnIndex = findSymbolColumnZeroBased(target.path(), symbol.startLine(), symbol.name());
+        Map<String, Object> params = Map.of(
+            "textDocument", Map.of("uri", target.path().toAbsolutePath().normalize().toUri().toString()),
+            "position", Map.of("line", lineIndex, "character", columnIndex),
+            "context", Map.of("includeDeclaration", false));
+        try {
+            JsonNode refsNode = client.request("textDocument/references", params, Duration.ofMillis(timeoutMillis));
+            return extractRefPaths(refsNode, target.displayPath().replace('\\', '/'));
+        } catch (IOException | RuntimeException failure) {
+            log.debug("低预算 LSP 引用查询跳过 ({}): {}", symbol.name(), failure.getMessage());
+            return Set.of();
+        }
+    }
+
+    private Set<String> extractRefPaths(JsonNode refsNode, String editedPath) {
+        if (refsNode == null || !refsNode.isArray()) {
+            return Set.of();
+        }
+        Set<String> refPaths = new LinkedHashSet<>();
+        for (JsonNode refNode : refsNode) {
+            resolveRefPath(refNode.path("uri").asText(""), editedPath).ifPresent(refPaths::add);
+        }
+        return refPaths;
+    }
+
+    private Optional<String> resolveRefPath(String uriText, String editedPath) {
+        if (uriText.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Path refPath = Path.of(URI.create(uriText)).toAbsolutePath().normalize();
+            if (!paths.allows(refPath)) {
+                return Optional.empty();
+            }
+            String relative = paths.display(refPath).replace('\\', '/');
+            return relative.equals(editedPath) ? Optional.empty() : Optional.of(relative);
+        } catch (IllegalArgumentException invalidUri) {
+            log.debug("跳过非本地 LSP 引用 URI ({}): {}", uriText, invalidUri.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private static int findSymbolColumnZeroBased(Path file, int oneBasedLine, String symbolName) {
+        try {
+            List<String> lines = Files.readAllLines(file);
+            if (oneBasedLine >= 1 && oneBasedLine <= lines.size()) {
+                return Math.max(0, lines.get(oneBasedLine - 1).indexOf(symbolName));
+            }
+        } catch (IOException readFailure) {
+            log.debug("读取符号列偏移失败 ({}): {}", file, readFailure.getMessage());
+        }
+        return 0;
     }
 
     private static String joinBounded(List<String> items, int maxShown) {
