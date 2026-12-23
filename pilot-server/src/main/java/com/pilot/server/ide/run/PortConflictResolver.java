@@ -15,6 +15,7 @@ import com.pilot.core.nativebridge.PilotNativeSystem;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -24,26 +25,38 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class PortConflictResolver {
-    private static final int MIN_USER_PORT = 1_024;
-    private static final int MAX_PORT = 65_535;
-    private static final Duration CMD_TIMEOUT = Duration.ofSeconds(4);
+
+    private static final int MIN_USER_PORT = 1_024; // 允许操作的最小用户端口
+    private static final int MAX_PORT = 65_535; // 允许操作的最大端口号
+    private static final Duration CMD_TIMEOUT = Duration.ofSeconds(4); // 端口查询/终止命令超时上限
 
     private static final Pattern SPRING_PORT_CONFLICT =
         Pattern.compile("(?:Web server failed to start\\.\\s*)?Port\\s+(\\d{2,5})\\s+(?:was\\s+)?already\\s+in\\s+use",
-            Pattern.CASE_INSENSITIVE);
-    private static final Pattern EADDRINUSE_PORT = Pattern
-        .compile("(?:EADDRINUSE|Address already in use)[^\\r\\n]{0,80}?[: ](\\d{2,5})\\b", Pattern.CASE_INSENSITIVE);
+            Pattern.CASE_INSENSITIVE); // Spring Boot 端口冲突日志模式
+    private static final Pattern EADDRINUSE_PORT = Pattern.compile(
+        "(?:EADDRINUSE|Address already in use)[^\\r\\n]{0,80}?[: ](\\d{2,5})\\b", Pattern.CASE_INSENSITIVE); // Node/Python/Go 冲突模式
     private static final Pattern VITE_PORT_IN_USE =
-        Pattern.compile("Port\\s+(\\d{2,5})\\s+is\\s+(?:already\\s+)?in\\s+use", Pattern.CASE_INSENSITIVE);
+        Pattern.compile("Port\\s+(\\d{2,5})\\s+is\\s+(?:already\\s+)?in\\s+use", Pattern.CASE_INSENSITIVE); // Vite 冲突模式
+    private static final List<Pattern> CONFLICT_PATTERNS =
+        List.of(SPRING_PORT_CONFLICT, VITE_PORT_IN_USE, EADDRINUSE_PORT); // 端口冲突日志按优先级匹配的正则集合
     private static final Pattern WIN_NETSTAT_LINE =
-        Pattern.compile("^\\s*TCP\\s+\\S+:(\\d{1,5})\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE);
+        Pattern.compile("^\\s*TCP\\s+\\S+:(\\d{1,5})\\s+\\S+\\s+LISTENING\\s+(\\d+)\\s*$", Pattern.CASE_INSENSITIVE); // Windows netstat 监听行
+    private static final Pattern LINE_BREAK = Pattern.compile("\\R"); // 跨平台换行拆分
 
     @FunctionalInterface
     interface CommandRunner {
         CommandOutput run(List<String> command) throws IOException;
     }
 
-    record CommandOutput(int exitCode, String stdout) {
+    @Getter
+    static class CommandOutput {
+        private final int exitCode; // 命令退出码
+        private final String stdout; // 捕获的标准输出
+
+        CommandOutput(int exitCode, String stdout) {
+            this.exitCode = exitCode;
+            this.stdout = stdout == null ? "" : stdout;
+        }
     }
 
     public record PortOccupant(int port, long pid, String processName, boolean selfProcess) {
@@ -52,10 +65,10 @@ public class PortConflictResolver {
     public record PortReleaseResult(int port, boolean released, long pid, String processName, String message) {
     }
 
-    private final CommandRunner runner;
-    private final boolean windows;
-    private final long selfPid;
-    private final boolean allowNativeFfm;
+    private final CommandRunner runner; // 系统命令执行器（单测可替换）
+    private final boolean windows; // 当前是否按 Windows 协议执行
+    private final long selfPid; // Pilot 自身进程 PID（受保护禁止自杀）
+    private final boolean allowNativeFfm; // 是否优先走本机 FFM 探测通道
 
     public PortConflictResolver() {
         this(PortConflictResolver::execSystemCommand, HostOs.isWindows(), ProcessHandle.current().pid(), true);
@@ -66,7 +79,7 @@ public class PortConflictResolver {
     }
 
     private PortConflictResolver(CommandRunner runner, boolean windows, long selfPid, boolean allowNativeFfm) {
-        this.runner = runner;
+        this.runner = Checks.isNotNull(runner, "runner 不能为空");
         this.windows = windows;
         this.selfPid = selfPid;
         this.allowNativeFfm = allowNativeFfm;
@@ -77,7 +90,7 @@ public class PortConflictResolver {
         if (logText == null || logText.isBlank()) {
             return Optional.empty();
         }
-        for (Pattern pattern : List.of(SPRING_PORT_CONFLICT, VITE_PORT_IN_USE, EADDRINUSE_PORT)) {
+        for (Pattern pattern : CONFLICT_PATTERNS) {
             Matcher matcher = pattern.matcher(logText);
             if (matcher.find()) {
                 int port = parseValidPort(matcher.group(1));
@@ -105,10 +118,7 @@ public class PortConflictResolver {
             }
         }
         try {
-            if (windows) {
-                return inspectWindowsPort(port);
-            }
-            return inspectPosixPort(port);
+            return windows ? inspectWindowsPort(port) : inspectPosixPort(port);
         } catch (IOException error) {
             log.warn("探测本机端口 {} 占用进程失败：{}", port, error.getMessage());
             return Optional.empty();
@@ -137,15 +147,15 @@ public class PortConflictResolver {
             List<String> killCmd = windows ? List.of("taskkill", "/PID", String.valueOf(occupant.pid()), "/T", "/F")
                 : List.of("kill", "-TERM", String.valueOf(occupant.pid()));
             CommandOutput killOut = runner.run(killCmd);
-            if (killOut.exitCode() != 0 && !windows) {
+            if (killOut.getExitCode() != 0 && !windows) {
                 killOut = runner.run(List.of("kill", "-KILL", String.valueOf(occupant.pid())));
             }
-            if (killOut.exitCode() == 0) {
+            if (killOut.getExitCode() == 0) {
                 return new PortReleaseResult(port, true, occupant.pid(), occupant.processName(),
                     "已释放端口 " + port + "（已终止 " + occupant.processName() + " PID=" + occupant.pid() + "）");
             }
             return new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
-                "终止进程 PID=" + occupant.pid() + " 失败（exit=" + killOut.exitCode() + "），请手动关闭后重试");
+                "终止进程 PID=" + occupant.pid() + " 失败（exit=" + killOut.getExitCode() + "），请手动关闭后重试");
         } catch (IOException error) {
             return new PortReleaseResult(port, false, occupant.pid(), occupant.processName(),
                 "释放端口 " + port + " 失败：" + error.getMessage());
@@ -172,16 +182,16 @@ public class PortConflictResolver {
 
     private Optional<PortOccupant> inspectPosixPort(int port) throws IOException {
         CommandOutput out = runner.run(List.of("lsof", "-nP", "-iTCP:" + port, "-sTCP:LISTEN", "-F", "pc"));
-        if (out.exitCode() != 0 || out.stdout().isBlank()) {
+        if (out.getExitCode() != 0 || out.getStdout().isBlank()) {
             return Optional.empty();
         }
-        return parsePosixLsof(port, out.stdout(), selfPid);
+        return parsePosixLsof(port, out.getStdout(), selfPid);
     }
 
     static Optional<PortOccupant> parsePosixLsof(int port, String output, long selfPid) {
         long pid = -1L;
         String name = "";
-        for (String line : output.split("\\R")) {
+        for (String line : LINE_BREAK.split(output)) {
             if (line.startsWith("p") && pid < 0) {
                 try {
                     pid = Long.parseLong(line.substring(1).strip());
@@ -201,10 +211,10 @@ public class PortConflictResolver {
 
     private Optional<PortOccupant> inspectWindowsPort(int port) throws IOException {
         CommandOutput netstat = runner.run(List.of("netstat", "-ano", "-p", "TCP"));
-        if (netstat.exitCode() != 0 || netstat.stdout().isBlank()) {
+        if (netstat.getExitCode() != 0 || netstat.getStdout().isBlank()) {
             return Optional.empty();
         }
-        Optional<Long> pidOpt = parseWindowsNetstatPid(port, netstat.stdout());
+        Optional<Long> pidOpt = parseWindowsNetstatPid(port, netstat.getStdout());
         if (pidOpt.isEmpty()) {
             return Optional.empty();
         }
@@ -214,7 +224,7 @@ public class PortConflictResolver {
     }
 
     static Optional<Long> parseWindowsNetstatPid(int port, String output) {
-        for (String line : output.split("\\R")) {
+        for (String line : LINE_BREAK.split(output)) {
             Matcher matcher = WIN_NETSTAT_LINE.matcher(line);
             if (!matcher.matches()) {
                 continue;
@@ -236,8 +246,8 @@ public class PortConflictResolver {
     private String queryWindowsProcessName(long pid) {
         try {
             CommandOutput out = runner.run(List.of("tasklist", "/FI", "PID eq " + pid, "/FO", "CSV", "/NH"));
-            if (out.exitCode() == 0 && !out.stdout().isBlank()) {
-                String firstLine = out.stdout().strip().split("\\R")[0];
+            if (out.getExitCode() == 0 && !out.getStdout().isBlank()) {
+                String firstLine = LINE_BREAK.split(out.getStdout().strip())[0];
                 if (firstLine.startsWith("\"")) {
                     int endQuote = firstLine.indexOf('"', 1);
                     if (endQuote > 1) {
@@ -253,7 +263,7 @@ public class PortConflictResolver {
 
     private static void validateUserPort(int port) {
         Checks.isTrue(port >= MIN_USER_PORT && port <= MAX_PORT,
-            () -> new IllegalArgumentException("仅允许操作用户端口范围 " + MIN_USER_PORT + "–" + MAX_PORT));
+            "仅允许操作用户端口范围 " + MIN_USER_PORT + "–" + MAX_PORT);
     }
 
     private static int parseValidPort(String raw) {

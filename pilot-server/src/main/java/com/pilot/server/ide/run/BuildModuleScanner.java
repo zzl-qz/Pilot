@@ -32,16 +32,21 @@ import com.pilot.core.workspace.WorkspaceViolationException;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Maven / Gradle 多层子模块与子项目目录探测器（包内协作组件，负责递归解析 pom.xml 与 settings.gradle）。
+ * Maven / Gradle 多层子模块与子项目目录探测器（包内纯静态协作者，负责安全递归解析 pom.xml 与 settings.gradle）。
  */
 @Slf4j
 final class BuildModuleScanner {
-    static final int MAX_CONFIG_FILE_BYTES = 512 * 1024;
-    static final int MAX_MODULES = 64;
-    private static final int MAX_MAVEN_MODULE_DEPTH = 3;
-    private static final Pattern XML_MODULE_FALLBACK = Pattern.compile("<module>\\s*([^<\\s][^<]*?)\\s*</module>");
-    private static final Pattern GRADLE_INCLUDE = Pattern.compile("(?m)^\\s*include\\s*(?:\\(([^)]+)\\)|([^\\r\\n]+))");
-    private static final Pattern QUOTED_TOKEN = Pattern.compile("['\"]([^'\"]+)['\"]");
+
+    static final int MAX_CONFIG_FILE_BYTES = 512 * 1024; // 单配置文件读取字节上限 512 KiB
+    static final int MAX_MODULES = 64; // 单构建工程最多收集的子模块数
+
+    private static final int MAX_MAVEN_MODULE_DEPTH = 3; // Maven 聚合子模块最大递归深度
+    private static final Pattern XML_MODULE_FALLBACK =
+        Pattern.compile("<module>\\s*([^<\\s][^<]*?)\\s*</module>"); // DOM 失败时的兜底模块标签匹配
+    private static final Pattern GRADLE_INCLUDE =
+        Pattern.compile("(?m)^\\s*include\\s*(?:\\(([^)]+)\\)|([^\\r\\n]+))"); // Gradle settings include 声明匹配
+    private static final Pattern QUOTED_TOKEN = Pattern.compile("['\"]([^'\"]+)['\"]"); // 单/双引号子项目路径提取
+    private static final Pattern LEADING_COLONS = Pattern.compile("^:+"); // Gradle 子项目前导冒号
 
     private BuildModuleScanner() {
     }
@@ -133,7 +138,7 @@ final class BuildModuleScanner {
             String args = includeMatcher.group(1) != null ? includeMatcher.group(1) : includeMatcher.group(2);
             Matcher tokenMatcher = QUOTED_TOKEN.matcher(args);
             while (tokenMatcher.find() && modules.size() < MAX_MODULES) {
-                String raw = tokenMatcher.group(1).strip().replaceFirst("^:+", "").replace(':', '/');
+                String raw = LEADING_COLONS.matcher(tokenMatcher.group(1).strip()).replaceFirst("").replace(':', '/');
                 String normalized = RunConfiguration.normalizeRelativePath(raw);
                 if (normalized.isEmpty()) {
                     continue;

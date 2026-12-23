@@ -49,16 +49,19 @@ public record RunConfiguration(String id, String name, String kind, String comma
         "-agentlib:jdwp=transport=dt_socket,server=y,suspend=y,address=127.0.0.1:" + DEBUG_PORT_PLACEHOLDER;
     public static final String NODE_INSPECT_ARG = "--inspect-brk=127.0.0.1:" + DEBUG_PORT_PLACEHOLDER;
 
-    public static final int MAX_NAME_LENGTH = 200;
-    public static final int MAX_COMMAND_LENGTH = 4_096;
-    public static final int MAX_COMBINED_COMMAND_LENGTH = 8_192;
-    public static final int MAX_ENV_ENTRIES = 128;
-    public static final int MAX_ENV_VALUE_LENGTH = 8_192;
-    public static final int MAX_COMPOUND_CHILDREN = 16;
-    public static final int MAX_COMPOUND_DEPTH = 8;
+    public static final int MAX_NAME_LENGTH = 200; // 运行配置展示名称最大长度
+    public static final int MAX_COMMAND_LENGTH = 4_096; // 单条命令文本最大长度
+    public static final int MAX_COMBINED_COMMAND_LENGTH = 8_192; // 拼接 Before Launch 后命令最大长度
+    public static final int MAX_ENV_ENTRIES = 128; // 单条配置最多环境变量数量
+    public static final int MAX_ENV_VALUE_LENGTH = 8_192; // 单个环境变量值最大长度
+    public static final int MAX_COMPOUND_CHILDREN = 16; // 复合配置最大子项数量
+    public static final int MAX_COMPOUND_DEPTH = 8; // 复合配置最大嵌套深度
 
-    public static final Pattern VALID_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$");
-    public static final Pattern VALID_ENV_KEY_PATTERN = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,127}$");
+    public static final Pattern VALID_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._:-]{1,128}$"); // 合法运行配置 ID 白名单
+    public static final Pattern VALID_ENV_KEY_PATTERN =
+        Pattern.compile("^[A-Za-z_][A-Za-z0-9_]{0,127}$"); // 合法环境变量键名白名单
+    private static final Pattern SLUG_DISALLOWED = Pattern.compile("[^a-z0-9._-]+"); // ID 片段中需替换为连字符的字符
+    private static final Pattern SLUG_EDGE_HYPHENS = Pattern.compile("^-+|-+$"); // ID 片段首尾多余连字符
 
     public RunConfiguration {
         id = Copies.trimmed(id);
@@ -151,7 +154,8 @@ public record RunConfiguration(String id, String name, String kind, String comma
     /** 将名称或路径转为 URL 安全的稳定 ID 片段。 */
     public static String slug(String raw) {
         String lower = Copies.trimmed(raw).toLowerCase(Locale.ROOT);
-        String cleaned = lower.replaceAll("[^a-z0-9._-]+", "-").replaceAll("^-+|-+$", "");
+        String collapsed = SLUG_DISALLOWED.matcher(lower).replaceAll("-");
+        String cleaned = SLUG_EDGE_HYPHENS.matcher(collapsed).replaceAll("");
         return cleaned.isEmpty() ? "config" : cleaned;
     }
 
@@ -167,19 +171,17 @@ public record RunConfiguration(String id, String name, String kind, String comma
         if (trimmed.isEmpty()) {
             return "custom:" + slug(name) + "-" + UUID.randomUUID().toString().substring(0, 8);
         }
-        Checks.isTrue(VALID_ID_PATTERN.matcher(trimmed).matches(),
-            () -> new IllegalArgumentException("运行配置 ID 格式非法（仅允许字母、数字、._:-，长度 1–128）"));
+        Checks.isTrue(VALID_ID_PATTERN.matcher(trimmed).matches(), "运行配置 ID 格式非法（仅允许字母、数字、._:-，长度 1–128）");
         return trimmed;
     }
 
     public static String validateCommandText(String raw, String fieldName, boolean optional) {
         String value = Copies.trimmed(raw);
         if (!optional) {
-            Checks.isTrue(!value.isEmpty(), () -> new IllegalArgumentException(fieldName + " 不能为空"));
+            Checks.isTrue(!value.isEmpty(), fieldName + " 不能为空");
         }
-        Checks.isTrue(value.length() <= MAX_COMMAND_LENGTH,
-            () -> new IllegalArgumentException(fieldName + " 长度不能超过 " + MAX_COMMAND_LENGTH + " 字符"));
-        Checks.isTrue(value.indexOf('\0') < 0, () -> new IllegalArgumentException(fieldName + " 不能包含空字符"));
+        Checks.isTrue(value.length() <= MAX_COMMAND_LENGTH, fieldName + " 长度不能超过 " + MAX_COMMAND_LENGTH + " 字符");
+        Checks.isTrue(value.indexOf('\0') < 0, fieldName + " 不能包含空字符");
         return value;
     }
 
@@ -188,8 +190,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         if (trimmed.isEmpty()) {
             return normalizeDebugKind("", kind, debugCommand);
         }
-        Checks.isTrue(SUPPORTED_DEBUG_KINDS.contains(trimmed),
-            () -> new IllegalArgumentException("不支持的调试类型：" + trimmed));
+        Checks.isTrue(SUPPORTED_DEBUG_KINDS.contains(trimmed), "不支持的调试类型：" + trimmed);
         return trimmed;
     }
 
@@ -197,8 +198,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
         if (env == null || env.isEmpty()) {
             return Map.of();
         }
-        Checks.isTrue(env.size() <= MAX_ENV_ENTRIES,
-            () -> new IllegalArgumentException("环境变量数量不能超过 " + MAX_ENV_ENTRIES + " 项"));
+        Checks.isTrue(env.size() <= MAX_ENV_ENTRIES, "环境变量数量不能超过 " + MAX_ENV_ENTRIES + " 项");
         Map<String, String> validated = new LinkedHashMap<>();
         for (Map.Entry<String, String> entry : env.entrySet()) {
             String key = validateEnvEntry(entry.getKey(), entry.getValue());
@@ -209,11 +209,9 @@ public record RunConfiguration(String id, String name, String kind, String comma
 
     public static String validateEnvEntry(String rawKey, String value) {
         String key = Copies.trimmed(rawKey);
-        Checks.isTrue(VALID_ENV_KEY_PATTERN.matcher(key).matches(),
-            () -> new IllegalArgumentException("环境变量名非法（仅允许字母/下划线开头及字母数字下划线）：" + key));
-        Checks.isNotNull(value, () -> new IllegalArgumentException("环境变量值不能为 null：" + key));
-        Checks.isTrue(value.length() <= MAX_ENV_VALUE_LENGTH && value.indexOf('\0') < 0,
-            () -> new IllegalArgumentException("环境变量值超长或包含非法空字符：" + key));
+        Checks.isTrue(VALID_ENV_KEY_PATTERN.matcher(key).matches(), "环境变量名非法（仅允许字母/下划线开头及字母数字下划线）：" + key);
+        Checks.isNotNull(value, "环境变量值不能为 null：" + key);
+        Checks.isTrue(value.length() <= MAX_ENV_VALUE_LENGTH && value.indexOf('\0') < 0, "环境变量值超长或包含非法空字符：" + key);
         return key;
     }
 
@@ -221,13 +219,12 @@ public record RunConfiguration(String id, String name, String kind, String comma
     public static List<String> validateCompoundIds(String selfId, List<String> rawIds,
         Map<String, RunConfiguration> existingById) {
         List<String> unique = copyOrderedIds(rawIds);
-        Checks.isTrue(!unique.isEmpty(), () -> new IllegalArgumentException("复合配置必须至少引用一个子运行配置"));
-        Checks.isTrue(unique.size() <= MAX_COMPOUND_CHILDREN,
-            () -> new IllegalArgumentException("复合配置最多引用 " + MAX_COMPOUND_CHILDREN + " 个子项"));
-        Checks.isTrue(!unique.contains(selfId), () -> new IllegalArgumentException("复合配置不能引用自身，检测到循环引用：" + selfId));
+        Checks.isTrue(!unique.isEmpty(), "复合配置必须至少引用一个子运行配置");
+        Checks.isTrue(unique.size() <= MAX_COMPOUND_CHILDREN, "复合配置最多引用 " + MAX_COMPOUND_CHILDREN + " 个子项");
+        Checks.isTrue(!unique.contains(selfId), "复合配置不能引用自身，检测到循环引用：" + selfId);
         Map<String, RunConfiguration> graph = new LinkedHashMap<>(existingById);
         for (String childId : unique) {
-            Checks.isTrue(graph.containsKey(childId), () -> new IllegalArgumentException("复合配置引用了不存在的子配置：" + childId));
+            Checks.isTrue(graph.containsKey(childId), "复合配置引用了不存在的子配置：" + childId);
         }
         graph.put(selfId, builder().id(selfId).name(selfId).kind(KIND_COMPOUND).compoundIds(unique).build());
         dfsCheckCycles(selfId, graph, new HashMap<>(), 0);
@@ -244,8 +241,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
 
     private static void dfsCheckCycles(String currentId, Map<String, RunConfiguration> graph,
         Map<String, Integer> state, int depth) {
-        Checks.isTrue(depth <= MAX_COMPOUND_DEPTH,
-            () -> new IllegalArgumentException("复合配置嵌套层级超过上限 " + MAX_COMPOUND_DEPTH));
+        Checks.isTrue(depth <= MAX_COMPOUND_DEPTH, "复合配置嵌套层级超过上限 " + MAX_COMPOUND_DEPTH);
         Integer mark = state.get(currentId);
         if (Integer.valueOf(1).equals(mark)) {
             throw new IllegalArgumentException("复合配置存在循环引用：" + currentId);
@@ -265,12 +261,10 @@ public record RunConfiguration(String id, String name, String kind, String comma
 
     private static void collectLeaves(RunConfiguration current, Map<String, RunConfiguration> byId,
         Set<String> visiting, Set<String> emittedLeaves, List<RunConfiguration> leaves, int depth) {
-        Checks.isTrue(depth <= MAX_COMPOUND_DEPTH,
-            () -> new IllegalArgumentException("复合配置嵌套层级超过上限 " + MAX_COMPOUND_DEPTH));
-        Checks.isTrue(visiting.add(current.id()), () -> new IllegalArgumentException("复合配置存在循环引用：" + current.id()));
+        Checks.isTrue(depth <= MAX_COMPOUND_DEPTH, "复合配置嵌套层级超过上限 " + MAX_COMPOUND_DEPTH);
+        Checks.isTrue(visiting.add(current.id()), "复合配置存在循环引用：" + current.id());
         for (String childId : current.compoundIds()) {
-            RunConfiguration child =
-                Checks.isNotNull(byId.get(childId), () -> new IllegalArgumentException("复合配置引用的子配置不存在：" + childId));
+            RunConfiguration child = Checks.isNotNull(byId.get(childId), "复合配置引用的子配置不存在：" + childId);
             if (child.isCompound()) {
                 collectLeaves(child, byId, visiting, emittedLeaves, leaves, depth + 1);
             } else if (emittedLeaves.add(child.id())) {
@@ -308,7 +302,7 @@ public record RunConfiguration(String id, String name, String kind, String comma
     }
 
     /** 构造器：避免调用点传 14 个位置参数。 */
-    public static final class Builder {
+    public static class Builder {
         private String id = "";
         private String name = "";
         private String kind = KIND_SHELL;

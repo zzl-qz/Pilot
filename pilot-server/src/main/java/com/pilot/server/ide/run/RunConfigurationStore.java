@@ -23,9 +23,8 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.Jsons;
 
-import tools.jackson.databind.ObjectMapper;
-
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * 运行配置工作区持久化仓库：将自定义、覆盖与隐藏配置原子写入工作区 {@code .pilot/run-configs.json}。
@@ -33,11 +32,13 @@ import lombok.extern.slf4j.Slf4j;
 @Service
 @Slf4j
 public class RunConfigurationStore {
-    static final String STORE_RELATIVE_PATH = ".pilot/run-configs.json";
-    private static final int SCHEMA_VERSION = 1;
-    private static final long MAX_STORE_BYTES = 2L * 1024 * 1024;
-    private final ObjectMapper mapper;
-    private final Map<Path, Object> workspaceLocks = new ConcurrentHashMap<>();
+
+    static final String STORE_RELATIVE_PATH = ".pilot/run-configs.json"; // 工作区内的运行配置存储路径
+    private static final int SCHEMA_VERSION = 1; // 持久化文件结构版本号
+    private static final long MAX_STORE_BYTES = 2L * 1024 * 1024; // 配置文件体积上限 2 MiB
+
+    private final ObjectMapper mapper; // JSON 序列化器
+    private final Map<Path, Object> workspaceLocks = new ConcurrentHashMap<>(); // 按规范工作区根目录隔离并发读写锁
 
     public RunConfigurationStore() {
         this(Jsons.mapper());
@@ -45,7 +46,7 @@ public class RunConfigurationStore {
 
     @Autowired
     public RunConfigurationStore(ObjectMapper mapper) {
-        this.mapper = Checks.isNotNull(mapper, () -> new IllegalArgumentException("ObjectMapper 不能为空"));
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
     }
 
     /** 读取工作区自定义状态；文件损坏时记录结构化警告并回退空状态，确保自动探测仍可用。 */
@@ -86,7 +87,8 @@ public class RunConfigurationStore {
         for (RunConfiguration custom : customById.values()) {
             merged.putIfAbsent(custom.id(), custom);
         }
-        // 自动生成的 Compound 若引用的子配置已被隐藏，则过滤掉避免产生悬空引用。
+
+        // 自动生成的 Compound 若引用的子配置已被隐藏，则过滤掉避免产生悬空引用
         List<RunConfiguration> result = new ArrayList<>(merged.size());
         for (RunConfiguration item : merged.values()) {
             if (item.autoDetected() && item.isCompound() && !allExist(item.compoundIds(), merged.keySet())) {
@@ -99,7 +101,7 @@ public class RunConfigurationStore {
 
     /** 新增或覆盖一条自定义运行配置；绝不把环境变量明文打日志。 */
     public RunConfiguration save(Path workspace, RunConfiguration config) {
-        Checks.isNotNull(config, () -> new IllegalArgumentException("运行配置不能为空"));
+        Checks.isNotNull(config, "运行配置不能为空");
         RunConfiguration custom = config.withAutoDetected(false);
         Path file = resolveStoreFile(workspace);
         synchronized (lockFor(workspace)) {
@@ -229,7 +231,7 @@ public class RunConfigurationStore {
     public enum DeleteAction {
         DELETED("deleted"), RESET_TO_AUTO("reset"), HIDDEN("hidden"), NOT_FOUND("not_found");
 
-        private final String wire;
+        private final String wire; // HTTP 响应动作标识
 
         DeleteAction(String wire) {
             this.wire = wire;
