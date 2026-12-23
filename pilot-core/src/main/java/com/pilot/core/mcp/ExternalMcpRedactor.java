@@ -1,5 +1,6 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.mcp;
+
+import com.pilot.core.util.SecretScrubber;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -8,15 +9,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 
-import com.pilot.core.util.SecretScrubber;
-
 /**
- * 外部 MCP 候选配置展示脱敏器：强制隐藏全部 env/headers 值，并清洗命令行参数与远程 URL 中的敏感片段。
+ * 外部 MCP 候选配置展示脱敏器：强制隐藏全部 env/headers 值，并清洗命令行参数与远程 URL 中的敏感片段
  */
 final class ExternalMcpRedactor {
-    static final String REDACTED_VALUE = "***";
+
+    static final String REDACTED_VALUE = "***"; // 敏感值统一脱敏占位符
+
     private static final Set<String> SENSITIVE_FLAGS = Set.of("api-key", "api_key", "apikey", "token", "access-token",
-        "access_token", "secret", "client-secret", "client_secret", "password", "passwd", "auth", "authorization");
+            "access_token", "secret", "client-secret", "client_secret", "password", "passwd", "auth",
+            "authorization"); // 需要脱敏其后参数的命令行标志名
 
     private ExternalMcpRedactor() {
     }
@@ -39,20 +41,13 @@ final class ExternalMcpRedactor {
             return List.of();
         }
         List<String> scrubbed = new ArrayList<>(args.size());
-        boolean isExpectingSecret = false;
+        boolean expectingSecret = false;
         for (String arg : args) {
-            boolean isMaskedValue = isExpectingSecret && arg != null && !arg.startsWith("-");
-            scrubbed.add(resolveScrubbedArg(arg, isMaskedValue));
-            isExpectingSecret = !isMaskedValue && arg != null && isSensitiveFlag(arg);
+            boolean maskedValue = expectingSecret && arg != null && !arg.startsWith("-");
+            scrubbed.add(resolveScrubbedArg(arg, maskedValue));
+            expectingSecret = !maskedValue && arg != null && isSensitiveFlag(arg);
         }
         return List.copyOf(scrubbed);
-    }
-
-    private static String resolveScrubbedArg(String arg, boolean isMaskedValue) {
-        if (arg == null) {
-            return "";
-        }
-        return isMaskedValue ? REDACTED_VALUE : scrubSingleArg(arg);
     }
 
     static String scrubUrlDisplay(String rawUrl) {
@@ -63,6 +58,13 @@ final class ExternalMcpRedactor {
         String scrubbed = SecretScrubber.scrub(withoutUserInfo);
         int queryIndex = scrubbed.indexOf('?');
         return queryIndex < 0 ? scrubbed : scrubbed.substring(0, queryIndex) + "?" + REDACTED_VALUE;
+    }
+
+    private static String resolveScrubbedArg(String arg, boolean maskedValue) {
+        if (arg == null) {
+            return "";
+        }
+        return maskedValue ? REDACTED_VALUE : scrubSingleArg(arg);
     }
 
     private static String maskUrlUserInfo(String rawUrl) {

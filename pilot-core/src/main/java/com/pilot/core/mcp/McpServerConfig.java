@@ -1,27 +1,28 @@
 package com.pilot.core.mcp;
 
+import com.pilot.kit.util.Copies;
+
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import com.pilot.kit.util.Copies;
-
 /**
- * 一个 MCP 服务器的配置（支持本地 stdio 与远程 Streamable HTTP 传输）。
- *
- * @param transport   {@code "stdio"} 或 {@code "http"}（Streamable HTTP）
- * @param url         远程服务器地址（仅 http 使用）
- * @param headers     远程请求自定义头（仅 http 使用；toString 中自动脱敏）
- * @param unsupported 非空表示配置存在但当前无法使用，原因会原样展示给模型与用户
+ * 单个 MCP 服务器的配置（支持本地 stdio 与远程 Streamable HTTP 传输）
+ * <p>
+ * {@code toString()} 仅输出 {@code env}/{@code headers} 的键名，不泄露敏感凭据明文。
  */
 public record McpServerConfig(String name, String transport, String command, List<String> args, Map<String, String> env,
-    String url, Map<String, String> headers, String unsupported, OAuthConfig oauth) {
-    public static final String TRANSPORT_STDIO = "stdio";
-    public static final String TRANSPORT_HTTP = "http";
+        String url, Map<String, String> headers, String unsupported, OAuthConfig oauth) {
 
-    /** 远程 MCP 的 OAuth 2.1 客户端凭据配置（toString 脱敏，不输出密钥）。 */
+    public static final String TRANSPORT_STDIO = "stdio"; // 本地子进程 stdio 传输
+    public static final String TRANSPORT_HTTP = "http"; // 远程 Streamable HTTP 传输
+
+    /**
+     * 远程 MCP 的 OAuth 2.1 客户端凭据配置（{@code toString()} 自动脱敏）
+     */
     public record OAuthConfig(String tokenUrl, String clientId, String clientSecret, String scope) {
+
         public OAuthConfig {
             tokenUrl = Copies.trimmed(tokenUrl);
             clientId = Copies.trimmed(clientId);
@@ -48,23 +49,25 @@ public record McpServerConfig(String name, String transport, String command, Lis
     }
 
     public McpServerConfig(String name, String transport, String command, List<String> args, Map<String, String> env,
-        String url, Map<String, String> headers, String unsupported) {
+            String url, Map<String, String> headers, String unsupported) {
         this(name, transport, command, args, env, url, headers, unsupported, null);
     }
 
-    /** 向后兼容的 stdio 构造器。 */
+    /**
+     * 向后兼容的 stdio 构造器
+     */
     public McpServerConfig(String name, String command, List<String> args, Map<String, String> env,
-        String unsupported) {
+            String unsupported) {
         this(name, TRANSPORT_STDIO, command, args, env, "", Map.of(), unsupported, null);
     }
 
     public static McpServerConfig remote(String name, String transport, String url, Map<String, String> headers,
-        String unsupported) {
+            String unsupported) {
         return remote(name, transport, url, headers, unsupported, null);
     }
 
     public static McpServerConfig remote(String name, String transport, String url, Map<String, String> headers,
-        String unsupported, OAuthConfig oauth) {
+            String unsupported, OAuthConfig oauth) {
         return new McpServerConfig(name, TRANSPORT_HTTP, null, List.of(), Map.of(), url, headers, unsupported, oauth);
     }
 
@@ -79,7 +82,9 @@ public record McpServerConfig(String name, String transport, String command, Lis
         return isRemote() ? !url.isBlank() : (command != null && !command.isBlank());
     }
 
-    /** 用于界面与能力清单展示的命令或远程端点摘要。 */
+    /**
+     * 生成界面与能力清单展示用的命令或远程端点摘要
+     */
     public String displayCommand() {
         if (isRemote()) {
             return transport.toUpperCase(Locale.ROOT) + " " + url;
@@ -90,7 +95,9 @@ public record McpServerConfig(String name, String transport, String command, Lis
         return args.isEmpty() ? command : command + " " + String.join(" ", args);
     }
 
-    /** 校验远程 MCP URL：只允许 http/https，拒绝内嵌凭据 userinfo。 */
+    /**
+     * 校验远程 MCP URL：仅允许 http/https，禁止在地址中内嵌账号密码
+     */
     public static String validateRemoteUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return "缺少远程 MCP 服务器 url";
@@ -124,14 +131,13 @@ public record McpServerConfig(String name, String transport, String command, Lis
         };
     }
 
-    /** 覆盖默认 toString，避免日志或异常意外打印 env / headers 中的敏感令牌。 */
     @Override
     public String toString() {
         if (isRemote()) {
             return "McpServerConfig[name=" + name + ", transport=" + transport + ", url=" + url + ", headers="
-                + headers.keySet() + ", unsupported=" + unsupported + "]";
+                    + headers.keySet() + ", unsupported=" + unsupported + "]";
         }
         return "McpServerConfig[name=" + name + ", transport=" + transport + ", command=" + command + ", args=" + args
-            + ", env=" + env.keySet() + ", unsupported=" + unsupported + "]";
+                + ", env=" + env.keySet() + ", unsupported=" + unsupported + "]";
     }
 }

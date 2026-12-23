@@ -1,28 +1,40 @@
 package com.pilot.core.mcp;
 
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import tools.jackson.databind.JsonNode;
+
 import java.util.HashSet;
 import java.util.Set;
 
-import tools.jackson.databind.JsonNode;
+/**
+ * 仅来自用户级配置且绑定相同启动配置的本地权限策略；服务器注解和工作区配置不能自授信任
+ */
+@Getter
+@EqualsAndHashCode
+class McpPermissionPolicy {
 
-/** 仅来自用户级配置且绑定相同启动配置的本地策略；服务器注解和工作区配置不能自授信任。 */
-record McpPermissionPolicy(boolean trustReadOnlyHints, Set<String> readOnlyTools, Set<String> requireApprovalTools) {
-    static final McpPermissionPolicy UNTRUSTED = new McpPermissionPolicy(false, Set.of(), Set.of());
+    static final McpPermissionPolicy UNTRUSTED = new McpPermissionPolicy(false, Set.of(), Set.of()); // 默认不可信策略
 
-    McpPermissionPolicy {
-        readOnlyTools = Set.copyOf(readOnlyTools);
-        requireApprovalTools = Set.copyOf(requireApprovalTools);
+    private final boolean trustReadOnlyHints; // 是否信任服务器自报的 readOnlyHint
+    private final Set<String> readOnlyTools; // 本地声明为只读的工具名集合
+    private final Set<String> requireApprovalTools; // 本地强制要求明确审批的工具名集合
+
+    McpPermissionPolicy(boolean trustReadOnlyHints, Set<String> readOnlyTools, Set<String> requireApprovalTools) {
+        this.trustReadOnlyHints = trustReadOnlyHints;
+        this.readOnlyTools = Set.copyOf(readOnlyTools);
+        this.requireApprovalTools = Set.copyOf(requireApprovalTools);
     }
 
     static McpPermissionPolicy from(JsonNode node) {
         return new McpPermissionPolicy(
-            node.path("trustReadOnlyHints").isBoolean() && node.path("trustReadOnlyHints").asBoolean(false),
-            names(node.path("readOnlyTools")), names(node.path("requireApprovalTools")));
+                node.path("trustReadOnlyHints").isBoolean() && node.path("trustReadOnlyHints").asBoolean(false),
+                names(node.path("readOnlyTools")), names(node.path("requireApprovalTools")));
     }
 
     boolean readOnly(McpToolInfo info) {
         return !requireApprovalTools.contains(info.name())
-            && (readOnlyTools.contains(info.name()) || trustReadOnlyHints && info.readOnlyHint());
+                && (readOnlyTools.contains(info.name()) || trustReadOnlyHints && info.readOnlyHint());
     }
 
     private static Set<String> names(JsonNode node) {

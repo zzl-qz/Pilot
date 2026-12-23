@@ -1,5 +1,10 @@
 package com.pilot.core.mcp;
 
+import com.pilot.core.http.BoundedHttp;
+import com.pilot.kit.util.Checks;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -9,45 +14,40 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.Objects;
-
-import com.pilot.core.http.BoundedHttp;
-import com.pilot.kit.util.Checks;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 /**
- * 远程 MCP 的 OAuth 2.1 Bearer 令牌提供者：支持 {@code client_credentials} 换取令牌并按过期时间提前缓存刷新。
- * 不跟随重定向，异常与日志中永不输出 client_secret 或 access_token 明文。
+ * 远程 MCP 的 OAuth 2.1 Bearer 令牌提供者：支持 {@code client_credentials} 换取令牌并按过期时间提前刷新
+ * <p>
+ * 不跟随重定向，异常与日志中永不输出 {@code client_secret} 或 {@code access_token} 明文。
  */
-final class McpOAuthTokenProvider {
-    private static final Duration TOKEN_TIMEOUT = Duration.ofSeconds(15);
-    private static final long REFRESH_SKEW_SECONDS = 60L;
+class McpOAuthTokenProvider {
 
-    private final McpServerConfig.OAuthConfig config;
-    private final HttpClient http;
-    private final ObjectMapper mapper;
-    private final Clock clock;
+    private static final Duration TOKEN_TIMEOUT = Duration.ofSeconds(15); // 令牌接口请求超时
+    private static final long REFRESH_SKEW_SECONDS = 60L; // 过期前提前刷新的缓冲秒数
 
-    private volatile String cachedToken;
-    private volatile Instant expiresAt = Instant.EPOCH;
+    private final McpServerConfig.OAuthConfig config; // OAuth 客户端凭据配置
+    private final HttpClient http; // 复用的受限 HTTP 客户端
+    private final ObjectMapper mapper; // 令牌 JSON 解析器
+    private final Clock clock; // 时钟（支持测试注入）
+
+    private volatile String cachedToken; // 当前缓存的 Bearer 令牌
+    private volatile Instant expiresAt = Instant.EPOCH; // 令牌过期时间
 
     McpOAuthTokenProvider(McpServerConfig.OAuthConfig config, HttpClient http, ObjectMapper mapper) {
         this(config, http, mapper, Clock.systemUTC());
     }
 
     McpOAuthTokenProvider(McpServerConfig.OAuthConfig config, HttpClient http, ObjectMapper mapper, Clock clock) {
-        this.config = Objects.requireNonNull(config, "config must not be null");
-        this.http = Objects.requireNonNull(http, "http must not be null");
-        this.mapper = Objects.requireNonNull(mapper, "mapper must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.config = Checks.isNotNull(config, "OAuth 配置不能为空");
+        this.http = Checks.isNotNull(http, "HTTP 客户端不能为空");
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
+        this.clock = Checks.isNotNull(clock, "时钟不能为空");
     }
 
     synchronized String bearerToken() {
         Instant now = clock.instant();
         if (cachedToken != null && !cachedToken.isBlank()
-            && now.isBefore(expiresAt.minusSeconds(REFRESH_SKEW_SECONDS))) {
+                && now.isBefore(expiresAt.minusSeconds(REFRESH_SKEW_SECONDS))) {
             return cachedToken;
         }
         String invalid = McpServerConfig.validateRemoteUrl(config.tokenUrl());
@@ -60,9 +60,12 @@ final class McpOAuthTokenProvider {
         if (!config.scope().isEmpty()) {
             form.append("&scope=").append(encode(config.scope()));
         }
-        HttpRequest req = HttpRequest.newBuilder(URI.create(config.tokenUrl())).timeout(TOKEN_TIMEOUT)
-            .header("Content-Type", "application/x-www-form-urlencoded").header("Accept", "application/json")
-            .POST(HttpRequest.BodyPublishers.ofString(form.toString(), StandardCharsets.UTF_8)).build();
+        HttpRequest req = HttpRequest.newBuilder(URI.create(config.tokenUrl()))
+                .timeout(TOKEN_TIMEOUT)
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("Accept", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(form.toString(), StandardCharsets.UTF_8))
+                .build();
         try (BoundedHttp.Exchange exchange = BoundedHttp.open(http, req, TOKEN_TIMEOUT, 64 * 1024)) {
             int code = exchange.statusCode();
             byte[] body = exchange.body().readAllBytes();
@@ -85,10 +88,12 @@ final class McpOAuthTokenProvider {
         }
     }
 
-    /** 当携带 OAuth 令牌遭遇 HTTP 401 时强制刷新令牌；若已被并发请求刷新则直接复用新令牌。 */
+    /**
+     * 遭遇 HTTP 401 时强制刷新令牌；若已被并发请求刷新则直接复用新令牌
+     */
     synchronized String refreshBearerToken(String failedToken) {
         if (cachedToken != null && !cachedToken.isBlank() && failedToken != null && !failedToken.equals(cachedToken)
-            && clock.instant().isBefore(expiresAt.minusSeconds(REFRESH_SKEW_SECONDS))) {
+                && clock.instant().isBefore(expiresAt.minusSeconds(REFRESH_SKEW_SECONDS))) {
             return cachedToken;
         }
         cachedToken = null;

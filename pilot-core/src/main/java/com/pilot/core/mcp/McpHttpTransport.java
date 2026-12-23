@@ -1,58 +1,51 @@
 package com.pilot.core.mcp;
 
-import java.io.BufferedReader;
-import java.io.ByteArrayOutputStream;
-import java.io.FilterInputStream;
+import com.pilot.core.http.BoundedHttp;
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
-import javax.net.ssl.SSLSession;
-
-import com.pilot.core.http.BoundedHttp;
-import com.pilot.kit.util.Checks;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
 /**
- * 远程 MCP Streamable HTTP 传输层（支持 JSON 与 SSE 流式响应、Mcp-Session-Id 与断线重初始化）。
- *
- * <p>安全边界：不跟随重定向（防跨站或降级泄露 Authorization 头）、强制响应体积上限、
- * 异常消息永不输出请求头明文。
+ * 远程 MCP Streamable HTTP 传输层（支持 JSON 与 SSE 流式响应、Mcp-Session-Id、OAuth 401 刷新与断线重初始化）
+ * <p>
+ * 安全边界：不跟随重定向（防跨站或降级泄露 Authorization 头）、强制响应体积上限、异常消息永不输出请求头明文；
+ * 报文编解码与 SSE 流解析委托给 {@link McpHttpWire}。
  */
-final class McpHttpTransport implements AutoCloseable {
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15);
+class McpHttpTransport implements AutoCloseable {
+
+    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(15); // HTTP 建连超时
     private static final Set<String> RESTRICTED_HEADERS =
-        Set.of("host", "content-length", "transfer-encoding", "connection", "upgrade", "http2-settings", "te");
+            Set.of("host", "content-length", "transfer-encoding", "connection", "upgrade", "http2-settings", "te"); // 禁止透传的受限请求头
 
-    private final String name;
-    private final McpServerConfig config;
-    private final URI baseUri;
-    private final ObjectMapper mapper;
-    private final Runnable onToolsListChanged;
-    private final HttpClient http;
-    private final McpOAuthTokenProvider oauthProvider;
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private final AtomicLong requestIds = new AtomicLong();
+    private final String name; // 服务器名
+    private final McpServerConfig config; // 服务器配置
+    private final URI baseUri; // 远程 MCP 端点地址
+    private final ObjectMapper mapper; // JSON 序列化器
+    private final Runnable onToolsListChanged; // 工具清单变更通知回调
+    private final HttpClient http; // 禁止重定向的 HTTP 客户端
+    private final McpOAuthTokenProvider oauthProvider; // 可选 OAuth 令牌提供器
+    private final AtomicBoolean closed = new AtomicBoolean(); // 关闭标记
+    private final AtomicLong requestIds = new AtomicLong(); // 重连初始化专用请求 ID 计数器
 
-    private volatile boolean connected;
-    private volatile String sessionId;
-    private volatile String lastEventId;
+    private volatile boolean connected; // 是否已完成初始化握手
+    private volatile String sessionId; // 当前远端会话 ID（Mcp-Session-Id）
+    private volatile String lastEventId; // 最近收到的 SSE 事件 ID（Last-Event-ID）
 
     McpHttpTransport(String name, McpServerConfig config, ObjectMapper mapper, Runnable onToolsListChanged) {
         String invalid = McpServerConfig.validateRemoteUrl(config.url());
@@ -63,10 +56,12 @@ final class McpHttpTransport implements AutoCloseable {
         this.mapper = mapper;
         this.onToolsListChanged = onToolsListChanged == null ? () -> {
         } : onToolsListChanged;
-        this.http =
-            HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
+        this.http = HttpClient.newBuilder()
+                .connectTimeout(CONNECT_TIMEOUT)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
         this.oauthProvider = config.oauth() != null && config.oauth().configured()
-            ? new McpOAuthTokenProvider(config.oauth(), this.http, mapper) : null;
+                ? new McpOAuthTokenProvider(config.oauth(), this.http, mapper) : null;
     }
 
     boolean running() {
@@ -98,8 +93,34 @@ final class McpHttpTransport implements AutoCloseable {
         }
     }
 
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        connected = false;
+        String sid = sessionId;
+        sessionId = null;
+        if (sid != null && !sid.isBlank()) {
+            try {
+                HttpRequest deleteReq = baseRequest(baseUri, Duration.ofSeconds(3))
+                        .header("Mcp-Session-Id", sid)
+                        .DELETE()
+                        .build();
+                try (var ignored = BoundedHttp.open(http, deleteReq, Duration.ofSeconds(3), BoundedHttp.ERROR_BYTES)) {
+                    // 仅需完成受限 DELETE 通知，响应体直接丢弃关闭
+                }
+            } catch (IOException | InterruptedException | RuntimeException ignored) {
+                if (ignored instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
+        http.close();
+    }
+
     private synchronized void initializeExpiredSession(long id, Map<String, Object> params, long deadline,
-        String failedSessionId) {
+            String failedSessionId) {
         String current = sessionId;
         if (current != null && !current.isBlank() && !current.equals(failedSessionId)) {
             return;
@@ -113,63 +134,61 @@ final class McpHttpTransport implements AutoCloseable {
         return McpAppResource.initializeParams(McpClient.PROTOCOL_VERSION);
     }
 
-    private record RetryState(boolean expiredSession, boolean unauthorized, String overrideToken) {
-    }
-
     private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
-        AtomicBoolean dispatched, boolean retryExpiredSession) {
+            AtomicBoolean dispatched, boolean retryExpiredSession) {
         return postStreamable(id, method, params, deadline, dispatched,
-            new RetryState(retryExpiredSession, true, null));
+                new RetryState(retryExpiredSession, true, null));
     }
 
     private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
-        AtomicBoolean dispatched, RetryState retry) {
-        byte[] payload = encodeRequest(id, method, params);
-        PreparedRequest prepared = buildJsonRpcPost(payload, deadline, true, retry.overrideToken());
+            AtomicBoolean dispatched, RetryState retry) {
+        byte[] payload = McpHttpWire.encodeRequest(mapper, id, method, params);
+        PreparedRequest prepared = buildJsonRpcPost(payload, deadline, true, retry.getOverrideToken());
         dispatched.set(true);
-        HttpResponse<InputStream> response = send(prepared.request(), method);
+        HttpResponse<InputStream> response = send(prepared.getRequest(), method);
         boolean refreshUnauthorized = false;
         try (InputStream body = response.body()) {
             int code = response.statusCode();
-            if (code == 401 && retry.unauthorized() && prepared.oauthToken() != null) {
+            if (code == 401 && retry.isUnauthorized() && prepared.getOauthToken() != null) {
                 refreshUnauthorized = true;
             } else {
-                return consumeStreamableResponse(response, body, id, deadline, prepared.sentSessionId(),
-                    retry.expiredSession());
+                return consumeStreamableResponse(response, body, id, deadline, prepared.getSentSessionId(),
+                        retry.isExpiredSession());
             }
         } catch (IOException e) {
             throw new McpException("读取远程 MCP 响应失败：" + e.getMessage());
         }
         if (refreshUnauthorized) {
-            String refreshed = oauthProvider.refreshBearerToken(prepared.oauthToken());
+            String refreshed = oauthProvider.refreshBearerToken(prepared.getOauthToken());
             return postStreamable(id, method, params, deadline, dispatched,
-                new RetryState(retry.expiredSession(), false, refreshed));
+                    new RetryState(retry.isExpiredSession(), false, refreshed));
         }
         throw new McpException("读取远程 MCP 响应失败");
     }
 
     private JsonNode consumeStreamableResponse(HttpResponse<InputStream> response, InputStream body, long id,
-        long deadline, String sentSessionId, boolean retryExpiredSession) throws IOException {
+            long deadline, String sentSessionId, boolean retryExpiredSession) throws IOException {
         int code = response.statusCode();
         Checks.isTrue(!(code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank()),
-            () -> new ExpiredSessionException(sentSessionId));
+                () -> new ExpiredSessionException(sentSessionId));
         response.headers().firstValue("Mcp-Session-Id").filter(v -> !v.isBlank()).ifPresent(v -> sessionId = v.strip());
         Checks.isTrue(!(code >= 300 && code < 400), () -> {
             String location = response.headers().firstValue("Location").orElse("");
             return new McpException("远程 MCP 服务器返回重定向（HTTP " + code + (location.isBlank() ? "" : " -> " + location)
-                + "），为避免泄露认证头已停止跟随，请填写最终地址");
+                    + "），为避免泄露认证头已停止跟随，请填写最终地址");
         });
         Checks.isTrue(code >= 200 && code < 300, () -> {
-            String snippet = readErrorSnippet(body);
+            String snippet = McpHttpWire.readErrorSnippet(body);
             return new McpException(
-                "远程 MCP 服务器 " + name + " 返回 HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet));
+                    "远程 MCP 服务器 " + name + " 返回 HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet));
         });
         String contentType = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
         if (contentType.contains("text/event-stream")) {
-            return readSseResponse(body, id, deadline);
+            return McpHttpWire.readSseResponse(body, id, deadline, eventId -> lastEventId = eventId,
+                    onToolsListChanged, this::answerServerRequestAsync);
         }
-        byte[] bytes = readBounded(body, McpJson.MAX_FRAME_BYTES);
-        return extractRpcResult(bytes, id);
+        byte[] bytes = McpHttpWire.readBounded(body, McpJson.MAX_FRAME_BYTES);
+        return McpHttpWire.extractRpcResult(bytes, id);
     }
 
     private void sendNotification(String method, long deadline) {
@@ -180,18 +199,19 @@ final class McpHttpTransport implements AutoCloseable {
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("jsonrpc", "2.0");
         message.put("method", method);
-        PreparedRequest prepared = buildJsonRpcPost(encodeRaw(message), deadline, false, overrideToken);
-        HttpResponse<InputStream> response = send(prepared.request(), method);
+        PreparedRequest prepared = buildJsonRpcPost(McpHttpWire.encodeRaw(mapper, message), deadline, false,
+                overrideToken);
+        HttpResponse<InputStream> response = send(prepared.getRequest(), method);
         boolean refreshUnauthorized = false;
         try (InputStream body = response.body()) {
             int code = response.statusCode();
-            if (code == 401 && retryUnauthorized && prepared.oauthToken() != null) {
+            if (code == 401 && retryUnauthorized && prepared.getOauthToken() != null) {
                 refreshUnauthorized = true;
             } else {
                 Checks.isTrue(code >= 200 && code < 300, () -> {
-                    String snippet = readErrorSnippet(body);
+                    String snippet = McpHttpWire.readErrorSnippet(body);
                     return new McpException(
-                        "远程 MCP 通知 " + method + " 失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）");
+                            "远程 MCP 通知 " + method + " 失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）");
                 });
             }
         } catch (IOException e) {
@@ -200,79 +220,12 @@ final class McpHttpTransport implements AutoCloseable {
             }
         }
         if (refreshUnauthorized) {
-            String refreshed = oauthProvider.refreshBearerToken(prepared.oauthToken());
+            String refreshed = oauthProvider.refreshBearerToken(prepared.getOauthToken());
             sendNotification(method, deadline, false, refreshed);
         }
     }
 
-    private JsonNode readSseResponse(InputStream body, long requestId, long deadline) throws IOException {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
-            StringBuilder data = new StringBuilder();
-            long totalBytes = 0;
-            String line;
-            while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                Checks.isTrue(System.nanoTime() < deadline, () -> new McpException("远程 MCP 流式响应读取超时"));
-                totalBytes += line.length() + 1L;
-                Checks.isTrue(totalBytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("远程 MCP 流式响应超过大小上限"));
-                if (line.isEmpty()) {
-                    JsonNode matched = tryConsumeSseBlock(data.toString(), requestId);
-                    data.setLength(0);
-                    if (matched != null) {
-                        return matched;
-                    }
-                    continue;
-                }
-                if (line.startsWith("id:")) {
-                    String idValue = line.substring("id:".length()).strip();
-                    if (!idValue.isEmpty() && !idValue.contains("\0")) {
-                        lastEventId = idValue;
-                    }
-                    continue;
-                }
-                if (line.startsWith("data:")) {
-                    if (data.length() > 0) {
-                        data.append('\n');
-                    }
-                    String piece = line.substring("data:".length());
-                    if (piece.startsWith(" ")) {
-                        piece = piece.substring(1);
-                    }
-                    data.append(piece);
-                }
-            }
-            if (data.length() > 0) {
-                JsonNode matched = tryConsumeSseBlock(data.toString(), requestId);
-                if (matched != null) {
-                    return matched;
-                }
-            }
-        }
-        throw new McpException("远程 MCP 流式响应提前结束，未收到请求 " + requestId + " 的返回结果");
-    }
-
-    private JsonNode tryConsumeSseBlock(String block, long requestId) {
-        if (block == null || block.isBlank()) {
-            return null;
-        }
-        JsonNode node = McpJson.parse(block.getBytes(StandardCharsets.UTF_8));
-        if (node == null || node.isMissingNode()) {
-            return null;
-        }
-        if ("notifications/tools/list_changed".equals(node.path("method").asString("")) && !node.has("id")) {
-            onToolsListChanged.run();
-            return null;
-        }
-        if (node.has("method") && node.has("id")) {
-            answerServerRequestAsync(node);
-            return null;
-        }
-        if (!node.has("method") && node.has("id") && node.path("id").asLong(-1) == requestId) {
-            return validateAndUnwrap(node);
-        }
-        return null;
-    }
-
-    /** 异步应答远端服务器经 SSE 主动发起的 JSON-RPC 请求（如 ping），避免远端挂起等待。 */
+    // 异步应答远端服务器经 SSE 主动发起的 JSON-RPC 请求（如 ping），避免远端挂起等待
     private void answerServerRequestAsync(JsonNode request) {
         if (closed.get()) {
             return;
@@ -290,17 +243,18 @@ final class McpHttpTransport implements AutoCloseable {
                 return;
             }
             try {
-                byte[] payload = encodeRaw(reply);
+                byte[] payload = McpHttpWire.encodeRaw(mapper, reply);
                 HttpRequest.Builder req = baseRequest(baseUri, Duration.ofSeconds(10))
-                    .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
-                    .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+                        .header("Content-Type", "application/json")
+                        .header("Accept", "application/json, text/event-stream")
+                        .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
                 String sid = sessionId;
                 if (sid != null && !sid.isBlank()) {
                     req.header("Mcp-Session-Id", sid);
                 }
                 try (var ignored =
-                    BoundedHttp.open(http, req.build(), Duration.ofSeconds(10), BoundedHttp.ERROR_BYTES)) {
+                        BoundedHttp.open(http, req.build(), Duration.ofSeconds(10), BoundedHttp.ERROR_BYTES)) {
                     // 仅需把应答投递给服务端
                 }
             } catch (IOException | InterruptedException | RuntimeException ignored) {
@@ -311,41 +265,11 @@ final class McpHttpTransport implements AutoCloseable {
         });
     }
 
-    private JsonNode extractRpcResult(byte[] bytes, long requestId) {
-        Checks.isTrue(bytes.length > 0, () -> new McpException("远程 MCP 服务器返回空响应"));
-        JsonNode parsed = McpJson.parse(bytes);
-        Checks.isTrue(parsed != null && !parsed.isMissingNode(),
-            () -> new McpException("远程 MCP 服务器返回的响应不是合法 JSON-RPC"));
-        if (parsed.isArray()) {
-            for (JsonNode item : parsed) {
-                if (!item.has("method") && item.has("id") && item.path("id").asLong(-1) == requestId) {
-                    return validateAndUnwrap(item);
-                }
-            }
-            throw new McpException("远程 MCP 批量响应中未包含请求 " + requestId + " 的结果");
-        }
-        return validateAndUnwrap(parsed);
-    }
-
-    private JsonNode validateAndUnwrap(JsonNode node) {
-        Checks
-            .isTrue(
-                !(!"2.0".equals(node.path("jsonrpc").asString("")) || node.has("result") == node.has("error")
-                    || node.has("result") && !node.path("result").isObject()
-                    || node.has("error") && !node.path("error").isObject()),
-                () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
-        JsonNode error = node.path("error");
-        Checks.isTrue(error.isMissingNode() || error.isNull(),
-            () -> new McpException(error.path("message").asString("MCP 服务器返回错误")
-                + (error.has("code") ? "（code " + error.path("code").asInt() + "）" : "")));
-        return node.path("result");
-    }
-
     private HttpResponse<InputStream> send(HttpRequest request, String method) {
         try {
             Duration idleTimeout = request.timeout().orElse(Duration.ofSeconds(30));
-            return boundedSend(request, idleTimeout, McpJson.MAX_FRAME_BYTES);
-        } catch (java.net.http.HttpTimeoutException e) {
+            return McpHttpWire.boundedSend(http, request, idleTimeout, McpJson.MAX_FRAME_BYTES);
+        } catch (HttpTimeoutException e) {
             throw new McpException("远程 MCP 服务器 " + name + " 调用超时（" + method + "）");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -355,64 +279,13 @@ final class McpHttpTransport implements AutoCloseable {
         }
     }
 
-    private HttpResponse<InputStream> boundedSend(HttpRequest request, Duration idleTimeout, int maxBytes)
-        throws IOException, InterruptedException {
-        BoundedHttp.Exchange exchange = BoundedHttp.open(http, request, idleTimeout, maxBytes);
-        InputStream body = new FilterInputStream(exchange.body()) {
-            @Override
-            public void close() throws IOException {
-                exchange.close();
-            }
-        };
-        return new HttpResponse<>() {
-            @Override
-            public int statusCode() {
-                return exchange.statusCode();
-            }
-
-            @Override
-            public HttpRequest request() {
-                return request;
-            }
-
-            @Override
-            public Optional<HttpResponse<InputStream>> previousResponse() {
-                return Optional.empty();
-            }
-
-            @Override
-            public HttpHeaders headers() {
-                return exchange.headers();
-            }
-
-            @Override
-            public InputStream body() {
-                return body;
-            }
-
-            @Override
-            public Optional<SSLSession> sslSession() {
-                return Optional.empty();
-            }
-
-            @Override
-            public URI uri() {
-                return request.uri();
-            }
-
-            @Override
-            public HttpClient.Version version() {
-                return HttpClient.Version.HTTP_1_1;
-            }
-        };
-    }
-
     private PreparedRequest buildJsonRpcPost(byte[] payload, long deadline, boolean includeEventId,
-        String overrideBearerToken) {
-        HttpRequest.Builder req = baseRequest(baseUri, remainingDuration(deadline), false)
-            .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
-            .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
-            .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+            String overrideBearerToken) {
+        HttpRequest.Builder req = baseRequest(baseUri, McpHttpWire.remainingDuration(deadline), false)
+                .header("Content-Type", "application/json")
+                .header("Accept", "application/json, text/event-stream")
+                .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
         String oauthUsed = null;
         if (overrideBearerToken != null) {
             req.header("Authorization", "Bearer " + overrideBearerToken);
@@ -471,76 +344,37 @@ final class McpHttpTransport implements AutoCloseable {
         return builder;
     }
 
-    private record PreparedRequest(HttpRequest request, String sentSessionId, String oauthToken) {
-    }
+    @Getter
+    private static class RetryState {
 
-    private byte[] encodeRequest(long id, String method, Map<String, Object> params) {
-        Map<String, Object> message = new LinkedHashMap<>();
-        message.put("jsonrpc", "2.0");
-        message.put("id", id);
-        message.put("method", method);
-        message.put("params", params == null ? Map.of() : params);
-        return encodeRaw(message);
-    }
+        private final boolean expiredSession; // 404 时是否允许重初始化重试
+        private final boolean unauthorized; // 401 时是否允许刷新 OAuth 令牌重试
+        private final String overrideToken; // 刷新后覆盖使用的 Bearer 令牌
 
-    private byte[] encodeRaw(Map<String, Object> message) {
-        byte[] bytes = mapper.writeValueAsString(message).getBytes(StandardCharsets.UTF_8);
-        Checks.isTrue(bytes.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
-        return bytes;
-    }
-
-    private static byte[] readBounded(InputStream stream, int maxBytes) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int total = 0;
-        int n;
-        while ((n = stream.read(buf)) != -1) {
-            total += n;
-            Checks.isTrue(total <= maxBytes, () -> new McpException("远程 MCP 响应超过大小上限（" + maxBytes + " 字节）"));
-            out.write(buf, 0, n);
-        }
-        return out.toByteArray();
-    }
-
-    private static String readErrorSnippet(InputStream stream) {
-        try {
-            byte[] buf = stream.readNBytes(512);
-            return new String(buf, StandardCharsets.UTF_8).replaceAll("\\s+", " ").strip();
-        } catch (IOException e) {
-            return "";
+        private RetryState(boolean expiredSession, boolean unauthorized, String overrideToken) {
+            this.expiredSession = expiredSession;
+            this.unauthorized = unauthorized;
+            this.overrideToken = overrideToken;
         }
     }
 
-    private static Duration remainingDuration(long deadline) {
-        return Duration.ofNanos(Math.max(1L, deadline - System.nanoTime()));
+    @Getter
+    private static class PreparedRequest {
+
+        private final HttpRequest request; // 已构造好的 HTTP 请求
+        private final String sentSessionId; // 本次请求携带的会话 ID
+        private final String oauthToken; // 本次请求自动附带的 OAuth 令牌
+
+        private PreparedRequest(HttpRequest request, String sentSessionId, String oauthToken) {
+            this.request = request;
+            this.sentSessionId = sentSessionId;
+            this.oauthToken = oauthToken;
+        }
     }
 
-    @Override
-    public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
-        connected = false;
-        String sid = sessionId;
-        sessionId = null;
-        if (sid != null && !sid.isBlank()) {
-            try {
-                HttpRequest deleteReq =
-                    baseRequest(baseUri, Duration.ofSeconds(3)).header("Mcp-Session-Id", sid).DELETE().build();
-                try (var ignored = BoundedHttp.open(http, deleteReq, Duration.ofSeconds(3), BoundedHttp.ERROR_BYTES)) {
-                    // 仅需完成受限 DELETE 通知，响应体直接丢弃关闭
-                }
-            } catch (IOException | InterruptedException | RuntimeException ignored) {
-                if (ignored instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        }
-        http.close();
-    }
+    private static class ExpiredSessionException extends RuntimeException {
 
-    private static final class ExpiredSessionException extends RuntimeException {
-        private final String sessionId;
+        private final String sessionId; // 失效的远端会话 ID
 
         private ExpiredSessionException(String sessionId) {
             this.sessionId = sessionId;

@@ -1,25 +1,27 @@
 package com.pilot.core.mcp;
 
+import tools.jackson.databind.JsonNode;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
-import tools.jackson.databind.JsonNode;
-
 /**
- * 服务器声明的一个工具。{@code readOnlyHint} 来自 MCP 的 annotations，默认不可信：
- * 只有显式本地信任（用户批准并信任，或用户级覆盖策略）可以用于只读放行。
- *
- * <p>{@code annotations} 保留服务器原始声明，用于信任模型的工具哈希钉住：
- * 事后翻转 {@code readOnlyHint} 或改写 description/schema/{@code _meta.ui} 都会被哈希漂移发现。
+ * 服务器声明的单个 MCP 工具元数据
+ * <p>
+ * {@code readOnlyHint} 由服务器自报且默认不可信，需结合本地信任钉住使用；
+ * {@code annotations} 与可选 {@code ui} 元数据一并参与工具 SHA-256 指纹计算以防止漂移篡改。
  */
 public record McpToolInfo(String name, String description, JsonNode inputSchema, boolean readOnlyHint,
-    JsonNode annotations, UiMeta ui) {
+        JsonNode annotations, UiMeta ui) {
 
-    /** 工具可选的 MCP Apps 只读 UI 声明（解析自 {@code _meta.ui} 或 {@code _meta["ui/resourceUri"]}）。 */
+    /**
+     * 工具可选的 MCP Apps 只读 UI 声明（解析自 {@code _meta.ui} 或 {@code _meta["ui/resourceUri"]}）
+     */
     public record UiMeta(String resourceUri, String title, Integer height, List<String> permissions) {
-        private static final int MAX_HEIGHT = 4096;
+
+        private static final int MAX_HEIGHT = 4096; // UI 面板允许声明的最大高度像素
 
         public UiMeta {
             resourceUri = resourceUri == null ? "" : resourceUri.strip();
@@ -32,7 +34,9 @@ public record McpToolInfo(String name, String description, JsonNode inputSchema,
             permissions = permissions == null ? List.of() : List.copyOf(permissions);
         }
 
-        /** 从工具 JSON 的 {@code _meta} 节点解析可选 UI 描述；缺少有效 {@code resourceUri} 时返回 {@code null}。 */
+        /**
+         * 从工具 JSON 的 {@code _meta} 节点解析可选 UI 元数据；缺少有效 {@code resourceUri} 时返回 {@code null}
+         */
         public static UiMeta fromToolMeta(JsonNode meta) {
             if (meta == null || !meta.isObject()) {
                 return null;
@@ -86,9 +90,11 @@ public record McpToolInfo(String name, String description, JsonNode inputSchema,
         description = description == null ? "" : description.strip();
     }
 
-    /** 兼容既有 5 参构造器（无 {@code _meta.ui} 时 {@code ui} 为 {@code null}）。 */
+    /**
+     * 兼容既有 5 参构造器（无 {@code _meta.ui} 时 {@code ui} 为 {@code null}）
+     */
     public McpToolInfo(String name, String description, JsonNode inputSchema, boolean readOnlyHint,
-        JsonNode annotations) {
+            JsonNode annotations) {
         this(name, description, inputSchema, readOnlyHint, annotations, null);
     }
 }

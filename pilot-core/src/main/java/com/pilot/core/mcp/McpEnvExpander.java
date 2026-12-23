@@ -5,10 +5,12 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 展开 MCP 配置中的 {@code ${ENV_VAR}} 与 {@code ${ENV_VAR:-default}} 占位符，避免密钥明文写入仓库 {@code .mcp.json}。
+ * 展开 MCP 配置中的 {@code ${ENV_VAR}} 与 {@code ${ENV_VAR:-default}} 占位符，避免密钥明文写入仓库 {@code .mcp.json}
  */
 final class McpEnvExpander {
-    private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?}");
+
+    private static final Pattern PLACEHOLDER =
+            Pattern.compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?}"); // 环境变量占位符匹配模式
 
     private McpEnvExpander() {
     }

@@ -1,5 +1,6 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.mcp;
+
+import lombok.Getter;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -8,19 +9,41 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 面向 Codex {@code config.toml} 的轻量零依赖 {@code [mcp_servers.*]} 只读解析器。
- *
- * <p>仅提取 {@code [mcp_servers.<name>]} 及其 {@code .env}/{@code .http_headers} 子节，
+ * 面向 Codex {@code config.toml} 的轻量零依赖 {@code [mcp_servers.*]} 只读解析器
+ * <p>
+ * 仅提取 {@code [mcp_servers.<name>]} 及其 {@code .env}/{@code .http_headers} 子节，
  * 使用线性字符扫描避免正则回溯风险。
  */
 final class ExternalMcpTomlParser {
-    private static final String SECTION_PREFIX = "mcp_servers.";
 
-    record ParsedEntry(String name, String transport, String command, List<String> args, Map<String, String> env,
-        String url, Map<String, String> headers, boolean isDisabled) {
-    }
+    private static final String SECTION_PREFIX = "mcp_servers."; // Codex MCP 表节前缀
 
     private ExternalMcpTomlParser() {
+    }
+
+    @Getter
+    static class ParsedEntry {
+
+        private final String name; // 服务器名称
+        private final String transport; // 传输类型
+        private final String command; // 本地启动命令
+        private final List<String> args; // 启动参数列表
+        private final Map<String, String> env; // 环境变量
+        private final String url; // 远程地址
+        private final Map<String, String> headers; // 远程请求头
+        private final boolean disabled; // 是否禁用
+
+        ParsedEntry(String name, String transport, String command, List<String> args, Map<String, String> env,
+                String url, Map<String, String> headers, boolean disabled) {
+            this.name = name;
+            this.transport = transport;
+            this.command = command;
+            this.args = args;
+            this.env = env;
+            this.url = url;
+            this.headers = headers;
+            this.disabled = disabled;
+        }
     }
 
     static List<ParsedEntry> parseMcpServers(String tomlContent) {
@@ -39,16 +62,16 @@ final class ExternalMcpTomlParser {
     }
 
     private static SectionTarget handleLogicalLine(String cleaned, SectionTarget currentSection,
-        Map<String, MutableServer> servers) {
+            Map<String, MutableServer> servers) {
         if (isTableHeader(cleaned)) {
             SectionTarget nextSection = parseSectionHeader(cleaned.substring(1, cleaned.length() - 1).strip());
             if (nextSection != null) {
-                servers.computeIfAbsent(nextSection.serverName(), MutableServer::new);
+                servers.computeIfAbsent(nextSection.getServerName(), MutableServer::new);
             }
             return nextSection;
         }
         if (currentSection != null) {
-            applyKeyValue(servers.get(currentSection.serverName()), currentSection.subSection(), cleaned);
+            applyKeyValue(servers.get(currentSection.getServerName()), currentSection.getSubSection(), cleaned);
         }
         return currentSection;
     }
@@ -135,8 +158,8 @@ final class ExternalMcpTomlParser {
             case "type", "transport" -> server.transport = unquoteString(rawValue);
             case "env" -> server.env.putAll(parseInlineTable(rawValue));
             case "http_headers", "headers" -> server.headers.putAll(parseInlineTable(rawValue));
-            case "disabled" -> server.isDisabled = "true".equalsIgnoreCase(rawValue);
-            case "enabled" -> server.isDisabled = "false".equalsIgnoreCase(rawValue);
+            case "disabled" -> server.disabled = "true".equalsIgnoreCase(rawValue);
+            case "enabled" -> server.disabled = "false".equalsIgnoreCase(rawValue);
             default -> {
                 // 忽略未知扩展字段以保持只读前向兼容
             }
@@ -244,8 +267,7 @@ final class ExternalMcpTomlParser {
         if (first != '"' || last != '"') {
             return rawText;
         }
-        String inner = rawText.substring(1, rawText.length() - 1);
-        return unescapeDoubleQuoted(inner);
+        return unescapeDoubleQuoted(rawText.substring(1, rawText.length() - 1));
     }
 
     private static String unescapeDoubleQuoted(String inner) {
@@ -269,18 +291,28 @@ final class ExternalMcpTomlParser {
         return decoded.toString();
     }
 
-    private record SectionTarget(String serverName, String subSection) {
+    @Getter
+    private static class SectionTarget {
+
+        private final String serverName; // 表节归属服务器名
+        private final String subSection; // 子节名称（env/http_headers/空）
+
+        private SectionTarget(String serverName, String subSection) {
+            this.serverName = serverName;
+            this.subSection = subSection;
+        }
     }
 
-    private static final class MutableServer {
-        final String name;
-        String transport = "";
-        String command = "";
-        List<String> args = List.of();
-        final Map<String, String> env = new LinkedHashMap<>();
-        String url = "";
-        final Map<String, String> headers = new LinkedHashMap<>();
-        boolean isDisabled;
+    private static class MutableServer {
+
+        final String name; // 服务器名
+        String transport = ""; // 传输类型
+        String command = ""; // 本地启动命令
+        List<String> args = List.of(); // 启动参数
+        final Map<String, String> env = new LinkedHashMap<>(); // 环境变量
+        String url = ""; // 远程服务地址
+        final Map<String, String> headers = new LinkedHashMap<>(); // 远程请求头
+        boolean disabled; // 是否禁用
 
         MutableServer(String name) {
             this.name = name;
@@ -288,7 +320,7 @@ final class ExternalMcpTomlParser {
 
         ParsedEntry toParsedEntry() {
             return new ParsedEntry(name, transport, command, List.copyOf(args), Map.copyOf(env), url,
-                Map.copyOf(headers), isDisabled);
+                    Map.copyOf(headers), disabled);
         }
     }
 }

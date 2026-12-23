@@ -1,0 +1,206 @@
+package com.pilot.core.mcp;
+
+import com.pilot.kit.util.Checks;
+import tools.jackson.databind.ObjectMapper;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
+
+/**
+ * MCP 活跃客户端连接池：管理按（工作区, 服务器名）隔离的进程/HTTP 句柄、串行启动锁、配置变更淘汰与退出回收
+ */
+class McpClientPool {
+
+    private final ObjectMapper mapper; // JSON 序列化器
+    private final Path logDir; // stderr 日志目录（可为 null）
+    private final Map<String, McpClient> clients = new ConcurrentHashMap<>(); // 活跃客户端池
+    private final Map<String, Object> clientLocks = new ConcurrentHashMap<>(); // 按服务器隔离的启动锁
+    private final Map<String, String> failures = new ConcurrentHashMap<>(); // 最近一次启动失败原因
+    private volatile boolean closed; // 连接池关闭标记
+
+    McpClientPool(ObjectMapper mapper, Path logDir) {
+        this.mapper = mapper;
+        this.logDir = logDir;
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    String failure(String clientKey) {
+        return failures.get(clientKey);
+    }
+
+    /**
+     * 检查当前缓存客户端是否与最新配置和工作区匹配，不匹配时立即停用或丢弃旧句柄
+     */
+    McpClient inspectClient(String clientKey, McpServerConfig config, String extraPath, Path canonicalWorkspace) {
+        McpClient cached = clients.get(clientKey);
+        if (cached != null) {
+            if (config == null || !config.usable()) {
+                discard(clientKey, cached);
+            } else if (!cached.matches(config, extraPath) || !cached.matchesWorkspace(canonicalWorkspace)) {
+                // 配置变更后立即关闭旧连接防泄漏，同时保留已停用句柄供状态页展示“配置已变更”
+                cached.close();
+            }
+        }
+        return clients.get(clientKey);
+    }
+
+    /**
+     * 在单服务器锁内获取运行中客户端，必要时按权限校验结果启动或重连
+     */
+    McpClient acquire(Path workspace, String server, String clientKey, McpManager.Selection expected,
+            boolean allowStart, Supplier<McpManager.Selection> selector,
+            BiConsumer<McpServerConfig, List<McpToolInfo>> onStarted) {
+        synchronized (clientLocks.computeIfAbsent(clientKey, ignored -> new Object())) {
+            return acquireLocked(workspace, server, clientKey, expected, allowStart, selector, onStarted);
+        }
+    }
+
+    /**
+     * 用户级配置更新后，淘汰配置已变化的服务器句柄
+     */
+    void retireChangedServers(Map<String, McpServerConfig> before, Map<String, McpServerConfig> after) {
+        before.forEach((server, config) -> {
+            if (!Objects.equals(config, after.get(server))) {
+                clients.forEach((clientKey, client) -> {
+                    if (clientKey.endsWith("\u0000" + server)) {
+                        discard(clientKey, client);
+                    }
+                });
+            }
+        });
+    }
+
+    /**
+     * 关闭全部活跃客户端并等待本地子进程真正退出，避免 Windows 残留目录句柄
+     */
+    synchronized void closeAll() {
+        // 先收集句柄再关闭：terminate 会把进程引用置空
+        List<ProcessHandle> handles = new ArrayList<>();
+        for (McpClient client : clients.values()) {
+            ProcessHandle handle = client.handle();
+            if (handle != null) {
+                handles.add(handle);
+            }
+        }
+        closed = true;
+        clients.values().forEach(McpClient::close);
+        clients.clear();
+        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        for (ProcessHandle handle : handles) {
+            long remaining = (deadline - System.nanoTime()) / 1_000_000L;
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                handle.onExit().get(remaining, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ExecutionException | TimeoutException e) {
+                // 已退出或超时均不阻塞关闭流程
+            }
+        }
+    }
+
+    static void validateExpected(McpManager.Selection selected, McpManager.Selection expected) {
+        Checks.isTrue(
+                Objects.equals(selected.config(), expected.config())
+                        && selected.extraPath().equals(expected.extraPath())
+                        && selected.workspace().equals(expected.workspace()),
+                () -> new McpException("MCP 配置在权限检查后已变化，请重新发现并确认启动配置"));
+    }
+
+    static McpServerConfig requireUsable(String server, McpServerConfig config) {
+        Checks.isNotNull(config, () -> new McpException("没有名为 " + server + " 的 MCP 服务器；请先用 mcp_tools 查看配置"));
+        Checks.isTrue(config.usable(), () -> new McpException(
+                "MCP 服务器 " + server + " 无法使用：" + (config.unsupported() == null ? "缺少 command" : config.unsupported())));
+        return config;
+    }
+
+    private McpClient acquireLocked(Path workspace, String server, String clientKey, McpManager.Selection expected,
+            boolean allowStart, Supplier<McpManager.Selection> selector,
+            BiConsumer<McpServerConfig, List<McpToolInfo>> onStarted) {
+        Checks.isTrue(!closed, () -> new McpException("MCP 管理器已关闭"));
+        McpManager.Selection selected = selector.get();
+        validateExpected(selected, expected);
+        McpServerConfig config = requireUsable(server, selected.config());
+        McpClient existing = selected.client();
+        if (existing != null && !McpManager.isCurrent(selected)) {
+            if (!allowStart) {
+                existing.close();
+                throw new McpException("MCP 服务器 " + server + " 配置已变更，旧连接已停用；请先用 mcp_tools 重新发现工具后再按新配置启动");
+            }
+            discard(clientKey, existing);
+            existing = null;
+        }
+        validateRunningPermission(existing, expected, allowStart);
+        if (existing != null && existing.running()) {
+            return existing;
+        }
+        if (existing != null) {
+            if (existing.crashed()) {
+                existing.closeCrashed();
+            } else {
+                existing.close();
+            }
+        }
+        return startClient(workspace, server, clientKey, selected, config, selector, onStarted);
+    }
+
+    private void validateRunningPermission(McpClient existing, McpManager.Selection expected, boolean allowStart) {
+        boolean sameOrCrashedReconnect = existing != null
+                && (existing == expected.client() || (expected.client() != null && expected.client().crashed()))
+                && (existing.running() || existing.crashed());
+        Checks.isTrue(allowStart || sameOrCrashedReconnect,
+                () -> new McpException("MCP 连接状态已变化或尚未启动；请先用 mcp_tools 重新发现并按权限确认，未执行本次调用"));
+    }
+
+    private McpClient startClient(Path workspace, String server, String clientKey, McpManager.Selection selected,
+            McpServerConfig config, Supplier<McpManager.Selection> selector,
+            BiConsumer<McpServerConfig, List<McpToolInfo>> onStarted) {
+        Path log = logDir == null ? null : logDir.resolve(safe(server) + ".log");
+        McpClient fresh = new McpClient(server, config, workspace, log, mapper, selected.extraPath());
+        try {
+            fresh.start(McpManager.START_TIMEOUT);
+            List<McpToolInfo> declared = fresh.tools(McpManager.LIST_TIMEOUT);
+            McpManager.Selection after = selector.get();
+            validateExpected(after, new McpManager.Selection(config, selected.extraPath(), null, selected.workspace()));
+            onStarted.accept(config, declared);
+        } catch (McpException e) {
+            fresh.close();
+            clients.remove(clientKey);
+            failures.put(clientKey, e.getMessage());
+            throw e;
+        }
+        failures.remove(clientKey);
+        clients.put(clientKey, fresh);
+        if (closed) {
+            discard(clientKey, fresh);
+            throw new McpException("MCP 管理器已关闭");
+        }
+        return fresh;
+    }
+
+    private void discard(String clientKey, McpClient expected) {
+        if (clients.remove(clientKey, expected)) {
+            expected.close();
+        }
+    }
+
+    private static String safe(String name) {
+        return name.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+}
