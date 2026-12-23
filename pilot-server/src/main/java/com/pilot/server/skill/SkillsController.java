@@ -23,27 +23,24 @@ import com.pilot.core.skill.SkillSource;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 技能目录查询与管理接口：供前端 `/` 快捷命令菜单与设置页查看、启停、置顶、安装与卸载技能。
- *
- * <p>{@code GET /api/skills} 返回完整清单（含已禁用项及 {@code enabled/eager} 状态），
- * 方便设置页重新开启被禁用的技能；{@code invalid} 列表亮出校验失败的技能名称与原因。
+ * 技能目录查询与管理 HTTP 接口：提供清单浏览、详情查看、启停/置顶切换、卸载及来源预览安装。
  */
 @RestController
 @RequestMapping("/api/skills")
-@RequiredArgsConstructor
 public class SkillsController {
-    private final SkillService skills;
-    private final SkillInstallService installer;
-    private final SessionService sessions;
 
-    /**
-     * 技能清单。技能目录按工作区解析（项目级技能随仓库走），因此以会话为锚点；
-     * 不带 sessionId 时按默认工作区返回（用于新建会话前的展示）。
-     * {@code projectRoot}/{@code userRoot} 是两个安装位置，供设置页引导用户往哪放。
-     */
+    private final SkillService skills; // 技能目录扫描与偏好管理服务
+    private final SkillInstallService installer; // 技能来源预览与安装服务
+    private final SessionService sessions; // 会话查询服务（解析工作区）
+
+    public SkillsController(SkillService skills, SkillInstallService installer, SessionService sessions) {
+        this.skills = Checks.isNotNull(skills, "skills 不能为空");
+        this.installer = Checks.isNotNull(installer, "installer 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+    }
+
+    /** 按会话工作区列出全部技能（含已禁用项与校验失败列表）及项目/用户安装根目录。 */
     @GetMapping
     public SkillsResponse list(@RequestParam(name = "sessionId", required = false) String sessionId) {
         String workspace = SessionLookup.workspaceOrNull(sessions, sessionId);
@@ -60,8 +57,8 @@ public class SkillsController {
     @GetMapping("/detail")
     public SkillDetailResponse detail(@RequestParam(name = "name", required = false) String name,
         @RequestParam(name = "sessionId", required = false) String sessionId) {
-        String trimmed = name == null ? "" : name.strip();
-        Checks.isTrue(!trimmed.isEmpty(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
+        String trimmed =
+            Checks.isNotBlank(name, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
         String workspace = SessionLookup.workspaceOrNull(sessions, sessionId);
         Skill skill = skills.rawCatalogFor(workspace).find(trimmed)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到技能：" + trimmed));
@@ -72,11 +69,11 @@ public class SkillsController {
             skills.isEager(manifest, prefs), skill.body(), skill.files());
     }
 
-    /** 更新技能启用状态与内置技能常驻预加载状态；非内置技能自动忽略 {@code eager}。 */
+    /** 更新技能启用状态与内置技能常驻预加载状态；非内置技能自动忽略 eager。 */
     @PutMapping("/state")
     public SkillsResponse updateState(@RequestBody(required = false) SkillStateRequest request) {
-        String trimmed = request == null || request.name() == null ? "" : request.name().strip();
-        Checks.isTrue(!trimmed.isEmpty(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
+        String trimmed = Checks.isNotBlank(request == null ? null : request.name(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
         String workspace = SessionLookup.workspaceOrNull(sessions, request.sessionId());
         Skill skill = skills.rawCatalogFor(workspace).find(trimmed)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到技能：" + trimmed));
@@ -85,13 +82,13 @@ public class SkillsController {
         return list(request.sessionId());
     }
 
-    /** 卸载 project 或 user 来源的技能目录；内置技能不可卸载，应使用 state 接口禁用。 */
+    /** 卸载 project 或 user 来源技能目录；内置技能不可卸载，应通过 state 接口禁用。 */
     @DeleteMapping
     public DeleteResponse delete(@RequestParam(name = "name", required = false) String name,
         @RequestParam(name = "source", required = false) String source,
         @RequestParam(name = "sessionId", required = false) String sessionId) {
-        String trimmedName = name == null ? "" : name.strip();
-        Checks.isTrue(!trimmedName.isEmpty(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
+        String trimmedName =
+            Checks.isNotBlank(name, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "技能名不能为空"));
         String normalizedSource = source == null ? "" : source.strip().toLowerCase(Locale.ROOT);
         Checks.isTrue("project".equals(normalizedSource) || "user".equals(normalizedSource),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅支持卸载 project 或 user 来源的技能（内置技能不可卸载，可改为禁用）"));
@@ -104,6 +101,31 @@ public class SkillsController {
         }
         Checks.isTrue(deleted, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到可卸载的技能：" + trimmedName));
         return new DeleteResponse(trimmedName, normalizedSource, true);
+    }
+
+    /** 预览安装来源并暂存候选技能，返回 10 分钟内可用于 install 的 token。 */
+    @PostMapping("/preview")
+    public ResponseEntity<PreviewResponse> preview(@RequestBody(required = false) PreviewRequest request) {
+        var preview = installer.preview(request == null ? null : request.source(),
+            SessionLookup.workspaceOrNull(sessions, request == null ? null : request.sessionId()),
+            request == null ? null : request.ref(), request == null ? null : request.path());
+        return ResponseEntity.ok(new PreviewResponse(preview.token(), preview.kind(), preview.message(),
+            preview.candidates().stream().map(candidate -> new CandidatePayload(candidate.name(),
+                candidate.description(), candidate.command(), candidate.valid(), candidate.reason())).toList()));
+    }
+
+    /** 安装预览中选中的技能，逐技能返回 installed / conflict / invalid / error 结果。 */
+    @PostMapping("/install")
+    public ResponseEntity<InstallResponse> install(@RequestBody(required = false) InstallRequest request) {
+        Checks.isTrue(request != null && request.skills() != null && !request.skills().isEmpty(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择要安装的技能"));
+        Checks.isTrue("project".equals(request.target()) || "user".equals(request.target()),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "target 只能是 project 或 user"));
+        boolean project = "project".equals(request.target());
+        var result = installer.install(request.token(), request.skills(), project,
+            SessionLookup.workspaceOrNull(sessions, request.sessionId()), Boolean.TRUE.equals(request.overwrite()));
+        return ResponseEntity.ok(new InstallResponse(result.results().stream()
+            .map(outcome -> new OutcomePayload(outcome.name(), outcome.status(), outcome.reason())).toList()));
     }
 
     private static String directoryOf(SkillManifest manifest) {
@@ -132,40 +154,6 @@ public class SkillsController {
     }
 
     public record DeleteResponse(String name, String source, boolean deleted) {
-    }
-
-    /**
-     * 预览安装来源：git 仓库或本机目录取到暂存区并解析候选（不安装）。
-     * token 在 10 分钟内可用于 install；安装什么由后续请求明确勾选。
-     */
-    @PostMapping("/preview")
-    public ResponseEntity<PreviewResponse> preview(@RequestBody(required = false) PreviewRequest request) {
-        var preview = installer.preview(request == null ? null : request.source(),
-            SessionLookup.workspaceOrNull(sessions, request == null ? null : request.sessionId()),
-            request == null ? null : request.ref(), request == null ? null : request.path());
-        return ResponseEntity
-            .ok(new PreviewResponse(preview.token(), preview.kind(), preview.message(),
-                preview
-                    .candidates().stream().map(candidate -> new CandidatePayload(candidate.name(),
-                        candidate.description(), candidate.command(), candidate.valid(), candidate.reason()))
-                    .toList()));
-    }
-
-    /**
-     * 安装预览中选中的技能。逐技能出结果：installed / conflict / invalid / error；
-     * conflict 不是协议错误——重发同名技能 + overwrite=true 即覆盖安装。
-     */
-    @PostMapping("/install")
-    public ResponseEntity<InstallResponse> install(@RequestBody(required = false) InstallRequest request) {
-        Checks.isTrue(request != null && request.skills() != null && !request.skills().isEmpty(),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择要安装的技能"));
-        Checks.isTrue("project".equals(request.target()) || "user".equals(request.target()),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "target 只能是 project 或 user"));
-        boolean project = "project".equals(request.target());
-        var result = installer.install(request.token(), request.skills(), project,
-            SessionLookup.workspaceOrNull(sessions, request.sessionId()), Boolean.TRUE.equals(request.overwrite()));
-        return ResponseEntity.ok(new InstallResponse(result.results().stream()
-            .map(outcome -> new OutcomePayload(outcome.name(), outcome.status(), outcome.reason())).toList()));
     }
 
     public record PreviewRequest(String source, String sessionId, String ref, String path) {

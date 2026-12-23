@@ -30,24 +30,22 @@ import com.pilot.server.plugin.PluginBundleService;
 import com.pilot.server.store.PilotDataDir;
 
 /**
- * 会话与技能目录的装配点。
- *
- * <p>技能是提示词不是代码：激活的全部效果是注入指引文本，动作仍走既有工具与权限模型。
- * 三级来源——项目级 {@code <workspace>/.pilot/skills}（及 .agents/.claude/.cursor 兼容目录）、
- * 用户级 {@code <pilot.data.dir>/skills}（本机个人库）、内置技能包——同名时靠前来源遮蔽靠后来源；
- * 项目/用户技能默认常驻目录，内置技能默认按需发现（{@code use_skill(query=...)}），可由用户置顶或禁用。
+ * 会话与技能目录的装配服务：统一扫描项目级、用户级与内置技能，管理启用/常驻偏好、安全卸载与提示词渲染。
  */
 @Component
 public class SkillService {
-    private static final PromptLibrary PROMPTS = PromptLibrary.standard();
-    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
 
-    private final SkillProperties properties;
-    private final AgentProperties agentProperties;
-    private final PilotDataDir dataDir;
-    private final SkillPreferencesStore preferences;
-    private final Path userHome;
-    private PluginBundleService pluginBundles;
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard(); // 标准提示词模板库
+    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$"); // 合法技能目录名校验
+    private static final Pattern WHITESPACE = Pattern.compile("\\s+"); // 压缩技能摘要中的连续空白
+    private static final int MAX_CATALOG_DESC_CHARS = 160; // 目录单行摘要最大字符数
+
+    private final SkillProperties properties; // 技能功能开关与目录配置
+    private final AgentProperties agentProperties; // 默认工作区配置
+    private final PilotDataDir dataDir; // 应用数据目录
+    private final SkillPreferencesStore preferences; // 启用/常驻偏好持久化存储
+    private final Path userHome; // 当前用户主目录（用于兼容外部工具目录）
+    private PluginBundleService pluginBundles; // 可选插件包服务（并入已启用插件技能目录）
 
     @Autowired
     public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir,
@@ -61,19 +59,14 @@ public class SkillService {
 
     SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir,
         SkillPreferencesStore preferences, Path userHome) {
-        this.properties = properties;
-        this.agentProperties = agentProperties;
-        this.dataDir = dataDir;
-        this.preferences = preferences;
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+        this.agentProperties = Checks.isNotNull(agentProperties, "agentProperties 不能为空");
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
+        this.preferences = Checks.isNotNull(preferences, "preferences 不能为空");
         this.userHome = userHome == null ? defaultUserHome() : userHome.toAbsolutePath().normalize();
     }
 
-    private static Path defaultUserHome() {
-        String home = System.getProperty("user.home", ".");
-        return Path.of(home == null || home.isBlank() ? "." : home).toAbsolutePath().normalize();
-    }
-
-    /** 可选挂载插件包服务：已启用插件包的 {@code skills/} 自动并入技能扫描。 */
+    /** 可选挂载插件包服务：已启用插件包的 skills/ 自动并入技能扫描。 */
     @Autowired(required = false)
     public void setPluginBundles(PluginBundleService pluginBundles) {
         this.pluginBundles = pluginBundles;
@@ -84,24 +77,12 @@ public class SkillService {
         return properties.enabled();
     }
 
-    /** 项目级技能目录固定为 {@code <workspace>/.pilot/skills}：目录即协议，不设配置。 */
+    /** 项目级技能主目录（&lt;workspace&gt;/.pilot/skills）。 */
     public Path projectRootFor(String workspace) {
-        return resolve(workspace).resolve(".pilot").resolve("skills");
+        return resolveWorkspace(workspace).resolve(".pilot").resolve("skills");
     }
 
-    private List<Path> projectRootsFor(String workspace) {
-        Path root = resolve(workspace);
-        return List.of(root.resolve(".pilot").resolve("skills"), root.resolve(".agent").resolve("skills"),
-            root.resolve(".agents").resolve("skills"), root.resolve(".claude").resolve("skills"),
-            root.resolve(".cursor").resolve("skills"));
-    }
-
-    private Path resolve(String workspace) {
-        String target = workspace == null || workspace.isBlank() ? agentProperties.workspace() : workspace;
-        return Path.of(target).toAbsolutePath().normalize();
-    }
-
-    /** 按工作区扫描完整三级技能来源（含已禁用技能，供设置页与详情预览展示）；关闭技能时返回 {@link SkillCatalog#EMPTY}。 */
+    /** 按工作区扫描完整三级技能来源（含已禁用项，供设置页与详情预览）；关闭技能时返回空目录。 */
     public SkillCatalog rawCatalogFor(String workspace) {
         if (!properties.enabled()) {
             return SkillCatalog.EMPTY;
@@ -129,22 +110,7 @@ public class SkillService {
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
     }
 
-    private static void addRoot(List<SkillCatalog.Root> roots, Set<Path> seen, Path dir, SkillSource source) {
-        if (dir == null) {
-            return;
-        }
-        Path normalized = dir.toAbsolutePath().normalize();
-        if (seen.add(normalized)) {
-            roots.add(new SkillCatalog.Root(normalized, source));
-        }
-    }
-
-    private List<Path> userCompatRoots() {
-        return List.of(userHome.resolve(".agents").resolve("skills"), userHome.resolve(".agent").resolve("skills"),
-            userHome.resolve(".claude").resolve("skills"), userHome.resolve(".cursor").resolve("skills"));
-    }
-
-    /** 按工作区返回已启用技能目录（过滤掉用户禁用的技能，供运行装配、{@code use_skill} 与快捷指令激活使用）。 */
+    /** 按工作区返回已启用技能目录（过滤已禁用技能，供运行装配、use_skill 与快捷指令使用）。 */
     public SkillCatalog catalogFor(String workspace) {
         SkillCatalog raw = rawCatalogFor(workspace);
         SkillPreferencesStore.SkillPreferences prefs = preferences.load();
@@ -154,7 +120,7 @@ public class SkillService {
         return raw.filter(manifest -> isEnabled(manifest, prefs));
     }
 
-    /** 用户级技能目录：配置 > 环境变量 {@code PILOT_SKILLS_DIR} > {@code <dataDir>/skills}。 */
+    /** 用户级技能目录：配置项 > 环境变量 PILOT_SKILLS_DIR > &lt;dataDir&gt;/skills。 */
     public Path userRootOf() {
         if (properties.userDir() != null) {
             return Path.of(properties.userDir());
@@ -171,12 +137,10 @@ public class SkillService {
         return preferences.load();
     }
 
-    /** 指定技能名是否处于启用状态。 */
     public boolean isEnabled(String name) {
         return isEnabled(name, preferences.load());
     }
 
-    /** 指定技能清单是否处于启用状态。 */
     public boolean isEnabled(SkillManifest manifest) {
         return manifest != null && isEnabled(manifest, preferences.load());
     }
@@ -185,17 +149,9 @@ public class SkillService {
         return manifest != null && isEnabled(manifest.name(), prefs);
     }
 
-    private static boolean isEnabled(String name, SkillPreferencesStore.SkillPreferences prefs) {
-        if (name == null || name.isBlank()) {
-            return false;
-        }
-        return !prefs.disabledSkills().contains(name.strip().toLowerCase(Locale.ROOT));
-    }
-
     /**
-     * 判断技能是否常驻系统提示词目录：项目技能与 Pilot 自管用户技能默认常驻；
-     * 外部用户兼容目录（{@code ~/.agents/skills}、{@code ~/.claude/skills}、{@code ~/.cursor/skills} 等）
-     * 与内置技能默认按需发现，避免第三方技能描述撑大首轮上下文或劫持内置能力（用户置顶后可常驻）。
+     * 判断技能是否常驻系统提示词目录：项目技能与自管用户技能默认常驻，
+     * 外部用户兼容目录与内置技能默认按需发现，用户显式置顶后可常驻。
      */
     public boolean isEager(SkillManifest manifest) {
         return manifest != null && isEager(manifest, preferences.load());
@@ -238,31 +194,28 @@ public class SkillService {
         return false;
     }
 
-    /** 更新技能的启用/常驻偏好并持久化。 */
+    /** 更新技能的启用/常驻偏好并落盘持久化。 */
     public SkillPreferencesStore.SkillPreferences skillState(String name, Boolean enabled, Boolean eager) {
         return preferences.update(name, enabled, eager);
     }
 
     /**
-     * 安全卸载 {@code project} 或 {@code user} 来源的技能目录，并清理残留偏好。
-     * 拒绝内置技能与非法路径；符号链接仅删链接本身，绝不穿透删除外部目标。
-     *
-     * @return 实际删除返回 {@code true}；目录不存在返回 {@code false}
+     * 安全卸载 project 或 user 来源技能目录并清理残留偏好；符号链接仅删除链接本身不穿透目标。
      */
     public boolean uninstall(String workspace, String name, String source) {
         String normalizedSource = source == null ? "" : source.strip().toLowerCase(Locale.ROOT);
         Checks.isTrue("project".equals(normalizedSource) || "user".equals(normalizedSource),
-            () -> new IllegalArgumentException("仅允许卸载 project 或 user 来源的技能（内置技能不可卸载，可改为禁用）"));
+            "仅允许卸载 project 或 user 来源的技能（内置技能不可卸载，可改为禁用）");
         String normalizedName = name == null ? "" : name.strip();
-        Checks.isTrue(VALID_NAME.matcher(normalizedName).matches(),
-            () -> new IllegalArgumentException("非法的技能名：" + name));
+        Checks.isTrue(VALID_NAME.matcher(normalizedName).matches(), "非法的技能名：" + name);
+
         List<Path> roots = "project".equals(normalizedSource) ? projectRootsFor(workspace)
             : List.of(userRootOf().toAbsolutePath().normalize());
         for (Path root : roots) {
             Path normalizedRoot = root.toAbsolutePath().normalize();
             Path target = normalizedRoot.resolve(normalizedName).toAbsolutePath().normalize();
             Checks.isTrue(target.startsWith(normalizedRoot) && normalizedRoot.equals(target.getParent()),
-                () -> new IllegalArgumentException("非法的技能目录路径：" + name));
+                "非法的技能目录路径：" + name);
             if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 continue;
             }
@@ -284,17 +237,13 @@ public class SkillService {
         return false;
     }
 
-    private static final int MAX_CATALOG_DESC_CHARS = 160;
-
-    /**
-     * 目录段数据（{@code system/skills.md} 的 {@code {{skills}}} 变量）：
-     * 仅常驻技能逐行展开单行摘要，其余已启用的内置与外部兼容技能压缩为单行按需检索提示以节省提示词预算。
-     */
+    /** 渲染系统提示词目录段：仅常驻技能展开单行摘要，其余按需技能压缩为检索提示行。 */
     public String catalogText(SkillCatalog catalog) {
         SkillPreferencesStore.SkillPreferences prefs = preferences.load();
         List<String> lines = new ArrayList<>();
         int onDemandBuiltinCount = 0;
         int onDemandCompatCount = 0;
+
         for (SkillManifest manifest : catalog.list()) {
             if (!isEnabled(manifest, prefs)) {
                 continue;
@@ -308,32 +257,11 @@ public class SkillService {
                 onDemandBuiltinCount++;
             }
         }
-        if (onDemandBuiltinCount > 0 && onDemandCompatCount == 0) {
-            lines.add("- （内置技能库另有 " + onDemandBuiltinCount
-                + " 个按需技能未预加载；遇专项工程任务时可用 use_skill(query=\"关键词\") 检索或 use_skill(query=\"*\") 浏览，用户也可直接用 /快捷命令 触发）");
-        } else if (onDemandBuiltinCount > 0) {
-            lines.add("- （内置技能库另有 " + onDemandBuiltinCount + " 个按需技能、本机兼容目录另有 " + onDemandCompatCount
-                + " 个扩展技能未预加载；仅在明确需要时用 use_skill(query=\"关键词\") 按需检索）");
-        } else if (onDemandCompatCount > 0) {
-            lines.add("- （本机兼容目录另有 " + onDemandCompatCount + " 个按需技能未预加载；仅在用户明确需要时用 use_skill(query=\"关键词\") 按需检索）");
-        }
+        appendOnDemandSummary(lines, onDemandBuiltinCount, onDemandCompatCount);
         return String.join("\n", lines);
     }
 
-    private static String compactDescription(String description) {
-        if (description == null || description.isBlank()) {
-            return "";
-        }
-        String singleLine = description.replace('\r', ' ').replace('\n', ' ').replaceAll("\\s+", " ").strip();
-        return singleLine.length() <= MAX_CATALOG_DESC_CHARS ? singleLine
-            : singleLine.substring(0, MAX_CATALOG_DESC_CHARS) + "…";
-    }
-
-    /**
-     * 显式激活文本：用户点名技能时作为首条 user 消息注入。
-     *
-     * @return 渲染结果；技能不存在或无效时返回 null，调用方注入说明而不是静默忽略
-     */
+    /** 渲染显式激活技能正文与附属资源清单；技能不存在时返回 null。 */
     public String activateText(SkillCatalog catalog, String name) {
         if (catalog == null) {
             return null;
@@ -349,6 +277,66 @@ public class SkillService {
             body.append(resources);
         }
         return PROMPTS.render("skills/activate", Map.of("name", name, "body", body.toString().strip())).strip();
+    }
+
+    private List<Path> projectRootsFor(String workspace) {
+        Path root = resolveWorkspace(workspace);
+        return List.of(root.resolve(".pilot").resolve("skills"), root.resolve(".agent").resolve("skills"),
+            root.resolve(".agents").resolve("skills"), root.resolve(".claude").resolve("skills"),
+            root.resolve(".cursor").resolve("skills"));
+    }
+
+    private List<Path> userCompatRoots() {
+        return List.of(userHome.resolve(".agents").resolve("skills"), userHome.resolve(".agent").resolve("skills"),
+            userHome.resolve(".claude").resolve("skills"), userHome.resolve(".cursor").resolve("skills"));
+    }
+
+    private Path resolveWorkspace(String workspace) {
+        String target = workspace == null || workspace.isBlank() ? agentProperties.workspace() : workspace;
+        return Path.of(target).toAbsolutePath().normalize();
+    }
+
+    private static Path defaultUserHome() {
+        String home = System.getProperty("user.home", ".");
+        return Path.of(home == null || home.isBlank() ? "." : home).toAbsolutePath().normalize();
+    }
+
+    private static void addRoot(List<SkillCatalog.Root> roots, Set<Path> seen, Path dir, SkillSource source) {
+        if (dir == null) {
+            return;
+        }
+        Path normalized = dir.toAbsolutePath().normalize();
+        if (seen.add(normalized)) {
+            roots.add(new SkillCatalog.Root(normalized, source));
+        }
+    }
+
+    private static boolean isEnabled(String name, SkillPreferencesStore.SkillPreferences prefs) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        return !prefs.disabledSkills().contains(name.strip().toLowerCase(Locale.ROOT));
+    }
+
+    private static void appendOnDemandSummary(List<String> lines, int onDemandBuiltinCount, int onDemandCompatCount) {
+        if (onDemandBuiltinCount > 0 && onDemandCompatCount == 0) {
+            lines.add("- （内置技能库另有 " + onDemandBuiltinCount
+                + " 个按需技能未预加载；遇专项工程任务时可用 use_skill(query=\"关键词\") 检索或 use_skill(query=\"*\") 浏览，用户也可直接用 /快捷命令 触发）");
+        } else if (onDemandBuiltinCount > 0) {
+            lines.add("- （内置技能库另有 " + onDemandBuiltinCount + " 个按需技能、本机兼容目录另有 " + onDemandCompatCount
+                + " 个扩展技能未预加载；仅在明确需要时用 use_skill(query=\"关键词\") 按需检索）");
+        } else if (onDemandCompatCount > 0) {
+            lines.add("- （本机兼容目录另有 " + onDemandCompatCount + " 个按需技能未预加载；仅在用户明确需要时用 use_skill(query=\"关键词\") 按需检索）");
+        }
+    }
+
+    private static String compactDescription(String description) {
+        if (description == null || description.isBlank()) {
+            return "";
+        }
+        String singleLine = WHITESPACE.matcher(description.replace('\r', ' ').replace('\n', ' ')).replaceAll(" ").strip();
+        return singleLine.length() <= MAX_CATALOG_DESC_CHARS ? singleLine
+            : singleLine.substring(0, MAX_CATALOG_DESC_CHARS) + "…";
     }
 
     private static String formatResources(SkillCatalog catalog, Skill skill, String name) {

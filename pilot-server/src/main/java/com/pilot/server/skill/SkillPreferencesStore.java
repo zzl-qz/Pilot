@@ -23,21 +23,19 @@ import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 技能启用/预加载偏好的本地落盘存储（{@code <pilot.data.dir>/skills-prefs.json}）。
- *
- * <p>内置技能默认按需发现（{@code eager=false}），或在 frontmatter 声明 {@code eager: true} 时默认常驻单行触发摘要；
- * 用户手动置顶记入 {@code pinnedBuiltins}，取消默认常驻记入 {@code unpinnedBuiltins}；
- * 任意来源技能均可经 {@code disabledSkills} 禁用而不删文件。
- * 写入经同目录临时文件 + 原子替换完成，缺失或损坏时回退默认空偏好，不阻断启动与会话。
+ * 技能启用与预加载偏好的本地落盘存储（skills-prefs.json）：原子写入，文件缺失或损坏时回退默认空偏好。
  */
 @Component
 @Slf4j
 public class SkillPreferencesStore {
+
     private static final ObjectMapper MAPPER =
-        JsonMapper.builder().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build();
+        JsonMapper.builder().disable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES).build(); // 忽略未知字段以兼容旧版本偏好文件
 
     public record SkillPreferences(Set<String> pinnedBuiltins, Set<String> unpinnedBuiltins,
         Set<String> disabledSkills) {
@@ -54,13 +52,10 @@ public class SkillPreferencesStore {
         }
     }
 
-    private record Payload(List<String> pinnedBuiltins, List<String> unpinnedBuiltins, List<String> disabledSkills) {
-    }
-
-    private final PilotDataDir dataDir;
+    private final PilotDataDir dataDir; // 应用数据目录
 
     public SkillPreferencesStore(PilotDataDir dataDir) {
-        this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
     }
 
     /** 读取当前持久化偏好；文件缺失或损坏时安全回退 {@link SkillPreferences#EMPTY}。 */
@@ -78,27 +73,28 @@ public class SkillPreferencesStore {
             if (payload == null) {
                 return SkillPreferences.EMPTY;
             }
-            return new SkillPreferences(toSet(payload.pinnedBuiltins()), toSet(payload.unpinnedBuiltins()),
-                toSet(payload.disabledSkills()));
+            return new SkillPreferences(toSet(payload.getPinnedBuiltins()), toSet(payload.getUnpinnedBuiltins()),
+                toSet(payload.getDisabledSkills()));
         } catch (IOException | RuntimeException e) {
             log.warn("读取技能偏好配置失败，已回退默认配置：{}", file, e);
             return SkillPreferences.EMPTY;
         }
     }
 
-    /** 设置技能启用/禁用状态。 */
+    /** 设置单个技能的启用或禁用状态。 */
     public synchronized SkillPreferences setEnabled(String name, boolean enabled) {
         return update(name, enabled, null);
     }
 
-    /** 原子更新单个技能的启用/预加载状态并落盘。 */
+    /** 原子更新单个技能的启用与常驻预加载状态并落盘。 */
     public synchronized SkillPreferences update(String name, Boolean enabled, Boolean eager) {
         String normalized = normalizeName(name);
-        Checks.isTrue(!normalized.isEmpty(), () -> new IllegalArgumentException("技能名不能为空"));
+        Checks.isTrue(!normalized.isEmpty(), "技能名不能为空");
         SkillPreferences current = load();
         if (enabled == null && eager == null) {
             return current;
         }
+
         Set<String> pinned = new LinkedHashSet<>(current.pinnedBuiltins());
         Set<String> unpinned = new LinkedHashSet<>(current.unpinnedBuiltins());
         Set<String> disabled = new LinkedHashSet<>(current.disabledSkills());
@@ -117,12 +113,13 @@ public class SkillPreferencesStore {
         } else if (Boolean.FALSE.equals(enabled)) {
             disabled.add(normalized);
         }
+
         SkillPreferences next = new SkillPreferences(pinned, unpinned, disabled);
         save(next);
         return next;
     }
 
-    /** 卸载技能后清理残留偏好条目；未命中时避免无意义的磁盘写入。 */
+    /** 卸载技能后清理残留偏好条目；未命中时跳过磁盘写入。 */
     public synchronized SkillPreferences remove(String name) {
         String normalized = normalizeName(name);
         if (normalized.isEmpty()) {
@@ -133,12 +130,14 @@ public class SkillPreferencesStore {
             && !current.disabledSkills().contains(normalized)) {
             return current;
         }
+
         Set<String> pinned = new LinkedHashSet<>(current.pinnedBuiltins());
         Set<String> unpinned = new LinkedHashSet<>(current.unpinnedBuiltins());
         Set<String> disabled = new LinkedHashSet<>(current.disabledSkills());
         pinned.remove(normalized);
         unpinned.remove(normalized);
         disabled.remove(normalized);
+
         SkillPreferences next = new SkillPreferences(pinned, unpinned, disabled);
         save(next);
         return next;
@@ -177,5 +176,22 @@ public class SkillPreferencesStore {
 
     private static String normalizeName(String name) {
         return name == null ? "" : name.strip().toLowerCase(Locale.ROOT);
+    }
+
+    @Getter
+    @Setter
+    private static class Payload {
+        private List<String> pinnedBuiltins; // 手动置顶常驻的技能名列表
+        private List<String> unpinnedBuiltins; // 手动取消常驻的技能名列表
+        private List<String> disabledSkills; // 已禁用的技能名列表
+
+        Payload() {
+        }
+
+        Payload(List<String> pinnedBuiltins, List<String> unpinnedBuiltins, List<String> disabledSkills) {
+            this.pinnedBuiltins = pinnedBuiltins;
+            this.unpinnedBuiltins = unpinnedBuiltins;
+            this.disabledSkills = disabledSkills;
+        }
     }
 }

@@ -6,11 +6,40 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 import com.pilot.core.http.PublicHttpUrls;
 
-/** 把技能网页链接解析为仓库、版本和目录；不把网页本身交给 git clone。 */
-record SkillInstallSource(boolean git, String value, String ref, String path) {
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+
+/**
+ * 技能安装来源解析结果：把网页链接或本机目录规范化为仓库地址、版本标识与相对目录。
+ */
+@Getter
+@EqualsAndHashCode
+class SkillInstallSource {
+
+    private static final Pattern REPO_SEGMENT = Pattern.compile("[A-Za-z0-9_.-]+"); // 仓库所有者或仓库名合法字符集
+    private static final Pattern VALID_REF = Pattern.compile("[\\p{L}\\p{N}][\\p{L}\\p{N}._/-]{0,255}"); // 合法分支、标签或提交标识
+    private static final Set<String> KNOWN_WEB_HOSTS =
+        Set.of("github.com", "gitee.com", "raw.githubusercontent.com"); // 支持网页路径解析的代码托管站
+    private static final Set<String> WEB_VIEW_SEGMENTS = Set.of("tree", "blob", "raw"); // 网页链接中的视图路径段
+
+    private final boolean git; // 是否为 Git 远程来源（false 表示本机绝对目录）
+    private final String value; // 规范化后的仓库 URL 或本机绝对路径
+    private final String ref; // 指定的分支、标签或提交哈希（可为 null）
+    private final String path; // 仓库内或目录下的相对路径（空串表示根目录）
+
+    SkillInstallSource(boolean git, String value, String ref, String path) {
+        this.git = git;
+        this.value = value;
+        this.ref = ref;
+        this.path = path;
+    }
+
+    /** 解析并校验用户输入的来源链接或本机目录，防止把网页地址或越界路径直接交给下游安装器。 */
     static SkillInstallSource parse(String input, String requestedRef, String requestedPath) {
         String text = input == null ? "" : input.strip();
         String ref = requestedRef == null || requestedRef.isBlank() ? null : requestedRef.strip();
@@ -18,22 +47,30 @@ record SkillInstallSource(boolean git, String value, String ref, String path) {
         if (text.isEmpty()) {
             throw failure("来源不能为空，请提供技能链接或本机目录");
         }
-        if (!text.toLowerCase(Locale.ROOT).startsWith("http://")
-            && !text.toLowerCase(Locale.ROOT).startsWith("https://")) {
-            Path local;
-            try {
-                local = Path.of(text);
-            } catch (RuntimeException e) {
-                throw failure("本机路径不合法");
-            }
-            if (!local.isAbsolute()) {
-                throw failure("本机目录要用绝对路径；git 地址必须以 http:// 或 https:// 开头");
-            }
-            if (ref != null) {
-                throw failure("本机目录不使用 ref");
-            }
-            return new SkillInstallSource(false, local.toString(), null, safePath(path));
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            return parseLocalSource(text, ref, path);
         }
+        return parseHttpSource(text, ref, requestedPath, path);
+    }
+
+    private static SkillInstallSource parseLocalSource(String text, String ref, String path) {
+        Path local;
+        try {
+            local = Path.of(text);
+        } catch (RuntimeException e) {
+            throw failure("本机路径不合法");
+        }
+        if (!local.isAbsolute()) {
+            throw failure("本机目录要用绝对路径；git 地址必须以 http:// 或 https:// 开头");
+        }
+        if (ref != null) {
+            throw failure("本机目录不使用 ref");
+        }
+        return new SkillInstallSource(false, local.toString(), null, safePath(path));
+    }
+
+    private static SkillInstallSource parseHttpSource(String text, String ref, String requestedPath, String path) {
         URI uri;
         try {
             uri = URI.create(text);
@@ -48,55 +85,80 @@ record SkillInstallSource(boolean git, String value, String ref, String path) {
         } catch (IOException e) {
             throw failure("技能链接地址被安全策略拒绝：" + e.getMessage());
         }
+
         String host = uri.getHost().toLowerCase(Locale.ROOT);
-        List<String> parts = Arrays.stream(uri.getPath().split("/")).filter(s -> !s.isEmpty()).toList();
-        if (List.of("github.com", "gitee.com", "raw.githubusercontent.com").contains(host)) {
+        String rawPath = uri.getPath() == null ? "" : uri.getPath();
+        List<String> parts = Arrays.stream(rawPath.split("/")).filter(s -> !s.isEmpty()).toList();
+        String normalizedUrl = text;
+        String effectiveRef = ref;
+        String effectivePath = path;
+
+        if (KNOWN_WEB_HOSTS.contains(host)) {
             if (parts.size() < 2) {
                 throw failure("技能链接缺少仓库所有者或仓库名");
             }
             String owner = parts.get(0);
             String repo = parts.get(1);
-            if (!owner.matches("[A-Za-z0-9_.-]+") || !repo.matches("[A-Za-z0-9_.-]+")) {
+            if (!REPO_SEGMENT.matcher(owner).matches() || !REPO_SEGMENT.matcher(repo).matches()) {
                 throw failure("仓库名称不合法");
             }
-            int start = -1;
-            if (host.equals("raw.githubusercontent.com")) {
-                start = 2;
-            } else if (parts.size() > 2 && List.of("tree", "blob", "raw").contains(parts.get(2))) {
-                start = 3;
-            } else if (parts.size() > 2) {
-                throw failure("请提供仓库、技能目录或 SKILL.md 链接");
-            }
+            int start = resolveWebRefIndex(host, parts);
             if (start >= 0) {
                 if (parts.size() <= start) {
                     throw failure("链接缺少分支或提交版本");
                 }
                 String tail = String.join("/", parts.subList(start, parts.size()));
-                String urlRef = ref == null ? parts.get(start) : ref;
+                String urlRef = effectiveRef == null ? parts.get(start) : effectiveRef;
                 if (!tail.equals(urlRef) && !tail.startsWith(urlRef + "/")) {
                     throw failure("链接中的版本与 ref 不一致；带斜杠分支请显式提供完整 ref");
                 }
                 if (requestedPath == null || requestedPath.isBlank()) {
-                    path = tail.equals(urlRef) ? "" : tail.substring(urlRef.length() + 1);
+                    effectivePath = tail.equals(urlRef) ? "" : tail.substring(urlRef.length() + 1);
                 }
-                ref = urlRef;
+                effectiveRef = urlRef;
             }
-            if (path.endsWith("/SKILL.md")) {
-                path = path.substring(0, path.length() - 9);
-            } else if (path.equals("SKILL.md")) {
-                path = "";
-            } else if (path.endsWith(".md")) {
-                throw failure("文件链接必须指向 SKILL.md，安装会保留整个技能目录");
-            }
-            String remoteHost = host.equals("raw.githubusercontent.com") ? "github.com" : host;
-            text = uri.getScheme() + "://" + remoteHost + "/" + owner + "/" + repo;
-        } else if (uri.getPath().matches(".*(/tree/|/blob/|/raw/).*|.*\\.md/?$")) {
+            effectivePath = normalizeSkillFilePath(effectivePath);
+            String remoteHost = "raw.githubusercontent.com".equals(host) ? "github.com" : host;
+            normalizedUrl = uri.getScheme() + "://" + remoteHost + "/" + owner + "/" + repo;
+        } else if (isUnsupportedWebPath(rawPath)) {
             throw failure("此托管站的网页链接尚不支持，请提供 git 仓库地址并指定 path/ref");
         }
-        if (ref != null && (!ref.matches("[\\p{L}\\p{N}][\\p{L}\\p{N}._/-]{0,255}") || ref.contains(".."))) {
+
+        if (effectiveRef != null && (!VALID_REF.matcher(effectiveRef).matches() || effectiveRef.contains(".."))) {
             throw failure("ref 不是有效的分支、标签或提交标识");
         }
-        return new SkillInstallSource(true, text, ref, safePath(path));
+        return new SkillInstallSource(true, normalizedUrl, effectiveRef, safePath(effectivePath));
+    }
+
+    private static int resolveWebRefIndex(String host, List<String> parts) {
+        if ("raw.githubusercontent.com".equals(host)) {
+            return 2;
+        }
+        if (parts.size() > 2 && WEB_VIEW_SEGMENTS.contains(parts.get(2))) {
+            return 3;
+        }
+        if (parts.size() > 2) {
+            throw failure("请提供仓库、技能目录或 SKILL.md 链接");
+        }
+        return -1;
+    }
+
+    private static String normalizeSkillFilePath(String path) {
+        if (path.endsWith("/SKILL.md")) {
+            return path.substring(0, path.length() - 9);
+        }
+        if ("SKILL.md".equals(path)) {
+            return "";
+        }
+        if (path.endsWith(".md")) {
+            throw failure("文件链接必须指向 SKILL.md，安装会保留整个技能目录");
+        }
+        return path;
+    }
+
+    private static boolean isUnsupportedWebPath(String rawPath) {
+        return rawPath.contains("/tree/") || rawPath.contains("/blob/") || rawPath.contains("/raw/")
+            || rawPath.endsWith(".md") || rawPath.endsWith(".md/");
     }
 
     private static String safePath(String path) {
@@ -104,7 +166,7 @@ record SkillInstallSource(boolean git, String value, String ref, String path) {
             return "";
         }
         if (path.startsWith("/") || path.contains("\\") || path.contains(":") || path.indexOf('\0') >= 0
-            || Arrays.stream(path.split("/", -1)).anyMatch(p -> p.isEmpty() || p.equals(".") || p.equals(".."))) {
+            || Arrays.stream(path.split("/", -1)).anyMatch(p -> p.isEmpty() || ".".equals(p) || "..".equals(p))) {
             throw failure("技能 path 必须是仓库内的相对目录，不能包含穿越路径");
         }
         return path;

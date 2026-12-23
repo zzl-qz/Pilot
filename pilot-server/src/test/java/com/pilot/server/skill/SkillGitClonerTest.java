@@ -44,7 +44,7 @@ class SkillGitClonerTest {
         git(source, "checkout", "-b", "feature/skills");
         Files.writeString(file, "second");
         git(source, "commit", "-am", "second");
-        var cloner = new SkillInstallService.GitCloner();
+        var cloner = new SkillGitCloner();
         Path branchTarget = temp.resolve("branch result");
         cloner.clone(source.toUri().toString(), branchTarget, "feature/skills", "skills/demo");
         assertEquals("second", Files.readString(branchTarget.resolve("skills/demo/SKILL.md")));
