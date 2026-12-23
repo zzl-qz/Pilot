@@ -1,5 +1,7 @@
 package com.pilot.core.tool.command;
 
+import com.pilot.core.util.Texts;
+
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -8,53 +10,54 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.util.Texts;
-
 /**
- * 命令层的自保护：仅禁止从工具里杀掉正在服务本次运行的 Pilot 进程及其祖先进程，或发广播信号误杀整组用户进程。
- *
- * <p>不对 Node {@code child_process}、Python {@code signal}/{@code os.kill}、普通 {@code kill <dev-pid>} 或
- * {@code pkill -f <app>} 做一刀切封禁，确保开发调试、信号单测与本地进程清理正常工作。
+ * 命令层自保护守卫：禁止通过工具杀掉正在服务本次运行的 Pilot 进程及其祖先进程，或发送广播信号误杀整组进程，
+ * 同时不误拦普通开发调试信号测试与本地子进程清理
  */
 final class SelfProtection {
-    private static final int MAX_ANCESTOR_DEPTH = 16;
-    private static final Set<String> DIRECT_KILL_BINARIES =
-        Set.of("kill", "taskkill", "pkill", "killall", "stop-process");
-    private static final Set<String> SCRIPT_RUNTIMES = Set.of("node", "python", "python3", "ruby", "php", "perl");
-    private static final Set<String> SHELL_WRAPPERS =
-        Set.of("sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh");
-    private static final Set<String> PROTECTED_EXACT_NAMES =
-        Set.of("java", "javaw", "pilot", "pilot-server", "pilot-desktop", "*", ".*", ".+", ".");
-    private static final List<String> PILOT_IDENTITY_MARKERS =
-        List.of("pilot-server", "pilot-desktop", "com.pilot", "pilot.jar");
-    private static final Set<String> KILL_VALUED_FLAGS = Set.of("-s", "-n", "--signal");
-    private static final Set<String> PKILL_VALUED_FLAGS =
-        Set.of("-u", "-U", "-G", "-g", "-P", "-s", "-t", "-F", "-o", "-n", "--signal");
 
-    private static final Pattern SHELL_KILL_INVOCATION =
-        Pattern.compile("(?i)(?:^|[;&|\\n`$(])\\s*(?:kill|pkill|killall|taskkill|stop-process)\\b[^;&|\\n]*");
+    private static final int MAX_ANCESTOR_DEPTH = 16; // 向上追溯受保护祖先进程的最大深度
+    private static final Set<String> DIRECT_KILL_BINARIES = Set.of(
+            "kill", "taskkill", "pkill", "killall", "stop-process");
+    private static final Set<String> SCRIPT_RUNTIMES = Set.of("node", "python", "python3", "ruby", "php", "perl");
+    private static final Set<String> SHELL_WRAPPERS = Set.of(
+            "sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh");
+    private static final Set<String> PROTECTED_EXACT_NAMES = Set.of(
+            "java", "javaw", "pilot", "pilot-server", "pilot-desktop", "*", ".*", ".+", ".");
+    private static final List<String> PILOT_IDENTITY_MARKERS = List.of(
+            "pilot-server", "pilot-desktop", "com.pilot", "pilot.jar");
+    private static final Set<String> KILL_VALUED_FLAGS = Set.of("-s", "-n", "--signal");
+    private static final Set<String> PKILL_VALUED_FLAGS = Set.of(
+            "-u", "-U", "-G", "-g", "-P", "-s", "-t", "-F", "-o", "-n", "--signal");
+
+    private static final Pattern SHELL_KILL_INVOCATION = Pattern.compile(
+            "(?i)(?:^|[;&|\\n`$(])\\s*(?:kill|pkill|killall|taskkill|stop-process)\\b[^;&|\\n]*");
     private static final Pattern SCRIPT_KILL_CALL = Pattern.compile(
-        "(?i)\\b(?:process\\.kill|os\\.kill(?:pg)?|psutil\\.process|posix_kill|proc_terminate|taskkill|pkill|killall|"
-            + "stop-process)\\b|\\bkill\\s*(?:\\(|['\"]?(?:\\d+|term|kill|int|hup|quit)['\"]?\\s*,|-[a-z0-9]+\\s*,)");
-    private static final Pattern PARENT_PID_REFERENCE =
-        Pattern.compile("(?i)(?:\\bprocess\\.ppid\\b|\\bos\\.getppid\\s*\\(|\\bprocess\\.ppid\\b|"
-            + "\\bposix_getppid\\s*\\(|\\bgetppid\\b|\\$\\{?ppid\\}?)");
+            "(?i)\\b(?:process\\.kill|os\\.kill(?:pg)?|psutil\\.process|posix_kill|proc_terminate|taskkill|pkill|killall|"
+                    + "stop-process)\\b|\\bkill\\s*(?:\\(|['\"]?(?:\\d+|term|kill|int|hup|quit)['\"]?\\s*,|-[a-z0-9]+\\s*,)");
+    private static final Pattern PARENT_PID_REFERENCE = Pattern.compile(
+            "(?i)(?:\\bprocess\\.ppid\\b|\\bos\\.getppid\\s*\\(|\\bprocess\\.ppid\\b|"
+                    + "\\bposix_getppid\\s*\\(|\\bgetppid\\b|\\$\\{?ppid\\}?)");
     private static final Pattern NUMERIC_ARG = Pattern.compile("(?<![A-Za-z0-9_.])-?\\d+(?![A-Za-z0-9_.])");
-    private static final Pattern BROADCAST_OR_INIT_CALL = Pattern
-        .compile("(?i)(?:(?:process\\.kill|os\\.kill(?:pg)?|posix_kill|psutil\\.process)\\s*\\(\\s*(?:-1|0|1)\\b|"
-            + "\\bkill\\s*(?:\\(\\s*[^,)]+,\\s*(?:-1|0|1)\\b|\\s+[^,;]+,\\s*(?:-1|0|1)\\b))");
-    private static final Pattern WINDOWS_JAVA_OR_PILOT_TARGET =
-        Pattern.compile("(?i)(?:/im|\\-name|\\-processname)\\s*[:=]?\\s*['\"]?(?:java|javaw|pilot[^\\s'\"]*|\\*)");
+    private static final Pattern BROADCAST_OR_INIT_CALL = Pattern.compile(
+            "(?i)(?:(?:process\\.kill|os\\.kill(?:pg)?|posix_kill|psutil\\.process)\\s*\\(\\s*(?:-1|0|1)\\b|"
+                    + "\\bkill\\s*(?:\\(\\s*[^,)]+,\\s*(?:-1|0|1)\\b|\\s+[^,;]+,\\s*(?:-1|0|1)\\b))");
+    private static final Pattern WINDOWS_JAVA_OR_PILOT_TARGET = Pattern.compile(
+            "(?i)(?:/im|\\-name|\\-processname)\\s*[:=]?\\s*['\"]?(?:java|javaw|pilot[^\\s'\"]*|\\*)");
 
     private SelfProtection() {
     }
 
-    /** 返回错误文本；允许执行时返回 {@code null}。 */
+    /**
+     * 检查命令参数是否试图终止受保护进程；允许执行时返回 null
+     */
     static String check(List<String> tokens) {
         return check(tokens, null);
     }
 
-    /** 检查命令参数及可选的字面量 heredoc 标准输入，防止误杀 Pilot 自身或其祖先进程。 */
+    /**
+     * 检查命令参数及可选的字面量 heredoc 标准输入，防止误杀 Pilot 自身或其祖先进程
+     */
     static String check(List<String> tokens, String stdinText) {
         return check(tokens, stdinText, currentProtectedPids());
     }
@@ -133,7 +136,7 @@ final class SelfProtection {
                 continue;
             }
             if (!afterDoubleDash && !sawSignal && arg.startsWith("-") && arg.length() > 1) {
-                // 第一个 -9 / -TERM / -15 视为信号选项；仅当后无其他参数时可能是 kill -1 误用。
+                // 第一个 -9 / -TERM / -15 视为信号选项；仅当后无其他参数时可能是 kill -1 误用
                 sawSignal = true;
                 continue;
             }
@@ -159,7 +162,7 @@ final class SelfProtection {
             }
             if (!afterDoubleDash && arg.startsWith("-") && arg.length() > 1) {
                 if ("-f".equals(arg) || "--full".equals(arg)
-                    || (!arg.startsWith("--") && arg.indexOf('f') > 0 && !arg.startsWith("-SIG"))) {
+                        || (!arg.startsWith("--") && arg.indexOf('f') > 0 && !arg.startsWith("-SIG"))) {
                     fullMatch = true;
                 }
                 if (PKILL_VALUED_FLAGS.contains(arg)) {
@@ -263,8 +266,8 @@ final class SelfProtection {
                 continue;
             }
             if (PARENT_PID_REFERENCE.matcher(payload).find() || BROADCAST_OR_INIT_CALL.matcher(payload).find()
-                || WINDOWS_JAVA_OR_PILOT_TARGET.matcher(payload).find() || mentionsPilotMarker(payload)
-                || containsProtectedPidLiteral(payload, protectedPids)) {
+                    || WINDOWS_JAVA_OR_PILOT_TARGET.matcher(payload).find() || mentionsPilotMarker(payload)
+                    || containsProtectedPidLiteral(payload, protectedPids)) {
                 return selfKillError(runtime);
             }
             String nestedShellErr = checkShellPayloads(List.of(payload), protectedPids);
@@ -286,7 +289,7 @@ final class SelfProtection {
     }
 
     private static boolean isProtectedNumericTarget(String raw, Set<Long> protectedPids) {
-        String cleaned = stripQuotes(raw);
+        String cleaned = CommandRiskGuard.stripQuotes(raw);
         try {
             long pid = Long.parseLong(cleaned);
             long absPid = Math.abs(pid);
@@ -316,12 +319,12 @@ final class SelfProtection {
     }
 
     private static boolean isParentPidToken(String token) {
-        String lower = stripQuotes(token).toLowerCase(Locale.ROOT);
+        String lower = CommandRiskGuard.stripQuotes(token).toLowerCase(Locale.ROOT);
         return "$ppid".equals(lower) || "${ppid}".equals(lower) || "$pid".equals(lower) || "${pid}".equals(lower);
     }
 
     private static boolean targetsPilotProcessName(String rawTarget, boolean fullMatch) {
-        String cleaned = stripQuotes(rawTarget).toLowerCase(Locale.ROOT);
+        String cleaned = CommandRiskGuard.stripQuotes(rawTarget).toLowerCase(Locale.ROOT);
         if (cleaned.isEmpty()) {
             return false;
         }
@@ -341,7 +344,7 @@ final class SelfProtection {
         }
         if (!fullMatch) {
             return baseName.startsWith("java*") || baseName.startsWith("pilot*") || "*java*".equals(baseName)
-                || "*pilot*".equals(baseName);
+                    || "*pilot*".equals(baseName);
         }
         return false;
     }
@@ -366,13 +369,6 @@ final class SelfProtection {
 
     private static String selfKillError(String actor) {
         return "禁止通过 " + actor + " 终止 Pilot 自身、其祖先进程或广播进程组；停止受管后台任务请使用 stop_command";
-    }
-
-    private static String stripQuotes(String value) {
-        String s = value == null ? "" : value.strip();
-        boolean quoted =
-            s.length() >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")));
-        return quoted ? s.substring(1, s.length() - 1).strip() : s;
     }
 
     private static String bare(String executable) {

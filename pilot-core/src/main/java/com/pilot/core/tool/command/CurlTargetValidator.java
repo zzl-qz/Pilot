@@ -1,5 +1,9 @@
 package com.pilot.core.tool.command;
 
+import com.pilot.core.permission.SensitiveFileGuard;
+import com.pilot.core.util.HostOs;
+import lombok.extern.slf4j.Slf4j;
+
 import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Files;
@@ -11,17 +15,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import com.pilot.core.permission.SensitiveFileGuard;
-import com.pilot.core.util.HostOs;
-
 /**
- * {@link CurlCommandPolicy} 的 URL 与文件路径安全校验辅助：回环地址校验、临时目录真实路径解析与敏感路径拦截。
+ * {@link CurlCommandPolicy} 的 URL 与文件路径安全校验辅助：提供回环地址校验、临时目录真实路径解析与敏感路径拦截
  */
+@Slf4j
 final class CurlTargetValidator {
-    private static final Logger LOG = LoggerFactory.getLogger(CurlTargetValidator.class);
+
     private static final Set<String> LOOPBACK_HOSTS = Set.of("localhost", "127.0.0.1", "[::1]", "::1");
     private static final Set<String> PROTECTED_RELATIVE_SEGMENTS = Set.of(".git", ".pilot", ".mcp.json");
 
@@ -45,10 +44,13 @@ final class CurlTargetValidator {
         try {
             roots.add(Path.of(raw).toAbsolutePath().normalize());
         } catch (InvalidPathException e) {
-            LOG.debug("忽略无效临时目录配置 ({}): {}", raw, e.getMessage());
+            log.debug("忽略无效临时目录配置 ({}): {}", raw, e.getMessage());
         }
     }
 
+    /**
+     * 解析路径最近已存在父目录的真实路径并拼回尾部相对段，防止经由符号链接逃出临时目录
+     */
     static Path resolveNearestReal(Path path) {
         Path normalized = path.toAbsolutePath().normalize();
         List<Path> tail = new ArrayList<>();
@@ -77,6 +79,9 @@ final class CurlTargetValidator {
         return result.normalize();
     }
 
+    /**
+     * 校验 URL 仅指向本机回环地址且不访问 Pilot 受保护的控制面或调试端口
+     */
     static String validateLoopbackUrl(String token, Set<Integer> protectedPorts) {
         if (hasControlOrNullChar(token)) {
             return "URL 包含非法控制字符：" + token;
@@ -108,7 +113,7 @@ final class CurlTargetValidator {
         try {
             return URI.create(candidate);
         } catch (IllegalArgumentException e) {
-            // 允许查询串包含未转义方括号（如 filter[status]=ok），但 scheme/authority 仍走严格 URI 解析。
+            // 允许查询串包含未转义方括号（如 filter[status]=ok），但 scheme/authority 仍走严格 URI 解析
             int cut = findQueryOrFragmentStart(candidate);
             if (cut <= 0) {
                 return null;
@@ -177,6 +182,6 @@ final class CurlTargetValidator {
 
     static boolean isSensitiveTarget(String path) {
         return SensitiveFileGuard.isSensitivePath(path) || SensitiveFileGuard.isSensitiveDirectory(path)
-            || CommandRiskGuard.referencesSecretOrSensitiveFile(path);
+                || CommandRiskGuard.referencesSecretOrSensitiveFile(path);
     }
 }
