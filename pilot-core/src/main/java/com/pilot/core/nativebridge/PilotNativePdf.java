@@ -1,5 +1,8 @@
 package com.pilot.core.nativebridge;
 
+import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.JsonNode;
+
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -8,44 +11,45 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
-import tools.jackson.databind.JsonNode;
-
 /**
- * 进程内 Rust 嵌入式 {@code typst} 出版级 PDF 排版引擎桥接。
- *
- * <p>通过 {@code pilot.core.native} 的 {@code pdf.render_document} 能力将结构化块、章节或 Markdown
- * 直接编译为含页眉页脚、页码、跨页表头与 CJK 断行的高质量 PDF（零外部 CLI 依赖）。
+ * 进程内 Rust 嵌入式 typst 出版级 PDF 排版引擎桥接
+ * <p>
+ * 通过 pdf.render_document 能力将结构化块、章节或 Markdown 直接编译为含页眉页脚、页码、
+ * 跨页表头与 CJK 断行的高质量 PDF（零外部 CLI 依赖）。
  */
+@Slf4j
 public final class PilotNativePdf {
-    private static final Logger LOG = LoggerFactory.getLogger(PilotNativePdf.class);
-    private static final byte[] PDF_MAGIC = "%PDF-".getBytes(StandardCharsets.US_ASCII);
 
-    private PilotNativePdf() {
-    }
+    private static final byte[] PDF_MAGIC = "%PDF-".getBytes(StandardCharsets.US_ASCII); // PDF 文件头魔数
 
     public record BlockSpec(String type, String text, Integer level, List<List<String>> rows, String language) {
     }
 
     public record RenderRequest(String title, String subtitle, String author, String markdown, List<BlockSpec> blocks,
-        String pageSize, Double marginMm, Boolean toc, List<String> fontPaths, List<Integer> renderPngPages) {
+                                String pageSize, Double marginMm, Boolean toc, List<String> fontPaths,
+                                List<Integer> renderPngPages) {
     }
 
     public record RenderedPngPage(int page, byte[] pngBytes, int width, int height) {
     }
 
     public record RenderResult(byte[] pdfBytes, int pages, String engine, List<String> fontsLoaded, boolean cjkReady,
-        List<RenderedPngPage> pngPages) {
+                               List<RenderedPngPage> pngPages) {
     }
 
-    /** 原生 PDF 排版引擎当前是否可用。 */
+    private PilotNativePdf() {
+    }
+
+    /**
+     * 原生 PDF 排版引擎当前是否可用
+     */
     public static boolean isAvailable() {
         return PilotNativeLibrary.isAvailable();
     }
 
-    /** 调用 Rust 嵌入式 Typst 编译文档并返回 PDF 字节与元数据；不可用或失败时返回空以供回退。 */
+    /**
+     * 调用 Rust 嵌入式 Typst 编译文档并返回 PDF 字节与元数据；不可用或失败时返回空以供回退
+     */
     public static Optional<RenderResult> renderDocument(RenderRequest request) {
         if (request == null || !PilotNativeLibrary.isAvailable()) {
             return Optional.empty();
@@ -76,17 +80,17 @@ public final class PilotNativePdf {
         if (request.blocks() != null && !request.blocks().isEmpty()) {
             List<Map<String, Object>> blockMaps = new ArrayList<>(request.blocks().size());
             for (BlockSpec block : request.blocks()) {
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("type", block.type());
-                putIfNonBlank(m, "text", block.text());
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("type", block.type());
+                putIfNonBlank(item, "text", block.text());
                 if (block.level() != null) {
-                    m.put("level", block.level());
+                    item.put("level", block.level());
                 }
                 if (block.rows() != null && !block.rows().isEmpty()) {
-                    m.put("rows", block.rows());
+                    item.put("rows", block.rows());
                 }
-                putIfNonBlank(m, "language", block.language());
-                blockMaps.add(m);
+                putIfNonBlank(item, "language", block.language());
+                blockMaps.add(item);
             }
             payload.put("blocks", blockMaps);
         }
@@ -96,7 +100,7 @@ public final class PilotNativePdf {
     private static Optional<RenderResult> parseResponse(JsonNode data) {
         byte[] pdfBytes = decodeBase64(data.path("pdf_base64").asString(""));
         if (!hasPdfMagic(pdfBytes)) {
-            LOG.debug("原生 pdf.render_document 返回的 PDF 字节无效");
+            log.debug("原生 pdf.render_document 返回的 PDF 字节无效");
             return Optional.empty();
         }
         int pages = data.path("pages").asInt(0);
@@ -124,8 +128,11 @@ public final class PilotNativePdf {
         for (JsonNode item : node) {
             byte[] png = decodeBase64(item.path("base64").asString(""));
             if (png != null && png.length > 0) {
-                out.add(new RenderedPngPage(item.path("page").asInt(0), png, item.path("width").asInt(0),
-                    item.path("height").asInt(0)));
+                out.add(new RenderedPngPage(
+                        item.path("page").asInt(0),
+                        png,
+                        item.path("width").asInt(0),
+                        item.path("height").asInt(0)));
             }
         }
         return List.copyOf(out);
@@ -150,7 +157,7 @@ public final class PilotNativePdf {
         try {
             return Base64.getDecoder().decode(raw);
         } catch (IllegalArgumentException e) {
-            LOG.debug("解码原生 PDF base64 失败：{}", e.getMessage());
+            log.debug("解码原生 PDF base64 失败：{}", e.getMessage());
             return null;
         }
     }

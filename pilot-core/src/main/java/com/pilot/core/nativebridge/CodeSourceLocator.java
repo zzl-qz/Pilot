@@ -1,5 +1,7 @@
 package com.pilot.core.nativebridge;
 
+import com.pilot.core.util.HostOs;
+
 import java.io.ByteArrayOutputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -7,21 +9,19 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 
-import com.pilot.core.util.HostOs;
-
 /**
- * 跨平台解析类所在归档（JAR/WAR）或 {@code classes} 目录，安全兼容 Spring Boot 3.2+/4.x 嵌套 fat JAR
- * （{@code jar:nested:} / {@code nested:} / {@code jar:file:} / {@code file:}）以及 Windows 盘符与空格路径。
- *
- * <p>避免直接调用 {@code Path.of(url.toURI())} 在 {@code jar:nested:} 等非默认文件系统 URI 上抛出
- * {@link java.nio.file.FileSystemNotFoundException}。
+ * 跨平台解析类所在归档（JAR/WAR）或 classes 目录，兼容 Spring Boot 3.2+/4.x 嵌套 fat JAR
+ * （jar:nested: / nested: / jar:file: / file:）以及 Windows 盘符与含空格路径
+ * <p>
+ * 避免直接调用 Path.of(url.toURI()) 在 jar:nested: 等非默认文件系统 URI 上抛出 FileSystemNotFoundException。
  */
 public final class CodeSourceLocator {
+
     private CodeSourceLocator() {
     }
 
     /**
-     * 解析给定类所在的归档父目录或 {@code classes} 目录；无法定位或遇到非法 URI 时安全返回 {@code null}。
+     * 解析给定类所在的归档父目录或 classes 目录；无法定位或遇到非法 URI 时安全返回 null
      */
     public static Path resolveArchiveOrClassesDir(Class<?> anchor) {
         if (anchor == null) {
@@ -38,7 +38,9 @@ public final class CodeSourceLocator {
         }
     }
 
-    /** 解析 {@link URL} 对应的归档父目录或类目录。 */
+    /**
+     * 解析 URL 对应的归档父目录或类目录
+     */
     public static Path resolveLocation(URL location) {
         if (location == null) {
             return null;
@@ -46,7 +48,9 @@ public final class CodeSourceLocator {
         return resolveLocationUri(location.toExternalForm());
     }
 
-    /** 解析 URI 字符串对应的归档父目录或类目录（使用当前宿主 OS 规则）。 */
+    /**
+     * 解析 URI 字符串对应的归档父目录或类目录（按当前宿主 OS 规则）
+     */
     static Path resolveLocationUri(String rawUri) {
         String pathString = extractLocalPath(rawUri, HostOs.isWindows());
         if (pathString == null || pathString.isBlank()) {
@@ -67,7 +71,7 @@ public final class CodeSourceLocator {
     }
 
     /**
-     * 纯字符串级解包 URI 并返回目标目录字符串（用于跨平台单测，在 macOS/Linux 上也可验证 Windows 盘符与含空格路径）。
+     * 纯字符串级解包 URI 并返回目标目录字符串（用于跨平台单测，在 macOS/Linux 上也可验证 Windows 盘符与含空格路径）
      */
     static String resolveDirectoryString(String rawUri, boolean windows) {
         String local = extractLocalPath(rawUri, windows);
@@ -89,7 +93,7 @@ public final class CodeSourceLocator {
     }
 
     /**
-     * 解包 {@code jar:nested:} / {@code nested:} / {@code jar:file:} / {@code file:} URI 为本地文件系统路径字符串。
+     * 解包 jar:nested: / nested: / jar:file: / file: URI 为本地文件系统路径字符串
      */
     static String extractLocalPath(String rawUri, boolean windows) {
         if (rawUri == null || rawUri.isBlank()) {
@@ -108,12 +112,14 @@ public final class CodeSourceLocator {
         } else if (hasOtherUriScheme(current)) {
             return null;
         }
+
         String decoded = percentDecodeUtf8(current);
         if (decoded == null || decoded.isBlank()) {
             return null;
         }
+        // Windows 盘符 URI 常带前导斜杠（如 /C:/...），需剥离后交由本地路径解析
         if (windows && decoded.length() >= 3 && decoded.charAt(0) == '/' && isAsciiLetter(decoded.charAt(1))
-            && decoded.charAt(2) == ':') {
+                && decoded.charAt(2) == ':') {
             decoded = decoded.substring(1);
         }
         return trimTrailingSlash(decoded, windows);
