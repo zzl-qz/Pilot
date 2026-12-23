@@ -1,0 +1,74 @@
+schema: spec-driven
+
+context: |
+  ## 产品定位与代码基线
+  - Pilot 是企业级跨平台 Coding Agent 与双模式工程工作台，支持「对话」工作台模式与内置 IDEA 级「IDE」模式（代码基线：`master @ 4b2a46a6`）。
+  - 核心执行链由自研 Java harness 驱动（不依赖 Spring AI / LangChain），通过受控工具、权限审批、OS 沙箱与实时事件流把大模型决策落地为可审计的工程变更。
+
+  ## 仓库模块布局与精确技术栈
+  - **Maven 四模块**（Java `25`、Spring Boot `4.0.9`、Maven Wrapper `./mvnw`、Spotless `3.11.0` + `config/java/alibaba-eclipse.xml`、Checkstyle `14.4.0`）：
+    - `pilot-kit`：最底层公共底座（纯 Java 25，无 Spring），承载 `PluginHost`、`WireClient`、`SchemaGen`、`ArgsBinder`、JSON-RPC 信封与 `Checks` 断言工具。
+    - `pilot-core`：无 Spring 执行内核，承载 `AgentLoop`、4 层 `ContextCompactor`、`RunLedger`、`CodeIndex`/`CodeGraph`、`AnchoredPatch` + `EditTransaction`、三平台 `OsSandbox`、`PermissionRules`/`GuardianApprovalBroker`、25 个内置技能、MCP 客户端与 TrustStore、Subagent/Worktree/Swarm/Teamwork 契约。
+    - `pilot-server`：Spring Boot `4.0.9` Web MVC 服务端（按领域包 `com.pilot.server.<domain>.*` 组织），承载聚合快照与 SSE 事件流、SQLite WAL（`sqlite-jdbc`）持久化、`pty4j` 终端、IDE LSP/RunConfig/Debug/InlineEdit、BrowserRuntime（Playwright/CDP/Ego Lite）、本地与远程访问安全守卫。
+    - `pilot-web`：前端源码在 `pilot-web/frontend/`，构建产物落入 `pilot-web/src/main/resources/static` 由 `pilot-server` 统一托管（默认端口 `9999`，前端开发代理 `5173`）。
+  - **前端**（`pilot-web/frontend/`）：React `19.3.1` + TypeScript `6.0.3` + Vite `6.0.7` + Zustand `5` + Immer + Astryx（`@astryxdesign/core`、`@astryxdesign/theme-neutral`、`@stylexjs/stylex`）+ CodeMirror `6` + `node:test` + Playwright（`playwright-core`）。
+  - **桌面宿主**（`pilot-desktop-tauri/`）：Tauri v2 + Rust（`rust-version = 1.90`）+ 系统原生 WebView（已替代历史 Electron，切勿沿用 Electron 假设）。
+  - **原生加速层**（`pilot-native/`）：12 个 Rust crates（`pilot-ast`、`pilot-search`、`pilot-watch`、`pilot-sys`、`pilot-git`、`pilot-nlp`、`pilot-shell` Tree-sitter、`pilot-media`、`pilot-pdf`、`pilot-websearch`、`pilot-core-native`、`pilot-exec`），由 `pilot-core` 通过 JDK 25 FFM `PilotNativeLibrary` 调用，库不可用时必须优雅回退至纯 Java 实现。
+  - **移动伴侣端**（`pilot-mobile/`）：Kotlin `2.2.21` + Jetpack Compose + Android Gradle（`:app` / `:transport` / `:bridge`）+ `iroh 1.1.0` QUIC（刻意锁定 `1.1.0`，避开 `1.2.0` 的 TUN/Fake-IP DNS 回归）。
+  - **单一真源协议与 SDK**（`schema/`、`sdk/`、`scripts/`）：`schema/openapi.json`、`schema/events.schema.json`、`pilot-web/frontend/src/types/generated/*.generated.ts`、`sdk/ts`、`sdk/python` 及移动端生成类型统一由 `node scripts/gen-schema.mjs` 从 Java 源码生成，严禁手改生成产物，变更后必须通过 `node scripts/gen-schema.mjs --check`。
+
+  ## 架构分层铁律与核心子系统
+  - **依赖方向**：严格单向 `pilot-kit ← pilot-core ← pilot-server`，反向依赖禁止；包按「变化原因」划分，包级无环且每个含源码的包必须存在 `package-info.java` 一句话职责（由 `PackageDependencyTest` 与 `quality-gate.mjs` 机器守卫）。
+  - **Agent 运行时与压缩**：`AgentLoop` 联合 `ToolTurn`/`RunFinisher`/`RunLedger` 推进任务与 `/goal` 长任务；4 层 KV-Cache-Safe `ContextCompactor` 按「占位符化 → 首尾截断 → 交接摘要 → 硬裁剪」工作，首轮冻结 system 提示词、`DeferredToolRegistry` 末尾追加、摘要复用维持 `toolsDisabled=true`（ADR-108）。
+  - **验证定位（ADR-104）**：`IndependentVerificationGate` 为显式 opt-in/测试组件；默认生产路径由模型通过普通工具自行执行验证，运行时记录真实结果并在后续编辑文件时自动标脏，不替模型偷偷跑全仓测试。
+  - **原子编辑**：`AnchoredPatch`（2 位内容短哈希行锚点）与 `EditTransaction`（零 `ThreadLocal`，内存预演后基于 SHA-256 校验原子落盘并支持回滚）。
+  - **三平台 OS 沙箱与安全**：macOS Seatbelt（`pilot-exec` / `sandbox-exec`）、Linux `bubblewrap`（`bwrap`）、Windows 受限令牌 `pilot-sandbox.exe`（非 Landlock）；配合 `RuntimeGuidance.SandboxDenialTracker` 拒绝短路、`PermissionRules`/`PermissionRuleStore`、`GuardianApprovalBroker` 与 Rust `pilot-shell` Tree-sitter AST 检查。
+  - **多代理与生态**：`SubagentService` + `GitWorktrees` 写隔离（`MergeAgentWorktreeTool`）、`SwarmBoardService`（`/swarm`）、`SessionCoordinationService`（`/teamwork`）、25 个内置技能（`PROJECT > USER > BUILTIN`，外部兼容目录只读不删）、MCP `McpTrustStore` 与 Browser/Ego Lite 单轮定向路由及控制态释放（ADR-106/107/109）。
+  - **内置 IDE 与双模式前端**：`IdeLspService`/`LspPool`、`RunConfigurationService`、`DebugSessionManager`（`JavaJdiDebugAdapter` + `NodeInspectorDebugAdapter` + `StdioDapDebugAdapter`）、`TerminalPtyLauncher` 与堆栈分析、`IdeInlineEditService`（`Mod+K`）；前端统一通过 `src/lib/navigation.ts` 做模式感知跳转，包含 Cursor 风格 36px `IdeAgentHeader` 与 IDEA 级 CodeMirror 6 编辑器体验。
+
+  ## 硬性工程与前端设计系统护栏
+  - **增量代码质量门禁**（`node scripts/quality-gate.mjs`）：单文件 `<= 600` 行（新建/重构文件按 `CODE_STANDARDS.md` 进一步收紧）、禁止 TypeScript 显式 `any`、禁止空 `catch` 静默吞异常、禁止 `>= 8` 行连续重复代码块、禁止整段关闭检查、禁止 UTF-8 BOM。
+  - **CSS 纯语义 Token**：禁止硬编码颜色（hex / `rgb` / `rgba` / `hsl`）、禁止装饰渐变、禁止 `backdrop-filter` 模糊、字号 `>= 11px`、禁止旧版 CSS 变量别名与 `!important`。
+  - **组件与导入约束**：禁止新增裸 `<button>` / `<select>`（使用项目受管 UI 组件），禁止导入 `ui/index` 或 `@astryxdesign/core` 根桶（必须使用精确子路径）。
+  - **macOS `WKWebView` SVG 护栏**：所有内联 `<svg>` 必须声明显式 `width`/`height` 或受管 CSS 尺寸 class（由 `webkit-svg-sizing.test.mjs` 静态守卫，防止折叠为 `0×0px`）。
+  - **弹层与性能护栏**：弹出菜单/浮层必须脱离 `overflow: hidden` 容器裁切并保持在壁纸隔离层之上；`App.tsx` 维持 60fps 标量选择器订阅，禁止订阅高频复合对象引起整树重绘。
+
+  ## 跨平台、Git 协作与常用验证命令
+  - **跨平台**：所有 Web、桌面与服务端功能必须兼顾 Windows、macOS、Linux；使用跨平台标准接口与能力检测，浏览器缺失能力时提供清晰反馈与替代路径，交付时区分「兼容处理 / 模拟测试 / 实机验证范围」。
+  - **Git 治理**：提交标题与正文使用中文，按单一功能点拆分原子提交；远程仅保留 `master`、`dev`、`S01` 三个分支，严禁推送临时分支。
+  - **常用验证命令**：
+    - Java 编译与测试：`./mvnw test-compile` / `./mvnw -pl pilot-core,pilot-server test`
+    - 格式与风格：`./mvnw -pl pilot-kit,pilot-core,pilot-server spotless:check checkstyle:check`
+    - 增量质量与契约：`node scripts/quality-gate.mjs --changed`、`node scripts/gen-schema.mjs --check`、`node scripts/check-doc-links.mjs`
+    - 前端校验：`npm --prefix pilot-web/frontend run typecheck`、`npm --prefix pilot-web/frontend run check`、`npm --prefix pilot-web/frontend run test:unit`、`npm --prefix pilot-web/frontend run test:ide`
+    - Rust 原生/桌面：`cargo test --manifest-path pilot-native/Cargo.toml`、`cargo test --manifest-path pilot-desktop-tauri/src-tauri/Cargo.toml`
+
+rules:
+  proposal:
+    - "使用简体中文书写（路径、代码标识符、API 与专有名词保留原文）。"
+    - "必须明确说明变更动机、受影响模块（`pilot-kit` / `pilot-core` / `pilot-server` / `pilot-web` / `pilot-desktop-tauri` / `pilot-native` / `pilot-mobile`）以及非目标（Out of Scope）。"
+    - "必须包含「跨平台影响评估」（Windows / macOS / Linux 及浏览器能力降级策略）与「安全/权限影响评估」（沙箱、路径边界、远程访问或外部数据信任边界）。"
+    - "若涉及 Java DTO、事件类型或 REST 接口变更，必须显式注明需执行 `node scripts/gen-schema.mjs` 同步契约产物。"
+  specs:
+    - "使用简体中文描述业务行为，严格遵循 OpenSpec `spec-driven` 结构：`## Purpose`（新建能力 >=50 字）、`## ADDED/MODIFIED/REMOVED Requirements`、`### Requirement:`（正文中包含 RFC-2119 大写关键字 `SHALL` 或 `MUST`，单条正文保持精炼 <=400 字符）及 `#### Scenario:`（`- **WHEN**` / `- **THEN**` / `- **AND**`）。"
+    - "每个需求必须具备可验证的正常路径，涉及安全边界、并发冲突或降级策略时必须补齐失败/边界 Scenario。"
+    - "严禁写入已过时的 Electron、Landlock 或未经代码证实的架构假设。"
+  design:
+    - "使用简体中文书写，优先列出对既有分层（`pilot-kit ← pilot-core ← pilot-server`）、无环包依赖与 `package-info.java` 的影响，以及关键取舍（Trade-offs）和回滚策略。"
+    - "涉及前端 UI 变更时，必须显式核对：语义 CSS Token（零硬编码色/渐变/模糊/`>=11px`）、禁裸 `<button>`/`<select>`、macOS `WKWebView` 内联 `<svg>` 显式尺寸、弹层防 `overflow: hidden` 裁切、`App.tsx` 标量选择器与双模式（`lib/navigation.ts`）一致性。"
+    - "涉及原生产物或外部依赖时，必须明确不可用时的优雅回退方案（如 `PilotNativeLibrary` 回退纯 Java、`iroh` 锁定 `1.1.0`）。"
+  tasks:
+    - "使用简体中文书写，按单一功能点拆分可独立验证与原子提交的 checkbox 任务清单（对应 `git-atomic-commits` 规范）。"
+    - "涉及 Java 协议/DTO 变更的任务必须包含 `node scripts/gen-schema.mjs` 与 `node scripts/gen-schema.mjs --check` 验证步骤。"
+    - "涉及代码改动的任务收尾必须包含对应门禁：`node scripts/quality-gate.mjs --changed`、Spotless/Checkstyle（Java）、前端 `typecheck`/`check`/`test:unit` 及必要时的真机浏览器/Playwright 验证项。"
+
+operations:
+  apply:
+    guidance:
+      - "动手前确认只修改任务范围内的文件，不顺手重构无关存量代码，严禁手改 `*.generated.*`、`schema/` 或 `sdk/` 生成产物。"
+      - "Java 改动后运行对应模块单测及 `spotless:check`、`quality-gate.mjs --changed`；协议变更同步运行 `node scripts/gen-schema.mjs && node scripts/gen-schema.mjs --check`。"
+      - "前端改动后执行 `typecheck`、`check` 与相关 `node:test`（含 `css-hygiene.test.mjs`、`webkit-svg-sizing.test.mjs`）及必要浏览器烟测；交付时分别说明兼容处理、模拟测试与实机验证范围。"
+  archive:
+    guidance:
+      - "归档前运行 `openspec validate --all --strict` 确保 0 errors、0 warnings，并确认变更任务清单全部勾选或已记录显式放弃理由。"
+      - "若改动影响了文档交叉引用，同步运行 `node scripts/check-doc-links.mjs` 并总结归档后的主干规格更新范围。"
