@@ -1,22 +1,25 @@
 package com.pilot.core.model;
 
+import com.pilot.core.model.diagnostics.ModelRequestScope;
+
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-import com.pilot.core.model.diagnostics.ModelRequestScope;
-
-/** 已确认的 OpenAI 路线使用版本档位。未知别名仅透传原有兼容力度，不主动切换协议。 */
+/**
+ * OpenAI 型号推理档位与 Chat 参数适配工具，未知别名仅透传兼容力度而不主动切换协议
+ */
 final class OpenAiParameters {
-    private static final Set<String> COMPATIBLE = Set.of("minimal", "low", "medium", "high", "xhigh");
+
+    private static final Set<String> COMPATIBLE = Set.of("minimal", "low", "medium", "high", "xhigh"); // 未知型号兼容档位集合
 
     private OpenAiParameters() {
     }
 
     static List<String> supportedEfforts(String model) {
         String name = model == null ? ""
-            : model.strip().toLowerCase(Locale.ROOT).replaceFirst("-[0-9]{4}-[0-9]{2}-[0-9]{2}$", "");
+                : model.strip().toLowerCase(Locale.ROOT).replaceFirst("-[0-9]{4}-[0-9]{2}-[0-9]{2}$", "");
         return switch (name) {
             case "gpt-5" -> List.of("minimal", "low", "medium", "high");
             case "gpt-5.1" -> List.of("off", "low", "medium", "high");

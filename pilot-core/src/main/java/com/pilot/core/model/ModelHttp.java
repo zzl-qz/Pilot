@@ -1,5 +1,20 @@
 package com.pilot.core.model;
 
+import com.pilot.core.http.BoundedHttp;
+import com.pilot.core.message.Attachment;
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.model.diagnostics.ModelRequestDumper;
+import com.pilot.core.util.ImageFiles;
+import com.pilot.core.util.SecretScrubber;
+import com.pilot.core.util.Texts;
+import com.pilot.kit.provider.SseReader;
+import com.pilot.kit.util.Checks;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.SocketTimeoutException;
@@ -12,54 +27,70 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Consumer;
-import java.util.function.ToLongFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.http.BoundedHttp;
-import com.pilot.core.message.Attachment;
-import com.pilot.core.message.Message;
-import com.pilot.core.message.ToolCall;
-import com.pilot.core.model.diagnostics.ModelRequestDumper;
-import com.pilot.core.util.ImageFiles;
-import com.pilot.core.util.SecretScrubber;
-import com.pilot.core.util.Texts;
-import com.pilot.kit.provider.SseReader;
-import com.pilot.kit.util.Checks;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
-/** 模型 HTTP 请求构造、错误摘要、内容片段和原生协议的公共原语。 */
+/**
+ * 模型 HTTP 请求构造、错误摘要、多模态内容片段与原生协议工具调用的公共原语
+ */
 final class ModelHttp {
+
+    static final int MAX_INLINE_IMAGE_BYTES = 3_500_000; // 单图原始字节软上限（约 3.5 MiB -> Base64 约 4.67 MiB）
+    static final int HARD_MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 单图硬上限（5 MiB，防 Anthropic 400 硬拒）
+    static final int MAX_INLINE_IMAGE_DIMENSION = ImageFiles.DEFAULT_MAX_DIMENSION; // 单图最大边长上限
+
     private static final Pattern REJECTED_CACHE_400 = Pattern.compile(
-        "(?s).*(unknown|unsupported|unrecognized|unexpected|not allowed|not permitted|extra inputs|invalid|不支持).*");
+            "(?s).*(unknown|unsupported|unrecognized|unexpected|not allowed|not permitted|extra inputs|invalid|不支持).*");
     private static final Pattern PARAMETER = Pattern.compile("[\"']param(?:eter)?[\"']\\s*:\\s*[\"']([^\"']+)[\"']");
     private static final Pattern UNSUPPORTED = Pattern.compile(
-        "(?:unknown|unsupported|unrecogni[sz]ed|unexpected) (?:request )?(?:keyword )?(?:field|parameter|argument)"
-            + "(?: supplied)?\\s*:?\\s*[\"'\\x60]([\\w.\\[\\]-]+)[\"'\\x60]"
-            + "|unknown (?:field|parameter|argument)|unsupported(?![ _]value)|unrecogni[sz]ed|unexpected (?:field|keyword|argument|parameter)|"
-            + "not (?:supported|allowed|permitted)|does not support|extra inputs|extra_forbidden|不支持|未知参数");
-    private static final Pattern DURATION_PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ms|s|m|h)");
+            "(?:unknown|unsupported|unrecogni[sz]ed|unexpected) (?:request )?(?:keyword )?(?:field|parameter|argument)"
+                    + "(?: supplied)?\\s*:?\\s*[\"'\\x60]([\\w.\\[\\]-]+)[\"'\\x60]"
+                    + "|unknown (?:field|parameter|argument)|unsupported(?![ _]value)|unrecogni[sz]ed|unexpected (?:field|keyword|argument|parameter)|"
+                    + "not (?:supported|allowed|permitted)|does not support|extra inputs|extra_forbidden|不支持|未知参数");
 
-    sealed interface ContentPart permits TextPart, ImagePart {}
-
-    record TextPart(String text) implements ContentPart {
+    sealed interface ContentPart permits TextPart, ImagePart {
     }
 
-    record ImagePart(String mimeType, String base64) implements ContentPart {
+    @Getter
+    @EqualsAndHashCode
+    static final class TextPart implements ContentPart {
+        private final String text; // 文本内容片段
+
+        TextPart(String text) {
+            this.text = text;
+        }
+
+        String text() {
+            return text;
+        }
+    }
+
+    @Getter
+    @EqualsAndHashCode
+    static final class ImagePart implements ContentPart {
+        private final String mimeType; // 图片 MIME 类型
+        private final String base64; // Base64 编码内容
+
+        ImagePart(String mimeType, String base64) {
+            this.mimeType = mimeType;
+            this.base64 = base64;
+        }
+
+        String mimeType() {
+            return mimeType;
+        }
+
+        String base64() {
+            return base64;
+        }
+
         String dataUrl() {
             return "data:" + mimeType + ";base64," + base64;
         }
@@ -72,11 +103,11 @@ final class ModelHttp {
         String raw = endpoint.toString();
         int queryIndex = raw.indexOf('?');
         return queryIndex >= 0 ? new String[] {raw.substring(0, queryIndex), raw.substring(queryIndex)}
-            : new String[] {raw, ""};
+                : new String[] {raw, ""};
     }
 
     static URI nativeEndpoint(URI endpoint, String suffix, boolean preserveExplicitPath) {
-        Checks.isNotNull(endpoint, () -> new IllegalArgumentException("model endpoint must not be null"));
+        Checks.isNotNull(endpoint, "模型端点地址不能为空");
         String[] split = splitQuery(endpoint);
         String base = split[0];
         String query = split[1];
@@ -100,10 +131,12 @@ final class ModelHttp {
         Object guarded = OutboundDlpGate.guard(endpoint, ordered);
         ModelRequestDumper.recordIfEnabled(endpoint, mapper, guarded);
         return HttpRequest.newBuilder(endpoint).header("Content-Type", "application/json").timeout(timeout)
-            .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(guarded), StandardCharsets.UTF_8));
+                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(guarded), StandardCharsets.UTF_8));
     }
 
-    /** 仅当密钥非空白时附加 Bearer 认证头，避免 Ollama / LM Studio 等免密钥本机服务收到空 Bearer 后返回 401。 */
+    /**
+     * 仅当密钥非空白时附加 Bearer 认证头，避免免密钥本机服务收到空 Bearer 返回 401
+     */
     static HttpRequest.Builder withBearerAuth(HttpRequest.Builder builder, String apiKey) {
         if (apiKey != null && !apiKey.isBlank()) {
             builder.header("Authorization", "Bearer " + apiKey.strip());
@@ -111,7 +144,9 @@ final class ModelHttp {
         return builder;
     }
 
-    /** 仅当请求头值非空白时附加该头，兼容免密钥本地网关。 */
+    /**
+     * 仅当请求头值非空白时附加该头，兼容免密钥本地网关
+     */
     static HttpRequest.Builder withHeaderIfPresent(HttpRequest.Builder builder, String name, String value) {
         if (value != null && !value.isBlank()) {
             builder.header(name, value.strip());
@@ -125,7 +160,7 @@ final class ModelHttp {
         }
         String lower = body.stripLeading().toLowerCase(Locale.ROOT);
         return lower.startsWith("<!doctype html") || lower.startsWith("<html") || lower.startsWith("<head")
-            || lower.startsWith("<body") || lower.startsWith("<title");
+                || lower.startsWith("<body") || lower.startsWith("<title");
     }
 
     static JsonNode parseJson(ObjectMapper mapper, String body) {
@@ -158,17 +193,17 @@ final class ModelHttp {
         }
         Throwable cause = e.getCause();
         return e.getMessage() != null && !e.getMessage().isBlank() ? e.getMessage()
-            : cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()
+                : cause != null && cause.getMessage() != null && !cause.getMessage().isBlank()
                 ? cause.getClass().getSimpleName() + ": " + cause.getMessage() : e.getClass().getSimpleName();
     }
 
     static ModelClientException wrapIo(IOException e, String message) {
-        boolean limitHit =
-            e instanceof BoundedHttp.ResponseLimitException || e instanceof SseReader.LimitExceededException;
+        boolean limitHit = e instanceof BoundedHttp.ResponseLimitException
+                || e instanceof SseReader.LimitExceededException;
         boolean interrupted = Thread.currentThread().isInterrupted()
-            || (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException));
+                || (e instanceof InterruptedIOException && !(e instanceof SocketTimeoutException));
         ModelFailureKind kind = interrupted ? ModelFailureKind.INTERRUPTED
-            : limitHit ? ModelFailureKind.PERMANENT : ModelFailureKind.NETWORK;
+                : limitHit ? ModelFailureKind.PERMANENT : ModelFailureKind.NETWORK;
         return new ModelClientException(kind, message, e);
     }
 
@@ -176,9 +211,9 @@ final class ModelHttp {
         String fullBody = rawBody == null ? "" : rawBody;
         String detail = snippet(fullBody);
         Checks.isTrue(!NativeToolRejectedException.rejected(statusCode, fullBody),
-            () -> new NativeToolRejectedException("服务端未接受原生工具或协议", statusCode == 404 || statusCode == 405));
+                () -> new NativeToolRejectedException("服务端未接受原生工具或协议", statusCode == 404 || statusCode == 405));
         throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, fullBody), statusCode,
-            retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + "：" + detail);
+                retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + "：" + detail);
     }
 
     static BoundedHttp.TextResponse sendNative(HttpClient httpClient, HttpRequest request, Duration idleTimeout) {
@@ -225,7 +260,7 @@ final class ModelHttp {
         }
         String message = mce.getMessage().toLowerCase(Locale.ROOT);
         return (mce.statusCode() == 400 || message.contains("http 400"))
-            && REJECTED_CACHE_400.matcher(message).matches();
+                && REJECTED_CACHE_400.matcher(message).matches();
     }
 
     static String promptCacheKey(String cacheGroup) {
@@ -243,7 +278,9 @@ final class ModelHttp {
         return toObjectMap(mapper, parseToolObject(mapper, raw, toolName));
     }
 
-    /** 工具参数只能有一个完整对象。重复字段与拼接对象会让不同解析器选中不同的操作目标。 */
+    /**
+     * 工具参数只能有一个完整 JSON 对象，避免重复字段或拼接对象造成歧义
+     */
     static JsonNode parseToolObject(ObjectMapper mapper, String raw) {
         return parseToolObject(mapper, raw, "");
     }
@@ -266,16 +303,20 @@ final class ModelHttp {
         return parseToolArgs(mapper, node.isString() ? node.asString() : node.toString(), toolName);
     }
 
-    /** 完整对象偶尔会原样重发，不能合并字符串内部恰巧重复的普通分片。 */
+    /**
+     * 完整对象偶尔会原样重发，跳过整段重复分片而不吞掉字符串内部恰巧重复的片段
+     */
     static void appendToolArguments(StringBuilder arguments, String piece) {
         if (!arguments.isEmpty() && piece.contentEquals(arguments) && piece.stripLeading().startsWith("{")
-            && piece.stripTrailing().endsWith("}")) {
+                && piece.stripTrailing().endsWith("}")) {
             return;
         }
         arguments.append(piece);
     }
 
-    /** 原生协议的调用 ID 关联唯一结果。相同事件只收一次，冲突事件整批交回模型纠正。 */
+    /**
+     * 原生协议调用 ID 关联唯一结果：完全一致的重复事件去重，冲突事件直接交回模型纠正
+     */
     static void addNativeToolCall(List<ToolCall> calls, ToolCall call) {
         for (ToolCall previous : calls) {
             if (!previous.callId().equals(call.callId())) {
@@ -294,7 +335,7 @@ final class ModelHttp {
             return Map.of();
         }
         return mapper.convertValue(node,
-            mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
+                mapper.getTypeFactory().constructMapType(LinkedHashMap.class, String.class, Object.class));
     }
 
     static void emit(Consumer<String> sink, String delta) {
@@ -311,15 +352,14 @@ final class ModelHttp {
     }
 
     /**
-     * 将含图片附件的消息拆分为协议无关的文本/图片片段；不含图片附件时返回空列表，
-     * 调用方直接按纯文本发送，避免给不支持多模态的兼容端点发送数组。
+     * 将含图片附件的消息拆分为协议无关的文本/图片片段；无图片时返回空列表以便调用方直接发纯文本
      */
     static List<ContentPart> contentParts(Message message) {
         List<Attachment> images = message.attachments().stream().filter(Attachment::image).toList();
         if (images.isEmpty()) {
             return List.of();
         }
-        ArrayList<ContentPart> parts = new ArrayList<>();
+        List<ContentPart> parts = new ArrayList<>();
         List<Integer> positions = message.imagePositions();
         if (positions.isEmpty()) {
             if (!message.content().isBlank()) {
@@ -330,6 +370,7 @@ final class ModelHttp {
             }
             return List.copyOf(parts);
         }
+
         int cursor = 0;
         for (int i = 0; i < images.size(); i++) {
             int position = Math.max(cursor, Math.min(message.content().length(), positions.get(i)));
@@ -346,13 +387,8 @@ final class ModelHttp {
     }
 
     /**
-     * 单图内联原始字节软上限（约 3.5 MiB -> Base64 约 4.67 MiB），避免高分辨率截图触发 Anthropic 5 MiB 400 硬拒。
+     * 读取并规范化图片附件：缺失或损坏时降级为文本占位，超限或非标准格式时缩放转码为 JPEG
      */
-    static final int MAX_INLINE_IMAGE_BYTES = 3_500_000;
-    static final int HARD_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-    static final int MAX_INLINE_IMAGE_DIMENSION = ImageFiles.DEFAULT_MAX_DIMENSION;
-
-    /** 图片文件丢失或损坏无法解码时降级为文字占位；真实 MIME 自动纠偏、超限图片缩放转码为 JPEG，避免整段历史发不出去。 */
     static ContentPart imagePart(Attachment image) {
         return imagePart(image, MAX_INLINE_IMAGE_BYTES, HARD_MAX_IMAGE_BYTES);
     }
@@ -372,8 +408,8 @@ final class ModelHttp {
             if (!info.needsTranscode() && !oversizedDim && bytes.length <= softLimitBytes) {
                 return new ImagePart(info.detectedMime(), Base64.getEncoder().encodeToString(bytes));
             }
-            ImageFiles.Normalization norm =
-                ImageFiles.normalize(bytes, MAX_INLINE_IMAGE_DIMENSION, softLimitBytes, hardLimitBytes);
+            ImageFiles.Normalization norm = ImageFiles.normalize(bytes, MAX_INLINE_IMAGE_DIMENSION, softLimitBytes,
+                    hardLimitBytes);
             if (norm.ok()) {
                 return new ImagePart(norm.mimeType(), Base64.getEncoder().encodeToString(norm.bytes()));
             }
@@ -383,162 +419,16 @@ final class ModelHttp {
         }
     }
 
-    /**
-     * 从响应头解析服务端退避提示（支持 retry-after-ms、Retry-After 秒数/HTTP 日期、
-     * x-ratelimit-reset-after、OpenAI x-ratelimit-reset-* 时长、Anthropic anthropic-ratelimit-*-reset）。
-     */
     static long retryAfterMs(HttpHeaders headers) {
-        return retryAfterMs(headers, Instant.now());
+        return ModelHttpRetryHeaders.retryAfterMs(headers, Instant.now());
     }
 
     static long retryAfterMs(HttpHeaders headers, Instant now) {
-        if (headers == null) {
-            return -1L;
-        }
-        Instant clock = now == null ? Instant.now() : now;
-        // 不在传输层截短服务端的冷却下限。预算不足时由重试策略停止或切换端点。
-        long millis = headers.firstValue("retry-after-ms").map(value -> parseNonNegativeMillis(value, 1.0)).orElse(-1L);
-        long retryAfter =
-            headers.firstValue("retry-after").map(value -> parseRetryAfterValue(value, clock)).orElse(-1L);
-        if (millis >= 0 || retryAfter >= 0) {
-            return Math.max(millis, retryAfter);
-        }
-        Optional<String> resetAfter = headers.firstValue("x-ratelimit-reset-after");
-        if (resetAfter.isPresent()) {
-            long parsed = parseDurationMillis(resetAfter.get());
-            if (parsed >= 0) {
-                return parsed;
-            }
-        }
-        long openAiReset = parsePairedRateLimitHeaders(headers,
-            List.of(new String[] {"x-ratelimit-remaining-requests", "x-ratelimit-reset-requests"},
-                new String[] {"x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens"}),
-            ModelHttp::parseDurationMillis);
-        if (openAiReset >= 0) {
-            return openAiReset;
-        }
-        long anthropicReset = parsePairedRateLimitHeaders(headers, List.of(
-            new String[] {"anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-requests-reset"},
-            new String[] {"anthropic-ratelimit-tokens-remaining", "anthropic-ratelimit-tokens-reset"},
-            new String[] {"anthropic-ratelimit-input-tokens-remaining", "anthropic-ratelimit-input-tokens-reset"},
-            new String[] {"anthropic-ratelimit-output-tokens-remaining", "anthropic-ratelimit-output-tokens-reset"}),
-            raw -> parseIsoInstantDelayMs(raw, clock));
-        if (anthropicReset >= 0) {
-            return anthropicReset;
-        }
-        return -1L;
-    }
-
-    private static long parsePairedRateLimitHeaders(HttpHeaders headers, List<String[]> pairs,
-        ToLongFunction<String> parser) {
-        long exhaustedDelay = -1L;
-        long fallbackDelay = -1L;
-        for (String[] pair : pairs) {
-            Optional<String> reset = headers.firstValue(pair[1]);
-            if (reset.isEmpty()) {
-                continue;
-            }
-            long delay = parser.applyAsLong(reset.get());
-            if (delay < 0) {
-                continue;
-            }
-            Optional<String> remaining = headers.firstValue(pair[0]);
-            if (remaining.isPresent() && "0".equals(remaining.get().strip())) {
-                exhaustedDelay = Math.max(exhaustedDelay, delay);
-            } else if (remaining.isEmpty()) {
-                fallbackDelay = Math.max(fallbackDelay, delay);
-            }
-        }
-        return exhaustedDelay >= 0 ? exhaustedDelay : fallbackDelay;
+        return ModelHttpRetryHeaders.retryAfterMs(headers, now);
     }
 
     static long parseDurationMillis(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return -1L;
-        }
-        long numericSeconds = parseNonNegativeMillis(raw, 1_000.0);
-        if (numericSeconds >= 0) {
-            return numericSeconds;
-        }
-        String text = raw.strip().toLowerCase(Locale.ROOT);
-        Matcher matcher = DURATION_PART.matcher(text);
-        int cursor = 0;
-        double totalMs = 0.0;
-        boolean matched = false;
-        while (matcher.find()) {
-            if (matcher.start() != cursor) {
-                return -1L;
-            }
-            matched = true;
-            cursor = matcher.end();
-            double value;
-            try {
-                value = Double.parseDouble(matcher.group(1));
-            } catch (NumberFormatException ignored) {
-                return -1L;
-            }
-            if (Double.isNaN(value) || Double.isInfinite(value) || value < 0) {
-                return -1L;
-            }
-            double unitMs = switch (matcher.group(2)) {
-                case "ms" -> 1.0;
-                case "s" -> 1_000.0;
-                case "m" -> 60_000.0;
-                case "h" -> 3_600_000.0;
-                default -> 0.0;
-            };
-            totalMs += value * unitMs;
-        }
-        if (!matched || cursor != text.length()) {
-            return -1L;
-        }
-        return (long)Math.ceil(totalMs);
-    }
-
-    private static long parseIsoInstantDelayMs(String raw, Instant now) {
-        if (raw == null || raw.isBlank()) {
-            return -1L;
-        }
-        String text = raw.strip();
-        try {
-            Instant target = Instant.parse(text);
-            return Math.max(0L, Duration.between(now, target).toMillis());
-        } catch (DateTimeParseException ignored) {
-            try {
-                Instant target = OffsetDateTime.parse(text).toInstant();
-                return Math.max(0L, Duration.between(now, target).toMillis());
-            } catch (DateTimeParseException ignoredAgain) {
-                return -1L;
-            }
-        }
-    }
-
-    private static long parseRetryAfterValue(String raw, Instant now) {
-        long seconds = parseNonNegativeMillis(raw, 1_000.0);
-        if (seconds >= 0) {
-            return seconds;
-        }
-        try {
-            Instant target = ZonedDateTime.parse(raw.strip(), DateTimeFormatter.RFC_1123_DATE_TIME).toInstant();
-            return Math.max(0L, Duration.between(now == null ? Instant.now() : now, target).toMillis());
-        } catch (DateTimeParseException ignored) {
-            return -1L;
-        }
-    }
-
-    private static long parseNonNegativeMillis(String raw, double multiplier) {
-        if (raw == null || raw.isBlank()) {
-            return -1L;
-        }
-        try {
-            double value = Double.parseDouble(raw.strip());
-            if (Double.isNaN(value) || Double.isInfinite(value) || value < 0) {
-                return -1L;
-            }
-            return (long)Math.ceil(value * multiplier);
-        } catch (NumberFormatException ignored) {
-            return -1L;
-        }
+        return ModelHttpRetryHeaders.parseDurationMillis(raw);
     }
 
     static String snippet(String body) {

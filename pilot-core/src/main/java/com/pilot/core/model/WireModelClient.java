@@ -1,15 +1,5 @@
 package com.pilot.core.model;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
-import java.util.function.Consumer;
-
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -27,64 +17,77 @@ import com.pilot.kit.provider.model.WireResponse;
 import com.pilot.kit.provider.model.WireTool;
 import com.pilot.kit.provider.model.WireToolCall;
 import com.pilot.kit.provider.model.WireUsage;
-
+import com.pilot.kit.util.Checks;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
-/**
- * 将 {@link WireClient} + {@link WireAdapter} 桥接为 {@link ModelClient}（P3 生产接入）：
- * 新增厂商只需实现轻量的 {@link WireAdapter}，即可直接接入 AgentLoop、重试预算、用量统计与流式输出。
- */
-public final class WireModelClient implements ModelClient {
-    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(90);
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Consumer;
 
-    private final WireClient wireClient;
-    private final ObjectMapper mapper;
-    private final String model;
-    private final String source;
-    private final Duration requestTimeout;
-    private volatile Duration idleTimeout;
-    private volatile ModelProfile profile;
-    private volatile ModelCapacity capacityOverride;
-    private volatile String thinkingMode = "";
-    private volatile int thinkingBudgetTokens;
-    private volatile String reasoningEffort = "";
-    private volatile boolean thinkingParametersDisabled;
+/**
+ * 将 WireClient 与 WireAdapter 桥接为 ModelClient：
+ * 新增厂商只需实现轻量的 WireAdapter，即可复用循环控制、重试预算、用量统计与流式输出
+ */
+public class WireModelClient implements ModelClient {
+
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(90); // 默认单次请求总超时
+
+    private final WireClient wireClient; // 底层传输客户端
+    private final ObjectMapper mapper; // JSON 编解码器
+    private final String model; // 目标模型名称
+    private final String source; // 推理信封来源标识
+    private final Duration requestTimeout; // 单次请求总超时
+    private volatile Duration idleTimeout; // 流式空闲超时
+    private volatile ModelProfile profile; // 模型厂商画像
+    private volatile ModelCapacity capacityOverride; // 显式覆盖的容量配置
+    private volatile String thinkingMode = ""; // 思考模式配置
+    private volatile int thinkingBudgetTokens; // 思考预算 token 数
+    private volatile String reasoningEffort = ""; // 推理力度配置
+    private volatile boolean thinkingParametersDisabled; // 服务端拒绝后是否已关闭思考参数
 
     public WireModelClient(WireClient wireClient, String model, Duration requestTimeout, ModelProfile profile) {
         this(wireClient, JsonMapper.builder().build(), model, requestTimeout, profile);
     }
 
     public WireModelClient(WireClient wireClient, ObjectMapper mapper, String model, Duration requestTimeout,
-        ModelProfile profile) {
+            ModelProfile profile) {
         this(wireClient, mapper, model, requestTimeout, profile, null);
     }
 
     private WireModelClient(WireClient wireClient, ObjectMapper mapper, String model, Duration requestTimeout,
-        ModelProfile profile, String source) {
-        this.wireClient = Objects.requireNonNull(wireClient, "wireClient must not be null");
+            ModelProfile profile, String source) {
+        this.wireClient = Checks.isNotNull(wireClient, "wireClient 不能为空");
         this.source = source;
         this.mapper = mapper == null ? JsonMapper.builder().build() : mapper;
-        this.model = Objects.requireNonNull(model, "model must not be null");
+        this.model = Checks.isNotNull(model, "model 不能为空");
         this.requestTimeout = requestTimeout == null ? DEFAULT_TIMEOUT : requestTimeout;
         this.idleTimeout = this.requestTimeout;
         this.profile = profile == null ? ModelProfile.generic() : profile;
     }
 
-    /** 构造基于 {@link GeminiGenerateContentAdapter} 的 Google Gemini 原生协议客户端。 */
+    /**
+     * 构造基于 GeminiGenerateContentAdapter 的 Google Gemini 原生协议客户端
+     */
     public static WireModelClient gemini(HttpClient httpClient, ObjectMapper mapper, URI endpoint, String apiKey,
-        String model, Duration timeout) {
+            String model, Duration timeout) {
         WireAdapter adapter = new GeminiGenerateContentAdapter(mapper, endpoint, apiKey);
         WireClient wire = new WireClient(httpClient, adapter, List.of(OutboundDlpGate.wireMiddleware(endpoint)));
         ModelProfile resolvedProfile = ModelProfile.resolve(endpoint, model, ModelProfile.PROVIDER_GEMINI,
-            ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
-        String source =
-            ReasoningEnvelope.source(endpoint, "gemini-generate-content", ModelProfile.PROVIDER_GEMINI, model, apiKey);
+                ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+        String source = ReasoningEnvelope.source(endpoint, "gemini-generate-content", ModelProfile.PROVIDER_GEMINI,
+                model, apiKey);
         return new WireModelClient(wire, mapper, model, timeout, resolvedProfile, source);
     }
 
     public static WireModelClient of(HttpClient httpClient, WireAdapter adapter, List<WireMiddleware> middlewares,
-        String model, Duration timeout, ModelProfile profile) {
+            String model, Duration timeout, ModelProfile profile) {
         return new WireModelClient(new WireClient(httpClient, adapter, middlewares), model, timeout, profile);
     }
 
@@ -96,7 +99,7 @@ public final class WireModelClient implements ModelClient {
     }
 
     public WireModelClient withProfile(ModelProfile value) {
-        this.profile = Objects.requireNonNull(value, "profile must not be null");
+        this.profile = Checks.isNotNull(value, "profile 不能为空");
         return this;
     }
 
@@ -149,7 +152,7 @@ public final class WireModelClient implements ModelClient {
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
-        Consumer<String> reasoningDelta) {
+            Consumer<String> reasoningDelta) {
         RuntimeException[] callbackFailure = new RuntimeException[1];
         Consumer<String> safeText = wrapCallback(textDelta, callbackFailure);
         Consumer<String> safeReasoning = wrapCallback(reasoningDelta, callbackFailure);
@@ -181,14 +184,19 @@ public final class WireModelClient implements ModelClient {
     }
 
     WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
+        // 先执行上下文预算裁剪和协议轮次净化
         List<Message> guarded = messages == null || messages.isEmpty() ? List.of()
-            : RequestBudget.enforce(messages, tools, capacity(), source);
+                : RequestBudget.enforce(messages, tools, capacity(), source);
         guarded = ConversationProtocolSanitizer.sanitize(guarded,
-            ModelProfile.PROVIDER_GEMINI.equals(profile.provider()) ? ConversationProtocolSanitizer.ProviderKind.GEMINI
-                : ConversationProtocolSanitizer.ProviderKind.GENERIC);
+                ModelProfile.PROVIDER_GEMINI.equals(profile.provider())
+                        ? ConversationProtocolSanitizer.ProviderKind.GEMINI
+                        : ConversationProtocolSanitizer.ProviderKind.GENERIC);
+
         List<WireMessage> wireMessages = guarded.stream().map(this::toWireMessage).toList();
         List<WireTool> wireTools = tools == null ? List.of()
-            : tools.stream().map(t -> new WireTool(t.name(), t.description(), t.parameters())).toList();
+                : tools.stream().map(t -> new WireTool(t.name(), t.description(), t.parameters())).toList();
+
+        // 透传输出上限、工具禁用与思考档位属性
         Map<String, Object> attrs = new LinkedHashMap<>();
         attrs.put("maxOutputTokens", capacity().outputTokens());
         if (ModelRequestScope.current().toolsDisabled()) {
@@ -196,7 +204,7 @@ public final class WireModelClient implements ModelClient {
         }
         String scopedEffort = ModelRequestScope.current().reasoningEffort();
         if (thinkingParametersDisabled || "off".equalsIgnoreCase(scopedEffort)
-            || "none".equalsIgnoreCase(scopedEffort)) {
+                || "none".equalsIgnoreCase(scopedEffort)) {
             attrs.put("thinkingMode", "off");
         } else {
             if (!thinkingMode.isBlank()) {
@@ -206,24 +214,25 @@ public final class WireModelClient implements ModelClient {
                 attrs.put("thinkingBudgetTokens", thinkingBudgetTokens);
             }
             String effectiveEffort = scopedEffort == null || scopedEffort.isBlank() ? reasoningEffort
-                : scopedEffort.strip().toLowerCase(Locale.ROOT);
+                    : scopedEffort.strip().toLowerCase(Locale.ROOT);
             if (!effectiveEffort.isBlank()) {
                 attrs.put("reasoningEffort", effectiveEffort);
             }
         }
         return new WireRequest(model, wireMessages, wireTools, requestTimeout,
-            ProviderStreamSupport.scaleTimeout(idleTimeout, requestTimeout), attrs);
+                ProviderStreamSupport.scaleTimeout(idleTimeout, requestTimeout), attrs);
     }
 
     private WireMessage toWireMessage(Message msg) {
         String stored = source == null && !ReasoningEnvelope.bound(msg.reasoningContent()) ? msg.reasoningContent()
-            : ReasoningEnvelope.forSource(msg.reasoningContent(), source);
+                : ReasoningEnvelope.forSource(msg.reasoningContent(), source);
         Map<String, String> signatures = ReasoningEnvelope.decodeGeminiSignatures(mapper, stored);
         List<WireToolCall> calls = msg.toolCalls() == null ? List.of()
-            : msg.toolCalls().stream().map(tc -> new WireToolCall(tc.callId(), tc.name(), tc.args(),
+                : msg.toolCalls().stream().map(tc -> new WireToolCall(tc.callId(), tc.name(), tc.args(),
                 signatures.getOrDefault(tc.callId(), ""))).toList();
+
         StringBuilder content = new StringBuilder(msg.content() == null ? "" : msg.content());
-        List<WireAttachment> attachments = new java.util.ArrayList<>();
+        List<WireAttachment> attachments = new ArrayList<>();
         if (msg.attachments() != null) {
             for (Attachment att : msg.attachments()) {
                 if (att == null || !att.image()) {
@@ -241,29 +250,30 @@ public final class WireModelClient implements ModelClient {
             }
         }
         return new WireMessage(msg.role(), content.toString(), calls, msg.toolCallId(),
-            ReasoningEnvelope.displayText(stored), attachments);
+                ReasoningEnvelope.displayText(stored), attachments);
     }
 
     private ModelResponse toModelResponse(WireResponse res) {
-        List<ToolCall> calls =
-            res.getToolCalls().stream().map(tc -> new ToolCall(tc.getCallId(), tc.getName(), tc.getArgs())).toList();
+        List<ToolCall> calls = res.getToolCalls().stream()
+                .map(tc -> new ToolCall(tc.getCallId(), tc.getName(), tc.getArgs())).toList();
         Map<String, String> signatures = new LinkedHashMap<>();
         for (WireToolCall tc : res.getToolCalls()) {
             if (tc.getCallId() != null && !tc.getCallId().isBlank() && tc.getThoughtSignature() != null
-                && !tc.getThoughtSignature().isBlank()) {
+                    && !tc.getThoughtSignature().isBlank()) {
                 signatures.put(tc.getCallId(), tc.getThoughtSignature());
             }
         }
+
         WireUsage wu = res.getUsage();
-        ModelUsage usage =
-            wu != null && wu.isReported() ? new ModelUsage(wu.getInputTokens(), wu.getOutputTokens(),
-                wu.getReasoningTokens(), wu.getCachedInputTokens(), 0L, true, wu.isCacheReadObserved(), false)
+        ModelUsage usage = wu != null && wu.isReported()
+                ? new ModelUsage(wu.getInputTokens(), wu.getOutputTokens(), wu.getReasoningTokens(),
+                wu.getCachedInputTokens(), 0L, true, wu.isCacheReadObserved(), false)
                 : ModelUsage.unknown();
         ModelResponse.FinishReason finish = !calls.isEmpty() ? ModelResponse.FinishReason.TOOL_CALLS
-            : ModelResponse.FinishReason.fromWire(res.getFinishReason());
+                : ModelResponse.FinishReason.fromWire(res.getFinishReason());
         String reasoning = ReasoningEnvelope.encodeGeminiThought(mapper, res.getReasoning(), signatures);
         return new ModelResponse(res.getContent(), calls, usage, finish,
-            source == null ? reasoning : ReasoningEnvelope.bind(reasoning, source));
+                source == null ? reasoning : ReasoningEnvelope.bind(reasoning, source));
     }
 
     private static ModelClientException translateFailure(RuntimeException error) {
@@ -273,7 +283,7 @@ public final class WireModelClient implements ModelClient {
         if (error instanceof WireAdapter.WireHttpException httpErr) {
             ModelFailureKind kind = ModelFailureSignals.statusKind(httpErr.getStatusCode(), httpErr.getMessage());
             return ModelClientException.httpError(kind, httpErr.getStatusCode(), httpErr.getRetryAfterMs(),
-                httpErr.getMessage());
+                    httpErr.getMessage());
         }
         if (error.getCause() instanceof SseReader.LimitExceededException) {
             return new ModelClientException(ModelFailureKind.PERMANENT, error.getMessage(), error);
