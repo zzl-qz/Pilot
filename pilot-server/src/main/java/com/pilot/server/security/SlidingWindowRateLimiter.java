@@ -6,23 +6,24 @@ import java.util.Deque;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.LongSupplier;
 
-/**
- * 按来源限流的滑动窗口。
- *
- * <p>选择滑动窗口而不是固定窗口：固定窗口在边界处会放过两倍流量。
- * 只在单进程内生效，多实例部署时需要换成共享存储。
- */
-public final class SlidingWindowRateLimiter {
-    /** 没指定窗口时按每分钟限流。 */
-    public static final Duration DEFAULT_WINDOW = Duration.ofMinutes(1);
-    private static final int MAX_SOURCES = 2048;
+import com.pilot.kit.util.Checks;
 
-    private final int limit;
-    private final long windowMillis;
-    private final LongSupplier clock;
-    private final ConcurrentHashMap<String, Deque<Long>> hits = new ConcurrentHashMap<>();
-    private long lastPrune;
-    private int callsSincePrune;
+/**
+ * 按来源限流的进程内滑动窗口：避免固定窗口在边界处放过双倍突刺流量，并限制追踪来源数防内存膨胀。
+ */
+public class SlidingWindowRateLimiter {
+
+    public static final Duration DEFAULT_WINDOW = Duration.ofMinutes(1); // 未指定窗口时的默认 1 分钟窗口
+
+    private static final int MAX_SOURCES = 2048; // 内存中同时追踪的最大来源数上限
+    private static final int PRUNE_CALL_THRESHOLD = 1024; // 触发惰性清理的调用次数阈值
+
+    private final int limit; // 单来源单窗口允许的最大请求数
+    private final long windowMillis; // 滑动窗口长度（毫秒）
+    private final LongSupplier clock; // 毫秒时钟提供者
+    private final ConcurrentHashMap<String, Deque<Long>> hits = new ConcurrentHashMap<>(); // 来源 -> 窗口内命中时间戳队列
+    private long lastPrune; // 上次清理过期来源的时间戳
+    private int callsSincePrune; // 距上次清理累计的 allow 调用次数
 
     public SlidingWindowRateLimiter(int limitPerWindow, Duration window) {
         this(limitPerWindow, window == null ? DEFAULT_WINDOW : window, System::currentTimeMillis);
@@ -31,15 +32,15 @@ public final class SlidingWindowRateLimiter {
     public SlidingWindowRateLimiter(int limitPerWindow, Duration window, LongSupplier clock) {
         this.limit = Math.max(1, limitPerWindow);
         this.windowMillis = Math.max(1L, (window == null ? DEFAULT_WINDOW : window).toMillis());
-        this.clock = clock;
+        this.clock = Checks.isNotNull(clock, "clock 不能为空");
     }
 
-    /** @return true 表示放行；false 表示超过窗口上限 */
+    /** 校验并记录一次请求；返回 true 表示放行，false 表示超出窗口上限或追踪来源已满 */
     public boolean allow(String key) {
         long now = clock.getAsLong();
         synchronized (this) {
             callsSincePrune++;
-            if (now - lastPrune >= windowMillis || callsSincePrune >= 1024) {
+            if (now - lastPrune >= windowMillis || callsSincePrune >= PRUNE_CALL_THRESHOLD) {
                 pruneExpired(now);
                 lastPrune = now;
                 callsSincePrune = 0;
@@ -58,9 +59,7 @@ public final class SlidingWindowRateLimiter {
             }
         }
         synchronized (window) {
-            while (!window.isEmpty() && now - window.peekFirst() >= windowMillis) {
-                window.pollFirst();
-            }
+            evictExpired(window, now);
             if (window.size() >= limit) {
                 return false;
             }
@@ -69,7 +68,7 @@ public final class SlidingWindowRateLimiter {
         }
     }
 
-    /** 剩余可用请求数，用于把限流状态告诉调用方。 */
+    /** 查询指定来源在当前窗口内剩余的可用请求配额 */
     public int remaining(String key) {
         long now = clock.getAsLong();
         Deque<Long> window = hits.get(key == null ? "unknown" : key);
@@ -77,16 +76,20 @@ public final class SlidingWindowRateLimiter {
             return limit;
         }
         synchronized (window) {
-            while (!window.isEmpty() && now - window.peekFirst() >= windowMillis) {
-                window.pollFirst();
-            }
+            evictExpired(window, now);
             return Math.max(0, limit - window.size());
         }
     }
 
-    /** 定期清理不再活跃的来源，避免内存只增不减。 */
+    /** 清理当前已全部过期、不再活跃的来源窗口 */
     public void prune() {
         pruneExpired(clock.getAsLong());
+    }
+
+    private void evictExpired(Deque<Long> window, long now) {
+        while (!window.isEmpty() && now - window.peekFirst() >= windowMillis) {
+            window.pollFirst();
+        }
     }
 
     private void pruneExpired(long now) {

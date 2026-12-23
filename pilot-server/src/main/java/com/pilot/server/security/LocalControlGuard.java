@@ -20,42 +20,40 @@ import com.pilot.core.exec.OsSandbox;
 
 /**
  * 本机回环模式下的写接口控制面防护（Fail-Closed）：
- * <ul>
- *   <li>每次进程启动生成高熵随机令牌，仅保存在服务端内存，并通过工作台页、Header 交换接口或 Tauri 桌面壳私有环境变量下发到
- *       {@code HttpOnly; SameSite=Strict} Cookie，绝不暴露给沙箱子进程环境；</li>
- *   <li>默认保护所有非只读 {@code /api/**} 写接口，仅对经审计的无提权工作流入口（如 CLI 会话发消息、续跑、取消/暂停、
- *       登录登出与送达回执）显式豁免，防止新增管理/执行接口遗漏防护导致沙箱内脚本通过 {@code curl 127.0.0.1} 越权；</li>
- *   <li>在服务绑定端口就绪时将本机服务端口登记到 {@link OsSandbox#protectLocalPort(int)}，形成跨平台纵深防御。</li>
- * </ul>
+ * 进程启动时生成高熵内存令牌，通过工作台页、Header 交换接口或桌面壳私有环境变量下发到 HttpOnly SameSite=Strict Cookie，
+ * 绝不暴露给沙箱子进程；除经审计的无提权工作流入口外，所有 /api/** 写操作默认需要令牌，
+ * 并在端口就绪时将本机监听端口登记到 OsSandbox 形成纵深防御。
  */
 @Component
 public class LocalControlGuard {
-    public static final String COOKIE_NAME = "PILOT_LOCAL_GUARD";
-    public static final String HEADER_NAME = "X-Pilot-Control-Token";
-    public static final String QUERY_PARAM = "controlToken";
-    public static final String ENV_NAME = "PILOT_CONTROL_TOKEN";
-    public static final String BOOTSTRAP_PATH = "/api/access/local-guard";
 
-    private static final Set<String> READ_ONLY_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE");
+    public static final String COOKIE_NAME = "PILOT_LOCAL_GUARD"; // 工作台控制令牌 Cookie 名
+    public static final String HEADER_NAME = "X-Pilot-Control-Token"; // 控制令牌请求头名
+    public static final String QUERY_PARAM = "controlToken"; // 桌面壳首次引导跳转参数名
+    public static final String ENV_NAME = "PILOT_CONTROL_TOKEN"; // 传给 Tauri 桌面壳的私有环境变量名
+    public static final String BOOTSTRAP_PATH = "/api/access/local-guard"; // Header 换取 HttpOnly Cookie 的引导路径
+
+    private static final int TOKEN_BYTES = 24; // 每次启动生成的随机令牌字节数（192 bit）
+    private static final Set<String> READ_ONLY_METHODS = Set.of("GET", "HEAD", "OPTIONS", "TRACE"); // 豁免保护的只读 HTTP 方法
     private static final Set<String> EXEMPT_EXACT_POST_PATHS = Set.of("/api/access/login", "/api/access/logout",
-        BOOTSTRAP_PATH, "/api/sessions", "/api/submissions/ack", "/api/mobile/receipts/ack");
+        BOOTSTRAP_PATH, "/api/sessions", "/api/submissions/ack", "/api/mobile/receipts/ack"); // 经审计豁免的精确 POST 入口
     private static final Pattern EXEMPT_SESSION_WORKFLOW_POST =
-        Pattern.compile("^/api/sessions/[^/]+/(?:messages|continue|steer)$");
-    private static final Pattern EXEMPT_RUN_CONTROL_POST = Pattern.compile("^/api/runs/[^/]+/(?:cancel|pause)$");
+        Pattern.compile("^/api/sessions/[^/]+/(?:messages|continue|steer)$"); // 经审计豁免的会话对话 POST 路径
+    private static final Pattern EXEMPT_RUN_CONTROL_POST =
+        Pattern.compile("^/api/runs/[^/]+/(?:cancel|pause)$"); // 经审计豁免的运行控制 POST 路径
+    private static final SecureRandom RANDOM = new SecureRandom(); // 高熵随机数生成器
 
-    private static final SecureRandom RANDOM = new SecureRandom();
-
-    private final String token;
-    private final boolean enabled;
-    private final boolean strict;
-    private volatile int boundPort;
+    private final String token; // 当前进程内存中的高熵控制令牌
+    private final boolean enabled; // 是否启用本地控制面防护
+    private final boolean strict; // 严格模式下仅允许显式令牌引导，不向普通 GET / 自动种 Cookie
+    private volatile int boundPort; // 已登记到 OsSandbox 的本机服务端口
 
     @Autowired
     public LocalControlGuard(@Value("${pilot.security.local-control-guard:true}") boolean enabled,
         @Value("${pilot.security.local-control-strict:false}") boolean strict) {
         this.enabled = enabled;
         this.strict = strict;
-        byte[] bytes = new byte[24];
+        byte[] bytes = new byte[TOKEN_BYTES];
         RANDOM.nextBytes(bytes);
         this.token = HexFormat.of().formatHex(bytes);
     }
@@ -72,6 +70,7 @@ public class LocalControlGuard {
         return token;
     }
 
+    /** 常量时间校验请求携带的控制面令牌 */
     public boolean matches(String presented) {
         if (presented == null || presented.isBlank()) {
             return false;
@@ -81,11 +80,7 @@ public class LocalControlGuard {
         return MessageDigest.isEqual(expected, actual);
     }
 
-    /**
-     * 判断请求是否受本地控制面令牌保护（Fail-Closed）。
-     *
-     * <p>除只读方法与显式审计通过的无提权工作流入口外，所有 {@code /api/**} 写操作默认需要令牌。
-     */
+    /** 判断请求是否受本地控制面令牌保护（Fail-Closed：除只读方法与显式审计豁免入口外一律受保护） */
     public static boolean isProtectedMutation(String method, String path) {
         if (method == null || path == null) {
             return false;
@@ -100,7 +95,7 @@ public class LocalControlGuard {
         return !isExemptWorkflowMutation(upper, path);
     }
 
-    /** 仅放行 CLI / 评测夹具 / 认证流程所需的无提权写入口；路径必须精确匹配且拒绝规范化异常。 */
+    /** 仅放行 CLI、评测夹具与认证流程所需的无提权写入口，并拒绝含双斜杠或路径穿越的非规范路径 */
     public static boolean isExemptWorkflowMutation(String method, String path) {
         if (method == null || path == null || path.contains("//") || path.contains("..")) {
             return false;
@@ -112,6 +107,7 @@ public class LocalControlGuard {
             || EXEMPT_RUN_CONTROL_POST.matcher(path).matches();
     }
 
+    /** Web 容器监听端口就绪后，向 OsSandbox 登记受保护的本机端口 */
     @EventListener(WebServerInitializedEvent.class)
     public void onServerStarted(WebServerInitializedEvent event) {
         int port = event.getWebServer().getPort();
@@ -121,6 +117,7 @@ public class LocalControlGuard {
         }
     }
 
+    /** 容器关闭时注销登记在 OsSandbox 中的本机端口 */
     @PreDestroy
     public void onShutdown() {
         int port = boundPort;

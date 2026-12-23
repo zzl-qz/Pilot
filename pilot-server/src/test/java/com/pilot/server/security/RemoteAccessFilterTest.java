@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 
@@ -16,7 +17,10 @@ import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.store.PilotDataDir;
+
+import tools.jackson.databind.JsonNode;
 
 class RemoteAccessFilterTest {
     @TempDir
@@ -166,5 +170,32 @@ class RemoteAccessFilterTest {
         assertEquals(cli, sameOrigin.getRequest());
         cli.addHeader("Origin", "https://evil.example");
         assertEquals(403, run(filter, cli).getStatus());
+    }
+
+    @Test
+    void denyResponseAndAuditEntryPreserveWireKeysWithoutLeakingToken() throws Exception {
+        var properties = new SecurityProperties("token", "test-secret", null, 0, true);
+        var audit = new AccessAudit(new PilotDataDir(data.toString()), properties);
+        var filter = new RemoteAccessFilter(properties, audit);
+
+        var bad = request("GET", "/api/sessions");
+        bad.addHeader("X-Pilot-Token", "wrong-secret-value");
+        var response = run(filter, bad);
+        assertEquals(401, response.getStatus());
+
+        JsonNode denyJson = Jsons.mapper().readTree(response.getContentAsString());
+        assertEquals(401, denyJson.get("status").asInt());
+        assertTrue(denyJson.get("message").asString().contains("访问令牌"));
+
+        List<String> lines = Files.readAllLines(audit.file());
+        assertEquals(1, lines.size());
+        assertFalse(lines.get(0).contains("wrong-secret-value"), "审计日志不得泄露令牌明文");
+        JsonNode auditJson = Jsons.mapper().readTree(lines.get(0));
+        assertEquals("192.168.1.9", auditJson.get("remote").asString());
+        assertEquals("GET", auditJson.get("method").asString());
+        assertEquals("/api/sessions", auditJson.get("path").asString());
+        assertEquals(401, auditJson.get("status").asInt());
+        assertTrue(auditJson.get("token").asBoolean());
+        assertFalse(auditJson.get("at").asString().isBlank());
     }
 }

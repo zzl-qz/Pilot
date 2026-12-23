@@ -14,6 +14,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.util.List;
 
 import jakarta.servlet.http.Cookie;
 
@@ -26,6 +27,7 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import com.pilot.server.store.InMemorySettingsStore;
 import com.pilot.server.store.PilotDataDir;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 class RemoteDeviceTokenTest {
@@ -278,5 +280,38 @@ class RemoteDeviceTokenTest {
         remoteExchange.setContentType("application/json");
         remoteExchange.setContent(("{\"code\":\"" + inviteRes.code() + "\"}").getBytes(StandardCharsets.UTF_8));
         assertEquals(403, run(filter, remoteExchange).getStatus());
+    }
+
+    @Test
+    void persistedDevicesReloadAcrossInstancesAndExchangeResponsePreservesWireKeys() throws Exception {
+        Fixture fixture = tokenFixture();
+        RemoteDeviceTokenService.Invite invite = fixture.tokens().createInvite("", "https://pilot.test");
+        MockHttpServletRequest exchange = remoteRequest("POST", "/api/access/exchange");
+        exchange.setContentType("application/json");
+        exchange.setContent(("{\"code\":\"" + invite.code() + "\",\"deviceName\":\"冷启验证机\"}")
+            .getBytes(StandardCharsets.UTF_8));
+        MockHttpServletResponse exchangeRes = run(fixture.filter(), exchange);
+        assertEquals(200, exchangeRes.getStatus());
+
+        JsonMapper mapper = JsonMapper.builder().build();
+        JsonNode body = mapper.readTree(exchangeRes.getContentAsString());
+        assertTrue(body.get("authenticated").asBoolean());
+        assertEquals("/", body.get("redirect").asString());
+        assertEquals("冷启验证机", body.get("device").get("name").asString());
+        assertFalse(body.get("device").get("revoked").asBoolean());
+
+        String token = extractCookieValue(exchangeRes.getHeader("Set-Cookie"), RemoteAccessFilter.COOKIE_NAME);
+        String rawJson = fixture.store().find(RemoteDeviceTokenService.SETTINGS_KEY).orElseThrow();
+        JsonNode persisted = mapper.readTree(rawJson);
+        assertEquals(1, persisted.size());
+        assertEquals("冷启验证机", persisted.get(0).get("name").asString());
+        assertFalse(persisted.get(0).get("revoked").asBoolean());
+
+        // 用新实例绕过内存缓存直接反序列化 SettingsStore 中的持久化 JSON
+        RemoteDeviceTokenService reloaded = new RemoteDeviceTokenService(fixture.store(), mapper, fixture.clock());
+        List<RemoteDeviceTokenService.DeviceView> devices = reloaded.listDevices();
+        assertEquals(1, devices.size());
+        assertEquals("冷启验证机", devices.get(0).name());
+        assertTrue(reloaded.authenticate(token, "192.168.1.42", "Chrome/131.0").isPresent());
     }
 }

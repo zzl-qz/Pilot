@@ -7,15 +7,12 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map.Entry;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,35 +20,33 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SettingsStore;
 
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.extern.slf4j.Slf4j;
+import lombok.Getter;
 
 /**
- * 远程浏览器按设备签发与撤销会话令牌的服务。
- *
- * <p>主工作台生成 5 分钟有效的一次性配对码，远端浏览器打开 {@code /connect?code=...} 或提交配对码后，
- * 换取独立的 {@code plt_dev_...} 令牌并持久化 SHA-256 哈希到 {@link SettingsStore}（键 {@code remote.devices}），
- * 明文仅在交换瞬间下发一次。撤销单个设备后下一次请求立即失效，不影响其他已连接设备。
+ * 远程浏览器按设备签发与撤销会话令牌服务：
+ * 主工作台生成 5 分钟有效的一次性配对码，远端换取独立的 plt_dev_... 令牌并仅持久化 SHA-256 哈希；
+ * 明文令牌仅在交换瞬间下发一次，撤销单个设备后下一次请求立即失效且不影响其他设备，
+ * 持久化读写、常量时间哈希比对与容量裁剪委托给 RemoteDeviceStore。
  */
 @Service
-@Slf4j
 public class RemoteDeviceTokenService {
-    public static final String SETTINGS_KEY = "remote.devices";
-    public static final String TOKEN_PREFIX = "plt_dev_";
-    public static final Duration INVITE_TTL = Duration.ofMinutes(5);
 
-    private static final int CODE_BYTES = 18;
-    private static final int TOKEN_BYTES = 24;
-    private static final int MAX_PENDING_INVITES = 32;
-    private static final int MAX_DEVICES = 64;
-    private static final int MAX_NAME_LENGTH = 80;
-    private static final int MAX_USER_AGENT_LENGTH = 200;
-    private static final int MAX_IP_LENGTH = 64;
+    public static final String SETTINGS_KEY = "remote.devices"; // SettingsStore 中的远程设备列表存储键
+    public static final String TOKEN_PREFIX = "plt_dev_"; // 按设备会话令牌前缀
+    public static final Duration INVITE_TTL = Duration.ofMinutes(5); // 一次性配对码有效期
 
-    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final int CODE_BYTES = 18; // 配对码随机字节数（144 bit）
+    private static final int TOKEN_BYTES = 24; // 设备令牌随机字节数（192 bit）
+    private static final int MAX_PENDING_INVITES = 32; // 内存中同时保留的最大未消费配对码数量
+    private static final int MAX_NAME_LENGTH = 80; // 设备名称与提示最大长度
+    private static final int MAX_USER_AGENT_LENGTH = 200; // 持久化保存的 User-Agent 最大长度
+    private static final int MAX_IP_LENGTH = 64; // 持久化保存的来源 IP 最大长度
+    private static final SecureRandom RANDOM = new SecureRandom(); // 高熵随机数生成器
 
     public record Invite(String code, String pairUrl, Instant expiresAt, String deviceHint) {
     }
@@ -63,20 +58,22 @@ public class RemoteDeviceTokenService {
     public record ExchangeResult(String token, DeviceView device) {
     }
 
-    record StoredDevice(String deviceId, String name, String tokenHash, String userAgent, String remoteIp,
-        Instant createdAt, Instant lastSeenAt, boolean revoked) {
+    @Getter
+    private static class PendingInvite {
+        private final String codeHash; // 一次性配对码的 SHA-256 哈希
+        private final Instant expiresAt; // 配对码过期时间
+        private final String deviceHint; // 生成邀请时填写的默认设备名提示
+
+        PendingInvite(String codeHash, Instant expiresAt, String deviceHint) {
+            this.codeHash = codeHash;
+            this.expiresAt = expiresAt;
+            this.deviceHint = deviceHint;
+        }
     }
 
-    private record PendingInvite(String codeHash, Instant expiresAt, String deviceHint) {
-    }
-
-    private final SettingsStore settingsStore;
-    private final ObjectMapper mapper;
-    private final Clock clock;
-    private final ConcurrentHashMap<String, PendingInvite> pendingInvites = new ConcurrentHashMap<>();
-    private final Object deviceLock = new Object();
-    private String cachedRaw;
-    private List<StoredDevice> cachedDevices = List.of();
+    private final RemoteDeviceStore deviceStore; // 设备令牌哈希持久化仓储
+    private final Clock clock; // 时间源（测试可注入可变时钟）
+    private final ConcurrentHashMap<String, PendingInvite> pendingInvites = new ConcurrentHashMap<>(); // 待消费的一次性配对码表
 
     @Autowired
     public RemoteDeviceTokenService(SettingsStore settingsStore, ObjectMapper mapper) {
@@ -84,12 +81,13 @@ public class RemoteDeviceTokenService {
     }
 
     public RemoteDeviceTokenService(SettingsStore settingsStore, ObjectMapper mapper, Clock clock) {
-        this.settingsStore = Objects.requireNonNull(settingsStore, "settingsStore must not be null");
-        this.mapper = Objects.requireNonNull(mapper, "mapper must not be null");
+        SettingsStore checkedStore = Checks.isNotNull(settingsStore, "settingsStore 不能为空");
+        ObjectMapper checkedMapper = Checks.isNotNull(mapper, "mapper 不能为空");
+        this.deviceStore = new RemoteDeviceStore(checkedStore, checkedMapper);
         this.clock = clock == null ? Clock.systemUTC() : clock;
     }
 
-    /** 生成 5 分钟内有效、单次使用的一次性远程配对码与链接。 */
+    /** 生成 5 分钟内有效、单次使用的一次性远程配对码与链接 */
     public Invite createInvite(String deviceHint, String baseUrl) {
         Instant now = clock.instant();
         prunePendingInvites(now);
@@ -103,7 +101,7 @@ public class RemoteDeviceTokenService {
         return new Invite(code, pairUrl, expiresAt, hint);
     }
 
-    /** 消费一次性配对码，签发唯一可独立撤销的设备会话令牌。 */
+    /** 消费一次性配对码，签发唯一可独立撤销的设备会话令牌 */
     public Optional<ExchangeResult> exchangeCode(String rawCode, String deviceName, String userAgent, String remoteIp) {
         if (rawCode == null || rawCode.isBlank()) {
             return Optional.empty();
@@ -114,27 +112,22 @@ public class RemoteDeviceTokenService {
             return Optional.empty();
         }
         Instant now = clock.instant();
-        if (!invite.expiresAt().isAfter(now)) {
+        if (!invite.getExpiresAt().isAfter(now)) {
             return Optional.empty();
         }
+
+        // 生成设备明文令牌与哈希，落盘时仅保留哈希
         String plainToken = TOKEN_PREFIX + randomHex(TOKEN_BYTES);
         String tokenHash = sha256Hex(plainToken);
         String cleanAgent = clip(userAgent, MAX_USER_AGENT_LENGTH);
         String cleanIp = clip(remoteIp, MAX_IP_LENGTH);
-        String resolvedName = resolveDeviceName(deviceName, invite.deviceHint(), cleanAgent);
+        String resolvedName = resolveDeviceName(deviceName, invite.getDeviceHint(), cleanAgent);
         String deviceId = "dev_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
-        StoredDevice created =
-            new StoredDevice(deviceId, resolvedName, tokenHash, cleanAgent, cleanIp, now, now, false);
-        synchronized (deviceLock) {
-            List<StoredDevice> devices = new ArrayList<>(loadDevicesLocked());
-            devices.add(created);
-            trimDevices(devices);
-            saveDevicesLocked(devices);
-        }
-        return Optional.of(new ExchangeResult(plainToken, toView(created)));
+        DeviceView view = deviceStore.registerDevice(deviceId, resolvedName, tokenHash, cleanAgent, cleanIp, now);
+        return Optional.of(new ExchangeResult(plainToken, view));
     }
 
-    /** 校验远程设备会话令牌，命中有效未撤销设备时更新最近活跃时间与来源信息。 */
+    /** 校验远程设备会话令牌，命中有效未撤销设备时更新最近活跃时间与来源信息 */
     public Optional<DeviceView> authenticate(String rawToken, String remoteIp, String userAgent) {
         String token = extractDeviceToken(rawToken);
         if (token == null) {
@@ -144,82 +137,51 @@ public class RemoteDeviceTokenService {
         Instant now = clock.instant();
         String cleanIp = clip(remoteIp, MAX_IP_LENGTH);
         String cleanAgent = clip(userAgent, MAX_USER_AGENT_LENGTH);
-        synchronized (deviceLock) {
-            List<StoredDevice> devices = loadDevicesLocked();
-            int matchedIndex = findMatchedIndex(devices, expectedHash);
-            if (matchedIndex < 0) {
-                return Optional.empty();
-            }
-            StoredDevice current = devices.get(matchedIndex);
-            if (current.revoked()) {
-                return Optional.empty();
-            }
-            String nextIp = cleanIp.isEmpty() ? current.remoteIp() : cleanIp;
-            String nextAgent = cleanAgent.isEmpty() ? current.userAgent() : cleanAgent;
-            if (shouldUpdateMetadata(current, now, nextIp, nextAgent)) {
-                StoredDevice updated = new StoredDevice(current.deviceId(), current.name(), current.tokenHash(),
-                    nextAgent, nextIp, current.createdAt(), now, false);
-                List<StoredDevice> nextList = new ArrayList<>(devices);
-                nextList.set(matchedIndex, updated);
-                saveDevicesLocked(nextList);
-                return Optional.of(toView(updated));
-            }
-            return Optional.of(toView(current));
-        }
+        return deviceStore.authenticate(expectedHash, now, cleanIp, cleanAgent);
     }
 
+    /** 列出所有远程设备会话（未撤销优先，按最近活跃时间倒序） */
     public List<DeviceView> listDevices() {
-        synchronized (deviceLock) {
-            return loadDevicesLocked().stream().sorted(Comparator.comparing(StoredDevice::revoked)
-                .thenComparing(StoredDevice::lastSeenAt, Comparator.nullsLast(Comparator.reverseOrder())))
-                .map(RemoteDeviceTokenService::toView).toList();
-        }
+        return deviceStore.listDevices();
     }
 
+    /** 统计当前未撤销的活跃远程设备数量 */
     public int activeDeviceCount() {
-        synchronized (deviceLock) {
-            int active = 0;
-            for (StoredDevice device : loadDevicesLocked()) {
-                if (!device.revoked()) {
-                    active++;
-                }
-            }
-            return active;
-        }
+        return deviceStore.activeDeviceCount();
     }
 
-    /** 立即撤销指定设备会话；下一次请求即被拒绝。 */
+    /** 立即撤销指定设备会话；下一次请求即被拒绝 */
     public boolean revokeDevice(String deviceId) {
         if (deviceId == null || deviceId.isBlank()) {
             return false;
         }
-        String target = deviceId.strip();
-        synchronized (deviceLock) {
-            List<StoredDevice> devices = loadDevicesLocked();
-            List<StoredDevice> updated = new ArrayList<>(devices.size());
-            boolean found = false;
-            boolean changed = false;
-            for (StoredDevice device : devices) {
-                if (target.equals(device.deviceId())) {
-                    found = true;
-                    if (!device.revoked()) {
-                        updated.add(new StoredDevice(device.deviceId(), device.name(), device.tokenHash(),
-                            device.userAgent(), device.remoteIp(), device.createdAt(), device.lastSeenAt(), true));
-                        changed = true;
-                        continue;
-                    }
-                }
-                updated.add(device);
-            }
-            if (changed) {
-                saveDevicesLocked(updated);
-            }
-            return found;
+        return deviceStore.revokeDevice(deviceId.strip());
+    }
+
+    /** 判断凭据值是否带有按设备会话令牌前缀 */
+    public static boolean isDeviceToken(String value) {
+        return extractDeviceToken(value) != null;
+    }
+
+    static String sha256Hex(String value) {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JVM 缺少 SHA-256 实现", e);
         }
     }
 
-    public static boolean isDeviceToken(String value) {
-        return extractDeviceToken(value) != null;
+    private void prunePendingInvites(Instant now) {
+        pendingInvites.entrySet().removeIf(entry -> !entry.getValue().getExpiresAt().isAfter(now));
+        while (pendingInvites.size() >= MAX_PENDING_INVITES) {
+            String oldestKey = pendingInvites.entrySet().stream()
+                .min(Comparator.comparing(entry -> entry.getValue().getExpiresAt())).map(Entry::getKey).orElse(null);
+            if (oldestKey == null) {
+                break;
+            }
+            pendingInvites.remove(oldestKey);
+        }
     }
 
     private static String extractDeviceToken(String raw) {
@@ -228,119 +190,6 @@ public class RemoteDeviceTokenService {
         }
         String stripped = raw.regionMatches(true, 0, "Bearer ", 0, 7) ? raw.substring(7).strip() : raw.strip();
         return stripped.startsWith(TOKEN_PREFIX) && stripped.length() > TOKEN_PREFIX.length() ? stripped : null;
-    }
-
-    private static int findMatchedIndex(List<StoredDevice> devices, byte[] candidateHashBytes) {
-        int matched = -1;
-        for (int i = 0; i < devices.size(); i++) {
-            String storedHash = devices.get(i).tokenHash();
-            if (storedHash == null || storedHash.isEmpty()) {
-                continue;
-            }
-            if (MessageDigest.isEqual(storedHash.getBytes(StandardCharsets.UTF_8), candidateHashBytes)) {
-                matched = i;
-            }
-        }
-        return matched;
-    }
-
-    private static boolean shouldUpdateMetadata(StoredDevice current, Instant now, String nextIp, String nextAgent) {
-        if (current.lastSeenAt() == null || now.isAfter(current.lastSeenAt())) {
-            return true;
-        }
-        return !Objects.equals(current.remoteIp(), nextIp) || !Objects.equals(current.userAgent(), nextAgent);
-    }
-
-    private void prunePendingInvites(Instant now) {
-        pendingInvites.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
-        while (pendingInvites.size() >= MAX_PENDING_INVITES) {
-            String oldestKey = pendingInvites.entrySet().stream()
-                .min(Comparator.comparing(entry -> entry.getValue().expiresAt())).map(Entry::getKey).orElse(null);
-            if (oldestKey == null) {
-                break;
-            }
-            pendingInvites.remove(oldestKey);
-        }
-    }
-
-    private List<StoredDevice> loadDevicesLocked() {
-        String raw = settingsStore.find(SETTINGS_KEY).orElse("");
-        if (raw.equals(cachedRaw)) {
-            return cachedDevices;
-        }
-        if (raw.isBlank()) {
-            cachedRaw = raw;
-            cachedDevices = List.of();
-            return cachedDevices;
-        }
-        try {
-            StoredDevice[] parsed = mapper.readValue(raw, StoredDevice[].class);
-            List<StoredDevice> loaded =
-                parsed == null ? List.of() : Arrays.stream(parsed).filter(Objects::nonNull).toList();
-            cachedRaw = raw;
-            cachedDevices = loaded;
-            return loaded;
-        } catch (RuntimeException e) {
-            log.warn("读取远程设备列表失败，回退为空列表: {}", e.getMessage());
-            cachedRaw = raw;
-            cachedDevices = List.of();
-            return cachedDevices;
-        }
-    }
-
-    private void saveDevicesLocked(List<StoredDevice> devices) {
-        String json = mapper.writeValueAsString(devices);
-        settingsStore.save(SETTINGS_KEY, json);
-        cachedRaw = json;
-        cachedDevices = List.copyOf(devices);
-    }
-
-    private static void trimDevices(List<StoredDevice> devices) {
-        while (devices.size() > MAX_DEVICES) {
-            int drop = findDropCandidate(devices);
-            if (drop < 0) {
-                break;
-            }
-            devices.remove(drop);
-        }
-    }
-
-    private static int findDropCandidate(List<StoredDevice> devices) {
-        int candidate = -1;
-        for (int i = 0; i < devices.size(); i++) {
-            StoredDevice current = devices.get(i);
-            if (candidate < 0) {
-                candidate = i;
-                continue;
-            }
-            StoredDevice best = devices.get(candidate);
-            if (current.revoked() != best.revoked()) {
-                if (current.revoked()) {
-                    candidate = i;
-                }
-            } else if (compareInstant(current.lastSeenAt(), best.lastSeenAt()) < 0) {
-                candidate = i;
-            }
-        }
-        return candidate;
-    }
-
-    private static int compareInstant(Instant a, Instant b) {
-        if (a == null && b == null) {
-            return 0;
-        }
-        if (a == null) {
-            return -1;
-        }
-        if (b == null) {
-            return 1;
-        }
-        return a.compareTo(b);
-    }
-
-    private static DeviceView toView(StoredDevice stored) {
-        return new DeviceView(stored.deviceId(), stored.name(), stored.userAgent(), stored.remoteIp(),
-            stored.createdAt(), stored.lastSeenAt(), stored.revoked());
     }
 
     private static String resolveDeviceName(String explicitName, String hint, String userAgent) {
@@ -432,14 +281,5 @@ public class RemoteDeviceTokenService {
         byte[] data = new byte[bytes];
         RANDOM.nextBytes(data);
         return HexFormat.of().formatHex(data);
-    }
-
-    static String sha256Hex(String value) {
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            return HexFormat.of().formatHex(digest.digest(value.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("JVM 缺少 SHA-256 实现", e);
-        }
     }
 }

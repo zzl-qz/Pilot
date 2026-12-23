@@ -18,22 +18,21 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.util.Checks;
 
 /**
- * 远程工作台访问状态、一次性配对邀请与逐设备会话撤销接口。
- *
- * <p>文件、模型凭据与任务执行严格留在本机；本控制器只管理可撤销的按设备会话令牌。
+ * 远程工作台访问状态、一次性配对邀请与逐设备会话撤销接口；
+ * 文件、模型凭据与任务执行严格留在本机，本控制器只管理可撤销的按设备会话令牌。
  */
 @RestController
 @RequestMapping("/api/access")
-@RequiredArgsConstructor
 public class RemoteAccessController {
+
     private static final String LOCAL_MODE_NOTICE =
         "当前为本机模式（pilot.security.mode=local），外部设备需启用 pilot.security.mode=token 并配置访问令牌后才可使用此链接；文件与凭据始终留在本机。";
 
-    private final SecurityProperties properties;
-    private final RemoteDeviceTokenService deviceTokens;
+    private final SecurityProperties properties; // 安全模式与远程访问配置
+    private final RemoteDeviceTokenService deviceTokens; // 按设备会话令牌与配对邀请服务
 
     public record AccessStatus(String mode, boolean remoteModeEnabled, boolean remoteDeviceAuthenticated,
         String currentDeviceId, String currentDeviceName, int activeDeviceCount, boolean localMachineOnly) {
@@ -53,6 +52,12 @@ public class RemoteAccessController {
     public record RevokeResponse(boolean revoked, String deviceId, int activeDeviceCount) {
     }
 
+    public RemoteAccessController(SecurityProperties properties, RemoteDeviceTokenService deviceTokens) {
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+        this.deviceTokens = Checks.isNotNull(deviceTokens, "deviceTokens 不能为空");
+    }
+
+    /** 查询当前安全模式与当前请求的远程设备认证状态 */
     @GetMapping("/status")
     public ResponseEntity<AccessStatus> status(HttpServletRequest request) {
         Object attr = request.getAttribute(RemoteAccessFilter.ATTR_REMOTE_DEVICE);
@@ -61,9 +66,10 @@ public class RemoteAccessController {
         AccessStatus body = new AccessStatus(properties.mode(), properties.tokenMode(), current != null,
             current == null ? null : current.deviceId(), current == null ? null : current.name(),
             deviceTokens.activeDeviceCount(), true);
-        return ResponseEntity.ok().header("Cache-Control", "no-store").body(body);
+        return noStoreOk(body);
     }
 
+    /** 生成 5 分钟有效的一次性远程设备配对邀请码与配对链接 */
     @PostMapping("/remote/invite")
     public ResponseEntity<InviteResponse> createInvite(HttpServletRequest request,
         @RequestBody(required = false) InviteRequest body) {
@@ -73,18 +79,20 @@ public class RemoteAccessController {
         String notice = properties.tokenMode() ? "" : LOCAL_MODE_NOTICE;
         InviteResponse response = new InviteResponse(invite.code(), invite.pairUrl(), invite.expiresAt(),
             invite.deviceHint(), properties.mode(), properties.tokenMode(), notice);
-        return ResponseEntity.ok().header("Cache-Control", "no-store").body(response);
+        return noStoreOk(response);
     }
 
+    /** 列出已配对的远程设备会话列表及活跃设备数量 */
     @GetMapping("/remote/devices")
     public ResponseEntity<DeviceListResponse> listDevices() {
         List<RemoteDeviceTokenService.DeviceView> devices = deviceTokens.listDevices();
         int active = (int)devices.stream().filter(device -> !device.revoked()).count();
         DeviceListResponse response =
             new DeviceListResponse(properties.mode(), properties.tokenMode(), active, devices);
-        return ResponseEntity.ok().header("Cache-Control", "no-store").body(response);
+        return noStoreOk(response);
     }
 
+    /** 撤销指定远程设备的会话令牌 */
     @DeleteMapping("/remote/devices/{deviceId}")
     public ResponseEntity<RevokeResponse> revokeDevice(@PathVariable String deviceId) {
         if (deviceId == null || deviceId.isBlank()) {
@@ -95,7 +103,11 @@ public class RemoteAccessController {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "未找到该远程设备会话");
         }
         RevokeResponse response = new RevokeResponse(true, deviceId.strip(), deviceTokens.activeDeviceCount());
-        return ResponseEntity.ok().header("Cache-Control", "no-store").body(response);
+        return noStoreOk(response);
+    }
+
+    private static <T> ResponseEntity<T> noStoreOk(T body) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store").body(body);
     }
 
     private static String resolveBaseUrl(HttpServletRequest request) {
