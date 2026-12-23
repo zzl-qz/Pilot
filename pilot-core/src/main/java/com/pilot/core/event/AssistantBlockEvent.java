@@ -1,50 +1,58 @@
 package com.pilot.core.event;
 
-import java.util.Objects;
-
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
- * 持久化助手块事件：承载块增量、定稿全文或重试作废审计。
- * 定稿事件（{@code settled=true}）携带完整内容，供搜索、导出、书签和历史回放直接消费。
+ * 持久化助手块事件，承载块增量、定稿全文或重试作废审计（settled=true 时携带完整内容）
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 @JsonAutoDetect(isGetterVisibility = JsonAutoDetect.Visibility.NONE)
-public record AssistantBlockEvent(String blockId, int ordinal, AssistantBlockKind kind, int revision, String delta,
-    String text, AssistantBlockToolCall toolCall, boolean settled, Boolean aborted,
-    AssistantBlockPhase phase) implements SessionEvent {
+public record AssistantBlockEvent(
+        String blockId,
+        int ordinal,
+        AssistantBlockKind kind,
+        int revision,
+        String delta,
+        String text,
+        AssistantBlockToolCall toolCall,
+        boolean settled,
+        Boolean aborted,
+        AssistantBlockPhase phase) implements SessionEvent {
 
     public AssistantBlockEvent {
         AssistantBlock.validateHeader(blockId, ordinal, kind, revision);
         boolean isAborted = Boolean.TRUE.equals(aborted);
         if (kind == AssistantBlockKind.TOOL && !isAborted) {
-            Objects.requireNonNull(toolCall, "toolCall must not be null for tool block");
+            Checks.isNotNull(toolCall, "tool 块的 toolCall 不能为空");
         }
         if (settled && kind != AssistantBlockKind.TOOL && text == null) {
             text = "";
         }
     }
 
-    public static AssistantBlockEvent settledText(String blockId, int ordinal, int revision, String text,
-        AssistantBlockPhase phase) {
-        return new AssistantBlockEvent(blockId, ordinal, AssistantBlockKind.TEXT, revision, null,
-            text == null ? "" : text, null, true, null, phase);
+    public static AssistantBlockEvent settledText(
+            String blockId, int ordinal, int revision, String text, AssistantBlockPhase phase) {
+        return new AssistantBlockEvent(
+                blockId, ordinal, AssistantBlockKind.TEXT, revision, null, Copies.text(text), null, true, null, phase);
     }
 
     public static AssistantBlockEvent settledReasoning(String blockId, int ordinal, int revision, String text) {
-        return new AssistantBlockEvent(blockId, ordinal, AssistantBlockKind.REASONING, revision, null,
-            text == null ? "" : text, null, true, null, null);
+        return new AssistantBlockEvent(
+                blockId, ordinal, AssistantBlockKind.REASONING, revision, null, Copies.text(text), null, true, null,
+                null);
     }
 
-    public static AssistantBlockEvent settledTool(String blockId, int ordinal, int revision,
-        AssistantBlockToolCall toolCall) {
-        return new AssistantBlockEvent(blockId, ordinal, AssistantBlockKind.TOOL, revision, null, null, toolCall, true,
-            null, null);
+    public static AssistantBlockEvent settledTool(
+            String blockId, int ordinal, int revision, AssistantBlockToolCall toolCall) {
+        return new AssistantBlockEvent(
+                blockId, ordinal, AssistantBlockKind.TOOL, revision, null, null, toolCall, true, null, null);
     }
 
     public static AssistantBlockEvent aborted(String blockId, int ordinal, AssistantBlockKind kind, int revision) {
@@ -52,9 +60,10 @@ public record AssistantBlockEvent(String blockId, int ordinal, AssistantBlockKin
     }
 
     public AssistantBlock toBlock() {
-        return new AssistantBlock(blockId, ordinal, kind, revision, settled, aborted, phase,
-            kind == AssistantBlockKind.TOOL ? null : text != null ? text : delta == null ? "" : delta, toolCall,
-            AssistantBlock.PROVENANCE_STREAMED);
+        String blockText = kind == AssistantBlockKind.TOOL ? null : (text != null ? text : Copies.text(delta));
+        return new AssistantBlock(
+                blockId, ordinal, kind, revision, settled, aborted, phase, blockText, toolCall,
+                AssistantBlock.PROVENANCE_STREAMED);
     }
 
     public boolean isAborted() {

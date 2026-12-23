@@ -1,26 +1,28 @@
 package com.pilot.core.event;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
- * 模型请求暂时失败，运行没有结束，等一会儿再试。
- *
- * @param attempt     第几次重试，从 1 开始
- * @param delayMs     这次等待多久再发下一次请求
- * @param reason      失败原因，给界面看的短句
- * @param elapsedMs   从第一次失败起已经等/试了多久；未知为 {@code null}
- * @param remainingMs 重试预算剩余毫秒，{@code -1} 表示不设上限；未知为 {@code null}
- * @param maxAttempts 重试预算的最大次数；未知为 {@code null}
+ * 模型请求暂时失败后的重试通知事件（预算相关字段未知时为 null，remainingMs 为 -1 表示无上限）
  */
-public record RunRetrying(int attempt, long delayMs, String reason, Long elapsedMs, Long remainingMs,
-    Integer maxAttempts) implements SessionEvent {
+public record RunRetrying(
+        int attempt,
+        long delayMs,
+        String reason,
+        Long elapsedMs,
+        Long remainingMs,
+        Integer maxAttempts) implements SessionEvent {
+
     public RunRetrying {
-        Checks.isTrue(attempt >= 1, () -> new IllegalArgumentException("attempt must be >= 1"));
-        Checks.isTrue(delayMs >= 0, () -> new IllegalArgumentException("delayMs must be >= 0"));
-        reason = reason == null ? "" : reason;
+        Checks.isTrue(attempt >= 1, "attempt 必须大于等于 1");
+        Checks.isTrue(delayMs >= 0, "delayMs 不能为负数");
+        reason = Copies.text(reason);
     }
 
-    /** 兼容旧调用：不携带预算信息。 */
+    /**
+     * 兼容不携带重试预算信息的历史调用
+     */
     public RunRetrying(int attempt, long delayMs, String reason) {
         this(attempt, delayMs, reason, null, null, null);
     }

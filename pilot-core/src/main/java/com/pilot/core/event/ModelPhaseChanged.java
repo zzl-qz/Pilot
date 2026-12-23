@@ -1,15 +1,21 @@
 package com.pilot.core.event;
 
+import com.pilot.kit.util.Copies;
+
 /**
- * 规划/执行双模型阶段切换事件：让前端直观展示当前是强模型规划、快模型执行还是回切复查。
+ * 规划与执行双模型阶段切换事件，用于前端展示当前处于规划、执行还是回切复查
  */
-public record ModelPhaseChanged(String fromPhase, String toPhase, String model, String reason) implements SessionEvent {
+public record ModelPhaseChanged(
+        String fromPhase,
+        String toPhase,
+        String model,
+        String reason) implements SessionEvent {
 
     public ModelPhaseChanged {
-        fromPhase = fromPhase == null ? "" : fromPhase;
-        toPhase = toPhase == null ? "" : toPhase;
-        model = model == null ? "" : model;
-        reason = reason == null ? "" : reason;
+        fromPhase = Copies.text(fromPhase);
+        toPhase = Copies.text(toPhase);
+        model = Copies.text(model);
+        reason = Copies.text(reason);
     }
 
     @Override

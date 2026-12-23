@@ -2,11 +2,13 @@ package com.pilot.core.event;
 
 import com.pilot.kit.util.Checks;
 
-/** 明确区分用户取消与其他失败的终止事件。 */
+/**
+ * 用户取消运行的终态事件，与普通失败区分
+ */
 public record RunCancelled(String reason) implements SessionEvent {
+
     public RunCancelled {
-        Checks.isNotBlank(reason, () -> new IllegalArgumentException("reason must not be blank"));
-        reason = reason.strip();
+        reason = Checks.isNotBlank(reason, "reason 不能为空");
     }
 
     @Override

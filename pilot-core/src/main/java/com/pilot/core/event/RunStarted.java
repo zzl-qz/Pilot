@@ -1,27 +1,35 @@
 package com.pilot.core.event;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.pilot.core.message.Attachment;
+import com.pilot.kit.util.Copies;
 
-/** 一次运行开始：携带触发这次运行的用户输入与可选推理力度。 */
-public record RunStarted(String input, java.util.List<com.pilot.core.message.Attachment> attachments,
-    java.util.List<Integer> imagePositions,
-    @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort) implements SessionEvent {
+import java.util.List;
+
+/**
+ * 运行开始事件：携带用户输入、附件、图片位置及可选推理力度
+ */
+public record RunStarted(
+        String input,
+        List<Attachment> attachments,
+        List<Integer> imagePositions,
+        @JsonInclude(JsonInclude.Include.NON_NULL) String reasoningEffort) implements SessionEvent {
+
     public RunStarted(String input) {
-        this(input, java.util.List.of(), java.util.List.of(), null);
+        this(input, List.of(), List.of(), null);
     }
 
-    public RunStarted(String input, java.util.List<com.pilot.core.message.Attachment> attachments) {
-        this(input, attachments, java.util.List.of(), null);
+    public RunStarted(String input, List<Attachment> attachments) {
+        this(input, attachments, List.of(), null);
     }
 
-    public RunStarted(String input, java.util.List<com.pilot.core.message.Attachment> attachments,
-        java.util.List<Integer> imagePositions) {
+    public RunStarted(String input, List<Attachment> attachments, List<Integer> imagePositions) {
         this(input, attachments, imagePositions, null);
     }
 
     public RunStarted {
-        attachments = attachments == null ? java.util.List.of() : java.util.List.copyOf(attachments);
-        imagePositions = imagePositions == null ? java.util.List.of() : java.util.List.copyOf(imagePositions);
+        attachments = Copies.list(attachments);
+        imagePositions = Copies.list(imagePositions);
         reasoningEffort = reasoningEffort == null || reasoningEffort.isBlank() ? null : reasoningEffort.strip();
     }
 
