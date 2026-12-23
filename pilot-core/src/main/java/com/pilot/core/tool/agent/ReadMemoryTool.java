@@ -1,52 +1,55 @@
 package com.pilot.core.tool.agent;
 
+import com.pilot.core.memory.MemoryStore;
+import com.pilot.core.memory.MemoryType;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
+
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 
-import com.pilot.core.memory.MemoryStore;
-import com.pilot.core.memory.MemoryType;
-import com.pilot.core.tool.BoundTool;
-import com.pilot.kit.schema.Param;
-import com.pilot.kit.tool.ToolMeta;
-
 /**
- * {@code read_memory}：按 {@code slug} 读取 {@code topics/<slug>.md} 正文，或按关键词/分类检索外置记忆。
- *
- * <p>配合启动时注入的 {@code MEMORY.md} 静态薄索引使用：只在真正需要详情或检索时按需调用，
- * 且更新日期陈旧度的提示仅在 {@code read_memory} 读取结果里动态计算，绝不改写系统提示字节，零前缀缓存损耗。
+ * 按 {@code slug} 读取外置记忆正文，或按关键词与分类检索已采纳记忆
+ * <p>
+ * 配合启动时注入的静态薄索引按需调用，陈旧度提示在读取时动态计算，避免改写系统提示词破坏前缀缓存。
  */
 @ToolMeta(name = ReadMemoryTool.NAME, parallelSafe = true)
-public final class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Args> {
-    public static final String NAME = "read_memory";
-    static final int STALE_DAYS = 7;
+public class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Args> {
 
-    public record Args(@Param(required = false, desc = "MEMORY.md 索引条目前方方括号中的记忆标识 slug（按条读取必填其一）") String slug,
-        @Param(required = false, desc = "按关键词检索已采纳记忆的标题与正文（不传 slug 时使用）") String query,
-        @Param(required = false, enumValues = {
-            "user", "feedback", "project", "reference"}, desc = "可选：检索时按闭合分类过滤") String type,
-        @Param(required = false, enumValues = {MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER},
-            desc = "可选：project 或 user；留空先查当前项目记忆再查个人全局记忆") String scope){
+    public static final String NAME = "read_memory"; // 工具注册名称
+
+    static final int STALE_DAYS = 7; // 触发陈旧度提示的间隔天数阈值
+    private static final int SEARCH_LIMIT = 20; // 单次检索最多返回条目数
+
+    public record Args(
+            @Param(required = false, desc = "MEMORY.md 索引条目前方方括号中的记忆标识 slug（按条读取必填其一）") String slug,
+            @Param(required = false, desc = "按关键词检索已采纳记忆的标题与正文（不传 slug 时使用）") String query,
+            @Param(required = false, enumValues = {"user", "feedback", "project", "reference"},
+                    desc = "可选：检索时按闭合分类过滤") String type,
+            @Param(required = false, enumValues = {MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER},
+                    desc = "可选：project 或 user；留空先查当前项目记忆再查个人全局记忆") String scope) {
     }
 
-    private final MemoryStore store;
-    private final Path workspace;
-    private final Clock clock;
+    private final MemoryStore store; // 外置记忆存储
+    private final Path workspace; // 当前工作区路径
+    private final Clock clock; // 用于计算陈旧度的时钟
 
     public ReadMemoryTool(MemoryStore store, Path workspace) {
-        this(store, workspace, Objects.requireNonNull(store, "store must not be null").clock());
+        this(store, workspace, Checks.isNotNull(store, "记忆存储不能为空").clock());
     }
 
     public ReadMemoryTool(MemoryStore store, Path workspace, Clock clock) {
         super(Args.class);
-        this.store = Objects.requireNonNull(store, "store must not be null");
-        this.workspace = Objects.requireNonNull(workspace, "workspace must not be null");
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.store = Checks.isNotNull(store, "记忆存储不能为空");
+        this.workspace = Checks.isNotNull(workspace, "工作区路径不能为空");
+        this.clock = Checks.isNotNull(clock, "时钟不能为空");
     }
 
     @Override
@@ -79,14 +82,14 @@ public final class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryT
         MemoryStore.Entry entry = found.get();
         String staleNote = staleCaveat(entry.updated());
         return "[" + entry.slug() + "] scope=" + entry.scope() + " type=" + entry.type()
-            + (entry.updated().isEmpty() ? "" : " updated=" + entry.updated()) + "\n标题：" + entry.title() + staleNote
-            + "\n\n" + entry.body();
+                + (entry.updated().isEmpty() ? "" : " updated=" + entry.updated())
+                + "\n标题：" + entry.title() + staleNote + "\n\n" + entry.body();
     }
 
     private String searchEntries(String scope, String query, MemoryType type) {
         List<MemoryStore.Entry> hits;
         try {
-            hits = store.searchEntries(workspace, scope, query, type, 20);
+            hits = store.searchEntries(workspace, scope, query, type, SEARCH_LIMIT);
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }

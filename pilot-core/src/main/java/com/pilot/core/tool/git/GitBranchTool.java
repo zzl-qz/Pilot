@@ -1,11 +1,4 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.tool.git;
-
-import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ToolSupport;
@@ -16,36 +9,36 @@ import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
 /**
- * 一等公民 Git 分支工具：支持列出（只读）、创建切换、切换分支以及受确认与保护分支护栏约束的本地删除。
+ * Git 分支管理工具：支持列举（只读）、创建切换、切换分支及受保护分支护栏约束的本地删除
  */
 @ToolMeta(name = ToolNames.GIT_BRANCH,
-    description = "管理本地 Git 分支：list（只读列举）、create（创建并切换）、switch（切换）或 delete（需人工确认，禁止删除保护分支）。")
-public final class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
-    public static final String NAME = ToolNames.GIT_BRANCH;
-    private static final String PROTECTED_BRANCHES_DESC = "main / master / release/*";
+        description = "管理本地 Git 分支：list（只读列举）、create（创建并切换）、switch（切换）或 delete（需人工确认，禁止删除保护分支）。")
+public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
 
-    private final PathValidator pathValidator;
+    public static final String NAME = ToolNames.GIT_BRANCH; // 工具注册名称
 
-    /** {@code git_branch} 工具参数。 */
-    public record Args(@Param(desc = "操作类型：list、create、switch 或 delete", enumValues = {
-        "list", "create", "switch", "delete"}) String action,
-        @Param(required = false, desc = "目标分支名称（create/switch/delete 必填）") String name,
-        @Param(required = false, name = "base_ref", desc = "可选：create 时的起点分支或提交") String baseRef,
-        @Param(required = false, desc = "可选：delete 时为 true 使用 -D 强制删除未合并分支（保护分支始终禁止删除）") Boolean force){
+    private static final String PROTECTED_BRANCHES_DESC = "main / master / release/*"; // 保护分支说明文本
+
+    public record Args(
+            @Param(desc = "操作类型：list、create、switch 或 delete",
+                    enumValues = {"list", "create", "switch", "delete"}) String action,
+            @Param(required = false, desc = "目标分支名称（create/switch/delete 必填）") String name,
+            @Param(required = false, name = "base_ref", desc = "可选：create 时的起点分支或提交") String baseRef,
+            @Param(required = false, desc = "可选：delete 时为 true 使用 -D 强制删除未合并分支（保护分支始终禁止删除）") Boolean force) {
         public Args(String action, String name, String baseRef) {
             this(action, name, baseRef, null);
         }
     }
 
-    /**
-     * 构造与指定工作区绑定的 Git 分支工具。
-     *
-     * <p>示例：{@code GitBranchTool tool = new GitBranchTool(pathValidator);}
-     */
     public GitBranchTool(PathValidator pathValidator) {
         super(Args.class, pathValidator, new ActionSpec("branch", "delete", "Git 分支操作已完成。"));
-        this.pathValidator = pathValidator;
     }
 
     static boolean isProtectedBranch(String branchName) {
@@ -58,7 +51,7 @@ public final class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         }
         String lower = normalized.toLowerCase(Locale.ROOT);
         return "main".equals(lower) || "master".equals(lower)
-            || (lower.startsWith("release/") && lower.length() > "release/".length());
+                || (lower.startsWith("release/") && lower.length() > "release/".length());
     }
 
     static String currentBranch(Path repoRoot) {
@@ -66,15 +59,7 @@ public final class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
             return "";
         }
         GitReadSupport.RunResult result = GitReadSupport.run(repoRoot, List.of("symbolic-ref", "--short", "HEAD"));
-        return result.ok() && result.output() != null ? result.output().strip() : "";
-    }
-
-    private boolean hasUncommittedChanges() {
-        if (!GitReadSupport.isInsideGitRepo(pathValidator.root())) {
-            return false;
-        }
-        GitReadSupport.RunResult status = GitReadSupport.run(pathValidator.root(), List.of("status", "--porcelain"));
-        return status.ok() && status.output() != null && !status.output().isBlank();
+        return result.ok() && result.getOutput() != null ? result.getOutput().strip() : "";
     }
 
     @Override
@@ -99,8 +84,9 @@ public final class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
                 return "高风险：尝试删除保护分支 " + target + "（" + PROTECTED_BRANCHES_DESC + " 受保护，执行时将被拦截）";
             }
             boolean forceDelete = isTruthyForce(args == null ? null : args.get("force"));
-            return forceDelete ? "高风险：强制删除本地分支 " + target + "（git branch -D 会丢弃未合并提交）"
-                : "删除本地分支 " + target + "（git branch -d）";
+            return forceDelete
+                    ? "高风险：强制删除本地分支 " + target + "（git branch -D 会丢弃未合并提交）"
+                    : "删除本地分支 " + target + "（git branch -d）";
         }
         if ("switch".equals(action)) {
             boolean dirty = hasUncommittedChanges();
@@ -139,12 +125,21 @@ public final class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
         return switch (action) {
             case "list" -> List.of("branch", "--list", "--verbose");
             case "create" -> buildCreateCommand(args);
-            // 强制使用 git switch 而非 git checkout，防止同名文件被静默覆盖丢弃未提交修改。
+            // 强制使用 git switch 而非 git checkout，防止同名文件被静默覆盖丢弃未提交修改
             case "switch" -> List.of("switch", GitWriteSupport.validateRefName("name", args.name()));
             case "delete" -> buildDeleteCommand(args);
             default -> throw new IllegalArgumentException(
-                "Action \"" + args.action() + "\" is invalid: expected one of list, create, switch, delete");
+                    "不支持的 action：" + args.action() + "（仅支持 list、create、switch、delete）");
         };
+    }
+
+    private boolean hasUncommittedChanges() {
+        Path root = pathValidator().root();
+        if (!GitReadSupport.isInsideGitRepo(root)) {
+            return false;
+        }
+        GitReadSupport.RunResult status = GitReadSupport.run(root, List.of("status", "--porcelain"));
+        return status.ok() && status.getOutput() != null && !status.getOutput().isBlank();
     }
 
     private static List<String> buildCreateCommand(Args args) {
@@ -158,14 +153,9 @@ public final class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
 
     private static List<String> buildDeleteCommand(Args args) {
         String branchName = GitWriteSupport.validateRefName("name", args.name());
-        Checks.isTrue(!isProtectedBranch(branchName), () -> new IllegalArgumentException(
-            "拒绝删除保护分支 " + branchName + "（" + PROTECTED_BRANCHES_DESC + " 受保护，不允许通过 git_branch 删除）"));
+        Checks.isTrue(!isProtectedBranch(branchName),
+                "拒绝删除保护分支 " + branchName + "（" + PROTECTED_BRANCHES_DESC + " 受保护，不允许通过 git_branch 删除）");
         return List.of("branch", Boolean.TRUE.equals(args.force()) ? "-D" : "-d", branchName);
-    }
-
-    private static String normalizedAction(Map<String, Object> args) {
-        String raw = ToolSupport.stringArg(args, "action");
-        return raw == null ? "" : raw.toLowerCase(Locale.ROOT);
     }
 
     private static boolean isTruthyForce(Object raw) {

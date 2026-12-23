@@ -1,9 +1,5 @@
 package com.pilot.core.tool.agent;
 
-import java.nio.file.Path;
-import java.util.List;
-import java.util.Objects;
-
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
 import com.pilot.core.message.ToolCall;
@@ -11,44 +7,49 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
+
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Locale;
 
 /**
- * {@code remember}：把值得跨会话记住的条目写入外置候选区（{@link MemoryStore}，不会修改目标代码仓库）。
- *
- * <p>候选条目不会自动注入提示词，只有用户在「设置 → 记忆」审阅采纳后才进入长期记忆。
- * 仍标记为 {@link WritesFiles} 走写操作权限档位控制（{@code READ_ONLY}/只读规划模式自动剥离，
- * {@code ASK} 需用户批准），{@link #changedPath(ToolCall)} 始终返回 {@code null}，避免标脏工作区代码检查。
+ * 将值得跨会话沉淀的条目写入外置候选区或管理已采纳记忆（不修改目标代码仓库）
+ * <p>
+ * 仍实现 {@link WritesFiles} 以走写操作权限档位控制，同时 {@link #changedPath(ToolCall)} 始终返回 {@code null}，避免标脏工作区检查。
  */
 @ToolMeta(name = "remember")
-public final class RememberTool extends BoundTool<RememberTool.Args> implements WritesFiles {
+public class RememberTool extends BoundTool<RememberTool.Args> implements WritesFiles {
+
+    private static final int LIST_LIMIT = 30; // 列出已采纳记忆的条数上限
+
     public record Args(
-        @Param(desc = "操作类型：save（默认，记入候选区）/ update（按 slug 更新已采纳记忆）/ delete（按 slug 删除过期或冲突记忆）/ list（列出现有记忆与草稿）",
-            enumValues = {
-                "save", "update", "delete", "list"},
-            required = false) String action,
-        @Param(desc = "要沉淀或更新的一条经验/决策/偏好/外部指针，一行以内；含时间必须用绝对日期 YYYY-MM-DD（save/update 必填）",
-            required = false) String note,
-        @Param(desc = "闭合分类：user(用户背景) / feedback(偏好与踩坑，默认) / project(项目决策) / reference(外部系统链接)",
-            enumValues = {"user", "feedback", "project", "reference"}, required = false) String type,
-        @Param(desc = "作用域：project（当前项目）或 user（跨项目个人偏好）；不填时 type=user 默认 user，其余默认 project",
-            enumValues = {MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER}, required = false) String scope,
-        @Param(desc = "已采纳记忆的唯一标识 slug（action=update 或 delete 必填）", required = false) String slug,
-        @Param(desc = "简短标题（可选，80 字以内）", required = false) String title,
-        @Param(desc = "为什么这样做或触发条件（可选，建议填写）", required = false) String why){
+            @Param(desc = "操作类型：save（默认，记入候选区）/ update（按 slug 更新已采纳记忆）/ delete（按 slug 删除过期或冲突记忆）/ list（列出现有记忆与草稿）",
+                    enumValues = {"save", "update", "delete", "list"}, required = false) String action,
+            @Param(desc = "要沉淀或更新的一条经验/决策/偏好/外部指针，一行以内；含时间必须用绝对日期 YYYY-MM-DD（save/update 必填）",
+                    required = false) String note,
+            @Param(desc = "闭合分类：user(用户背景) / feedback(偏好与踩坑，默认) / project(项目决策) / reference(外部系统链接)",
+                    enumValues = {"user", "feedback", "project", "reference"}, required = false) String type,
+            @Param(desc = "作用域：project（当前项目）或 user（跨项目个人偏好）；不填时 type=user 默认 user，其余默认 project",
+                    enumValues = {MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER}, required = false) String scope,
+            @Param(desc = "已采纳记忆的唯一标识 slug（action=update 或 delete 必填）", required = false) String slug,
+            @Param(desc = "简短标题（可选，80 字以内）", required = false) String title,
+            @Param(desc = "为什么这样做或触发条件（可选，建议填写）", required = false) String why) {
     }
 
-    private final MemoryStore store;
-    private final Path workspace;
+    private final MemoryStore store; // 外置记忆存储
+    private final Path workspace; // 当前工作区路径
 
     public RememberTool(MemoryStore store, Path workspace) {
         super(Args.class);
-        this.store = Objects.requireNonNull(store, "store must not be null");
-        this.workspace = Objects.requireNonNull(workspace, "workspace must not be null");
+        this.store = Checks.isNotNull(store, "记忆存储不能为空");
+        this.workspace = Checks.isNotNull(workspace, "工作区路径不能为空");
     }
 
     @Override
     public String execute(Args args) {
-        String action = args.action() == null || args.action().isBlank() ? "save" : args.action().toLowerCase();
+        String action = args.action() == null || args.action().isBlank()
+                ? "save" : args.action().strip().toLowerCase(Locale.ROOT);
         String scope = args.scope();
         if ("list".equals(action)) {
             return listMemories(scope);
@@ -62,6 +63,15 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
         if (!"save".equals(action)) {
             return "ERROR: 不支持的 action：" + action + "（仅支持 save / update / delete / list）";
         }
+        return saveDraft(args, scope);
+    }
+
+    @Override
+    public String changedPath(ToolCall call) {
+        return null;
+    }
+
+    private String saveDraft(Args args, String scope) {
         String note = args.note();
         if (note == null || note.isBlank()) {
             return "ERROR: 缺少参数 note";
@@ -75,7 +85,7 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
         try {
             MemoryStore.Draft draft = store.addDraft(workspace, scope, type, args.title(), note, args.why());
             return "已记入外置候选区（" + draft.id() + "，作用域 " + draft.scope() + "，分类 " + draft.type()
-                + "，未改动工作区代码）。用户在「设置 → 记忆」审阅采纳后才会注入后续会话。";
+                    + "，未改动工作区代码）。用户在「设置 → 记忆」审阅采纳后才会注入后续会话。";
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }
@@ -84,14 +94,14 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
     private String listMemories(String scope) {
         try {
             StringBuilder out = new StringBuilder();
-            List<MemoryStore.Entry> entries = store.searchEntries(workspace, scope, null, null, 30);
+            List<MemoryStore.Entry> entries = store.searchEntries(workspace, scope, null, null, LIST_LIMIT);
             if (entries.isEmpty()) {
                 out.append("已采纳记忆：无");
             } else {
                 out.append("已采纳记忆（").append(entries.size()).append(" 条）：");
                 for (MemoryStore.Entry entry : entries) {
                     out.append("\n- [").append(entry.slug()).append("] (").append(entry.scope()).append('/')
-                        .append(entry.type()).append(") ").append(entry.title());
+                            .append(entry.type()).append(") ").append(entry.title());
                 }
             }
             List<MemoryStore.Draft> drafts = store.listDrafts(workspace);
@@ -99,7 +109,7 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
                 out.append("\n待审阅草稿（").append(drafts.size()).append(" 条）：");
                 for (MemoryStore.Draft draft : drafts) {
                     out.append("\n- [").append(draft.id()).append("] (").append(draft.scope()).append('/')
-                        .append(draft.type()).append(") ").append(draft.title());
+                            .append(draft.type()).append(") ").append(draft.title());
                 }
             }
             return out.toString();
@@ -125,10 +135,10 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
             MemoryStore.Entry current = existing.get();
             String rawType = args.type();
             MemoryType type = rawType == null || rawType.isBlank()
-                ? MemoryType.parseOrDefault(current.type(), MemoryType.FEEDBACK) : MemoryType.parse(rawType);
+                    ? MemoryType.parseOrDefault(current.type(), MemoryType.FEEDBACK) : MemoryType.parse(rawType);
             String title = args.title();
             MemoryStore.Entry updated = store.saveEntry(workspace, current.scope(), current.slug(), type,
-                title == null || title.isBlank() ? current.title() : title, note, args.why());
+                    title == null || title.isBlank() ? current.title() : title, note, args.why());
             return "已更新记忆条目 [" + updated.slug() + "]（作用域 " + updated.scope() + "，分类 " + updated.type() + "）。";
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
@@ -150,10 +160,5 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }
-    }
-
-    @Override
-    public String changedPath(ToolCall call) {
-        return null;
     }
 }

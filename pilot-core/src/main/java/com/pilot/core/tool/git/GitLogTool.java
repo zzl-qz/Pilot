@@ -1,24 +1,28 @@
 package com.pilot.core.tool.git;
 
-import java.util.ArrayList;
-import java.util.List;
-
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
-/** 并行只读工具：查看当前仓库或指定路径的最近提交历史。 */
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 并行只读工具：查看当前仓库或指定路径的最近提交历史
+ */
 @ToolMeta(name = GitLogTool.NAME, parallelSafe = true)
-public final class GitLogTool extends GitReadTool<GitLogTool.Args> {
-    public static final String NAME = "git_log";
-    private static final int DEFAULT_LIMIT = 10;
-    private static final int MAX_LINES = 250;
+public class GitLogTool extends GitReadTool<GitLogTool.Args> {
+
+    public static final String NAME = "git_log"; // 工具注册名称
+
+    private static final int DEFAULT_LIMIT = 10; // 默认返回的最近提交条数
+    private static final int MAX_LINES = 250; // 日志输出截断行数上限
 
     public record Args(
-        @Param(required = false, desc = "可选：返回最近提交条数（1-50，默认 10）", min = 1, max = 50, clamp = true) Integer limit,
-        @Param(required = false, desc = "可选：限定查看某个相对文件或目录的提交历史") String path,
-        @Param(required = false, desc = "可选：为 true 时附带每次提交的文件变更统计，默认 false") boolean stat) {
+            @Param(required = false, desc = "可选：返回最近提交条数（1-50，默认 10）", min = 1, max = 50, clamp = true) Integer limit,
+            @Param(required = false, desc = "可选：限定查看某个相对文件或目录的提交历史") String path,
+            @Param(required = false, desc = "可选：为 true 时附带每次提交的文件变更统计，默认 false") boolean stat) {
     }
 
     public GitLogTool(PathValidator paths) {
@@ -43,13 +47,13 @@ public final class GitLogTool extends GitReadTool<GitLogTool.Args> {
         }
         return runScoped(args.path(), "log", command, result -> {
             if (!result.ok()) {
-                String detail = result.error() != null ? result.error() : result.output().strip();
+                String detail = result.getError() != null ? result.getError() : result.getOutput().strip();
                 return detail.contains("does not have any commits yet") ? "当前仓库尚无提交记录。" : null;
             }
-            if (result.output().strip().isEmpty()) {
+            if (result.getOutput().strip().isEmpty()) {
                 return "未找到匹配的提交记录。";
             }
-            return GitReadSupport.truncateLines(result.output(), MAX_LINES, "可调小 limit 或关闭 stat");
+            return GitReadSupport.truncateLines(result.getOutput(), MAX_LINES, "可调小 limit 或关闭 stat");
         });
     }
 }

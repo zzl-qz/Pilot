@@ -1,5 +1,13 @@
 package com.pilot.core.tool.git;
 
+import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.tool.Availability;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+import lombok.Getter;
+
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -11,17 +19,14 @@ import java.util.Map;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
 
-import com.pilot.core.exec.EnvironmentSanitizer;
-import com.pilot.core.exec.ProcessSupport;
-import com.pilot.core.tool.Availability;
-import com.pilot.core.workspace.AgentScope;
-import com.pilot.core.workspace.PathValidator;
-import com.pilot.kit.util.Checks;
-
-/** 跨平台只读 Git 工具公共执行与安全校验。 */
+/**
+ * 跨平台 Git 工具公共执行、仓库探测与受限路径校验辅助
+ */
 final class GitReadSupport {
-    private static final Duration TIMEOUT = Duration.ofSeconds(15);
-    static final int MAX_BYTES = 256 * 1024;
+
+    static final int MAX_BYTES = 256 * 1024; // 单次 git 输出捕获字节上限（256 KiB）
+
+    private static final Duration TIMEOUT = Duration.ofSeconds(15); // 单次 git 命令执行超时
 
     private GitReadSupport() {
     }
@@ -62,22 +67,24 @@ final class GitReadSupport {
         }
         boolean restricted = !scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty();
         if (rawPath == null || rawPath.isBlank()) {
-            Checks.isTrue(!restricted, () -> new IllegalArgumentException("AgentScope 路径受限时必须指定 path"));
+            Checks.isTrue(!restricted, "AgentScope 路径受限时必须指定 path");
             return null;
         }
         Path resolved = paths.resolve(rawPath);
         String relative = paths.display(resolved).replace('\\', '/');
         if (relative.isEmpty() || ".".equals(relative)) {
-            Checks.isTrue(!restricted, () -> new IllegalArgumentException("AgentScope 路径受限时必须指定具体的允许路径"));
+            Checks.isTrue(!restricted, "AgentScope 路径受限时必须指定具体的允许路径");
             return null;
         }
-        Checks.isTrue(scope.allowsPath(relative), () -> new IllegalArgumentException("路径不在 AgentScope 允许范围内"));
+        Checks.isTrue(scope.allowsPath(relative), "路径不在 AgentScope 允许范围内");
         return ":(literal)" + relative;
     }
 
-    /** 统一处理仓库校验、受限路径解析、附加 pathspec、执行 git 与标准失败格式化。 */
+    /**
+     * 统一处理仓库校验、受限路径解析、附加 pathspec、执行 git 与标准失败格式化
+     */
     static String runScoped(PathValidator paths, AgentScope scope, String rawPath, String commandLabel,
-        List<String> baseCommand, Function<RunResult, String> formatter) {
+                            List<String> baseCommand, Function<RunResult, String> formatter) {
         String repositoryError = repositoryError(paths);
         if (repositoryError != null) {
             return repositoryError;
@@ -98,7 +105,7 @@ final class GitReadSupport {
         if (formatted != null) {
             return formatted;
         }
-        String detail = result.error() != null ? result.error() : result.output().strip();
+        String detail = result.getError() != null ? result.getError() : result.getOutput().strip();
         return "ERROR: git " + commandLabel + " 失败：" + detail;
     }
 
@@ -106,12 +113,15 @@ final class GitReadSupport {
         return execute(workspace, gitArgs, false);
     }
 
-    /** 执行可能触发仓库 Hooks 的 Git 写命令（如 git commit 需运行 pre-commit / commit-msg 校验）。 */
+    /**
+     * 执行可能触发仓库 Hooks 的 Git 写命令（如 git commit 需运行 pre-commit / commit-msg 校验）
+     */
     static RunResult runWithHooks(Path workspace, List<String> gitArgs) {
         return execute(workspace, gitArgs, true);
     }
 
     private static RunResult execute(Path workspace, List<String> gitArgs, boolean allowHooks) {
+        // 统一禁用 quotepath、fsmonitor、外部 diff 与默认 hooks，确保三平台输出稳定安全
         List<String> command = new ArrayList<>(gitArgs.size() + 12);
         command.add("git");
         command.add("-c");
@@ -173,7 +183,18 @@ final class GitReadSupport {
         return out.toString();
     }
 
-    record RunResult(int exitCode, String output, String error) {
+    @Getter
+    static class RunResult {
+        private final int exitCode; // 进程退出码（启动失败或超时为 -1）
+        private final String output; // 捕获到的标准输出与错误输出文本
+        private final String error; // 执行层失败原因（超时、中断或进程启动异常）
+
+        RunResult(int exitCode, String output, String error) {
+            this.exitCode = exitCode;
+            this.output = output;
+            this.error = error;
+        }
+
         boolean ok() {
             return error == null && exitCode == 0;
         }
