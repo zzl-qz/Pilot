@@ -1,12 +1,4 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.memory;
-
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 
 import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunSteered;
@@ -17,68 +9,137 @@ import com.pilot.core.memory.PitfallCandidate.Category;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Copies;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * 纯函数、确定性的失败→修复轨迹蒸馏器。
- *
- * <p>仅从单次运行的事件流中抽取「失败→后续成功」「{@code run.steered} 人工纠偏」「{@code [ENV_CONSTRAINT]} 环境约束」
+ * 纯函数、确定性的失败→修复轨迹蒸馏器
+ * <p>
+ * 仅从单次运行的事件流中抽取「失败→后续成功」「run.steered 人工纠偏」「[ENV_CONSTRAINT] 环境约束」
  * 三类去重规则候选，绝不执行磁盘写入或自动修改任何用户规则文件。
  */
 public final class PitfallDistiller {
-    public static final String ENV_CONSTRAINT_MARKER = "[ENV_CONSTRAINT]";
-    public static final int MAX_CANDIDATES = 8;
 
-    private static final String EVENT_TOOL = "tool";
-    private static final String EVENT_ENV_CONSTRAINT = "env.constraint";
+    public static final String ENV_CONSTRAINT_MARKER = "[ENV_CONSTRAINT]"; // 环境约束标记前缀
+    public static final int MAX_CANDIDATES = 8; // 单次蒸馏最多输出的候选条数
+
+    private static final String EVENT_TOOL = "tool"; // 归一化后的工具调用信号类型
+    private static final String EVENT_ENV_CONSTRAINT = "env.constraint"; // 归一化后的环境约束信号类型
     private static final Set<String> READ_ONLY_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
-        ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
-        ToolNames.READ_TOOL_OUTPUT, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, ToolNames.UPDATE_PLAN);
-    private static final Set<String> TRIVIAL_STEERING =
-        Set.of("ok", "okay", "yes", "continue", "go", "好的", "好", "继续", "可以", "收到", "没问题", "谢谢");
+            ToolNames.GLOB_FILES, ToolNames.SEARCH_TEXT, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
+            ToolNames.READ_TOOL_OUTPUT, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY, ToolNames.UPDATE_PLAN);
+    private static final Set<String> TRIVIAL_STEERING = Set.of("ok", "okay", "yes", "continue", "go", "好的", "好",
+            "继续", "可以", "收到", "没问题", "谢谢");
 
     private PitfallDistiller() {
     }
 
-    /** 归一化后的单条运行信号，用于解耦事件来源与蒸馏纯函数。 */
-    public record RunSignal(String eventType, String toolName, String target, String detail, boolean isFailure) {
-        /** 构造工具失败信号。示例：{@code RunSignal.toolFailure("edit_file", "App.java", "ERROR: 未找到匹配");} */
+    /**
+     * 归一化后的单条运行信号，用于解耦事件来源与蒸馏纯函数
+     */
+    @Getter
+    @EqualsAndHashCode
+    public static class RunSignal {
+
+        private final String eventType; // 信号事件类型
+        private final String toolName; // 关联工具名
+        private final String target; // 操作目标或命令摘要
+        private final String detail; // 输出摘要或纠偏原文
+        private final boolean failure; // 是否代表失败结果
+
+        public RunSignal(String eventType, String toolName, String target, String detail, boolean isFailure) {
+            this.eventType = eventType;
+            this.toolName = toolName;
+            this.target = target;
+            this.detail = detail;
+            this.failure = isFailure;
+        }
+
+        /**
+         * 构造工具失败信号
+         */
         public static RunSignal toolFailure(String toolName, String target, String detail) {
-            return new RunSignal(EVENT_TOOL, safeText(toolName), safeText(target), safeText(detail), true);
+            return new RunSignal(EVENT_TOOL, Copies.trimmed(toolName), Copies.trimmed(target),
+                    Copies.trimmed(detail), true);
         }
 
-        /** 构造工具成功信号。示例：{@code RunSignal.toolSuccess("edit_file", "App.java", "已修改");} */
+        /**
+         * 构造工具成功信号
+         */
         public static RunSignal toolSuccess(String toolName, String target, String detail) {
-            return new RunSignal(EVENT_TOOL, safeText(toolName), safeText(target), safeText(detail), false);
+            return new RunSignal(EVENT_TOOL, Copies.trimmed(toolName), Copies.trimmed(target),
+                    Copies.trimmed(detail), false);
         }
 
-        /** 构造人工纠偏信号。示例：{@code RunSignal.runSteered("不要修改公共接口签名，仅改内部实现");} */
+        /**
+         * 构造人工纠偏信号
+         */
         public static RunSignal runSteered(String userCorrection) {
-            return new RunSignal(EventType.RUN_STEERED.wireName(), "", "", safeText(userCorrection), false);
+            return new RunSignal(EventType.RUN_STEERED.wireName(), "", "", Copies.trimmed(userCorrection), false);
         }
 
-        /** 构造环境约束信号。示例：{@code RunSignal.envConstraint("run_command", "[ENV_CONSTRAINT] 沙箱禁用外网");} */
+        /**
+         * 构造环境约束信号
+         */
         public static RunSignal envConstraint(String toolName, String detail) {
-            return new RunSignal(EVENT_ENV_CONSTRAINT, safeText(toolName), "", safeText(detail), true);
+            return new RunSignal(EVENT_ENV_CONSTRAINT, Copies.trimmed(toolName), "", Copies.trimmed(detail), true);
+        }
+
+        public String eventType() {
+            return eventType;
+        }
+
+        public String toolName() {
+            return toolName;
+        }
+
+        public String target() {
+            return target;
+        }
+
+        public String detail() {
+            return detail;
         }
     }
 
     /**
-     * 直接从单次运行的 {@link SessionEvent} 列表蒸馏去重后的规则候选（纯函数，无副作用）。
-     *
-     * <p>示例：{@code List<PitfallCandidate> list = PitfallDistiller.distillEvents(events);}
+     * 等待后续恢复步骤闭合的最近一次工具失败记录
+     */
+    @Getter
+    private static class PendingFailure {
+        private final String toolName; // 失败工具名
+        private final String target; // 失败目标摘要
+        private final String errorHeadline; // 脱敏后的首行报错摘要
+        private final String fixStep; // 期间执行的编辑修复动作
+
+        PendingFailure(String toolName, String target, String errorHeadline, String fixStep) {
+            this.toolName = toolName;
+            this.target = target;
+            this.errorHeadline = errorHeadline;
+            this.fixStep = fixStep;
+        }
+    }
+
+    /**
+     * 直接从单次运行的 SessionEvent 列表蒸馏去重后的规则候选（纯函数，无副作用）
      */
     public static List<PitfallCandidate> distillEvents(List<SessionEvent> events) {
         if (events == null || events.isEmpty()) {
             return List.of();
         }
-        List<RunSignal> signals = convertEventsToSignals(events);
-        return distillSignals(signals);
+        return distillSignals(convertEventsToSignals(events));
     }
 
     /**
-     * 从结构化运行信号流蒸馏去重后的极短规则候选列表（纯函数，确定性排序）。
-     *
-     * <p>示例：{@code List<PitfallCandidate> list = PitfallDistiller.distillSignals(signals);}
+     * 从结构化运行信号流蒸馏去重后的极短规则候选列表（纯函数，确定性排序）
      */
     public static List<PitfallCandidate> distillSignals(List<RunSignal> signals) {
         if (signals == null || signals.isEmpty()) {
@@ -92,8 +153,10 @@ public final class PitfallDistiller {
             }
             pending = processSignal(signal, pending, deduplicated);
         }
-        return deduplicated.values().stream().sorted(PitfallCandidate.DETERMINISTIC_ORDER).limit(MAX_CANDIDATES)
-            .toList();
+        return deduplicated.values().stream()
+                .sorted(PitfallCandidate.DETERMINISTIC_ORDER)
+                .limit(MAX_CANDIDATES)
+                .toList();
     }
 
     private static List<RunSignal> convertEventsToSignals(List<SessionEvent> events) {
@@ -112,15 +175,14 @@ public final class PitfallDistiller {
     }
 
     private static void appendCompletedSignal(ToolStarted started, ToolCompleted completed, List<RunSignal> signals) {
-        String toolName = started == null ? "" : safeText(started.name());
-        String target = started == null ? "" : safeText(started.summary());
-        String resultSummary = safeText(completed.resultSummary());
-        boolean isFailed = isFailureSummary(resultSummary);
-        signals.add(new RunSignal(EVENT_TOOL, toolName, target, resultSummary, isFailed));
+        String toolName = started == null ? "" : Copies.trimmed(started.name());
+        String target = started == null ? "" : Copies.trimmed(started.summary());
+        String resultSummary = Copies.trimmed(completed.resultSummary());
+        signals.add(new RunSignal(EVENT_TOOL, toolName, target, resultSummary, isFailureSummary(resultSummary)));
     }
 
     private static PendingFailure processSignal(RunSignal signal, PendingFailure pending,
-        Map<String, PitfallCandidate> deduplicated) {
+            Map<String, PitfallCandidate> deduplicated) {
         if (EventType.RUN_STEERED.wireName().equals(signal.eventType())) {
             recordSteeringCandidate(signal.detail(), deduplicated);
             return pending;
@@ -133,7 +195,7 @@ public final class PitfallDistiller {
     }
 
     private static PendingFailure processToolSignal(RunSignal signal, PendingFailure pending,
-        Map<String, PitfallCandidate> deduplicated) {
+            Map<String, PitfallCandidate> deduplicated) {
         if (READ_ONLY_TOOLS.contains(signal.toolName()) || isIgnoredResult(signal.detail())) {
             return pending;
         }
@@ -147,19 +209,20 @@ public final class PitfallDistiller {
     }
 
     private static PendingFailure resolveRecovery(RunSignal signal, PendingFailure pending,
-        Map<String, PitfallCandidate> deduplicated) {
-        boolean isSameTool = !pending.toolName().isEmpty() && pending.toolName().equals(signal.toolName());
-        boolean isSameTarget =
-            pending.target().isEmpty() || signal.target().isEmpty() || pending.target().equals(signal.target());
+            Map<String, PitfallCandidate> deduplicated) {
+        boolean isSameTool = !pending.getToolName().isEmpty() && pending.getToolName().equals(signal.toolName());
+        boolean isSameTarget = pending.getTarget().isEmpty()
+                || signal.target().isEmpty()
+                || pending.getTarget().equals(signal.target());
         if (isSameTool && isSameTarget) {
             recordRecoveryCandidate(pending, signal, deduplicated);
             return null;
         }
         if (ToolNames.FILE_EDITS.contains(signal.toolName())) {
             String fixStep = signal.target().isEmpty() ? signal.toolName() : signal.toolName() + " " + signal.target();
-            return new PendingFailure(pending.toolName(), pending.target(), pending.errorHeadline(), fixStep);
+            return new PendingFailure(pending.getToolName(), pending.getTarget(), pending.getErrorHeadline(), fixStep);
         }
-        if (isSameTool && !pending.fixStep().isEmpty()) {
+        if (isSameTool && !pending.getFixStep().isEmpty()) {
             recordRecoveryCandidate(pending, signal, deduplicated);
             return null;
         }
@@ -167,16 +230,16 @@ public final class PitfallDistiller {
     }
 
     private static void recordRecoveryCandidate(PendingFailure pending, RunSignal recovery,
-        Map<String, PitfallCandidate> deduplicated) {
-        String trigger = pending.toolName() + " 失败：" + pending.errorHeadline();
+            Map<String, PitfallCandidate> deduplicated) {
+        String trigger = pending.getToolName() + " 失败：" + pending.getErrorHeadline();
         String recoveryAction = buildRecoveryAction(pending, recovery);
         String rule = "遇到同类报错时优先" + recoveryAction + "再重试验证";
         upsertCandidate(deduplicated, new PitfallCandidate(Category.FAILURE_RECOVERY, trigger, rule, 1));
     }
 
     private static String buildRecoveryAction(PendingFailure pending, RunSignal recovery) {
-        if (!pending.fixStep().isEmpty()) {
-            return "经 " + Texts.oneLine(pending.fixStep(), 60) + " 修复";
+        if (!pending.getFixStep().isEmpty()) {
+            return "经 " + Texts.oneLine(pending.getFixStep(), 60) + " 修复";
         }
         if (!recovery.target().isEmpty()) {
             return "改用 " + Texts.oneLine(recovery.target(), 60);
@@ -189,8 +252,7 @@ public final class PitfallDistiller {
         if (isTrivialSteering(cleaned)) {
             return;
         }
-        PitfallCandidate candidate = new PitfallCandidate(Category.USER_STEERING, "人工纠偏（run.steered）", cleaned, 1);
-        upsertCandidate(deduplicated, candidate);
+        upsertCandidate(deduplicated, new PitfallCandidate(Category.USER_STEERING, "人工纠偏（run.steered）", cleaned, 1));
     }
 
     private static void recordEnvConstraintCandidate(RunSignal signal, Map<String, PitfallCandidate> deduplicated) {
@@ -208,7 +270,7 @@ public final class PitfallDistiller {
             return;
         }
         String dedupKey = candidate.category().wireName() + "|" + normalizeFingerprint(candidate.triggerCondition())
-            + "|" + normalizeFingerprint(candidate.suggestedRule());
+                + "|" + normalizeFingerprint(candidate.suggestedRule());
         PitfallCandidate existing = deduplicated.get(dedupKey);
         deduplicated.put(dedupKey, existing == null ? candidate : existing.withAddedEvidence(1));
     }
@@ -230,7 +292,7 @@ public final class PitfallDistiller {
 
     private static boolean isTrivialSteering(String text) {
         return text.length() < 5 || text.endsWith("?") || text.endsWith("？")
-            || TRIVIAL_STEERING.contains(text.toLowerCase(Locale.ROOT));
+                || TRIVIAL_STEERING.contains(text.toLowerCase(Locale.ROOT));
     }
 
     private static boolean isIgnoredResult(String detail) {
@@ -240,7 +302,7 @@ public final class PitfallDistiller {
     private static boolean isFailureSummary(String summary) {
         String lower = summary.toLowerCase(Locale.ROOT);
         return lower.startsWith("error:") || lower.contains("\nerror:") || lower.contains("[sandbox_denied]")
-            || lower.contains("失败") || lower.contains("failed") || hasNonZeroExitCode(lower);
+                || lower.contains("失败") || lower.contains("failed") || hasNonZeroExitCode(lower);
     }
 
     private static boolean hasNonZeroExitCode(String lowerText) {
@@ -269,6 +331,7 @@ public final class PitfallDistiller {
         return "工具执行失败";
     }
 
+    // 折叠连续数字与空白，使不同行号的同类报错合并为同一证据指纹
     private static String normalizeFingerprint(String text) {
         StringBuilder normalized = new StringBuilder(text.length());
         boolean inDigits = false;
@@ -285,12 +348,5 @@ public final class PitfallDistiller {
             }
         }
         return normalized.toString().strip();
-    }
-
-    private static String safeText(String rawText) {
-        return rawText == null ? "" : rawText.strip();
-    }
-
-    private record PendingFailure(String toolName, String target, String errorHeadline, String fixStep) {
     }
 }
