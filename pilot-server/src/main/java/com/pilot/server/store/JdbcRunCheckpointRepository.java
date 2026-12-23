@@ -11,21 +11,23 @@ import java.util.Optional;
 
 import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.repository.RunCheckpointRepository;
-
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.util.Checks;
 
 /**
- * 运行检查点落库。
- *
- * <p>租约抢占用一条带条件的 UPDATE 完成：条件里同时接受「没有持有者」「自己续租」
- * 「上一个租约已经过期」，因此不需要额外的分布式锁，也不会出现两个实例同时接管。
+ * SQLite 版运行检查点仓储：以单条条件 UPDATE 原子完成租约抢占（接受无持有者、本人续租或租约已过期），
+ * 无需额外分布式锁即可保证同一运行不被多实例同时接管
  */
-@RequiredArgsConstructor
-public final class JdbcRunCheckpointRepository implements RunCheckpointRepository {
-    private final SqliteStore store;
+public class JdbcRunCheckpointRepository implements RunCheckpointRepository {
+
+    private final SqliteStore store; // SQLite 持久化底层
+
+    public JdbcRunCheckpointRepository(SqliteStore store) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+    }
 
     @Override
     public void save(RunCheckpoint checkpoint) {
+        Checks.isNotNull(checkpoint, "checkpoint 不能为空");
         store.update("""
             INSERT INTO run_checkpoints (run_id, session_id, phase, step, last_tool_call_id,
                 last_successful_step, next_action, workspace, status, owner, lease_expires_at,
@@ -46,8 +48,10 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
 
     @Override
     public boolean claimStart(RunCheckpoint checkpoint, Instant now, Duration lease) {
+        Checks.isNotNull(checkpoint, "checkpoint 不能为空");
         Instant at = now == null ? Instant.now() : now;
         return store.transaction(() -> {
+            // 先忽略冲突写入起点行（不带租约），再通过条件更新抢占租约，避免覆写其他活跃实例的 owner
             store.update("""
                 INSERT OR IGNORE INTO run_checkpoints (run_id, session_id, phase, step, last_tool_call_id,
                     last_successful_step, next_action, workspace, status, owner, lease_expires_at,
@@ -176,9 +180,9 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
         statement.setString(8, checkpoint.workspace());
         statement.setString(9, checkpoint.status());
         statement.setString(10, includeLease ? checkpoint.owner() : null);
-        statement.setString(11, includeLease ? text(checkpoint.leaseExpiresAt()) : null);
-        statement.setString(12, text(checkpoint.heartbeatAt()));
-        statement.setString(13, text(checkpoint.updatedAt()));
+        statement.setString(11, includeLease ? SqliteStore.canonicalInstant(checkpoint.leaseExpiresAt()) : null);
+        statement.setString(12, SqliteStore.canonicalInstant(checkpoint.heartbeatAt()));
+        statement.setString(13, SqliteStore.canonicalInstant(checkpoint.updatedAt()));
         statement.setString(14, checkpoint.executionMode());
         statement.setString(15, checkpoint.skill());
         statement.setString(16, checkpoint.journalGroupId());
@@ -189,8 +193,8 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
         return new RunCheckpoint(rows.getString("run_id"), rows.getString("session_id"), rows.getString("phase"),
             rows.getInt("step"), rows.getString("last_tool_call_id"), rows.getString("last_successful_step"),
             rows.getString("next_action"), rows.getString("workspace"), rows.getString("status"),
-            rows.getString("owner"), instant(rows.getString("lease_expires_at")),
-            instant(rows.getString("heartbeat_at")), instant(rows.getString("updated_at")),
+            rows.getString("owner"), parseInstant(rows.getString("lease_expires_at")),
+            parseInstant(rows.getString("heartbeat_at")), parseInstant(rows.getString("updated_at")),
             rows.getString("execution_mode"), rows.getString("skill"), rows.getString("journal_group_id"),
             decodeTools(rows.getString("deferred_tools")));
     }
@@ -210,6 +214,7 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
         return sb.append(']').toString();
     }
 
+    /** 线性扫描解析延迟工具名 JSON 数组，避免引入正则或额外 ObjectMapper 依赖 */
     private static List<String> decodeTools(String raw) {
         if (raw == null || raw.isBlank() || "[]".equals(raw.strip())) {
             return List.of();
@@ -249,11 +254,7 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
         return List.copyOf(out);
     }
 
-    private static Instant instant(String value) {
+    private static Instant parseInstant(String value) {
         return value == null || value.isBlank() ? null : Instant.parse(value);
-    }
-
-    private static String text(Instant value) {
-        return SqliteStore.canonicalInstant(value);
     }
 }

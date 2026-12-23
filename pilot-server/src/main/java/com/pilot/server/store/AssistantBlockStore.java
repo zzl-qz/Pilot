@@ -6,6 +6,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -19,51 +20,52 @@ import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 物化助手消息块读取存储：SQLite 模式直接查 {@code assistant_blocks} 索引表，
- * 内存测试模式从会话事件流实时投影，保证搜索、书签与导出在两种存储下行为一致。
+ * 物化助手消息块读取存储：SQLite 模式直接查询 assistant_blocks 索引表，
+ * 内存测试模式从会话事件流实时投影，确保搜索、书签与导出在两种存储下行为一致
  */
 @Component
 public class AssistantBlockStore {
+
+    /** 已物化的助手消息块记录 */
     public record StoredBlock(String sessionId, String runId, long sequence, AssistantBlock block, String updatedAt) {
     }
 
-    private final SqliteStore store;
-    private final SessionService sessions;
-    private final ObjectMapper objectMapper;
+    private static final String SELECT_COLUMNS =
+        "SELECT session_id, run_id, block_id, sequence, ordinal, kind, phase, revision, text, tool_json, settled, updated_at FROM assistant_blocks";
+
+    private final SqliteStore store; // SQLite 持久化底层（内存模式下为 null）
+    private final SessionService sessions; // 会话服务，供内存模式从事件流实时投影
+    private final ObjectMapper objectMapper; // 工具块载荷 JSON 反序列化器
 
     @Autowired
     public AssistantBlockStore(@Autowired(required = false) SqliteStore store, SessionService sessions,
         ObjectMapper objectMapper) {
         this.store = store;
-        this.sessions = sessions;
-        this.objectMapper = objectMapper;
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.objectMapper = Checks.isNotNull(objectMapper, "objectMapper 不能为空");
     }
 
     public List<StoredBlock> findBySession(String sessionId) {
         if (store == null) {
             return fromEvents(sessionId);
         }
-        return store.query(
-            "SELECT session_id, run_id, block_id, sequence, ordinal, kind, phase, revision, text, tool_json, settled, "
-                + "updated_at FROM assistant_blocks WHERE session_id = ? ORDER BY sequence ASC, ordinal ASC",
+        return store.query(SELECT_COLUMNS + " WHERE session_id = ? ORDER BY sequence ASC, ordinal ASC",
             statement -> statement.setString(1, sessionId), this::mapRow, "读取助手消息块失败: " + sessionId);
     }
 
     public List<StoredBlock> findByRun(String sessionId, String runId) {
         if (store == null) {
-            return fromEvents(sessionId).stream().filter(item -> runId.equals(item.runId())).toList();
+            return fromEvents(sessionId).stream().filter(item -> Objects.equals(runId, item.runId())).toList();
         }
-        return store.query(
-            "SELECT session_id, run_id, block_id, sequence, ordinal, kind, phase, revision, text, tool_json, settled, "
-                + "updated_at FROM assistant_blocks WHERE session_id = ? AND run_id = ? ORDER BY ordinal ASC",
-            statement -> {
-                statement.setString(1, sessionId);
-                statement.setString(2, runId);
-            }, this::mapRow, "读取运行助手消息块失败: " + runId);
+        return store.query(SELECT_COLUMNS + " WHERE session_id = ? AND run_id = ? ORDER BY ordinal ASC", statement -> {
+            statement.setString(1, sessionId);
+            statement.setString(2, runId);
+        }, this::mapRow, "读取运行助手消息块失败: " + runId);
     }
 
     public Optional<StoredBlock> findByBlockId(String sessionId, String blockId) {
@@ -73,30 +75,23 @@ public class AssistantBlockStore {
         if (store == null) {
             return fromEvents(sessionId).stream().filter(item -> blockId.equals(item.block().blockId())).findFirst();
         }
-        List<StoredBlock> rows = store.query(
-            "SELECT session_id, run_id, block_id, sequence, ordinal, kind, phase, revision, text, tool_json, settled, "
-                + "updated_at FROM assistant_blocks WHERE session_id = ? AND block_id = ? LIMIT 1",
-            statement -> {
-                statement.setString(1, sessionId);
-                statement.setString(2, blockId);
-            }, this::mapRow, "按块 ID 查询助手消息块失败: " + blockId);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
+        return store.queryOne(SELECT_COLUMNS + " WHERE session_id = ? AND block_id = ? LIMIT 1", statement -> {
+            statement.setString(1, sessionId);
+            statement.setString(2, blockId);
+        }, this::mapRow, "按块 ID 查询助手消息块失败: " + blockId);
     }
 
     public Optional<StoredBlock> findBySequence(String sessionId, long sequence) {
         if (store == null) {
             return fromEvents(sessionId).stream().filter(item -> item.sequence() == sequence).findFirst();
         }
-        List<StoredBlock> rows = store.query(
-            "SELECT session_id, run_id, block_id, sequence, ordinal, kind, phase, revision, text, tool_json, settled, "
-                + "updated_at FROM assistant_blocks WHERE session_id = ? AND sequence = ? LIMIT 1",
-            statement -> {
-                statement.setString(1, sessionId);
-                statement.setLong(2, sequence);
-            }, this::mapRow, "按序号查询助手消息块失败: " + sequence);
-        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
+        return store.queryOne(SELECT_COLUMNS + " WHERE session_id = ? AND sequence = ? LIMIT 1", statement -> {
+            statement.setString(1, sessionId);
+            statement.setLong(2, sequence);
+        }, this::mapRow, "按序号查询助手消息块失败: " + sequence);
     }
 
+    /** 内存模式实时回放事件流：按 blockId 去重保留最高 revision 的已定稿块，并过滤已作废块 */
     private List<StoredBlock> fromEvents(String sessionId) {
         List<EventEnvelope> events;
         try {

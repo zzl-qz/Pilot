@@ -5,17 +5,22 @@ import java.util.List;
 
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.session.repository.PlanRepository;
+import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
+/**
+ * SQLite 版计划仓储：每次更新在事务内整体替换该会话的计划清单
+ */
+public class JdbcPlanRepository implements PlanRepository {
 
-/** SQLite 版计划存储：每次 update_plan 整体替换该会话的清单。 */
-@RequiredArgsConstructor
-public final class JdbcPlanRepository implements PlanRepository {
     private static final String DELETE = "DELETE FROM plan_items WHERE session_id = ?";
     private static final String INSERT =
         "INSERT INTO plan_items (session_id, ord, step, status, note, verification) VALUES (?, ?, ?, ?, ?, ?)";
 
-    private final SqliteStore store;
+    private final SqliteStore store; // SQLite 持久化底层
+
+    public JdbcPlanRepository(SqliteStore store) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+    }
 
     @Override
     public List<PlanItem> load(String sessionId) {
@@ -27,9 +32,10 @@ public final class JdbcPlanRepository implements PlanRepository {
 
     @Override
     public void save(String sessionId, List<PlanItem> items) {
-        List<SqliteStore.Binder> rows = new ArrayList<>();
-        for (int ord = 0; ord < items.size(); ord++) {
-            PlanItem item = items.get(ord);
+        List<PlanItem> safeItems = items == null ? List.of() : items;
+        List<SqliteStore.Binder> rows = new ArrayList<>(safeItems.size());
+        for (int ord = 0; ord < safeItems.size(); ord++) {
+            PlanItem item = safeItems.get(ord);
             int position = ord;
             rows.add(statement -> {
                 statement.setString(1, sessionId);

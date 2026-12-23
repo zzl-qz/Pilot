@@ -5,13 +5,12 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 进程内设置存储，用于 {@code pilot.store=memory} 与测试。
- *
- * <p>保存时整表重建再一次性替换引用：读方要么看到旧快照，要么看到新快照，
- * 不会读到「端点已改、密钥还没改」这种中间状态。
+ * 进程内设置存储（用于 pilot.store=memory 与测试）：
+ * 写入时整表重建不可变快照再原子替换引用，避免并发读者看到半更新状态
  */
-public final class InMemorySettingsStore implements SettingsStore {
-    private volatile Map<String, String> values = Map.of();
+public class InMemorySettingsStore implements SettingsStore {
+
+    private volatile Map<String, String> values = Map.of(); // 当前不可变配置快照
 
     @Override
     public Optional<String> find(String key) {
@@ -28,9 +27,9 @@ public final class InMemorySettingsStore implements SettingsStore {
         if (updates == null || updates.isEmpty()) {
             return;
         }
-        HashMap<String, String> next = new HashMap<>(values);
+        Map<String, String> next = new HashMap<>(values);
         next.putAll(updates);
-        // Map.copyOf 拒绝 null 键值：属于调用方错误，直接抛出且不动原快照
+        // Map.copyOf 拒绝 null 键值，异常时直接抛出且保持原快照不变
         values = Map.copyOf(next);
     }
 }

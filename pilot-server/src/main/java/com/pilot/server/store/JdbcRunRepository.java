@@ -8,18 +8,24 @@ import java.util.List;
 
 import com.pilot.core.session.model.InterruptedRun;
 import com.pilot.core.session.repository.RunRepository;
+import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
+/**
+ * SQLite 版运行记录仓储：记录运行起止状态并支持重启时的原子中断收敛
+ */
+public class JdbcRunRepository implements RunRepository {
 
-/** 运行记录落库，供状态校准与后续断点续跑使用。 */
-@RequiredArgsConstructor
-public final class JdbcRunRepository implements RunRepository {
-    private final SqliteStore store;
+    private final SqliteStore store; // SQLite 持久化底层
+
+    public JdbcRunRepository(SqliteStore store) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+    }
 
     @Override
     public void started(String runId, String sessionId, Instant at) {
-        store.update("INSERT OR REPLACE INTO runs (id, session_id, status, started_at, finished_at) "
-            + "VALUES (?, ?, 'RUNNING', ?, NULL)", statement -> {
+        store.update(
+            "INSERT OR REPLACE INTO runs (id, session_id, status, started_at, finished_at) VALUES (?, ?, 'RUNNING', ?, NULL)",
+            statement -> {
                 statement.setString(1, runId);
                 statement.setString(2, sessionId);
                 statement.setString(3, SqliteStore.canonicalInstant(at));
@@ -52,7 +58,7 @@ public final class JdbcRunRepository implements RunRepository {
 
     @Override
     public List<InterruptedRun> markInterrupted(Instant at) {
-        // 原子事务内先查后改：防止并发新启动的 RUNNING 记录被误标为 INTERRUPTED 却不在返回清单中
+        // 原子事务内先查后改，防止并发新启动的 RUNNING 记录被误标为 INTERRUPTED 却遗漏在返回列表中
         String select = "SELECT id, session_id FROM runs WHERE status = 'RUNNING'";
         String update = "UPDATE runs SET status = 'INTERRUPTED', finished_at = ? WHERE status = 'RUNNING'";
         return store.inTransaction(connection -> {

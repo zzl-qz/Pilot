@@ -1,5 +1,8 @@
 package com.pilot.server.store;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Types;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -10,16 +13,23 @@ import java.util.Optional;
 import com.pilot.core.exec.SandboxMode;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
+import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
+/**
+ * SQLite 版项目仓储：项目头表与绑定文件夹表分离存储，列表查询一次批量回填文件夹以避免 N+1 查询
+ */
+public class JdbcProjectRepository implements ProjectRepository {
 
-/** SQLite 版项目存储：项目头一张表，绑定文件夹一张表。 */
-@RequiredArgsConstructor
-public final class JdbcProjectRepository implements ProjectRepository {
+    private static final String SELECT_HEAD =
+        "SELECT id, name, created_at, updated_at, base_commit, permission_mode, sandbox_enabled, sandbox_mode FROM projects";
     private static final String INSERT_FOLDER =
         "INSERT INTO project_folders (project_id, position, path) VALUES (?, ?, ?)";
 
-    private final SqliteStore store;
+    private final SqliteStore store; // SQLite 持久化底层
+
+    public JdbcProjectRepository(SqliteStore store) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+    }
 
     @Override
     public Project create(String id, String name, List<String> folders, String baseCommit, Instant now) {
@@ -45,22 +55,22 @@ public final class JdbcProjectRepository implements ProjectRepository {
         if (id == null) {
             return Optional.empty();
         }
-        return store.queryOne(
-            "SELECT id, name, created_at, updated_at, base_commit, permission_mode, sandbox_enabled, sandbox_mode FROM projects WHERE id = ?",
-            statement -> statement.setString(1, id), JdbcProjectRepository::mapHead, "读取项目失败: " + id)
+        return store
+            .queryOne(SELECT_HEAD + " WHERE id = ?", statement -> statement.setString(1, id),
+                JdbcProjectRepository::mapHead, "读取项目失败: " + id)
             .map(project -> new Project(project.id(), project.name(), foldersOf(id), project.baseCommit(),
                 project.createdAt(), project.updatedAt(), project.permissionMode(), project.sandboxMode()));
     }
 
     @Override
     public List<Project> list() {
-        List<Project> heads = store.query(
-            "SELECT id, name, created_at, updated_at, base_commit, permission_mode, sandbox_enabled, sandbox_mode FROM projects ORDER BY updated_at DESC",
-            JdbcProjectRepository::mapHead, "读取项目列表失败");
+        List<Project> heads =
+            store.query(SELECT_HEAD + " ORDER BY updated_at DESC", JdbcProjectRepository::mapHead, "读取项目列表失败");
         if (heads.isEmpty()) {
             return List.of();
         }
-        // 一次读完全部文件夹再分组，避免每个项目各查一次（N+1）
+
+        // 一次读完全部文件夹再按项目分组回填，避免 N+1 查询
         Map<String, List<String>> folders = new HashMap<>();
         for (Map.Entry<String, String> row : store.query(
             "SELECT project_id, path FROM project_folders ORDER BY project_id, position",
@@ -85,11 +95,12 @@ public final class JdbcProjectRepository implements ProjectRepository {
 
     @Override
     public boolean updateFolders(String id, List<String> folders, Instant now) {
-        Project project = new Project(id, "placeholder", folders, now, now);
+        // 复用 Project 构造规范化（去空、去重并保持目录顺序）后再落盘
+        Project normalized = new Project(id, "placeholder", folders, now, now);
         return store.inTransaction(connection -> {
             store.exec(connection, "DELETE FROM project_folders WHERE project_id = ?",
                 statement -> statement.setString(1, id));
-            store.batch(connection, INSERT_FOLDER, folderBinders(id, project.folders()));
+            store.batch(connection, INSERT_FOLDER, folderBinders(id, normalized.folders()));
             return store.exec(connection, "UPDATE projects SET updated_at = ? WHERE id = ?", statement -> {
                 statement.setString(1, SqliteStore.canonicalInstant(now));
                 statement.setString(2, id);
@@ -105,8 +116,8 @@ public final class JdbcProjectRepository implements ProjectRepository {
                 statement.setString(1,
                     permissionMode == null || permissionMode.isBlank() ? null : permissionMode.strip());
                 if (sandboxMode == null) {
-                    statement.setNull(2, java.sql.Types.VARCHAR);
-                    statement.setNull(3, java.sql.Types.INTEGER);
+                    statement.setNull(2, Types.VARCHAR);
+                    statement.setNull(3, Types.INTEGER);
                 } else {
                     statement.setString(2, sandboxMode.name());
                     statement.setInt(3, sandboxMode.sandboxed() ? 1 : 0);
@@ -126,8 +137,8 @@ public final class JdbcProjectRepository implements ProjectRepository {
         }, "删除项目失败: " + id);
     }
 
-    /** 先建一个不带文件夹的项目头，再把文件夹一次填进去，避免每行查一次。 */
-    private static Project mapHead(java.sql.ResultSet rows) throws java.sql.SQLException {
+    /** 映射不带文件夹列表的项目头，兼顾旧版 sandbox_enabled 布尔列回退 */
+    private static Project mapHead(ResultSet rows) throws SQLException {
         Object sandboxRaw = rows.getObject("sandbox_enabled");
         Boolean legacy = sandboxRaw == null ? null : ((Number)sandboxRaw).intValue() != 0;
         String rawMode = rows.getString("sandbox_mode");
@@ -146,7 +157,7 @@ public final class JdbcProjectRepository implements ProjectRepository {
     }
 
     private static List<SqliteStore.Binder> folderBinders(String projectId, List<String> folders) {
-        List<SqliteStore.Binder> binders = new ArrayList<>();
+        List<SqliteStore.Binder> binders = new ArrayList<>(folders.size());
         for (int position = 0; position < folders.size(); position++) {
             String path = folders.get(position);
             int index = position;

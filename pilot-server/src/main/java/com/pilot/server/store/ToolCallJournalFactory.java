@@ -7,25 +7,28 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.tool.runtime.ToolCallJournal;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 按运行的工作区创建幂等账本。
- *
- * <p>账本必须知道工作区才能核对「文件现在还是不是我写的那份」，
- * 所以不能做成全局单例。内存存储模式返回空实现（没有跨重启的账本）。
+ * 按会话工作区创建工具调用幂等账本：需绑定工作区根路径核对文件现状，内存模式退化为空实现
  */
 @Component
-@RequiredArgsConstructor
 public class ToolCallJournalFactory {
-    private final ObjectProvider<SqliteStore> store;
-    private final ObjectMapper mapper;
-    private final StorageHealthService storageHealth;
 
-    /** 删除会话时清掉其幂等账本；没有持久化存储时什么都不做。 */
+    private final ObjectProvider<SqliteStore> store; // 延迟解析的 SQLite 存储提供者（内存模式下为空）
+    private final ObjectMapper mapper; // 路径与检查项 JSON 编解码器
+    private final StorageHealthService storageHealth; // 存储健康降级上报器
+
+    public ToolCallJournalFactory(ObjectProvider<SqliteStore> store, ObjectMapper mapper,
+        StorageHealthService storageHealth) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+        this.storageHealth = Checks.isNotNull(storageHealth, "storageHealth 不能为空");
+    }
+
+    /** 删除会话时清理其幂等账本与观察分片；无持久化存储时直接返回 0 */
     public int deleteSession(String sessionId) {
         SqliteStore sqlite = store.getIfAvailable();
         if (sqlite == null) {
@@ -38,7 +41,7 @@ public class ToolCallJournalFactory {
         return forWorkspace(sessionId, workspace, List.of());
     }
 
-    /** 多根工作区：附加根参与「文件是否仍是我写的那份」的路径归属校验。 */
+    /** 多根工作区入口：附加根与主工作区同级参与文件路径归属校验 */
     public ToolCallJournal forWorkspace(String sessionId, Path workspace, List<Path> extraRoots) {
         SqliteStore sqlite = store.getIfAvailable();
         if (sqlite == null || workspace == null) {

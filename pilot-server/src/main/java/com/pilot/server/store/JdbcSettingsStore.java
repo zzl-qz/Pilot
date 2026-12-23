@@ -5,15 +5,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.util.Checks;
 
-/** SQLite 版设置存储，与其它表共用同一个库文件。 */
-@RequiredArgsConstructor
-public final class JdbcSettingsStore implements SettingsStore {
+/**
+ * SQLite 版应用设置存储，与其他持久化表共用同一数据库文件
+ */
+public class JdbcSettingsStore implements SettingsStore {
+
     private static final String UPSERT_SQL =
-        "INSERT INTO settings (key, value) VALUES (?, ?) " + "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value";
 
-    private final SqliteStore store;
+    private final SqliteStore store; // SQLite 持久化底层
+
+    public JdbcSettingsStore(SqliteStore store) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+    }
 
     @Override
     public Optional<String> find(String key) {
@@ -26,7 +32,7 @@ public final class JdbcSettingsStore implements SettingsStore {
         saveAll(Map.of(key, value));
     }
 
-    /** 一个事务里写完全部键：复用 {@link SqliteStore#inTransaction} 的 BEGIN IMMEDIATE 与 BUSY 退避重试，任一条失败整体回滚。 */
+    /** 在同一事务内批量写入全部键值（复用 BEGIN IMMEDIATE 与 BUSY 重试），任一条失败整体回滚 */
     @Override
     public void saveAll(Map<String, String> values) {
         if (values == null || values.isEmpty()) {

@@ -1,5 +1,7 @@
 package com.pilot.server.store;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -7,24 +9,30 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-/** 自动化配置、模板与投递记录共用版本化存储；更新必须比较版本。 */
+import com.pilot.kit.util.Checks;
+
+/**
+ * 自动化配置、模板与投递记录共用的乐观锁版本化存储，支持 SQLite 持久化与进程内内存回退
+ */
 @Component
 public class AutomationStore {
+
+    /** 带乐观锁版本号的通用文档条目 */
     public record Document(String id, long version, String payload) {
     }
 
-    private final SqliteStore store;
-    private final Map<String, Map<String, Document>> memory = new HashMap<>();
+    private final SqliteStore store; // SQLite 持久化底层（内存模式下为 null）
+    private final Map<String, Map<String, Document>> memory = new HashMap<>(); // 内存模式按 kind 隔离的文档表
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public AutomationStore(ObjectProvider<SqliteStore> provider) {
-        this(provider.getIfAvailable());
+        this(Checks.isNotNull(provider, "provider 不能为空").getIfAvailable());
     }
 
     public AutomationStore(SqliteStore store) {
@@ -36,46 +44,45 @@ public class AutomationStore {
             return List.copyOf(memory.getOrDefault(kind, Map.of()).values());
         }
         return store.query("SELECT * FROM automation_documents WHERE kind=? ORDER BY id", q -> q.setString(1, kind),
-            r -> new Document(r.getString("id"), r.getLong("version"), r.getString("payload")), "读取自动化记录失败");
+            AutomationStore::mapRow, "读取自动化记录失败");
     }
 
-    /** 按字面前缀读取；会话/文件查询不必把其他会话的全部历史加载到内存。 */
+    /** 按 ID 字面前缀读取文档，避免将无关会话的全部历史加载到内存 */
     public synchronized List<Document> list(String kind, String prefix) {
-        Objects.requireNonNull(prefix, "prefix");
+        Checks.isNotNull(prefix, "prefix 不能为空");
         if (store == null) {
             return memory.getOrDefault(kind, Map.of()).values().stream()
                 .filter(document -> document.id().startsWith(prefix)).sorted(Comparator.comparing(Document::id))
                 .toList();
         }
-        // GLOB 区分大小写；转义元字符，让它与 String.startsWith 的字面匹配一致。
+        // SQLite GLOB 区分大小写，转义元字符以确保与 String.startsWith 字面语义一致
         String pattern = prefix.replace("[", "[[]").replace("*", "[*]").replace("?", "[?]") + "*";
         return store.query("SELECT * FROM automation_documents WHERE kind=? AND id GLOB ? ORDER BY id", q -> {
             q.setString(1, kind);
             q.setString(2, pattern);
-        }, r -> new Document(r.getString("id"), r.getLong("version"), r.getString("payload")), "读取自动化记录失败");
+        }, AutomationStore::mapRow, "读取自动化记录失败");
     }
 
-    /** SQL 里的状态条件只是预筛；哪些状态算待投递以 DeliveryState.open 为准，服务层会再过滤一次。 */
+    /** 预筛处于待投递或重试中的通知候选记录（具体开放态仍由服务层复核） */
     public synchronized List<Document> deliveryCandidates() {
         if (store == null) {
             return list("delivery");
         }
         return store.query(
             "SELECT * FROM automation_documents WHERE kind='delivery' AND json_extract(payload,'$.state') IN ('PENDING','RETRY','SENDING') ORDER BY rowid",
-            q -> {
-            }, r -> new Document(r.getString("id"), r.getLong("version"), r.getString("payload")), "读取待投递通知失败");
+            AutomationStore::mapRow, "读取待投递通知失败");
     }
 
     public synchronized List<Document> latest(String kind, int limit) {
         if (store == null) {
-            var rows = new ArrayList<>(list(kind));
+            List<Document> rows = new ArrayList<>(list(kind));
             Collections.reverse(rows);
             return rows.stream().limit(limit).toList();
         }
         return store.query("SELECT * FROM automation_documents WHERE kind=? ORDER BY rowid DESC LIMIT ?", q -> {
             q.setString(1, kind);
             q.setInt(2, limit);
-        }, r -> new Document(r.getString("id"), r.getLong("version"), r.getString("payload")), "读取最新记录失败");
+        }, AutomationStore::mapRow, "读取最新记录失败");
     }
 
     public synchronized Optional<Document> get(String kind, String id) {
@@ -85,15 +92,16 @@ public class AutomationStore {
         return store.queryOne("SELECT * FROM automation_documents WHERE kind=? AND id=?", q -> {
             q.setString(1, kind);
             q.setString(2, id);
-        }, r -> new Document(r.getString("id"), r.getLong("version"), r.getString("payload")), "读取自动化记录失败");
+        }, AutomationStore::mapRow, "读取自动化记录失败");
     }
 
+    /** 按期望版本执行 CAS 写入（expected 为 0 表示仅新建，正数表示版本匹配时更新） */
     public synchronized boolean put(String kind, String id, long expected, String payload) {
         Document next = new Document(id, expected + 1, payload);
         if (store == null) {
-            var bucket = memory.computeIfAbsent(kind, key -> new LinkedHashMap<>());
-            var old = bucket.get(id);
-            if (expected == 0 ? old != null : old == null || old.version != expected) {
+            Map<String, Document> bucket = memory.computeIfAbsent(kind, key -> new LinkedHashMap<>());
+            Document old = bucket.get(id);
+            if (expected == 0 ? old != null : old == null || old.version() != expected) {
                 return false;
             }
             bucket.put(id, next);
@@ -117,15 +125,20 @@ public class AutomationStore {
             }, "更新自动化记录失败") == 1;
     }
 
+    /** 按期望版本执行 CAS 删除，版本不匹配返回 false */
     public synchronized boolean delete(String kind, String id, long version) {
         if (store == null) {
-            var old = get(kind, id).orElse(null);
-            return old != null && old.version == version && memory.get(kind).remove(id, old);
+            Document old = get(kind, id).orElse(null);
+            return old != null && old.version() == version && memory.get(kind).remove(id, old);
         }
         return store.update("DELETE FROM automation_documents WHERE kind=? AND id=? AND version=?", q -> {
             q.setString(1, kind);
             q.setString(2, id);
             q.setLong(3, version);
         }, "删除自动化记录失败") == 1;
+    }
+
+    private static Document mapRow(ResultSet rows) throws SQLException {
+        return new Document(rows.getString("id"), rows.getLong("version"), rows.getString("payload"));
     }
 }

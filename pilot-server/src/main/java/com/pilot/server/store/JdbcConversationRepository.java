@@ -2,6 +2,7 @@ package com.pilot.server.store;
 
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -11,26 +12,30 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.session.repository.ConversationRepository;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
+import lombok.Getter;
 
 /**
- * SQLite 版对话记忆：一条消息一行，按 seq 排序读回。
- *
- * <p>在事务内按前缀比对增量落盘：正常步进只追加新增尾部消息（避免每步全删全插的 O(N^2) 写放大），
- * 上下文压缩、截断或改写时再精准删除分叉点之后的旧行并写入新后缀，兼顾确定性与吞吐。
+ * SQLite 版对话记忆仓储：每条消息存为一行并按 seq 排序，
+ * 落盘时在事务内比对公共前缀，正常步进仅追加尾部，压缩或改写时精准替换分叉点之后的后缀
  */
-@RequiredArgsConstructor
-public final class JdbcConversationRepository implements ConversationRepository {
+public class JdbcConversationRepository implements ConversationRepository {
+
     private static final TypeReference<List<ToolCall>> TOOL_CALLS = new TypeReference<>() {};
     private static final TypeReference<List<Attachment>> ATTACHMENTS = new TypeReference<>() {};
     private static final TypeReference<List<Integer>> IMAGE_POSITIONS = new TypeReference<>() {};
 
-    private final SqliteStore store;
-    private final ObjectMapper mapper;
+    private final SqliteStore store; // SQLite 持久化底层
+    private final ObjectMapper mapper; // 工具调用与附件 JSON 编解码器
+
+    public JdbcConversationRepository(SqliteStore store, ObjectMapper mapper) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+    }
 
     @Override
     public List<Message> load(String sessionId) {
@@ -50,19 +55,11 @@ public final class JdbcConversationRepository implements ConversationRepository 
             delete(sessionId);
             return;
         }
+
+        // 先在事务外序列化新消息清单，缩短数据库写锁持有时间
         String now = SqliteStore.canonicalInstant(Instant.now());
-        List<SerializedRow> incoming = new ArrayList<>(messages.size());
-        for (int i = 0; i < messages.size(); i++) {
-            Message message = messages.get(i);
-            String toolCalls = message.toolCalls().isEmpty() ? null : mapper.writeValueAsString(message.toolCalls());
-            String attachments =
-                message.attachments().isEmpty() ? null : mapper.writeValueAsString(message.attachments());
-            String imagePositions =
-                message.imagePositions().isEmpty() ? null : mapper.writeValueAsString(message.imagePositions());
-            String reasoning = message.reasoningContent().isBlank() ? null : message.reasoningContent();
-            incoming.add(new SerializedRow(i + 1, message.role(), message.content(), toolCalls, message.toolCallId(),
-                attachments, imagePositions, reasoning));
-        }
+        List<SerializedRow> incoming = serializeRows(messages);
+
         store.inTransaction(connection -> {
             int existingCount = 0;
             int commonPrefix = 0;
@@ -82,9 +79,13 @@ public final class JdbcConversationRepository implements ConversationRepository 
                     }
                 }
             }
+
+            // 内容与库中完全一致时跳过全部写入
             if (commonPrefix == existingCount && commonPrefix == incoming.size()) {
                 return;
             }
+
+            // 仅删除分叉点之后的旧行，保留未变化的前缀行
             if (commonPrefix < existingCount) {
                 if (commonPrefix == 0) {
                     store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ?",
@@ -98,20 +99,22 @@ public final class JdbcConversationRepository implements ConversationRepository 
                         });
                 }
             }
+
+            // 批量追加新增或改写后的尾部消息
             if (commonPrefix < incoming.size()) {
                 List<SqliteStore.Binder> tail = new ArrayList<>(incoming.size() - commonPrefix);
                 for (int i = commonPrefix; i < incoming.size(); i++) {
                     SerializedRow row = incoming.get(i);
                     tail.add(statement -> {
                         statement.setString(1, sessionId);
-                        statement.setInt(2, row.seq);
-                        statement.setString(3, row.role);
-                        statement.setString(4, row.content);
-                        statement.setString(5, row.toolCalls);
-                        statement.setString(6, row.toolCallId);
-                        statement.setString(7, row.attachments);
-                        statement.setString(8, row.imagePositions);
-                        statement.setString(9, row.reasoning);
+                        statement.setInt(2, row.getSeq());
+                        statement.setString(3, row.getRole());
+                        statement.setString(4, row.getContent());
+                        statement.setString(5, row.getToolCalls());
+                        statement.setString(6, row.getToolCallId());
+                        statement.setString(7, row.getAttachments());
+                        statement.setString(8, row.getImagePositions());
+                        statement.setString(9, row.getReasoning());
                         statement.setString(10, now);
                     });
                 }
@@ -128,6 +131,22 @@ public final class JdbcConversationRepository implements ConversationRepository 
             statement -> statement.setString(1, sessionId), "删除对话记忆失败: " + sessionId);
     }
 
+    private List<SerializedRow> serializeRows(List<Message> messages) {
+        List<SerializedRow> rows = new ArrayList<>(messages.size());
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            String toolCalls = message.toolCalls().isEmpty() ? null : mapper.writeValueAsString(message.toolCalls());
+            String attachments =
+                message.attachments().isEmpty() ? null : mapper.writeValueAsString(message.attachments());
+            String imagePositions =
+                message.imagePositions().isEmpty() ? null : mapper.writeValueAsString(message.imagePositions());
+            String reasoning = message.reasoningContent().isBlank() ? null : message.reasoningContent();
+            rows.add(new SerializedRow(i + 1, message.role(), message.content(), toolCalls, message.toolCallId(),
+                attachments, imagePositions, reasoning));
+        }
+        return rows;
+    }
+
     private <T> List<T> readList(String json, TypeReference<List<T>> type) {
         if (json == null || json.isBlank()) {
             return List.of();
@@ -135,9 +154,31 @@ public final class JdbcConversationRepository implements ConversationRepository 
         return mapper.readValue(json, type);
     }
 
-    private record SerializedRow(int seq, String role, String content, String toolCalls, String toolCallId,
-        String attachments, String imagePositions, String reasoning) {
-        boolean matches(ResultSet rows) throws java.sql.SQLException {
+    @Getter
+    private static class SerializedRow {
+
+        private final int seq; // 消息顺序号（从 1 开始）
+        private final String role; // 角色名（user / assistant / tool）
+        private final String content; // 消息正文
+        private final String toolCalls; // 序列化后的工具调用列表
+        private final String toolCallId; // 关联工具调用 ID
+        private final String attachments; // 序列化后的附件列表
+        private final String imagePositions; // 序列化后的图片占位索引列表
+        private final String reasoning; // 推理过程文本
+
+        SerializedRow(int seq, String role, String content, String toolCalls, String toolCallId, String attachments,
+            String imagePositions, String reasoning) {
+            this.seq = seq;
+            this.role = role;
+            this.content = content;
+            this.toolCalls = toolCalls;
+            this.toolCallId = toolCallId;
+            this.attachments = attachments;
+            this.imagePositions = imagePositions;
+            this.reasoning = reasoning;
+        }
+
+        boolean matches(ResultSet rows) throws SQLException {
             return rows.getInt(1) == seq && Objects.equals(rows.getString(2), role)
                 && Objects.equals(rows.getString(3), content) && Objects.equals(rows.getString(4), toolCalls)
                 && Objects.equals(rows.getString(5), toolCallId) && Objects.equals(rows.getString(6), attachments)
