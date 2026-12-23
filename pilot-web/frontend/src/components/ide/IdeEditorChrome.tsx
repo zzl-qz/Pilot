@@ -322,6 +322,7 @@ interface IdeEditorStatusBarProps {
   pausedLocation: PausedLocation | null;
   runningCount: number;
   dockErrorCount: number;
+  fileMarkerCount?: number;
   bottomDockOpen: boolean;
   bottomDockTab: IdeBottomDockTab;
   notice: IdeNotice | null;
@@ -351,6 +352,7 @@ export function IdeEditorStatusBar({
   pausedLocation,
   runningCount,
   dockErrorCount,
+  fileMarkerCount = 0,
   bottomDockOpen,
   bottomDockTab,
   notice,
@@ -424,6 +426,18 @@ export function IdeEditorStatusBar({
           >
             {runningCount > 0 && <span className="ide-run-dot is-running" aria-hidden="true" />}
             <span>运行</span>
+          </ActionButton>
+          <ActionButton
+            id="ide-status-dock-markers"
+            size="xs"
+            variant="ghost"
+            active={bottomDockOpen && bottomDockTab === 'markers'}
+            className="ide-status-btn"
+            title="切换注释标记与待办面板（@todo / @focus / 自定义标识）"
+            onClick={() => onToggleDock('markers')}
+          >
+            <span className="ide-status-trigger-label">标记</span>
+            {fileMarkerCount > 0 && <span className="ide-status-count">{fileMarkerCount}</span>}
           </ActionButton>
           <ActionButton
             id="ide-status-dock-debug"

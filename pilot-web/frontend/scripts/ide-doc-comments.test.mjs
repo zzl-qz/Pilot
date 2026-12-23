@@ -53,8 +53,19 @@ const {
   isDocSpanRendered,
   revealDocLineEffect,
   setDocCommentsEnabledEffect,
+  setDocMarkerRulesEffect,
   toggleDocCommentEffect
 } = await import('../src/components/ide/ide-doc-comment-render.js');
+const {
+  DEFAULT_DOC_MARKER_RULES,
+  IDE_DOC_MARKER_RULES_STORAGE_KEY,
+  addCustomDocMarkerRule,
+  buildWorkspaceMarkerRegex,
+  parseWorkspaceMarkerHits,
+  readIdeDocMarkerRules,
+  scanCommentMarkersInDoc,
+  writeIdeDocMarkerRules
+} = await import('../src/components/ide/ide-doc-markers.js');
 const {
   computeInlineDiffHunks,
   inlineHunkReviewStateField,
@@ -352,4 +363,93 @@ test('Doc comment render module uses zero innerHTML and explicit WKWebView SVG d
   assert.equal(/\.innerHTML\b|insertAdjacentHTML\b/.test(renderSrc), false, 'render module must never use innerHTML');
   assert.match(renderSrc, /setAttribute\('width',\s*'12'\)/);
   assert.match(renderSrc, /setAttribute\('height',\s*'12'\)/);
+});
+
+test('@todo, @focus, and custom marker annotations parse in doc & line comments, persist, and open dock filter', () => {
+  // 1. Default rules & custom marker validation/persistence
+  mockStorage.clear();
+  const initialRules = readIdeDocMarkerRules(mockStorage);
+  assert.deepEqual(initialRules.map((r) => r.tag), ['todo', 'focus']);
+
+  const bad = addCustomDocMarkerRule(initialRules, { tag: '123bad!' });
+  assert.ok(bad.error);
+  const dup = addCustomDocMarkerRule(initialRules, { tag: '@TODO' });
+  assert.ok(dup.error);
+  const added = addCustomDocMarkerRule(initialRules, { tag: '@perf', label: '性能', tone: 'info' });
+  assert.equal(added.error, undefined);
+  assert.equal(added.rules.length, 3);
+  writeIdeDocMarkerRules(added.rules, mockStorage);
+  assert.ok(mockStorage.getItem(IDE_DOC_MARKER_RULES_STORAGE_KEY)?.includes('perf'));
+  assert.deepEqual(readIdeDocMarkerRules(mockStorage).map((r) => r.tag), ['todo', 'focus', 'perf']);
+
+  const brokenStorage = {
+    getItem() { throw new Error('blocked'); },
+    setItem() { throw new Error('blocked'); }
+  };
+  assert.deepEqual(readIdeDocMarkerRules(brokenStorage).map((r) => r.tag), ['todo', 'focus']);
+
+  // 2. Doc comment AST parsing for inline & block @todo / @focus / custom @perf (skipping emails)
+  const docRaw = [
+    '/**',
+    ' * 关键链路请 @focus 留意锁竞争，联系 dev@todo.com 忽略邮箱。',
+    ' * @todo 补齐超时重试逻辑',
+    ' * @focus 核对并发队列上限',
+    ' * @perf 减少热点对象分配',
+    ' */'
+  ].join('\n');
+  const parsed = parseDocComment({ raw: docRaw, kind: 'block' }, added.rules);
+  const para = parsed.blocks[0];
+  assert.equal(para.kind, 'paragraph');
+  assert.ok(para.inlines.some((n) => n.kind === 'marker' && n.tag === 'focus' && n.tone === 'violet'));
+  assert.equal(para.inlines.some((n) => n.kind === 'marker' && n.tag === 'todo'), false, 'email dev@todo.com must not match @todo');
+  assert.deepEqual(parsed.tags.map((t) => t.tag), ['todo', 'focus', 'perf']);
+  assert.equal(parsed.tags[0].marker?.tone, 'warn');
+  assert.equal(parsed.tags[1].marker?.tone, 'violet');
+  assert.equal(parsed.tags[2].marker?.tone, 'info');
+
+  // 3. Whole-file scanner across Javadoc, line comments, and classic TODO:, skipping string literals
+  const srcLines = [
+    '/**',
+    ' * @focus 审批注册核心入口',
+    ' */',
+    'public class Sample {',
+    '  String fake = "// @todo inside string literal";',
+    '  // @todo 接入分布式锁',
+    '  // TODO: 兼容旧版回调',
+    '  // @perf 复用缓冲区',
+    '}'
+  ];
+  const hits = scanCommentMarkersInDoc(Text.of(srcLines), 'src/Sample.java', added.rules);
+  assert.equal(hits.length, 4);
+  assert.deepEqual(hits.map((h) => `${h.tag}:L${h.line}`), ['focus:L2', 'todo:L6', 'todo:L7', 'perf:L8']);
+
+  // 4. Workspace regex & result parser filters out non-comment hits
+  const regex = buildWorkspaceMarkerRegex(added.rules);
+  assert.match(regex, /todo/);
+  assert.match(regex, /focus/);
+  assert.match(regex, /perf/);
+  const wsHits = parseWorkspaceMarkerHits([
+    { path: 'a.java', line: 10, column: 5, matchLength: 6, lineText: ' * @focus 核心调度', beforeLines: [], afterLines: [] },
+    { path: 'a.java', line: 12, column: 5, matchLength: 5, lineText: 'const x = "@todo not comment";', beforeLines: [], afterLines: [] },
+    { path: 'b.ts', line: 4, column: 3, matchLength: 5, lineText: '// @perf 缓存 AST', beforeLines: [], afterLines: [] }
+  ], added.rules);
+  assert.equal(wsHits.length, 2);
+  assert.deepEqual(wsHits.map((h) => `${h.path}:${h.tag}`), ['a.java:focus', 'b.ts:perf']);
+
+  // 5. CodeMirror state updates live when setDocMarkerRulesEffect is dispatched & store opens markers dock filtered
+  const { extension, stateField } = createDocCommentRenderExtension({
+    initialLangId: 'java',
+    initialEnabled: true,
+    initialMarkerRules: DEFAULT_DOC_MARKER_RULES
+  });
+  let state = EditorState.create({ doc: srcLines.join('\n'), extensions: [inlineHunkReviewStateField, extension] });
+  assert.equal(state.field(stateField).markerRules.length, 2);
+  state = state.update({ effects: setDocMarkerRulesEffect.of(added.rules) }).state;
+  assert.equal(state.field(stateField).markerRules.length, 3);
+
+  useIdeStore.getState().setDocMarkerRules(added.rules);
+  useIdeStore.getState().openMarkersDock('focus');
+  assert.equal(useIdeStore.getState().bottomDockOpen, true);
+  assert.equal(useIdeStore.getState().bottomDockTab, 'markers');
+  assert.equal(useIdeStore.getState().markerFilterTag, 'focus');
 });

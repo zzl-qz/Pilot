@@ -1,4 +1,5 @@
 import type { Text } from '@codemirror/state';
+import { DEFAULT_DOC_MARKER_RULES, buildDocMarkerLookup, type IdeDocMarkerRule, type IdeDocMarkerTone } from './ide-doc-markers.js';
 
 type DocCommentKind = 'block' | 'rust-outer' | 'rust-inner';
 
@@ -14,6 +15,7 @@ export type DocInlineNode =
   | { kind: 'strong'; children: DocInlineNode[] }
   | { kind: 'em'; children: DocInlineNode[] }
   | { kind: 'anchor'; href: string; children: DocInlineNode[] }
+  | { kind: 'marker'; tag: string; label: string; tone: IdeDocMarkerTone }
   | { kind: 'br' };
 
 export type DocBlockNode =
@@ -21,7 +23,7 @@ export type DocBlockNode =
   | { kind: 'code'; text: string; language?: string }
   | { kind: 'list'; ordered: boolean; items: DocInlineNode[][] };
 
-export interface DocTagEntry { tag: string; name?: string; inlines: DocInlineNode[]; }
+export interface DocTagEntry { tag: string; name?: string; inlines: DocInlineNode[]; marker?: IdeDocMarkerRule; }
 export interface ParsedDocComment { blocks: DocBlockNode[]; tags: DocTagEntry[]; }
 
 export const DOC_SCAN_MAX_LINES = 6000;
@@ -34,6 +36,7 @@ const SUPPORTED_LANGUAGES = new Set([
 ]);
 const NAMED_PARAM_TAGS = new Set(['param', 'throws', 'exception']);
 const BLOCK_TAG_RE = /^@(param|returns?|throws|exception|see|deprecated|since|author|default|example)\b(.*)$/i;
+const ANY_AT_TAG_RE = /^@([a-z][a-z0-9_-]{0,23})(?![A-Za-z0-9_-])(.*)$/i;
 const CJK_CHAR_RE = /[\u3000-\u303F\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
 const HTML_ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00A0'
@@ -51,17 +54,15 @@ export function isSafeDocHref(rawHref: string): boolean {
 function computeIndentCols(lineText: string, tabSize = 4): number {
   let cols = 0;
   for (let i = 0; i < lineText.length; i += 1) {
-    const ch = lineText[i];
-    if (ch === ' ') cols += 1;
-    else if (ch === '\t') cols += tabSize - (cols % tabSize);
+    if (lineText[i] === ' ') cols += 1;
+    else if (lineText[i] === '\t') cols += tabSize - (cols % tabSize);
     else break;
   }
   return cols;
 }
 
 function hasMeaningfulBlockContent(raw: string): boolean {
-  const inner = raw.replace(/^\s*\/\*\*/, '').replace(/\*\/\s*$/, '');
-  for (const line of inner.split('\n')) {
+  for (const line of raw.replace(/^\s*\/\*\*/, '').replace(/\*\/\s*$/, '').split('\n')) {
     const cleaned = line.replace(/^\s*\*+/, '').trim();
     if (cleaned && !/^[*\-=~_#]+$/.test(cleaned)) return true;
   }
@@ -139,12 +140,7 @@ export function scanDocComments(
     const raw = rustGroup.lines.join('\n');
     const hasText = rustGroup.lines.some((l) => l.replace(/^\s*\/\/[\/!]/, '').trim().length > 0);
     if (hasText && raw.length <= DOC_SCAN_MAX_BLOCK_BYTES && spans.length < DOC_SCAN_MAX_BLOCKS) {
-      spans.push({
-        id: `${rustGroup.startLine}:${rustGroup.endLine}:${rustGroup.kind}`,
-        from: rustGroup.from, to: rustGroup.to,
-        startLine: rustGroup.startLine, endLine: rustGroup.endLine,
-        indentCols: rustGroup.indentCols, kind: rustGroup.kind, raw
-      });
+      spans.push({ id: `${rustGroup.startLine}:${rustGroup.endLine}:${rustGroup.kind}`, from: rustGroup.from, to: rustGroup.to, startLine: rustGroup.startLine, endLine: rustGroup.endLine, indentCols: rustGroup.indentCols, kind: rustGroup.kind, raw });
     }
     rustGroup = null;
   };
@@ -160,12 +156,7 @@ export function scanDocComments(
         const trailing = text.slice(closeIdx + 2).trim();
         const raw = activeBlock.lines.join('\n');
         if (!trailing && raw.length <= DOC_SCAN_MAX_BLOCK_BYTES && hasMeaningfulBlockContent(raw)) {
-          spans.push({
-            id: `${activeBlock.startLine}:${ln}:block`,
-            from: activeBlock.from, to: info.to,
-            startLine: activeBlock.startLine, endLine: ln,
-            indentCols: activeBlock.indentCols, kind: 'block', raw
-          });
+          spans.push({ id: `${activeBlock.startLine}:${ln}:block`, from: activeBlock.from, to: info.to, startLine: activeBlock.startLine, endLine: ln, indentCols: activeBlock.indentCols, kind: 'block', raw });
         }
         activeBlock = null;
         if (trailing) advanceLexicalLine(trailing, lex);
@@ -197,10 +188,7 @@ export function scanDocComments(
         if (closeIdx >= 0) {
           const trailing = rest.slice(closeIdx + 2).trim();
           if (!trailing && text.length <= DOC_SCAN_MAX_BLOCK_BYTES && hasMeaningfulBlockContent(text)) {
-            spans.push({
-              id: `${ln}:${ln}:block`, from: info.from, to: info.to,
-              startLine: ln, endLine: ln, indentCols, kind: 'block', raw: text
-            });
+            spans.push({ id: `${ln}:${ln}:block`, from: info.from, to: info.to, startLine: ln, endLine: ln, indentCols, kind: 'block', raw: text });
           } else if (trailing) advanceLexicalLine(trailing, lex);
           continue;
         }
@@ -293,14 +281,27 @@ function pushTextNode(nodes: DocInlineNode[], raw: string): void {
   else nodes.push({ kind: 'text', text: decoded });
 }
 
-/** 将行内文本安全解析为受控内联 AST（支持平衡花括号 Javadoc 标签、白名单 HTML 与 Markdown 行内语法）。 */
-export function parseDocInlines(input: string, depth = 0): DocInlineNode[] {
+/** 将行内文本安全解析为受控内联 AST（支持平衡花括号 Javadoc 标签、白名单 HTML、Markdown 与 @todo/@focus/自定义标识）。 */
+export function parseDocInlines(
+  input: string,
+  depth = 0,
+  markerLookup: ReadonlyMap<string, IdeDocMarkerRule> = buildDocMarkerLookup(DEFAULT_DOC_MARKER_RULES)
+): DocInlineNode[] {
   if (!input) return [];
   if (depth > 6) return [{ kind: 'text', text: decodeHtmlEntities(input) }];
   const nodes: DocInlineNode[] = [];
   let i = 0;
 
   while (i < input.length) {
+    if (input[i] === '@' && markerLookup.size > 0 && (i === 0 || !/[A-Za-z0-9._+-]/.test(input[i - 1]))) {
+      const m = /^@([a-z][a-z0-9_-]{0,23})(?![A-Za-z0-9_-])/i.exec(input.slice(i));
+      const rule = m ? markerLookup.get(m[1].toLowerCase()) : undefined;
+      if (m && rule) {
+        nodes.push({ kind: 'marker', tag: rule.tag, label: rule.label, tone: rule.tone });
+        i += m[0].length; continue;
+      }
+    }
+
     if (input[i] === '{' && input[i + 1] === '@') {
       const balanced = readBalancedBrace(input, i);
       const m = balanced ? /^@(code|literal|linkplain|link|value)(?:\s+([\s\S]*))?$/i.exec(balanced.content) : null;
@@ -325,7 +326,7 @@ export function parseDocInlines(input: string, depth = 0): DocInlineNode[] {
     if (input[i] === '*' && input[i + 1] === '*') {
       const end = input.indexOf('**', i + 2);
       if (end > i + 2) {
-        nodes.push({ kind: 'strong', children: parseDocInlines(input.slice(i + 2, end), depth + 1) });
+        nodes.push({ kind: 'strong', children: parseDocInlines(input.slice(i + 2, end), depth + 1, markerLookup) });
         i = end + 2; continue;
       }
     }
@@ -337,7 +338,7 @@ export function parseDocInlines(input: string, depth = 0): DocInlineNode[] {
         if (closeParen > closeBracket + 2) {
           const label = input.slice(i + 1, closeBracket);
           const href = input.slice(closeBracket + 2, closeParen).trim();
-          if (isSafeDocHref(href)) nodes.push({ kind: 'anchor', href, children: parseDocInlines(label, depth + 1) });
+          if (isSafeDocHref(href)) nodes.push({ kind: 'anchor', href, children: parseDocInlines(label, depth + 1, markerLookup) });
           else pushTextNode(nodes, label);
           i = closeParen + 1; continue;
         }
@@ -356,11 +357,11 @@ export function parseDocInlines(input: string, depth = 0): DocInlineNode[] {
         if (closeIdx >= 0) {
           const inner = input.slice(contentStart, closeIdx);
           if (tag === 'code') nodes.push({ kind: 'code', text: decodeHtmlEntities(inner) });
-          else if (tag === 'b' || tag === 'strong') nodes.push({ kind: 'strong', children: parseDocInlines(inner, depth + 1) });
-          else if (tag === 'i' || tag === 'em') nodes.push({ kind: 'em', children: parseDocInlines(inner, depth + 1) });
+          else if (tag === 'b' || tag === 'strong') nodes.push({ kind: 'strong', children: parseDocInlines(inner, depth + 1, markerLookup) });
+          else if (tag === 'i' || tag === 'em') nodes.push({ kind: 'em', children: parseDocInlines(inner, depth + 1, markerLookup) });
           else {
             const href = extractHrefAttr(openMatch[2] ?? '');
-            const children = parseDocInlines(inner, depth + 1);
+            const children = parseDocInlines(inner, depth + 1, markerLookup);
             if (isSafeDocHref(href)) nodes.push({ kind: 'anchor', href, children });
             else nodes.push(...children);
           }
@@ -372,7 +373,7 @@ export function parseDocInlines(input: string, depth = 0): DocInlineNode[] {
     }
 
     let nextPos = i + 1;
-    while (nextPos < input.length && !'{`*[<'.includes(input[nextPos])) nextPos += 1;
+    while (nextPos < input.length && !'{`*[<@'.includes(input[nextPos])) nextPos += 1;
     pushTextNode(nodes, input.slice(i, nextPos));
     i = nextPos;
   }
@@ -418,7 +419,20 @@ function unwrapPreBody(rawBody: string): string {
   return dedentCodeBlock(decodeHtmlEntities(rawBody));
 }
 
-function splitBodyAndTagLines(lines: string[]): { bodyLines: string[]; tagLines: string[] } {
+function matchBlockTagLine(trimmed: string, markerLookup: ReadonlyMap<string, IdeDocMarkerRule>): { tag: string; rest: string; marker?: IdeDocMarkerRule } | null {
+  const std = BLOCK_TAG_RE.exec(trimmed);
+  if (std) {
+    const rawTag = std[1].toLowerCase();
+    const tag = rawTag === 'returns' ? 'return' : rawTag;
+    return { tag, rest: std[2].trim(), marker: markerLookup.get(tag) };
+  }
+  const custom = ANY_AT_TAG_RE.exec(trimmed);
+  const rule = custom ? markerLookup.get(custom[1].toLowerCase()) : undefined;
+  if (custom && rule) return { tag: rule.tag, rest: custom[2].replace(/^[:：]\s*/, '').trim(), marker: rule };
+  return null;
+}
+
+function splitBodyAndTagLines(lines: string[], markerLookup: ReadonlyMap<string, IdeDocMarkerRule>): { bodyLines: string[]; tagLines: string[] } {
   const bodyLines: string[] = [];
   const tagLines: string[] = [];
   let inPre = false;
@@ -431,34 +445,32 @@ function splitBodyAndTagLines(lines: string[]): { bodyLines: string[]; tagLines:
       if (/<pre\b[^>]*>/i.test(line)) inPre = true;
       if (/<\/pre>/i.test(line)) inPre = false;
     }
-    if (!inPre && !inFence && BLOCK_TAG_RE.test(trimmed)) inTags = true;
+    if (!inPre && !inFence && matchBlockTagLine(trimmed, markerLookup)) inTags = true;
     if (inTags) tagLines.push(line);
     else bodyLines.push(line);
   }
   return { bodyLines, tagLines };
 }
 
-function parseTagSection(tagLines: string[]): DocTagEntry[] {
-  const rawTags: Array<{ tag: string; lines: string[] }> = [];
+function parseTagSection(tagLines: string[], markerLookup: ReadonlyMap<string, IdeDocMarkerRule>): DocTagEntry[] {
+  const rawTags: Array<{ tag: string; marker?: IdeDocMarkerRule; lines: string[] }> = [];
   for (const line of tagLines) {
     const trimmed = line.trim();
-    const m = BLOCK_TAG_RE.exec(trimmed);
-    if (m) {
-      const normalized = m[1].toLowerCase() === 'returns' ? 'return' : m[1].toLowerCase();
-      rawTags.push({ tag: normalized, lines: [m[2].trim()] });
-    } else if (rawTags.length > 0 && trimmed) rawTags[rawTags.length - 1].lines.push(trimmed);
+    const m = matchBlockTagLine(trimmed, markerLookup);
+    if (m) rawTags.push({ tag: m.tag, marker: m.marker, lines: [m.rest] });
+    else if (rawTags.length > 0 && trimmed) rawTags[rawTags.length - 1].lines.push(trimmed);
   }
   return rawTags.map((entry) => {
     const joined = joinParagraphLines(entry.lines);
     if (NAMED_PARAM_TAGS.has(entry.tag)) {
       const parts = /^(\S+)(?:\s+([\s\S]*))?$/.exec(joined);
-      if (parts) return { tag: entry.tag, name: parts[1], inlines: parseDocInlines(parts[2] ?? '') };
+      if (parts) return { tag: entry.tag, name: parts[1], inlines: parseDocInlines(parts[2] ?? '', 0, markerLookup), marker: entry.marker };
     }
-    return { tag: entry.tag, inlines: parseDocInlines(joined) };
+    return { tag: entry.tag, inlines: parseDocInlines(joined, 0, markerLookup), marker: entry.marker };
   });
 }
 
-function parseBodyBlocks(bodyLines: string[]): DocBlockNode[] {
+function parseBodyBlocks(bodyLines: string[], markerLookup: ReadonlyMap<string, IdeDocMarkerRule>): DocBlockNode[] {
   const blocks: DocBlockNode[] = [];
   let paraLines: string[] = [];
   let listState: { ordered: boolean; items: string[] } | null = null;
@@ -467,13 +479,13 @@ function parseBodyBlocks(bodyLines: string[]): DocBlockNode[] {
     const joined = joinParagraphLines(paraLines);
     paraLines = [];
     if (!joined) return;
-    const inlines = parseDocInlines(joined);
+    const inlines = parseDocInlines(joined, 0, markerLookup);
     if (inlines.length > 0) blocks.push({ kind: 'paragraph', inlines });
   };
 
   const flushList = () => {
     if (!listState) return;
-    const items = listState.items.map((item) => parseDocInlines(item.trim())).filter((n) => n.length > 0);
+    const items = listState.items.map((item) => parseDocInlines(item.trim(), 0, markerLookup)).filter((n) => n.length > 0);
     if (items.length > 0) blocks.push({ kind: 'list', ordered: listState.ordered, items });
     listState = null;
   };
@@ -571,9 +583,13 @@ function parseBodyBlocks(bodyLines: string[]): DocBlockNode[] {
   return blocks;
 }
 
-/** 将扫描到的文档注释原文解析为结构化安全 AST（块级内容 + @tag 元数据表）。 */
-export function parseDocComment(span: Pick<DocCommentSpan, 'raw' | 'kind'>): ParsedDocComment {
+/** 将扫描到的文档注释原文解析为结构化安全 AST（块级内容 + @tag 元数据表，支持 @todo/@focus 及自定义标识）。 */
+export function parseDocComment(
+  span: Pick<DocCommentSpan, 'raw' | 'kind'>,
+  markerRules: readonly IdeDocMarkerRule[] = DEFAULT_DOC_MARKER_RULES
+): ParsedDocComment {
   const lines = stripDocLines(span.raw, span.kind);
-  const { bodyLines, tagLines } = splitBodyAndTagLines(lines);
-  return { blocks: parseBodyBlocks(bodyLines), tags: parseTagSection(tagLines) };
+  const lookup = buildDocMarkerLookup(markerRules);
+  const { bodyLines, tagLines } = splitBodyAndTagLines(lines, lookup);
+  return { blocks: parseBodyBlocks(bodyLines, lookup), tags: parseTagSection(tagLines, lookup) };
 }

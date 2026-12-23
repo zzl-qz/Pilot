@@ -1,6 +1,6 @@
 import { setDiagnostics } from '@codemirror/lint';
 import { MergeView, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@codemirror/merge';
-import { Compartment, EditorState, Prec } from '@codemirror/state';
+import { Compartment, EditorState, Prec, Text } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizePath } from '../../lib/diff.js';
@@ -31,7 +31,8 @@ import {
   type BreakpointGutterHandlers, type IdeEditorNavHandlers, type IdeLanguageId
 } from './codemirror-theme.js';
 import { openReplacePanel } from './ide-auto-brackets.js';
-import { revealDocLineEffect, setDocCommentLanguageEffect, setDocCommentsEnabledEffect } from './ide-doc-comment-render.js';
+import { revealDocLineEffect, setDocCommentLanguageEffect, setDocCommentsEnabledEffect, setDocMarkerRulesEffect } from './ide-doc-comment-render.js';
+import { scanCommentMarkersInDoc } from './ide-doc-markers.js';
 import { createIndentSpecExtension, cycleIndentSpec, detectFileIndent, type IndentSpec } from './ide-indentation.js';
 import { dispatchPromptToPilot, downloadWorkspaceFile, extractSingleLineSelection, triggerNativeFileOpen } from './ide-tree-helpers.js';
 import './ide.css';
@@ -72,6 +73,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const autoSave = useIdeStore((s: IdeState) => s.autoSave);
   const wordWrap = useIdeStore((s: IdeState) => s.wordWrap);
   const renderDocComments = useIdeStore((s: IdeState) => s.renderDocComments);
+  const docMarkerRules = useIdeStore((s: IdeState) => s.docMarkerRules);
   const replaceRequestNonce = useIdeStore((s: IdeState) => s.replaceRequestNonce);
   const breakpointsMap = useIdeStore((s: IdeState) => s.breakpoints);
   const diagnosticsByFile = useIdeStore((s: IdeState) => s.diagnosticsByFile);
@@ -111,6 +113,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const readOnlyRef = useRef(false);
   const wordWrapRef = useRef(wordWrap);
   const renderDocCommentsRef = useRef(renderDocComments);
+  const docMarkerRulesRef = useRef(docMarkerRules);
   const lastReplaceNonceRef = useRef(replaceRequestNonce);
   const stateCacheRef = useRef<Map<string, CachedTabEditorState>>(new Map());
   const selectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -145,7 +148,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const activeBaseContent = activeTab ? (activeTab.baseContent ?? activeTab.savedContent) : '';
   const effectiveDiffBase = activeDiffMode === 'code' ? '' : activeBaseContent;
   const hasDiff = Boolean(activeTab && ((activeTab.baseContent !== null && activeTab.baseContent !== activeTab.content) || activeTab.dirty || activeTab.externalChanged || activeTab.conflict));
-  latestContentRef.current = activeTab?.content ?? ''; readOnlyRef.current = activeReadOnly; wordWrapRef.current = wordWrap; renderDocCommentsRef.current = renderDocComments;
+  latestContentRef.current = activeTab?.content ?? ''; readOnlyRef.current = activeReadOnly; wordWrapRef.current = wordWrap; renderDocCommentsRef.current = renderDocComments; docMarkerRulesRef.current = docMarkerRules;
 
   useEffect(() => { setPreviewMetaText(''); }, [activePath, activeTab?.loadRevision]);
   useEffect(() => { stateCacheRef.current.clear(); importFoldPrefsRef.current.clear(); tabIndentOverridesRef.current.clear(); }, [workspace]);
@@ -164,6 +167,10 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const warnCount = useMemo(() => fileDiagnostics.filter((d) => d.severity === 'warning').length, [fileDiagnostics]);
   const runningCount = useMemo(() => activeRuns.filter((r) => isActiveRunStatus(r.status)).length, [activeRuns]);
   const dockErrorCount = useMemo(() => allDiagnostics.filter((d) => d.severity === 'error').length, [allDiagnostics]);
+  const fileMarkerCount = useMemo(() => {
+    if (!activeTab || !isTextEditor || !activeTab.content) return 0;
+    return scanCommentMarkersInDoc(Text.of(activeTab.content.split('\n')), activeTab.path, docMarkerRules).length;
+  }, [activeTab?.path, activeTab?.content, isTextEditor, docMarkerRules]);
   const langId: IdeLanguageId | null = activeTab ? detectLanguageId(activeTab.path) : null;
   const activeIndentSpec: IndentSpec = useMemo(() => {
     void indentVersion;
@@ -307,7 +314,13 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       wordWrapCompartment: wordWrapCompartment.current, indentCompartment: indentCompartment.current,
       initialIndentSpec: activeIndentSpecRef.current, breakpointHandlers: bpHandlers, navHandlers,
       onGutterRun: (payload) => { setBpPopover(null); topSpecRef.current.setQuickFix(null); setRunPopover(payload); },
-      docRender: { langId: detectLanguageId(activePath), enabled: activeDiffMode === 'code' && renderDocCommentsRef.current, onToggleGlobal: () => { const ide = useIdeStore.getState(); ide.setRenderDocComments(!ide.renderDocComments); } },
+      docRender: {
+        langId: detectLanguageId(activePath),
+        enabled: activeDiffMode === 'code' && renderDocCommentsRef.current,
+        markerRules: docMarkerRulesRef.current,
+        onToggleGlobal: () => { const ide = useIdeStore.getState(); ide.setRenderDocComments(!ide.renderDocComments); },
+        onMarkerClick: (tag) => useIdeStore.getState().openMarkersDock(tag)
+      },
       hunkReviewHandlers: { onAccept: (hunk) => topSpecRef.current.acceptHunk(hunk), onReject: (hunk) => topSpecRef.current.rejectHunk(hunk) },
       lspHandlers: {
         fetchHover: (line, col) => topSpecRef.current.lspHandlers.fetchHover(line, col),
@@ -383,8 +396,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   useEffect(() => { viewRef.current?.dispatch({ effects: readOnlyCompartment.current.reconfigure([EditorState.readOnly.of(activeReadOnly), EditorView.editable.of(!activeReadOnly)]) }); }, [activeReadOnly, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
   useEffect(() => { viewRef.current?.dispatch({ effects: wordWrapCompartment.current.reconfigure(wordWrap ? EditorView.lineWrapping : []) }); }, [wordWrap, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
   useEffect(() => {
-    viewRef.current?.dispatch({ effects: [setDocCommentLanguageEffect.of(langId), setDocCommentsEnabledEffect.of(activeDiffMode === 'code' && renderDocComments)] });
-  }, [renderDocComments, langId, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
+    viewRef.current?.dispatch({ effects: [setDocCommentLanguageEffect.of(langId), setDocCommentsEnabledEffect.of(activeDiffMode === 'code' && renderDocComments), setDocMarkerRulesEffect.of(docMarkerRules)] });
+  }, [renderDocComments, docMarkerRules, langId, activePath, activeDiffMode, activeLoading, shouldMountCodeMirror]);
   useEffect(() => {
     const effect = indentCompartment.current.reconfigure(createIndentSpecExtension(activeIndentSpec));
     viewRef.current?.dispatch({ effects: effect });
@@ -567,7 +580,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
         isTextEditor={isTextEditor} langId={langId} indentSpec={isTextEditor ? activeIndentSpec : null} onCycleIndent={handleCycleIndent}
         selectionChars={selection ? selection.chars : null} breakpointCount={fileBreakpoints.length}
         activeDebugId={activeDebugId} pausedLineInTab={pausedLineInTab} pausedLocation={pausedLocation}
-        runningCount={runningCount} dockErrorCount={dockErrorCount} bottomDockOpen={bottomDockOpen}
+        runningCount={runningCount} dockErrorCount={dockErrorCount} fileMarkerCount={fileMarkerCount} bottomDockOpen={bottomDockOpen}
         bottomDockTab={bottomDockTab} notice={notice} previewMetaText={previewMetaText}
         topSpec={topSpec} onToggleDock={toggleDock} onOpenDock={openDock}
       />

@@ -1,5 +1,6 @@
 import type { UniversalFileResponse, UniversalPreviewKind, UniversalStructuredPreview } from '../../types/api.js';
 import { describeIdeFile, type IdeFileViewMode } from '../../components/ide/ide-file-types.js';
+import { readIdeDocMarkerRules, writeIdeDocMarkerRules, type IdeDocMarkerRule } from '../../components/ide/ide-doc-markers.js';
 import { hasDiffTruncation, normalizePath, parseDiff } from '../diff.js';
 import { safeLocalStorage } from '../safe-storage.js';
 import type {
@@ -10,7 +11,7 @@ import type {
 import { readIdeKeymap } from './ide-keymap.js';
 
 export type IdeDiffMode = 'code' | 'split' | 'inline';
-export type IdeBottomDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'stacktrace' | 'console';
+export type IdeBottomDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'markers' | 'stacktrace' | 'console';
 export type IdeLeftSidebarTab = 'files' | 'changes' | 'outline';
 export type IdeSearchModalKind = 'everywhere' | 'recent' | 'outline' | 'references' | 'definitions' | 'find-in-files' | 'goto-line';
 export type IdeRunCommandKind = 'run' | 'debug' | 'stop';
@@ -530,6 +531,8 @@ export function reconstructOriginalFromPatch(
   return oldLines.join(eol);
 }
 
+export { readIdeDocMarkerRules, writeIdeDocMarkerRules, type IdeDocMarkerRule };
+
 export function createInitialIdeState() {
   const workspaceKey = 'default';
   return {
@@ -544,6 +547,8 @@ export function createInitialIdeState() {
     autoLocateInTree: readIdeAutoLocate(ideLocalStore),
     wordWrap: readIdeWordWrap(ideLocalStore),
     renderDocComments: readIdeRenderDocComments(ideLocalStore),
+    docMarkerRules: readIdeDocMarkerRules(ideLocalStore),
+    markerFilterTag: 'all' as string,
     saveRevision: 0,
     recentlySelfSaved: {} as Record<string, RecentlySelfSavedEntry>,
     findInFilesSeed: null as FindInFilesSeed | null,

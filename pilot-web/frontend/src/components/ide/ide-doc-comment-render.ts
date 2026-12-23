@@ -1,49 +1,16 @@
-import {
-  EditorState,
-  RangeSet,
-  RangeSetBuilder,
-  StateEffect,
-  StateField,
-  type Extension,
-  type Range,
-  type Transaction
-} from '@codemirror/state';
-import {
-  Decoration,
-  EditorView,
-  GutterMarker,
-  WidgetType,
-  gutter,
-  keymap,
-  type DecorationSet
-} from '@codemirror/view';
-import {
-  parseDocComment,
-  scanDocComments,
-  supportsDocCommentRendering,
-  type DocBlockNode,
-  type DocCommentSpan,
-  type DocInlineNode,
-  type DocTagEntry,
-  type ParsedDocComment
-} from './ide-doc-comment-parser.js';
+import { EditorState, RangeSet, RangeSetBuilder, StateEffect, StateField, type Extension, type Range, type Transaction } from '@codemirror/state';
+import { Decoration, EditorView, GutterMarker, WidgetType, gutter, keymap, type DecorationSet } from '@codemirror/view';
+import { parseDocComment, scanDocComments, supportsDocCommentRendering, type DocBlockNode, type DocCommentSpan, type DocInlineNode, type DocTagEntry, type ParsedDocComment } from './ide-doc-comment-parser.js';
+import { DEFAULT_DOC_MARKER_RULES, type IdeDocMarkerRule, type IdeDocMarkerTone } from './ide-doc-markers.js';
+import { createCommentMarkerHighlightExtension } from './ide-doc-markers-cm.js';
 import { inlineHunkReviewStateField } from './ide-inline-hunk-review.js';
 
-interface DocCommentsState {
-  langId: string | null;
-  enabled: boolean;
-  spans: readonly DocCommentSpan[];
-  expandedFroms: ReadonlySet<number>;
-}
-
-interface DocCommentRenderOptions {
-  initialLangId?: string | null;
-  initialEnabled?: boolean;
-  onToggleGlobal?: () => void;
-}
+interface DocCommentsState { langId: string | null; enabled: boolean; spans: readonly DocCommentSpan[]; expandedFroms: ReadonlySet<number>; markerRules: readonly IdeDocMarkerRule[]; }
+interface DocCommentRenderOptions { initialLangId?: string | null; initialEnabled?: boolean; initialMarkerRules?: readonly IdeDocMarkerRule[]; onToggleGlobal?: () => void; onMarkerClick?: (tag: string) => void; }
 
 export const setDocCommentLanguageEffect = StateEffect.define<string | null>();
 export const setDocCommentsEnabledEffect = StateEffect.define<boolean>();
+export const setDocMarkerRulesEffect = StateEffect.define<readonly IdeDocMarkerRule[]>();
 export const toggleDocCommentEffect = StateEffect.define<number>();
 export const revealDocLineEffect = StateEffect.define<number>();
 
@@ -52,16 +19,8 @@ const PENCIL_ICON_PATH = 'M11.6 2.4a1.4 1.4 0 0 1 2 2L5.8 12.2l-3 .8.8-3L11.6 2.
 const READER_ICON_PATH = 'M2.5 3.4h4.2c.7 0 1.3.6 1.3 1.3v7.9c0-.5-.5-.9-1-.9H2.5V3.4Z M13.5 3.4H9.3c-.7 0-1.3.6-1.3 1.3v7.9c0-.5.5-.9 1-.9h4.5V3.4Z';
 
 const TAG_LABELS: Record<string, string> = {
-  param: 'Params',
-  return: 'Returns',
-  throws: 'Throws',
-  exception: 'Throws',
-  see: 'See Also',
-  deprecated: 'Deprecated',
-  since: 'Since',
-  author: 'Author',
-  default: 'Default',
-  example: 'Example'
+  param: 'Params', return: 'Returns', throws: 'Throws', exception: 'Throws',
+  see: 'See Also', deprecated: 'Deprecated', since: 'Since', author: 'Author', default: 'Default', example: 'Example'
 };
 
 function createSizedSvg(pathD: string): SVGSVGElement {
@@ -69,25 +28,41 @@ function createSizedSvg(pathD: string): SVGSVGElement {
   svg.setAttribute('viewBox', '0 0 16 16');
   svg.setAttribute('width', '12');
   svg.setAttribute('height', '12');
-  svg.setAttribute('fill', 'none');
-  svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '1.45');
-  svg.setAttribute('stroke-linecap', 'round');
-  svg.setAttribute('stroke-linejoin', 'round');
-  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.45'); svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round'); svg.setAttribute('aria-hidden', 'true');
   const path = document.createElementNS(SVG_NS, 'path');
   path.setAttribute('d', pathD);
   svg.appendChild(path);
   return svg;
 }
 
-function appendInlineNodes(parent: HTMLElement, nodes: readonly DocInlineNode[]): void {
+function createMarkerPill(
+  tag: string,
+  label: string,
+  tone: IdeDocMarkerTone,
+  onMarkerClick?: (tag: string) => void
+): HTMLElement {
+  const pill = document.createElement('span');
+  pill.className = `ide-doc-marker-pill is-${tone}`;
+  pill.setAttribute('role', 'button');
+  pill.setAttribute('tabindex', '0');
+  pill.setAttribute('data-marker-tag', tag);
+  pill.title = `${label} · 点击在底部标记面板查看全部 @${tag}`;
+  pill.textContent = `@${tag}`;
+  if (onMarkerClick) {
+    const trigger = (e: Event) => { e.preventDefault(); e.stopPropagation(); onMarkerClick(tag); };
+    pill.addEventListener('mousedown', trigger);
+    pill.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') trigger(e); });
+  }
+  return pill;
+}
+
+function appendInlineNodes(parent: HTMLElement, nodes: readonly DocInlineNode[], onMarkerClick?: (tag: string) => void): void {
   for (const node of nodes) {
-    if (node.kind === 'text') {
-      parent.appendChild(document.createTextNode(node.text));
-    } else if (node.kind === 'br') {
-      parent.appendChild(document.createElement('br'));
-    } else if (node.kind === 'code') {
+    if (node.kind === 'text') parent.appendChild(document.createTextNode(node.text));
+    else if (node.kind === 'br') parent.appendChild(document.createElement('br'));
+    else if (node.kind === 'code') {
       const code = document.createElement('code');
       code.className = 'ide-doc-inline-code';
       code.textContent = node.text;
@@ -98,31 +73,26 @@ function appendInlineNodes(parent: HTMLElement, nodes: readonly DocInlineNode[])
       link.textContent = node.label;
       if (node.target && node.target !== node.label) link.title = node.target;
       parent.appendChild(link);
-    } else if (node.kind === 'strong') {
-      const el = document.createElement('strong');
-      appendInlineNodes(el, node.children);
-      parent.appendChild(el);
-    } else if (node.kind === 'em') {
-      const el = document.createElement('em');
-      appendInlineNodes(el, node.children);
+    } else if (node.kind === 'marker') {
+      parent.appendChild(createMarkerPill(node.tag, node.label, node.tone, onMarkerClick));
+    } else if (node.kind === 'strong' || node.kind === 'em') {
+      const el = document.createElement(node.kind);
+      appendInlineNodes(el, node.children, onMarkerClick);
       parent.appendChild(el);
     } else if (node.kind === 'anchor') {
       const a = document.createElement('a');
-      a.className = 'ide-doc-anchor';
-      a.href = node.href;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      appendInlineNodes(a, node.children);
+      a.className = 'ide-doc-anchor'; a.href = node.href; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      appendInlineNodes(a, node.children, onMarkerClick);
       parent.appendChild(a);
     }
   }
 }
 
-function renderBlockNode(block: DocBlockNode): HTMLElement {
+function renderBlockNode(block: DocBlockNode, onMarkerClick?: (tag: string) => void): HTMLElement {
   if (block.kind === 'paragraph') {
     const p = document.createElement('p');
     p.className = 'ide-doc-para';
-    appendInlineNodes(p, block.inlines);
+    appendInlineNodes(p, block.inlines, onMarkerClick);
     return p;
   }
   if (block.kind === 'code') {
@@ -137,31 +107,32 @@ function renderBlockNode(block: DocBlockNode): HTMLElement {
   list.className = 'ide-doc-list';
   for (const itemInlines of block.items) {
     const li = document.createElement('li');
-    appendInlineNodes(li, itemInlines);
+    appendInlineNodes(li, itemInlines, onMarkerClick);
     list.appendChild(li);
   }
   return list;
 }
 
-function renderTagTable(tags: readonly DocTagEntry[]): HTMLElement {
+function renderTagTable(tags: readonly DocTagEntry[], onMarkerClick?: (tag: string) => void): HTMLElement {
   const wrap = document.createElement('div');
   wrap.className = 'ide-doc-tags';
-  const grouped = new Map<string, DocTagEntry[]>();
+  const grouped = new Map<string, { marker?: IdeDocMarkerRule; entries: DocTagEntry[] }>();
   for (const entry of tags) {
-    const label = TAG_LABELS[entry.tag] ?? `@${entry.tag}`;
+    const label = entry.marker ? `@${entry.marker.tag}` : (TAG_LABELS[entry.tag] ?? `@${entry.tag}`);
     const bucket = grouped.get(label);
-    if (bucket) bucket.push(entry);
-    else grouped.set(label, [entry]);
+    if (bucket) bucket.entries.push(entry);
+    else grouped.set(label, { marker: entry.marker, entries: [entry] });
   }
-  for (const [label, entries] of grouped) {
+  for (const [label, group] of grouped) {
     const row = document.createElement('div');
-    row.className = 'ide-doc-tag-row';
+    row.className = group.marker ? `ide-doc-tag-row is-marker-row is-${group.marker.tone}` : 'ide-doc-tag-row';
     const key = document.createElement('span');
     key.className = 'ide-doc-tag-key';
-    key.textContent = `${label}:`;
+    if (group.marker) key.appendChild(createMarkerPill(group.marker.tag, group.marker.label, group.marker.tone, onMarkerClick));
+    else key.textContent = `${label}:`;
     const val = document.createElement('div');
     val.className = 'ide-doc-tag-val';
-    for (const entry of entries) {
+    for (const entry of group.entries) {
       const item = document.createElement('div');
       item.className = 'ide-doc-tag-item';
       if (entry.name) {
@@ -171,7 +142,7 @@ function renderTagTable(tags: readonly DocTagEntry[]): HTMLElement {
         item.appendChild(chip);
         if (entry.inlines.length > 0) item.appendChild(document.createTextNode(' — '));
       }
-      appendInlineNodes(item, entry.inlines);
+      appendInlineNodes(item, entry.inlines, onMarkerClick);
       val.appendChild(item);
     }
     row.append(key, val);
@@ -184,7 +155,8 @@ function renderTagTable(tags: readonly DocTagEntry[]): HTMLElement {
 export function renderDocCommentDom(
   parsed: ParsedDocComment,
   span: Pick<DocCommentSpan, 'from' | 'startLine' | 'endLine' | 'indentCols'>,
-  onRequestEdit?: () => void
+  onRequestEdit?: () => void,
+  onMarkerClick?: (tag: string) => void
 ): HTMLElement {
   const root = document.createElement('div');
   root.className = 'ide-doc-rendered';
@@ -199,8 +171,8 @@ export function renderDocCommentDom(
 
   const body = document.createElement('div');
   body.className = 'ide-doc-rendered-body';
-  for (const block of parsed.blocks) body.appendChild(renderBlockNode(block));
-  if (parsed.tags.length > 0) body.appendChild(renderTagTable(parsed.tags));
+  for (const block of parsed.blocks) body.appendChild(renderBlockNode(block, onMarkerClick));
+  if (parsed.tags.length > 0) body.appendChild(renderTagTable(parsed.tags, onMarkerClick));
   card.appendChild(body);
 
   if (onRequestEdit) {
@@ -249,18 +221,20 @@ export function isDocSpanRendered(state: EditorState, docState: DocCommentsState
 class RenderedDocCommentWidget extends WidgetType {
   readonly span: DocCommentSpan;
   readonly parsed: ParsedDocComment;
+  readonly rulesSig: string;
+  readonly onMarkerClick?: (tag: string) => void;
 
-  constructor(span: DocCommentSpan, parsed: ParsedDocComment) {
+  constructor(span: DocCommentSpan, parsed: ParsedDocComment, rulesSig: string, onMarkerClick?: (tag: string) => void) {
     super();
-    this.span = span;
-    this.parsed = parsed;
+    this.span = span; this.parsed = parsed; this.rulesSig = rulesSig; this.onMarkerClick = onMarkerClick;
   }
 
   override eq(other: WidgetType): boolean {
     return other instanceof RenderedDocCommentWidget
       && other.span.raw === this.span.raw
       && other.span.indentCols === this.span.indentCols
-      && other.span.kind === this.span.kind;
+      && other.span.kind === this.span.kind
+      && other.rulesSig === this.rulesSig;
   }
 
   override toDOM(view: EditorView): HTMLElement {
@@ -271,7 +245,7 @@ class RenderedDocCommentWidget extends WidgetType {
         selection: { anchor: targetPos }
       });
       view.focus();
-    });
+    }, this.onMarkerClick);
   }
 
   override ignoreEvent(event: Event): boolean {
@@ -325,20 +299,23 @@ function remapExpandedPositions(
 
 export function createDocCommentsStateField(
   initialLangId: string | null = null,
-  initialEnabled = true
+  initialEnabled = true,
+  initialMarkerRules: readonly IdeDocMarkerRule[] = DEFAULT_DOC_MARKER_RULES
 ): StateField<DocCommentsState> {
   return StateField.define<DocCommentsState>({
     create(state) {
       const spans = initialEnabled && supportsDocCommentRendering(initialLangId)
         ? scanDocComments(state.doc, initialLangId)
         : [];
-      return { langId: initialLangId, enabled: initialEnabled, spans, expandedFroms: new Set<number>() };
+      return { langId: initialLangId, enabled: initialEnabled, spans, expandedFroms: new Set<number>(), markerRules: initialMarkerRules };
     },
     update(value, tr) {
       let langId = value.langId;
       let enabled = value.enabled;
+      let markerRules = value.markerRules;
       let langChanged = false;
       let enabledChanged = false;
+      let rulesChanged = false;
       const toggledFroms: number[] = [];
       const revealLines: number[] = [];
 
@@ -347,6 +324,8 @@ export function createDocCommentsStateField(
           langId = effect.value; langChanged = true;
         } else if (effect.is(setDocCommentsEnabledEffect) && effect.value !== enabled) {
           enabled = effect.value; enabledChanged = true;
+        } else if (effect.is(setDocMarkerRulesEffect) && effect.value !== markerRules) {
+          markerRules = effect.value; rulesChanged = true;
         } else if (effect.is(toggleDocCommentEffect)) {
           toggledFroms.push(effect.value);
         } else if (effect.is(revealDocLineEffect)) {
@@ -360,7 +339,7 @@ export function createDocCommentsStateField(
         spans = enabled && supportsDocCommentRendering(langId) ? scanDocComments(tr.state.doc, langId) : [];
       }
 
-      if (!needRescan && toggledFroms.length === 0 && revealLines.length === 0 && !tr.selection) return value;
+      if (!needRescan && !rulesChanged && toggledFroms.length === 0 && revealLines.length === 0 && !tr.selection) return value;
 
       const expanded = enabledChanged && !enabled
         ? new Set<number>()
@@ -390,22 +369,23 @@ export function createDocCommentsStateField(
         }
       }
 
-      return { langId, enabled, spans, expandedFroms: expanded };
+      return { langId, enabled, spans, expandedFroms: expanded, markerRules };
     }
   });
 }
 
-function buildDocDecorations(state: EditorState, docState: DocCommentsState): DecorationSet {
+function buildDocDecorations(state: EditorState, docState: DocCommentsState, onMarkerClick?: (tag: string) => void): DecorationSet {
   if (!docState.enabled || docState.spans.length === 0) return Decoration.none;
+  const rulesSig = docState.markerRules.map((r) => `${r.tag}:${r.tone}:${r.enabled ? 1 : 0}:${r.label}`).join('|');
   const builder = new RangeSetBuilder<Decoration>();
   for (const span of docState.spans) {
     if (!isDocSpanRendered(state, docState, span)) continue;
-    const parsed = parseDocComment(span);
+    const parsed = parseDocComment(span, docState.markerRules);
     if (parsed.blocks.length === 0 && parsed.tags.length === 0) continue;
     builder.add(
       span.from,
       span.to,
-      Decoration.replace({ widget: new RenderedDocCommentWidget(span, parsed), block: true })
+      Decoration.replace({ widget: new RenderedDocCommentWidget(span, parsed, rulesSig, onMarkerClick), block: true })
     );
   }
   return builder.finish();
@@ -481,17 +461,21 @@ export function createDocCommentRenderExtension(options: DocCommentRenderOptions
   extension: Extension;
   stateField: StateField<DocCommentsState>;
 } {
-  const stateField = createDocCommentsStateField(options.initialLangId ?? null, options.initialEnabled ?? true);
+  const stateField = createDocCommentsStateField(
+    options.initialLangId ?? null,
+    options.initialEnabled ?? true,
+    options.initialMarkerRules ?? DEFAULT_DOC_MARKER_RULES
+  );
 
   const decorationsField = StateField.define<DecorationSet>({
-    create: (state) => buildDocDecorations(state, state.field(stateField)),
+    create: (state) => buildDocDecorations(state, state.field(stateField), options.onMarkerClick),
     update(prev, tr) {
       const prevDocState = tr.startState.field(stateField);
       const nextDocState = tr.state.field(stateField);
       const prevReview = tr.startState.field(inlineHunkReviewStateField, false);
       const nextReview = tr.state.field(inlineHunkReviewStateField, false);
       if (prevDocState === nextDocState && prevReview === nextReview && !tr.docChanged) return prev;
-      return buildDocDecorations(tr.state, nextDocState);
+      return buildDocDecorations(tr.state, nextDocState, options.onMarkerClick);
     },
     provide: (field) => EditorView.decorations.from(field)
   });
@@ -561,8 +545,13 @@ export function createDocCommentRenderExtension(options: DocCommentRenderOptions
     }
   }]);
 
+  const rawMarkerHighlight = createCommentMarkerHighlightExtension(
+    (s) => s.field(stateField).markerRules,
+    options.onMarkerClick
+  );
+
   return {
     stateField,
-    extension: [stateField, decorationsField, atomicExt, readOnlyGuard, docGutter, hasDocsAttr, toggleKeymap]
+    extension: [stateField, decorationsField, atomicExt, readOnlyGuard, docGutter, hasDocsAttr, toggleKeymap, rawMarkerHighlight]
   };
 }

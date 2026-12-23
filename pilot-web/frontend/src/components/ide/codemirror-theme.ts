@@ -33,6 +33,7 @@ import {
   type InlineHunkReviewHandlers
 } from './ide-inline-hunk-review.js';
 import { createDocCommentRenderExtension } from './ide-doc-comment-render.js';
+import type { IdeDocMarkerRule } from './ide-doc-markers.js';
 import {
   createIdeLspExtension,
   type IdeLspExtensionHandlers
@@ -267,10 +268,14 @@ export function createPilotEditorTheme(): Extension {
       '.cm-foldGutter .cm-gutterElement': { paddingInline: 'var(--space-1)', color: 'var(--ink-tertiary)' },
       '.cm-matchingBracket, .cm-nonmatchingBracket': { backgroundColor: 'var(--accent-surface)', outline: '1px solid var(--accent-border)', borderRadius: '2px' },
       '.cm-selectionMatch': { backgroundColor: 'color-mix(in srgb, var(--accent-primary) 14%, transparent)' },
-      '.cm-panels': { backgroundColor: 'var(--surface-subtle)', color: 'var(--ink-primary)', borderTop: '1px solid var(--border-subtle)', borderBottom: '1px solid var(--border-subtle)' },
-      '.cm-search': { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-1)', padding: 'var(--space-2) var(--space-3)', fontFamily: 'var(--font-sans)', fontSize: 'var(--text-sm)' },
-      '.cm-textfield': { backgroundColor: 'var(--surface-canvas)', color: 'var(--ink-primary)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-xs)', padding: '2px var(--space-2)', fontSize: 'var(--text-sm)' },
-      '.cm-button': { backgroundImage: 'none', backgroundColor: 'var(--surface-canvas)', color: 'var(--ink-primary)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-xs)', padding: '2px var(--space-2)', fontSize: 'var(--text-xs)', cursor: 'pointer' },
+      '.cm-panels': { backgroundColor: 'var(--surface-subtle)', color: 'var(--ink-primary)', borderTop: '1px solid var(--border-subtle)', borderBottom: '1px solid var(--border-subtle)', zIndex: '5' },
+      '.cm-search': { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 'var(--space-1)', padding: 'var(--space-1) var(--space-2)', fontFamily: 'var(--font-sans)', fontSize: 'var(--text-sm)' },
+      '.cm-search input[name="search"], .cm-search input[name="replace"]': { boxSizing: 'border-box', width: 'clamp(96px, 15vw, 180px)', height: 'var(--control-sm)', padding: '0 var(--space-2)', backgroundColor: 'var(--surface-canvas)', color: 'var(--ink-primary)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-xs)', fontSize: 'var(--text-sm)' },
+      '.cm-search input[name="search"]:focus, .cm-search input[name="replace"]:focus': { outline: 'none', borderColor: 'var(--border-focus)', boxShadow: 'var(--focus-shadow)' },
+      '.cm-search label': { display: 'inline-flex', alignItems: 'center', gap: '2px', color: 'var(--ink-secondary)', whiteSpace: 'nowrap', fontSize: 'var(--text-xs)' },
+      '.cm-search label input': { accentColor: 'var(--accent-primary)' },
+      '.cm-search button, .cm-search button[name="close"]': { backgroundImage: 'none', backgroundColor: 'var(--surface-canvas)', color: 'var(--ink-primary)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-xs)', padding: '2px var(--space-2)', fontSize: 'var(--text-xs)', cursor: 'pointer' },
+      '.cm-search button:hover': { backgroundColor: 'var(--surface-hover)', borderColor: 'var(--border-strong)' },
       '.cm-tooltip': { backgroundColor: 'var(--surface-popover)', color: 'var(--ink-primary)', border: '1px solid var(--border-default)', borderRadius: 'var(--radius-sm)', boxShadow: 'var(--shadow-pop)', fontFamily: 'var(--font-sans)', fontSize: 'var(--text-sm)' },
       '.cm-diagnostic': { padding: 'var(--space-1) var(--space-2)', borderLeft: '3px solid var(--border-default)' },
       '.cm-diagnostic-error': { borderLeftColor: 'var(--status-danger-ink)', backgroundColor: 'var(--status-danger-bg)' },
@@ -528,7 +533,7 @@ export function createIdeEditableExtensions(options: {
   breakpointHandlers: BreakpointGutterHandlers;
   navHandlers: IdeEditorNavHandlers;
   onGutterRun?: (payload: GutterRunClickPayload) => void;
-  docRender?: { langId?: string | null; enabled?: boolean; onToggleGlobal?: () => void };
+  docRender?: { langId?: string | null; enabled?: boolean; markerRules?: readonly IdeDocMarkerRule[]; onToggleGlobal?: () => void; onMarkerClick?: (tag: string) => void };
   hunkReviewHandlers?: InlineHunkReviewHandlers;
   lspHandlers?: IdeLspExtensionHandlers;
   extra: Extension[];
@@ -545,7 +550,9 @@ export function createIdeEditableExtensions(options: {
   const docRenderExt = createDocCommentRenderExtension({
     initialLangId: options.docRender?.langId ?? null,
     initialEnabled: options.docRender?.enabled ?? false,
-    onToggleGlobal: options.docRender?.onToggleGlobal
+    initialMarkerRules: options.docRender?.markerRules,
+    onToggleGlobal: options.docRender?.onToggleGlobal,
+    onMarkerClick: options.docRender?.onMarkerClick
   }).extension;
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
@@ -568,7 +575,7 @@ export function createIdeEditableExtensions(options: {
     createAutoBracketsExtension(),
     highlightActiveLine(),
     highlightSelectionMatches(),
-    search(),
+    search({ top: true }),
     linter(null),
     lintGutter(),
     createPausedLineExtension(),

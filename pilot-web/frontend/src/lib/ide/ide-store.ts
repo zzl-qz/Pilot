@@ -18,8 +18,8 @@ import {
   applyLoadedFileToTab, clampPos, cleanWsKey, createInitialIdeState, fileTitle, ideLocalStore,
   pruneDeletedPaths, pushClosedTab, pushNavEntry, pushRecent,
   readBreakpoints, readRecent, readSavedTabs, reconstructOriginalFromPatch, remapRenamedPaths,
-  writeIdeAutoLocate, writeIdeAutoSave, writeIdeRenderDocComments, writeIdeWordWrap, writeRecent, writeSavedTabs,
-  type IdeBottomDockTab, type IdeDiffMode, type IdeLeftSidebarTab, type IdeNotice, type IdeRunCommandKind,
+  writeIdeAutoLocate, writeIdeAutoSave, writeIdeDocMarkerRules, writeIdeRenderDocComments, writeIdeWordWrap, writeRecent, writeSavedTabs,
+  type IdeBottomDockTab, type IdeDiffMode, type IdeDocMarkerRule, type IdeLeftSidebarTab, type IdeNotice, type IdeRunCommandKind,
   type IdeSearchModalKind, type IdeTab, type OpenFileOpts, type PausedLocation,
   type StartRunOpts, type SymbolQuery, type ToggleBpOpts
 } from './ide-persistence.js';
@@ -94,6 +94,9 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   setAutoLocateInTree: (enabled: boolean) => void;
   setWordWrap: (enabled: boolean) => void;
   setRenderDocComments: (enabled: boolean) => void;
+  setDocMarkerRules: (rules: readonly IdeDocMarkerRule[]) => void;
+  setMarkerFilterTag: (tag: string) => void;
+  openMarkersDock: (tag?: string) => void;
   setBottomDock: (open: boolean, tab?: IdeBottomDockTab) => void;
   setLeftSidebarTab: (tab: IdeLeftSidebarTab) => void;
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
@@ -518,6 +521,9 @@ const ideStoreApi = createStore<IdeState>()(
     setAutoLocateInTree(enabled) { const saved = writeIdeAutoLocate(enabled, ideLocalStore); set((d) => { d.autoLocateInTree = saved; }); },
     setWordWrap(enabled) { const saved = writeIdeWordWrap(enabled, ideLocalStore); set((d) => { d.wordWrap = saved; }); },
     setRenderDocComments(enabled) { const saved = writeIdeRenderDocComments(enabled, ideLocalStore); set((d) => { d.renderDocComments = saved; }); },
+    setDocMarkerRules(rules) { const saved = writeIdeDocMarkerRules(rules, ideLocalStore); set((d) => { d.docMarkerRules = saved; }); },
+    setMarkerFilterTag(tag) { set((d) => { d.markerFilterTag = tag || 'all'; }); },
+    openMarkersDock(tag) { set((d) => { d.bottomDockOpen = true; d.bottomDockTab = 'markers'; d.editorMaximized = false; if (tag) d.markerFilterTag = tag; }); },
     setBottomDock(open, tab) { set((d) => { d.bottomDockOpen = open; if (open) d.editorMaximized = false; if (tab) d.bottomDockTab = tab; }); },
     setLeftSidebarTab(tab) { set((d) => { d.leftSidebarTab = tab; }); },
     setLeftSidebarCollapsed(collapsed) { set((d) => { d.leftSidebarCollapsed = collapsed; if (!collapsed) d.editorMaximized = false; }); },

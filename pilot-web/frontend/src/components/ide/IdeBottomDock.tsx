@@ -7,6 +7,7 @@ import { IdeDebugPanel } from './IdeDebugPanel.js';
 import { useDismissMenu } from './IdeEditorTopSpecOverlays.js';
 import { IdeIcon } from './IdeIcons.js';
 import { IdeProblemsTab } from './IdeProblemsTab.js';
+import { IdeMarkersTab } from './IdeMarkersTab.js';
 import { IdeStackTraceTab } from './IdeStackTraceTab.js';
 import { InteractiveTerminalPanel } from '../terminal/InteractiveTerminalPanel.js';
 import { isActiveRunStatus } from './ide-helpers.js';
@@ -23,10 +24,10 @@ interface IdeBottomDockProps {
   onSendToChat?: (prompt: string) => void | Promise<void>;
 }
 
-type NormalizedDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'stacktrace';
+type NormalizedDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'markers' | 'stacktrace';
 
 function normalizeDockTab(tab: IdeBottomDockTab): NormalizedDockTab {
-  if (tab === 'terminal' || tab === 'debug' || tab === 'problems' || tab === 'stacktrace') return tab;
+  if (tab === 'terminal' || tab === 'debug' || tab === 'problems' || tab === 'markers' || tab === 'stacktrace') return tab;
   return 'run';
 }
 
@@ -177,6 +178,19 @@ export function IdeBottomDock({
             {!pausedLocation && !activeDebugId && breakpointTotal > 0 && <span className="ide-tab-count">{breakpointTotal}</span>}
           </ActionButton>
 
+          <ActionButton
+            id="ide-dock-tab-markers"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'markers'}
+            className={`ide-dock-tab${activeTab === 'markers' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="sparkle" />}
+            onClick={() => selectTab('markers')}
+          >
+            <span>标记</span>
+          </ActionButton>
+
           {showStacktraceTab && (
             <ActionButton
               id="ide-dock-tab-stacktrace"
@@ -284,6 +298,16 @@ export function IdeBottomDock({
         {activeTab === 'problems' && (
           <div className="ide-dock-panel" role="tabpanel" aria-labelledby="ide-dock-tab-problems">
             <IdeProblemsTab
+              sessionId={sessionId}
+              workspace={workspace}
+              onSendToChat={onSendToChat}
+            />
+          </div>
+        )}
+
+        {activeTab === 'markers' && (
+          <div className="ide-dock-panel" role="tabpanel" aria-labelledby="ide-dock-tab-markers">
+            <IdeMarkersTab
               sessionId={sessionId}
               workspace={workspace}
               onSendToChat={onSendToChat}

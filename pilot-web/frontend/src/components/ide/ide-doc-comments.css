@@ -220,6 +220,235 @@
   box-shadow: var(--focus-shadow);
 }
 
+/* === Marker Annotation Pills (@todo / @focus / custom) === */
+.ide-doc-marker-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  margin: 0 2px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+  user-select: none;
+  vertical-align: baseline;
+}
+
+.ide-doc-marker-pill.is-warn,
+.cm-ide-marker-hit.is-warn {
+  background-color: var(--status-warn-bg);
+  border-color: var(--status-warn-border);
+  color: var(--status-warn-ink);
+}
+
+.ide-doc-marker-pill.is-violet,
+.cm-ide-marker-hit.is-violet {
+  background-color: color-mix(in srgb, var(--status-violet-ink) 14%, transparent);
+  border-color: color-mix(in srgb, var(--status-violet-ink) 36%, transparent);
+  color: var(--status-violet-ink);
+}
+
+.ide-doc-marker-pill.is-info,
+.cm-ide-marker-hit.is-info {
+  background-color: var(--status-info-bg);
+  border-color: var(--status-info-border);
+  color: var(--status-info-ink);
+}
+
+.ide-doc-marker-pill.is-ok,
+.cm-ide-marker-hit.is-ok {
+  background-color: var(--status-ok-bg);
+  border-color: var(--status-ok-border);
+  color: var(--status-ok-ink);
+}
+
+.ide-doc-marker-pill.is-danger,
+.cm-ide-marker-hit.is-danger {
+  background-color: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+  color: var(--status-danger-ink);
+}
+
+.ide-doc-marker-pill:hover {
+  filter: brightness(1.08);
+}
+
+.ide-doc-marker-pill:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-shadow);
+}
+
+.ide-doc-tag-row.is-marker-row {
+  padding: 2px 4px;
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-hover);
+}
+
+.cm-ide-marker-hit {
+  padding: 0 3px;
+  border-radius: var(--radius-xs);
+  border-bottom: 1px solid currentColor;
+  font-weight: 600;
+  font-style: normal;
+  cursor: pointer;
+}
+
+/* === IDEA-Style Bottom Markers Dock Tab === */
+.ide-markers-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  font-size: var(--text-xs);
+}
+
+.ide-markers-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--surface-subtle);
+}
+
+.ide-markers-scope,
+.ide-markers-filters,
+.ide-markers-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ide-markers-manager {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background-color: var(--surface-canvas);
+}
+
+.ide-markers-rule-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ide-markers-rule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface-subtle);
+}
+
+.ide-markers-rule-chip.is-disabled {
+  opacity: 0.55;
+}
+
+.ide-markers-rule-label {
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+}
+
+.ide-markers-add-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ide-marker-input-tag {
+  width: 170px;
+}
+
+.ide-marker-input-label {
+  width: 124px;
+}
+
+.ide-marker-tone-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ide-markers-form-error {
+  color: var(--status-danger-ink);
+  font-size: var(--text-xs);
+}
+
+.ide-markers-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1) var(--space-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.ide-markers-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ide-markers-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.ide-markers-group-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ide-markers-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.ide-markers-jump-btn.pilot-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 3px var(--space-2);
+}
+
+.ide-markers-jump-btn.pilot-btn > span,
+.ide-markers-jump-btn.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.ide-markers-row-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-primary);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ide-doc-gutter-btn,
   .ide-doc-rendered-edit-btn {
