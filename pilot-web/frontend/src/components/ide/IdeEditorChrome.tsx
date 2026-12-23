@@ -80,6 +80,7 @@ export function IdeEditorToolbar({
 }: IdeEditorToolbarProps) {
   const keymap = useIdeStore((s) => s.keymap);
   const autoSave = useIdeStore((s) => s.autoSave);
+  const renderDocComments = useIdeStore((s) => s.renderDocComments);
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
   const closeMore = useCallback(() => setMoreOpen(false), []);
@@ -88,6 +89,7 @@ export function IdeEditorToolbar({
   const breadcrumb = splitBreadcrumbPath(activeTab.path);
   const outlineHint = formatIdeShortcut('file-structure', keymap);
   const bpHint = formatIdeShortcut('toggle-breakpoint', keymap);
+  const docRenderHint = formatIdeShortcut('toggle-doc-render', keymap);
   const saveHint = formatShortcutSpec('Mod+S');
   const showDiffControls = isTextEditor && descriptor.supportsDiff && (hasDiff || activeDiffMode !== 'code');
   const canSave = isTextEditor && !activeTab.readOnly;
@@ -256,6 +258,19 @@ export function IdeEditorToolbar({
               )}
               {isTextEditor && (
                 <>
+                  <ActionButton
+                    id="ide-menu-doc-render-toggle"
+                    role="menuitemcheckbox"
+                    aria-checked={renderDocComments}
+                    size="xs"
+                    variant="ghost"
+                    className="ide-ctx-item"
+                    title={`切换文档注释只读渲染视图 (${docRenderHint})`}
+                    onClick={() => { useIdeStore.getState().setRenderDocComments(!renderDocComments); setMoreOpen(false); }}
+                  >
+                    <span>渲染文档注释</span>
+                    <span className="ide-ctx-check" aria-hidden="true">{renderDocComments ? '✓' : ''}</span>
+                  </ActionButton>
                   <ToolbarMenuItem
                     id="ide-menu-toggle-bp"
                     label="切换当前行断点"

@@ -39,6 +39,7 @@ interface FindInFilesSeed { query?: string; glob?: string; nonce: number }
 export const IDE_AUTO_SAVE_STORAGE_KEY = 'pilot.ide.autoSave';
 export const IDE_AUTO_LOCATE_STORAGE_KEY = 'pilot.ide.autoLocateInTree';
 export const IDE_WORD_WRAP_STORAGE_KEY = 'pilot.ide.wordWrap';
+export const IDE_RENDER_DOC_COMMENTS_STORAGE_KEY = 'pilot.ide.renderDocComments';
 export const SELF_SAVE_SUPPRESS_MS = 5000;
 
 const MAX_RECENT = 40;
@@ -421,6 +422,19 @@ export function writeIdeWordWrap(
   return enabled;
 }
 
+export function readIdeRenderDocComments(storage: { getItem: (k: string) => string | null } = ideLocalStore): boolean {
+  try { return storage.getItem(IDE_RENDER_DOC_COMMENTS_STORAGE_KEY) !== 'false'; } catch (error) { void error; return true; }
+}
+
+export function writeIdeRenderDocComments(
+  enabled: boolean,
+  storage: { setItem?: (k: string, v: string) => void; trySetItem?: (k: string, v: string) => boolean } = ideLocalStore
+): boolean {
+  const val = enabled ? 'true' : 'false';
+  try { if (typeof storage.trySetItem === 'function') storage.trySetItem(IDE_RENDER_DOC_COMMENTS_STORAGE_KEY, val); else storage.setItem?.(IDE_RENDER_DOC_COMMENTS_STORAGE_KEY, val); } catch (error) { void error; }
+  return enabled;
+}
+
 /** 判定路径是否刚刚由本客户端主动落盘（用于抑制 changeReport 触发的误重载与误报外部变更）。 */
 export function isRecentlySelfSaved(
   map: Readonly<Record<string, RecentlySelfSavedEntry>>,
@@ -529,6 +543,7 @@ export function createInitialIdeState() {
     autoSave: readIdeAutoSave(ideLocalStore),
     autoLocateInTree: readIdeAutoLocate(ideLocalStore),
     wordWrap: readIdeWordWrap(ideLocalStore),
+    renderDocComments: readIdeRenderDocComments(ideLocalStore),
     saveRevision: 0,
     recentlySelfSaved: {} as Record<string, RecentlySelfSavedEntry>,
     findInFilesSeed: null as FindInFilesSeed | null,

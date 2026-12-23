@@ -32,6 +32,7 @@ import {
   createInlineHunkReviewExtension,
   type InlineHunkReviewHandlers
 } from './ide-inline-hunk-review.js';
+import { createDocCommentRenderExtension } from './ide-doc-comment-render.js';
 import {
   createIdeLspExtension,
   type IdeLspExtensionHandlers
@@ -527,6 +528,7 @@ export function createIdeEditableExtensions(options: {
   breakpointHandlers: BreakpointGutterHandlers;
   navHandlers: IdeEditorNavHandlers;
   onGutterRun?: (payload: GutterRunClickPayload) => void;
+  docRender?: { langId?: string | null; enabled?: boolean; onToggleGlobal?: () => void };
   hunkReviewHandlers?: InlineHunkReviewHandlers;
   lspHandlers?: IdeLspExtensionHandlers;
   extra: Extension[];
@@ -540,11 +542,17 @@ export function createIdeEditableExtensions(options: {
   const wrapExt = options.wordWrapCompartment ? options.wordWrapCompartment.of(wrapExtension) : wrapExtension;
   const indentBase = createIndentSpecExtension(options.initialIndentSpec ?? DEFAULT_INDENT_SPEC);
   const indentExt = options.indentCompartment ? options.indentCompartment.of(indentBase) : indentBase;
+  const docRenderExt = createDocCommentRenderExtension({
+    initialLangId: options.docRender?.langId ?? null,
+    initialEnabled: options.docRender?.enabled ?? false,
+    onToggleGlobal: options.docRender?.onToggleGlobal
+  }).extension;
   return [
     createBreakpointGutterExtension(options.breakpointHandlers),
     lineNumbers({ domEventHandlers: createBreakpointGutterDomHandlers(options.breakpointHandlers) }),
     createGutterRunExtension(options.onGutterRun),
     runnableAttrExt,
+    docRenderExt,
     highlightActiveLineGutter(),
     highlightSpecialChars(),
     history(),

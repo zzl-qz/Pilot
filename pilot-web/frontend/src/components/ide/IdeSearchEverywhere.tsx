@@ -103,6 +103,7 @@ export function useIdeGlobalShortcuts(options: {
       if (action === 'debug-current') { ide.triggerRunCommand('debug'); return; }
       if (action === 'stop-current') { ide.triggerRunCommand('stop'); return; }
       if (action === 'toggle-breakpoint') { ide.toggleCurrentLineBreakpoint(sessionId); return; }
+      if (action === 'toggle-doc-render') { ide.setRenderDocComments(!ide.renderDocComments); return; }
       if (action === 'toggle-ide-mode') { onToggleIdeMode?.(); return; }
       if (!sessionId) return;
       if (action === 'debug-resume') { void ide.controlDebugSession(sessionId, 'resume'); return; }
@@ -298,6 +299,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       { id: 'act:diagnostics', kind: 'action', title: '刷新项目代码诊断', subtitle: '运行静态检查并同步红黄波浪线与问题面板', badge: '操作', actionId: 'diagnostics' },
       { id: 'act:diff-split', kind: 'action', title: '切换并排 Diff 对比视图', subtitle: '以双栏 MergeView 对比修改前后代码', badge: '视图', actionId: 'diff-split' },
       { id: 'act:diff-inline', kind: 'action', title: '切换行内 Diff 对比视图', subtitle: '在当前编辑器内嵌展示增删变更块', badge: '视图', actionId: 'diff-inline' },
+      { id: 'act:toggle-doc-render', kind: 'action', title: '切换文档注释渲染视图 (Render Doc Comments)', subtitle: '开启或关闭 IDEA 风格文档注释默认只读排版展示', badge: '视图', shortcut: shortcutOf('toggle-doc-render'), actionId: 'toggle-doc-render' },
       { id: 'act:outline', kind: 'action', title: '查看当前文件大纲', subtitle: '快速跳转到类、函数与方法定义', badge: '导航', shortcut: shortcutOf('file-structure'), actionId: 'outline' },
       { id: 'act:recent', kind: 'action', title: '查看最近打开的文件', subtitle: '快速在最近编辑的文件间切换', badge: '导航', shortcut: shortcutOf('recent-files'), actionId: 'recent' },
       { id: 'act:toggle-breakpoint', kind: 'action', title: '切换当前行断点 (Toggle Breakpoint)', subtitle: '在当前激活编辑器光标所在行设置或取消调试断点', badge: '断点', shortcut: shortcutOf('toggle-breakpoint'), actionId: 'toggle-breakpoint' },
@@ -458,6 +460,7 @@ export function IdeSearchEverywhere({ sessionId, workspace, onToggleIdeMode }: I
       else if (entry.actionId === 'diagnostics' && sessionId) { ide.setBottomDock(true, 'problems'); await ide.loadDiagnostics(sessionId); }
       else if (entry.actionId === 'diff-split' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'split');
       else if (entry.actionId === 'diff-inline' && ide.activeTabPath) ide.setTabDiffMode(ide.activeTabPath, 'inline');
+      else if (entry.actionId === 'toggle-doc-render') ide.setRenderDocComments(!ide.renderDocComments);
       else if (entry.actionId === 'toggle-breakpoint') ide.toggleCurrentLineBreakpoint(sessionId);
       else if (entry.actionId === 'open-debug') ide.setBottomDock(true, 'debug');
       else if (entry.actionId === 'debug-current') ide.triggerRunCommand('debug');

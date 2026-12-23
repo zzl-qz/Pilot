@@ -18,7 +18,7 @@ import {
   applyLoadedFileToTab, clampPos, cleanWsKey, createInitialIdeState, fileTitle, ideLocalStore,
   pruneDeletedPaths, pushClosedTab, pushNavEntry, pushRecent,
   readBreakpoints, readRecent, readSavedTabs, reconstructOriginalFromPatch, remapRenamedPaths,
-  writeIdeAutoLocate, writeIdeAutoSave, writeIdeWordWrap, writeRecent, writeSavedTabs,
+  writeIdeAutoLocate, writeIdeAutoSave, writeIdeRenderDocComments, writeIdeWordWrap, writeRecent, writeSavedTabs,
   type IdeBottomDockTab, type IdeDiffMode, type IdeLeftSidebarTab, type IdeNotice, type IdeRunCommandKind,
   type IdeSearchModalKind, type IdeTab, type OpenFileOpts, type PausedLocation,
   type StartRunOpts, type SymbolQuery, type ToggleBpOpts
@@ -93,6 +93,7 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   setAutoSave: (enabled: boolean) => void;
   setAutoLocateInTree: (enabled: boolean) => void;
   setWordWrap: (enabled: boolean) => void;
+  setRenderDocComments: (enabled: boolean) => void;
   setBottomDock: (open: boolean, tab?: IdeBottomDockTab) => void;
   setLeftSidebarTab: (tab: IdeLeftSidebarTab) => void;
   setLeftSidebarCollapsed: (collapsed: boolean) => void;
@@ -516,6 +517,7 @@ const ideStoreApi = createStore<IdeState>()(
     setAutoSave(enabled) { const saved = writeIdeAutoSave(enabled, ideLocalStore); set((d) => { d.autoSave = saved; }); },
     setAutoLocateInTree(enabled) { const saved = writeIdeAutoLocate(enabled, ideLocalStore); set((d) => { d.autoLocateInTree = saved; }); },
     setWordWrap(enabled) { const saved = writeIdeWordWrap(enabled, ideLocalStore); set((d) => { d.wordWrap = saved; }); },
+    setRenderDocComments(enabled) { const saved = writeIdeRenderDocComments(enabled, ideLocalStore); set((d) => { d.renderDocComments = saved; }); },
     setBottomDock(open, tab) { set((d) => { d.bottomDockOpen = open; if (open) d.editorMaximized = false; if (tab) d.bottomDockTab = tab; }); },
     setLeftSidebarTab(tab) { set((d) => { d.leftSidebarTab = tab; }); },
     setLeftSidebarCollapsed(collapsed) { set((d) => { d.leftSidebarCollapsed = collapsed; if (!collapsed) d.editorMaximized = false; }); },

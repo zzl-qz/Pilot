@@ -25,6 +25,7 @@ export type IdeShortcutAction =
   | 'debug-step-into'
   | 'debug-step-out'
   | 'debug-evaluate'
+  | 'toggle-doc-render'
   | 'toggle-ide-mode';
 
 export interface IdeKeyEventLike {
@@ -208,6 +209,9 @@ export function matchIdeShortcut(
   const alt = Boolean(event.altKey);
   const shift = Boolean(event.shiftKey);
 
+  // 三平台统一 IDEA 文档注释渲染切换：Ctrl+Alt+Q（macOS 为 ⌃⌥Q，已在上文排除 AltGraph 与 IME）
+  if (ctrl && alt && !meta && !shift && isLetterKey(event, 'q')) return 'toggle-doc-render';
+
   // macOS 上显式使用 Ctrl 的跨方案快捷键：IDEA ⌃R/⌃D 与 VS Code ⌃G 跳行
   if (mac && ctrl && !meta && !alt && !shift) {
     if (keymap === 'jetbrains') {
@@ -294,6 +298,7 @@ const JETBRAINS_MAC_SPECS: Record<IdeShortcutAction, string> = {
   'debug-step-into': 'F7',
   'debug-step-out': 'Shift+F8',
   'debug-evaluate': 'Alt+F8',
+  'toggle-doc-render': 'Ctrl+Alt+Q',
   'toggle-ide-mode': 'Mod+Shift+E'
 };
 
@@ -328,6 +333,7 @@ const VSCODE_SPECS: Record<IdeShortcutAction, string> = {
   'debug-step-into': 'F11',
   'debug-step-out': 'Shift+F11',
   'debug-evaluate': 'Mod+Alt+E',
+  'toggle-doc-render': 'Ctrl+Alt+Q',
   'toggle-ide-mode': 'Mod+Shift+E'
 };
 
@@ -358,6 +364,7 @@ const ACTION_LABELS: Record<IdeShortcutAction, string> = {
   'debug-step-into': '步入函数 (Step Into)',
   'debug-step-out': '跳出函数 (Step Out)',
   'debug-evaluate': '求值表达式',
+  'toggle-doc-render': '切换文档注释渲染视图',
   'toggle-ide-mode': '切换对话 / IDE 工作台'
 };
 

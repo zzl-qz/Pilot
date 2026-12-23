@@ -132,6 +132,9 @@ test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors
     'src/lib/ide/ide-store.ts',
     'src/components/ide/codemirror-theme.ts',
     'src/components/ide/ide-code-folding.ts',
+    'src/components/ide/ide-doc-comment-parser.ts',
+    'src/components/ide/ide-doc-comment-render.ts',
+    'src/components/ide/ide-doc-comments.css',
     'src/components/ide/CodeMirrorEditor.tsx',
     'src/components/ide/IdeGutterRunPopover.tsx',
     'src/components/ide/IdeRunBar.tsx',
@@ -316,7 +319,7 @@ test('ide-keymap: JetBrains & VS Code shortcuts match accurately across macOS an
   assert.equal(formatIdeShortcut('reopen-closed-tab', 'vscode', 'Win32'), 'Ctrl+Shift+T');
   assert.equal(formatIdeShortcut('quick-fix', 'vscode', 'MacIntel'), '⌘.');
   assert.equal(formatIdeShortcut('quick-fix', 'vscode', 'Win32'), 'Ctrl+.');
-  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 22);
+  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 23);
 
   // Persistence
   storageMap.clear();
