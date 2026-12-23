@@ -3,18 +3,24 @@ package com.pilot.core.session;
 import java.lang.reflect.RecordComponent;
 import java.util.Map;
 
-/** UTF-8 编码的保守预算，不依赖传输层或完整 JSON 序列化。 */
+/**
+ * 事件载荷的 UTF-8 编码保守字节预算工具，不依赖传输层或完整 JSON 序列化
+ */
 public final class EventSize {
+
     private EventSize() {
     }
 
+    /**
+     * 估算任意事件或记录对象的保守字节上限（字符串按 JSON 转义最坏情况每字符 6 字节计）
+     */
     public static long estimate(Object value) {
         if (value == null) {
             return 4;
         }
         if (value instanceof String text) {
             return 6L * text.length() + 2;
-        } // 包含 JSON 转义的最坏情况
+        }
         if (value instanceof Number || value instanceof Boolean || value instanceof Enum<?>) {
             return 64;
         }
@@ -27,7 +33,7 @@ public final class EventSize {
         }
         if (value instanceof Map<?, ?> map) {
             long size = 2;
-            for (var entry : map.entrySet()) {
+            for (Map.Entry<?, ?> entry : map.entrySet()) {
                 size += estimate(entry.getKey()) + estimate(entry.getValue()) + 2;
             }
             return size;

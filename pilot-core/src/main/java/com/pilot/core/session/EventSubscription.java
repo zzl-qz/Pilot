@@ -1,8 +1,11 @@
 package com.pilot.core.session;
 
-/** 事件订阅句柄。关闭后不再收到新事件。 */
+/**
+ * 事件订阅句柄：关闭后停止接收新事件并释放队列预算
+ */
 @FunctionalInterface
 public interface EventSubscription extends AutoCloseable {
+
     @Override
     void close();
 
