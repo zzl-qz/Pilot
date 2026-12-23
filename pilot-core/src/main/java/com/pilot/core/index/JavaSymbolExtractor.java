@@ -1,5 +1,7 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.index;
+
+import com.pilot.core.util.FileNames;
+import lombok.Getter;
 
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -10,39 +12,43 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.util.FileNames;
-
 /**
- * Java 源文件符号提取器：识别类型声明、方法/构造函数与 {@code @Test} 测试用例并定位准确行范围。
+ * Java 源文件符号提取器：识别类型声明、方法/构造函数与 @Test 测试用例并定位准确行范围
  */
-public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
-    private static final Pattern TYPE_PATTERN =
-        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed)\\s++)*+"
-            + "(class|interface|record|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
-    private static final Pattern METHOD_PATTERN =
-        Pattern.compile("^\\s*(?:(?:public|protected|private|static|final|synchronized|default|abstract|native)\\s++)*+"
-            + "(?:<[^>]*+>\\s++)?(?:[A-Za-z_$][A-Za-z0-9_.\\[\\]$]*+(?:<[^>]*+>)?+(?:\\[\\])*+\\s++(?=[A-Za-z_$]))++([a-zA-Z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
-    private static final Pattern CONSTRUCTOR_PATTERN =
-        Pattern.compile("^\\s*(?:(?:public|protected|private)\\s++)?([A-Za-z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
-    private static final int MAX_METHOD_SIGNATURE_LINE_LENGTH = 500;
-    /** 多行签名最多向后确认这么多行，避免病理性文件里一路扫到无关方法体。 */
-    private static final int MAX_SIGNATURE_SCAN_LINES = 12;
-    private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "for", "while", "switch", "catch", "try",
-        "synchronized", "return", "new", "throw", "else", "super", "this");
-    /** 以这些关键字开头的行是在写表达式/语句，不可能是方法或构造声明。 */
-    private static final Set<String> STATEMENT_KEYWORDS =
-        Set.of("return", "throw", "new", "case", "yield", "assert", "else", "break", "continue", "do");
+public class JavaSymbolExtractor implements LanguageSymbolExtractor {
 
-    private record TypeScope(String name, int endLine) {
+    private static final Pattern TYPE_PATTERN = Pattern.compile(
+            "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed)\\s++)*+"
+                    + "(class|interface|record|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
+    private static final Pattern METHOD_PATTERN = Pattern.compile(
+            "^\\s*(?:(?:public|protected|private|static|final|synchronized|default|abstract|native)\\s++)*+"
+                    + "(?:<[^>]*+>\\s++)?(?:[A-Za-z_$][A-Za-z0-9_.\\[\\]$]*+(?:<[^>]*+>)?+(?:\\[\\])*+\\s++(?=[A-Za-z_$]))++([a-zA-Z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
+    private static final Pattern CONSTRUCTOR_PATTERN = Pattern.compile(
+            "^\\s*(?:(?:public|protected|private)\\s++)?([A-Za-z_$][A-Za-z0-9_$]*)\\s*+\\([^)]*+\\)?");
+    private static final int MAX_METHOD_SIGNATURE_LINE_LENGTH = 500; // 单行签名长度上限
+    private static final int MAX_SIGNATURE_SCAN_LINES = 12; // 多行签名最多向后确认的行数
+    private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "for", "while", "switch", "catch", "try",
+            "synchronized", "return", "new", "throw", "else", "super", "this");
+    private static final Set<String> STATEMENT_KEYWORDS = Set.of("return", "throw", "new", "case", "yield", "assert",
+            "else", "break", "continue", "do"); // 位于行首时表明是语句而非方法/构造声明
+
+    @Getter
+    private static class TypeScope {
+        private final String name; // 类型名称
+        private final int endLine; // 类型作用域结束行号（1-based）
+
+        TypeScope(String name, int endLine) {
+            this.name = name;
+            this.endLine = endLine;
+        }
     }
 
-    private static final class ScanState {
-        final String relativePath;
-        final List<String> lines;
-        final List<String> masked;
-        /** 类型作用域栈：内层类型结束时弹出并恢复外层，避免外层后续构造函数与通用方法丢失归属。 */
-        final Deque<TypeScope> typeScopes = new ArrayDeque<>();
-        boolean hasPendingTest;
+    private static class ScanState {
+        final String relativePath; // 当前源文件相对路径
+        final List<String> lines; // 原始源码行
+        final List<String> masked; // 去注释与去字符串后的源码行
+        final Deque<TypeScope> typeScopes = new ArrayDeque<>(); // 嵌套类型作用域栈
+        boolean hasPendingTest; // 上一行是否出现测试注解
 
         ScanState(String relativePath, List<String> lines, List<String> masked) {
             this.relativePath = relativePath;
@@ -52,7 +58,7 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
 
         String currentType() {
             TypeScope scope = typeScopes.peek();
-            return scope == null ? "" : scope.name();
+            return scope == null ? "" : scope.getName();
         }
     }
 
@@ -73,7 +79,7 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
     }
 
     private static void processLine(ScanState state, int lineIndex, List<SymbolEntry> symbols) {
-        while (!state.typeScopes.isEmpty() && lineIndex + 1 > state.typeScopes.peek().endLine()) {
+        while (!state.typeScopes.isEmpty() && lineIndex + 1 > state.typeScopes.peek().getEndLine()) {
             state.typeScopes.pop();
         }
         if (isTestAnnotation(state.masked.get(lineIndex))) {
@@ -105,20 +111,20 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
         }
         int endLine = BraceBlockSupport.findMatchingBraceEndLine(state.masked, lineIndex);
         return new SymbolEntry(matcher.group(2), mapTypeKind(matcher.group(1)), state.relativePath, lineIndex + 1,
-            endLine, state.lines.get(lineIndex).strip(), state.currentType());
+                endLine, state.lines.get(lineIndex).strip(), state.currentType());
     }
 
     private static SymbolEntry matchMethodEntry(ScanState state, int lineIndex) {
         String maskedLine = state.masked.get(lineIndex);
         if (maskedLine.length() > MAX_METHOD_SIGNATURE_LINE_LENGTH || startsWithStatementKeyword(maskedLine)
-            || !hasMethodBodyStart(state.masked, lineIndex) || maskedLine.contains("->")) {
+                || !hasMethodBodyStart(state.masked, lineIndex) || maskedLine.contains("->")) {
             return null;
         }
         Matcher constructorMatcher = constructorMatcher(state, maskedLine);
         if (constructorMatcher != null) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(state.masked, lineIndex);
             return new SymbolEntry(constructorMatcher.group(1), SymbolKind.CONSTRUCTOR, state.relativePath,
-                lineIndex + 1, endLine, state.lines.get(lineIndex).strip(), state.currentType());
+                    lineIndex + 1, endLine, state.lines.get(lineIndex).strip(), state.currentType());
         }
         Matcher matcher = METHOD_PATTERN.matcher(maskedLine);
         if (!matcher.find() || CONTROL_KEYWORDS.contains(matcher.group(1))) {
@@ -127,10 +133,9 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
         int endLine = BraceBlockSupport.findMatchingBraceEndLine(state.masked, lineIndex);
         SymbolKind kind = state.hasPendingTest ? SymbolKind.TEST : SymbolKind.METHOD;
         return new SymbolEntry(matcher.group(1), kind, state.relativePath, lineIndex + 1, endLine,
-            state.lines.get(lineIndex).strip(), state.currentType());
+                state.lines.get(lineIndex).strip(), state.currentType());
     }
 
-    /** 构造声明没有返回类型：标识符必须与当前 enclosing 类型同名。 */
     private static Matcher constructorMatcher(ScanState state, String maskedLine) {
         String currentType = state.currentType();
         if (currentType.isEmpty()) {
@@ -165,12 +170,8 @@ public final class JavaSymbolExtractor implements LanguageSymbolExtractor {
                 return false;
             }
             if (i > lineIndex) {
-                // 续行里出现 lambda 箭头说明这是表达式而非方法签名
-                if (line.contains("->")) {
-                    return false;
-                }
-                // 续行只能是参数或注解；遇到下一条类型声明说明当前行并不是方法头
-                if (TYPE_PATTERN.matcher(line).find()) {
+                // 续行出现 lambda 箭头或下一条类型声明说明当前行并非方法头
+                if (line.contains("->") || TYPE_PATTERN.matcher(line).find()) {
                     return false;
                 }
             }

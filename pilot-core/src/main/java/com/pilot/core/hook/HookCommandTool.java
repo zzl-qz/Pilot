@@ -1,12 +1,5 @@
 package com.pilot.core.hook;
 
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.exec.ExecutionBackends;
 import com.pilot.core.exec.ExecutionIsolation;
 import com.pilot.core.exec.ExecutionLimits;
@@ -20,20 +13,27 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.tool.Tool;
 import com.pilot.kit.wire.Jsons;
-
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
-/** 只由执行器内部构造；不注册为模型工具。权限规则使用同一个 run_command 名称。 */
-public final class HookCommandTool implements Tool {
-    private static final Logger LOG = LoggerFactory.getLogger(HookCommandTool.class);
-    private static final ObjectMapper MAPPER = Jsons.mapper();
-    private static final int MAX_STDIN_RESPONSE_CHARS = 8_000;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
-    private final Hooks.Command command;
-    private final ExecutionBackends.Selection selection;
-    private final HookTrustStore trustStore;
-    private final PermissionMode permissionMode;
-    private Hooks.CommandResult result;
+/**
+ * 内部钩子命令执行适配器：由工具执行器按需构造（不暴露给模型），统一复用 run_command 的权限、审批与沙箱隔离链路
+ */
+@Slf4j
+public class HookCommandTool implements Tool {
+
+    private static final ObjectMapper MAPPER = Jsons.mapper();
+    private static final int MAX_STDIN_RESPONSE_CHARS = 8_000; // 透传到 stdin 的工具响应最大字符数
+
+    private final Hooks.Command command; // 待执行的钩子命令描述
+    private final ExecutionBackends.Selection selection; // 外部注入的执行后端选择（null 时按系统属性解析）
+    private final HookTrustStore trustStore; // 工作区钩子指纹信任库
+    private final PermissionMode permissionMode; // 当前运行权限模式
+    private Hooks.CommandResult result; // 最近一次执行结果
 
     public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection) {
         this(command, selection, null, null);
@@ -44,7 +44,7 @@ public final class HookCommandTool implements Tool {
     }
 
     public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection, HookTrustStore trustStore,
-        PermissionMode permissionMode) {
+            PermissionMode permissionMode) {
         this.command = command;
         this.selection = selection;
         this.trustStore = trustStore;
@@ -87,62 +87,66 @@ public final class HookCommandTool implements Tool {
     @Override
     public String approvalDescription(Map<String, Object> args) {
         return "配置钩子将执行 shell 命令。本次确认只适用于此命令：\n来源=" + command.source() + "\n工作区=" + command.workspace() + "\n触发="
-            + args.get("event") + " / " + args.get("trigger_tool") + "\n指纹=" + command.fingerprint() + "\n命令="
-            + command.spec().command();
+                + args.get("event") + " / " + args.get("trigger_tool") + "\n指纹=" + command.fingerprint() + "\n命令="
+                + command.spec().command();
     }
 
     @Override
     public Map<String, Object> approvalBinding(Map<String, Object> args) {
         return Map.of("hookFingerprint", command.fingerprint(), "hookWorkspace", command.workspace().toString(),
-            "source", command.source().toString());
+                "source", command.source().toString());
     }
 
     @Override
     public String execute(Map<String, Object> args) {
+        // 只读模式下执行前二次守卫，阻断任何未通过只读校验的钩子命令
         if (permissionMode == PermissionMode.READ_ONLY && !Hooks.isAllowedInReadOnly(command)) {
-            LOG.warn(
-                "AUDIT HookCommandTool blocked in READ_ONLY mode: source={}, requiresTrust={}, declaredReadOnly={}",
-                command.source(), command.requiresTrust(), command.spec().readOnly());
+            log.warn("AUDIT HookCommandTool blocked in READ_ONLY mode: source={}, requiresTrust={}, declaredReadOnly={}",
+                    command.source(), command.requiresTrust(), command.spec().readOnly());
             result = new Hooks.CommandResult(
-                "ERROR: [AUDIT] READ_ONLY 模式禁止执行可能产生写副作用或来自工作区的钩子命令（" + command.source().getFileName() + "）", false,
-                false);
+                    "ERROR: [AUDIT] READ_ONLY 模式禁止执行可能产生写副作用或来自工作区的钩子命令（" + command.source().getFileName() + "）",
+                    false, false);
             return result.output();
         }
+
+        // 校验执行后端与容器隔离可用性
         ExecutionBackends.Selection selected =
-            selection == null ? ExecutionBackends.select(ExecutionSettings.fromSystemProperties()) : selection;
+                selection == null ? ExecutionBackends.select(ExecutionSettings.fromSystemProperties()) : selection;
         if (selected.degraded() || !selected.backend().available()
-            || selected.requested() == ExecutionIsolation.CONTAINER && !selected.isolated()) {
+                || selected.requested() == ExecutionIsolation.CONTAINER && !selected.isolated()) {
             result = new Hooks.CommandResult("ERROR: 钩子所需隔离不可用，未执行：" + selected.reason(), false, false);
             return result.output();
         }
+
+        // 组装受限执行请求，并在非容器隔离下套用 OS 沙箱
         ExecutionLimits base = selected.settings().limits();
-        var limits = new ExecutionLimits(
-            Math.min(command.spec().timeoutSeconds(), base.timeoutSeconds() > 0 ? base.timeoutSeconds() : 300),
-            Math.min(32000, base.maxOutputBytes()), base.memoryMb(), base.cpus(), base.pidsLimit());
+        ExecutionLimits limits = new ExecutionLimits(
+                Math.min(command.spec().timeoutSeconds(), base.timeoutSeconds() > 0 ? base.timeoutSeconds() : 300),
+                Math.min(32000, base.maxOutputBytes()), base.memoryMb(), base.cpus(), base.pidsLimit());
         Map<String, String> env = hookEnv(args);
         String stdinPayload = hookStdinJson(args);
-        ExecutionRequest request =
-            new ExecutionRequest(ProcessSupport.hookShell(command.spec().command()), command.spec().command(),
-                command.workspace(), command.workspace(), env, selected.settings().network(), limits)
-                .withStdin(stdinPayload);
+        ExecutionRequest request = new ExecutionRequest(ProcessSupport.hookShell(command.spec().command()),
+                command.spec().command(), command.workspace(), command.workspace(), env, selected.settings().network(),
+                limits).withStdin(stdinPayload);
         String sandboxLabel = "";
         if (!selected.isolated()) {
-            SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly()) ? SandboxMode.READ_ONLY
-                : OsSandbox.currentMode();
+            SandboxMode sandboxMode = (permissionMode == PermissionMode.READ_ONLY || readOnly())
+                    ? SandboxMode.READ_ONLY : OsSandbox.currentMode();
             OsSandbox.Launch sandbox = OsSandbox.wrap(request.argv(), command.workspace(), List.of(), sandboxMode);
             if (sandbox.command().isEmpty()) {
                 result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
                 return result.output();
             }
-            request =
-                new ExecutionRequest(sandbox.command(), request.script(), request.workdir(), request.workspaceRoot(),
-                    request.env(), request.network(), request.limits(), request.dependencyCache(), request.stdin());
+            request = new ExecutionRequest(sandbox.command(), request.script(), request.workdir(),
+                    request.workspaceRoot(), request.env(), request.network(), request.limits(),
+                    request.dependencyCache(), request.stdin());
             sandboxLabel = "\n" + sandbox.label();
         }
+
         ExecutionResult executed = selected.backend().run(request);
         String rawStdout = executed.output() == null ? "" : executed.output().strip();
         String output = executed.ok() ? rawStdout : "ERROR: 钩子退出码 " + executed.exitCode()
-            + (executed.timedOut() ? "（超时）" : "") + "：" + executed.error() + "\n" + executed.output();
+                + (executed.timedOut() ? "（超时）" : "") + "：" + executed.error() + "\n" + executed.output();
         result = new Hooks.CommandResult(output + sandboxLabel, executed.ok(), true, rawStdout, executed.exitCode());
         return result.output();
     }
@@ -188,7 +192,7 @@ public final class HookCommandTool implements Tool {
             if (response != null) {
                 String text = response.toString();
                 payload.put("tool_response", text.length() > MAX_STDIN_RESPONSE_CHARS
-                    ? text.substring(0, MAX_STDIN_RESPONSE_CHARS) + "…" : text);
+                        ? text.substring(0, MAX_STDIN_RESPONSE_CHARS) + "…" : text);
             }
             Object isError = args.get("trigger_error");
             if (isError != null) {

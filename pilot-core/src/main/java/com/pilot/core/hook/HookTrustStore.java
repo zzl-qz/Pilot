@@ -1,5 +1,10 @@
 package com.pilot.core.hook;
 
+import com.pilot.core.util.FileTrees;
+import com.pilot.kit.wire.Jsons;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,20 +16,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
-import com.pilot.core.util.FileTrees;
-import com.pilot.kit.wire.Jsons;
-
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
-
 /**
  * 工作区钩子 SHA-256 指纹信任存储：用户显式信任某条工作区钩子命令后，在命令文本、事件与 matcher
- * 均未发生变化时免去每次触发重复弹窗；一旦配置文件被改动，指纹随之改变并立即退回逐次审批。
+ * 均未变化时免去重复审批；一旦配置文件改动，指纹随之改变并立即退回逐次审批
  */
-public final class HookTrustStore {
+public class HookTrustStore {
+
     private static final ObjectMapper MAPPER = Jsons.mapper();
-    private final Path file;
-    private final Map<String, Set<String>> trustedByWorkspace = new ConcurrentHashMap<>();
+
+    private final Path file; // 信任记录持久化文件路径（null 表示纯内存模式）
+    private final Map<String, Set<String>> trustedByWorkspace = new ConcurrentHashMap<>(); // 工作区规范路径 -> 已信任指纹集合
 
     public HookTrustStore(Path file) {
         this.file = file == null ? null : file.toAbsolutePath().normalize();
@@ -94,7 +95,7 @@ public final class HookTrustStore {
                 if (!hashes.isEmpty()) {
                     String canonicalKey = canonicalWorkspaceKey(ws);
                     trustedByWorkspace.computeIfAbsent(canonicalKey, ignored -> ConcurrentHashMap.newKeySet())
-                        .addAll(hashes);
+                            .addAll(hashes);
                 }
             }
         } catch (IOException | RuntimeException ignored) {

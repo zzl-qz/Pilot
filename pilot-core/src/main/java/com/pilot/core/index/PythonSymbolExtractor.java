@@ -1,5 +1,6 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.index;
+
+import com.pilot.core.util.FileNames;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -7,21 +8,20 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.util.FileNames;
-
 /**
- * Python 源文件符号提取器：按缩进层级定位类、函数、异步函数与 pytest 用例范围。
+ * Python 源文件符号提取器：按缩进层级定位类、函数、异步函数与 pytest 用例范围
  */
-public final class PythonSymbolExtractor implements LanguageSymbolExtractor {
-    private static final Pattern CLASS_PATTERN = Pattern.compile("^(\\s*)class\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
-    private static final Pattern DEF_PATTERN =
-        Pattern.compile("^(\\s*)(?:async\\s+)?def\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(");
+public class PythonSymbolExtractor implements LanguageSymbolExtractor {
 
-    private static final class ScanState {
-        final String relativePath;
-        final List<String> lines;
-        String currentClass = "";
-        int currentClassIndent = -1;
+    private static final Pattern CLASS_PATTERN = Pattern.compile("^(\\s*)class\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
+    private static final Pattern DEF_PATTERN = Pattern.compile(
+            "^(\\s*)(?:async\\s+)?def\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\(");
+
+    private static class ScanState {
+        final String relativePath; // 当前源文件相对路径
+        final List<String> lines; // 原始源码行
+        String currentClass = ""; // 当前外层类名
+        int currentClassIndent = -1; // 当前外层类缩进空格数
 
         ScanState(String relativePath, List<String> lines) {
             this.relativePath = relativePath;
@@ -52,7 +52,7 @@ public final class PythonSymbolExtractor implements LanguageSymbolExtractor {
             state.currentClass = classMatcher.group(2);
             int endLine = findIndentedBlockEndLine(state.lines, lineIndex, state.currentClassIndent);
             symbols.add(new SymbolEntry(state.currentClass, SymbolKind.CLASS, state.relativePath, lineIndex + 1,
-                endLine, line.strip(), ""));
+                    endLine, line.strip(), ""));
             return;
         }
         Matcher defMatcher = DEF_PATTERN.matcher(line);
@@ -71,7 +71,7 @@ public final class PythonSymbolExtractor implements LanguageSymbolExtractor {
         int endLine = findIndentedBlockEndLine(state.lines, lineIndex, indent);
         SymbolKind kind = resolveDefKind(name, state.currentClass);
         return new SymbolEntry(name, kind, state.relativePath, lineIndex + 1, endLine,
-            state.lines.get(lineIndex).strip(), state.currentClass);
+                state.lines.get(lineIndex).strip(), state.currentClass);
     }
 
     private static SymbolKind resolveDefKind(String name, String containerName) {

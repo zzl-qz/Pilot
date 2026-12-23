@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.index;
 
 import java.util.ArrayDeque;
@@ -12,28 +11,28 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 源码词法轻量辅助：剥离字符串与注释后定位花括号代码块范围并提取代码标识符。
- *
- * <p>保留逐行 1:1 映射，使行号计算和标识符引用统计都不受注释或字符串内容干扰。
+ * 源码词法轻量辅助：剥离字符串与注释后定位花括号代码块范围并提取代码标识符，
+ * 保留逐行 1:1 映射以确保行号计算与标识符统计不受注释或字符串干扰
  */
 final class BraceBlockSupport {
+
     private static final Pattern IDENTIFIER_PATTERN = Pattern.compile("\\b([A-Za-z_][A-Za-z0-9_]{1,})\\b");
     private static final Set<String> COMMON_KEYWORDS = Set.of("public", "private", "protected", "static", "final",
-        "class", "interface", "record", "enum", "return", "import", "export", "const", "function", "async", "await",
-        "true", "false", "null", "void", "boolean", "string", "number", "from", "extends", "implements", "throws",
-        "default", "switch", "case", "break", "continue", "while", "else", "catch", "finally", "throw", "super", "this",
-        "package", "abstract", "synchronized", "volatile", "transient", "native", "sealed", "permits");
+            "class", "interface", "record", "enum", "return", "import", "export", "const", "function", "async",
+            "await", "true", "false", "null", "void", "boolean", "string", "number", "from", "extends", "implements",
+            "throws", "default", "switch", "case", "break", "continue", "while", "else", "catch", "finally", "throw",
+            "super", "this", "package", "abstract", "synchronized", "volatile", "transient", "native", "sealed",
+            "permits"); // 跨语言高频关键字，过滤后减少倒排索引噪音
 
-    private static final class MaskState {
-        boolean isInBlockComment;
-        /** 正在其中的三引号串：Java 文本块 {@code """} 或 Python 的 {@code """}/{@code '''}。 */
-        char activeTripleQuote;
-        char activeQuote;
-        final boolean javaTextBlocks;
-        final boolean python;
-        final boolean go;
-        final boolean rust;
-        final Deque<Integer> templateExprDepths = new ArrayDeque<>();
+    private static class MaskState {
+        boolean isInBlockComment; // 当前是否处于跨行块注释中
+        char activeTripleQuote; // 当前处于三引号串的引号字符（Java """ 或 Python """/'''）
+        char activeQuote; // 当前处于单引号/双引号/反引号字符串的引号字符
+        final boolean javaTextBlocks; // 是否启用 Java 文本块规则
+        final boolean python; // 是否启用 Python # 注释与三引号规则
+        final boolean go; // 是否启用 Go 原始反引号字符串规则
+        final boolean rust; // 是否启用 Rust 生命周期/字符字面量区分规则
+        final Deque<Integer> templateExprDepths = new ArrayDeque<>(); // JS/TS 模板字符串内嵌 ${...} 花括号深度栈
 
         MaskState(String language) {
             String normalized = language == null ? "" : language.strip().toLowerCase(Locale.ROOT);
@@ -52,9 +51,8 @@ final class BraceBlockSupport {
     }
 
     /**
-     * 按语言做词法剥离：Java 识别 15+ 三引号文本块；Python 识别 {@code #} 行注释与三引号多行串，
-     * 且不按 C 系规则解释 {@code //}、{@code /* *}{@code /} 和反引号；其他语言保持原有行为，
-     * 避免把 TS 私有字段 {@code #field} 当注释。
+     * 按语言做词法剥离：Java 识别三引号文本块；Python 识别 # 注释与三引号多行串且保留 // 整除；
+     * 其余语言避免把 TS 私有字段 #field 误判为注释
      */
     static List<String> stripCommentsAndStrings(List<String> lines, String language) {
         List<String> masked = new ArrayList<>(lines.size());
@@ -141,7 +139,6 @@ final class BraceBlockSupport {
         return consumeCodeChar(line, cursor, state, cleaned);
     }
 
-    /** 三引号串内部整段屏蔽，只有未转义的同类三引号才结束（可跨行）。 */
     private static int consumeTripleQuoteChar(String line, int cursor, MaskState state, StringBuilder cleaned) {
         char quote = state.activeTripleQuote;
         char current = line.charAt(cursor);
@@ -150,7 +147,7 @@ final class BraceBlockSupport {
             return cursor + 2;
         }
         if (current == quote && cursor + 2 < line.length() && line.charAt(cursor + 1) == quote
-            && line.charAt(cursor + 2) == quote) {
+                && line.charAt(cursor + 2) == quote) {
             state.activeTripleQuote = 0;
             cleaned.append("   ");
             return cursor + 3;
@@ -217,9 +214,9 @@ final class BraceBlockSupport {
             cleaned.append("   ");
             return cursor + 3;
         }
-        // Python 没有反引号模板字面量；Rust 生命周期参数（'a / 'static）不能按字符字面量吞掉整行
+        // Python 无反引号模板串；Rust 生命周期参数（'a / 'static）不能按字符字面量吞掉整行
         if (current == '"' || (current == '\'' && (!state.rust || isRustCharLiteral(line, cursor)))
-            || (current == '`' && !state.python)) {
+                || (current == '`' && !state.python)) {
             state.activeQuote = current;
             cleaned.append(' ');
             return cursor + 1;

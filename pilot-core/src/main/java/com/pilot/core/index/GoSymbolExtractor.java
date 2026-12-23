@@ -1,22 +1,23 @@
 package com.pilot.core.index;
 
+import com.pilot.core.util.FileNames;
+
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.util.FileNames;
-
 /**
- * Go 源文件符号提取器：识别 struct/interface/type 声明、函数、方法接收者与 {@code Test*} 测试函数。
+ * Go 源文件符号提取器：识别 struct/interface/type 声明、函数、方法接收者与 Test/Benchmark 测试函数
  */
-public final class GoSymbolExtractor implements LanguageSymbolExtractor {
-    private static final int MAX_SIGNATURE_LINE_LENGTH = 512;
-    private static final Pattern TYPE_PATTERN =
-        Pattern.compile("^\\s*type\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(struct|interface|\\S+)");
-    private static final Pattern FUNC_PATTERN =
-        Pattern.compile("^\\s*func\\s+(?:\\(([^)]++)\\)\\s++)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?:\\[[^\\]]*+\\])?\\s*\\(");
+public class GoSymbolExtractor implements LanguageSymbolExtractor {
+
+    private static final int MAX_SIGNATURE_LINE_LENGTH = 512; // 单行签名长度上限
+    private static final Pattern TYPE_PATTERN = Pattern.compile(
+            "^\\s*type\\s+([A-Za-z_][A-Za-z0-9_]*)\\s+(struct|interface|\\S+)");
+    private static final Pattern FUNC_PATTERN = Pattern.compile(
+            "^\\s*func\\s+(?:\\(([^)]++)\\)\\s++)?([A-Za-z_][A-Za-z0-9_]*)\\s*(?:\\[[^\\]]*+\\])?\\s*\\(");
 
     @Override
     public boolean canExtractFile(Path filePath) {

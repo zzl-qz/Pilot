@@ -1,5 +1,6 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.index;
+
+import com.pilot.core.util.FileNames;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -8,35 +9,33 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.util.FileNames;
-
 /**
- * TypeScript / JavaScript 源文件符号提取器：识别类、接口、类型别名、函数与测试块。
+ * TypeScript / JavaScript 源文件符号提取器：识别类、接口、类型别名、函数、类方法与测试块
  */
-public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
-    private static final Set<String> EXTENSIONS = Set.of("ts", "tsx", "js", "jsx", "mjs", "cjs");
-    private static final int MAX_SIGNATURE_LINE_LENGTH = 512;
-    private static final Pattern TYPE_PATTERN = Pattern.compile("^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?"
-        + "(class|interface|type|enum)\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
-    private static final Pattern FUNCTION_PATTERN = Pattern.compile(
-        "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\(");
-    private static final Pattern CONST_DECL_PREFIX =
-        Pattern.compile("^\\s*(?:export\\s+)?(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\b");
-    private static final Pattern CJS_EXPORT_PREFIX =
-        Pattern.compile("^\\s*(?:module\\.)?exports\\.([A-Za-z_$][A-Za-z0-9_$]*)\\s*=");
-    private static final Pattern CLASS_METHOD_PATTERN =
-        Pattern.compile("^\\s+(?:(?:public|private|protected|static|async|override|readonly)\\s++)*+"
-            + "(?:(?:get|set)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\([^)]*+\\)\\s*(?::[^{;]+)?\\{");
-    private static final Set<String> CONTROL_KEYWORDS =
-        Set.of("if", "for", "while", "switch", "catch", "try", "else", "return", "throw", "new", "function");
-    private static final Pattern TEST_CALL_PATTERN =
-        Pattern.compile("^\\s*(?:test|it)\\s*\\(\\s*['\"`]([^'\"`]+)['\"`]");
+public class TypeScriptSymbolExtractor implements LanguageSymbolExtractor {
 
+    private static final Set<String> EXTENSIONS = Set.of("ts", "tsx", "js", "jsx", "mjs", "cjs");
+    private static final int MAX_SIGNATURE_LINE_LENGTH = 512; // 单行签名长度上限
+    private static final Pattern TYPE_PATTERN = Pattern.compile("^\\s*(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?"
+            + "(class|interface|type|enum)\\s+([A-Za-z_$][A-Za-z0-9_$]*)");
+    private static final Pattern FUNCTION_PATTERN = Pattern.compile(
+            "^\\s*(?:export\\s+)?(?:default\\s+)?(?:async\\s+)?function\\s*\\*?\\s*([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\(");
+    private static final Pattern CONST_DECL_PREFIX = Pattern.compile(
+            "^\\s*(?:export\\s+)?(?:const|let|var)\\s+([A-Za-z_$][A-Za-z0-9_$]*)\\b");
+    private static final Pattern CJS_EXPORT_PREFIX = Pattern.compile(
+            "^\\s*(?:module\\.)?exports\\.([A-Za-z_$][A-Za-z0-9_$]*)\\s*=");
+    private static final Pattern CLASS_METHOD_PATTERN = Pattern.compile(
+            "^\\s+(?:(?:public|private|protected|static|async|override|readonly)\\s++)*+"
+                    + "(?:(?:get|set)\\s+)?([A-Za-z_$][A-Za-z0-9_$]*)(?:\\s*<[^>]*+>)?\\s*\\([^)]*+\\)\\s*(?::[^{;]+)?\\{");
+    private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "for", "while", "switch", "catch", "try", "else",
+            "return", "throw", "new", "function");
+    private static final Pattern TEST_CALL_PATTERN = Pattern.compile(
+            "^\\s*(?:test|it)\\s*\\(\\s*['\"`]([^'\"`]+)['\"`]");
     private static final Pattern MASKED_TEST_PREFIX = Pattern.compile("^\\s*(?:test|it)\\s*\\(");
 
-    private static final class ScanState {
-        String currentContainer = "";
-        int currentContainerEndLine;
+    private static class ScanState {
+        String currentContainer = ""; // 当前所在的类或接口名称
+        int currentContainerEndLine; // 当前容器作用域结束行号（1-based）
     }
 
     @Override
@@ -62,7 +61,7 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
     }
 
     private static SymbolEntry matchLineSymbol(String relativePath, List<String> lines, List<String> masked,
-        int lineIndex, ScanState state) {
+            int lineIndex, ScanState state) {
         String rawLine = lines.get(lineIndex);
         String maskedLine = masked.get(lineIndex);
         if (MASKED_TEST_PREFIX.matcher(maskedLine).find()) {
@@ -70,7 +69,7 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
             if (testMatcher.find()) {
                 int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
                 return new SymbolEntry(testMatcher.group(1), SymbolKind.TEST, relativePath, lineIndex + 1, endLine,
-                    rawLine.strip(), "");
+                        rawLine.strip(), "");
             }
         }
         Matcher typeMatcher = TYPE_PATTERN.matcher(maskedLine);
@@ -82,13 +81,13 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
                 state.currentContainerEndLine = endLine;
             }
             return new SymbolEntry(typeMatcher.group(2), kind, relativePath, lineIndex + 1, endLine, rawLine.strip(),
-                "");
+                    "");
         }
         return matchFunctionSymbol(relativePath, rawLine, masked, lineIndex, state);
     }
 
     private static SymbolEntry matchFunctionSymbol(String relativePath, String rawLine, List<String> masked,
-        int lineIndex, ScanState state) {
+            int lineIndex, ScanState state) {
         String maskedLine = masked.get(lineIndex);
         if (maskedLine.length() > MAX_SIGNATURE_LINE_LENGTH) {
             return null;
@@ -97,25 +96,27 @@ public final class TypeScriptSymbolExtractor implements LanguageSymbolExtractor 
         if (functionMatcher.find()) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
             return new SymbolEntry(functionMatcher.group(1), SymbolKind.FUNCTION, relativePath, lineIndex + 1, endLine,
-                rawLine.strip(), "");
+                    rawLine.strip(), "");
         }
         String arrowOrExportFn = matchConstOrCjsFunctionName(maskedLine);
         if (arrowOrExportFn != null) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
             return new SymbolEntry(arrowOrExportFn, SymbolKind.FUNCTION, relativePath, lineIndex + 1, endLine,
-                rawLine.strip(), "");
+                    rawLine.strip(), "");
         }
         Matcher methodMatcher = CLASS_METHOD_PATTERN.matcher(maskedLine);
         if (!state.currentContainer.isEmpty() && methodMatcher.find()
-            && !CONTROL_KEYWORDS.contains(methodMatcher.group(1))) {
+                && !CONTROL_KEYWORDS.contains(methodMatcher.group(1))) {
             int endLine = BraceBlockSupport.findMatchingBraceEndLine(masked, lineIndex);
             return new SymbolEntry(methodMatcher.group(1), SymbolKind.METHOD, relativePath, lineIndex + 1, endLine,
-                rawLine.strip(), state.currentContainer);
+                    rawLine.strip(), state.currentContainer);
         }
         return null;
     }
 
-    /** 线性扫描 const/let/var 与 CommonJS exports 函数定义，避免复杂 TS 函数类型标注触发正则回溯。 */
+    /**
+     * 线性扫描 const/let/var 与 CommonJS exports 函数定义，避免复杂 TS 函数类型标注触发正则回溯
+     */
     public static String matchConstOrCjsFunctionName(String maskedLine) {
         Matcher cjs = CJS_EXPORT_PREFIX.matcher(maskedLine);
         if (cjs.find() && isFunctionRhs(maskedLine, cjs.end())) {

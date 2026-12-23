@@ -1,4 +1,3 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.index;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;

@@ -6,33 +6,34 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * {@code READ_ONLY} 模式下只读钩子命令的严格安全校验器（fail-closed）。
- *
- * <p>仅允许不带任何 shell 控制/重定向/命令替换元字符、且命中纯只读白名单的单条命令通过；
- * 任何写入、重定向、管道、子 shell、脚本解释器或路径可执行文件一律拒绝。
+ * READ_ONLY 模式下只读钩子命令的严格安全校验器（fail-closed）：
+ * 仅允许不带任何 shell 控制/重定向/命令替换元字符且命中纯只读白名单的单条命令通过
  */
 public final class HookReadOnlyValidator {
-    private static final Set<String> PURE_READ_ONLY_EXECUTABLES =
-        Set.of("echo", "printf", "pwd", "whoami", "uname", "date", "id", "ls", "cat", "head", "tail", "wc", "stat",
-            "file", "basename", "dirname", "realpath", "grep", "test", "[", "true", "false");
+
+    private static final Set<String> PURE_READ_ONLY_EXECUTABLES = Set.of("echo", "printf", "pwd", "whoami", "uname",
+            "date", "id", "ls", "cat", "head", "tail", "wc", "stat", "file", "basename", "dirname", "realpath", "grep",
+            "test", "[", "true", "false"); // 允许直接放行的纯只读可执行名白名单
 
     private static final Set<String> SAFE_GIT_GLOBAL_FLAGS = Set.of("--no-pager", "--no-optional-locks",
-        "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs");
+            "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"); // 只读 git 全局标志白名单
 
     private static final Set<String> GIT_READ_ONLY_SUBCOMMANDS = Set.of("status", "diff", "log", "show", "rev-parse",
-        "describe", "ls-files", "rev-list", "symbolic-ref", "branch", "tag", "remote");
+            "describe", "ls-files", "rev-list", "symbolic-ref", "branch", "tag", "remote"); // 允许的 git 只读子命令
 
-    private static final Set<String> GIT_BRANCH_READ_FLAGS =
-        Set.of("-a", "--all", "-r", "--remotes", "-v", "-vv", "--verbose", "--show-current", "-l", "--list", "--merged",
-            "--no-merged", "--contains", "--no-contains", "--points-at");
+    private static final Set<String> GIT_BRANCH_READ_FLAGS = Set.of("-a", "--all", "-r", "--remotes", "-v", "-vv",
+            "--verbose", "--show-current", "-l", "--list", "--merged", "--no-merged", "--contains", "--no-contains",
+            "--points-at");
 
-    private static final Set<String> GIT_TAG_READ_FLAGS =
-        Set.of("-l", "--list", "-n", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at");
+    private static final Set<String> GIT_TAG_READ_FLAGS = Set.of("-l", "--list", "-n", "--contains", "--no-contains",
+            "--merged", "--no-merged", "--points-at");
 
     private HookReadOnlyValidator() {
     }
 
-    /** 检查命令是否为不含写副作用且不含 shell 逃逸元字符的纯只读命令。 */
+    /**
+     * 检查命令是否为不含写副作用且不含 shell 逃逸元字符的纯只读命令
+     */
     public static boolean isSafeReadOnlyCommand(String rawCommand) {
         if (rawCommand == null || rawCommand.isBlank()) {
             return false;
@@ -46,9 +47,9 @@ public final class HookReadOnlyValidator {
             return false;
         }
         String rawExecutable = tokens.getFirst();
-        // 拒绝任何带路径分隔符的可执行文件（防止调用工作区内伪装成只读的本地脚本）
+        // 拒绝带路径分隔符或环境变量赋值的可执行名，防止调用工作区内本地脚本
         if (rawExecutable.isEmpty() || rawExecutable.contains("/") || rawExecutable.contains("\\")
-            || rawExecutable.contains("=")) {
+                || rawExecutable.contains("=")) {
             return false;
         }
         String executable = rawExecutable.toLowerCase(Locale.ROOT);
@@ -64,23 +65,22 @@ public final class HookReadOnlyValidator {
         return false;
     }
 
-    /** ripgrep 支持 --pre / --hostname-bin 等外部程序调用选项，只读模式必须显式拦截。 */
     private static boolean isReadOnlyRipgrep(List<String> tokens) {
+        // 拦截 ripgrep 可触发外部程序调用的 --pre / --pre-glob / --hostname-bin 选项
         for (int i = 1; i < tokens.size(); i++) {
             String lower = tokens.get(i).toLowerCase(Locale.ROOT);
             if ("--".equals(lower)) {
                 return true;
             }
             if (lower.equals("--pre") || lower.startsWith("--pre=") || lower.equals("--pre-glob")
-                || lower.startsWith("--pre-glob=") || lower.equals("--hostname-bin")
-                || lower.startsWith("--hostname-bin=")) {
+                    || lower.startsWith("--pre-glob=") || lower.equals("--hostname-bin")
+                    || lower.startsWith("--hostname-bin=")) {
                 return false;
             }
         }
         return true;
     }
 
-    /** 拒绝重定向、管道、逻辑串联、命令替换、变量展开与换行等任意 shell 组合语法。 */
     private static boolean containsUnsafeShellSyntax(String command) {
         char quote = 0;
         boolean escaped = false;
@@ -186,7 +186,8 @@ public final class HookReadOnlyValidator {
         List<String> args = tokens.subList(subIndex + 1, tokens.size());
         for (String arg : args) {
             if (arg.equals("--no-index") || arg.equals("--output") || arg.startsWith("--output=") || arg.equals("-O")
-                || arg.startsWith("--open-files-in-pager") || arg.equals("--ext-diff") || arg.equals("--textconv")) {
+                    || arg.startsWith("--open-files-in-pager") || arg.equals("--ext-diff")
+                    || arg.equals("--textconv")) {
                 return false;
             }
         }
@@ -194,13 +195,13 @@ public final class HookReadOnlyValidator {
             case "branch" -> isReadOnlyGitListing(args, GIT_BRANCH_READ_FLAGS);
             case "tag" -> isReadOnlyGitListing(args, GIT_TAG_READ_FLAGS);
             case "remote" -> args.isEmpty() || args.equals(List.of("-v"))
-                || (args.size() == 2 && ("show".equals(args.getFirst()) || "get-url".equals(args.getFirst())));
+                    || (args.size() == 2 && ("show".equals(args.getFirst()) || "get-url".equals(args.getFirst())));
             default -> true;
         };
     }
 
-    /** 白名单校验 git 全局选项，严防 -ccore.fsmonitor=... / -ccore.pager=... 等紧凑参数绕过。 */
     private static int findGitSubcommandIndex(List<String> tokens) {
+        // 严格白名单校验 git 全局选项，严防 -ccore.fsmonitor=... / -ccore.pager=... 等紧凑参数绕过
         int i = 1;
         while (i < tokens.size()) {
             String token = tokens.get(i);
@@ -234,7 +235,7 @@ public final class HookReadOnlyValidator {
         boolean explicitList = false;
         for (String arg : args) {
             if (arg.equals("-l") || arg.equals("--list") || arg.equals("--contains") || arg.equals("--no-contains")
-                || arg.equals("--merged") || arg.equals("--no-merged") || arg.equals("--points-at")) {
+                    || arg.equals("--merged") || arg.equals("--no-merged") || arg.equals("--points-at")) {
                 explicitList = true;
                 continue;
             }
