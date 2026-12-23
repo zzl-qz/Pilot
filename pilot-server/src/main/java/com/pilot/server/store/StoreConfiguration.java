@@ -22,8 +22,7 @@ import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 存储装配：{@code pilot.store=sqlite}（默认，落盘到项目下的 {@code .pilot/pilot.db}）或 {@code memory}（进程内）。
- * 测试使用 memory，避免污染本地数据库。
+ * 存储装配：支持 pilot.store=sqlite（默认，落盘到 .pilot/pilot.db）与 memory（进程内测试模式）
  */
 @Configuration(proxyBeanMethods = false)
 public class StoreConfiguration {
@@ -56,6 +55,12 @@ public class StoreConfiguration {
     }
 
     @Bean
+    @ConditionalOnProperty(name = "pilot.store", havingValue = "memory")
+    RunRepository noopRunRepository() {
+        return RunRepository.noop();
+    }
+
+    @Bean
     @ConditionalOnProperty(name = "pilot.store", havingValue = "sqlite", matchIfMissing = true)
     ProjectRepository jdbcProjectRepository(SqliteStore store) {
         return new JdbcProjectRepository(store);
@@ -67,7 +72,7 @@ public class StoreConfiguration {
         return new InMemoryProjectRepository();
     }
 
-    /** 对话记忆与会话事件分开存：事件是审计日志，记忆才是模型看到的上下文。 */
+    /** 对话记忆与会话事件分开存储：事件是审计日志，记忆是模型看到的上下文 */
     @Bean
     @ConditionalOnProperty(name = "pilot.store", havingValue = "sqlite", matchIfMissing = true)
     ConversationRepository jdbcConversationRepository(SqliteStore store, ObjectMapper mapper) {
@@ -92,13 +97,7 @@ public class StoreConfiguration {
         return new InMemoryPlanRepository();
     }
 
-    @Bean
-    @ConditionalOnProperty(name = "pilot.store", havingValue = "memory")
-    RunRepository noopRunRepository() {
-        return RunRepository.noop();
-    }
-
-    /** 可恢复调度状态与幂等账本的存储端口；内存模式退化为不持久化。 */
+    /** 可恢复调度状态与幂等账本的存储端口；内存模式退化为不持久化 */
     @Bean
     @ConditionalOnProperty(name = "pilot.store", havingValue = "sqlite", matchIfMissing = true)
     RunCheckpointRepository jdbcRunCheckpointRepository(SqliteStore store) {

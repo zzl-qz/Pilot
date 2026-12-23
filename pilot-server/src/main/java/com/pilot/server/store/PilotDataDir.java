@@ -6,19 +6,15 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * 运行期数据的根目录：会话库、快照、trace、附件都放在这里。
- *
- * <p>默认是<strong>项目目录下的 {@code .pilot/}</strong>（{@code ${user.dir}/.pilot}），
- * 不再默认写入 C 盘用户目录；需要换位置时设置 {@code pilot.data.dir}
- * 或环境变量 {@code PILOT_DATA_DIR}。
- *
- * <p>{@code .pilot/} 已在 .gitignore 中，不会被提交。
+ * 运行期数据根目录：统一管理会话库、快照、trace 与附件所在路径。
+ * 默认落在当前项目目录下的 .pilot/，可通过 pilot.data.dir 或 PILOT_DATA_DIR 显式覆写
  */
 @Component
 public class PilotDataDir {
-    private final Path root;
-    private final boolean explicitlyConfigured;
-    private final DataMaintenance maintenance = new DataMaintenance();
+
+    private final Path root; // 规范化后的数据根目录绝对路径
+    private final boolean explicitlyConfigured; // 是否由用户显式配置，而非默认项目目录
+    private final DataMaintenance maintenance = new DataMaintenance(); // 数据目录级维护排空锁
 
     public PilotDataDir(@Value("${pilot.data.dir:}") String configured) {
         explicitlyConfigured = configured != null && !configured.isBlank();
@@ -30,7 +26,7 @@ public class PilotDataDir {
         return root;
     }
 
-    /** 是否由用户显式指定（{@code pilot.data.dir} / {@code PILOT_DATA_DIR}），而不是默认的项目目录。 */
+    /** 是否由用户显式指定（pilot.data.dir / PILOT_DATA_DIR），而非默认项目目录 */
     public boolean explicitlyConfigured() {
         return explicitlyConfigured;
     }
@@ -39,7 +35,7 @@ public class PilotDataDir {
         return maintenance;
     }
 
-    /** 拼出子路径，例如 {@code file("traces", sessionId + ".jsonl")}。 */
+    /** 拼接数据目录下的子路径，例如 file("traces", sessionId + ".jsonl") */
     public Path file(String... parts) {
         Path path = root;
         for (String part : parts) {
