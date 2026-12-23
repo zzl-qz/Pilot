@@ -1,0 +1,335 @@
+package com.pilot.core.browser;
+
+import com.pilot.core.browser.BrowserBackend.BrowserException;
+import tools.jackson.databind.JsonNode;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Playwright sidecar 协议编解码、元信息提取与稳定性兜底策略
+ */
+final class PlaywrightBackendProtocol {
+
+    private static final int MAX_SCREENSHOT_RETRIES = 2;
+    private static final long SCREENSHOT_RETRY_DELAY_MS = 180L;
+    private static final Duration CLICK_FALLBACK_SCROLL_TIMEOUT = Duration.ofSeconds(4);
+
+    @FunctionalInterface
+    interface RequestSender {
+        JsonNode send(String sessionId, String op, Map<String, Object> arguments, Duration timeout);
+    }
+
+    private PlaywrightBackendProtocol() {
+    }
+
+    /**
+     * 判断握手响应的能力列表是否声明了页面镜像支持
+     */
+    static boolean declaresMirror(JsonNode capabilities) {
+        if (!capabilities.isArray()) {
+            return false;
+        }
+        for (JsonNode item : capabilities) {
+            if ("mirror".equals(item.asString())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 针对点击指针事件拦截与瞬态截图缺失提供有界兜底，避免重复超时与空截图失败
+     */
+    static JsonNode executeWithStabilityFallback(RequestSender sender, String sessionId, String op,
+            Map<String, Object> arguments, Duration timeout) {
+        if (isClickOp(op)) {
+            return executeClickWithInterceptFallback(sender, sessionId, op, arguments, timeout);
+        }
+        if (requiresScreenshotCapture(op, arguments)) {
+            return executeScreenshotWithRetry(sender, sessionId, op, arguments, timeout);
+        }
+        return sender.send(sessionId, op, arguments, timeout);
+    }
+
+    /**
+     * 从 sidecar 响应体提取结构化宿主机事实元信息
+     */
+    static Map<String, Object> extractMetadata(JsonNode reply) {
+        if (reply == null || !reply.isObject()) {
+            return Map.of();
+        }
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        putIfNonBlank(metadata, "url", reply.path("url").asString(""));
+        putIfNonBlank(metadata, "title", reply.path("title").asString(""));
+        putBooleanIfPresent(metadata, reply, "loading");
+        putBooleanIfPresent(metadata, reply, "canGoBack");
+        putBooleanIfPresent(metadata, reply, "canGoForward");
+        putBooleanIfPresent(metadata, reply, "sensitive");
+        if (reply.path("layoutPass").isBoolean()) {
+            metadata.put("layoutPass", reply.get("layoutPass").asBoolean());
+            metadata.put("layoutSummary", reply.path("layoutSummary").asString(""));
+        }
+        if (reply.path("observationFailed").isBoolean()) {
+            metadata.put("observationFailed", reply.get("observationFailed").asBoolean());
+        }
+        putIntIfPresent(metadata, reply, "consoleErrors");
+        putIntIfPresent(metadata, reply, "pageErrors");
+        putIntIfPresent(metadata, reply, "failedRequests");
+        putStringIfPresent(metadata, reply, "tabId");
+        putStringIfPresent(metadata, reply, "activeTabId");
+        extractTabs(metadata, reply.get("tabs"));
+        extractBlockedOrigins(metadata, reply.get("blockedOrigins"));
+        extractGate(metadata, reply.get("gate"));
+        extractDownload(metadata, reply.get("download"));
+        extractRecording(metadata, reply.get("recording"));
+        return metadata.isEmpty() ? Map.of() : Map.copyOf(metadata);
+    }
+
+    static boolean isAvailabilityFatalMessage(String message) {
+        return message.startsWith("浏览器启动失败") || message.startsWith("没有找到可用的");
+    }
+
+    static String friendlyError(String message) {
+        String text = message == null ? "" : message;
+        if (text.contains("Cannot find module") || text.contains("playwright-core")) {
+            return "浏览器运行时依赖尚未安装（playwright-core 未就绪）。服务启动时会自动安装，请稍后再试。";
+        }
+        return text;
+    }
+
+    private static JsonNode executeClickWithInterceptFallback(RequestSender sender, String sessionId, String op,
+            Map<String, Object> arguments, Duration timeout) {
+        try {
+            return sender.send(sessionId, op, arguments, timeout);
+        } catch (BrowserException e) {
+            if (!isPointerInterceptFailure(e.getMessage()) || Boolean.TRUE.equals(arguments.get("force"))) {
+                throw e;
+            }
+            scrollTargetIntoViewQuietly(sender, sessionId, arguments);
+            Map<String, Object> forced = new LinkedHashMap<>(arguments);
+            forced.put("force", true);
+            return sender.send(sessionId, op, forced, timeout);
+        }
+    }
+
+    private static void scrollTargetIntoViewQuietly(RequestSender sender, String sessionId,
+            Map<String, Object> arguments) {
+        Object ref = arguments.get("ref");
+        Object selector = arguments.get("selector");
+        if (ref == null && selector == null) {
+            return;
+        }
+        Map<String, Object> scrollArgs = new LinkedHashMap<>();
+        if (ref != null) {
+            scrollArgs.put("ref", ref);
+        }
+        if (selector != null) {
+            scrollArgs.put("selector", selector);
+        }
+        Object frame = arguments.get("frame");
+        if (frame != null) {
+            scrollArgs.put("frame", frame);
+        }
+        try {
+            sender.send(sessionId, "scroll", scrollArgs, CLICK_FALLBACK_SCROLL_TIMEOUT);
+        } catch (BrowserException ignored) {
+            // 滚入视口失败不阻断后续强制点击兜底
+        }
+    }
+
+    private static JsonNode executeScreenshotWithRetry(RequestSender sender, String sessionId, String op,
+            Map<String, Object> arguments, Duration timeout) {
+        long deadlineNanos = System.nanoTime() + Math.max(1L, timeout.toNanos());
+        JsonNode lastReply = null;
+        BrowserException lastError = null;
+        for (int attempt = 0; attempt <= MAX_SCREENSHOT_RETRIES; attempt++) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+            if (attempt > 0 && remainingMs < 250L) {
+                break;
+            }
+            Duration attemptTimeout = Duration.ofMillis(Math.max(250L, remainingMs));
+            try {
+                JsonNode reply = sender.send(sessionId, op, arguments, attemptTimeout);
+                lastReply = reply;
+                if (hasNonEmptyScreenshot(reply) || attempt >= MAX_SCREENSHOT_RETRIES) {
+                    return reply;
+                }
+            } catch (BrowserException e) {
+                lastError = e;
+                if (attempt >= MAX_SCREENSHOT_RETRIES || !isTransientScreenshotError(e.getMessage())) {
+                    throw e;
+                }
+            }
+            sleepRetryPause(deadlineNanos);
+        }
+        if (lastReply != null) {
+            return lastReply;
+        }
+        throw lastError != null ? lastError : new BrowserException("未取得截图");
+    }
+
+    private static void sleepRetryPause(long deadlineNanos) {
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+        long delay = Math.min(SCREENSHOT_RETRY_DELAY_MS, Math.max(0L, remainingMs / 4));
+        if (delay <= 0L) {
+            return;
+        }
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new BrowserException("浏览器操作被中断");
+        }
+    }
+
+    private static boolean isClickOp(String op) {
+        return "click".equals(op) || "dblclick".equals(op) || "right_click".equals(op);
+    }
+
+    private static boolean isPointerInterceptFailure(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return lower.contains("intercepts pointer events") || lower.contains("not receiving pointer events")
+                || lower.contains("outside of the viewport");
+    }
+
+    private static boolean requiresScreenshotCapture(String op, Map<String, Object> arguments) {
+        return "screenshot".equals(op) || "observe".equals(op)
+                || ("inspect".equals(op) && Boolean.TRUE.equals(arguments.get("observeAfter")));
+    }
+
+    private static boolean hasNonEmptyScreenshot(JsonNode reply) {
+        if (reply == null) {
+            return false;
+        }
+        String screenshot = reply.path("screenshot").asString("");
+        if (screenshot.isBlank()) {
+            return false;
+        }
+        try {
+            Path file = Path.of(screenshot);
+            return Files.isRegularFile(file) && Files.size(file) > 0L;
+        } catch (RuntimeException | IOException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isTransientScreenshotError(String message) {
+        if (message == null || message.isBlank()) {
+            return false;
+        }
+        if (isAvailabilityFatalMessage(message) || message.contains("浏览器已关闭")
+                || message.contains("找不到 Node.js") || message.contains("sidecar 脚本缺失")) {
+            return false;
+        }
+        String lower = message.toLowerCase(Locale.ROOT);
+        return message.contains("未取得截图") || message.contains("截图失败") || lower.contains("screenshot");
+    }
+
+    private static void putIfNonBlank(Map<String, Object> metadata, String key, String value) {
+        if (!value.isBlank()) {
+            metadata.put(key, value);
+        }
+    }
+
+    private static void putBooleanIfPresent(Map<String, Object> metadata, JsonNode reply, String key) {
+        if (reply.has(key) && reply.get(key).isBoolean()) {
+            metadata.put(key, reply.get(key).asBoolean());
+        }
+    }
+
+    private static void putIntIfPresent(Map<String, Object> metadata, JsonNode reply, String key) {
+        if (reply.has(key) && reply.get(key).isNumber()) {
+            metadata.put(key, reply.get(key).asInt());
+        }
+    }
+
+    private static void putStringIfPresent(Map<String, Object> metadata, JsonNode reply, String key) {
+        if (reply.has(key) && reply.get(key).isString()) {
+            metadata.put(key, reply.get(key).asString());
+        }
+    }
+
+    private static void extractTabs(Map<String, Object> metadata, JsonNode tabsNode) {
+        if (tabsNode == null || !tabsNode.isArray()) {
+            return;
+        }
+        List<Map<String, Object>> tabList = new ArrayList<>();
+        for (JsonNode item : tabsNode) {
+            if (item != null && item.isObject()) {
+                String id = item.path("id").asString("");
+                if (!id.isBlank()) {
+                    Map<String, Object> tab = new LinkedHashMap<>();
+                    tab.put("id", id);
+                    tab.put("title", item.path("title").asString(""));
+                    tab.put("url", item.path("url").asString(""));
+                    tab.put("active", item.path("active").asBoolean(false));
+                    tabList.add(Map.copyOf(tab));
+                }
+            }
+        }
+        metadata.put("tabs", List.copyOf(tabList));
+    }
+
+    private static void extractBlockedOrigins(Map<String, Object> metadata, JsonNode blocked) {
+        if (blocked == null || !blocked.isArray() || blocked.isEmpty()) {
+            return;
+        }
+        List<String> list = new ArrayList<>();
+        for (JsonNode item : blocked) {
+            String value = item.asString("");
+            if (!value.isBlank()) {
+                list.add(value);
+            }
+        }
+        if (!list.isEmpty()) {
+            metadata.put("blockedOrigins", List.copyOf(list));
+        }
+    }
+
+    private static void extractGate(Map<String, Object> metadata, JsonNode gate) {
+        if (gate == null || !gate.isObject()) {
+            return;
+        }
+        String kind = gate.path("kind").asString("");
+        if (!kind.isBlank()) {
+            metadata.put("gate", Map.of("kind", kind, "reason", gate.path("reason").asString("")));
+        }
+    }
+
+    private static void extractDownload(Map<String, Object> metadata, JsonNode download) {
+        if (download == null || !download.isObject()) {
+            return;
+        }
+        Map<String, Object> dl = new LinkedHashMap<>();
+        dl.put("name", download.path("name").asString(""));
+        dl.put("path", download.path("path").asString(""));
+        dl.put("mimeType", download.path("mimeType").asString(""));
+        dl.put("sizeBytes", download.path("sizeBytes").asLong(0L));
+        dl.put("basis", download.path("basis").asString(""));
+        metadata.put("download", Map.copyOf(dl));
+    }
+
+    private static void extractRecording(Map<String, Object> metadata, JsonNode recording) {
+        if (recording == null || !recording.isObject()) {
+            return;
+        }
+        Map<String, Object> rec = new LinkedHashMap<>();
+        rec.put("path", recording.path("path").asString(""));
+        rec.put("frames", recording.path("frames").asInt(0));
+        rec.put("actions", recording.path("actions").asInt(0));
+        rec.put("durationMs", recording.path("durationMs").asLong(0L));
+        metadata.put("recording", Map.copyOf(rec));
+    }
+}

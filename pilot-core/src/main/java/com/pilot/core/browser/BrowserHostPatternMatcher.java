@@ -1,10 +1,14 @@
-// 已遵守 Clean Code 规范版本：v1.0
 package com.pilot.core.browser;
+
+import lombok.Getter;
 
 import java.util.Locale;
 
-/** 浏览器主机白名单/黑名单模式解析与匹配助手（精确主机、*.domain、RFC1918 CIDR 与前缀通配）。 */
+/**
+ * 浏览器主机白名单/黑名单模式解析与匹配助手（精确主机、{@code *.domain}、RFC1918 CIDR 与前缀通配）
+ */
 final class BrowserHostPatternMatcher {
+
     private static final int IPV4_OCTET_COUNT = 4;
     private static final int MAX_OCTET = 255;
 
@@ -36,7 +40,7 @@ final class BrowserHostPatternMatcher {
             return matchesCidr(pattern, host, allowWildcardAll);
         }
         return pattern.endsWith(".*") ? matchesIpv4Wildcard(pattern, host, allowWildcardAll)
-            : BrowserHostPolicy.normalizeHost(pattern).equals(host);
+                : BrowserHostPolicy.normalizeHost(pattern).equals(host);
     }
 
     static boolean isValidHostname(String host) {
@@ -68,7 +72,7 @@ final class BrowserHostPatternMatcher {
 
     static boolean isPrivateLanOctets(int firstOctet, int secondOctet) {
         return firstOctet == 10 || (firstOctet == 172 && secondOctet >= 16 && secondOctet <= 31)
-            || (firstOctet == 192 && secondOctet == 168);
+                || (firstOctet == 192 && secondOctet == 168);
     }
 
     private static boolean matchesCidr(String pattern, String host, boolean allowBroadRange) {
@@ -77,7 +81,7 @@ final class BrowserHostPatternMatcher {
             return false;
         }
         CidrBlock block = allowBroadRange ? parseAnyIpv4Cidr(pattern) : parsePrivateLanCidr(pattern);
-        return block != null && (toUnsignedIpv4(hostOctets) & block.mask()) == block.network();
+        return block != null && (toUnsignedIpv4(hostOctets) & block.getMask()) == block.getNetwork();
     }
 
     private static boolean matchesIpv4Wildcard(String pattern, String host, boolean allowBroadRange) {
@@ -99,17 +103,16 @@ final class BrowserHostPatternMatcher {
 
     private static CidrBlock parsePrivateLanCidr(String token) {
         CidrBlock block = parseAnyIpv4Cidr(token);
-        if (block == null || block.prefixLength() < 8) {
+        if (block == null || block.getPrefixLength() < 8) {
             return null;
         }
-        int startFirst = (int)((block.network() >>> 24) & 0xFF);
-        int startSecond = (int)((block.network() >>> 16) & 0xFF);
-        int endFirst = (int)((block.broadcast() >>> 24) & 0xFF);
-        int endSecond = (int)((block.broadcast() >>> 16) & 0xFF);
-        boolean inSameRfc1918 =
-            (startFirst == 10 && endFirst == 10)
+        int startFirst = (int) ((block.getNetwork() >>> 24) & 0xFF);
+        int startSecond = (int) ((block.getNetwork() >>> 16) & 0xFF);
+        int endFirst = (int) ((block.getBroadcast() >>> 24) & 0xFF);
+        int endSecond = (int) ((block.getBroadcast() >>> 16) & 0xFF);
+        boolean inSameRfc1918 = (startFirst == 10 && endFirst == 10)
                 || (startFirst == 172 && endFirst == 172 && startSecond >= 16 && startSecond <= 31 && endSecond >= 16
-                    && endSecond <= 31)
+                        && endSecond <= 31)
                 || (startFirst == 192 && endFirst == 192 && startSecond == 168 && endSecond == 168);
         return inSameRfc1918 ? block : null;
     }
@@ -158,12 +161,12 @@ final class BrowserHostPatternMatcher {
     }
 
     private static long toUnsignedIpv4(int[] octets) {
-        return ((long)octets[0] << 24) | ((long)octets[1] << 16) | ((long)octets[2] << 8) | octets[3];
+        return ((long) octets[0] << 24) | ((long) octets[1] << 16) | ((long) octets[2] << 8) | octets[3];
     }
 
     private static boolean isValidHostLabel(String label) {
         if (label.isEmpty() || label.length() > 63 || label.charAt(0) == '-'
-            || label.charAt(label.length() - 1) == '-') {
+                || label.charAt(label.length() - 1) == '-') {
             return false;
         }
         for (int index = 0; index < label.length(); index++) {
@@ -175,6 +178,18 @@ final class BrowserHostPatternMatcher {
         return true;
     }
 
-    private record CidrBlock(long network, long broadcast, long mask, int prefixLength) {
+    @Getter
+    private static class CidrBlock {
+        private final long network;
+        private final long broadcast;
+        private final long mask;
+        private final int prefixLength;
+
+        CidrBlock(long network, long broadcast, long mask, int prefixLength) {
+            this.network = network;
+            this.broadcast = broadcast;
+            this.mask = mask;
+            this.prefixLength = prefixLength;
+        }
     }
 }

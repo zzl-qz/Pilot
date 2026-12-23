@@ -1,11 +1,15 @@
 package com.pilot.core.browser;
 
+import com.pilot.core.util.ListenerList;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+import lombok.Getter;
+
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -13,21 +17,18 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 
-import com.pilot.core.util.ListenerList;
-import com.pilot.kit.util.Checks;
-import com.pilot.kit.util.Copies;
-
 /**
  * 浏览器接管等待协议：当智能体遇到登录、MFA、验证码或支付门控时挂起并等待用户完成，
- * 用户在界面点击「我已完成，交回智能体」或取消后立即唤醒对应的阻塞调用。
+ * 用户在界面点击「我已完成，交回智能体」或取消后立即唤醒对应的阻塞调用
  */
-public final class BrowserHandoffBroker {
+public class BrowserHandoffBroker {
+
     public enum EventKind {
         REQUESTED, RESUMED, CANCELLED
     }
 
     public record PendingHandoff(String handoffId, String sessionId, String browserSessionId, String agentId,
-        String kind, String reason, String url, Instant requestedAt, Instant expiresAt) {
+            String kind, String reason, String url, Instant requestedAt, Instant expiresAt) {
         public PendingHandoff {
             handoffId = Copies.trimmed(handoffId);
             sessionId = Copies.trimmed(sessionId);
@@ -59,12 +60,11 @@ public final class BrowserHandoffBroker {
     }
 
     public BrowserHandoffBroker(Clock clock) {
-        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.clock = Checks.isNotNull(clock, "clock 不能为空");
     }
 
     public CompletableFuture<Resolution> request(PendingHandoff handoff, Duration timeout) {
-        Checks.isTrue(handoff != null && !handoff.browserSessionId().isBlank(),
-            () -> new IllegalArgumentException("browserSessionId must not be blank"));
+        Checks.isTrue(handoff != null && !handoff.browserSessionId().isBlank(), "browserSessionId 不能为空");
         String key = handoff.browserSessionId();
         Instant requestedAt = handoff.requestedAt() != null ? handoff.requestedAt() : clock.instant();
         Instant expiresAt = handoff.expiresAt();
@@ -72,12 +72,12 @@ public final class BrowserHandoffBroker {
             expiresAt = requestedAt.plus(timeout);
         }
         PendingHandoff normalized = new PendingHandoff(handoff.handoffId(), handoff.sessionId(), key, handoff.agentId(),
-            handoff.kind(), handoff.reason(), handoff.url(), requestedAt, expiresAt);
+                handoff.kind(), handoff.reason(), handoff.url(), requestedAt, expiresAt);
         CompletableFuture<Resolution> future = new CompletableFuture<>();
         Entry entry = new Entry(normalized, future);
         Entry previous = waiting.put(key, entry);
         if (previous != null) {
-            previous.future().complete(new Resolution(false, "被新的接管请求替代"));
+            previous.getFuture().complete(new Resolution(false, "被新的接管请求替代"));
         }
         future.whenComplete((ignored, error) -> {
             if (waiting.remove(key, entry)) {
@@ -103,11 +103,11 @@ public final class BrowserHandoffBroker {
         }
         int cancelled = 0;
         for (Entry entry : List.copyOf(waiting.values())) {
-            PendingHandoff handoff = entry.handoff();
+            PendingHandoff handoff = entry.getHandoff();
             if (key.equals(handoff.sessionId()) || key.equals(handoff.browserSessionId())) {
                 if (waiting.remove(handoff.browserSessionId(), entry)) {
                     String text = Copies.trimmed(reason);
-                    entry.future().complete(new Resolution(false, text));
+                    entry.getFuture().complete(new Resolution(false, text));
                     notifyListeners(new PendingHandoffEvent(EventKind.CANCELLED, handoff, text));
                     cancelled++;
                 }
@@ -118,10 +118,12 @@ public final class BrowserHandoffBroker {
 
     public List<PendingHandoff> pending(String sessionId) {
         String filter = Copies.trimmed(sessionId);
-        return waiting.values().stream().map(Entry::handoff)
-            .filter(
-                item -> filter.isEmpty() || filter.equals(item.sessionId()) || filter.equals(item.browserSessionId()))
-            .sorted(Comparator.comparing(PendingHandoff::requestedAt)).toList();
+        return waiting.values().stream()
+                .map(Entry::getHandoff)
+                .filter(item -> filter.isEmpty() || filter.equals(item.sessionId())
+                        || filter.equals(item.browserSessionId()))
+                .sorted(Comparator.comparing(PendingHandoff::requestedAt))
+                .toList();
     }
 
     public Optional<PendingHandoff> pendingForBrowser(String browserSessionId) {
@@ -130,7 +132,7 @@ public final class BrowserHandoffBroker {
             return Optional.empty();
         }
         Entry entry = waiting.get(key);
-        return entry == null ? Optional.empty() : Optional.of(entry.handoff());
+        return entry == null ? Optional.empty() : Optional.of(entry.getHandoff());
     }
 
     public void addListener(Consumer<PendingHandoffEvent> listener) {
@@ -141,12 +143,16 @@ public final class BrowserHandoffBroker {
         listeners.remove(listener);
     }
 
-    /** 注册交互面板在线检测：无人值守/无前端连接时避免工具无限挂起等待人工接管。 */
+    /**
+     * 注册交互面板在线检测：无人值守/无前端连接时避免工具无限挂起等待人工接管
+     */
     public void setInteractiveSessionCheck(Predicate<String> check) {
         this.interactiveSessionCheck = check;
     }
 
-    /** 当前会话是否连接了可响应人工接管的交互客户端；未注册检测器时默认视为在线。 */
+    /**
+     * 当前会话是否连接了可响应人工接管的交互客户端；未注册检测器时默认视为在线
+     */
     public boolean hasInteractiveClient(String sessionId) {
         Predicate<String> check = this.interactiveSessionCheck;
         if (check == null) {
@@ -163,16 +169,18 @@ public final class BrowserHandoffBroker {
         }
         Entry entry = waiting.get(target);
         if (entry == null) {
-            entry = waiting.values().stream().filter(item -> target.equals(item.handoff().sessionId()))
-                .min(Comparator.comparing(item -> item.handoff().requestedAt())).orElse(null);
+            entry = waiting.values().stream()
+                    .filter(item -> target.equals(item.getHandoff().sessionId()))
+                    .min(Comparator.comparing(item -> item.getHandoff().requestedAt()))
+                    .orElse(null);
         }
-        if (entry == null || !waiting.remove(entry.handoff().browserSessionId(), entry)) {
+        if (entry == null || !waiting.remove(entry.getHandoff().browserSessionId(), entry)) {
             return false;
         }
         String text = Copies.trimmed(note);
-        boolean done = entry.future().complete(new Resolution(completed, text));
-        notifyListeners(
-            new PendingHandoffEvent(completed ? EventKind.RESUMED : EventKind.CANCELLED, entry.handoff(), text));
+        boolean done = entry.getFuture().complete(new Resolution(completed, text));
+        notifyListeners(new PendingHandoffEvent(completed ? EventKind.RESUMED : EventKind.CANCELLED, entry.getHandoff(),
+                text));
         return done;
     }
 
@@ -180,6 +188,14 @@ public final class BrowserHandoffBroker {
         listeners.broadcast(listener -> listener.accept(event));
     }
 
-    private record Entry(PendingHandoff handoff, CompletableFuture<Resolution> future) {
+    @Getter
+    private static class Entry {
+        private final PendingHandoff handoff;
+        private final CompletableFuture<Resolution> future;
+
+        Entry(PendingHandoff handoff, CompletableFuture<Resolution> future) {
+            this.handoff = handoff;
+            this.future = future;
+        }
     }
 }
