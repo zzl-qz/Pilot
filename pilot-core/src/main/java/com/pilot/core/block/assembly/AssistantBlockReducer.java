@@ -1,12 +1,5 @@
 package com.pilot.core.block.assembly;
 
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-
 import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
@@ -15,23 +8,40 @@ import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.kit.util.Copies;
+
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 /**
- * 幂等块归约器：消费持久化块事件、实时预览块与重连快照。
- * 任意分片、重复投递或重连对齐下，按 {@code (blockId, revision)} 幂等收敛到同一块序列。
+ * 幂等块归约器：消费持久化块事件、实时预览块与重连快照
+ * <p>
+ * 任意分片、重复投递或重连对齐下，均按 {@code (blockId, revision)} 幂等收敛到同一块序列。
  */
-public final class AssistantBlockReducer {
-    private static final class Entry {
-        final String blockId;
-        final int ordinal;
-        final AssistantBlockKind kind;
-        int revision;
-        boolean settled;
-        boolean aborted;
-        AssistantBlockPhase phase;
-        final StringBuilder text = new StringBuilder();
-        AssistantBlockToolCall toolCall;
-        String provenance = AssistantBlock.PROVENANCE_STREAMED;
+public class AssistantBlockReducer {
+
+    private final Map<String, Entry> entries = new LinkedHashMap<>(); // 按 blockId 索引的当前归约状态表
+    private final Set<String> abortedIds = new HashSet<>(); // 已进入终态作废黑名单的 blockId 集合
+
+    /**
+     * 单个助手块在归约过程中的可变聚合状态
+     */
+    private static class Entry {
+
+        private final String blockId; // 块唯一标识
+        private final int ordinal; // 块顺序号
+        private final AssistantBlockKind kind; // 块类型
+        private final StringBuilder text = new StringBuilder(); // 累计正文或推理文本
+        private int revision; // 已接受的最大修订号
+        private boolean settled; // 是否已定稿
+        private boolean aborted; // 是否已作废
+        private AssistantBlockPhase phase; // 正文阶段（过程说明或最终结论）
+        private AssistantBlockToolCall toolCall; // 工具调用块载荷
+        private String provenance = AssistantBlock.PROVENANCE_STREAMED; // 块来源标记
 
         Entry(String blockId, int ordinal, AssistantBlockKind kind) {
             this.blockId = blockId;
@@ -41,13 +51,13 @@ public final class AssistantBlockReducer {
 
         AssistantBlock snapshot() {
             return new AssistantBlock(blockId, ordinal, kind, revision, settled, aborted ? Boolean.TRUE : null, phase,
-                kind == AssistantBlockKind.TOOL ? null : text.toString(), toolCall, provenance);
+                    kind == AssistantBlockKind.TOOL ? null : text.toString(), toolCall, provenance);
         }
     }
 
-    private final Map<String, Entry> entries = new LinkedHashMap<>();
-    private final Set<String> abortedIds = new HashSet<>();
-
+    /**
+     * 分发单条会话事件到块事件或预览归约入口
+     */
     public void apply(SessionEvent event) {
         if (event instanceof AssistantBlockEvent block) {
             applyBlock(block);
@@ -56,6 +66,9 @@ public final class AssistantBlockReducer {
         }
     }
 
+    /**
+     * 归约持久化块事件（含定稿与作废）
+     */
     public void applyBlock(AssistantBlockEvent event) {
         if (event == null || event.blockId() == null || event.blockId().isBlank() || event.kind() == null) {
             return;
@@ -70,6 +83,7 @@ public final class AssistantBlockReducer {
         if (current != null && current.settled && !event.settled() && !event.isAborted()) {
             return;
         }
+
         Entry target = current == null ? new Entry(event.blockId(), event.ordinal(), event.kind()) : current;
         target.revision = event.revision();
         if (event.phase() != null) {
@@ -86,7 +100,7 @@ public final class AssistantBlockReducer {
             target.toolCall = event.toolCall();
         } else if (event.settled() || event.text() != null) {
             target.text.setLength(0);
-            target.text.append(event.text() == null ? "" : event.text());
+            target.text.append(Copies.text(event.text()));
         } else if (event.delta() != null) {
             target.text.append(event.delta());
         }
@@ -94,9 +108,12 @@ public final class AssistantBlockReducer {
         entries.put(event.blockId(), target);
     }
 
+    /**
+     * 归约实时预览增量或重置帧
+     */
     public void applyPreview(AssistantBlockPreview preview) {
         if (preview == null || preview.blockId() == null || preview.blockId().isBlank() || preview.kind() == null
-            || abortedIds.contains(preview.blockId())) {
+                || abortedIds.contains(preview.blockId())) {
             return;
         }
         Entry current = entries.get(preview.blockId());
@@ -111,6 +128,7 @@ public final class AssistantBlockReducer {
             }
             return;
         }
+
         Entry target = current == null ? new Entry(preview.blockId(), preview.ordinal(), preview.kind()) : current;
         target.revision = preview.revision();
         if (preview.phase() != null) {
@@ -124,6 +142,9 @@ public final class AssistantBlockReducer {
         entries.put(preview.blockId(), target);
     }
 
+    /**
+     * 归约断线重连时下发的活跃块快照
+     */
     public void applySnapshot(List<AssistantBlock> snapshot) {
         if (snapshot == null || snapshot.isEmpty()) {
             return;
@@ -145,22 +166,29 @@ public final class AssistantBlockReducer {
                 target.toolCall = block.toolCall();
             } else {
                 target.text.setLength(0);
-                target.text.append(block.text() == null ? "" : block.text());
+                target.text.append(Copies.text(block.text()));
             }
             entries.put(block.blockId(), target);
         }
     }
 
-    /** 返回未作废的活跃块，按 {@code (ordinal, blockId)} 升序排列。 */
+    /**
+     * 返回未作废的活跃块，按 {@code (ordinal, blockId)} 升序排列
+     */
     public List<AssistantBlock> activeBlocks() {
-        return entries.values().stream().filter(entry -> !entry.aborted)
-            .filter(entry -> entry.kind == AssistantBlockKind.TOOL ? entry.toolCall != null
-                : entry.settled || !entry.text.isEmpty())
-            .sorted(Comparator.comparingInt((Entry e) -> e.ordinal).thenComparing(e -> e.blockId)).map(Entry::snapshot)
-            .toList();
+        return entries.values().stream()
+                .filter(entry -> !entry.aborted)
+                .filter(entry -> entry.kind == AssistantBlockKind.TOOL
+                        ? entry.toolCall != null
+                        : entry.settled || !entry.text.isEmpty())
+                .sorted(Comparator.comparingInt((Entry entry) -> entry.ordinal).thenComparing(entry -> entry.blockId))
+                .map(Entry::snapshot)
+                .toList();
     }
 
-    /** 返回所有最终正文块按序拼接结果。 */
+    /**
+     * 返回所有最终正文块按序拼接结果
+     */
     public String finalText() {
         StringBuilder builder = new StringBuilder();
         for (AssistantBlock block : activeBlocks()) {
@@ -171,7 +199,9 @@ public final class AssistantBlockReducer {
         return builder.toString();
     }
 
-    /** 返回所有正文块（含中间过程说明）按序拼接结果。 */
+    /**
+     * 返回所有正文块（含中间过程说明）按序拼接结果
+     */
     public String allText() {
         StringBuilder builder = new StringBuilder();
         for (AssistantBlock block : activeBlocks()) {
@@ -182,7 +212,9 @@ public final class AssistantBlockReducer {
         return builder.toString();
     }
 
-    /** 从事件流中按块归约得到活跃块列表。 */
+    /**
+     * 从事件流中按块归约得到活跃块列表
+     */
     public static List<AssistantBlock> reconstructFromEvents(String runId, List<EventEnvelope> runEvents) {
         if (runEvents == null || runEvents.isEmpty()) {
             return List.of();

@@ -1,18 +1,9 @@
 package com.pilot.core.block.assembly;
 
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.function.Consumer;
-
 import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
-import com.pilot.core.block.AssistantBlockToolCall;
-import com.pilot.core.event.ApprovalDecision;
+import com.pilot.core.block.assembly.AssistantToolBlockTracker.BlockSlot;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.AssistantBlockEvent;
@@ -25,61 +16,67 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.model.ReasoningEnvelope;
-import com.pilot.core.tool.ToolResults;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+import lombok.Getter;
+import lombok.Setter;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.function.Consumer;
 
 /**
- * 助手消息块装配器（唯一真源）：在生成侧把推理、正文、工具调用与重试/截断续写边界
- * 确定性地装配成有序类型化块，输出 {@link AssistantBlockPreview} 与 {@link AssistantBlockEvent}。
- *
- * <p>同一 {@code runId} 下每个活跃块的 {@code blockId = runId + ":" + attempt + ":" + ordinal}，
+ * 助手消息块装配器（唯一真源）
+ * <p>
+ * 在生成侧把推理、正文、工具调用与重试/截断续写边界确定性地装配成有序类型化块，
+ * 输出 {@link AssistantBlockPreview} 与 {@link AssistantBlockEvent}。
+ * 同一 {@code runId} 下每个活跃块的 {@code blockId = runId + ":" + attempt + ":" + ordinal}，
  * 活跃块（未作废）的 {@code ordinal} 从 0 连续递增、不跳号不重叠。
  */
-public final class AssistantBlockAssembler {
-    private static final class DraftText {
-        final String blockId;
-        final int ordinal;
-        final AssistantBlockKind kind;
-        final StringBuilder text = new StringBuilder();
-        String committedPrefix = "";
-        int revision;
-        boolean emittedPreview;
+public class AssistantBlockAssembler {
+
+    private final String runId; // 当前运行标识，用于拼装全局唯一 blockId
+    private final AssistantToolBlockTracker toolTracker = new AssistantToolBlockTracker(); // 进行中工具块追踪器
+    private final List<AssistantBlock> settledBlocks = new ArrayList<>(); // 已定稿的助手块列表
+
+    private int attempt; // 尝试代次，用于避免作废块与新块复用同名 blockId
+    private int nextOrdinal; // 下一个可分配的顺序号
+    private DraftText activeReasoning; // 当前未定稿的推理草稿块
+    private DraftText activeText; // 当前未定稿的正文草稿块
+    private boolean reasoningSettledThisTurn; // 本轮是否已经定稿过推理块
+    private boolean continuingLength; // 当前是否处于输出截断后的续写状态
+    private int abortedCount; // 累计已作废草稿块计数
+    private String lastSettledFinalText = ""; // 最近一次定稿的最终正文内容
+
+    /**
+     * 流式推理或正文草稿状态
+     */
+    @Getter
+    @Setter
+    private static class DraftText {
+
+        private final String blockId; // 块唯一标识
+        private final int ordinal; // 块顺序号
+        private final AssistantBlockKind kind; // 块类型（REASONING 或 TEXT）
+        private final StringBuilder text = new StringBuilder(); // 当前累计草稿文本
+        private String committedPrefix = ""; // 长度续写场景下已提交的稳定前缀
+        private int revision; // 块修订号（单调递增）
+        private boolean emittedPreview; // 是否已对外推送过预览帧
 
         DraftText(String blockId, int ordinal, AssistantBlockKind kind) {
             this.blockId = blockId;
             this.ordinal = ordinal;
             this.kind = kind;
         }
-    }
 
-    private static final class OpenTool {
-        final String blockId;
-        final int ordinal;
-        AssistantBlockToolCall toolCall;
-        int revision;
-
-        OpenTool(String blockId, int ordinal, AssistantBlockToolCall toolCall) {
-            this.blockId = blockId;
-            this.ordinal = ordinal;
-            this.toolCall = toolCall;
-            this.revision = 1;
+        int nextRevision() {
+            return ++revision;
         }
     }
 
-    private final String runId;
-    private final Map<String, OpenTool> openTools = new LinkedHashMap<>();
-    private final List<AssistantBlock> settledBlocks = new ArrayList<>();
-    private int attempt;
-    private int nextOrdinal;
-    private DraftText activeReasoning;
-    private DraftText activeText;
-    private boolean reasoningSettledThisTurn;
-    private boolean continuingLength;
-    private int abortedCount;
-    private String lastSettledFinalText = "";
-
     public AssistantBlockAssembler(String runId) {
-        Checks.isNotBlank(runId, () -> new IllegalArgumentException("runId must not be blank"));
+        Checks.isNotBlank(runId, "运行标识 runId 不能为空");
         this.runId = runId;
     }
 
@@ -92,14 +89,12 @@ public final class AssistantBlockAssembler {
             return;
         }
         if (activeReasoning == null) {
-            int ordinal = nextOrdinal++;
-            activeReasoning = new DraftText(blockIdFor(attempt, ordinal), ordinal, AssistantBlockKind.REASONING);
+            activeReasoning = openDraft(AssistantBlockKind.REASONING);
         }
-        activeReasoning.text.append(delta);
-        activeReasoning.revision++;
-        activeReasoning.emittedPreview = true;
-        emit.accept(AssistantBlockPreview.reasoningDelta(activeReasoning.blockId, activeReasoning.ordinal,
-            activeReasoning.revision, delta));
+        activeReasoning.getText().append(delta);
+        activeReasoning.setEmittedPreview(true);
+        emit.accept(AssistantBlockPreview.reasoningDelta(activeReasoning.getBlockId(), activeReasoning.getOrdinal(),
+                activeReasoning.nextRevision(), delta));
     }
 
     public synchronized void onTextDelta(String delta, Consumer<SessionEvent> emit) {
@@ -108,17 +103,17 @@ public final class AssistantBlockAssembler {
         }
         settleActiveReasoningIfPresent(null, emit);
         if (activeText == null) {
-            int ordinal = nextOrdinal++;
-            activeText = new DraftText(blockIdFor(attempt, ordinal), ordinal, AssistantBlockKind.TEXT);
+            activeText = openDraft(AssistantBlockKind.TEXT);
         }
-        activeText.text.append(delta);
-        activeText.revision++;
-        activeText.emittedPreview = true;
-        emit.accept(
-            AssistantBlockPreview.textDelta(activeText.blockId, activeText.ordinal, activeText.revision, delta, null));
+        activeText.getText().append(delta);
+        activeText.setEmittedPreview(true);
+        emit.accept(AssistantBlockPreview.textDelta(activeText.getBlockId(), activeText.getOrdinal(),
+                activeText.nextRevision(), delta, null));
     }
 
-    /** 每次真正发出模型请求前调用：长度续写时保留当前正文块，其余情况作废遗留草稿。 */
+    /**
+     * 每次真正发出模型请求前调用：长度续写时保留当前正文块，其余情况作废遗留草稿
+     */
     public synchronized void onBeforeModelCall(Consumer<SessionEvent> emit) {
         reasoningSettledThisTurn = false;
         if (continuingLength) {
@@ -133,7 +128,9 @@ public final class AssistantBlockAssembler {
         abortActiveDrafts(emit, false);
     }
 
-    /** 流式复读中止、瞬时网络重试、畸形工具重试或故障转移时调用。 */
+    /**
+     * 流式复读中止、瞬时网络重试、畸形工具重试或故障转移时调用
+     */
     public synchronized void onRetryOrAbort(Consumer<SessionEvent> emit) {
         reasoningSettledThisTurn = false;
         boolean hadReasoning = activeReasoning != null;
@@ -141,7 +138,7 @@ public final class AssistantBlockAssembler {
             abortDraft(activeReasoning, emit);
             activeReasoning = null;
         }
-        if (activeText != null && !activeText.committedPrefix.isEmpty()) {
+        if (activeText != null && !activeText.getCommittedPrefix().isEmpty()) {
             rewindTextToCommittedPrefix(emit);
             continuingLength = true;
             attempt++;
@@ -157,34 +154,41 @@ public final class AssistantBlockAssembler {
         }
     }
 
-    /** 完成门 / 审查 / Stop 钩子拒绝当前纯文本轮次并打回续跑时调用。 */
+    /**
+     * 完成门 / 审查 / Stop 钩子拒绝当前纯文本轮次并打回续跑时调用
+     */
     public synchronized void onTurnRejectedForContinuation(Consumer<SessionEvent> emit) {
         abortActiveDrafts(emit, true);
     }
 
-    /** {@code FinishReason.LENGTH}：保留当前正文块，提交已生成前缀以便下一轮无缝续写同一块。 */
+    /**
+     * 输出因长度上限截断时调用：保留当前正文块并提交已生成前缀，便于下一轮无缝续写同一块
+     */
     public synchronized void onOutputLengthContinuation(String content, String reasoning, Consumer<SessionEvent> emit) {
         settleActiveReasoningIfPresent(reasoning, emit);
-        String safe = content == null ? "" : content;
+        String safe = Copies.text(content);
         if (!safe.isEmpty() || activeText != null) {
             if (activeText == null) {
-                int ordinal = nextOrdinal++;
-                activeText = new DraftText(blockIdFor(attempt, ordinal), ordinal, AssistantBlockKind.TEXT);
+                activeText = openDraft(AssistantBlockKind.TEXT);
             }
-            String expected = activeText.committedPrefix + safe;
+            String expected = activeText.getCommittedPrefix() + safe;
             syncDraftText(activeText, expected, emit);
-            activeText.committedPrefix = expected;
+            activeText.setCommittedPrefix(expected);
             continuingLength = true;
         }
     }
 
-    /** 带工具调用的中间轮响应：定稿推理块与过程说明（commentary）正文块。 */
+    /**
+     * 带工具调用的中间轮响应：定稿推理块与过程说明（commentary）正文块
+     */
     public synchronized void onIntermediateResponse(String content, String reasoning, Consumer<SessionEvent> emit) {
         settleActiveReasoningIfPresent(reasoning, emit);
         settleTextBlock(content, AssistantBlockPhase.COMMENTARY, emit);
     }
 
-    /** 响应返回后已被用户纠正打断：保留该轮已产出的推理/过程说明块，不丢弃可见内容。 */
+    /**
+     * 响应返回后已被用户纠正打断：保留该轮已产出的推理与过程说明块，不丢弃可见内容
+     */
     public synchronized void onPostResponseSteering(String content, String reasoning, Consumer<SessionEvent> emit) {
         settleActiveReasoningIfPresent(reasoning, emit);
         if (content != null && !content.isBlank()) {
@@ -196,7 +200,9 @@ public final class AssistantBlockAssembler {
         continuingLength = false;
     }
 
-    /** 最终答复定稿：返回实际定稿文本（长度续写时会包含已提交前缀）。 */
+    /**
+     * 最终答复定稿：返回实际定稿文本（长度续写时会包含已提交前缀）
+     */
     public synchronized String settleFinalText(String finalText, String reasoning, Consumer<SessionEvent> emit) {
         settleActiveReasoningIfPresent(reasoning, emit);
         String settled = settleTextBlock(finalText, AssistantBlockPhase.FINAL, emit);
@@ -207,25 +213,28 @@ public final class AssistantBlockAssembler {
         return settled;
     }
 
-    /** 观察运行事件（工具生命周期与终态），产出对应的工具块与收尾块。 */
+    /**
+     * 观察运行事件（工具生命周期与终态），产出对应的工具块与收尾块
+     */
     public synchronized void onSessionEvent(SessionEvent event, Consumer<SessionEvent> emit) {
         if (event instanceof ToolStarted started) {
             onToolStarted(started, emit);
         } else if (event instanceof ApprovalRequired approval) {
-            onApprovalRequired(approval, emit);
+            toolTracker.onApprovalRequired(approval, this::allocateSlot, emit);
         } else if (event instanceof ApprovalResolved resolved) {
-            onApprovalResolved(resolved, emit);
+            toolTracker.onApprovalResolved(resolved, emit);
         } else if (event instanceof ToolCompleted completed) {
-            onToolCompleted(completed, emit);
+            toolTracker.onToolCompleted(completed, settledBlocks::add, emit);
         } else if (event instanceof RunCompleted || event instanceof RunEnded || event instanceof RunFailed
-            || event instanceof RunCancelled) {
+                || event instanceof RunCancelled) {
             onRunTerminal(event, emit);
         }
     }
 
     public synchronized List<AssistantBlock> settledBlocks() {
         return settledBlocks.stream()
-            .sorted(Comparator.comparingInt(AssistantBlock::ordinal).thenComparing(AssistantBlock::blockId)).toList();
+                .sorted(Comparator.comparingInt(AssistantBlock::ordinal).thenComparing(AssistantBlock::blockId))
+                .toList();
     }
 
     public synchronized int abortedCount() {
@@ -237,9 +246,10 @@ public final class AssistantBlockAssembler {
     }
 
     private void onToolStarted(ToolStarted started, Consumer<SessionEvent> emit) {
+        // 1. 工具启动前先收口未定稿的推理与过程说明草稿
         settleActiveReasoningIfPresent(null, emit);
         if (activeText != null) {
-            String draft = activeText.text.toString();
+            String draft = activeText.getText().toString();
             if (!draft.isBlank()) {
                 settleTextBlock(draft, AssistantBlockPhase.COMMENTARY, emit);
             } else {
@@ -247,63 +257,9 @@ public final class AssistantBlockAssembler {
                 activeText = null;
             }
         }
-        OpenTool existing = openTools.get(started.callId());
-        if (existing != null) {
-            existing.toolCall = new AssistantBlockToolCall(started.callId(), started.name(), started.summary(), "run",
-                existing.toolCall.body(), existing.toolCall.meta(), started.agentId());
-            existing.revision++;
-            emit.accept(AssistantBlockPreview.toolUpdate(existing.blockId, existing.ordinal, existing.revision,
-                existing.toolCall));
-            return;
-        }
-        int ordinal = nextOrdinal++;
-        AssistantBlockToolCall call = new AssistantBlockToolCall(started.callId(), started.name(), started.summary(),
-            "run", null, null, started.agentId());
-        OpenTool open = new OpenTool(blockIdFor(attempt, ordinal), ordinal, call);
-        openTools.put(started.callId(), open);
-        emit.accept(AssistantBlockPreview.toolUpdate(open.blockId, open.ordinal, open.revision, open.toolCall));
-    }
 
-    private void onApprovalRequired(ApprovalRequired approval, Consumer<SessionEvent> emit) {
-        OpenTool open = openTools.get(approval.callId());
-        if (open == null) {
-            int ordinal = nextOrdinal++;
-            AssistantBlockToolCall call = new AssistantBlockToolCall(approval.callId(), approval.name(),
-                approval.argsSummary(), "wait", null, null, null);
-            open = new OpenTool(blockIdFor(attempt, ordinal), ordinal, call);
-            openTools.put(approval.callId(), open);
-        } else {
-            open.toolCall = open.toolCall.withStatus("wait");
-            open.revision++;
-        }
-        emit.accept(AssistantBlockPreview.toolUpdate(open.blockId, open.ordinal, open.revision, open.toolCall));
-    }
-
-    private void onApprovalResolved(ApprovalResolved resolved, Consumer<SessionEvent> emit) {
-        OpenTool open = openTools.get(resolved.callId());
-        if (open == null) {
-            return;
-        }
-        String nextStatus = resolved.decision() == ApprovalDecision.APPROVED ? "run" : "error";
-        open.toolCall = open.toolCall.withStatus(nextStatus);
-        open.revision++;
-        emit.accept(AssistantBlockPreview.toolUpdate(open.blockId, open.ordinal, open.revision, open.toolCall));
-    }
-
-    private void onToolCompleted(ToolCompleted completed, Consumer<SessionEvent> emit) {
-        OpenTool open = openTools.remove(completed.callId());
-        if (open == null) {
-            return;
-        }
-        String summary = completed.resultSummary() == null ? "" : completed.resultSummary();
-        String status = ToolResults.isError(summary) ? "error" : "ok";
-        String meta = completed.latencyMs() + " ms";
-        open.toolCall = open.toolCall.completed(status, summary, meta);
-        open.revision++;
-        AssistantBlockEvent event =
-            AssistantBlockEvent.settledTool(open.blockId, open.ordinal, open.revision, open.toolCall);
-        settledBlocks.add(event.toBlock());
-        emit.accept(event);
+        // 2. 更新或新建工具调用预览块
+        toolTracker.onToolStarted(started, this::allocateSlot, emit);
     }
 
     private void onRunTerminal(SessionEvent event, Consumer<SessionEvent> emit) {
@@ -312,27 +268,15 @@ public final class AssistantBlockAssembler {
         } else {
             settleActiveReasoningIfPresent(null, emit);
             if (activeText != null) {
-                if (activeText.text.toString().isBlank()) {
+                if (activeText.getText().toString().isBlank()) {
                     dropBlankDraft(activeText);
-                    activeText = null;
                 } else {
                     abortDraft(activeText, emit);
-                    activeText = null;
                 }
+                activeText = null;
             }
         }
-        if (!openTools.isEmpty()) {
-            List<OpenTool> remaining = List.copyOf(openTools.values());
-            openTools.clear();
-            for (OpenTool open : remaining) {
-                open.toolCall = open.toolCall.withStatus("interrupted");
-                open.revision++;
-                AssistantBlockEvent settled =
-                    AssistantBlockEvent.settledTool(open.blockId, open.ordinal, open.revision, open.toolCall);
-                settledBlocks.add(settled.toBlock());
-                emit.accept(settled);
-            }
-        }
+        toolTracker.interruptAll(settledBlocks::add, emit);
         continuingLength = false;
     }
 
@@ -341,7 +285,8 @@ public final class AssistantBlockAssembler {
             return;
         }
         String display = ReasoningEnvelope.displayText(rawReasoning);
-        String chosen = !display.isBlank() ? display : activeReasoning == null ? "" : activeReasoning.text.toString();
+        String chosen = !display.isBlank() ? display
+                : activeReasoning == null ? "" : activeReasoning.getText().toString();
         if (chosen.isBlank()) {
             if (activeReasoning != null) {
                 dropBlankDraft(activeReasoning);
@@ -349,14 +294,9 @@ public final class AssistantBlockAssembler {
             }
             return;
         }
-        DraftText target = activeReasoning;
-        if (target == null) {
-            int ordinal = nextOrdinal++;
-            target = new DraftText(blockIdFor(attempt, ordinal), ordinal, AssistantBlockKind.REASONING);
-        }
-        target.revision++;
-        AssistantBlockEvent settled =
-            AssistantBlockEvent.settledReasoning(target.blockId, target.ordinal, target.revision, chosen);
+        DraftText target = activeReasoning != null ? activeReasoning : openDraft(AssistantBlockKind.REASONING);
+        AssistantBlockEvent settled = AssistantBlockEvent.settledReasoning(target.getBlockId(), target.getOrdinal(),
+                target.nextRevision(), chosen);
         settledBlocks.add(settled.toBlock());
         activeReasoning = null;
         reasoningSettledThisTurn = true;
@@ -364,7 +304,7 @@ public final class AssistantBlockAssembler {
     }
 
     private String settleTextBlock(String incomingText, AssistantBlockPhase phase, Consumer<SessionEvent> emit) {
-        String safe = incomingText == null ? "" : incomingText;
+        String safe = Copies.text(incomingText);
         String resolved = resolveFinalText(safe);
         if (resolved.isBlank()) {
             if (activeText != null) {
@@ -373,14 +313,9 @@ public final class AssistantBlockAssembler {
             }
             return "";
         }
-        DraftText target = activeText;
-        if (target == null) {
-            int ordinal = nextOrdinal++;
-            target = new DraftText(blockIdFor(attempt, ordinal), ordinal, AssistantBlockKind.TEXT);
-        }
-        target.revision++;
-        AssistantBlockEvent settled =
-            AssistantBlockEvent.settledText(target.blockId, target.ordinal, target.revision, resolved, phase);
+        DraftText target = activeText != null ? activeText : openDraft(AssistantBlockKind.TEXT);
+        AssistantBlockEvent settled = AssistantBlockEvent.settledText(target.getBlockId(), target.getOrdinal(),
+                target.nextRevision(), resolved, phase);
         settledBlocks.add(settled.toBlock());
         activeText = null;
         emit.accept(settled);
@@ -388,66 +323,66 @@ public final class AssistantBlockAssembler {
     }
 
     private String resolveFinalText(String incoming) {
-        if (activeText == null || activeText.committedPrefix.isEmpty()) {
+        if (activeText == null || activeText.getCommittedPrefix().isEmpty()) {
             return incoming;
         }
-        if (incoming.startsWith(activeText.committedPrefix)) {
+        String prefix = activeText.getCommittedPrefix();
+        if (incoming.startsWith(prefix)) {
             return incoming;
         }
-        return activeText.committedPrefix + incoming;
+        return prefix + incoming;
     }
 
     private void syncDraftText(DraftText draft, String expected, Consumer<SessionEvent> emit) {
-        String current = draft.text.toString();
+        String current = draft.getText().toString();
         if (current.equals(expected)) {
             return;
         }
         if (expected.startsWith(current)) {
             String suffix = expected.substring(current.length());
-            draft.text.append(suffix);
-            draft.revision++;
-            draft.emittedPreview = true;
-            emit.accept(AssistantBlockPreview.textDelta(draft.blockId, draft.ordinal, draft.revision, suffix, null));
+            draft.getText().append(suffix);
+            draft.setEmittedPreview(true);
+            emit.accept(AssistantBlockPreview.textDelta(draft.getBlockId(), draft.getOrdinal(), draft.nextRevision(),
+                    suffix, null));
             return;
         }
-        draft.text.setLength(0);
-        draft.text.append(expected);
-        draft.revision++;
-        emit.accept(AssistantBlockPreview.resetBlock(draft.blockId, draft.ordinal, draft.kind, draft.revision));
-        if (!expected.isEmpty()) {
-            draft.revision++;
-            draft.emittedPreview = true;
-            emit.accept(AssistantBlockPreview.textDelta(draft.blockId, draft.ordinal, draft.revision, expected, null));
-        }
+        replaceDraftPreview(draft, expected, true, emit);
     }
 
     private void rewindTextToCommittedPrefix(Consumer<SessionEvent> emit) {
         if (activeText == null) {
             return;
         }
-        String current = activeText.text.toString();
-        if (current.equals(activeText.committedPrefix)) {
+        String committed = activeText.getCommittedPrefix();
+        if (activeText.getText().toString().equals(committed)) {
             return;
         }
-        activeText.text.setLength(0);
-        activeText.text.append(activeText.committedPrefix);
-        activeText.revision++;
-        emit.accept(AssistantBlockPreview.resetBlock(activeText.blockId, activeText.ordinal, activeText.kind,
-            activeText.revision));
-        if (!activeText.committedPrefix.isEmpty()) {
-            activeText.revision++;
-            emit.accept(AssistantBlockPreview.textDelta(activeText.blockId, activeText.ordinal, activeText.revision,
-                activeText.committedPrefix, null));
+        replaceDraftPreview(activeText, committed, false, emit);
+    }
+
+    private void replaceDraftPreview(DraftText draft, String targetText, boolean markEmittedPreview,
+            Consumer<SessionEvent> emit) {
+        draft.getText().setLength(0);
+        draft.getText().append(targetText);
+        emit.accept(AssistantBlockPreview.resetBlock(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
+                draft.nextRevision()));
+        if (!targetText.isEmpty()) {
+            if (markEmittedPreview) {
+                draft.setEmittedPreview(true);
+            }
+            emit.accept(AssistantBlockPreview.textDelta(draft.getBlockId(), draft.getOrdinal(), draft.nextRevision(),
+                    targetText, null));
         }
     }
 
     private void abortActiveDrafts(Consumer<SessionEvent> emit, boolean bumpAttempt) {
         boolean emittedAborted = false;
         boolean hadAny = activeText != null || activeReasoning != null;
-        // 按 ordinal 从高到低作废，确保 reclaimTailOrdinal 能连续回收尾部序号而不留空洞。
+
+        // 按 ordinal 从高到低作废，确保 reclaimTailOrdinal 能连续回收尾部序号而不留空洞
         DraftText first = activeText;
         DraftText second = activeReasoning;
-        if (first != null && second != null && second.ordinal > first.ordinal) {
+        if (first != null && second != null && second.getOrdinal() > first.getOrdinal()) {
             first = activeReasoning;
             second = activeText;
         }
@@ -460,7 +395,8 @@ public final class AssistantBlockAssembler {
         activeText = null;
         activeReasoning = null;
         continuingLength = false;
-        // 只要真正发出了 aborted 事件（blockId 已进入接收端作废黑名单），就必须递增 attempt 防止复用同名 blockId。
+
+        // 只要真正发出了 aborted 事件（blockId 已进入接收端作废黑名单），就必须递增 attempt 防止复用同名 blockId
         if (emittedAborted || (hadAny && bumpAttempt)) {
             attempt++;
         }
@@ -471,20 +407,20 @@ public final class AssistantBlockAssembler {
             return false;
         }
         boolean emitted = false;
-        if (draft.emittedPreview || !draft.text.isEmpty()) {
-            draft.revision++;
-            emit.accept(AssistantBlockPreview.resetBlock(draft.blockId, draft.ordinal, draft.kind, draft.revision));
-            draft.revision++;
+        if (draft.isEmittedPreview() || !draft.getText().isEmpty()) {
+            emit.accept(AssistantBlockPreview.resetBlock(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
+                    draft.nextRevision()));
             abortedCount++;
-            emit.accept(AssistantBlockEvent.aborted(draft.blockId, draft.ordinal, draft.kind, draft.revision));
+            emit.accept(AssistantBlockEvent.aborted(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
+                    draft.nextRevision()));
             emitted = true;
         }
-        reclaimTailOrdinal(draft.ordinal);
+        reclaimTailOrdinal(draft.getOrdinal());
         return emitted;
     }
 
     private void dropBlankDraft(DraftText draft) {
-        reclaimTailOrdinal(draft.ordinal);
+        reclaimTailOrdinal(draft.getOrdinal());
     }
 
     private void reclaimTailOrdinal(int ordinal) {
@@ -493,7 +429,13 @@ public final class AssistantBlockAssembler {
         }
     }
 
-    private String blockIdFor(int currentAttempt, int ordinal) {
-        return Objects.requireNonNull(runId) + ":" + currentAttempt + ":" + ordinal;
+    private DraftText openDraft(AssistantBlockKind kind) {
+        BlockSlot slot = allocateSlot();
+        return new DraftText(slot.getBlockId(), slot.getOrdinal(), kind);
+    }
+
+    private BlockSlot allocateSlot() {
+        int ordinal = nextOrdinal++;
+        return new BlockSlot(runId + ":" + attempt + ":" + ordinal, ordinal);
     }
 }

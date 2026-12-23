@@ -1,14 +1,13 @@
 package com.pilot.core.permission;
 
 /**
- * 权限档位。
- *
+ * 权限档位
+ * <p>
  * <ul>
- *   <li>{@link #READ_ONLY}：在 Codex 三档之外加的只读。只能看，写入和会改状态的命令直接拒绝</li>
- *   <li>{@link #ASK}：Codex Suggest。只读直接做，改文件和每条命令都要批准</li>
- *   <li>{@link #AUTO_EDIT}：Codex Auto Edit。改文件直接生效，命令仍要批准</li>
- *   <li>{@link #AUTO}：Codex Full Auto。工作区内的写入和命令直接执行，包括 git 提交和推送。
- *       发布包、全局安装，以及工具自己标成危险的动作仍要确认</li>
+ *   <li>{@link #READ_ONLY}：只读模式，仅允许只读操作，写入与有状态命令直接拒绝</li>
+ *   <li>{@link #ASK}：逐次审批模式，只读放行，改文件和每条命令均需批准</li>
+ *   <li>{@link #AUTO_EDIT}：自动编辑模式，改文件直接生效，命令仍需批准</li>
+ *   <li>{@link #AUTO}：完全权限模式，工作区内写入与命令直接执行，显式要求确认的动作仍须确认</li>
  * </ul>
  */
 public enum PermissionMode {

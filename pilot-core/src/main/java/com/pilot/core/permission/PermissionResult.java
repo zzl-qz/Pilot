@@ -1,16 +1,20 @@
 package com.pilot.core.permission;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
-/** 权限检查结果：决策加上给用户/模型看的原因与三层安全边界分类。 */
+/**
+ * 权限检查结果：决策结论、给用户或模型查看的原因，以及三层安全边界分类
+ */
 public record PermissionResult(PermissionDecision decision, String reason, PermissionTier tier) {
+
     public PermissionResult(PermissionDecision decision, String reason) {
         this(decision, reason, PermissionTier.IN_SANDBOX);
     }
 
     public PermissionResult {
-        Checks.isNotNull(decision, () -> new IllegalArgumentException("decision must not be null"));
-        reason = reason == null ? "" : reason;
+        Checks.isNotNull(decision, "权限决策 decision 不能为空");
+        reason = Copies.text(reason);
         tier = tier == null ? PermissionTier.IN_SANDBOX : tier;
     }
 
