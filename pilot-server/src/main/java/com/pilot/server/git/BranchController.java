@@ -22,19 +22,25 @@ import com.pilot.server.config.AgentProperties;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.session.lookup.SessionLookup;
 
-import lombok.RequiredArgsConstructor;
-
-/** 在当前工作区创建并切换 Git 分支；未提交改动仍在当前工作区。 */
+/**
+ * 在当前工作区创建并切换 Git 分支；未提交改动仍在当前工作区。
+ */
 @RestController
 @RequestMapping("/api/sessions/{id}/branch")
-@RequiredArgsConstructor
 public class BranchController {
-    private static final Duration GIT_TIMEOUT = Duration.ofSeconds(10);
-    private static final int MAX_GIT_OUTPUT_BYTES = 16_384;
 
-    private final SessionService sessions;
-    private final AgentProperties properties;
-    private final RunStarter runs;
+    private static final Duration GIT_TIMEOUT = Duration.ofSeconds(10); // 分支切换命令超时时长
+    private static final int MAX_GIT_OUTPUT_BYTES = 16_384; // git 输出字节上限
+
+    private final SessionService sessions; // 会话查询服务
+    private final AgentProperties properties; // 默认工作区配置
+    private final RunStarter runs; // 运行槽位与工作区写锁入口
+
+    public BranchController(SessionService sessions, AgentProperties properties, RunStarter runs) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.properties = Checks.isNotNull(properties, "properties 不能为空");
+        this.runs = Checks.isNotNull(runs, "runs 不能为空");
+    }
 
     @PostMapping
     public BranchResponse create(@PathVariable String id, @RequestBody BranchRequest request) {

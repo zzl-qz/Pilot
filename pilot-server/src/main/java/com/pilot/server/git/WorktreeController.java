@@ -24,18 +24,22 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.workspace.WorkspaceService;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 平行检出：创建独立命名分支 worktree 并行开发，支持三方合并交回、保留分支推送/PR 与孤儿回收。
+ * 平行检出接口：创建独立命名分支 worktree 并行开发，支持三方合并交回、保留分支推送/PR 与孤儿回收。
  */
 @RestController
 @RequestMapping("/api/worktrees")
-@RequiredArgsConstructor
 public class WorktreeController {
-    private final GitWorktrees worktrees;
-    private final SessionService sessions;
-    private final WorkspaceService workspaces;
+
+    private final GitWorktrees worktrees; // Git worktree 生命周期服务
+    private final SessionService sessions; // 会话管理服务
+    private final WorkspaceService workspaces; // 工作区路径校验服务
+
+    public WorktreeController(GitWorktrees worktrees, SessionService sessions, WorkspaceService workspaces) {
+        this.worktrees = Checks.isNotNull(worktrees, "worktrees 不能为空");
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.workspaces = Checks.isNotNull(workspaces, "workspaces 不能为空");
+    }
 
     @PostMapping
     public Opened create(@RequestBody CreateRequest request) {

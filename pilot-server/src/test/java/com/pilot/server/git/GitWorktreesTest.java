@@ -371,6 +371,7 @@ class GitWorktreesTest {
         git(repo, "init");
         git(repo, "config", "user.email", "test@pilot.local");
         git(repo, "config", "user.name", "Pilot Test");
+        git(repo, "config", "core.autocrlf", "false");
         Files.writeString(repo.resolve("A.txt"), "base\n");
         git(repo, "add", ".");
         git(repo, "commit", "-m", "init");
