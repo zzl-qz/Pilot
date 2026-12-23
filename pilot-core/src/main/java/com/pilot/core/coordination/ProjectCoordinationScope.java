@@ -9,29 +9,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 
 /**
- * 协调范围：一个会话在跨会话协调里「看得见哪些目录」。
- *
- * <p>范围由会话自己的主工作区与所属项目绑定的全部文件夹组成。目录统一换成真实路径比较，
- * 因此符号链接、Windows 8.3 短路径与长路径混用、父子目录重叠都不会把同一个位置判成两处；
- * Windows 上路径大小写不敏感，其他平台保持大小写敏感。
- *
- * <p>本类只描述范围，不读会话、不查项目、也不决定谁该退让——解析成范围由
- * {@link CoordinationScopeResolver} 负责，使用范围的是各查询与冲突检测。
- *
- * <p>不同项目之间即使绑定了同一目录也互不可见：{@link #sharesCoordinationWith} 在双方都有
- * 项目标识且不一致时直接返回 {@code false}。没有项目标识的会话只按自己的主目录参与协调。
+ * 协调范围：描述一个会话在跨会话协调中可见的全部目录集合与项目隔离边界。
+ * 目录统一归一化为真实路径并去重折叠父子重叠，Windows 上按大小写不敏感比较；
+ * 不同项目即便绑定同一目录也互不可见，无项目会话仅按自身主目录参与协调。
  */
-public final class ProjectCoordinationScope {
-    private static final String SEPARATOR = "/";
+public class ProjectCoordinationScope {
 
-    private final String projectId;
-    private final List<Directory> directories;
-    private final boolean caseInsensitive;
+    private static final String SEPARATOR = "/"; // 统一路径比较分隔符
+
+    private final String projectId; // 所属项目标识（无项目个人会话为 null）
+    private final List<Directory> directories; // 规范化且去除嵌套冗余后的目录列表
+    private final boolean caseInsensitive; // 路径比较是否忽略大小写
 
     private ProjectCoordinationScope(String projectId, List<Directory> directories, boolean caseInsensitive) {
         this.projectId = projectId;
@@ -39,21 +32,23 @@ public final class ProjectCoordinationScope {
         this.caseInsensitive = caseInsensitive;
     }
 
-    /** 用平台默认的大小写规则构造范围；{@code folders} 为空时范围为空。 */
+    /**
+     * 使用当前平台默认大小写规则构造协调范围；folders 为空时返回空范围
+     */
     public static ProjectCoordinationScope of(String projectId, List<Path> folders) {
         return of(projectId, folders, windowsFileSystem());
     }
 
     /**
-     * @param projectId       所属项目；{@code null} 表示没有项目的个人会话
-     * @param folders         主目录与项目附加目录，可重复、嵌套或不存在
-     * @param caseInsensitive 路径比较是否忽略大小写（Windows 为 {@code true}）
+     * 按指定项目标识、目录列表与大小写语义构造协调范围
      */
     public static ProjectCoordinationScope of(String projectId, List<Path> folders, boolean caseInsensitive) {
         return new ProjectCoordinationScope(projectId, normalize(folders, caseInsensitive), caseInsensitive);
     }
 
-    /** 只有一个目录的范围：没有项目时，会话只能用自己的主目录协调。 */
+    /**
+     * 构造仅包含单个目录的无项目协调范围
+     */
     public static ProjectCoordinationScope ofDirectory(Path directory) {
         return of(null, List.of(directory));
     }
@@ -62,12 +57,16 @@ public final class ProjectCoordinationScope {
         return of(null, List.of(directory), caseInsensitive);
     }
 
-    /** 当前平台是否按 Windows 语义比较路径大小写。 */
+    /**
+     * 当前平台是否按 Windows 语义忽略路径大小写
+     */
     public static boolean windowsFileSystem() {
         return HostOs.isWindows();
     }
 
-    /** 目录的比较键：真实路径、统一 {@code /}、去掉末尾分隔符，必要时折叠大小写。 */
+    /**
+     * 生成目录比较键：统一为 /、移除尾部多余分隔符，并在需要时折叠大小写
+     */
     public static String directoryKey(Path directory, boolean caseInsensitive) {
         String text = directory.toString().replace('\\', '/');
         while (text.length() > 1 && text.endsWith(SEPARATOR)) {
@@ -80,10 +79,7 @@ public final class ProjectCoordinationScope {
     }
 
     /**
-     * 换真实路径：从最近存在的祖先取 real path，再拼回尚未创建的后缀。
-     *
-     * <p>目录不存在时同样这样算，既能还原 Windows 8.3 短路径，也不会让暂未创建的目录
-     * 与已存在的父目录被当成两处；祖先都取不到时退回规范化绝对路径。
+     * 归一化为真实路径：从最近已存在祖先取 real path 再拼接未创建后缀，兼顾符号链接与 Windows 短路径
      */
     public static Path canonical(Path path) {
         Path absolute = path.toAbsolutePath().normalize();
@@ -105,7 +101,9 @@ public final class ProjectCoordinationScope {
         return projectId;
     }
 
-    /** 规范化后的目录，外层目录在前；被别的目录完全覆盖的嵌套目录已去掉。 */
+    /**
+     * 规范化后的顶层目录列表（被父目录覆盖的嵌套子目录已去除）
+     */
     public List<Path> directories() {
         return directories.stream().map(Directory::path).toList();
     }
@@ -118,7 +116,9 @@ public final class ProjectCoordinationScope {
         return directories.isEmpty();
     }
 
-    /** 这个路径（文件或目录）是否落在范围内。 */
+    /**
+     * 判断指定文件或目录路径是否落在当前协调范围内
+     */
     public boolean includes(Path path) {
         if (path == null) {
             return false;
@@ -127,7 +127,9 @@ public final class ProjectCoordinationScope {
         return directories.stream().anyMatch(directory -> covers(directory.key(), key));
     }
 
-    /** 两个范围是否覆盖到同一处目录（含父子目录关系）。 */
+    /**
+     * 判断两个范围是否存在目录重叠（含父子目录覆盖关系）
+     */
     public boolean intersects(ProjectCoordinationScope other) {
         if (other == null) {
             return false;
@@ -145,9 +147,7 @@ public final class ProjectCoordinationScope {
     }
 
     /**
-     * 是否与另一个范围互相可见：目录要重叠，且不能分属两个不同的项目。
-     *
-     * <p>没有项目标识的会话仍按自己的目录参与协调；两个不同项目即使绑定同一目录也互不可见。
+     * 判断两个范围是否互相可见：目录必须重叠，且不能分属两个不同项目
      */
     public boolean sharesCoordinationWith(ProjectCoordinationScope other) {
         if (other == null || directories.isEmpty() || other.directories.isEmpty() || !intersects(other)) {
@@ -162,11 +162,13 @@ public final class ProjectCoordinationScope {
             + directories.stream().map(Directory::key).toList() + "]";
     }
 
-    /** 一个纳入范围的目录：真实路径与它的比较键。 */
+    /**
+     * 纳入范围的单个目录项：真实路径及其比较键
+     */
     public record Directory(Path path, String key) {
         public Directory {
-            Objects.requireNonNull(path, "path must not be null");
-            Objects.requireNonNull(key, "key must not be null");
+            Checks.isNotNull(path, "path 不能为空");
+            Checks.isNotNull(key, "key 不能为空");
         }
     }
 
@@ -174,6 +176,7 @@ public final class ProjectCoordinationScope {
         if (folders == null || folders.isEmpty()) {
             return List.of();
         }
+        // 按比较键去重，再剔除被外层父目录覆盖的嵌套目录
         Map<String, Directory> unique = new LinkedHashMap<>();
         for (Path folder : folders) {
             if (folder == null) {
@@ -194,7 +197,6 @@ public final class ProjectCoordinationScope {
         return result;
     }
 
-    /** 父键是否覆盖子键：相等或子键位于父键之下。根目录（空键）覆盖全部。 */
     private static boolean covers(String parentKey, String childKey) {
         if (parentKey.isEmpty()) {
             return true;

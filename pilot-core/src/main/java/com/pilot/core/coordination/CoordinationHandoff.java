@@ -1,30 +1,27 @@
 package com.pilot.core.coordination;
 
 import java.time.Instant;
-import java.util.Objects;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
- * 任务交接：把一件还没做完的事交给另一个会话，由对方决定接还是不接。
- *
- * <p>交接只转移责任，不转移写权限：接手方仍在自己工作区的权限边界内操作，
- * 原会话的工作区不会被别人直接改动。
+ * 任务交接：将未完成事项转交给另一个会话决定是否承接；仅转移任务责任，不转移工作区写权限
  */
 public record CoordinationHandoff(String id, String projectId, String fromSessionId, String toSessionId, String taskId,
     String summary, CoordinationHandoffStatus status, Instant createdAt, Instant updatedAt, Instant expiresAt) {
 
     public CoordinationHandoff {
-        Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isNotBlank(id, "id 不能为空");
         Checks.isTrue(
             fromSessionId != null && !fromSessionId.isBlank() && toSessionId != null && !toSessionId.isBlank(),
-            () -> new IllegalArgumentException("handoff participants must not be blank"));
-        taskId = taskId == null ? "" : taskId.strip();
-        summary = summary == null ? "" : summary.strip();
-        Objects.requireNonNull(status, "status must not be null");
-        Objects.requireNonNull(createdAt, "createdAt must not be null");
+            "交接参与会话不能为空");
+        taskId = Copies.trimmed(taskId);
+        summary = Copies.trimmed(summary);
+        Checks.isNotNull(status, "status 不能为空");
+        Checks.isNotNull(createdAt, "createdAt 不能为空");
         updatedAt = updatedAt == null ? createdAt : updatedAt;
-        Objects.requireNonNull(expiresAt, "expiresAt must not be null");
+        Checks.isNotNull(expiresAt, "expiresAt 不能为空");
     }
 
     public CoordinationHandoff withStatus(CoordinationHandoffStatus next, Instant at) {

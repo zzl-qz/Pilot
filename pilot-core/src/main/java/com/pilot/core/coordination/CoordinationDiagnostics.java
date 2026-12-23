@@ -9,10 +9,11 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 跨会话协调图的确定性诊断：检测未关闭请求/交接形成的互等死锁环路，以及等待目标停滞或已异常结束的风险。
+ * 跨会话协调图的确定性诊断工具：检测未关闭请求或交接构成的互等死锁环路，以及等待目标停滞或异常终止风险
  */
 final class CoordinationDiagnostics {
-    private static final Set<String> BROKEN_TARGET_STATUSES = Set.of("FAILED", "CANCELLED", "INTERRUPTED");
+
+    private static final Set<String> BROKEN_TARGET_STATUSES = Set.of("FAILED", "CANCELLED", "INTERRUPTED"); // 无法自动回应的异常终态
 
     private CoordinationDiagnostics() {
     }
@@ -23,6 +24,8 @@ final class CoordinationDiagnostics {
         for (CoordinationSessionView session : sessions) {
             byId.put(session.sessionId(), session);
         }
+
+        // 汇总所有未关闭协作请求与任务交接构成的有向等待图
         Map<String, Set<String>> waitFor = new LinkedHashMap<>();
         for (CoordinationRequest request : requests) {
             if (request.status().open()) {
@@ -77,6 +80,9 @@ final class CoordinationDiagnostics {
         }
     }
 
+    /**
+     * 将环路旋转到字典序最小节点打头，确保同一环路生成唯一签名
+     */
     private static List<String> canonicalCycle(List<String> cycle) {
         int minIdx = 0;
         for (int i = 1; i < cycle.size(); i++) {
@@ -93,7 +99,7 @@ final class CoordinationDiagnostics {
 
     private static void detectStalledDependencies(Map<String, Set<String>> waitFor,
         Map<String, CoordinationSessionView> byId, List<CoordinationAlert> alerts) {
-        for (var entry : waitFor.entrySet()) {
+        for (Map.Entry<String, Set<String>> entry : waitFor.entrySet()) {
             String waiter = entry.getKey();
             for (String target : entry.getValue()) {
                 CoordinationSessionView view = byId.get(target);

@@ -13,35 +13,32 @@ import com.pilot.kit.util.Checks;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 把会话解析成 {@link ProjectCoordinationScope}。
- *
- * <p>这是唯一一处「会话/项目 → 协调范围」的换算，聚合查询、冲突检测与事件订阅都用同一个结果，
- * 避免每个模块各写一套工作区比较。解析只读：项目仓库与会话记录都不会在这里被修改。
+ * 协调范围解析器：统一将会话或目录入口换算为只读的 ProjectCoordinationScope，
+ * 供聚合查询、冲突检测与事件订阅共享同一套工作区边界判定
  */
 @Slf4j
-public final class CoordinationScopeResolver {
-    private final ProjectRepository projects;
-    private final boolean caseInsensitive;
+public class CoordinationScopeResolver {
+
+    private final ProjectRepository projects; // 项目仓储（只读查询）
+    private final boolean caseInsensitive; // 路径比较是否忽略大小写
 
     public CoordinationScopeResolver(ProjectRepository projects) {
         this(projects, ProjectCoordinationScope.windowsFileSystem());
     }
 
-    /** @param caseInsensitive 路径比较是否忽略大小写，测试可固定成 Windows 语义 */
     public CoordinationScopeResolver(ProjectRepository projects, boolean caseInsensitive) {
         this.projects = projects;
         this.caseInsensitive = caseInsensitive;
     }
 
     /**
-     * 会话的协调范围：自己的主目录 + 所属项目绑定的全部文件夹。
-     *
-     * <p>没有项目标识时只用自己的主目录；项目已被删除时仍保留项目标识，避免和别的项目混在一起。
+     * 解析单个会话的协调范围：主工作区与所属项目绑定的全部文件夹；项目已被删除时保留项目标识以维持隔离
      */
     public ProjectCoordinationScope resolve(Session session) {
-        Checks.isNotNull(session, () -> new IllegalArgumentException("session must not be null"));
+        Checks.isNotNull(session, "session 不能为空");
         List<Path> folders = new ArrayList<>();
         addPath(folders, session.workspace());
+
         String projectId = session.projectId();
         if (projectId == null) {
             return ProjectCoordinationScope.of(null, folders, caseInsensitive);
@@ -55,15 +52,14 @@ public final class CoordinationScopeResolver {
     }
 
     /**
-     * 以某个目录为入口解析协调范围：优先用主工作区落在这个目录上的会话，其次用绑定该目录的项目。
-     *
-     * <p>看板按目录打开时，这样能把「同一项目里主目录不同、但共享附加目录」的会话一起纳入。
+     * 以目录为入口解析协调范围：优先匹配主工作区落在该目录的会话，其次匹配绑定该目录的项目
      */
     public ProjectCoordinationScope scopeForWorkspace(String workspace, List<Session> sessions) {
-        Checks.isNotBlank(workspace, () -> new IllegalArgumentException("workspace must not be blank"));
-        Path target = toPath(workspace.strip());
-        String targetKey =
-            ProjectCoordinationScope.directoryKey(ProjectCoordinationScope.canonical(target), caseInsensitive);
+        String cleanWorkspace = Checks.isNotBlank(workspace, "workspace 不能为空");
+        Path target = toPath(cleanWorkspace);
+        String targetKey = ProjectCoordinationScope.directoryKey(ProjectCoordinationScope.canonical(target),
+            caseInsensitive);
+
         for (Session session : sessions) {
             if (sameDirectory(session.workspace(), targetKey)) {
                 return resolve(session);

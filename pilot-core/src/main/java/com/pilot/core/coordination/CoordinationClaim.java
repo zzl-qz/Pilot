@@ -4,28 +4,24 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Locale;
-import java.util.Objects;
 
 import com.pilot.kit.util.Checks;
 
 /**
- * 文件或目录占用：占用方在租约期内独占某个位置。
- *
- * <p>占用只影响协作判断——真正写盘仍由拥有工作区的会话自己执行；这里保存的是规范化的绝对路径，
- * 父子目录之间的重叠也算冲突。
+ * 文件或目录路径占用：占用方在租约期内独占目标位置，父子目录覆盖关系同样判定为冲突
  */
 public record CoordinationClaim(String id, String projectId, String sessionId, String path, CoordinationClaimKind kind,
     Instant claimedAt, Instant expiresAt) {
 
-    private static final String SEPARATOR = "/";
+    private static final String SEPARATOR = "/"; // 统一路径比较分隔符
 
     public CoordinationClaim {
-        Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
-        Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId must not be blank"));
-        Checks.isNotBlank(path, () -> new IllegalArgumentException("path must not be blank"));
-        Objects.requireNonNull(kind, "kind must not be null");
-        Objects.requireNonNull(claimedAt, "claimedAt must not be null");
-        Objects.requireNonNull(expiresAt, "expiresAt must not be null");
+        Checks.isNotBlank(id, "id 不能为空");
+        Checks.isNotBlank(sessionId, "sessionId 不能为空");
+        Checks.isNotBlank(path, "path 不能为空");
+        Checks.isNotNull(kind, "kind 不能为空");
+        Checks.isNotNull(claimedAt, "claimedAt 不能为空");
+        Checks.isNotNull(expiresAt, "expiresAt 不能为空");
     }
 
     public boolean expiredAt(Instant now) {
@@ -37,9 +33,7 @@ public record CoordinationClaim(String id, String projectId, String sessionId, S
     }
 
     /**
-     * 两个占用是否重叠：目录占用覆盖其下全部文件，父子目录也互为冲突。
-     *
-     * @param caseInsensitive 与协调范围一致的路径大小写语义
+     * 判断两条占用是否存在路径重叠（目录占用覆盖其下全部文件，父子目录互为冲突）
      */
     public boolean overlaps(CoordinationClaim other, boolean caseInsensitive) {
         if (other == null) {
@@ -53,7 +47,9 @@ public record CoordinationClaim(String id, String projectId, String sessionId, S
         return covers(mine, theirs) || covers(theirs, mine);
     }
 
-    /** 占用是否覆盖这个路径；用于「发生冲突时阻止危险操作」。 */
+    /**
+     * 判断当前占用是否覆盖目标路径，用于写前冲突拦截
+     */
     public boolean covers(String candidatePath, boolean caseInsensitive) {
         String mine = key(path, caseInsensitive);
         String target = key(candidatePath, caseInsensitive);

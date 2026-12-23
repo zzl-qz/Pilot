@@ -1,24 +1,19 @@
 package com.pilot.core.coordination;
 
 /**
- * 协调操作被拒绝：带上机器可读的原因码和当前占用方，界面据此说明「为什么不能做」。
+ * 协调操作被拒绝异常：携带机器可读原因码、当前占用方与受影响资源，供上层向用户说明拒绝原因
  */
-public final class CoordinationRefusedException extends RuntimeException {
+public class CoordinationRefusedException extends RuntimeException {
 
-    /** 会话或条目不存在。 */
-    public static final String NOT_FOUND = "not-found";
-    /** 目标不在发起方的协调范围内。 */
-    public static final String OUT_OF_SCOPE = "out-of-scope";
-    /** 没有权限：只有目标会话能接受/拒绝，只有发起会话能撤销。 */
-    public static final String DENIED = "denied";
-    /** 位置已被别的会话占用。 */
-    public static final String CLAIMED = "claimed";
-    /** 条目已经结束（接受/拒绝/撤销/过期），不能再推进。 */
-    public static final String CLOSED = "closed";
+    public static final String NOT_FOUND = "not-found"; // 会话或协调条目不存在
+    public static final String OUT_OF_SCOPE = "out-of-scope"; // 目标不在发起方的协调范围内
+    public static final String DENIED = "denied"; // 缺少执行权限
+    public static final String CLAIMED = "claimed"; // 路径已被其他会话占用
+    public static final String CLOSED = "closed"; // 条目已进入终态，不可继续推进
 
-    private final String code;
-    private final String ownerSessionId;
-    private final String resource;
+    private final String code; // 机器可读拒绝原因码
+    private final String ownerSessionId; // 当前占用方或相关会话标识（无则为 null）
+    private final String resource; // 冲突或受限的资源路径（无则为 null）
 
     public CoordinationRefusedException(String code, String ownerSessionId, String resource, String message) {
         super(message);
@@ -31,7 +26,6 @@ public final class CoordinationRefusedException extends RuntimeException {
         return code;
     }
 
-    /** 当前占用方或相关会话，界面上直接展示给用户；没有则为 {@code null}。 */
     public String ownerSessionId() {
         return ownerSessionId;
     }

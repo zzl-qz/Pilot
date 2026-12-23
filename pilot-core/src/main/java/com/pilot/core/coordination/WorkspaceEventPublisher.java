@@ -1,12 +1,12 @@
 package com.pilot.core.coordination;
 
-/** 发布工作区协调事件的唯一入口；实现方负责分配序号并做有界缓存。 */
+/**
+ * 工作区协调事件发布入口：负责分配单调序号、写入有界缓存并分发给活跃订阅
+ */
 public interface WorkspaceEventPublisher {
 
     /**
-     * 发布一条事件，返回带上序号与时间的结果。
-     *
-     * @throws IllegalArgumentException 事件缺少类型或会话标识
+     * 发布一条事件并返回带有序号与时间戳的不可变事件
      */
     WorkspaceCoordinationEvent publish(WorkspaceEventDraft draft);
 }

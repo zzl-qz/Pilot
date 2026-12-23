@@ -1,18 +1,12 @@
 package com.pilot.core.coordination;
 
 import java.time.Instant;
-import java.util.Objects;
 
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 协作请求：一个会话请另一个会话帮忙做事。
- *
- * <p>请求只表达意图，不携带文件内容；状态变化由目标会话推进，发起方只能撤销。
- *
- * @param projectId 双方共同的项目；个人会话为 {@code null}
- * @param taskId    关联任务标识，可为空串
+ * 跨会话协作请求：表达一个会话向另一个会话发出的协作意图，仅目标会话可接受或拒绝，发起方仅可撤销
  */
 public record CoordinationRequest(String id, String projectId, String fromSessionId, String toSessionId, String reason,
     String taskId, CoordinationRequestStatus status, Instant createdAt, Instant updatedAt, Instant expiresAt) {
@@ -23,15 +17,13 @@ public record CoordinationRequest(String id, String projectId, String fromSessio
     }
 
     public CoordinationRequest {
-        id = Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
-        fromSessionId =
-            Checks.isNotBlank(fromSessionId, () -> new IllegalArgumentException("fromSessionId must not be blank"));
-        toSessionId =
-            Checks.isNotBlank(toSessionId, () -> new IllegalArgumentException("toSessionId must not be blank"));
+        id = Checks.isNotBlank(id, "id 不能为空");
+        fromSessionId = Checks.isNotBlank(fromSessionId, "fromSessionId 不能为空");
+        toSessionId = Checks.isNotBlank(toSessionId, "toSessionId 不能为空");
         reason = Copies.trimmed(reason);
         taskId = Copies.trimmed(taskId);
-        Objects.requireNonNull(status, "status must not be null");
-        Objects.requireNonNull(createdAt, "createdAt must not be null");
+        Checks.isNotNull(status, "status 不能为空");
+        Checks.isNotNull(createdAt, "createdAt 不能为空");
         updatedAt = updatedAt == null ? createdAt : updatedAt;
         expiresAt = expiresAt == null ? createdAt.plus(SessionCoordinationService.DEFAULT_REQUEST_TTL) : expiresAt;
     }
