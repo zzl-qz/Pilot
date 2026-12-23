@@ -19,6 +19,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.security.LocalControlGuard;
 
 import tools.jackson.databind.ObjectMapper;
@@ -26,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {"pilot.store=memory", "spring.servlet.multipart.max-file-size=4KB",
         "spring.servlet.multipart.max-request-size=3KB", "pilot.voice.max-recording-seconds=73"})
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@WindowsJdkLoopbackSensitive
 class VoiceLimitsHttpTest {
     @Value("${local.server.port}")
     int port;

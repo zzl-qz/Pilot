@@ -1,18 +1,10 @@
 package com.pilot.server.voice;
 
-import java.io.ByteArrayOutputStream;
-import java.io.IOException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,25 +15,30 @@ import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.store.SettingsStore;
 
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.extern.slf4j.Slf4j;
-
-/** 只在用户完成录音后上传；密钥留在服务端，音频不持久保存、不写日志。支持本地离线 Whisper 引擎与云端回退。 */
+/**
+ * 语音转写编排服务：管理语音配置持久化、本地离线 Whisper 与云端回退路由。
+ * 仅在用户完成录音后上传，密钥留在服务端，音频不落盘、不写日志；HTTP 上传细节委托给 {@link VoiceCloudClient}。
+ */
 @Service
 @Slf4j
 public class VoiceService {
-    private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
-    /** 上传音频并等转写结果的上限。 */
-    private static final Duration TRANSCRIBE_TIMEOUT = Duration.ofSeconds(60);
-    private final ModelSettings models;
-    private final SettingsStore store;
-    private final ObjectMapper mapper;
-    private final HttpClient client;
-    private final String defaultModel;
-    private final String defaultMode;
-    private final VoiceLimits limits;
-    private final LocalWhisperTranscriber localTranscriber;
+
+    private static final Pattern MODEL_NAME_PATTERN = Pattern.compile("[\\w./:@-]{1,200}"); // 语音模型名称字符白名单
+    private static final Pattern TRAILING_SLASHES = Pattern.compile("/+$"); // 端点末尾冗余斜杠
+    private static final Pattern CHAT_ENDPOINT_SUFFIX =
+        Pattern.compile("/(?:chat/completions|responses)$"); // 聊天接口路径后缀
+
+    private final ModelSettings models; // 聊天模型配置（语音端点留空时沿用其端点与密钥）
+    private final SettingsStore store; // 持久化设置存储
+    private final String defaultModel; // 默认语音转写模型名
+    private final String defaultMode; // 默认语音识别模式
+    private final VoiceLimits limits; // 录音大小与时长限额
+    private final LocalWhisperTranscriber localTranscriber; // 本机离线 Whisper 引擎
+    private final VoiceCloudClient cloudClient; // 远端/本机 HTTP 转写客户端
 
     public VoiceService(ModelSettings models, SettingsStore store, ObjectMapper mapper, VoiceLimits limits,
         String defaultModel) {
@@ -52,15 +49,13 @@ public class VoiceService {
     public VoiceService(ModelSettings models, SettingsStore store, ObjectMapper mapper, VoiceLimits limits,
         @Value("${pilot.voice.model:gpt-4o-mini-transcribe}") String defaultModel,
         @Value("${pilot.voice.mode:auto}") String defaultMode, LocalWhisperTranscriber localTranscriber) {
-        this.models = models;
-        this.store = store;
-        this.mapper = mapper;
-        this.defaultModel = defaultModel;
+        this.models = Checks.isNotNull(models, "models 不能为空");
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.limits = Checks.isNotNull(limits, "limits 不能为空");
+        this.defaultModel = Checks.isNotNull(defaultModel, "defaultModel 不能为空");
         this.defaultMode = normalizeDefaultMode(defaultMode);
-        this.limits = limits;
         this.localTranscriber = localTranscriber == null ? LocalWhisperTranscriber.disabled() : localTranscriber;
-        client =
-            HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
+        this.cloudClient = new VoiceCloudClient(Checks.isNotNull(mapper, "mapper 不能为空"));
     }
 
     VoiceLimits limits() {
@@ -95,15 +90,149 @@ public class VoiceService {
         }
     }
 
+    @Getter
+    static class TranscriptionResult {
+        private final String text; // 经术语纠偏后的最终文本
+        private final String rawText; // 转写引擎返回的原始文本
+        private final boolean contextApplied; // 是否携带上下文提示词
+
+        TranscriptionResult(String text, String rawText, boolean contextApplied) {
+            this.text = text;
+            this.rawText = rawText;
+            this.contextApplied = contextApplied;
+        }
+    }
+
     public synchronized Settings settings() {
-        String configured = store.find("voice.endpoint").orElse("");
+        String configured = configuredEndpoint();
         String effective = effectiveEndpoint(configured);
         LocalWhisperTranscriber.Availability local = localTranscriber.availability();
         return new Settings(configured, model(), !key().isBlank(), effective, mode(), isLoopbackEndpoint(effective),
             local.available(), local.engine(), local.guidance());
     }
 
-    /** 留空时沿用聊天端点，把 /chat/completions 换成 /audio/transcriptions。 */
+    public synchronized Settings update(Update update) {
+        Checks.isNotNull(update, "语音配置不能为空");
+        String endpoint = update.endpoint() == null ? configuredEndpoint() : update.endpoint().strip();
+        if (!endpoint.isBlank()) {
+            transcriptionEndpoint(endpoint);
+        }
+        String model = update.model() == null || update.model().isBlank() ? model() : update.model().strip();
+        Checks.isTrue(MODEL_NAME_PATTERN.matcher(model).matches(), "语音模型名称格式不正确");
+        String mode = normalizeMode(update.mode() == null || update.mode().isBlank() ? mode() : update.mode());
+        String key = Boolean.TRUE.equals(update.clearApiKey()) ? ""
+            : update.apiKey() == null || update.apiKey().isBlank() ? key() : update.apiKey().strip();
+        store.saveAll(
+            Map.of("voice.endpoint", endpoint, "voice.model", model, "voice.api-key", key, "voice.mode", mode));
+        return settings();
+    }
+
+    public static boolean isLoopbackEndpoint(String endpoint) {
+        if (endpoint == null || endpoint.isBlank()) {
+            return false;
+        }
+        try {
+            String host = URI.create(endpoint.strip()).getHost();
+            if (host == null) {
+                return false;
+            }
+            String lower = host.toLowerCase(Locale.ROOT);
+            return "localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower)
+                || "[::1]".equals(lower);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** 同一提供商内解析转写路径，不把聊天凭据转发到另一家服务；兼容本地 whisper.cpp 的 /inference 路由 */
+    public static URI transcriptionEndpoint(String value) {
+        URI uri;
+        try {
+            uri = URI.create(Checks.isNotNull(value, "语音端点不能为空"));
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("语音端点不是有效 URL");
+        }
+        Checks.isTrue(
+            uri.getHost() != null
+                && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                && uri.getUserInfo() == null && uri.getRawQuery() == null && uri.getFragment() == null,
+            "语音端点应为不含凭据、查询参数的 HTTP/HTTPS 地址");
+        String rawPath = uri.getRawPath();
+        String path = rawPath == null ? "" : TRAILING_SLASHES.matcher(rawPath).replaceAll("");
+        if (!path.endsWith("/audio/transcriptions") && !path.endsWith("/inference")) {
+            path = CHAT_ENDPOINT_SUFFIX.matcher(path).replaceFirst("");
+            if (path.isEmpty()) {
+                path = "/v1";
+            }
+            path += "/audio/transcriptions";
+        }
+        return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path);
+    }
+
+    public String transcribe(byte[] audio, String contentType) {
+        return transcribe(audio, contentType, null, List.of());
+    }
+
+    public String transcribe(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
+        return transcribeDetailed(audio, contentType, contextPrompt, terms).getText();
+    }
+
+    TranscriptionResult transcribeDetailed(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
+        // 1. 校验录音体积与音频格式，并清理上下文提示词
+        Checks.isTrue(audio != null && audio.length > 0, "录音为空，请重新录音");
+        Checks.isTrue(!limits.exceedsUploadLimit(audio.length), limits.uploadLimitMessage());
+        String mime = extractMimeType(contentType);
+        String extension = resolveAudioExtension(mime);
+        String safePrompt = VoiceContextBuilder.sanitizePrompt(contextPrompt);
+        String activeMode = mode();
+
+        // 2. 显式模式直接路由到对应通道，不做跨通道回退
+        if ("local".equals(activeMode)) {
+            return transcribeViaLocal(audio, extension, safePrompt, terms);
+        }
+        if ("cloud".equals(activeMode) || "server".equals(activeMode)) {
+            return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+        }
+
+        // 3. auto（或回落后端的 browser 模式）：优先本地离线 Whisper，失败或未就绪时平滑回退云端
+        LocalWhisperTranscriber.Availability localStatus = localTranscriber.availability();
+        if (localStatus.available()) {
+            try {
+                return transcribeViaLocal(audio, extension, safePrompt, terms);
+            } catch (VoiceException localFailure) {
+                VoiceCloudClient.Target cloudFallback = resolveCloudTargetOrNull();
+                if (canUseCloudEndpoint(cloudFallback)) {
+                    log.warn("本地离线 Whisper 转写失败，平滑回退云端转写端点 {}：{}", cloudFallback.getEndpoint(),
+                        localFailure.getMessage());
+                    return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+                }
+                throw localFailure;
+            }
+        }
+
+        VoiceCloudClient.Target cloudTarget = resolveCloudTargetOrNull();
+        if (canUseCloudEndpoint(cloudTarget)) {
+            return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
+        }
+        throw new VoiceException("未配置云端语音 API Key，且" + localStatus.reason() + "。" + localStatus.guidance());
+    }
+
+    private TranscriptionResult transcribeViaLocal(byte[] audio, String extension, String safePrompt,
+        List<String> terms) {
+        String rawText = localTranscriber.transcribe(audio, extension, safePrompt);
+        String corrected = VoiceContextBuilder.applyGlossaryCorrection(rawText, terms);
+        return new TranscriptionResult(corrected, rawText, !safePrompt.isBlank());
+    }
+
+    private TranscriptionResult transcribeViaCloud(byte[] audio, String mime, String extension, String safePrompt,
+        List<String> terms) {
+        VoiceCloudClient.Target target = resolveCloudTarget();
+        String rawText = cloudClient.transcribe(target, audio, mime, extension, safePrompt);
+        String corrected = VoiceContextBuilder.applyGlossaryCorrection(rawText, terms);
+        return new TranscriptionResult(corrected, rawText, !safePrompt.isBlank());
+    }
+
+    /** 留空时沿用聊天端点，把 /chat/completions 换成 /audio/transcriptions */
     private String effectiveEndpoint(String configured) {
         try {
             var chat = models.snapshot();
@@ -113,20 +242,33 @@ public class VoiceService {
         }
     }
 
-    public synchronized Settings update(Update update) {
-        Checks.isNotNull(update, () -> new IllegalArgumentException("语音配置不能为空"));
-        String endpoint = update.endpoint() == null ? settings().endpoint() : update.endpoint().strip();
-        if (!endpoint.isBlank()) {
-            transcriptionEndpoint(endpoint);
+    private synchronized VoiceCloudClient.Target resolveCloudTarget() {
+        var chat = models.snapshot();
+        String configured = configuredEndpoint();
+        URI endpoint = transcriptionEndpoint(configured.isBlank() ? chat.endpoint() : configured);
+        // 独立语音服务必须填写自己的 Key，不默认复制聊天服务密钥
+        String apiKey = key().isBlank() && configured.isBlank() ? chat.apiKey() : key();
+        return new VoiceCloudClient.Target(endpoint, apiKey, model());
+    }
+
+    private VoiceCloudClient.Target resolveCloudTargetOrNull() {
+        try {
+            return resolveCloudTarget();
+        } catch (RuntimeException e) {
+            return null;
         }
-        String model = update.model() == null || update.model().isBlank() ? model() : update.model().strip();
-        Checks.isTrue(model.matches("[\\w./:@-]{1,200}"), () -> new IllegalArgumentException("语音模型名称格式不正确"));
-        String mode = normalizeMode(update.mode() == null || update.mode().isBlank() ? mode() : update.mode());
-        String key = Boolean.TRUE.equals(update.clearApiKey()) ? ""
-            : update.apiKey() == null || update.apiKey().isBlank() ? key() : update.apiKey().strip();
-        store.saveAll(
-            Map.of("voice.endpoint", endpoint, "voice.model", model, "voice.api-key", key, "voice.mode", mode));
-        return settings();
+    }
+
+    private static boolean canUseCloudEndpoint(VoiceCloudClient.Target target) {
+        if (target == null || target.getEndpoint() == null) {
+            return false;
+        }
+        return (target.getApiKey() != null && !target.getApiKey().isBlank())
+            || isLoopbackEndpoint(target.getEndpoint().toString());
+    }
+
+    private String configuredEndpoint() {
+        return store.find("voice.endpoint").orElse("");
     }
 
     private String model() {
@@ -154,155 +296,17 @@ public class VoiceService {
 
     private static String normalizeMode(String raw) {
         String value = raw == null ? "auto" : raw.strip().toLowerCase(Locale.ROOT);
-        Checks.isTrue(isSupportedMode(value),
-            () -> new IllegalArgumentException("语音识别方式只支持 auto / local / cloud / browser / server：" + raw));
+        Checks.isTrue(isSupportedMode(value), "语音识别方式只支持 auto / local / cloud / browser / server：" + raw);
         return value;
     }
 
-    public static boolean isLoopbackEndpoint(String endpoint) {
-        if (endpoint == null || endpoint.isBlank()) {
-            return false;
+    private static String extractMimeType(String contentType) {
+        if (contentType == null) {
+            return "";
         }
-        try {
-            String host = URI.create(endpoint.strip()).getHost();
-            if (host == null) {
-                return false;
-            }
-            String lower = host.toLowerCase(Locale.ROOT);
-            return "localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower)
-                || "[::1]".equals(lower);
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    /** 同一提供商内解析，不把聊天模型的凭据转发到另一家服务；兼容本地 whisper.cpp 的 /inference 路由。 */
-    public static URI transcriptionEndpoint(String value) {
-        URI uri;
-        try {
-            uri = URI.create(value);
-        } catch (RuntimeException e) {
-            throw new IllegalArgumentException("语音端点不是有效 URL");
-        }
-        Checks.isTrue(
-            uri.getHost() != null
-                && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
-                && uri.getUserInfo() == null && uri.getRawQuery() == null && uri.getFragment() == null,
-            () -> new IllegalArgumentException("语音端点应为不含凭据、查询参数的 HTTP/HTTPS 地址"));
-        String path = uri.getRawPath().replaceAll("/+$", "");
-        if (!path.endsWith("/audio/transcriptions") && !path.endsWith("/inference")) {
-            path = path.replaceFirst("/(chat/completions|responses)$", "");
-            if (path.isEmpty()) {
-                path = "/v1";
-            }
-            path += "/audio/transcriptions";
-        }
-        return URI.create(uri.getScheme() + "://" + uri.getRawAuthority() + path);
-    }
-
-    record TranscriptionResult(String text, String rawText, boolean contextApplied) {
-    }
-
-    public String transcribe(byte[] audio, String contentType) {
-        return transcribe(audio, contentType, null, List.of());
-    }
-
-    public String transcribe(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
-        return transcribeDetailed(audio, contentType, contextPrompt, terms).text();
-    }
-
-    TranscriptionResult transcribeDetailed(byte[] audio, String contentType, String contextPrompt, List<String> terms) {
-        Checks.isTrue(audio != null && audio.length > 0, () -> new IllegalArgumentException("录音为空，请重新录音"));
-        Checks.isTrue(!limits.exceedsUploadLimit(audio.length),
-            () -> new IllegalArgumentException(limits.uploadLimitMessage()));
-        String mime = contentType == null ? "" : contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
-        String extension = resolveAudioExtension(mime);
-        String safePrompt = VoiceContextBuilder.sanitizePrompt(contextPrompt);
-        String activeMode = mode();
-
-        if ("local".equals(activeMode)) {
-            return transcribeViaLocal(audio, extension, safePrompt, terms);
-        }
-        if ("cloud".equals(activeMode) || "server".equals(activeMode)) {
-            return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
-        }
-
-        // auto（或回落后端的 browser 模式）：优先本地离线 Whisper（零 API Key），不可用或失败时按配置平滑回退云端。
-        LocalWhisperTranscriber.Availability localStatus = localTranscriber.availability();
-        if (localStatus.available()) {
-            try {
-                return transcribeViaLocal(audio, extension, safePrompt, terms);
-            } catch (VoiceException localFailure) {
-                ProviderConfig cloudFallback = resolveCloudConfigOrNull();
-                if (canUseCloudEndpoint(cloudFallback)) {
-                    log.warn("本地离线 Whisper 转写失败，平滑回退云端转写端点 {}：{}", cloudFallback.endpoint(), localFailure.getMessage());
-                    return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
-                }
-                throw localFailure;
-            }
-        }
-
-        ProviderConfig cloudConfig = resolveCloudConfigOrNull();
-        if (canUseCloudEndpoint(cloudConfig)) {
-            return transcribeViaCloud(audio, mime, extension, safePrompt, terms);
-        }
-        throw new VoiceException("未配置云端语音 API Key，且" + localStatus.reason() + "。" + localStatus.guidance());
-    }
-
-    private TranscriptionResult transcribeViaLocal(byte[] audio, String extension, String safePrompt,
-        List<String> terms) {
-        String rawText = localTranscriber.transcribe(audio, extension, safePrompt);
-        String corrected = VoiceContextBuilder.applyGlossaryCorrection(rawText, terms);
-        return new TranscriptionResult(corrected, rawText, !safePrompt.isBlank());
-    }
-
-    private TranscriptionResult transcribeViaCloud(byte[] audio, String mime, String extension, String safePrompt,
-        List<String> terms) {
-        ProviderConfig config = resolveProviderConfig();
-        String boundary = "pilot-voice-" + UUID.randomUUID();
-        try {
-            byte[] payload = buildMultipartBody(boundary, config.model(), safePrompt, extension, mime, audio);
-            var request = HttpRequest.newBuilder(config.endpoint()).timeout(TRANSCRIBE_TIMEOUT).header("Content-Type",
-                "multipart/form-data; boundary=" + boundary);
-            if (config.apiKey() != null && !config.apiKey().isBlank()) {
-                request.header("Authorization", "Bearer " + config.apiKey());
-            }
-            var response = client.send(request.POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build(),
-                HttpResponse.BodyHandlers.ofInputStream());
-            byte[] result;
-            try (var input = response.body()) {
-                result = input.readNBytes(256 * 1024 + 1);
-            }
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throw upstreamFailure(response.statusCode(), config, result);
-            }
-            String rawText = parseTranscriptionText(result);
-            String corrected = VoiceContextBuilder.applyGlossaryCorrection(rawText, terms);
-            return new TranscriptionResult(corrected, rawText, !safePrompt.isBlank());
-        } catch (HttpTimeoutException e) {
-            throw new VoiceException("语音转写超时，请重试");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new VoiceException("语音转写已取消");
-        } catch (IOException e) {
-            throw new VoiceException("无法连接语音服务，请检查端点或网络后重试");
-        }
-    }
-
-    private ProviderConfig resolveCloudConfigOrNull() {
-        try {
-            return resolveProviderConfig();
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private static boolean canUseCloudEndpoint(ProviderConfig config) {
-        if (config == null || config.endpoint() == null) {
-            return false;
-        }
-        return (config.apiKey() != null && !config.apiKey().isBlank())
-            || isLoopbackEndpoint(config.endpoint().toString());
+        int semicolon = contentType.indexOf(';');
+        String base = semicolon >= 0 ? contentType.substring(0, semicolon) : contentType;
+        return base.strip().toLowerCase(Locale.ROOT);
     }
 
     private static String resolveAudioExtension(String mime) {
@@ -313,85 +317,6 @@ public class VoiceService {
             case "audio/wav", "audio/x-wav" -> "wav";
             default -> throw new IllegalArgumentException("不支持的录音格式，请使用 WebM、MP4、Ogg 或 WAV");
         };
-    }
-
-    private synchronized ProviderConfig resolveProviderConfig() {
-        var chat = models.snapshot();
-        String configured = settings().endpoint();
-        URI endpoint = transcriptionEndpoint(configured.isBlank() ? chat.endpoint() : configured);
-        // 独立服务必须填写自己的 Key；不默认复制聊天服务的密钥。
-        String apiKey = key().isBlank() && configured.isBlank() ? chat.apiKey() : key();
-        return new ProviderConfig(endpoint, apiKey, model());
-    }
-
-    private static byte[] buildMultipartBody(String boundary, String model, String prompt, String extension,
-        String mime, byte[] audio) throws IOException {
-        ByteArrayOutputStream body = new ByteArrayOutputStream(audio.length + prompt.length() + 1024);
-        body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n" + model + "\r\n")
-            .getBytes(StandardCharsets.UTF_8));
-        if (!prompt.isBlank()) {
-            body.write(
-                ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\n" + prompt + "\r\n")
-                    .getBytes(StandardCharsets.UTF_8));
-        }
-        body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"recording."
-            + extension + "\"\r\nContent-Type: " + mime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write(audio);
-        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        return body.toByteArray();
-    }
-
-    private VoiceException upstreamFailure(int statusCode, ProviderConfig config, byte[] result) {
-        // 中转站的 503 通常是「没有该模型的渠道」，把上游原因带出来才排查得动。
-        String upstream = upstreamError(result);
-        log.warn("语音转写失败：HTTP {}，端点 {}，模型 {}{}", statusCode, config.endpoint(), config.model(),
-            upstream.isBlank() ? "" : "，上游：" + upstream);
-        return new VoiceException(withUpstream(switch (statusCode) {
-            case 401, 403 -> "语音服务鉴权失败，请检查设置中的语音 API Key";
-            case 404, 405 -> "当前服务不支持语音转写，请在设置 → 模型 → 语音输入中配置支持转写的端点和模型";
-            // 中转/兼容网关常常没有 /audio/transcriptions 这条路由，或该模型没有可用渠道。
-            case 500, 502, 503, 504 -> "语音服务不可用（HTTP " + statusCode + "）。端点可能不提供转写能力，请在设置 → 模型 → 语音输入中配置独立的转写端点与模型";
-            case 429 -> "语音服务请求过多或额度不足，请稍后重试";
-            default -> "语音服务未能完成转写（HTTP " + statusCode + "），请检查语音模型配置后重试";
-        }, upstream));
-    }
-
-    private String parseTranscriptionText(byte[] result) {
-        Checks.isTrue(result.length <= 256 * 1024, () -> new VoiceException("语音服务返回内容过大，请缩短录音后重试"));
-        String text;
-        try {
-            text = mapper.readTree(result).path("text").asText("").strip();
-        } catch (RuntimeException e) {
-            throw new VoiceException("语音服务返回格式不正确，请检查转写端点");
-        }
-        Checks.isTrue(!text.isEmpty(), () -> new VoiceException("没有识别到文字，请重试或重新录音"));
-        Checks.isTrue(text.length() <= 20000, () -> new VoiceException("转写文字过长，请缩短录音后重试"));
-        return text;
-    }
-
-    private record ProviderConfig(URI endpoint, String apiKey, String model) {
-    }
-
-    /** 上游报错原因：OpenAI 风格 {@code {"error":{"message":…}}} 和 one-api/new-api 的 {@code {"message":…}} 都覆盖。 */
-    private String upstreamError(byte[] body) {
-        if (body.length == 0) {
-            return "";
-        }
-        try {
-            var node = mapper.readTree(body);
-            String text = node.path("error").path("message").asText("");
-            if (text.isBlank()) {
-                text = node.path("message").asText("");
-            }
-            text = text.strip().replaceAll("\\s+", " ");
-            return text.length() > 120 ? text.substring(0, 120) + "…" : text;
-        } catch (RuntimeException e) {
-            return "";
-        }
-    }
-
-    private static String withUpstream(String message, String upstream) {
-        return upstream.isBlank() ? message : message + "（上游： " + upstream + "）";
     }
 
     @ApiStatus(value = 502, fallback = "语音转写服务调用失败")

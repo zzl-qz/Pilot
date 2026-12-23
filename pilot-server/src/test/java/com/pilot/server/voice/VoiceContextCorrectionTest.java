@@ -18,10 +18,11 @@ import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.api.GlobalApiExceptionHandler;
 import com.sun.net.httpserver.HttpServer;
 
-@com.pilot.server.WindowsJdkLoopbackSensitive
+@WindowsJdkLoopbackSensitive
 class VoiceContextCorrectionTest {
 
     @Test
