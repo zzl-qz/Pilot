@@ -18,20 +18,38 @@ import java.util.stream.StreamSupport;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** 备份发布、核验和恢复共用的清单规则。 */
-final class BackupManifest {
-    static final String FILE = "manifest.json";
-    static final String COMPLETE = "COMPLETE";
-    static final String DATABASE = "pilot.db";
-    static final String VERSION = "4";
-    private static final Pattern NONPORTABLE = Pattern.compile("[<>:\"\\\\|?*\\p{Cntrl}]");
-    private static final Pattern WINDOWS_DEVICE = Pattern.compile("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?");
+import lombok.Getter;
 
-    record Check(int files, List<String> failures) {
+/**
+ * 备份发布、核验和恢复共用的清单规则与跨平台路径校验工具。
+ */
+final class BackupManifest {
+
+    static final String FILE = "manifest.json"; // 备份清单文件名
+    static final String COMPLETE = "COMPLETE"; // 发布完成标记文件名
+    static final String DATABASE = "pilot.db"; // SQLite 快照文件名
+    static final String VERSION = "4"; // 当前清单格式版本
+
+    private static final Pattern NONPORTABLE = Pattern.compile("[<>:\"\\\\|?*\\p{Cntrl}]"); // 跨平台非法路径字符
+    private static final Pattern WINDOWS_DEVICE =
+        Pattern.compile("(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\..*)?"); // Windows 保留设备名
+
+    @Getter
+    static class Check {
+
+        private final int files; // 已核验的清单文件数
+        private final List<String> failures; // 校验失败原因列表
+
+        Check(int files, List<String> failures) {
+            this.files = files;
+            this.failures = Copies.list(failures);
+        }
+
         boolean valid() {
             return failures.isEmpty();
         }
@@ -81,6 +99,7 @@ final class BackupManifest {
     static Check verify(Path directory, JsonNode manifest) throws IOException {
         Set<Path> listed = new HashSet<>();
         List<String> failures = new ArrayList<>();
+        // 逐条核对清单中的路径合法性、文件大小与 SHA-256
         for (JsonNode item : manifest.path("files")) {
             String name = item.path("path").asText("");
             Path relative;
@@ -113,12 +132,14 @@ final class BackupManifest {
         if (!(storage.equals("sqlite") && database || storage.equals("files") && !database)) {
             failures.add("备份存储类型与数据库文件不匹配");
         }
+        // 反向扫描目录，拦截未登记在清单中的多余文件
         try (Stream<Path> walk = Files.walk(directory)) {
             walk.filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).map(directory::relativize)
                 .filter(path -> !path.equals(Path.of(FILE)) && !path.equals(Path.of(COMPLETE)))
-                .filter(path -> !listed.contains(path)).forEach(path -> failures.add("文件未列入清单: " + portable(path)));
+                .filter(path -> !listed.contains(path))
+                .forEach(path -> failures.add("文件未列入清单: " + portable(path)));
         }
-        return new Check(listed.size(), List.copyOf(failures));
+        return new Check(listed.size(), failures);
     }
 
     static Path relative(String name) throws IOException {

@@ -14,14 +14,18 @@ import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;
 
-/** 服务器和离线维护共用的进程间锁。锁文件放在要切换的目录之外。 */
-public final class DataDirectoryLock implements AutoCloseable {
-    private final List<FileChannel> channels = new ArrayList<>();
+/**
+ * 服务器和离线维护共用的进程间目录锁，锁文件存放在待切换目录之外。
+ */
+public class DataDirectoryLock implements AutoCloseable {
+
+    private final List<FileChannel> channels = new ArrayList<>(); // 按顺序持有的底层文件锁通道
 
     private DataDirectoryLock() {
     }
 
     public static DataDirectoryLock acquire(Path data, Path database, Path attachments) throws IOException {
+        Checks.isNotNull(data, "data 不能为空");
         Path root = canonical(data);
         List<Path> targets = new ArrayList<>();
         targets.add(root);
@@ -35,6 +39,7 @@ public final class DataDirectoryLock implements AutoCloseable {
         }
         DataDirectoryLock lock = new DataDirectoryLock();
         try {
+            // 统一按路径排序加锁，避免多目标并发维护时出现死锁
             for (Path target : targets.stream().distinct().sorted().toList()) {
                 Path directory = BackupManifest.privateDirectories(control(target));
                 FileChannel channel =

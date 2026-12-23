@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -24,10 +25,15 @@ import com.pilot.server.store.StorageHealthService;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 维护入口在 Spring 和后台任务启动之前运行。 */
+/**
+ * 离线维护命令行入口，在 Spring 容器和后台任务启动之前执行。
+ */
 public final class MaintenanceCli {
+
     private static final Set<String> OPTIONS =
-        Set.of("data-dir", "backup", "database", "attachments", "workspace-map", "apply");
+        Set.of("data-dir", "backup", "database", "attachments", "workspace-map", "apply"); // 支持的命令行选项名
+    private static final Pattern BACKUP_ID_PATTERN =
+        Pattern.compile("[0-9]{8}-[0-9]{6}(?:-[0-9A-Za-z-]+)?"); // 备份目录标识格式
 
     private MaintenanceCli() {
     }
@@ -42,7 +48,7 @@ public final class MaintenanceCli {
             }
             List<Path> workspaces = new ArrayList<>();
             Map<String, String> flags = parse(Arrays.copyOfRange(args, 1, args.length), workspaces);
-            Checks.isTrue(workspaces.isEmpty() || args[0].equals("backup"),
+            Checks.isTrue(workspaces.isEmpty() || "backup".equals(args[0]),
                 () -> new IllegalArgumentException("--workspace 只用于备份"));
             Path data = new PilotDataDir(flags.getOrDefault("data-dir", System.getenv("PILOT_DATA_DIR"))).root();
             Path database = path(flags.get("database"));
@@ -55,10 +61,10 @@ public final class MaintenanceCli {
                     RestoreService restore = new RestoreService(mapper);
                     var options = new RestoreService.Options(data, database, attachments,
                         workspaceMap(flags.get("workspace-map"), mapper));
-                    if (args[0].equals("restore") && flags.containsKey("apply")) {
+                    if ("restore".equals(args[0]) && flags.containsKey("apply")) {
                         var result = restore.restore(source, options);
-                        describe(out, result.plan());
-                        out.println("恢复完成。原数据保存在 " + result.previous());
+                        describe(out, result.getPlan());
+                        out.println("恢复完成。原数据保存在 " + result.getPrevious());
                     } else {
                         describe(out, restore.preflight(source, options));
                         out.println("恢复预检通过");
@@ -76,6 +82,29 @@ public final class MaintenanceCli {
         } catch (IOException | RuntimeException e) {
             err.println("维护操作失败：" + e.getMessage());
             return 1;
+        }
+    }
+
+    /** 仅在服务正常启动时获取目录锁，并注册在容器 Bean 全部销毁后释放。 */
+    public static void lockServer(ConfigurableApplicationContext context) {
+        Checks.isNotNull(context, "context 不能为空");
+        var environment = context.getEnvironment();
+        Path root = new PilotDataDir(environment.getProperty("pilot.data.dir", "")).root();
+        Path database = path(environment.getProperty("pilot.store.path"));
+        Path attachments = path(environment.getProperty("pilot.attachments.dir"));
+        try {
+            DataDirectoryLock lock = DataDirectoryLock.acquire(root, database, attachments);
+            try {
+                new RestoreSwap(root, JsonMapper.builder().build()).requireReady();
+            } catch (IOException | RuntimeException e) {
+                lock.close();
+                throw e;
+            }
+            DefaultListableBeanFactory factory = (DefaultListableBeanFactory)context.getBeanFactory();
+            factory.registerSingleton("pilotDataDirectoryLock", lock);
+            factory.registerDisposableBean("pilotDataDirectoryLock", lock::close);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e.getMessage(), e);
         }
     }
 
@@ -106,16 +135,16 @@ public final class MaintenanceCli {
     }
 
     private static void describe(PrintStream out, RestoreService.Plan plan) {
-        out.println("数据目录 " + plan.data());
-        out.println("SQLite " + plan.database());
-        out.println("附件目录 " + plan.attachments());
-        plan.notices().forEach(out::println);
+        out.println("数据目录 " + plan.getData());
+        out.println("SQLite " + plan.getDatabase());
+        out.println("附件目录 " + plan.getAttachments());
+        plan.getNotices().forEach(out::println);
     }
 
     private static Path backupPath(Path data, String value) {
         Checks.isTrue(value != null && !value.isBlank(), () -> new IllegalArgumentException("请选择 --backup=备份目录或ID"));
         Path path = Path.of(value);
-        return value.matches("[0-9]{8}-[0-9]{6}(?:-[0-9A-Za-z-]+)?") ? data.resolve("backups").resolve(path) : path;
+        return BACKUP_ID_PATTERN.matcher(value).matches() ? data.resolve("backups").resolve(path) : path;
     }
 
     private static Map<String, Path> workspaceMap(String file, ObjectMapper mapper) throws IOException {
@@ -146,7 +175,7 @@ public final class MaintenanceCli {
                     () -> new IllegalArgumentException("--workspace 需要一个目录")));
                 continue;
             }
-            if (argument.equals("--apply")) {
+            if ("--apply".equals(argument)) {
                 values.put("apply", "true");
                 continue;
             }
@@ -155,32 +184,10 @@ public final class MaintenanceCli {
                 () -> new IllegalArgumentException("无效维护选项：" + argument));
             String key = argument.substring(2, equals);
             Checks.isTrue(
-                !key.equals("apply") && !argument.substring(equals + 1).isBlank()
+                !"apply".equals(key) && !argument.substring(equals + 1).isBlank()
                     && values.putIfAbsent(key, argument.substring(equals + 1)) == null,
                 () -> new IllegalArgumentException("无效或重复的维护选项：" + key));
         }
         return values;
-    }
-
-    /** 只在正常入口启动时获取锁，且在服务 Bean 都销毁后释放。 */
-    public static void lockServer(ConfigurableApplicationContext context) {
-        var environment = context.getEnvironment();
-        Path root = new PilotDataDir(environment.getProperty("pilot.data.dir", "")).root();
-        Path database = path(environment.getProperty("pilot.store.path"));
-        Path attachments = path(environment.getProperty("pilot.attachments.dir"));
-        try {
-            DataDirectoryLock lock = DataDirectoryLock.acquire(root, database, attachments);
-            try {
-                new RestoreSwap(root, JsonMapper.builder().build()).requireReady();
-            } catch (IOException | RuntimeException e) {
-                lock.close();
-                throw e;
-            }
-            DefaultListableBeanFactory factory = (DefaultListableBeanFactory)context.getBeanFactory();
-            factory.registerSingleton("pilotDataDirectoryLock", lock);
-            factory.registerDisposableBean("pilotDataDirectoryLock", lock::close);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e.getMessage(), e);
-        }
     }
 }

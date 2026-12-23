@@ -9,25 +9,21 @@ import java.util.concurrent.atomic.LongAdder;
 import org.springframework.stereotype.Component;
 
 /**
- * 运行指标：只做进程内累计，重启归零。
- *
- * <p>日志只能回答「这一轮发生了什么」，回答不了「最近成功率如何、压缩是不是太频繁」。
- * 这里按 run 结束状态、事件类型和失败码累加计数，并通过 {@code /api/metrics} 暴露，
- * 用来区分「模型不行」和「工程有问题」。
+ * 进程内运行指标累计器（重启归零）：按运行状态、事件类型和失败码累加计数与耗时。
  */
 @Component
 public class RunMetrics {
-    /** 事件类型 → 次数。键形如 {@code event.tool.started}。 */
-    private final ConcurrentMap<String, LongAdder> counters = new ConcurrentHashMap<>();
-    private final LongAdder runs = new LongAdder();
-    private final LongAdder runDurationMs = new LongAdder();
 
-    /** 记一次事件或结果。 */
+    private final ConcurrentMap<String, LongAdder> counters = new ConcurrentHashMap<>(); // 指标名到累计次数的映射
+    private final LongAdder runs = new LongAdder(); // 已结束的运行总次数
+    private final LongAdder runDurationMs = new LongAdder(); // 已结束运行的累计耗时毫秒数
+
+    /** 记一次事件或结果计数。 */
     public void count(String name) {
         counters.computeIfAbsent(name, key -> new LongAdder()).increment();
     }
 
-    /** 记一次运行的结束：状态计数 + 耗时。 */
+    /** 记一次运行结束：累加状态计数与耗时。 */
     public void recordRun(String status, long durationMs) {
         runs.increment();
         runDurationMs.add(Math.max(0L, durationMs));
@@ -42,12 +38,6 @@ public class RunMetrics {
         return new Snapshot(values, total, duration, total == 0 ? 0 : duration / total);
     }
 
-    /**
-     * @param counters     各类计数
-     * @param runs         已结束的运行数
-     * @param totalRunMs   所有运行累计耗时
-     * @param averageRunMs 平均耗时
-     */
     public record Snapshot(Map<String, Long> counters, long runs, long totalRunMs, long averageRunMs) {
     }
 }

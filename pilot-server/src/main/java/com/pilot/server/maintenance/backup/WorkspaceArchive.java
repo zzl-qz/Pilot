@@ -28,22 +28,58 @@ import com.pilot.server.store.PilotDataDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-final class WorkspaceArchive {
-    static final String DIRECTORY = "_workspaces";
-    static final String HEAD = "refs/heads/pilot-head";
-    static final String BASELINE = "refs/heads/pilot-baseline";
-    private static final String[] STATUS = {"status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z"};
-    private static final String[] INDEX_DIFF =
-        {"diff", "--cached", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD", "--"};
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.Setter;
 
-    record Workspace(String path, String kind, String id, String base, String branch, String baseline, String head,
-        boolean included) {
+/**
+ * 工作区快照归档与还原工具，支持普通目录、Git 仓库和 linked worktree 的跨平台导出与物化。
+ */
+final class WorkspaceArchive {
+
+    static final String DIRECTORY = "_workspaces"; // 备份内工作区归档根目录名
+    static final String HEAD = "refs/heads/pilot-head"; // 归档 bundle 中的当前提交引用
+    static final String BASELINE = "refs/heads/pilot-baseline"; // 归档 bundle 中的基线提交引用
+
+    private static final String[] STATUS =
+        {"status", "--porcelain=v1", "--no-renames", "--untracked-files=all", "-z"}; // 机器可读 Git 状态命令参数
+    private static final String[] INDEX_DIFF =
+        {"diff", "--cached", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "HEAD", "--"}; // 暂存区二进制差异参数
+
+    @Getter
+    @Setter
+    static class Workspace {
+
+        private String path; // 工作区原始路径
+        private String kind; // 工作区类型（directory / git / worktree）
+        private String id; // 归档唯一标识
+        private String base; // worktree 对应的主仓路径
+        private String branch; // 备份时的分支名
+        private String baseline; // 基线提交哈希
+        private String head; // 当前 HEAD 提交哈希
+        private boolean included; // 是否已随本次备份打包
+
+        Workspace() {
+        }
+
+        Workspace(String path, String kind, String id, String base, String branch, String baseline, String head,
+            boolean included) {
+            this.path = path;
+            this.kind = kind;
+            this.id = id;
+            this.base = base;
+            this.branch = branch;
+            this.baseline = baseline;
+            this.head = head;
+            this.included = included;
+        }
+
         boolean linked() {
-            return kind.equals("worktree");
+            return "worktree".equals(kind);
         }
 
         boolean git() {
-            return linked() || kind.equals("git");
+            return linked() || "git".equals(kind);
         }
 
         Path archive(Path backup) throws IOException {
@@ -51,7 +87,25 @@ final class WorkspaceArchive {
         }
     }
 
-    private record FileItem(String path, boolean directory, String link, boolean executable) {
+    @Getter
+    @Setter
+    @EqualsAndHashCode
+    private static class FileItem {
+
+        private String path; // 相对工作区根目录的可移植路径
+        private boolean directory; // 是否为目录项
+        private String link; // 符号链接目标路径（普通文件/目录为空串）
+        private boolean executable; // POSIX 属主可执行标记
+
+        FileItem() {
+        }
+
+        FileItem(String path, boolean directory, String link, boolean executable) {
+            this.path = path;
+            this.directory = directory;
+            this.link = link;
+            this.executable = executable;
+        }
     }
 
     private WorkspaceArchive() {
@@ -82,13 +136,14 @@ final class WorkspaceArchive {
             }
             Workspace workspace = null;
             for (Workspace known : entries.values()) {
-                if (DataDirectoryLock.canonical(Path.of(known.path())).equals(root)) {
+                if (DataDirectoryLock.canonical(Path.of(known.getPath())).equals(root)) {
                     if (workspace == null || known.linked()) {
                         workspace = known;
                     }
                 }
             }
-            String stored = workspace == null ? selection.toAbsolutePath().normalize().toString() : workspace.path();
+            String stored =
+                workspace == null ? selection.toAbsolutePath().normalize().toString() : workspace.getPath();
             if (workspace == null || !workspace.linked()) {
                 workspace = new Workspace(stored,
                     Files.exists(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS) ? "git" : "directory",
@@ -105,10 +160,10 @@ final class WorkspaceArchive {
         Workspace exported = entry;
         if (entry.git()) {
             String head = gitText(root, "rev-parse", "--verify", "HEAD");
-            String branch = entry.linked() ? entry.branch() : gitText(root, "rev-parse", "--abbrev-ref", "HEAD");
-            String baseline = entry.linked() ? entry.baseline() : head;
-            exported =
-                new Workspace(entry.path(), entry.kind(), entry.id(), entry.base(), branch, baseline, head, true);
+            String branch = entry.linked() ? entry.getBranch() : gitText(root, "rev-parse", "--abbrev-ref", "HEAD");
+            String baseline = entry.linked() ? entry.getBaseline() : head;
+            exported = new Workspace(entry.getPath(), entry.getKind(), entry.getId(), entry.getBase(), branch, baseline,
+                head, true);
             Checks.isTrue(
                 gitBytes(root, "ls-files", "--unmerged", "-z").length == 0
                     && gitText(root, "ls-files", "--stage").lines().noneMatch(line -> line.startsWith("160000 ")),
@@ -121,28 +176,28 @@ final class WorkspaceArchive {
         Path payload = Files.createDirectory(archive.resolve("tree"));
         for (var file : files.entrySet()) {
             FileItem item = file.getValue();
-            if (!item.directory() && item.link().isEmpty()) {
-                Path destination = payload.resolve(BackupManifest.relative(item.path()));
+            if (!item.isDirectory() && item.getLink().isEmpty()) {
+                Path destination = payload.resolve(BackupManifest.relative(item.getPath()));
                 Files.createDirectories(destination.getParent());
                 Files.copy(file.getKey(), destination, LinkOption.NOFOLLOW_LINKS);
             }
         }
         Files.writeString(archive.resolve("tree.json"), mapper.writeValueAsString(List.copyOf(files.values())));
+        // 复核导出期间工作树文件、字节内容与 Git 状态均未漂移
         Checks.isTrue(files.equals(inventory(root, dataRoot, entry.git())),
             () -> new IOException("导出期间工作区文件列表或类型发生变化：" + root));
         for (var file : files.entrySet()) {
             FileItem item = file.getValue();
             Checks.isTrue(
-                item.directory() || !item.link().isEmpty()
-                    || Files.mismatch(file.getKey(), payload.resolve(BackupManifest.relative(item.path()))) == -1,
+                item.isDirectory() || !item.getLink().isEmpty()
+                    || Files.mismatch(file.getKey(), payload.resolve(BackupManifest.relative(item.getPath()))) == -1,
                 () -> new IOException("导出期间工作区文件发生变化：" + file.getKey()));
         }
-        Checks
-            .isTrue(
-                !entry.git() || (exported.head().equals(gitText(root, "rev-parse", "--verify", "HEAD"))
-                    && Arrays.equals(gitBytes(root, STATUS), Files.readAllBytes(archive.resolve("status")))
-                    && sameIndex(root, archive.resolve("index.patch"))),
-                () -> new IOException("导出期间 Git 状态发生变化：" + root));
+        Checks.isTrue(
+            !entry.git() || (exported.getHead().equals(gitText(root, "rev-parse", "--verify", "HEAD"))
+                && Arrays.equals(gitBytes(root, STATUS), Files.readAllBytes(archive.resolve("status")))
+                && sameIndex(root, archive.resolve("index.patch"))),
+            () -> new IOException("导出期间 Git 状态发生变化：" + root));
         return exported;
     }
 
@@ -160,12 +215,12 @@ final class WorkspaceArchive {
         Path scratch = Files.createTempDirectory(archive.getParent(), ".git-bundle-");
         try {
             gitText(scratch, "init", "--bare", "--template=");
-            gitText(scratch, "fetch", "--no-tags", "--", root.toString(), workspace.head() + ":" + HEAD);
-            Path base = workspace.linked() ? Path.of(workspace.base()) : root;
-            gitText(scratch, "fetch", "--no-tags", "--", base.toString(), workspace.baseline() + ":" + BASELINE);
+            gitText(scratch, "fetch", "--no-tags", "--", root.toString(), workspace.getHead() + ":" + HEAD);
+            Path base = workspace.linked() ? Path.of(workspace.getBase()) : root;
+            gitText(scratch, "fetch", "--no-tags", "--", base.toString(), workspace.getBaseline() + ":" + BASELINE);
             gitText(scratch, "bundle", "create", archive.resolve("history.bundle").toString(), HEAD, BASELINE);
         } finally {
-            // Git for Windows 给临时仓库中的对象设置只读属性，删除前需要解除。
+            // Git for Windows 给临时仓库中的对象设置只读属性，删除前需要解除
             Path objects = scratch.resolve("objects");
             if (Files.isDirectory(objects, LinkOption.NOFOLLOW_LINKS)
                 && Files.getFileStore(scratch).supportsFileAttributeView(DosFileAttributeView.class)) {
@@ -221,7 +276,7 @@ final class WorkspaceArchive {
 
     private static void add(Path root, Map<Path, FileItem> result, Path path) throws IOException {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-            return; // Git 记录了仍在索引中、工作树已删除的文件。
+            return; // Git 记录了仍在索引中、工作树已删除的文件
         }
         Path relative = root.relativize(path);
         validateWorkspacePath(relative);
@@ -248,23 +303,23 @@ final class WorkspaceArchive {
         JsonNode tree = mapper.readTree(Files.readString(archive.resolve("tree.json")));
         Checks.isTrue(tree.isArray(), () -> new IOException("工作区文件清单无效"));
         Files.createDirectories(target);
-        // 先创建常规文件，最后才创建符号链接。
+        // 先创建常规文件与目录，最后再建立符号链接避免提前穿越
         List<FileItem> links = new ArrayList<>();
         for (JsonNode node : tree) {
             FileItem item = mapper.treeToValue(node, FileItem.class);
-            Path relative = BackupManifest.relative(item.path());
+            Path relative = BackupManifest.relative(item.getPath());
             validateWorkspacePath(relative);
             Path file = target.resolve(relative);
-            if (!item.link().isEmpty()) {
+            if (!item.getLink().isEmpty()) {
                 links.add(item);
-            } else if (item.directory()) {
+            } else if (item.isDirectory()) {
                 Files.createDirectories(file);
             } else {
                 Files.createDirectories(file.getParent());
                 Checks.isTrue(BackupManifest.regularFile(archive.resolve("tree"), relative),
                     () -> new IOException("缺少工作区文件：" + relative));
                 Files.copy(archive.resolve("tree").resolve(relative), file);
-                if (item.executable() && Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
+                if (item.isExecutable() && Files.getFileAttributeView(file, PosixFileAttributeView.class) != null) {
                     var permissions = Files.getPosixFilePermissions(file);
                     permissions.add(PosixFilePermission.OWNER_EXECUTE);
                     Files.setPosixFilePermissions(file, permissions);
@@ -272,8 +327,8 @@ final class WorkspaceArchive {
             }
         }
         for (FileItem item : links) {
-            Path file = target.resolve(BackupManifest.relative(item.path()));
-            Path link = Path.of(item.link());
+            Path file = target.resolve(BackupManifest.relative(item.getPath()));
+            Path link = Path.of(item.getLink());
             checkLink(target, file, link);
             for (Path parent = file.getParent(); !parent.equals(target); parent = parent.getParent()) {
                 Checks.isTrue(!Files.isSymbolicLink(parent), () -> new IOException("工作区链接的父目录是符号链接：" + file));

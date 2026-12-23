@@ -12,24 +12,31 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.kit.util.Checks;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** 将恢复副本中的持久化路径换为新位置。原备份始终只读。 */
-final class RestorePaths {
-    private static final Set<String> PATH_FIELDS = Set.of("path", "workspace", "base", "workdir", "sourceWorkspace",
-        "workspacePath", "absolutePath", "storedPath", "relativePath", "basePath");
-    private static final Pattern ATTACHMENT_NOTE = Pattern.compile("(?<=已保存到 )[^\r\n]+?(?=，可用 read_attachment 读取)");
+/**
+ * 将恢复副本中的持久化路径迁移到新位置，原备份始终保持只读。
+ */
+class RestorePaths {
 
-    private final List<Map.Entry<String, Path>> mappings;
-    private final ObjectMapper mapper;
+    private static final Set<String> PATH_FIELDS = Set.of("path", "workspace", "base", "workdir", "sourceWorkspace",
+        "workspacePath", "absolutePath", "storedPath", "relativePath", "basePath"); // JSON 中需要重定位的路径字段名
+    private static final Pattern ATTACHMENT_NOTE =
+        Pattern.compile("(?<=已保存到 )[^\r\n]+?(?=，可用 read_attachment 读取)"); // 消息正文附件落盘提示路径匹配
+
+    private final List<Map.Entry<String, Path>> mappings; // 按源前缀长度倒序排列的路径映射表
+    private final ObjectMapper mapper; // JSON 读写编解码器
 
     RestorePaths(Map<String, Path> mappings, ObjectMapper mapper) {
+        Checks.isNotNull(mappings, "mappings 不能为空");
         this.mappings = mappings.entrySet().stream().filter(entry -> !entry.getKey().isBlank())
             .sorted(Comparator.comparingInt((Map.Entry<String, Path> entry) -> entry.getKey().length()).reversed())
             .toList();
-        this.mapper = mapper;
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
     static String suffix(String source, String root) {
@@ -52,6 +59,45 @@ final class RestorePaths {
             }
         }
         return value;
+    }
+
+    void database(Connection connection, String defaultWorkspace) throws IOException, SQLException {
+        String relocated = relocate(defaultWorkspace);
+        if (!defaultWorkspace.equals(relocated)) {
+            try (var update = connection
+                .prepareStatement("UPDATE sessions SET workspace = ? WHERE workspace IS NULL OR workspace = ''")) {
+                update.setString(1, relocated);
+                update.executeUpdate();
+            }
+        }
+        for (String table : List.of("sessions", "run_checkpoints")) {
+            rewriteColumn(connection, table, "workspace", this::relocate);
+        }
+        rewriteColumn(connection, "project_folders", "path", this::relocate);
+        rewriteColumn(connection, "events", "payload", this::json);
+        rewriteColumn(connection, "conversation_messages", "attachments", this::json);
+        rewriteColumn(connection, "conversation_messages", "content", this::rewriteNote);
+        rewriteColumn(connection, "scheduled_tasks", "payload", this::json);
+        rewriteColumn(connection, "automation_documents", "payload", this::json);
+    }
+
+    void files(Path root) throws IOException {
+        for (String directory : List.of("snapshots", "commands", "tasks", "work-products", "file-versions")) {
+            Path folder = root.resolve(directory);
+            if (!Files.isDirectory(folder)) {
+                continue;
+            }
+            try (var walk = Files.walk(folder, 2)) {
+                for (Path file : walk.filter(Files::isRegularFile)
+                    .filter(path -> path.getFileName().toString().endsWith(".json")).toList()) {
+                    String text = Files.readString(file);
+                    String replacement = json(text);
+                    if (!text.equals(replacement)) {
+                        Files.writeString(file, replacement);
+                    }
+                }
+            }
+        }
     }
 
     private String rewriteNote(String value) throws IOException {
@@ -93,31 +139,6 @@ final class RestorePaths {
         return node != null && rewriteJson(node) ? mapper.writeValueAsString(node) : text;
     }
 
-    void database(Connection connection, String defaultWorkspace) throws IOException, SQLException {
-        String relocated = relocate(defaultWorkspace);
-        if (!defaultWorkspace.equals(relocated)) {
-            try (var update = connection
-                .prepareStatement("UPDATE sessions SET workspace = ? WHERE workspace IS NULL OR workspace = ''")) {
-                update.setString(1, relocated);
-                update.executeUpdate();
-            }
-        }
-        for (String table : List.of("sessions", "run_checkpoints")) {
-            rewriteColumn(connection, table, "workspace", this::relocate);
-        }
-        rewriteColumn(connection, "project_folders", "path", this::relocate);
-        rewriteColumn(connection, "events", "payload", this::json);
-        rewriteColumn(connection, "conversation_messages", "attachments", this::json);
-        rewriteColumn(connection, "conversation_messages", "content", this::rewriteNote);
-        rewriteColumn(connection, "scheduled_tasks", "payload", this::json);
-        rewriteColumn(connection, "automation_documents", "payload", this::json);
-    }
-
-    @FunctionalInterface
-    private interface Rewrite {
-        String apply(String value) throws IOException;
-    }
-
     private static void rewriteColumn(Connection connection, String table, String column, Rewrite rewrite)
         throws IOException, SQLException {
         try (var statement =
@@ -145,22 +166,8 @@ final class RestorePaths {
         }
     }
 
-    void files(Path root) throws IOException {
-        for (String directory : List.of("snapshots", "commands", "tasks", "work-products", "file-versions")) {
-            Path folder = root.resolve(directory);
-            if (!Files.isDirectory(folder)) {
-                continue;
-            }
-            try (var walk = Files.walk(folder, 2)) {
-                for (Path file : walk.filter(Files::isRegularFile)
-                    .filter(path -> path.getFileName().toString().endsWith(".json")).toList()) {
-                    String text = Files.readString(file);
-                    String replacement = json(text);
-                    if (!text.equals(replacement)) {
-                        Files.writeString(file, replacement);
-                    }
-                }
-            }
-        }
+    @FunctionalInterface
+    private interface Rewrite {
+        String apply(String value) throws IOException;
     }
 }

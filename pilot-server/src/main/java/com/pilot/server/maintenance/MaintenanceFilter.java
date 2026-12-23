@@ -12,17 +12,21 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 
-/** 保护整个 API 操作，包含控制器前后的附件及手机回执写入。 */
+/**
+ * 存储维护窗口请求拦截器，保护整个 API 请求及其附件与手机回执写入不与备份/清理并发冲突。
+ */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 15)
 public class MaintenanceFilter extends OncePerRequestFilter {
-    private final DataMaintenance maintenance;
+
+    private final DataMaintenance maintenance; // 数据目录读写维护锁
 
     public MaintenanceFilter(PilotDataDir dataDir) {
-        this.maintenance = dataDir.maintenance();
+        this.maintenance = Checks.isNotNull(dataDir, "dataDir 不能为空").maintenance();
     }
 
     @Override

@@ -4,17 +4,23 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.maintenance.RetentionService;
 
-import lombok.RequiredArgsConstructor;
-
-/** 进程内运行指标：运行成功率、失败码分布、压缩与工具调用次数。 */
+/**
+ * 进程内运行指标接口：暴露运行成功率、失败码分布、压缩与工具调用次数。
+ */
 @RestController
 @RequestMapping("/api/metrics")
-@RequiredArgsConstructor
 public class MetricsController {
-    private final RunMetrics metrics;
-    private final RetentionService retention;
+
+    private final RunMetrics metrics; // 进程内运行指标聚合器
+    private final RetentionService retention; // 数据保留策略服务
+
+    public MetricsController(RunMetrics metrics, RetentionService retention) {
+        this.metrics = Checks.isNotNull(metrics, "metrics 不能为空");
+        this.retention = Checks.isNotNull(retention, "retention 不能为空");
+    }
 
     @GetMapping
     public MetricsResponse metrics() {

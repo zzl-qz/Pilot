@@ -64,7 +64,7 @@ class RestoreServiceTest {
         var result = restore.restore(backup, options);
 
         assertFalse(Files.exists(laterFile));
-        assertTrue(Files.exists(result.previous().resolve(data.getFileName()).resolve("later.json")));
+        assertTrue(Files.exists(result.getPrevious().resolve(data.getFileName()).resolve("later.json")));
         assertTrue(Files.isRegularFile(backup.resolve("COMPLETE")));
         SessionService restored = sessions(new SqliteStore(data.resolve("pilot.db")));
         assertTrue(restored.find(later).isEmpty());

@@ -10,19 +10,55 @@ import java.nio.file.StandardOpenOption;
 import java.util.List;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 import tools.jackson.databind.ObjectMapper;
 
-/** 保存切换意图，进程在任一次重命名后退出也可以按记录还原。 */
-final class RestoreSwap {
-    record Step(String destination, String staging, String previous, boolean existed) {
+import lombok.Getter;
+import lombok.Setter;
+
+/**
+ * 持久化切换日志并执行可回滚目录切换，进程在任一次重命名后中断均可按记录还原。
+ */
+class RestoreSwap {
+
+    @Getter
+    @Setter
+    static class Step {
+
+        private String destination; // 最终目标路径
+        private String staging; // 暂存新数据路径（空串表示仅备份移除旧文件）
+        private String previous; // 旧数据保留路径
+        private boolean existed; // 切换前目标是否已存在
+
+        Step() {
+        }
+
+        Step(String destination, String staging, String previous, boolean existed) {
+            this.destination = destination;
+            this.staging = staging;
+            this.previous = previous;
+            this.existed = existed;
+        }
+
         Step(Path destination, Path staging, Path previous) {
             this(destination.toString(), staging == null ? "" : staging.toString(), previous.toString(),
                 exists(destination));
         }
     }
 
-    record Transaction(List<Step> steps) {
+    @Getter
+    @Setter
+    static class Transaction {
+
+        private List<Step> steps; // 事务包含的切换步骤
+
+        Transaction() {
+        }
+
+        Transaction(List<Step> steps) {
+            this.steps = Copies.list(steps);
+        }
     }
 
     @FunctionalInterface
@@ -30,12 +66,13 @@ final class RestoreSwap {
         void run() throws IOException;
     }
 
-    private final ObjectMapper mapper;
-    private final Path journal;
+    private final ObjectMapper mapper; // 切换日志序列化编解码器
+    private final Path journal; // 切换事务日志文件路径
 
     RestoreSwap(Path root, ObjectMapper mapper) throws IOException {
+        Checks.isNotNull(root, "root 不能为空");
         this.journal = DataDirectoryLock.control(root).resolve("restore.json");
-        this.mapper = mapper;
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
     void requireReady() throws IOException {
@@ -44,7 +81,8 @@ final class RestoreSwap {
 
     void apply(List<Step> steps, Check verify) throws IOException {
         requireReady();
-        Transaction transaction = new Transaction(List.copyOf(steps));
+        Transaction transaction = new Transaction(steps);
+        // 先同步落盘切换日志，确保任意步骤中断都能被 rollback 识别
         Files.createDirectories(journal.getParent());
         Path temporary = Files.createTempFile(journal.getParent(), "restore-", ".tmp");
         try {
@@ -56,12 +94,12 @@ final class RestoreSwap {
         }
         try {
             for (Step step : steps) {
-                Path target = Path.of(step.destination());
-                if (step.existed()) {
-                    move(target, Path.of(step.previous()));
+                Path target = Path.of(step.getDestination());
+                if (step.isExisted()) {
+                    move(target, Path.of(step.getPrevious()));
                 }
-                if (!step.staging().isEmpty()) {
-                    move(Path.of(step.staging()), target);
+                if (!step.getStaging().isEmpty()) {
+                    move(Path.of(step.getStaging()), target);
                 }
             }
             verify.run();
@@ -86,17 +124,17 @@ final class RestoreSwap {
     }
 
     private void rollback(Transaction transaction) throws IOException {
-        for (Step step : transaction.steps().reversed()) {
-            Path target = Path.of(step.destination());
-            Path previous = Path.of(step.previous());
-            Path staging = step.staging().isEmpty() ? null : Path.of(step.staging());
+        for (Step step : transaction.getSteps().reversed()) {
+            Path target = Path.of(step.getDestination());
+            Path previous = Path.of(step.getPrevious());
+            Path staging = step.getStaging().isEmpty() ? null : Path.of(step.getStaging());
             if (exists(previous)) {
                 if (exists(target)) {
                     Checks.isTrue(staging != null && !exists(staging), () -> new IOException("恢复目标被其他文件占用：" + target));
                     move(target, staging);
                 }
                 move(previous, target);
-            } else if (!step.existed() && staging != null && !exists(staging) && exists(target)) {
+            } else if (!step.isExisted() && staging != null && !exists(staging) && exists(target)) {
                 move(target, staging);
             }
         }

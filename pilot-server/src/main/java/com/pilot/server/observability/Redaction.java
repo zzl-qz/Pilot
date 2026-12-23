@@ -6,20 +6,19 @@ import java.util.regex.Pattern;
 import com.pilot.core.util.SecretScrubber;
 
 /**
- * 诊断输出脱敏。
- *
- * <p>在复用 {@link SecretScrubber} 统一密钥规则的基础上，补充覆盖 Cookie/Set-Cookie、
- * 全方案 Authorization、含空格引号凭据、JSON 敏感字段、配对码、URL 单凭据及跨平台用户主目录路径，
- * 并通过 {@link #text(String)} 做长度截断避免诊断载荷失控。
+ * 诊断输出脱敏工具。
+ * 在复用 SecretScrubber 统一密钥规则的基础上，补充覆盖 Cookie、全方案 Authorization、
+ * 引号凭据、JSON 敏感字段、配对码、URL 单凭据及跨平台用户主目录路径，并提供安全截断。
  */
 public final class Redaction {
-    private static final int MAX_LENGTH = 2_000;
-    private static final String MASK = "***";
-    private static final String MASK_LIT = Matcher.quoteReplacement(MASK);
-    private static final String ESCAPED_QUOTE_GUARD = "\t\uE000";
 
-    private static final Pattern PAIRING_URI = Pattern.compile("(?i)\\bpilot://pair/[A-Za-z0-9_-]{8,}");
-    // 严格线性 O(N) + 占有量词：跳过成对 \\ 而不吞掉 JSON 转义引号 \" 或换行 \n，杜绝 ReDoS、递归爆栈与语法破坏。
+    private static final int MAX_LENGTH = 2_000; // text() 输出截断上限
+    private static final String MASK = "***"; // 脱敏替换掩码
+    private static final String MASK_LIT = Matcher.quoteReplacement(MASK); // 正则替换字面量掩码
+    private static final String ESCAPED_QUOTE_GUARD = "\t\uE000"; // 双层转义 JSON 引号保护占位符
+
+    private static final Pattern PAIRING_URI = Pattern.compile("(?i)\\bpilot://pair/[A-Za-z0-9_-]{8,}"); // 手机配对链接
+    // 严格线性 O(N) + 占有量词：跳过成对 \\ 而不吞掉 JSON 转义引号 \" 或换行 \n，杜绝 ReDoS、递归爆栈与语法破坏
     private static final Pattern AUTHORIZATION_HEADER = Pattern.compile(
         "(?i)(\\bauthorization[\\t ]*:[\\t ]*)(?!(?:(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)[\\t ]+)?\\*{3})"
             + "((?:(?:bearer|basic|token|apikey|digest|aws4-hmac-sha256)[\\t ]+)?)"
@@ -73,9 +72,9 @@ public final class Redaction {
         if (value == null || value.isEmpty()) {
             return value == null ? "" : value;
         }
-        // 先替换完整 userHome（兼容 Windows `C:\Users\John Doe` 等含空格用户名），避免通用路径正则截断后半段漏泄。
+        // 先替换完整 userHome（兼容 Windows 含空格用户名），避免通用路径正则截断后半段漏泄
         String result = scrubCustomUserHome(value, userHome);
-        // 在 SecretScrubber 之前处理带空格的引号值、多词 Authorization、Cookie 与单凭据 URL，避免被前段拆碎漏泄后半段。
+        // 在 SecretScrubber 之前处理带空格引号值、多词 Authorization、Cookie 与单凭据 URL
         result = PAIRING_URI.matcher(result).replaceAll("pilot://pair/" + MASK_LIT);
         result = URL_CREDENTIALS_ALL.matcher(result).replaceAll("$1" + MASK_LIT + "@");
         result = AUTHORIZATION_HEADER.matcher(result).replaceAll("$1$2" + MASK_LIT);
@@ -87,7 +86,7 @@ public final class Redaction {
         result = QUERY_EXTRA_SECRET.matcher(result).replaceAll("$1" + MASK_LIT);
         result = PLAIN_SECRET_KV.matcher(result).replaceAll("$1" + MASK_LIT);
         result = EXTRA_KNOWN_PREFIX.matcher(result).replaceAll(MASK_LIT);
-        // 保护双层转义 JSON 中紧贴转义引号前的 ***\"，避免底层 KEY_VALUE 把 ***\ 误判为 4 字符秘钥吞掉反斜杠。
+        // 保护双层转义 JSON 中紧贴转义引号前的 ***\"，避免底层规则吞掉反斜杠
         boolean guarded = result.contains(MASK + "\\\"");
         if (guarded) {
             result = result.replace(MASK + "\\\"", MASK + ESCAPED_QUOTE_GUARD + "\\\"");

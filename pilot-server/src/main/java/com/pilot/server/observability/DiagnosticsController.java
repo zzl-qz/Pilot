@@ -16,29 +16,34 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.run.RecoveryReportService;
 import com.pilot.server.run.RunStateTracker;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.validation.ValidationEvidence;
 import com.pilot.server.validation.ValidationLedger;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 任务诊断与校验证据接口。
- *
- * <p>诊断视图回答的是运维问题：卡在哪、上次成功步骤、正在重试什么、花费多少、重启后能否接续。
- * 所有文本都经过脱敏，不返回模型密钥或用户凭据。
+ * 任务诊断、校验证据与脱敏诊断包导出接口，所有外发文本均已脱敏。
  */
 @RestController
 @RequestMapping("/api")
-@RequiredArgsConstructor
 public class DiagnosticsController {
-    private final SessionService sessions;
-    private final TaskDiagnosticsService diagnostics;
-    private final DiagnosticsExportService exporter;
-    private final RecoveryReportService recovery;
-    private final RunStateTracker runStates;
+
+    private final SessionService sessions; // 会话管理服务
+    private final TaskDiagnosticsService diagnostics; // 会话诊断汇总服务
+    private final DiagnosticsExportService exporter; // 脱敏诊断包导出服务
+    private final RecoveryReportService recovery; // 启动恢复报告服务
+    private final RunStateTracker runStates; // 运行实例与检查点追踪器
+
+    public DiagnosticsController(SessionService sessions, TaskDiagnosticsService diagnostics,
+        DiagnosticsExportService exporter, RecoveryReportService recovery, RunStateTracker runStates) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.diagnostics = Checks.isNotNull(diagnostics, "diagnostics 不能为空");
+        this.exporter = Checks.isNotNull(exporter, "exporter 不能为空");
+        this.recovery = Checks.isNotNull(recovery, "recovery 不能为空");
+        this.runStates = Checks.isNotNull(runStates, "runStates 不能为空");
+    }
 
     @GetMapping(value = "/diagnostics/export", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<byte[]> export(@RequestParam(required = false) String sessionId) {
@@ -63,7 +68,7 @@ public class DiagnosticsController {
         return diagnostics.diagnose(id);
     }
 
-    /** 最近一次校验证据是否覆盖当前产物；完成声明必须能对应这里的结论。 */
+    /** 查询最近一次校验证据是否仍覆盖当前产物。 */
     @GetMapping("/sessions/{id}/validation")
     public ValidationView validation(@PathVariable String id) {
         Session session = requireSession(id);

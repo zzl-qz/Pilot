@@ -5,20 +5,16 @@ import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.sql.Connection;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -34,7 +30,6 @@ import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.attachment.AttachmentService;
-import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.SqliteStore;
@@ -43,28 +38,20 @@ import com.pilot.server.store.StorageHealthService;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 数据备份与恢复演练支持。
- *
- * <p>数据库用 SQLite 的 {@code VACUUM INTO} 复制：它能拿到事务一致的快照，
- * 直接在服务运行时拷贝 {@code .db} 文件则可能拿到写了一半的 WAL。
- * 其余需要一起备份的是「没有进数据库、但恢复要用」的材料；缓存与外部工作区单独说明。
- *
- * <p>恢复不自动执行：停服务、替换数据目录、再启动，是唯一安全的顺序。
- * 这里提供清单与校验和，让恢复后能核对内容是否完整。
+ * 数据备份、核验与过期清理服务。
+ * 通过 SQLite VACUUM INTO 与独占维护窗口采集事务一致快照，并按 v4 清单校验发布。
  */
 @Component
 @Slf4j
-@RequiredArgsConstructor
 public class BackupService {
-    private static final List<String> DIRECTORIES = List.of("validation", "commands", "traces", "snapshots",
-        "shadow-git", "work-products", "file-versions", "studio", "history-edits", "agents", "skills", "tasks",
-        "mobile", "artifacts", "memory", "coordination", "browser-evidence", "audit");
-    static final String EXTERNAL_ATTACHMENTS = "_external/attachments";
-    private static final Duration QUIESCE_TIMEOUT = Duration.ofSeconds(2);
+
+    static final String EXTERNAL_ATTACHMENTS = BackupSnapshotCapturer.EXTERNAL_ATTACHMENTS; // 外置附件目录挂载前缀
+    private static final Duration QUIESCE_TIMEOUT = Duration.ofSeconds(2); // 备份抢占维护窗口超时
+    private static final DateTimeFormatter BACKUP_ID_FORMAT =
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneOffset.UTC); // 备份目录时间戳格式
 
     public record WorkspaceStatus(String path, String kind, boolean included) {
     }
@@ -87,14 +74,23 @@ public class BackupService {
         }
     }
 
-    private final ObjectProvider<SqliteStore> store;
-    private final PilotDataDir dataDir;
-    private final ObjectMapper mapper;
-    private final AttachmentService attachments;
-    private final StorageHealthService storageHealth;
+    private final ObjectProvider<SqliteStore> store; // SQLite 存储提供器
+    private final PilotDataDir dataDir; // 数据目录定位器
+    private final ObjectMapper mapper; // 清单 JSON 编解码器
+    private final AttachmentService attachments; // 附件存储服务
+    private final StorageHealthService storageHealth; // 存储健康状态汇报服务
 
-    private ObjectProvider<CommandTaskManager> commandTasks;
-    private String defaultWorkspace = System.getProperty("user.dir");
+    private ObjectProvider<CommandTaskManager> commandTasks; // 后台命令管理器提供器
+    private String defaultWorkspace = System.getProperty("user.dir"); // 默认工作区路径
+
+    public BackupService(ObjectProvider<SqliteStore> store, PilotDataDir dataDir, ObjectMapper mapper,
+        AttachmentService attachments, StorageHealthService storageHealth) {
+        this.store = Checks.isNotNull(store, "store 不能为空");
+        this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+        this.attachments = Checks.isNotNull(attachments, "attachments 不能为空");
+        this.storageHealth = Checks.isNotNull(storageHealth, "storageHealth 不能为空");
+    }
 
     @Value("${pilot.agent.workspace:${user.dir}}")
     void useDefaultWorkspace(String workspace) {
@@ -111,8 +107,7 @@ public class BackupService {
     }
 
     BackupReport backup(List<Path> workspaceSelection) {
-        String id = DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss-SSS").withZone(ZoneOffset.UTC).format(Instant.now())
-            + "-" + UUID.randomUUID();
+        String id = BACKUP_ID_FORMAT.format(Instant.now()) + "-" + UUID.randomUUID();
         Path backups = dataDir.file("backups");
         Path target = backups.resolve(id);
         Path staging = backups.resolve("." + id + ".tmp");
@@ -121,86 +116,45 @@ public class BackupService {
             List<Map<String, Object>> manifest = new ArrayList<>();
             SqliteStore sqlite = store.getIfAvailable();
             Path attachmentRoot = attachments.root().toAbsolutePath().normalize();
-            String attachmentEntry = attachmentEntry(attachmentRoot);
+            String attachmentEntry = BackupSnapshotCapturer.attachmentEntry(dataDir, attachmentRoot);
             List<WorkspaceArchive.Workspace> workspaces;
+            // 在独占维护窗口内暂停数据库和手机授权写入，采集一致快照
             try (var maintenance = dataDir.maintenance().exclusive(QUIESCE_TIMEOUT)) {
                 CommandTaskManager tasks = commandTasks == null ? null : commandTasks.getIfAvailable();
                 Checks.isTrue(tasks == null || !tasks.hasRunningTasks(),
                     () -> new DataMaintenance.Busy("后台命令仍在运行，请等命令结束后备份"));
-                try (Connection reserved = reserveDatabase(sqlite); FileChannel mobile = reservePairing()) {
-                    capture(staging, manifest, sqlite, attachmentRoot, attachmentEntry);
+                try (Connection reserved = BackupSnapshotCapturer.reserveDatabase(sqlite);
+                    FileChannel mobile = BackupSnapshotCapturer.reservePairing(dataDir)) {
+                    BackupSnapshotCapturer.capture(dataDir, staging, manifest, sqlite, attachmentRoot, attachmentEntry);
                     Set<String> known = sqlite == null ? Set.of()
                         : BackupDatabase.workspaces(staging.resolve(BackupManifest.DATABASE), defaultWorkspace);
                     workspaces = WorkspaceArchive.capture(dataDir, staging, known, workspaceSelection, mapper);
-                    Path archived = staging.resolve(WorkspaceArchive.DIRECTORY);
-                    if (Files.isDirectory(archived)) {
-                        try (var walk = Files.walk(archived)) {
-                            for (Path file : walk.filter(Files::isRegularFile).toList()) {
-                                manifest.add(entry(BackupManifest.portable(staging.relativize(file)), file));
-                            }
-                        }
-                    }
+                    BackupSnapshotCapturer.appendArchivedWorkspaces(staging, manifest);
                 }
             }
             if (sqlite != null) {
                 BackupDatabase.check(staging.resolve(BackupManifest.DATABASE),
                     staging.resolve(BackupManifest.relative(attachmentEntry)), attachmentRoot.toString(), mapper);
             }
-            Map<String, Object> root = new LinkedHashMap<>();
-            root.put("createdAt", Instant.now().toString());
-            root.put("dataDir", dataDir.root().toString());
-            root.put("schemaVersion", BackupManifest.VERSION);
-            root.put("id", id);
-            root.put("storage", sqlite == null ? "files" : "sqlite");
-            root.put("files", manifest);
-            root.put("includedDirectories", includedDirectories());
-            root.put("defaultWorkspace", defaultWorkspace);
-            root.put("workspaces", workspaces);
-            root.put("excludedData", List.of("未选择的工作区文件、Git 忽略文件", "访问审计、MCP 诊断日志", "缓存与可重建数据"));
-            root.put("databaseSource", sqlite == null ? "" : sqlite.path().toString());
-            root.put("attachmentSource", attachmentRoot.toString());
-            root.put("attachmentEntry", attachmentEntry);
-            root.put("externalAttachmentPath",
-                EXTERNAL_ATTACHMENTS.equals(attachmentEntry) ? attachmentRoot.toString() : "");
-            root.put("consistency", "维护窗口内导出 SQLite 和 Pilot 受管文件，已核对消息附件引用。外部编辑器写入应在备份前暂停。");
-            root.put("restoreHint", "停止服务后，将本备份内容恢复到数据目录，再启动；外部工作区和清单标注未包含的数据需单独恢复。");
+            // 写入 v4 清单并在发布前整包校验完整性
+            Map<String, Object> root = BackupSnapshotCapturer.buildManifestRoot(id, dataDir, sqlite, attachmentRoot,
+                attachmentEntry, defaultWorkspace, manifest, workspaces);
             Files.writeString(staging.resolve(BackupManifest.FILE), mapper.writeValueAsString(root),
                 StandardCharsets.UTF_8);
             BackupManifest.Check check = BackupManifest.verify(staging, BackupManifest.read(staging, mapper));
-            Checks.isTrue(check.valid(), () -> new IOException(String.join("；", check.failures())));
-            try {
-                Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(staging, target);
-            }
-            Files.writeString(target.resolve(BackupManifest.COMPLETE), Instant.now().toString(),
-                StandardCharsets.UTF_8);
+            Checks.isTrue(check.valid(), () -> new IOException(String.join("；", check.getFailures())));
+            publish(staging, target);
             long bytes = manifest.stream().mapToLong(item -> ((Number)item.get("bytes")).longValue()).sum();
             storageHealth.recovered("backup");
             log.info("备份完成: {}（{} 个文件，{} 字节）", target, manifest.size(), bytes);
-            String message = "备份完成。Pilot 受管数据已核验";
-            if (workspaces.stream().anyMatch(workspace -> !workspace.included())) {
-                message += "。清单中的外部工作区需单独恢复";
-            }
+            String message = buildCompletionMessage(workspaces, attachmentEntry, attachmentRoot);
             List<WorkspaceStatus> workspaceStatus = workspaces.stream()
-                .map(workspace -> new WorkspaceStatus(workspace.path(), workspace.kind(), workspace.included()))
+                .map(workspace -> new WorkspaceStatus(workspace.getPath(), workspace.getKind(), workspace.isIncluded()))
                 .toList();
-            if (EXTERNAL_ATTACHMENTS.equals(attachmentEntry)) {
-                message += "。外置附件已单独收录: " + attachmentRoot;
-            }
             return new BackupReport(true, target.toString(), manifest.size(), bytes, message, Instant.now(),
                 workspaceStatus);
         } catch (IOException | SQLException | RuntimeException e) {
-            try {
-                if (Files.exists(staging)) {
-                    BackupManifest.deleteTree(staging);
-                }
-                if (Files.exists(target) && !BackupManifest.published(target, mapper)) {
-                    BackupManifest.deleteTree(target);
-                }
-            } catch (IOException cleanupFailure) {
-                e.addSuppressed(cleanupFailure);
-            }
+            cleanupIncomplete(staging, target, e);
             if (!(e instanceof DataMaintenance.Busy)) {
                 storageHealth.markDegraded("backup", e.getMessage());
                 log.warn("备份失败: {}", target, e);
@@ -221,21 +175,10 @@ public class BackupService {
         }
         List<Path> directories = listCompleteBackups();
         String last = directories.isEmpty() ? "" : directories.getLast().getFileName().toString();
+        Path attachmentRoot = attachments.root().toAbsolutePath().normalize();
         return new Status(dataDir.root().toString(), databaseBytes, directories.size(), last, storageHealth.snapshot(),
-            includedDirectories(), directories.isEmpty() ? List.of() : workspaceStatus(directories.getLast()));
-    }
-
-    private List<WorkspaceStatus> workspaceStatus(Path directory) {
-        try {
-            List<WorkspaceStatus> result = new ArrayList<>();
-            for (JsonNode workspace : BackupManifest.readPublished(directory, mapper).path("workspaces")) {
-                result.add(new WorkspaceStatus(workspace.path("path").asText(), workspace.path("kind").asText(),
-                    workspace.path("included").asBoolean()));
-            }
-            return List.copyOf(result);
-        } catch (IOException | RuntimeException e) {
-            return List.of();
-        }
+            BackupSnapshotCapturer.includedDirectories(dataDir, attachmentRoot),
+            directories.isEmpty() ? List.of() : workspaceStatus(directories.getLast()));
     }
 
     /** 校验最近一份完整备份的清单、文件大小和原始字节 SHA-256。 */
@@ -246,12 +189,11 @@ public class BackupService {
         }
         List<String> failures;
         int checked = 0;
-        String verified = "最近备份文件校验通过";
         try {
             JsonNode manifest = BackupManifest.readPublished(latest, mapper);
             BackupManifest.Check check = BackupManifest.verify(latest, manifest);
-            failures = check.failures();
-            checked = check.files();
+            failures = check.getFailures();
+            checked = check.getFiles();
             if (check.valid() && "sqlite".equals(manifest.path("storage").asText())) {
                 BackupDatabase.check(latest.resolve(BackupManifest.DATABASE),
                     latest.resolve(BackupManifest.relative(manifest.path("attachmentEntry").asText())),
@@ -266,102 +208,10 @@ public class BackupService {
         } else {
             storageHealth.markDegraded("backup", String.join("；", failures));
         }
-        return new VerificationReport(valid, latest.toString(), checked, failures, valid ? verified : "最近备份校验失败");
+        return new VerificationReport(valid, latest.toString(), checked, failures, valid ? "最近备份文件校验通过" : "最近备份校验失败");
     }
 
-    private Path latestCompleteBackup() {
-        List<Path> directories = listCompleteBackups();
-        return directories.isEmpty() ? null : directories.getLast();
-    }
-
-    private List<Path> listCompleteBackups() {
-        Path backups = dataDir.file("backups");
-        if (!Files.isDirectory(backups)) {
-            return List.of();
-        }
-        try (Stream<Path> list = Files.list(backups)) {
-            return list.filter(Files::isDirectory).filter(this::isComplete)
-                .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList();
-        } catch (IOException e) {
-            log.warn("读取备份目录失败", e);
-            return List.of();
-        }
-    }
-
-    private List<String> includedDirectories() {
-        Path attachmentRoot = attachments.root().toAbsolutePath().normalize();
-        try {
-            String entry = attachmentEntry(attachmentRoot);
-            return Stream.concat(DIRECTORIES.stream(), Stream.of(entry)).distinct().toList();
-        } catch (IOException e) {
-            return DIRECTORIES;
-        }
-    }
-
-    private String attachmentEntry(Path attachmentsPath) throws IOException {
-        Path root = DataDirectoryLock.canonical(dataDir.root());
-        Path physical = DataDirectoryLock.canonical(attachmentsPath);
-        Checks.isTrue(
-            !root.startsWith(physical) && !physical.startsWith(root.resolve("backups"))
-                && !physical.startsWith(root.resolve("_external")) && !physical.startsWith(root.resolve("worktrees")),
-            () -> new IOException("附件目录与数据目录或备份仓库重叠: " + attachmentsPath));
-        return physical.startsWith(root) ? BackupManifest.portable(root.relativize(physical)) : EXTERNAL_ATTACHMENTS;
-    }
-
-    private Map<String, Path> sources(SqliteStore sqlite, Path attachmentsPath, String attachmentEntry)
-        throws IOException {
-        Map<String, Path> result = new LinkedHashMap<>();
-        for (String directory : DIRECTORIES) {
-            collect(result, dataDir.file(directory), directory, sqlite);
-        }
-        if (!DIRECTORIES.contains(attachmentEntry.split("/", 2)[0])) {
-            collect(result, attachmentsPath, attachmentEntry, sqlite);
-        }
-        for (var worktree : new GitWorktrees(dataDir).registrations()) {
-            String name = "worktrees/" + worktree.id() + ".properties";
-            addSource(result, dataDir.file(name), name, sqlite);
-        }
-        Path mcp = dataDir.file("mcp.json");
-        if (Files.exists(mcp, LinkOption.NOFOLLOW_LINKS)) {
-            addSource(result, mcp, "mcp.json", sqlite);
-        }
-        Path mcpTrust = dataDir.file("mcp-trust.json");
-        if (Files.exists(mcpTrust, LinkOption.NOFOLLOW_LINKS)) {
-            addSource(result, mcpTrust, "mcp-trust.json", sqlite);
-        }
-        return result;
-    }
-
-    private static void collect(Map<String, Path> files, Path directory, String prefix, SqliteStore sqlite)
-        throws IOException {
-        if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        Checks.isTrue(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS),
-            () -> new IOException("备份源目录不可读取: " + directory));
-        try (Stream<Path> walk = Files.walk(directory)) {
-            for (Path file : walk.filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
-                if (prefix.equals("mobile") && file.equals(directory.resolve(".pairing.lock"))) {
-                    continue;
-                }
-                addSource(files, file, prefix + "/" + BackupManifest.portable(directory.relativize(file)), sqlite);
-            }
-        }
-    }
-
-    private static void addSource(Map<String, Path> files, Path file, String name, SqliteStore sqlite)
-        throws IOException {
-        if (sqlite != null && (file.equals(sqlite.path()) || file.equals(Path.of(sqlite.path() + "-wal"))
-            || file.equals(Path.of(sqlite.path() + "-shm")) || file.equals(Path.of(sqlite.path() + "-journal")))) {
-            return;
-        }
-        Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS),
-            () -> new IOException("备份源包含链接或非常规文件: " + file));
-        BackupManifest.relative(name);
-        Checks.isTrue(files.putIfAbsent(name, file) == null, () -> new IOException("备份路径重复: " + name));
-    }
-
-    /** 删除早于 cutoff 的备份目录，避免备份把磁盘吃满。 */
+    /** 删除早于 cutoff 的备份目录，避免备份持续占用磁盘。 */
     public synchronized int purgeOlderThan(Instant cutoff) {
         int removed = 0;
         for (Path directory : listCompleteBackups()) {
@@ -377,87 +227,69 @@ public class BackupService {
         return removed;
     }
 
-    private void capture(Path staging, List<Map<String, Object>> manifest, SqliteStore sqlite, Path attachmentRoot,
-        String attachmentEntry) throws IOException {
-        if (sqlite != null) {
-            Path database = staging.resolve(BackupManifest.DATABASE);
-            vacuumInto(sqlite, database);
-            manifest.add(entry(BackupManifest.DATABASE, database));
+    private void publish(Path staging, Path target) throws IOException {
+        try {
+            Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(staging, target);
         }
-        Map<String, Path> sources = sources(sqlite, attachmentRoot, attachmentEntry);
-        for (var source : sources.entrySet()) {
-            Path destination = staging.resolve(BackupManifest.relative(source.getKey()));
-            Files.createDirectories(destination.getParent());
-            Files.copy(source.getValue(), destination, LinkOption.NOFOLLOW_LINKS);
-            Checks.isTrue(Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS),
-                () -> new IOException("备份源在复制时变为链接或非常规文件：" + source.getValue()));
-            manifest.add(entry(source.getKey(), destination));
-        }
-        Checks.isTrue(sources.equals(sources(sqlite, attachmentRoot, attachmentEntry)),
-            () -> new IOException("备份期间目录内容发生变化"));
-        for (var item : manifest) {
-            Path source = sources.get(item.get("path"));
-            Checks.isTrue(
-                source == null || (Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
-                    && item.get("sha256").equals(BackupManifest.sha256(source))),
-                () -> new IOException("备份期间文件发生变化: " + source));
-        }
+        Files.writeString(target.resolve(BackupManifest.COMPLETE), Instant.now().toString(), StandardCharsets.UTF_8);
     }
 
-    private static Connection reserveDatabase(SqliteStore sqlite) throws IOException {
-        if (sqlite == null) {
-            return null;
-        }
+    private void cleanupIncomplete(Path staging, Path target, Exception failure) {
         try {
-            // 使用独立非池化连接持有 BEGIN IMMEDIATE 写锁，并先排空空闲池句柄，避免污染连接池或触发 Windows 文件锁。
-            sqlite.drainIdleConnections();
-            Connection connection = sqlite.openUnpooled();
-            try (Statement statement = connection.createStatement()) {
-                statement.execute("BEGIN IMMEDIATE");
-                return connection;
-            } catch (SQLException e) {
-                connection.close();
-                throw e;
+            if (Files.exists(staging)) {
+                BackupManifest.deleteTree(staging);
             }
-        } catch (SQLException e) {
-            throw new IOException("无法暂停数据库写入：" + e.getMessage(), e);
+            if (Files.exists(target) && !BackupManifest.published(target, mapper)) {
+                BackupManifest.deleteTree(target);
+            }
+        } catch (IOException cleanupFailure) {
+            failure.addSuppressed(cleanupFailure);
         }
     }
 
-    private FileChannel reservePairing() throws IOException {
-        Path directory = dataDir.file("mobile");
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-            return null;
+    private static String buildCompletionMessage(List<WorkspaceArchive.Workspace> workspaces, String attachmentEntry,
+        Path attachmentRoot) {
+        String message = "备份完成。Pilot 受管数据已核验";
+        if (workspaces.stream().anyMatch(workspace -> !workspace.isIncluded())) {
+            message += "。清单中的外部工作区需单独恢复";
         }
-        FileChannel channel = FileChannel.open(directory.resolve(".pairing.lock"), StandardOpenOption.CREATE,
-            StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+        if (EXTERNAL_ATTACHMENTS.equals(attachmentEntry)) {
+            message += "。外置附件已单独收录: " + attachmentRoot;
+        }
+        return message;
+    }
+
+    private List<WorkspaceStatus> workspaceStatus(Path directory) {
         try {
-            Checks.isNotNull(channel.tryLock(), () -> new DataMaintenance.Busy("手机设备授权正在写入，请稍后备份"));
-            return channel;
+            List<WorkspaceStatus> result = new ArrayList<>();
+            for (JsonNode workspace : BackupManifest.readPublished(directory, mapper).path("workspaces")) {
+                result.add(new WorkspaceStatus(workspace.path("path").asText(), workspace.path("kind").asText(),
+                    workspace.path("included").asBoolean()));
+            }
+            return List.copyOf(result);
         } catch (IOException | RuntimeException e) {
-            channel.close();
-            throw e;
+            return List.of();
         }
     }
 
-    private static void vacuumInto(SqliteStore sqlite, Path target) {
-        try (Connection connection = sqlite.open(); var statement = connection.prepareStatement("VACUUM INTO ?")) {
-            statement.setString(1, target.toAbsolutePath().toString());
-            statement.execute();
-        } catch (Exception e) {
-            throw new IllegalStateException("导出数据库快照失败：" + e.getMessage(), e);
+    private Path latestCompleteBackup() {
+        List<Path> directories = listCompleteBackups();
+        return directories.isEmpty() ? null : directories.getLast();
+    }
+
+    private List<Path> listCompleteBackups() {
+        Path backups = dataDir.file("backups");
+        if (!Files.isDirectory(backups)) {
+            return List.of();
         }
-    }
-
-    private static Map<String, Object> entry(String name, Path file) throws IOException {
-        Map<String, Object> item = new LinkedHashMap<>();
-        item.put("path", name);
-        item.put("bytes", Files.size(file));
-        item.put("sha256", BackupManifest.sha256(file));
-        return item;
-    }
-
-    private boolean isComplete(Path directory) {
-        return BackupManifest.published(directory, mapper);
+        try (Stream<Path> list = Files.list(backups)) {
+            return list.filter(Files::isDirectory).filter(directory -> BackupManifest.published(directory, mapper))
+                .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList();
+        } catch (IOException e) {
+            log.warn("读取备份目录失败", e);
+            return List.of();
+        }
     }
 }

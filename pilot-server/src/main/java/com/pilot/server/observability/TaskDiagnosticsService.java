@@ -28,6 +28,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.run.RecoveryReportService;
 import com.pilot.server.run.RunStateTracker;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -37,22 +38,12 @@ import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.validation.WorkspaceFingerprint;
 import com.pilot.server.workspace.RunSnapshotService;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 任务诊断视图：把「卡在哪、上次成功是什么、正在重试什么、花了多少、重启后能否接续」
- * 从多个存储里汇总成一份可直接读的回答，并对密钥类文本脱敏。
+ * 任务诊断视图服务：汇总检查点阶段、重试状态、用量、后台命令、校验证据与存储健康并统一脱敏。
  */
 @Component
-@RequiredArgsConstructor
 public class TaskDiagnosticsService {
 
-    /**
-     * @param retryReason   正在重试的原因；没有重试时为空串
-     * @param leaseState    租约状态；没有检查点时为「无」
-     * @param activeRunId   最近一次运行的标识，保留终态便于诊断
-     * @param elapsedSeconds 距离最近检查点心跳的秒数，不是模型生成耗时
-     */
     public record Diagnostics(String sessionId, String sessionStatus, String activeRunId, String instanceId,
         String phase, int step, String lastSuccessfulStep, String nextAction, String leaseState, Long retryAttempt,
         Long retryDelayMs, String retryReason, Long elapsedSeconds, int modelRequests, long inputTokens,
@@ -71,13 +62,24 @@ public class TaskDiagnosticsService {
     public record RecoveryView(String recoveredAt, String note, int count, String thisRunStartupState) {
     }
 
-    private final SessionService sessions;
-    private final RunStateTracker runStates;
-    private final ValidationLedger validations;
-    private final RecoveryReportService recovery;
-    private final ObjectProvider<CommandTaskManager> commandTasks;
-    private final StorageHealthService storageHealthService;
-    private RunSnapshotService snapshots;
+    private final SessionService sessions; // 会话与事件查询服务
+    private final RunStateTracker runStates; // 运行检查点与实例追踪器
+    private final ValidationLedger validations; // 校验证据账本
+    private final RecoveryReportService recovery; // 启动恢复报告服务
+    private final ObjectProvider<CommandTaskManager> commandTasks; // 后台命令管理器提供器
+    private final StorageHealthService storageHealthService; // 存储健康状态汇报服务
+    private RunSnapshotService snapshots; // 可选运行快照服务（无终态事件时兜底提取变更文件）
+
+    public TaskDiagnosticsService(SessionService sessions, RunStateTracker runStates, ValidationLedger validations,
+        RecoveryReportService recovery, ObjectProvider<CommandTaskManager> commandTasks,
+        StorageHealthService storageHealthService) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.runStates = Checks.isNotNull(runStates, "runStates 不能为空");
+        this.validations = Checks.isNotNull(validations, "validations 不能为空");
+        this.recovery = Checks.isNotNull(recovery, "recovery 不能为空");
+        this.commandTasks = Checks.isNotNull(commandTasks, "commandTasks 不能为空");
+        this.storageHealthService = Checks.isNotNull(storageHealthService, "storageHealthService 不能为空");
+    }
 
     @Autowired(required = false)
     void setSnapshots(RunSnapshotService snapshots) {
@@ -85,6 +87,7 @@ public class TaskDiagnosticsService {
     }
 
     public DiagnosticsController.ValidationView validationView(Session session) {
+        Checks.isNotNull(session, "session 不能为空");
         String sessionId = session.id();
         List<EventEnvelope> events = sessions.events(sessionId);
         String latestRunId = latestRunId(events);
@@ -109,20 +112,8 @@ public class TaskDiagnosticsService {
         ToolCompleted lastTool = last(currentEvents, ToolCompleted.class);
         RecoveryReportService.Snapshot recovered = recovery.latest();
 
-        List<CommandView> commands = commandTasks.getIfAvailable() == null ? List.of() : commandTasks
-            .getIfAvailable().list(
-                sessionId)
-            .stream()
-            .map(
-                task -> new CommandView(task.taskId(), Redaction.text(task.command()), task.status(), task.exitCode(),
-                    task.startedAt() == null ? null
-                        : Math
-                            .max(0,
-                                Duration.between(task.startedAt(),
-                                    task.finishedAt() == null ? Instant.now() : task.finishedAt()).toSeconds())))
-            .toList();
-
-        // 账本按写入顺序保留旧到新的证据，与 ValidationLedger.report 的选取保持一致。
+        List<CommandView> commands = buildCommands(sessionId);
+        // 账本按写入顺序保留旧到新的证据，与 ValidationLedger.report 的选取口径一致
         ValidationLedger.Report report = evaluateValidation(sessionId, session, events, runId, checkpoint);
         ValidationEvidence latestEvidence = report.latest();
 
@@ -145,6 +136,19 @@ public class TaskDiagnosticsService {
             new RecoveryView(recovered.recoveredAt().toString(), Redaction.text(recovered.note()), recovered.count(),
                 recovered.completed() ? "已执行启动恢复" : "尚未执行启动恢复"),
             storageHealth(), usage == null ? null : usage.details());
+    }
+
+    private List<CommandView> buildCommands(String sessionId) {
+        CommandTaskManager manager = commandTasks.getIfAvailable();
+        if (manager == null) {
+            return List.of();
+        }
+        return manager.list(sessionId).stream().map(task -> new CommandView(task.taskId(),
+            Redaction.text(task.command()), task.status(), task.exitCode(),
+            task.startedAt() == null ? null : Math.max(0,
+                Duration.between(task.startedAt(), task.finishedAt() == null ? Instant.now() : task.finishedAt())
+                    .toSeconds())))
+            .toList();
     }
 
     private String storageHealth() {

@@ -14,48 +14,100 @@ import java.util.Map;
 import java.util.UUID;
 
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.store.SqliteStore;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
-/** 先验证备份，在目标同卷建立副本，最后通过可回滚的切换发布。 */
+/**
+ * 离线恢复服务：先预检备份，在目标同卷建立暂存副本，再通过可回滚切换发布。
+ */
 @Slf4j
-final class RestoreService {
-    record Options(Path data, Path database, Path attachments, Map<String, Path> workspaces) {
+class RestoreService {
+
+    @Getter
+    static class Options {
+
+        private final Path data; // 目标数据目录
+        private final Path database; // 目标 SQLite 数据库路径（可选）
+        private final Path attachments; // 目标附件目录（可选）
+        private final Map<String, Path> workspaces; // 工作区源路径到新路径映射
+
+        Options(Path data, Path database, Path attachments, Map<String, Path> workspaces) {
+            this.data = data;
+            this.database = database;
+            this.attachments = attachments;
+            this.workspaces = Copies.map(workspaces);
+        }
     }
 
-    record Plan(Path backup, Path data, Path database, Path attachments, Path attachmentEntry, JsonNode manifest,
-        RestorePaths paths, WorkspaceRestore workspaces, List<String> notices) {
+    @Getter
+    static class Plan {
+
+        private final Path backup; // 源备份目录
+        private final Path data; // 规范化目标数据目录
+        private final Path database; // 规范化目标数据库路径
+        private final Path attachments; // 规范化目标附件目录
+        private final Path attachmentEntry; // 清单中附件相对路径
+        private final JsonNode manifest; // 备份清单根节点
+        private final RestorePaths paths; // 持久化路径重定位器
+        private final WorkspaceRestore workspaces; // 工作区恢复协作器
+        private final List<String> notices; // 预检提示列表
+
+        Plan(Path backup, Path data, Path database, Path attachments, Path attachmentEntry, JsonNode manifest,
+            RestorePaths paths, WorkspaceRestore workspaces, List<String> notices) {
+            this.backup = backup;
+            this.data = data;
+            this.database = database;
+            this.attachments = attachments;
+            this.attachmentEntry = attachmentEntry;
+            this.manifest = manifest;
+            this.paths = paths;
+            this.workspaces = workspaces;
+            this.notices = Copies.list(notices);
+        }
     }
 
-    record Result(Plan plan, Path previous) {
+    @Getter
+    static class Result {
+
+        private final Plan plan; // 本次执行的恢复计划
+        private final Path previous; // 原数据保留目录
+
+        Result(Plan plan, Path previous) {
+            this.plan = plan;
+            this.previous = previous;
+        }
     }
 
-    private final ObjectMapper mapper;
+    private final ObjectMapper mapper; // 清单与恢复事务 JSON 编解码器
 
     RestoreService(ObjectMapper mapper) {
-        this.mapper = mapper;
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
     }
 
     Plan preflight(Path backup, Options options) throws IOException {
+        Checks.isNotNull(backup, "backup 不能为空");
+        Checks.isNotNull(options, "options 不能为空");
         Path source = backup.toAbsolutePath().normalize();
         JsonNode manifest = BackupManifest.readPublished(source, mapper);
         BackupManifest.Check check = BackupManifest.verify(source, manifest);
-        Checks.isTrue(check.valid(), () -> new IOException(String.join("；", check.failures())));
+        Checks.isTrue(check.valid(), () -> new IOException(String.join("；", check.getFailures())));
         Checks.isTrue(Files.isRegularFile(source.resolve(BackupManifest.DATABASE), LinkOption.NOFOLLOW_LINKS),
             () -> new IOException("此备份只含文件，恢复实例需要 SQLite 数据库"));
-        Path data = DataDirectoryLock.canonical(options.data());
+        Path data = DataDirectoryLock.canonical(options.getData());
         String originalRoot = manifest.path("dataDir").asText("");
         String oldDatabase = manifest.path("databaseSource").asText("");
         Path database =
-            target(options.database(), data, originalRoot, oldDatabase, BackupManifest.DATABASE, "--database");
+            target(options.getDatabase(), data, originalRoot, oldDatabase, BackupManifest.DATABASE, "--database");
         String oldAttachments = manifest.path("attachmentSource").asText(originalRoot + "/attachments");
         Path attachmentEntry = BackupManifest.relative(manifest.path("attachmentEntry").asText("attachments"));
         Path attachments =
-            target(options.attachments(), data, originalRoot, oldAttachments, "attachments", "--attachments");
+            target(options.getAttachments(), data, originalRoot, oldAttachments, "attachments", "--attachments");
         checkTargets(data, database, attachments, source);
         new RestoreSwap(data, mapper).requireReady();
         BackupDatabase.check(source.resolve(BackupManifest.DATABASE), source.resolve(attachmentEntry), oldAttachments,
@@ -67,7 +119,7 @@ final class RestoreService {
         mappings.put(originalRoot, data);
         mappings.put(oldAttachments, attachments);
         Map<String, Path> requested = new LinkedHashMap<>();
-        for (var entry : options.workspaces().entrySet()) {
+        for (var entry : options.getWorkspaces().entrySet()) {
             requested.put(entry.getKey(), DataDirectoryLock.canonical(entry.getValue()));
         }
         mappings.putAll(requested);
@@ -75,27 +127,26 @@ final class RestoreService {
         workspaces.retainExistingLocations(mappings);
         RestorePaths paths = new RestorePaths(mappings, mapper);
         notices.addAll(workspaces.inspect(source, data, database, attachments, paths));
-        Plan plan = new Plan(source, data, database, attachments, attachmentEntry, manifest, paths, workspaces,
-            List.copyOf(notices));
+        Plan plan = new Plan(source, data, database, attachments, attachmentEntry, manifest, paths, workspaces, notices);
         checkSpace(plan, data, database, attachments);
         return plan;
     }
 
     Result restore(Path backup, Options options) throws IOException {
         Plan initial = preflight(backup, options);
-        try (var lock = DataDirectoryLock.acquire(initial.data(), initial.database(), initial.attachments())) {
+        try (var lock = DataDirectoryLock.acquire(initial.getData(), initial.getDatabase(), initial.getAttachments())) {
             Plan plan = preflight(backup, options);
             String id = UUID.randomUUID().toString();
-            Path control = DataDirectoryLock.control(plan.data());
+            Path control = DataDirectoryLock.control(plan.getData());
             Path stage = control.resolve("staging-" + id);
             Path previous = control.resolve("previous-" + id);
-            Path stagedData = stage.resolve(plan.data().getFileName());
-            boolean databaseOutside = !plan.database().startsWith(plan.data());
-            boolean attachmentsOutside = !plan.attachments().startsWith(plan.data());
-            Path stagedDatabase = databaseOutside ? stageOutside(plan.database(), id)
-                : stagedData.resolve(plan.data().relativize(plan.database()));
-            Path stagedAttachments = attachmentsOutside ? stageOutside(plan.attachments(), id)
-                : stagedData.resolve(plan.data().relativize(plan.attachments()));
+            Path stagedData = stage.resolve(plan.getData().getFileName());
+            boolean databaseOutside = !plan.getDatabase().startsWith(plan.getData());
+            boolean attachmentsOutside = !plan.getAttachments().startsWith(plan.getData());
+            Path stagedDatabase = databaseOutside ? stageOutside(plan.getDatabase(), id)
+                : stagedData.resolve(plan.getData().relativize(plan.getDatabase()));
+            Path stagedAttachments = attachmentsOutside ? stageOutside(plan.getAttachments(), id)
+                : stagedData.resolve(plan.getData().relativize(plan.getAttachments()));
             List<Path> staging = new ArrayList<>(List.of(stage));
             if (databaseOutside) {
                 staging.add(stagedDatabase.getParent());
@@ -103,41 +154,44 @@ final class RestoreService {
             if (attachmentsOutside) {
                 staging.add(stagedAttachments.getParent());
             }
-            RestoreSwap swap = new RestoreSwap(plan.data(), mapper);
+            RestoreSwap swap = new RestoreSwap(plan.getData(), mapper);
             try {
+                // 复制备份负载、迁移持久化路径并按事务日志执行切换
                 checkSpace(plan, stagedData, stagedDatabase, stagedAttachments);
                 BackupManifest.privateDirectories(stagedData);
                 BackupManifest.privateDirectories(stagedAttachments);
                 Path stagedBundles = stage.resolve("bundles");
                 copyPayload(plan, stagedData, stagedDatabase, stagedAttachments, stagedBundles);
-                copyTree(plan.data().resolve("backups"), stagedData.resolve("backups"));
+                copyTree(plan.getData().resolve("backups"), stagedData.resolve("backups"));
                 migrate(plan, stagedData, stagedDatabase, stagedAttachments);
                 List<RestoreSwap.Step> steps = new ArrayList<>();
                 Files.createDirectories(previous);
-                steps.add(new RestoreSwap.Step(plan.data(), stagedData, previous.resolve(plan.data().getFileName())));
+                steps.add(
+                    new RestoreSwap.Step(plan.getData(), stagedData, previous.resolve(plan.getData().getFileName())));
                 if (databaseOutside) {
-                    Path oldDatabase = previousOutside(plan.database(), id);
+                    Path oldDatabase = previousOutside(plan.getDatabase(), id);
                     Files.createDirectories(oldDatabase.getParent());
                     for (String extension : List.of("-wal", "-shm", "-journal")) {
-                        steps.add(new RestoreSwap.Step(Path.of(plan.database() + extension), null,
+                        steps.add(new RestoreSwap.Step(Path.of(plan.getDatabase() + extension), null,
                             Path.of(oldDatabase + extension)));
                     }
-                    steps.add(new RestoreSwap.Step(plan.database(), stagedDatabase, oldDatabase));
+                    steps.add(new RestoreSwap.Step(plan.getDatabase(), stagedDatabase, oldDatabase));
                 }
                 if (attachmentsOutside) {
-                    Path oldAttachments = previousOutside(plan.attachments(), id);
+                    Path oldAttachments = previousOutside(plan.getAttachments(), id);
                     Files.createDirectories(oldAttachments.getParent());
-                    steps.add(new RestoreSwap.Step(plan.attachments(), stagedAttachments, oldAttachments));
+                    steps.add(new RestoreSwap.Step(plan.getAttachments(), stagedAttachments, oldAttachments));
                 }
-                RestoreSwap.Check workspaceCheck =
-                    plan.workspaces().stage(stagedBundles, plan.data(), stagedData, plan.paths(), id, steps, staging);
+                RestoreSwap.Check workspaceCheck = plan.getWorkspaces().stage(stagedBundles, plan.getData(), stagedData,
+                    plan.getPaths(), id, steps, staging);
                 swap.apply(steps, () -> {
-                    BackupDatabase.check(plan.database(), plan.attachments(), plan.attachments().toString(), mapper);
+                    BackupDatabase.check(plan.getDatabase(), plan.getAttachments(), plan.getAttachments().toString(),
+                        mapper);
                     workspaceCheck.run();
                 });
                 return new Result(plan, previous);
             } finally {
-                // 切换日志尚在时保留所有暂存文件，供下次回滚定位。
+                // 切换日志尚在时保留所有暂存文件，供下次回滚定位
                 try {
                     swap.requireReady();
                     for (Path path : staging) {
@@ -152,18 +206,34 @@ final class RestoreService {
         }
     }
 
+    static void copyTree(Path from, Path to) throws IOException {
+        if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (var files = Files.walk(from)) {
+            for (Path file : files.toList()) {
+                Path target = to.resolve(from.relativize(file));
+                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
+                    Files.createDirectories(target);
+                } else {
+                    Files.copy(file, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
+                }
+            }
+        }
+    }
+
     private void migrate(Plan plan, Path data, Path database, Path attachments) throws IOException {
         SqliteStore sqlite = new SqliteStore(database);
         try (var connection = sqlite.open()) {
             connection.setAutoCommit(false);
-            plan.paths().database(connection, plan.manifest().path("defaultWorkspace").asText(""));
+            plan.getPaths().database(connection, plan.getManifest().path("defaultWorkspace").asText(""));
             connection.commit();
         } catch (SQLException e) {
             throw new IOException("无法迁移恢复副本：" + e.getMessage(), e);
         }
         sqlite.checkpoint();
-        plan.paths().files(data);
-        BackupDatabase.check(database, attachments, plan.attachments().toString(), mapper);
+        plan.getPaths().files(data);
+        BackupDatabase.check(database, attachments, plan.getAttachments().toString(), mapper);
     }
 
     private static Path target(Path explicit, Path data, String originalRoot, String original, String fallback,
@@ -207,8 +277,8 @@ final class RestoreService {
         if (relative.equals(Path.of(BackupManifest.DATABASE))) {
             return database;
         }
-        if (relative.startsWith(plan.attachmentEntry())) {
-            return attachments.resolve(plan.attachmentEntry().relativize(relative));
+        if (relative.startsWith(plan.getAttachmentEntry())) {
+            return attachments.resolve(plan.getAttachmentEntry().relativize(relative));
         }
         Checks.isTrue(!relative.startsWith("backups") && !relative.startsWith(".pilot-maintenance")
             && !relative.startsWith("_external"), () -> new IOException("备份含有未声明的保留路径：" + relative));
@@ -217,14 +287,14 @@ final class RestoreService {
 
     private static void copyPayload(Plan plan, Path data, Path database, Path attachments, Path bundles)
         throws IOException {
-        for (JsonNode item : plan.manifest().path("files")) {
+        for (JsonNode item : plan.getManifest().path("files")) {
             Path relative = BackupManifest.relative(item.path("path").asText());
             Path target = relative.startsWith(WorkspaceArchive.DIRECTORY) ? bundles.resolve(relative)
                 : payloadTarget(plan, data, database, attachments, relative);
             Files.createDirectories(target.getParent());
-            Checks.isTrue(BackupManifest.regularFile(plan.backup(), relative),
+            Checks.isTrue(BackupManifest.regularFile(plan.getBackup(), relative),
                 () -> new IOException("备份文件已变化：" + relative));
-            Files.copy(plan.backup().resolve(relative), target, LinkOption.NOFOLLOW_LINKS);
+            Files.copy(plan.getBackup().resolve(relative), target, LinkOption.NOFOLLOW_LINKS);
             Checks.isTrue(
                 Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && BackupManifest.matches(target, item),
                 () -> new IOException("恢复暂存文件校验失败：" + relative));
@@ -233,12 +303,12 @@ final class RestoreService {
 
     private static void checkSpace(Plan plan, Path data, Path database, Path attachments) throws IOException {
         Map<FileStore, Long> required = new LinkedHashMap<>();
-        for (JsonNode item : plan.manifest().path("files")) {
+        for (JsonNode item : plan.getManifest().path("files")) {
             Path relative = BackupManifest.relative(item.path("path").asText());
             Path target = payloadTarget(plan, data, database, attachments, relative);
             required.merge(fileStore(target), item.path("bytes").asLong(), Math::addExact);
         }
-        Path backups = plan.data().resolve("backups");
+        Path backups = plan.getData().resolve("backups");
         if (Files.isDirectory(backups, LinkOption.NOFOLLOW_LINKS)) {
             try (var files = Files.walk(backups)) {
                 for (Path file : files.filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
@@ -258,21 +328,5 @@ final class RestoreService {
             ancestor = ancestor.getParent();
         }
         return Files.getFileStore(ancestor);
-    }
-
-    static void copyTree(Path from, Path to) throws IOException {
-        if (!Files.isDirectory(from, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        try (var files = Files.walk(from)) {
-            for (Path file : files.toList()) {
-                Path target = to.resolve(from.relativize(file));
-                if (Files.isDirectory(file, LinkOption.NOFOLLOW_LINKS)) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.copy(file, target, LinkOption.NOFOLLOW_LINKS, StandardCopyOption.COPY_ATTRIBUTES);
-                }
-            }
-        }
     }
 }

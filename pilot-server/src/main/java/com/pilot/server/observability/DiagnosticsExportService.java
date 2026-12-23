@@ -17,6 +17,7 @@ import com.pilot.core.event.RunRetrying;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.util.PilotTemp;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.run.RecoveryReportService;
 import com.pilot.server.run.RunStateTracker;
 
@@ -26,22 +27,18 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
-import lombok.RequiredArgsConstructor;
-
 /**
- * 脱敏诊断包导出服务：汇总运行环境、启动恢复状态、最近脱敏事件与失败请求记录。
- *
- * <p>所有文本字段均经 {@link Redaction#text(String)} 截断脱敏，最终整包在 JSON AST 节点层经
- * {@link Redaction#scrub(String)} 递归兜底扫描后再序列化，避免任何嵌套字段携带 API Key、令牌、Cookie、
- * 敏感路径或密码出站，且绝不因跨 JSON 语法边界替换而破坏输出 JSON 合法性。
+ * 脱敏诊断包导出服务：汇总运行环境、启动恢复状态、最近脱敏事件与失败请求记录，
+ * 并在 JSON AST 层递归兜底脱敏后序列化，确保不泄露凭据且不破坏 JSON 合法性。
  */
 @Component
-@RequiredArgsConstructor
 public class DiagnosticsExportService {
-    static final int MAX_RECENT_EVENTS = 200;
-    static final int MAX_FAILED_REQUESTS = 50;
+
+    static final int MAX_RECENT_EVENTS = 200; // 导出包含的最近事件上限
+    static final int MAX_FAILED_REQUESTS = 50; // 导出包含的失败/重试请求上限
+    private static final int MAX_PAYLOAD_SUMMARY_LENGTH = 2_000; // 单条事件载荷脱敏摘要最大字符数
     private static final DateTimeFormatter FILE_TIMESTAMP =
-        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC);
+        DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").withZone(ZoneOffset.UTC); // 诊断包文件名时间戳格式
 
     public record ExportResult(String filename, byte[] payload) {
     }
@@ -51,7 +48,7 @@ public class DiagnosticsExportService {
         List<FailedRequest> failedRequests, SanitizedRecovery recovery, boolean sanitized) {
     }
 
-    /** 运行时形态与沙箱状态：排查"为什么命令没跑/为什么写不进去"的第一现场。 */
+    /** 运行时形态与沙箱状态：排查命令执行与写入受限的第一现场信息。 */
     public record RuntimeEnvironment(String runtime, String dataDir, String tempDir, String sandboxMode,
         boolean sandboxAvailable, String sandboxEnforcement, String sandboxSummary) {
     }
@@ -71,10 +68,18 @@ public class DiagnosticsExportService {
         String nextAction, String workspace, String leaseState, Instant updatedAt) {
     }
 
-    private final SessionService sessions;
-    private final RecoveryReportService recovery;
-    private final RunStateTracker runStates;
-    private final JsonMapper mapper;
+    private final SessionService sessions; // 会话事件查询服务
+    private final RecoveryReportService recovery; // 启动恢复报告服务
+    private final RunStateTracker runStates; // 实例标识提供器
+    private final JsonMapper mapper; // 诊断包 JSON 序列化器
+
+    public DiagnosticsExportService(SessionService sessions, RecoveryReportService recovery, RunStateTracker runStates,
+        JsonMapper mapper) {
+        this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
+        this.recovery = Checks.isNotNull(recovery, "recovery 不能为空");
+        this.runStates = Checks.isNotNull(runStates, "runStates 不能为空");
+        this.mapper = Checks.isNotNull(mapper, "mapper 不能为空");
+    }
 
     public ExportResult export(String sessionId) {
         Instant now = Instant.now();
@@ -86,13 +91,14 @@ public class DiagnosticsExportService {
         ExportBundle bundle = new ExportBundle(now, resolveAppVersion(), resolveOs(),
             System.getProperty("java.version", "unknown"), Redaction.text(runStates.instanceId()), normalizedSessionId,
             environment(), recentEvents, failedRequests, recoveryView, true);
+        // 在 JSON AST 层逐节点脱敏后再格式化输出，防止正则跨越 JSON 语法边界
         JsonNode scrubbedTree = scrubJsonNode(mapper.valueToTree(bundle));
         String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(scrubbedTree);
         String filename = "pilot-diagnostics-" + FILE_TIMESTAMP.format(now) + ".json";
         return new ExportResult(filename, json.getBytes(StandardCharsets.UTF_8));
     }
 
-    /** 运行时形态与沙箱状态；诊断页和导出包共用同一份口径。 */
+    /** 采集运行时形态与沙箱状态，诊断页与导出包共用同一份口径。 */
     public RuntimeEnvironment environment() {
         String location = DiagnosticsExportService.class.getProtectionDomain().getCodeSource() == null ? ""
             : String.valueOf(DiagnosticsExportService.class.getProtectionDomain().getCodeSource().getLocation());
@@ -155,7 +161,8 @@ public class DiagnosticsExportService {
         try {
             JsonNode tree = scrubJsonNode(mapper.valueToTree(event.payload()));
             String serialized = mapper.writeValueAsString(tree);
-            return serialized.length() <= 2_000 ? serialized : serialized.substring(0, 2_000) + "…";
+            return serialized.length() <= MAX_PAYLOAD_SUMMARY_LENGTH ? serialized
+                : serialized.substring(0, MAX_PAYLOAD_SUMMARY_LENGTH) + "…";
         } catch (Exception ignored) {
             return Redaction.text(String.valueOf(event.payload()));
         }
