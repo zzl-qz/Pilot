@@ -1,10 +1,6 @@
 package com.pilot.core.coordination;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -12,7 +8,6 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -23,10 +18,8 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 主会话派发给执行子会话的任务委派记录（不可变快照单元，支持 Jackson 序列化落盘）。
- *
- * <p>构造期强约束：重试上限与催办上限严格钳制在 {@code 0..2}，所有文本字段做有界截断，
- * 避免超大日志或异常堆栈撑爆持久化快照。
+ * 主会话派发给执行子会话的任务委派记录（不可变快照单元，支持 Jackson 序列化落盘）：
+ * 构造期将重试与催办上限钳制在 0..2，并对文本字段做有界截断以防持久化膨胀
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record SessionDelegation(String id, String projectId, String masterSessionId, String workerSessionId,
@@ -36,26 +29,24 @@ public record SessionDelegation(String id, String projectId, String masterSessio
     Instant lastActivityAt, Instant lastNudgedAt, Instant lastRetriedAt, Instant createdAt, Instant updatedAt,
     Instant completedAt, Instant mergedAt) {
 
-    public static final int DEFAULT_MAX_RETRIES = 1;
-    public static final int MAX_RETRIES_LIMIT = 2;
-    public static final int DEFAULT_MAX_NUDGES = 1;
-    public static final int MAX_NUDGES_LIMIT = 2;
+    public static final int DEFAULT_MAX_RETRIES = 1; // 默认自动重试次数上限
+    public static final int MAX_RETRIES_LIMIT = 2; // 允许配置的最大重试次数
+    public static final int DEFAULT_MAX_NUDGES = 1; // 默认看门狗催办次数上限
+    public static final int MAX_NUDGES_LIMIT = 2; // 允许配置的最大催办次数
 
-    public static final int MAX_TITLE_LENGTH = 200;
-    public static final int MAX_OBJECTIVE_LENGTH = 4_000;
-    public static final int MAX_ACCEPTANCE_LENGTH = 2_000;
-    public static final int MAX_WORKSPACE_LENGTH = 1_024;
-    public static final int MAX_SUMMARY_LENGTH = 4_000;
-    public static final int MAX_ERROR_LENGTH = 2_000;
-    public static final int MAX_WORKER_STATUS_LENGTH = 64;
+    public static final int MAX_TITLE_LENGTH = 200; // 委派标题最大字符长度
+    public static final int MAX_OBJECTIVE_LENGTH = 4_000; // 任务目标最大字符长度
+    public static final int MAX_ACCEPTANCE_LENGTH = 2_000; // 验收标准最大字符长度
+    public static final int MAX_WORKSPACE_LENGTH = 1_024; // 工作区路径最大字符长度
+    public static final int MAX_SUMMARY_LENGTH = 4_000; // 结果摘要最大字符长度
+    public static final int MAX_ERROR_LENGTH = 2_000; // 错误详情最大字符长度
+    public static final int MAX_WORKER_STATUS_LENGTH = 64; // 执行会话状态文本最大字符长度
 
     public SessionDelegation {
-        id = Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
+        id = Checks.isNotBlank(id, "id 不能为空");
         projectId = normalizeNullable(projectId);
-        masterSessionId =
-            Checks.isNotBlank(masterSessionId, () -> new IllegalArgumentException("masterSessionId must not be blank"));
-        workerSessionId =
-            Checks.isNotBlank(workerSessionId, () -> new IllegalArgumentException("workerSessionId must not be blank"));
+        masterSessionId = Checks.isNotBlank(masterSessionId, "masterSessionId 不能为空");
+        workerSessionId = Checks.isNotBlank(workerSessionId, "workerSessionId 不能为空");
         title = truncate(Copies.trimmed(title), MAX_TITLE_LENGTH);
         objective = truncate(Copies.trimmed(objective), MAX_OBJECTIVE_LENGTH);
         objectiveHash = Copies.trimmed(objectiveHash);
@@ -64,7 +55,7 @@ public record SessionDelegation(String id, String projectId, String masterSessio
         }
         acceptanceCriteria = truncate(Copies.trimmed(acceptanceCriteria), MAX_ACCEPTANCE_LENGTH);
         workspace = truncate(Copies.trimmed(workspace), MAX_WORKSPACE_LENGTH);
-        Objects.requireNonNull(status, "status must not be null");
+        Checks.isNotNull(status, "status 不能为空");
         maxRetries = Math.clamp(maxRetries, 0, MAX_RETRIES_LIMIT);
         retryCount = Math.max(0, retryCount);
         maxNudges = Math.clamp(maxNudges, 0, MAX_NUDGES_LIMIT);
@@ -72,7 +63,7 @@ public record SessionDelegation(String id, String projectId, String masterSessio
         resultSummary = truncate(Copies.trimmed(resultSummary), MAX_SUMMARY_LENGTH);
         errorDetail = truncate(Copies.trimmed(errorDetail), MAX_ERROR_LENGTH);
         lastWorkerStatus = truncate(Copies.trimmed(lastWorkerStatus), MAX_WORKER_STATUS_LENGTH);
-        Objects.requireNonNull(createdAt, "createdAt must not be null");
+        Checks.isNotNull(createdAt, "createdAt 不能为空");
         updatedAt = updatedAt == null ? createdAt : updatedAt;
         lastActivityAt = lastActivityAt == null ? createdAt : lastActivityAt;
     }
@@ -190,20 +181,9 @@ public record SessionDelegation(String id, String projectId, String masterSessio
         }
     }
 
-    /**
-     * 判断 {@code worktreeIsolated=true} 是否被授权放行跨目录作用域检查：
-     * 仅允许同一非空 {@code projectId}，或双方均无 {@code projectId} 且目标目录是归属主会话作用域的真实 linked git worktree。
-     */
     static boolean isAuthorizedWorktreeBypass(Session master, Session worker, boolean worktreeIsolated,
         CoordinationScopeResolver scopes) {
-        if (!worktreeIsolated) {
-            return false;
-        }
-        if (master.projectId() != null && master.projectId().equals(worker.projectId())) {
-            return true;
-        }
-        return master.projectId() == null && worker.projectId() == null
-            && isLinkedGitWorktree(worker.workspace(), scopes.resolve(master));
+        return SessionDelegationGraph.isAuthorizedWorktreeBypass(master, worker, worktreeIsolated, scopes);
     }
 
     static boolean cooldownElapsed(Instant last, Duration cooldown, Duration fallback, Instant now) {
@@ -229,45 +209,17 @@ public record SessionDelegation(String id, String projectId, String masterSessio
     }
 
     static void pruneOldestTerminal(List<SessionDelegation> delegations, int maxRetained) {
-        List<SessionDelegation> terminal = delegations.stream().filter(d -> d.status().terminal()).toList();
+        List<SessionDelegation> terminal = delegations.stream().filter(item -> item.status().terminal()).toList();
         int excess = terminal.size() - maxRetained;
         if (excess <= 0) {
             return;
         }
         Set<String> evictIds = terminal.stream().sorted(Comparator.comparing(SessionDelegation::effectiveFinishedAt))
             .limit(excess).map(SessionDelegation::id).collect(Collectors.toSet());
-        delegations.removeIf(d -> evictIds.contains(d.id()));
+        delegations.removeIf(item -> evictIds.contains(item.id()));
     }
 
-    /**
-     * 校验 {@code workerWorkspace} 是否确为归属 {@code masterScope} 仓库的真实 linked git worktree：
-     * 要求存在常规文件 {@code .git}，且其 {@code gitdir:} 解析路径落入 {@code masterScope} 范围。
-     */
     static boolean isLinkedGitWorktree(String workerWorkspace, ProjectCoordinationScope masterScope) {
-        if (workerWorkspace == null || workerWorkspace.isBlank() || masterScope == null || masterScope.isEmpty()) {
-            return false;
-        }
-        try {
-            Path workerDir = Path.of(workerWorkspace.strip()).toAbsolutePath().normalize();
-            Path dotGit = workerDir.resolve(".git");
-            if (!Files.isRegularFile(dotGit)) {
-                return false;
-            }
-            for (String line : Files.readAllLines(dotGit, StandardCharsets.UTF_8)) {
-                String trimmed = line.strip();
-                if (trimmed.regionMatches(true, 0, "gitdir:", 0, "gitdir:".length())) {
-                    String rawTarget = trimmed.substring("gitdir:".length()).strip();
-                    if (rawTarget.isEmpty()) {
-                        return false;
-                    }
-                    Path gitDir = Path.of(rawTarget);
-                    Path resolved = (gitDir.isAbsolute() ? gitDir : workerDir.resolve(gitDir)).normalize();
-                    return masterScope.includes(resolved);
-                }
-            }
-            return false;
-        } catch (IOException | InvalidPathException failure) {
-            return false;
-        }
+        return SessionDelegationGraph.isLinkedGitWorktree(workerWorkspace, masterScope);
     }
 }

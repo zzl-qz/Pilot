@@ -5,9 +5,7 @@ import java.util.List;
 import com.pilot.kit.util.Copies;
 
 /**
- * 协调状态的不可变快照：查询接口返回它，持久化也只落这一份。
- *
- * <p>只包含协调数据本身，不含沙箱改动、仲裁报告和事件正文。
+ * 协调状态的不可变快照：供查询接口返回与持久化落盘，仅包含协调数据本身
  */
 public record CoordinationSnapshot(String projectId, List<CoordinationSessionView> sessions,
     List<CoordinationClaim> claims, List<CoordinationRequest> requests, List<CoordinationHandoff> handoffs,

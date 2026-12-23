@@ -1,14 +1,11 @@
 package com.pilot.core.coordination;
 
 /**
- * 会话在线状态的只读端口。
- *
- * <p>在线状态属于运行时：由当前进程的订阅连接登记，重启后全部消失，不会被持久化成「还在线」。
+ * 会话在线状态的只读端口：在线状态仅反映当前进程订阅连接，重启后归零且不持久化
  */
 public interface SessionPresence {
 
-    /** 没有登记任何连接时使用：一律离线。 */
-    SessionPresence NONE = sessionId -> false;
+    SessionPresence NONE = sessionId -> false; // 默认空实现：一律视为离线
 
     boolean isOnline(String sessionId);
 }

@@ -4,14 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 
 /**
- * 协调服务的运行时设置：租约时长、静默停滞阈值、时钟与在线状态来源。
- *
- * <p>收成一个参数对象是为了让装配处只描述「按什么规则协调」，而不是排一长串构造参数。
- *
- * @param claimTtl     占用租约；到期自动释放
- * @param handoffTtl   交接待办期限；到期变成 {@code EXPIRED}
- * @param requestTtl   协作请求期限；到期变成 {@code EXPIRED}
- * @param stallTimeout 运行中会话连续无新活动的停滞判定阈值
+ * 协调服务的运行时设置：收口在线状态来源、时钟、占用/交接/请求租约时长与静默停滞判定阈值
  */
 public record CoordinationSettings(SessionPresence presence, Clock clock, Duration claimTtl, Duration handoffTtl,
     Duration requestTtl, Duration stallTimeout) {

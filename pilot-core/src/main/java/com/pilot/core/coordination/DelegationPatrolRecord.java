@@ -1,13 +1,13 @@
 package com.pilot.core.coordination;
 
 import java.time.Instant;
-import java.util.Objects;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 主动看门狗单次巡检记录，供巡检历史留痕、REST 状态接口与前端面板直接序列化展示。
+ * 主动看门狗单次巡检记录，供巡检历史留痕、REST 状态接口与前端面板序列化展示
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
 public record DelegationPatrolRecord(Instant timestamp, long durationMs, int sweptClaimsAndRequests,
@@ -15,7 +15,7 @@ public record DelegationPatrolRecord(Instant timestamp, long durationMs, int swe
     int autoRetriesTriggered, int masterWakeupsTriggered, String summary) {
 
     public DelegationPatrolRecord {
-        Objects.requireNonNull(timestamp, "timestamp must not be null");
+        Checks.isNotNull(timestamp, "timestamp 不能为空");
         durationMs = Math.max(0L, durationMs);
         sweptClaimsAndRequests = Math.max(0, sweptClaimsAndRequests);
         deadlocksDetected = Math.max(0, deadlocksDetected);
