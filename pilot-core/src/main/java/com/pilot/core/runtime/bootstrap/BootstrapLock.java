@@ -9,16 +9,26 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 
-/** 跨窗口与跨进程的安装锁，异常和中断时也释放文件句柄。 */
-final class BootstrapLock implements AutoCloseable {
-    private final FileChannel channel;
-    private final FileLock lock;
+/**
+ * 跨窗口与跨进程的环境安装文件锁，异常和中断时自动释放文件句柄
+ * <p>
+ * 供 JEP 458 源码直启编译，须保持零外部依赖，仅使用 JDK 内置 API。
+ */
+class BootstrapLock implements AutoCloseable {
+
+    private static final long POLL_INTERVAL_MS = 100L; // 锁竞争时的轮询间隔（毫秒）
+
+    private final FileChannel channel; // 锁文件通道
+    private final FileLock lock; // 持有的操作系统文件锁
 
     private BootstrapLock(FileChannel channel, FileLock lock) {
         this.channel = channel;
         this.lock = lock;
     }
 
+    /**
+     * 在指定超时时间内获取排他文件锁；超时或被中断时关闭通道并抛出异常
+     */
     static BootstrapLock acquire(Path file, Duration timeout) throws Exception {
         Files.createDirectories(file.getParent());
         FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -31,9 +41,9 @@ final class BootstrapLock implements AutoCloseable {
                         return new BootstrapLock(channel, lock);
                     }
                 } catch (OverlappingFileLockException e) {
-                    // 同一 JVM 的另一个窗口拥有此锁。
+                    // 同一 JVM 的另一个窗口拥有此锁，等待其释放后重试
                 }
-                Thread.sleep(100);
+                Thread.sleep(POLL_INTERVAL_MS);
             }
             throw new IOException("等待另一个环境准备进程超时");
         } catch (Exception e) {

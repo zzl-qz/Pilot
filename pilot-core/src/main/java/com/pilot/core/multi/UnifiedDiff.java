@@ -1,42 +1,51 @@
 package com.pilot.core.multi;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
-
 import com.github.difflib.DiffUtils;
 import com.github.difflib.algorithm.DiffAlgorithmListener;
 import com.github.difflib.algorithm.myers.MyersDiff;
 import com.github.difflib.patch.DeltaType;
 import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.kit.util.Checks;
+import lombok.Getter;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 最小 unified diff 生成器：子 Agent 只提 diff，不落地真实文件。
- *
- * <p>输出与 {@code git apply} / {@code patch -p1} 兼容（带 {@code diff --git} 头与 3 行上下文），
- * 这样人工审阅、合并预检与后续落盘可以共用同一份变更文本。
+ * 最小 unified diff 生成与解析工具：输出与 git apply / patch -p1 兼容的补丁文本
+ * <p>
+ * 优先走原生 imara-diff 桥接；未启用原生库时回退至行级 LCS / Myers 编辑脚本，
+ * 供人工审阅、合并预检与快照对比共用同一份变更文本。
  */
 public final class UnifiedDiff {
-    /** 上下文行数，与 git 默认一致。 */
-    private static final int CONTEXT = 3;
-    /** LCS 动态规划的最大格子数；大文件改用 Myers 搜索。 */
-    private static final long MAX_CELLS = 4_000_000L;
-    /** 限制 Myers 搜索的路径数量，避免大面积改写时消耗过多内存。 */
-    private static final int MAX_EDIT_DISTANCE = 512;
-    private static final Pattern HUNK_HEADER = Pattern.compile("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*");
+
+    private static final int CONTEXT = 3; // hunk 上下文行数（与 git 默认一致）
+    private static final long MAX_CELLS = 4_000_000L; // LCS 动态规划最大格子数，超出改用 Myers 搜索
+    private static final int MAX_EDIT_DISTANCE = 512; // Myers 搜索路径上限，避免大面积改写耗尽内存
+    private static final Pattern HUNK_HEADER =
+            Pattern.compile("^@@ -(\\d+)(?:,(\\d+))? \\+(\\d+)(?:,(\\d+))? @@.*"); // hunk 行号范围头匹配
 
     private UnifiedDiff() {
     }
 
     /**
-     * 生成一份完整的 unified diff。
-     *
-     * @param path    工作区相对路径（展示用）
-     * @param oldText 改动前内容；{@code null} 表示新增文件
-     * @param newText 改动后内容
-     * @return diff 文本；内容没有变化时返回空字符串
+     * 行级编辑脚本操作项
+     */
+    @Getter
+    static class Op {
+        private final char type; // 操作类型：' ' 上下文 / '-' 删除 / '+' 新增
+        private final String line; // 行内容（不含换行符）
+
+        Op(char type, String line) {
+            this.type = type;
+            this.line = line;
+        }
+    }
+
+    /**
+     * 生成完整 unified diff；oldText 为 null 表示新增文件，内容无变化时返回空串
      */
     public static String create(String path, String oldText, String newText) {
         String target = normalize(path);
@@ -47,10 +56,14 @@ public final class UnifiedDiff {
         if (oldText.equals(after)) {
             return "";
         }
+
+        // 1. 优先尝试原生 diff 实现以获得更优的大文件性能与分块效果
         var nativeDiff = PilotNativeGit.unifiedDiff(target, oldText, after, CONTEXT);
         if (nativeDiff.isPresent()) {
             return nativeDiff.get().diff();
         }
+
+        // 2. 纯 Java 回退：生成编辑脚本并拼装 git 兼容补丁头与 hunk 正文
         List<Op> ops = script(split(oldText), split(after));
         String body = hunks(ops);
         if (body.isEmpty()) {
@@ -64,7 +77,9 @@ public final class UnifiedDiff {
         return out.toString();
     }
 
-    /** 生成删除整个文件的补丁，区别于把已有文件清空。 */
+    /**
+     * 生成删除整个文件的补丁，区别于将已有文件清空
+     */
     public static String deleteFile(String path, String oldText) {
         String target = normalize(path);
         List<String> lines = split(oldText);
@@ -84,16 +99,17 @@ public final class UnifiedDiff {
         return out.toString();
     }
 
-    /** 改动是否为空（新增文件也算改动）。 */
+    /**
+     * 判断补丁是否为空（新增文件补丁视为非空）
+     */
     public static boolean isEmpty(String diff) {
         return diff == null || diff.isBlank();
     }
 
     /**
-     * 从 diff 里取出「被改到的旧文件行区间」（从 1 开始，闭区间）。
-     *
-     * <p>合并预检用它判断两个改动是否重叠：纯插入返回 {@code [point, point]}。
-     * 解析失败时返回一个覆盖全文件的区间，宁可多报冲突也不要漏报。
+     * 从 diff 中提取被改动的旧文件 1-based 闭区间列表，用于合并冲突预检
+     * <p>
+     * 纯插入返回单点区间 [point, point]；无法解析出具体区间时兜底覆盖全文件，宁可多报冲突也不漏报。
      */
     public static List<int[]> oldRanges(String diff) {
         List<int[]> ranges = new ArrayList<>();
@@ -104,6 +120,7 @@ public final class UnifiedDiff {
         int first = -1;
         int last = -1;
         boolean inHunk = false;
+
         for (String line : diff.split("\n", -1)) {
             if (line.startsWith("@@")) {
                 flush(ranges, first, last);
@@ -141,7 +158,9 @@ public final class UnifiedDiff {
         return ranges;
     }
 
-    /** 统计新增 / 删除行数，界面与报告用。 */
+    /**
+     * 统计补丁内的新增与删除行数，返回 [added, removed]
+     */
     public static int[] countChanges(String diff) {
         int added = 0;
         int removed = 0;
@@ -190,17 +209,20 @@ public final class UnifiedDiff {
         return out.toString();
     }
 
-    /** 逐个 hunk 拼接；相邻改动间隔小于两倍上下文时并进同一个 hunk。 */
+    /**
+     * 按上下文窗口合并相邻改动并逐块输出 hunk
+     */
     private static String hunks(List<Op> ops) {
         List<Integer> changes = new ArrayList<>();
         for (int i = 0; i < ops.size(); i++) {
-            if (ops.get(i).type() != ' ') {
+            if (ops.get(i).getType() != ' ') {
                 changes.add(i);
             }
         }
         if (changes.isEmpty()) {
             return "";
         }
+
         StringBuilder out = new StringBuilder();
         int line = 0;
         int oldStart = 1;
@@ -216,7 +238,7 @@ public final class UnifiedDiff {
             }
             int to = Math.min(ops.size(), lastChange + CONTEXT + 1);
             while (line < from) {
-                char type = ops.get(line++).type();
+                char type = ops.get(line++).getType();
                 oldStart += type == '+' ? 0 : 1;
                 newStart += type == '-' ? 0 : 1;
             }
@@ -232,11 +254,11 @@ public final class UnifiedDiff {
         StringBuilder body = new StringBuilder();
         for (int i = from; i < to; i++) {
             Op op = ops.get(i);
-            body.append(op.type()).append(op.line()).append('\n');
-            if (op.type() != '+') {
+            body.append(op.getType()).append(op.getLine()).append('\n');
+            if (op.getType() != '+') {
                 oldCount++;
             }
-            if (op.type() != '-') {
+            if (op.getType() != '-') {
                 newCount++;
             }
         }
@@ -244,11 +266,12 @@ public final class UnifiedDiff {
     }
 
     /**
-     * 行级编辑脚本：公共前后缀先剥掉，中间用 LCS 求最短编辑序列。
-     * 中间段过大时先尝试 Myers，超过搜索上限再退化成整段替换。
+     * 生成行级编辑脚本：先剥离公共前后缀，中间段按规模选择 LCS、受限 Myers 或整段替换
      */
     static List<Op> script(List<String> before, List<String> after) {
         List<Op> ops = new ArrayList<>();
+
+        // 1. 剥离公共前后缀，缩小核心比对区间
         int prefix = 0;
         int maxPrefix = Math.min(before.size(), after.size());
         while (prefix < maxPrefix && before.get(prefix).equals(after.get(prefix))) {
@@ -257,9 +280,11 @@ public final class UnifiedDiff {
         int suffix = 0;
         int maxSuffix = Math.min(before.size(), after.size()) - prefix;
         while (suffix < maxSuffix
-            && before.get(before.size() - 1 - suffix).equals(after.get(after.size() - 1 - suffix))) {
+                && before.get(before.size() - 1 - suffix).equals(after.get(after.size() - 1 - suffix))) {
             suffix++;
         }
+
+        // 2. 输出公共前缀、中间差异脚本与公共后缀
         for (int i = 0; i < prefix; i++) {
             ops.add(new Op(' ', before.get(i)));
         }
@@ -267,7 +292,7 @@ public final class UnifiedDiff {
         List<String> right = after.subList(prefix, after.size() - suffix);
         if (left.isEmpty() || right.isEmpty()) {
             appendReplacement(ops, left, right);
-        } else if ((long)left.size() * right.size() > MAX_CELLS) {
+        } else if ((long) left.size() * right.size() > MAX_CELLS) {
             appendLargeDiff(ops, left, right);
         } else {
             ops.addAll(lcsOps(left, right));
@@ -279,8 +304,8 @@ public final class UnifiedDiff {
     }
 
     private static void appendLargeDiff(List<Op> ops, List<String> left, List<String> right) {
-        // Myers 的搜索成本随总行数和编辑距离增长，按输入大小缩小搜索深度。
-        int limit = (int)Math.min(MAX_EDIT_DISTANCE, MAX_CELLS / ((long)left.size() + right.size()));
+        // Myers 的搜索成本随总行数和编辑距离增长，按输入规模动态收紧搜索深度
+        int limit = (int) Math.min(MAX_EDIT_DISTANCE, MAX_CELLS / ((long) left.size() + right.size()));
         if (limit >= 2 && Math.abs(left.size() - right.size()) <= limit) {
             try {
                 var patch = DiffUtils.diff(left, right, new MyersDiff<>(), new EditDistanceLimit(limit), true);
@@ -294,7 +319,7 @@ public final class UnifiedDiff {
                 }
                 return;
             } catch (EditDistanceExceeded ignored) {
-                // 大面积改写超过搜索上限，保留整段替换的展示方式。
+                // 大面积改写超过搜索上限，回退为整段替换展示
             }
         }
         appendReplacement(ops, left, right);
@@ -305,33 +330,18 @@ public final class UnifiedDiff {
         right.forEach(line -> ops.add(new Op('+', line)));
     }
 
-    private record EditDistanceLimit(int limit) implements DiffAlgorithmListener {
-        @Override
-        public void diffStart() {
-        }
-
-        @Override
-        public void diffStep(int distance, int max) {
-            Checks.isTrue(distance <= limit, () -> new EditDistanceExceeded());
-        }
-
-        @Override
-        public void diffEnd() {
-        }
-    }
-
-    private static final class EditDistanceExceeded extends RuntimeException {}
-
     private static List<Op> lcsOps(List<String> left, List<String> right) {
         int n = left.size();
         int m = right.size();
         int[][] table = new int[n + 1][m + 1];
         for (int i = n - 1; i >= 0; i--) {
             for (int j = m - 1; j >= 0; j--) {
-                table[i][j] = left.get(i).equals(right.get(j)) ? table[i + 1][j + 1] + 1
-                    : Math.max(table[i + 1][j], table[i][j + 1]);
+                table[i][j] = left.get(i).equals(right.get(j))
+                        ? table[i + 1][j + 1] + 1
+                        : Math.max(table[i + 1][j], table[i][j + 1]);
             }
         }
+
         List<Op> ops = new ArrayList<>(n + m);
         int i = 0;
         int j = 0;
@@ -357,15 +367,17 @@ public final class UnifiedDiff {
         return ops;
     }
 
-    /** 按行切分：去掉 CRLF 干扰，末尾换行不产生一个虚假的空行。 */
+    /**
+     * 按行切分文本：统一换行符为 LF，末尾换行不产生虚假空行
+     */
     private static List<String> split(String text) {
         String normalized = text == null ? "" : text.replace("\r\n", "\n").replace('\r', '\n');
         if (normalized.isEmpty()) {
             return List.of();
         }
         List<String> lines = new ArrayList<>(List.of(normalized.split("\n", -1)));
-        if (!lines.isEmpty() && lines.get(lines.size() - 1).isEmpty()) {
-            lines.remove(lines.size() - 1);
+        if (!lines.isEmpty() && lines.getLast().isEmpty()) {
+            lines.removeLast();
         }
         return lines;
     }
@@ -381,7 +393,28 @@ public final class UnifiedDiff {
         return value;
     }
 
-    /** @param type {@code ' '} 上下文 / {@code '-'} 删除 / {@code '+'} 新增 */
-    private record Op(char type, String line) {
+    private static class EditDistanceLimit implements DiffAlgorithmListener {
+
+        private final int limit; // 允许的最大编辑距离
+
+        private EditDistanceLimit(int limit) {
+            this.limit = limit;
+        }
+
+        @Override
+        public void diffStart() {
+        }
+
+        @Override
+        public void diffStep(int distance, int max) {
+            Checks.isTrue(distance <= limit, EditDistanceExceeded::new);
+        }
+
+        @Override
+        public void diffEnd() {
+        }
+    }
+
+    private static class EditDistanceExceeded extends RuntimeException {
     }
 }
