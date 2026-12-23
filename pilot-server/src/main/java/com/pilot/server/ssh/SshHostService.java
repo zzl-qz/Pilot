@@ -15,8 +15,6 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
@@ -26,28 +24,32 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.terminal.InteractiveTerminalService;
 import com.pilot.server.terminal.InteractiveTerminalService.TerminalInfo;
 
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
+
 /**
  * SSH 远程 Linux 开发机管理服务：提供配置 CRUD、单次连通性与环境探测、远程目录浏览、有界远程命令执行以及交互式 PTY 终端桥接。
  */
 @Service
+@Slf4j
 public class SshHostService {
-    public static final int DEFAULT_EXEC_TIMEOUT_SEC = 30;
-    public static final int MIN_EXEC_TIMEOUT_SEC = 1;
-    public static final int MAX_EXEC_TIMEOUT_SEC = 300;
-    public static final int MAX_EXEC_OUTPUT_BYTES = 128 * 1024;
-    private static final int MAX_PROBE_OUTPUT_BYTES = 16 * 1024;
-    private static final int MAX_LS_OUTPUT_BYTES = 256 * 1024;
+
+    public static final int DEFAULT_EXEC_TIMEOUT_SEC = 30; // 远程命令默认执行超时（秒）
+    public static final int MIN_EXEC_TIMEOUT_SEC = 1; // 远程命令最小执行超时（秒）
+    public static final int MAX_EXEC_TIMEOUT_SEC = 300; // 远程命令最大执行超时（秒）
+    public static final int MAX_EXEC_OUTPUT_BYTES = 128 * 1024; // 远程命令输出截断上限（128KB）
+
+    private static final int MAX_PROBE_OUTPUT_BYTES = 16 * 1024; // 连通性探测输出上限（16KB）
+    private static final int MAX_LS_OUTPUT_BYTES = 256 * 1024; // 目录列表输出上限（256KB）
     private static final Pattern LS_ENTRY_PATTERN = Pattern.compile(
-        "^([dlcbps-])([rwxstST@-]{9}[.+@]?)\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+(\\S+\\s+\\S+\\s+\\S+)\\s+(.+)$");
+        "^([dlcbps-])([rwxstST@-]{9}[.+@]?)\\s+\\d+\\s+\\S+\\s+\\S+\\s+(\\d+)\\s+(\\S+\\s+\\S+\\s+\\S+)\\s+(.+)$"); // POSIX ls -la 行解析模式
 
-    private static final Logger LOG = LoggerFactory.getLogger(SshHostService.class);
-
-    private final SshHostStore store;
-    private final SshCommandBuilder commandBuilder;
-    private final SshCommandRunner runner;
-    private final InteractiveTerminalService terminalService;
-    private final Supplier<Optional<String>> binaryResolver;
-    private final Supplier<String> userHomeSupplier;
+    private final SshHostStore store; // SSH 主机持久化存储
+    private final SshCommandBuilder commandBuilder; // 跨平台 OpenSSH 命令构造器
+    private final SshCommandRunner runner; // 子进程执行器
+    private final InteractiveTerminalService terminalService; // 交互式终端桥接服务（可选）
+    private final Supplier<Optional<String>> binaryResolver; // 本机 ssh/ssh.exe 路径解析器
+    private final Supplier<String> userHomeSupplier; // 本机用户主目录提供器
 
     @FunctionalInterface
     public interface SshCommandRunner {
@@ -55,7 +57,19 @@ public class SshHostService {
             throws IOException, InterruptedException, TimeoutException;
     }
 
-    public record CommandOutcome(int exitCode, String output, boolean truncated) {
+    /** 单次本地 OpenSSH 子进程执行结果 */
+    @Getter
+    public static class CommandOutcome {
+
+        private final int exitCode; // 进程退出码
+        private final String output; // 合并后的 UTF-8 输出内容
+        private final boolean truncated; // 输出是否因超限被截断
+
+        public CommandOutcome(int exitCode, String output, boolean truncated) {
+            this.exitCode = exitCode;
+            this.output = output;
+            this.truncated = truncated;
+        }
     }
 
     public record ProbeResult(String hostId, boolean reachable, long latencyMs, String remoteOs, String remotePwd,
@@ -86,40 +100,37 @@ public class SshHostService {
     SshHostService(SshHostStore store, SshCommandBuilder commandBuilder, SshCommandRunner runner,
         InteractiveTerminalService terminalService, Supplier<Optional<String>> binaryResolver,
         Supplier<String> userHomeSupplier) {
-        this.store = Checks.isNotNull(store, () -> new IllegalArgumentException("SshHostStore 不能为空"));
-        this.commandBuilder =
-            Checks.isNotNull(commandBuilder, () -> new IllegalArgumentException("SshCommandBuilder 不能为空"));
-        this.runner = Checks.isNotNull(runner, () -> new IllegalArgumentException("SshCommandRunner 不能为空"));
+        this.store = Checks.isNotNull(store, "SshHostStore 不能为空");
+        this.commandBuilder = Checks.isNotNull(commandBuilder, "SshCommandBuilder 不能为空");
+        this.runner = Checks.isNotNull(runner, "SshCommandRunner 不能为空");
         this.terminalService = terminalService;
-        this.binaryResolver =
-            Checks.isNotNull(binaryResolver, () -> new IllegalArgumentException("binaryResolver 不能为空"));
-        this.userHomeSupplier =
-            Checks.isNotNull(userHomeSupplier, () -> new IllegalArgumentException("userHomeSupplier 不能为空"));
+        this.binaryResolver = Checks.isNotNull(binaryResolver, "binaryResolver 不能为空");
+        this.userHomeSupplier = Checks.isNotNull(userHomeSupplier, "userHomeSupplier 不能为空");
     }
 
-    /** 列出全部已配置的 SSH 主机。 */
+    /** 列出全部已配置的 SSH 主机 */
     public List<SshHostConfig> listHosts() {
         return store.list();
     }
 
-    /** 查询指定 SSH 主机配置，不存在时抛出 {@link NoSuchElementException}。 */
+    /** 查询指定 SSH 主机配置，不存在时抛出 NoSuchElementException */
     public SshHostConfig getHost(String id) {
-        String cleanId = Checks.isNotBlank(id, () -> new IllegalArgumentException("缺少 SSH 主机 ID"));
+        String cleanId = Checks.isNotBlank(id, "缺少 SSH 主机 ID");
         return store.findById(cleanId).orElseThrow(() -> new NoSuchElementException("SSH 远程主机不存在：" + cleanId));
     }
 
-    /** 新增或保存 SSH 主机配置。 */
+    /** 新增或保存 SSH 主机配置 */
     public SshHostConfig saveHost(SshHostConfig config) {
         return store.save(config);
     }
 
-    /** 删除指定 SSH 主机配置。 */
+    /** 删除指定 SSH 主机配置 */
     public boolean deleteHost(String id) {
-        String cleanId = Checks.isNotBlank(id, () -> new IllegalArgumentException("缺少 SSH 主机 ID"));
+        String cleanId = Checks.isNotBlank(id, "缺少 SSH 主机 ID");
         return store.delete(cleanId);
     }
 
-    /** 探测远程 Linux 主机连通性、往返时延、内核信息与工作目录状态。 */
+    /** 探测远程 Linux 主机连通性、往返时延、内核信息与工作目录状态 */
     public ProbeResult testConnection(String id) {
         SshHostConfig config = getHost(id);
         Optional<String> sshBin = binaryResolver.get();
@@ -133,12 +144,12 @@ public class SshHostService {
         try {
             CommandOutcome outcome = runner.run(argv, timeout, MAX_PROBE_OUTPUT_BYTES);
             long latencyMs = elapsedMillis(startNanos);
-            if (outcome.exitCode() != 0) {
-                String hint = classifySshFailure(outcome.output(), config);
+            if (outcome.getExitCode() != 0) {
+                String hint = classifySshFailure(outcome.getOutput(), config);
                 return new ProbeResult(config.id(), false, latencyMs, "", "", "UNKNOWN",
-                    firstMeaningfulLine(outcome.output(), "SSH 探测失败（退出码 " + outcome.exitCode() + "）"), hint);
+                    firstMeaningfulLine(outcome.getOutput(), "SSH 探测失败（退出码 " + outcome.getExitCode() + "）"), hint);
             }
-            return parseProbeSuccess(config, latencyMs, outcome.output());
+            return parseProbeSuccess(config, latencyMs, outcome.getOutput());
         } catch (TimeoutException error) {
             return new ProbeResult(config.id(), false, elapsedMillis(startNanos), "", "", "UNKNOWN",
                 "连接探测超时（超过 " + timeout.toSeconds() + " 秒）", "请检查目标主机网络可达性、防火墙放行端口 " + config.port() + " 以及代理/VPN 状态。");
@@ -153,7 +164,7 @@ public class SshHostService {
         }
     }
 
-    /** 列出远程主机指定目录内容（相对于工作目录，或直接传入绝对路径）。 */
+    /** 列出远程主机指定目录内容（相对于工作目录，或直接传入绝对路径） */
     public DirectoryListing listRemoteDirectory(String id, String relPath) {
         SshHostConfig config = getHost(id);
         String sshBin = requireSshBinary();
@@ -161,20 +172,20 @@ public class SshHostService {
         List<String> argv = commandBuilder.buildListDirectoryCommand(config, targetDir, sshBin, userHomeSupplier.get());
         Duration timeout = Duration.ofSeconds(Math.max(10, config.connectTimeoutSec() + 10));
         CommandOutcome outcome = executeOrThrow(argv, timeout, MAX_LS_OUTPUT_BYTES, config, "列举远程目录");
-        if (outcome.output().contains(SshCommandBuilder.LS_ERR_MARKER + "NOT_DIR")) {
+        if (outcome.getOutput().contains(SshCommandBuilder.LS_ERR_MARKER + "NOT_DIR")) {
             throw new IllegalArgumentException("远程目录不存在或不是目录：" + targetDir);
         }
-        if (outcome.exitCode() != 0) {
-            String detail = firstMeaningfulLine(outcome.output(), "退出码 " + outcome.exitCode());
-            throw new IllegalStateException("读取远程目录失败：" + detail + "。" + classifySshFailure(outcome.output(), config));
+        if (outcome.getExitCode() != 0) {
+            String detail = firstMeaningfulLine(outcome.getOutput(), "退出码 " + outcome.getExitCode());
+            throw new IllegalStateException("读取远程目录失败：" + detail + "。" + classifySshFailure(outcome.getOutput(), config));
         }
-        return parseDirectoryListing(config.id(), targetDir, outcome.output());
+        return parseDirectoryListing(config.id(), targetDir, outcome.getOutput());
     }
 
-    /** 在远程 Linux 主机上执行有界非交互命令，返回退出码、输出、耗时与失败排查建议。 */
+    /** 在远程 Linux 主机上执行有界非交互命令，返回退出码、输出、耗时与失败排查建议 */
     public ExecResult execRemoteCommand(String id, String command, String workdir, Integer timeoutSec) {
         SshHostConfig config = getHost(id);
-        String cleanCommand = Checks.isNotBlank(command, () -> new IllegalArgumentException("远程命令不能为空"));
+        String cleanCommand = Checks.isNotBlank(command, "远程命令不能为空");
         String cleanWorkdir = SshHostConfig.validateRemotePath(workdir, "执行目录");
         int resolvedTimeout = timeoutSec == null ? DEFAULT_EXEC_TIMEOUT_SEC
             : Math.clamp(timeoutSec, MIN_EXEC_TIMEOUT_SEC, MAX_EXEC_TIMEOUT_SEC);
@@ -186,9 +197,9 @@ public class SshHostService {
         try {
             CommandOutcome outcome = runner.run(argv, Duration.ofSeconds(resolvedTimeout), MAX_EXEC_OUTPUT_BYTES);
             long durationMs = elapsedMillis(startNanos);
-            String hint = outcome.exitCode() == 0 ? "" : classifySshFailure(outcome.output(), config);
-            return new ExecResult(config.id(), cleanCommand, effectiveWorkdir, outcome.exitCode(), outcome.output(),
-                outcome.truncated(), durationMs, false, hint);
+            String hint = outcome.getExitCode() == 0 ? "" : classifySshFailure(outcome.getOutput(), config);
+            return new ExecResult(config.id(), cleanCommand, effectiveWorkdir, outcome.getExitCode(),
+                outcome.getOutput(), outcome.isTruncated(), durationMs, false, hint);
         } catch (TimeoutException error) {
             return new ExecResult(config.id(), cleanCommand, effectiveWorkdir, -1, "", false, elapsedMillis(startNanos),
                 true, "远程命令执行超时（上限 " + resolvedTimeout + " 秒），已中止本地 SSH 会话；长时间任务请改用交互式终端。");
@@ -200,7 +211,7 @@ public class SshHostService {
         }
     }
 
-    /** 为指定 SSH 主机创建交互式 PTY 终端桥接会话；若终端服务未装配，仍返回跨平台安全启动 argv 与命令行。 */
+    /** 为指定 SSH 主机创建交互式 PTY 终端桥接会话；若终端服务未装配，仍返回跨平台安全启动 argv 与命令行 */
     public RemoteTerminalLaunch openRemoteTerminal(String sessionId, String hostId) throws IOException {
         SshHostConfig config = getHost(hostId);
         String sshBin = requireSshBinary();
@@ -222,12 +233,12 @@ public class SshHostService {
             terminalService.close(info.id());
             throw new IOException("向交互式终端发送 SSH 启动命令失败：" + error.getMessage(), error);
         }
-        LOG.info("已启动 SSH 交互式终端 termId={}, hostId={}, target={}", info.id(), config.id(), config.target());
+        log.info("已启动 SSH 交互式终端 termId={}, hostId={}, target={}", info.id(), config.id(), config.target());
         return new RemoteTerminalLaunch(config.id(), config.displayName(), info.sessionId(), info.id(), info.title(),
             info.ptyMode(), argv, launchLine.strip(), true, "已在交互式终端发起 SSH 会话：" + config.target());
     }
 
-    /** 按 OpenSSH 常见错误输出生成跨平台可操作排查建议。 */
+    /** 按 OpenSSH 常见错误输出生成跨平台可操作排查建议 */
     static String classifySshFailure(String rawOutput, SshHostConfig config) {
         String lower = rawOutput == null ? "" : rawOutput.toLowerCase(Locale.ROOT);
         if (lower.contains("permission denied")) {
@@ -365,7 +376,7 @@ public class SshHostService {
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException error) {
-            LOG.debug("解析远程文件大小失败（{}）：{}", raw, error.getMessage());
+            log.debug("解析远程文件大小失败（{}）：{}", raw, error.getMessage());
             return 0L;
         }
     }

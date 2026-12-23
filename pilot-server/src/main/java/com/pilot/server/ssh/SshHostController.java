@@ -25,14 +25,18 @@ import com.pilot.server.ssh.SshHostService.ExecResult;
 import com.pilot.server.ssh.SshHostService.ProbeResult;
 import com.pilot.server.ssh.SshHostService.RemoteTerminalLaunch;
 
-import lombok.RequiredArgsConstructor;
-
-/** SSH 远程 Linux 开发机管理、连通性探测、远程目录浏览、命令执行与交互式终端桥接 REST 接口。 */
+/**
+ * SSH 远程 Linux 开发机管理、连通性探测、远程目录浏览、命令执行与交互式终端桥接 REST 接口。
+ */
 @RestController
 @RequestMapping("/api/ssh/hosts")
-@RequiredArgsConstructor
 public class SshHostController {
-    private final SshHostService sshHosts;
+
+    private final SshHostService sshHosts; // SSH 远程主机管理服务
+
+    public SshHostController(SshHostService sshHosts) {
+        this.sshHosts = Checks.isNotNull(sshHosts, "sshHosts 不能为空");
+    }
 
     public record SaveSshHostRequest(String id, String name, String host, Integer port, String username,
         String identityFile, String remoteWorkspace, String strictHostKeyChecking, Integer connectTimeoutSec,
@@ -52,39 +56,46 @@ public class SshHostController {
     public record OpenTerminalRequest(String sessionId) {
     }
 
+    /** 列出全部已配置的 SSH 主机 */
     @GetMapping
     public List<SshHostConfig> list() {
         return sshHosts.listHosts();
     }
 
+    /** 新增或更新 SSH 远程主机配置 */
     @PostMapping
     public SshHostConfig save(@RequestBody(required = false) SaveSshHostRequest request) {
-        SaveSshHostRequest body = Checks.isNotNull(request, () -> new IllegalArgumentException("缺少 SSH 主机配置请求体"));
+        SaveSshHostRequest body = Checks.isNotNull(request, "缺少 SSH 主机配置请求体");
         return sshHosts.saveHost(body.toConfig());
     }
 
+    /** 删除指定 SSH 主机配置 */
     @DeleteMapping("/{id}")
     public Map<String, Object> delete(@PathVariable String id) {
         boolean deleted = sshHosts.deleteHost(id);
         return Map.of("id", id, "deleted", deleted);
     }
 
+    /** 探测指定 SSH 主机的连通性与远程环境 */
     @PostMapping("/{id}/test")
     public ProbeResult testConnection(@PathVariable String id) {
         return sshHosts.testConnection(id);
     }
 
+    /** 在指定 SSH 主机上执行有界非交互命令 */
     @PostMapping("/{id}/exec")
     public ExecResult exec(@PathVariable String id, @RequestBody(required = false) ExecRemoteRequest request) {
-        ExecRemoteRequest body = Checks.isNotNull(request, () -> new IllegalArgumentException("缺少远程执行请求体"));
+        ExecRemoteRequest body = Checks.isNotNull(request, "缺少远程执行请求体");
         return sshHosts.execRemoteCommand(id, body.command(), body.workdir(), body.timeoutSec());
     }
 
+    /** 列举指定 SSH 主机上的远程目录内容 */
     @GetMapping("/{id}/ls")
     public DirectoryListing listDirectory(@PathVariable String id, @RequestParam(required = false) String path) {
         return sshHosts.listRemoteDirectory(id, path);
     }
 
+    /** 为指定 SSH 主机创建交互式终端桥接会话 */
     @PostMapping("/{id}/terminal")
     public RemoteTerminalLaunch openTerminal(@PathVariable String id,
         @RequestBody(required = false) OpenTerminalRequest request) throws IOException {

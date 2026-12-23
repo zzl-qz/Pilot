@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
@@ -18,7 +19,11 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.http.HttpStatus;
 
+import com.pilot.server.ssh.SshHostController.ExecRemoteRequest;
+import com.pilot.server.ssh.SshHostController.OpenTerminalRequest;
+import com.pilot.server.ssh.SshHostController.SaveSshHostRequest;
 import com.pilot.server.ssh.SshHostService.CommandOutcome;
 import com.pilot.server.ssh.SshHostService.DirectoryListing;
 import com.pilot.server.ssh.SshHostService.ExecResult;
@@ -86,8 +91,8 @@ class SshHostServiceTest {
         assertTrue(winOnPath.isPresent());
         assertTrue(winOnPath.get().endsWith("ssh.exe"));
 
-        Optional<String> unixFallback =
-            builder.resolveSshBinary(false, "/custom/bin", "", p -> "/usr/bin/ssh".equals(p.toString()));
+        Optional<String> unixFallback = builder.resolveSshBinary(false, "/custom/bin", "",
+            p -> "/usr/bin/ssh".equals(p.toString().replace('\\', '/')));
         assertEquals(Optional.of("/usr/bin/ssh"), unixFallback);
 
         assertTrue(SshCommandBuilder.missingSshHint(true, false).contains("OpenSSH.Client"));
@@ -238,6 +243,70 @@ class SshHostServiceTest {
         assertTrue(launch.command().contains("ubuntu@dev.example.com"));
         assertTrue(launch.shellCommand().contains("ubuntu@dev.example.com"));
         assertFalse(harness.capturedCommands.isEmpty());
+    }
+
+    @Test
+    void storePreservesJsonWireSchemaAndHandlesEmptyOrLegacyVersionFiles() throws IOException {
+        Path file = tempDir.resolve("wire").resolve("ssh-hosts.json");
+        SshHostStore store = new SshHostStore(file);
+        SshHostConfig saved = store.save(new SshHostConfig("box-1", "GPU", "10.0.0.9", 22, "dev", "~/.ssh/id_ed25519",
+            "~/code", "accept-new", 10, "note"));
+
+        String rawJson = Files.readString(file, StandardCharsets.UTF_8);
+        assertTrue(rawJson.contains("\"version\""));
+        assertTrue(rawJson.contains("\"hosts\""));
+        assertTrue(rawJson.contains("\"box-1\""));
+
+        Files.writeString(file, "{\"version\":0,\"hosts\":null}\n", StandardCharsets.UTF_8);
+        assertTrue(store.list().isEmpty());
+
+        Files.writeString(file, "", StandardCharsets.UTF_8);
+        assertTrue(store.list().isEmpty());
+
+        Files.writeString(file, "{corrupt", StandardCharsets.UTF_8);
+        assertThrows(IllegalStateException.class, () -> store.save(saved));
+    }
+
+    @Test
+    void controllerEndpointsAndCrossPlatformKeyPermissionDiagnosticsWork() throws IOException {
+        TestHarness harness = newHarness();
+        SshHostController controller = new SshHostController(harness.service);
+        assertThrows(IllegalArgumentException.class, () -> new SshHostController(null));
+        assertThrows(IllegalArgumentException.class, () -> controller.save(null));
+        assertThrows(IllegalArgumentException.class, () -> controller.exec(harness.host.id(), null));
+
+        SshHostConfig saved = controller.save(new SaveSshHostRequest("box-2", "Linux Box", "10.0.0.12", null, "ops",
+            "~/.ssh/id_ed25519", "~/app", null, null, ""));
+        assertEquals(SshHostConfig.DEFAULT_PORT, saved.port());
+        assertEquals(SshHostConfig.DEFAULT_CONNECT_TIMEOUT_SEC, saved.connectTimeoutSec());
+        assertEquals(2, controller.list().size());
+
+        harness.runner.set((cmd, timeout, maxBytes) -> new CommandOutcome(255,
+            "Permissions 0644 for '/home/tester/.ssh/id_ed25519' are too open. UNPROTECTED PRIVATE KEY FILE!", false));
+        ProbeResult keyPermFail = controller.testConnection(saved.id());
+        assertFalse(keyPermFail.reachable());
+        assertTrue(keyPermFail.hint().contains("chmod 600"));
+        assertTrue(keyPermFail.hint().contains("Windows"));
+
+        harness.runner.set((cmd, timeout, maxBytes) -> new CommandOutcome(0, "ok\n", false));
+        ExecResult execRes = controller.exec(saved.id(), new ExecRemoteRequest("pwd", null, 10));
+        assertEquals(0, execRes.exitCode());
+
+        harness.runner.set((cmd, timeout, maxBytes) -> new CommandOutcome(0, "__PILOT_DIR__=/home/ops/app\n", false));
+        DirectoryListing ls = controller.listDirectory(saved.id(), null);
+        assertEquals("/home/ops/app", ls.path());
+
+        RemoteTerminalLaunch term = controller.openTerminal(saved.id(), new OpenTerminalRequest("ses-9"));
+        assertEquals("ses-9", term.sessionId());
+        assertFalse(term.started());
+
+        Map<String, Object> del = controller.delete(saved.id());
+        assertEquals(Boolean.TRUE, del.get("deleted"));
+
+        assertEquals(HttpStatus.BAD_REQUEST, controller.onBadRequest(new IllegalArgumentException("bad")).getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, controller.onNotFound(new NoSuchElementException("missing")).getStatusCode());
+        assertEquals(HttpStatus.CONFLICT, controller.onConflict(new IllegalStateException("conflict")).getStatusCode());
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, controller.onIoError(new IOException("io")).getStatusCode());
     }
 
     private TestHarness newHarness() {

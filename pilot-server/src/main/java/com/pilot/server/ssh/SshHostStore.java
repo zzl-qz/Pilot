@@ -22,25 +22,29 @@ import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
 
+import lombok.Getter;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * SSH 远程主机配置持久化存储：以原子写方式将主机列表保存到 Pilot 数据目录下的 {@code ssh-hosts.json}。
+ * SSH 远程主机配置持久化存储：以原子写方式将主机列表保存到 Pilot 数据目录下的 ssh-hosts.json。
  */
 @Component
 @Slf4j
 public class SshHostStore {
-    public static final String STORE_FILENAME = "ssh-hosts.json";
-    private static final int SCHEMA_VERSION = 1;
-    private static final long MAX_STORE_BYTES = 2L * 1024 * 1024;
-    private final Path storageFile;
-    private final ObjectMapper mapper;
-    private final Object lock = new Object();
+
+    public static final String STORE_FILENAME = "ssh-hosts.json"; // 持久化文件名
+
+    private static final int SCHEMA_VERSION = 1; // 配置文件结构版本
+    private static final long MAX_STORE_BYTES = 2L * 1024 * 1024; // 配置文件体积上限（2MB）
+
+    private final Path storageFile; // 规范化后的持久化文件路径
+    private final ObjectMapper mapper; // JSON 序列化器
+    private final Object lock = new Object(); // 读写互斥锁
 
     @Autowired
     public SshHostStore(PilotDataDir dataDir) {
-        this(Checks.isNotNull(dataDir, () -> new IllegalArgumentException("PilotDataDir 不能为空")).file(STORE_FILENAME),
-            Jsons.mapper());
+        this(Checks.isNotNull(dataDir, "PilotDataDir 不能为空").file(STORE_FILENAME), Jsons.mapper());
     }
 
     public SshHostStore(Path storageFile) {
@@ -48,24 +52,23 @@ public class SshHostStore {
     }
 
     public SshHostStore(Path storageFile, ObjectMapper mapper) {
-        this.storageFile =
-            Checks.isNotNull(storageFile, () -> new IllegalArgumentException("存储路径不能为空")).toAbsolutePath().normalize();
-        this.mapper = Checks.isNotNull(mapper, () -> new IllegalArgumentException("ObjectMapper 不能为空"));
+        this.storageFile = Checks.isNotNull(storageFile, "存储路径不能为空").toAbsolutePath().normalize();
+        this.mapper = Checks.isNotNull(mapper, "ObjectMapper 不能为空");
     }
 
-    /** 返回当前持久化文件绝对路径。 */
+    /** 返回当前持久化文件绝对路径 */
     public Path storagePath() {
         return storageFile;
     }
 
-    /** 读取全部已配置的 SSH 主机；文件损坏时记录结构化警告并返回空列表，避免阻塞设置页打开。 */
+    /** 读取全部已配置的 SSH 主机；文件损坏时记录结构化警告并返回空列表，避免阻塞设置页打开 */
     public List<SshHostConfig> list() {
         synchronized (lock) {
             if (!Files.exists(storageFile)) {
                 return List.of();
             }
             try {
-                return readFile().hosts();
+                return readFile().getHosts();
             } catch (IOException | RuntimeException error) {
                 log.warn("读取 SSH 主机配置失败（{}）：{}", storageFile, error.getMessage());
                 return List.of();
@@ -73,7 +76,7 @@ public class SshHostStore {
         }
     }
 
-    /** 按 ID 查询单个 SSH 主机配置。 */
+    /** 按 ID 查询单个 SSH 主机配置 */
     public Optional<SshHostConfig> findById(String id) {
         String cleanId = Copies.trimmed(id);
         if (cleanId.isEmpty()) {
@@ -82,15 +85,15 @@ public class SshHostStore {
         return list().stream().filter(host -> cleanId.equals(host.id())).findFirst();
     }
 
-    /** 新增或更新 SSH 主机配置（空 ID 自动生成短 UUID），原子落盘。 */
+    /** 新增或更新 SSH 主机配置（空 ID 自动生成短 UUID），原子落盘 */
     public SshHostConfig save(SshHostConfig config) {
-        Checks.isNotNull(config, () -> new IllegalArgumentException("SSH 主机配置不能为空"));
+        Checks.isNotNull(config, "SSH 主机配置不能为空");
         SshHostConfig target =
             config.id().isEmpty() ? config.withId("ssh-" + UUID.randomUUID().toString().substring(0, 8)) : config;
         synchronized (lock) {
             StoredHosts current = readStrict();
             Map<String, SshHostConfig> ordered = new LinkedHashMap<>();
-            for (SshHostConfig existing : current.hosts()) {
+            for (SshHostConfig existing : current.getHosts()) {
                 ordered.put(existing.id(), existing);
             }
             ordered.put(target.id(), target);
@@ -100,7 +103,7 @@ public class SshHostStore {
         return target;
     }
 
-    /** 按 ID 删除 SSH 主机配置；若存在并删除成功返回 {@code true}。 */
+    /** 按 ID 删除 SSH 主机配置；若存在并删除成功返回 true */
     public boolean delete(String id) {
         String cleanId = Copies.trimmed(id);
         if (cleanId.isEmpty()) {
@@ -108,8 +111,8 @@ public class SshHostStore {
         }
         synchronized (lock) {
             StoredHosts current = readStrict();
-            List<SshHostConfig> remaining = current.hosts().stream().filter(h -> !cleanId.equals(h.id())).toList();
-            if (remaining.size() == current.hosts().size()) {
+            List<SshHostConfig> remaining = current.getHosts().stream().filter(h -> !cleanId.equals(h.id())).toList();
+            if (remaining.size() == current.getHosts().size()) {
                 return false;
             }
             writeAtomically(new StoredHosts(SCHEMA_VERSION, remaining));
@@ -154,12 +157,28 @@ public class SshHostStore {
         }
     }
 
-    public record StoredHosts(int version, List<SshHostConfig> hosts) {
-        public static final StoredHosts EMPTY = new StoredHosts(SCHEMA_VERSION, List.of());
+    @Getter
+    @Setter
+    private static class StoredHosts {
+        private static final StoredHosts EMPTY = new StoredHosts(SCHEMA_VERSION, List.of());
 
-        public StoredHosts {
-            version = version <= 0 ? SCHEMA_VERSION : version;
-            hosts = Copies.list(hosts);
+        private int version = SCHEMA_VERSION; // 配置文件结构版本
+        private List<SshHostConfig> hosts = List.of(); // 已保存的 SSH 主机列表
+
+        StoredHosts() {
+        }
+
+        StoredHosts(int version, List<SshHostConfig> hosts) {
+            this.version = version <= 0 ? SCHEMA_VERSION : version;
+            this.hosts = Copies.list(hosts);
+        }
+
+        public void setVersion(int version) {
+            this.version = version <= 0 ? SCHEMA_VERSION : version;
+        }
+
+        public void setHosts(List<SshHostConfig> hosts) {
+            this.hosts = Copies.list(hosts);
         }
     }
 }
