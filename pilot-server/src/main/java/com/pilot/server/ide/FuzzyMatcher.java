@@ -7,16 +7,18 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * JetBrains 风格模糊匹配与打分器：支持驼峰缩写（如 {@code CTM}/{@code CMT}）、单词边界、连续子串、
+ * JetBrains 风格模糊匹配与打分工具：支持驼峰缩写（如 {@code CTM}/{@code CMT}）、单词边界、连续子串、
  * 路径段匹配，以及 {@code Foo.java:42} / {@code Foo.java:42:8} / {@code Foo.java#L42} 行列号查询解析。
  */
 final class FuzzyMatcher {
-    private static final int MAX_QUERY_LEN = 128;
-    private static final int MAX_CANDIDATE_LEN = 256;
-    private static final int NEG_INF = -1_000_000;
-    private static final Pattern LINE_SUFFIX = Pattern.compile("^(.*?)(?::(\\d{1,9})(?::(\\d{1,9}))?|#L(\\d{1,9}))$");
+
+    private static final int MAX_QUERY_LEN = 128; // 单次打分参与匹配的最大查询长度
+    private static final int MAX_CANDIDATE_LEN = 256; // 单次打分参与匹配的最大候选文本长度
+    private static final int NEG_INF = -1_000_000; // 动态规划不可达哨兵分值
+    private static final Pattern LINE_SUFFIX =
+        Pattern.compile("^(.*?)(?::(\\d{1,9})(?::(\\d{1,9}))?|#L(\\d{1,9}))$"); // 末尾行号/列号跳转后缀
     private static final Set<String> TYPE_KINDS =
-        Set.of("class", "interface", "record", "enum", "struct", "trait", "type");
+        Set.of("class", "interface", "record", "enum", "struct", "trait", "type"); // 给予轻微排序加权的类型符号集合
 
     private FuzzyMatcher() {
     }
@@ -24,7 +26,7 @@ final class FuzzyMatcher {
     record ParsedQuery(String query, Integer line, Integer column) {
     }
 
-    /** 解析查询串中的目标文本与可选行号/列号（支持 {@code path:42}、{@code path:42:8}、{@code path#L42}）。 */
+    /** 解析查询串中的目标文本与可选行号/列号（支持 path:42、path:42:8、path#L42） */
     static ParsedQuery parseQuery(String raw) {
         if (raw == null || raw.isBlank()) {
             return new ParsedQuery("", null, null);
@@ -44,7 +46,7 @@ final class FuzzyMatcher {
         return new ParsedQuery(trimmed, null, null);
     }
 
-    /** 对工作区文件候选打分；空查询按路径浅度返回稳定基础分。 */
+    /** 对工作区文件候选打分；空查询按路径浅度返回稳定基础分 */
     static int scoreFile(String query, String fileName, String relativePath) {
         String safeFile = fileName == null ? "" : fileName;
         String safePath = relativePath == null ? "" : relativePath.replace('\\', '/');
@@ -69,7 +71,7 @@ final class FuzzyMatcher {
         return pathScore > 0 ? Math.max(1, (pathScore * 3) / 4) : 0;
     }
 
-    /** 对代码符号候选打分；支持 {@code Container.member} 限定查询并对类型符号给予轻微加权。 */
+    /** 对代码符号候选打分；支持 Container.member 限定查询并对类型符号给予轻微加权 */
     static int scoreSymbol(String query, String symbolName, String containerName, String kind) {
         String safeName = symbolName == null ? "" : symbolName;
         if (safeName.isEmpty()) {
@@ -97,7 +99,7 @@ final class FuzzyMatcher {
         return 0;
     }
 
-    /** 计算查询串与目标文本的 JetBrains 风格相关性分数（0 表示不匹配，最高 1000）。 */
+    /** 计算查询串与目标文本的相关性分数（0 表示不匹配，最高 1000） */
     static int scoreText(String rawQuery, String rawCandidate) {
         if (rawQuery == null || rawQuery.isEmpty() || rawCandidate == null || rawCandidate.isEmpty()) {
             return 0;

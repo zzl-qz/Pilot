@@ -1,0 +1,314 @@
+package com.pilot.server.ide;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import com.pilot.server.ide.StackTraceAnalyzer.StackFrame;
+import com.pilot.server.ide.StackTracePathResolver.ResolvedPath;
+
+import lombok.Getter;
+
+/**
+ * 多语言异常堆栈与编译器错误行解析器：识别 Java、Node.js/TypeScript/Vite、Python、Go、Rust、Maven 与 tsc 帧，
+ * 结合 {@link StackTracePathResolver} 映射项目路径并标记 {@code Caused by:} 根因段。
+ */
+final class StackTraceFrameParser {
+
+    private static final Pattern NODE_PAREN_FRAME =
+        Pattern.compile("^\\s*at\\s+(?:async\\s+)?(.+?)\\s+\\((.+?):(\\d+)(?::(\\d+))?\\)\\s*$"); // Node/TS 带括号调用帧
+    private static final Pattern NODE_BARE_FRAME = Pattern.compile(
+        "^\\s*at\\s+(?:async\\s+)?((?:file://|https?://|/|[A-Za-z]:[\\\\/]|\\./|\\.\\./|[^\\s()]+[\\\\/]).+?):(\\d+)(?::(\\d+))?\\s*$"); // Node/TS 匿名调用帧
+    private static final Pattern JAVA_FRAME =
+        Pattern.compile("^\\s*at\\s+([A-Za-z0-9_$.@/\\-]+)\\(([^():]+)(?::(\\d+))?\\)\\s*$"); // Java 堆栈帧
+    private static final Pattern PYTHON_FRAME =
+        Pattern.compile("^\\s*File\\s+\"([^\"]+)\",\\s*line\\s+(\\d+)(?:,\\s*in\\s+(.+?))?\\s*$"); // Python Traceback 帧
+    private static final Pattern GO_LOCATION_FRAME =
+        Pattern.compile("^\\s+(.+?\\.go):(\\d+)(?:\\s+\\+0x[0-9a-fA-F]+)?\\s*$"); // Go panic 位置行
+    private static final Pattern GO_COMPILER_LINE =
+        Pattern.compile("^([^\\s:][^:]*\\.go):(\\d+)(?::(\\d+))?:\\s*(.+)$"); // Go 编译报错行
+    private static final Pattern RUST_BACKTRACE_AT = Pattern.compile("^\\s+at\\s+(.+?\\.rs):(\\d+)(?::(\\d+))?\\s*$"); // Rust backtrace 位置行
+    private static final Pattern RUST_BACKTRACE_SYM =
+        Pattern.compile("^\\s*\\d+:\\s*(?:0x[0-9a-fA-F]+\\s+-\\s+)?(.+)$"); // Rust backtrace 符号行
+    private static final Pattern RUST_PANIC_NEW =
+        Pattern.compile("^thread\\s+'[^']+'\\s+panicked\\s+at\\s+(.+?\\.rs):(\\d+):(\\d+):?\\s*(.*)$"); // Rust 新版 panic 头
+    private static final Pattern RUST_PANIC_OLD =
+        Pattern.compile("^thread\\s+'[^']+'\\s+panicked\\s+at\\s+'([^']*)',\\s*(.+?\\.rs):(\\d+):(\\d+)\\s*$"); // Rust 旧版 panic 头
+    private static final Pattern RUST_ARROW_LOC = Pattern.compile("^\\s*-->\\s+(.+?\\.rs):(\\d+):(\\d+)\\s*$"); // Rust 编译器箭头位置行
+    private static final Pattern MAVEN_ERROR = Pattern.compile("^\\[ERROR]\\s+(.+?):\\[(\\d+),(\\d+)]\\s*(.+)$"); // Maven 编译错误行
+    private static final Pattern TSC_PAREN =
+        Pattern.compile("^(.+?)\\((\\d+),(\\d+)\\):\\s*(?:error|warning)\\s+(TS\\d+):\\s*(.+)$"); // tsc 括号行列报错行
+    private static final Pattern TSC_COLON =
+        Pattern.compile("^(.+?):(\\d+):(\\d+)\\s+-\\s+(?:error|warning)\\s+(TS\\d+):\\s*(.+)$"); // tsc 冒号行列报错行
+    private static final Pattern EXCEPTION_HEADER =
+        Pattern.compile("^(?:Caused by:\\s*|Suppressed:\\s*|Exception in thread \"[^\"]+\"\\s+)?"
+            + "(?:[A-Za-z0-9_$.]+(?:Exception|Error|Throwable|Failure)|panic:|fatal error:|Traceback\\s+\\().*"); // 常见异常/崩溃头行
+
+    private StackTraceFrameParser() {
+    }
+
+    @Getter
+    static class ParsedTrace {
+        private final List<String> causes; // 按出现顺序收集的异常与编译错误头
+        private final List<StackFrame> frames; // 已标记 rootCause 的完整调用帧列表
+
+        ParsedTrace(List<String> causes, List<StackFrame> frames) {
+            this.causes = causes;
+            this.frames = frames;
+        }
+    }
+
+    /** 逐行解析堆栈文本，返回不可变的异常链与标记好根因段的调用帧列表 */
+    static ParsedTrace parse(List<String> lines, StackTracePathResolver resolver) {
+        ParseAccumulator acc = new ParseAccumulator(resolver);
+        for (int i = 0; i < lines.size(); i++) {
+            parseLine(lines, i, acc);
+        }
+        return new ParsedTrace(List.copyOf(acc.causes), finalizeRootCauseFlags(acc));
+    }
+
+    private static void parseLine(List<String> lines, int index, ParseAccumulator acc) {
+        String raw = lines.get(index);
+        String trimmed = raw.strip();
+        if (trimmed.isEmpty()) {
+            return;
+        }
+        if (trimmed.startsWith("Caused by:")) {
+            acc.causeSection++;
+            acc.causes.add(trimmed);
+            return;
+        }
+        if (tryMatchCompilerLine(raw, trimmed, acc)) {
+            return;
+        }
+        if (tryMatchRustLine(lines, index, raw, trimmed, acc)) {
+            return;
+        }
+        if (tryMatchNodeAndJava(raw, trimmed, acc)) {
+            return;
+        }
+        if (tryMatchPythonAndGo(lines, index, raw, trimmed, acc)) {
+            return;
+        }
+        if (EXCEPTION_HEADER.matcher(trimmed).matches()) {
+            acc.causes.add(trimmed);
+        }
+    }
+
+    private static boolean tryMatchCompilerLine(String raw, String trimmed, ParseAccumulator acc) {
+        Matcher maven = MAVEN_ERROR.matcher(trimmed);
+        if (maven.matches()) {
+            String rawPath = maven.group(1).strip();
+            int line = parseIntOrZero(maven.group(2));
+            int col = parseIntOrZero(maven.group(3));
+            String msg = maven.group(4).strip();
+            acc.addFileFrame(raw, "maven", msg, rawPath, line, col);
+            acc.causes.add("Maven 编译错误: " + msg);
+            return true;
+        }
+        Matcher tsc = TSC_PAREN.matcher(trimmed);
+        if (!tsc.matches()) {
+            tsc = TSC_COLON.matcher(trimmed);
+        }
+        if (tsc.matches()) {
+            String rawPath = tsc.group(1).strip();
+            int line = parseIntOrZero(tsc.group(2));
+            int col = parseIntOrZero(tsc.group(3));
+            String code = tsc.group(4);
+            String msg = tsc.group(5).strip();
+            acc.addFileFrame(raw, "tsc", code + ": " + msg, rawPath, line, col);
+            acc.causes.add(code + ": " + msg);
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean tryMatchRustLine(List<String> lines, int index, String raw, String trimmed,
+        ParseAccumulator acc) {
+        Matcher panicNew = RUST_PANIC_NEW.matcher(trimmed);
+        if (panicNew.matches()) {
+            acc.causes.add(trimmed);
+            acc.addFileFrame(raw, "rust", "panic", panicNew.group(1), parseIntOrZero(panicNew.group(2)),
+                parseIntOrZero(panicNew.group(3)));
+            return true;
+        }
+        Matcher panicOld = RUST_PANIC_OLD.matcher(trimmed);
+        if (panicOld.matches()) {
+            acc.causes.add(trimmed);
+            acc.addFileFrame(raw, "rust", panicOld.group(1), panicOld.group(2), parseIntOrZero(panicOld.group(3)),
+                parseIntOrZero(panicOld.group(4)));
+            return true;
+        }
+        Matcher btAt = RUST_BACKTRACE_AT.matcher(raw);
+        if (btAt.matches()) {
+            String symbol = lookBehindRustSymbol(lines, index);
+            acc.addFileFrame(raw, "rust", symbol, btAt.group(1), parseIntOrZero(btAt.group(2)),
+                parseIntOrZero(btAt.group(3)));
+            return true;
+        }
+        Matcher arrow = RUST_ARROW_LOC.matcher(raw);
+        if (arrow.matches()) {
+            acc.addFileFrame(raw, "rust", "", arrow.group(1), parseIntOrZero(arrow.group(2)),
+                parseIntOrZero(arrow.group(3)));
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean tryMatchNodeAndJava(String raw, String trimmed, ParseAccumulator acc) {
+        Matcher nodeParen = NODE_PAREN_FRAME.matcher(raw);
+        if (nodeParen.matches()) {
+            String location = nodeParen.group(2);
+            if (looksLikeJsLocation(location, nodeParen.group(4))) {
+                String lang = inferJsOrTsLang(location);
+                acc.addFileFrame(raw, lang, nodeParen.group(1).strip(), location, parseIntOrZero(nodeParen.group(3)),
+                    parseIntOrZero(nodeParen.group(4)));
+                return true;
+            }
+        }
+        Matcher nodeBare = NODE_BARE_FRAME.matcher(raw);
+        if (nodeBare.matches()) {
+            String location = nodeBare.group(1);
+            String lang = inferJsOrTsLang(location);
+            acc.addFileFrame(raw, lang, "<anonymous>", location, parseIntOrZero(nodeBare.group(2)),
+                parseIntOrZero(nodeBare.group(3)));
+            return true;
+        }
+        Matcher java = JAVA_FRAME.matcher(trimmed);
+        if (java.matches()) {
+            String symbol = java.group(1);
+            String fileName = java.group(2).strip();
+            int line = parseIntOrZero(java.group(3));
+            ResolvedPath resolved = acc.resolver.resolveJavaFrame(symbol, fileName);
+            acc.frames.add(new RawFrame(new StackFrame(trimmed, "java", symbol, fileName, resolved.getPath(), line, 1,
+                resolved.isInProject(), false), acc.causeSection));
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean tryMatchPythonAndGo(List<String> lines, int index, String raw, String trimmed,
+        ParseAccumulator acc) {
+        Matcher py = PYTHON_FRAME.matcher(raw);
+        if (py.matches()) {
+            String symbol = py.group(3) == null ? "" : py.group(3).strip();
+            acc.addFileFrame(raw, "python", symbol, py.group(1), parseIntOrZero(py.group(2)), 1);
+            return true;
+        }
+        Matcher goLoc = GO_LOCATION_FRAME.matcher(raw);
+        if (goLoc.matches()) {
+            String symbol = lookBehindGoSymbol(lines, index);
+            acc.addFileFrame(raw, "go", symbol, goLoc.group(1), parseIntOrZero(goLoc.group(2)), 1);
+            return true;
+        }
+        Matcher goCompile = GO_COMPILER_LINE.matcher(trimmed);
+        if (goCompile.matches()) {
+            acc.addFileFrame(raw, "go", goCompile.group(4).strip(), goCompile.group(1),
+                parseIntOrZero(goCompile.group(2)), parseIntOrZero(goCompile.group(3)));
+            acc.causes.add("Go 编译错误: " + goCompile.group(4).strip());
+            return true;
+        }
+        return false;
+    }
+
+    private static List<StackFrame> finalizeRootCauseFlags(ParseAccumulator acc) {
+        if (acc.frames.isEmpty()) {
+            return List.of();
+        }
+        int deepestProjectSection = -1;
+        for (RawFrame rf : acc.frames) {
+            if (rf.getFrame().inProject() && rf.getCauseSection() > deepestProjectSection) {
+                deepestProjectSection = rf.getCauseSection();
+            }
+        }
+        int rootSection = deepestProjectSection >= 0 ? deepestProjectSection : acc.causeSection;
+        List<StackFrame> result = new ArrayList<>(acc.frames.size());
+        for (RawFrame rf : acc.frames) {
+            StackFrame f = rf.getFrame();
+            boolean isRoot = rf.getCauseSection() == rootSection && acc.causeSection > 0;
+            result.add(new StackFrame(f.raw(), f.language(), f.symbol(), f.fileName(), f.path(), f.line(), f.column(),
+                f.inProject(), isRoot));
+        }
+        return List.copyOf(result);
+    }
+
+    private static boolean looksLikeJsLocation(String location, String colGroup) {
+        return colGroup != null || location.contains("/") || location.contains("\\") || location.startsWith("file://")
+            || location.startsWith("http://") || location.startsWith("https://") || location.startsWith("node:");
+    }
+
+    private static String inferJsOrTsLang(String location) {
+        String cleaned = StackTracePathResolver.cleanRawLocation(location).toLowerCase(Locale.ROOT);
+        if (cleaned.endsWith(".ts") || cleaned.endsWith(".tsx") || cleaned.endsWith(".mts")
+            || cleaned.endsWith(".cts")) {
+            return "typescript";
+        }
+        return "javascript";
+    }
+
+    private static String lookBehindGoSymbol(List<String> lines, int index) {
+        if (index <= 0) {
+            return "";
+        }
+        String prev = lines.get(index - 1).strip();
+        int paren = prev.indexOf('(');
+        return paren > 0 ? prev.substring(0, paren) : prev;
+    }
+
+    private static String lookBehindRustSymbol(List<String> lines, int index) {
+        if (index <= 0) {
+            return "";
+        }
+        Matcher matcher = RUST_BACKTRACE_SYM.matcher(lines.get(index - 1));
+        return matcher.matches() ? matcher.group(1).strip() : "";
+    }
+
+    private static String extractFileName(String path) {
+        if (path == null || path.isEmpty()) {
+            return "";
+        }
+        String slash = path.replace('\\', '/');
+        int idx = slash.lastIndexOf('/');
+        return idx >= 0 ? slash.substring(idx + 1) : slash;
+    }
+
+    private static int parseIntOrZero(String digits) {
+        if (digits == null || digits.isBlank() || digits.length() > 9) {
+            return 0;
+        }
+        return Math.max(0, Integer.parseInt(digits.strip()));
+    }
+
+    @Getter
+    private static class RawFrame {
+        private final StackFrame frame; // 初步解析出的堆栈帧
+        private final int causeSection; // 所属 Caused by 分段序号
+
+        RawFrame(StackFrame frame, int causeSection) {
+            this.frame = frame;
+            this.causeSection = causeSection;
+        }
+    }
+
+    private static class ParseAccumulator {
+        final StackTracePathResolver resolver; // 工作区路径映射器
+        final List<String> causes = new ArrayList<>(); // 累计异常与编译错误头
+        final List<RawFrame> frames = new ArrayList<>(); // 累计调用帧
+        int causeSection; // 当前所处的 Caused by 深度
+
+        ParseAccumulator(StackTracePathResolver resolver) {
+            this.resolver = resolver;
+        }
+
+        void addFileFrame(String raw, String lang, String symbol, String rawLocation, int line, int col) {
+            ResolvedPath resolved = resolver.resolveFileLocation(rawLocation);
+            String cleaned = StackTracePathResolver.cleanRawLocation(rawLocation);
+            String fileName = extractFileName(resolved.getPath().isEmpty() ? cleaned : resolved.getPath());
+            int safeCol = col > 0 ? col : 1;
+            frames.add(new RawFrame(new StackFrame(raw.strip(), lang, symbol == null ? "" : symbol, fileName,
+                resolved.getPath(), line, safeCol, resolved.isInProject(), false), causeSection));
+        }
+    }
+}

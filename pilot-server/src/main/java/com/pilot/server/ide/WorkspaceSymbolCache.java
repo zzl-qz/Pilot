@@ -1,17 +1,12 @@
 package com.pilot.server.ide;
 
 import java.io.IOException;
-import java.nio.file.FileVisitOption;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -24,74 +19,73 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.nativebridge.PilotNativeWatcher;
-import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.MultiLanguageSymbolExtractor.ExtractedSymbol;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
- * 轻量级工作区文件与多语言符号内存缓存：按工作区（LRU 上限 16）与文件 {@code (mtime, size)} 增量刷新，
- * 融合大仓原生文件监听增量更新、短 TTL 快照与显式失效机制，避免高频按键（如 {@code Cmd/Ctrl+P}）反复全盘扫描目录树。
+ * 轻量级工作区文件与多语言符号内存缓存：按工作区（LRU 上限 16）维护短 TTL 快照与原生监听快速通道，
+ * 具体的目录遍历、单文件符号提取与增量变更合并委托给 {@link WorkspaceSymbolScanner}。
  */
-final class WorkspaceSymbolCache implements AutoCloseable {
-    private static final Logger LOGGER = LoggerFactory.getLogger(WorkspaceSymbolCache.class);
-    private static final int MAX_WORKSPACES = 16;
-    private static final int MAX_WORKSPACE_FILES = 30_000;
-    private static final int MAX_WALK_DEPTH = 16;
-    private static final int WATCHER_FAST_PATH_MIN_FILES = 500;
-    private static final long WATCHER_FAST_PATH_WINDOW_NANOS = 5_000_000_000L;
-    static final long DEFAULT_SNAPSHOT_TTL_MS = 3_000L;
-    static final long MAX_SYMBOL_FILE_BYTES = 512L * 1024L;
+@Slf4j
+class WorkspaceSymbolCache implements AutoCloseable {
 
-    private static final Set<String> ALLOWED_DOT_DIRS = Set.of(".github", ".mvn");
+    private static final int MAX_WORKSPACES = 16; // LRU 缓存最大工作区数量
+    private static final int WATCHER_FAST_PATH_MIN_FILES = 500; // 启用原生监听快速通道的文件数阈值
+    private static final long WATCHER_FAST_PATH_WINDOW_NANOS = 5_000_000_000L; // 原生监听增量窗口（纳秒）
+    static final long DEFAULT_SNAPSHOT_TTL_MS = 3_000L; // 默认内存快照 TTL（毫秒）
+    static final long MAX_SYMBOL_FILE_BYTES = 512L * 1024L; // 参与符号提取的单文件体积上限
+
+    private static final Set<String> ALLOWED_DOT_DIRS = Set.of(".github", ".mvn"); // 允许扫描的点号目录白名单
     static final Set<String> SKIPPED_DIRS = Set.of(".git", ".gradle", ".idea", ".vscode", "node_modules", "target",
         "build", "dist", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli", ".pilot",
         ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".tmp-check", ".venv", "venv", "__pycache__",
-        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs");
-    static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
+        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs"); // 跳过的构建与噪音目录
+    static final Set<String> SKIPPED_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini"); // 跳过的系统元文件
 
-    private final MultiLanguageSymbolExtractor extractor;
-    private final long snapshotTtlMs;
-    private final LongSupplier clockMillis;
-    private final LinkedHashMap<String, WorkspaceEntry> workspaces = new LinkedHashMap<>(16, 0.75f, true);
-    private volatile boolean closed;
+    private final WorkspaceSymbolScanner scanner; // 文件遍历与增量刷新执行器
+    private final long snapshotTtlMs; // 快照缓存有效期（毫秒）
+    private final LongSupplier clockMillis; // 可注入毫秒时钟（便于单测推进 TTL）
+    private final LinkedHashMap<String, WorkspaceEntry> workspaces = new LinkedHashMap<>(16, 0.75f, true); // 按访问顺序维护的 LRU 映射
+    private volatile boolean closed; // 缓存关闭标记
 
     WorkspaceSymbolCache(MultiLanguageSymbolExtractor extractor) {
         this(extractor, DEFAULT_SNAPSHOT_TTL_MS, System::currentTimeMillis);
     }
 
     WorkspaceSymbolCache(MultiLanguageSymbolExtractor extractor, long snapshotTtlMs, LongSupplier clockMillis) {
-        this.extractor = Objects.requireNonNull(extractor, "extractor must not be null");
+        MultiLanguageSymbolExtractor checked = Checks.isNotNull(extractor, "extractor 不能为空");
+        this.scanner = new WorkspaceSymbolScanner(checked);
         this.snapshotTtlMs = Math.max(0L, snapshotTtlMs);
         this.clockMillis = clockMillis == null ? System::currentTimeMillis : clockMillis;
     }
 
     record FileEntry(String path, String fileName, String parentDir, FileTime mtime, long size, int lineCount,
-        boolean symbolsLoaded, List<MultiLanguageSymbolExtractor.ExtractedSymbol> symbols) {
+        boolean symbolsLoaded, List<ExtractedSymbol> symbols) {
     }
 
     record Snapshot(List<FileEntry> files, boolean truncated) {
     }
 
-    record OutlineResult(String path, String language, int lineCount,
-        List<MultiLanguageSymbolExtractor.ExtractedSymbol> symbols) {
+    record OutlineResult(String path, String language, int lineCount, List<ExtractedSymbol> symbols) {
     }
 
-    /**
-     * 刷新并返回工作区文件与可选符号快照：大仓窗口内优先消费原生监听增量更新，
-     * 短 TTL 内且 {@code .pilotignore} 等忽略规则未变更时直接命中内存快照，过期或显式失效后按 {@code (mtime, size)} 增量刷新。
-     */
+    /** 刷新并返回工作区文件与可选符号快照：优先消费原生监听增量或 TTL 内存快照，未命中时按 (mtime, size) 增量扫描 */
     Snapshot snapshot(PathValidator validator, boolean includeSymbols) {
         Path root = validator.root();
         WorkspaceEntry workspace = getOrCreateWorkspace(root);
         boolean unscoped = validator.scope() == null;
         boolean cacheable = unscoped && snapshotTtlMs > 0L;
-        String ignoreFingerprint = computeIgnoreFingerprint(root);
+        String ignoreFingerprint = WorkspaceSymbolScanner.computeIgnoreFingerprint(root);
+
         synchronized (workspace.lock) {
+            // 1. 无范围限制时优先尝试大仓原生监听快速通道与 TTL 缓存命中
             long nowMs = clockMillis.getAsLong();
             if (unscoped) {
                 Snapshot watcherSnap =
@@ -106,34 +100,133 @@ final class WorkspaceSymbolCache implements AutoCloseable {
                     }
                 }
             }
-            SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(root);
+
+            // 2. 执行全量目录树扫描并复用未变更文件的符号缓存
             Set<String> seen = new HashSet<>();
             AtomicBoolean truncated = new AtomicBoolean(false);
             workspace.walkCount.incrementAndGet();
-            walkWorkspace(validator, workspace, sensitiveGuard, includeSymbols, seen, truncated);
-            List<FileEntry> ordered = collectOrderedEntries(workspace, seen, unscoped);
+            scanner.walkWorkspace(validator, workspace.files, workspace.parseCount, includeSymbols, seen, truncated);
+            List<FileEntry> ordered = WorkspaceSymbolScanner.collectOrderedEntries(workspace.files, seen, unscoped);
             Snapshot fresh = new Snapshot(List.copyOf(ordered), truncated.get());
+
+            // 3. 更新工作区状态、按需启动大仓原生监听并写入短 TTL 快照
             if (unscoped) {
-                workspace.initialized = true;
-                workspace.lastFullWalkNanos = System.nanoTime();
-                workspace.lastTruncated = truncated.get();
-                workspace.lastIgnoreFingerprint = ignoreFingerprint;
-                if (includeSymbols) {
-                    workspace.symbolsWarm = true;
-                }
-                if (!closed && !workspace.closed && workspace.watcher == null
-                    && seen.size() >= WATCHER_FAST_PATH_MIN_FILES) {
-                    workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
-                }
-                if (workspace.watcher != null) {
-                    workspace.watcher.drain();
-                }
-                if (cacheable) {
-                    long expiresAt = clockMillis.getAsLong() + snapshotTtlMs;
-                    workspace.storeSnapshot(includeSymbols, new CachedSnapshot(fresh, expiresAt, ignoreFingerprint));
-                }
+                updateUnscopedWorkspaceState(root, workspace, includeSymbols, seen.size(), truncated.get(),
+                    ignoreFingerprint, fresh, cacheable);
             }
             return fresh;
+        }
+    }
+
+    /** 仅针对单文件按 (mtime, size) 检查缓存并提取大纲，避免全仓遍历 */
+    OutlineResult outlineForFile(PathValidator validator, Path file) {
+        Path root = validator.root();
+        String relPath = validator.display(file).replace('\\', '/');
+        String ext = FileNames.extension(relPath);
+        String language = MultiLanguageSymbolExtractor.languageForExtension(ext);
+        WorkspaceEntry workspace = getOrCreateWorkspace(root);
+        BasicFileAttributes attrs;
+        try {
+            attrs = Files.readAttributes(file, BasicFileAttributes.class);
+        } catch (IOException e) {
+            log.debug("读取文件属性失败 {}: {}", relPath, e.getMessage());
+            return new OutlineResult(relPath, language, 0, List.of());
+        }
+        if (!attrs.isRegularFile() || attrs.size() > MAX_SYMBOL_FILE_BYTES) {
+            return new OutlineResult(relPath, language, 0, List.of());
+        }
+        synchronized (workspace.lock) {
+            FileEntry cached = workspace.files.get(relPath);
+            if (cached != null && WorkspaceSymbolScanner.isUnchanged(cached, attrs) && cached.symbolsLoaded()) {
+                return new OutlineResult(relPath, language, cached.lineCount(), cached.symbols());
+            }
+            FileEntry refreshed = scanner.buildEntry(file, relPath, attrs, true, workspace.parseCount);
+            workspace.files.put(relPath, refreshed);
+            return new OutlineResult(relPath, language, refreshed.lineCount(), refreshed.symbols());
+        }
+    }
+
+    /** 仅返回工作区文件相对路径列表（跳过噪音目录，不触发符号解析） */
+    List<String> listWorkspaceFiles(PathValidator validator) {
+        Snapshot snap = snapshot(validator, false);
+        List<String> paths = new ArrayList<>(snap.files().size());
+        for (FileEntry entry : snap.files()) {
+            paths.add(entry.path());
+        }
+        return List.copyOf(paths);
+    }
+
+    /** 供单测断言增量缓存命中率与文件修改自动失效 */
+    long parseCount(Path workspaceRoot) {
+        WorkspaceEntry entry = findWorkspace(workspaceRoot);
+        return entry == null ? 0L : entry.parseCount.get();
+    }
+
+    /** 供单测断言 TTL 快照命中（零额外全盘 walkFileTree） */
+    long walkCount(Path workspaceRoot) {
+        WorkspaceEntry entry = findWorkspace(workspaceRoot);
+        return entry == null ? 0L : entry.walkCount.get();
+    }
+
+    /** 立即令指定工作区的目录快照与监听窗口失效，保留未变更单文件的符号解析缓存与既有监听实例 */
+    void invalidate(Path workspaceRoot) {
+        if (workspaceRoot == null) {
+            return;
+        }
+        WorkspaceEntry entry = findWorkspace(workspaceRoot);
+        if (entry == null) {
+            return;
+        }
+        synchronized (entry.lock) {
+            entry.clearSnapshots();
+            entry.initialized = false;
+            entry.symbolsWarm = false;
+            entry.lastFullWalkNanos = 0L;
+        }
+    }
+
+    static boolean isSkippedDirectoryName(String name) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        String lower = name.toLowerCase(Locale.ROOT);
+        if (SKIPPED_DIRS.contains(lower)) {
+            return true;
+        }
+        return lower.startsWith(".") && !ALLOWED_DOT_DIRS.contains(lower);
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        List<WorkspaceEntry> snapshotEntries;
+        synchronized (workspaces) {
+            snapshotEntries = List.copyOf(workspaces.values());
+            workspaces.clear();
+        }
+        for (WorkspaceEntry entry : snapshotEntries) {
+            entry.closeWatcher();
+        }
+    }
+
+    private void updateUnscopedWorkspaceState(Path root, WorkspaceEntry workspace, boolean includeSymbols, int seenSize,
+        boolean truncated, String ignoreFingerprint, Snapshot fresh, boolean cacheable) {
+        workspace.initialized = true;
+        workspace.lastFullWalkNanos = System.nanoTime();
+        workspace.lastTruncated = truncated;
+        workspace.lastIgnoreFingerprint = ignoreFingerprint;
+        if (includeSymbols) {
+            workspace.symbolsWarm = true;
+        }
+        if (!closed && !workspace.closed && workspace.watcher == null && seenSize >= WATCHER_FAST_PATH_MIN_FILES) {
+            workspace.watcher = PilotNativeWatcher.start(root).orElse(null);
+        }
+        if (workspace.watcher != null) {
+            workspace.watcher.drain();
+        }
+        if (cacheable) {
+            long expiresAt = clockMillis.getAsLong() + snapshotTtlMs;
+            workspace.storeSnapshot(includeSymbols, new CachedSnapshot(fresh, expiresAt, ignoreFingerprint));
         }
     }
 
@@ -165,7 +258,8 @@ final class WorkspaceSymbolCache implements AutoCloseable {
             }
             return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
         }
-        boolean applied = applyWatcherDelta(validator, workspace, includeSymbols, drained.changedPaths());
+        boolean applied = scanner.applyWatcherDelta(validator, workspace.files, workspace.parseCount, includeSymbols,
+            drained.changedPaths());
         if (!applied) {
             workspace.clearSnapshots();
             return null;
@@ -187,292 +281,6 @@ final class WorkspaceSymbolCache implements AutoCloseable {
             workspace.storeSnapshot(includeSymbols, new CachedSnapshot(snap, expiresAt, ignoreFingerprint));
         }
         return snap;
-    }
-
-    private boolean applyWatcherDelta(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
-        List<String> changedPaths) {
-        Path root = validator.root();
-        Path realRoot;
-        try {
-            realRoot = root.toRealPath();
-        } catch (IOException e) {
-            return false;
-        }
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(root);
-        for (String raw : changedPaths) {
-            String relPath = raw.replace('\\', '/');
-            String leaf = relPath.contains("/") ? relPath.substring(relPath.lastIndexOf('/') + 1) : relPath;
-            if (SensitiveFileGuard.IGNORE_FILE_NAMES.contains(leaf)) {
-                return false;
-            }
-            if (hasSkippedAncestorDir(relPath)) {
-                continue;
-            }
-            Path file = root.resolve(relPath).normalize();
-            if (!file.startsWith(root)) {
-                continue;
-            }
-            if (!Files.exists(file)) {
-                removeSubtreeEntries(workspace, relPath);
-                continue;
-            }
-            if (!Files.isRegularFile(file) || Files.isSymbolicLink(file) || !validator.allows(file)
-                || sensitiveGuard.checkFile(relPath, file).blocked()) {
-                workspace.files.remove(relPath);
-                continue;
-            }
-            String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
-            if (SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT))) {
-                continue;
-            }
-            try {
-                Path realFile = file.toRealPath();
-                if (!realFile.startsWith(realRoot)) {
-                    workspace.files.remove(relPath);
-                    continue;
-                }
-                BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
-                workspace.files.put(relPath, buildEntry(file, relPath, attrs, includeSymbols, workspace.parseCount));
-            } catch (IOException e) {
-                workspace.files.remove(relPath);
-            }
-        }
-        return true;
-    }
-
-    private static boolean hasSkippedAncestorDir(String relPath) {
-        String[] parts = relPath.split("/");
-        for (int i = 0; i < parts.length - 1; i++) {
-            if (isSkippedDirectoryName(parts[i])) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static void removeSubtreeEntries(WorkspaceEntry workspace, String relPath) {
-        workspace.files.remove(relPath);
-        String prefix = relPath.endsWith("/") ? relPath : relPath + "/";
-        workspace.files.keySet().removeIf(k -> k.startsWith(prefix));
-    }
-
-    /** 仅针对单文件按 {@code (mtime, size)} 检查缓存并提取大纲，O(1) 避免全仓遍历。 */
-    OutlineResult outlineForFile(PathValidator validator, Path file) {
-        Path root = validator.root();
-        String relPath = validator.display(file).replace('\\', '/');
-        String ext = FileNames.extension(relPath);
-        String language = extractor.languageForExtension(ext);
-        WorkspaceEntry workspace = getOrCreateWorkspace(root);
-        BasicFileAttributes attrs;
-        try {
-            attrs = Files.readAttributes(file, BasicFileAttributes.class);
-        } catch (IOException e) {
-            LOGGER.debug("读取文件属性失败 {}: {}", relPath, e.getMessage());
-            return new OutlineResult(relPath, language, 0, List.of());
-        }
-        if (!attrs.isRegularFile() || attrs.size() > MAX_SYMBOL_FILE_BYTES) {
-            return new OutlineResult(relPath, language, 0, List.of());
-        }
-        synchronized (workspace.lock) {
-            FileEntry cached = workspace.files.get(relPath);
-            if (cached != null && isUnchanged(cached, attrs) && cached.symbolsLoaded()) {
-                return new OutlineResult(relPath, language, cached.lineCount(), cached.symbols());
-            }
-            FileEntry refreshed = buildEntry(file, relPath, attrs, true, workspace.parseCount);
-            workspace.files.put(relPath, refreshed);
-            return new OutlineResult(relPath, language, refreshed.lineCount(), refreshed.symbols());
-        }
-    }
-
-    /** 仅返回工作区文件相对路径列表（跳过噪音目录，不触发符号解析）。 */
-    List<String> listWorkspaceFiles(PathValidator validator) {
-        Snapshot snap = snapshot(validator, false);
-        List<String> paths = new ArrayList<>(snap.files().size());
-        for (FileEntry entry : snap.files()) {
-            paths.add(entry.path());
-        }
-        return List.copyOf(paths);
-    }
-
-    /** 供单测断言增量缓存命中率与文件修改自动失效。 */
-    long parseCount(Path workspaceRoot) {
-        WorkspaceEntry entry = findWorkspace(workspaceRoot);
-        return entry == null ? 0L : entry.parseCount.get();
-    }
-
-    /** 供单测断言 TTL 快照命中（零额外全盘 walkFileTree）。 */
-    long walkCount(Path workspaceRoot) {
-        WorkspaceEntry entry = findWorkspace(workspaceRoot);
-        return entry == null ? 0L : entry.walkCount.get();
-    }
-
-    /**
-     * 立即令指定工作区的目录快照与监听窗口失效，确保文件写入、创建、删除或重命名后下次检索立即可见；
-     * 保留未变更单文件的 {@code (mtime, size)} 符号解析缓存与既有原生监听实例，避免全仓重复解析与频繁重建监听。
-     */
-    void invalidate(Path workspaceRoot) {
-        if (workspaceRoot == null) {
-            return;
-        }
-        WorkspaceEntry entry = findWorkspace(workspaceRoot);
-        if (entry == null) {
-            return;
-        }
-        synchronized (entry.lock) {
-            entry.clearSnapshots();
-            entry.initialized = false;
-            entry.symbolsWarm = false;
-            entry.lastFullWalkNanos = 0L;
-        }
-    }
-
-    static boolean isSkippedDirectoryName(String name) {
-        if (name == null || name.isEmpty()) {
-            return false;
-        }
-        String lower = name.toLowerCase(Locale.ROOT);
-        if (SKIPPED_DIRS.contains(lower)) {
-            return true;
-        }
-        return lower.startsWith(".") && !ALLOWED_DOT_DIRS.contains(lower);
-    }
-
-    private List<FileEntry> collectOrderedEntries(WorkspaceEntry workspace, Set<String> seen, boolean pruneMissing) {
-        if (pruneMissing) {
-            workspace.files.keySet().removeIf(path -> !seen.contains(path));
-        }
-        List<FileEntry> ordered = new ArrayList<>(seen.size());
-        for (String path : seen) {
-            FileEntry entry = workspace.files.get(path);
-            if (entry != null) {
-                ordered.add(entry);
-            }
-        }
-        ordered.sort(Comparator.comparing(FileEntry::path, String.CASE_INSENSITIVE_ORDER));
-        return ordered;
-    }
-
-    private void walkWorkspace(PathValidator validator, WorkspaceEntry workspace,
-        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, boolean includeSymbols, Set<String> seen,
-        AtomicBoolean truncated) {
-        Path root = validator.root();
-        try {
-            Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), MAX_WALK_DEPTH, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (seen.size() >= MAX_WORKSPACE_FILES) {
-                        truncated.set(true);
-                        return FileVisitResult.TERMINATE;
-                    }
-                    if (!dir.equals(root)) {
-                        String dirName = dir.getFileName() == null ? "" : dir.getFileName().toString();
-                        if (attrs.isSymbolicLink() || attrs.isOther() || isSkippedDirectoryName(dirName)
-                            || !validator.allowsDirectory(dir) || sensitiveGuard.isDirectoryBlocked(dir)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
-                    }
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (seen.size() >= MAX_WORKSPACE_FILES) {
-                        truncated.set(true);
-                        return FileVisitResult.TERMINATE;
-                    }
-                    if (!attrs.isRegularFile() || attrs.isSymbolicLink() || !validator.allows(file)
-                        || sensitiveGuard.isFileBlocked(file)) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
-                    if (SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT))) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    String relPath = root.relativize(file).toString().replace('\\', '/');
-                    seen.add(relPath);
-                    FileEntry existing = workspace.files.get(relPath);
-                    if (existing != null && isUnchanged(existing, attrs)
-                        && (!includeSymbols || existing.symbolsLoaded())) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    workspace.files.put(relPath,
-                        buildEntry(file, relPath, attrs, includeSymbols, workspace.parseCount));
-                    return FileVisitResult.CONTINUE;
-                }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException exc) {
-                    LOGGER.debug("跳过不可访问文件 {}: {}", file, exc.getMessage());
-                    return FileVisitResult.CONTINUE;
-                }
-            });
-        } catch (IOException e) {
-            LOGGER.warn("扫描工作区 {} 失败: {}", root, e.getMessage());
-        }
-    }
-
-    private FileEntry buildEntry(Path file, String relPath, BasicFileAttributes attrs, boolean loadSymbols,
-        AtomicLong parseCount) {
-        String fileName = file.getFileName() == null ? relPath : file.getFileName().toString();
-        int slash = relPath.lastIndexOf('/');
-        String parentDir = slash > 0 ? relPath.substring(0, slash) : "";
-        if (!loadSymbols) {
-            return new FileEntry(relPath, fileName, parentDir, attrs.lastModifiedTime(), attrs.size(), 0, false,
-                List.of());
-        }
-        if (attrs.size() > MAX_SYMBOL_FILE_BYTES || !extractor.supports(file)) {
-            return new FileEntry(relPath, fileName, parentDir, attrs.lastModifiedTime(), attrs.size(), 0, true,
-                List.of());
-        }
-        String content = SourceLexHelper.readUtf8Bounded(file, MAX_SYMBOL_FILE_BYTES);
-        if (content == null) {
-            return new FileEntry(relPath, fileName, parentDir, attrs.lastModifiedTime(), attrs.size(), 0, true,
-                List.of());
-        }
-        List<String> lines = SourceLexHelper.splitLines(content);
-        List<MultiLanguageSymbolExtractor.ExtractedSymbol> symbols = extractor.extract(relPath, lines);
-        parseCount.incrementAndGet();
-        return new FileEntry(relPath, fileName, parentDir, attrs.lastModifiedTime(), attrs.size(), lines.size(), true,
-            symbols);
-    }
-
-    private static String computeIgnoreFingerprint(Path root) {
-        StringBuilder sb = new StringBuilder(64);
-        for (String name : SensitiveFileGuard.IGNORE_FILE_NAMES) {
-            Path ignoreFile = root.resolve(name);
-            sb.append(name).append('=');
-            try {
-                if (Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) {
-                    BasicFileAttributes attrs =
-                        Files.readAttributes(ignoreFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    sb.append(attrs.lastModifiedTime().toInstant()).append(':').append(attrs.size());
-                } else {
-                    sb.append('-');
-                }
-            } catch (IOException e) {
-                LOGGER.debug("读取忽略规则文件元数据失败 {}: {}", ignoreFile, e.getMessage());
-                sb.append('?');
-            }
-            sb.append(';');
-        }
-        return sb.toString();
-    }
-
-    private static boolean isUnchanged(FileEntry cached, BasicFileAttributes attrs) {
-        return cached.size() == attrs.size() && cached.mtime().equals(attrs.lastModifiedTime());
-    }
-
-    @Override
-    public void close() {
-        closed = true;
-        List<WorkspaceEntry> snapshotEntries;
-        synchronized (workspaces) {
-            snapshotEntries = List.copyOf(workspaces.values());
-            workspaces.clear();
-        }
-        for (WorkspaceEntry entry : snapshotEntries) {
-            entry.closeWatcher();
-        }
     }
 
     private WorkspaceEntry getOrCreateWorkspace(Path root) {
@@ -508,7 +316,7 @@ final class WorkspaceSymbolCache implements AutoCloseable {
                 canonical = canonical.toRealPath();
             }
         } catch (IOException e) {
-            LOGGER.debug("规范化缓存键失败 {}: {}", root, e.getMessage());
+            log.debug("规范化缓存键失败 {}: {}", root, e.getMessage());
         }
         return workspaceKey(canonical);
     }
@@ -518,33 +326,44 @@ final class WorkspaceSymbolCache implements AutoCloseable {
         return HostOs.isWindows() ? raw.toLowerCase(Locale.ROOT) : raw;
     }
 
-    private record CachedSnapshot(Snapshot snapshot, long expiresAtMs, String ignoreFingerprint) {
+    @Getter
+    private static class CachedSnapshot {
+        private final Snapshot snapshot; // 缓存的工作区快照
+        private final long expiresAtMs; // 过期时间戳（毫秒）
+        private final String ignoreFingerprint; // 忽略规则文件元数据指纹
+
+        CachedSnapshot(Snapshot snapshot, long expiresAtMs, String ignoreFingerprint) {
+            this.snapshot = snapshot;
+            this.expiresAtMs = expiresAtMs;
+            this.ignoreFingerprint = ignoreFingerprint;
+        }
+
         boolean isValid(long nowMs, String currentFingerprint) {
             return nowMs < expiresAtMs && Objects.equals(ignoreFingerprint, currentFingerprint);
         }
     }
 
-    private static final class WorkspaceEntry {
-        final Object lock = new Object();
-        final Map<String, FileEntry> files = new HashMap<>();
-        final AtomicLong parseCount = new AtomicLong(0);
-        final AtomicLong walkCount = new AtomicLong(0);
-        PilotNativeWatcher watcher;
-        boolean closed;
-        boolean initialized;
-        boolean symbolsWarm;
-        boolean lastTruncated;
-        long lastFullWalkNanos;
-        String lastIgnoreFingerprint;
-        CachedSnapshot filesSnapshot;
-        CachedSnapshot symbolsSnapshot;
+    private static class WorkspaceEntry {
+        final Object lock = new Object(); // 单工作区串行刷新锁
+        final Map<String, FileEntry> files = new HashMap<>(); // 相对路径到单文件缓存条目映射
+        final AtomicLong parseCount = new AtomicLong(0); // 符号解析累计次数
+        final AtomicLong walkCount = new AtomicLong(0); // 全盘遍历累计次数
+        PilotNativeWatcher watcher; // 大仓原生文件监听器
+        boolean closed; // 该工作区是否已驱逐或关闭
+        boolean initialized; // 是否已完成至少一次全量扫描
+        boolean symbolsWarm; // 符号缓存是否已预热
+        boolean lastTruncated; // 上次全量扫描是否触发文件数截断
+        long lastFullWalkNanos; // 上次全量扫描完成时间（纳秒）
+        String lastIgnoreFingerprint; // 上次全量扫描时的忽略规则指纹
+        CachedSnapshot filesSnapshot; // 仅文件列表短 TTL 快照
+        CachedSnapshot symbolsSnapshot; // 含符号短 TTL 快照
 
         Snapshot cachedSnapshot(boolean includeSymbols, long nowMs, String ignoreFingerprint) {
             if (symbolsSnapshot != null && symbolsSnapshot.isValid(nowMs, ignoreFingerprint)) {
-                return symbolsSnapshot.snapshot();
+                return symbolsSnapshot.getSnapshot();
             }
             if (!includeSymbols && filesSnapshot != null && filesSnapshot.isValid(nowMs, ignoreFingerprint)) {
-                return filesSnapshot.snapshot();
+                return filesSnapshot.getSnapshot();
             }
             return null;
         }

@@ -9,7 +9,9 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.server.ide.MultiLanguageSymbolExtractor.ExtractedSymbol;
+import com.pilot.server.ide.WorkspaceSymbolCache.FileEntry;
 
 class WorkspaceSymbolCacheTest {
 
@@ -155,5 +159,51 @@ class WorkspaceSymbolCacheTest {
                 assertEquals(8 * 15, future.get());
             }
         }
+    }
+
+    @Test
+    void extractsSupplementalFallbackLanguagesAndAppliesWatcherDeltaSafely() throws Exception {
+        // 1. 验证兜底语言提取器覆盖 Kotlin、C++、Markdown（跳过代码块）、YAML 与 TOML
+        List<ExtractedSymbol> kt = SymbolExtractorFallbackLanguages.extract("kt", "src/App.kt",
+            List.of("data class User(val id: String)", "suspend fun loadUser() {}"));
+        assertTrue(kt.stream().anyMatch(s -> "User".equals(s.name()) && "class".equals(s.kind())));
+        assertTrue(kt.stream().anyMatch(s -> "loadUser".equals(s.name()) && "function".equals(s.kind())));
+
+        List<ExtractedSymbol> cpp =
+            SymbolExtractorFallbackLanguages.extract("cpp", "src/core.cpp", List.of("struct Engine {", "};"));
+        assertTrue(cpp.stream().anyMatch(s -> "Engine".equals(s.name()) && "struct".equals(s.kind())));
+
+        List<ExtractedSymbol> md = SymbolExtractorFallbackLanguages.extract("md", "README.md",
+            List.of("# Overview", "```", "# InsideFence", "```", "## Usage"));
+        assertEquals(List.of("Overview", "Usage"), md.stream().map(ExtractedSymbol::name).toList());
+
+        List<ExtractedSymbol> yaml =
+            SymbolExtractorFallbackLanguages.extract("yml", "config.yml", List.of("server:", "  port: 8080"));
+        assertEquals(List.of("server"), yaml.stream().map(ExtractedSymbol::name).toList());
+
+        List<ExtractedSymbol> toml = SymbolExtractorFallbackLanguages.extract("toml", "Cargo.toml",
+            List.of("[package]", "name = \"pilot\""));
+        assertTrue(toml.stream().anyMatch(s -> "[package]".equals(s.name()) && "section".equals(s.kind())));
+        assertTrue(toml.stream().anyMatch(s -> "name".equals(s.name()) && "[package]".equals(s.containerName())));
+
+        // 2. 验证扫描器增量合并：新增/删除、跳过噪音目录，以及遇到 .pilotignore 返回 false 触发全量重扫
+        Path srcDir = Files.createDirectories(workspace.resolve("src"));
+        Path added = Files.writeString(srcDir.resolve("Delta.java"), "public class Delta {}\n");
+        PathValidator validator = new PathValidator(workspace);
+        WorkspaceSymbolScanner scanner = new WorkspaceSymbolScanner(new MultiLanguageSymbolExtractor());
+        Map<String, FileEntry> files = new HashMap<>();
+        AtomicLong parses = new AtomicLong();
+
+        assertTrue(scanner.applyWatcherDelta(validator, files, parses, true,
+            List.of("src/Delta.java", "node_modules/ignored.js", ".DS_Store")));
+        assertTrue(files.containsKey("src/Delta.java"));
+        assertFalse(files.containsKey("node_modules/ignored.js"));
+        assertEquals(1L, parses.get());
+
+        Files.delete(added);
+        assertTrue(scanner.applyWatcherDelta(validator, files, parses, true, List.of("src/Delta.java")));
+        assertFalse(files.containsKey("src/Delta.java"));
+
+        assertFalse(scanner.applyWatcherDelta(validator, files, parses, false, List.of(".pilotignore")));
     }
 }

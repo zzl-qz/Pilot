@@ -16,20 +16,23 @@ import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
+import com.pilot.server.ide.WorkspaceSymbolCache.FileEntry;
+import com.pilot.server.ide.WorkspaceSymbolCache.Snapshot;
 
 /**
  * JetBrains IDEA 风格工作区全文代码搜索（Find in Files）：
- * 复用 {@link WorkspaceSymbolCache} 跳过噪音与受保护目录，支持大小写敏感、全词匹配、正则与路径掩码过滤，
- * 并附带命中行前后预览上下文，受时间预算与结果条数上限保护防止大仓卡顿。
+ * 优先走原生检索桥接，未命中或受预算截断时复用 {@link WorkspaceSymbolCache} 跳过噪音与受保护目录，
+ * 支持大小写敏感、全词匹配、正则与路径掩码过滤，并受时间预算与条数上限保护。
  */
 final class IdeTextSearch {
-    private static final int DEFAULT_LIMIT = 120;
-    private static final int MAX_LIMIT = 300;
-    private static final int MAX_MATCHES_PER_FILE = 40;
-    private static final int MAX_SCANNED_FILES = 6_000;
-    private static final long TIME_BUDGET_NANOS = 3_000_000_000L;
-    private static final int MAX_LINE_CHARS = 240;
-    private static final int PREVIEW_RADIUS = 2;
+
+    private static final int DEFAULT_LIMIT = 120; // 默认返回命中条数上限
+    private static final int MAX_LIMIT = 300; // 单次查询允许的最大命中条数
+    private static final int MAX_MATCHES_PER_FILE = 40; // 单文件最多返回的命中条数
+    private static final int MAX_SCANNED_FILES = 6_000; // 回退扫描的最大文件数预算
+    private static final long TIME_BUDGET_NANOS = 3_000_000_000L; // 回退扫描的最大时间预算（纳秒）
+    private static final int MAX_LINE_CHARS = 240; // 预览行最大保留字符数
+    private static final int PREVIEW_RADIUS = 2; // 命中行上下预览行数
 
     private IdeTextSearch() {
     }
@@ -46,29 +49,31 @@ final class IdeTextSearch {
         List<TextMatch> items) {
     }
 
+    /** 执行工作区全文代码检索，返回带上下文预览行的命中列表 */
     static FindInFilesResponse search(PathValidator validator, WorkspaceSymbolCache symbolCache, String rawQuery,
         SearchOptions options) {
-        String query = Checks.isNotBlank(rawQuery, () -> new IllegalArgumentException("搜索词 q 不能为空"));
+        String query = Checks.isNotBlank(rawQuery, "搜索词 q 不能为空");
         SearchOptions opts = options == null ? new SearchOptions(false, false, false, null, DEFAULT_LIMIT) : options;
         int effectiveLimit = opts.limit() == null ? DEFAULT_LIMIT : Math.clamp(opts.limit(), 1, MAX_LIMIT);
         Pattern pattern = compileSearchPattern(query, opts.caseSensitive(), opts.wholeWord(), opts.regex());
         Pattern globPattern = compileGlobFilter(opts.fileGlob());
 
+        // 1. 无子作用域限制时优先走原生全文检索
         var nativeHit = tryNativeSearch(validator, query, opts, effectiveLimit);
         if (nativeHit.isPresent()) {
             return nativeHit.get();
         }
 
+        // 2. 回退到基于工作区文件快照的有界 Java 扫描
         String fastNeedle = !opts.regex() ? (opts.caseSensitive() ? query : query.toLowerCase(Locale.ROOT)) : null;
-
-        WorkspaceSymbolCache.Snapshot snapshot = symbolCache.snapshot(validator, false);
+        Snapshot snapshot = symbolCache.snapshot(validator, false);
         List<TextMatch> matches = new ArrayList<>();
         int matchedFiles = 0;
         int scanned = 0;
         boolean truncated = snapshot.truncated();
         long deadline = System.nanoTime() + TIME_BUDGET_NANOS;
 
-        for (WorkspaceSymbolCache.FileEntry entry : snapshot.files()) {
+        for (FileEntry entry : snapshot.files()) {
             if (scanned >= MAX_SCANNED_FILES || System.nanoTime() >= deadline || matches.size() >= effectiveLimit) {
                 truncated = true;
                 break;
@@ -130,7 +135,7 @@ final class IdeTextSearch {
                 item.beforeLines(), item.afterLines()));
             matchedFiles.add(rel);
         }
-        // 原生因达到上限截断且 Java 侧过滤丢弃了候选（例如隐藏点目录或敏感文件占满预算）时回退全量扫描，避免漏掉正常目录命中。
+        // 原生达到上限截断且 Java 侧过滤丢弃了候选（例如隐藏点目录或敏感文件占满预算）时回退全量扫描，避免漏掉正常目录命中
         if (raw.get().truncated() && filtered.size() < raw.get().items().size()) {
             return Optional.empty();
         }

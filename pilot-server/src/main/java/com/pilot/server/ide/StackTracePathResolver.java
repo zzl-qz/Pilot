@@ -15,37 +15,39 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
+
+import lombok.Getter;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 堆栈帧路径映射器：将 Java 类名/内部类（含 {@code Outer$Inner.java}）、绝对路径、{@code file://} URI、
- * Vite URL 与相对路径精准映射为工作区相对路径，区分项目源码帧与第三方依赖帧。
+ * Vite URL 与相对路径映射为工作区相对路径，并区分项目源码帧与第三方依赖帧。
  */
-final class StackTracePathResolver {
-    private static final Logger LOGGER = LoggerFactory.getLogger(StackTracePathResolver.class);
-    private static final Pattern HTTP_DEV_URL = Pattern.compile("^https?://[^/]+/(.*)$");
+@Slf4j
+class StackTracePathResolver {
+
+    private static final Pattern HTTP_DEV_URL = Pattern.compile("^https?://[^/]+/(.*)$"); // 前端开发服务器 HTTP URL
     private static final List<String> EXTERNAL_PATH_MARKERS =
         List.of("/node_modules/", "node_modules/", "/site-packages/", "site-packages/", "/.venv/", ".venv/", "/venv/",
             "venv/", "/.cargo/registry/", "/rustc/", "/go/pkg/mod/", "/go/src/runtime/", "/usr/local/go/", "/usr/lib/",
-            "/usr/local/lib/", "/Library/Frameworks/", "node:internal/", "/.git/", "/.pilot/");
+            "/usr/local/lib/", "/Library/Frameworks/", "node:internal/", "/.git/", "/.pilot/"); // 第三方依赖与运行时路径标识
     private static final List<String> EXTERNAL_JAVA_PREFIXES = List.of("java.", "javax.", "jakarta.", "jdk.", "sun.",
         "com.sun.", "org.springframework.", "org.apache.", "org.junit.", "org.mockito.", "org.slf4j.",
         "ch.qos.logback.", "io.netty.", "reactor.", "com.fasterxml.", "tools.jackson.", "kotlin.", "kotlinx.", "scala.",
-        "groovy.", "org.gradle.", "org.codehaus.", "net.bytebuddy.");
+        "groovy.", "org.gradle.", "org.codehaus.", "net.bytebuddy."); // 常见 JDK 与三方 Java 包前缀
 
-    private final PathValidator validator;
-    private final String workspaceRootSlash;
-    private final Set<String> exactPaths = new HashSet<>();
-    private final Map<String, String> lowerToExact = new HashMap<>();
-    private final Map<String, List<String>> byFileName = new HashMap<>();
+    private final PathValidator validator; // 工作区路径边界校验器
+    private final String workspaceRootSlash; // 统一正斜杠格式的工作区根路径
+    private final Set<String> exactPaths = new HashSet<>(); // 工作区相对路径精确集合
+    private final Map<String, String> lowerToExact = new HashMap<>(); // 小写相对路径到原始路径映射
+    private final Map<String, List<String>> byFileName = new HashMap<>(); // 小写文件名到候选路径列表映射
 
     StackTracePathResolver(PathValidator validator, List<String> workspaceFiles) {
-        this.validator = validator;
-        this.workspaceRootSlash = normalizeSlash(validator.root().toString());
+        this.validator = Checks.isNotNull(validator, "validator 不能为空");
+        this.workspaceRootSlash = normalizeSlash(this.validator.root().toString());
         for (String rel : workspaceFiles) {
             String normalized = normalizeSlash(rel);
             exactPaths.add(normalized);
@@ -56,10 +58,18 @@ final class StackTracePathResolver {
         }
     }
 
-    record ResolvedPath(String path, boolean inProject) {
+    @Getter
+    static class ResolvedPath {
+        private final String path; // 工作区相对路径或清洗后的原始路径
+        private final boolean inProject; // 是否属于当前项目工作区源码
+
+        ResolvedPath(String path, boolean inProject) {
+            this.path = path;
+            this.inProject = inProject;
+        }
     }
 
-    /** 解析 Java 堆栈帧（支持模块前缀、内部类 {@code Outer$Inner} 及异常工具生成的 {@code Outer$Inner.java}）。 */
+    /** 解析 Java 堆栈帧（支持模块前缀、内部类 Outer$Inner 及 Outer$Inner.java） */
     ResolvedPath resolveJavaFrame(String rawClassAndMethod, String rawFileName) {
         String className = extractJavaClassName(rawClassAndMethod);
         String cleanFile = sanitizeJavaFileName(rawFileName, className);
@@ -90,7 +100,7 @@ final class StackTracePathResolver {
         return new ResolvedPath(expectedSuffix, false);
     }
 
-    /** 解析通用文件路径（绝对路径、{@code file://} URI、Vite URL、相对路径或容器路径后缀）。 */
+    /** 解析通用文件路径（绝对路径、file:// URI、Vite URL、相对路径或容器路径后缀） */
     ResolvedPath resolveFileLocation(String rawLocation) {
         String cleaned = cleanRawLocation(rawLocation);
         if (cleaned.isEmpty() || isExternalRawPath(cleaned)) {
@@ -109,6 +119,37 @@ final class StackTracePathResolver {
             return new ResolvedPath(fromSuffix, !isExternalRawPath(fromSuffix));
         }
         return new ResolvedPath(cleaned, false);
+    }
+
+    static String cleanRawLocation(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String text = raw.strip();
+        if (text.startsWith("file://")) {
+            text = decodeFileUri(text);
+        }
+        Matcher http = HTTP_DEV_URL.matcher(text);
+        if (http.matches()) {
+            text = http.group(1);
+            if (text.startsWith("@fs/")) {
+                text = text.substring(3);
+            }
+        }
+        int query = text.indexOf('?');
+        if (query > 0) {
+            text = text.substring(0, query);
+        }
+        int hash = text.indexOf('#');
+        if (hash > 0) {
+            text = text.substring(0, hash);
+        }
+        // 剥离 Windows Maven/URL 常见前导斜杠（如 /C:/path/Foo.java）
+        if (text.length() >= 3 && text.charAt(0) == '/' && text.charAt(2) == ':'
+            && Character.isLetter(text.charAt(1))) {
+            text = text.substring(1);
+        }
+        return text.strip();
     }
 
     private String tryDirectWorkspacePath(String cleaned) {
@@ -133,7 +174,7 @@ final class StackTracePathResolver {
                 }
             }
         } catch (Exception e) {
-            LOGGER.debug("解析绝对路径失败 {}: {}", cleaned, e.getMessage());
+            log.debug("解析绝对路径失败 {}: {}", cleaned, e.getMessage());
         }
         return null;
     }
@@ -199,47 +240,16 @@ final class StackTracePathResolver {
                 return validator.display(resolved).replace('\\', '/');
             }
         } catch (RuntimeException e) {
-            LOGGER.debug("工作区相对路径校验未命中 {}: {}", rel, e.getMessage());
+            log.debug("工作区相对路径校验未命中 {}: {}", rel, e.getMessage());
         }
         return null;
-    }
-
-    static String cleanRawLocation(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return "";
-        }
-        String text = raw.strip();
-        if (text.startsWith("file://")) {
-            text = decodeFileUri(text);
-        }
-        Matcher http = HTTP_DEV_URL.matcher(text);
-        if (http.matches()) {
-            text = http.group(1);
-            if (text.startsWith("@fs/")) {
-                text = text.substring(3);
-            }
-        }
-        int query = text.indexOf('?');
-        if (query > 0) {
-            text = text.substring(0, query);
-        }
-        int hash = text.indexOf('#');
-        if (hash > 0) {
-            text = text.substring(0, hash);
-        }
-        // Windows Maven/URL 常见前导斜杠 /C:/path/Foo.java
-        if (text.length() >= 3 && text.charAt(0) == '/' && text.charAt(2) == ':'
-            && Character.isLetter(text.charAt(1))) {
-            text = text.substring(1);
-        }
-        return text.strip();
     }
 
     private static String decodeFileUri(String rawUri) {
         try {
             return Path.of(URI.create(rawUri)).toString();
         } catch (RuntimeException e) {
-            LOGGER.debug("标准 URI 解析失败，回退 URL 解码 {}: {}", rawUri, e.getMessage());
+            log.debug("标准 URI 解析失败，回退 URL 解码 {}: {}", rawUri, e.getMessage());
             String stripped = rawUri.replaceFirst("^file:///?", "/");
             return URLDecoder.decode(stripped, StandardCharsets.UTF_8);
         }

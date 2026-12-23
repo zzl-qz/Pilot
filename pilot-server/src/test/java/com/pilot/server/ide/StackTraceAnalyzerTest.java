@@ -165,6 +165,36 @@ class StackTraceAnalyzerTest {
         assertThrows(IllegalArgumentException.class, () -> analyzer.analyze(workspace, "   "));
     }
 
+    @Test
+    void parsesGoCompilerRustArrowAndTscColonFramesViaCollaborators() throws Exception {
+        Files.createDirectories(workspace.resolve("pkg/api"));
+        Files.writeString(workspace.resolve("pkg/api/handler.go"), "package api\nfunc Handle() {}\n");
+        Files.createDirectories(workspace.resolve("crates/core/src"));
+        Files.writeString(workspace.resolve("crates/core/src/lib.rs"), "pub fn init() {}\n");
+        Files.createDirectories(workspace.resolve("web/src"));
+        Files.writeString(workspace.resolve("web/src/index.ts"), "const x = unknownVar;\n");
+
+        StackTraceAnalyzer analyzer = new StackTraceAnalyzer();
+
+        var goCompile = analyzer.analyze(workspace, "pkg/api/handler.go:2:6: undefined: missingFn\n");
+        assertEquals("go", goCompile.language());
+        assertEquals(1, goCompile.inProjectCount());
+        assertEquals("pkg/api/handler.go", goCompile.frames().getFirst().path());
+        assertTrue(goCompile.causes().getFirst().contains("Go 编译错误"));
+
+        var rustArrow = analyzer.analyze(workspace, "  --> crates/core/src/lib.rs:1:5\n");
+        assertEquals("rust", rustArrow.language());
+        assertEquals(1, rustArrow.inProjectCount());
+        assertEquals("crates/core/src/lib.rs", rustArrow.frames().getFirst().path());
+
+        var tscColon = analyzer.analyze(workspace,
+            "web/src/index.ts:1:11 - error TS2304: Cannot find name 'unknownVar'.\n");
+        assertEquals("tsc", tscColon.language());
+        assertEquals(1, tscColon.inProjectCount());
+        assertEquals("web/src/index.ts", tscColon.frames().getFirst().path());
+        assertTrue(tscColon.causes().getFirst().startsWith("TS2304:"));
+    }
+
     private static String numberedJavaSource(String className, int totalLines) {
         List<String> lines = new ArrayList<>(totalLines);
         lines.add("package com.acme.order;");

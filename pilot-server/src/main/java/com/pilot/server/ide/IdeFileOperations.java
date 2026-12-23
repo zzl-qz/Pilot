@@ -16,11 +16,12 @@ import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
 
 /**
- * IDE 文件树安全文件操作：新建文件/目录、重命名/移动与受限删除；
+ * IDE 文件树安全文件操作工具：提供新建文件/目录、重命名/移动与受条目上限保护的删除；
  * 严格受 {@link PathValidator} 工作区越界保护，禁止触碰工作区根目录、{@code .git} 与 {@code .pilot} 内部目录。
  */
 final class IdeFileOperations {
-    private static final int MAX_DELETE_ENTRIES = 2_000;
+
+    private static final int MAX_DELETE_ENTRIES = 2_000; // 单次递归删除允许的最大文件与目录总数
 
     private IdeFileOperations() {
     }
@@ -28,6 +29,7 @@ final class IdeFileOperations {
     public record FsMutationResult(String path, boolean directory, String action) {
     }
 
+    /** 在工作区内安全创建新文件或目录，目标已存在时返回 409 冲突 */
     static FsMutationResult create(PathValidator validator, String rawPath, boolean directory) {
         Path target = resolveMutableTarget(validator, rawPath, "path");
         if (Files.exists(target)) {
@@ -49,6 +51,7 @@ final class IdeFileOperations {
         }
     }
 
+    /** 在工作区内安全重命名或移动文件与目录，禁止将目录移动到自身子目录内 */
     static FsMutationResult rename(PathValidator validator, String rawFrom, String rawTo) {
         Path source = resolveMutableTarget(validator, rawFrom, "fromPath");
         Path target = resolveMutableTarget(validator, rawTo, "toPath");
@@ -62,9 +65,7 @@ final class IdeFileOperations {
         if (Files.exists(target)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "目标路径已存在: " + rawTo);
         }
-        if (Files.isDirectory(source) && target.startsWith(source)) {
-            throw new IllegalArgumentException("不能将目录移动到其自身子目录内");
-        }
+        Checks.isTrue(!(Files.isDirectory(source) && target.startsWith(source)), "不能将目录移动到其自身子目录内");
         boolean isDir = Files.isDirectory(source);
         try {
             Path parent = target.getParent();
@@ -78,6 +79,7 @@ final class IdeFileOperations {
         }
     }
 
+    /** 在工作区内安全删除文件、符号链接或条目数受限的目录树 */
     static FsMutationResult delete(PathValidator validator, String rawPath) {
         Path target = resolveMutableTarget(validator, rawPath, "path");
         if (!Files.exists(target)) {
@@ -98,20 +100,16 @@ final class IdeFileOperations {
     }
 
     private static Path resolveMutableTarget(PathValidator validator, String rawPath, String fieldName) {
-        String trimmed = Checks.isNotBlank(rawPath, () -> new IllegalArgumentException("缺少路径参数 " + fieldName));
+        String trimmed = Checks.isNotBlank(rawPath, "缺少路径参数 " + fieldName);
         String normalized = trimmed.replace('\\', '/');
         Path target = validator.resolve(normalized);
         Path root = validator.root();
-        if (target.equals(root)) {
-            throw new WorkspaceViolationException("禁止修改或删除工作区根目录");
-        }
+        Checks.isTrue(!target.equals(root), () -> new WorkspaceViolationException("禁止修改或删除工作区根目录"));
         IdeIntelligenceService.rejectProtectedPilotPath(root, target);
         Path relative = root.relativize(target);
         for (int i = 0; i < relative.getNameCount(); i++) {
             String segment = relative.getName(i).toString();
-            if (".git".equalsIgnoreCase(segment)) {
-                throw new WorkspaceViolationException("禁止直接修改或删除 .git 目录");
-            }
+            Checks.isTrue(!".git".equalsIgnoreCase(segment), () -> new WorkspaceViolationException("禁止直接修改或删除 .git 目录"));
         }
         return target;
     }
@@ -121,17 +119,13 @@ final class IdeFileOperations {
         Files.walkFileTree(rootDir, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                if (count.incrementAndGet() > MAX_DELETE_ENTRIES) {
-                    throw new IllegalArgumentException("目录内条目超过安全删除上限 " + MAX_DELETE_ENTRIES);
-                }
+                Checks.isTrue(count.incrementAndGet() <= MAX_DELETE_ENTRIES, "目录内条目超过安全删除上限 " + MAX_DELETE_ENTRIES);
                 return FileVisitResult.CONTINUE;
             }
 
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                if (count.incrementAndGet() > MAX_DELETE_ENTRIES) {
-                    throw new IllegalArgumentException("目录内条目超过安全删除上限 " + MAX_DELETE_ENTRIES);
-                }
+                Checks.isTrue(count.incrementAndGet() <= MAX_DELETE_ENTRIES, "目录内条目超过安全删除上限 " + MAX_DELETE_ENTRIES);
                 return FileVisitResult.CONTINUE;
             }
         });
