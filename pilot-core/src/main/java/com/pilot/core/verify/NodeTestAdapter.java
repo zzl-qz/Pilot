@@ -52,22 +52,20 @@ public class NodeTestAdapter implements VerifyAdapter {
 
         // 1. 优先解析 JSON 报告；若混合输出里存在 TAP 失败，不让 JSON 掩盖 TAP 失败
         if (JSON_PASSED_PATTERN.matcher(output).find() || JSON_FAILED_PATTERN.matcher(output).find()) {
-            VerifyReport json = parseJestOrVitestJson(output, exitCode);
-            if (TAP_FAIL_PATTERN.matcher(output).find() || TAP_NOT_OK_PATTERN.matcher(output).find()) {
-                VerifyReport tap = parseTapOutput(output, exitCode);
-                if (tap.failedCount() > 0 || (json.failedCount() == 0 && tap.isPassed())) {
-                    return tap;
-                }
-            }
-            return json;
+            return parseJsonWithTapFallback(output, exitCode);
         }
 
         // 2. 依次回退 TAP 格式与 Jest / Vitest / Mocha 文本汇总格式
-        if (hasTapMarkers(output)) {
-            return parseTapOutput(output, exitCode);
-        }
+        if (hasTapMarkers(output)) return parseTapOutput(output, exitCode);
         VerifyReport runnerSummary = parseTextSummaryRunner(output, exitCode);
         return runnerSummary != null ? runnerSummary : parseTapOutput(output, exitCode);
+    }
+
+    private VerifyReport parseJsonWithTapFallback(String output, int exitCode) {
+        VerifyReport json = parseJestOrVitestJson(output, exitCode);
+        if (!TAP_FAIL_PATTERN.matcher(output).find() && !TAP_NOT_OK_PATTERN.matcher(output).find()) return json;
+        VerifyReport tap = parseTapOutput(output, exitCode);
+        return tap.failedCount() > 0 || (json.failedCount() == 0 && tap.isPassed()) ? tap : json;
     }
 
     static boolean recognizes(String text) {
@@ -91,15 +89,11 @@ public class NodeTestAdapter implements VerifyAdapter {
         if (vitest.find()) {
             return buildSummaryReport("Node Vitest", vitest.group(1), output, exitCode);
         }
-        boolean hasMochaPass = MOCHA_PASSING_PATTERN.matcher(output).find();
-        boolean hasMochaFail = MOCHA_FAILING_PATTERN.matcher(output).find();
-        if (hasMochaPass || hasMochaFail) {
-            int passed = sumCounts(MOCHA_PASSING_PATTERN, output);
-            int failed = sumCounts(MOCHA_FAILING_PATTERN, output);
-            int skipped = sumCounts(MOCHA_PENDING_PATTERN, output);
-            return buildTextReport("Node Mocha", passed, failed, skipped, output, exitCode);
-        }
-        return null;
+        if (!MOCHA_PASSING_PATTERN.matcher(output).find() && !MOCHA_FAILING_PATTERN.matcher(output).find()) return null;
+        int passed = sumCounts(MOCHA_PASSING_PATTERN, output);
+        int failed = sumCounts(MOCHA_FAILING_PATTERN, output);
+        int skipped = sumCounts(MOCHA_PENDING_PATTERN, output);
+        return buildTextReport("Node Mocha", passed, failed, skipped, output, exitCode);
     }
 
     private VerifyReport buildSummaryReport(String label, String summaryLine, String fullOutput, int exitCode) {
@@ -187,14 +181,16 @@ public class NodeTestAdapter implements VerifyAdapter {
     private static int sumCounts(Pattern pattern, String text) {
         Matcher matcher = pattern.matcher(text);
         long total = 0;
+        while (matcher.find()) {
+            total += parseCountOrMax(matcher.group(1));
+            if (total >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
+        }
+        return (int)total;
+    }
+
+    private static int parseCountOrMax(String digits) {
         try {
-            while (matcher.find()) {
-                total += Integer.parseInt(matcher.group(1));
-                if (total >= Integer.MAX_VALUE) {
-                    return Integer.MAX_VALUE;
-                }
-            }
-            return (int)total;
+            return Integer.parseInt(digits);
         } catch (NumberFormatException overflow) {
             return Integer.MAX_VALUE;
         }

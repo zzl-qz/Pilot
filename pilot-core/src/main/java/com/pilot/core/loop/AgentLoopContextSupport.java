@@ -189,14 +189,11 @@ class AgentLoopContextSupport {
      */
     void refreshTaskContext(List<Message> messages) {
         String context = state.getTaskContext().get();
-        if (LoopMessageSupport.hasText(context)) {
-            String reminder = "<system-reminder>\n[Runtime task context]\n" + context + "\n</system-reminder>";
-            String previous = messages.stream().filter(LoopMessageSupport::isRuntimeContext).map(Message::content)
-                .reduce((a, b) -> b).orElse("");
-            if (!reminder.equals(previous)) {
-                messages.add(Message.user(reminder));
-            }
-        }
+        if (!LoopMessageSupport.hasText(context)) return;
+        String reminder = "<system-reminder>\n[Runtime task context]\n" + context + "\n</system-reminder>";
+        String previous = messages.stream().filter(LoopMessageSupport::isRuntimeContext).map(Message::content)
+            .reduce((a, b) -> b).orElse("");
+        if (!reminder.equals(previous)) messages.add(Message.user(reminder));
     }
 
     /**
@@ -273,15 +270,26 @@ class AgentLoopContextSupport {
         if (RunFailureCode.CANCELLED.is(stop.failureCode()) || RunFailureCode.BUDGET_EXHAUSTED.is(stop.failureCode())) {
             return stop;
         }
-        if (RunFailureCode.CONTEXT_TOO_LARGE.is(stop.failureCode())) {
-            List<Message> messages = context.messages();
-            messages.add(Message.assistant(stop.finalText(), List.of()));
-            emitFinalTextBlock(stop.finalText(), "", context.events());
-            context.events().accept(new RunFailed(RunFailureCode.CONTEXT_TOO_LARGE, stop.finalText(), true));
-            return new AgentLoop.Result(stop.finalText(), stop.failureCode(), state.conversation(messages),
-                List.copyOf(context.changedFiles()), List.copyOf(context.checks()), state.planSnapshot());
+        if (!RunFailureCode.CONTEXT_TOO_LARGE.is(stop.failureCode())) {
+            return finalizeFailure(context, usage, stop.failureCode(), "模型请求未能完成；已有进度保留。", false);
         }
-        return finalizeFailure(context, usage, stop.failureCode(), "模型请求未能完成；已有进度保留。", false);
+        List<Message> messages = context.messages();
+        messages.add(Message.assistant(stop.finalText(), List.of()));
+        emitFinalTextBlock(stop.finalText(), "", context.events());
+        context.events().accept(new RunFailed(RunFailureCode.CONTEXT_TOO_LARGE, stop.finalText(), true));
+        return new AgentLoop.Result(stop.finalText(), stop.failureCode(), state.conversation(messages),
+            List.copyOf(context.changedFiles()), List.copyOf(context.checks()), state.planSnapshot());
+    }
+
+    private static class FinalSummary {
+
+        private final String text;
+        private final String reasoning;
+
+        private FinalSummary(String text, String reasoning) {
+            this.text = text;
+            this.reasoning = reasoning;
+        }
     }
 
     /**
@@ -291,53 +299,65 @@ class AgentLoopContextSupport {
         boolean emitFailure) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
-        String finalText = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
+        String fallbackText = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
             ? "\n\n已有进度已保存。可以先继续一次推进未完成步骤，或直接补充要执行的命令与资料后重新发送。" : "\n\n已有进度已保存。请根据上面的原因补充条件或选择继续执行。");
-        String finalReasoning = "";
-        if (!state.getCancellation().cancelled() && !WireEnum.in(code, RunFailureCode.NO_PROGRESS,
-            RunFailureCode.MODEL_ERROR, RunFailureCode.MODEL_NETWORK, RunFailureCode.MODEL_INCOMPLETE,
-            RunFailureCode.HOOK_BLOCKED)) {
-            try {
-                if (state.getExecutionPolicy() != null) {
-                    state.getExecutionPolicy().beginFinalization();
-                }
-                refreshTaskContext(messages);
-                ArrayList<Message> request = new ArrayList<>(messages);
-                request.add(
-                    Message.user("[系统收尾要求] 本轮必须现在结束，禁止调用工具，也不要假装任务已经完成。请基于已有对话和证据给用户一份可直接阅读的阶段交付："
-                        + "先说明实际完成了什么和证据，再说明未完成项；最后写明停止原因与恢复所需条件。停止代码：" + code + "；停止原因：" + reason));
-                Checks.isTrue(RequestBudget
-                    .assessRequest(request, List.of(), contextFitter.contextLimit(), state.getClient().capacity())
-                    .fits(), () -> new IllegalStateException("收尾请求超出安全上下文预算"));
-                usage.start(request, contextFitter.contextLimit());
-                ModelResponse response = state.getClient().chat(List.copyOf(request), List.of());
-                usage.finish(response);
-                if (response.finishReason() == ModelResponse.FinishReason.STOP
-                    && (response.toolCalls() == null || response.toolCalls().isEmpty())
-                    && LoopMessageSupport.hasText(response.content())) {
-                    finalText = response.content();
-                    finalReasoning = response.reasoningContent() == null ? "" : response.reasoningContent();
-                }
-            } catch (RuntimeException ignored) {
-                usage.abort();
-                // 收尾请求失败时同样清理线程中断标记，避免池化线程受影响
-                Thread.interrupted();
-            }
-        }
+        FinalSummary summary = requestFailureSummary(messages, usage, code, reason);
+        String finalText = summary != null ? summary.text : fallbackText;
+        String finalReasoning = summary != null ? summary.reasoning : "";
         messages.add(Message.assistant(finalText, List.of(), finalReasoning));
         emitFinalTextBlock(finalText, finalReasoning, events);
         List<PlanItem> plan = state.planSnapshot();
         List<String> changed = List.copyOf(context.changedFiles());
         List<String> checksOut = List.copyOf(context.checks());
-        RunOutcome outcome = RunOutcome.fromCode(code);
-        if (emitFailure) {
-            if (outcome.failure()) {
-                events.accept(new RunFailed(code, reason, true));
-            } else {
-                events.accept(RunEnded.of(outcome, code, finalText, changed, checksOut, plan, List.of("根据停止原因处理后继续")));
-            }
-        }
+        emitFailureTerminalEvent(events, emitFailure, RunOutcome.fromCode(code), code, reason, finalText, changed,
+            checksOut, plan);
         return new AgentLoop.Result(finalText, code, state.conversation(messages), changed, checksOut, plan);
+    }
+
+    private FinalSummary requestFailureSummary(List<Message> messages, LoopUsageTracker usage, String code,
+        String reason) {
+        if (state.getCancellation().cancelled() || WireEnum.in(code, RunFailureCode.NO_PROGRESS,
+            RunFailureCode.MODEL_ERROR, RunFailureCode.MODEL_NETWORK, RunFailureCode.MODEL_INCOMPLETE,
+            RunFailureCode.HOOK_BLOCKED)) {
+            return null;
+        }
+        try {
+            if (state.getExecutionPolicy() != null) state.getExecutionPolicy().beginFinalization();
+            refreshTaskContext(messages);
+            ArrayList<Message> request = new ArrayList<>(messages);
+            request.add(
+                Message.user("[系统收尾要求] 本轮必须现在结束，禁止调用工具，也不要假装任务已经完成。请基于已有对话和证据给用户一份可直接阅读的阶段交付："
+                    + "先说明实际完成了什么和证据，再说明未完成项；最后写明停止原因与恢复所需条件。停止代码：" + code + "；停止原因：" + reason));
+            Checks.isTrue(RequestBudget
+                .assessRequest(request, List.of(), contextFitter.contextLimit(), state.getClient().capacity())
+                .fits(), () -> new IllegalStateException("收尾请求超出安全上下文预算"));
+            usage.start(request, contextFitter.contextLimit());
+            ModelResponse response = state.getClient().chat(List.copyOf(request), List.of());
+            usage.finish(response);
+            if (response.finishReason() != ModelResponse.FinishReason.STOP
+                || (response.toolCalls() != null && !response.toolCalls().isEmpty())
+                || !LoopMessageSupport.hasText(response.content())) {
+                return null;
+            }
+            return new FinalSummary(response.content(),
+                response.reasoningContent() == null ? "" : response.reasoningContent());
+        } catch (RuntimeException ignored) {
+            usage.abort();
+            // 收尾请求失败时同样清理线程中断标记，避免池化线程受影响
+            Thread.interrupted();
+            return null;
+        }
+    }
+
+    private static void emitFailureTerminalEvent(Consumer<SessionEvent> events, boolean emitFailure, RunOutcome outcome,
+        String code, String reason, String finalText, List<String> changed, List<String> checksOut,
+        List<PlanItem> plan) {
+        if (!emitFailure) return;
+        if (outcome.failure()) {
+            events.accept(new RunFailed(code, reason, true));
+            return;
+        }
+        events.accept(RunEnded.of(outcome, code, finalText, changed, checksOut, plan, List.of("根据停止原因处理后继续")));
     }
 
     /**

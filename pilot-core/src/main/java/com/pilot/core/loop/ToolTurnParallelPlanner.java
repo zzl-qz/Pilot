@@ -124,13 +124,9 @@ final class ToolTurnParallelPlanner {
             }
             String part = clean.substring(pos, end);
             pos = end + 1;
-            if (".".equals(part)) {
-                continue;
-            }
+            if (".".equals(part)) continue;
+            if ("..".equals(part) && segments.isEmpty()) return null;
             if ("..".equals(part)) {
-                if (segments.isEmpty()) {
-                    return null;
-                }
                 segments.removeLast();
                 continue;
             }
@@ -147,11 +143,14 @@ final class ToolTurnParallelPlanner {
      */
     private static boolean overlapsAny(Set<String> claimed, Set<String> candidates) {
         for (String candidate : candidates) {
-            for (String existing : claimed) {
-                if (isSameOrAncestor(existing, candidate) || isSameOrAncestor(candidate, existing)) {
-                    return true;
-                }
-            }
+            if (overlapsClaimed(claimed, candidate)) return true;
+        }
+        return false;
+    }
+
+    private static boolean overlapsClaimed(Set<String> claimed, String candidate) {
+        for (String existing : claimed) {
+            if (isSameOrAncestor(existing, candidate) || isSameOrAncestor(candidate, existing)) return true;
         }
         return false;
     }

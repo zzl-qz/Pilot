@@ -43,12 +43,9 @@ final class PublicResponseParsers {
         List<String> terms = new ArrayList<>();
         for (String part : parts) {
             String token = ARXIV_STRIP_CHARS.matcher(part).replaceAll("").strip();
-            if (!token.isEmpty()) {
-                terms.add("all:" + WebSearchHttpSupport.encode(token));
-                if (terms.size() >= 6) {
-                    break;
-                }
-            }
+            if (token.isEmpty()) continue;
+            terms.add("all:" + WebSearchHttpSupport.encode(token));
+            if (terms.size() >= 6) break;
         }
         if (terms.isEmpty()) {
             return "all:" + WebSearchHttpSupport.encode(cleaned);
@@ -86,33 +83,26 @@ final class PublicResponseParsers {
         for (JsonNode item : items) {
             String title = WebSearchHttpSupport.cleanText(item.path("full_name").asString(""));
             String hitUrl = item.path("html_url").asString("").strip();
+            if (title.isEmpty() && hitUrl.isEmpty()) continue;
             String desc = WebSearchHttpSupport.cleanText(item.path("description").asString(""));
             String lang = WebSearchHttpSupport.cleanText(item.path("language").asString(""));
             long stars = item.path("stargazers_count").asLong(0L);
-            StringBuilder snippet = new StringBuilder();
-            if (!lang.isEmpty() || stars > 0) {
-                snippet.append('[');
-                if (!lang.isEmpty()) {
-                    snippet.append(lang);
-                }
-                if (stars > 0) {
-                    if (!lang.isEmpty()) {
-                        snippet.append(" · ");
-                    }
-                    snippet.append('★').append(stars);
-                }
-                snippet.append("] ");
-            }
-            snippet.append(desc);
+            String snippet = formatGitHubSnippet(lang, stars, desc);
             String updated = WebSearchHttpSupport.normalizeDate(item.path("updated_at").asString(""));
-            if (!title.isEmpty() || !hitUrl.isEmpty()) {
-                hits.add(new SearchHit(title, hitUrl,
-                        WebSearchHttpSupport.truncate(snippet.toString().strip(), WebSearchHttpSupport.MAX_SNIPPET_CHARS),
-                        updated, List.of(source), Math.max(0.1, baseScore - idx * 0.03)));
-                idx++;
-            }
+            hits.add(new SearchHit(title, hitUrl,
+                    WebSearchHttpSupport.truncate(snippet.strip(), WebSearchHttpSupport.MAX_SNIPPET_CHARS),
+                    updated, List.of(source), Math.max(0.1, baseScore - idx * 0.03)));
+            idx++;
         }
         return hits;
+    }
+
+    private static String formatGitHubSnippet(String lang, long stars, String desc) {
+        if (lang.isEmpty() && stars <= 0) return desc;
+        StringBuilder meta = new StringBuilder("[");
+        if (!lang.isEmpty()) meta.append(lang);
+        if (stars > 0) meta.append(lang.isEmpty() ? "" : " · ").append('★').append(stars);
+        return meta.append("] ").append(desc).toString();
     }
 
     static List<SearchHit> parseStackExchange(ObjectMapper mapper, String body, String source, double baseScore) {
@@ -125,13 +115,7 @@ final class PublicResponseParsers {
             int answers = item.path("answer_count").asInt(0);
             int score = item.path("score").asInt(0);
             boolean answered = item.path("is_answered").asBoolean(false);
-            List<String> tags = new ArrayList<>();
-            for (JsonNode tag : item.path("tags")) {
-                String value = tag.asString("").strip();
-                if (!value.isEmpty() && tags.size() < 4) {
-                    tags.add(value);
-                }
-            }
+            List<String> tags = readTopTags(item.path("tags"), 4);
             StringBuilder snippet = new StringBuilder();
             snippet.append(answered ? "已解答" : "未采纳")
                     .append(" · 回答 ").append(answers)
@@ -150,6 +134,17 @@ final class PublicResponseParsers {
             }
         }
         return hits;
+    }
+
+    private static List<String> readTopTags(JsonNode tagsNode, int limit) {
+        List<String> tags = new ArrayList<>();
+        for (JsonNode tag : tagsNode) {
+            String value = tag.asString("").strip();
+            if (value.isEmpty()) continue;
+            tags.add(value);
+            if (tags.size() >= limit) break;
+        }
+        return tags;
     }
 
     static List<SearchHit> parseArxiv(String body, String source, int limit, double baseScore) throws Exception {

@@ -75,18 +75,14 @@ public class MavenSurefireAdapter implements VerifyAdapter {
      */
     public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode, Instant notBefore) {
         // 控制台汇总属于本次进程；工作区内的 XML 可能是别的模块或上次运行留下的
-        if (recognizes(Copies.text(rawOutput))) {
-            return parseConsoleSummary(rawOutput, exitCode);
-        }
+        if (recognizes(Copies.text(rawOutput))) return parseConsoleSummary(rawOutput, exitCode);
         List<Path> reportFiles = findSurefireXmlFiles(workspace, notBefore);
-        if (!reportFiles.isEmpty()) {
-            VerifyReport xml = parseXmlReports(reportFiles, exitCode);
-            if (notBefore == null && xml.isPassed()) {
-                return new VerifyReport(getAdapterName(), false, 0, 0, 0, List.of(), "报告缺少本次运行的起始快照");
-            }
-            return xml;
+        if (reportFiles.isEmpty()) return parseConsoleSummary(Copies.text(rawOutput), exitCode);
+        VerifyReport xml = parseXmlReports(reportFiles, exitCode);
+        if (notBefore == null && xml.isPassed()) {
+            return new VerifyReport(getAdapterName(), false, 0, 0, 0, List.of(), "报告缺少本次运行的起始快照");
         }
-        return parseConsoleSummary(Copies.text(rawOutput), exitCode);
+        return xml;
     }
 
     /**
@@ -119,27 +115,32 @@ public class MavenSurefireAdapter implements VerifyAdapter {
 
     private static Map<Path, String> stamps(Path root, List<String> modules) {
         Map<Path, String> result = new HashMap<>();
-        List<Path> reports = new ArrayList<>();
-        if (modules.isEmpty()) {
-            reports.addAll(findSurefireXmlFiles(root, null));
-        } else {
-            for (String module : modules) {
-                String name = module.startsWith(":") ? module.substring(1) : module;
-                if (name.matches("[\\p{L}\\p{N}_./-]+") && root.resolve(name).normalize().startsWith(root)) {
-                    collectXmlFilesInDir(root.resolve(name).resolve("target/surefire-reports"), reports, null);
-                }
-            }
-        }
-        for (Path file : reports) {
-            try {
-                if (file.toRealPath().startsWith(root) && Files.size(file) <= MAX_REPORT_BYTES) {
-                    result.put(file, Files.getLastModifiedTime(file) + "|" + Sha256.hex(file));
-                }
-            } catch (IOException transientReport) {
-                log.debug("未取得测试报告快照 {}", file, transientReport);
-            }
+        for (Path file : collectTargetReports(root, modules)) {
+            String stamp = readReportStamp(root, file);
+            if (stamp != null) result.put(file, stamp);
         }
         return result;
+    }
+
+    private static List<Path> collectTargetReports(Path root, List<String> modules) {
+        if (modules.isEmpty()) return findSurefireXmlFiles(root, null);
+        List<Path> reports = new ArrayList<>();
+        for (String module : modules) {
+            String name = module.startsWith(":") ? module.substring(1) : module;
+            if (!name.matches("[\\p{L}\\p{N}_./-]+") || !root.resolve(name).normalize().startsWith(root)) continue;
+            collectXmlFilesInDir(root.resolve(name).resolve("target/surefire-reports"), reports, null);
+        }
+        return reports;
+    }
+
+    private static String readReportStamp(Path root, Path file) {
+        try {
+            if (!file.toRealPath().startsWith(root) || Files.size(file) > MAX_REPORT_BYTES) return null;
+            return Files.getLastModifiedTime(file) + "|" + Sha256.hex(file);
+        } catch (IOException transientReport) {
+            log.debug("未取得测试报告快照 {}", file, transientReport);
+            return null;
+        }
     }
 
     private VerifyReport parseXmlReports(List<Path> reportFiles, int exitCode) {

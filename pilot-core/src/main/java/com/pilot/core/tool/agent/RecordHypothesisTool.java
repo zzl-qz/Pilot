@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -129,19 +130,20 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
             observationChars = 0;
         } else {
             // 仅由文件编辑触发的版本刷新：作废命令输出与被改文件，保留磁盘未变的已读文件观察
-            var it = observations.entrySet().iterator();
-            while (it.hasNext()) {
-                HypothesisObservation obs = it.next().getValue();
-                if (obs.getPath().isEmpty() || !currentFile(obs)) {
-                    observationChars -= obs.getOutput().length();
-                    it.remove();
-                }
-            }
-            observedIds.retainAll(observations.keySet());
+            pruneStaleObservations();
         }
-        if (steering != null) {
-            correction = ToolSupport.evidencePreview(steering, 400);
+        if (steering != null) correction = ToolSupport.evidencePreview(steering, 400);
+    }
+
+    private void pruneStaleObservations() {
+        var it = observations.entrySet().iterator();
+        while (it.hasNext()) {
+            HypothesisObservation obs = it.next().getValue();
+            if (!obs.getPath().isEmpty() && currentFile(obs)) continue;
+            observationChars -= obs.getOutput().length();
+            it.remove();
         }
+        observedIds.retainAll(observations.keySet());
     }
 
     /**
@@ -149,29 +151,19 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
      */
     public synchronized void observe(ToolCall call, String result, boolean running) {
         String id = call.callId();
-        if (id == null || id.isBlank() || result == null || result.isBlank()) {
-            return;
-        }
+        if (id == null || id.isBlank() || result == null || result.isBlank()) return;
         String path = "";
         String digest = "";
         if (ToolNames.READ_FILE.equals(call.name())) {
             path = Copies.trimmed(ToolSupport.stringArg(call.args(), "path"));
-            if (path.isEmpty() || running) {
-                return;
-            }
-            if (resolvePath != null && reads != null) {
-                try {
-                    digest = reads.observedDigest(resolvePath.apply(path));
-                } catch (RuntimeException inaccessible) {
-                    return;
-                }
-            }
+            if (path.isEmpty() || running) return;
+            Optional<String> resolved = resolveObservedDigest(path);
+            if (resolved.isEmpty()) return;
+            digest = resolved.get();
         } else if (ToolNames.RUN_COMMAND.equals(call.name()) || ToolNames.COMMAND_LOGS.equals(call.name())
                 || ToolNames.COMMAND_STATUS.equals(call.name())) {
             result = commandOutput(call, result, running);
-            if (result.isBlank()) {
-                return;
-            }
+            if (result.isBlank()) return;
         } else {
             return;
         }
@@ -179,15 +171,23 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         if (!observedIds.add(id)) {
             // 同一版本的调用 ID 不唯一时作废该 ID，防止证据静默重定向
             HypothesisObservation old = observations.remove(id);
-            if (old != null) {
-                observationChars -= old.getOutput().length();
-            }
+            if (old != null) observationChars -= old.getOutput().length();
             return;
         }
         observations.put(id, new HypothesisObservation(path, digest, result));
         observationChars += result.length();
         while (observationChars > MAX_OBSERVATION_CHARS && observations.size() > 1) {
             observationChars -= observations.pollFirstEntry().getValue().getOutput().length();
+        }
+    }
+
+    private Optional<String> resolveObservedDigest(String path) {
+        if (resolvePath == null || reads == null) return Optional.of("");
+        try {
+            String digest = reads.observedDigest(resolvePath.apply(path));
+            return Optional.of(digest == null ? "" : digest);
+        } catch (RuntimeException inaccessible) {
+            return Optional.empty();
         }
     }
 
@@ -221,14 +221,8 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         boolean revised = previous != null && VERDICTS.contains(previous.status())
                 && (!previous.status().equals(status) || !title.equals(previous.title())
                 || !criteria.equals(previous.falsificationCriteria()));
-        if (revised) {
-            if (round == lastRound || Copies.trimmed(args.reason()).isEmpty()) {
-                return "ERROR: 重开或改判已结案假设须提高 round 并用 reason 说明新反例或纠偏理由。";
-            }
-            if (VERDICTS.contains(status) && Copies.trimmed(args.evidence()).isEmpty()) {
-                return "ERROR: 改判须提供新的 evidence，或先重开为 TESTING。";
-            }
-        }
+        String revisionError = validateRevision(revised, round, lastRound, status, args);
+        if (revisionError != null) return revisionError;
 
         // 终态结论或显式携带 evidenceCallId 时，必须对照当前版本的工具观察完成实证核验
         int evidenceVersion = 0;
@@ -284,15 +278,29 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
             notes.append(entry.hypothesisId()).append(" [").append(entry.status()).append("] ")
                     .append(ToolSupport.evidencePreview(entry.title(), 160)).append("　证伪条件　")
                     .append(ToolSupport.evidencePreview(entry.falsificationCriteria(), 160));
-            if (!entry.evidenceCallId().isEmpty()) {
-                notes.append(entry.evidenceVersion() == version ? "　引用 " : "　历史引用，须复核 ")
-                        .append(entry.evidenceCallId())
-                        .append(" v").append(entry.evidenceVersion()).append(' ')
-                        .append(ToolSupport.evidencePreview(entry.evidence(), 240));
-            }
+            appendEntryReference(notes, entry);
             notes.append('\n');
         }
         return notes.toString().strip();
+    }
+
+    private void appendEntryReference(StringBuilder notes, Entry entry) {
+        if (entry.evidenceCallId().isEmpty()) return;
+        notes.append(entry.evidenceVersion() == version ? "　引用 " : "　历史引用，须复核 ")
+                .append(entry.evidenceCallId())
+                .append(" v").append(entry.evidenceVersion()).append(' ')
+                .append(ToolSupport.evidencePreview(entry.evidence(), 240));
+    }
+
+    private static String validateRevision(boolean revised, int round, int lastRound, String status, Args args) {
+        if (!revised) return null;
+        if (round == lastRound || Copies.trimmed(args.reason()).isEmpty()) {
+            return "ERROR: 重开或改判已结案假设须提高 round 并用 reason 说明新反例或纠偏理由。";
+        }
+        if (VERDICTS.contains(status) && Copies.trimmed(args.evidence()).isEmpty()) {
+            return "ERROR: 改判须提供新的 evidence，或先重开为 TESTING。";
+        }
+        return null;
     }
 
     private EvidenceResolution verifyEvidence(String evidence, String requestedCallId, boolean revised, Entry previous) {
@@ -300,24 +308,12 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
         String source = "";
         HypothesisObservation matchedObs = null;
         for (var item : observations.entrySet()) {
-            if (!requestedCallId.isEmpty() && !requestedCallId.equals(item.getKey())) {
-                continue;
-            }
+            if (!requestedCallId.isEmpty() && !requestedCallId.equals(item.getKey())) continue;
             HypothesisObservation candidate = item.getValue();
             String quote = candidate.match(evidence);
-            if (quote.isEmpty()) {
-                continue;
-            }
-            if (!source.isEmpty()) {
-                boolean sameUnchangedFile = matchedObs != null && !matchedObs.getPath().isEmpty()
-                        && HypothesisObservation.normalizePathText(matchedObs.getPath())
-                        .equals(HypothesisObservation.normalizePathText(candidate.getPath()))
-                        && matchedObs.getDigest().equals(candidate.getDigest())
-                        && HypothesisObservation.normalizePathText(matched)
-                        .equals(HypothesisObservation.normalizePathText(quote));
-                if (!sameUnchangedFile) {
-                    return EvidenceResolution.fail("ERROR: 多次工具调用包含相同观察，请用 evidenceCallId 指定其中一次。");
-                }
+            if (quote.isEmpty()) continue;
+            if (!source.isEmpty() && !isSameUnchangedFile(matchedObs, matched, candidate, quote)) {
+                return EvidenceResolution.fail("ERROR: 多次工具调用包含相同观察，请用 evidenceCallId 指定其中一次。");
             }
             source = item.getKey();
             matched = quote;
@@ -334,6 +330,16 @@ public class RecordHypothesisTool extends BoundTool.ReadOnly<RecordHypothesisToo
             return EvidenceResolution.fail("ERROR: 证据文件已变化，请重新读取并引用新的观察。");
         }
         return EvidenceResolution.ok(source, matched);
+    }
+
+    private static boolean isSameUnchangedFile(
+            HypothesisObservation matchedObs, String matched, HypothesisObservation candidate, String quote) {
+        return matchedObs != null && !matchedObs.getPath().isEmpty()
+                && HypothesisObservation.normalizePathText(matchedObs.getPath())
+                .equals(HypothesisObservation.normalizePathText(candidate.getPath()))
+                && matchedObs.getDigest().equals(candidate.getDigest())
+                && HypothesisObservation.normalizePathText(matched)
+                .equals(HypothesisObservation.normalizePathText(quote));
     }
 
     private String commandOutput(ToolCall call, String result, boolean running) {

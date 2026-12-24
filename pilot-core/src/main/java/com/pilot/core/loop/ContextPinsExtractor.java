@@ -76,14 +76,7 @@ final class ContextPinsExtractor {
             metadata.path("user_constraints")
                 .forEach(item -> addUserConstraint(item.asString(""), state.getUserConstraints()));
         }
-        if (metadata.path("modified_files").isArray()) {
-            metadata.path("modified_files").forEach(item -> {
-                String path = item.asString("").strip();
-                if (ToolCallPaths.validTrackedPath(path)) {
-                    state.getModifiedFiles().addLast(path);
-                }
-            });
-        }
+        inheritModifiedFiles(metadata.path("modified_files"), state.getModifiedFiles());
         // 旧版文件清单只在正文中查找，避免元数据里的用户原文恰好提及同名标签
         inheritModifiedFilesFromBody(text.substring(0, text.lastIndexOf(ContextPins.MARKER)), state.getModifiedFiles());
         if (metadata.path("dead_ends").isArray()) {
@@ -139,34 +132,44 @@ final class ContextPinsExtractor {
                 continue;
             }
             String cleanLine = LIST_PREFIX.matcher(line).replaceFirst("").strip();
-            for (String rawClause : CLAUSE_SPLIT.split(cleanLine)) {
-                String rawTrimmed = rawClause.strip();
-                if (rawTrimmed.endsWith("?") || rawTrimmed.endsWith("？")) {
-                    continue;
-                }
-                String clause = TRAILING_DELIM.matcher(rawTrimmed).replaceFirst("");
-                Matcher signal = PROHIBITION.matcher(clause);
-                if (!signal.find()) {
-                    signal = REQUIREMENT.matcher(clause);
-                    if (!signal.find()) {
-                        continue;
-                    }
-                }
-                // 禁止项可能埋在长句中间：围绕命中位置截取，保留前文适用对象并避免切破代理对
-                if (clause.length() > MAX_USER_CONSTRAINT_CHARS) {
-                    int start = Math.max(0, signal.start() - MAX_USER_CONSTRAINT_CHARS / 4);
-                    if (Character.isLowSurrogate(clause.charAt(start))) {
-                        start++;
-                    }
-                    int end = Math.min(clause.length(), start + MAX_USER_CONSTRAINT_CHARS);
-                    if (Character.isHighSurrogate(clause.charAt(end - 1))) {
-                        end--;
-                    }
-                    clause = clause.substring(start, end);
-                }
-                addUserConstraint(clause, constraints);
-            }
+            extractLineConstraints(cleanLine, constraints);
         }
+    }
+
+    private static void inheritModifiedFiles(JsonNode array, LinkedHashSet<String> target) {
+        if (!array.isArray()) return;
+        for (JsonNode item : array) {
+            String path = item.asString("").strip();
+            if (ToolCallPaths.validTrackedPath(path)) target.addLast(path);
+        }
+    }
+
+    private static void extractLineConstraints(String cleanLine, LinkedHashMap<String, String> constraints) {
+        for (String rawClause : CLAUSE_SPLIT.split(cleanLine)) {
+            String rawTrimmed = rawClause.strip();
+            if (rawTrimmed.endsWith("?") || rawTrimmed.endsWith("？")) continue;
+            String clause = TRAILING_DELIM.matcher(rawTrimmed).replaceFirst("");
+            int matchStart = findConstraintSignalStart(clause);
+            if (matchStart < 0) continue;
+            addUserConstraint(sliceAroundMatch(clause, matchStart), constraints);
+        }
+    }
+
+    private static int findConstraintSignalStart(String clause) {
+        Matcher prohibition = PROHIBITION.matcher(clause);
+        if (prohibition.find()) return prohibition.start();
+        Matcher requirement = REQUIREMENT.matcher(clause);
+        return requirement.find() ? requirement.start() : -1;
+    }
+
+    private static String sliceAroundMatch(String clause, int matchStart) {
+        // 禁止项可能埋在长句中间：围绕命中位置截取，保留前文适用对象并避免切破代理对
+        if (clause.length() <= MAX_USER_CONSTRAINT_CHARS) return clause;
+        int start = Math.max(0, matchStart - MAX_USER_CONSTRAINT_CHARS / 4);
+        if (Character.isLowSurrogate(clause.charAt(start))) start++;
+        int end = Math.min(clause.length(), start + MAX_USER_CONSTRAINT_CHARS);
+        if (Character.isHighSurrogate(clause.charAt(end - 1))) end--;
+        return clause.substring(start, end);
     }
 
     static void addActivatedSkill(String text, LinkedHashSet<String> skills) {

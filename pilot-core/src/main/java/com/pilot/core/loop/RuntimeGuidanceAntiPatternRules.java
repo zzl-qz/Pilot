@@ -54,18 +54,20 @@ final class RuntimeGuidanceAntiPatternRules {
             }
             ToolCall call = calls != null && i < calls.size() ? calls.get(i) : null;
             String toolName = call != null && call.name() != null ? call.name() : outcome.toolName();
-            if (ToolNames.FILE_EDITS.contains(toolName)) {
-                hasNonReadOnly = true;
-                if (isEditFailure(outcome)) {
-                    editFailures++;
-                    failedPath = extractPathArg(call, failedPath);
-                } else if (!isDeniedOrRunning(outcome)) {
-                    hasEditSuccess = true;
-                }
-            } else if (READ_ONLY_EXPLORE_TOOLS.contains(toolName)) {
+            if (READ_ONLY_EXPLORE_TOOLS.contains(toolName)) {
                 hasReadOnly = true;
-            } else if (toolName != null && !toolName.isBlank()) {
-                hasNonReadOnly = true;
+                continue;
+            }
+            if (!ToolNames.FILE_EDITS.contains(toolName)) {
+                hasNonReadOnly = hasNonReadOnly || (toolName != null && !toolName.isBlank());
+                continue;
+            }
+            hasNonReadOnly = true;
+            if (isEditFailure(outcome)) {
+                editFailures++;
+                failedPath = extractPathArg(call, failedPath);
+            } else if (!isDeniedOrRunning(outcome)) {
+                hasEditSuccess = true;
             }
         }
         return new TurnSummary(editFailures, hasEditSuccess, hasReadOnly && !hasNonReadOnly, hasNonReadOnly,

@@ -21,19 +21,16 @@ class ToolStartGuard implements Supplier<String> {
 
     @Override
     public String get() {
-        if (cancellation.cancelledBeforeTool()) {
-            return "运行已暂停或取消，本次调用未执行。";
-        }
-        if (correction == null || !correction.hasInput()) {
-            Message next = pendingInput.get();
-            if (next != null) {
-                correction = next;
-            }
-        }
-        if (cancellation.cancelledBeforeTool()) {
-            return "运行已暂停或取消，本次调用未执行。";
-        }
+        if (cancellation.cancelledBeforeTool()) return "运行已暂停或取消，本次调用未执行。";
+        pollPendingCorrection();
+        if (cancellation.cancelledBeforeTool()) return "运行已暂停或取消，本次调用未执行。";
         return correction != null && correction.hasInput() ? "用户已纠正当前任务，本次调用未执行，请重新规划。" : null;
+    }
+
+    private void pollPendingCorrection() {
+        if (correction != null && correction.hasInput()) return;
+        Message next = pendingInput.get();
+        if (next != null) correction = next;
     }
 
     Message correction() {

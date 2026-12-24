@@ -94,27 +94,32 @@ public class RememberTool extends BoundTool<RememberTool.Args> implements Writes
     private String listMemories(String scope) {
         try {
             StringBuilder out = new StringBuilder();
-            List<MemoryStore.Entry> entries = store.searchEntries(workspace, scope, null, null, LIST_LIMIT);
-            if (entries.isEmpty()) {
-                out.append("已采纳记忆：无");
-            } else {
-                out.append("已采纳记忆（").append(entries.size()).append(" 条）：");
-                for (MemoryStore.Entry entry : entries) {
-                    out.append("\n- [").append(entry.slug()).append("] (").append(entry.scope()).append('/')
-                            .append(entry.type()).append(") ").append(entry.title());
-                }
-            }
-            List<MemoryStore.Draft> drafts = store.listDrafts(workspace);
-            if (!drafts.isEmpty()) {
-                out.append("\n待审阅草稿（").append(drafts.size()).append(" 条）：");
-                for (MemoryStore.Draft draft : drafts) {
-                    out.append("\n- [").append(draft.id()).append("] (").append(draft.scope()).append('/')
-                            .append(draft.type()).append(") ").append(draft.title());
-                }
-            }
+            appendEntries(out, store.searchEntries(workspace, scope, null, null, LIST_LIMIT));
+            appendDrafts(out, store.listDrafts(workspace));
             return out.toString();
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
+        }
+    }
+
+    private static void appendEntries(StringBuilder out, List<MemoryStore.Entry> entries) {
+        if (entries.isEmpty()) {
+            out.append("已采纳记忆：无");
+            return;
+        }
+        out.append("已采纳记忆（").append(entries.size()).append(" 条）：");
+        for (MemoryStore.Entry entry : entries) {
+            out.append("\n- [").append(entry.slug()).append("] (").append(entry.scope()).append('/')
+                    .append(entry.type()).append(") ").append(entry.title());
+        }
+    }
+
+    private static void appendDrafts(StringBuilder out, List<MemoryStore.Draft> drafts) {
+        if (drafts.isEmpty()) return;
+        out.append("\n待审阅草稿（").append(drafts.size()).append(" 条）：");
+        for (MemoryStore.Draft draft : drafts) {
+            out.append("\n- [").append(draft.id()).append("] (").append(draft.scope()).append('/')
+                    .append(draft.type()).append(") ").append(draft.title());
         }
     }
 

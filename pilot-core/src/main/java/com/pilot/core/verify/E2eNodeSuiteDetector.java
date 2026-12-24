@@ -36,21 +36,36 @@ final class E2eNodeSuiteDetector {
         String scopePrefix = E2eSuiteDetector.scopePrefix(root, dir);
 
         // 优先匹配 package.json 声明的 E2E、Cypress 与集成/冒烟脚本
-        boolean playwrightMatched = false;
-        boolean cypressMatched = false;
-        if (Files.isRegularFile(packageJson)) {
-            String primaryEco = detectPrimaryNodeE2eScript(
-                    packageJson, dir, runner, scopePrefix, hasPlaywrightConfig, out);
-            playwrightMatched = "playwright".equals(primaryEco);
-            cypressMatched = "cypress".equals(primaryEco)
-                    || detectCypressScript(packageJson, dir, runner, scopePrefix, out);
-            detectNodeIntegrationScripts(packageJson, dir, runner, scopePrefix, out);
-        }
+        ScriptMatches matches = detectPackageScripts(packageJson, dir, runner, scopePrefix, hasPlaywrightConfig, out);
 
         // 未配置脚本但存在独立配置文件时回退为 npx 探测
         detectConfigOnlyNodeE2e(
-                dir, windows, scopePrefix, hasPlaywrightConfig && !playwrightMatched,
-                hasCypressConfig && !cypressMatched, out);
+                dir, windows, scopePrefix, hasPlaywrightConfig && !matches.playwright,
+                hasCypressConfig && !matches.cypress, out);
+    }
+
+    private static class ScriptMatches {
+
+        private final boolean playwright;
+        private final boolean cypress;
+
+        private ScriptMatches(boolean playwright, boolean cypress) {
+            this.playwright = playwright;
+            this.cypress = cypress;
+        }
+    }
+
+    private static ScriptMatches detectPackageScripts(Path packageJson, Path dir, String runner, String scopePrefix,
+                                                      boolean hasPlaywrightConfig,
+                                                      List<ProjectTestDetector.DetectedTestSuite> out) {
+        if (!Files.isRegularFile(packageJson)) return new ScriptMatches(false, false);
+        String primaryEco = detectPrimaryNodeE2eScript(
+                packageJson, dir, runner, scopePrefix, hasPlaywrightConfig, out);
+        boolean playwrightMatched = "playwright".equals(primaryEco);
+        boolean cypressMatched = "cypress".equals(primaryEco)
+                || detectCypressScript(packageJson, dir, runner, scopePrefix, out);
+        detectNodeIntegrationScripts(packageJson, dir, runner, scopePrefix, out);
+        return new ScriptMatches(playwrightMatched, cypressMatched);
     }
 
     private static String detectPrimaryNodeE2eScript(Path packageJson, Path dir, String runner, String scopePrefix,
@@ -91,12 +106,11 @@ final class E2eNodeSuiteDetector {
                                                List<ProjectTestDetector.DetectedTestSuite> out) {
         for (String scriptName : NODE_CYPRESS_SCRIPTS) {
             String script = ProjectTestDetector.readPackageJsonScript(packageJson, scriptName);
-            if (!script.isBlank() && !ProjectTestDetector.isPlaceholderNpmTest(script)) {
-                out.add(new ProjectTestDetector.DetectedTestSuite(
-                        "cypress", runner + " run " + scriptName, true,
-                        scopePrefix + "已识别 Cypress 脚本 scripts." + scriptName, dir));
-                return true;
-            }
+            if (script.isBlank() || ProjectTestDetector.isPlaceholderNpmTest(script)) continue;
+            out.add(new ProjectTestDetector.DetectedTestSuite(
+                    "cypress", runner + " run " + scriptName, true,
+                    scopePrefix + "已识别 Cypress 脚本 scripts." + scriptName, dir));
+            return true;
         }
         return false;
     }
@@ -128,14 +142,13 @@ final class E2eNodeSuiteDetector {
                     scopePrefix + (hasTests ? "检测到 Playwright 配置与 E2E 用例" : "检测到 Playwright 配置文件，尚无 E2E 测试文件"),
                     dir));
         }
-        if (needCypress) {
-            boolean hasTests = Files.isDirectory(dir.resolve("cypress"))
-                    && ProjectTestDetector.hasMatchingFiles(dir.resolve("cypress"), E2eNodeSuiteDetector::isCypressTestFile);
-            out.add(new ProjectTestDetector.DetectedTestSuite(
-                    "cypress", npx + " cypress run", hasTests,
-                    scopePrefix + (hasTests ? "检测到 Cypress 配置与 E2E 用例" : "检测到 Cypress 配置文件，尚无 E2E 测试文件"),
-                    dir));
-        }
+        if (!needCypress) return;
+        boolean hasTests = Files.isDirectory(dir.resolve("cypress"))
+                && ProjectTestDetector.hasMatchingFiles(dir.resolve("cypress"), E2eNodeSuiteDetector::isCypressTestFile);
+        out.add(new ProjectTestDetector.DetectedTestSuite(
+                "cypress", npx + " cypress run", hasTests,
+                scopePrefix + (hasTests ? "检测到 Cypress 配置与 E2E 用例" : "检测到 Cypress 配置文件，尚无 E2E 测试文件"),
+                dir));
     }
 
     private static boolean hasAnyFile(Path dir, List<String> names) {

@@ -37,46 +37,53 @@ final class TargetedTestCommandPlanner {
         Set<String> commands = new LinkedHashSet<>();
 
         // 1. 优先匹配受影响 Node 子项目中的域级检查脚本
-        if (changedFiles != null && !changedFiles.isEmpty()) {
-            Set<Path> nodeProjects = new LinkedHashSet<>();
-            for (String raw : changedFiles) {
-                Path project = ProjectTestDetector.projectForFile(root, raw);
-                if (project != null && Files.isRegularFile(project.resolve("package.json"))) {
-                    nodeProjects.add(project);
-                }
-            }
-            for (Path project : nodeProjects) {
-                for (String cmd : ProjectTestDetector.findTargetedNodeScripts(project, changedFiles, windows)) {
-                    commands.add(VerificationCheck.scopedCommand(root, project, cmd));
-                    if (commands.size() >= maxCommands) {
-                        return List.copyOf(commands);
-                    }
-                }
-            }
-        }
+        collectNodeDomainCommands(root, changedFiles, windows, maxCommands, commands);
+        if (commands.size() >= maxCommands) return List.copyOf(commands);
 
         // 2. 合并依赖图推荐测试与本次直接修改的测试文件，并翻译为精准单文件命令
         Set<String> candidateTests = new LinkedHashSet<>();
-        if (relatedTests != null) {
-            candidateTests.addAll(relatedTests);
-        }
-        if (changedFiles != null) {
-            for (String raw : changedFiles) {
-                if (!Texts.isBlank(raw) && CodeGraph.isTestPath(raw)) {
-                    candidateTests.add(raw.strip().replace('\\', '/'));
-                }
-            }
-        }
+        if (relatedTests != null) candidateTests.addAll(relatedTests);
+        collectChangedTestFiles(changedFiles, candidateTests);
         for (String testRel : candidateTests) {
             String cmd = buildTargetedCommandForTestFile(root, testRel, windows);
-            if (!cmd.isBlank()) {
-                commands.add(cmd);
-                if (commands.size() >= maxCommands) {
-                    break;
-                }
-            }
+            if (cmd.isBlank()) continue;
+            commands.add(cmd);
+            if (commands.size() >= maxCommands) break;
         }
         return List.copyOf(commands);
+    }
+
+    private static void collectNodeDomainCommands(Path root, Collection<String> changedFiles, boolean windows,
+            int maxCommands, Set<String> commands) {
+        if (changedFiles == null || changedFiles.isEmpty()) return;
+        for (Path project : collectAffectedNodeProjects(root, changedFiles)) {
+            addNodeProjectScripts(root, project, changedFiles, windows, maxCommands, commands);
+            if (commands.size() >= maxCommands) return;
+        }
+    }
+
+    private static Set<Path> collectAffectedNodeProjects(Path root, Collection<String> changedFiles) {
+        Set<Path> nodeProjects = new LinkedHashSet<>();
+        for (String raw : changedFiles) {
+            Path project = ProjectTestDetector.projectForFile(root, raw);
+            if (project != null && Files.isRegularFile(project.resolve("package.json"))) nodeProjects.add(project);
+        }
+        return nodeProjects;
+    }
+
+    private static void addNodeProjectScripts(Path root, Path project, Collection<String> changedFiles, boolean windows,
+            int maxCommands, Set<String> commands) {
+        for (String cmd : ProjectTestDetector.findTargetedNodeScripts(project, changedFiles, windows)) {
+            commands.add(VerificationCheck.scopedCommand(root, project, cmd));
+            if (commands.size() >= maxCommands) return;
+        }
+    }
+
+    private static void collectChangedTestFiles(Collection<String> changedFiles, Set<String> candidateTests) {
+        if (changedFiles == null) return;
+        for (String raw : changedFiles) {
+            if (!Texts.isBlank(raw) && CodeGraph.isTestPath(raw)) candidateTests.add(raw.strip().replace('\\', '/'));
+        }
     }
 
     /**
@@ -125,20 +132,18 @@ final class TargetedTestCommandPlanner {
             return VerificationCheck.scopedCommand(root, mvnRoot,
                     ProjectTestDetector.mavenGoalCommand(mvnRoot, modArg + "-Dtest=" + className + " test", windows));
         }
-        if (ProjectTestDetector.hasGradleManifest(projectDir) || ProjectTestDetector.hasGradleManifest(root)) {
-            Path gradleRoot = ProjectTestDetector.findGradleSettingsRoot(root, projectDir);
-            if (gradleRoot == null) {
-                gradleRoot = projectDir;
-            }
-            String task = "test";
-            if (!projectDir.equals(gradleRoot) && projectDir.startsWith(gradleRoot)) {
-                String rel = gradleRoot.relativize(projectDir).toString().replace('\\', '/');
-                task = ":" + rel.replace('/', ':') + ":test";
-            }
-            return VerificationCheck.scopedCommand(root, gradleRoot,
-                    ProjectTestDetector.gradleTaskCommand(gradleRoot, task + " --tests " + className, windows));
+        if (!ProjectTestDetector.hasGradleManifest(projectDir) && !ProjectTestDetector.hasGradleManifest(root)) {
+            return "";
         }
-        return "";
+        Path gradleRoot = ProjectTestDetector.findGradleSettingsRoot(root, projectDir);
+        if (gradleRoot == null) gradleRoot = projectDir;
+        String task = "test";
+        if (!projectDir.equals(gradleRoot) && projectDir.startsWith(gradleRoot)) {
+            String rel = gradleRoot.relativize(projectDir).toString().replace('\\', '/');
+            task = ":" + rel.replace('/', ':') + ":test";
+        }
+        return VerificationCheck.scopedCommand(root, gradleRoot,
+                ProjectTestDetector.gradleTaskCommand(gradleRoot, task + " --tests " + className, windows));
     }
 
     private static String buildNodeTargetedCommand(Path root, Path projectDir, String relInProject, boolean windows) {

@@ -165,18 +165,16 @@ final class RuntimeGuidanceBlockerRules {
             if (!inCommandOutput && ("输出:".equals(trimmed) || "输出：".equals(trimmed))) {
                 inCommandOutput = true;
             }
-            if (inCommandOutput || !isCommandHeaderLine(trimmed)) {
-                if (!filtered.isEmpty()) {
-                    filtered.append('\n');
-                }
-                filtered.append(line);
-            }
-            if (nl < 0) {
-                break;
-            }
+            if (inCommandOutput || !isCommandHeaderLine(trimmed)) appendLine(filtered, line);
+            if (nl < 0) break;
             start = nl + 1;
         }
         return filtered.toString();
+    }
+
+    private static void appendLine(StringBuilder target, String line) {
+        if (!target.isEmpty()) target.append('\n');
+        target.append(line);
     }
 
     private static boolean isCommandHeaderLine(String trimmed) {

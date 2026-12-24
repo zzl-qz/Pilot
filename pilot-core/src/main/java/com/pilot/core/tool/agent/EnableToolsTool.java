@@ -76,18 +76,21 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
                     .collect(Collectors.joining("；"));
             lines.add("以下工具当前不可用，未打开：" + details + "。");
         }
-        if (!result.unknown().isEmpty()) {
-            List<String> availableDeferred = registry.searchDeferred("*").stream()
-                    .filter(tool -> ToolRegistry.available(tool).available())
-                    .map(Tool::name)
-                    .toList();
-            String hint = availableDeferred.isEmpty() ? "" : " 当前可打开的扩展工具：" + String.join("、", availableDeferred);
-            lines.add("未找到以下工具：" + String.join("、", result.unknown()) + "。" + hint);
-        }
+        appendUnknownTools(lines, result.unknown());
         if (lines.isEmpty()) {
             return "没有新打开的工具。请传入有效的扩展工具名，或使用 query 参数检索可用扩展工具。";
         }
         return String.join("\n", lines);
+    }
+
+    private void appendUnknownTools(List<String> lines, List<String> unknown) {
+        if (unknown.isEmpty()) return;
+        List<String> availableDeferred = registry.searchDeferred("*").stream()
+                .filter(tool -> ToolRegistry.available(tool).available())
+                .map(Tool::name)
+                .toList();
+        String hint = availableDeferred.isEmpty() ? "" : " 当前可打开的扩展工具：" + String.join("、", availableDeferred);
+        lines.add("未找到以下工具：" + String.join("、", unknown) + "。" + hint);
     }
 
     private void appendToolSummaries(List<String> lines, List<String> toolNames) {
@@ -99,16 +102,7 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
     private String searchResponse(String query) {
         String rawQuery = query == null ? "*" : query.strip();
         List<Tool> matches = registry.searchDeferred(rawQuery);
-        if (matches.isEmpty()) {
-            List<Tool> coreMatches = findMatchingCoreTools(rawQuery);
-            if (!coreMatches.isEmpty()) {
-                String listed = coreMatches.stream()
-                        .map(tool -> "- " + tool.name() + parameterSummary(tool))
-                        .collect(Collectors.joining("\n"));
-                return "「" + rawQuery + "」对应的以下内置核心工具默认已就绪，可直接调用（无需 enable_tools）：\n" + listed;
-            }
-            return "未找到匹配「" + (query == null ? "" : query.strip()) + "」的扩展工具。";
-        }
+        if (matches.isEmpty()) return emptySearchResponse(rawQuery, query);
 
         List<String> availableLines = new ArrayList<>();
         List<String> unavailableLines = new ArrayList<>();
@@ -126,13 +120,19 @@ public class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
         if (!availableLines.isEmpty()) {
             out.append("可打开的扩展工具（传入 names 即可激活）：\n").append(String.join("\n", availableLines));
         }
-        if (!unavailableLines.isEmpty()) {
-            if (!out.isEmpty()) {
-                out.append("\n\n");
-            }
-            out.append("当前不可用的扩展工具：\n").append(String.join("\n", unavailableLines));
-        }
+        if (unavailableLines.isEmpty()) return out.toString();
+        if (!out.isEmpty()) out.append("\n\n");
+        out.append("当前不可用的扩展工具：\n").append(String.join("\n", unavailableLines));
         return out.toString();
+    }
+
+    private String emptySearchResponse(String rawQuery, String query) {
+        List<Tool> coreMatches = findMatchingCoreTools(rawQuery);
+        if (coreMatches.isEmpty()) return "未找到匹配「" + (query == null ? "" : query.strip()) + "」的扩展工具。";
+        String listed = coreMatches.stream()
+                .map(tool -> "- " + tool.name() + parameterSummary(tool))
+                .collect(Collectors.joining("\n"));
+        return "「" + rawQuery + "」对应的以下内置核心工具默认已就绪，可直接调用（无需 enable_tools）：\n" + listed;
     }
 
     private List<Tool> findMatchingCoreTools(String rawQuery) {

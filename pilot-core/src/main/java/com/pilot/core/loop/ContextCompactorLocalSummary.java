@@ -61,19 +61,9 @@ final class ContextCompactorLocalSummary {
         Map<String, String> names = ContextCompactorPruner.callNameIndex(folded);
         for (Message message : folded.reversed()) {
             String text = message.content();
-            if (text.isBlank()) {
-                continue;
-            }
-            if ("tool".equals(message.role()) && failures.size() < 4) {
-                String tool = names.getOrDefault(message.toolCallId(), "工具");
-                String issue = ContextPins.localToolFailure(tool, text);
-                if (!issue.isBlank()) {
-                    failures.add(Texts.oneLine(tool + " · " + issue, 200));
-                }
-            }
-            if (!"assistant".equals(message.role())) {
-                continue;
-            }
+            if (text.isBlank()) continue;
+            recordToolFailureIfNeeded(message, text, names, failures);
+            if (!"assistant".equals(message.role())) continue;
             if (isHighSignalNote(text)) {
                 highSignal.add(text);
             } else {
@@ -94,6 +84,14 @@ final class ContextCompactorLocalSummary {
                 .append(String.join("\n", new ArrayList<>(failures).reversed()));
         }
         return result.toString();
+    }
+
+    private static void recordToolFailureIfNeeded(Message message, String text, Map<String, String> names,
+        Set<String> failures) {
+        if (!"tool".equals(message.role()) || failures.size() >= 4) return;
+        String tool = names.getOrDefault(message.toolCallId(), "工具");
+        String issue = ContextPins.localToolFailure(tool, text);
+        if (!issue.isBlank()) failures.add(Texts.oneLine(tool + " · " + issue, 200));
     }
 
     private static boolean isHighSignalNote(String text) {

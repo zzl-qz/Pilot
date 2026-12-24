@@ -79,29 +79,36 @@ public class GitBranchTool extends GitActionTool<GitBranchTool.Args> {
     public String approvalDescription(Map<String, Object> args) {
         String action = normalizedAction(args);
         String target = ToolSupport.stringArg(args, "name");
-        if ("delete".equals(action)) {
-            if (isProtectedBranch(target)) {
-                return "高风险：尝试删除保护分支 " + target + "（" + PROTECTED_BRANCHES_DESC + " 受保护，执行时将被拦截）";
-            }
-            boolean forceDelete = isTruthyForce(args == null ? null : args.get("force"));
-            return forceDelete
-                    ? "高风险：强制删除本地分支 " + target + "（git branch -D 会丢弃未合并提交）"
-                    : "删除本地分支 " + target + "（git branch -d）";
+        return switch (action) {
+            case "delete" -> deleteApprovalDescription(target, args);
+            case "switch" -> switchApprovalDescription(target);
+            case "create" -> isProtectedBranch(target)
+                    ? "创建受保护命名分支 " + target + "（" + PROTECTED_BRANCHES_DESC + "）"
+                    : "";
+            default -> "";
+        };
+    }
+
+    private static String deleteApprovalDescription(String target, Map<String, Object> args) {
+        if (isProtectedBranch(target)) {
+            return "高风险：尝试删除保护分支 " + target + "（" + PROTECTED_BRANCHES_DESC + " 受保护，执行时将被拦截）";
         }
-        if ("switch".equals(action)) {
-            boolean dirty = hasUncommittedChanges();
-            if (isProtectedBranch(target) && dirty) {
-                return "工作区存在未提交改动，且正在切换到保护分支 " + target + "（存在冲突/误提交主线风险，建议先 git_stash）";
-            }
-            if (isProtectedBranch(target)) {
-                return "切换到保护分支 " + target + "（" + PROTECTED_BRANCHES_DESC + "；如需改动请新建特性分支）";
-            }
-            if (dirty) {
-                return "工作区存在未提交改动，切换分支到 " + target + " 可能引发冲突或带入脏改动，建议先 git_stash";
-            }
+        boolean forceDelete = isTruthyForce(args == null ? null : args.get("force"));
+        return forceDelete
+                ? "高风险：强制删除本地分支 " + target + "（git branch -D 会丢弃未合并提交）"
+                : "删除本地分支 " + target + "（git branch -d）";
+    }
+
+    private String switchApprovalDescription(String target) {
+        boolean dirty = hasUncommittedChanges();
+        if (isProtectedBranch(target) && dirty) {
+            return "工作区存在未提交改动，且正在切换到保护分支 " + target + "（存在冲突/误提交主线风险，建议先 git_stash）";
         }
-        if ("create".equals(action) && isProtectedBranch(target)) {
-            return "创建受保护命名分支 " + target + "（" + PROTECTED_BRANCHES_DESC + "）";
+        if (isProtectedBranch(target)) {
+            return "切换到保护分支 " + target + "（" + PROTECTED_BRANCHES_DESC + "；如需改动请新建特性分支）";
+        }
+        if (dirty) {
+            return "工作区存在未提交改动，切换分支到 " + target + " 可能引发冲突或带入脏改动，建议先 git_stash";
         }
         return "";
     }

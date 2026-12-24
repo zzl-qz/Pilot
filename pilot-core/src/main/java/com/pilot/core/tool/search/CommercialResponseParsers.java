@@ -100,28 +100,9 @@ final class CommercialResponseParsers {
 
     static ParsedResults parseSerper(JsonNode root) {
         List<String> answers = new ArrayList<>();
-        JsonNode answerBox = root.path("answerBox");
-        if (answerBox.isObject()) {
-            String ans = Copies.firstNonBlank(
-                    answerBox.path("answer").asString(""), answerBox.path("snippet").asString(""));
-            if (!ans.isEmpty()) {
-                answers.add(WebSearchHttpSupport.truncate(
-                        WebSearchHttpSupport.cleanText(ans), WebSearchHttpSupport.MAX_SNIPPET_CHARS));
-            }
-        }
+        appendSerperAnswerBox(root.path("answerBox"), answers);
         List<String> infoboxes = new ArrayList<>();
-        JsonNode kg = root.path("knowledgeGraph");
-        if (kg.isObject()) {
-            String formatted = WebSearchHttpSupport.formatInfobox(
-                    WebSearchHttpSupport.cleanText(kg.path("title").asString("")),
-                    WebSearchHttpSupport.truncate(
-                            WebSearchHttpSupport.cleanText(kg.path("description").asString("")),
-                            WebSearchHttpSupport.MAX_SNIPPET_CHARS),
-                    "");
-            if (!formatted.isEmpty()) {
-                infoboxes.add(formatted);
-            }
-        }
+        appendSerperKnowledgeGraph(root.path("knowledgeGraph"), infoboxes);
 
         // organic 为空时回落读取 news 结果列表
         JsonNode list = root.path("organic");
@@ -151,6 +132,26 @@ final class CommercialResponseParsers {
             }
         }
         return new ParsedResults(hits, answers, infoboxes, suggestions);
+    }
+
+    private static void appendSerperAnswerBox(JsonNode answerBox, List<String> answers) {
+        if (!answerBox.isObject()) return;
+        String ans = Copies.firstNonBlank(
+                answerBox.path("answer").asString(""), answerBox.path("snippet").asString(""));
+        if (ans.isEmpty()) return;
+        answers.add(WebSearchHttpSupport.truncate(
+                WebSearchHttpSupport.cleanText(ans), WebSearchHttpSupport.MAX_SNIPPET_CHARS));
+    }
+
+    private static void appendSerperKnowledgeGraph(JsonNode kg, List<String> infoboxes) {
+        if (!kg.isObject()) return;
+        String formatted = WebSearchHttpSupport.formatInfobox(
+                WebSearchHttpSupport.cleanText(kg.path("title").asString("")),
+                WebSearchHttpSupport.truncate(
+                        WebSearchHttpSupport.cleanText(kg.path("description").asString("")),
+                        WebSearchHttpSupport.MAX_SNIPPET_CHARS),
+                "");
+        if (!formatted.isEmpty()) infoboxes.add(formatted);
     }
 
     static ParsedResults parseExa(JsonNode root) {

@@ -143,37 +143,47 @@ class AgentLoopOutcomeRecorder {
         if (ToolNames.RUN_E2E_SPEC.equals(call.name())) {
             recordE2eSpecGateOutcome(outcome, completionGate);
         }
-        if (state.getPhaseRouter() != null) {
-            state.getPhaseRouter().onToolOutcome(call.name(), ToolResults.isError(outcome.result()),
-                !outcome.changedPaths().isEmpty(), !outcome.failureDigest().isBlank());
-            if (ToolNames.REQUEST_PLAN_APPROVAL.equals(call.name())
-                && workflowGuard.phase() == WorkflowGuard.Phase.IMPLEMENTING) {
-                state.getPhaseRouter().switchToExecution("编码计划已获用户批准，切换至执行模型");
-            }
-        }
+        notifyPhaseRouter(call, outcome, workflowGuard);
         if (!outcome.changedPaths().isEmpty() && !ToolResults.isError(outcome.result())
             && ToolNames.FILE_EDITS.contains(call.name())) {
             completionGate.recordFileEditDiagnostics(outcome.changedPaths(), outcome.result(),
                 state.getQualityWorkspace());
         }
         // 只要改动可验证源码，立刻让工作流与独立验证门禁中的旧测试结果失效
-        if (!outcome.changedPaths().isEmpty() && VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
-            if (ToolNames.FILE_EDITS.contains(call.name())) {
-                state.setEditedCodeDirectly(true);
-                completionGate.markDirectCodeEdit();
-            }
-            workflowGuard.recordCodeEdit(outcome.changedPaths());
-            state.getIndependentVerificationGate().onCodeChanged();
+        invalidateVerificationOnCodeEdit(call, outcome, completionGate, workflowGuard);
+        syncPlanProgress(call, outcome, workflowGuard);
+    }
+
+    private void notifyPhaseRouter(ToolCall call, ToolExecutor.Outcome outcome, WorkflowGuard workflowGuard) {
+        if (state.getPhaseRouter() == null) return;
+        state.getPhaseRouter().onToolOutcome(call.name(), ToolResults.isError(outcome.result()),
+            !outcome.changedPaths().isEmpty(), !outcome.failureDigest().isBlank());
+        if (ToolNames.REQUEST_PLAN_APPROVAL.equals(call.name())
+            && workflowGuard.phase() == WorkflowGuard.Phase.IMPLEMENTING) {
+            state.getPhaseRouter().switchToExecution("编码计划已获用户批准，切换至执行模型");
         }
-        if (ToolNames.UPDATE_PLAN.equals(call.name()) && !ToolResults.isError(outcome.result())) {
-            List<PlanItem> latestPlan = state.planSnapshot();
-            int completedNow = (int)latestPlan.stream().filter(PlanItem::done).count();
-            if (completedNow > state.getLastCompletedPlanSteps()) {
-                workflowGuard.onPlanStepCompleted();
-            }
-            state.setLastCompletedPlanSteps(completedNow);
-            workflowGuard.syncPlanProgress(latestPlan);
+    }
+
+    private void invalidateVerificationOnCodeEdit(ToolCall call, ToolExecutor.Outcome outcome,
+        CompletionGate completionGate, WorkflowGuard workflowGuard) {
+        if (outcome.changedPaths().isEmpty() || !VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
+            return;
         }
+        if (ToolNames.FILE_EDITS.contains(call.name())) {
+            state.setEditedCodeDirectly(true);
+            completionGate.markDirectCodeEdit();
+        }
+        workflowGuard.recordCodeEdit(outcome.changedPaths());
+        state.getIndependentVerificationGate().onCodeChanged();
+    }
+
+    private void syncPlanProgress(ToolCall call, ToolExecutor.Outcome outcome, WorkflowGuard workflowGuard) {
+        if (!ToolNames.UPDATE_PLAN.equals(call.name()) || ToolResults.isError(outcome.result())) return;
+        List<PlanItem> latestPlan = state.planSnapshot();
+        int completedNow = (int)latestPlan.stream().filter(PlanItem::done).count();
+        if (completedNow > state.getLastCompletedPlanSteps()) workflowGuard.onPlanStepCompleted();
+        state.setLastCompletedPlanSteps(completedNow);
+        workflowGuard.syncPlanProgress(latestPlan);
     }
 
     private void observeHypotheses(ToolCall call, ToolExecutor.Outcome outcome) {
@@ -204,13 +214,12 @@ class AgentLoopOutcomeRecorder {
             completionGate.recordE2eOutcome(true, "", "");
             return;
         }
-        if (failed) {
-            String raw = outcome.result() == null ? "" : outcome.result().strip();
-            String digest = !outcome.failureDigest().isBlank() ? outcome.failureDigest() : Texts.oneLine(raw, 400);
-            String sig =
-                !outcome.failureSignature().isBlank() ? outcome.failureSignature() : deriveE2eFailureSignature(raw);
-            completionGate.recordE2eOutcome(false, digest, sig);
-        }
+        if (!failed) return;
+        String raw = outcome.result() == null ? "" : outcome.result().strip();
+        String digest = !outcome.failureDigest().isBlank() ? outcome.failureDigest() : Texts.oneLine(raw, 400);
+        String sig =
+            !outcome.failureSignature().isBlank() ? outcome.failureSignature() : deriveE2eFailureSignature(raw);
+        completionGate.recordE2eOutcome(false, digest, sig);
     }
 
     private static String deriveE2eFailureSignature(String raw) {

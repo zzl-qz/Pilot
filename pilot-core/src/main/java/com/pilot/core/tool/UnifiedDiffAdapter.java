@@ -112,16 +112,11 @@ public final class UnifiedDiffAdapter {
 
     private static boolean looksLikeUnifiedDiff(List<String> lines, int start) {
         String first = lines.get(start);
-        if (first.startsWith("diff --git ")) {
-            return true;
-        }
-        if (first.startsWith("--- ") && looksLikeDiffFilePath(first.substring(4))) {
-            for (int i = start + 1; i < Math.min(lines.size(), start + 4); i++) {
-                String candidate = lines.get(i);
-                if (candidate.startsWith("+++ ") && looksLikeDiffFilePath(candidate.substring(4))) {
-                    return true;
-                }
-            }
+        if (first.startsWith("diff --git ")) return true;
+        if (!first.startsWith("--- ") || !looksLikeDiffFilePath(first.substring(4))) return false;
+        for (int i = start + 1; i < Math.min(lines.size(), start + 4); i++) {
+            String candidate = lines.get(i);
+            if (candidate.startsWith("+++ ") && looksLikeDiffFilePath(candidate.substring(4))) return true;
         }
         return false;
     }
@@ -218,9 +213,7 @@ public final class UnifiedDiffAdapter {
             }
             if (line.startsWith("+")) {
                 out.add(line);
-                if (newRemaining > 0) {
-                    newRemaining--;
-                }
+                newRemaining = Math.max(0, newRemaining - 1);
             }
             i++;
         }
@@ -233,9 +226,7 @@ public final class UnifiedDiffAdapter {
         int newRemaining = 0;
         while (i < lines.size()) {
             String line = lines.get(i);
-            if (isNextFileBoundary(lines, i, oldRemaining > 0 || newRemaining > 0)) {
-                break;
-            }
+            if (isNextFileBoundary(lines, i, oldRemaining > 0 || newRemaining > 0)) break;
             if (line.startsWith("\\ No newline")) {
                 i++;
                 continue;
@@ -247,22 +238,14 @@ public final class UnifiedDiffAdapter {
                 out.add(line);
             } else if (line.startsWith(" ") || line.isEmpty()) {
                 out.add(line.isEmpty() ? " " : line);
-                if (oldRemaining > 0) {
-                    oldRemaining--;
-                }
-                if (newRemaining > 0) {
-                    newRemaining--;
-                }
+                oldRemaining = Math.max(0, oldRemaining - 1);
+                newRemaining = Math.max(0, newRemaining - 1);
             } else if (line.startsWith("-")) {
                 out.add(line);
-                if (oldRemaining > 0) {
-                    oldRemaining--;
-                }
+                oldRemaining = Math.max(0, oldRemaining - 1);
             } else if (line.startsWith("+")) {
                 out.add(line);
-                if (newRemaining > 0) {
-                    newRemaining--;
-                }
+                newRemaining = Math.max(0, newRemaining - 1);
             }
             i++;
         }
@@ -331,22 +314,16 @@ public final class UnifiedDiffAdapter {
             startNum = startNum * 10 + (line.charAt(i) - '0');
             i++;
         }
-        if (i == start) {
-            return null;
-        }
+        if (i == start) return null;
         int count = startNum == 0 ? 0 : 1;
-        if (i < len && line.charAt(i) == ',') {
-            int countStart = ++i;
-            count = 0;
-            while (i < len && Character.isDigit(line.charAt(i))) {
-                count = count * 10 + (line.charAt(i) - '0');
-                i++;
-            }
-            if (i == countStart) {
-                return null;
-            }
+        if (i >= len || line.charAt(i) != ',') return new HunkSpan(count, i);
+        int countStart = ++i;
+        count = 0;
+        while (i < len && Character.isDigit(line.charAt(i))) {
+            count = count * 10 + (line.charAt(i) - '0');
+            i++;
         }
-        return new HunkSpan(count, i);
+        return i == countStart ? null : new HunkSpan(count, i);
     }
 
     private static int skipSpaces(String line, int start) {

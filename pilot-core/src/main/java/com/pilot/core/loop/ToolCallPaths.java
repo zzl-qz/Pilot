@@ -23,28 +23,27 @@ final class ToolCallPaths {
      */
     static String describe(ToolCall call) {
         Map<String, Object> args = call.args();
-        Object target = args == null ? null : args.get("path");
-        if (target == null && args != null && ToolNames.MOVE_FILE.equals(call.name())) {
+        if (args == null) return call.name();
+        Object target = args.get("path");
+        if (target != null) return call.name() + " " + target;
+        String special = describeMoveOrPatch(call.name(), args);
+        if (special != null) return special;
+        target = args.get("pattern");
+        if (target == null) target = args.get("command");
+        return target == null ? call.name() : call.name() + " " + target;
+    }
+
+    private static String describeMoveOrPatch(String toolName, Map<String, Object> args) {
+        if (ToolNames.MOVE_FILE.equals(toolName)) {
             Object source = args.get("source");
             Object dest = args.get("destination");
-            if (source != null || dest != null) {
-                return call.name() + " " + String.valueOf(source) + " -> " + String.valueOf(dest);
-            }
+            return source != null || dest != null ? toolName + " " + source + " -> " + dest : null;
         }
-        if (target == null && args != null && ToolNames.APPLY_PATCH.equals(call.name())
-            && args.get("patch") instanceof String patch) {
+        if (ToolNames.APPLY_PATCH.equals(toolName) && args.get("patch") instanceof String patch) {
             List<String> patchPaths = ToolPaths.fromPatch(patch);
-            if (!patchPaths.isEmpty()) {
-                return call.name() + " " + String.join(", ", patchPaths);
-            }
+            return patchPaths.isEmpty() ? null : toolName + " " + String.join(", ", patchPaths);
         }
-        if (target == null && args != null) {
-            target = args.get("pattern");
-        }
-        if (target == null && args != null) {
-            target = args.get("command");
-        }
-        return target == null ? call.name() : call.name() + " " + target;
+        return null;
     }
 
     /**
@@ -52,19 +51,9 @@ final class ToolCallPaths {
      */
     static void collectTouched(ToolCall call, Set<String> read, Set<String> modified, Function<String, Tool> lookup) {
         Map<String, Object> args = call.args();
-        if (args == null) {
-            return;
-        }
+        if (args == null) return;
         Tool tool = lookup == null ? null : lookup.apply(call.name());
-        if (tool != null) {
-            List<String> declaredReads = tool.readPaths(args);
-            List<String> declaredWrites = tool.writtenPaths(args);
-            if (!declaredReads.isEmpty() || !declaredWrites.isEmpty()) {
-                addTrackedPaths(read, declaredReads);
-                addTrackedPaths(modified, declaredWrites);
-                return;
-            }
-        }
+        if (collectDeclaredPaths(tool, args, read, modified)) return;
         switch (call.name()) {
             case ToolNames.READ_FILE -> addTrackedPath(read, args.get("path"));
             case ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.DELETE_FILE ->
@@ -97,12 +86,20 @@ final class ToolCallPaths {
         }
     }
 
+    private static boolean collectDeclaredPaths(Tool tool, Map<String, Object> args, Set<String> read,
+        Set<String> modified) {
+        if (tool == null) return false;
+        List<String> declaredReads = tool.readPaths(args);
+        List<String> declaredWrites = tool.writtenPaths(args);
+        if (declaredReads.isEmpty() && declaredWrites.isEmpty()) return false;
+        addTrackedPaths(read, declaredReads);
+        addTrackedPaths(modified, declaredWrites);
+        return true;
+    }
+
     private static void addTrackedPath(Set<String> target, Object value) {
-        if (value instanceof String path) {
-            String trimmed = path.strip();
-            if (validTrackedPath(trimmed)) {
-                target.add(trimmed);
-            }
-        }
+        if (!(value instanceof String path)) return;
+        String trimmed = path.strip();
+        if (validTrackedPath(trimmed)) target.add(trimmed);
     }
 }

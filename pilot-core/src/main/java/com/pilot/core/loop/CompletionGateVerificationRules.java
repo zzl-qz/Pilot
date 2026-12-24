@@ -36,16 +36,16 @@ class CompletionGateVerificationRules {
             return null;
         }
         String detail = syntaxGuard.formatSummary();
-        if (syntaxPrompts < MAX_SYNTAX_PROMPTS) {
-            syntaxPrompts++;
-            String prompt = "[交付门禁：存在未修复语法错误]\n以下已改动文件仍存在语法诊断错误，禁止直接交付：\n" + detail + "\n\n请立即：\n1. 先修复上述全部语法/缩进错误；\n"
-                + "2. 运行与改动最相关的验证命令（构建、测试或语法检查）确认最新代码可通过；\n"
-                + "3. 核对 `git diff` 并逐条对照用户需求，确认每项行为改动均已真实落地且补齐对应回归断言（不要仅依赖基线旧测试）。";
-            return new CompletionGate.Nudge(prompt, "存在未修复语法诊断错误，已要求先修复并验证", syntaxPrompts, MAX_SYNTAX_PROMPTS);
+        if (syntaxPrompts >= MAX_SYNTAX_PROMPTS) {
+            return new CompletionGate.Nudge("以下已改动文件仍存在未修复语法错误，已停止交付：\n" + detail,
+                "达到语法修复提醒上限，仍存在未修复语法错误（" + String.join(", ", syntaxGuard.unresolvedPaths()) + "），已停止",
+                MAX_SYNTAX_PROMPTS, MAX_SYNTAX_PROMPTS, CompletionGate.HaltKind.VERIFICATION_FAILED);
         }
-        return new CompletionGate.Nudge("以下已改动文件仍存在未修复语法错误，已停止交付：\n" + detail,
-            "达到语法修复提醒上限，仍存在未修复语法错误（" + String.join(", ", syntaxGuard.unresolvedPaths()) + "），已停止",
-            MAX_SYNTAX_PROMPTS, MAX_SYNTAX_PROMPTS, CompletionGate.HaltKind.VERIFICATION_FAILED);
+        syntaxPrompts++;
+        String prompt = "[交付门禁：存在未修复语法错误]\n以下已改动文件仍存在语法诊断错误，禁止直接交付：\n" + detail + "\n\n请立即：\n1. 先修复上述全部语法/缩进错误；\n"
+            + "2. 运行与改动最相关的验证命令（构建、测试或语法检查）确认最新代码可通过；\n"
+            + "3. 核对 `git diff` 并逐条对照用户需求，确认每项行为改动均已真实落地且补齐对应回归断言（不要仅依赖基线旧测试）。";
+        return new CompletionGate.Nudge(prompt, "存在未修复语法诊断错误，已要求先修复并验证", syntaxPrompts, MAX_SYNTAX_PROMPTS);
     }
 
     /** 默认模式下的验证底线：红灯失败拦截、二次改码未复测拦截、首次完全未验轻量提醒 */
@@ -211,48 +211,37 @@ class CompletionGateVerificationRules {
             return null;
         }
         boolean pureVcsRun = state.isPureRoutineVcsRun();
-        if (!pureVcsRun) {
-            CompletionGate.Nudge lintHalt = assessLintUnderPressure(workspace, changedFiles);
-            if (lintHalt != null) {
-                return lintHalt;
-            }
+        CompletionGate.Nudge lintHalt = pureVcsRun ? null : assessLintUnderPressure(workspace, changedFiles);
+        if (lintHalt != null) return lintHalt;
+        if (!CompletionGateWorkspaceScanner.touchesCode(changedFiles)) return null;
+        if (state.needsVerification(checks)) return haltUnverifiedUnderPressure(checks, pureVcsRun);
+        if (pureVcsRun) return null;
+        String reactorGap = state.mavenReactorGap(workspace, changedFiles, checks);
+        return reactorGap == null ? null
+            : new CompletionGate.Nudge(reactorGap, "上下文接近上限且多模块 Maven 验证未覆盖上游改动，已停止", MAX_VERIFY_PROMPTS,
+                MAX_VERIFY_PROMPTS, CompletionGate.HaltKind.VERIFICATION_MISSING);
+    }
+
+    private CompletionGate.Nudge haltUnverifiedUnderPressure(List<String> checks, boolean pureVcsRun) {
+        if (state.hasCurrentVersionFailure(checks)) {
+            return new CompletionGate.Nudge("当前版本的构建或测试验证失败。停止并如实报告已完成项与验证失败原因。", "上下文接近上限且构建或测试验证仍失败，已停止",
+                MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, CompletionGate.HaltKind.VERIFICATION_FAILED);
         }
-        if (CompletionGateWorkspaceScanner.touchesCode(changedFiles) && state.needsVerification(checks)) {
-            if (state.hasCurrentVersionFailure(checks)) {
-                return new CompletionGate.Nudge("当前版本的构建或测试验证失败。停止并如实报告已完成项与验证失败原因。", "上下文接近上限且构建或测试验证仍失败，已停止",
-                    MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, CompletionGate.HaltKind.VERIFICATION_FAILED);
-            }
-            if (!pureVcsRun) {
-                return new CompletionGate.Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "上下文接近上限且改动尚未验证，已停止",
-                    MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, CompletionGate.HaltKind.VERIFICATION_MISSING);
-            }
-        }
-        if (!pureVcsRun && CompletionGateWorkspaceScanner.touchesCode(changedFiles)) {
-            String reactorGap = state.mavenReactorGap(workspace, changedFiles, checks);
-            if (reactorGap != null) {
-                return new CompletionGate.Nudge(reactorGap, "上下文接近上限且多模块 Maven 验证未覆盖上游改动，已停止", MAX_VERIFY_PROMPTS,
-                    MAX_VERIFY_PROMPTS, CompletionGate.HaltKind.VERIFICATION_MISSING);
-            }
-        }
-        return null;
+        if (pureVcsRun) return null;
+        return new CompletionGate.Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "上下文接近上限且改动尚未验证，已停止",
+            MAX_VERIFY_PROMPTS, MAX_VERIFY_PROMPTS, CompletionGate.HaltKind.VERIFICATION_MISSING);
     }
 
     private CompletionGate.Nudge assessLintUnderPressure(Path workspace, Set<String> changedFiles) {
         LintGate.LintAssessment lint = lintGate.assess(workspace, changedFiles, false);
-        if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED) {
-            if (lint.integrityViolation()) {
-                return new CompletionGate.Nudge(lint.prompt(), lint.reason(), 1, 1,
-                    CompletionGate.HaltKind.LINT_BLOCKED);
-            }
-            if (lintGate.stopsOnFailure()) {
-                return new CompletionGate.Nudge(lint.prompt(), lint.reason(), 1, 1, CompletionGate.HaltKind.LINT_STOP);
-            }
+        if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED && lint.integrityViolation()) {
+            return new CompletionGate.Nudge(lint.prompt(), lint.reason(), 1, 1, CompletionGate.HaltKind.LINT_BLOCKED);
         }
-        if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS
-            || lint.kind() == LintGate.LintAssessment.Kind.FAILED) && lintGate.stopsOnFailure()) {
-            return new CompletionGate.Nudge(lint.prompt(), lint.reason(), 1, 1, CompletionGate.HaltKind.LINT_STOP);
-        }
-        return null;
+        boolean stoppable = lint.kind() == LintGate.LintAssessment.Kind.BLOCKED
+            || lint.kind() == LintGate.LintAssessment.Kind.FINDINGS
+            || lint.kind() == LintGate.LintAssessment.Kind.FAILED;
+        if (!stoppable || !lintGate.stopsOnFailure()) return null;
+        return new CompletionGate.Nudge(lint.prompt(), lint.reason(), 1, 1, CompletionGate.HaltKind.LINT_STOP);
     }
 
     private CompletionGate.Nudge blockDefaultModeRedFailure(Set<String> changedFiles, List<String> safeChecks,
@@ -291,17 +280,17 @@ class CompletionGateVerificationRules {
         if (state.isCodeDirtySincePassingCheck() && CompletionGateState.hasPassingCheck(checks)) {
             base += "\n（注意：上述验证早于最近一次代码修改，请对最新代码重跑验证）";
         }
-        if (state.isFailingCheckSinceLastCodeChange() && !state.getLastFailureDigest().isBlank()) {
-            base += "\n\n" + state.getLastFailureDigest();
-            int sameStreak = state.getConvergenceGuard().sameSignatureStreak();
-            if (sameStreak >= 2) {
-                base += "\n（停滞预警：同一错误签名已连续出现 " + sameStreak + " 次，请勿重复相同补丁，先重读根因并更换修复方案。）";
-            }
-        }
-        if (state.hasRuntimeOrE2eFailure()) {
-            base += "\n\n" + describeRuntimeOrE2eFailure();
-        }
+        base += formatFailureDigestSection();
+        if (state.hasRuntimeOrE2eFailure()) base += "\n\n" + describeRuntimeOrE2eFailure();
         return base;
+    }
+
+    private String formatFailureDigestSection() {
+        if (!state.isFailingCheckSinceLastCodeChange() || state.getLastFailureDigest().isBlank()) return "";
+        String section = "\n\n" + state.getLastFailureDigest();
+        int sameStreak = state.getConvergenceGuard().sameSignatureStreak();
+        if (sameStreak < 2) return section;
+        return section + "\n（停滞预警：同一错误签名已连续出现 " + sameStreak + " 次，请勿重复相同补丁，先重读根因并更换修复方案。）";
     }
 
     private String describeRuntimeOrE2eNudgeReason() {
@@ -322,14 +311,11 @@ class CompletionGateVerificationRules {
                 .append(", failedRequests=").append(state.getBrowserFailedRequests()).append(", layoutPassed=")
                 .append(state.isBrowserLayoutPassed());
         }
-        if (state.hasE2eFailure()) {
-            if (!out.isEmpty()) {
-                out.append('\n');
-            }
-            out.append("[E2E 验收硬门禁拦截] ");
-            String digest = state.getE2eFailureDigest();
-            out.append(digest.isBlank() ? "当前代码版本 E2E 验收未通过（签名：" + state.getE2eFailureSignature() + "）" : digest);
-        }
+        if (!state.hasE2eFailure()) return out.toString();
+        if (!out.isEmpty()) out.append('\n');
+        out.append("[E2E 验收硬门禁拦截] ");
+        String digest = state.getE2eFailureDigest();
+        out.append(digest.isBlank() ? "当前代码版本 E2E 验收未通过（签名：" + state.getE2eFailureSignature() + "）" : digest);
         return out.toString();
     }
 

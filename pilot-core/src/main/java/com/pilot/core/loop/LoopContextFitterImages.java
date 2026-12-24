@@ -36,30 +36,28 @@ final class LoopContextFitterImages {
 
     /** 服务端报图片无法解码时，优先解析报错序号精准剔除单张坏图；解析不到时退回删最近或全部图片 */
     static boolean stripRejectedImagesForServerError(List<Message> messages, String errorMessage, boolean stripAll) {
-        if (messages == null || messages.size() <= 1) {
-            return false;
-        }
+        if (messages == null || messages.size() <= 1) return false;
+        if (!stripAll && errorMessage != null && stripByErrorHint(messages, errorMessage)) return true;
+        return stripAll ? stripAllImageMessages(messages) : stripLatestImageMessage(messages);
+    }
+
+    private static boolean stripAllImageMessages(List<Message> messages) {
         boolean stripped = false;
-        if (!stripAll && errorMessage != null) {
-            stripped = stripByErrorHint(messages, errorMessage);
-        }
-        if (!stripped && stripAll) {
-            for (int i = 1; i < messages.size(); i++) {
-                if (hasImageAttachments(messages.get(i))) {
-                    stripImagesAt(messages, i);
-                    stripped = true;
-                }
-            }
-        } else if (!stripped) {
-            for (int i = messages.size() - 1; i >= 1; i--) {
-                if (hasImageAttachments(messages.get(i))) {
-                    stripImagesAt(messages, i);
-                    stripped = true;
-                    break;
-                }
-            }
+        for (int i = 1; i < messages.size(); i++) {
+            if (!hasImageAttachments(messages.get(i))) continue;
+            stripImagesAt(messages, i);
+            stripped = true;
         }
         return stripped;
+    }
+
+    private static boolean stripLatestImageMessage(List<Message> messages) {
+        for (int i = messages.size() - 1; i >= 1; i--) {
+            if (!hasImageAttachments(messages.get(i))) continue;
+            stripImagesAt(messages, i);
+            return true;
+        }
+        return false;
     }
 
     /** 纯文本模型不支持图片输入时，将全部图片附件降级为可回读的文本路径引用 */
@@ -79,24 +77,22 @@ final class LoopContextFitterImages {
 
     private static boolean stripByErrorHint(List<Message> messages, String errorMessage) {
         Matcher matcher = ERROR_MESSAGE_INDEX.matcher(errorMessage);
-        if (!matcher.find()) {
-            return false;
-        }
+        if (!matcher.find()) return false;
+        int hint;
+        int part;
         try {
-            int hint = Integer.parseInt(matcher.group(1));
-            // system 消息单独传递可能导致下标偏移，按 ±3 邻近窗口探测
-            for (int delta : new int[] {0, 1, -1, 2, -2, 3, -3}) {
-                int idx = hint + delta;
-                if (idx >= 1 && idx < messages.size() && hasImageAttachments(messages.get(idx))) {
-                    int part = matcher.group(2) == null ? -1 : Integer.parseInt(matcher.group(2));
-                    if (part < 0 || !stripImagePart(messages, idx, part)) {
-                        stripImagesAt(messages, idx);
-                    }
-                    return true;
-                }
-            }
+            hint = Integer.parseInt(matcher.group(1));
+            part = matcher.group(2) == null ? -1 : Integer.parseInt(matcher.group(2));
         } catch (NumberFormatException ignored) {
             // 忽略异常索引，交由调用方回退倒序清理最近图片消息
+            return false;
+        }
+        // system 消息单独传递可能导致下标偏移，按 ±3 邻近窗口探测
+        for (int delta : new int[] {0, 1, -1, 2, -2, 3, -3}) {
+            int idx = hint + delta;
+            if (idx < 1 || idx >= messages.size() || !hasImageAttachments(messages.get(idx))) continue;
+            if (part < 0 || !stripImagePart(messages, idx, part)) stripImagesAt(messages, idx);
+            return true;
         }
         return false;
     }
@@ -114,32 +110,31 @@ final class LoopContextFitterImages {
         int image = 0;
         for (int i = 0; i < message.attachments().size(); i++) {
             Attachment attachment = message.attachments().get(i);
-            if (!attachment.image()) {
-                continue;
-            }
+            if (!attachment.image()) continue;
             if (!positions.isEmpty()) {
                 int position = Math.min(message.content().length(), positions.get(image));
-                if (position > cursor) {
-                    part++;
-                }
+                part += position > cursor ? 1 : 0;
                 cursor = Math.max(cursor, position);
             }
             if (part == rejectedPart) {
-                List<Attachment> remaining = new ArrayList<>(message.attachments());
-                remaining.remove(i);
-                List<Integer> keptPositions = new ArrayList<>(positions);
-                if (!keptPositions.isEmpty()) {
-                    keptPositions.remove(image);
-                }
-                String note = "\n[图片因模型接口无法解码已移除：" + attachment.name() + "。本轮未看到该图片，请勿推断其内容。]";
-                messages.set(index, new Message(message.role(), ContextPins.appendBodyNote(message.content(), note),
-                    message.toolCalls(), message.toolCallId(), remaining, keptPositions, message.reasoningContent()));
+                removeRejectedImageAttachment(messages, index, message, i, image, attachment);
                 return true;
             }
             part++;
             image++;
         }
         return false;
+    }
+
+    private static void removeRejectedImageAttachment(List<Message> messages, int index, Message message,
+        int attachmentIndex, int imageIndex, Attachment attachment) {
+        List<Attachment> remaining = new ArrayList<>(message.attachments());
+        remaining.remove(attachmentIndex);
+        List<Integer> keptPositions = new ArrayList<>(message.imagePositions());
+        if (!keptPositions.isEmpty()) keptPositions.remove(imageIndex);
+        String note = "\n[图片因模型接口无法解码已移除：" + attachment.name() + "。本轮未看到该图片，请勿推断其内容。]";
+        messages.set(index, new Message(message.role(), ContextPins.appendBodyNote(message.content(), note),
+            message.toolCalls(), message.toolCallId(), remaining, keptPositions, message.reasoningContent()));
     }
 
     private static void stripImagesAt(List<Message> messages, int index) {

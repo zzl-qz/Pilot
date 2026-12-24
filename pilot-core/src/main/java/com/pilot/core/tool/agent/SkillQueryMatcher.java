@@ -65,39 +65,50 @@ final class SkillQueryMatcher {
         while (i < len) {
             int cp = segment.codePointAt(i);
             if (isHan(cp)) {
-                int start = i;
-                List<Integer> offsets = new ArrayList<>();
-                while (i < len && isHan(segment.codePointAt(i))) {
-                    offsets.add(i);
-                    i += Character.charCount(segment.codePointAt(i));
-                }
-                offsets.add(i);
-                String hanRun = segment.substring(start, i);
-                int hanCount = offsets.size() - 1;
-                if (hanCount >= 2 && seenPrimary.add(hanRun)) {
-                    out.add(new QueryToken(hanRun, false));
-                }
-                if (hanCount >= 3) {
-                    for (int k = 0; k + 2 <= hanCount; k++) {
-                        String bigram = segment.substring(offsets.get(k), offsets.get(k + 2));
-                        if (!seenPrimary.contains(bigram) && seenBigrams.add(bigram)) {
-                            out.add(new QueryToken(bigram, true));
-                        }
-                    }
-                }
+                i = consumeHanRun(segment, i, seenPrimary, seenBigrams, out);
             } else if (isAsciiWord(cp)) {
-                int start = i;
-                while (i < len && isAsciiWord(segment.codePointAt(i))) {
-                    i += Character.charCount(segment.codePointAt(i));
-                }
-                String word = segment.substring(start, i);
-                if (word.length() >= 2 && seenPrimary.add(word)) {
-                    out.add(new QueryToken(word, false));
-                }
+                i = consumeAsciiWord(segment, i, seenPrimary, out);
             } else {
                 i += Character.charCount(cp);
             }
         }
+    }
+
+    private static int consumeHanRun(String segment, int start, Set<String> seenPrimary, Set<String> seenBigrams,
+                                     List<QueryToken> out) {
+        int i = start;
+        int len = segment.length();
+        List<Integer> offsets = new ArrayList<>();
+        while (i < len && isHan(segment.codePointAt(i))) {
+            offsets.add(i);
+            i += Character.charCount(segment.codePointAt(i));
+        }
+        offsets.add(i);
+        String hanRun = segment.substring(start, i);
+        int hanCount = offsets.size() - 1;
+        if (hanCount >= 2 && seenPrimary.add(hanRun)) out.add(new QueryToken(hanRun, false));
+        appendHanBigrams(segment, offsets, hanCount, seenPrimary, seenBigrams, out);
+        return i;
+    }
+
+    private static void appendHanBigrams(String segment, List<Integer> offsets, int hanCount, Set<String> seenPrimary,
+                                         Set<String> seenBigrams, List<QueryToken> out) {
+        if (hanCount < 3) return;
+        for (int k = 0; k + 2 <= hanCount; k++) {
+            String bigram = segment.substring(offsets.get(k), offsets.get(k + 2));
+            if (!seenPrimary.contains(bigram) && seenBigrams.add(bigram)) out.add(new QueryToken(bigram, true));
+        }
+    }
+
+    private static int consumeAsciiWord(String segment, int start, Set<String> seenPrimary, List<QueryToken> out) {
+        int i = start;
+        int len = segment.length();
+        while (i < len && isAsciiWord(segment.codePointAt(i))) {
+            i += Character.charCount(segment.codePointAt(i));
+        }
+        String word = segment.substring(start, i);
+        if (word.length() >= 2 && seenPrimary.add(word)) out.add(new QueryToken(word, false));
+        return i;
     }
 
     private static boolean isHan(int codePoint) {
@@ -120,21 +131,16 @@ final class SkillQueryMatcher {
         int matchedPrimary = 0;
         int matchedBigrams = 0;
         for (QueryToken token : tokens) {
-            if (token.getText().isEmpty()) {
-                continue;
-            }
-            if (!token.isBigram()) {
-                primaryCount++;
-            }
+            if (token.getText().isEmpty()) continue;
+            if (!token.isBigram()) primaryCount++;
             int tokenScore = tokenScore(token.getText(), lowerName, lowerCommand, bareCommand, lowerDesc);
-            if (tokenScore > 0) {
-                if (token.isBigram()) {
-                    matchedBigrams++;
-                    score += Math.max(8, tokenScore / 2);
-                } else {
-                    matchedPrimary++;
-                    score += tokenScore;
-                }
+            if (tokenScore <= 0) continue;
+            if (token.isBigram()) {
+                matchedBigrams++;
+                score += Math.max(8, tokenScore / 2);
+            } else {
+                matchedPrimary++;
+                score += tokenScore;
             }
         }
         if (matchedPrimary == 0 && matchedBigrams == 0) {

@@ -185,21 +185,24 @@ public class RetryBudget {
             return new Decision(false, attempts, 0, elapsed, 0, false,
                 clip(reason) + "（重试总时长已达上限 " + (settings.maxElapsedMs() / 1000) + " 秒）");
         }
-        if (retryAfterMs > 0) {
-            boolean strictRateLimit = effectiveTier == Tier.RATE_LIMIT;
-            long hintCap = strictRateLimit ? MAX_RETRY_AFTER_HINT_MS
-                : consecutiveFailures <= 1 ? MAX_SERVER_ERROR_RETRY_AFTER_FIRST_MS : MAX_SERVER_ERROR_RETRY_AFTER_MS;
-            if (strictRateLimit && (retryAfterMs > hintCap || (remaining > 0 && retryAfterMs > remaining))) {
-                return new Decision(false, attempts, 0, elapsed, remaining, false,
-                    clip(reason) + "（服务端要求冷却 " + retryAfterMs + " 毫秒，超过可用等待时间）");
-            }
-            // 429 严格遵守服务端最早可重试时间；5xx 常见粗粒度 Retry-After 按上限封顶继续重试
-            long effectiveHint = strictRateLimit ? retryAfterMs : Math.min(hintCap, retryAfterMs);
-            long spread =
-                strictRateLimit || effectiveTier == Tier.SERVER_ERROR ? Math.min(1_000L, effectiveHint / 10) : 0;
-            long jitter = spread == 0 ? 0 : (long)(spread * Math.clamp(random.getAsDouble(), 0.0, 1.0));
-            delay = Math.max(delay, Math.min(hintCap, effectiveHint + jitter));
+        if (retryAfterMs <= 0) return retryDecision(delay, elapsed, remaining, reason);
+        boolean strictRateLimit = effectiveTier == Tier.RATE_LIMIT;
+        long hintCap = strictRateLimit ? MAX_RETRY_AFTER_HINT_MS
+            : consecutiveFailures <= 1 ? MAX_SERVER_ERROR_RETRY_AFTER_FIRST_MS : MAX_SERVER_ERROR_RETRY_AFTER_MS;
+        if (strictRateLimit && (retryAfterMs > hintCap || (remaining > 0 && retryAfterMs > remaining))) {
+            return new Decision(false, attempts, 0, elapsed, remaining, false,
+                clip(reason) + "（服务端要求冷却 " + retryAfterMs + " 毫秒，超过可用等待时间）");
         }
+        // 429 严格遵守服务端最早可重试时间；5xx 常见粗粒度 Retry-After 按上限封顶继续重试
+        long effectiveHint = strictRateLimit ? retryAfterMs : Math.min(hintCap, retryAfterMs);
+        long spread =
+            strictRateLimit || effectiveTier == Tier.SERVER_ERROR ? Math.min(1_000L, effectiveHint / 10) : 0;
+        long jitter = spread == 0 ? 0 : (long)(spread * Math.clamp(random.getAsDouble(), 0.0, 1.0));
+        delay = Math.max(delay, Math.min(hintCap, effectiveHint + jitter));
+        return retryDecision(delay, elapsed, remaining, reason);
+    }
+
+    private Decision retryDecision(long delay, long elapsed, long remaining, String reason) {
         // 剩余预算不足覆盖完整退避时缩短等待，避免等完即超预算
         long bounded = remaining > 0 ? Math.min(delay, remaining) : delay;
         return new Decision(true, attempts, bounded, elapsed, remaining, false, clip(reason));

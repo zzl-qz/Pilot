@@ -127,26 +127,24 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
     }
 
     private String rejectSensitiveTargets(List<String> onlyPaths) {
-        List<String> candidates = new ArrayList<>();
-        if (!onlyPaths.isEmpty()) {
-            candidates.addAll(onlyPaths);
-        } else {
-            GitReadSupport.RunResult staged = GitReadSupport.run(
-                    pathValidator.root(), List.of("diff", "--cached", "--name-only", "-z"));
-            if (staged.ok() && staged.getOutput() != null && !staged.getOutput().isEmpty()) {
-                for (String entry : staged.getOutput().split("\0")) {
-                    if (!entry.isEmpty()) {
-                        candidates.add(entry);
-                    }
-                }
-            }
-        }
-        for (String relPath : candidates) {
+        for (String relPath : collectCommitCandidates(onlyPaths)) {
             if (isSensitiveCommitPath(relPath)) {
                 return "ERROR: 提交内容包含敏感文件（请先移除或取消暂存）：" + relPath;
             }
         }
         return null;
+    }
+
+    private List<String> collectCommitCandidates(List<String> onlyPaths) {
+        if (!onlyPaths.isEmpty()) return onlyPaths;
+        GitReadSupport.RunResult staged = GitReadSupport.run(
+                pathValidator.root(), List.of("diff", "--cached", "--name-only", "-z"));
+        if (!staged.ok() || staged.getOutput() == null || staged.getOutput().isEmpty()) return List.of();
+        List<String> candidates = new ArrayList<>();
+        for (String entry : staged.getOutput().split("\0")) {
+            if (!entry.isEmpty()) candidates.add(entry);
+        }
+        return candidates;
     }
 
     private boolean isSensitiveCommitPath(String relPath) {
@@ -197,11 +195,10 @@ public class GitCommitTool extends BoundTool<GitCommitTool.Args> {
         }
         commitCommand.add("-m");
         commitCommand.add(cleanMessage);
-        if (!onlyPaths.isEmpty()) {
-            commitCommand.add("--");
-            for (String relativePath : onlyPaths) {
-                commitCommand.add(":(literal)" + relativePath);
-            }
+        if (onlyPaths.isEmpty()) return commitCommand;
+        commitCommand.add("--");
+        for (String relativePath : onlyPaths) {
+            commitCommand.add(":(literal)" + relativePath);
         }
         return commitCommand;
     }

@@ -84,25 +84,26 @@ final class LoopMessageSupport {
     /** 收尾前读取本轮保留的源码变更快照；单个文件不可读时跳过，不中断收尾流程 */
     static Map<String, TextChange> qualityChanges(Set<String> changedFiles, Function<String, String> originalFileText,
         Function<String, String> currentFileText) {
-        if (changedFiles.isEmpty() || originalFileText == null) {
-            return Map.of();
-        }
+        if (changedFiles.isEmpty() || originalFileText == null) return Map.of();
         Map<String, TextChange> changes = new LinkedHashMap<>();
         for (String path : changedFiles) {
-            if (!SourceFiles.isProductionSource(path)) {
-                continue;
-            }
-            try {
-                String before = originalFileText.apply(path);
-                String after = currentFileText == null ? null : currentFileText.apply(path);
-                if (after != null) {
-                    changes.put(path, new TextChange(before, after));
-                }
-            } catch (RuntimeException readError) {
-                log.debug("跳过不可读源码快照 path={}: {}", path, readError.getMessage());
-            }
+            if (!SourceFiles.isProductionSource(path)) continue;
+            TextChange change = readQualityChange(path, originalFileText, currentFileText);
+            if (change != null) changes.put(path, change);
         }
         return Map.copyOf(changes);
+    }
+
+    private static TextChange readQualityChange(String path, Function<String, String> originalFileText,
+        Function<String, String> currentFileText) {
+        try {
+            String before = originalFileText.apply(path);
+            String after = currentFileText == null ? null : currentFileText.apply(path);
+            return after == null ? null : new TextChange(before, after);
+        } catch (RuntimeException readError) {
+            log.debug("跳过不可读源码快照 path={}: {}", path, readError.getMessage());
+            return null;
+        }
     }
 
     static boolean isRuntimeContext(Message message) {

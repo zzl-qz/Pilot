@@ -189,13 +189,11 @@ public final class WebSearchClients {
         List<String> warnings = new ArrayList<>();
         List<String> failedEngines = new ArrayList<>();
         for (JsonNode item : root.path("unresponsive_engines")) {
-            if (item.isArray() && !item.isEmpty()) {
-                String engine = item.get(0).asString("").strip();
-                String reason = item.size() > 1 ? item.get(1).asString("").strip() : "";
-                if (!engine.isEmpty()) {
-                    failedEngines.add(reason.isEmpty() ? engine : engine + "(" + reason + ")");
-                }
-            }
+            if (!item.isArray() || item.isEmpty()) continue;
+            String engine = item.get(0).asString("").strip();
+            if (engine.isEmpty()) continue;
+            String reason = item.size() > 1 ? item.get(1).asString("").strip() : "";
+            failedEngines.add(reason.isEmpty() ? engine : engine + "(" + reason + ")");
         }
         if (!failedEngines.isEmpty()) {
             warnings.add("部分上游引擎未响应: " + String.join(", ", failedEngines));
@@ -218,21 +216,18 @@ public final class WebSearchClients {
     }
 
     private static List<String> readEngines(JsonNode item) {
+        List<String> engines = readEngineArray(item.path("engines"));
+        if (!engines.isEmpty()) return engines;
+        String single = item.path("engine").asString("").strip();
+        return single.isEmpty() ? engines : List.of(single);
+    }
+
+    private static List<String> readEngineArray(JsonNode array) {
+        if (!array.isArray()) return List.of();
         List<String> engines = new ArrayList<>();
-        JsonNode array = item.path("engines");
-        if (array.isArray()) {
-            for (JsonNode entry : array) {
-                String value = entry.asString("").strip();
-                if (!value.isEmpty()) {
-                    engines.add(value);
-                }
-            }
-        }
-        if (engines.isEmpty()) {
-            String single = item.path("engine").asString("").strip();
-            if (!single.isEmpty()) {
-                engines.add(single);
-            }
+        for (JsonNode entry : array) {
+            String value = entry.asString("").strip();
+            if (!value.isEmpty()) engines.add(value);
         }
         return engines;
     }

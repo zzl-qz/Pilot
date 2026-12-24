@@ -150,29 +150,7 @@ final class CompletionGateWorkspaceScanner {
         }
         Map<String, List<DuplicateHit>> buckets = new LinkedHashMap<>();
         for (String path : codeFiles) {
-            List<NumberedLine> added = extractAddedSubstantiveLines(workspace, path, qualityChanges);
-            if (added.size() < DUPLICATE_WINDOW_LINES) {
-                continue;
-            }
-            Set<String> seenInFile = new HashSet<>();
-            for (int i = 0; i + DUPLICATE_WINDOW_LINES <= added.size(); i++) {
-                StringBuilder window = new StringBuilder();
-                int chars = 0;
-                for (int k = 0; k < DUPLICATE_WINDOW_LINES; k++) {
-                    String norm = added.get(i + k).getNormalized();
-                    window.append(norm).append('\n');
-                    chars += norm.length();
-                }
-                if (chars < DUPLICATE_MIN_WINDOW_CHARS) {
-                    continue;
-                }
-                String key = Sha256.hex(window.toString());
-                if (seenInFile.add(key)) {
-                    NumberedLine first = added.get(i);
-                    buckets.computeIfAbsent(key, ignored -> new ArrayList<>())
-                        .add(new DuplicateHit(path, first.getLineNumber(), first.getPreview()));
-                }
-            }
+            indexFileDuplicateWindows(workspace, path, qualityChanges, buckets);
         }
         List<String> findings = new ArrayList<>();
         Set<String> reportedFileSets = new HashSet<>();
@@ -195,34 +173,56 @@ final class CompletionGateWorkspaceScanner {
         return findings;
     }
 
+    private static void indexFileDuplicateWindows(Path workspace, String path, Map<String, TextChange> qualityChanges,
+        Map<String, List<DuplicateHit>> buckets) {
+        List<NumberedLine> added = extractAddedSubstantiveLines(workspace, path, qualityChanges);
+        if (added.size() < DUPLICATE_WINDOW_LINES) return;
+        Set<String> seenInFile = new HashSet<>();
+        for (int i = 0; i + DUPLICATE_WINDOW_LINES <= added.size(); i++) {
+            String key = buildWindowHash(added, i);
+            if (key == null || !seenInFile.add(key)) continue;
+            NumberedLine first = added.get(i);
+            buckets.computeIfAbsent(key, ignored -> new ArrayList<>())
+                .add(new DuplicateHit(path, first.getLineNumber(), first.getPreview()));
+        }
+    }
+
+    private static String buildWindowHash(List<NumberedLine> added, int start) {
+        StringBuilder window = new StringBuilder();
+        int chars = 0;
+        for (int k = 0; k < DUPLICATE_WINDOW_LINES; k++) {
+            String norm = added.get(start + k).getNormalized();
+            window.append(norm).append('\n');
+            chars += norm.length();
+        }
+        return chars < DUPLICATE_MIN_WINDOW_CHARS ? null : Sha256.hex(window.toString());
+    }
+
     private static List<NumberedLine> extractAddedSubstantiveLines(Path workspace, String path,
         Map<String, TextChange> qualityChanges) {
         TextChange change = findTextChange(qualityChanges, path);
         String afterText = change != null ? change.after() : readWorkspaceFile(workspace, path);
-        if (afterText == null || afterText.isBlank()) {
-            return List.of();
-        }
-        String beforeText = change == null ? null : change.before();
-        Set<String> priorLines = new HashSet<>();
-        if (beforeText != null && !beforeText.isEmpty()) {
-            for (String line : beforeText.split("\\R", -1)) {
-                String norm = normalizeCodeLine(line);
-                if (!norm.isEmpty()) {
-                    priorLines.add(norm);
-                }
-            }
-        }
+        if (afterText == null || afterText.isBlank()) return List.of();
+        Set<String> priorLines = collectNormalizedLines(change == null ? null : change.before());
         String[] afterLines = afterText.split("\\R", -1);
         List<NumberedLine> result = new ArrayList<>();
         for (int i = 0; i < afterLines.length; i++) {
             String raw = afterLines[i];
             String norm = normalizeCodeLine(raw);
-            if (norm.isEmpty() || (!priorLines.isEmpty() && priorLines.contains(norm))) {
-                continue;
-            }
+            if (norm.isEmpty() || (!priorLines.isEmpty() && priorLines.contains(norm))) continue;
             result.add(new NumberedLine(i + 1, norm, raw.strip()));
         }
         return result;
+    }
+
+    private static Set<String> collectNormalizedLines(String text) {
+        if (text == null || text.isEmpty()) return Set.of();
+        Set<String> lines = new HashSet<>();
+        for (String line : text.split("\\R", -1)) {
+            String norm = normalizeCodeLine(line);
+            if (!norm.isEmpty()) lines.add(norm);
+        }
+        return lines;
     }
 
     private static TextChange findTextChange(Map<String, TextChange> qualityChanges, String path) {

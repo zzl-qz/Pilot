@@ -31,15 +31,10 @@ final class EcosystemTestSuiteDetector {
     }
 
     static DetectedTestSuite detectDirectory(Path root, boolean windows) {
-        DetectedTestSuite nodeFallback = null;
-        if (Files.isRegularFile(root.resolve("package.json"))) {
-            DetectedTestSuite node = detectNode(root, windows, List.of());
-            if (node.hasExistingTests()) {
-                return node;
-            }
-            // 根目录存在无 scripts.test 的工具型 package.json（如 Prettier/Husky）时继续探测后端构建文件，避免误阻断
-            nodeFallback = node;
-        }
+        DetectedTestSuite nodeFallback = Files.isRegularFile(root.resolve("package.json"))
+                ? detectNode(root, windows, List.of()) : null;
+        // 根目录存在无 scripts.test 的工具型 package.json（如 Prettier/Husky）时继续探测后端构建文件，避免误阻断
+        if (nodeFallback != null && nodeFallback.hasExistingTests()) return nodeFallback;
         if (Files.isRegularFile(root.resolve("pom.xml"))) {
             return detectMaven(root, windows);
         }
@@ -78,21 +73,24 @@ final class EcosystemTestSuiteDetector {
     }
 
     static DetectedTestSuite detectSingleSubproject(Path root, boolean windows) {
-        try (Stream<Path> children = Files.list(root)) {
-            List<Path> subdirs = children.filter(Files::isDirectory).filter(dir -> !Files.isSymbolicLink(dir))
-                    .filter(dir -> !ProjectTestFileScanner.IGNORED_DIRS.contains(dir.getFileName().toString()))
-                    .sorted().toList();
-            for (Path sub : subdirs) {
-                DetectedTestSuite nested = detectDirectory(sub, windows);
-                if (nested != null && nested.hasCommand()) {
-                    return new DetectedTestSuite(nested.ecosystem(), nested.command(), nested.hasExistingTests(),
-                            "在子目录 " + sub.getFileName() + "/ 中" + nested.detail(), sub);
-                }
-            }
-        } catch (IOException e) {
-            log.debug("扫描子目录测试配置失败 ({}): {}", root, e.getMessage());
+        for (Path sub : listCandidateSubdirs(root)) {
+            DetectedTestSuite nested = detectDirectory(sub, windows);
+            if (nested == null || !nested.hasCommand()) continue;
+            return new DetectedTestSuite(nested.ecosystem(), nested.command(), nested.hasExistingTests(),
+                    "在子目录 " + sub.getFileName() + "/ 中" + nested.detail(), sub);
         }
         return new DetectedTestSuite("unknown", "", false, "未识别到项目测试配置文件与现有测试，请先编写可运行的测试并配置测试入口", root);
+    }
+
+    private static List<Path> listCandidateSubdirs(Path root) {
+        try (Stream<Path> children = Files.list(root)) {
+            return children.filter(Files::isDirectory).filter(dir -> !Files.isSymbolicLink(dir))
+                    .filter(dir -> !ProjectTestFileScanner.IGNORED_DIRS.contains(dir.getFileName().toString()))
+                    .sorted().toList();
+        } catch (IOException e) {
+            log.debug("扫描子目录测试配置失败 ({}): {}", root, e.getMessage());
+            return List.of();
+        }
     }
 
     static DetectedTestSuite buildScopedMavenSuite(Path root, Set<String> mavenModules, boolean windows) {
@@ -129,22 +127,22 @@ final class EcosystemTestSuiteDetector {
         // 2. 读取 scripts.test，缺失或占位时依次回退到 test:unit / test:ci / check
         Path manifest = root.resolve("package.json");
         String testScript = readPackageJsonScript(manifest, "test");
-        if (testScript.isBlank() || isPlaceholderNpmTest(testScript)) {
-            String fallbackScript = findFallbackNodeScript(manifest);
-            if (!fallbackScript.isBlank()) {
-                return new DetectedTestSuite("node", runner + " run " + fallbackScript, true,
-                        "已识别 package.json scripts." + fallbackScript, root);
-            }
-            if (isPlaceholderNpmTest(testScript)) {
-                return new DetectedTestSuite("node", runner + " test", false,
-                        "package.json 的 scripts.test 未执行测试，请核对测试入口与筛选参数", root);
-            }
-            boolean hasFiles = ProjectTestFileScanner.hasMatchingFiles(root, ProjectTestFileScanner::isNodeTestFile);
-            return new DetectedTestSuite("node", runner + " test", false,
-                    hasFiles ? "package.json 未配置 scripts.test，请先配置测试脚本后再运行" : "package.json 未配置 scripts.test 且仓库中无测试文件",
+        if (!testScript.isBlank() && !isPlaceholderNpmTest(testScript)) {
+            return new DetectedTestSuite("node", runner + " test", true, "已识别 package.json scripts.test: " + testScript,
                     root);
         }
-        return new DetectedTestSuite("node", runner + " test", true, "已识别 package.json scripts.test: " + testScript,
+        String fallbackScript = findFallbackNodeScript(manifest);
+        if (!fallbackScript.isBlank()) {
+            return new DetectedTestSuite("node", runner + " run " + fallbackScript, true,
+                    "已识别 package.json scripts." + fallbackScript, root);
+        }
+        if (isPlaceholderNpmTest(testScript)) {
+            return new DetectedTestSuite("node", runner + " test", false,
+                    "package.json 的 scripts.test 未执行测试，请核对测试入口与筛选参数", root);
+        }
+        boolean hasFiles = ProjectTestFileScanner.hasMatchingFiles(root, ProjectTestFileScanner::isNodeTestFile);
+        return new DetectedTestSuite("node", runner + " test", false,
+                hasFiles ? "package.json 未配置 scripts.test，请先配置测试脚本后再运行" : "package.json 未配置 scripts.test 且仓库中无测试文件",
                 root);
     }
 

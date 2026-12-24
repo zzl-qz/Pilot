@@ -177,25 +177,25 @@ public final class WebSearchModels {
             if (text.toLowerCase(Locale.ROOT).startsWith("site:")) {
                 text = text.substring(5).strip();
             }
-            if (text.contains("://")) {
-                try {
-                    URI parsed = URI.create(text);
-                    if (parsed.getHost() != null && !parsed.getHost().isBlank()) {
-                        text = parsed.getHost();
-                    }
-                } catch (IllegalArgumentException ignored) {
-                    // 非标准 URL 保留原始文本继续按域名段清理
-                }
-            }
+            text = extractUrlHost(text);
             int slash = text.indexOf('/');
-            if (slash > 0) {
-                text = text.substring(0, slash);
-            }
+            if (slash > 0) text = text.substring(0, slash);
             text = WHITESPACE.matcher(text).replaceAll("").toLowerCase(Locale.ROOT);
             while (text.startsWith(".")) {
                 text = text.substring(1);
             }
             return text;
+        }
+
+        private static String extractUrlHost(String text) {
+            if (!text.contains("://")) return text;
+            try {
+                URI parsed = URI.create(text);
+                return parsed.getHost() != null && !parsed.getHost().isBlank() ? parsed.getHost() : text;
+            } catch (IllegalArgumentException ignored) {
+                // 非标准 URL 保留原始文本继续按域名段清理
+                return text;
+            }
         }
     }
 

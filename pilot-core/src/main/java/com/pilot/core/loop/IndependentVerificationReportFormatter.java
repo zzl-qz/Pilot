@@ -30,15 +30,16 @@ final class IndependentVerificationReportFormatter {
         if (check != null && (check.contains(" → TEST_REPORT_FAILED（") || check.contains(" → NO_TESTS（"))) {
             return new IndependentVerificationGate.CommandExecution(0, output, check);
         }
-        if (check != null && check.contains(" → exit ")) {
-            try {
-                int code = Integer.parseInt(check.substring(check.lastIndexOf(" → exit ") + 8));
-                if (code != 0 || result.usableEvidence()) {
-                    return new IndependentVerificationGate.CommandExecution(code, output, check);
-                }
-            } catch (NumberFormatException invalid) {
-                return new IndependentVerificationGate.CommandExecution(-1, "验证命令未返回可识别的退出码。", "");
+        if (check == null || !check.contains(" → exit ")) {
+            return new IndependentVerificationGate.CommandExecution(-1, output, "");
+        }
+        try {
+            int code = Integer.parseInt(check.substring(check.lastIndexOf(" → exit ") + 8));
+            if (code != 0 || result.usableEvidence()) {
+                return new IndependentVerificationGate.CommandExecution(code, output, check);
             }
+        } catch (NumberFormatException invalid) {
+            return new IndependentVerificationGate.CommandExecution(-1, "验证命令未返回可识别的退出码。", "");
         }
         return new IndependentVerificationGate.CommandExecution(-1, output, "");
     }

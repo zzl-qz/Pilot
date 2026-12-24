@@ -182,24 +182,30 @@ class ContextPinsBudgetSlots {
     }
 
     private void applyCaptureLimits() {
-        if (userConstraints.size() > ContextPinsState.MAX_USER_CONSTRAINTS) {
-            truncatedFields.add("user_constraints");
-            while (userConstraints.size() > ContextPinsState.MAX_USER_CONSTRAINTS) {
-                ContextPinsExtractor.evictConstraint(userConstraints);
-            }
-        }
+        trimUserConstraints();
         if (modifiedFiles.size() > ContextPinsState.MAX_MODIFIED_FILES) {
             truncatedFields.add("modified_files");
             modifiedFiles.subList(0, modifiedFiles.size() - ContextPinsState.MAX_MODIFIED_FILES).clear();
         }
-        if (pendingCommands.size() > ContextPinsState.MAX_PENDING_COMMANDS) {
-            truncatedFields.add("pending_commands");
-            while (pendingCommands.size() > ContextPinsState.MAX_PENDING_COMMANDS) {
-                pendingCommands.pollFirstEntry();
-            }
-        }
+        trimPendingCommands();
         while (verificationChecks.size() > ContextPinsState.MAX_VERIFICATION_CHECKS) {
             evictVerification();
+        }
+    }
+
+    private void trimUserConstraints() {
+        if (userConstraints.size() <= ContextPinsState.MAX_USER_CONSTRAINTS) return;
+        truncatedFields.add("user_constraints");
+        while (userConstraints.size() > ContextPinsState.MAX_USER_CONSTRAINTS) {
+            ContextPinsExtractor.evictConstraint(userConstraints);
+        }
+    }
+
+    private void trimPendingCommands() {
+        if (pendingCommands.size() <= ContextPinsState.MAX_PENDING_COMMANDS) return;
+        truncatedFields.add("pending_commands");
+        while (pendingCommands.size() > ContextPinsState.MAX_PENDING_COMMANDS) {
+            pendingCommands.pollFirstEntry();
         }
     }
 
@@ -250,15 +256,19 @@ class ContextPinsBudgetSlots {
     private void evictVerification() {
         truncatedFields.add("verification_state.checks");
         for (String prefix : List.of("STALE_PASS ", "STALE_INCOMPLETE ", "STALE_FAIL ", "PASS ", "INCOMPLETE ")) {
-            for (int i = 0; i < verificationChecks.size(); i++) {
-                if (verificationChecks.get(i).startsWith(prefix)) {
-                    verificationChecks.remove(i);
-                    return;
-                }
-            }
+            if (removeFirstCheckWithPrefix(prefix)) return;
         }
         verificationChecks.removeFirst();
         truncatedFields.add("verification_state.failures");
+    }
+
+    private boolean removeFirstCheckWithPrefix(String prefix) {
+        for (int i = 0; i < verificationChecks.size(); i++) {
+            if (!verificationChecks.get(i).startsWith(prefix)) continue;
+            verificationChecks.remove(i);
+            return true;
+        }
+        return false;
     }
 
     private String renderedWithRequests(List<String> reqs) {
@@ -268,41 +278,28 @@ class ContextPinsBudgetSlots {
         payload.put("covered_messages", coveredMessages);
         payload.put("user_requests", reqs);
         payload.put("evidence_refs", references);
-        if (!userConstraints.isEmpty()) {
-            payload.put("user_constraints", userConstraints);
-        }
-        if (!modifiedFiles.isEmpty()) {
-            payload.put("modified_files", modifiedFiles);
-        }
-        if (!verificationChecks.isEmpty()) {
-            String status = ContextPinsToolTracker.verificationStatus(verificationChecks);
-            if ("verified".equals(status) && truncatedFields.contains("verification_state.failures")) {
-                status = "incomplete";
-            }
-            Map<String, Object> verification = new LinkedHashMap<>();
-            verification.put("status", status);
-            verification.put("checks", verificationChecks);
-            payload.put("verification_state", verification);
-        }
-        if (!pendingCommands.isEmpty()) {
-            payload.put("pending_commands", pendingCommands);
-        }
-        if (!envConstraints.isEmpty()) {
-            payload.put("environment_constraints", envConstraints);
-        }
-        if (!deadEnds.isEmpty()) {
-            payload.put("dead_ends", deadEnds);
-        }
-        if (!skills.isEmpty()) {
-            payload.put("active_skills", skills);
-        }
-        if (!truncatedFields.isEmpty()) {
-            payload.put("truncated_fields", truncatedFields);
-        }
+        if (!userConstraints.isEmpty()) payload.put("user_constraints", userConstraints);
+        if (!modifiedFiles.isEmpty()) payload.put("modified_files", modifiedFiles);
+        putVerificationState(payload);
+        if (!pendingCommands.isEmpty()) payload.put("pending_commands", pendingCommands);
+        if (!envConstraints.isEmpty()) payload.put("environment_constraints", envConstraints);
+        if (!deadEnds.isEmpty()) payload.put("dead_ends", deadEnds);
+        if (!skills.isEmpty()) payload.put("active_skills", skills);
+        if (!truncatedFields.isEmpty()) payload.put("truncated_fields", truncatedFields);
         if (truncatedFields.contains("user_requests") || truncatedFields.contains("user_constraints")) {
             payload.put("user_history_tool", "read_task_history");
         }
         return ContextPins.MARKER + JSON.writeValueAsString(payload) + ContextPins.END;
+    }
+
+    private void putVerificationState(Map<String, Object> payload) {
+        if (verificationChecks.isEmpty()) return;
+        String status = ContextPinsToolTracker.verificationStatus(verificationChecks);
+        if ("verified".equals(status) && truncatedFields.contains("verification_state.failures")) status = "incomplete";
+        Map<String, Object> verification = new LinkedHashMap<>();
+        verification.put("status", status);
+        verification.put("checks", verificationChecks);
+        payload.put("verification_state", verification);
     }
 
     private static void copyArray(JsonNode node, List<String> target) {

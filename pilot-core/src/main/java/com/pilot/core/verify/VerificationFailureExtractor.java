@@ -93,9 +93,7 @@ public final class VerificationFailureExtractor {
         List<TestFailureDetail> realNode = filterRealDetails(node.failures());
         if (!realNode.isEmpty()) {
             collected.addAll(realNode);
-            if (realCompiler.isEmpty()) {
-                adapter = node.adapterName();
-            }
+            adapter = realCompiler.isEmpty() ? node.adapterName() : adapter;
         }
 
         collectRegexFailures(PYTEST_FAILED_PATTERN, text, "pytest", collected);
@@ -327,12 +325,9 @@ public final class VerificationFailureExtractor {
         List<TestFailureDetail> unique = new ArrayList<>();
         for (TestFailureDetail item : items) {
             String summary = item.formatSummary();
-            if (!summary.isBlank() && seen.add(summary)) {
-                unique.add(item);
-                if (unique.size() >= limit) {
-                    break;
-                }
-            }
+            if (summary.isBlank() || !seen.add(summary)) continue;
+            unique.add(item);
+            if (unique.size() >= limit) break;
         }
         return List.copyOf(unique);
     }

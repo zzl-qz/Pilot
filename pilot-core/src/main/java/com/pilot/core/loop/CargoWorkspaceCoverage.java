@@ -89,25 +89,11 @@ final class CargoWorkspaceCoverage {
                 hasPackage |= PACKAGE_HEADER.equals(line);
                 continue;
             }
-            if (!inWorkspaceTable) {
-                continue;
-            }
-            if (!readingMembers) {
-                String rhs = extractKeyValue(line, "members");
-                if (rhs == null) {
-                    continue;
-                }
-                readingMembers = true;
-                collectQuotedStrings(rhs, members);
-                if (rhs.indexOf(']') >= 0) {
-                    readingMembers = false;
-                }
-                continue;
-            }
-            collectQuotedStrings(line, members);
-            if (line.indexOf(']') >= 0) {
-                readingMembers = false;
-            }
+            if (!inWorkspaceTable) continue;
+            String source = readingMembers ? line : extractKeyValue(line, "members");
+            if (source == null) continue;
+            collectQuotedStrings(source, members);
+            readingMembers = source.indexOf(']') < 0;
         }
         boolean hasRootTests = Files.isDirectory(root.resolve(ROOT_TESTS_DIR));
         return new WorkspaceLayout(workspace, hasPackage, hasRootTests, List.copyOf(members));
@@ -135,24 +121,17 @@ final class CargoWorkspaceCoverage {
     }
 
     private static int countMatchingMemberCrates(Path root, String memberPattern) {
-        if (!memberPattern.contains("*")) {
-            return 1;
+        if (!memberPattern.contains("*") || !memberPattern.endsWith("/*")) return 1;
+        String prefix = memberPattern.substring(0, memberPattern.length() - 2);
+        Path base = prefix.isEmpty() ? root : root.resolve(prefix);
+        if (!Files.isDirectory(base)) return 0;
+        try (Stream<Path> children = Files.list(base)) {
+            return (int)children.filter(Files::isDirectory)
+                .filter(dir -> !dir.getFileName().toString().startsWith("."))
+                .filter(dir -> !"target".equals(dir.getFileName().toString())).limit(2).count();
+        } catch (IOException ignored) {
+            return 0;
         }
-        if (memberPattern.endsWith("/*")) {
-            String prefix = memberPattern.substring(0, memberPattern.length() - 2);
-            Path base = prefix.isEmpty() ? root : root.resolve(prefix);
-            if (!Files.isDirectory(base)) {
-                return 0;
-            }
-            try (Stream<Path> children = Files.list(base)) {
-                return (int)children.filter(Files::isDirectory)
-                    .filter(dir -> !dir.getFileName().toString().startsWith("."))
-                    .filter(dir -> !"target".equals(dir.getFileName().toString())).limit(2).count();
-            } catch (IOException ignored) {
-                return 0;
-            }
-        }
-        return 1;
     }
 
     private static boolean touchesMemberCrateRustSource(Path root, WorkspaceLayout layout,
@@ -178,15 +157,10 @@ final class CargoWorkspaceCoverage {
         if (ROOT_NON_MEMBER_DIRS.contains(topDir)) {
             return false;
         }
-        if (!layout.getMembers().isEmpty()) {
-            for (String rawMember : layout.getMembers()) {
-                if (matchesMemberPattern(path, normalizeRelPath(rawMember))) {
-                    return true;
-                }
-            }
-            return false;
+        if (layout.getMembers().isEmpty()) {
+            return hasNestedCargoManifest(root, path) || path.toLowerCase(Locale.ROOT).contains("/src/");
         }
-        return hasNestedCargoManifest(root, path) || path.toLowerCase(Locale.ROOT).contains("/src/");
+        return layout.getMembers().stream().anyMatch(rawMember -> matchesMemberPattern(path, normalizeRelPath(rawMember)));
     }
 
     private static boolean matchesMemberPattern(String path, String member) {

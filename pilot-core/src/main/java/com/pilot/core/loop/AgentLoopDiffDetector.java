@@ -149,45 +149,51 @@ final class AgentLoopDiffDetector {
     private static List<String> splitOutsideQuotes(String text, boolean keepQuotes, IntPredicate delimiter) {
         List<String> parts = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        char quote = 0;
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
-            if (quote != 0) {
-                char next = i + 1 < text.length() ? text.charAt(i + 1) : 0;
-                if (ch == '\\' && quote == '"' && (next == '"' || next == '\\')) {
-                    if (keepQuotes) {
-                        current.append(ch);
-                    }
-                    current.append(next);
-                    i++;
-                } else if (ch == quote) {
-                    if (keepQuotes) {
-                        current.append(ch);
-                    }
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
+            if (ch == '\'' || ch == '"') {
+                appendIf(current, keepQuotes, ch);
+                i = consumeQuotedSegment(text, i + 1, ch, keepQuotes, current);
                 continue;
             }
-            if (ch == '\'' || ch == '"') {
-                quote = ch;
-                if (keepQuotes) {
-                    current.append(ch);
-                }
-            } else if (delimiter.test(ch)) {
-                if (!current.isEmpty()) {
-                    parts.add(current.toString());
-                    current.setLength(0);
-                }
-            } else {
-                current.append(ch);
+            if (delimiter.test(ch)) {
+                flushPart(current, parts);
+                continue;
             }
+            current.append(ch);
         }
-        if (!current.isEmpty()) {
-            parts.add(current.toString());
-        }
+        flushPart(current, parts);
         return parts;
+    }
+
+    private static int consumeQuotedSegment(String text, int start, char quote, boolean keepQuotes,
+        StringBuilder current) {
+        for (int i = start; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            char next = i + 1 < text.length() ? text.charAt(i + 1) : 0;
+            if (ch == '\\' && quote == '"' && (next == '"' || next == '\\')) {
+                appendIf(current, keepQuotes, ch);
+                current.append(next);
+                i++;
+                continue;
+            }
+            if (ch == quote) {
+                appendIf(current, keepQuotes, ch);
+                return i;
+            }
+            current.append(ch);
+        }
+        return text.length();
+    }
+
+    private static void appendIf(StringBuilder target, boolean condition, char ch) {
+        if (condition) target.append(ch);
+    }
+
+    private static void flushPart(StringBuilder current, List<String> parts) {
+        if (current.isEmpty()) return;
+        parts.add(current.toString());
+        current.setLength(0);
     }
 
     private static boolean isEnvAssignment(String token) {

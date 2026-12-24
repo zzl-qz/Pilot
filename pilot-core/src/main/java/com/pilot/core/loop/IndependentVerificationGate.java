@@ -219,12 +219,10 @@ public class IndependentVerificationGate {
         List<String> executed = new ArrayList<>();
         List<Outcome> problems = new ArrayList<>();
         int nextAttempt = fixAttempts + 1;
-        String lastCheck = "";
+        String[] lastCheck = {""};
         for (var suite : suites) {
             String label = VerificationCheck.scopedCommand(workspace, suite.workingDir(), suite.command());
-            if (passedSuites.containsKey(label)) {
-                continue;
-            }
+            if (passedSuites.containsKey(label)) continue;
             if (VerificationCheck.coversTestScope(workspace, suite.workingDir(), suite.ecosystem(), suite.command(),
                 passingTests)) {
                 attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, label, 0, true, "",
@@ -232,68 +230,69 @@ public class IndependentVerificationGate {
                 passedSuites.put(label, "");
                 continue;
             }
-            if (isCancelled()) {
-                return new Outcome(Status.HALT_FAILED, "验证已取消", "", "", "", lastVerificationPath);
-            }
-            if (!suite.hasExistingTests() || !suite.hasCommand()) {
-                Outcome noSuiteOutcome = tryPassUnknownSuite(suite, suites.size(), label, changedFiles, passingTests);
-                if (noSuiteOutcome != null) {
-                    return noSuiteOutcome;
-                }
-                if (passedSuites.containsKey(label)) {
-                    continue;
-                }
-                problems.add(handleMissingTests(suite, changedFiles, nextAttempt));
-                continue;
-            }
-            Outcome result = runDetectedTests(suite, changedFiles, label, runner, nextAttempt);
-            lastCheck = result.executedCheckLine();
-            if (result.status() == Status.HALT_FAILED && lastCheck.isBlank()) {
-                // 权限、执行器或版本异常时不再启动后续命令
-                return result;
-            }
-            if (result.status() != Status.PASS) {
-                problems.add(result);
-                continue;
-            }
-            passedSuites.put(label, result.reportSummary());
-            executed.add(label);
+            if (isCancelled()) return new Outcome(Status.HALT_FAILED, "验证已取消", "", "", "", lastVerificationPath);
+            Outcome immediate = verifySingleSuite(suite, suites.size(), label, changedFiles, passingTests, runner,
+                nextAttempt, executed, problems, lastCheck);
+            if (immediate != null) return immediate;
         }
-        if (!problems.isEmpty()) {
-            return summarizeProblems(suites.getFirst(), changedFiles, problems);
-        }
+        if (!problems.isEmpty()) return summarizeProblems(suites.getFirst(), changedFiles, problems);
         convergenceGuards.values().forEach(ConvergenceGuard::recordPass);
         lastVerificationPath = saveReport(suites.getFirst(), changedFiles, "PASSED");
-        if (executed.isEmpty()) {
-            return Outcome.pass("", lastReportSummary, lastVerificationPath);
-        }
+        if (executed.isEmpty()) return Outcome.pass("", lastReportSummary, lastVerificationPath);
         lastReportSummary = IndependentVerificationReportFormatter.buildPassSummary(String.join("、", executed),
             executed.size() == 1 ? passedSuites.get(executed.getFirst()) : "", lastVerificationPath);
-        return Outcome.pass(lastCheck, lastReportSummary, lastVerificationPath);
+        return Outcome.pass(lastCheck[0], lastReportSummary, lastVerificationPath);
+    }
+
+    private Outcome verifySingleSuite(ProjectTestDetector.DetectedTestSuite suite, int totalSuites, String label,
+        Set<String> changedFiles, List<String> passingTests, CommandRunner runner, int nextAttempt,
+        List<String> executed, List<Outcome> problems, String[] lastCheck) {
+        if (!suite.hasExistingTests() || !suite.hasCommand()) {
+            return handleSuiteWithoutTests(suite, totalSuites, label, changedFiles, passingTests, nextAttempt,
+                problems);
+        }
+        Outcome result = runDetectedTests(suite, changedFiles, label, runner, nextAttempt);
+        lastCheck[0] = result.executedCheckLine();
+        if (result.status() == Status.HALT_FAILED && lastCheck[0].isBlank()) {
+            // 权限、执行器或版本异常时不再启动后续命令
+            return result;
+        }
+        if (result.status() != Status.PASS) {
+            problems.add(result);
+            return null;
+        }
+        passedSuites.put(label, result.reportSummary());
+        executed.add(label);
+        return null;
+    }
+
+    private Outcome handleSuiteWithoutTests(ProjectTestDetector.DetectedTestSuite suite, int totalSuites, String label,
+        Set<String> changedFiles, List<String> passingTests, int nextAttempt, List<Outcome> problems) {
+        Outcome noSuiteOutcome = tryPassUnknownSuite(suite, totalSuites, label, changedFiles, passingTests);
+        if (noSuiteOutcome != null) return noSuiteOutcome;
+        if (passedSuites.containsKey(label)) return null;
+        problems.add(handleMissingTests(suite, changedFiles, nextAttempt));
+        return null;
     }
 
     private Outcome tryPassUnknownSuite(ProjectTestDetector.DetectedTestSuite suite, int totalSuites, String label,
         Set<String> changedFiles, List<String> passingTests) {
-        if (!"unknown".equalsIgnoreCase(suite.ecosystem())) {
-            return null;
-        }
+        if (!"unknown".equalsIgnoreCase(suite.ecosystem())) return null;
         if (!passingTests.isEmpty()) {
             attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, passingTests.getLast(), 0,
                 true, "", "沿用本轮当前代码版本已通过的定向测试证据", String.join("\n", passingTests)));
             passedSuites.put(label, "");
             return null;
         }
-        if (totalSuites == 1) {
-            attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, "(无工程测试框架)", 0, true, "",
-                "当前目录未检测到标准工程构建或测试配置，按只读记录放行", suite.detail()));
-            convergenceGuards.values().forEach(ConvergenceGuard::recordPass);
-            lastPassNoSuite = true;
-            lastVerificationPath = saveReport(suite, changedFiles, "PASSED_NO_SUITE");
-            lastReportSummary =
-                IndependentVerificationReportFormatter.buildNoSuiteSummary(suite.detail(), lastVerificationPath);
-            return Outcome.pass("", lastReportSummary, lastVerificationPath);
-        }
-        return null;
+        if (totalSuites != 1) return null;
+        attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, "(无工程测试框架)", 0, true, "",
+            "当前目录未检测到标准工程构建或测试配置，按只读记录放行", suite.detail()));
+        convergenceGuards.values().forEach(ConvergenceGuard::recordPass);
+        lastPassNoSuite = true;
+        lastVerificationPath = saveReport(suite, changedFiles, "PASSED_NO_SUITE");
+        lastReportSummary =
+            IndependentVerificationReportFormatter.buildNoSuiteSummary(suite.detail(), lastVerificationPath);
+        return Outcome.pass("", lastReportSummary, lastVerificationPath);
     }
 
     /** 保留各子项目的独立失败原因；同一批检查只消耗一轮修复预算 */

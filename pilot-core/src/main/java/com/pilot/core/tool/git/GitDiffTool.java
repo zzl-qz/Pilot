@@ -66,16 +66,12 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
             command.add(diffSpec);
         }
         return runScoped(args.path(), "diff", command, result -> {
-            if (!result.ok()) {
-                return null;
+            if (!result.ok()) return null;
+            if (!result.getOutput().strip().isEmpty()) {
+                return GitReadSupport.truncateLines(result.getOutput(), maxLines, "可传 path 或 stat_only=true 缩小范围");
             }
-            if (result.getOutput().strip().isEmpty()) {
-                if (diffSpec != null) {
-                    return "指定范围（" + diffSpec + "）无差异改动。";
-                }
-                return args.staged() ? "暂存区无差异改动。" : "工作区无未暂存差异改动。";
-            }
-            return GitReadSupport.truncateLines(result.getOutput(), maxLines, "可传 path 或 stat_only=true 缩小范围");
+            if (diffSpec != null) return "指定范围（" + diffSpec + "）无差异改动。";
+            return args.staged() ? "暂存区无差异改动。" : "工作区无未暂存差异改动。";
         });
     }
 
@@ -102,20 +98,17 @@ public class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
         String trimmed = raw.strip();
         Checks.isTrue(!trimmed.startsWith("-"), field + " 不能以 '-' 开头（禁止参数注入）：" + raw);
         int triple = trimmed.indexOf("...");
-        if (triple >= 0) {
-            String left = trimmed.substring(0, triple);
-            String right = trimmed.substring(triple + 3);
-            Checks.isTrue(!right.contains(".."), field + " 包含非法范围语法：" + raw);
-            return validateSingleRevision(field, left) + "..." + validateSingleRevision(field, right);
-        }
+        if (triple >= 0) return validateRange(field, raw, trimmed, triple, "...");
         int dbl = trimmed.indexOf("..");
-        if (dbl >= 0) {
-            String left = trimmed.substring(0, dbl);
-            String right = trimmed.substring(dbl + 2);
-            Checks.isTrue(!right.contains(".."), field + " 包含非法范围语法：" + raw);
-            return validateSingleRevision(field, left) + ".." + validateSingleRevision(field, right);
-        }
+        if (dbl >= 0) return validateRange(field, raw, trimmed, dbl, "..");
         return validateSingleRevision(field, trimmed);
+    }
+
+    private static String validateRange(String field, String raw, String trimmed, int index, String operator) {
+        String left = trimmed.substring(0, index);
+        String right = trimmed.substring(index + operator.length());
+        Checks.isTrue(!right.contains(".."), field + " 包含非法范围语法：" + raw);
+        return validateSingleRevision(field, left) + operator + validateSingleRevision(field, right);
     }
 
     private static String validateSingleRevision(String field, String raw) {

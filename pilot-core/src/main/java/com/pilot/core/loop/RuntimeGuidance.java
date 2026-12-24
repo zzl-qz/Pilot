@@ -163,15 +163,15 @@ class RuntimeGuidance {
         }
 
         private static String firstErrorLine(String raw, String fallback) {
-            if (raw != null && !raw.isBlank()) {
-                for (String line : raw.lines().toList()) {
-                    String trimmed = line.strip();
-                    if (!trimmed.isEmpty() && !trimmed.startsWith("[结构化错误分析") && !trimmed.startsWith("自修正指引")) {
-                        return trimmed;
-                    }
+            String safeFallback = fallback == null ? "未知错误" : fallback;
+            if (raw == null || raw.isBlank()) return safeFallback;
+            for (String line : raw.lines().toList()) {
+                String trimmed = line.strip();
+                if (!trimmed.isEmpty() && !trimmed.startsWith("[结构化错误分析") && !trimmed.startsWith("自修正指引")) {
+                    return trimmed;
                 }
             }
-            return fallback == null ? "未知错误" : fallback;
+            return safeFallback;
         }
 
         private static String normalizeText(String text) {

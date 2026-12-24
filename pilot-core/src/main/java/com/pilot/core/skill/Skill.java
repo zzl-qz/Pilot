@@ -47,32 +47,24 @@ public class Skill {
 
     public String body() {
         String value = cachedBody;
-        if (value == null) {
-            synchronized (this) {
-                value = cachedBody;
-                if (value == null) {
-                    String loaded = bodyLoader.get();
-                    value = loaded == null ? "" : loaded;
-                    cachedBody = value;
-                }
-            }
+        if (value != null) return value;
+        synchronized (this) {
+            if (cachedBody != null) return cachedBody;
+            String loaded = bodyLoader.get();
+            cachedBody = loaded == null ? "" : loaded;
+            return cachedBody;
         }
-        return value;
     }
 
     public List<String> files() {
         List<String> value = cachedFiles;
-        if (value == null) {
-            synchronized (this) {
-                value = cachedFiles;
-                if (value == null) {
-                    List<String> loaded = filesLoader.get();
-                    value = loaded == null ? List.of() : List.copyOf(loaded);
-                    cachedFiles = value;
-                }
-            }
+        if (value != null) return value;
+        synchronized (this) {
+            if (cachedFiles != null) return cachedFiles;
+            List<String> loaded = filesLoader.get();
+            cachedFiles = loaded == null ? List.of() : List.copyOf(loaded);
+            return cachedFiles;
         }
-        return value;
     }
 
     /**

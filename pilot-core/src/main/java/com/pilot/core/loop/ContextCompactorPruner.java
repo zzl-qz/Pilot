@@ -92,14 +92,11 @@ final class ContextCompactorPruner {
         while (end > 1 && messages.get(end - 1).isToolImages()) {
             end--;
         }
-        if (end > 1 && "tool".equals(messages.get(end - 1).role())) {
-            while (end > 1 && "tool".equals(messages.get(end - 1).role())) {
-                end--;
-            }
-            if (end > 1 && messages.get(end - 1).hasToolCalls()) {
-                end--;
-            }
+        if (end <= 1 || !"tool".equals(messages.get(end - 1).role())) return end;
+        while (end > 1 && "tool".equals(messages.get(end - 1).role())) {
+            end--;
         }
+        if (end > 1 && messages.get(end - 1).hasToolCalls()) end--;
         return end;
     }
 
@@ -158,12 +155,8 @@ final class ContextCompactorPruner {
             List<Attachment> omitted = images.subList(0, split);
             List<Attachment> retainedImages = images.subList(split, images.size());
             kept += retainedImages.size();
-            List<Attachment> remaining = new ArrayList<>();
-            for (Attachment attachment : message.attachments()) {
-                if (!attachment.image()) {
-                    remaining.add(attachment);
-                }
-            }
+            List<Attachment> remaining =
+                new ArrayList<>(message.attachments().stream().filter(a -> !a.image()).toList());
             remaining.addAll(retainedImages);
             String refs = omitted.stream().map(a -> a.name() + " (" + a.mimeType() + ", " + a.path() + ")")
                 .collect(Collectors.joining(", "));
@@ -195,20 +188,9 @@ final class ContextCompactorPruner {
             }
             boolean unarchivedTruncated = isUnarchivedToolOutput(message);
             String ref = ToolOutputArchiveReference.trailingReference(content);
-            if (ref != null) {
-                content = content.substring(0, content.lastIndexOf(ref)).stripTrailing();
-                if (content.length() <= TRUNCATE_TRIGGER_CHARS) {
-                    continue;
-                }
-            }
-            String head = content.substring(0, TRUNCATE_HEAD_CHARS);
-            if (ContextPins.commandTool(toolNames.get(message.toolCallId()))) {
-                head = ToolOutputPresenter.normalizeLineEndings(head);
-                String header = ContextPins.commandHeader(head);
-                if (header.length() < head.length()) {
-                    head = commandHeaderWithVerdict(header, content) + head.substring(header.length());
-                }
-            }
+            if (ref != null) content = content.substring(0, content.lastIndexOf(ref)).stripTrailing();
+            if (content.length() <= TRUNCATE_TRIGGER_CHARS) continue;
+            String head = prepareTruncatedHead(toolNames.get(message.toolCallId()), content);
             String tail = content.substring(content.length() - TRUNCATE_TAIL_CHARS);
             String hookTail = extractHookFeedback(content, 1_600);
             String spilloverHandle = ToolOutputSpillover.extractHandle(content);
@@ -220,6 +202,15 @@ final class ContextCompactorPruner {
             changed++;
         }
         return changed;
+    }
+
+    private static String prepareTruncatedHead(String toolName, String content) {
+        String head = content.substring(0, TRUNCATE_HEAD_CHARS);
+        if (!ContextPins.commandTool(toolName)) return head;
+        head = ToolOutputPresenter.normalizeLineEndings(head);
+        String header = ContextPins.commandHeader(head);
+        return header.length() < head.length()
+            ? commandHeaderWithVerdict(header, content) + head.substring(header.length()) : head;
     }
 
     /**
@@ -271,19 +262,18 @@ final class ContextCompactorPruner {
             dropped += end - 1;
             messages.subList(1, end).clear();
         }
-        if (dropped > 0) {
-            int droppedEnd = Math.min(snapshot.size(), 1 + dropped);
-            String droppedPins = ContextPins.capture(snapshot, droppedEnd,
-                ContextCompactorArtifacts.sourceFingerprint(snapshot.subList(0, droppedEnd)));
-            int effectivePinCap = Math.min(pinCap, Math.max(256, pinnedState.length()));
-            droppedPins = ContextPins.limit(droppedPins, effectivePinCap);
-            ContextCompactorArtifacts.PinnedAttachments pinned =
-                ContextCompactorArtifacts.boundedAttachments(List.copyOf(pinnedAttachments.values()));
-            String unarchivedNote = droppedUnarchived ? "（其中包含未归档的工具输出）" : "";
-            messages.add(1, Message.user("[更早的 " + dropped + " 条消息已因上下文超限丢弃" + unarchivedNote + "] "
-                + ContextCompactor.CONTINUATION_NOTICE + "。" + pinned.getOmittedNote() + droppedPins,
-                pinned.getKept()));
-        }
+        if (dropped <= 0) return 0;
+        int droppedEnd = Math.min(snapshot.size(), 1 + dropped);
+        String droppedPins = ContextPins.capture(snapshot, droppedEnd,
+            ContextCompactorArtifacts.sourceFingerprint(snapshot.subList(0, droppedEnd)));
+        int effectivePinCap = Math.min(pinCap, Math.max(256, pinnedState.length()));
+        droppedPins = ContextPins.limit(droppedPins, effectivePinCap);
+        ContextCompactorArtifacts.PinnedAttachments pinned =
+            ContextCompactorArtifacts.boundedAttachments(List.copyOf(pinnedAttachments.values()));
+        String unarchivedNote = droppedUnarchived ? "（其中包含未归档的工具输出）" : "";
+        messages.add(1, Message.user("[更早的 " + dropped + " 条消息已因上下文超限丢弃" + unarchivedNote + "] "
+            + ContextCompactor.CONTINUATION_NOTICE + "。" + pinned.getOmittedNote() + droppedPins,
+            pinned.getKept()));
         return dropped;
     }
 
@@ -295,20 +285,22 @@ final class ContextCompactorPruner {
         int i = 1;
         while (i < messages.size()) {
             int start = i;
-            if (messages.get(i).hasToolCalls()) {
-                i++;
-                while (i < messages.size() && "tool".equals(messages.get(i).role())) {
-                    i++;
-                }
-                while (i < messages.size() && messages.get(i).isToolImages()) {
-                    i++;
-                }
-            } else {
-                i++;
-            }
+            i = advanceGroupEnd(messages, start);
             result.add(new int[] {start, i});
         }
         return result;
+    }
+
+    private static int advanceGroupEnd(List<Message> messages, int start) {
+        int i = start + 1;
+        if (!messages.get(start).hasToolCalls()) return i;
+        while (i < messages.size() && "tool".equals(messages.get(i).role())) {
+            i++;
+        }
+        while (i < messages.size() && messages.get(i).isToolImages()) {
+            i++;
+        }
+        return i;
     }
 
     /** callId → 工具名，用于判断 use_skill 等需保活的指令型工具输出 */
@@ -334,16 +326,19 @@ final class ContextCompactorPruner {
     }
 
     private static String prunedOutcome(String toolName, String content) {
-        if (ContextPins.commandTool(toolName)) {
-            String header = ContextPins.commandHeader(content);
-            if (header.length() <= ContextCompactorArtifacts.TOOL_SNIPPET_CHARS) {
-                return commandHeaderWithVerdict(header, content) + "\n输出:\n";
-            }
-        }
+        String commandHeader = commandPrunedHeader(toolName, content);
+        if (commandHeader != null) return commandHeader;
         if (ToolResults.isError(content) || ToolResults.isSkipped(content)) {
             return Texts.oneLine(content.lines().findFirst().orElse(""), 160) + "\n";
         }
         return "";
+    }
+
+    private static String commandPrunedHeader(String toolName, String content) {
+        if (!ContextPins.commandTool(toolName)) return null;
+        String header = ContextPins.commandHeader(content);
+        if (header.length() > ContextCompactorArtifacts.TOOL_SNIPPET_CHARS) return null;
+        return commandHeaderWithVerdict(header, content) + "\n输出:\n";
     }
 
     private static String commandHeaderWithVerdict(String header, String content) {
@@ -374,13 +369,8 @@ final class ContextCompactorPruner {
             return "";
         }
         int idx = Math.max(content.lastIndexOf("\n[PostToolUse]"), content.lastIndexOf("\n[PostToolUseFailure]"));
-        if (idx < 0) {
-            if (content.startsWith("[PostToolUse]") || content.startsWith("[PostToolUseFailure]")) {
-                idx = 0;
-            } else {
-                return "";
-            }
-        }
+        if (idx < 0 && (content.startsWith("[PostToolUse]") || content.startsWith("[PostToolUseFailure]"))) idx = 0;
+        if (idx < 0) return "";
         String section = content.substring(idx).strip();
         return section.length() <= maxChars ? section : section.substring(0, maxChars) + "…";
     }

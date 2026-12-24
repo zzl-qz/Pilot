@@ -61,51 +61,52 @@ final class E2eSuiteDetector {
         boolean mavenCheckedAtRoot = false;
         for (Path dir : candidateDirs) {
             E2eNodeSuiteDetector.detect(root, dir, windows, suites);
-            if (Files.isRegularFile(dir.resolve("pom.xml"))) {
-                if (rootPom) {
-                    if (!mavenCheckedAtRoot) {
-                        mavenCheckedAtRoot = true;
-                        detectMavenFailsafeSuite(root, affectedMavenModules, windows, suites);
-                    }
-                } else {
-                    detectMavenFailsafeSuite(dir, Set.of(), windows, suites);
-                }
-            }
-            if (ProjectTestDetector.hasGradleManifest(dir)) {
-                detectGradleE2eSuites(root, dir, windows, suites);
-            }
+            mavenCheckedAtRoot = detectMavenForDir(
+                    root, dir, rootPom, mavenCheckedAtRoot, affectedMavenModules, windows, suites);
+            if (ProjectTestDetector.hasGradleManifest(dir)) detectGradleE2eSuites(root, dir, windows, suites);
             detectPythonE2eSuite(root, dir, windows, suites);
         }
         return suites.stream().distinct().toList();
+    }
+
+    private static boolean detectMavenForDir(Path root, Path dir, boolean rootPom, boolean mavenCheckedAtRoot,
+                                             Set<String> affectedMavenModules, boolean windows,
+                                             List<ProjectTestDetector.DetectedTestSuite> suites) {
+        if (!Files.isRegularFile(dir.resolve("pom.xml"))) return mavenCheckedAtRoot;
+        if (!rootPom) {
+            detectMavenFailsafeSuite(dir, Set.of(), windows, suites);
+            return mavenCheckedAtRoot;
+        }
+        if (mavenCheckedAtRoot) return true;
+        detectMavenFailsafeSuite(root, affectedMavenModules, windows, suites);
+        return true;
     }
 
     static boolean requiresLiveUiE2e(Collection<String> changedFiles) {
         return E2eLiveUiClassifier.requiresLiveUiE2e(changedFiles);
     }
 
-    @SuppressWarnings("unchecked")
     static String readConfiguredCommand(Path root, String key) {
         for (Path candidate : List.of(
                 root.resolve(".pilot/settings.local.json"), root.resolve(".pilot/settings.json"))) {
-            if (!Files.isRegularFile(candidate)) {
-                continue;
-            }
-            try {
-                Map<String, Object> map = Jsons.mapper().readValue(
-                        Files.readString(candidate, StandardCharsets.UTF_8), Map.class);
-                String direct = nestedString(map, "verification", key);
-                if (!direct.isBlank()) {
-                    return direct;
-                }
-                String fallback = nestedString(map, "quality", key);
-                if (!fallback.isBlank()) {
-                    return fallback;
-                }
-            } catch (IOException | RuntimeException e) {
-                log.debug("解析 {} 自定义 {} 失败: {}", candidate, key, e.getMessage());
-            }
+            String configured = readConfiguredCommandFromFile(candidate, key);
+            if (!configured.isBlank()) return configured;
         }
         return "";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static String readConfiguredCommandFromFile(Path candidate, String key) {
+        if (!Files.isRegularFile(candidate)) return "";
+        try {
+            Map<String, Object> map = Jsons.mapper().readValue(
+                    Files.readString(candidate, StandardCharsets.UTF_8), Map.class);
+            String direct = nestedString(map, "verification", key);
+            return !direct.isBlank() ? direct : nestedString(map, "quality", key);
+        } catch (IOException | RuntimeException e) {
+            log.debug("解析 {} 自定义 {} 失败: {}", candidate, key, e.getMessage());
+            return "";
+        }
     }
 
     static String scopePrefix(Path root, Path dir) {
@@ -135,37 +136,38 @@ final class E2eSuiteDetector {
 
     private static Set<Path> collectE2eCandidateDirs(Path root, Collection<String> changedFiles) {
         Set<Path> dirs = new LinkedHashSet<>();
-        if (changedFiles != null) {
-            for (String raw : changedFiles) {
-                Path project = ProjectTestDetector.projectForFile(root, raw);
-                if (project != null) {
-                    dirs.add(project);
-                }
-            }
-        }
+        addChangedProjectDirs(root, changedFiles, dirs);
         dirs.add(root);
         collectSubprojectDirs(root, 0, dirs);
         return dirs;
     }
 
-    private static void collectSubprojectDirs(Path current, int depth, Set<Path> out) {
-        if (depth >= MAX_E2E_SUBDIR_DEPTH) {
-            return;
+    private static void addChangedProjectDirs(Path root, Collection<String> changedFiles, Set<Path> dirs) {
+        if (changedFiles == null) return;
+        for (String raw : changedFiles) {
+            Path project = ProjectTestDetector.projectForFile(root, raw);
+            if (project != null) dirs.add(project);
         }
+    }
+
+    private static void collectSubprojectDirs(Path current, int depth, Set<Path> out) {
+        if (depth >= MAX_E2E_SUBDIR_DEPTH) return;
+        for (Path sub : listDirectSubdirs(current)) {
+            if (hasE2eOrProjectMarker(sub)) out.add(sub);
+            collectSubprojectDirs(sub, depth + 1, out);
+        }
+    }
+
+    private static List<Path> listDirectSubdirs(Path current) {
         try (Stream<Path> children = Files.list(current)) {
-            List<Path> subdirs = children.filter(Files::isDirectory)
+            return children.filter(Files::isDirectory)
                     .filter(d -> !Files.isSymbolicLink(d))
                     .filter(d -> !ProjectTestDetector.isIgnoredDir(d.getFileName().toString()))
                     .sorted()
                     .toList();
-            for (Path sub : subdirs) {
-                if (hasE2eOrProjectMarker(sub)) {
-                    out.add(sub);
-                }
-                collectSubprojectDirs(sub, depth + 1, out);
-            }
         } catch (IOException e) {
             log.debug("扫描 E2E 子项目目录失败 ({}): {}", current, e.getMessage());
+            return List.of();
         }
     }
 
@@ -198,67 +200,74 @@ final class E2eSuiteDetector {
     private static void detectMavenFailsafeSuite(Path mavenRoot, Set<String> affectedModules, boolean windows,
                                                  List<ProjectTestDetector.DetectedTestSuite> out) {
         String baseCmd = ProjectTestDetector.mavenGoalCommand(mavenRoot, "verify", windows);
-        if (!affectedModules.isEmpty()) {
-            Set<String> modulesWithIt = new TreeSet<>();
-            for (String module : affectedModules) {
-                Path modDir = mavenRoot.resolve(module);
-                if (ProjectTestDetector.hasMatchingFiles(modDir, E2eSuiteDetector::isJvmIntegrationTestFile)
-                        || ProjectTestDetector.fileContains(modDir.resolve("pom.xml"), "maven-failsafe-plugin")) {
-                    modulesWithIt.add(module);
-                }
-            }
-            if (!modulesWithIt.isEmpty()) {
-                String moduleList = String.join(",", modulesWithIt);
-                boolean hasSkipFrontend = ProjectTestDetector.fileContains(mavenRoot.resolve("pom.xml"), "<skipFrontend>")
-                        || modulesWithIt.stream().anyMatch(m -> ProjectTestDetector.fileContains(
-                                mavenRoot.resolve(m).resolve("pom.xml"), "<skipFrontend>"));
-                boolean skipFrontend = hasSkipFrontend && modulesWithIt.stream()
-                        .noneMatch(m -> Files.isRegularFile(mavenRoot.resolve(m).resolve("frontend/package.json")));
-                String cmd = baseCmd + " -pl " + moduleList + " -am" + (skipFrontend ? " -DskipFrontend=true" : "");
-                boolean hasTests = modulesWithIt.stream().anyMatch(m -> ProjectTestDetector.hasMatchingFiles(
-                        mavenRoot.resolve(m), E2eSuiteDetector::isJvmIntegrationTestFile));
-                out.add(new ProjectTestDetector.DetectedTestSuite(
-                        "maven-failsafe", cmd, hasTests, "检测到 Maven Failsafe 集成测试模块（" + moduleList + "）",
-                        mavenRoot));
-                return;
-            }
-        }
+        if (detectAffectedMavenFailsafe(mavenRoot, affectedModules, baseCmd, out)) return;
 
         boolean hasItFiles = ProjectTestDetector.hasMatchingFiles(mavenRoot, E2eSuiteDetector::isJvmIntegrationTestFile);
         boolean hasFailsafePlugin = ProjectTestDetector.fileContains(mavenRoot.resolve("pom.xml"), "maven-failsafe-plugin");
-        if (hasItFiles || hasFailsafePlugin) {
-            out.add(new ProjectTestDetector.DetectedTestSuite(
-                    "maven-failsafe", baseCmd, hasItFiles,
-                    hasItFiles ? "检测到 Maven Failsafe *IT 集成测试" : "检测到 maven-failsafe-plugin 配置，尚无 *IT 测试文件",
-                    mavenRoot));
+        if (!hasItFiles && !hasFailsafePlugin) return;
+        out.add(new ProjectTestDetector.DetectedTestSuite(
+                "maven-failsafe", baseCmd, hasItFiles,
+                hasItFiles ? "检测到 Maven Failsafe *IT 集成测试" : "检测到 maven-failsafe-plugin 配置，尚无 *IT 测试文件",
+                mavenRoot));
+    }
+
+    private static boolean detectAffectedMavenFailsafe(Path mavenRoot, Set<String> affectedModules, String baseCmd,
+                                                       List<ProjectTestDetector.DetectedTestSuite> out) {
+        if (affectedModules.isEmpty()) return false;
+        Set<String> modulesWithIt = filterModulesWithFailsafe(mavenRoot, affectedModules);
+        if (modulesWithIt.isEmpty()) return false;
+        String moduleList = String.join(",", modulesWithIt);
+        boolean hasSkipFrontend = ProjectTestDetector.fileContains(mavenRoot.resolve("pom.xml"), "<skipFrontend>")
+                || modulesWithIt.stream().anyMatch(m -> ProjectTestDetector.fileContains(
+                        mavenRoot.resolve(m).resolve("pom.xml"), "<skipFrontend>"));
+        boolean skipFrontend = hasSkipFrontend && modulesWithIt.stream()
+                .noneMatch(m -> Files.isRegularFile(mavenRoot.resolve(m).resolve("frontend/package.json")));
+        String cmd = baseCmd + " -pl " + moduleList + " -am" + (skipFrontend ? " -DskipFrontend=true" : "");
+        boolean hasTests = modulesWithIt.stream().anyMatch(m -> ProjectTestDetector.hasMatchingFiles(
+                mavenRoot.resolve(m), E2eSuiteDetector::isJvmIntegrationTestFile));
+        out.add(new ProjectTestDetector.DetectedTestSuite(
+                "maven-failsafe", cmd, hasTests, "检测到 Maven Failsafe 集成测试模块（" + moduleList + "）",
+                mavenRoot));
+        return true;
+    }
+
+    private static Set<String> filterModulesWithFailsafe(Path mavenRoot, Set<String> affectedModules) {
+        Set<String> modulesWithIt = new TreeSet<>();
+        for (String module : affectedModules) {
+            Path modDir = mavenRoot.resolve(module);
+            if (ProjectTestDetector.hasMatchingFiles(modDir, E2eSuiteDetector::isJvmIntegrationTestFile)
+                    || ProjectTestDetector.fileContains(modDir.resolve("pom.xml"), "maven-failsafe-plugin")) {
+                modulesWithIt.add(module);
+            }
         }
+        return modulesWithIt;
     }
 
     private static void detectGradleE2eSuites(Path root, Path dir, boolean windows,
                                               List<ProjectTestDetector.DetectedTestSuite> out) {
         Set<String> foundTasks = new LinkedHashSet<>();
         for (String name : List.of("build.gradle", "build.gradle.kts")) {
-            Path file = dir.resolve(name);
-            if (!Files.isRegularFile(file)) {
-                continue;
-            }
-            try {
-                Matcher matcher = GRADLE_TASK_DECLARATION.matcher(Files.readString(file, StandardCharsets.UTF_8));
-                while (matcher.find()) {
-                    foundTasks.add(matcher.group(1));
-                }
-            } catch (IOException e) {
-                log.debug("读取 Gradle 文件检测 E2E 任务失败 ({}): {}", file, e.getMessage());
-            }
+            collectGradleTasksFromFile(dir.resolve(name), foundTasks);
         }
 
         String scopePrefix = scopePrefix(root, dir);
         for (String task : GRADLE_E2E_TASKS) {
-            if (foundTasks.contains(task)) {
-                out.add(new ProjectTestDetector.DetectedTestSuite(
-                        "gradle-e2e", ProjectTestDetector.gradleTaskCommand(dir, task, windows), true,
-                        scopePrefix + "检测到 Gradle " + task + " 任务", dir));
+            if (!foundTasks.contains(task)) continue;
+            out.add(new ProjectTestDetector.DetectedTestSuite(
+                    "gradle-e2e", ProjectTestDetector.gradleTaskCommand(dir, task, windows), true,
+                    scopePrefix + "检测到 Gradle " + task + " 任务", dir));
+        }
+    }
+
+    private static void collectGradleTasksFromFile(Path file, Set<String> foundTasks) {
+        if (!Files.isRegularFile(file)) return;
+        try {
+            Matcher matcher = GRADLE_TASK_DECLARATION.matcher(Files.readString(file, StandardCharsets.UTF_8));
+            while (matcher.find()) {
+                foundTasks.add(matcher.group(1));
             }
+        } catch (IOException e) {
+            log.debug("读取 Gradle 文件检测 E2E 任务失败 ({}): {}", file, e.getMessage());
         }
     }
 

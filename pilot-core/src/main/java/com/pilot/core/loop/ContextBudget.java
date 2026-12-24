@@ -206,55 +206,74 @@ class ContextBudget {
         return scaledUsage(probe, charsLimit, tokensLimit, overhead) < PRE_COMPACT_RATIO;
     }
 
+    private static class PruneStep {
+
+        private final boolean pruned;
+        private final int pruneCharsAt;
+        private final int pruneTokensAt;
+        private final int truncateCharsAt;
+        private final int truncateTokensAt;
+
+        private PruneStep(boolean pruned, int pruneCharsAt, int pruneTokensAt, int truncateCharsAt,
+            int truncateTokensAt) {
+            this.pruned = pruned;
+            this.pruneCharsAt = pruneCharsAt;
+            this.pruneTokensAt = pruneTokensAt;
+            this.truncateCharsAt = truncateCharsAt;
+            this.truncateTokensAt = truncateTokensAt;
+        }
+    }
+
     /** 第一、二层本地清理：占位符化、旧图降级与超长输出首尾截断 */
     private void localCleanup(List<Message> messages, int tokensLimit, int charsLimit, int overhead, int boundary,
         boolean commit) {
         int charStep = Math.max(1, (int)(charsLimit * COOLDOWN_STEP_RATIO));
         int tokenStep = Math.max(1, (int)(tokensLimit * COOLDOWN_STEP_RATIO));
+        PruneStep step = tryFirstLayerPrune(messages, tokensLimit, charsLimit, overhead, boundary, charStep, tokenStep);
+        int truncateCharsAt = step.truncateCharsAt;
+        int truncateTokensAt = step.truncateTokensAt;
         double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
         int curChars = ContextCompactor.totalChars(messages);
         int curTokens = scaledTokens(messages, overhead);
-        int pruneCharsAt = nextPruneChars;
-        int pruneTokensAt = nextPruneTokens;
-        int truncateCharsAt = nextTruncateChars;
-        int truncateTokensAt = nextTruncateTokens;
-        boolean prunedThisBoundary = false;
-        boolean pruneGapElapsed = applyIndex - lastPruneApply >= MIN_PRUNE_GAP_APPLIES;
-        if (usage >= PRUNE_RATIO && (usage >= HARD_PROTECT_RATIO
-            || (pruneGapElapsed && (curTokens >= nextPruneTokens || curChars >= nextPruneChars)))) {
-            int droppedToolImgs = ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
-            int droppedUserImgs =
-                ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
-            int prunedOutputs =
-                ContextCompactor.pruneToolOutputs(messages, unscaleTokens(tokensLimit), charsLimit, boundary);
-            prunedThisBoundary = droppedToolImgs > 0 || droppedUserImgs > 0 || prunedOutputs > 0;
-            pruneCharsAt = ContextCompactor.totalChars(messages) + charStep;
-            pruneTokensAt = scaledTokens(messages, overhead) + tokenStep;
-            usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
-            if (prunedThisBoundary && usage < TRUNCATE_RATIO) {
-                // 同一冷却窗口内已改写前缀并压回安全线：同步推进第二层冷却线，避免数轮后二次击穿缓存
-                truncateCharsAt = Math.max(truncateCharsAt, pruneCharsAt);
-                truncateTokensAt = Math.max(truncateTokensAt, pruneTokensAt);
-            }
-        }
-        curChars = ContextCompactor.totalChars(messages);
-        curTokens = scaledTokens(messages, overhead);
-        if (usage >= TRUNCATE_RATIO && (prunedThisBoundary || usage >= HARD_PROTECT_RATIO
+        if (usage >= TRUNCATE_RATIO && (step.pruned || usage >= HARD_PROTECT_RATIO
             || curTokens >= truncateTokensAt || curChars >= truncateCharsAt)) {
             ContextCompactor.truncateLongToolOutputs(messages, boundary);
             truncateCharsAt = ContextCompactor.totalChars(messages) + charStep;
             truncateTokensAt = scaledTokens(messages, overhead) + tokenStep;
         }
-        if (!commit) {
-            return;
-        }
-        if (prunedThisBoundary) {
-            lastPruneApply = applyIndex;
-        }
-        nextPruneChars = pruneCharsAt;
-        nextPruneTokens = pruneTokensAt;
+        if (!commit) return;
+        if (step.pruned) lastPruneApply = applyIndex;
+        nextPruneChars = step.pruneCharsAt;
+        nextPruneTokens = step.pruneTokensAt;
         nextTruncateChars = truncateCharsAt;
         nextTruncateTokens = truncateTokensAt;
+    }
+
+    private PruneStep tryFirstLayerPrune(List<Message> messages, int tokensLimit, int charsLimit, int overhead,
+        int boundary, int charStep, int tokenStep) {
+        double usage = scaledUsage(messages, charsLimit, tokensLimit, overhead);
+        int curChars = ContextCompactor.totalChars(messages);
+        int curTokens = scaledTokens(messages, overhead);
+        boolean pruneGapElapsed = applyIndex - lastPruneApply >= MIN_PRUNE_GAP_APPLIES;
+        boolean due = usage >= PRUNE_RATIO && (usage >= HARD_PROTECT_RATIO
+            || (pruneGapElapsed && (curTokens >= nextPruneTokens || curChars >= nextPruneChars)));
+        if (!due) return new PruneStep(false, nextPruneChars, nextPruneTokens, nextTruncateChars, nextTruncateTokens);
+        int droppedToolImgs = ContextCompactor.dropStaleToolImages(messages, PRUNE_KEEP_TOOL_IMAGES, boundary);
+        int droppedUserImgs =
+            ContextCompactor.dropStaleUserImages(messages, ContextCompactor.MAX_PINNED_USER_IMAGES, boundary);
+        int prunedOutputs =
+            ContextCompactor.pruneToolOutputs(messages, unscaleTokens(tokensLimit), charsLimit, boundary);
+        boolean pruned = droppedToolImgs > 0 || droppedUserImgs > 0 || prunedOutputs > 0;
+        int pruneCharsAt = ContextCompactor.totalChars(messages) + charStep;
+        int pruneTokensAt = scaledTokens(messages, overhead) + tokenStep;
+        int truncateCharsAt = nextTruncateChars;
+        int truncateTokensAt = nextTruncateTokens;
+        if (pruned && scaledUsage(messages, charsLimit, tokensLimit, overhead) < TRUNCATE_RATIO) {
+            // 同一冷却窗口内已改写前缀并压回安全线：同步推进第二层冷却线，避免数轮后二次击穿缓存
+            truncateCharsAt = Math.max(truncateCharsAt, pruneCharsAt);
+            truncateTokensAt = Math.max(truncateTokensAt, pruneTokensAt);
+        }
+        return new PruneStep(pruned, pruneCharsAt, pruneTokensAt, truncateCharsAt, truncateTokensAt);
     }
 
     private void updateLowPressureState(double usage) {
@@ -366,14 +385,13 @@ class ContextBudget {
 
     private void dropIfOverBudget(List<Message> messages, int charBudget, int tokenBudget, int fixedOverheadTokens,
         int boundary) {
-        if (scaledUsage(messages, charBudget, tokenBudget, fixedOverheadTokens) >= DROP_RATIO) {
-            List<Message> tail = messages.subList(boundary, messages.size());
-            int tailChars = ContextCompactor.totalChars(tail);
-            int tailTokens = scaledTokens(tail, fixedOverheadTokens);
-            int targetChars = Math.max(1, (int)(charBudget * DROP_TARGET_RATIO) - tailChars);
-            int targetCalibrated = Math.max(1, (int)(tokenBudget * DROP_TARGET_RATIO) - tailTokens);
-            int targetTokens = Math.max(1, unscaleTokens(targetCalibrated));
-            ContextCompactor.dropOldestGroups(messages.subList(0, boundary), targetChars, targetTokens);
-        }
+        if (scaledUsage(messages, charBudget, tokenBudget, fixedOverheadTokens) < DROP_RATIO) return;
+        List<Message> tail = messages.subList(boundary, messages.size());
+        int tailChars = ContextCompactor.totalChars(tail);
+        int tailTokens = scaledTokens(tail, fixedOverheadTokens);
+        int targetChars = Math.max(1, (int)(charBudget * DROP_TARGET_RATIO) - tailChars);
+        int targetCalibrated = Math.max(1, (int)(tokenBudget * DROP_TARGET_RATIO) - tailTokens);
+        int targetTokens = Math.max(1, unscaleTokens(targetCalibrated));
+        ContextCompactor.dropOldestGroups(messages.subList(0, boundary), targetChars, targetTokens);
     }
 }

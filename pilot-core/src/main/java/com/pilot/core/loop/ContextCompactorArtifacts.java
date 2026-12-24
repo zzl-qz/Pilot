@@ -100,14 +100,12 @@ final class ContextCompactorArtifacts {
         if ("tool".equals(message.role()) && content.length() > TOOL_SNIPPET_CHARS) {
             content = renderToolSnippet(content);
         }
-        if (message.hasToolCalls()) {
-            List<String> calls = message.toolCalls().stream().map(call -> {
-                String target = ToolCallPaths.describe(call).replace('\n', ' ').replace('\r', ' ');
-                return target.length() > 240 ? target.substring(0, 240) + "…" : target;
-            }).toList();
-            return "[" + message.role() + "] (调用工具: " + String.join(", ", calls) + ") " + content;
-        }
-        return "[" + message.role() + "] " + content;
+        if (!message.hasToolCalls()) return "[" + message.role() + "] " + content;
+        List<String> calls = message.toolCalls().stream().map(call -> {
+            String target = ToolCallPaths.describe(call).replace('\n', ' ').replace('\r', ' ');
+            return target.length() > 240 ? target.substring(0, 240) + "…" : target;
+        }).toList();
+        return "[" + message.role() + "] (调用工具: " + String.join(", ", calls) + ") " + content;
     }
 
     /** 失败命令在短摘录里优先保留高亮报错行与尾部 400 字，防止硬截前 800 字切掉构建/测试真实报错 */
@@ -276,14 +274,10 @@ final class ContextCompactorArtifacts {
             return true;
         }
         int exitIdx = content.indexOf("退出码:");
-        if (exitIdx >= 0) {
-            String rest = content.substring(exitIdx + "退出码:".length()).stripLeading();
-            if (!rest.isEmpty() && !rest.startsWith("0\n") && !rest.startsWith("0\r") && !rest.equals("0")
-                && !rest.startsWith("0 ")) {
-                return true;
-            }
-        }
-        return false;
+        if (exitIdx < 0) return false;
+        String rest = content.substring(exitIdx + "退出码:".length()).stripLeading();
+        return !rest.isEmpty() && !rest.startsWith("0\n") && !rest.startsWith("0\r") && !rest.equals("0")
+            && !rest.startsWith("0 ");
     }
 
     private static void collectTouchedFiles(List<Message> messages, int from, int to, Set<String> read,
@@ -291,9 +285,7 @@ final class ContextCompactorArtifacts {
         Map<String, String> results = new HashMap<>();
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
-            if ("tool".equals(message.role())) {
-                results.put(message.toolCallId(), message.content());
-            }
+            if ("tool".equals(message.role())) results.put(message.toolCallId(), message.content());
         }
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
@@ -302,49 +294,56 @@ final class ContextCompactorArtifacts {
                 ContextPins.extractModifiedFiles(message.content(), modified);
                 CompactionStateSnapshot.inheritFromHandoff(message.content(), modified, planPathHolder);
             }
-            for (ToolCall call : message.toolCalls()) {
-                String result = results.get(call.callId());
-                if (result == null || result.isBlank() || ToolResults.isError(result)
-                    || ToolResults.isSkipped(result)) {
-                    continue;
-                }
-                ToolCallPaths.collectTouched(call, read, modified, toolLookup);
+            collectMessageToolPaths(message.toolCalls(), results, read, modified, toolLookup);
+        }
+    }
+
+    private static void collectMessageToolPaths(List<ToolCall> calls, Map<String, String> results, Set<String> read,
+        Set<String> modified, Function<String, Tool> toolLookup) {
+        for (ToolCall call : calls) {
+            String result = results.get(call.callId());
+            if (result == null || result.isBlank() || ToolResults.isError(result) || ToolResults.isSkipped(result)) {
+                continue;
             }
+            ToolCallPaths.collectTouched(call, read, modified, toolLookup);
         }
     }
 
     /** 从被折叠历史中确定性提取最近 5 条去重工具错误摘要，避免压缩后重复走已知死路 */
     private static List<String> collectRecentToolFailures(List<Message> messages, int from, int to) {
-        Map<String, String> toolByCallId = new HashMap<>();
         int start = Math.max(0, from);
         int end = Math.min(messages.size(), to);
-        for (int i = start; i < end; i++) {
-            Message msg = messages.get(i);
-            if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) {
-                continue;
-            }
-            for (ToolCall call : msg.toolCalls()) {
-                if (call != null && call.callId() != null && call.name() != null) {
-                    toolByCallId.put(call.callId(), call.name());
-                }
-            }
-        }
+        Map<String, String> toolByCallId = indexAssistantToolNames(messages, start, end);
         Set<String> failures = new LinkedHashSet<>();
         for (int i = end - 1; i >= start && failures.size() < 5; i--) {
             Message msg = messages.get(i);
-            if (!"tool".equals(msg.role()) || !ToolResults.isError(msg.content())) {
-                continue;
-            }
+            if (!"tool".equals(msg.role()) || !ToolResults.isError(msg.content())) continue;
             String toolName = msg.toolCallId() == null ? "tool" : toolByCallId.getOrDefault(msg.toolCallId(), "tool");
             String rawContent = msg.content();
             int prunedAt = rawContent.indexOf(ContextCompactorPruner.PRUNED_PREFIX);
             String effective = prunedAt >= 0 ? rawContent.substring(0, prunedAt) : rawContent;
             String firstLine = Texts.oneLine(effective, 120);
-            if (!firstLine.isBlank()) {
-                failures.add(toolName + ": " + firstLine);
-            }
+            if (!firstLine.isBlank()) failures.add(toolName + ": " + firstLine);
         }
         return failures.isEmpty() ? List.of() : List.copyOf(failures);
+    }
+
+    private static Map<String, String> indexAssistantToolNames(List<Message> messages, int start, int end) {
+        Map<String, String> toolByCallId = new HashMap<>();
+        for (int i = start; i < end; i++) {
+            Message msg = messages.get(i);
+            if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) continue;
+            indexToolCallNames(msg.toolCalls(), toolByCallId);
+        }
+        return toolByCallId;
+    }
+
+    private static void indexToolCallNames(List<ToolCall> calls, Map<String, String> toolByCallId) {
+        for (ToolCall call : calls) {
+            if (call != null && call.callId() != null && call.name() != null) {
+                toolByCallId.put(call.callId(), call.name());
+            }
+        }
     }
 
     private static CompactionStateSnapshot safeRuntimeSnapshot(Supplier<CompactionStateSnapshot> stateSnapshotSupplier) {

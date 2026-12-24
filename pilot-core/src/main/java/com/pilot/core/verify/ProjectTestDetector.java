@@ -130,28 +130,7 @@ public final class ProjectTestDetector {
         Set<Project> projects = new TreeSet<>(
                 Comparator.comparing(Project::getDirectory).thenComparing(Project::getEcosystem));
         Set<String> modules = new TreeSet<>();
-        boolean rootMaven = false;
-        boolean hasRootPom = Files.isRegularFile(root.resolve("pom.xml"));
-        if (changedFiles != null) {
-            for (String raw : changedFiles) {
-                Path cursor = projectForFile(root, raw);
-                if (cursor == null) {
-                    continue;
-                }
-                String ecosystem = affectedEcosystem(cursor, raw);
-                if (!hasRootPom || !"maven".equals(ecosystem)) {
-                    projects.add(new Project(cursor, ecosystem));
-                    continue;
-                }
-                String module = root.relativize(cursor).toString().replace('\\', '/');
-                // 模块名来自工作区，无法安全拼入 -pl 时回退到根构建
-                if (module.matches("[\\p{L}\\p{N}_.][\\p{L}\\p{N}_./-]*")) {
-                    modules.add(module);
-                } else {
-                    rootMaven = true;
-                }
-            }
-        }
+        boolean rootMaven = collectAffectedTargets(root, changedFiles, projects, modules);
 
         // 3. 汇总受影响模块及各子项目的测试套件
         List<DetectedTestSuite> suites = new ArrayList<>();
@@ -184,6 +163,30 @@ public final class ProjectTestDetector {
         // 4. 未提供改动文件时退化为根目录与单子目录自动探测
         DetectedTestSuite direct = EcosystemTestSuiteDetector.detectDirectory(root, windows);
         return List.of(direct != null ? direct : EcosystemTestSuiteDetector.detectSingleSubproject(root, windows));
+    }
+
+    private static boolean collectAffectedTargets(Path root, Collection<String> changedFiles, Set<Project> projects,
+            Set<String> modules) {
+        if (changedFiles == null) return false;
+        boolean hasRootPom = Files.isRegularFile(root.resolve("pom.xml"));
+        boolean rootMaven = false;
+        for (String raw : changedFiles) {
+            Path cursor = projectForFile(root, raw);
+            if (cursor == null) continue;
+            String ecosystem = affectedEcosystem(cursor, raw);
+            if (!hasRootPom || !"maven".equals(ecosystem)) {
+                projects.add(new Project(cursor, ecosystem));
+                continue;
+            }
+            String module = root.relativize(cursor).toString().replace('\\', '/');
+            // 模块名来自工作区，无法安全拼入 -pl 时回退到根构建
+            if (module.matches("[\\p{L}\\p{N}_.][\\p{L}\\p{N}_./-]*")) {
+                modules.add(module);
+            } else {
+                rootMaven = true;
+            }
+        }
+        return rootMaven;
     }
 
     static boolean isIgnoredDir(String name) {

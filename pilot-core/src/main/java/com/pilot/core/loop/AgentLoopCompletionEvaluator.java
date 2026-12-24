@@ -176,13 +176,10 @@ class AgentLoopCompletionEvaluator {
             executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()), changes,
             state.getQualityWorkspace(), turnReviewer, content);
         // 上下文接近上限时先尝试压缩历史，仍吃紧则降级为 evaluateUnderPressure 只守硬条件
-        if (nudge != null && !nudge.halt() && shouldSkipNudgeUnderPressure(context)) {
-            nudge = state.getCompletionGate().evaluateUnderPressure(context.changedFiles(), context.checks(),
-                state.getQualityWorkspace(), reviewer);
-            if (nudge == null) {
-                context.events().accept(new RunContinued(1, 1, "上下文接近上限，已跳过非阻断收尾催办"));
-            }
-        }
+        if (nudge == null || nudge.halt() || !shouldSkipNudgeUnderPressure(context)) return nudge;
+        nudge = state.getCompletionGate().evaluateUnderPressure(context.changedFiles(), context.checks(),
+            state.getQualityWorkspace(), reviewer);
+        if (nudge == null) context.events().accept(new RunContinued(1, 1, "上下文接近上限，已跳过非阻断收尾催办"));
         return nudge;
     }
 
@@ -201,14 +198,14 @@ class AgentLoopCompletionEvaluator {
             return PostGateDecision.stop(contextSupport.stopForCancellation(context.messages(), context.events()));
         }
         // 收尾前与消息入口对表，防止最后一刻用户插话被结束流程吞掉
-        if (contextSupport.applySteering(context.messages(), context.events(), state.getPendingInput().get())
-            || !state.getCompletionClaim().getAsBoolean()) {
-            state.getWorkflowGuard().returnToImplementingForFix();
-            contextSupport.rejectDraftForContinuation(context, draft, false);
-            state.safeCheckpoint(context.checkpoint(), context.messages());
-            return PostGateDecision.CONTINUE;
+        if (!contextSupport.applySteering(context.messages(), context.events(), state.getPendingInput().get())
+            && state.getCompletionClaim().getAsBoolean()) {
+            return runStopHookGate(summary, context, draft);
         }
-        return runStopHookGate(summary, context, draft);
+        state.getWorkflowGuard().returnToImplementingForFix();
+        contextSupport.rejectDraftForContinuation(context, draft, false);
+        state.safeCheckpoint(context.checkpoint(), context.messages());
+        return PostGateDecision.CONTINUE;
     }
 
     private PostGateDecision runExecutionPolicyReview(LoopContext context, Message draft) {

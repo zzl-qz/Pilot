@@ -150,22 +150,16 @@ final class RustDiagnostics {
     }
 
     private static Header parseErrorHeader(String line) {
-        if (!line.startsWith(ERROR_KEYWORD)) {
-            return null;
-        }
+        if (!line.startsWith(ERROR_KEYWORD)) return null;
         String rest = line.substring(ERROR_KEYWORD.length());
-        String code = "";
-        if (rest.startsWith("[")) {
-            int close = rest.indexOf(']');
-            if (close < 0 || !isErrorCode(rest.substring(1, close))) {
-                return null;
-            }
-            code = rest.substring(1, close);
-            rest = rest.substring(close + 1);
-        }
-        if (!rest.startsWith(":")) {
-            return null;
-        }
+        if (!rest.startsWith("[")) return parseColonMessage("", rest);
+        int close = rest.indexOf(']');
+        if (close < 0 || !isErrorCode(rest.substring(1, close))) return null;
+        return parseColonMessage(rest.substring(1, close), rest.substring(close + 1));
+    }
+
+    private static Header parseColonMessage(String code, String rest) {
+        if (!rest.startsWith(":")) return null;
         String message = rest.substring(1).strip();
         return message.isEmpty() ? null : new Header(code, message);
     }

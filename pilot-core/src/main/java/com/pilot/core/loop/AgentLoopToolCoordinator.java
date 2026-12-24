@@ -62,16 +62,15 @@ class AgentLoopToolCoordinator {
             state.getPlanGate().observeToolTurn();
         }
         // 本批中途被用户插话打断时跳过旧路线的空转/连败检查，避免旧账误伤新方向
-        if (!batch.interrupted()) {
-            boolean repeatReminded = checkRepeatState(calls, signature, awaitingDynamicObservation, batch.outcomes(),
-                context, repeatState);
-            checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
-            checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
-            checkSandboxDenialShortCircuit(batch.outcomes(), context);
-            // 即使已发重复调用提醒仍照常计入连败熔断器，仅抑制同轮叠发第二条提醒
-            checkFailureCircuitBreaker(calls, batch.outcomes(), context, repeatReminded);
-            runMidCodingCheckpointIfDue(context);
-        }
+        if (batch.interrupted()) return null;
+        boolean repeatReminded = checkRepeatState(calls, signature, awaitingDynamicObservation, batch.outcomes(),
+            context, repeatState);
+        checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
+        checkVerificationLoop(calls, batch.outcomes(), batchElapsedMs, context);
+        checkSandboxDenialShortCircuit(batch.outcomes(), context);
+        // 即使已发重复调用提醒仍照常计入连败熔断器，仅抑制同轮叠发第二条提醒
+        checkFailureCircuitBreaker(calls, batch.outcomes(), context, repeatReminded);
+        runMidCodingCheckpointIfDue(context);
         return null;
     }
 
@@ -112,15 +111,13 @@ class AgentLoopToolCoordinator {
             return new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, "工具调用 " + toolNames + " 连续 " + repeated
                 + " 次以相同参数返回相同" + (allFailed ? "错误" : "结果") + "，已熔断停止以避免空转消耗；请调整思路或补充缺失条件后继续。");
         });
-        if (config.repeatRemindAt() > 0 && repeated >= config.repeatRemindAt()) {
-            if (state.getPhaseRouter() != null) {
-                state.getPhaseRouter().escalateToPlanner("执行阶段连续 " + repeated + " 次重复调用无进展");
-            }
-            context.runtimeGuidance().add(LoopMessageSupport.repeatReminder(calls, repeated));
-            context.events().accept(new RunContinued(1, 1, "重复调用提醒：连续第 " + repeated + " 次无新结果"));
-            return true;
+        if (config.repeatRemindAt() <= 0 || repeated < config.repeatRemindAt()) return false;
+        if (state.getPhaseRouter() != null) {
+            state.getPhaseRouter().escalateToPlanner("执行阶段连续 " + repeated + " 次重复调用无进展");
         }
-        return false;
+        context.runtimeGuidance().add(LoopMessageSupport.repeatReminder(calls, repeated));
+        context.events().accept(new RunContinued(1, 1, "重复调用提醒：连续第 " + repeated + " 次无新结果"));
+        return true;
     }
 
     private static void checkDynamicPolls(DynamicPollTracker dynamicPolls, String signature, List<ToolCall> calls,
@@ -141,13 +138,10 @@ class AgentLoopToolCoordinator {
             state.getVerificationLoopTracker().observeBatch(calls, outcomes, batchElapsedMs);
         Checks.isTrue(!decision.abort(),
             () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, decision.abortMessage()));
-        if (decision.hasGuidance()) {
-            if (state.getPhaseRouter() != null) {
-                state.getPhaseRouter().escalateToPlanner(decision.eventReason());
-            }
-            context.runtimeGuidance().add(decision.guidance());
-            context.events().accept(new RunContinued(1, 1, decision.eventReason()));
-        }
+        if (!decision.hasGuidance()) return;
+        if (state.getPhaseRouter() != null) state.getPhaseRouter().escalateToPlanner(decision.eventReason());
+        context.runtimeGuidance().add(decision.guidance());
+        context.events().accept(new RunContinued(1, 1, decision.eventReason()));
     }
 
     private static void checkSandboxDenialShortCircuit(List<ToolExecutor.Outcome> outcomes, LoopContext context) {

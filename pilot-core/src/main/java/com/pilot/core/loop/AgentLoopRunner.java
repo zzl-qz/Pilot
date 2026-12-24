@@ -118,80 +118,12 @@ class AgentLoopRunner {
                 loopOutcome = hookBlocked;
                 return loopOutcome;
             }
-
-            // 步进主循环：整理上下文 -> 调模型 -> 执行工具或走交卷门禁 -> 存盘
-            for (int step = 1; step <= config.maxSteps(); step++) {
-                if (state.getCancellation().cancelled()) {
-                    loopOutcome = contextSupport.stopForCancellation(messages, wrappedEvents);
-                    return loopOutcome;
-                }
-                contextSupport.prepareStep(step, context);
-
-                LoopModelCaller.ModelTurn turn =
-                    modelCaller.call(messages, wrappedEvents, usage, context.runtimeGuidance());
-                if (turn.stop() != null) {
-                    loopOutcome = contextSupport.handleModelStop(turn.stop(), context, usage);
-                    return loopOutcome;
-                }
-                ModelResponse response = turn.response();
-                if (state.getCancellation().cancelled()) {
-                    loopOutcome = contextSupport.stopForCancellation(messages, wrappedEvents);
-                    return loopOutcome;
-                }
-                requireValidFinishReason(response);
-
-                String content = response.content() == null ? "" : response.content();
-                String reasoning = response.reasoningContent() == null ? "" : response.reasoningContent();
-                List<ToolCall> calls = response.toolCalls() == null ? List.of() : response.toolCalls();
-
-                // 模型回复期间用户插话优先拦截，作废旧工具并按新要求重来
-                Message correction = state.getPendingInput().get();
-                if (correction != null && correction.hasInput()) {
-                    contextSupport.handlePostResponseSteering(content, calls, reasoning, correction, context,
-                        repeatState);
-                    continue;
-                }
-                if (response.finishReason() == ModelResponse.FinishReason.LENGTH) {
-                    contextSupport.handleOutputLimit(content, calls, reasoning, ++outputLimitStreak, context);
-                    continue;
-                }
-                outputLimitStreak = 0;
-
-                // 未调用工具表示模型准备交卷，进入完整交卷门禁流水线
-                if (calls.isEmpty()) {
-                    AgentLoop.Result completed = completionEvaluator.completeTurn(content, reasoning, step, context);
-                    if (completed != null) {
-                        loopOutcome = completed;
-                        return completed;
-                    }
-                    continue;
-                }
-
-                // 调用工具：记录中间发言并执行本批工具与空转巡检
-                messages.add(Message.assistant(content, calls, reasoning));
-                contextSupport.emitIntermediateResponse(content, reasoning, wrappedEvents);
-                AgentLoop.Result cancelled = toolCoordinator.handleToolCalls(calls, context, repeatState, dynamicPolls);
-                if (cancelled != null) {
-                    loopOutcome = cancelled;
-                    return cancelled;
-                }
-                state.safeCheckpoint(checkpoint, messages);
-                if (state.getCancellation().cancelled()) {
-                    loopOutcome = contextSupport.stopForCancellation(messages, wrappedEvents);
-                    return loopOutcome;
-                }
-            }
-
-            // 步数耗尽仍未通过交付门禁，保留完整历史并生成阶段总结
-            loopOutcome = contextSupport.finalizeFailure(context, usage, RunFailureCode.MAX_STEPS.name(),
-                "已达到本轮步数上限 " + config.maxSteps() + "，历史已保留，可以继续执行。", true);
+            loopOutcome = runSteps(config, context, usage, repeatState, dynamicPolls);
             return loopOutcome;
         } catch (ExecutionPolicy.Stop stop) {
-            if (state.getCancellation().cancelled()) {
-                loopOutcome = contextSupport.stopForCancellation(messages, wrappedEvents);
-                return loopOutcome;
-            }
-            loopOutcome = contextSupport.finalizeFailure(context, usage, stop.code(), stop.getMessage(), true);
+            loopOutcome = state.getCancellation().cancelled()
+                ? contextSupport.stopForCancellation(messages, wrappedEvents)
+                : contextSupport.finalizeFailure(context, usage, stop.code(), stop.getMessage(), true);
             return loopOutcome;
         } finally {
             // 退出前保底落盘、触发 SessionEnd 生命周期钩子并清理活跃上下文引用
@@ -204,37 +136,93 @@ class AgentLoopRunner {
         }
     }
 
+    private AgentLoop.Result runSteps(AgentLoop.Config config, LoopContext context, LoopUsageTracker usage,
+        RepeatState repeatState, DynamicPollTracker dynamicPolls) {
+        int[] outputLimitStreak = {0};
+        // 步进主循环：整理上下文 -> 调模型 -> 执行工具或走交卷门禁 -> 存盘
+        for (int step = 1; step <= config.maxSteps(); step++) {
+            AgentLoop.Result terminal =
+                executeStep(step, context, usage, repeatState, dynamicPolls, outputLimitStreak);
+            if (terminal != null) return terminal;
+        }
+        // 步数耗尽仍未通过交付门禁，保留完整历史并生成阶段总结
+        return contextSupport.finalizeFailure(context, usage, RunFailureCode.MAX_STEPS.name(),
+            "已达到本轮步数上限 " + config.maxSteps() + "，历史已保留，可以继续执行。", true);
+    }
+
+    private AgentLoop.Result executeStep(int step, LoopContext context, LoopUsageTracker usage,
+        RepeatState repeatState, DynamicPollTracker dynamicPolls, int[] outputLimitStreak) {
+        List<Message> messages = context.messages();
+        Consumer<SessionEvent> wrappedEvents = context.events();
+        if (state.getCancellation().cancelled()) return contextSupport.stopForCancellation(messages, wrappedEvents);
+        contextSupport.prepareStep(step, context);
+
+        LoopModelCaller.ModelTurn turn = modelCaller.call(messages, wrappedEvents, usage, context.runtimeGuidance());
+        if (turn.stop() != null) return contextSupport.handleModelStop(turn.stop(), context, usage);
+        ModelResponse response = turn.response();
+        if (state.getCancellation().cancelled()) return contextSupport.stopForCancellation(messages, wrappedEvents);
+        requireValidFinishReason(response);
+
+        String content = response.content() == null ? "" : response.content();
+        String reasoning = response.reasoningContent() == null ? "" : response.reasoningContent();
+        List<ToolCall> calls = response.toolCalls() == null ? List.of() : response.toolCalls();
+
+        // 模型回复期间用户插话优先拦截，作废旧工具并按新要求重来
+        Message correction = state.getPendingInput().get();
+        if (correction != null && correction.hasInput()) {
+            contextSupport.handlePostResponseSteering(content, calls, reasoning, correction, context, repeatState);
+            return null;
+        }
+        if (response.finishReason() == ModelResponse.FinishReason.LENGTH) {
+            contextSupport.handleOutputLimit(content, calls, reasoning, ++outputLimitStreak[0], context);
+            return null;
+        }
+        outputLimitStreak[0] = 0;
+
+        // 未调用工具表示模型准备交卷，进入完整交卷门禁流水线
+        if (calls.isEmpty()) return completionEvaluator.completeTurn(content, reasoning, step, context);
+
+        // 调用工具：记录中间发言并执行本批工具与空转巡检
+        messages.add(Message.assistant(content, calls, reasoning));
+        contextSupport.emitIntermediateResponse(content, reasoning, wrappedEvents);
+        AgentLoop.Result cancelled = toolCoordinator.handleToolCalls(calls, context, repeatState, dynamicPolls);
+        if (cancelled != null) return cancelled;
+        state.safeCheckpoint(context.checkpoint(), messages);
+        return state.getCancellation().cancelled() ? contextSupport.stopForCancellation(messages, wrappedEvents) : null;
+    }
+
     /**
      * 触发入口生命周期钩子：新会话首轮触发 SessionStart，每轮提交触发 UserPromptSubmit
      */
     private AgentLoop.Result fireEntryHooks(List<Message> messages, LoopContext context, LoopUsageTracker usage) {
         Hooks hooks = state.getHooks();
         Consumer<SessionEvent> events = context.events();
-        if (hooks.hasHooks(Hooks.Event.SESSION_START) && messages.size() <= 3) {
-            Hooks.Result startHook = state.fireLifecycleHook(Hooks.Event.SESSION_START, "session",
-                Map.of("message_count", messages.size()), events, false);
-            String startContext =
-                !startHook.additionalContext().isBlank() ? startHook.additionalContext() : startHook.output();
-            if (!startContext.isBlank()) {
-                context.runtimeGuidance().add("[SessionStart]\n" + startContext);
-            }
+        fireSessionStartHook(hooks, messages, context, events);
+        if (!hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) return null;
+        int lastUserIdx = Message.lastRealUserTurnIndex(messages);
+        String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
+        Hooks.Result submitHook = state.fireLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt",
+            Map.of("prompt", promptText), events, false);
+        if (submitHook.blocked()) {
+            return contextSupport.finalizeFailure(context, usage, RunFailureCode.HOOK_BLOCKED.name(),
+                "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), true);
         }
-        if (hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) {
-            int lastUserIdx = Message.lastRealUserTurnIndex(messages);
-            String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
-            Hooks.Result submitHook = state.fireLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt",
-                Map.of("prompt", promptText), events, false);
-            if (submitHook.blocked()) {
-                return contextSupport.finalizeFailure(context, usage, RunFailureCode.HOOK_BLOCKED.name(),
-                    "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), true);
-            }
-            if (!submitHook.additionalContext().isBlank()) {
-                context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.additionalContext());
-            } else if (!submitHook.output().isBlank()) {
-                context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.output());
-            }
+        if (!submitHook.additionalContext().isBlank()) {
+            context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.additionalContext());
+        } else if (!submitHook.output().isBlank()) {
+            context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.output());
         }
         return null;
+    }
+
+    private void fireSessionStartHook(Hooks hooks, List<Message> messages, LoopContext context,
+        Consumer<SessionEvent> events) {
+        if (!hooks.hasHooks(Hooks.Event.SESSION_START) || messages.size() > 3) return;
+        Hooks.Result startHook = state.fireLifecycleHook(Hooks.Event.SESSION_START, "session",
+            Map.of("message_count", messages.size()), events, false);
+        String startContext =
+            !startHook.additionalContext().isBlank() ? startHook.additionalContext() : startHook.output();
+        if (!startContext.isBlank()) context.runtimeGuidance().add("[SessionStart]\n" + startContext);
     }
 
     private static void requireValidFinishReason(ModelResponse response) {

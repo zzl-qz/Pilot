@@ -80,14 +80,13 @@ final class ContextPinsDeadEnds {
             addDeadEnd(state.getDeadEnds(), "missing_path", missingPathTarget(call, text), briefReason(text));
             return;
         }
-        if (ToolNames.EDIT_FILE.equals(call.name()) || ToolNames.APPLY_PATCH.equals(call.name())) {
-            String targetPath = editTargetPath(call);
-            String target = call.name() + (targetPath.isEmpty() ? "" : " " + targetPath);
-            String repeatKey = deadEndKey("repeated_fail", target);
-            int count = state.getRepeatFailureCounts().merge(repeatKey, 1, Integer::sum);
-            if (count >= REPEATED_FAILURE_THRESHOLD || text.contains("[自纠偏提示]")) {
-                addDeadEnd(state.getDeadEnds(), "repeated_fail", target, briefReason(text));
-            }
+        if (!ToolNames.EDIT_FILE.equals(call.name()) && !ToolNames.APPLY_PATCH.equals(call.name())) return;
+        String targetPath = editTargetPath(call);
+        String target = call.name() + (targetPath.isEmpty() ? "" : " " + targetPath);
+        String repeatKey = deadEndKey("repeated_fail", target);
+        int count = state.getRepeatFailureCounts().merge(repeatKey, 1, Integer::sum);
+        if (count >= REPEATED_FAILURE_THRESHOLD || text.contains("[自纠偏提示]")) {
+            addDeadEnd(state.getDeadEnds(), "repeated_fail", target, briefReason(text));
         }
     }
 
@@ -182,48 +181,41 @@ final class ContextPinsDeadEnds {
 
     private static String missingPathTarget(ToolCall call, String text) {
         // 先从 ERROR: 之后的消息体提取精确报错目标，避免 cd nonexistent 误取合法 workdir
+        String fromBody = extractPathFromErrorBody(text);
+        if (!fromBody.isEmpty()) return fromBody;
+        String fromArgs = extractPathFromCallArgs(call);
+        return !fromArgs.isEmpty() ? fromArgs : ToolCallPaths.describe(call);
+    }
+
+    private static String extractPathFromErrorBody(String text) {
         String body = text.startsWith("ERROR:") ? text.substring("ERROR:".length()).strip() : text;
         int colon = firstColon(body);
-        if (colon >= 0 && colon + 1 < body.length()) {
-            String tail = body.substring(colon + 1).strip();
-            int newline = tail.indexOf('\n');
-            String extracted = (newline >= 0 ? tail.substring(0, newline) : tail).strip();
-            if (!extracted.isEmpty()) {
-                return extracted;
-            }
+        if (colon < 0 || colon + 1 >= body.length()) return "";
+        String tail = body.substring(colon + 1).strip();
+        int newline = tail.indexOf('\n');
+        return (newline >= 0 ? tail.substring(0, newline) : tail).strip();
+    }
+
+    private static String extractPathFromCallArgs(ToolCall call) {
+        if (call.args() == null) return "";
+        for (String key : List.of("path", "source", "workdir")) {
+            if (call.args().get(key) instanceof String value && !value.isBlank()) return value.strip();
         }
-        if (call.args() != null) {
-            for (String key : List.of("path", "source", "workdir")) {
-                if (call.args().get(key) instanceof String value && !value.isBlank()) {
-                    return value.strip();
-                }
-            }
-        }
-        return ToolCallPaths.describe(call);
+        return "";
     }
 
     private static int firstColon(String text) {
         int ascii = text.indexOf(':');
         int cn = text.indexOf('：');
-        if (ascii >= 0 && cn >= 0) {
-            return Math.min(ascii, cn);
-        }
+        if (ascii >= 0 && cn >= 0) return Math.min(ascii, cn);
         return Math.max(ascii, cn);
     }
 
     private static String editTargetPath(ToolCall call) {
-        if (call.args() == null) {
-            return "";
-        }
-        if (call.args().get("path") instanceof String path && !path.isBlank()) {
-            return path.strip();
-        }
-        if (call.args().get("patch") instanceof String patch) {
-            List<String> paths = ToolPaths.fromPatch(patch);
-            if (!paths.isEmpty()) {
-                return paths.getFirst();
-            }
-        }
-        return "";
+        if (call.args() == null) return "";
+        if (call.args().get("path") instanceof String path && !path.isBlank()) return path.strip();
+        if (!(call.args().get("patch") instanceof String patch)) return "";
+        List<String> paths = ToolPaths.fromPatch(patch);
+        return paths.isEmpty() ? "" : paths.getFirst();
     }
 }

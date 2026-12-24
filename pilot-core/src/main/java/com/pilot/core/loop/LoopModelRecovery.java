@@ -362,28 +362,20 @@ class LoopModelRecovery {
                 return false;
             }
             waited += slice;
-            if (compensateWakeupIfDetected(clockMark, slice, events)) {
-                if (!cooldown) {
-                    return !host.cancelled();
-                }
-                waited = Math.max(waited, clockMark[0] - started);
-            }
+            if (!compensateWakeupIfDetected(clockMark, slice, events)) continue;
+            if (!cooldown) return !host.cancelled();
+            waited = Math.max(waited, clockMark[0] - started);
         }
         return !host.cancelled();
     }
 
     private static boolean isTimeoutFailure(Throwable error) {
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
-                return true;
-            }
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) return true;
             String msg = cause.getMessage();
-            if (msg != null) {
-                String lower = msg.toLowerCase(Locale.ROOT);
-                if (lower.contains("超时") || lower.contains("timeout") || lower.contains("timed out")) {
-                    return true;
-                }
-            }
+            if (msg == null) continue;
+            String lower = msg.toLowerCase(Locale.ROOT);
+            if (lower.contains("超时") || lower.contains("timeout") || lower.contains("timed out")) return true;
         }
         return false;
     }

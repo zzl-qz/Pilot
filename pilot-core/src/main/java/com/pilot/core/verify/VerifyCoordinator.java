@@ -122,20 +122,18 @@ public class VerifyCoordinator implements AutoCloseable {
         boolean needsNode = suites.stream().anyMatch(s -> "node".equals(s.ecosystem()));
         List<VerifyAdapter> matched = new ArrayList<>();
         for (VerifyAdapter adapter : adapters) {
-            String name = adapter.getAdapterName();
-            if ("maven-surefire".equals(name)) {
-                if (needsMaven && adapter.canVerifyWorkspace(workspace)) {
-                    matched.add(adapter);
-                }
-            } else if ("node-test".equals(name)) {
-                if (needsNode) {
-                    matched.add(adapter);
-                }
-            } else if (adapter.canVerifyWorkspace(workspace)) {
-                matched.add(adapter);
-            }
+            if (matchesScopedAdapter(adapter, workspace, needsMaven, needsNode)) matched.add(adapter);
         }
         return List.copyOf(matched);
+    }
+
+    private static boolean matchesScopedAdapter(VerifyAdapter adapter, Path workspace, boolean needsMaven,
+            boolean needsNode) {
+        return switch (adapter.getAdapterName()) {
+            case "maven-surefire" -> needsMaven && adapter.canVerifyWorkspace(workspace);
+            case "node-test" -> needsNode;
+            default -> adapter.canVerifyWorkspace(workspace);
+        };
     }
 
     /**
@@ -257,16 +255,17 @@ public class VerifyCoordinator implements AutoCloseable {
 
     private CodeIndex refreshWorkspaceIndex(Path normalizedWorkspace) throws IOException {
         synchronized (indexLock) {
-            if (cachedIndex == null || !normalizedWorkspace.equals(cachedWorkspace)) {
-                if (cachedIndex != null) {
-                    cachedIndex.close();
-                }
-                cachedWorkspace = normalizedWorkspace;
-                cachedIndex = new CodeIndex(normalizedWorkspace);
-            }
+            ensureWorkspaceIndex(normalizedWorkspace);
             cachedIndex.refreshWorkspace(INDEX_REFRESH_COOLDOWN);
             return cachedIndex;
         }
+    }
+
+    private void ensureWorkspaceIndex(Path normalizedWorkspace) throws IOException {
+        if (cachedIndex != null && normalizedWorkspace.equals(cachedWorkspace)) return;
+        if (cachedIndex != null) cachedIndex.close();
+        cachedWorkspace = normalizedWorkspace;
+        cachedIndex = new CodeIndex(normalizedWorkspace);
     }
 
     private VerifyAdapter selectAdapter(Path workspace, String preferredAdapterName) {

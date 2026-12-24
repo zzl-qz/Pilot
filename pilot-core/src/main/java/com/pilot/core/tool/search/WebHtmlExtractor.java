@@ -42,18 +42,12 @@ final class WebHtmlExtractor {
 
     static Charset detectCharset(String contentType, byte[] body, boolean html) {
         Charset fromHeader = parseCharset(contentType, CHARSET_HEADER);
-        if (fromHeader != null) {
-            return fromHeader;
-        }
-        if (html && body.length > 0) {
-            int probeLen = Math.min(body.length, 4096);
-            String head = new String(body, 0, probeLen, StandardCharsets.ISO_8859_1);
-            Charset fromMeta = parseCharset(head, META_CHARSET);
-            if (fromMeta != null) {
-                return fromMeta;
-            }
-        }
-        return StandardCharsets.UTF_8;
+        if (fromHeader != null) return fromHeader;
+        if (!html || body.length == 0) return StandardCharsets.UTF_8;
+        int probeLen = Math.min(body.length, 4096);
+        String head = new String(body, 0, probeLen, StandardCharsets.ISO_8859_1);
+        Charset fromMeta = parseCharset(head, META_CHARSET);
+        return fromMeta != null ? fromMeta : StandardCharsets.UTF_8;
     }
 
     static String stripBom(String text) {
@@ -70,13 +64,10 @@ final class WebHtmlExtractor {
     static String extractTitle(String html) {
         for (Pattern pattern : TITLE_PATTERNS) {
             Matcher matcher = pattern.matcher(html);
-            if (matcher.find()) {
-                String raw = ANY_TAG.matcher(matcher.group(1)).replaceAll(" ");
-                String cleaned = WebSearchRanker.collapseSpace(WebSearchHttpSupport.decodeEntities(raw));
-                if (!cleaned.isEmpty()) {
-                    return cleaned.length() > 160 ? cleaned.substring(0, 159) + "…" : cleaned;
-                }
-            }
+            if (!matcher.find()) continue;
+            String raw = ANY_TAG.matcher(matcher.group(1)).replaceAll(" ");
+            String cleaned = WebSearchRanker.collapseSpace(WebSearchHttpSupport.decodeEntities(raw));
+            if (!cleaned.isEmpty()) return cleaned.length() > 160 ? cleaned.substring(0, 159) + "…" : cleaned;
         }
         return "";
     }
@@ -116,16 +107,15 @@ final class WebHtmlExtractor {
                 continue;
             }
             if (!closing) {
-                if (depth == 0) {
-                    contentStart = matcher.end();
-                }
+                contentStart = depth == 0 ? matcher.end() : contentStart;
                 depth++;
-            } else if (depth > 0) {
-                depth--;
-                if (depth == 0 && contentStart >= 0) {
-                    blocks.add(html.substring(contentStart, matcher.start()));
-                    contentStart = -1;
-                }
+                continue;
+            }
+            if (depth <= 0) continue;
+            depth--;
+            if (depth == 0 && contentStart >= 0) {
+                blocks.add(html.substring(contentStart, matcher.start()));
+                contentStart = -1;
             }
         }
         return blocks;
@@ -142,35 +132,29 @@ final class WebHtmlExtractor {
         int depth = 0;
         while (matcher.find()) {
             String tagName = matcher.group(2).toLowerCase(Locale.ROOT);
-            if (!stripTags.contains(tagName)) {
-                continue;
-            }
+            if (!stripTags.contains(tagName)) continue;
             boolean closing = "/".equals(matcher.group(1));
             boolean selfClosing = !closing && matcher.group(3).stripTrailing().endsWith("/");
-            if (selfClosing) {
+            if (selfClosing) continue;
+            if (activeTag == null && closing) continue;
+            if (activeTag == null) {
+                out.append(html, cursor, matcher.start()).append(' ');
+                activeTag = tagName;
+                depth = 1;
                 continue;
             }
-            if (activeTag == null) {
-                if (!closing) {
-                    out.append(html, cursor, matcher.start()).append(' ');
-                    activeTag = tagName;
-                    depth = 1;
-                }
-            } else if (activeTag.equals(tagName)) {
-                if (!closing) {
-                    depth++;
-                } else {
-                    depth--;
-                    if (depth == 0) {
-                        cursor = matcher.end();
-                        activeTag = null;
-                    }
-                }
+            if (!activeTag.equals(tagName)) continue;
+            if (!closing) {
+                depth++;
+                continue;
+            }
+            depth--;
+            if (depth == 0) {
+                cursor = matcher.end();
+                activeTag = null;
             }
         }
-        if (activeTag == null && cursor < html.length()) {
-            out.append(html, cursor, html.length());
-        }
+        if (activeTag == null && cursor < html.length()) out.append(html, cursor, html.length());
         return out.toString();
     }
 
@@ -185,15 +169,10 @@ final class WebHtmlExtractor {
         for (String rawLine : lines) {
             String line = rawLine.stripTrailing();
             if (line.isBlank()) {
-                if (out.length() > 0 && blankRun < 2) {
-                    out.append('\n');
-                    blankRun++;
-                }
+                blankRun = appendBlankIfAllowed(out, blankRun, 2);
                 continue;
             }
-            if (out.length() > 0) {
-                out.append('\n');
-            }
+            if (!out.isEmpty()) out.append('\n');
             out.append(line);
             blankRun = 0;
         }
@@ -222,17 +201,19 @@ final class WebHtmlExtractor {
     private static String extractMainBlock(String cleanedHtml) {
         String best = "";
         for (String tag : MAIN_TAGS) {
-            for (String block : extractTagBlocks(cleanedHtml, tag)) {
-                String candidate = htmlFragmentToText(stripTagBlocks(block, CHROME_TAGS));
-                if (candidate.length() > best.length()) {
-                    best = candidate;
-                }
-            }
-            if (best.length() >= MIN_MAIN_BLOCK_CHARS) {
-                return best;
-            }
+            best = longestBlockText(cleanedHtml, tag, best);
+            if (best.length() >= MIN_MAIN_BLOCK_CHARS) return best;
         }
         return null;
+    }
+
+    private static String longestBlockText(String cleanedHtml, String tag, String currentBest) {
+        String best = currentBest;
+        for (String block : extractTagBlocks(cleanedHtml, tag)) {
+            String candidate = htmlFragmentToText(stripTagBlocks(block, CHROME_TAGS));
+            if (candidate.length() > best.length()) best = candidate;
+        }
+        return best;
     }
 
     private static String htmlFragmentToText(String fragment) {
@@ -250,18 +231,19 @@ final class WebHtmlExtractor {
         for (String line : lines) {
             String compact = HORIZONTAL_SPACES.matcher(line).replaceAll(" ").strip();
             if (compact.isEmpty()) {
-                if (out.length() > 0 && blankRun == 0) {
-                    out.append('\n');
-                    blankRun++;
-                }
+                blankRun = appendBlankIfAllowed(out, blankRun, 1);
                 continue;
             }
-            if (out.length() > 0) {
-                out.append('\n');
-            }
+            if (!out.isEmpty()) out.append('\n');
             out.append(compact);
             blankRun = 0;
         }
         return out.toString().strip();
+    }
+
+    private static int appendBlankIfAllowed(StringBuilder out, int blankRun, int maxBlankRun) {
+        if (out.isEmpty() || blankRun >= maxBlankRun) return blankRun;
+        out.append('\n');
+        return blankRun + 1;
     }
 }

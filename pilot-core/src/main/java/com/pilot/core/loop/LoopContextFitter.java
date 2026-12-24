@@ -147,21 +147,24 @@ class LoopContextFitter {
                 observedThroughIndex);
             ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         }
-        if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
-            int wireLimit = Math.max(1, (int)Math.min(Integer.MAX_VALUE,
-                assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit()));
-            int beforeSize = messages.size();
-            budget.setWarmPrefixCache(false);
-            budget.apply(messages, wireLimit, effectiveCharLimit(wireLimit), fixedOverheadTokens(messages),
-                activeEvents, observedThroughIndex, preservePrefixForCompaction());
-            shiftMessageBoundaries(beforeSize, messages.size());
-        }
+        compactToWireLimitIfNeeded(messages, guidance);
         dropOldestGroupsUntilFits(messages, guidance);
         LoopContextFitterShaver.shaveWhile(messages, observedThroughIndex, () -> !requestFits(messages, guidance));
         if (ContextCompactor.totalChars(messages) < before) {
             notifyContextShrink();
             activeEvents.accept(new RunContinued(1, 1, "上下文超过安全输入预算，已折叠更早的记录并继续"));
         }
+    }
+
+    private void compactToWireLimitIfNeeded(List<Message> messages, String guidance) {
+        if (requestFits(messages, guidance) || !historyCanShrink(messages)) return;
+        int wireLimit = Math.max(1, (int)Math.min(Integer.MAX_VALUE,
+            assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit()));
+        int beforeSize = messages.size();
+        budget.setWarmPrefixCache(false);
+        budget.apply(messages, wireLimit, effectiveCharLimit(wireLimit), fixedOverheadTokens(messages),
+            activeEvents, observedThroughIndex, preservePrefixForCompaction());
+        shiftMessageBoundaries(beforeSize, messages.size());
     }
 
     /** 本地放行但被模型接口嫌超长拒收时，强压至当前体积的 70%；返回 false 表示已无法再压缩 */

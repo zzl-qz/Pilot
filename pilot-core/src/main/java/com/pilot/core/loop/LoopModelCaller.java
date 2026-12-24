@@ -102,49 +102,45 @@ class LoopModelCaller {
         RuntimeGuidance runtimeGuidance) {
         LoopModelCallState state = new LoopModelCallState(recovery.wallNow(), recovery.monoNow());
         while (true) {
-            if (host.cancelled()) {
-                return new ModelTurn(null, host.stopForCancellation(messages, events));
+            if (host.cancelled()) return new ModelTurn(null, host.stopForCancellation(messages, events));
+            ModelTurn turn = attemptCall(messages, events, usage, runtimeGuidance, state);
+            if (turn != null) return turn;
+        }
+    }
+
+    private ModelTurn attemptCall(List<Message> messages, Consumer<SessionEvent> events, LoopUsageTracker usage,
+        RuntimeGuidance runtimeGuidance, LoopModelCallState state) {
+        try {
+            if (recovery.applySteering(messages, events, runtimeGuidance, state)) return null;
+            String policyGuidance = preparePolicyGuidance(messages);
+            if (host.cancelled()) return new ModelTurn(null, host.stopForCancellation(messages, events));
+            if (recovery.isTextOnlyModelFallback()) fitter.stripAllImagesForTextOnlyModel(messages);
+            List<Message> request = prepareModelRequest(messages, events, runtimeGuidance, policyGuidance, state);
+            host.blockAssembler().onBeforeModelCall(events);
+            usage.start(request, fitter.admissionLimit(), tools.definitions());
+            ModelResponse response = streamModelResponse(request, events, state.getTimeoutScale());
+            // 请求成功后校准真实用量、推进缓存边界并清理本轮重试状态与临时引导
+            usage.finish(response);
+            fitter.recordObservedUsage(usage.lastEstimatedInput(), response == null ? null : response.usage());
+            fitter.markObserved(messages.size());
+            recovery.onCallSucceeded();
+            runtimeGuidance.clear();
+            host.consumePhaseHintTurn();
+            return new ModelTurn(response, null);
+        } catch (ExecutionPolicy.Stop stop) {
+            usage.abort();
+            if (RunFailureCode.CONTEXT_TOO_LARGE.is(stop.code())) {
+                return new ModelTurn(null,
+                    new AgentLoop.Result(stop.getMessage(), stop.code(), host.conversation(messages)));
             }
-            try {
-                if (recovery.applySteering(messages, events, runtimeGuidance, state)) {
-                    continue;
-                }
-                String policyGuidance = preparePolicyGuidance(messages);
-                if (host.cancelled()) {
-                    return new ModelTurn(null, host.stopForCancellation(messages, events));
-                }
-                if (recovery.isTextOnlyModelFallback()) {
-                    fitter.stripAllImagesForTextOnlyModel(messages);
-                }
-                List<Message> request = prepareModelRequest(messages, events, runtimeGuidance, policyGuidance, state);
-                host.blockAssembler().onBeforeModelCall(events);
-                usage.start(request, fitter.admissionLimit(), tools.definitions());
-                ModelResponse response = streamModelResponse(request, events, state.getTimeoutScale());
-                // 请求成功后校准真实用量、推进缓存边界并清理本轮重试状态与临时引导
-                usage.finish(response);
-                fitter.recordObservedUsage(usage.lastEstimatedInput(), response == null ? null : response.usage());
-                fitter.markObserved(messages.size());
-                recovery.onCallSucceeded();
-                runtimeGuidance.clear();
-                host.consumePhaseHintTurn();
-                return new ModelTurn(response, null);
-            } catch (ExecutionPolicy.Stop stop) {
-                usage.abort();
-                if (RunFailureCode.CONTEXT_TOO_LARGE.is(stop.code())) {
-                    return new ModelTurn(null,
-                        new AgentLoop.Result(stop.getMessage(), stop.code(), host.conversation(messages)));
-                }
-                throw stop;
-            } catch (LoopModelCallState.StreamRepeatException repeat) {
-                usage.abort();
-                recovery.handleStreamRepeat(events, runtimeGuidance, state);
-            } catch (RuntimeException e) {
-                usage.abort();
-                ModelTurn stop = recovery.handleException(e, messages, events, runtimeGuidance, state);
-                if (stop != null) {
-                    return stop;
-                }
-            }
+            throw stop;
+        } catch (LoopModelCallState.StreamRepeatException repeat) {
+            usage.abort();
+            recovery.handleStreamRepeat(events, runtimeGuidance, state);
+            return null;
+        } catch (RuntimeException e) {
+            usage.abort();
+            return recovery.handleException(e, messages, events, runtimeGuidance, state);
         }
     }
 
@@ -181,18 +177,14 @@ class LoopModelCaller {
         host.refreshTaskContext(messages);
         List<Message> request = host.requestMessages(messages, state.getRetainedGuidance());
         RequestBudget.Assessment admission = fitter.assessBudget(request);
-        if (!admission.fits()) {
-            fitter.fitHistoryToInputBudget(messages, events, state.getRetainedGuidance());
-            request = host.requestMessages(messages, state.getRetainedGuidance());
-            admission = fitter.assessBudget(request);
-        }
+        if (admission.fits()) return request;
+        fitter.fitHistoryToInputBudget(messages, events, state.getRetainedGuidance());
+        request = host.requestMessages(messages, state.getRetainedGuidance());
+        admission = fitter.assessBudget(request);
+        if (admission.fits()) return request;
         // 压缩历史后仍超预算时撤除临时提示与阶段引导，优先保住用户真实对话
-        if (!admission.fits() && (LoopModelRecovery.hasText(state.getRetainedGuidance()) || host.hasPhaseHint())) {
-            state.setRetainedGuidance(null);
-            runtimeGuidance.clear();
-            host.clearPhaseHint();
-            fitter.fitHistoryToInputBudget(messages, events, null);
-            request = host.requestMessages(messages, null);
+        if (LoopModelRecovery.hasText(state.getRetainedGuidance()) || host.hasPhaseHint()) {
+            request = refitWithoutTransientGuidance(messages, events, runtimeGuidance, state);
             admission = fitter.assessBudget(request);
         }
         RequestBudget.Assessment finalAdmission = admission;
@@ -201,6 +193,15 @@ class LoopModelCaller {
                 "完整模型请求估算为 " + finalAdmission.estimatedInputTokens() + " token，安全输入预算为 " + finalAdmission.inputLimit()
                     + "；未发送请求。请缩小输入或拆分任务后继续。"));
         return request;
+    }
+
+    private List<Message> refitWithoutTransientGuidance(List<Message> messages, Consumer<SessionEvent> events,
+        RuntimeGuidance runtimeGuidance, LoopModelCallState state) {
+        state.setRetainedGuidance(null);
+        runtimeGuidance.clear();
+        host.clearPhaseHint();
+        fitter.fitHistoryToInputBudget(messages, events, null);
+        return host.requestMessages(messages, null);
     }
 
     /**

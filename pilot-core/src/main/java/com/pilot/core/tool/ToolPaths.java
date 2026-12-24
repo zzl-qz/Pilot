@@ -28,22 +28,22 @@ public final class ToolPaths {
      * 从 V4A 或标准 Unified/Git Diff 补丁提取涉及的文件路径，按出现顺序去重
      */
     public static List<String> fromPatch(String patch) {
-        if (patch == null || patch.isBlank()) {
-            return List.of();
-        }
+        if (patch == null || patch.isBlank()) return List.of();
         String normalized = UnifiedDiffAdapter.normalize(patch);
         LinkedHashSet<String> paths = new LinkedHashSet<>();
         for (String line : normalized.lines().toList()) {
-            for (String prefix : PATCH_PREFIXES) {
-                if (line.startsWith(prefix)) {
-                    String candidate = line.substring(prefix.length()).strip();
-                    if (valid(candidate)) {
-                        paths.add(candidate);
-                    }
-                    break;
-                }
-            }
+            String candidate = extractPatchPath(line);
+            if (candidate != null) paths.add(candidate);
         }
         return List.copyOf(paths);
+    }
+
+    private static String extractPatchPath(String line) {
+        for (String prefix : PATCH_PREFIXES) {
+            if (!line.startsWith(prefix)) continue;
+            String candidate = line.substring(prefix.length()).strip();
+            return valid(candidate) ? candidate : null;
+        }
+        return null;
     }
 }

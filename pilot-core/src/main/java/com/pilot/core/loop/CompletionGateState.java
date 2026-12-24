@@ -135,24 +135,23 @@ class CompletionGateState {
 
     /** 轮询只报告进程当时测过的代码；启动后再改码，原进程终态仍可读但不能验证新版本 */
     ToolExecutor.Outcome scopeCommandResult(ToolCall call, ToolExecutor.Outcome outcome) {
-        if (ToolNames.RUN_COMMAND.equals(call.name()) && outcome.status() == ToolExecutor.OutcomeStatus.RUNNING) {
-            String id = ToolResults.commandTaskId(outcome.result());
-            if (!id.isBlank()) {
-                launchedOnCurrentCode.add(id);
-            }
-        }
+        trackLaunchedCommand(call, outcome);
         if (!ToolNames.COMMAND_STATUS.equals(call.name()) || outcome.checks().isEmpty()
             || !outcome.changedPaths().isEmpty()) {
             return outcome;
         }
         Object id = call.args() == null ? null : call.args().get("taskId");
-        if (id instanceof String taskId && launchedOnCurrentCode.contains(taskId)) {
-            return outcome;
-        }
+        if (id instanceof String taskId && launchedOnCurrentCode.contains(taskId)) return outcome;
         List<String> stale = outcome.checks().stream().map(VerificationCheck::commandKey)
             .map(command -> command + " → STALE（验证期间源码发生变化或启动版本未知）").toList();
         return new ToolExecutor.Outcome(call.name(), outcome.result() + "\n本次结果仅对应启动时的版本，请核对当前改动。",
             outcome.changedPaths(), stale, outcome.status(), outcome.images());
+    }
+
+    private void trackLaunchedCommand(ToolCall call, ToolExecutor.Outcome outcome) {
+        if (!ToolNames.RUN_COMMAND.equals(call.name()) || outcome.status() != ToolExecutor.OutcomeStatus.RUNNING) return;
+        String id = ToolResults.commandTaskId(outcome.result());
+        if (!id.isBlank()) launchedOnCurrentCode.add(id);
     }
 
     void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks, boolean nestedSandboxFailure) {
@@ -316,17 +315,16 @@ class CompletionGateState {
             }
         }
         for (Message message : history) {
-            if (!"assistant".equals(message.role())) {
-                continue;
-            }
-            for (ToolCall call : message.toolCalls()) {
-                String result = results.get(call.callId());
-                if (ToolResults.isSkipped(result)) {
-                    continue;
-                }
-                countToolCall();
-                recordTarget(call);
-            }
+            if (!"assistant".equals(message.role())) continue;
+            restoreAssistantCalls(message.toolCalls(), results);
+        }
+    }
+
+    private void restoreAssistantCalls(List<ToolCall> calls, Map<String, String> results) {
+        for (ToolCall call : calls) {
+            if (ToolResults.isSkipped(results.get(call.callId()))) continue;
+            countToolCall();
+            recordTarget(call);
         }
     }
 

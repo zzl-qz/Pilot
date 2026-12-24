@@ -62,28 +62,24 @@ final class WebSearchHttpSupport {
      */
     static HttpText sendTextWithTransientRetry(HttpClient client, HttpRequest request, Duration timeout)
             throws IOException, InterruptedException {
-        IOException lastIo = null;
-        for (int attempt = 0; attempt < 2; attempt++) {
-            try {
-                HttpText response = sendText(client, request, timeout);
-                int code = response.getStatusCode();
-                if (attempt == 0 && (code == 502 || code == 503 || code == 504)) {
-                    Thread.sleep(250L);
-                    continue;
-                }
-                return response;
-            } catch (HttpTimeoutException e) {
-                throw e;
-            } catch (IOException e) {
-                if (attempt == 0 && !isConnectionDown(e)) {
-                    lastIo = e;
-                    Thread.sleep(250L);
-                    continue;
-                }
-                throw e;
-            }
+        HttpText first = trySendOnce(client, request, timeout);
+        if (first != null) return first;
+        Thread.sleep(250L);
+        return sendText(client, request, timeout);
+    }
+
+    private static HttpText trySendOnce(HttpClient client, HttpRequest request, Duration timeout)
+            throws IOException, InterruptedException {
+        try {
+            HttpText response = sendText(client, request, timeout);
+            int code = response.getStatusCode();
+            return (code == 502 || code == 503 || code == 504) ? null : response;
+        } catch (HttpTimeoutException e) {
+            throw e;
+        } catch (IOException e) {
+            if (!isConnectionDown(e)) return null;
+            throw e;
         }
-        throw lastIo == null ? new IOException("搜索请求失败") : lastIo;
     }
 
     /**
@@ -163,23 +159,22 @@ final class WebSearchHttpSupport {
         int last = 0;
         do {
             out.append(replaced, last, matcher.start());
-            String rawCode = matcher.group(1);
-            try {
-                int code = rawCode.startsWith("x") || rawCode.startsWith("X")
-                        ? Integer.parseInt(rawCode.substring(1), 16)
-                        : Integer.parseInt(rawCode, 10);
-                if (Character.isValidCodePoint(code) && code > 0) {
-                    out.appendCodePoint(code);
-                } else {
-                    out.append(matcher.group(0));
-                }
-            } catch (NumberFormatException e) {
-                out.append(matcher.group(0));
-            }
+            out.append(decodeNumericEntity(matcher.group(1), matcher.group(0)));
             last = matcher.end();
         } while (matcher.find());
         out.append(replaced, last, replaced.length());
         return out.toString();
+    }
+
+    private static String decodeNumericEntity(String rawCode, String original) {
+        try {
+            int code = rawCode.startsWith("x") || rawCode.startsWith("X")
+                    ? Integer.parseInt(rawCode.substring(1), 16)
+                    : Integer.parseInt(rawCode, 10);
+            return Character.isValidCodePoint(code) && code > 0 ? Character.toString(code) : original;
+        } catch (NumberFormatException e) {
+            return original;
+        }
     }
 
     static String normalizeDate(String raw) {
@@ -213,22 +208,10 @@ final class WebSearchHttpSupport {
     }
 
     static String formatInfobox(String title, String content, String url) {
-        if (title.isEmpty() && content.isEmpty()) {
-            return "";
-        }
-        StringBuilder line = new StringBuilder();
-        if (!title.isEmpty()) {
-            line.append(title);
-        }
-        if (!content.isEmpty()) {
-            if (!line.isEmpty()) {
-                line.append("： ");
-            }
-            line.append(content);
-        }
-        if (url != null && !url.isEmpty()) {
-            line.append(" (").append(url).append(')');
-        }
+        if (title.isEmpty() && content.isEmpty()) return "";
+        StringBuilder line = new StringBuilder(title);
+        if (!content.isEmpty()) line.append(line.isEmpty() ? "" : "： ").append(content);
+        if (url != null && !url.isEmpty()) line.append(" (").append(url).append(')');
         return line.toString();
     }
 

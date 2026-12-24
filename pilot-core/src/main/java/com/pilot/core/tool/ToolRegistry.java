@@ -9,6 +9,7 @@ import lombok.extern.slf4j.Slf4j;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -224,26 +225,20 @@ public class ToolRegistry implements AutoCloseable {
      * 校验并开启指定延迟工具，如实返回已打开、暂不可用、已为核心工具与未知名称四类结果
      */
     public EnableResult enableDetailed(List<String> names) {
-        if (names == null) {
-            return new EnableResult(List.of(), Map.of(), List.of(), List.of());
-        }
+        if (names == null) return new EnableResult(List.of(), Map.of(), List.of(), List.of());
 
-        List<String> opened = new ArrayList<>();
+        Set<String> opened = new LinkedHashSet<>();
         Map<String, String> unavailable = new LinkedHashMap<>();
-        List<String> alreadyCore = new ArrayList<>();
-        List<String> unknown = new ArrayList<>();
+        Set<String> alreadyCore = new LinkedHashSet<>();
+        Set<String> unknown = new LinkedHashSet<>();
         Predicate<String> declared = declarationFilter();
 
         for (String name : names) {
-            if (name == null || name.isBlank()) {
-                continue;
-            }
+            if (name == null || name.isBlank()) continue;
             String key = name.strip();
             Tool tool = tools.get(key);
             if (tool == null) {
-                if (!unknown.contains(key)) {
-                    unknown.add(key);
-                }
+                unknown.add(key);
                 continue;
             }
             if (!declared.test(key)) {
@@ -257,14 +252,12 @@ public class ToolRegistry implements AutoCloseable {
             }
             if (deferredNames.contains(key)) {
                 enabled.addIfAbsent(key);
-                if (!opened.contains(key)) {
-                    opened.add(key);
-                }
-            } else if (!alreadyCore.contains(key)) {
+                opened.add(key);
+            } else {
                 alreadyCore.add(key);
             }
         }
-        return new EnableResult(opened, unavailable, alreadyCore, unknown);
+        return new EnableResult(List.copyOf(opened), unavailable, List.copyOf(alreadyCore), List.copyOf(unknown));
     }
 
     /**

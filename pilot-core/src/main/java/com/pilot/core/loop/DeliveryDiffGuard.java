@@ -104,18 +104,15 @@ class DeliveryDiffGuard {
             if (line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("@@")) {
                 continue;
             }
+            if (!line.startsWith("-") && !line.startsWith("+")) continue;
+            String body = line.substring(1);
+            if (!isAssertionLine(body)) continue;
             if (line.startsWith("-")) {
-                String body = line.substring(1);
-                if (isAssertionLine(body)) {
-                    removedAssertions++;
-                    relaxedRemoved += countRelaxed(body);
-                }
-            } else if (line.startsWith("+")) {
-                String body = line.substring(1);
-                if (isAssertionLine(body)) {
-                    addedAssertions++;
-                    relaxedAdded += countRelaxed(body);
-                }
+                removedAssertions++;
+                relaxedRemoved += countRelaxed(body);
+            } else {
+                addedAssertions++;
+                relaxedAdded += countRelaxed(body);
             }
         }
         collectFinding(findings, currentPath, newFile, removedAssertions, addedAssertions, relaxedAdded,

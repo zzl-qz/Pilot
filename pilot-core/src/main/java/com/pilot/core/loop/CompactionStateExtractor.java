@@ -26,29 +26,24 @@ final class CompactionStateExtractor {
     static CompactionStateSnapshot fromLedger(String activeGoal, RunLedger ledger,
         CompactionStateSnapshot.VerificationSummary activeFailure) {
         String objective = activeGoal == null ? "" : activeGoal;
-        Set<String> constraints = new LinkedHashSet<>();
-        Set<String> changed = new LinkedHashSet<>();
-        CompactionStateSnapshot.VerificationSummary verification = activeFailure;
-        Set<String> failures = new LinkedHashSet<>();
-        if (ledger != null) {
-            for (LedgerEntry entry : ledger.snapshotEntries()) {
-                if (entry instanceof LedgerEntry.UserGoalEntry goal) {
-                    if (objective.isBlank()) {
-                        objective = goal.goalText();
-                    }
-                    constraints.addAll(goal.constraints());
-                }
-            }
-            changed.addAll(ledger.collectChangedPaths());
-            List<ToolOutcome.FailureOutcome> ledgerFailures = ledger.collectFailures();
-            for (int i = ledgerFailures.size() - 1; i >= 0 && failures.size() < MAX_RECENT_FAILURES; i--) {
-                ToolOutcome.FailureOutcome item = ledgerFailures.get(i);
-                failures.add("[" + item.errorCode() + "] " + item.message());
-            }
-            if (verification == null) {
-                verification = extractLedgerVerification(ledger);
-            }
+        if (ledger == null) {
+            return new CompactionStateSnapshot(objective, "", List.of(), List.of(), List.of(), activeFailure, List.of());
         }
+        Set<String> constraints = new LinkedHashSet<>();
+        for (LedgerEntry entry : ledger.snapshotEntries()) {
+            if (!(entry instanceof LedgerEntry.UserGoalEntry goal)) continue;
+            if (objective.isBlank()) objective = goal.goalText();
+            constraints.addAll(goal.constraints());
+        }
+        Set<String> changed = new LinkedHashSet<>(ledger.collectChangedPaths());
+        Set<String> failures = new LinkedHashSet<>();
+        List<ToolOutcome.FailureOutcome> ledgerFailures = ledger.collectFailures();
+        for (int i = ledgerFailures.size() - 1; i >= 0 && failures.size() < MAX_RECENT_FAILURES; i--) {
+            ToolOutcome.FailureOutcome item = ledgerFailures.get(i);
+            failures.add("[" + item.errorCode() + "] " + item.message());
+        }
+        CompactionStateSnapshot.VerificationSummary verification =
+            activeFailure != null ? activeFailure : extractLedgerVerification(ledger);
         return new CompactionStateSnapshot(objective, "", List.copyOf(constraints), List.copyOf(changed), List.of(),
             verification, List.copyOf(failures));
     }
@@ -56,76 +51,70 @@ final class CompactionStateExtractor {
     /** 从 ContextPins 元数据 JSON 与工具历史已改文件构建回退快照 */
     static CompactionStateSnapshot fromPinsJson(JsonNode metadata, Collection<String> historyModified,
         String inheritedPlanPath) {
-        String objective = "";
-        List<String> nonGoals = new ArrayList<>();
         Set<String> files = new LinkedHashSet<>();
-        if (historyModified != null) {
-            files.addAll(historyModified);
+        if (historyModified != null) files.addAll(historyModified);
+        if (metadata == null || !metadata.isObject()) {
+            return new CompactionStateSnapshot("", inheritedPlanPath, List.of(), List.copyOf(files), List.of(), null);
         }
-        CompactionStateSnapshot.VerificationSummary verification = null;
-        if (metadata != null && metadata.isObject()) {
-            JsonNode reqs = metadata.path("user_requests");
-            if (reqs.isArray() && !reqs.isEmpty()) {
-                objective = reqs.get(0).asString("");
-            }
-            JsonNode constraints = metadata.path("user_constraints");
-            if (constraints.isArray()) {
-                constraints.forEach(item -> nonGoals.add(item.asString("")));
-            }
-            JsonNode pinModified = metadata.path("modified_files");
-            if (pinModified.isArray()) {
-                pinModified.forEach(item -> files.add(item.asString("")));
-            }
-            JsonNode checks = metadata.path("verification_state").path("checks");
-            if (checks.isArray() && !checks.isEmpty()) {
-                String chosen = checks.get(checks.size() - 1).asString("");
-                for (int i = checks.size() - 1; i >= 0; i--) {
-                    String item = checks.get(i).asString("");
-                    if (item.startsWith("FAIL ")) {
-                        chosen = item;
-                        break;
-                    }
-                }
-                verification = CompactionStateSnapshot.VerificationSummary.fromPinCheck(chosen);
-            }
-        }
+        JsonNode reqs = metadata.path("user_requests");
+        String objective = reqs.isArray() && !reqs.isEmpty() ? reqs.get(0).asString("") : "";
+        List<String> nonGoals = new ArrayList<>();
+        JsonNode constraints = metadata.path("user_constraints");
+        if (constraints.isArray()) constraints.forEach(item -> nonGoals.add(item.asString("")));
+        JsonNode pinModified = metadata.path("modified_files");
+        if (pinModified.isArray()) pinModified.forEach(item -> files.add(item.asString("")));
+        CompactionStateSnapshot.VerificationSummary verification =
+            extractPinVerification(metadata.path("verification_state").path("checks"));
         return new CompactionStateSnapshot(objective, inheritedPlanPath, nonGoals, List.copyOf(files), List.of(),
             verification);
     }
 
+    private static CompactionStateSnapshot.VerificationSummary extractPinVerification(JsonNode checks) {
+        if (!checks.isArray() || checks.isEmpty()) return null;
+        String chosen = checks.get(checks.size() - 1).asString("");
+        for (int i = checks.size() - 1; i >= 0; i--) {
+            String item = checks.get(i).asString("");
+            if (!item.startsWith("FAIL ")) continue;
+            chosen = item;
+            break;
+        }
+        return CompactionStateSnapshot.VerificationSummary.fromPinCheck(chosen);
+    }
+
     /** 从上一轮交接消息的 <state_snapshot> 继承计划路径与已改文件清单（绝不继承过期运行中服务） */
     static void inheritFromHandoff(String handoffText, Set<String> modifiedTarget, String[] planPathHolder) {
-        if (handoffText == null || handoffText.isBlank()) {
-            return;
-        }
+        if (handoffText == null || handoffText.isBlank()) return;
         int start = handoffText.lastIndexOf(CompactionStateSnapshot.START_TAG);
         int end = start < 0 ? -1
             : handoffText.indexOf(CompactionStateSnapshot.END_TAG, start + CompactionStateSnapshot.START_TAG.length());
-        if (start < 0 || end <= start) {
-            return;
-        }
+        if (start < 0 || end <= start) return;
         String block = handoffText.substring(start + CompactionStateSnapshot.START_TAG.length(), end);
         boolean inModified = false;
         for (String rawLine : block.lines().toList()) {
             String line = rawLine.strip();
             if (line.startsWith("plan_path:")) {
                 inModified = false;
-                String candidate = line.substring("plan_path:".length()).strip();
-                if (!candidate.isEmpty() && !"none".equalsIgnoreCase(candidate) && planPathHolder != null
-                    && planPathHolder.length > 0 && (planPathHolder[0] == null || planPathHolder[0].isBlank())) {
-                    planPathHolder[0] = candidate;
-                }
+                capturePlanPathIfUnset(line.substring("plan_path:".length()).strip(), planPathHolder);
             } else if ("modified_files:".equals(line)) {
                 inModified = true;
             } else if (line.endsWith(":")) {
                 inModified = false;
             } else if (inModified && line.startsWith("- ")) {
-                String path = line.substring(2).strip();
-                if (ToolCallPaths.validTrackedPath(path)) {
-                    modifiedTarget.add(path);
-                }
+                addTrackedPathIfValid(line.substring(2).strip(), modifiedTarget);
             }
         }
+    }
+
+    private static void capturePlanPathIfUnset(String candidate, String[] planPathHolder) {
+        if (candidate.isEmpty() || "none".equalsIgnoreCase(candidate) || planPathHolder == null
+            || planPathHolder.length == 0 || (planPathHolder[0] != null && !planPathHolder[0].isBlank())) {
+            return;
+        }
+        planPathHolder[0] = candidate;
+    }
+
+    private static void addTrackedPathIfValid(String path, Set<String> modifiedTarget) {
+        if (ToolCallPaths.validTrackedPath(path)) modifiedTarget.add(path);
     }
 
     private static CompactionStateSnapshot.VerificationSummary extractLedgerVerification(RunLedger ledger) {

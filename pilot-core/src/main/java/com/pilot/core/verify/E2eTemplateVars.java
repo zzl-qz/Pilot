@@ -243,15 +243,13 @@ public final class E2eTemplateVars {
             }
             return copy;
         }
-        if (value instanceof Map<?, ?> map) {
-            Map<String, Object> copy = new LinkedHashMap<>(map.size());
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                String k = entry.getKey() == null ? "" : interpolate(String.valueOf(entry.getKey()), vars);
-                copy.put(k, interpolateJsonValue(entry.getValue(), vars));
-            }
-            return copy;
+        if (!(value instanceof Map<?, ?> map)) return value;
+        Map<String, Object> copy = new LinkedHashMap<>(map.size());
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            String k = entry.getKey() == null ? "" : interpolate(String.valueOf(entry.getKey()), vars);
+            copy.put(k, interpolateJsonValue(entry.getValue(), vars));
         }
-        return value;
+        return copy;
     }
 
     private static E2eAcceptanceSpec.BrowserAction interpolateBrowserAction(E2eAcceptanceSpec.BrowserAction act,

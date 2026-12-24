@@ -54,12 +54,10 @@ final class ToolOutputHighlights {
             }
             if (isHighSignalHighlightLine(line)) {
                 priorityLines.add(line);
-            } else {
-                if (isTempDirCleanupNoise(line) && ++tempDirCleanupCount > MAX_TEMP_DIR_NOISE_LINES) {
-                    continue;
-                }
-                secondaryLines.add(line);
+                continue;
             }
+            if (isTempDirCleanupNoise(line) && ++tempDirCleanupCount > MAX_TEMP_DIR_NOISE_LINES) continue;
+            secondaryLines.add(line);
         }
 
         LinkedHashSet<String> picked = new LinkedHashSet<>();
@@ -96,15 +94,16 @@ final class ToolOutputHighlights {
                 continue;
             }
             int add = clipped.length() + (picked.isEmpty() ? 0 : 1);
-            if (total + add > maxChars) {
-                if (picked.isEmpty() && maxChars >= 80) {
-                    picked.add(clipHighlightLine(line, maxChars));
-                    total = maxChars;
-                }
-                break;
+            if (total + add <= maxChars) {
+                picked.add(clipped);
+                total += add;
+                continue;
             }
-            picked.add(clipped);
-            total += add;
+            if (picked.isEmpty() && maxChars >= 80) {
+                picked.add(clipHighlightLine(line, maxChars));
+                return maxChars;
+            }
+            return total;
         }
         return total;
     }

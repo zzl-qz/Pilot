@@ -104,12 +104,7 @@ class AgentLoopVerificationGate {
             return VerifyGateOutcome.continueLoop();
         }
         // 自定义 runner 不经过 runVerificationCommand，需要手动补记 checks 与完成门状态
-        if (gate.usesCustomRunner() && !outcome.executedCheckLine().isBlank()) {
-            if (!context.checks().contains(outcome.executedCheckLine())) {
-                context.checks().add(outcome.executedCheckLine());
-            }
-            completionGate.recordOutcome(List.of(), List.of(outcome.executedCheckLine()));
-        }
+        recordCustomRunnerCheck(gate, outcome, context, completionGate);
         outcome = gate.checkProjectPolicy(outcome, context.changedFiles(), completionGate.currentChecks(),
             workflowGuard.phase() != WorkflowGuard.Phase.SCOPED_EDIT);
         boolean verifyFailed = outcome.status() != IndependentVerificationGate.Status.PASS;
@@ -119,9 +114,7 @@ class AgentLoopVerificationGate {
             .appendEntry(new LedgerEntry.VerificationEntry(new ToolOutcome.VerifyOutcome("independent-verification",
                 !verifyFailed, verifyFailed ? 0 : 1, verifyFailed ? 1 : 0, verifyFailureSummaries), "", Instant.now()));
         // 确认探测过且项目没有测试套件时通知完成门，避免后续继续索要不存在的测试
-        if (!verifyFailed && gate.lastPassNoSuite()) {
-            completionGate.markAssessedWithoutTestSuite();
-        }
+        if (!verifyFailed && gate.lastPassNoSuite()) completionGate.markAssessedWithoutTestSuite();
         if (outcome.status() == IndependentVerificationGate.Status.RETRY_FIX) {
             state.reopenForFix("独立验证门禁失败，交回规划模型定位根因：" + outcome.reason());
             contextSupport.rejectDraftForContinuation(context, draft, true);
@@ -132,20 +125,27 @@ class AgentLoopVerificationGate {
             state.safeCheckpoint(context.checkpoint(), context.messages());
             return VerifyGateOutcome.continueLoop();
         }
-        if (outcome.status() == IndependentVerificationGate.Status.HALT_FAILED) {
-            workflowGuard.markVerificationFailed();
-            List<String> changed = List.copyOf(context.changedFiles());
-            List<String> checksOut = List.copyOf(context.checks());
-            String failedText = outcome.reportSummary().isBlank() ? outcome.reason() : outcome.reportSummary();
-            context.messages().set(context.messages().size() - 1, Message.assistant(failedText, List.of(), reasoning));
-            contextSupport.emitFinalTextBlock(failedText, reasoning, context.events());
-            context.events()
-                .accept(RunEnded.of(RunOutcome.VERIFICATION_FAILED, RunFailureCode.VERIFICATION_FAILED.name(),
-                    failedText, changed, checksOut, planSummary.plan(), List.of("查看验证记录并排查失败测试", "修复后重新验证")));
-            return VerifyGateOutcome.stop(new AgentLoop.Result(failedText, RunFailureCode.VERIFICATION_FAILED.name(),
-                state.conversation(context.messages()), changed, checksOut, planSummary.plan()));
+        if (outcome.status() != IndependentVerificationGate.Status.HALT_FAILED) {
+            return VerifyGateOutcome.pass(outcome.reportSummary(), outcome.verificationPath());
         }
-        return VerifyGateOutcome.pass(outcome.reportSummary(), outcome.verificationPath());
+        workflowGuard.markVerificationFailed();
+        List<String> changed = List.copyOf(context.changedFiles());
+        List<String> checksOut = List.copyOf(context.checks());
+        String failedText = outcome.reportSummary().isBlank() ? outcome.reason() : outcome.reportSummary();
+        context.messages().set(context.messages().size() - 1, Message.assistant(failedText, List.of(), reasoning));
+        contextSupport.emitFinalTextBlock(failedText, reasoning, context.events());
+        context.events()
+            .accept(RunEnded.of(RunOutcome.VERIFICATION_FAILED, RunFailureCode.VERIFICATION_FAILED.name(),
+                failedText, changed, checksOut, planSummary.plan(), List.of("查看验证记录并排查失败测试", "修复后重新验证")));
+        return VerifyGateOutcome.stop(new AgentLoop.Result(failedText, RunFailureCode.VERIFICATION_FAILED.name(),
+            state.conversation(context.messages()), changed, checksOut, planSummary.plan()));
+    }
+
+    private static void recordCustomRunnerCheck(IndependentVerificationGate gate,
+        IndependentVerificationGate.Outcome outcome, LoopContext context, CompletionGate completionGate) {
+        if (!gate.usesCustomRunner() || outcome.executedCheckLine().isBlank()) return;
+        if (!context.checks().contains(outcome.executedCheckLine())) context.checks().add(outcome.executedCheckLine());
+        completionGate.recordOutcome(List.of(), List.of(outcome.executedCheckLine()));
     }
 
     /**
@@ -168,33 +168,36 @@ class AgentLoopVerificationGate {
         args.put("timeoutSeconds", timeoutSeconds);
         ToolCall call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.RUN_COMMAND, args);
         List<Message> messages = context.messages();
-        ExecutionPolicy executionPolicy = state.getExecutionPolicy();
         // 临时移出末尾的纯文本 draft，避免自动验证插入 assistant(tool_calls) 时出现相邻两条 assistant 消息
         Message draft = messages.removeLast();
         try {
-            for (int waits = 0;; waits++) {
-                if (executionPolicy != null && !executionPolicy.permits(call)) {
-                    return new IndependentVerificationGate.CommandExecution(-1, executionPolicy.denialReason(call), "");
-                }
-                if (executionPolicy != null) {
-                    executionPolicy.beforeTool(call);
-                }
-                messages.add(Message.assistant("核对本次修改的测试结果。", List.of(call)));
-                ToolExecutor.Outcome result = state.getToolExecutor().execute(call, context.events(), guard, true);
-                outcomeRecorder.recordToolOutcome(call, result, context.changedFiles(), context.checks(), messages);
-                if (result.status() != ToolExecutor.OutcomeStatus.RUNNING || state.getCancellation().cancelled()
-                    || guard.correction() != null || waits >= maxWaits) {
-                    return IndependentVerificationGate.CommandExecution.fromTool(result);
-                }
-                String id = ToolResults.commandTaskId(result.result());
-                if (id.isEmpty()) {
-                    return IndependentVerificationGate.CommandExecution.fromTool(result);
-                }
-                call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.COMMAND_STATUS,
-                    Map.of("taskId", id, "waitSeconds", 30));
-            }
+            return pollVerificationCommand(call, maxWaits, context, guard);
         } finally {
             messages.add(draft);
+        }
+    }
+
+    private IndependentVerificationGate.CommandExecution pollVerificationCommand(ToolCall initialCall, int maxWaits,
+        LoopContext context, ToolStartGuard guard) {
+        List<Message> messages = context.messages();
+        ExecutionPolicy executionPolicy = state.getExecutionPolicy();
+        ToolCall call = initialCall;
+        for (int waits = 0;; waits++) {
+            if (executionPolicy != null && !executionPolicy.permits(call)) {
+                return new IndependentVerificationGate.CommandExecution(-1, executionPolicy.denialReason(call), "");
+            }
+            if (executionPolicy != null) executionPolicy.beforeTool(call);
+            messages.add(Message.assistant("核对本次修改的测试结果。", List.of(call)));
+            ToolExecutor.Outcome result = state.getToolExecutor().execute(call, context.events(), guard, true);
+            outcomeRecorder.recordToolOutcome(call, result, context.changedFiles(), context.checks(), messages);
+            if (result.status() != ToolExecutor.OutcomeStatus.RUNNING || state.getCancellation().cancelled()
+                || guard.correction() != null || waits >= maxWaits) {
+                return IndependentVerificationGate.CommandExecution.fromTool(result);
+            }
+            String id = ToolResults.commandTaskId(result.result());
+            if (id.isEmpty()) return IndependentVerificationGate.CommandExecution.fromTool(result);
+            call = new ToolCall("verify_" + UUID.randomUUID(), ToolNames.COMMAND_STATUS,
+                Map.of("taskId", id, "waitSeconds", 30));
         }
     }
 

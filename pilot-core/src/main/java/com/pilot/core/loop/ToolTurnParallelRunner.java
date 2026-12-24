@@ -71,36 +71,37 @@ class ToolTurnParallelRunner {
         Supplier<String> parallelStartGuard = buildParallelStartGuard(correctionDuringBatch);
         // 策略预检在主线程统一完成，避免并发调用非线程安全的 ExecutionPolicy
         List<Boolean> permitted = evaluatePolicyForBatch(calls);
-        boolean cancelledDuringBatch = false;
+        boolean cancelledDuringBatch;
         ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
         try {
             List<Future<ToolExecutor.Outcome>> futures =
                 submitParallelTasks(calls, permitted, workers, serializedEvents, parallelStartGuard);
-            for (int index = 0; index < calls.size(); index++) {
-                if (runtime.cancellation().cancelled()) {
-                    workers.shutdownNow();
-                    ToolTurn.skipCalls(messages, calls, index, "运行已暂停或取消，工具执行已中止。");
-                    cancelledDuringBatch = true;
-                    break;
-                }
-                AtomicBoolean cancelledWait = new AtomicBoolean(false);
-                ToolExecutor.Outcome outcome =
-                    awaitParallelOutcome(calls.get(index), futures.get(index), workers, cancelledWait);
-                if (cancelledWait.get()) {
-                    ToolTurn.skipCalls(messages, calls, index, "运行已暂停或取消，工具执行已中止。");
-                    cancelledDuringBatch = true;
-                    break;
-                }
-                stepOutcomes.add(outcome);
-                runtime.callbacks().recorded().accept(calls.get(index), outcome);
-            }
-            if (!cancelledDuringBatch && runtime.cancellation().cancelled()) {
-                cancelledDuringBatch = true;
-            }
+            cancelledDuringBatch = collectBatchOutcomes(calls, messages, futures, workers, stepOutcomes);
         } finally {
             shutdownWorkers(workers);
         }
         return new BatchResult(stepOutcomes, correctionDuringBatch.get(), cancelledDuringBatch);
+    }
+
+    private boolean collectBatchOutcomes(List<ToolCall> calls, List<Message> messages,
+        List<Future<ToolExecutor.Outcome>> futures, ExecutorService workers, List<ToolExecutor.Outcome> stepOutcomes) {
+        for (int index = 0; index < calls.size(); index++) {
+            if (runtime.cancellation().cancelled()) {
+                workers.shutdownNow();
+                ToolTurn.skipCalls(messages, calls, index, "运行已暂停或取消，工具执行已中止。");
+                return true;
+            }
+            AtomicBoolean cancelledWait = new AtomicBoolean(false);
+            ToolExecutor.Outcome outcome =
+                awaitParallelOutcome(calls.get(index), futures.get(index), workers, cancelledWait);
+            if (cancelledWait.get()) {
+                ToolTurn.skipCalls(messages, calls, index, "运行已暂停或取消，工具执行已中止。");
+                return true;
+            }
+            stepOutcomes.add(outcome);
+            runtime.callbacks().recorded().accept(calls.get(index), outcome);
+        }
+        return runtime.cancellation().cancelled();
     }
 
     private Supplier<String> buildParallelStartGuard(AtomicReference<Message> correctionDuringBatch) {
@@ -145,15 +146,32 @@ class ToolTurnParallelRunner {
             if (!permitted.get(index)) {
                 futures.add(CompletableFuture.completedFuture(new ToolExecutor.Outcome(call.name(),
                     ToolResults.skipped(runtime.policy().denialReason(call)), null, null)));
-            } else {
-                futures.add(workers.submit(() -> {
-                    try (AutoCloseable scope = workerScope.get()) {
-                        return runtime.tools().execute(call, serializedEvents, parallelStartGuard);
-                    }
-                }));
+                continue;
             }
+            futures.add(workers.submit(() -> executeInWorkerScope(call, workerScope, serializedEvents,
+                parallelStartGuard)));
         }
         return futures;
+    }
+
+    private ToolExecutor.Outcome executeInWorkerScope(ToolCall call, Supplier<AutoCloseable> workerScope,
+        Consumer<SessionEvent> serializedEvents, Supplier<String> parallelStartGuard) throws Exception {
+        try (AutoCloseable scope = workerScope.get()) {
+            return runtime.tools().execute(call, serializedEvents, parallelStartGuard);
+        }
+    }
+
+    private static class PollStep {
+
+        static final PollStep TIMED_OUT = new PollStep(true, null);
+
+        private final boolean timedOut;
+        private final ToolExecutor.Outcome outcome;
+
+        private PollStep(boolean timedOut, ToolExecutor.Outcome outcome) {
+            this.timedOut = timedOut;
+            this.outcome = outcome;
+        }
     }
 
     private ToolExecutor.Outcome awaitParallelOutcome(ToolCall call, Future<ToolExecutor.Outcome> future,
@@ -164,48 +182,54 @@ class ToolTurnParallelRunner {
                 cancelledWait.set(true);
                 return null;
             }
-            try {
-                return future.get(POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException timeout) {
-                log.trace("Waiting for parallel tool call {}", call.name(), timeout);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                workers.shutdownNow();
-                if (runtime.cancellation().cancelled()) {
-                    cancelledWait.set(true);
-                    return null;
-                }
-                return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-            } catch (CancellationException cancelError) {
-                log.debug("Parallel tool call {} cancelled", call.name(), cancelError);
-                if (runtime.cancellation().cancelled()) {
-                    cancelledWait.set(true);
-                    return null;
-                }
-                return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-            } catch (ExecutionException executionError) {
-                Throwable cause = executionError.getCause() == null ? executionError : executionError.getCause();
-                if (ToolTurn.isFatal(cause)) {
-                    throw (Error)cause;
-                }
-                if (cause instanceof InterruptedException) {
-                    Thread.currentThread().interrupt();
-                    if (runtime.cancellation().cancelled()) {
-                        cancelledWait.set(true);
-                        return null;
-                    }
-                    return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-                }
-                if (runtime.cancellation().cancelled()) {
-                    cancelledWait.set(true);
-                    return null;
-                }
-                log.error("Parallel tool call {} failed unexpectedly", call.name(), cause);
-                String detail = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
-                return new ToolExecutor.Outcome(call.name(),
-                    ToolResults.ERROR + ": 工具执行异常（" + cause.getClass().getSimpleName() + "）：" + detail, null, null);
-            }
+            PollStep step = pollOnce(call, future, workers, cancelledWait);
+            if (!step.timedOut) return step.outcome;
         }
+    }
+
+    private PollStep pollOnce(ToolCall call, Future<ToolExecutor.Outcome> future, ExecutorService workers,
+        AtomicBoolean cancelledWait) {
+        try {
+            return new PollStep(false, future.get(POLL_INTERVAL_MS, TimeUnit.MILLISECONDS));
+        } catch (TimeoutException timeout) {
+            log.trace("Waiting for parallel tool call {}", call.name(), timeout);
+            return PollStep.TIMED_OUT;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            workers.shutdownNow();
+            return new PollStep(false, interruptedOrCancelledOutcome(call, cancelledWait));
+        } catch (CancellationException cancelError) {
+            log.debug("Parallel tool call {} cancelled", call.name(), cancelError);
+            return new PollStep(false, interruptedOrCancelledOutcome(call, cancelledWait));
+        } catch (ExecutionException executionError) {
+            return new PollStep(false, handleExecutionFailure(call, executionError, cancelledWait));
+        }
+    }
+
+    private ToolExecutor.Outcome handleExecutionFailure(ToolCall call, ExecutionException executionError,
+        AtomicBoolean cancelledWait) {
+        Throwable cause = executionError.getCause() == null ? executionError : executionError.getCause();
+        if (ToolTurn.isFatal(cause)) throw (Error)cause;
+        if (cause instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+            return interruptedOrCancelledOutcome(call, cancelledWait);
+        }
+        if (runtime.cancellation().cancelled()) {
+            cancelledWait.set(true);
+            return null;
+        }
+        log.error("Parallel tool call {} failed unexpectedly", call.name(), cause);
+        String detail = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+        return new ToolExecutor.Outcome(call.name(),
+            ToolResults.ERROR + ": 工具执行异常（" + cause.getClass().getSimpleName() + "）：" + detail, null, null);
+    }
+
+    private ToolExecutor.Outcome interruptedOrCancelledOutcome(ToolCall call, AtomicBoolean cancelledWait) {
+        if (runtime.cancellation().cancelled()) {
+            cancelledWait.set(true);
+            return null;
+        }
+        return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
     }
 
     private static void shutdownWorkers(ExecutorService workers) {

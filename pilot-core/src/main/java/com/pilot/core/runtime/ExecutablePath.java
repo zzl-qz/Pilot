@@ -102,25 +102,26 @@ public final class ExecutablePath {
         Set<String> seen = new LinkedHashSet<>();
 
         // 先保留原有 PATH 条目顺序并按平台规则去重
-        if (existingPath != null && !existingPath.isBlank()) {
-            for (String raw : existingPath.split(Pattern.quote(sep))) {
-                String trimmed = raw.trim();
-                if (!trimmed.isEmpty() && seen.add(normalizeKey(stripQuotes(trimmed), windows))) {
-                    entries.add(trimmed);
-                }
-            }
-        }
+        appendExistingPathEntries(existingPath, sep, windows, seen, entries);
 
         // 仅追加磁盘上真实存在的常见开发工具目录
         for (Path dir : developerToolDirectories(homeDir, windows)) {
-            if (Files.isDirectory(dir)) {
-                String text = dir.toString();
-                if (seen.add(normalizeKey(text, windows))) {
-                    entries.add(text);
-                }
-            }
+            if (!Files.isDirectory(dir)) continue;
+            String text = dir.toString();
+            if (!seen.add(normalizeKey(text, windows))) continue;
+            entries.add(text);
         }
         return String.join(sep, entries);
+    }
+
+    private static void appendExistingPathEntries(
+            String existingPath, String sep, boolean windows, Set<String> seen, List<String> entries) {
+        if (existingPath == null || existingPath.isBlank()) return;
+        for (String raw : existingPath.split(Pattern.quote(sep))) {
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty() || !seen.add(normalizeKey(stripQuotes(trimmed), windows))) continue;
+            entries.add(trimmed);
+        }
     }
 
     static List<Path> developerToolDirectories(String homeDir, boolean windows) {
@@ -160,31 +161,27 @@ public final class ExecutablePath {
 
     static Path resolveActiveNvmNodeBin(Path nvmDir) {
         Path versionsDir = nvmDir.resolve("versions").resolve("node");
-        if (!Files.isDirectory(versionsDir)) {
-            return null;
-        }
+        if (!Files.isDirectory(versionsDir)) return null;
         String defaultAlias = readAlias(nvmDir.resolve("alias").resolve("default"));
         List<Path> versionDirs = listNodeVersionDirs(versionsDir);
-        if (versionDirs.isEmpty()) {
-            return null;
-        }
-        if (!defaultAlias.isBlank()) {
-            String normalized = defaultAlias.startsWith("v") ? defaultAlias : "v" + defaultAlias;
-            for (Path candidate : versionDirs) {
-                String name = candidate.getFileName().toString();
-                if (name.equals(defaultAlias) || name.equals(normalized) || name.startsWith(normalized + ".")) {
-                    Path bin = candidate.resolve("bin");
-                    if (Files.isDirectory(bin)) {
-                        return bin;
-                    }
-                }
-            }
-        }
+        if (versionDirs.isEmpty()) return null;
+        Path matched = findMatchingNvmBin(versionDirs, defaultAlias);
+        if (matched != null) return matched;
         for (Path candidate : versionDirs) {
             Path bin = candidate.resolve("bin");
-            if (Files.isDirectory(bin)) {
-                return bin;
-            }
+            if (Files.isDirectory(bin)) return bin;
+        }
+        return null;
+    }
+
+    private static Path findMatchingNvmBin(List<Path> versionDirs, String defaultAlias) {
+        if (defaultAlias.isBlank()) return null;
+        String normalized = defaultAlias.startsWith("v") ? defaultAlias : "v" + defaultAlias;
+        for (Path candidate : versionDirs) {
+            String name = candidate.getFileName().toString();
+            if (!name.equals(defaultAlias) && !name.equals(normalized) && !name.startsWith(normalized + ".")) continue;
+            Path bin = candidate.resolve("bin");
+            if (Files.isDirectory(bin)) return bin;
         }
         return null;
     }

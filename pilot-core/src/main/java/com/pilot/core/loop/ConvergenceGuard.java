@@ -233,25 +233,23 @@ public class ConvergenceGuard {
     private List<String> detectOscillationCycle() {
         int n = recentSignatures.size();
         for (int period = 2; period <= config.maxCycleLength(); period++) {
-            if (n < period * 2) {
-                continue;
-            }
-            boolean matched = true;
-            Set<String> distinct = new HashSet<>();
-            for (int i = 0; i < period; i++) {
-                String older = recentSignatures.get(n - period * 2 + i);
-                String newer = recentSignatures.get(n - period + i);
-                if (!older.equals(newer)) {
-                    matched = false;
-                    break;
-                }
-                distinct.add(newer);
-            }
-            if (matched && distinct.size() >= 2) {
+            if (n < period * 2) continue;
+            if (matchesCyclePeriod(n, period)) {
                 return List.copyOf(recentSignatures.subList(n - period, n));
             }
         }
         return List.of();
+    }
+
+    private boolean matchesCyclePeriod(int n, int period) {
+        Set<String> distinct = new HashSet<>();
+        for (int i = 0; i < period; i++) {
+            String older = recentSignatures.get(n - period * 2 + i);
+            String newer = recentSignatures.get(n - period + i);
+            if (!older.equals(newer)) return false;
+            distinct.add(newer);
+        }
+        return distinct.size() >= 2;
     }
 
     static String normalizeSignature(String raw) {

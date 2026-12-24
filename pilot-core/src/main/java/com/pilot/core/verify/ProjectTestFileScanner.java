@@ -39,21 +39,15 @@ final class ProjectTestFileScanner {
     }
 
     static boolean hasCargoWorkspaceSection(Path cargoToml) {
-        if (!Files.isRegularFile(cargoToml)) {
-            return false;
-        }
+        if (!Files.isRegularFile(cargoToml)) return false;
         try {
-            for (String line : Files.readString(cargoToml, StandardCharsets.UTF_8).lines().toList()) {
-                String stripped = line.strip();
-                if ("[workspace]".equals(stripped) || stripped.startsWith("[workspace.")
-                        || stripped.startsWith("[workspace ")) {
-                    return true;
-                }
-            }
+            return Files.readString(cargoToml, StandardCharsets.UTF_8).lines()
+                    .map(String::strip)
+                    .anyMatch(s -> "[workspace]".equals(s) || s.startsWith("[workspace.") || s.startsWith("[workspace "));
         } catch (IOException e) {
             log.debug("读取 Cargo.toml 失败 ({}): {}", cargoToml, e.getMessage());
+            return false;
         }
-        return false;
     }
 
     static boolean hasPythonTestFiles(Path root) {
@@ -100,22 +94,21 @@ final class ProjectTestFileScanner {
     }
 
     static boolean hasInlineRustTests(Path root, boolean workspace) {
-        Path srcDir = root.resolve("src");
-        if (Files.isDirectory(srcDir)) {
-            try (Stream<Path> walk = Files.walk(srcDir, 4)) {
-                if (walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".rs"))
-                        .anyMatch(p -> fileContains(p, "#[test]") || fileContains(p, "#[cfg(test)]"))) {
-                    return true;
-                }
-            } catch (IOException e) {
-                log.debug("扫描 Rust 内联测试失败 ({}): {}", srcDir, e.getMessage());
-            }
-        }
-        if (!workspace) {
-            return false;
-        }
+        if (hasInlineRustTestsInSrc(root.resolve("src"))) return true;
+        if (!workspace) return false;
         return hasMatchingFiles(root, path -> path.toString().endsWith(".rs")
                 && (fileContains(path, "#[test]") || fileContains(path, "#[cfg(test)]")));
+    }
+
+    private static boolean hasInlineRustTestsInSrc(Path srcDir) {
+        if (!Files.isDirectory(srcDir)) return false;
+        try (Stream<Path> walk = Files.walk(srcDir, 4)) {
+            return walk.filter(Files::isRegularFile).filter(p -> p.toString().endsWith(".rs"))
+                    .anyMatch(p -> fileContains(p, "#[test]") || fileContains(p, "#[cfg(test)]"));
+        } catch (IOException e) {
+            log.debug("扫描 Rust 内联测试失败 ({}): {}", srcDir, e.getMessage());
+            return false;
+        }
     }
 
     static boolean hasMatchingFiles(Path root, Predicate<Path> matcher) {
@@ -156,57 +149,56 @@ final class ProjectTestFileScanner {
     /**
      * 按改动文件路径关键词匹配 package.json 中的 check:/test:/verify: 域脚本或 scripts/check-*.cjs
      */
-    @SuppressWarnings("unchecked")
     static List<String> findTargetedNodeScripts(Path projectDir, Collection<String> changedFiles, boolean windows) {
-        if (projectDir == null || changedFiles == null || changedFiles.isEmpty()) {
-            return List.of();
-        }
+        if (projectDir == null || changedFiles == null || changedFiles.isEmpty()) return List.of();
         Set<String> keywords = extractDomainKeywords(changedFiles);
-        if (keywords.isEmpty()) {
-            return List.of();
-        }
+        if (keywords.isEmpty()) return List.of();
         Set<String> commands = new LinkedHashSet<>();
         String runner = ProjectTestDetector.detectNodePackageManager(projectDir, windows);
 
-        // 1. 匹配 package.json 中与改动域对应的脚本
-        Path manifest = projectDir.resolve("package.json");
-        if (Files.isRegularFile(manifest)) {
-            try {
-                Map<String, Object> root =
-                        Jsons.mapper().readValue(Files.readString(manifest, StandardCharsets.UTF_8), Map.class);
-                Object scriptsObj = root == null ? null : root.get("scripts");
-                if (scriptsObj instanceof Map<?, ?> scripts) {
-                    scripts.keySet().stream().map(String::valueOf).sorted().forEach(name -> {
-                        if (matchesDomainScript(name, keywords) && VerificationCheck
-                                .classifyCommand(runner + " run " + name, projectDir) == VerificationCheck.Kind.TEST) {
-                            commands.add(runner + " run " + name);
-                        }
-                    });
-                }
-            } catch (IOException | RuntimeException e) {
-                log.debug("读取定向脚本配置失败 ({}): {}", manifest, e.getMessage());
-            }
-        }
-
-        // 2. 扫描 scripts/ 下的 check-* / verify-* 校验脚本
-        Path scriptsDir = projectDir.resolve("scripts");
-        if (Files.isDirectory(scriptsDir)) {
-            try (Stream<Path> files = Files.list(scriptsDir)) {
-                files.filter(Files::isRegularFile).sorted().forEach(file -> {
-                    String name = file.getFileName().toString();
-                    String lower = name.toLowerCase(Locale.ROOT);
-                    if ((lower.startsWith("check-") || lower.startsWith("verify-"))
-                            && (lower.endsWith(".cjs") || lower.endsWith(".mjs") || lower.endsWith(".js"))
-                            && matchesAnyKeyword(lower, keywords) && VerificationCheck
-                                    .classifyCommand("node scripts/" + name, projectDir) == VerificationCheck.Kind.TEST) {
-                        commands.add("node scripts/" + name);
-                    }
-                });
-            } catch (IOException e) {
-                log.debug("扫描 scripts 目录失败 ({}): {}", scriptsDir, e.getMessage());
-            }
-        }
+        collectPackageDomainScripts(projectDir, runner, keywords, commands);
+        collectDirCheckScripts(projectDir, keywords, commands);
         return List.copyOf(commands);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void collectPackageDomainScripts(Path projectDir, String runner, Set<String> keywords,
+            Set<String> commands) {
+        Path manifest = projectDir.resolve("package.json");
+        if (!Files.isRegularFile(manifest)) return;
+        try {
+            Map<String, Object> root =
+                    Jsons.mapper().readValue(Files.readString(manifest, StandardCharsets.UTF_8), Map.class);
+            if (root == null || !(root.get("scripts") instanceof Map<?, ?> scripts)) return;
+            scripts.keySet().stream().map(String::valueOf).sorted()
+                    .filter(name -> matchesDomainScript(name, keywords))
+                    .map(name -> runner + " run " + name)
+                    .filter(cmd -> VerificationCheck.classifyCommand(cmd, projectDir) == VerificationCheck.Kind.TEST)
+                    .forEach(commands::add);
+        } catch (IOException | RuntimeException e) {
+            log.debug("读取定向脚本配置失败 ({}): {}", manifest, e.getMessage());
+        }
+    }
+
+    private static void collectDirCheckScripts(Path projectDir, Set<String> keywords, Set<String> commands) {
+        Path scriptsDir = projectDir.resolve("scripts");
+        if (!Files.isDirectory(scriptsDir)) return;
+        try (Stream<Path> files = Files.list(scriptsDir)) {
+            files.filter(Files::isRegularFile).sorted()
+                    .map(file -> file.getFileName().toString())
+                    .filter(name -> isMatchingCheckScript(name, keywords, projectDir))
+                    .forEach(name -> commands.add("node scripts/" + name));
+        } catch (IOException e) {
+            log.debug("扫描 scripts 目录失败 ({}): {}", scriptsDir, e.getMessage());
+        }
+    }
+
+    private static boolean isMatchingCheckScript(String name, Set<String> keywords, Path projectDir) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return (lower.startsWith("check-") || lower.startsWith("verify-"))
+                && (lower.endsWith(".cjs") || lower.endsWith(".mjs") || lower.endsWith(".js"))
+                && matchesAnyKeyword(lower, keywords)
+                && VerificationCheck.classifyCommand("node scripts/" + name, projectDir) == VerificationCheck.Kind.TEST;
     }
 
     static boolean fileContains(Path file, String needle) {
@@ -224,19 +216,19 @@ final class ProjectTestFileScanner {
     private static Set<String> extractDomainKeywords(Collection<String> changedFiles) {
         Set<String> keywords = new LinkedHashSet<>();
         for (String raw : changedFiles) {
-            if (raw == null || raw.isBlank()) {
-                continue;
-            }
+            if (raw == null || raw.isBlank()) continue;
             String norm = raw.replace('\\', '/').toLowerCase(Locale.ROOT);
             int dot = norm.lastIndexOf('.');
             String noExt = dot > norm.lastIndexOf('/') ? norm.substring(0, dot) : norm;
-            for (String part : noExt.split("[/_.-]+")) {
-                if (part.length() >= 3 && !DOMAIN_STOP_WORDS.contains(part)) {
-                    keywords.add(part);
-                }
-            }
+            addDomainTokens(noExt, keywords);
         }
         return keywords;
+    }
+
+    private static void addDomainTokens(String noExt, Set<String> keywords) {
+        for (String part : noExt.split("[/_.-]+")) {
+            if (part.length() >= 3 && !DOMAIN_STOP_WORDS.contains(part)) keywords.add(part);
+        }
     }
 
     private static boolean matchesDomainScript(String scriptName, Set<String> keywords) {

@@ -95,14 +95,16 @@ class ToolExecutorPostProcessor {
             return;
         }
         for (String changed : replayed.changedPaths()) {
-            try {
-                Path resolved = reader.resolve(changed);
-                if (Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) {
-                    reader.guard().observed(resolved);
-                }
-            } catch (RuntimeException ignored) {
-                // 可能已不在工作区内，交由后续读守卫自行判定
-            }
+            observeIfRegularFile(reader, changed);
+        }
+    }
+
+    private static void observeIfRegularFile(ReadFileTool reader, String changed) {
+        try {
+            Path resolved = reader.resolve(changed);
+            if (Files.isRegularFile(resolved, LinkOption.NOFOLLOW_LINKS)) reader.guard().observed(resolved);
+        } catch (RuntimeException ignored) {
+            // 可能已不在工作区内，交由后续读守卫自行判定
         }
     }
 
@@ -133,16 +135,15 @@ class ToolExecutorPostProcessor {
      * 写后依次追加 Lint 反馈、浅检查同目录提示，并同步编辑振荡失败计数
      */
     String applyEditFeedback(ToolCall call, boolean invoked, String result, List<String> changedPaths) {
-        if (invoked && succeeded(result) && !changedPaths.isEmpty()) {
-            String feedback = lintGate.feedbackAfterEdit(lintWorkspace, changedPaths);
-            if (!feedback.isBlank()) {
-                result = result + "\n\n" + feedback;
-            }
-            if (lintGate.shallowChecksEnabled()) {
-                result = result + siblingHints.note(lintWorkspace, changedPaths);
-            }
-        }
-        return syncEditOscillationTracker(call, result, changedPaths);
+        String updated = appendEditFeedbackNotes(invoked, result, changedPaths);
+        return syncEditOscillationTracker(call, updated, changedPaths);
+    }
+
+    private String appendEditFeedbackNotes(boolean invoked, String result, List<String> changedPaths) {
+        if (!invoked || !succeeded(result) || changedPaths.isEmpty()) return result;
+        String feedback = lintGate.feedbackAfterEdit(lintWorkspace, changedPaths);
+        String updated = feedback.isBlank() ? result : result + "\n\n" + feedback;
+        return lintGate.shallowChecksEnabled() ? updated + siblingHints.note(lintWorkspace, changedPaths) : updated;
     }
 
     /**
@@ -334,37 +335,30 @@ class ToolExecutorPostProcessor {
     }
 
     private Path resolveTrackerPath(String rawPath) {
-        if (rawPath == null || rawPath.isBlank()) {
-            return null;
-        }
-        if (tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader) {
-            try {
-                return reader.resolve(rawPath);
-            } catch (RuntimeException e) {
-                log.debug("解析追踪路径失败，回退相对路径: {}", rawPath, e);
-            }
-        }
-        if (lintWorkspace != null) {
-            return lintWorkspace.resolve(rawPath).toAbsolutePath().normalize();
-        }
+        if (rawPath == null || rawPath.isBlank()) return null;
+        Path fromReader = resolveWithReader(rawPath);
+        if (fromReader != null) return fromReader;
+        if (lintWorkspace != null) return lintWorkspace.resolve(rawPath).toAbsolutePath().normalize();
         return Path.of(rawPath).toAbsolutePath().normalize();
     }
 
+    private Path resolveWithReader(String rawPath) {
+        if (!(tools.find(ToolNames.READ_FILE).orElse(null) instanceof ReadFileTool reader)) return null;
+        try {
+            return reader.resolve(rawPath);
+        } catch (RuntimeException e) {
+            log.debug("解析追踪路径失败，回退相对路径: {}", rawPath, e);
+            return null;
+        }
+    }
+
     private static String editTargetKey(ToolCall call) {
-        if (call.args() == null) {
-            return call.name();
-        }
+        if (call.args() == null) return call.name();
         Object path = call.args().get("path");
-        if (path instanceof String s && !s.isBlank()) {
-            return s.strip();
-        }
+        if (path instanceof String s && !s.isBlank()) return s.strip();
         Object patch = call.args().get("patch");
-        if (patch instanceof String p) {
-            List<String> targets = ToolPaths.fromPatch(p);
-            if (!targets.isEmpty()) {
-                return targets.getFirst();
-            }
-        }
-        return call.name();
+        if (!(patch instanceof String p)) return call.name();
+        List<String> targets = ToolPaths.fromPatch(p);
+        return targets.isEmpty() ? call.name() : targets.getFirst();
     }
 }

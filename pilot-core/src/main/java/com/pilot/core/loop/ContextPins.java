@@ -40,26 +40,31 @@ final class ContextPins {
         ContextPinsState state = new ContextPinsState();
         for (Message message : messages.subList(1, safeEnd)) {
             String text = message.content();
-            if ("user".equals(message.role()) && isHandoff(text)) {
-                ContextPinsExtractor.mergeHandoff(text, state);
-            } else if ("user".equals(message.role())) {
-                ContextPinsExtractor.addActivatedSkill(text, state.getSkills());
-                if (!ContextPinsExtractor.isInternal(text)) {
-                    state.getRequests().add(text);
-                    ContextPinsExtractor.extractUserConstraints(text, state.getUserConstraints());
-                }
-            }
-            if (message.hasToolCalls()) {
-                for (ToolCall call : message.toolCalls()) {
-                    state.getCallsById().put(call.callId(), call);
-                }
-            }
+            if ("user".equals(message.role())) captureUserMessage(text, state);
+            if (message.hasToolCalls()) indexToolCalls(message.toolCalls(), state);
             // 只从原始工具消息提取引用、技能、环境限制、死路与改动/验证状态，不二次截取摘要 JSON
             if ("tool".equals(message.role())) {
                 ContextPinsToolTracker.processToolResult(message, text, state, lookup);
             }
         }
         return ContextPinsBudgetSlots.fromState(state, source, safeEnd - 1).rendered();
+    }
+
+    private static void captureUserMessage(String text, ContextPinsState state) {
+        if (isHandoff(text)) {
+            ContextPinsExtractor.mergeHandoff(text, state);
+            return;
+        }
+        ContextPinsExtractor.addActivatedSkill(text, state.getSkills());
+        if (ContextPinsExtractor.isInternal(text)) return;
+        state.getRequests().add(text);
+        ContextPinsExtractor.extractUserConstraints(text, state.getUserConstraints());
+    }
+
+    private static void indexToolCalls(List<ToolCall> calls, ContextPinsState state) {
+        for (ToolCall call : calls) {
+            state.getCallsById().put(call.callId(), call);
+        }
     }
 
     static boolean isHandoff(String text) {

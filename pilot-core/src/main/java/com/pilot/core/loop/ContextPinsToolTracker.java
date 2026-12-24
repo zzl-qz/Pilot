@@ -89,12 +89,11 @@ final class ContextPinsToolTracker {
         int firstNewline = body.indexOf('\n');
         String contentBody = firstNewline >= 0 ? body.substring(firstNewline + 1) : "";
         String detail = ToolOutputPresenter.firstDiagnosticLine(contentBody);
-        if (detail.isEmpty()) {
-            detail = contentBody.lines().map(String::strip)
-                .filter(line -> !line.isBlank() && !line.startsWith("[工具输出存档 ")
-                    && !line.equals("[关键摘要/错误行]") && !line.equals("[输出开头]"))
-                .findFirst().orElse("");
-        }
+        if (!detail.isEmpty()) return reason + " · " + detail;
+        detail = contentBody.lines().map(String::strip)
+            .filter(line -> !line.isBlank() && !line.startsWith("[工具输出存档 ")
+                && !line.equals("[关键摘要/错误行]") && !line.equals("[输出开头]"))
+            .findFirst().orElse("");
         return detail.isEmpty() ? reason : reason + " · " + detail;
     }
 
@@ -167,15 +166,7 @@ final class ContextPinsToolTracker {
             rawCmd = ContextPinsState.singleLine(argCmd);
         }
         String status = extractStatus(header);
-        Matcher task = TASK_ID_LINE.matcher(header);
-        if (task.find() && status != null) {
-            if (CommandTaskStatus.active(status)) {
-                String displayCmd = ContextPinsState.summarizeCommand(rawCmd, ContextPinsState.MAX_COMMAND_CHARS);
-                state.getPendingCommands().putLast(task.group(1), (status + " " + displayCmd).strip());
-            } else {
-                state.getPendingCommands().remove(task.group(1));
-            }
-        }
+        updatePendingCommand(TASK_ID_LINE.matcher(header), status, rawCmd, state);
         if (CommandTaskStatus.active(status) || ToolNames.STOP_COMMAND.equals(call.name())) {
             return;
         }
@@ -219,31 +210,42 @@ final class ContextPinsToolTracker {
         ContextPinsDeadEnds.recordCommandFailure(call, rawCmd, text, header, exitCode, kind.qualifies(), state);
     }
 
+    private static void updatePendingCommand(Matcher task, String status, String rawCmd, ContextPinsState state) {
+        if (!task.find() || status == null) return;
+        if (CommandTaskStatus.active(status)) {
+            String displayCmd = ContextPinsState.summarizeCommand(rawCmd, ContextPinsState.MAX_COMMAND_CHARS);
+            state.getPendingCommands().putLast(task.group(1), (status + " " + displayCmd).strip());
+            return;
+        }
+        state.getPendingCommands().remove(task.group(1));
+    }
+
     private static void recordVerificationCheck(VerificationCheck.Kind kind, String displayCmd, String cmdKey,
         String header, String text, Integer exitCode, String status, boolean passed, boolean untrackedVerify,
         ContextPinsState state) {
         String outcome = verificationOutcome(text, exitCode, status, passed, untrackedVerify);
         String result = passed ? "PASS" : "FAIL";
-        if (passed && kind == VerificationCheck.Kind.TEST) {
-            String veto = testVeto(header, text);
-            if (!veto.isEmpty()) {
-                outcome = veto;
-                result = "NO_TESTS".equals(veto) ? "INCOMPLETE" : "FAIL";
-            }
+        String veto = passed && kind == VerificationCheck.Kind.TEST ? testVeto(header, text) : "";
+        if (!veto.isEmpty()) {
+            outcome = veto;
+            result = "NO_TESTS".equals(veto) ? "INCOMPLETE" : "FAIL";
         }
-        String entry = result + " [" + kind.name() + "] " + displayCmd + " → " + outcome;
-        String ref = ToolOutputArchiveReference.trailingReference(text);
-        if (ref != null && !"PASS".equals(result)) {
-            int end = ref.indexOf('；');
-            String locator = ref.substring("[工具输出存档 ".length(), end < 0 ? ref.length() - 1 : end);
-            if (entry.length() + locator.length() + 3 <= MAX_VERIFICATION_CHECK_CHARS) {
-                entry += " [" + locator + "]";
-            }
-        }
+        String entry = appendArchiveLocator(result + " [" + kind.name() + "] " + displayCmd + " → " + outcome, text,
+            result);
         String previous = state.getVerificationChecks().get(cmdKey);
         if (!"INCOMPLETE".equals(result) || previous == null || !previous.startsWith("FAIL ")) {
             state.getVerificationChecks().putLast(cmdKey, Texts.oneLine(entry, MAX_VERIFICATION_CHECK_CHARS));
         }
+    }
+
+    private static String appendArchiveLocator(String entry, String text, String result) {
+        if ("PASS".equals(result)) return entry;
+        String ref = ToolOutputArchiveReference.trailingReference(text);
+        if (ref == null) return entry;
+        int end = ref.indexOf('；');
+        String locator = ref.substring("[工具输出存档 ".length(), end < 0 ? ref.length() - 1 : end);
+        return entry.length() + locator.length() + 3 <= MAX_VERIFICATION_CHECK_CHARS
+            ? entry + " [" + locator + "]" : entry;
     }
 
     private static void processNonCommandToolResult(ToolCall call, String text, ContextPinsState state,

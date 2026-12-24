@@ -137,26 +137,17 @@ class VerificationLoopTracker {
 
     /** 返回当前尚未被通过验证清零的活跃失败命令与失败指纹，供上下文压缩 {@code <state_snapshot>} 确定性保留。 */
     CompactionStateSnapshot.VerificationSummary activeFailureSummary() {
-        if (totalFailuresSincePass <= 0 && lastFailureSignature.isBlank() && lastFailedCommand.isBlank()) {
-            return null;
-        }
+        if (totalFailuresSincePass <= 0 && lastFailureSignature.isBlank() && lastFailedCommand.isBlank()) return null;
         StringBuilder fingerprint = new StringBuilder();
-        if (!lastFailureSignature.isBlank()) {
-            fingerprint.append("sig=").append(lastFailureSignature);
-        }
-        if (sameSignatureStreak > 1) {
-            if (!fingerprint.isEmpty()) {
-                fingerprint.append(' ');
-            }
-            fingerprint.append("(streak=").append(sameSignatureStreak).append(')');
-        }
-        if (!lastFailureHeadline.isBlank()) {
-            if (!fingerprint.isEmpty()) {
-                fingerprint.append(" | ");
-            }
-            fingerprint.append(lastFailureHeadline);
-        }
+        if (!lastFailureSignature.isBlank()) fingerprint.append("sig=").append(lastFailureSignature);
+        if (sameSignatureStreak > 1) appendSegment(fingerprint, " ", "(streak=" + sameSignatureStreak + ")");
+        if (!lastFailureHeadline.isBlank()) appendSegment(fingerprint, " | ", lastFailureHeadline);
         return new CompactionStateSnapshot.VerificationSummary(lastFailedCommand, "FAILED", fingerprint.toString());
+    }
+
+    private static void appendSegment(StringBuilder target, String separator, String segment) {
+        if (!target.isEmpty()) target.append(separator);
+        target.append(segment);
     }
 
     /** 任意合格验证真正通过或用户主动纠偏时清零，避免影响后续正常调试。 */
@@ -183,44 +174,53 @@ class VerificationLoopTracker {
         convergenceGuard.onCodeChanged("edit-" + editRevision);
     }
 
-    Decision observeBatch(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes, long batchElapsedMs) {
-        if (outcomes == null || outcomes.isEmpty()) {
-            return Decision.none();
+    private static class ChurnPeak {
+
+        static final ChurnPeak NONE = new ChurnPeak("", 0);
+
+        private final String path;
+        private final int count;
+
+        private ChurnPeak(String path, int count) {
+            this.path = path;
+            this.count = count;
         }
+    }
+
+    Decision observeBatch(List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes, long batchElapsedMs) {
+        if (outcomes == null || outcomes.isEmpty()) return Decision.none();
         Decision pending = Decision.none();
-        String churnPath = "";
-        int churnCount = 0;
+        ChurnPeak churn = ChurnPeak.NONE;
         for (int i = 0; i < outcomes.size(); i++) {
             ToolExecutor.Outcome outcome = outcomes.get(i);
-            if (!outcome.changedPaths().isEmpty()) {
-                observeEdit();
-                for (String raw : outcome.changedPaths()) {
-                    if (raw == null || raw.isBlank()) {
-                        continue;
-                    }
-                    String normalized = raw.strip().replace('\\', '/');
-                    int count = sameFileEditsSinceVerify.merge(normalized, 1, Integer::sum);
-                    if (count > churnCount) {
-                        churnCount = count;
-                        churnPath = normalized;
-                    }
-                }
-            }
+            churn = recordChangedPaths(outcome, churn);
             ToolCall call = calls != null && i < calls.size() ? calls.get(i) : null;
             Decision decision = observeOutcome(call, outcome, batchElapsedMs);
-            if (decision.abort()) {
-                return decision;
-            }
-            if (decision.hasGuidance()) {
-                pending = decision;
-            }
+            if (decision.abort()) return decision;
+            if (decision.hasGuidance()) pending = decision;
         }
-        if (!pending.hasGuidance() && !churnPath.isEmpty()
-            && (churnCount == SAME_FILE_CHURN_NUDGE_1 || churnCount == SAME_FILE_CHURN_NUDGE_2)) {
-            return Decision.nudge(buildSameFileChurnGuidance(churnPath, churnCount),
-                "同一文件 " + churnPath + " 未验证连续改写 " + churnCount + " 次，提醒合并修改并立即验证");
+        if (!pending.hasGuidance() && !churn.path.isEmpty()
+            && (churn.count == SAME_FILE_CHURN_NUDGE_1 || churn.count == SAME_FILE_CHURN_NUDGE_2)) {
+            return Decision.nudge(buildSameFileChurnGuidance(churn.path, churn.count),
+                "同一文件 " + churn.path + " 未验证连续改写 " + churn.count + " 次，提醒合并修改并立即验证");
         }
         return pending;
+    }
+
+    private ChurnPeak recordChangedPaths(ToolExecutor.Outcome outcome, ChurnPeak current) {
+        if (outcome.changedPaths().isEmpty()) return current;
+        observeEdit();
+        String peakPath = current.path;
+        int peakCount = current.count;
+        for (String raw : outcome.changedPaths()) {
+            if (raw == null || raw.isBlank()) continue;
+            String normalized = raw.strip().replace('\\', '/');
+            int count = sameFileEditsSinceVerify.merge(normalized, 1, Integer::sum);
+            if (count <= peakCount) continue;
+            peakCount = count;
+            peakPath = normalized;
+        }
+        return new ChurnPeak(peakPath, peakCount);
     }
 
     Decision observeOutcome(ToolCall call, ToolExecutor.Outcome outcome, long elapsedMs) {
@@ -233,18 +233,12 @@ class VerificationLoopTracker {
         List<String> qualifying =
             outcome.checks().stream().filter(Objects::nonNull).filter(check -> !check.contains("→ STALE"))
                 .filter(check -> VerificationCheck.classifyCommand(check).qualifies()).toList();
-        if (qualifying.isEmpty()) {
-            return Decision.none();
-        }
+        if (qualifying.isEmpty()) return Decision.none();
         sameFileEditsSinceVerify.clear();
         String failingCheck = qualifying.stream().filter(VerificationCheck::isFailing).findFirst().orElse(null);
-        if (failingCheck == null) {
-            if (qualifying.stream().allMatch(check -> VerificationCheck.passingKind(check).qualifies())) {
-                reset();
-            }
-            return Decision.none();
-        }
-        return recordFailure(failingCheck, outcome, elapsedMs);
+        if (failingCheck != null) return recordFailure(failingCheck, outcome, elapsedMs);
+        if (qualifying.stream().allMatch(check -> VerificationCheck.passingKind(check).qualifies())) reset();
+        return Decision.none();
     }
 
     private Decision recordFailure(String failingCheck, ToolExecutor.Outcome outcome, long elapsedMs) {
@@ -366,13 +360,11 @@ class VerificationLoopTracker {
     }
 
     private static String firstHeadline(String failureDigest, String fallback) {
-        if (failureDigest != null && !failureDigest.isBlank()) {
-            for (String line : failureDigest.lines().toList()) {
-                String trimmed = line.strip();
-                if (!trimmed.isEmpty() && !trimmed.startsWith("[结构化错误分析") && !trimmed.startsWith("自修正指引")) {
-                    return trimmed;
-                }
-            }
+        if (failureDigest == null || failureDigest.isBlank()) return Texts.oneLine(fallback, 180);
+        for (String line : failureDigest.lines().toList()) {
+            String trimmed = line.strip();
+            if (trimmed.isEmpty() || trimmed.startsWith("[结构化错误分析") || trimmed.startsWith("自修正指引")) continue;
+            return trimmed;
         }
         return Texts.oneLine(fallback, 180);
     }

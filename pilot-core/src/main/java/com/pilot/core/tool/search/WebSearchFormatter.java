@@ -35,20 +35,8 @@ final class WebSearchFormatter {
         }
         out.append("\n\n");
 
-        if (!outcome.answers().isEmpty()) {
-            out.append("直接回答:\n");
-            for (String answer : outcome.answers()) {
-                out.append("- ").append(answer).append('\n');
-            }
-            out.append('\n');
-        }
-        if (!outcome.infoboxes().isEmpty()) {
-            out.append("知识摘要:\n");
-            for (String box : outcome.infoboxes()) {
-                out.append("- ").append(box).append('\n');
-            }
-            out.append('\n');
-        }
+        appendBulletSection(out, "直接回答:\n", outcome.answers());
+        appendBulletSection(out, "知识摘要:\n", outcome.infoboxes());
 
         List<SearchHit> hits = outcome.hits();
         for (int i = 0; i < hits.size(); i++) {
@@ -61,23 +49,10 @@ final class WebSearchFormatter {
             } else {
                 out.append(title);
             }
-            StringBuilder meta = new StringBuilder();
-            if (!hit.publishedDate().isEmpty()) {
-                meta.append(hit.publishedDate());
-            }
-            if (!hit.engines().isEmpty()) {
-                if (!meta.isEmpty()) {
-                    meta.append(" · ");
-                }
-                meta.append(String.join(", ", hit.engines()));
-            }
-            if (!meta.isEmpty()) {
-                out.append(" · ").append(meta);
-            }
+            String meta = formatHitMeta(hit);
+            if (!meta.isEmpty()) out.append(" · ").append(meta);
             out.append('\n');
-            if (!hit.snippet().isEmpty()) {
-                out.append("   ").append(hit.snippet()).append('\n');
-            }
+            if (!hit.snippet().isEmpty()) out.append("   ").append(hit.snippet()).append('\n');
             out.append('\n');
         }
 
@@ -126,11 +101,7 @@ final class WebSearchFormatter {
         for (ProviderOutcome outcome : outcomes) {
             String detail = summarizeFailure(outcome);
             summaryParts.add(outcome.sourceLabel() + "（" + (detail.isEmpty() ? "返回 0 条结果" : detail) + "）");
-            for (String item : outcome.suggestions()) {
-                if (!suggestions.contains(item) && suggestions.size() < 5) {
-                    suggestions.add(item);
-                }
-            }
+            collectUniqueSuggestions(outcome.suggestions(), suggestions, 5);
         }
 
         if (anySuccessResponse) {
@@ -148,6 +119,30 @@ final class WebSearchFormatter {
         String error = "所有搜索来源均不可用：" + String.join("；", summaryParts) + "。" + CONFIG_HINT;
         return new SearchReport(false, "", "", List.copyOf(tried), List.of(), List.of(), List.of(),
                 suggestions, List.copyOf(allWarnings), error, "ERROR: " + error, elapsedMs);
+    }
+
+    private static void appendBulletSection(StringBuilder out, String heading, List<String> items) {
+        if (items.isEmpty()) return;
+        out.append(heading);
+        for (String item : items) {
+            out.append("- ").append(item).append('\n');
+        }
+        out.append('\n');
+    }
+
+    private static String formatHitMeta(SearchHit hit) {
+        StringBuilder meta = new StringBuilder();
+        if (!hit.publishedDate().isEmpty()) meta.append(hit.publishedDate());
+        if (hit.engines().isEmpty()) return meta.toString();
+        if (!meta.isEmpty()) meta.append(" · ");
+        return meta.append(String.join(", ", hit.engines())).toString();
+    }
+
+    private static void collectUniqueSuggestions(List<String> source, List<String> target, int limit) {
+        for (String item : source) {
+            if (target.size() >= limit) return;
+            if (!target.contains(item)) target.add(item);
+        }
     }
 
     private static String summarizeFailure(ProviderOutcome outcome) {

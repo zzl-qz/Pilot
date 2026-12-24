@@ -81,36 +81,56 @@ class ToolTurn {
             }
 
             int group = ToolTurnParallelPlanner.parallelRun(calls, index, runtime.parallel());
-            if (group > 1) {
-                BatchResult batch = parallelRunner.executeBatch(calls.subList(index, index + group), messages, events);
-                stepOutcomes.addAll(batch.getOutcomes());
-                if (batch.isCancelled()) {
-                    skipCalls(messages, calls, index + group, "运行已暂停或取消，本次调用未执行。");
-                    return new Result(stepOutcomes, true, runtime.callbacks().cancelled().get());
-                }
-                if (batch.getCorrection() != null && batch.getCorrection().hasInput()) {
-                    interruptBatchForSteering(calls, index + group, batch.getCorrection());
-                    interrupted = true;
-                }
-                index += group;
-                continue;
+            BatchStep step = group > 1
+                ? runParallelBatch(calls, index, group, messages, events, stepOutcomes)
+                : runSingleCall(calls, index, events, stepOutcomes);
+            if (step == BatchStep.CANCELLED) {
+                return new Result(stepOutcomes, true, runtime.callbacks().cancelled().get());
             }
-
-            ToolCall call = calls.get(index);
-            ToolStartGuard startGuard = new ToolStartGuard(runtime.cancellation(), runtime.pendingInput());
-            ToolExecutor.Outcome outcome = executeSingleTool(call, events, startGuard);
-            stepOutcomes.add(outcome);
-            runtime.callbacks().recorded().accept(call, outcome);
-            if (startGuard.correction() != null && startGuard.correction().hasInput()) {
-                interruptBatchForSteering(calls, index + 1, startGuard.correction());
+            if (step == BatchStep.INTERRUPTED) {
                 interrupted = true;
                 break;
             }
-            index++;
+            index += Math.max(1, group);
         }
 
         runtime.callbacks().finished().accept(stepOutcomes);
         return new Result(stepOutcomes, interrupted, null);
+    }
+
+    private enum BatchStep {
+        CONTINUE,
+        INTERRUPTED,
+        CANCELLED
+    }
+
+    private BatchStep runParallelBatch(List<ToolCall> calls, int index, int group, List<Message> messages,
+        Consumer<SessionEvent> events, List<ToolExecutor.Outcome> stepOutcomes) {
+        BatchResult batch = parallelRunner.executeBatch(calls.subList(index, index + group), messages, events);
+        stepOutcomes.addAll(batch.getOutcomes());
+        if (batch.isCancelled()) {
+            skipCalls(messages, calls, index + group, "运行已暂停或取消，本次调用未执行。");
+            return BatchStep.CANCELLED;
+        }
+        if (batch.getCorrection() != null && batch.getCorrection().hasInput()) {
+            interruptBatchForSteering(calls, index + group, batch.getCorrection());
+            return BatchStep.INTERRUPTED;
+        }
+        return BatchStep.CONTINUE;
+    }
+
+    private BatchStep runSingleCall(List<ToolCall> calls, int index, Consumer<SessionEvent> events,
+        List<ToolExecutor.Outcome> stepOutcomes) {
+        ToolCall call = calls.get(index);
+        ToolStartGuard startGuard = new ToolStartGuard(runtime.cancellation(), runtime.pendingInput());
+        ToolExecutor.Outcome outcome = executeSingleTool(call, events, startGuard);
+        stepOutcomes.add(outcome);
+        runtime.callbacks().recorded().accept(call, outcome);
+        if (startGuard.correction() != null && startGuard.correction().hasInput()) {
+            interruptBatchForSteering(calls, index + 1, startGuard.correction());
+            return BatchStep.INTERRUPTED;
+        }
+        return BatchStep.CONTINUE;
     }
 
     /**

@@ -88,63 +88,7 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
         try {
             URI initialUri = URI.create(raw.strip()).normalize();
             validator.validate(initialUri);
-            URI current = initialUri;
-            Set<String> visited = new HashSet<>();
-            visited.add(current.toString());
-
-            // 在共享超时预算内逐跳请求，并拦截循环重定向与私网 SSRF 跳转
-            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-                long remainingNanos = deadlineNanos - System.nanoTime();
-                if (remainingNanos <= 0L) {
-                    return "ERROR: 网页请求超时";
-                }
-                Duration hopTimeout = Duration.ofNanos(Math.max(1_000_000L, remainingNanos));
-                HttpRequest request = HttpRequest.newBuilder(current)
-                        .timeout(hopTimeout)
-                        .header("User-Agent", USER_AGENT)
-                        .header("Accept", ACCEPT_HEADER)
-                        .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
-                        .header("Accept-Encoding", "gzip")
-                        .GET()
-                        .build();
-                HttpClient activeClient = Checks.isNotNull(clientSupplier.get(), "HTTP 客户端不能为空");
-
-                try (BoundedHttp.Exchange response = BoundedHttp.open(activeClient, request, hopTimeout, MAX_BYTES)) {
-                    int status = response.statusCode();
-                    if (isRedirect(status)) {
-                        String location = response.headers().firstValue("location").orElse("").strip();
-                        if (location.isEmpty()) {
-                            return "ERROR: 网页返回重定向（HTTP " + status + "）但缺少 Location 头";
-                        }
-                        if (hop >= MAX_REDIRECTS) {
-                            return "ERROR: 网页重定向次数超过 " + MAX_REDIRECTS + " 次上限";
-                        }
-                        URI next = current.resolve(location).normalize();
-                        if (!visited.add(next.toString())) {
-                            return "ERROR: 检测到网页重定向循环";
-                        }
-                        try {
-                            validator.validate(next);
-                        } catch (IOException rejected) {
-                            return "ERROR: 重定向目标被拒绝: " + rejected.getMessage();
-                        }
-                        current = next;
-                        continue;
-                    }
-
-                    // 读取正文前再次复核目标地址解析，降低短 TTL DNS 重绑定窗口风险
-                    try {
-                        validator.validate(current);
-                    } catch (IOException rejected) {
-                        return "ERROR: 目标地址复核被拒绝: " + rejected.getMessage();
-                    }
-                    if (status != 200) {
-                        return "ERROR: 网页返回 HTTP " + status;
-                    }
-                    return readAndRenderBody(response, initialUri, current, maxChars);
-                }
-            }
-            return "ERROR: 网页重定向次数超过 " + MAX_REDIRECTS + " 次上限";
+            return fetchWithRedirects(initialUri, maxChars, deadlineNanos);
         } catch (HttpTimeoutException e) {
             return "ERROR: 网页请求超时";
         } catch (BoundedHttp.ResponseLimitException e) {
@@ -154,6 +98,89 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
             return "ERROR: 网页请求被中断";
         } catch (Exception e) {
             return "ERROR: 无法读取网页: " + describeFailure(e);
+        }
+    }
+
+    private static class HopOutcome {
+
+        private final URI nextUri;
+        private final String terminalResult;
+
+        private HopOutcome(URI nextUri, String terminalResult) {
+            this.nextUri = nextUri;
+            this.terminalResult = terminalResult;
+        }
+
+        static HopOutcome redirect(URI next) {
+            return new HopOutcome(next, null);
+        }
+
+        static HopOutcome done(String result) {
+            return new HopOutcome(null, result);
+        }
+    }
+
+    private String fetchWithRedirects(URI initialUri, int maxChars, long deadlineNanos)
+            throws IOException, InterruptedException {
+        URI current = initialUri;
+        Set<String> visited = new HashSet<>();
+        visited.add(current.toString());
+
+        // 在共享超时预算内逐跳请求，并拦截循环重定向与私网 SSRF 跳转
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            HopOutcome outcome = executeHop(current, hop, deadlineNanos, initialUri, maxChars, visited);
+            if (outcome.terminalResult != null) return outcome.terminalResult;
+            current = outcome.nextUri;
+        }
+        return "ERROR: 网页重定向次数超过 " + MAX_REDIRECTS + " 次上限";
+    }
+
+    private HopOutcome executeHop(URI current, int hop, long deadlineNanos, URI initialUri, int maxChars,
+            Set<String> visited) throws IOException, InterruptedException {
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        if (remainingNanos <= 0L) return HopOutcome.done("ERROR: 网页请求超时");
+        Duration hopTimeout = Duration.ofNanos(Math.max(1_000_000L, remainingNanos));
+        HttpRequest request = HttpRequest.newBuilder(current)
+                .timeout(hopTimeout)
+                .header("User-Agent", USER_AGENT)
+                .header("Accept", ACCEPT_HEADER)
+                .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+                .header("Accept-Encoding", "gzip")
+                .GET()
+                .build();
+        HttpClient activeClient = Checks.isNotNull(clientSupplier.get(), "HTTP 客户端不能为空");
+        try (BoundedHttp.Exchange response = BoundedHttp.open(activeClient, request, hopTimeout, MAX_BYTES)) {
+            return handleHopResponse(response, current, hop, initialUri, maxChars, visited);
+        }
+    }
+
+    private HopOutcome handleHopResponse(BoundedHttp.Exchange response, URI current, int hop, URI initialUri,
+            int maxChars, Set<String> visited) throws IOException {
+        int status = response.statusCode();
+        if (isRedirect(status)) return resolveRedirect(response, current, hop, visited);
+        // 读取正文前再次复核目标地址解析，降低短 TTL DNS 重绑定窗口风险
+        String recheckError = validateTarget(current, "目标地址复核被拒绝");
+        if (recheckError != null) return HopOutcome.done(recheckError);
+        if (status != 200) return HopOutcome.done("ERROR: 网页返回 HTTP " + status);
+        return HopOutcome.done(readAndRenderBody(response, initialUri, current, maxChars));
+    }
+
+    private HopOutcome resolveRedirect(BoundedHttp.Exchange response, URI current, int hop, Set<String> visited) {
+        String location = response.headers().firstValue("location").orElse("").strip();
+        if (location.isEmpty()) return HopOutcome.done("ERROR: 网页返回重定向（HTTP " + response.statusCode() + "）但缺少 Location 头");
+        if (hop >= MAX_REDIRECTS) return HopOutcome.done("ERROR: 网页重定向次数超过 " + MAX_REDIRECTS + " 次上限");
+        URI next = current.resolve(location).normalize();
+        if (!visited.add(next.toString())) return HopOutcome.done("ERROR: 检测到网页重定向循环");
+        String redirectError = validateTarget(next, "重定向目标被拒绝");
+        return redirectError != null ? HopOutcome.done(redirectError) : HopOutcome.redirect(next);
+    }
+
+    private String validateTarget(URI target, String reasonPrefix) {
+        try {
+            validator.validate(target);
+            return null;
+        } catch (IOException rejected) {
+            return "ERROR: " + reasonPrefix + ": " + rejected.getMessage();
         }
     }
 
@@ -183,15 +210,11 @@ public class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> 
             text.append(": ").append(message.strip());
         }
         Throwable cause = error.getCause();
-        if (cause != null && cause != error) {
-            text.append("（起因: ").append(cause.getClass().getSimpleName());
-            String causeMessage = cause.getMessage();
-            if (causeMessage != null && !causeMessage.isBlank()) {
-                text.append(": ").append(causeMessage.strip());
-            }
-            text.append('）');
-        }
-        return text.toString();
+        if (cause == null || cause == error) return text.toString();
+        text.append("（起因: ").append(cause.getClass().getSimpleName());
+        String causeMessage = cause.getMessage();
+        if (causeMessage != null && !causeMessage.isBlank()) text.append(": ").append(causeMessage.strip());
+        return text.append('）').toString();
     }
 
     static List<String> extractTagBlocks(String html, String targetTag) {

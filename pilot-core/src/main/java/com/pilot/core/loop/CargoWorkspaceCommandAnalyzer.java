@@ -27,36 +27,34 @@ final class CargoWorkspaceCommandAnalyzer {
 
     static boolean onlyRanScopedCrateTests(Path workspaceRoot, List<String> passingTestChecks) {
         boolean sawScoped = false;
-        boolean sawWorkspaceOrRoot = false;
         Path normalizedRoot = workspaceRoot.toAbsolutePath().normalize();
         for (String entry : passingTestChecks) {
             String command = VerificationCheck.commandKey(entry);
-            if (command.isBlank()) {
+            if (command.isBlank()) continue;
+            CargoTestScope scope = classifyCommandChain(normalizedRoot, command);
+            if (scope == CargoTestScope.WORKSPACE_OR_ROOT) return false;
+            if (scope == CargoTestScope.SCOPED) sawScoped = true;
+        }
+        return sawScoped;
+    }
+
+    private static CargoTestScope classifyCommandChain(Path normalizedRoot, String command) {
+        boolean sawScoped = false;
+        Path cwd = normalizedRoot;
+        for (String segment : splitAndSegments(command)) {
+            List<String> tokens = stripEnvPrefix(tokenize(segment));
+            if (tokens.isEmpty()) continue;
+            String executable = bareExecutable(tokens.getFirst());
+            if ("cd".equals(executable)) {
+                cwd = resolveCdTarget(cwd, tokens);
                 continue;
             }
-            Path cwd = normalizedRoot;
-            for (String segment : splitAndSegments(command)) {
-                List<String> tokens = stripEnvPrefix(tokenize(segment));
-                if (tokens.isEmpty()) {
-                    continue;
-                }
-                String executable = bareExecutable(tokens.getFirst());
-                if ("cd".equals(executable)) {
-                    cwd = resolveCdTarget(cwd, tokens);
-                    continue;
-                }
-                if (!"cargo".equals(executable)) {
-                    continue;
-                }
-                CargoTestScope scope = classifyCargoTestSegment(normalizedRoot, cwd, tokens);
-                if (scope == CargoTestScope.WORKSPACE_OR_ROOT) {
-                    sawWorkspaceOrRoot = true;
-                } else if (scope == CargoTestScope.SCOPED) {
-                    sawScoped = true;
-                }
-            }
+            if (!"cargo".equals(executable)) continue;
+            CargoTestScope scope = classifyCargoTestSegment(normalizedRoot, cwd, tokens);
+            if (scope == CargoTestScope.WORKSPACE_OR_ROOT) return CargoTestScope.WORKSPACE_OR_ROOT;
+            if (scope == CargoTestScope.SCOPED) sawScoped = true;
         }
-        return sawScoped && !sawWorkspaceOrRoot;
+        return sawScoped ? CargoTestScope.SCOPED : CargoTestScope.NONE;
     }
 
     private static CargoTestScope classifyCargoTestSegment(Path root, Path cwd, List<String> tokens) {
@@ -160,19 +158,11 @@ final class CargoWorkspaceCommandAnalyzer {
     private static List<String> splitAndSegments(String command) {
         List<String> segments = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        char quote = 0;
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
-            if (quote != 0) {
-                current.append(ch);
-                if (ch == quote) {
-                    quote = 0;
-                }
-                continue;
-            }
             if (ch == '\'' || ch == '"') {
-                quote = ch;
                 current.append(ch);
+                i = consumeQuotedKeep(command, i + 1, ch, current);
             } else if (ch == '&' && i + 1 < command.length() && command.charAt(i + 1) == '&') {
                 segments.add(current.toString().strip());
                 current.setLength(0);
@@ -181,46 +171,53 @@ final class CargoWorkspaceCommandAnalyzer {
                 current.append(ch);
             }
         }
-        if (!current.isEmpty()) {
-            segments.add(current.toString().strip());
-        }
+        if (!current.isEmpty()) segments.add(current.toString().strip());
         return segments;
+    }
+
+    private static int consumeQuotedKeep(String text, int start, char quote, StringBuilder current) {
+        for (int i = start; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            current.append(ch);
+            if (ch == quote) return i;
+        }
+        return text.length();
     }
 
     private static List<String> tokenize(String segment) {
         List<String> tokens = new ArrayList<>();
         StringBuilder current = new StringBuilder();
-        char quote = 0;
         boolean inToken = false;
         for (int i = 0; i < segment.length(); i++) {
             char ch = segment.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                } else {
-                    current.append(ch);
-                }
-                inToken = true;
-                continue;
-            }
             if (ch == '\'' || ch == '"') {
-                quote = ch;
+                i = consumeQuotedStrip(segment, i + 1, ch, current);
                 inToken = true;
             } else if (Character.isWhitespace(ch)) {
-                if (inToken) {
-                    tokens.add(current.toString());
-                    current.setLength(0);
-                    inToken = false;
-                }
+                inToken = flushToken(inToken, current, tokens);
             } else {
                 current.append(ch);
                 inToken = true;
             }
         }
-        if (inToken) {
-            tokens.add(current.toString());
-        }
+        flushToken(inToken, current, tokens);
         return tokens;
+    }
+
+    private static int consumeQuotedStrip(String text, int start, char quote, StringBuilder current) {
+        for (int i = start; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch == quote) return i;
+            current.append(ch);
+        }
+        return text.length();
+    }
+
+    private static boolean flushToken(boolean inToken, StringBuilder current, List<String> tokens) {
+        if (!inToken) return false;
+        tokens.add(current.toString());
+        current.setLength(0);
+        return false;
     }
 
     private static List<String> stripEnvPrefix(List<String> tokens) {

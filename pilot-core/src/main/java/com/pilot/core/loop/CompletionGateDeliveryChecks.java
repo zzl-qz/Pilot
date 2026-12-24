@@ -84,13 +84,11 @@ class CompletionGateDeliveryChecks {
             || researching || state.isPureRoutineVcsRun() || !GoalIntent.looksLikeAction(goal)) {
             return null;
         }
-        if (actionPrompts < MAX_ACTION_PROMPTS) {
-            actionPrompts++;
-            String prompt =
-                LoopPromptCatalog.render("completion/act", Map.of("goal", Texts.oneLine(goal, 500))).strip();
-            return new CompletionGate.Nudge(prompt, "实现类目标尚无任何改动，已要求直接动手", actionPrompts, MAX_ACTION_PROMPTS);
-        }
-        return null;
+        if (actionPrompts >= MAX_ACTION_PROMPTS) return null;
+        actionPrompts++;
+        String prompt =
+            LoopPromptCatalog.render("completion/act", Map.of("goal", Texts.oneLine(goal, 500))).strip();
+        return new CompletionGate.Nudge(prompt, "实现类目标尚无任何改动，已要求直接动手", actionPrompts, MAX_ACTION_PROMPTS);
     }
 
     CompletionGate.Nudge checkScratchFiles(CompletionGate.GateContext ctx) {

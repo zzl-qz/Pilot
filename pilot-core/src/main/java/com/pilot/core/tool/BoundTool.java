@@ -74,12 +74,11 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
         @SuppressWarnings("unchecked")
         Map<String, Object> mutableProperties = (Map<String, Object>) rawProperties;
         overrides.forEach((key, desc) -> {
-            if (mutableProperties.get(key) instanceof Map<?, ?> rawProperty) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> property = new LinkedHashMap<>((Map<String, Object>) rawProperty);
-                property.put("description", desc);
-                mutableProperties.put(key, property);
-            }
+            if (!(mutableProperties.get(key) instanceof Map<?, ?> rawProperty)) return;
+            @SuppressWarnings("unchecked")
+            Map<String, Object> property = new LinkedHashMap<>((Map<String, Object>) rawProperty);
+            property.put("description", desc);
+            mutableProperties.put(key, property);
         });
         return generated;
     }

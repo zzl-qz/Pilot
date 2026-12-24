@@ -51,16 +51,13 @@ final class PublicSearchClients {
         List<String> warnings = new ArrayList<>();
 
         // 按限定站点或搜索分类编排待并发请求的公开数据源
-        if (!request.site().isEmpty()) {
-            boolean matched = planSiteTasks(client, mapper, sources, request, perSource, subTimeout, preferZh, tasks);
-            if (!matched) {
-                warnings.add("公开只读知识源仅覆盖 Wikipedia/GitHub/StackOverflow/HackerNews/arXiv/OpenAlex，不包含限定站点 "
-                        + request.site());
-                return new ProviderOutcome(provider.id(), provider.label(), List.of(), List.of(), List.of(), List.of(),
-                        warnings, null, false, false);
-            }
-        } else {
+        if (request.site().isEmpty()) {
             planCategoryTasks(client, mapper, sources, request, perSource, subTimeout, preferZh, tasks, warnings);
+        } else if (!planSiteTasks(client, mapper, sources, request, perSource, subTimeout, preferZh, tasks)) {
+            warnings.add("公开只读知识源仅覆盖 Wikipedia/GitHub/StackOverflow/HackerNews/arXiv/OpenAlex，不包含限定站点 "
+                    + request.site());
+            return new ProviderOutcome(provider.id(), provider.label(), List.of(), List.of(), List.of(), List.of(),
+                    warnings, null, false, false);
         }
 
         // 并发扇出执行公开源请求并汇总命中与单源故障
@@ -72,15 +69,7 @@ final class PublicSearchClients {
                 futures.add(executor.submit(task));
             }
             for (Future<SubSourceResult> future : futures) {
-                try {
-                    SubSourceResult sub = future.get();
-                    allHits.addAll(sub.getHits());
-                    if (sub.getError() != null && !sub.getError().isBlank()) {
-                        failedSources.add(sub.getName() + "(" + sub.getError() + ")");
-                    }
-                } catch (ExecutionException e) {
-                    failedSources.add(e.getCause() == null ? "未知错误" : e.getCause().getClass().getSimpleName());
-                }
+                collectSubSourceResult(future, allHits, failedSources);
             }
         }
 
@@ -124,14 +113,28 @@ final class PublicSearchClients {
             tasks.add(() -> queryArxiv(client, sources.arxiv(), request.query(), perSource, subTimeout, 0.95));
             return true;
         }
-        if (site.endsWith("news.ycombinator.com")) {
-            if (sources.hackerNews() != null) {
-                tasks.add(() -> queryHackerNews(client, mapper, sources.hackerNews(), request.query(),
-                        perSource, subTimeout, 0.95));
+        if (!site.endsWith("news.ycombinator.com")) return false;
+        addHackerNewsTask(client, mapper, sources, request.query(), perSource, subTimeout, 0.95, tasks);
+        return true;
+    }
+
+    private static void collectSubSourceResult(Future<SubSourceResult> future, List<SearchHit> allHits,
+            List<String> failedSources) throws InterruptedException {
+        try {
+            SubSourceResult sub = future.get();
+            allHits.addAll(sub.getHits());
+            if (sub.getError() != null && !sub.getError().isBlank()) {
+                failedSources.add(sub.getName() + "(" + sub.getError() + ")");
             }
-            return true;
+        } catch (ExecutionException e) {
+            failedSources.add(e.getCause() == null ? "未知错误" : e.getCause().getClass().getSimpleName());
         }
-        return false;
+    }
+
+    private static void addHackerNewsTask(HttpClient client, ObjectMapper mapper, PublicSources sources, String query,
+            int limit, Duration subTimeout, double baseScore, List<Callable<SubSourceResult>> tasks) {
+        if (sources.hackerNews() == null) return;
+        tasks.add(() -> queryHackerNews(client, mapper, sources.hackerNews(), query, limit, subTimeout, baseScore));
     }
 
     private static void planCategoryTasks(HttpClient client, ObjectMapper mapper, PublicSources sources,
@@ -152,20 +155,14 @@ final class PublicSearchClients {
             tasks.add(() -> queryGitHub(client, mapper, sources.github(), request.query(), perSource, subTimeout, 0.95));
             tasks.add(() -> queryStackExchange(client, mapper, sources.stackExchange(), request.query(),
                     perSource, subTimeout, 0.92));
-            if (sources.hackerNews() != null) {
-                tasks.add(() -> queryHackerNews(client, mapper, sources.hackerNews(), request.query(),
-                        Math.min(4, perSource), subTimeout, 0.88));
-            }
+            addHackerNewsTask(client, mapper, sources, request.query(), Math.min(4, perSource), subTimeout, 0.88, tasks);
             tasks.add(() -> queryWikipedia(client, mapper, preferZh ? sources.wikipediaZh() : sources.wikipediaEn(),
                     preferZh ? "zh" : "en", request.query(), Math.min(3, perSource), subTimeout, 0.82));
             return;
         }
 
         if ("news".equals(request.category())) {
-            if (sources.hackerNews() != null) {
-                tasks.add(() -> queryHackerNews(client, mapper, sources.hackerNews(), request.query(),
-                        perSource, subTimeout, 0.94));
-            }
+            addHackerNewsTask(client, mapper, sources, request.query(), perSource, subTimeout, 0.94, tasks);
             warnings.add("公开只读知识源以百科与技术资讯为主，综合新闻依赖本机 SearXNG 的新闻引擎");
         }
 
@@ -176,45 +173,34 @@ final class PublicSearchClients {
                     Math.min(3, perSource), subTimeout, 0.84));
             tasks.add(() -> queryGitHub(client, mapper, sources.github(), request.query(),
                     Math.min(3, perSource), subTimeout, 0.86));
-        } else {
-            tasks.add(() -> queryWikipedia(client, mapper, sources.wikipediaEn(), "en", request.query(),
-                    perSource, subTimeout, 0.92));
-            tasks.add(() -> queryGitHub(client, mapper, sources.github(), request.query(),
-                    Math.min(4, perSource), subTimeout, 0.86));
-            if (request.looksTechnical()) {
-                tasks.add(() -> queryStackExchange(client, mapper, sources.stackExchange(), request.query(),
-                        Math.min(4, perSource), subTimeout, 0.84));
-                if (sources.hackerNews() != null) {
-                    tasks.add(() -> queryHackerNews(client, mapper, sources.hackerNews(), request.query(),
-                            Math.min(3, perSource), subTimeout, 0.83));
-                }
-            }
+            return;
         }
+        planEnglishGeneralTasks(client, mapper, sources, request, perSource, subTimeout, tasks);
+    }
+
+    private static void planEnglishGeneralTasks(HttpClient client, ObjectMapper mapper, PublicSources sources,
+            SearchRequest request, int perSource, Duration subTimeout, List<Callable<SubSourceResult>> tasks) {
+        tasks.add(() -> queryWikipedia(client, mapper, sources.wikipediaEn(), "en", request.query(),
+                perSource, subTimeout, 0.92));
+        tasks.add(() -> queryGitHub(client, mapper, sources.github(), request.query(),
+                Math.min(4, perSource), subTimeout, 0.86));
+        if (!request.looksTechnical()) return;
+        tasks.add(() -> queryStackExchange(client, mapper, sources.stackExchange(), request.query(),
+                Math.min(4, perSource), subTimeout, 0.84));
+        addHackerNewsTask(client, mapper, sources, request.query(), Math.min(3, perSource), subTimeout, 0.83, tasks);
     }
 
     private static SubSourceResult queryPublicSource(HttpClient client, PublicSource source, String querySuffix,
             Duration timeout, PublicResponseParser parser) throws InterruptedException {
-        if (source.getEndpoint() == null) {
-            return new SubSourceResult(source.getName(), List.of(), "未配置地址");
-        }
+        if (source.getEndpoint() == null) return new SubSourceResult(source.getName(), List.of(), "未配置地址");
         try {
             HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(source.getEndpoint() + querySuffix))
                     .timeout(timeout)
                     .header("Accept", source.getAccept())
                     .header("User-Agent", WebSearchHttpSupport.USER_AGENT);
-            if (source.isRequestGzip()) {
-                builder.header("Accept-Encoding", "gzip");
-            }
+            if (source.isRequestGzip()) builder.header("Accept-Encoding", "gzip");
             HttpText response = WebSearchHttpSupport.sendText(client, builder.GET().build(), timeout);
-            if (response.getStatusCode() != 200) {
-                if ((response.getStatusCode() == 403 || response.getStatusCode() == 429)
-                        && ("0".equals(response.getRateLimitRemaining())
-                                || response.getBody().toLowerCase(Locale.ROOT).contains("rate limit"))) {
-                    return new SubSourceResult(source.getName(), List.of(),
-                            "github".equals(source.getName()) ? "匿名搜索触发每分钟限流（10 次/分）" : "触发公开接口限流");
-                }
-                return new SubSourceResult(source.getName(), List.of(), "HTTP " + response.getStatusCode());
-            }
+            if (response.getStatusCode() != 200) return httpErrorResult(source, response);
             return new SubSourceResult(source.getName(), parser.parse(response.getBody()), null);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -224,6 +210,16 @@ final class PublicSearchClients {
         } catch (Exception e) {
             return new SubSourceResult(source.getName(), List.of(), e.getClass().getSimpleName());
         }
+    }
+
+    private static SubSourceResult httpErrorResult(PublicSource source, HttpText response) {
+        int status = response.getStatusCode();
+        boolean rateLimited = (status == 403 || status == 429)
+                && ("0".equals(response.getRateLimitRemaining())
+                        || response.getBody().toLowerCase(Locale.ROOT).contains("rate limit"));
+        if (!rateLimited) return new SubSourceResult(source.getName(), List.of(), "HTTP " + status);
+        String message = "github".equals(source.getName()) ? "匿名搜索触发每分钟限流（10 次/分）" : "触发公开接口限流";
+        return new SubSourceResult(source.getName(), List.of(), message);
     }
 
     private static SubSourceResult queryWikipedia(HttpClient client, ObjectMapper mapper, URI endpoint, String lang,

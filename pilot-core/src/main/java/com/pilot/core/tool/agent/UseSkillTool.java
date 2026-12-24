@@ -151,28 +151,24 @@ public class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
      */
     private String filesFooter(SkillCatalog catalog, Skill skill) {
         List<String> files = skill.files();
-        if (files.isEmpty()) {
-            return "";
-        }
+        if (files.isEmpty()) return "";
         StringBuilder out = new StringBuilder("\n\n本技能目录内文件（用 file 参数按需读取）：\n");
         int included = 0;
         for (String file : files) {
-            if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
-                Path resolved = safeResolveScriptPath(catalog, skill, file);
-                if (resolved == null) {
-                    continue;
-                }
-                out.append("- ").append(file).append("（脚本路径：").append(resolved).append("）\n");
-                included++;
-                continue;
-            }
-            if (!catalog.isSafeFileEntry(skill, file)) {
-                continue;
-            }
-            out.append("- ").append(file).append('\n');
+            String entry = formatFooterEntry(catalog, skill, file);
+            if (entry == null) continue;
+            out.append(entry);
             included++;
         }
         return included == 0 ? "" : out.toString().stripTrailing();
+    }
+
+    private String formatFooterEntry(SkillCatalog catalog, Skill skill, String file) {
+        if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
+            Path resolved = safeResolveScriptPath(catalog, skill, file);
+            return resolved == null ? null : "- " + file + "（脚本路径：" + resolved + "）\n";
+        }
+        return catalog.isSafeFileEntry(skill, file) ? "- " + file + "\n" : null;
     }
 
     private static Path safeResolveScriptPath(SkillCatalog catalog, Skill skill, String file) {

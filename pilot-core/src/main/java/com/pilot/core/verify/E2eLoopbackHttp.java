@@ -123,49 +123,53 @@ final class E2eLoopbackHttp {
 
     private static ExchangeOutcome sendWithBoundedRedirects(URI initialUri, E2eAcceptanceSpec.HttpCheck check,
                                                             Duration timeout, LongSupplier nanosSource) {
-        long deadlineNanos = nanosSource.getAsLong() + timeout.toNanos();
-        URI currentUri = initialUri;
-        String activeMethod = check.method();
-        String activeBody = check.body();
-
         try (HttpClient client = HttpClient.newBuilder()
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(timeout)
                 .build()) {
-            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nanosSource.getAsLong());
-                if (remainingMs <= 0L) {
-                    return ExchangeOutcome.fail("HTTP 请求超时（上限 " + timeout.toMillis() + "ms）", "timeout");
-                }
-                HttpRequest request = buildRequest(
-                        currentUri, activeMethod, activeBody, check.headers(), Duration.ofMillis(remainingMs));
-                HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-                int statusCode = response.statusCode();
-                byte[] rawBody = ProcessSupport.readBoundedBytes(response.body(), MAX_HTTP_BODY_BYTES);
-                String bodyText = new String(rawBody, StandardCharsets.UTF_8);
-
-                // 手动控制每一跳重定向，阻断跳出回环地址的 SSRF 与重定向环
-                String location = response.headers().firstValue("Location").orElse("");
-                if (!REDIRECT_STATUSES.contains(statusCode) || !check.shouldFollowRedirects() || location.isBlank()) {
-                    return ExchangeOutcome.ok(currentUri, statusCode, bodyText);
-                }
-                ExchangeOutcome redirectErr = validateRedirectTarget(currentUri, location, hop);
-                if (redirectErr != null) {
-                    return redirectErr;
-                }
-                currentUri = currentUri.resolve(location.strip());
-                if (statusCode <= 303 && !"GET".equals(activeMethod) && !"HEAD".equals(activeMethod)) {
-                    activeMethod = "GET";
-                    activeBody = null;
-                }
-            }
-            return ExchangeOutcome.fail("HTTP 重定向超过上限（" + MAX_REDIRECTS + " 次）", "redirect_loop");
+            return executeRedirectLoop(client, initialUri, check, timeout, nanosSource);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return ExchangeOutcome.fail("HTTP 请求被中断", "interrupted");
         } catch (IOException e) {
             return ExchangeOutcome.fail("HTTP 请求失败: " + e.getMessage(), "http_io_error");
         }
+    }
+
+    private static ExchangeOutcome executeRedirectLoop(HttpClient client, URI initialUri,
+                                                       E2eAcceptanceSpec.HttpCheck check, Duration timeout,
+                                                       LongSupplier nanosSource) throws IOException, InterruptedException {
+        long deadlineNanos = nanosSource.getAsLong() + timeout.toNanos();
+        URI currentUri = initialUri;
+        String activeMethod = check.method();
+        String activeBody = check.body();
+
+        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+            long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - nanosSource.getAsLong());
+            if (remainingMs <= 0L) {
+                return ExchangeOutcome.fail("HTTP 请求超时（上限 " + timeout.toMillis() + "ms）", "timeout");
+            }
+            HttpRequest request = buildRequest(
+                    currentUri, activeMethod, activeBody, check.headers(), Duration.ofMillis(remainingMs));
+            HttpResponse<InputStream> response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            int statusCode = response.statusCode();
+            byte[] rawBody = ProcessSupport.readBoundedBytes(response.body(), MAX_HTTP_BODY_BYTES);
+            String bodyText = new String(rawBody, StandardCharsets.UTF_8);
+
+            // 手动控制每一跳重定向，阻断跳出回环地址的 SSRF 与重定向环
+            String location = response.headers().firstValue("Location").orElse("");
+            if (!REDIRECT_STATUSES.contains(statusCode) || !check.shouldFollowRedirects() || location.isBlank()) {
+                return ExchangeOutcome.ok(currentUri, statusCode, bodyText);
+            }
+            ExchangeOutcome redirectErr = validateRedirectTarget(currentUri, location, hop);
+            if (redirectErr != null) return redirectErr;
+            currentUri = currentUri.resolve(location.strip());
+            if (statusCode <= 303 && !"GET".equals(activeMethod) && !"HEAD".equals(activeMethod)) {
+                activeMethod = "GET";
+                activeBody = null;
+            }
+        }
+        return ExchangeOutcome.fail("HTTP 重定向超过上限（" + MAX_REDIRECTS + " 次）", "redirect_loop");
     }
 
     private static HttpRequest buildRequest(URI uri, String method, String body, Map<String, String> headers,

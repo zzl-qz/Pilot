@@ -62,15 +62,10 @@ class HypothesisObservation {
                     || normalizedCitation.equals(normalizedTightColonCited)) {
                 return cited;
             }
-            if (range != null) {
-                int parsed = parsePositiveInt(lineNum);
-                if (parsed == range.getStart()) {
-                    rangeStartBody = body;
-                }
-                if (parsed == range.getEnd()) {
-                    rangeEndFound = true;
-                }
-            }
+            if (range == null) continue;
+            int parsed = parsePositiveInt(lineNum);
+            if (parsed == range.getStart()) rangeStartBody = body;
+            if (parsed == range.getEnd()) rangeEndFound = true;
         }
 
         if (range != null && rangeStartBody != null && rangeEndFound

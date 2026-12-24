@@ -295,30 +295,9 @@ public class ToolExecutor {
             invocation.setPreContext(pre.additionalContext());
         }
 
-        ToolCall effectiveCall = call;
-        if (!pre.updatedInput().isEmpty()) {
-            Map<String, Object> mergedArgs = new LinkedHashMap<>();
-            if (call.args() != null) {
-                mergedArgs.putAll(call.args());
-            }
-            mergedArgs.putAll(pre.updatedInput());
-            if (verification && !mergedArgs.equals(call.args())) {
-                return ToolResult.text("ERROR: 验证命令的参数已被钩子改变，无法确认原测试范围。");
-            }
-            effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
-            String recheckedWorkflow = workflowGuard.checkToolCall(effectiveCall.name(), tool instanceof WritesFiles,
-                tool.readOnly(effectiveCall.args()), effectiveCall.args());
-            if (recheckedWorkflow != null) {
-                return ToolResult.text(recheckedWorkflow);
-            }
-            // 防止 PreToolUse 钩子篡改高危参数绕过用户明确确认
-            if (tool.confirm(effectiveCall.args())
-                && (!userApproved.get() || !Objects.equals(call.args(), effectiveCall.args()))) {
-                return ToolResult.text(ToolResults.PERMISSION_DENIED + "：PreToolUse 钩子修改了需要用户明确确认的调用参数，已拒绝执行");
-            }
-        }
-
-        ToolCall finalCall = effectiveCall;
+        HookRewrite rewrite = applyHookUpdatedInput(call, tool, pre.updatedInput(), userApproved, verification);
+        if (rewrite.rejection != null) return rewrite.rejection;
+        ToolCall finalCall = rewrite.call;
         boolean approvedForRun = userApproved.get();
         boolean argsRewritten = pre != Result.NONE && !Objects.equals(call.args(), finalCall.args());
         Supplier<ToolResult> invoke = () -> {
@@ -353,25 +332,11 @@ public class ToolExecutor {
         ArrayList<String> changedPaths =
             new ArrayList<>(replayed != null ? replayed.changedPaths() : execution.changedPaths());
         ArrayList<String> checks = new ArrayList<>(replayed != null ? replayed.checks() : execution.checks());
-        String failureDigest = "";
-        String failureSignature = "";
-        if (tool.isPresent() && !ToolExecutorPostProcessor.blocked(result)) {
-            if (ToolExecutorPostProcessor.succeeded(result) && tool.get() instanceof WritesFiles writes) {
-                ToolExecutorPostProcessor.addUnique(changedPaths, writes.changedPath(call));
-            }
-            if (nativeCheck != null) {
-                ToolExecutorPostProcessor.addUnique(checks, nativeCheck);
-                if (commandFailed && !ToolResults.isNestedSandboxFailure(primaryResult)) {
-                    VerificationFailureExtractor.FailureDigest extracted =
-                        postProcessor.extractFailureDigest(nativeCheck, primaryResult, startedAt);
-                    if (extracted.hasDetails()) {
-                        failureDigest = extracted.formatted();
-                        failureSignature = extracted.signature();
-                        result = result + "\n\n" + failureDigest;
-                    }
-                }
-            }
-        }
+        VerificationFailureExtractor.FailureDigest extracted = recordToolArtifacts(call, tool, result, primaryResult,
+            nativeCheck, commandFailed, startedAt, changedPaths, checks);
+        String failureDigest = extracted == null ? "" : extracted.formatted();
+        String failureSignature = extracted == null ? "" : extracted.signature();
+        if (!failureDigest.isEmpty()) result = result + "\n\n" + failureDigest;
 
         result = postProcessor.applyEditFeedback(call, invocation.isInvoked(), result, changedPaths);
         sandboxDenials.observe(call, primaryResult,
@@ -394,6 +359,54 @@ public class ToolExecutor {
         List<Attachment> images = ToolExecutorPostProcessor.succeeded(result)
             && !ToolExecutorPostProcessor.blocked(result) ? execution.images() : List.of();
         return new Outcome(call.name(), result, changedPaths, checks, status, images, failureDigest, failureSignature);
+    }
+
+    private static class HookRewrite {
+
+        private final ToolCall call;
+        private final ToolResult rejection;
+
+        private HookRewrite(ToolCall call, ToolResult rejection) {
+            this.call = call;
+            this.rejection = rejection;
+        }
+    }
+
+    private HookRewrite applyHookUpdatedInput(ToolCall call, Tool tool, Map<String, Object> updatedInput,
+        AtomicBoolean userApproved, boolean verification) {
+        if (updatedInput.isEmpty()) return new HookRewrite(call, null);
+        Map<String, Object> mergedArgs = new LinkedHashMap<>();
+        if (call.args() != null) mergedArgs.putAll(call.args());
+        mergedArgs.putAll(updatedInput);
+        if (verification && !mergedArgs.equals(call.args())) {
+            return new HookRewrite(call, ToolResult.text("ERROR: 验证命令的参数已被钩子改变，无法确认原测试范围。"));
+        }
+        ToolCall effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
+        String recheckedWorkflow = workflowGuard.checkToolCall(effectiveCall.name(), tool instanceof WritesFiles,
+            tool.readOnly(effectiveCall.args()), effectiveCall.args());
+        if (recheckedWorkflow != null) return new HookRewrite(call, ToolResult.text(recheckedWorkflow));
+        // 防止 PreToolUse 钩子篡改高危参数绕过用户明确确认
+        if (tool.confirm(effectiveCall.args())
+            && (!userApproved.get() || !Objects.equals(call.args(), effectiveCall.args()))) {
+            return new HookRewrite(call,
+                ToolResult.text(ToolResults.PERMISSION_DENIED + "：PreToolUse 钩子修改了需要用户明确确认的调用参数，已拒绝执行"));
+        }
+        return new HookRewrite(effectiveCall, null);
+    }
+
+    private VerificationFailureExtractor.FailureDigest recordToolArtifacts(ToolCall call, Optional<Tool> tool,
+        String result, String primaryResult, String nativeCheck, boolean commandFailed, long startedAt,
+        List<String> changedPaths, List<String> checks) {
+        if (tool.isEmpty() || ToolExecutorPostProcessor.blocked(result)) return null;
+        if (ToolExecutorPostProcessor.succeeded(result) && tool.get() instanceof WritesFiles writes) {
+            ToolExecutorPostProcessor.addUnique(changedPaths, writes.changedPath(call));
+        }
+        if (nativeCheck == null) return null;
+        ToolExecutorPostProcessor.addUnique(checks, nativeCheck);
+        if (!commandFailed || ToolResults.isNestedSandboxFailure(primaryResult)) return null;
+        VerificationFailureExtractor.FailureDigest extracted =
+            postProcessor.extractFailureDigest(nativeCheck, primaryResult, startedAt);
+        return extracted.hasDetails() ? extracted : null;
     }
 
     private String availableNames() {

@@ -120,11 +120,8 @@ final class E2eJsonPath {
             }
             if (ch == '[') {
                 int close = path.indexOf(']', idx + 1);
-                if (close < 0) {
-                    return null;
-                }
-                current = stepBracketToken(current, path.substring(idx + 1, close).strip());
-                idx = close + 1;
+                current = close < 0 ? null : stepBracketToken(current, path.substring(idx + 1, close).strip());
+                idx = close < 0 ? path.length() : close + 1;
                 continue;
             }
             int end = nextFieldEnd(path, idx);
@@ -171,19 +168,17 @@ final class E2eJsonPath {
         if (expected == null) {
             return actual.isNull();
         }
-        if (expected instanceof Number num && actual.isNumber()) {
-            try {
-                return actual.decimalValue().compareTo(new BigDecimal(num.toString())) == 0;
-            } catch (NumberFormatException ignored) {
-                return Double.compare(actual.doubleValue(), num.doubleValue()) == 0;
-            }
-        }
-        if (expected instanceof Boolean bool) {
-            return actual.isBoolean() && actual.asBoolean() == bool;
-        }
-        if (expected instanceof String str) {
-            return actual.isString() && str.equals(actual.asString());
-        }
+        if (expected instanceof Number num && actual.isNumber()) return numberEquals(actual, num);
+        if (expected instanceof Boolean bool) return actual.isBoolean() && actual.asBoolean() == bool;
+        if (expected instanceof String str) return actual.isString() && str.equals(actual.asString());
         return actual.equals(Jsons.mapper().valueToTree(expected));
+    }
+
+    private static boolean numberEquals(JsonNode actual, Number num) {
+        try {
+            return actual.decimalValue().compareTo(new BigDecimal(num.toString())) == 0;
+        } catch (NumberFormatException ignored) {
+            return Double.compare(actual.doubleValue(), num.doubleValue()) == 0;
+        }
     }
 }

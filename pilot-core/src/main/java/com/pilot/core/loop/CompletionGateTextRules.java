@@ -155,18 +155,20 @@ final class CompletionGateTextRules {
         int semicolons = 0;
         for (String line : text.lines().toList()) {
             String trimmed = line.strip();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
+            if (trimmed.isEmpty()) continue;
             nonBlankLines++;
-            int len = trimmed.length();
-            for (int i = 0; i < len; i++) {
-                char ch = trimmed.charAt(i);
-                if (ch == '；' || (ch == ';' && (i + 1 >= len || Character.isWhitespace(trimmed.charAt(i + 1))))) {
-                    semicolons++;
-                }
-            }
+            semicolons += countLineSemicolons(trimmed);
         }
         return Math.max(0, nonBlankLines - 1) + semicolons;
+    }
+
+    private static int countLineSemicolons(String trimmed) {
+        int count = 0;
+        int len = trimmed.length();
+        for (int i = 0; i < len; i++) {
+            char ch = trimmed.charAt(i);
+            if (ch == '；' || (ch == ';' && (i + 1 >= len || Character.isWhitespace(trimmed.charAt(i + 1))))) count++;
+        }
+        return count;
     }
 }

@@ -64,51 +64,66 @@ public final class ClasspathSelfHeal {
     static int snapshot(List<Path> classDirs, Path base) {
         int copied = 0;
         for (Path dir : classDirs) {
-            Path target = base.resolve(key(dir));
-            try (Stream<Path> walk = Files.walk(dir)) {
-                for (Path file : walk.filter(ClasspathSelfHeal::isClassFile).toList()) {
-                    Path copy = target.resolve(dir.relativize(file).toString());
-                    try {
-                        Files.createDirectories(copy.getParent());
-                        Files.copy(file, copy, StandardCopyOption.REPLACE_EXISTING);
-                        copied++;
-                    } catch (IOException ignored) {
-                        // 单个文件复制失败不放弃整份快照，尽量保存其余 class
-                    }
-                }
-            } catch (IOException ignored) {
-                // 某个 classpath 目录不可读时跳过
-            }
+            copied += snapshotDir(dir, base.resolve(key(dir)));
         }
         return copied;
+    }
+
+    private static int snapshotDir(Path dir, Path target) {
+        int copied = 0;
+        for (Path file : listClassFiles(dir)) {
+            if (copySnapshotFile(file, target.resolve(dir.relativize(file).toString()))) copied++;
+        }
+        return copied;
+    }
+
+    private static boolean copySnapshotFile(Path source, Path copy) {
+        try {
+            Files.createDirectories(copy.getParent());
+            Files.copy(source, copy, StandardCopyOption.REPLACE_EXISTING);
+            return true;
+        } catch (IOException ignored) {
+            // 单个文件复制失败不放弃整份快照，尽量保存其余 class
+            return false;
+        }
     }
 
     static int restore(List<Path> classDirs, Path base) {
         int restored = 0;
         for (Path dir : classDirs) {
-            Path copyRoot = base.resolve(key(dir));
-            if (!Files.isDirectory(copyRoot)) {
-                continue;
-            }
-            try (Stream<Path> walk = Files.walk(copyRoot)) {
-                for (Path source : walk.filter(ClasspathSelfHeal::isClassFile).toList()) {
-                    Path live = dir.resolve(copyRoot.relativize(source).toString());
-                    if (Files.exists(live)) {
-                        continue;
-                    }
-                    try {
-                        Files.createDirectories(live.getParent());
-                        Files.copy(source, live);
-                        restored++;
-                    } catch (IOException ignored) {
-                        // 单个文件恢复失败不中断其余缺口修补
-                    }
-                }
-            } catch (IOException ignored) {
-                // 快照目录不可读时跳过
-            }
+            restored += restoreDir(dir, base.resolve(key(dir)));
         }
         return restored;
+    }
+
+    private static int restoreDir(Path dir, Path copyRoot) {
+        if (!Files.isDirectory(copyRoot)) return 0;
+        int restored = 0;
+        for (Path source : listClassFiles(copyRoot)) {
+            if (restoreSingleFile(source, dir.resolve(copyRoot.relativize(source).toString()))) restored++;
+        }
+        return restored;
+    }
+
+    private static List<Path> listClassFiles(Path root) {
+        try (Stream<Path> walk = Files.walk(root)) {
+            return walk.filter(ClasspathSelfHeal::isClassFile).toList();
+        } catch (IOException ignored) {
+            // 目录不可读时跳过
+            return List.of();
+        }
+    }
+
+    private static boolean restoreSingleFile(Path source, Path live) {
+        if (Files.exists(live)) return false;
+        try {
+            Files.createDirectories(live.getParent());
+            Files.copy(source, live);
+            return true;
+        } catch (IOException ignored) {
+            // 单个文件恢复失败不中断其余缺口修补
+            return false;
+        }
     }
 
     /**
@@ -118,19 +133,21 @@ public final class ClasspathSelfHeal {
         List<Path> dirs = new ArrayList<>();
         String classpath = System.getProperty("java.class.path", "");
         for (String entry : classpath.split(Pattern.quote(File.pathSeparator))) {
-            if (entry == null || entry.isBlank()) {
-                continue;
-            }
-            try {
-                Path dir = Path.of(entry).toAbsolutePath().normalize();
-                if (Files.isDirectory(dir) && !dirs.contains(dir)) {
-                    dirs.add(dir);
-                }
-            } catch (RuntimeException ignored) {
-                // 非法 classpath 条目直接跳过
-            }
+            Path dir = resolveExistingDir(entry);
+            if (dir != null && !dirs.contains(dir)) dirs.add(dir);
         }
         return dirs;
+    }
+
+    private static Path resolveExistingDir(String entry) {
+        if (entry == null || entry.isBlank()) return null;
+        try {
+            Path dir = Path.of(entry).toAbsolutePath().normalize();
+            return Files.isDirectory(dir) ? dir : null;
+        } catch (RuntimeException ignored) {
+            // 非法 classpath 条目直接跳过
+            return null;
+        }
     }
 
     private static boolean isClassFile(Path file) {

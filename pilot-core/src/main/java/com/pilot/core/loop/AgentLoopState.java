@@ -309,25 +309,26 @@ class AgentLoopState {
         synchronized (touchedPaths) {
             touched = List.copyOf(touchedPaths);
         }
-        ModelProfile profile = client.profile();
-        if (profile != null && !messages.isEmpty() && "system".equals(messages.getFirst().role())) {
-            String system = messages.getFirst().content();
-            String projected = PromptLibrary.standard().withModelGuidance(system, profile, tools.definitions());
-            if (!system.equals(projected)) {
-                messages = new ArrayList<>(messages);
-                messages.set(0, Message.system(projected));
-            }
-        }
+        messages = projectSystemMessage(messages);
         String rules = scopedRules.apply(touched);
         String activeHint = phaseHint.activeContent();
         boolean hasHint = LoopMessageSupport.hasText(activeHint);
         boolean hasRules = LoopMessageSupport.hasText(rules);
         boolean hasGuidance = LoopMessageSupport.hasText(guidance);
-        if (!hasGuidance && !hasRules && !hasHint) {
-            return List.copyOf(messages);
-        }
+        if (!hasGuidance && !hasRules && !hasHint) return List.copyOf(messages);
         return new RuntimePromptAssembler().assemble(new RuntimePromptAssembler.Input(messages,
             hasGuidance ? guidance : "", hasHint ? activeHint : "", hasRules ? "[路径规则]\n" + rules.strip() : ""));
+    }
+
+    private List<Message> projectSystemMessage(List<Message> messages) {
+        ModelProfile profile = client.profile();
+        if (profile == null || messages.isEmpty() || !"system".equals(messages.getFirst().role())) return messages;
+        String system = messages.getFirst().content();
+        String projected = PromptLibrary.standard().withModelGuidance(system, profile, tools.definitions());
+        if (system.equals(projected)) return messages;
+        List<Message> copy = new ArrayList<>(messages);
+        copy.set(0, Message.system(projected));
+        return copy;
     }
 
     void recordTouchedPaths(List<String> changedPaths, ToolCall call) {

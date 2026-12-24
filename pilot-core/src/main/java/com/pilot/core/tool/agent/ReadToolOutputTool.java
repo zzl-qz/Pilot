@@ -90,16 +90,14 @@ public class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutpu
     }
 
     private Optional<String> loadContent(Args args) {
-        if (hasText(args.runId()) && hasText(args.callId())) {
-            Optional<String> archived = journal.observation(args.runId().strip(), args.callId().strip());
-            if (archived.isPresent()) {
-                return archived;
-            }
-        }
-        if (hasText(args.spillId())) {
-            return readSpillFile(args.spillId().strip());
-        }
-        return Optional.empty();
+        Optional<String> archived = loadArchived(args);
+        if (archived.isPresent()) return archived;
+        return hasText(args.spillId()) ? readSpillFile(args.spillId().strip()) : Optional.empty();
+    }
+
+    private Optional<String> loadArchived(Args args) {
+        if (!hasText(args.runId()) || !hasText(args.callId())) return Optional.empty();
+        return journal.observation(args.runId().strip(), args.callId().strip());
     }
 
     private Optional<String> readSpillFile(String spillId) {

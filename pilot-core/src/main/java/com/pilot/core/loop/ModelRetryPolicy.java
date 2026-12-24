@@ -87,12 +87,9 @@ public final class ModelRetryPolicy {
                 continue;
             }
             Matcher matcher = RETRY_AFTER_SECONDS.matcher(message);
-            if (matcher.find()) {
-                long seconds = Long.parseLong(matcher.group(1));
-                if (seconds > 0L) {
-                    return Math.min(seconds, MAX_PARSED_RETRY_AFTER_SECONDS) * 1_000L;
-                }
-            }
+            if (!matcher.find()) continue;
+            long seconds = Long.parseLong(matcher.group(1));
+            if (seconds > 0L) return Math.min(seconds, MAX_PARSED_RETRY_AFTER_SECONDS) * 1_000L;
         }
         return -1L;
     }
@@ -144,22 +141,22 @@ public final class ModelRetryPolicy {
             return ModelFailureKind.PERMANENT;
         }
         int status = statusCodeOf(error);
-        if (status > 0) {
-            for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-                if (cause.getMessage() != null && HTTP_STATUS.matcher(cause.getMessage()).find()) {
-                    return ModelFailureSignals.statusKind(status, cause.getMessage());
-                }
-            }
-            return ModelFailureSignals.statusKind(status, message);
-        }
+        if (status > 0) return classifyHttpStatus(error, status, message);
         if (message.contains("模型请求失败") || message.contains("流式模型请求失败")) {
             return ModelFailureKind.NETWORK;
         }
         for (Throwable cause = error; cause != null; cause = cause.getCause()) {
-            if (cause instanceof IOException) {
-                return ModelFailureKind.NETWORK;
-            }
+            if (cause instanceof IOException) return ModelFailureKind.NETWORK;
         }
         return ModelFailureKind.PERMANENT;
+    }
+
+    private static ModelFailureKind classifyHttpStatus(RuntimeException error, int status, String fallbackMessage) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null && HTTP_STATUS.matcher(cause.getMessage()).find()) {
+                return ModelFailureSignals.statusKind(status, cause.getMessage());
+            }
+        }
+        return ModelFailureSignals.statusKind(status, fallbackMessage);
     }
 }

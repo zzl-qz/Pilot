@@ -175,42 +175,33 @@ public final class TestFailureClassifier {
      * 线性扫描提取常见端口字面量（1..65535），避免任何回溯正则
      */
     static List<Integer> extractPorts(String lowerText) {
-        if (lowerText == null || lowerText.isEmpty()) {
-            return List.of();
-        }
+        if (lowerText == null || lowerText.isEmpty()) return List.of();
         Set<Integer> ports = new LinkedHashSet<>();
         for (String prefix : PORT_PREFIXES) {
-            int pos = 0;
-            while (ports.size() < 6) {
-                int idx = lowerText.indexOf(prefix, pos);
-                if (idx < 0) {
-                    break;
-                }
-                int start = idx + prefix.length();
-                int port = parsePortAt(lowerText, start);
-                if (port > 0) {
-                    ports.add(port);
-                }
-                pos = start;
-            }
+            collectPortsForPrefix(lowerText, prefix, ports);
         }
         return new ArrayList<>(ports);
     }
 
+    private static void collectPortsForPrefix(String lowerText, String prefix, Set<Integer> ports) {
+        int pos = 0;
+        while (ports.size() < 6) {
+            int idx = lowerText.indexOf(prefix, pos);
+            if (idx < 0) return;
+            int start = idx + prefix.length();
+            int port = parsePortAt(lowerText, start);
+            if (port > 0) ports.add(port);
+            pos = start;
+        }
+    }
+
     private static String buildCombinedText(String checkSummary, String rawOutput, List<TestFailureDetail> failures) {
         StringBuilder sb = new StringBuilder();
-        if (checkSummary != null && !checkSummary.isBlank()) {
-            sb.append(checkSummary).append('\n');
-        }
-        if (rawOutput != null && !rawOutput.isBlank()) {
-            sb.append(rawOutput).append('\n');
-        }
-        if (failures != null) {
-            for (TestFailureDetail item : failures) {
-                if (item != null) {
-                    sb.append(item.formatSummary()).append('\n');
-                }
-            }
+        if (checkSummary != null && !checkSummary.isBlank()) sb.append(checkSummary).append('\n');
+        if (rawOutput != null && !rawOutput.isBlank()) sb.append(rawOutput).append('\n');
+        if (failures == null) return sb.toString();
+        for (TestFailureDetail item : failures) {
+            if (item != null) sb.append(item.formatSummary()).append('\n');
         }
         return sb.toString();
     }
