@@ -194,18 +194,13 @@ class LspNavigationBridge implements AutoCloseable {
     }
 
     private static List<JsonNode> collectLocationNodes(JsonNode result) {
+        if (result == null || result.isNull()) return List.of();
+        if (result.isObject()) return List.of(result);
+        if (!result.isArray()) return List.of();
         List<JsonNode> nodes = new ArrayList<>();
-        if (result == null || result.isNull()) {
-            return nodes;
-        }
-        if (result.isArray()) {
-            for (JsonNode item : result) {
-                if (item != null && item.isObject()) {
-                    nodes.add(item);
-                }
-            }
-        } else if (result.isObject()) {
-            nodes.add(result);
+        for (JsonNode item : result) {
+            if (item == null || !item.isObject()) continue;
+            nodes.add(item);
         }
         return nodes;
     }

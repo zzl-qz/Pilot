@@ -87,19 +87,9 @@ class WorkspaceSymbolCache implements AutoCloseable {
         synchronized (workspace.lock) {
             // 1. 无范围限制时优先尝试大仓原生监听快速通道与 TTL 缓存命中
             long nowMs = clockMillis.getAsLong();
-            if (unscoped) {
-                Snapshot watcherSnap =
-                    tryWatcherFastPath(validator, workspace, includeSymbols, nowMs, ignoreFingerprint, cacheable);
-                if (watcherSnap != null) {
-                    return watcherSnap;
-                }
-                if (cacheable) {
-                    Snapshot hit = workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint);
-                    if (hit != null) {
-                        return hit;
-                    }
-                }
-            }
+            Snapshot cached =
+                tryFastSnapshot(validator, workspace, unscoped, includeSymbols, nowMs, ignoreFingerprint, cacheable);
+            if (cached != null) return cached;
 
             // 2. 执行全量目录树扫描并复用未变更文件的符号缓存
             Set<String> seen = new HashSet<>();
@@ -230,15 +220,23 @@ class WorkspaceSymbolCache implements AutoCloseable {
         }
     }
 
+    private Snapshot tryFastSnapshot(PathValidator validator, WorkspaceEntry workspace, boolean unscoped,
+        boolean includeSymbols, long nowMs, String ignoreFingerprint, boolean cacheable) {
+        if (!unscoped) return null;
+        Snapshot watcherSnap =
+            tryWatcherFastPath(validator, workspace, includeSymbols, nowMs, ignoreFingerprint, cacheable);
+        if (watcherSnap != null) return watcherSnap;
+        if (!cacheable) return null;
+        return workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint);
+    }
+
     private Snapshot tryWatcherFastPath(PathValidator validator, WorkspaceEntry workspace, boolean includeSymbols,
         long nowMs, String ignoreFingerprint, boolean cacheable) {
         boolean largeAndFresh = workspace.initialized && workspace.watcher != null
             && workspace.files.size() >= WATCHER_FAST_PATH_MIN_FILES && (!includeSymbols || workspace.symbolsWarm)
             && Objects.equals(workspace.lastIgnoreFingerprint, ignoreFingerprint)
             && (System.nanoTime() - workspace.lastFullWalkNanos) < WATCHER_FAST_PATH_WINDOW_NANOS;
-        if (!largeAndFresh) {
-            return null;
-        }
+        if (!largeAndFresh) return null;
         PilotNativeWatcher.DrainResult drained = workspace.watcher.drain();
         if (!drained.active()) {
             workspace.closeWatcherLocked();
@@ -250,13 +248,7 @@ class WorkspaceSymbolCache implements AutoCloseable {
             return null;
         }
         if (drained.changedPaths().isEmpty()) {
-            if (cacheable) {
-                Snapshot hit = workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint);
-                if (hit != null) {
-                    return hit;
-                }
-            }
-            return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
+            return resolveUnchangedWatcherSnapshot(workspace, includeSymbols, nowMs, ignoreFingerprint, cacheable);
         }
         boolean applied = scanner.applyWatcherDelta(validator, workspace.files, workspace.parseCount, includeSymbols,
             drained.changedPaths());
@@ -268,6 +260,13 @@ class WorkspaceSymbolCache implements AutoCloseable {
             workspace.symbolsWarm = false;
             workspace.symbolsSnapshot = null;
         }
+        return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
+    }
+
+    private Snapshot resolveUnchangedWatcherSnapshot(WorkspaceEntry workspace, boolean includeSymbols, long nowMs,
+        String ignoreFingerprint, boolean cacheable) {
+        Snapshot hit = cacheable ? workspace.cachedSnapshot(includeSymbols, nowMs, ignoreFingerprint) : null;
+        if (hit != null) return hit;
         return buildAndStoreSnapshot(workspace, includeSymbols, ignoreFingerprint, cacheable);
     }
 

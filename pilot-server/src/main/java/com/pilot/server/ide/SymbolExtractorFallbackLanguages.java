@@ -121,56 +121,67 @@ final class SymbolExtractorFallbackLanguages {
     private static List<ExtractedSymbol> extractRust(String path, List<String> lines) {
         List<String> masked = SourceLexHelper.maskCStyle(lines);
         List<ExtractedSymbol> symbols = new ArrayList<>();
-        String currentImpl = "";
-        int currentImplEnd = 0;
-        boolean pendingTest = false;
+        RustScanState state = new RustScanState();
         for (int i = 0; i < lines.size(); i++) {
-            int lineNo = i + 1;
-            if (lineNo > currentImplEnd) {
-                currentImpl = "";
-            }
-            String maskedLine = masked.get(i);
-            String raw = lines.get(i);
-            if (maskedLine.strip().startsWith("#[test]")) {
-                pendingTest = true;
-                continue;
-            }
-            Matcher implMatch = RUST_IMPL.matcher(maskedLine);
-            if (implMatch.find()) {
-                currentImpl = simpleRustName(implMatch.group(1));
-                currentImplEnd = SourceLexHelper.findBraceEndLine(masked, i);
-                pendingTest = false;
-                continue;
-            }
-            Matcher typeMatch = RUST_TYPE.matcher(maskedLine);
-            if (typeMatch.find()) {
-                String kind = "mod".equals(typeMatch.group(1)) ? "module" : typeMatch.group(1);
-                int endLine = SourceLexHelper.findBraceEndLine(masked, i);
-                symbols.add(new ExtractedSymbol(typeMatch.group(2), kind, path, lineNo, endLine,
-                    MultiLanguageSymbolExtractor.clip(raw), ""));
-                if ("trait".equals(kind)) {
-                    currentImpl = typeMatch.group(2);
-                    currentImplEnd = endLine;
-                }
-                pendingTest = false;
-                continue;
-            }
-            Matcher fnMatch = RUST_FN.matcher(maskedLine);
-            if (fnMatch.find()) {
-                symbols.add(new ExtractedSymbol(fnMatch.group(1), resolveRustFnKind(pendingTest, currentImpl), path,
-                    lineNo, SourceLexHelper.findBraceEndLine(masked, i), MultiLanguageSymbolExtractor.clip(raw),
-                    currentImpl));
-                pendingTest = false;
-                continue;
-            }
-            Matcher constMatch = RUST_CONST.matcher(maskedLine);
-            if (constMatch.find()) {
-                symbols.add(new ExtractedSymbol(constMatch.group(1), "constant", path, lineNo, lineNo,
-                    MultiLanguageSymbolExtractor.clip(raw), currentImpl));
-                pendingTest = false;
-            }
+            scanRustLine(path, lines, masked, i, state, symbols);
         }
         return List.copyOf(symbols);
+    }
+
+    private static void scanRustLine(String path, List<String> lines, List<String> masked, int index,
+        RustScanState state, List<ExtractedSymbol> symbols) {
+        int lineNo = index + 1;
+        if (lineNo > state.implEnd) state.implName = "";
+        String maskedLine = masked.get(index);
+        String raw = lines.get(index);
+        if (maskedLine.strip().startsWith("#[test]")) {
+            state.pendingTest = true;
+            return;
+        }
+        if (tryRustImpl(maskedLine, masked, index, state)) return;
+        if (tryRustType(maskedLine, raw, path, masked, index, state, symbols)) return;
+        if (tryRustFunction(maskedLine, raw, path, masked, index, state, symbols)) return;
+        Matcher constMatch = RUST_CONST.matcher(maskedLine);
+        if (!constMatch.find()) return;
+        symbols.add(new ExtractedSymbol(constMatch.group(1), "constant", path, lineNo, lineNo,
+            MultiLanguageSymbolExtractor.clip(raw), state.implName));
+        state.pendingTest = false;
+    }
+
+    private static boolean tryRustImpl(String maskedLine, List<String> masked, int index, RustScanState state) {
+        Matcher implMatch = RUST_IMPL.matcher(maskedLine);
+        if (!implMatch.find()) return false;
+        state.implName = simpleRustName(implMatch.group(1));
+        state.implEnd = SourceLexHelper.findBraceEndLine(masked, index);
+        state.pendingTest = false;
+        return true;
+    }
+
+    private static boolean tryRustType(String maskedLine, String raw, String path, List<String> masked, int index,
+        RustScanState state, List<ExtractedSymbol> symbols) {
+        Matcher typeMatch = RUST_TYPE.matcher(maskedLine);
+        if (!typeMatch.find()) return false;
+        String kind = "mod".equals(typeMatch.group(1)) ? "module" : typeMatch.group(1);
+        int endLine = SourceLexHelper.findBraceEndLine(masked, index);
+        symbols.add(new ExtractedSymbol(typeMatch.group(2), kind, path, index + 1, endLine,
+            MultiLanguageSymbolExtractor.clip(raw), ""));
+        if ("trait".equals(kind)) {
+            state.implName = typeMatch.group(2);
+            state.implEnd = endLine;
+        }
+        state.pendingTest = false;
+        return true;
+    }
+
+    private static boolean tryRustFunction(String maskedLine, String raw, String path, List<String> masked, int index,
+        RustScanState state, List<ExtractedSymbol> symbols) {
+        Matcher fnMatch = RUST_FN.matcher(maskedLine);
+        if (!fnMatch.find()) return false;
+        symbols.add(new ExtractedSymbol(fnMatch.group(1), resolveRustFnKind(state.pendingTest, state.implName), path,
+            index + 1, SourceLexHelper.findBraceEndLine(masked, index), MultiLanguageSymbolExtractor.clip(raw),
+            state.implName));
+        state.pendingTest = false;
+        return true;
     }
 
     private static List<ExtractedSymbol> extractCss(String path, List<String> lines) {
@@ -219,22 +230,26 @@ final class SymbolExtractorFallbackLanguages {
             while (!stack.isEmpty() && braceDepth < stack.peek().getDepth()) {
                 stack.pop();
             }
-            Matcher keyMatch = JSON_KEY.matcher(raw);
-            if (keyMatch.find() && braceDepth >= 1 && braceDepth <= 2) {
-                String key = keyMatch.group(2);
-                String rest = keyMatch.group(3).strip();
-                String container = braceDepth == 2 && !stack.isEmpty() ? stack.peek().getName() : "";
-                int endLine = (rest.startsWith("{") || rest.startsWith("["))
-                    ? SourceLexHelper.findJsonBlockEndLine(lines, i) : i + 1;
-                symbols.add(new ExtractedSymbol(key, "key", path, i + 1, endLine, MultiLanguageSymbolExtractor.clip(raw),
-                    container));
-                if (rest.startsWith("{") && braceDepth == 1) {
-                    stack.push(new JsonContainer(key, 2));
-                }
-            }
+            recordJsonKey(path, lines, i, braceDepth, stack, symbols);
             braceDepth = SourceLexHelper.updateJsonBraceDepth(trimmed, braceDepth);
         }
         return List.copyOf(symbols);
+    }
+
+    private static void recordJsonKey(String path, List<String> lines, int index, int braceDepth,
+        Deque<JsonContainer> stack, List<ExtractedSymbol> symbols) {
+        if (braceDepth < 1 || braceDepth > 2) return;
+        String raw = lines.get(index);
+        Matcher keyMatch = JSON_KEY.matcher(raw);
+        if (!keyMatch.find()) return;
+        String key = keyMatch.group(2);
+        String rest = keyMatch.group(3).strip();
+        String container = braceDepth == 2 && !stack.isEmpty() ? stack.peek().getName() : "";
+        int endLine = (rest.startsWith("{") || rest.startsWith("["))
+            ? SourceLexHelper.findJsonBlockEndLine(lines, index) : index + 1;
+        symbols.add(new ExtractedSymbol(key, "key", path, index + 1, endLine, MultiLanguageSymbolExtractor.clip(raw),
+            container));
+        if (rest.startsWith("{") && braceDepth == 1) stack.push(new JsonContainer(key, 2));
     }
 
     private static List<ExtractedSymbol> extractMarkdown(String path, List<String> lines) {
@@ -297,17 +312,19 @@ final class SymbolExtractorFallbackLanguages {
         List<ExtractedSymbol> symbols = new ArrayList<>();
         for (int i = 0; i < lines.size(); i++) {
             Matcher matcher = KT_DECL.matcher(masked.get(i));
-            if (matcher.find()) {
-                String kind = switch (matcher.group(1)) {
-                    case "fun" -> "function";
-                    case "typealias" -> "type";
-                    default -> matcher.group(1);
-                };
-                symbols.add(new ExtractedSymbol(matcher.group(2), kind, path, i + 1,
-                    SourceLexHelper.findBraceEndLine(masked, i), MultiLanguageSymbolExtractor.clip(lines.get(i)), ""));
-            }
+            if (!matcher.find()) continue;
+            symbols.add(new ExtractedSymbol(matcher.group(2), mapKotlinKind(matcher.group(1)), path, i + 1,
+                SourceLexHelper.findBraceEndLine(masked, i), MultiLanguageSymbolExtractor.clip(lines.get(i)), ""));
         }
         return List.copyOf(symbols);
+    }
+
+    private static String mapKotlinKind(String raw) {
+        return switch (raw) {
+            case "fun" -> "function";
+            case "typealias" -> "type";
+            default -> raw;
+        };
     }
 
     private static List<ExtractedSymbol> extractCFamily(String path, List<String> lines) {
@@ -353,6 +370,12 @@ final class SymbolExtractorFallbackLanguages {
         }
         int sep = raw.lastIndexOf("::");
         return sep >= 0 ? raw.substring(sep + 2) : raw;
+    }
+
+    private static class RustScanState {
+        String implName = ""; // 当前所在的 impl 或 trait 容器名
+        int implEnd; // 当前容器块结束行号
+        boolean pendingTest; // 前一行是否出现 #[test] 标注
     }
 
     @Getter

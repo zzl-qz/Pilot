@@ -299,26 +299,30 @@ public class DesktopWindowLauncher {
 
     /** 不阻塞服务启动：后台轮询确认窗口就绪，异常退出或超时时记录日志与 Web 工作台回退入口。 */
     private void watchWindow(Process process, Path logFile, String url) {
-        Thread thread = new Thread(() -> {
-            long deadline = System.nanoTime() + WINDOW_TIMEOUT.toNanos();
-            try {
-                while (System.nanoTime() < deadline) {
-                    if (alreadyOpen(browserHome.desktopEndpoint())) {
-                        return;
-                    }
-                    if (!process.isAlive()) {
-                        log.warn("桌面窗口进程已退出（退出码 {}），请查看 {}；可访问 {} 使用 Web 工作台。", process.exitValue(), logFile, url);
-                        return;
-                    }
-                    Thread.sleep(200);
-                }
-                log.warn("桌面窗口在 {} 秒内没有就绪，请查看 {}；可访问 {} 使用 Web 工作台。", WINDOW_TIMEOUT.toSeconds(), logFile, url);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }, "pilot-desktop-window-check");
+        Thread thread = new Thread(() -> pollWindowUntilReady(process, logFile, url), "pilot-desktop-window-check");
         thread.setDaemon(true);
         thread.start();
+    }
+
+    private void pollWindowUntilReady(Process process, Path logFile, String url) {
+        try {
+            awaitWindowReady(process, logFile, url);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void awaitWindowReady(Process process, Path logFile, String url) throws InterruptedException {
+        long deadline = System.nanoTime() + WINDOW_TIMEOUT.toNanos();
+        while (System.nanoTime() < deadline) {
+            if (alreadyOpen(browserHome.desktopEndpoint())) return;
+            if (!process.isAlive()) {
+                log.warn("桌面窗口进程已退出（退出码 {}），请查看 {}；可访问 {} 使用 Web 工作台。", process.exitValue(), logFile, url);
+                return;
+            }
+            Thread.sleep(200);
+        }
+        log.warn("桌面窗口在 {} 秒内没有就绪，请查看 {}；可访问 {} 使用 Web 工作台。", WINDOW_TIMEOUT.toSeconds(), logFile, url);
     }
 
     private String webUrl() {

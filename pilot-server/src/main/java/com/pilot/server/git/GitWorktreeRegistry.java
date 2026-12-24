@@ -111,25 +111,27 @@ class GitWorktreeRegistry {
     }
 
     Optional<GitWorktrees.Meta> findByPath(Path path) {
-        if (path == null) {
-            return Optional.empty();
-        }
+        if (path == null) return Optional.empty();
         String wantedReal = GitWorktreeProcess.normalizePath(path);
         Path wantedAbs = path.toAbsolutePath().normalize();
         try (Stream<Path> files = Files.list(registryDir())) {
-            for (Path file : files.filter(item -> item.getFileName().toString().endsWith(".properties")).toList()) {
-                GitWorktrees.Meta meta = load(file);
-                if (meta == null) {
-                    continue;
-                }
-                Path metaPath = Path.of(meta.path());
-                if (GitWorktreeProcess.normalizePath(metaPath).equals(wantedReal)
-                    || metaPath.toAbsolutePath().normalize().equals(wantedAbs)) {
-                    return Optional.of(meta);
-                }
-            }
+            List<Path> propFiles = files.filter(item -> item.getFileName().toString().endsWith(".properties")).toList();
+            return findMatchingRegistration(propFiles, wantedReal, wantedAbs);
         } catch (IOException e) {
             return Optional.empty();
+        }
+    }
+
+    private Optional<GitWorktrees.Meta> findMatchingRegistration(List<Path> propFiles, String wantedReal,
+        Path wantedAbs) {
+        for (Path file : propFiles) {
+            GitWorktrees.Meta meta = load(file);
+            if (meta == null) continue;
+            Path metaPath = Path.of(meta.path());
+            if (GitWorktreeProcess.normalizePath(metaPath).equals(wantedReal)
+                || metaPath.toAbsolutePath().normalize().equals(wantedAbs)) {
+                return Optional.of(meta);
+            }
         }
         return Optional.empty();
     }
@@ -168,26 +170,25 @@ class GitWorktreeRegistry {
      */
     int pruneMissingRegistrations() {
         Path directory = dataDir.file("worktrees");
-        if (!Files.isDirectory(directory)) {
-            return 0;
-        }
+        if (!Files.isDirectory(directory)) return 0;
         int removed = 0;
         try (Stream<Path> files = Files.list(directory)) {
-            for (Path file : files.filter(item -> item.getFileName().toString().endsWith(".properties")).toList()) {
-                GitWorktrees.Meta meta = load(file);
-                boolean missing = meta == null || !Files.exists(Path.of(meta.path()));
-                if (!missing) {
-                    continue;
-                }
-                if (Files.deleteIfExists(file)) {
-                    removed++;
-                }
-            }
+            List<Path> propFiles = files.filter(item -> item.getFileName().toString().endsWith(".properties")).toList();
+            removed = deleteMissingRegistrations(propFiles);
         } catch (IOException e) {
             log.warn("清理 worktree 登记失败", e);
         }
-        if (removed > 0) {
-            log.info("已清理 {} 个失效 worktree 登记", removed);
+        if (removed > 0) log.info("已清理 {} 个失效 worktree 登记", removed);
+        return removed;
+    }
+
+    private int deleteMissingRegistrations(List<Path> propFiles) throws IOException {
+        int removed = 0;
+        for (Path file : propFiles) {
+            GitWorktrees.Meta meta = load(file);
+            boolean missing = meta == null || !Files.exists(Path.of(meta.path()));
+            if (!missing) continue;
+            if (Files.deleteIfExists(file)) removed++;
         }
         return removed;
     }

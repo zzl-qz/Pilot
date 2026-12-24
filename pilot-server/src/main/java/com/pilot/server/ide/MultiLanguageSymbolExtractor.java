@@ -184,14 +184,11 @@ class MultiLanguageSymbolExtractor {
                 continue;
             }
             Matcher method = TS_CLASS_METHOD.matcher(maskedLine);
-            if (method.find() && !CONTROL_KEYWORDS.contains(method.group(1))) {
-                String container = enclosingContainer(types, lineNo);
-                if (!container.isEmpty()) {
-                    int endLine = SourceLexHelper.findBraceEndLine(masked, i);
-                    symbols.add(
-                        new ExtractedSymbol(method.group(1), "method", path, lineNo, endLine, clip(raw), container));
-                }
-            }
+            if (!method.find() || CONTROL_KEYWORDS.contains(method.group(1))) continue;
+            String container = enclosingContainer(types, lineNo);
+            if (container.isEmpty()) continue;
+            int endLine = SourceLexHelper.findBraceEndLine(masked, i);
+            symbols.add(new ExtractedSymbol(method.group(1), "method", path, lineNo, endLine, clip(raw), container));
         }
         symbols.sort((a, b) -> Integer.compare(a.startLine(), b.startLine()));
         return List.copyOf(symbols);
@@ -262,13 +259,11 @@ class MultiLanguageSymbolExtractor {
         String best = "";
         int bestSpan = Integer.MAX_VALUE;
         for (ExtractedSymbol type : types) {
-            if (lineNo > type.startLine() && lineNo <= type.endLine()) {
-                int span = type.endLine() - type.startLine();
-                if (span < bestSpan) {
-                    best = type.name();
-                    bestSpan = span;
-                }
-            }
+            if (lineNo <= type.startLine() || lineNo > type.endLine()) continue;
+            int span = type.endLine() - type.startLine();
+            if (span >= bestSpan) continue;
+            best = type.name();
+            bestSpan = span;
         }
         return best;
     }

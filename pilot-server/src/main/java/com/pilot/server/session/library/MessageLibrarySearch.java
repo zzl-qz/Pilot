@@ -187,12 +187,12 @@ class MessageLibrarySearch {
             }
             String content = eventText(event);
             boolean marked = bookmarks.contains(event.sequence());
-            if ((!query.isSaved() || marked) && content.toLowerCase(Locale.ROOT).contains(query.getLowerTerm())) {
-                String blockId = event.payload() instanceof AssistantBlockEvent block ? block.blockId() : null;
-                out.add(new MessageLibrary.Hit(session.id(), session.title(), event.sequence(),
-                    anchor == 0 ? event.sequence() : anchor, hitRole, snippet(content, query.getTerm()), marked,
-                    blockId));
+            if ((query.isSaved() && !marked) || !content.toLowerCase(Locale.ROOT).contains(query.getLowerTerm())) {
+                continue;
             }
+            String blockId = event.payload() instanceof AssistantBlockEvent block ? block.blockId() : null;
+            out.add(new MessageLibrary.Hit(session.id(), session.title(), event.sequence(),
+                anchor == 0 ? event.sequence() : anchor, hitRole, snippet(content, query.getTerm()), marked, blockId));
         }
     }
 

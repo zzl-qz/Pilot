@@ -36,19 +36,21 @@ final class IdeFileOperations {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "目标已存在: " + validator.display(target));
         }
         try {
-            if (directory) {
-                Files.createDirectories(target);
-            } else {
-                Path parent = target.getParent();
-                if (parent != null) {
-                    Files.createDirectories(parent);
-                }
-                Files.createFile(target);
-            }
+            createTarget(target, directory);
             return new FsMutationResult(validator.display(target).replace('\\', '/'), directory, "created");
         } catch (IOException error) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "创建失败: " + error.getMessage());
         }
+    }
+
+    private static void createTarget(Path target, boolean directory) throws IOException {
+        if (directory) {
+            Files.createDirectories(target);
+            return;
+        }
+        Path parent = target.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        Files.createFile(target);
     }
 
     /** 在工作区内安全重命名或移动文件与目录，禁止将目录移动到自身子目录内 */

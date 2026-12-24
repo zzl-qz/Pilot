@@ -116,14 +116,16 @@ public class ExternalPluginService implements AutoCloseable {
         try (Stream<Path> entries = Files.list(rootDir)) {
             List<Path> manifests = entries.filter(Files::isDirectory).map(dir -> dir.resolve("manifest.json"))
                 .filter(Files::isRegularFile).sorted().toList();
-            for (Path manifest : manifests) {
-                String pluginId = loadManifestEntry(manifest, manifest.getParent(), "外部插件");
-                if (pluginId != null) {
-                    globalPluginIds.add(pluginId);
-                }
-            }
+            loadGlobalManifests(manifests);
         } catch (IOException e) {
             log.warn("扫描插件目录失败（{}）：{}", rootDir, e.getMessage());
+        }
+    }
+
+    private void loadGlobalManifests(List<Path> manifests) {
+        for (Path manifest : manifests) {
+            String pluginId = loadManifestEntry(manifest, manifest.getParent(), "外部插件");
+            if (pluginId != null) globalPluginIds.add(pluginId);
         }
     }
 
@@ -232,36 +234,11 @@ public class ExternalPluginService implements AutoCloseable {
         // 按作用域收集当前应启用的外部工具，工作区级插件必须通过指纹信任校验
         List<PluginBundle> active = pluginBundles.activeBundles(workspace.toString());
         for (PluginBundle bundle : active) {
-            boolean workspaceScoped = PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope());
-            for (Path dir : bundle.components().toolDirs()) {
-                Path normalized = dir.toAbsolutePath().normalize();
-                Path manifest = normalized.resolve("manifest.json");
-                if (!Files.isRegularFile(manifest)) {
-                    continue;
-                }
-                if (workspaceScoped && !isTrustedWorkspaceManifest(workspace, bundle.id(), manifest)) {
-                    continue;
-                }
-                String pluginId = ensureBundleToolLoaded(normalized, manifest);
-                if (pluginId != null) {
-                    if (workspaceScoped) {
-                        expectedWorkspace.add(pluginId);
-                    } else {
-                        expectedUser.add(pluginId);
-                    }
-                }
-            }
+            collectBundleTools(workspace, bundle, expectedWorkspace, expectedUser);
         }
 
         // 卸载已下线或不再受信任的工作区/用户级插件子进程
-        Set<String> previousWorkspace = workspacePluginIds.put(wsKey, expectedWorkspace);
-        if (previousWorkspace != null) {
-            for (String stale : previousWorkspace) {
-                if (!expectedWorkspace.contains(stale)) {
-                    unloadIfUnused(stale);
-                }
-            }
-        }
+        unloadStaleWorkspacePlugins(workspacePluginIds.put(wsKey, expectedWorkspace), expectedWorkspace);
         for (String staleUser : List.copyOf(userBundlePluginIds)) {
             if (!expectedUser.contains(staleUser)) {
                 userBundlePluginIds.remove(staleUser);
@@ -271,6 +248,28 @@ public class ExternalPluginService implements AutoCloseable {
         userBundlePluginIds.addAll(expectedUser);
         allowed.addAll(expectedUser);
         allowed.addAll(expectedWorkspace);
+    }
+
+    private void collectBundleTools(Path workspace, PluginBundle bundle, Set<String> expectedWorkspace,
+        Set<String> expectedUser) {
+        boolean workspaceScoped = PluginBundle.SCOPE_WORKSPACE.equals(bundle.scope());
+        Set<String> target = workspaceScoped ? expectedWorkspace : expectedUser;
+        for (Path dir : bundle.components().toolDirs()) {
+            Path normalized = dir.toAbsolutePath().normalize();
+            Path manifest = normalized.resolve("manifest.json");
+            if (!Files.isRegularFile(manifest)) continue;
+            if (workspaceScoped && !isTrustedWorkspaceManifest(workspace, bundle.id(), manifest)) continue;
+            String pluginId = ensureBundleToolLoaded(normalized, manifest);
+            if (pluginId != null) target.add(pluginId);
+        }
+    }
+
+    private void unloadStaleWorkspacePlugins(Set<String> previousWorkspace, Set<String> expectedWorkspace) {
+        if (previousWorkspace == null) return;
+        for (String stale : previousWorkspace) {
+            if (expectedWorkspace.contains(stale)) continue;
+            unloadIfUnused(stale);
+        }
     }
 
     private String loadManifestEntry(Path manifest, Path workdir, String label) {

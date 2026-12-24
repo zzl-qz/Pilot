@@ -284,54 +284,49 @@ public class SessionHistoryController {
     private List<EventEnvelope> alignToTurnStart(String sessionId, List<EventEnvelope> page) {
         List<EventEnvelope> lookback = sessions.eventsPage(sessionId, page.getFirst().sequence(), MAX_TURN_ALIGN_EXTRA);
         for (int i = lookback.size() - 1; i >= 0; i--) {
-            if (TURN_BOUNDARY_TYPES.contains(lookback.get(i).type())) {
-                List<EventEnvelope> aligned = new ArrayList<>((lookback.size() - i) + page.size());
-                aligned.addAll(lookback.subList(i, lookback.size()));
-                aligned.addAll(page);
-                return aligned;
-            }
+            if (!TURN_BOUNDARY_TYPES.contains(lookback.get(i).type())) continue;
+            List<EventEnvelope> aligned = new ArrayList<>((lookback.size() - i) + page.size());
+            aligned.addAll(lookback.subList(i, lookback.size()));
+            aligned.addAll(page);
+            return aligned;
         }
         return page;
     }
 
     private Map<String, ChangeService.RunChangeReport> collectRunChangeSummaries(List<EventEnvelope> page) {
         RunSnapshotService snapshots = snapshotsProvider.getIfAvailable();
-        if (snapshots == null || page.isEmpty()) {
-            return Map.of();
-        }
+        if (snapshots == null || page.isEmpty()) return Map.of();
         Set<String> runIds = new LinkedHashSet<>();
         for (EventEnvelope event : page) {
-            if (event.runId() != null && !event.runId().isBlank() && RUN_END_TYPES.contains(event.type())) {
-                runIds.add(event.runId());
-                if (runIds.size() >= MAX_EMBEDDED_RUN_CHANGES) {
-                    break;
-                }
-            }
+            if (event.runId() == null || event.runId().isBlank() || !RUN_END_TYPES.contains(event.type())) continue;
+            runIds.add(event.runId());
+            if (runIds.size() >= MAX_EMBEDDED_RUN_CHANGES) break;
         }
-        if (runIds.isEmpty()) {
-            return Map.of();
-        }
+        if (runIds.isEmpty()) return Map.of();
         Map<String, ChangeService.RunChangeReport> summaries = new LinkedHashMap<>();
         for (String runId : runIds) {
-            try {
-                ChangeService.RunChangeReport report = snapshots.changes(runId);
-                if (report == null) {
-                    continue;
-                }
-                List<ChangeService.RunFileChange> files = report.files().stream()
-                    .map(file -> file.diff() == null || file.diff().isEmpty() ? file
-                        : new ChangeService.RunFileChange(file.path(), file.status(), file.added(), file.removed(),
-                            null, file.note(), file.countsKnown()))
-                    .toList();
-                summaries.put(runId,
-                    new ChangeService.RunChangeReport(report.runId(), report.workspace(), report.gitRepository(), files,
-                        report.added(), report.removed(), report.truncated(), report.error(), report.snapshot()));
-            } catch (RuntimeException e) {
-                // 单轮快照损坏不影响整页历史读取；前端会按需回退单轮查询
-                log.debug("读取单轮运行改动摘要失败，跳过，runId={}: {}", runId, e.getMessage());
-            }
+            ChangeService.RunChangeReport summary = loadSummaryWithoutDiff(snapshots, runId);
+            if (summary != null) summaries.put(runId, summary);
         }
         return summaries;
+    }
+
+    private ChangeService.RunChangeReport loadSummaryWithoutDiff(RunSnapshotService snapshots, String runId) {
+        try {
+            ChangeService.RunChangeReport report = snapshots.changes(runId);
+            if (report == null) return null;
+            List<ChangeService.RunFileChange> files = report.files().stream()
+                .map(file -> file.diff() == null || file.diff().isEmpty() ? file
+                    : new ChangeService.RunFileChange(file.path(), file.status(), file.added(), file.removed(), null,
+                        file.note(), file.countsKnown()))
+                .toList();
+            return new ChangeService.RunChangeReport(report.runId(), report.workspace(), report.gitRepository(), files,
+                report.added(), report.removed(), report.truncated(), report.error(), report.snapshot());
+        } catch (RuntimeException e) {
+            // 单轮快照损坏不影响整页历史读取；前端会按需回退单轮查询
+            log.debug("读取单轮运行改动摘要失败，跳过，runId={}: {}", runId, e.getMessage());
+            return null;
+        }
     }
 
     private void finishStream(AsyncEventStream stream, String id, long revision, EventSubscription subscription) {
@@ -357,31 +352,28 @@ public class SessionHistoryController {
     }
 
     private Object compactToolEvent(EventEnvelope event) {
-        if (event.payload() instanceof ToolCompleted completed) {
-            String preview = compactPreviewLine(completed.resultSummary());
-            if (preview == null) {
-                return event;
-            }
-            EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(),
-                event.sessionId(), event.runId(), new ToolCompleted(completed.callId(), preview, completed.latencyMs()),
-                event.version(), event.previewId(), event.previewOffset());
-            return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
+        if (event.payload() instanceof ToolCompleted completed) return compactToolCompleted(event, completed);
+        if (!(event.payload() instanceof AssistantBlockEvent block) || block.kind() != AssistantBlockKind.TOOL
+            || block.toolCall() == null) {
+            return event;
         }
-        if (event.payload() instanceof AssistantBlockEvent block && block.kind() == AssistantBlockKind.TOOL
-            && block.toolCall() != null) {
-            String preview = compactPreviewLine(block.toolCall().body());
-            if (preview == null) {
-                return event;
-            }
-            AssistantBlockEvent compactBlock = new AssistantBlockEvent(block.blockId(), block.ordinal(), block.kind(),
-                block.revision(), block.delta(), block.text(), block.toolCall().compactBody(preview), block.settled(),
-                block.aborted(), block.phase());
-            EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(),
-                event.sessionId(), event.runId(), compactBlock, event.version(), event.previewId(),
-                event.previewOffset());
-            return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
-        }
-        return event;
+        String preview = compactPreviewLine(block.toolCall().body());
+        if (preview == null) return event;
+        AssistantBlockEvent compactBlock = new AssistantBlockEvent(block.blockId(), block.ordinal(), block.kind(),
+            block.revision(), block.delta(), block.text(), block.toolCall().compactBody(preview), block.settled(),
+            block.aborted(), block.phase());
+        EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
+            event.runId(), compactBlock, event.version(), event.previewId(), event.previewOffset());
+        return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
+    }
+
+    private Object compactToolCompleted(EventEnvelope event, ToolCompleted completed) {
+        String preview = compactPreviewLine(completed.resultSummary());
+        if (preview == null) return event;
+        EventEnvelope compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
+            event.runId(), new ToolCompleted(completed.callId(), preview, completed.latencyMs()), event.version(),
+            event.previewId(), event.previewOffset());
+        return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
     }
 
     private static long parseLastEventId(String raw) {

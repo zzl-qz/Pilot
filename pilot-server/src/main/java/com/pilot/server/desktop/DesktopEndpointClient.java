@@ -83,21 +83,20 @@ final class DesktopEndpointClient {
             if (command != null && !isDesktopShell(command)) {
                 return discardAndFalse(file);
             }
-            if (!CONTROL_PORT.matcher(json).find() || !TOKEN.matcher(json).find()) {
-                return discardAndFalse(file);
-            }
-            Matcher start = START_MILLIS.matcher(json);
-            if (start.find()) {
-                Optional<Instant> actual = handle.get().info().startInstant();
-                if (actual.isPresent() && Math
-                    .abs(actual.get().toEpochMilli() - Long.parseLong(start.group(1))) > START_TOLERANCE_MILLIS) {
-                    return discardAndFalse(file);
-                }
-            }
+            if (!CONTROL_PORT.matcher(json).find() || !TOKEN.matcher(json).find()) return discardAndFalse(file);
+            if (!isStartTimeMatched(handle.get(), json)) return discardAndFalse(file);
             return true;
         } catch (IOException | NumberFormatException e) {
             return false;
         }
+    }
+
+    private static boolean isStartTimeMatched(ProcessHandle handle, String json) {
+        Matcher start = START_MILLIS.matcher(json);
+        if (!start.find()) return true;
+        Optional<Instant> actual = handle.info().startInstant();
+        if (actual.isEmpty()) return true;
+        return Math.abs(actual.get().toEpochMilli() - Long.parseLong(start.group(1))) <= START_TOLERANCE_MILLIS;
     }
 
     /** 统一按路径分隔符归一，兼容 Windows / macOS / Linux 的 Tauri 桌面壳可执行文件路径。 */

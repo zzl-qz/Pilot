@@ -34,28 +34,25 @@ final class GitWorktreeProcess {
 
     /** 只读展示执行位置；尚无提交的分支也能识别，detached HEAD 明示提交。优先进程内零 fork 读取。 */
     static String currentBranch(Path workspace) {
-        if (workspace == null || !Files.isDirectory(workspace)) {
-            return "";
-        }
+        if (workspace == null || !Files.isDirectory(workspace)) return "";
         var nativeInfo = PilotNativeGit.repoInfo(workspace);
         if (nativeInfo.isPresent()) {
-            PilotNativeGit.RepoInfo info = nativeInfo.get();
-            if (!info.gitRepo()) {
-                return "";
-            }
-            if (!info.branch().isBlank()) {
-                return info.branch();
-            }
-            if (info.detached() && !info.headSha().isBlank()) {
-                return "detached @ " + info.headSha().substring(0, Math.min(7, info.headSha().length()));
-            }
+            String fromNative = resolveNativeBranch(nativeInfo.get());
+            if (fromNative != null) return fromNative;
         }
         CommandResult branch = git(workspace, "symbolic-ref", "--short", "-q", "HEAD");
-        if (branch.getExit() == 0) {
-            return branch.getOutput().strip();
-        }
+        if (branch.getExit() == 0) return branch.getOutput().strip();
         CommandResult commit = git(workspace, "rev-parse", "--short", "HEAD");
         return commit.getExit() == 0 ? "detached @ " + commit.getOutput().strip() : "";
+    }
+
+    private static String resolveNativeBranch(PilotNativeGit.RepoInfo info) {
+        if (!info.gitRepo()) return "";
+        if (!info.branch().isBlank()) return info.branch();
+        if (info.detached() && !info.headSha().isBlank()) {
+            return "detached @ " + info.headSha().substring(0, Math.min(7, info.headSha().length()));
+        }
+        return null;
     }
 
     /** 只读判断目录是否位于 Git 仓库内（兼容普通仓库与 worktree）。优先进程内零 fork 探测。 */
@@ -105,14 +102,7 @@ final class GitWorktreeProcess {
             builder.environment().putAll(env);
             process = builder.start();
             Process child = process;
-            Thread writer = Thread.ofVirtual().start(() -> {
-                try (var stream = child.getOutputStream()) {
-                    if (input != null) {
-                        stream.write(input.getBytes(StandardCharsets.UTF_8));
-                    }
-                } catch (IOException ignored) {
-                }
-            });
+            Thread writer = Thread.ofVirtual().start(() -> writeProcessInput(child, input));
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
@@ -133,12 +123,22 @@ final class GitWorktreeProcess {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
             }
-            if (output != null) {
-                try {
-                    Files.deleteIfExists(output);
-                } catch (IOException ignored) {
-                }
-            }
+            deleteQuietly(output);
+        }
+    }
+
+    private static void writeProcessInput(Process child, String input) {
+        try (var stream = child.getOutputStream()) {
+            if (input != null) stream.write(input.getBytes(StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void deleteQuietly(Path output) {
+        if (output == null) return;
+        try {
+            Files.deleteIfExists(output);
+        } catch (IOException ignored) {
         }
     }
 
@@ -242,27 +242,32 @@ final class GitWorktreeProcess {
     static void deleteWithRetry(Path path) throws IOException {
         IOException failure = null;
         for (int attempt = 0; attempt < 4; attempt++) {
-            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-                return;
-            }
-            try {
-                FileTrees.delete(path);
-                return;
-            } catch (IOException e) {
-                failure = e;
-                if (attempt == 3) {
-                    break;
-                }
-                try {
-                    Thread.sleep(50L << attempt);
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    e.addSuppressed(interrupted);
-                    throw e;
-                }
-            }
+            if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return;
+            failure = tryDeleteOnce(path);
+            if (failure == null) return;
+            if (attempt == 3) break;
+            sleepBeforeRetry(attempt, failure);
         }
         throw failure;
+    }
+
+    private static IOException tryDeleteOnce(Path path) {
+        try {
+            FileTrees.delete(path);
+            return null;
+        } catch (IOException e) {
+            return e;
+        }
+    }
+
+    private static void sleepBeforeRetry(int attempt, IOException cause) throws IOException {
+        try {
+            Thread.sleep(50L << attempt);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            cause.addSuppressed(interrupted);
+            throw cause;
+        }
     }
 
     @Getter

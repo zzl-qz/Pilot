@@ -131,16 +131,7 @@ public class AttachmentService {
                 Attachment saved =
                     save(sessionId, item.getDisplayName(), item.getStoredName(), item.getMime(), item.getBytes());
                 savedPaths.add(Path.of(saved.path()));
-                if (AttachmentDecoder.isImageMime(item.getMime())) {
-                    attachments.add(saved);
-                } else if (item.isInlineText()) {
-                    text.append("\n\n").append(inline(item.getDisplayName(), item.getMime(), item.getBytes(),
-                        saved.path(), activeLimits.inlineMaxChars()));
-                    appendSavedNote(text, item, saved);
-                } else if (!inlineDocument(text, attachments, imagePositions, item, saved,
-                    activeLimits.inlineMaxChars())) {
-                    appendSavedNote(text, item, saved);
-                }
+                appendSavedAttachment(item, saved, text, attachments, imagePositions, activeLimits);
             }
         } catch (RuntimeException e) {
             cleanupSavedFiles(savedPaths, e);
@@ -214,23 +205,44 @@ public class AttachmentService {
         if (!Files.isDirectory(root)) {
             return new PurgeStats(0, 0);
         }
-        int files = 0;
-        int dirs = 0;
+        int[] totals = new int[2];
         try (Stream<Path> entries = Files.list(root)) {
-            for (Path sessionDir : entries.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
-                .toList()) {
-                String dirName = sessionDir.getFileName().toString();
-                if (!live.contains(dirName) && Files.getLastModifiedTime(sessionDir).toInstant().isBefore(cutoff)) {
-                    FileTrees.Deletion removed = deleteTree(sessionDir);
-                    files += removed.files();
-                    dirs += removed.directories();
-                }
-            }
+            List<Path> sessionDirs =
+                entries.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList();
+            purgeExpiredSessionDirs(sessionDirs, cutoff, live, totals);
         } catch (IOException e) {
             log.warn("遍历附件目录失败: {}", root, e);
             storageHealth.markDegraded("attachment-purge", e.getMessage());
         }
-        return new PurgeStats(files, dirs);
+        return new PurgeStats(totals[0], totals[1]);
+    }
+
+    private void appendSavedAttachment(AttachmentDecoder.PendingAttachment item, Attachment saved, StringBuilder text,
+        List<Attachment> attachments, List<Integer> imagePositions, AttachmentLimits activeLimits) {
+        if (AttachmentDecoder.isImageMime(item.getMime())) {
+            attachments.add(saved);
+            return;
+        }
+        if (item.isInlineText()) {
+            text.append("\n\n").append(inline(item.getDisplayName(), item.getMime(), item.getBytes(), saved.path(),
+                activeLimits.inlineMaxChars()));
+            appendSavedNote(text, item, saved);
+            return;
+        }
+        if (!inlineDocument(text, attachments, imagePositions, item, saved, activeLimits.inlineMaxChars())) {
+            appendSavedNote(text, item, saved);
+        }
+    }
+
+    private static void purgeExpiredSessionDirs(List<Path> sessionDirs, Instant cutoff, Set<String> live, int[] totals)
+        throws IOException {
+        for (Path sessionDir : sessionDirs) {
+            String dirName = sessionDir.getFileName().toString();
+            if (live.contains(dirName) || !Files.getLastModifiedTime(sessionDir).toInstant().isBefore(cutoff)) continue;
+            FileTrees.Deletion removed = deleteTree(sessionDir);
+            totals[0] += removed.files();
+            totals[1] += removed.directories();
+        }
     }
 
     private static FileTrees.Deletion deleteTree(Path dir) {

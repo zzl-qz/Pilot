@@ -108,21 +108,23 @@ final class StackTraceFrameParser {
             acc.causes.add("Maven 编译错误: " + msg);
             return true;
         }
-        Matcher tsc = TSC_PAREN.matcher(trimmed);
-        if (!tsc.matches()) {
-            tsc = TSC_COLON.matcher(trimmed);
-        }
-        if (tsc.matches()) {
-            String rawPath = tsc.group(1).strip();
-            int line = parseIntOrZero(tsc.group(2));
-            int col = parseIntOrZero(tsc.group(3));
-            String code = tsc.group(4);
-            String msg = tsc.group(5).strip();
-            acc.addFileFrame(raw, "tsc", code + ": " + msg, rawPath, line, col);
-            acc.causes.add(code + ": " + msg);
-            return true;
-        }
-        return false;
+        Matcher tsc = matchTscLine(trimmed);
+        if (tsc == null) return false;
+        String rawPath = tsc.group(1).strip();
+        int line = parseIntOrZero(tsc.group(2));
+        int col = parseIntOrZero(tsc.group(3));
+        String code = tsc.group(4);
+        String msg = tsc.group(5).strip();
+        acc.addFileFrame(raw, "tsc", code + ": " + msg, rawPath, line, col);
+        acc.causes.add(code + ": " + msg);
+        return true;
+    }
+
+    private static Matcher matchTscLine(String trimmed) {
+        Matcher paren = TSC_PAREN.matcher(trimmed);
+        if (paren.matches()) return paren;
+        Matcher colon = TSC_COLON.matcher(trimmed);
+        return colon.matches() ? colon : null;
     }
 
     private static boolean tryMatchRustLine(List<String> lines, int index, String raw, String trimmed,
@@ -158,16 +160,7 @@ final class StackTraceFrameParser {
     }
 
     private static boolean tryMatchNodeAndJava(String raw, String trimmed, ParseAccumulator acc) {
-        Matcher nodeParen = NODE_PAREN_FRAME.matcher(raw);
-        if (nodeParen.matches()) {
-            String location = nodeParen.group(2);
-            if (looksLikeJsLocation(location, nodeParen.group(4))) {
-                String lang = inferJsOrTsLang(location);
-                acc.addFileFrame(raw, lang, nodeParen.group(1).strip(), location, parseIntOrZero(nodeParen.group(3)),
-                    parseIntOrZero(nodeParen.group(4)));
-                return true;
-            }
-        }
+        if (tryMatchNodeParen(raw, acc)) return true;
         Matcher nodeBare = NODE_BARE_FRAME.matcher(raw);
         if (nodeBare.matches()) {
             String location = nodeBare.group(1);
@@ -177,16 +170,25 @@ final class StackTraceFrameParser {
             return true;
         }
         Matcher java = JAVA_FRAME.matcher(trimmed);
-        if (java.matches()) {
-            String symbol = java.group(1);
-            String fileName = java.group(2).strip();
-            int line = parseIntOrZero(java.group(3));
-            ResolvedPath resolved = acc.resolver.resolveJavaFrame(symbol, fileName);
-            acc.frames.add(new RawFrame(new StackFrame(trimmed, "java", symbol, fileName, resolved.getPath(), line, 1,
-                resolved.isInProject(), false), acc.causeSection));
-            return true;
-        }
-        return false;
+        if (!java.matches()) return false;
+        String symbol = java.group(1);
+        String fileName = java.group(2).strip();
+        int line = parseIntOrZero(java.group(3));
+        ResolvedPath resolved = acc.resolver.resolveJavaFrame(symbol, fileName);
+        acc.frames.add(new RawFrame(new StackFrame(trimmed, "java", symbol, fileName, resolved.getPath(), line, 1,
+            resolved.isInProject(), false), acc.causeSection));
+        return true;
+    }
+
+    private static boolean tryMatchNodeParen(String raw, ParseAccumulator acc) {
+        Matcher nodeParen = NODE_PAREN_FRAME.matcher(raw);
+        if (!nodeParen.matches()) return false;
+        String location = nodeParen.group(2);
+        if (!looksLikeJsLocation(location, nodeParen.group(4))) return false;
+        String lang = inferJsOrTsLang(location);
+        acc.addFileFrame(raw, lang, nodeParen.group(1).strip(), location, parseIntOrZero(nodeParen.group(3)),
+            parseIntOrZero(nodeParen.group(4)));
+        return true;
     }
 
     private static boolean tryMatchPythonAndGo(List<String> lines, int index, String raw, String trimmed,
@@ -204,13 +206,11 @@ final class StackTraceFrameParser {
             return true;
         }
         Matcher goCompile = GO_COMPILER_LINE.matcher(trimmed);
-        if (goCompile.matches()) {
-            acc.addFileFrame(raw, "go", goCompile.group(4).strip(), goCompile.group(1),
-                parseIntOrZero(goCompile.group(2)), parseIntOrZero(goCompile.group(3)));
-            acc.causes.add("Go 编译错误: " + goCompile.group(4).strip());
-            return true;
-        }
-        return false;
+        if (!goCompile.matches()) return false;
+        acc.addFileFrame(raw, "go", goCompile.group(4).strip(), goCompile.group(1),
+            parseIntOrZero(goCompile.group(2)), parseIntOrZero(goCompile.group(3)));
+        acc.causes.add("Go 编译错误: " + goCompile.group(4).strip());
+        return true;
     }
 
     private static List<StackFrame> finalizeRootCauseFlags(ParseAccumulator acc) {

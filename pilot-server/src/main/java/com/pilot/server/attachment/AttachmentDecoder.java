@@ -93,25 +93,25 @@ final class AttachmentDecoder {
         List<EncodedAttachment> encoded = preflight(inbound, limits);
         List<PendingAttachment> pending = new ArrayList<>(encoded.size());
         for (EncodedAttachment encodedItem : encoded) {
-            AttachmentService.Inbound item = encodedItem.getItem();
-            byte[] bytes = Base64.getDecoder().decode(encodedItem.getRaw());
-            String mime = resolveMime(item.mimeType(), item.name());
-            String storedName = item.name();
-            if (IMAGE_TYPES.contains(mime)) {
-                ImageFiles.Normalization norm = ImageFiles.normalize(bytes, ImageFiles.DEFAULT_MAX_DIMENSION,
-                    ImageFiles.DEFAULT_TARGET_BYTES, limits.maxFileBytes());
-                if (!norm.ok()) {
-                    throw new IllegalArgumentException(
-                        "附件「" + item.name() + "」图片数据已损坏、不完整或并非有效图片（" + norm.reason() + "），无法添加");
-                }
-                bytes = norm.bytes();
-                mime = norm.mimeType();
-                storedName = ImageFiles.replaceExtension(item.name(), norm.extension());
-            }
-            pending.add(
-                new PendingAttachment(item.name(), storedName, mime, bytes, isInlineText(bytes, mime, item.name())));
+            pending.add(decodeSingle(encodedItem, limits));
         }
         return pending;
+    }
+
+    private static PendingAttachment decodeSingle(EncodedAttachment encodedItem, AttachmentLimits limits) {
+        AttachmentService.Inbound item = encodedItem.getItem();
+        byte[] bytes = Base64.getDecoder().decode(encodedItem.getRaw());
+        String mime = resolveMime(item.mimeType(), item.name());
+        if (!IMAGE_TYPES.contains(mime)) {
+            return new PendingAttachment(item.name(), item.name(), mime, bytes, isInlineText(bytes, mime, item.name()));
+        }
+        ImageFiles.Normalization norm = ImageFiles.normalize(bytes, ImageFiles.DEFAULT_MAX_DIMENSION,
+            ImageFiles.DEFAULT_TARGET_BYTES, limits.maxFileBytes());
+        Checks.isTrue(norm.ok(), () -> new IllegalArgumentException(
+            "附件「" + item.name() + "」图片数据已损坏、不完整或并非有效图片（" + norm.reason() + "），无法添加"));
+        String storedName = ImageFiles.replaceExtension(item.name(), norm.extension());
+        return new PendingAttachment(item.name(), storedName, norm.mimeType(), norm.bytes(),
+            isInlineText(norm.bytes(), norm.mimeType(), item.name()));
     }
 
     /** 整批预检通过后才分配解码字节；在单次扫描内校验编码长度、单文件字节上限与请求总字节上限，避免先分配超大内存再拒绝 */
@@ -139,12 +139,7 @@ final class AttachmentDecoder {
                 end--;
             }
             Checks.isTrue(start < end, () -> new IllegalArgumentException("附件「" + item.name() + "」内容为空"));
-            if (raw.regionMatches(start, "data:", 0, 5)) {
-                int comma = raw.indexOf(',', start);
-                Checks.isTrue(comma >= 0 && comma < end && raw.substring(start, comma).endsWith(";base64"),
-                    () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64 data URL"));
-                start = comma + 1;
-            }
+            start = stripDataUrlPrefix(raw, start, end, item.name());
 
             // 单次扫描 Base64 字符集与填充，并在解码分配前按字节估算拦截超限文件
             Base64Scan scan = scanBase64Payload(raw, start, end, item.name());
@@ -159,6 +154,14 @@ final class AttachmentDecoder {
             encoded.add(new EncodedAttachment(item, extractCleanBase64(raw, start, end, scan)));
         }
         return encoded;
+    }
+
+    private static int stripDataUrlPrefix(String raw, int start, int end, String name) {
+        if (!raw.regionMatches(start, "data:", 0, 5)) return start;
+        int comma = raw.indexOf(',', start);
+        Checks.isTrue(comma >= 0 && comma < end && raw.substring(start, comma).endsWith(";base64"),
+            () -> new IllegalArgumentException("附件「" + name + "」不是合法的 base64 data URL"));
+        return comma + 1;
     }
 
     private static Base64Scan scanBase64Payload(String raw, int start, int end, String name) {

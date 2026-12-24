@@ -272,21 +272,26 @@ final class GitWorktreeHandoff {
             log.debug("读取文件大小跳过冲突标记检查: {}", file, e);
             return false;
         }
-        boolean sawStart = false;
-        boolean sawMid = false;
         try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.ISO_8859_1)) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (!sawStart && (line.equals("<<<<<<<") || line.startsWith("<<<<<<< "))) {
-                    sawStart = true;
-                } else if (sawStart && !sawMid && "=======".equals(line)) {
-                    sawMid = true;
-                } else if (sawStart && sawMid && (line.equals(">>>>>>>") || line.startsWith(">>>>>>> "))) {
-                    return true;
-                }
-            }
+            return containsConflictMarkers(reader);
         } catch (IOException e) {
             log.debug("读取文件内容跳过冲突标记检查: {}", file, e);
+            return false;
+        }
+    }
+
+    private static boolean containsConflictMarkers(BufferedReader reader) throws IOException {
+        boolean sawStart = false;
+        boolean sawMid = false;
+        String line;
+        while ((line = reader.readLine()) != null) {
+            if (!sawStart && (line.equals("<<<<<<<") || line.startsWith("<<<<<<< "))) {
+                sawStart = true;
+            } else if (sawStart && !sawMid && "=======".equals(line)) {
+                sawMid = true;
+            } else if (sawStart && sawMid && (line.equals(">>>>>>>") || line.startsWith(">>>>>>> "))) {
+                return true;
+            }
         }
         return false;
     }
@@ -309,17 +314,20 @@ final class GitWorktreeHandoff {
 
     static void restoreTargets(Map<Path, byte[]> backup) {
         for (Map.Entry<Path, byte[]> entry : backup.entrySet()) {
-            try {
-                if (entry.getValue() == null) {
-                    Files.deleteIfExists(entry.getKey());
-                } else {
-                    if (entry.getKey().getParent() != null) {
-                        Files.createDirectories(entry.getKey().getParent());
-                    }
-                    Files.write(entry.getKey(), entry.getValue());
-                }
-            } catch (IOException ignored) {
+            restoreSingleTarget(entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static void restoreSingleTarget(Path target, byte[] content) {
+        try {
+            if (content == null) {
+                Files.deleteIfExists(target);
+                return;
             }
+            Path parent = target.getParent();
+            if (parent != null) Files.createDirectories(parent);
+            Files.write(target, content);
+        } catch (IOException ignored) {
         }
     }
 

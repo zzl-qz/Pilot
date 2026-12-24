@@ -115,23 +115,8 @@ public class IdeIntelligenceService implements AutoCloseable {
         int jumpCol = parsed.column() == null ? 1 : parsed.column();
 
         for (FileEntry file : snapshot.files()) {
-            if (includeFiles) {
-                int fileScore = FuzzyMatcher.scoreFile(parsed.query(), file.fileName(), file.path());
-                if (fileScore > 0) {
-                    matches.add(new SearchItem("file", file.fileName(), "file", file.path(), jumpLine, jumpCol,
-                        jumpLine, file.parentDir(), "", fileScore));
-                }
-            }
-            if (includeSymbols) {
-                for (ExtractedSymbol sym : file.symbols()) {
-                    int symScore =
-                        FuzzyMatcher.scoreSymbol(parsed.query(), sym.name(), sym.containerName(), sym.kind());
-                    if (symScore > 0) {
-                        matches.add(new SearchItem("symbol", sym.name(), sym.kind(), sym.path(), sym.startLine(), 1,
-                            sym.endLine(), sym.containerName(), sym.signature(), symScore));
-                    }
-                }
-            }
+            appendFileMatch(includeFiles, parsed.query(), file, jumpLine, jumpCol, matches);
+            appendSymbolMatches(includeSymbols, parsed.query(), file, matches);
         }
 
         // 2. 按分数、类型优先度、名称长度与路径稳定排序并截断分页
@@ -221,15 +206,7 @@ public class IdeIntelligenceService implements AutoCloseable {
     /** 执行工作区或指定文件的结构化实时诊断，供编辑器波浪线与底部 Problems 面板消费 */
     public DiagnosticsResponse diagnostics(Path workspace, String relativePath) {
         PathValidator validator = new PathValidator(workspace);
-        String normalizedPath = null;
-        if (relativePath != null && !relativePath.isBlank()) {
-            Path resolved = validator.resolve(normalizeIncomingPath(relativePath));
-            rejectProtectedPilotPath(validator.root(), resolved);
-            normalizedPath = validator.display(resolved).replace('\\', '/');
-            if (".".equals(normalizedPath)) {
-                normalizedPath = null;
-            }
-        }
+        String normalizedPath = resolveDiagnosticTargetPath(validator, relativePath);
         LocalCodeChecker checker = checkerFactory.apply(validator.root());
         LocalCodeChecker.StructuredResult result = checker.diagnoseStructured(normalizedPath);
         List<DiagnosticItem> items = new ArrayList<>(result.entries().size());
@@ -295,6 +272,34 @@ public class IdeIntelligenceService implements AutoCloseable {
             }
         }
         return "";
+    }
+
+    private static void appendFileMatch(boolean includeFiles, String query, FileEntry file, int jumpLine, int jumpCol,
+        List<SearchItem> matches) {
+        if (!includeFiles) return;
+        int fileScore = FuzzyMatcher.scoreFile(query, file.fileName(), file.path());
+        if (fileScore <= 0) return;
+        matches.add(new SearchItem("file", file.fileName(), "file", file.path(), jumpLine, jumpCol, jumpLine,
+            file.parentDir(), "", fileScore));
+    }
+
+    private static void appendSymbolMatches(boolean includeSymbols, String query, FileEntry file,
+        List<SearchItem> matches) {
+        if (!includeSymbols) return;
+        for (ExtractedSymbol sym : file.symbols()) {
+            int symScore = FuzzyMatcher.scoreSymbol(query, sym.name(), sym.containerName(), sym.kind());
+            if (symScore <= 0) continue;
+            matches.add(new SearchItem("symbol", sym.name(), sym.kind(), sym.path(), sym.startLine(), 1, sym.endLine(),
+                sym.containerName(), sym.signature(), symScore));
+        }
+    }
+
+    private static String resolveDiagnosticTargetPath(PathValidator validator, String relativePath) {
+        if (relativePath == null || relativePath.isBlank()) return null;
+        Path resolved = validator.resolve(normalizeIncomingPath(relativePath));
+        rejectProtectedPilotPath(validator.root(), resolved);
+        String normalized = validator.display(resolved).replace('\\', '/');
+        return ".".equals(normalized) ? null : normalized;
     }
 
     private static Path resolveReadableFile(PathValidator validator, String relativePath) {

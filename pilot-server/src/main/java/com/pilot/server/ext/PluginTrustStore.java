@@ -84,17 +84,12 @@ public class PluginTrustStore {
     }
 
     public synchronized void revoke(Path workspace, String fingerprint) {
-        if (workspace == null || fingerprint == null || fingerprint.isBlank()) {
-            return;
-        }
+        if (workspace == null || fingerprint == null || fingerprint.isBlank()) return;
         String key = workspaceKey(workspace);
         Set<String> hashes = trustedByWorkspace.get(key);
-        if (hashes != null && hashes.remove(fingerprint)) {
-            if (hashes.isEmpty()) {
-                trustedByWorkspace.remove(key);
-            }
-            save();
-        }
+        if (hashes == null || !hashes.remove(fingerprint)) return;
+        if (hashes.isEmpty()) trustedByWorkspace.remove(key);
+        save();
     }
 
     public synchronized void revokeWorkspace(Path workspace) {
@@ -112,22 +107,22 @@ public class PluginTrustStore {
         }
         try {
             TrustDocument doc = MAPPER.readValue(Files.readString(file, StandardCharsets.UTF_8), DOCUMENT_TYPE);
-            if (doc == null || doc.getWorkspaces() == null) {
-                return;
-            }
-            doc.getWorkspaces().forEach((ws, entries) -> {
-                if (ws != null && !ws.isBlank() && entries != null) {
-                    Set<String> set = ConcurrentHashMap.newKeySet();
-                    entries.stream().filter(s -> s != null && !s.isBlank()).map(String::strip).forEach(set::add);
-                    if (!set.isEmpty()) {
-                        trustedByWorkspace.put(ws, set);
-                    }
-                }
-            });
+            if (doc == null || doc.getWorkspaces() == null) return;
+            doc.getWorkspaces().forEach(this::registerLoadedWorkspace);
         } catch (IOException | RuntimeException e) {
             // 损坏或不可读的信任记录按全部未信任处理（fail-closed）
             log.warn("读取工作区插件信任记录失败（将按未信任处理）：{} — {}", file, e.getMessage());
         }
+    }
+
+    private void registerLoadedWorkspace(String ws, List<String> entries) {
+        if (ws == null || ws.isBlank() || entries == null) return;
+        Set<String> set = ConcurrentHashMap.newKeySet();
+        for (String entry : entries) {
+            if (entry == null || entry.isBlank()) continue;
+            set.add(entry.strip());
+        }
+        if (!set.isEmpty()) trustedByWorkspace.put(ws, set);
     }
 
     private void save() {

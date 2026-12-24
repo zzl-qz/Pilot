@@ -90,12 +90,7 @@ final class IdeTextSearch {
             if (content == null || content.isEmpty()) {
                 continue;
             }
-            if (fastNeedle != null) {
-                String haystack = opts.caseSensitive() ? content : content.toLowerCase(Locale.ROOT);
-                if (!haystack.contains(fastNeedle)) {
-                    continue;
-                }
-            }
+            if (missesFastNeedle(content, fastNeedle, opts.caseSensitive())) continue;
             int beforeCount = matches.size();
             boolean fileCapped = scanFile(entry.path(), content, pattern, effectiveLimit, matches);
             if (matches.size() > beforeCount) {
@@ -154,29 +149,35 @@ final class IdeTextSearch {
         return WorkspaceSymbolCache.SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT));
     }
 
+    private static boolean missesFastNeedle(String content, String fastNeedle, boolean caseSensitive) {
+        if (fastNeedle == null) return false;
+        String haystack = caseSensitive ? content : content.toLowerCase(Locale.ROOT);
+        return !haystack.contains(fastNeedle);
+    }
+
     private static boolean scanFile(String path, String content, Pattern pattern, int globalLimit,
         List<TextMatch> out) {
         List<String> lines = SourceLexHelper.splitLines(content);
-        int perFile = 0;
+        int fileStart = out.size();
         for (int i = 0; i < lines.size(); i++) {
-            String rawLine = lines.get(i);
-            if (rawLine.isEmpty()) {
-                continue;
-            }
-            Matcher matcher = pattern.matcher(rawLine);
-            while (matcher.find()) {
-                if (out.size() >= globalLimit || perFile >= MAX_MATCHES_PER_FILE) {
-                    return true;
-                }
-                int start = matcher.start();
-                int len = Math.max(1, matcher.end() - start);
-                out.add(new TextMatch(path, i + 1, start + 1, len, Texts.oneLine(rawLine, MAX_LINE_CHARS),
-                    sliceLines(lines, i - PREVIEW_RADIUS, i), sliceLines(lines, i + 1, i + 1 + PREVIEW_RADIUS)));
-                perFile++;
-                if (matcher.end() == start) {
-                    break;
-                }
-            }
+            if (lines.get(i).isEmpty()) continue;
+            if (scanLine(path, lines, i, pattern, globalLimit, fileStart, out)) return true;
+        }
+        return false;
+    }
+
+    private static boolean scanLine(String path, List<String> lines, int lineIndex, Pattern pattern, int globalLimit,
+        int fileStart, List<TextMatch> out) {
+        String rawLine = lines.get(lineIndex);
+        Matcher matcher = pattern.matcher(rawLine);
+        while (matcher.find()) {
+            if (out.size() >= globalLimit || out.size() - fileStart >= MAX_MATCHES_PER_FILE) return true;
+            int start = matcher.start();
+            int len = Math.max(1, matcher.end() - start);
+            out.add(new TextMatch(path, lineIndex + 1, start + 1, len, Texts.oneLine(rawLine, MAX_LINE_CHARS),
+                sliceLines(lines, lineIndex - PREVIEW_RADIUS, lineIndex),
+                sliceLines(lines, lineIndex + 1, lineIndex + 1 + PREVIEW_RADIUS)));
+            if (matcher.end() == start) break;
         }
         return false;
     }
@@ -215,13 +216,11 @@ final class IdeTextSearch {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < trimmed.length(); i++) {
             char ch = trimmed.charAt(i);
-            if (ch == '*') {
-                if (i + 1 < trimmed.length() && trimmed.charAt(i + 1) == '*') {
-                    sb.append(".*");
-                    i++;
-                } else {
-                    sb.append("[^/]*");
-                }
+            if (ch == '*' && i + 1 < trimmed.length() && trimmed.charAt(i + 1) == '*') {
+                sb.append(".*");
+                i++;
+            } else if (ch == '*') {
+                sb.append("[^/]*");
             } else if (ch == '?') {
                 sb.append("[^/]");
             } else if ("\\.^$+{}[]()|".indexOf(ch) >= 0) {

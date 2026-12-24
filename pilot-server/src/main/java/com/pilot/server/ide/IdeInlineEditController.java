@@ -129,26 +129,26 @@ public class IdeInlineEditController {
         workerRef.set(Thread.currentThread());
         try {
             InlineEditResponse response = service.streamEdit(sessionId, request, chunk -> {
-                if (!closed.get()) {
-                    sendEvent(emitter, closed, "delta", Map.of("text", chunk));
-                }
+                if (!closed.get()) sendEvent(emitter, closed, "delta", Map.of("text", chunk));
             });
-            if (!closed.get()) {
-                sendEvent(emitter, closed, "done", response);
-                completeQuietly(emitter);
-            }
+            if (closed.get()) return;
+            sendEvent(emitter, closed, "done", response);
+            completeQuietly(emitter);
         } catch (RuntimeException error) {
-            if (!closed.get()) {
-                String msg =
-                    error.getMessage() == null || error.getMessage().isBlank() ? "行内改写失败，请重试" : error.getMessage();
-                log.warn("IDE 行内改写流式调用失败：{}", msg);
-                sendEvent(emitter, closed, "error", Map.of(ApiErrors.MESSAGE, msg));
-                completeQuietly(emitter);
-            }
+            handleStreamFailure(emitter, closed, error);
         } finally {
             workerRef.set(null);
             closed.set(true);
         }
+    }
+
+    private void handleStreamFailure(SseEmitter emitter, AtomicBoolean closed, RuntimeException error) {
+        if (closed.get()) return;
+        String msg =
+            error.getMessage() == null || error.getMessage().isBlank() ? "行内改写失败，请重试" : error.getMessage();
+        log.warn("IDE 行内改写流式调用失败：{}", msg);
+        sendEvent(emitter, closed, "error", Map.of(ApiErrors.MESSAGE, msg));
+        completeQuietly(emitter);
     }
 
     private void sendEvent(SseEmitter emitter, AtomicBoolean closed, String eventName, Object payload) {

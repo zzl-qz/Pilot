@@ -1,5 +1,6 @@
 package com.pilot.server.ide;
 
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -129,13 +130,7 @@ class StackTracePathResolver {
         if (text.startsWith("file://")) {
             text = decodeFileUri(text);
         }
-        Matcher http = HTTP_DEV_URL.matcher(text);
-        if (http.matches()) {
-            text = http.group(1);
-            if (text.startsWith("@fs/")) {
-                text = text.substring(3);
-            }
-        }
+        text = stripHttpDevPrefix(text);
         int query = text.indexOf('?');
         if (query > 0) {
             text = text.substring(0, query);
@@ -152,31 +147,40 @@ class StackTracePathResolver {
         return text.strip();
     }
 
+    private static String stripHttpDevPrefix(String text) {
+        Matcher http = HTTP_DEV_URL.matcher(text);
+        if (!http.matches()) return text;
+        String matched = http.group(1);
+        return matched.startsWith("@fs/") ? matched.substring(3) : matched;
+    }
+
     private String tryDirectWorkspacePath(String cleaned) {
+        String fromPrefix = tryRootPrefixPath(cleaned);
+        if (fromPrefix != null) return fromPrefix;
+        try {
+            return resolveCanonicalAbsolutePath(cleaned);
+        } catch (Exception e) {
+            log.debug("解析绝对路径失败 {}: {}", cleaned, e.getMessage());
+            return null;
+        }
+    }
+
+    private String tryRootPrefixPath(String cleaned) {
         String slash = normalizeSlash(cleaned);
         String rootPrefix = workspaceRootSlash.endsWith("/") ? workspaceRootSlash : workspaceRootSlash + "/";
         boolean matchesPrefix = HostOs.isWindows() ? slash.regionMatches(true, 0, rootPrefix, 0, rootPrefix.length())
             : slash.startsWith(rootPrefix);
-        if (matchesPrefix) {
-            String rel = slash.substring(rootPrefix.length());
-            String verified = verifyExistingRelative(rel);
-            if (verified != null) {
-                return verified;
-            }
-        }
-        try {
-            Path parsed = Path.of(cleaned);
-            if (parsed.isAbsolute() && Files.isRegularFile(parsed)) {
-                Path canonical = parsed.toRealPath();
-                if (canonical.startsWith(validator.root()) && validator.allows(canonical)) {
-                    String rel = validator.root().relativize(canonical).toString().replace('\\', '/');
-                    return isProtectedOrExcluded(rel) ? null : rel;
-                }
-            }
-        } catch (Exception e) {
-            log.debug("解析绝对路径失败 {}: {}", cleaned, e.getMessage());
-        }
-        return null;
+        if (!matchesPrefix) return null;
+        return verifyExistingRelative(slash.substring(rootPrefix.length()));
+    }
+
+    private String resolveCanonicalAbsolutePath(String cleaned) throws IOException {
+        Path parsed = Path.of(cleaned);
+        if (!parsed.isAbsolute() || !Files.isRegularFile(parsed)) return null;
+        Path canonical = parsed.toRealPath();
+        if (!canonical.startsWith(validator.root()) || !validator.allows(canonical)) return null;
+        String rel = validator.root().relativize(canonical).toString().replace('\\', '/');
+        return isProtectedOrExcluded(rel) ? null : rel;
     }
 
     private String tryRelativeLookup(String cleaned) {
@@ -284,14 +288,12 @@ class StackTracePathResolver {
         } else if (dollar > 0 && dot < 0) {
             clean = clean.substring(0, dollar) + ".java";
         }
-        if (clean.indexOf('.') < 0 && !className.isEmpty()) {
-            int lastDot = className.lastIndexOf('.');
-            String simple = lastDot >= 0 ? className.substring(lastDot + 1) : className;
-            int clsDollar = simple.indexOf('$');
-            String outer = clsDollar > 0 ? simple.substring(0, clsDollar) : simple;
-            return outer + ".java";
-        }
-        return clean;
+        if (clean.indexOf('.') >= 0 || className.isEmpty()) return clean;
+        int lastDot = className.lastIndexOf('.');
+        String simple = lastDot >= 0 ? className.substring(lastDot + 1) : className;
+        int clsDollar = simple.indexOf('$');
+        String outer = clsDollar > 0 ? simple.substring(0, clsDollar) : simple;
+        return outer + ".java";
     }
 
     private static String extractJavaPackagePath(String className) {

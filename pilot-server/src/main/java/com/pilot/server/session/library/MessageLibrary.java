@@ -204,29 +204,29 @@ public class MessageLibrary {
         String lowerTerm = term.toLowerCase(Locale.ROOT);
         String projectFilter = projectId == null ? "" : projectId.strip();
         int max = limit <= 0 ? DEFAULT_SESSION_LIMIT : Math.min(limit, MAX_SESSION_LIMIT);
-        Set<String> matchedByBody = new HashSet<>();
-        if (!term.isEmpty()) {
-            Page page = search(term, null, false, 0, null, projectFilter.isEmpty() ? null : projectFilter);
-            for (Hit hit : page.items()) {
-                matchedByBody.add(hit.sessionId());
-            }
-        }
+        Set<String> matchedByBody = collectBodyMatchedSessions(term, projectFilter);
         List<Session> source = projectFilter.isEmpty() ? sessions.list()
             : ("none".equals(projectFilter) ? sessions.listByProject(null) : sessions.listByProject(projectFilter));
         List<Session> result = new ArrayList<>();
         for (Session item : source) {
-            if (item.isSide()) {
-                continue;
-            }
-            if (lowerTerm.isEmpty() || MessageLibrarySearch.matchesSessionMeta(item, lowerTerm)
-                || matchedByBody.contains(item.id())) {
-                result.add(item);
-                if (result.size() >= max) {
-                    break;
-                }
-            }
+            if (item.isSide()) continue;
+            boolean matched = lowerTerm.isEmpty() || MessageLibrarySearch.matchesSessionMeta(item, lowerTerm)
+                || matchedByBody.contains(item.id());
+            if (!matched) continue;
+            result.add(item);
+            if (result.size() >= max) break;
         }
         return List.copyOf(result);
+    }
+
+    private Set<String> collectBodyMatchedSessions(String term, String projectFilter) {
+        if (term.isEmpty()) return Set.of();
+        Set<String> matched = new HashSet<>();
+        Page page = search(term, null, false, 0, null, projectFilter.isEmpty() ? null : projectFilter);
+        for (Hit hit : page.items()) {
+            matched.add(hit.sessionId());
+        }
+        return matched;
     }
 
     private Set<Long> bookmarkedSequences(String sessionId) {

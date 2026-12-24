@@ -157,42 +157,44 @@ public class StackTraceAnalyzer {
         prompt.append("## 异常摘要\n");
         prompt.append("- 语言/工具：").append(language).append('\n');
         prompt.append("- 错误头：").append(summary).append('\n');
-        if (causes.size() > 1) {
-            prompt.append("- 异常链：\n");
-            for (String cause : causes) {
-                prompt.append("  - ").append(cause).append('\n');
-            }
-        }
-
-        List<StackFrame> projectFrames = frames.stream().filter(StackFrame::inProject).toList();
-        if (!projectFrames.isEmpty()) {
-            prompt.append("\n## 项目源码调用帧（共 ").append(projectFrames.size()).append(" 处）\n");
-            int shown = Math.min(projectFrames.size(), 10);
-            for (int i = 0; i < shown; i++) {
-                StackFrame frame = projectFrames.get(i);
-                prompt.append(i + 1).append(". `").append(frame.path()).append(':').append(frame.line()).append('`');
-                if (!frame.symbol().isEmpty()) {
-                    prompt.append(" — `").append(frame.symbol()).append('`');
-                }
-                if (frame.rootCause()) {
-                    prompt.append("（根因段）");
-                }
-                prompt.append('\n');
-            }
-        }
-
-        if (!snippets.isEmpty()) {
-            prompt.append("\n## 核心源码上下文（前 ").append(snippets.size()).append(" 个项目帧，上下各 20 行）\n");
-            for (CodeSnippet snippet : snippets) {
-                String fence = fenceLang(snippet.path());
-                prompt.append("\n### `").append(snippet.path()).append(':').append(snippet.focusLine()).append("`（L")
-                    .append(snippet.startLine()).append("-L").append(snippet.endLine()).append("）\n");
-                prompt.append("```").append(fence).append('\n').append(snippet.code()).append("\n```\n");
-            }
-        }
-
+        appendCausesSection(prompt, causes);
+        appendProjectFramesSection(prompt, frames);
+        appendSnippetsSection(prompt, snippets);
         prompt.append("\n## 原始堆栈节选\n```text\n").append(clipRawTrace(rawLines)).append("\n```\n");
         return prompt.toString();
+    }
+
+    private static void appendCausesSection(StringBuilder prompt, List<String> causes) {
+        if (causes.size() <= 1) return;
+        prompt.append("- 异常链：\n");
+        for (String cause : causes) {
+            prompt.append("  - ").append(cause).append('\n');
+        }
+    }
+
+    private static void appendProjectFramesSection(StringBuilder prompt, List<StackFrame> frames) {
+        List<StackFrame> projectFrames = frames.stream().filter(StackFrame::inProject).toList();
+        if (projectFrames.isEmpty()) return;
+        prompt.append("\n## 项目源码调用帧（共 ").append(projectFrames.size()).append(" 处）\n");
+        int shown = Math.min(projectFrames.size(), 10);
+        for (int i = 0; i < shown; i++) {
+            StackFrame frame = projectFrames.get(i);
+            prompt.append(i + 1).append(". `").append(frame.path()).append(':').append(frame.line()).append('`');
+            if (!frame.symbol().isEmpty()) prompt.append(" — `").append(frame.symbol()).append('`');
+            if (frame.rootCause()) prompt.append("（根因段）");
+            prompt.append('\n');
+        }
+    }
+
+    private static void appendSnippetsSection(StringBuilder prompt, List<CodeSnippet> snippets) {
+        if (snippets.isEmpty()) return;
+        prompt.append("\n## 核心源码上下文（前 ").append(snippets.size()).append(" 个项目帧，上下各 20 行）\n");
+        for (CodeSnippet snippet : snippets) {
+            String fence = fenceLang(snippet.path());
+            prompt.append("\n### `").append(snippet.path()).append(':').append(snippet.focusLine()).append("`（L")
+                .append(snippet.startLine()).append("-L").append(snippet.endLine()).append("）\n");
+            prompt.append("```").append(fence).append('\n').append(snippet.code()).append("\n```\n");
+        }
     }
 
     private static String clipRawTrace(List<String> lines) {

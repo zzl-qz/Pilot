@@ -135,12 +135,7 @@ class CheckpointSupport {
         Session fork = sessions.createSession(source.title() + " · 分支", forkWorkspace, source.projectId(), false);
         try {
             sessions.updateForkOrigin(fork.id(), source.id(), request.sequence(), source.title());
-            for (EventEnvelope event : selection.getEvents()) {
-                if (event.sequence() >= request.sequence()) {
-                    break;
-                }
-                sessions.publish(fork.id(), event.runId(), copyForkEvent(source.id(), event.payload()));
-            }
+            publishEventsBefore(fork.id(), source.id(), selection.getEvents(), request.sequence());
             tasks.restoreTo(fork.id(), selection.getEvent().runId());
             conversations.save(fork.id(), copyForkMessages(source.id(), checkpoint.messages()));
             plans.save(fork.id(), checkpoint.plan());
@@ -153,21 +148,11 @@ class CheckpointSupport {
     }
 
     int resolveSummarizeStartIndex(Selection selection, List<Message> history) {
-        if (history == null || history.isEmpty()) {
-            return -1;
-        }
+        if (history == null || history.isEmpty()) return -1;
         String target = selection.getInput() == null ? "" : selection.getInput().strip();
-        RunSnapshotService.ConversationCheckpoint checkpoint = snapshots.conversation(selection.getEvent().runId());
-        if (checkpoint != null && checkpoint.messages() != null) {
-            int size = checkpoint.messages().size();
-            if (size == 0) {
-                if ("user".equals(history.getFirst().role()) && history.getFirst().content().strip().equals(target)) {
-                    return 0;
-                }
-            } else if (history.size() > size && history.subList(0, size).equals(checkpoint.messages())) {
-                return size;
-            }
-        }
+        int fromCheckpoint =
+            matchCheckpointStartIndex(snapshots.conversation(selection.getEvent().runId()), history, target);
+        if (fromCheckpoint >= 0) return fromCheckpoint;
         for (int i = history.size() - 1; i >= 0; i--) {
             Message msg = history.get(i);
             if ("user".equals(msg.role()) && !Message.isInternalUserText(msg.content())
@@ -175,6 +160,26 @@ class CheckpointSupport {
                 return i;
             }
         }
+        return -1;
+    }
+
+    private void publishEventsBefore(String forkId, String sourceId, List<EventEnvelope> events, long sequence) {
+        for (EventEnvelope event : events) {
+            if (event.sequence() >= sequence) break;
+            sessions.publish(forkId, event.runId(), copyForkEvent(sourceId, event.payload()));
+        }
+    }
+
+    private static int matchCheckpointStartIndex(RunSnapshotService.ConversationCheckpoint checkpoint,
+        List<Message> history, String target) {
+        if (checkpoint == null || checkpoint.messages() == null) return -1;
+        int size = checkpoint.messages().size();
+        if (size == 0) {
+            boolean firstMatches =
+                "user".equals(history.getFirst().role()) && history.getFirst().content().strip().equals(target);
+            return firstMatches ? 0 : -1;
+        }
+        if (history.size() > size && history.subList(0, size).equals(checkpoint.messages())) return size;
         return -1;
     }
 
@@ -214,12 +219,11 @@ class CheckpointSupport {
         conversations.delete(forkId);
         plans.delete(forkId);
         sessions.delete(forkId);
-        if (isolated != null && worktrees != null) {
-            try {
-                worktrees.remove(Path.of(isolated.path()), true);
-            } catch (RuntimeException cleanup) {
-                failure.addSuppressed(cleanup);
-            }
+        if (isolated == null || worktrees == null) return;
+        try {
+            worktrees.remove(Path.of(isolated.path()), true);
+        } catch (RuntimeException cleanup) {
+            failure.addSuppressed(cleanup);
         }
     }
 

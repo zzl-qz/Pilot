@@ -88,18 +88,9 @@ final class SourceLexHelper {
         boolean opened = false;
         for (int i = startIndex; i < maskedLines.size(); i++) {
             String line = maskedLines.get(i);
-            for (int c = 0; c < line.length(); c++) {
-                char ch = line.charAt(c);
-                if (ch == '{') {
-                    depth++;
-                    opened = true;
-                } else if (ch == '}') {
-                    depth--;
-                }
-            }
-            if ((opened && depth <= 0) || (!opened && line.indexOf(';') >= 0)) {
-                return i + 1;
-            }
+            if (line.indexOf('{') >= 0) opened = true;
+            depth += braceDelta(line);
+            if ((opened && depth <= 0) || (!opened && line.indexOf(';') >= 0)) return i + 1;
         }
         return Math.min(maskedLines.size(), startIndex + 1);
     }
@@ -109,34 +100,15 @@ final class SourceLexHelper {
         boolean opened = false;
         for (int i = startIndex; i < lines.size(); i++) {
             String stripped = stripJsonStrings(lines.get(i));
-            for (int c = 0; c < stripped.length(); c++) {
-                char ch = stripped.charAt(c);
-                if (ch == '{' || ch == '[') {
-                    depth++;
-                    opened = true;
-                } else if (ch == '}' || ch == ']') {
-                    depth--;
-                }
-            }
-            if (opened && depth <= 0) {
-                return i + 1;
-            }
+            if (stripped.indexOf('{') >= 0 || stripped.indexOf('[') >= 0) opened = true;
+            depth += jsonBracketDelta(stripped);
+            if (opened && depth <= 0) return i + 1;
         }
         return Math.min(lines.size(), startIndex + 1);
     }
 
     static int updateJsonBraceDepth(String line, int currentDepth) {
-        int depth = currentDepth;
-        String stripped = stripJsonStrings(line);
-        for (int c = 0; c < stripped.length(); c++) {
-            char ch = stripped.charAt(c);
-            if (ch == '{') {
-                depth++;
-            } else if (ch == '}') {
-                depth--;
-            }
-        }
-        return Math.max(0, depth);
+        return Math.max(0, currentDepth + braceDelta(stripJsonStrings(line)));
     }
 
     static String stripJsonStrings(String line) {
@@ -144,37 +116,31 @@ final class SourceLexHelper {
         boolean inString = false;
         for (int i = 0; i < line.length(); i++) {
             char ch = line.charAt(i);
-            if (inString) {
-                if (ch == '\\') {
-                    i++;
-                } else if (ch == '"') {
-                    inString = false;
-                }
+            if (inString && ch == '\\') {
+                i++;
                 continue;
             }
+            if (inString && ch == '"') {
+                inString = false;
+                continue;
+            }
+            if (inString) continue;
             if (ch == '"') {
                 inString = true;
-            } else {
-                out.append(ch);
+                continue;
             }
+            out.append(ch);
         }
         return out.toString();
     }
 
     /** 从指定代码行与可选 1-based 列号中提取光标所处标识符；列号缺失或指向空白时回退到首个业务标识符 */
     static IdentifierSpan extractIdentifierAt(String line, Integer oneBasedColumn) {
-        if (line == null || line.isEmpty()) {
-            return null;
-        }
-        if (oneBasedColumn != null && oneBasedColumn >= 1) {
-            int idx = Math.min(oneBasedColumn - 1, line.length() - 1);
-            if (!isIdentChar(line.charAt(idx)) && idx > 0 && isIdentChar(line.charAt(idx - 1))) {
-                idx--;
-            }
-            if (isIdentChar(line.charAt(idx))) {
-                return expandIdentifier(line, idx);
-            }
-        }
+        if (line == null || line.isEmpty()) return null;
+        if (oneBasedColumn == null || oneBasedColumn < 1) return findFirstMeaningfulIdentifier(line);
+        int idx = Math.min(oneBasedColumn - 1, line.length() - 1);
+        if (!isIdentChar(line.charAt(idx)) && idx > 0 && isIdentChar(line.charAt(idx - 1))) idx--;
+        if (isIdentChar(line.charAt(idx))) return expandIdentifier(line, idx);
         return findFirstMeaningfulIdentifier(line);
     }
 
@@ -198,40 +164,42 @@ final class SourceLexHelper {
         return true;
     }
 
+    private static int braceDelta(String line) {
+        int delta = 0;
+        for (int c = 0; c < line.length(); c++) {
+            char ch = line.charAt(c);
+            if (ch == '{') delta++;
+            else if (ch == '}') delta--;
+        }
+        return delta;
+    }
+
+    private static int jsonBracketDelta(String stripped) {
+        int delta = 0;
+        for (int c = 0; c < stripped.length(); c++) {
+            char ch = stripped.charAt(c);
+            if (ch == '{' || ch == '[') delta++;
+            else if (ch == '}' || ch == ']') delta--;
+        }
+        return delta;
+    }
+
     private static String maskCStyleLine(String line, boolean[] inBlockComment) {
         StringBuilder out = new StringBuilder(line.length());
-        char activeQuote = 0;
+        char[] activeQuote = new char[] {0};
         int i = 0;
         while (i < line.length()) {
             char ch = line.charAt(i);
             char next = i + 1 < line.length() ? line.charAt(i + 1) : 0;
             if (inBlockComment[0]) {
-                if (ch == '*' && next == '/') {
-                    inBlockComment[0] = false;
-                    out.append("  ");
-                    i += 2;
-                } else {
-                    out.append(' ');
-                    i++;
-                }
+                i = advanceBlockComment(ch, next, inBlockComment, out, i);
                 continue;
             }
-            if (activeQuote != 0) {
-                out.append(' ');
-                if (ch == '\\' && i + 1 < line.length()) {
-                    out.append(' ');
-                    i += 2;
-                    continue;
-                }
-                if (ch == activeQuote) {
-                    activeQuote = 0;
-                }
-                i++;
+            if (activeQuote[0] != 0) {
+                i = advanceQuotedChar(line, i, activeQuote, out);
                 continue;
             }
-            if (ch == '/' && next == '/') {
-                break;
-            }
+            if (ch == '/' && next == '/') break;
             if (ch == '/' && next == '*') {
                 inBlockComment[0] = true;
                 out.append("  ");
@@ -239,7 +207,7 @@ final class SourceLexHelper {
                 continue;
             }
             if (ch == '"' || ch == '\'' || ch == '`') {
-                activeQuote = ch;
+                activeQuote[0] = ch;
                 out.append(' ');
                 i++;
                 continue;
@@ -250,27 +218,42 @@ final class SourceLexHelper {
         return out.toString();
     }
 
+    private static int advanceBlockComment(char ch, char next, boolean[] inBlockComment, StringBuilder out, int index) {
+        if (ch == '*' && next == '/') {
+            inBlockComment[0] = false;
+            out.append("  ");
+            return index + 2;
+        }
+        out.append(' ');
+        return index + 1;
+    }
+
+    private static int advanceQuotedChar(String line, int index, char[] activeQuote, StringBuilder out) {
+        char ch = line.charAt(index);
+        out.append(' ');
+        if (ch == '\\' && index + 1 < line.length()) {
+            out.append(' ');
+            return index + 2;
+        }
+        if (ch == activeQuote[0]) activeQuote[0] = 0;
+        return index + 1;
+    }
+
     private static List<String> maskHashCommentsAndStrings(List<String> lines, boolean python) {
         List<String> masked = new ArrayList<>(lines.size());
         String tripleQuote = null;
         for (String line : lines) {
             if (python && tripleQuote != null) {
-                if (countTripleQuotes(line, tripleQuote) % 2 == 1) {
-                    tripleQuote = null;
-                }
+                tripleQuote = countTripleQuotes(line, tripleQuote) % 2 == 1 ? null : tripleQuote;
                 masked.add(" ".repeat(line.length()));
                 continue;
             }
             String trimmed = line.stripLeading();
-            if (python) {
-                String opened = openingTripleQuote(trimmed);
-                if (opened != null) {
-                    if (countTripleQuotes(trimmed, opened) % 2 == 1) {
-                        tripleQuote = opened;
-                    }
-                    masked.add(" ".repeat(line.length()));
-                    continue;
-                }
+            String opened = python ? openingTripleQuote(trimmed) : null;
+            if (opened != null) {
+                tripleQuote = countTripleQuotes(trimmed, opened) % 2 == 1 ? opened : null;
+                masked.add(" ".repeat(line.length()));
+                continue;
             }
             masked.add(maskSingleHashLine(line));
         }
@@ -282,19 +265,21 @@ final class SourceLexHelper {
         char quote = 0;
         for (int i = 0; i < line.length(); i++) {
             char ch = line.charAt(i);
-            if (quote != 0) {
-                out.append(' ');
-                if (ch == '\\' && i + 1 < line.length()) {
-                    out.append(' ');
-                    i++;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
+            if (quote != 0 && ch == '\\' && i + 1 < line.length()) {
+                out.append("  ");
+                i++;
                 continue;
             }
-            if (ch == '#') {
-                break;
+            if (quote != 0 && ch == quote) {
+                out.append(' ');
+                quote = 0;
+                continue;
             }
+            if (quote != 0) {
+                out.append(' ');
+                continue;
+            }
+            if (ch == '#') break;
             if (ch == '"' || ch == '\'') {
                 quote = ch;
                 out.append(' ');

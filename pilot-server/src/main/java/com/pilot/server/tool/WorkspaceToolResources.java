@@ -182,13 +182,12 @@ class WorkspaceToolResources implements AutoCloseable {
     }
 
     private WebSearchConfig ensureLocalSearchIfNeeded(WebSearchConfig config) {
-        if (config != null && localSearchRuntime != null && (config.provider() == WebSearchProvider.SEARXNG
-            || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty()))) {
-            LocalSearchRuntime runtime = localSearchRuntime.getIfAvailable();
-            if (runtime != null) {
-                runtime.ensureStarted();
-            }
-        }
+        if (config == null || localSearchRuntime == null) return config;
+        boolean needsLocal = config.provider() == WebSearchProvider.SEARXNG
+            || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty());
+        if (!needsLocal) return config;
+        LocalSearchRuntime runtime = localSearchRuntime.getIfAvailable();
+        if (runtime != null) runtime.ensureStarted();
         return config;
     }
 

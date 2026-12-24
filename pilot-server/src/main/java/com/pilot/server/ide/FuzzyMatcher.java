@@ -28,22 +28,15 @@ final class FuzzyMatcher {
 
     /** 解析查询串中的目标文本与可选行号/列号（支持 path:42、path:42:8、path#L42） */
     static ParsedQuery parseQuery(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return new ParsedQuery("", null, null);
-        }
+        if (raw == null || raw.isBlank()) return new ParsedQuery("", null, null);
         String trimmed = raw.strip().replace('\\', '/');
         Matcher matcher = LINE_SUFFIX.matcher(trimmed);
-        if (matcher.matches()) {
-            String base = matcher.group(1).strip();
-            String lineDigits = matcher.group(2) != null ? matcher.group(2) : matcher.group(4);
-            String colDigits = matcher.group(3);
-            Integer line = parsePositiveInt(lineDigits);
-            Integer col = parsePositiveInt(colDigits);
-            if (line != null) {
-                return new ParsedQuery(base, line, col);
-            }
-        }
-        return new ParsedQuery(trimmed, null, null);
+        if (!matcher.matches()) return new ParsedQuery(trimmed, null, null);
+        String base = matcher.group(1).strip();
+        String lineDigits = matcher.group(2) != null ? matcher.group(2) : matcher.group(4);
+        Integer line = parsePositiveInt(lineDigits);
+        if (line == null) return new ParsedQuery(trimmed, null, null);
+        return new ParsedQuery(base, line, parsePositiveInt(matcher.group(3)));
     }
 
     /** 对工作区文件候选打分；空查询按路径浅度返回稳定基础分 */
@@ -184,29 +177,7 @@ final class FuzzyMatcher {
         Arrays.fill(prev, NEG_INF);
 
         for (int i = 0; i < qLen; i++) {
-            Arrays.fill(curr, NEG_INF);
-            char qc = query.charAt(i);
-            char qcLower = Character.toLowerCase(qc);
-            int runningGapBest = NEG_INF;
-            for (int j = 0; j < cLen; j++) {
-                if (i > 0 && j > 0) {
-                    int candidateGap = prev[j - 1] > NEG_INF ? prev[j - 1] - 4 : NEG_INF;
-                    runningGapBest = runningGapBest > NEG_INF ? runningGapBest - 1 : NEG_INF;
-                    runningGapBest = Math.max(runningGapBest, candidateGap);
-                }
-                char cc = candidate.charAt(j);
-                if (Character.toLowerCase(cc) != qcLower) {
-                    continue;
-                }
-                int charBonus = computeCharBonus(qc, cc, wordStart[j], i == 0 && j == 0);
-                if (i == 0) {
-                    curr[j] = charBonus - Math.min(30, j * 2);
-                } else {
-                    int fromConsecutive = j > 0 && prev[j - 1] > NEG_INF ? prev[j - 1] + charBonus + 38 : NEG_INF;
-                    int fromGap = runningGapBest > NEG_INF ? runningGapBest + charBonus : NEG_INF;
-                    curr[j] = Math.max(fromConsecutive, fromGap);
-                }
-            }
+            scoreCamelRow(candidate, wordStart, i, query.charAt(i), prev, curr);
             int[] swap = prev;
             prev = curr;
             curr = swap;
@@ -216,12 +187,38 @@ final class FuzzyMatcher {
         for (int value : prev) {
             best = Math.max(best, value);
         }
-        if (best <= NEG_INF / 2) {
-            return 0;
-        }
+        if (best <= NEG_INF / 2) return 0;
         int normalized = 220 + (best * 4) / Math.max(1, qLen);
         normalized -= Math.min(50, (cLen - qLen) / 2);
         return Math.clamp(normalized, 20, 810);
+    }
+
+    private static void scoreCamelRow(String candidate, boolean[] wordStart, int queryIdx, char qc, int[] prev,
+        int[] curr) {
+        Arrays.fill(curr, NEG_INF);
+        char qcLower = Character.toLowerCase(qc);
+        int runningGapBest = NEG_INF;
+        for (int j = 0; j < candidate.length(); j++) {
+            runningGapBest = advanceGapBest(queryIdx, j, prev, runningGapBest);
+            char cc = candidate.charAt(j);
+            if (Character.toLowerCase(cc) != qcLower) continue;
+            int charBonus = computeCharBonus(qc, cc, wordStart[j], queryIdx == 0 && j == 0);
+            curr[j] = scoreCamelCell(queryIdx, j, charBonus, prev, runningGapBest);
+        }
+    }
+
+    private static int advanceGapBest(int queryIdx, int candIdx, int[] prev, int runningGapBest) {
+        if (queryIdx == 0 || candIdx == 0) return runningGapBest;
+        int candidateGap = prev[candIdx - 1] > NEG_INF ? prev[candIdx - 1] - 4 : NEG_INF;
+        int decayed = runningGapBest > NEG_INF ? runningGapBest - 1 : NEG_INF;
+        return Math.max(decayed, candidateGap);
+    }
+
+    private static int scoreCamelCell(int queryIdx, int candIdx, int charBonus, int[] prev, int runningGapBest) {
+        if (queryIdx == 0) return charBonus - Math.min(30, candIdx * 2);
+        int fromConsecutive = candIdx > 0 && prev[candIdx - 1] > NEG_INF ? prev[candIdx - 1] + charBonus + 38 : NEG_INF;
+        int fromGap = runningGapBest > NEG_INF ? runningGapBest + charBonus : NEG_INF;
+        return Math.max(fromConsecutive, fromGap);
     }
 
     private static int computeCharBonus(char qc, char cc, boolean boundary, boolean atStart) {

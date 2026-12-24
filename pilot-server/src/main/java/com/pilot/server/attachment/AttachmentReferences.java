@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -82,42 +83,56 @@ public class AttachmentReferences {
                 statement.setString(parameter, session);
             }
             try (ResultSet rows = statement.executeQuery()) {
-                while (rows.next()) {
-                    String json = rows.getString(1);
-                    if (json != null) {
-                        for (JsonNode item : mapper.readTree(json)) {
-                            add(result, item.path("path").asText(""), attachmentRoot);
-                        }
-                    }
-                }
+                collectResultSetReferences(rows, attachmentRoot, mapper, result);
             }
         }
         return result;
     }
 
+    private static void collectResultSetReferences(ResultSet rows, String attachmentRoot, ObjectMapper mapper,
+        Set<Reference> result) throws SQLException {
+        while (rows.next()) {
+            collectJsonAttachments(rows.getString(1), attachmentRoot, mapper, result);
+        }
+    }
+
+    private static void collectJsonAttachments(String json, String attachmentRoot, ObjectMapper mapper,
+        Set<Reference> result) {
+        if (json == null) return;
+        for (JsonNode item : mapper.readTree(json)) {
+            add(result, item.path("path").asText(""), attachmentRoot);
+        }
+    }
+
     /** 汇总所有仍在事件、对话记忆与活跃运行检查点中被引用到的附件属主目录 */
     public Set<String> retainedOwners() {
         Set<Reference> references = retained(null);
-        if (checkpoints != null) {
-            Set<String> runs = new HashSet<>();
-            if (sqlite == null) {
-                for (Session session : sessions.list()) {
-                    sessions.events(session.id()).forEach(event -> runs.add(event.runId()));
-                }
-            } else {
-                runs.addAll(sqlite.retainedEventReferences().runs());
-                runs.addAll(sqlite.activeRunIds());
-            }
-            for (String run : runs) {
-                RunCheckpoint checkpoint = checkpoints.load(run);
-                if (checkpoint != null) {
-                    collectMessages(references, checkpoint.messages(), root());
-                }
-            }
-        }
+        collectCheckpointReferences(references);
         Set<String> owners = new HashSet<>();
         references.forEach(reference -> owners.add(reference.owner()));
         return owners;
+    }
+
+    private void collectCheckpointReferences(Set<Reference> references) {
+        if (checkpoints == null) return;
+        for (String run : collectActiveRunIds()) {
+            RunCheckpoint checkpoint = checkpoints.load(run);
+            if (checkpoint == null) continue;
+            collectMessages(references, checkpoint.messages(), root());
+        }
+    }
+
+    private Set<String> collectActiveRunIds() {
+        Set<String> runs = new HashSet<>();
+        if (sqlite != null) {
+            runs.addAll(sqlite.retainedEventReferences().runs());
+            runs.addAll(sqlite.activeRunIds());
+            return runs;
+        }
+        for (Session session : sessions.list()) {
+            sessions.events(session.id()).forEach(event -> runs.add(event.runId()));
+        }
+        return runs;
     }
 
     public Path resolve(String session, String filename) {
@@ -138,22 +153,13 @@ public class AttachmentReferences {
             return List.of();
         }
         String ownDir = AttachmentService.storageDirectory(sourceSessionId);
-        Set<Reference> inherited = null;
+        AtomicReference<Set<Reference>> inheritedCache = new AtomicReference<>();
         Map<String, Attachment> found = new LinkedHashMap<>();
         Matcher matcher = SAVED_NOTE.matcher(text);
         while (matcher.find()) {
             Reference ref = reference(matcher.group(), root()).orElse(null);
-            if (ref == null) {
-                continue;
-            }
-            if (!ref.owner().equals(ownDir)) {
-                if (inherited == null) {
-                    inherited = retained(sourceSessionId);
-                }
-                if (!inherited.contains(ref)) {
-                    continue;
-                }
-            }
+            if (ref == null) continue;
+            if (!isAccessibleReference(sourceSessionId, ownDir, ref, inheritedCache)) continue;
             try {
                 Path file = attachments.resolveAttachment(ref.owner(), ref.filename());
                 String normalized = file.toAbsolutePath().normalize().toString();
@@ -165,6 +171,17 @@ public class AttachmentReferences {
         return found.isEmpty() ? List.of() : new ArrayList<>(found.values());
     }
 
+    private boolean isAccessibleReference(String sourceSessionId, String ownDir, Reference ref,
+        AtomicReference<Set<Reference>> inheritedCache) {
+        if (ref.owner().equals(ownDir)) return true;
+        Set<Reference> inherited = inheritedCache.get();
+        if (inherited == null) {
+            inherited = retained(sourceSessionId);
+            inheritedCache.set(inherited);
+        }
+        return inherited.contains(ref);
+    }
+
     /** 工具传入的是完整路径：必须匹配本会话上传或历史中仍保留的同一个文件 */
     public Path resolvePath(String session, String path) {
         Reference reference = reference(path, root()).orElseThrow(() -> new IllegalArgumentException("无效的附件路径"));
@@ -174,13 +191,7 @@ public class AttachmentReferences {
     }
 
     private Set<Reference> retained(String sessionId) {
-        if (sqlite != null) {
-            try (Connection connection = sqlite.open()) {
-                return read(connection, root(), mapper, sessionId);
-            } catch (SQLException e) {
-                throw new IllegalStateException("读取附件引用失败", e);
-            }
-        }
+        if (sqlite != null) return readFromSqlite(sessionId);
         Set<Reference> result = new HashSet<>();
         List<String> ids = sessionId == null ? sessions.list().stream().map(Session::id).toList() : List.of(sessionId);
         for (String id : ids) {
@@ -192,6 +203,14 @@ public class AttachmentReferences {
             collectMessages(result, conversations.load(id), root());
         }
         return result;
+    }
+
+    private Set<Reference> readFromSqlite(String sessionId) {
+        try (Connection connection = sqlite.open()) {
+            return read(connection, root(), mapper, sessionId);
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取附件引用失败", e);
+        }
     }
 
     private String root() {

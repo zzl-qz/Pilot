@@ -27,27 +27,18 @@ final class IdeLspProtocolCodec {
 
     /** 将 LSP Hover 响应中的 MarkupContent 或 MarkedString 数组归一化为 Markdown 文本 */
     static String extractHoverMarkdown(JsonNode result) {
-        if (result == null || result.isNull() || !result.has("contents")) {
-            return "";
-        }
+        if (result == null || result.isNull() || !result.has("contents")) return "";
         JsonNode contents = result.get("contents");
-        if (contents == null || contents.isNull()) {
-            return "";
+        if (contents == null || contents.isNull()) return "";
+        if (contents.isString() || contents.isObject()) return extractSingleMarkedString(contents);
+        if (!contents.isArray()) return "";
+        List<String> parts = new ArrayList<>();
+        for (JsonNode entry : contents) {
+            String piece = extractSingleMarkedString(entry);
+            if (piece.isBlank()) continue;
+            parts.add(piece);
         }
-        if (contents.isString() || contents.isObject()) {
-            return extractSingleMarkedString(contents);
-        }
-        if (contents.isArray()) {
-            List<String> parts = new ArrayList<>();
-            for (JsonNode entry : contents) {
-                String piece = extractSingleMarkedString(entry);
-                if (!piece.isBlank()) {
-                    parts.add(piece);
-                }
-            }
-            return String.join("\n\n", parts);
-        }
-        return "";
+        return String.join("\n\n", parts);
     }
 
     /** 解析 LSP CodeAction 响应并仅保留命中当前目标文件的文本编辑项 */
@@ -146,28 +137,28 @@ final class IdeLspProtocolCodec {
     }
 
     private static List<TextEditItem> extractTargetEdits(JsonNode editNode, String targetUri) {
-        if (editNode == null || !editNode.isObject()) {
-            return List.of();
-        }
+        if (editNode == null || !editNode.isObject()) return List.of();
         List<TextEditItem> out = new ArrayList<>();
-        JsonNode changes = editNode.get("changes");
-        if (changes != null && changes.isObject()) {
-            for (String uri : changes.propertyNames()) {
-                if (canonicalUri(uri).equals(targetUri)) {
-                    appendEdits(changes.get(uri), out);
-                }
-            }
-        }
-        JsonNode docChanges = editNode.get("documentChanges");
-        if (docChanges != null && docChanges.isArray()) {
-            for (JsonNode dc : docChanges) {
-                String uri = dc.path("textDocument").path("uri").asString("");
-                if (!uri.isEmpty() && canonicalUri(uri).equals(targetUri)) {
-                    appendEdits(dc.get("edits"), out);
-                }
-            }
-        }
+        appendChangesMapEdits(editNode.get("changes"), targetUri, out);
+        appendDocumentChangesEdits(editNode.get("documentChanges"), targetUri, out);
         return List.copyOf(out);
+    }
+
+    private static void appendChangesMapEdits(JsonNode changes, String targetUri, List<TextEditItem> out) {
+        if (changes == null || !changes.isObject()) return;
+        for (String uri : changes.propertyNames()) {
+            if (!canonicalUri(uri).equals(targetUri)) continue;
+            appendEdits(changes.get(uri), out);
+        }
+    }
+
+    private static void appendDocumentChangesEdits(JsonNode docChanges, String targetUri, List<TextEditItem> out) {
+        if (docChanges == null || !docChanges.isArray()) return;
+        for (JsonNode dc : docChanges) {
+            String uri = dc.path("textDocument").path("uri").asString("");
+            if (uri.isEmpty() || !canonicalUri(uri).equals(targetUri)) continue;
+            appendEdits(dc.get("edits"), out);
+        }
     }
 
     private static void appendEdits(JsonNode arr, List<TextEditItem> out) {

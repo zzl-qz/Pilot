@@ -48,23 +48,20 @@ public class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAttachmen
     protected ToolResult executeResult(Args args) {
         try {
             Path file = resolve.apply(args == null ? null : args.path());
-            Map<String, Object> resolved = new HashMap<>();
-            resolved.put("path", file.toString());
-            if (args != null) {
-                if (args.start_line() != null) {
-                    resolved.put("start_line", args.start_line());
-                }
-                if (args.line_count() != null) {
-                    resolved.put("line_count", args.line_count());
-                }
-                if (args.pages() != null) {
-                    resolved.put("pages", args.pages());
-                }
-            }
-            return new ReadFileTool(new PathValidator(file.getParent())).executeResult(resolved);
+            return new ReadFileTool(new PathValidator(file.getParent())).executeResult(buildReadArgs(file, args));
         } catch (RuntimeException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
         }
+    }
+
+    private static Map<String, Object> buildReadArgs(Path file, Args args) {
+        Map<String, Object> resolved = new HashMap<>();
+        resolved.put("path", file.toString());
+        if (args == null) return resolved;
+        if (args.start_line() != null) resolved.put("start_line", args.start_line());
+        if (args.line_count() != null) resolved.put("line_count", args.line_count());
+        if (args.pages() != null) resolved.put("pages", args.pages());
+        return resolved;
     }
 
     @Override

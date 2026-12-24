@@ -31,6 +31,8 @@ import com.pilot.server.run.TaskControlService;
 import com.pilot.server.workspace.HistoryFileChange;
 import com.pilot.server.workspace.RunSnapshotService;
 
+import lombok.Getter;
+
 /**
  * 会话检查点接口：按用户消息预览、回退代码或对话、撤销最近一次代码回退、创建分叉会话及局部摘要折叠。
  */
@@ -113,59 +115,68 @@ public class CheckpointController {
                 () -> new ResponseStatusException(HttpStatus.CONFLICT, "请先处理等待发送的消息，再回退对话"));
 
             // 2. 收集代码与任务文件变更清单；代码存在冲突且未强制覆盖时直接返回冲突报告
-            RunSnapshotService.RollbackReport report = null;
-            List<HistoryFileChange> changes = new ArrayList<>();
-            List<HistoryFileChange> codeChanges = List.of();
-            if (!"conversation".equals(request.mode())) {
-                String workspace = support.workspace(selection.getSession());
-                support.requireIdleWorkspace(selection.getSession(), slot);
-                Checks.isTrue(runs.lockWorkspace(slot, Path.of(workspace)),
-                    () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
-                RunSnapshotService.RestorePreview preview = support.codePreview(selection);
-                if (!preview.ready() && !(force && preview.canForce())) {
-                    return new RestoreResponse(false, selection.getInput(),
-                        new RunSnapshotService.RollbackReport(selection.getEvent().runId(), workspace, List.of(),
-                            List.of(), preview.unavailable(), preview.conflicts()),
-                        null);
-                }
-                codeChanges = snapshots.historyChanges(selection.getRunIds(), force);
-                changes.addAll(codeChanges);
-                report = new RunSnapshotService.RollbackReport(selection.getEvent().runId(), workspace,
-                    CheckpointSupport.relativePaths(codeChanges, true),
-                    CheckpointSupport.relativePaths(codeChanges, false), List.of(), List.of());
-            }
-            if (withConversation) {
-                changes.add(tasks.historyChange(id, selection.getEvent().runId()));
-            }
+            CodeRestorePlan codePlan = "conversation".equals(request.mode()) ? CodeRestorePlan.EMPTY
+                : prepareCodeRestore(selection, slot, force);
+            if (codePlan.getBlockedResponse() != null) return codePlan.getBlockedResponse();
+            List<HistoryFileChange> changes = new ArrayList<>(codePlan.getCodeChanges());
+            if (withConversation) changes.add(tasks.historyChange(id, selection.getEvent().runId()));
 
             // 3. 保存代码撤销安全点并执行原子回退，失败时清理临时安全点
-            String undoToken = codeChanges.isEmpty() ? null : snapshots.saveUndoPoint(id, codeChanges);
-            RestoreResponse result = new RestoreResponse(true, selection.getInput(), report, undoToken);
-            try {
-                historyEdits.execute(operationId, operationKey, changes, result, mark -> {
-                    if (withConversation) {
-                        sessions.editHistory(id, request.sequence(), historyRevision, () -> {
-                            conversations.save(id, checkpoint.messages());
-                            plans.save(id, checkpoint.plan());
-                            mark.run();
-                        });
-                    } else {
-                        historyEdits.commitCodeOnly(mark);
-                    }
-                });
-            } catch (RuntimeException failure) {
-                if (undoToken != null) {
-                    snapshots.clearUndoPoint(id);
-                }
-                throw failure;
-            }
-            if (withConversation) {
-                runs.discardSteering(id);
-            }
+            String undoToken =
+                codePlan.getCodeChanges().isEmpty() ? null : snapshots.saveUndoPoint(id, codePlan.getCodeChanges());
+            RestoreResponse result = new RestoreResponse(true, selection.getInput(), codePlan.getReport(), undoToken);
+            executeRestoreTransaction(id, request.sequence(), historyRevision, operationId, operationKey, changes,
+                result, withConversation, checkpoint, undoToken);
+            if (withConversation) runs.discardSteering(id);
             return result;
         } finally {
             runs.abandon(slot);
         }
+    }
+
+    private CodeRestorePlan prepareCodeRestore(CheckpointSupport.Selection selection, String slot, boolean force) {
+        String workspace = support.workspace(selection.getSession());
+        support.requireIdleWorkspace(selection.getSession(), slot);
+        Checks.isTrue(runs.lockWorkspace(slot, Path.of(workspace)),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
+        RunSnapshotService.RestorePreview preview = support.codePreview(selection);
+        if (!preview.ready() && !(force && preview.canForce())) {
+            RestoreResponse conflict = new RestoreResponse(false, selection.getInput(),
+                new RunSnapshotService.RollbackReport(selection.getEvent().runId(), workspace, List.of(), List.of(),
+                    preview.unavailable(), preview.conflicts()),
+                null);
+            return CodeRestorePlan.blocked(conflict);
+        }
+        List<HistoryFileChange> codeChanges = snapshots.historyChanges(selection.getRunIds(), force);
+        RunSnapshotService.RollbackReport report = new RunSnapshotService.RollbackReport(selection.getEvent().runId(),
+            workspace, CheckpointSupport.relativePaths(codeChanges, true),
+            CheckpointSupport.relativePaths(codeChanges, false), List.of(), List.of());
+        return CodeRestorePlan.ready(codeChanges, report);
+    }
+
+    private void executeRestoreTransaction(String id, long sequence, long historyRevision, String operationId,
+        String operationKey, List<HistoryFileChange> changes, RestoreResponse result, boolean withConversation,
+        RunSnapshotService.ConversationCheckpoint checkpoint, String undoToken) {
+        try {
+            historyEdits.execute(operationId, operationKey, changes, result,
+                mark -> commitRestore(id, sequence, historyRevision, withConversation, checkpoint, mark));
+        } catch (RuntimeException failure) {
+            if (undoToken != null) snapshots.clearUndoPoint(id);
+            throw failure;
+        }
+    }
+
+    private void commitRestore(String id, long sequence, long historyRevision, boolean withConversation,
+        RunSnapshotService.ConversationCheckpoint checkpoint, Runnable mark) {
+        if (!withConversation) {
+            historyEdits.commitCodeOnly(mark);
+            return;
+        }
+        sessions.editHistory(id, sequence, historyRevision, () -> {
+            conversations.save(id, checkpoint.messages());
+            plans.save(id, checkpoint.plan());
+            mark.run();
+        });
     }
 
     /** 撤销最近一次代码回退（基于回退前自动保存的安全点与文件前后像）。 */
@@ -296,5 +307,29 @@ public class CheckpointController {
 
     public record SummarizeResponse(boolean compacted, int coveredMessages, int tokensBefore, int tokensAfter,
         String message, long revision) {
+    }
+
+    @Getter
+    private static class CodeRestorePlan {
+        private static final CodeRestorePlan EMPTY = new CodeRestorePlan(List.of(), null, null);
+
+        private final List<HistoryFileChange> codeChanges; // 需要回退的工作区文件变更列表
+        private final RunSnapshotService.RollbackReport report; // 代码回退预览报告
+        private final RestoreResponse blockedResponse; // 存在冲突阻断时直接返回的响应
+
+        private CodeRestorePlan(List<HistoryFileChange> codeChanges, RunSnapshotService.RollbackReport report,
+            RestoreResponse blockedResponse) {
+            this.codeChanges = codeChanges;
+            this.report = report;
+            this.blockedResponse = blockedResponse;
+        }
+
+        static CodeRestorePlan ready(List<HistoryFileChange> codeChanges, RunSnapshotService.RollbackReport report) {
+            return new CodeRestorePlan(codeChanges, report, null);
+        }
+
+        static CodeRestorePlan blocked(RestoreResponse response) {
+            return new CodeRestorePlan(List.of(), null, response);
+        }
     }
 }

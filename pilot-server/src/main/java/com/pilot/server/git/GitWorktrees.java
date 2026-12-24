@@ -28,6 +28,8 @@ import com.pilot.server.git.GitWorktreeProcess.CommandResult;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.store.PilotDataDir;
 
+import lombok.Getter;
+
 /**
  * 按 Codex / Cursor 的方式开一个平行检出：从选定分支的当前提交建立独立 worktree，
  * 对话在那份目录里改，交回时把创建基线以来的全部差异应用到原来的检出。
@@ -111,16 +113,10 @@ public class GitWorktrees {
             }
             throw new IllegalArgumentException("创建 worktree 失败：" + added.getOutput().strip());
         }
-        String baselineCommit = baseCommit;
-        boolean carriedUncommitted = false;
         try {
-            if (opts.includeUncommitted() && fromCurrentHead) {
-                String applied = GitWorktreeHandoff.applyUncommittedBaseline(root, destination, baseCommit);
-                if (applied != null) {
-                    baselineCommit = applied;
-                    carriedUncommitted = true;
-                }
-            }
+            String applied = applyOptionalUncommittedBaseline(root, destination, baseCommit, opts, fromCurrentHead);
+            String baselineCommit = applied != null ? applied : baseCommit;
+            boolean carriedUncommitted = applied != null;
             Meta meta = new Meta(id, destination.toString(), root.toString(), selected, baselineCommit, worktreeBranch);
             store.store(meta);
             return new Created(meta.id(), meta.path(), meta.base(), meta.branch(), meta.commit(), meta.worktreeBranch(),
@@ -129,6 +125,12 @@ public class GitWorktrees {
             cleanupFailedCreate(root, destination, id, worktreeBranch, failure);
             throw failure;
         }
+    }
+
+    private static String applyOptionalUncommittedBaseline(Path root, Path destination, String baseCommit,
+        CreateOptions opts, boolean fromCurrentHead) {
+        if (!opts.includeUncommitted() || !fromCurrentHead) return null;
+        return GitWorktreeHandoff.applyUncommittedBaseline(root, destination, baseCommit);
     }
 
     private void cleanupFailedCreate(Path root, Path destination, String id, String worktreeBranch,
@@ -205,42 +207,47 @@ public class GitWorktrees {
             patch = GitWorktreeHandoff.buildPatch(meta);
             Checks.isTrue(opts.expectedRevision() == null || opts.expectedRevision().equals(patch.getRevision()),
                 () -> new IllegalStateException("预览后目标分支或文件已变化，请重新预览再交回"));
-            if (!patch.getDiff().isBlank()) {
-                Path basePath = Path.of(meta.base());
-                List<String> existingConflicts = GitWorktreeHandoff.existingConflicts(basePath, patch.getFiles());
-                Checks.isTrue(existingConflicts.isEmpty(), () -> new IllegalArgumentException(
-                    "原目录存在未解决的合并冲突（" + String.join("、", existingConflicts) + "），请先处理后再交回"));
-                if (patch.getConflict().isBlank()) {
-                    GitWorktreeHandoff.applyDirect(basePath, patch.getDiff());
-                } else {
-                    Checks.isTrue(opts.threeWay(), () -> new IllegalArgumentException(patch.getConflict()));
-                    Map<Path, byte[]> backup = GitWorktreeHandoff.snapshotTargets(basePath, patch.getFiles());
-                    ThreeWayOutcome outcome =
-                        GitWorktreeHandoff.applyThreeWayWithTempIndex(basePath, patch.getDiff(), patch.getFiles());
-                    mergedThreeWay = true;
-                    if (outcome.getExit() != 0) {
-                        conflictedFiles = outcome.getConflictedFiles();
-                        if (!opts.allowConflicts() || conflictedFiles.isEmpty()) {
-                            GitWorktreeHandoff.restoreTargets(backup);
-                            throw new IllegalArgumentException("三方合并存在冲突，尚未交回任何改动：" + outcome.getOutput());
-                        }
-                    }
-                }
-            }
+            HandoffApplyResult applyResult = applyHandoffDiff(Path.of(meta.base()), patch, opts);
+            mergedThreeWay = applyResult.isMergedThreeWay();
+            conflictedFiles = applyResult.getConflictedFiles();
             // diff 与合并都在两把工作区锁内完成；worktree 目录清理同样必须持锁，因此在释放锁之前收口。
             if (opts.cleanupAfterHandoff() && conflictedFiles.isEmpty()) {
                 remove(worktree, opts.deleteBranch(), registry == null ? null : operation);
                 cleaned = true;
             }
         } finally {
-            if (registry != null) {
-                registry.unregister(operation);
-            }
+            if (registry != null) registry.unregister(operation);
         }
         String note =
             GitWorktreeHandoff.buildHandoffNote(patch.getFiles(), conflictedFiles, mergedThreeWay, cleaned);
         return new Handoff(meta.base(), patch.getFiles().size(), note, mergedThreeWay, conflictedFiles,
             meta.worktreeBranch(), cleaned);
+    }
+
+    private static HandoffApplyResult applyHandoffDiff(Path basePath, Patch patch, HandoffOptions opts) {
+        if (patch.getDiff().isBlank()) return new HandoffApplyResult(false, List.of());
+        List<String> existingConflicts = GitWorktreeHandoff.existingConflicts(basePath, patch.getFiles());
+        Checks.isTrue(existingConflicts.isEmpty(), () -> new IllegalArgumentException(
+            "原目录存在未解决的合并冲突（" + String.join("、", existingConflicts) + "），请先处理后再交回"));
+        if (patch.getConflict().isBlank()) {
+            GitWorktreeHandoff.applyDirect(basePath, patch.getDiff());
+            return new HandoffApplyResult(false, List.of());
+        }
+        return applyThreeWayHandoff(basePath, patch, opts);
+    }
+
+    private static HandoffApplyResult applyThreeWayHandoff(Path basePath, Patch patch, HandoffOptions opts) {
+        Checks.isTrue(opts.threeWay(), () -> new IllegalArgumentException(patch.getConflict()));
+        Map<Path, byte[]> backup = GitWorktreeHandoff.snapshotTargets(basePath, patch.getFiles());
+        ThreeWayOutcome outcome =
+            GitWorktreeHandoff.applyThreeWayWithTempIndex(basePath, patch.getDiff(), patch.getFiles());
+        if (outcome.getExit() == 0) return new HandoffApplyResult(true, List.of());
+        List<String> conflictedFiles = outcome.getConflictedFiles();
+        if (!opts.allowConflicts() || conflictedFiles.isEmpty()) {
+            GitWorktreeHandoff.restoreTargets(backup);
+            throw new IllegalArgumentException("三方合并存在冲突，尚未交回任何改动：" + outcome.getOutput());
+        }
+        return new HandoffApplyResult(true, conflictedFiles);
     }
 
     public synchronized void remove(Path worktree) {
@@ -262,36 +269,40 @@ public class GitWorktrees {
                 () -> new IllegalStateException("worktree 目录仍有任务运行，请先停止后再删除"));
             Checks.isTrue(commands == null || !commands.hasRunningInWorkspace(target),
                 () -> new IllegalStateException("worktree 目录仍有后台命令运行，请先停止后再删除"));
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                CommandResult removed = GitWorktreeProcess.git(base, "worktree", "remove", "--force", meta.path());
-                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                    try {
-                        deleteWithRetry(target);
-                    } catch (IOException e) {
-                        throw new IllegalArgumentException("worktree 文件仍被占用，清理失败：" + e.getMessage(), e);
-                    }
-                    if (removed.getExit() != 0) {
-                        GitWorktreeProcess.checked(GitWorktreeProcess.git(base, "worktree", "prune"));
-                    }
-                } else if (removed.getExit() != 0) {
-                    GitWorktreeProcess.checked(removed);
-                }
-            } else if (Files.isDirectory(base)) {
-                GitWorktreeProcess.git(base, "worktree", "prune");
-            }
-            if (deleteBranch && meta.worktreeBranch() != null && !meta.worktreeBranch().isBlank()
-                && Files.isDirectory(base)) {
-                String baseCurrent = currentBranch(base);
-                if (!meta.worktreeBranch().equals(baseCurrent)) {
-                    GitWorktreeProcess.git(base, "branch", "-D", meta.worktreeBranch());
-                }
-            }
+            removeWorktreeDirectory(base, target, meta.path());
+            deleteWorktreeBranchIfUnused(base, meta.worktreeBranch(), deleteBranch);
             store.deleteRegistration(meta.id());
         } finally {
-            if (heldOperation == null && registry != null) {
-                registry.unregister(operation);
-            }
+            if (heldOperation == null && registry != null) registry.unregister(operation);
         }
+    }
+
+    private static void removeWorktreeDirectory(Path base, Path target, String targetPath) {
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isDirectory(base)) GitWorktreeProcess.git(base, "worktree", "prune");
+            return;
+        }
+        CommandResult removed = GitWorktreeProcess.git(base, "worktree", "remove", "--force", targetPath);
+        if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            if (removed.getExit() != 0) GitWorktreeProcess.checked(removed);
+            return;
+        }
+        deleteTargetWithRetry(target);
+        if (removed.getExit() != 0) GitWorktreeProcess.checked(GitWorktreeProcess.git(base, "worktree", "prune"));
+    }
+
+    private static void deleteTargetWithRetry(Path target) {
+        try {
+            deleteWithRetry(target);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("worktree 文件仍被占用，清理失败：" + e.getMessage(), e);
+        }
+    }
+
+    private void deleteWorktreeBranchIfUnused(Path base, String worktreeBranch, boolean deleteBranch) {
+        if (!deleteBranch || worktreeBranch == null || worktreeBranch.isBlank() || !Files.isDirectory(base)) return;
+        if (worktreeBranch.equals(currentBranch(base))) return;
+        GitWorktreeProcess.git(base, "branch", "-D", worktreeBranch);
     }
 
     /** 列出所有已登记的 worktree；{@code baseFilter} 非空时只返回属于该基础仓库（或其重叠范围）的条目。 */
@@ -301,14 +312,7 @@ public class GitWorktrees {
 
     /** 清理没有活跃会话绑定、且当前未运行的孤儿 worktree。 */
     public synchronized PruneResult pruneOrphans(Set<String> activeSessionWorkspaces, boolean deleteBranch) {
-        Set<String> normalizedActive = new LinkedHashSet<>();
-        if (activeSessionWorkspaces != null) {
-            for (String item : activeSessionWorkspaces) {
-                if (item != null && !item.isBlank()) {
-                    normalizedActive.add(GitWorktreeProcess.normalizePath(Path.of(item)));
-                }
-            }
-        }
+        Set<String> normalizedActive = normalizeActiveWorkspaces(activeSessionWorkspaces);
         List<String> removed = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         List<Meta> metas;
@@ -319,9 +323,7 @@ public class GitWorktrees {
         }
         for (Meta meta : metas) {
             String key = GitWorktreeProcess.normalizePath(Path.of(meta.path()));
-            if (normalizedActive.contains(key)) {
-                continue;
-            }
+            if (normalizedActive.contains(key)) continue;
             try {
                 remove(Path.of(meta.path()), deleteBranch);
                 removed.add(meta.id());
@@ -330,6 +332,16 @@ public class GitWorktrees {
             }
         }
         return new PruneResult(List.copyOf(removed), List.copyOf(skipped));
+    }
+
+    private static Set<String> normalizeActiveWorkspaces(Set<String> activeSessionWorkspaces) {
+        if (activeSessionWorkspaces == null || activeSessionWorkspaces.isEmpty()) return Set.of();
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String item : activeSessionWorkspaces) {
+            if (item == null || item.isBlank()) continue;
+            normalized.add(GitWorktreeProcess.normalizePath(Path.of(item)));
+        }
+        return normalized;
     }
 
     static void deleteWithRetry(Path path) throws IOException {
@@ -385,5 +397,16 @@ public class GitWorktrees {
     }
 
     public record PruneResult(List<String> removed, List<String> skipped) {
+    }
+
+    @Getter
+    private static class HandoffApplyResult {
+        private final boolean mergedThreeWay; // 是否走了三方合并路径
+        private final List<String> conflictedFiles; // 保留在工作区中的冲突文件列表
+
+        HandoffApplyResult(boolean mergedThreeWay, List<String> conflictedFiles) {
+            this.mergedThreeWay = mergedThreeWay;
+            this.conflictedFiles = conflictedFiles;
+        }
     }
 }

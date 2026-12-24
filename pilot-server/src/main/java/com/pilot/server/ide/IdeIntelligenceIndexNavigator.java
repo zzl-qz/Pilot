@@ -83,13 +83,8 @@ class IdeIntelligenceIndexNavigator {
         // 2. 在工作区符号表中匹配候选定义并按相关性排序
         List<RankedDefinition> ranked = new ArrayList<>();
         for (FileEntry entry : snapshot.files()) {
-            for (ExtractedSymbol sym : entry.symbols()) {
-                if (!matchesDefinitionSymbol(sym, simpleName, qualifiedContainer)) {
-                    continue;
-                }
-                int priority = rankDefinition(sym, currentPath, currentDir, callerIsTest, sourceContent);
-                ranked.add(new RankedDefinition(sym, priority));
-            }
+            collectMatchingDefinitions(entry, simpleName, qualifiedContainer, currentPath, currentDir, callerIsTest,
+                sourceContent, ranked);
         }
         ranked.sort(Comparator.comparingInt(RankedDefinition::getPriority).reversed()
             .thenComparing(item -> item.getSymbol().path(), String.CASE_INSENSITIVE_ORDER)
@@ -192,25 +187,35 @@ class IdeIntelligenceIndexNavigator {
         return null;
     }
 
+    private static void collectMatchingDefinitions(FileEntry entry, String simpleName, String qualifiedContainer,
+        String currentPath, String currentDir, boolean callerIsTest, String sourceContent,
+        List<RankedDefinition> ranked) {
+        for (ExtractedSymbol sym : entry.symbols()) {
+            if (!matchesDefinitionSymbol(sym, simpleName, qualifiedContainer)) continue;
+            int priority = rankDefinition(sym, currentPath, currentDir, callerIsTest, sourceContent);
+            ranked.add(new RankedDefinition(sym, priority));
+        }
+    }
+
     private static boolean collectFileReferences(String path, String content, Pattern wordPattern,
         Set<Integer> defLines, List<NavigationLocation> out) {
         List<String> lines = SourceLexHelper.splitLines(content);
         List<String> masked = SourceLexHelper.maskForExtension(FileNames.extension(path), lines);
         for (int i = 0; i < masked.size(); i++) {
             String maskedLine = masked.get(i);
-            if (maskedLine.isBlank()) {
-                continue;
-            }
-            Matcher matcher = wordPattern.matcher(maskedLine);
-            while (matcher.find()) {
-                if (out.size() >= MAX_NAV_RESULTS) {
-                    return true;
-                }
-                String rawLine = lines.get(i);
-                out.add(
-                    new NavigationLocation(path, i + 1, matcher.start() + 1, Texts.oneLine(rawLine, MAX_PREVIEW_CHARS),
-                        classifyReferenceKind(i + 1, rawLine, defLines), "index"));
-            }
+            if (maskedLine.isBlank()) continue;
+            if (collectLineReferences(path, i + 1, lines.get(i), maskedLine, wordPattern, defLines, out)) return true;
+        }
+        return false;
+    }
+
+    private static boolean collectLineReferences(String path, int lineNo, String rawLine, String maskedLine,
+        Pattern wordPattern, Set<Integer> defLines, List<NavigationLocation> out) {
+        Matcher matcher = wordPattern.matcher(maskedLine);
+        while (matcher.find()) {
+            if (out.size() >= MAX_NAV_RESULTS) return true;
+            out.add(new NavigationLocation(path, lineNo, matcher.start() + 1, Texts.oneLine(rawLine, MAX_PREVIEW_CHARS),
+                classifyReferenceKind(lineNo, rawLine, defLines), "index"));
         }
         return false;
     }
@@ -234,12 +239,7 @@ class IdeIntelligenceIndexNavigator {
         } else if (parentDir(sym.path()).equals(currentDir)) {
             score += 45;
         }
-        if (sourceContent != null && !sym.path().equals(currentPath) && sourceContent.contains(sym.name())) {
-            String stem = FileNames.stem(sym.path());
-            if (!stem.isEmpty() && sourceContent.contains(stem)) {
-                score += 30;
-            }
-        }
+        score += importedStemBonus(sym, currentPath, sourceContent);
         boolean startsUpper = !sym.name().isEmpty() && Character.isUpperCase(sym.name().charAt(0));
         boolean isType = TYPE_KINDS.contains(sym.kind());
         if (startsUpper && isType) {
@@ -251,6 +251,12 @@ class IdeIntelligenceIndexNavigator {
             score += 15;
         }
         return score;
+    }
+
+    private static int importedStemBonus(ExtractedSymbol sym, String currentPath, String sourceContent) {
+        if (sourceContent == null || sym.path().equals(currentPath) || !sourceContent.contains(sym.name())) return 0;
+        String stem = FileNames.stem(sym.path());
+        return !stem.isEmpty() && sourceContent.contains(stem) ? 30 : 0;
     }
 
     private static Set<Integer> definitionLinesFor(List<ExtractedSymbol> symbols, String symbol) {

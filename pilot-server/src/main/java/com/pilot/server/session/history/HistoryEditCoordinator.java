@@ -137,17 +137,21 @@ public class HistoryEditCoordinator {
                 Files.delete(pendingFile);
                 forceDirectory(directory);
             } catch (RuntimeException | IOException failure) {
-                try {
-                    recoverOne(pendingFile);
-                } catch (RuntimeException | IOException recovery) {
-                    failure.addSuppressed(recovery);
-                    log.warn("历史回退恢复失败，已锁定数据目录，operationId={}", id, recovery);
-                    maintenance.block("历史回退未恢复完成，请处理文件冲突并重启：" + id);
-                }
+                recoverAfterFailure(id, pendingFile, failure);
                 throw failure;
             }
         } catch (IOException failure) {
             throw new UncheckedIOException("历史文件操作失败", failure);
+        }
+    }
+
+    private void recoverAfterFailure(String id, Path pendingFile, Exception failure) {
+        try {
+            recoverOne(pendingFile);
+        } catch (RuntimeException | IOException recovery) {
+            failure.addSuppressed(recovery);
+            log.warn("历史回退恢复失败，已锁定数据目录，operationId={}", id, recovery);
+            maintenance.block("历史回退未恢复完成，请处理文件冲突并重启：" + id);
         }
     }
 

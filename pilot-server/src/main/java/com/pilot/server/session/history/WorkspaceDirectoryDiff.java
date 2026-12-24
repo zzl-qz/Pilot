@@ -136,19 +136,17 @@ final class WorkspaceDirectoryDiff {
         StringBuilder out = new StringBuilder(raw.length());
         boolean inHunk = false;
         for (String line : raw.replace("\r\n", "\n").split("\n", -1)) {
-            if (!inHunk && line.startsWith("warning: ")) {
-                continue;
-            }
+            if (!inHunk && line.startsWith("warning: ")) continue;
             if (!inHunk && line.startsWith("diff --git ")) {
                 out.append("diff --git a/").append(relPath).append(" b/").append(relPath).append('\n');
-            } else if (!inHunk && (line.startsWith("--- ") || line.startsWith("+++ "))) {
-                out.append(line.startsWith("--- ") ? "--- a/" : "+++ b/").append(relPath).append('\n');
-            } else {
-                if (!inHunk && line.startsWith("@@")) {
-                    inHunk = true;
-                }
-                out.append(line).append('\n');
+                continue;
             }
+            if (!inHunk && (line.startsWith("--- ") || line.startsWith("+++ "))) {
+                out.append(line.startsWith("--- ") ? "--- a/" : "+++ b/").append(relPath).append('\n');
+                continue;
+            }
+            if (!inHunk && line.startsWith("@@")) inHunk = true;
+            out.append(line).append('\n');
         }
         return out.toString().stripTrailing();
     }

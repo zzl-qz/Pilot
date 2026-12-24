@@ -55,13 +55,12 @@ class WorkspaceSymbolScanner {
                         truncated.set(true);
                         return FileVisitResult.TERMINATE;
                     }
-                    if (!dir.equals(root)) {
-                        String dirName = dir.getFileName() == null ? "" : dir.getFileName().toString();
-                        if (attrs.isSymbolicLink() || attrs.isOther()
-                            || WorkspaceSymbolCache.isSkippedDirectoryName(dirName) || !validator.allowsDirectory(dir)
-                            || sensitiveGuard.isDirectoryBlocked(dir)) {
-                            return FileVisitResult.SKIP_SUBTREE;
-                        }
+                    if (dir.equals(root)) return FileVisitResult.CONTINUE;
+                    String dirName = dir.getFileName() == null ? "" : dir.getFileName().toString();
+                    if (attrs.isSymbolicLink() || attrs.isOther()
+                        || WorkspaceSymbolCache.isSkippedDirectoryName(dirName) || !validator.allowsDirectory(dir)
+                        || sensitiveGuard.isDirectoryBlocked(dir)) {
+                        return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
                 }
@@ -136,22 +135,25 @@ class WorkspaceSymbolScanner {
                 continue;
             }
             String fileName = file.getFileName() == null ? "" : file.getFileName().toString();
-            if (WorkspaceSymbolCache.SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT))) {
-                continue;
-            }
-            try {
-                Path realFile = file.toRealPath();
-                if (!realFile.startsWith(realRoot)) {
-                    files.remove(relPath);
-                    continue;
-                }
-                BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
-                files.put(relPath, buildEntry(file, relPath, attrs, includeSymbols, parseCount));
-            } catch (IOException e) {
-                files.remove(relPath);
-            }
+            if (WorkspaceSymbolCache.SKIPPED_FILES.contains(fileName.toLowerCase(Locale.ROOT))) continue;
+            refreshChangedFile(file, relPath, realRoot, files, parseCount, includeSymbols);
         }
         return true;
+    }
+
+    private void refreshChangedFile(Path file, String relPath, Path realRoot, Map<String, FileEntry> files,
+        AtomicLong parseCount, boolean includeSymbols) {
+        try {
+            Path realFile = file.toRealPath();
+            if (!realFile.startsWith(realRoot)) {
+                files.remove(relPath);
+                return;
+            }
+            BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class);
+            files.put(relPath, buildEntry(file, relPath, attrs, includeSymbols, parseCount));
+        } catch (IOException e) {
+            files.remove(relPath);
+        }
     }
 
     /** 构造单文件缓存条目，按需读取受大小上限保护的文本并提取多语言符号 */
@@ -202,21 +204,25 @@ class WorkspaceSymbolScanner {
         for (String name : SensitiveFileGuard.IGNORE_FILE_NAMES) {
             Path ignoreFile = root.resolve(name);
             sb.append(name).append('=');
-            try {
-                if (Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) {
-                    BasicFileAttributes attrs =
-                        Files.readAttributes(ignoreFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-                    sb.append(attrs.lastModifiedTime().toInstant()).append(':').append(attrs.size());
-                } else {
-                    sb.append('-');
-                }
-            } catch (IOException e) {
-                log.debug("读取忽略规则文件元数据失败 {}: {}", ignoreFile, e.getMessage());
-                sb.append('?');
-            }
+            appendIgnoreFileToken(sb, ignoreFile);
             sb.append(';');
         }
         return sb.toString();
+    }
+
+    private static void appendIgnoreFileToken(StringBuilder sb, Path ignoreFile) {
+        try {
+            if (!Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) {
+                sb.append('-');
+                return;
+            }
+            BasicFileAttributes attrs =
+                Files.readAttributes(ignoreFile, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            sb.append(attrs.lastModifiedTime().toInstant()).append(':').append(attrs.size());
+        } catch (IOException e) {
+            log.debug("读取忽略规则文件元数据失败 {}: {}", ignoreFile, e.getMessage());
+            sb.append('?');
+        }
     }
 
     static boolean isUnchanged(FileEntry cached, BasicFileAttributes attrs) {
