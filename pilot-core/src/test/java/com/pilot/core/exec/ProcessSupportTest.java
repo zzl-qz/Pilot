@@ -4,7 +4,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -13,7 +17,9 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
@@ -154,6 +160,60 @@ class ProcessSupportTest {
         } finally {
             grandHandle.ifPresent(ProcessHandle::destroyForcibly);
             parent.destroyForcibly();
+        }
+    }
+
+    @Test
+    void localBackendAwaitPreservesInterruptFlagAndClosesOutputStream() {
+        AtomicBoolean closed = new AtomicBoolean(false);
+        CompletableFuture<LocalExecutionBackend.Captured> pending = new CompletableFuture<>();
+        Process stub = new Process() {
+            @Override
+            public OutputStream getOutputStream() {
+                return new ByteArrayOutputStream();
+            }
+
+            @Override
+            public InputStream getInputStream() {
+                return new ByteArrayInputStream(new byte[0]) {
+                    @Override
+                    public void close() throws IOException {
+                        closed.set(true);
+                        super.close();
+                    }
+                };
+            }
+
+            @Override
+            public InputStream getErrorStream() {
+                return InputStream.nullInputStream();
+            }
+
+            @Override
+            public int waitFor() {
+                return 0;
+            }
+
+            @Override
+            public int exitValue() {
+                return 0;
+            }
+
+            @Override
+            public void destroy() {
+            }
+        };
+
+        Thread.currentThread().interrupt();
+        try {
+            LocalExecutionBackend.Captured captured = LocalExecutionBackend.await(pending, stub);
+            Assertions.assertTrue(Thread.currentThread().isInterrupted(), "await 捕获 InterruptedException 后必须恢复线程中断位");
+            Assertions.assertTrue(closed.get(), "中断收尾必须关闭残留输出流");
+            Assertions.assertTrue(pending.isCancelled(), "中断收尾必须取消未完成的读输出任务");
+            assertEquals("", captured.getText());
+            Assertions.assertFalse(captured.isTruncated());
+        } finally {
+            Thread.interrupted();
         }
     }
 

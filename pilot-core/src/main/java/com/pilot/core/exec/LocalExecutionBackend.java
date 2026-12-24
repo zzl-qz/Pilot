@@ -130,15 +130,16 @@ public class LocalExecutionBackend implements ExecutionBackend {
         }
     }
 
-    /** 最多等 5 秒回收输出读取线程，超时还没关流（如孙进程继承了管道）就直接关流兜底 */
-    private static Captured await(CompletableFuture<Captured> future, Process process) {
+    /** 最多等 5 秒回收输出读取线程，超时或中断还没关流（如孙进程继承了管道）就直接关流兜底 */
+    static Captured await(CompletableFuture<Captured> future, Process process) {
         try {
             return future.get(5, TimeUnit.SECONDS);
         } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             try {
                 process.getInputStream().close();
             } catch (IOException ignored) {
-                // 超时收尾释放残留输出流
+                // 超时或中断收尾释放残留输出流
             }
             future.cancel(true);
             return new Captured("", false);
@@ -171,7 +172,7 @@ public class LocalExecutionBackend implements ExecutionBackend {
 
     /** 单个子进程的有界输出捕获结果 */
     @Getter
-    private static class Captured {
+    static class Captured {
         private final String text; // 解码后的输出文本
         private final boolean truncated; // 是否因超出字节上限发生截断
 

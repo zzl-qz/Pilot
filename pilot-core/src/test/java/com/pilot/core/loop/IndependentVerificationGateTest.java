@@ -1,19 +1,29 @@
 package com.pilot.core.loop;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.permission.PermissionResult;
+import com.pilot.core.tool.ToolRegistry;
 
 class IndependentVerificationGateTest {
     @TempDir
@@ -110,5 +120,47 @@ class IndependentVerificationGateTest {
         gate.onCodeChanged();
         assertEquals(IndependentVerificationGate.Status.PASS, gate.evaluate(changed, List.of()).status());
         assertEquals(3, run.get());
+    }
+
+    @Test
+    void normalizesRelativeVerificationWorkdirSeparatorsAcrossPlatforms() {
+        AgentLoopState state = new AgentLoopState((messages, tools) -> null, new ToolRegistry(),
+            (call, tool) -> PermissionResult.allow(), ApprovalBroker.denyAll(), AgentLoop.Config.defaults(),
+            Cancellation.none(), () -> null, (call, result, latencyMs) -> {});
+        Path normalizedRoot = workspace.toAbsolutePath().normalize();
+        state.configureQualityWorkspace(normalizedRoot);
+
+        AtomicReference<ToolCall> recordedCall = new AtomicReference<>();
+        state.setExecutionPolicy(new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public boolean permits(ToolCall call) {
+                recordedCall.set(call);
+                return false;
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+                return null;
+            }
+        });
+
+        AgentLoopVerificationGate verificationGate = new AgentLoopVerificationGate(state, null, null);
+        List<Message> messages = new ArrayList<>();
+        messages.add(Message.assistant("draft", List.of()));
+        LoopContext context = new LoopContext(messages, event -> {}, history -> {}, new LinkedHashSet<>(),
+            new ArrayList<>(), new RuntimeGuidance(), Set.of());
+        ToolStartGuard guard = new ToolStartGuard(Cancellation.none(), () -> null);
+
+        // 模拟 Windows 反斜杠相对路径，验证一律标准化为正斜杠
+        verificationGate.runVerificationCommand(normalizedRoot.resolve("sub\\mod"), "mvn test", context, guard);
+        assertEquals("sub/mod", recordedCall.get().args().get("workdir"));
+
+        // 根目录本身相对路径为空时，不注入多余 workdir 参数
+        verificationGate.runVerificationCommand(normalizedRoot, "mvn test", context, guard);
+        assertFalse(recordedCall.get().args().containsKey("workdir"));
     }
 }

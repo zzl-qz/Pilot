@@ -38,7 +38,7 @@ class RunCommandExecutor {
     }
 
     @Getter
-    private static class CapturedOutput {
+    static class CapturedOutput {
 
         private final byte[] bytes; // 捕获到的原始输出字节
         private final boolean truncated; // 是否触及同步输出字节上限
@@ -405,11 +405,12 @@ class RunCommandExecutor {
         return truncated;
     }
 
-    // 最多等 5 秒收完输出读线程结果，超时则关流取消防无限挂起
-    private static CapturedOutput await(CompletableFuture<CapturedOutput> future, Process process) {
+    // 最多等 5 秒收完输出读线程结果，超时或中断则关流取消防无限挂起
+    static CapturedOutput await(CompletableFuture<CapturedOutput> future, Process process) {
         try {
             return future.get(5, TimeUnit.SECONDS);
         } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             closeQuietly(process.getInputStream());
             future.cancel(true);
             return new CapturedOutput(new byte[0], false);

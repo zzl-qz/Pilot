@@ -230,6 +230,41 @@ class PlaywrightBackendRefactorTest {
         assertFalse(broker.hasInteractiveClient("s2"));
     }
 
+    @Test
+    void preservesInterruptFlagWhenReaperSleepInterrupted() {
+        Thread.currentThread().interrupt();
+        try {
+            assertFalse(PlaywrightBackendProcess.sleepReaperInterval(1_000L));
+            assertTrue(Thread.currentThread().isInterrupted(), "reaper 休眠被中断后必须恢复线程中断位");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void preservesInterruptFlagAndTerminatesSidecarWhenHandshakeInterrupted() throws Exception {
+        Path node = findNode();
+        Assumptions.assumeTrue(node != null, "当前环境缺少 Node.js，跳过 sidecar 握手中断单测");
+
+        Path home = Files.createDirectories(temp.resolve("interrupt-home"));
+        Path script = temp.resolve("silent-sidecar.mjs");
+        Files.writeString(script, "setTimeout(() => {}, 15000);\n", StandardCharsets.UTF_8);
+
+        PlaywrightBackendProcess backendProcess = new PlaywrightBackendProcess(node, script, home, MAPPER, 0L,
+                Map.of(), event -> {}, () -> false, skip -> {});
+        try {
+            Thread.currentThread().interrupt();
+            BrowserBackend.BrowserException error = assertThrows(BrowserBackend.BrowserException.class,
+                    () -> backendProcess.request(null, "probe", Map.of(), Duration.ofSeconds(5)));
+            assertTrue(Thread.currentThread().isInterrupted(), "sidecar 握手等待被中断后必须恢复线程中断位");
+            assertTrue(error.getMessage().contains("握手被中断"), error.getMessage());
+            assertFalse(backendProcess.isAlive(), "握手被中断后必须终止刚拉起的 sidecar 进程");
+        } finally {
+            Thread.interrupted();
+            backendProcess.close();
+        }
+    }
+
     private static void waitFor(BooleanSupplier condition) throws InterruptedException {
         long deadline = System.currentTimeMillis() + 5_000;
         while (System.currentTimeMillis() < deadline) {

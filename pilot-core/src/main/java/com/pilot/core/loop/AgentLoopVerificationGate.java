@@ -154,12 +154,12 @@ class AgentLoopVerificationGate {
     /**
      * 复用与手动命令一致的权限、沙箱、钩子和变更追踪运行验证命令；转后台后只轮询原任务
      */
-    private IndependentVerificationGate.CommandExecution runVerificationCommand(Path directory, String command,
+    IndependentVerificationGate.CommandExecution runVerificationCommand(Path directory, String command,
         LoopContext context, ToolStartGuard guard) {
         String workdir = directory.toString();
         Path workspace = state.getQualityWorkspace();
         if (workspace != null && directory.startsWith(workspace.toAbsolutePath().normalize())) {
-            workdir = workspace.toAbsolutePath().normalize().relativize(directory).toString();
+            workdir = workspace.toAbsolutePath().normalize().relativize(directory).toString().replace('\\', '/');
         }
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("command", command);

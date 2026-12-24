@@ -148,9 +148,7 @@ public class RunE2eSpecTool implements Tool, ProducesCheck {
     /** 按 spec 对象 -> spec 内联串 -> specJson -> specPath 的优先级解析验收契约 */
     @SuppressWarnings("unchecked")
     private E2eAcceptanceSpec resolveSpec(Map<String, Object> args) throws IOException {
-        if (args == null || args.isEmpty()) {
-            throw new IllegalArgumentException("必须提供 spec、specJson 或 specPath 参数之一");
-        }
+        Checks.isTrue(args != null && !args.isEmpty(), "必须提供 spec、specJson 或 specPath 参数之一");
 
         // 优先吃直接传进来的 spec 对象或 JSON 字符串
         Object specObj = args.get("spec");

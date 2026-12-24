@@ -214,9 +214,12 @@ class PlaywrightBackendProcess {
         try {
             handshake.get(START_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         } catch (Exception e) {
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             ProcessSupport.terminate(started);
             process = null;
-            throw new BrowserException("浏览器 sidecar 启动失败：" + (e instanceof TimeoutException ? "握手超时" : e.getMessage()));
+            String reason = e instanceof TimeoutException ? "握手超时"
+                    : (e instanceof InterruptedException ? "握手被中断" : e.getMessage());
+            throw new BrowserException("浏览器 sidecar 启动失败：" + reason);
         }
     }
 
@@ -313,11 +316,12 @@ class PlaywrightBackendProcess {
         }
     }
 
-    private static boolean sleepReaperInterval(long interval) {
+    static boolean sleepReaperInterval(long interval) {
         try {
             Thread.sleep(interval);
             return true;
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             return false;
         }
     }

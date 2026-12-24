@@ -328,4 +328,22 @@ class E2eSpecRunnerTest {
             () -> E2eSpecRunner.saveSpec(symlinkWorkspace, "escape", sample));
         assertFalse(Files.exists(outsideDir.resolve("e2e/escape.json")));
     }
+
+    @Test
+    void rejectsBlankScenarioTypeAndEmptyRunE2eSpecArgs() {
+        IllegalArgumentException nullType =
+            assertThrows(IllegalArgumentException.class, () -> E2eAcceptanceSpec.ScenarioType.fromWire(null));
+        assertEquals("场景类型 type 不能为空", nullType.getMessage());
+
+        IllegalArgumentException blankType =
+            assertThrows(IllegalArgumentException.class, () -> E2eAcceptanceSpec.ScenarioType.fromWire("   "));
+        assertEquals("场景类型 type 不能为空", blankType.getMessage());
+
+        assertEquals(E2eAcceptanceSpec.ScenarioType.FILE_PERSISTENCE,
+            E2eAcceptanceSpec.ScenarioType.fromWire(" file-persistence "));
+
+        RunE2eSpecTool tool = new RunE2eSpecTool(workspace, "sess-empty");
+        assertTrue(tool.executeResult(Map.of()).text().contains("必须提供 spec、specJson 或 specPath 参数之一"));
+        assertTrue(tool.executeResult(null).text().contains("必须提供 spec、specJson 或 specPath 参数之一"));
+    }
 }

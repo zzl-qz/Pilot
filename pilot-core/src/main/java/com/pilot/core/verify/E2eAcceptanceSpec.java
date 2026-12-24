@@ -76,10 +76,7 @@ public record E2eAcceptanceSpec(String name, String description, Long suiteTimeo
         /** 兼容蛇形、短横线与枚举大写名的场景类型反序列化入口 */
         @JsonCreator
         public static ScenarioType fromWire(String raw) {
-            if (raw == null || raw.isBlank()) {
-                throw new IllegalArgumentException("场景类型 type 不能为空");
-            }
-            String normalized = raw.strip().toLowerCase(Locale.ROOT).replace('-', '_');
+            String normalized = Checks.isNotBlank(raw, "场景类型 type 不能为空").toLowerCase(Locale.ROOT).replace('-', '_');
             for (ScenarioType type : values()) {
                 if (type.wire.equals(normalized) || type.name().equalsIgnoreCase(normalized)) {
                     return type;

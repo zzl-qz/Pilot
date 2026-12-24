@@ -6,7 +6,11 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
@@ -17,6 +21,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
@@ -1033,6 +1039,60 @@ class RunCommandToolTest {
         String result = tool.execute(Map.of("command", "mkdir -Force .pilot\\tmp\\script-run"));
 
         assertTrue(Files.isDirectory(workspace.resolve(".pilot/tmp/script-run")), result);
+    }
+
+    @Test
+    void executorAwaitPreservesInterruptFlagAndCancelsPendingOutput() {
+        AtomicBoolean closed = new AtomicBoolean(false);
+        CompletableFuture<RunCommandExecutor.CapturedOutput> pending = new CompletableFuture<>();
+        Process stub = new Process() {
+            @Override
+            public OutputStream getOutputStream() {
+                return new ByteArrayOutputStream();
+            }
+
+            @Override
+            public InputStream getInputStream() {
+                return new ByteArrayInputStream(new byte[0]) {
+                    @Override
+                    public void close() throws IOException {
+                        closed.set(true);
+                        super.close();
+                    }
+                };
+            }
+
+            @Override
+            public InputStream getErrorStream() {
+                return InputStream.nullInputStream();
+            }
+
+            @Override
+            public int waitFor() {
+                return 0;
+            }
+
+            @Override
+            public int exitValue() {
+                return 0;
+            }
+
+            @Override
+            public void destroy() {
+            }
+        };
+
+        Thread.currentThread().interrupt();
+        try {
+            RunCommandExecutor.CapturedOutput captured = RunCommandExecutor.await(pending, stub);
+            assertTrue(Thread.currentThread().isInterrupted(), "await 捕获 InterruptedException 后必须恢复线程中断位");
+            assertTrue(closed.get(), "中断收尾必须关闭子进程输出流");
+            assertTrue(pending.isCancelled(), "中断收尾必须取消未完成的输出读取任务");
+            assertEquals(0, captured.getBytes().length);
+            assertFalse(captured.isTruncated());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     private RunCommandTool tool() {
