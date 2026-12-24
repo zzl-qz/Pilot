@@ -64,12 +64,15 @@ final class RunCommandOutputFormatter {
      */
     static String renderSyncResult(String displayCommand, List<String> actual, int exitCode, long latencyMs,
         String output, boolean unsandboxed, Path workspace) {
+        // 先拼失败时的沙箱诊断前缀，再输出命令、退出码和耗时等基础元信息
         StringBuilder out = new StringBuilder(syncFailurePrefix(displayCommand, output, exitCode, unsandboxed, workspace));
         out.append("命令: ").append(displayCommand).append('\n').append("退出码: ").append(exitCode).append('\n')
             .append("耗时: ").append(latencyMs).append(" ms\n");
         if (!actual.isEmpty() && !displayCommand.equals(String.join(" ", actual))) {
             out.append("实际执行: ").append(String.join(" ", actual)).append('\n');
         }
+
+        // 输出正文先做密钥脱敏再按 16K 截断；非 0 退出码追加构建/测试高信号失败摘要
         String redacted = redact(output);
         out.append("输出:\n").append(truncate(redacted));
         while (!out.isEmpty() && out.charAt(out.length() - 1) == '\n') {
@@ -81,6 +84,7 @@ final class RunCommandOutputFormatter {
         return out.toString();
     }
 
+    // 同步命令失败时，按优先级生成嵌套沙箱/Docker 不可用/出沙箱建议的顶部诊断前缀
     private static String syncFailurePrefix(String displayCommand, String output, int exitCode, boolean unsandboxed,
         Path workspace) {
         if (exitCode == 0) return "";
@@ -96,6 +100,7 @@ final class RunCommandOutputFormatter {
      * 已结束托管命令的首次日志视图：<= 16,000 字符原样展示，超出时首尾各取一段保留编译/测试汇总与异常栈
      */
     static String formatCompletedOutput(CommandTaskManager commandTasks, String sessionId, String taskId) {
+        // 日志短就直接整段内联返回
         long total = commandTasks.logLength(sessionId, taskId);
         if (total <= COMPLETED_INLINE_CHARS) {
             CommandTaskManager.LogChunk chunk = commandTasks.logs(sessionId, taskId, 0, MAX_OUTPUT_CHARS);
@@ -105,6 +110,8 @@ final class RunCommandOutputFormatter {
             return "\n输出:\n" + chunk.text()
                 + (chunk.truncated() || !chunk.eof() ? "\n… 后续日志使用 command_logs，offset=" + chunk.nextOffset() : "");
         }
+
+        // 日志过长时各取开头 5K + 结尾 9K，中间给 command_logs 偏移量按需翻阅
         CommandTaskManager.LogChunk head = commandTasks.logs(sessionId, taskId, 0, COMPLETED_HEAD_CHARS);
         long tailOffset = Math.max(COMPLETED_HEAD_CHARS, total - COMPLETED_TAIL_CHARS);
         CommandTaskManager.LogChunk tail = commandTasks.logs(sessionId, taskId, tailOffset, COMPLETED_TAIL_CHARS + 200);
@@ -126,6 +133,7 @@ final class RunCommandOutputFormatter {
         return out.toString();
     }
 
+    // 给转后台运行的命令补上当前尾日志，如果是开发服务命令顺手提醒改用 manage_service
     static String backgroundTailAndDevHint(CommandTaskManager commandTasks, String sessionId, String taskId,
         String displayCommand) {
         StringBuilder out = new StringBuilder();
@@ -139,6 +147,7 @@ final class RunCommandOutputFormatter {
         return out.toString();
     }
 
+    // 生成前台静默或超时转后台的提示文案，避免模型误以为卡死又重跑一条相同命令
     static String handoff(CommandTaskManager.Task task, ForegroundPace.Release release) {
         String reason = release == ForegroundPace.Release.SILENT
             ? "这条命令已经有一段时间没有新输出，不像测试或构建那种正常变慢。已转到后台，没有杀掉。先用 command_logs 看它停在哪，再用 command_status 确认。不要再启动一条同样的命令。"
@@ -226,6 +235,7 @@ final class RunCommandOutputFormatter {
         return null;
     }
 
+    // 生成供 CompletionGate 核验用的命令执行摘要（区分测试通过、退出码、追踪残缺与运行出错）
     static String checkSummary(PathValidator paths, CommandTaskManager commandTasks, String sessionId, ToolCall call,
         String result) {
         if (result == null) {
@@ -286,6 +296,7 @@ final class RunCommandOutputFormatter {
         return headline + "\n" + hint;
     }
 
+    // 识别把内置工具名（如 git_status）错当成 shell 命令执行的情况，给出纠正提示
     static String toolNameCommandHint(List<String> command) {
         if (command == null || command.isEmpty()) {
             return "";
@@ -302,6 +313,7 @@ final class RunCommandOutputFormatter {
         return ProcessSupport.decode(bytes);
     }
 
+    // 替换进程环境变量里疑似密钥的值，再过一遍正则密钥擦除器
     static String redact(String text) {
         if (text == null || text.isEmpty()) {
             return text == null ? "" : text;
@@ -315,6 +327,7 @@ final class RunCommandOutputFormatter {
         return SecretScrubber.scrub(result);
     }
 
+    // 超 16K 字符时保留前 6K + 后 10K，避免单条命令把上下文撑爆
     private static String truncate(String text) {
         if (text.length() <= MAX_OUTPUT_CHARS) {
             return text;
@@ -324,11 +337,13 @@ final class RunCommandOutputFormatter {
         return head + "\n… 输出已截断（共 " + text.length() + " 字符）…\n" + tail;
     }
 
+    // 从 cat/head/tail/sed/type 等读文件命令里抽出目标工作区普通文件列表，用来拦截重复倒全文
     private static List<Path> dumpedFiles(PathValidator paths, String command) {
         String[] tokens = command.strip().split("\\s+");
         if (tokens.length == 0 || !FILE_DUMPS.contains(CommandPolicy.leaf(tokens[0]).toLowerCase(Locale.ROOT))) {
             return List.of();
         }
+        // 跳过选项开关和含管道/通配符的片段，只把落在工作区内的真实普通文件加入检查清单
         List<Path> found = new ArrayList<>();
         for (int index = 1; index < tokens.length; index++) {
             String token = tokens[index];

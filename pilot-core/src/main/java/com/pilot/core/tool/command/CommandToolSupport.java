@@ -81,14 +81,19 @@ final class CommandToolSupport {
         return render(task, true);
     }
 
+    // 渲染托管任务的完整状态卡片（供 command_status 与后台/失败任务回显）
     static String render(CommandTaskManager.Task task, boolean reportFailure) {
         if (task == null) {
             return "ERROR: 当前会话没有该命令任务";
         }
+
+        // 非运行中且非正常完成时，按需在首行打上 ERROR 前缀，方便上层一眼识别失败
         StringBuilder result = new StringBuilder();
         if (reportFailure && !running(task) && !CommandTaskStatus.COMPLETED.is(task.status())) {
             result.append("ERROR: 命令未成功完成（").append(task.status()).append("）\n");
         }
+
+        // 按固定键值格式输出任务元信息（checkSummary 会正则解析“任务ID/状态”这两行，格式不要随意改）
         result.append("任务ID: ").append(task.taskId()).append('\n').append("状态: ").append(task.status()).append('\n')
             .append("命令: ").append(task.command()).append('\n').append("工作目录: ").append(task.workdir()).append('\n')
             .append("后台运行: ").append(task.background()).append('\n').append("超时秒数: ").append(task.timeoutSeconds())
@@ -206,6 +211,7 @@ final class CommandToolSupport {
         return "\n输出:\n" + prefix + text;
     }
 
+    // 仅当任务已经非正常结束时读取尾部日志，运行中或正常完成的任务直接返回 null
     static LogTail failedTaskTail(CommandTaskManager tasks, CommandTaskManager.Task task, String ownerSessionId,
         int tailChars) {
         if (tasks == null || task == null || running(task) || CommandTaskStatus.COMPLETED.is(task.status())) {
@@ -214,6 +220,7 @@ final class CommandToolSupport {
         return readLogTail(tasks, task, ownerSessionId, tailChars);
     }
 
+    // 读取任务日志末尾最多 tailChars 字符（多留 200 字符缓冲避免截在多字节或边界处）
     static LogTail readLogTail(CommandTaskManager tasks, CommandTaskManager.Task task, String ownerSessionId,
         int tailChars) {
         String session = ownerSessionId == null ? task.sessionId() : ownerSessionId;

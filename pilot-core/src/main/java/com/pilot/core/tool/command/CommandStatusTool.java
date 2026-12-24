@@ -71,6 +71,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         return executeResult(args).text();
     }
 
+    // 包装等待逻辑，把中断与参数异常转成对模型友好的 ERROR 文案
     @Override
     protected ToolResult executeResult(Args args) {
         try {
@@ -83,6 +84,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         }
     }
 
+    // 在 waitSeconds 期限内轮询任务状态；长时间无输出疑似卡死时提前唤醒返回，任务结束且启用追踪时再做变更核对
     private ToolResult executeWait(Args args) throws InterruptedException {
         // 等待与变更核对分开计时，避免长测试等待耗光变更核对预算
         long wait = args.waitSeconds() == null ? 0L : args.waitSeconds();
@@ -93,6 +95,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         long deadline = waitStart + TimeUnit.SECONDS.toNanos(wait);
         boolean stalledEarly = false;
 
+        // 每 100ms 刷新一次状态；只要任务提前结束或满足静默卡住条件立刻跳出等待
         while (CommandToolSupport.running(task) && System.nanoTime() < deadline) {
             Thread.sleep(100);
             task = tasks.get(sessionId, args.taskId(), owner);
@@ -102,6 +105,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
             }
         }
 
+        // 任务仍在跑或没开变更追踪就直接返回状态卡片；已结束且开着追踪则进入 5 秒有界核对
         String rendered = buildRenderedStatus(task, owner, stalledEarly);
         if (task == null || CommandToolSupport.running(task) || task.changeTracking() == null
             || !task.changeTracking().active()) {
@@ -110,6 +114,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         return finishChangeTracking(task, rendered);
     }
 
+    // 判断任务是否满足“已等满最小时间 + 本轮等待零新日志 + 连续静默超阈值”，满足即提前唤醒防盲等
     private boolean isStalledEarly(CommandTaskManager.Task task, String owner, long waitStart, long initialLogLen) {
         if (!CommandToolSupport.running(task)) return false;
         long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStart);
@@ -123,14 +128,19 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         return CommandToolSupport.checkSummary(tasks, sessionId, result, root);
     }
 
+    // 拼装最终状态文本：主体状态 + 静默提示 + 嵌套沙箱提示 + 尾日志 + 构建/测试失败摘要
     private String buildRenderedStatus(CommandTaskManager.Task task, String owner, boolean stalledEarly) {
         String rendered = CommandToolSupport.render(task) + runningQuietNote(task, owner, stalledEarly);
+
+        // 命中嵌套沙箱拒绝时把提示置顶，防止调用方把沙箱环境限制当业务 Bug 反复排查
         String sandboxHint = CommandToolSupport.running(task)
             ? CommandToolSupport.liveNestedSandboxHint(tasks, task, owner)
             : CommandToolSupport.nestedSandboxHint(tasks, task, owner);
         if (!sandboxHint.isEmpty()) {
             rendered = sandboxHint + "\n" + rendered;
         }
+
+        // 失败任务优先附带专门的失败尾部日志；运行中或成功任务则附带最近 4000 字符输出方便观察进展
         String failureTail = CommandToolSupport.failureLogTail(tasks, task, owner);
         if (!failureTail.isEmpty()) {
             rendered += failureTail;
@@ -148,6 +158,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         return rendered;
     }
 
+    // 运行中静默超过 10 秒时展示静默时长，超过卡死阈值时额外提示可直接 stop_command 排查
     private String runningQuietNote(CommandTaskManager.Task task, String owner, boolean stalledEarly) {
         if (!CommandToolSupport.running(task)) return "";
         long quietMillis = tasks.quietMillis(sessionId, task.taskId(), owner);
@@ -163,6 +174,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         return note.toString();
     }
 
+    // 给工作区变更核对单独预留 5 秒预算，超时或核对不完整时明确打标，绝不误放验证通过
     private ToolResult finishChangeTracking(CommandTaskManager.Task finished, String rendered)
         throws InterruptedException {
         long leftNanos = TimeUnit.SECONDS.toNanos(CHANGE_TRACKING_BUDGET_SECONDS);
@@ -176,6 +188,8 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
             Throwable cause = e.getCause() == null ? e : e.getCause();
             result = new CommandChangeTracker.Result(List.of(), false, String.valueOf(cause.getMessage()));
         }
+
+        // 不完整的变更核对打上全局标记，CommandToolSupport.checkSummary 会据此否决本次验证证据
         if (!result.complete()) {
             rendered = ToolResults.CHANGE_TRACKING_INCOMPLETE + "；不得据此宣称验证通过：" + result.warning() + "\n" + rendered;
         } else if (!result.warning().isBlank()) {

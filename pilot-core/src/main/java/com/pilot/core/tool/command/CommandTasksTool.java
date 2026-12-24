@@ -29,15 +29,20 @@ public class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTasksToo
         this.tasks = Checks.isNotNull(tasks, "命令任务管理器不能为空");
     }
 
+    // 列出本机受管命令任务表格（可选过滤掉已结束任务），并附带跨会话 ownerSessionId 使用提醒
     @Override
     public String execute(Args args) {
         boolean includeFinished = args.includeFinished() == null || args.includeFinished();
         int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
+
+        // 从任务管理器取出已按活跃度排序的全局列表，按开关过滤并截断到 limit 条
         List<CommandTaskManager.Task> shown = tasks.listAll().stream()
             .filter(task -> includeFinished || CommandTaskStatus.active(task.status())).limit(limit).toList();
         if (shown.isEmpty()) {
             return "本机没有" + (includeFinished ? "" : "运行中的") + "命令任务。";
         }
+
+        // 拼接汇总头与制表符明细表，末尾说明跨会话接管和重启后 INTERRUPTED 状态的含义
         long running = shown.stream().filter(task -> CommandTaskStatus.active(task.status())).count();
         StringBuilder result = new StringBuilder();
         result.append("共 ").append(shown.size()).append(" 条命令任务，其中运行中 ").append(running).append(" 条");

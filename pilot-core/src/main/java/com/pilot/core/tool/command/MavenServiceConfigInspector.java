@@ -53,6 +53,8 @@ final class MavenServiceConfigInspector {
         boolean separateMgmtPort = false;
         int managePort = 0;
         Path resDir = dir.resolve("src/main/resources");
+
+        // 1. 先按常见 Spring 配置文件顺序扫 server.port 和 management.server.port
         for (String cfgName : SPRING_CONFIG_FILES) {
             String text = ServiceRecipeSupport.readBounded(realRoot, resDir.resolve(cfgName));
             if (text.isBlank()) {
@@ -66,6 +68,8 @@ final class MavenServiceConfigInspector {
                 separateMgmtPort = true;
             }
         }
+
+        // 2. 非 Spring Boot 的自定义 Java 服务（如 Netty/Vert.x）再去扫自定义资源文件里的端口，找不到则兜底 8080
         if (port == 0 && !springBoot && Files.isDirectory(resDir)) {
             int[] custom = inspectCustomResourcePorts(realRoot, resDir);
             port = custom[0];
@@ -78,6 +82,7 @@ final class MavenServiceConfigInspector {
         return new JavaServiceConfig(port, separateMgmtPort, managePort, healthPath);
     }
 
+    // 拼出服务就绪检查 URL：非 Spring 服务有独立管理口时直接打管理口，其余统一挂在主端口占位符上
     static String resolveJavaReadyUrl(String portEnv, JavaServiceConfig cfg, boolean springBoot) {
         if (!springBoot && cfg.getManagePort() > 0) {
             return cfg.getHealthPath() == null || cfg.getHealthPath().isBlank() ? ""
@@ -87,11 +92,14 @@ final class MavenServiceConfigInspector {
         return "http://127.0.0.1:${" + portEnv + "}" + path;
     }
 
+    // 按优先级扫描 src/main/java（最多 32 个文件），找指定字面量或健康检查路由注解
     static String scanJavaMainFiles(Path realRoot, Path dir, String literalNeedle) {
         Path srcMain = dir.resolve("src/main/java");
         if (!Files.isDirectory(srcMain)) {
             return null;
         }
+
+        // 启动类、Health 类、Controller/Server 类优先扫描，避免在大模块里受 32 文件上限影响漏掉路由
         List<Path> files;
         try (Stream<Path> walk = Files.walk(srcMain, 8)) {
             files = walk.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().endsWith(".java"))
@@ -108,6 +116,7 @@ final class MavenServiceConfigInspector {
         return null;
     }
 
+    // 在单个 Java 源码里查找目标字面量或健康检查注解路由（/health、/healthz、/api/health、/_manage/health）
     private static String matchJavaFile(String code, String literalNeedle) {
         if (literalNeedle != null) return code.contains(literalNeedle) ? literalNeedle : null;
         Matcher m = HEALTH_ROUTE_MAPPING.matcher(code);
@@ -115,16 +124,20 @@ final class MavenServiceConfigInspector {
         return MANAGE_HEALTH_LITERAL.matcher(code).find() ? "/_manage/health" : null;
     }
 
+    // 从 .properties 文本中提取 [server.port, management.server.port]
     private static int[] parsePropertiesPorts(String text) {
         return new int[] {ServiceRecipeSupport.firstPort(PROP_SERVER_PORT, text),
             ServiceRecipeSupport.firstPort(PROP_MGMT_PORT, text)};
     }
 
+    // 轻量逐行解析 YAML 里的业务端口和管理端口（兼容扁平 server.port 和分层缩进写法，不引入重型 YAML 解析器）
     private static int[] parseYamlPorts(String text, boolean springMode) {
         int serverPort = 0;
         int mgmtPort = 0;
         String topSection = "";
         boolean inMgmtServer = false;
+
+        // 逐行跟踪顶层节名（server / management）和缩进，把 port: 归属到对应端口槽位
         for (String line : text.split("\\R")) {
             String trimmed = line.strip();
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
@@ -140,6 +153,8 @@ final class MavenServiceConfigInspector {
                 mgmtPort = flatMgmt;
                 continue;
             }
+
+            // 顶格 key 重置顶层节；management 下的 server: 单独标记进入管理端口块
             int indent = leadingSpaces(line);
             if (indent == 0 && trimmed.endsWith(":")) {
                 topSection = trimmed.substring(0, trimmed.length() - 1).toLowerCase(Locale.ROOT);
@@ -163,6 +178,7 @@ final class MavenServiceConfigInspector {
         return new int[] {serverPort, mgmtPort};
     }
 
+    // 扫描自定义非日志配置文件（跳过 logback/log4j），提取非 Spring 项目的服务端口与管理端口
     private static int[] inspectCustomResourcePorts(Path realRoot, Path resDir) {
         List<Path> candidates = listRegularFilesSorted(resDir, "扫描自定义资源端口配置失败");
         for (Path file : candidates) {
@@ -176,6 +192,7 @@ final class MavenServiceConfigInspector {
         return new int[] {0, 0};
     }
 
+    // 推导健康检查路径：优先用同端口的 Actuator，其次扫源码与资源文件，最后退回根路径 "/"
     private static String detectJavaHealthPath(Path realRoot, Path dir, String rawPom, boolean springBoot,
         boolean separateMgmtPort, int managePort) {
         if (hasSpringBootActuatorOnMainPort(rawPom, springBoot, separateMgmtPort)) return "/actuator/health";
@@ -185,6 +202,7 @@ final class MavenServiceConfigInspector {
         return !springBoot && managePort > 0 ? "" : "/";
     }
 
+    // 判断 pom.xml 运行期依赖里是否引入了 actuator 且未拆到独立管理端口
     private static boolean hasSpringBootActuatorOnMainPort(String rawPom, boolean springBoot,
         boolean separateMgmtPort) {
         if (!springBoot || separateMgmtPort) return false;
@@ -192,6 +210,7 @@ final class MavenServiceConfigInspector {
         return runtimePom.toLowerCase(Locale.ROOT).contains("spring-boot-starter-actuator");
     }
 
+    // 检查资源配置文件中是否显式配置了 /_manage/health 探活路由
     private static String scanResourceManageHealth(Path realRoot, Path resDir) {
         if (!Files.isDirectory(resDir)) return null;
         for (Path file : listRegularFilesSorted(resDir, "扫描资源文件健康检查路径失败")) {
@@ -213,6 +232,7 @@ final class MavenServiceConfigInspector {
         }
     }
 
+    // 给源码文件排扫描优先级：启动类和健康检查类最高，Controller/Server 次之
     private static int javaFileScanPriority(Path file) {
         String name = file.getFileName().toString();
         if (name.endsWith("Application.java") || name.endsWith("Bootstrap.java") || name.contains("Health")) {

@@ -124,6 +124,7 @@ class RunCommandPlanner {
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
+    // 合并动态沙箱模式、布尔开关与全局默认模式，显式 sandboxMode 优先级最高
     static SandboxMode resolveConfiguredSandboxMode(BooleanSupplier sandboxEnabled, Supplier<SandboxMode> sandboxMode) {
         SandboxMode mode = sandboxMode != null ? sandboxMode.get() : null;
         if (mode != null) {
@@ -141,6 +142,7 @@ class RunCommandPlanner {
         return resolveConfiguredSandboxMode(sandboxEnabled, sandboxMode);
     }
 
+    // 判断本次命令能否按只读免审批放行
     boolean readOnly(Map<String, Object> args) {
         Preparation preparation = prepare(args, true);
         if (preparation.error() == null) {
@@ -156,6 +158,7 @@ class RunCommandPlanner {
         return true;
     }
 
+    // 判断命令是否已被策略硬拦截（无需再弹窗审批，直接交给执行层返回错误）
     boolean hardBlocked(Map<String, Object> args) {
         Preparation preparation = prepare(args, true);
         return preparation.error() != null && !preparation.error().contains("Windows 上执行命令需要 PowerShell");
@@ -165,6 +168,7 @@ class RunCommandPlanner {
         return confirmInfo(args) != null;
     }
 
+    // 判断即使在自动审批模式下也必须弹窗请用户确认（高危命令或显式申请脱离沙箱）
     boolean approvalRequiredEvenInAuto(Map<String, Object> args) {
         if (confirm(args)) {
             return true;
@@ -177,16 +181,21 @@ class RunCommandPlanner {
         return mode instanceof String value && !value.isBlank() && !"sandboxed".equalsIgnoreCase(value);
     }
 
+    // 生成展示给用户的审批提示文案，命令内容先做脱敏，出沙箱场景额外说明“仅本条命令生效”
     String approvalDescription(Map<String, Object> args) {
         ConfirmInfo info = confirmInfo(args);
         if (info == null) {
             return null;
         }
+
+        // 先脱敏原始命令，避免把命令里的 token/密钥原样印在审批弹窗里
         String raw = ToolSupport.stringArg(args, "command");
         String commandText = raw == null || raw.isBlank() ? "" : RunCommandOutputFormatter.redact(raw.strip());
         if (!info.isUnsandboxed()) {
             return commandText.isEmpty() ? info.getReason() : info.getReason() + "（命令：" + commandText + "）";
         }
+
+        // 申请临时出沙箱时写明影响范围，提醒用户批准后也仅对这一条命令放开隔离
         StringBuilder out = new StringBuilder("申请临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）\n");
         out.append("原因：").append(info.getReason());
         if (!commandText.isEmpty()) out.append("\n命令：").append(commandText);
@@ -194,6 +203,7 @@ class RunCommandPlanner {
         return out.toString();
     }
 
+    // 构造附带在审批记录里的结构化绑定元数据，供权限层精确核对“同意的就是这一条”
     Map<String, Object> approvalBinding(Map<String, Object> args) {
         ConfirmInfo info = confirmInfo(args);
         if (info == null) {
@@ -209,6 +219,7 @@ class RunCommandPlanner {
         return Map.copyOf(binding);
     }
 
+    // 先解析原始工具参数再执行准备与校验
     Preparation prepare(Map<String, Object> args, boolean enforceScope) {
         RunCommandArgs parsed;
         try {
@@ -219,11 +230,14 @@ class RunCommandPlanner {
         return prepare(parsed, enforceScope);
     }
 
+    // 构建或复用同轮短 TTL 准备结果：同一次工具调用会被 readOnly/confirm/execute 连续查询，缓存能省掉重复解析 AST
     Preparation prepare(RunCommandArgs args, boolean enforceScope) {
         String raw = args.getCommand();
         if (raw == null) {
             return Preparation.error("ERROR: 缺少参数 command");
         }
+
+        // 把参数、沙箱状态、读保护版本号和受保护端口哈希拼进缓存键，任一上下文变了就自动失效
         EffectiveSandbox effectiveSandbox = resolveEffectiveSandbox(RunCommandArgs.requestedUnsandboxed(args));
         boolean effectiveEnforceScope = enforceScope && paths.scope() != null;
         PrepCacheKey cacheKey = new PrepCacheKey(args, effectiveEnforceScope, effectiveSandbox,
@@ -235,6 +249,7 @@ class RunCommandPlanner {
             return cached.getPreparation();
         }
 
+        // 缓存未命中时重新计算；目录不存在这种瞬态错误不缓存，避免目录刚创建好就被旧缓存误杀
         computeCount.incrementAndGet();
         Preparation computed = RunCommandPlanBuilder.build(paths, supportsTasks, enforceDedicatedTools,
             managedServiceMode, args, raw, effectiveEnforceScope, effectiveSandbox.getMode(),
@@ -249,6 +264,7 @@ class RunCommandPlanner {
      * 为受管本地服务准备并校验命令，完整复用词法解析、策略、路径与工作区安全边界
      */
     Preparation prepareForService(String rawCommand, String workdir, boolean enforceScope) {
+        // 先按受管服务规则组装后台命令参数，再复用完整准备与安全策略链路
         RunCommandArgs commandArgs;
         try {
             commandArgs = RunCommandArgs.forService(rawCommand, workdir);
@@ -259,6 +275,8 @@ class RunCommandPlanner {
         if (prep.error() != null) {
             return prep;
         }
+
+        // manage_service 只负责起本地常驻服务，禁止借它偷偷跑需要出沙箱的宿主机安装命令
         if (prep.prepared().unsandboxed()) {
             return Preparation.error(
                 "ERROR: manage_service 仅用于启动本地受管服务，不支持需要脱离 OS 沙箱的宿主机安装命令（" + prep.prepared().unsandboxedReason() + "）");
@@ -266,6 +284,7 @@ class RunCommandPlanner {
         return prep;
     }
 
+    // 提取需要用户确认的原因，出沙箱原因优先于普通高危确认原因
     private ConfirmInfo confirmInfo(Map<String, Object> args) {
         Preparation preparation = prepare(args, false);
         if (preparation.error() != null) {
@@ -278,6 +297,7 @@ class RunCommandPlanner {
         return prepared.confirmReason() == null ? null : new ConfirmInfo(prepared.confirmReason(), false);
     }
 
+    // 综合单次出沙箱申请、用户沙箱配置与本机 OS 沙箱可用性，算出本次命令真正生效的隔离级别
     private EffectiveSandbox resolveEffectiveSandbox(boolean unsandboxedRequested) {
         if (unsandboxedRequested) {
             return new EffectiveSandbox(SandboxMode.DANGER_FULL_ACCESS,

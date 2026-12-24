@@ -64,6 +64,7 @@ public class GuardianApprovalReviewer {
             List<String> recentContextSteps,
             boolean isHardBlocked) {
 
+        // 规范化输入字段，防止 null 集合在后续脱敏和读取时抛空指针
         public ReviewRequest {
             toolName = Copies.trimmed(toolName);
             argsSummary = Copies.text(argsSummary);
@@ -81,6 +82,7 @@ public class GuardianApprovalReviewer {
      */
     public record ReviewOutcome(Decision decision, int riskScore, String reason) {
 
+        // 风险分强行钳制在 0~100 之间，避免调用方传出离谱数值
         public ReviewOutcome {
             decision = Checks.isNotNull(decision, "decision 不能为空");
             riskScore = Math.max(0, Math.min(100, riskScore));
@@ -109,6 +111,9 @@ public class GuardianApprovalReviewer {
         this(modelClient, DEFAULT_TIMEOUT, DEFAULT_MAX_ALLOW_RISK_SCORE, ignored -> "");
     }
 
+    /**
+     * 构造审查器并限制超时范围，避免超时设太短频繁误退回，或设太长把审批卡死
+     */
     public GuardianApprovalReviewer(ModelClient modelClient, Duration timeout, int maxAllowRiskScore,
                                     Function<ReviewRequest, String> hardRedlineChecker) {
         this.modelClient = Checks.isNotNull(modelClient, "modelClient 不能为空");
@@ -141,7 +146,11 @@ public class GuardianApprovalReviewer {
         return invokeReadOnlyWithTimeout(messages, request.toolName());
     }
 
+    /**
+     * 调模型之前先跑确定性安全拦截：硬红线直接拒，人工专属或不可逆高危操作直接升级人工
+     */
     private ReviewOutcome evaluateHardPrechecks(ReviewRequest request) {
+        // 已经被上游标为硬阻断，或者命中前置红线规则，直接拒绝，不给模型讨价还价的机会
         if (request.isHardBlocked() || Boolean.TRUE.equals(request.structuredArgs().get("hardBlocked"))) {
             return ReviewOutcome.deny(HARD_BLOCK_RISK_SCORE, "调用已命中硬红线拦截，Guardian 禁止放行");
         }
@@ -150,6 +159,8 @@ public class GuardianApprovalReviewer {
             return ReviewOutcome.deny(HARD_BLOCK_RISK_SCORE,
                     "命中前置硬红线（" + GuardianApprovalCodec.truncateReason(redlineReason) + "），Guardian 禁止放行");
         }
+
+        // 计划审批、向用户提问和超出沙箱的不可逆操作必须让人亲自点头
         if (HUMAN_ONLY_TOOLS.contains(request.toolName())) {
             return ReviewOutcome.escalate(IRREVERSIBLE_RISK_SCORE, "该工具必须由人工显式确认，Guardian 不自动放行");
         }
@@ -160,11 +171,17 @@ public class GuardianApprovalReviewer {
         return null;
     }
 
+    /**
+     * 在虚拟线程里限时调用只读审查模型；超时、中断或报错一律保守转人工审批
+     */
     private ReviewOutcome invokeReadOnlyWithTimeout(List<Message> messages, String toolName) {
+        // 传入空工具列表并在专用作用域内发起请求，从根源上不让审查模型调任何工具
         CompletableFuture<ModelResponse> future = CompletableFuture.supplyAsync(
                 () -> ModelRequestScope.within("guardian-approval", null, true,
                         () -> modelClient.chat(messages, List.of())),
                 REVIEW_EXECUTOR);
+
+        // 等待模型返回，一旦超时、被中断或抛错，立刻取消任务并降级人工审批
         try {
             return evaluateResponse(future.get(timeout.toMillis(), TimeUnit.MILLISECONDS));
         } catch (TimeoutException timeoutError) {
@@ -181,6 +198,9 @@ public class GuardianApprovalReviewer {
         }
     }
 
+    /**
+     * 拆出底层真实异常打告警，再按保守策略转给人工审批
+     */
     private static ReviewOutcome failClosedOnCallError(String toolName, Exception callError) {
         Throwable cause = callError instanceof ExecutionException && callError.getCause() != null
                 ? callError.getCause()
@@ -189,6 +209,9 @@ public class GuardianApprovalReviewer {
         return ReviewOutcome.escalate(HARD_BLOCK_RISK_SCORE, "Guardian 审查异常，按 Fail-Closed 策略升级人工审批");
     }
 
+    /**
+     * 验收模型响应：空响应或违规吐出 tool_calls 直接转人工，正常文本再交给解码器判分
+     */
     private ReviewOutcome evaluateResponse(ModelResponse response) {
         if (response == null) {
             return ReviewOutcome.escalate(HARD_BLOCK_RISK_SCORE, "Guardian 返回空响应，按 Fail-Closed 策略升级人工审批");

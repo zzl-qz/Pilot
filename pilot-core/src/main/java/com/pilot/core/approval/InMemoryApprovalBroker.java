@@ -50,6 +50,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         this(timeout, Clock.systemUTC());
     }
 
+    /**
+     * 构造审批注册表并校验默认超时必须为正数
+     */
     public InMemoryApprovalBroker(Duration timeout, Clock clock) {
         Checks.isNotNull(timeout, "timeout 不能为空");
         Checks.isTrue(!timeout.isNegative() && !timeout.isZero(), "timeout 必须为正数");
@@ -63,6 +66,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         return register("", callId, toolName, argsSummary, args);
     }
 
+    /**
+     * 登记一条挂起中的审批请求并挂上自动超时拒绝，避免人不在时 Agent 线程无限期卡死
+     */
     @Override
     public CompletableFuture<Boolean> register(String sessionId, String callId, String toolName, String argsSummary,
                                                Map<String, Object> args) {
@@ -90,6 +96,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         return future;
     }
 
+    /**
+     * 计划审批需要人慢慢看方案，至少给 30 分钟；但如果全局超时本身很短（单测场景）就别强行拉长
+     */
     private Duration effectiveTimeout(String toolName) {
         boolean isPlanApproval = ToolNames.REQUEST_PLAN_APPROVAL.equals(toolName);
         if (isPlanApproval && timeout.compareTo(SHORT_TEST_TIMEOUT_THRESHOLD) >= 0
@@ -104,6 +113,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         return resolve(callId, approved, "");
     }
 
+    /**
+     * 落地用户审批决定并唤醒等待中的 Agent 线程；如果审批已超时或不存在则返回 false
+     */
     @Override
     public boolean resolve(String callId, boolean approved, String reason) {
         if (callId == null || callId.isBlank()) {
@@ -113,6 +125,8 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         if (entry == null) {
             return false;
         }
+
+        // 计划审批允许写更长的修改意见，普通工具拒绝理由做短截断防撑爆上下文
         int maxLen = ToolNames.REQUEST_PLAN_APPROVAL.equals(entry.getApproval().toolName())
                 ? MAX_PLAN_REASON_LENGTH
                 : MAX_REASON_LENGTH;
@@ -121,6 +135,8 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
             // 先写入理由再唤醒阻塞线程，保证 takeRejectionReason 读到完整内容
             rejectionReasons.put(callId, cleanReason);
         }
+
+        // 如果唤醒失败（刚好被超时抢先完成），顺手把刚塞进去的拒绝理由清掉防止泄漏
         boolean resolved = entry.getFuture().complete(approved);
         if (!resolved) {
             rejectionReasons.remove(callId);
@@ -129,6 +145,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         return resolved;
     }
 
+    /**
+     * 取出并删除指定调用的拒绝理由，保证只读一次不残留
+     */
     @Override
     public String takeRejectionReason(String callId) {
         if (callId == null || callId.isBlank()) {
@@ -138,6 +157,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         return reason == null ? "" : reason;
     }
 
+    /**
+     * 去空白并按上限截断拒绝理由，避免超长用户输入撑爆模型提示词
+     */
     private static String cleanReason(String reason, int maxLength) {
         if (reason == null || reason.isBlank()) {
             return "";
@@ -146,6 +168,9 @@ public class InMemoryApprovalBroker implements ApprovalBroker {
         return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
+    /**
+     * 按发起时间从早到晚列出当前所有等审批的请求
+     */
     @Override
     public List<PendingApproval> pending() {
         return pending.values().stream()

@@ -160,6 +160,9 @@ public enum PermissionTier {
         }
     }
 
+    /**
+     * 检查命令或外网浏览器参数本身是否带有不可逆操作（如 git push、外站提交表单/上传）
+     */
     private static boolean hasIrreversibleArg(String toolName, Map<String, Object> args) {
         if (args == null || args.isEmpty()) return false;
         if ("run_command".equals(toolName)) {

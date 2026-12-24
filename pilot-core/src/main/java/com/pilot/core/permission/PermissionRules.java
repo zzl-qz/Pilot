@@ -122,6 +122,8 @@ public class PermissionRules {
         if (isEmpty() || call == null) {
             return null;
         }
+
+        // 优先级不能乱：拒绝 > 人工审批 > 自动放行，确保收紧规则永远盖过宽泛放行规则
         if (matches(deny, call, false)) {
             return PermissionResult.deny("命中 deny 规则：" + describe(deny, call));
         }
@@ -155,6 +157,9 @@ public class PermissionRules {
         return PermissionRuleMatcher.globMatches(specifier, target);
     }
 
+    /**
+     * 把结构化规则还原成写回配置文件和界面展示用的字符串形式
+     */
     static List<String> renderRules(List<Rule> rules) {
         return rules.stream()
                 .map(rule -> rule.specifier().isEmpty() ? rule.tool() : rule.tool() + "(" + rule.specifier() + ")")
@@ -169,10 +174,14 @@ public class PermissionRules {
         if (text.isEmpty()) {
             return null;
         }
+
+        // 不带括号或没成对闭合时，整段当成不限参数的裸工具规则
         int open = text.indexOf('(');
         if (open < 0 || !text.endsWith(")")) {
             return new Rule(text, "");
         }
+
+        // 拆出工具名和括号内的目标限定模式
         String tool = text.substring(0, open).strip();
         String specifier = text.substring(open + 1, text.length() - 1).strip();
         if (tool.isEmpty()) {
@@ -181,6 +190,9 @@ public class PermissionRules {
         return new Rule(tool, specifier);
     }
 
+    /**
+     * 判断一组规则是否命中本次调用：deny/ask 只要沾边一个目标就算命中，allow 必须每个目标都覆盖到
+     */
     private static boolean matches(List<Rule> rules, ToolCall call, boolean allowRules) {
         if (rules.isEmpty()) {
             return false;
@@ -212,6 +224,9 @@ public class PermissionRules {
         return true;
     }
 
+    /**
+     * 检查单个逻辑目标组有没有被任意一条带限定模式的 allow 规则覆盖
+     */
     private static boolean anyAllowRuleMatchesGroup(List<Rule> rules, ToolCall call, List<String> group,
             boolean command) {
         for (Rule rule : rules) {
@@ -225,6 +240,9 @@ public class PermissionRules {
         return false;
     }
 
+    /**
+     * 找出第一条命中的规则原文，拼进拒绝/审批提示里告诉用户到底是哪条规则拦下来的
+     */
     private static String describe(List<Rule> rules, ToolCall call) {
         for (Rule rule : rules) {
             if (ruleMatchesAnyTarget(rule, call, false)) {
@@ -234,19 +252,27 @@ public class PermissionRules {
         return "";
     }
 
+    /**
+     * 判断单条规则是否命中本次调用的任意一个目标（浏览器和原生 MCP 走专用匹配逻辑）
+     */
     private static boolean ruleMatchesAnyTarget(Rule rule, ToolCall call, boolean allowRule) {
+        // 先核对工具名，没限定括号参数的裸规则直接算命中
         if (!PermissionRuleMatcher.toolMatches(rule, call)) {
             return false;
         }
         if (rule.specifier().isEmpty()) {
             return true;
         }
+
+        // 浏览器按动作+站点匹配，原生 MCP 走双下划线多义切分匹配
         if (ToolNames.BROWSER.equalsIgnoreCase(call.name())) {
             return PermissionRuleMatcher.browserMatches(rule.specifier(), call);
         }
         if (PermissionRuleMatcher.isNativeMcpTool(call.name())) {
             return matchesNativeMcpRule(rule, call, allowRule);
         }
+
+        // 其他常规工具抽出目标组逐个比对（run_command 走命令前缀/通配，文件工具走路径 glob）
         List<List<String>> groups = PermissionTargetExtractor.targetGroups(call, allowRule);
         if (groups.isEmpty()) {
             return false;
@@ -260,6 +286,9 @@ public class PermissionRules {
         return false;
     }
 
+    /**
+     * 匹配原生 MCP 工具（mcp__server__tool）：先比对服务/工具名，再对 deny/ask 兜底查入参里的敏感路径
+     */
     private static boolean matchesNativeMcpRule(Rule rule, ToolCall call, boolean allowRule) {
         List<List<String>> mcpGroups = PermissionTargetExtractor.nativeMcpTargetGroups(call.name());
         String specifier = rule.specifier();

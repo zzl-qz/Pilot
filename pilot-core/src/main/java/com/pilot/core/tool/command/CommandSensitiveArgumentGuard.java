@@ -49,11 +49,13 @@ final class CommandSensitiveArgumentGuard {
         if (tokens == null || tokens.size() < 2) {
             return null;
         }
+        // git/ls/stat/echo 等命令要么不直接读敏感文件内容、要么只打印字面字符串，不在这里误伤
         String executable = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
         if (SKIPPED_EXECUTABLES.contains(executable)) {
             return null;
         }
 
+        // 跳过内联脚本、grep/rg 正则、jq 过滤器和 curl 请求头/载荷值，只检查真正当作文件路径的参数
         int expressionIndex = nonPathExpressionIndex(executable, tokens);
         int skip = 0;
         for (int i = 1; i < tokens.size(); i++) {
@@ -81,6 +83,7 @@ final class CommandSensitiveArgumentGuard {
         return null;
     }
 
+    // 宽口径敏感检测：命中通用密钥特征、敏感环境变量名、认证请求头或敏感文件路径即返回 true
     static boolean referencesSecretOrSensitiveFile(String token) {
         return token != null && !token.isBlank()
                 && (SecretScrubber.containsSecretPattern(token) || referencesEnvHeaderOrSensitivePath(token, true));
@@ -95,6 +98,7 @@ final class CommandSensitiveArgumentGuard {
                 && (EXTERNAL_PROVIDER_SECRET.matcher(token).find() || referencesEnvHeaderOrSensitivePath(token, false));
     }
 
+    // 跳过开关选项、HTTP URL 以及 curl -b "k=v" 内联 Cookie 字符串，避免把非路径内容误判成敏感文件
     private static boolean isIgnoredToken(String executable, List<String> tokens, int index, String raw) {
         if (raw.isEmpty() || raw.startsWith("-") || isHttpUrl(raw)) {
             return true;
@@ -108,7 +112,9 @@ final class CommandSensitiveArgumentGuard {
         return lower.startsWith("http://") || lower.startsWith("https://");
     }
 
+    // 返回某个选项后面需要跳过的非路径参数个数（如 grep -e、jq --arg、curl -H/-d）
     private static int nonPathFlagSkipCount(String executable, String token) {
+        // grep/rg 的 -e 后接正则、jq 的 --arg/--argjson 后接变量名与值、curl 的请求头/载荷选项都跳过不按路径查
         if ("grep".equals(executable) || "rg".equals(executable)) {
             return "-e".equals(token) || "--regexp".equals(token) ? 1 : 0;
         }
@@ -124,6 +130,7 @@ final class CommandSensitiveArgumentGuard {
         return 0;
     }
 
+    // 定位 grep/rg/jq 的首个位置表达式索引（未显式传 -e/-f 时），避免把正则或过滤器当路径查
     private static int nonPathExpressionIndex(String executable, List<String> tokens) {
         if ("grep".equals(executable) || "rg".equals(executable)) {
             return hasExplicitSearchPattern(tokens) ? -1 : firstExpressionPositional(tokens, false);
@@ -143,8 +150,11 @@ final class CommandSensitiveArgumentGuard {
         return tokens.stream().anyMatch(t -> "-f".equals(t) || "--from-file".equals(t) || t.startsWith("--from-file="));
     }
 
+    // 跳过带值选项后找到第一个位置参数下标，供 grep/rg/jq 排除表达式参数
     private static int firstExpressionPositional(List<String> tokens, boolean jq) {
         int skip = 0;
+
+        // 按工具规则吃掉带值选项的值，遇到的第一个非选项词即正则或 jq 过滤表达式
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
             if (skip > 0) {
@@ -170,6 +180,7 @@ final class CommandSensitiveArgumentGuard {
         return "--indent".equals(token) || "-L".equals(token) ? 1 : 0;
     }
 
+    // 检查单个参数是否提及敏感环境变量名、认证请求头或敏感凭据文件路径
     private static boolean referencesEnvHeaderOrSensitivePath(String token, boolean includeAuthHeaders) {
         String upper = token.toUpperCase(Locale.ROOT);
         for (String envName : SECRET_ENV_NAMES) {
@@ -183,11 +194,14 @@ final class CommandSensitiveArgumentGuard {
         return looksLikeSensitivePath(token);
     }
 
+    // 判断参数文本是否像在引用敏感密钥/凭据文件（支持 @file 和 --flag=path 写法，排除 .env.example 等模板文件）
     private static boolean looksLikeSensitivePath(String raw) {
         String cleaned = CommandRiskGuard.stripQuotes(raw).replace('\\', '/').toLowerCase(Locale.ROOT);
         if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) {
             return false;
         }
+
+        // 剥掉 curl 的 @ 前缀和 --flag= 前缀，还原出真正的文件路径再做匹配
         if (cleaned.startsWith("@")) {
             cleaned = cleaned.substring(1);
         }
@@ -195,6 +209,8 @@ final class CommandSensitiveArgumentGuard {
         if (eq > 0 && cleaned.startsWith("-")) {
             cleaned = cleaned.substring(eq + 1);
         }
+
+        // 命中高危目录（.ssh / .aws / .kube）、敏感文件名、非模板 .env.* 或私钥/证书后缀即判敏感
         if (cleaned.contains("/.ssh/") || cleaned.startsWith(".ssh/") || cleaned.contains("/.aws/credentials")
                 || cleaned.endsWith("/.kube/config") || ".kube/config".equals(cleaned)) {
             return true;

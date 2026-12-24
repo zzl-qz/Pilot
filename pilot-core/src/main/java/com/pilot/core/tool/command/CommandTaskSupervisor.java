@@ -27,6 +27,7 @@ class CommandTaskSupervisor {
         this.store = Checks.isNotNull(store, "任务仓储不能为空");
     }
 
+    // 装配子进程标准输入输出管道；未显式丢弃 stderr 时统一合并到 stdout 方便日志记录
     void configurePipes(ProcessBuilder builder, Path workdir) {
         builder.directory(workdir.toFile()).redirectOutput(ProcessBuilder.Redirect.PIPE)
             .redirectInput(ProcessBuilder.Redirect.PIPE);
@@ -36,12 +37,14 @@ class CommandTaskSupervisor {
         }
     }
 
+    // 处理刚启动时的标准输入：交互式保持打开，有 heredoc 正文则异步写入后关闭，其余立即关闭防子进程傻等 stdin
     void setupInitialStdin(CommandTaskEntry entry, boolean interactive, String stdinText, ExecutorService workers)
         throws IOException {
         if (interactive) {
             return;
         }
         if (stdinText != null && !stdinText.isEmpty()) {
+            // 异步喂 stdin，避免大块 heredoc 写满 OS 管道缓冲区把当前启动线程卡死
             byte[] payload = stdinText.getBytes(StandardCharsets.UTF_8);
             workers.submit(() -> {
                 try (OutputStream stdin = entry.getProcess().getOutputStream()) {
@@ -62,6 +65,8 @@ class CommandTaskSupervisor {
     CommandTaskManager.Task writeInput(CommandTaskEntry entry, String text, boolean endInput) {
         Checks.isTrue(text == null || text.length() <= CommandTaskManager.MAX_INPUT_CHARS,
             "单次输入不能超过 " + CommandTaskManager.MAX_INPUT_CHARS + " 字符");
+
+        // 串行化写入，先确认进程仍活着且 stdin 通道没关，再落盘字节流
         synchronized (entry.getInputLock()) {
             Checks.isTrue(CommandTaskStatus.active(entry.getTask().status()),
                 () -> new IllegalStateException("命令已结束（" + entry.getTask().status() + "），不能再写输入"));
@@ -92,6 +97,8 @@ class CommandTaskSupervisor {
     CommandTaskManager.InterruptResult sendInterrupt(CommandTaskEntry entry) {
         Checks.isTrue(CommandTaskStatus.active(entry.getTask().status()),
             () -> new IllegalStateException("命令已结束（" + entry.getTask().status() + "），无法发送 SIGINT"));
+
+        // 优先走平台原生 SIGINT（POSIX 生效）；不支持原生信号的平台（如 Windows 管道）退回向 stdin 写 0x03
         if (ProcessSupport.sendInterrupt(entry.getProcess())) {
             return new CommandTaskManager.InterruptResult(entry.getTask(),
                 "已向进程发送 SIGINT（Ctrl+C）；用 command_status / command_logs 观察响应。");
@@ -127,6 +134,8 @@ class CommandTaskSupervisor {
             if (exit == 0 && entry.getStopStatus() == null) {
                 entry.setTestReport(reports.get());
             }
+
+            // 锁内决定最终状态（主动停止/超时状态优先于进程退出码）并先落盘后发布
             CommandTaskManager.Task terminal;
             synchronized (entry) {
                 CommandTaskStatus status = entry.getStopStatus() != null ? entry.getStopStatus()
@@ -139,6 +148,7 @@ class CommandTaskSupervisor {
             }
             onTerminal.accept(entry, terminal);
         } catch (InterruptedException e) {
+            // 宿主服务关闭中断监督线程时，强杀整棵进程树并标记 INTERRUPTED，同时恢复中断位
             requestStop(entry, CommandTaskStatus.INTERRUPTED, "服务停止，命令已终止");
             CommandTaskProcessTree.forceTerminateTree(entry);
             CommandTaskProcessTree.awaitReader(entry);
@@ -152,6 +162,7 @@ class CommandTaskSupervisor {
             onTerminal.accept(entry, terminal);
             Thread.currentThread().interrupt();
         } catch (RuntimeException e) {
+            // 监督逻辑自身意外异常时也要把进程树清掉并脱敏异常消息，防止孤儿进程或敏感信息泄漏
             CommandTaskProcessTree.forceTerminateTree(entry);
             CommandTaskManager.Task terminal;
             synchronized (entry) {
@@ -163,6 +174,7 @@ class CommandTaskSupervisor {
         }
     }
 
+    // 轮询追踪整棵进程树直至主进程与所有后代都退出；超时或收到停止请求后逐步升级终止信号
     private void awaitProcessTreeExit(CommandTaskEntry entry, long started, long timeoutMillis)
         throws InterruptedException {
         while (true) {
@@ -177,6 +189,7 @@ class CommandTaskSupervisor {
         }
     }
 
+    // 幂等登记停止意图并把对外状态切到 STOPPING，具体优雅停机/强杀动作由监督循环推进
     void requestStop(CommandTaskEntry entry, CommandTaskStatus status, String reason) {
         synchronized (entry) {
             if (!CommandTaskStatus.active(entry.getTask().status()) || entry.getStopStatus() != null) {

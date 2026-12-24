@@ -41,12 +41,14 @@ final class ForegroundPace {
         if (command == null || command.isBlank()) {
             return false;
         }
+        // 纯版本/帮助查询（如 cargo --version）会秒返，绝不能当长耗时命令放宽静默超时
         String text = command.strip().toLowerCase(Locale.ROOT);
         String[] rawTokens = text.split("\\s+");
         if (isQuickVersionOrHelp(rawTokens)) {
             return false;
         }
 
+        // 单遍扫描同时收集各生态“工具名 + 长耗时子命令”组合信号，命中独立长耗时工具直接返回 true
         boolean hasJvmBuild = false;
         boolean hasJvmGoal = false;
         boolean hasJsPm = false;
@@ -115,6 +117,7 @@ final class ForegroundPace {
         return rawTokens.length == 2 && QUICK_INSPECTION_FLAGS.contains(rawTokens[1]);
     }
 
+    // 去掉目录前缀和 Windows 可执行后缀，得到纯工具名用于匹配
     private static String bareToken(String raw) {
         String normalized = raw.replace('\\', '/');
         int slash = normalized.lastIndexOf('/');

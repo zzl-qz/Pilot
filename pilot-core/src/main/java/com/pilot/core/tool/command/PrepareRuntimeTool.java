@@ -99,18 +99,22 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
         return PACKAGES.containsKey(recipe) ? plan(recipe) : "未知环境配方，执行时将拒绝：" + recipe;
     }
 
+    // 分派 plan / prepare / cleanup 动作；prepare 失败时自动删掉半成品 venv 并保留日志便于排查
     @Override
     public String execute(Args args) {
         Path bucket = null;
         String action = args == null ? null : args.action();
         String recipe = args == null ? null : args.recipe();
         try {
+            // plan 只展示计划不改盘，cleanup 只删指定 env_id 的 venv
             if ("plan".equals(action)) {
                 return plan(recipe);
             }
             if ("cleanup".equals(action)) {
                 return executeCleanup(args.env_id());
             }
+
+            // prepare 每次分配独立的 env_<uuid> 目录，避免覆盖或污染已有环境
             Checks.isTrue("prepare".equals(action), "未知 action");
             String details = plan(recipe);
             if (python.isEmpty()) {
@@ -127,6 +131,7 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
         }
     }
 
+    // prepare 失败时清理未就绪的 venv 目录并写 FAILED 状态，保留 manifest 与日志不留脏环境
     private static String cleanupFailedPrepare(Path bucket, String action, Exception failure) {
         if (bucket == null || "cleanup".equals(action)) return null;
         try {
@@ -138,6 +143,7 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
         }
     }
 
+    // 在 PATH 中探测宿主机 Python（Windows 优先 python.exe 再退回 py.exe -3，Unix 优先 python3）
     static List<String> findPython(String path, boolean windows) {
         Stream<Path> directories = ExecutablePath.directories(path);
         String primary = windows ? "python.exe" : "python3";
@@ -149,6 +155,7 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
             .orElseGet(List::of);
     }
 
+    // 生成给定配方的透明执行计划，同时用作审批弹窗说明
     private String plan(String recipe) {
         String dependency = Checks.isNotNull(PACKAGES.get(recipe), "未知配方");
         return "配方=" + recipe + "，依赖=" + dependency + "\n来源=https://pypi.org/simple（仅 wheel，拒绝源码构建）；传递依赖由安装报告记录版本和下载哈希。"
@@ -157,6 +164,7 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
             + (python.isEmpty() ? "\n当前未发现 Python；prepare 不会执行。可使用内置 office 或由用户安装 Python。" : "");
     }
 
+    // 按 env_id 校验身份并清理对应 venv，保留 manifest.json 与日志文件作为审计记录
     private String executeCleanup(String id) throws IOException {
         Checks.isTrue(id != null && ENV_ID_PATTERN.matcher(id).matches(), "无效 env_id");
         Path bucket = managedBucket(id);
@@ -167,6 +175,7 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
         return "已清理 " + id + "，保留准备记录与日志";
     }
 
+    // 依次落盘 manifest、创建独立 venv、仅装预编译 wheel 并验证可正常 import
     private String executePrepare(Path bucket, String id, String recipe, String details) throws Exception {
         Files.createDirectories(bucket);
         Files.writeString(bucket.resolve("manifest.json"),
@@ -200,6 +209,7 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
             + "；仅验证环境可用，尚未验证任务产物。";
     }
 
+    // 定位环境桶目录并核对无符号链接重定向，防止写到工作区外部
     private Path managedBucket(String id) {
         Path lexical = paths.root().resolve(".pilot-task-envs").resolve(id).normalize();
         Path resolved = paths.resolve(".pilot-task-envs/" + id);
@@ -211,11 +221,14 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
         Files.writeString(bucket.resolve(STATUS_FILE), status);
     }
 
+    // 启动受控 Python 子进程：先清除 PYTHONPATH/PYTHONHOME 防宿主环境串味，超时 180 秒强制回收进程树
     private static int runProcess(List<String> command, Path root, Path log) throws Exception {
         ProcessBuilder builder =
             new ProcessBuilder(command).directory(root.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
         builder.environment().remove("PYTHONPATH");
         builder.environment().remove("PYTHONHOME");
+
+        // 无论正常退出还是超时/中断，finally 都兜底清理残留进程
         Process process = builder.start();
         try {
             Checks.isTrue(process.waitFor(180, TimeUnit.SECONDS), () -> new IOException("环境准备命令超时（180 秒）"));

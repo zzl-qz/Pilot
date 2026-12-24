@@ -87,8 +87,10 @@ final class ShellAstPolicyEvaluator {
             this.activeWorkdir = ctx.workdir();
         }
 
+        // 同步子 shell 作用域栈：退出子 shell 时弹栈还原外层目录，进入新子 shell 时继承当前目录
         void syncSubshellScope(List<Integer> targetScope) {
             List<Integer> desired = targetScope == null ? List.of() : targetScope;
+            // 找到新旧作用域的公共前缀，弹出已经离开的子 shell，再把新进的子 shell 压栈
             int common = 0;
             while (common < scopeStack.size() && common < desired.size()
                     && scopeStack.get(common).getScopeId() == desired.get(common)) {
@@ -104,6 +106,7 @@ final class ShellAstPolicyEvaluator {
             activeWorkdir = scopeStack.isEmpty() ? rootWorkdir : scopeStack.getLast().getWorkdir();
         }
 
+        // 更新当前作用域的工作目录（子 shell 内的 cd 只影响栈顶，不污染外层目录）
         void setCurrentWorkdir(Path nextDir) {
             activeWorkdir = nextDir;
             if (scopeStack.isEmpty()) {
@@ -176,7 +179,9 @@ final class ShellAstPolicyEvaluator {
         return CommandPolicy.expandStaticVars(raw, bindings);
     }
 
+    // 评估单条 AST 命令节点：拆包装器 -> 校验 env -C 和 xargs -> 拦 eval/source -> 跑硬红线与参数边界 -> 更新只读/追踪态
     private static String checkSingleCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd) {
+        // 1. 剥离 env/nice/timeout/xargs 等包装壳，算出实际工作目录并检查 xargs 动态输入安全
         CommandPolicy.Unwrapped unwrapped = CommandPolicy.unwrapWrappers(cmd.argv());
         if (unwrapped.error() != null) {
             return unwrapped.error();
@@ -192,6 +197,7 @@ final class ShellAstPolicyEvaluator {
             return xargsErr;
         }
 
+        // 2. 登记真实命令并拦住 eval；source 仅允许完整沙箱下加载工作区内静态脚本
         List<String> effective = unwrapped.tokens().isEmpty() ? cmd.argv() : unwrapped.tokens();
         String leaf = CommandPolicy.leaf(effective.getFirst());
         state.allCommandNames.add(leaf);
@@ -215,6 +221,7 @@ final class ShellAstPolicyEvaluator {
             state.verifiedSourceOrExecCount++;
         }
 
+        // 3. 依次跑不可绕过硬红线、无沙箱命令替换写保护、以及策略/参数边界校验
         String err = checkHardRedlines(state, cmd, effective, leaf, cmdWorkdir);
         if (err == null && state.ctx.tier() == SandboxTier.UNSANDBOXED && cmd.inSubstitution()
                 && !CommandPolicy.readOnly(effective)) {
@@ -227,11 +234,13 @@ final class ShellAstPolicyEvaluator {
         return err;
     }
 
+    // 不可绕过硬红线：提权、内联 shell/脚本越权、越界删文件、自保护与动态 kill 守卫
     private static String checkHardRedlines(EvalState state, PilotNativeShell.ExtractedCommand cmd,
                                             List<String> effective, String leaf, Path cmdWorkdir) {
         if (ELEVATION_COMMANDS.contains(leaf)) {
             return "禁止提权，请在工作区内直接运行命令";
         }
+        // 顺次排查内联脚本、删文件红线（拆壳后和原始 rawArgv 都要查防绕过）以及杀 Pilot 自身
         String err = CommandRiskGuard.blockedShellInline(effective, cmd.heredocBody());
         err = err != null ? err : CommandRiskGuard.blockedScriptInline(effective, cmd.heredocBody());
         err = err != null ? err
@@ -245,12 +254,14 @@ final class ShellAstPolicyEvaluator {
                         : null);
     }
 
+    // 依次校验子代理范围、脱沙箱/二次确认/禁用清单、curl 专项规则、参数路径与 git/只读约束
     private static String checkPolicyAndArguments(EvalState state, PilotNativeShell.ExtractedCommand cmd,
                                                   List<String> effective, String leaf, Path cmdWorkdir) {
         if (state.scope != null
                 && (!state.scope.allowsCommandArgs(cmd.argv()) || !state.scope.allowsCommandArgs(effective))) {
             return state.scope.commandHint(String.join(" ", cmd.argv()));
         }
+        // 先收集脱沙箱和二次确认标记，再查禁用命令；curl 走专用回环白名单校验
         String hostInstall = CommandPolicy.hostInstallEscalationReason(effective);
         state.hostInstallReason = state.hostInstallReason != null ? state.hostInstallReason : hostInstall;
         String confirm = CommandPolicy.confirmReason(effective, cmd.heredocBody());
@@ -265,11 +276,13 @@ final class ShellAstPolicyEvaluator {
         return err != null ? err : checkReadOnlyAndGitRules(state, effective, leaf, cmdWorkdir);
     }
 
+    // 校验 curl：允许跳过非 @ 文件的纯请求头/正文里的变量展开，但 URL 和文件路径必须能静态展开并过回环校验
     private static String checkCurlCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd,
                                            List<String> effective, Path cmdWorkdir) {
         IntPredicate skipData = i -> !ShellAstPolicyChecks.tokenHasExpansion(cmd, effective, i)
                 || (i > 1 && CURL_INLINE_VALUE_FLAGS.contains(effective.get(i - 1))
                         && !effective.get(i).startsWith("@"));
+        // 展开所有静态变量组合，逐个用 CurlCommandPolicy 审核
         List<List<String>> variants = ShellAstPolicyChecks.expandTokenVariants(
                 effective, skipData, state.bindings, false);
         if (variants == null) {
@@ -284,11 +297,13 @@ final class ShellAstPolicyEvaluator {
         return null;
     }
 
+    // 对受路径检查约束的命令展开静态变量后逐组审核参数边界，顺手捕捉展开后才暴露的敏感文件二次确认
     private static String checkCommandArguments(EvalState state, PilotNativeShell.ExtractedCommand cmd,
                                                 List<String> effective, String leaf, Path cmdWorkdir) {
         if (!CommandPolicy.PATH_CHECKED.contains(leaf)) {
             return CommandPolicy.arguments(effective, cmdWorkdir, state.ctx.paths());
         }
+        // 非路径表达式位（如 sed/awk 脚本、grep 模式）允许动态变量；路径位必须展开校验
         boolean allowSandboxDot = state.ctx.tier() == SandboxTier.FULL_SANDBOX
                 && !CommandPolicy.FILE_MUTATORS.contains(leaf);
         boolean[] nonPathExpr = CommandPolicy.nonPathExpressionMask(leaf, effective);
@@ -311,6 +326,7 @@ final class ShellAstPolicyEvaluator {
         return null;
     }
 
+    // 校验 git 子命令与只读模式下的文件修改/删除禁令
     private static String checkReadOnlyAndGitRules(EvalState state, List<String> effective, String leaf,
                                                    Path cmdWorkdir) {
         String gitErr = "git".equals(leaf) ? checkGitCommandRules(state, effective, cmdWorkdir) : null;
@@ -322,6 +338,7 @@ final class ShellAstPolicyEvaluator {
         return null;
     }
 
+    // 校验 git 子命令：只读子命令直接放行，只读模式禁写子命令，常规写子命令再做工作区边界细查
     private static String checkGitCommandRules(EvalState state, List<String> effective, Path cmdWorkdir) {
         int subIdx = CommandRiskGuard.gitSubcommandIndex(effective);
         String sub = subIdx > 0 ? effective.get(subIdx).toLowerCase(Locale.ROOT) : "";
@@ -337,6 +354,7 @@ final class ShellAstPolicyEvaluator {
         return null;
     }
 
+    // 根据本条命令是否纯只读/探测/curl，汇总更新整段脚本的 readOnly 与 trackChanges 标志
     private static void updateReadOnlyAndTracking(EvalState state, List<String> rawTokens, List<String> effective,
                                                   String leaf) {
         boolean isReadOnlyCmd = CommandPolicy.readOnly(rawTokens) && CommandPolicy.readOnly(effective);

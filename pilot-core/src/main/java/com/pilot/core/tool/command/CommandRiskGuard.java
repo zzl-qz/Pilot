@@ -75,11 +75,13 @@ final class CommandRiskGuard {
         return blockedDelete(tokens, workdir, paths, Map.of());
     }
 
+    // 遍历删文件命令的所有目标路径（尊重 -- 分隔符），逐个过根/家目录和工作区边界红线
     static String blockedDelete(List<String> tokens, Path workdir, PathValidator paths,
                                 Map<String, List<String>> staticVarBindings) {
         if (!DELETE_COMMANDS.contains(CommandPolicy.leaf(tokens.getFirst()))) {
             return null;
         }
+        // 跳过 rm/del 的开关选项，遇到 -- 之后的所有词元都当目标路径严格校验
         Path home = userHomePath();
         boolean afterDoubleDash = false;
         for (int i = 1; i < tokens.size(); i++) {
@@ -100,12 +102,14 @@ final class CommandRiskGuard {
         return null;
     }
 
+    // 校验单个删除目标：含变量时必须能完全静态展开，每个展开值都要过根/家目录和工作区内校验
     private static String validateDeleteTarget(String raw, Path workdir, PathValidator paths, Path home,
                                                Map<String, List<String>> staticVarBindings) {
         String rootProblem = rootOrHomeProblem(raw);
         if (rootProblem != null) {
             return rootProblem;
         }
+        // 纯字面路径直接解析校验；含 $ 或反引号时展开所有静态候选逐一核对
         String cleaned = stripQuotes(raw);
         if (cleaned.indexOf('$') < 0 && cleaned.indexOf('`') < 0) {
             return resolvedDeleteProblem(raw, workdir, paths, home);
@@ -171,10 +175,12 @@ final class CommandRiskGuard {
         return problem != null ? problem : checkRuntimeScript(stdinText);
     }
 
+    // 扫描 python/node/ruby/perl/php 脚本文本：拦截提权命令以及调用文件系统 API 越界删盘/家目录
     private static String checkRuntimeScript(String script) {
         if (script == null || script.isBlank()) {
             return null;
         }
+        // 区分显式提权和在 subprocess/os.system 上下文里跑 su 或 cmd del/rd，减少对普通脚本的误杀
         boolean hasShellExec = INLINE_SCRIPT_SHELL_EXEC_CONTEXT.matcher(script).find();
         if (INLINE_SCRIPT_EXPLICIT_ELEVATION.matcher(script).find()
                 || (hasShellExec && INLINE_SCRIPT_SU_COMMAND.matcher(script).find())) {
@@ -194,7 +200,9 @@ final class CommandRiskGuard {
         return confirmReason(tokens, null);
     }
 
+    // 汇总单段不可绕过二次确认：受保护分支强推、凭据外发、敏感文件读写，以及藏在内联 shell/脚本里的 git force push
     static String confirmReason(List<String> tokens, String stdinText) {
+        // 1. 直接命令风险：强推主分支、凭据外发、读取或覆盖敏感凭据文件
         String gitPushReason = CommandRiskNetworkGuard.protectedGitPushReason(tokens);
         if (gitPushReason != null) {
             return gitPushReason;
@@ -208,6 +216,7 @@ final class CommandRiskGuard {
             return sensitiveFileReason;
         }
 
+        // 2. 兜底查藏在 sh -c / python -c 或 heredoc 里的强制推送
         String executable = CommandPolicy.leaf(tokens.getFirst());
         String script = CommandPolicy.extractInlineShellScript(tokens).getScript();
         if ((script != null && INLINE_FORCE_PUSH.matcher(script).find())
@@ -231,9 +240,10 @@ final class CommandRiskGuard {
         return CommandRiskNetworkGuard.confirmChainReason(segmentTokens);
     }
 
+    // 跳过 git 全局选项（如 -C dir、-c k=v、--no-pager），返回真正子命令（push/status 等）的下标
     static int gitSubcommandIndex(List<String> tokens) {
         int i = 1;
-        while (i < tokens.size()) {
+        while (i < tokens.size()) { // 带值全局选项跳两格，其余短/长开关跳一格，首个非选项即子命令
             String token = tokens.get(i);
             if (GIT_VALUED_GLOBAL_FLAGS.contains(token)) {
                 i += 2;
@@ -292,11 +302,13 @@ final class CommandRiskGuard {
         return null;
     }
 
+    // 把字面删除路径或通配符前缀解析到真实目录，拦截根目录、用户家目录、工作区根目录以及工作区外路径
     private static String resolvedDeleteProblem(String token, Path workdir, PathValidator paths, Path home) {
         String cleaned = stripQuotes(token);
         if (!HostOs.isWindows() && cleaned.matches("(?i)^[a-z]:[/\\\\].*")) {
             return "禁止删除工作区外的文件：" + token;
         }
+        // 通配符目标先拦截 ~ 和 .. 穿越，再取通配符前的字面目录前缀校验可写边界
         boolean glob = CommandPolicy.containsGlob(cleaned);
         if (glob && (cleaned.startsWith("~") || CommandPolicy.hasParentTraversalSegment(cleaned))) {
             return "禁止删除根目录、家目录或工作区外的文件：" + token;

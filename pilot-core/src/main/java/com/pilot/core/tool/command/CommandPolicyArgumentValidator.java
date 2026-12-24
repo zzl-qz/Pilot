@@ -39,8 +39,10 @@ final class CommandPolicyArgumentValidator {
         return CommandPolicyPathScanner.pathProblem(tokens, workdir, paths);
     }
 
+    // 按具体工具名分派专项选项安全检查（防止只读查看工具借特殊开关执行程序或写文件）
     private static String checkToolSpecificOptions(String executable, List<String> tokens, Path workdir,
                                                    PathValidator paths) {
+        // uniq 传两个位置参数时第二个是输出文件，必须拦截以防偷偷写盘
         return switch (executable) {
             case "find" -> checkFindOptions(tokens);
             case "rg" -> checkRipgrepOptions(tokens);
@@ -58,6 +60,7 @@ final class CommandPolicyArgumentValidator {
         };
     }
 
+    // 拦掉 find 的 -exec/-delete/-fprint 等会执行外部命令或改写/删除文件的动作
     private static String checkFindOptions(List<String> tokens) {
         for (String token : tokens) {
             if (FIND_EXECUTING.contains(token)) {
@@ -68,6 +71,7 @@ final class CommandPolicyArgumentValidator {
         return null;
     }
 
+    // 拦掉 ripgrep 的 --pre 和 --hostname-bin，防止搜索时拉起任意外部预处理程序
     private static String checkRipgrepOptions(List<String> tokens) {
         for (String token : tokens) {
             if ("--pre".equals(token) || token.startsWith("--pre=") || "--hostname-bin".equals(token)
@@ -78,6 +82,7 @@ final class CommandPolicyArgumentValidator {
         return null;
     }
 
+    // 拦掉 sort 的 -o/--output（写文件）和 --compress-program（调外部程序），兼容合并短选项（但放过 -t 分隔符）
     private static String checkSortOptions(List<String> tokens) {
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
@@ -93,6 +98,7 @@ final class CommandPolicyArgumentValidator {
         return null;
     }
 
+    // 拦掉 tree 的 -o 输出写文件选项（含合并短选项里的 o）
     private static String checkTreeOptions(List<String> tokens) {
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
@@ -107,14 +113,18 @@ final class CommandPolicyArgumentValidator {
         return null;
     }
 
+    // 检查 git 全局路径选项（-C/--git-dir/--work-tree）以及 diff/grep --no-index 的越界路径
     private static String checkGitPathOptions(List<String> tokens, Path workdir, PathValidator paths) {
         String problem = gitGlobalPathProblem(tokens, workdir, paths);
         return problem != null ? problem : gitNoIndexPathProblem(tokens, workdir, paths);
     }
 
+    // 校验 git 子命令之前的 -C / --git-dir / --work-tree 必须落在工作区内，防借 git 切到外部目录
     private static String gitGlobalPathProblem(List<String> tokens, Path workdir, PathValidator paths) {
         int subIndex = CommandRiskGuard.gitSubcommandIndex(tokens);
         int limit = subIndex > 0 ? subIndex : tokens.size();
+
+        // 只扫子命令前面的全局选项区，支持分离写法和 --flag=value 写法
         for (int i = 1; i < limit; i++) {
             String token = tokens.get(i);
             boolean splitFlag = "-C".equals(token) || "--git-dir".equals(token) || "--work-tree".equals(token);
@@ -134,6 +144,8 @@ final class CommandPolicyArgumentValidator {
             if (flag == null) {
                 continue;
             }
+
+            // 相对当前 workdir 解析后过 PathValidator，越界立即拦截
             try {
                 paths.resolve(workdir.resolve(value).toString());
             } catch (RuntimeException e) {
@@ -160,6 +172,7 @@ final class CommandPolicyArgumentValidator {
             return null;
         }
 
+        // git grep --no-index 未显式传 -e/-f 时，第一个位置参数是正则而非路径，要先跳过
         boolean grep = "grep".equals(sub);
         boolean explicitPattern = grep && args.stream().anyMatch(
                 arg -> "-e".equals(arg) || "-f".equals(arg) || arg.startsWith("--regexp") || arg.startsWith("--file"));
@@ -168,6 +181,7 @@ final class CommandPolicyArgumentValidator {
         boolean pathNext = false;
         boolean afterSeparator = false;
 
+        // 逐项扫描参数：跳过非路径选项值，对 -f/--file 和全部目标路径做工作区边界校验
         for (String arg : args) {
             String pathToCheck;
             if (pathNext) {
@@ -201,6 +215,7 @@ final class CommandPolicyArgumentValidator {
         return null;
     }
 
+    // 校验 --no-index 的单个路径参数（放行 stdin '-' 和 /dev/null）
     private static String checkGitNoIndexPath(String sub, String raw, Path workdir, PathValidator paths) {
         if ("-".equals(raw) || "/dev/null".equals(raw) || "nul".equalsIgnoreCase(raw)) {
             return null;
@@ -216,10 +231,13 @@ final class CommandPolicyArgumentValidator {
         }
     }
 
+    // 统计 uniq 的位置参数个数（跳过 -f/-s/-w 等带值选项），超过 1 个说明指定了输出文件
     private static int countUniqPositionals(List<String> tokens) {
         int count = 0;
         boolean skipNext = false;
         boolean afterDoubleDash = false;
+
+        // -- 之后所有参数都按位置参数计数
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
             if (skipNext) {

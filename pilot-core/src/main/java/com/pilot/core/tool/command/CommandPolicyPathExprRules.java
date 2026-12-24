@@ -49,6 +49,8 @@ final class CommandPolicyPathExprRules {
         if (rawValue == null || rawValue.isBlank() || rawValue.contains("$(") || rawValue.contains("`")) {
             return false;
         }
+
+        // 按平台分隔符切开逐段检查：必须出现 $PATH 保留原路径，其余每段都只能是白名单工具链或工作区内目录
         String sep = rawValue.contains(";") && !rawValue.contains(":") ? ";" : ":";
         boolean preservesPath = false;
         for (String part : rawValue.split(Pattern.quote(sep), -1)) {
@@ -71,6 +73,7 @@ final class CommandPolicyPathExprRules {
         if (argv == null || argv.size() < 2) {
             return -1;
         }
+        // 跳过 -L/-P 等标准 cd 选项和 "--"，要求后面恰好只剩 1 个目标目录参数
         int i = 1;
         while (i < argv.size()) {
             String tok = argv.get(i);
@@ -111,6 +114,7 @@ final class CommandPolicyPathExprRules {
         return s;
     }
 
+    // 校验单个 PATH 条目是否命中本机常见工具链目录（Homebrew/nvm/sdkman/pyenv 等）或工作区内子目录
     private static boolean isSafeToolchainOrWorkspacePathEntry(String rawEntry, String lowerNormalized, Path workdir,
                                                                PathValidator paths) {
         if (lowerNormalized.contains("..")) {
@@ -122,6 +126,8 @@ final class CommandPolicyPathExprRules {
         if (workdir == null || paths == null) {
             return false;
         }
+
+        // 支持 $PWD/xxx 相对当前目录的写法，剥掉前缀后交给 PathValidator 确认仍在工作区内
         String candidate = stripPwdPrefix(rawEntry);
         if (candidate == null) {
             return false;
@@ -134,6 +140,7 @@ final class CommandPolicyPathExprRules {
         }
     }
 
+    // 剥离 $PWD/ 或 ${PWD}/ 前缀；含其他未展开变量或 ~ 主目录时直接返回 null 拒绝
     private static String stripPwdPrefix(String rawEntry) {
         if (rawEntry.startsWith("$PWD/")) {
             return rawEntry.substring("$PWD/".length());
@@ -144,6 +151,7 @@ final class CommandPolicyPathExprRules {
         return rawEntry.indexOf('$') >= 0 || rawEntry.startsWith("~") ? null : rawEntry;
     }
 
+    // 标记 grep/rg 的正则和上下文数值参数位置
     private static void markSearchExpressionArgs(List<String> tokens, boolean[] mask) {
         boolean explicit = markValuedFlags(tokens, mask, Set.of("-e", "--regexp"), SEARCH_VALUE_FLAGS, Set.of());
         explicit |= tokens.stream().anyMatch(
@@ -151,6 +159,7 @@ final class CommandPolicyPathExprRules {
         markFirstPositionalIf(!explicit, tokens, mask, SEARCH_VALUE_FLAGS, Set.of());
     }
 
+    // 标记 jq 的 --arg/--argjson 变量对和首个过滤表达式位置
     private static void markJqExpressionArgs(List<String> tokens, boolean[] mask) {
         boolean explicit = tokens.stream().anyMatch(
                 t -> "-f".equals(t) || "--from-file".equals(t) || t.startsWith("--from-file="));
@@ -158,6 +167,7 @@ final class CommandPolicyPathExprRules {
         markFirstPositionalIf(!explicit, tokens, mask, Set.of("--indent", "-L"), Set.of("--arg", "--argjson"));
     }
 
+    // 标记 sed 的 -e 表达式以及未传 -e/-f 时的首个脚本位置参数
     private static void markSedExpressionArgs(List<String> tokens, boolean[] mask) {
         boolean explicit = markValuedFlags(tokens, mask, Set.of("-e", "--expression"), Set.of(), Set.of());
         explicit |= tokens.stream().anyMatch(
@@ -165,16 +175,20 @@ final class CommandPolicyPathExprRules {
         markFirstPositionalIf(!explicit, tokens, mask, Set.of(), Set.of());
     }
 
+    // 标记 awk 的 -v/-F 选项值以及未传 -f 时的首个程序体参数
     private static void markAwkExpressionArgs(List<String> tokens, boolean[] mask) {
         boolean explicit = tokens.stream().anyMatch(t -> "-f".equals(t) || t.startsWith("--file"));
         markValuedFlags(tokens, mask, Set.of(), Set.of("-v", "-F"), Set.of());
         markFirstPositionalIf(!explicit, tokens, mask, Set.of("-v", "-F"), Set.of());
     }
 
+    // 扫描单值/双值选项并将其后续参数位打上掩码，返回是否出现过显式表达式选项（如 -e）
     private static boolean markValuedFlags(List<String> tokens, boolean[] mask, Set<String> exprOneFlags,
                                            Set<String> otherOneFlags, Set<String> twoFlags) {
         boolean sawExprFlag = false;
         int skip = 0;
+
+        // skip 记录当前选项还要吃掉后面几个值参数，吃掉的位置全标为非路径
         for (int i = 1; i < tokens.size(); i++) {
             String tok = tokens.get(i);
             if (skip > 0) {
@@ -194,12 +208,15 @@ final class CommandPolicyPathExprRules {
         return sawExprFlag;
     }
 
+    // 当未通过 -e/-f 显式指定脚本时，找到第一个真正的位置参数并标为表达式（跳过带值选项和 --）
     private static void markFirstPositionalIf(boolean condition, List<String> tokens, boolean[] mask,
                                               Set<String> skipOne, Set<String> skipTwo) {
         if (!condition) {
             return;
         }
         int skip = 0;
+
+        // 遇到 "--" 后紧跟的那个词就是表达式，否则第一个不以 '-' 开头的位置参数是表达式
         for (int i = 1; i < tokens.size(); i++) {
             String tok = tokens.get(i);
             if (skip > 0) {

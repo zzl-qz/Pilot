@@ -62,14 +62,18 @@ final class SelfProtection {
         return check(tokens, stdinText, currentProtectedPids());
     }
 
+    // 按命令类型分派自杀防护：直接 kill 命令、嵌套 shell 脚本、以及 python/node 等脚本运行时
     static String check(List<String> tokens, String stdinText, Set<Long> protectedPids) {
         if (tokens == null || tokens.isEmpty()) {
             return null;
         }
+        // 1. 直接杀进程命令（kill/pkill/killall/taskkill/Stop-Process）按各自参数语法精确检查
         String executable = bare(tokens.getFirst());
         if (DIRECT_KILL_BINARIES.contains(executable)) {
             return checkDirectKill(executable, tokens.subList(1, tokens.size()), protectedPids);
         }
+
+        // 2. 嵌套 shell 或脚本语言把参数和 heredoc 正文当载荷，扫描里面隐藏的杀进程调用
         List<String> payloads = collectPayloads(tokens, stdinText);
         if (payloads.isEmpty()) {
             return null;
@@ -83,6 +87,7 @@ final class SelfProtection {
         return null;
     }
 
+    // 收集当前进程及最多 16 层祖先 PID，防止命令把 Pilot 自身或外层启动器/IDE 一锅端
     static Set<Long> currentProtectedPids() {
         Set<Long> pids = new LinkedHashSet<>();
         ProcessHandle cursor = ProcessHandle.current();
@@ -114,6 +119,7 @@ final class SelfProtection {
         };
     }
 
+    // 检查 POSIX kill 参数：跳过信号选项，拦截广播 PID（<=1）、$PPID/$PID 及受保护祖先 PID
     private static String checkPosixKill(List<String> args, Set<Long> protectedPids) {
         boolean afterDoubleDash = false;
         boolean sawSignal = false;
@@ -147,10 +153,13 @@ final class SelfProtection {
         return null;
     }
 
+    // 检查 pkill/killall 匹配目标，拦截会误杀 java/pilot 进程名或宽泛通配符（* / .*）的写法
     private static String checkPatternKill(String executable, List<String> args) {
         boolean fullMatch = false;
         boolean afterDoubleDash = false;
         List<String> targets = new ArrayList<>();
+
+        // 先跳过选项并记录是否带了 -f/--full（全命令行匹配），把剩下的进程名模式收进 targets
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i).strip();
             if (arg.isEmpty()) {
@@ -178,6 +187,7 @@ final class SelfProtection {
                 || (!arg.startsWith("--") && arg.indexOf('f') > 0 && !arg.startsWith("-SIG"));
     }
 
+    // 检查 Windows taskkill 的 /PID、/IM、/FI 参数有没有指向 Pilot 自身或祖先进程
     private static String checkTaskkill(List<String> args, Set<Long> protectedPids) {
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i).strip();
@@ -191,13 +201,16 @@ final class SelfProtection {
         return null;
     }
 
+    // 兼容空格分隔（/pid 123）和冒号内联（/pid:123）两种 taskkill 参数写法
     private static boolean isProtectedTaskkillArg(String arg, String lower, String nextVal, Set<Long> protectedPids) {
+        // 检查按 PID 查杀
         if ("/pid".equals(lower) || "-pid".equals(lower)) {
             return nextVal != null && isProtectedNumericTarget(nextVal, protectedPids);
         }
         if (lower.startsWith("/pid:") || lower.startsWith("-pid:")) {
             return isProtectedNumericTarget(arg.substring(5), protectedPids);
         }
+        // 检查按镜像名（/im java.exe）或过滤条件（/fi）查杀
         if ("/im".equals(lower) || "-im".equals(lower)) {
             return nextVal != null && targetsPilotProcessName(nextVal, false);
         }
@@ -210,6 +223,7 @@ final class SelfProtection {
         return false;
     }
 
+    // 检查 PowerShell Stop-Process 的 -Id / -Name 及位置进程名参数
     private static String checkStopProcess(List<String> args, Set<Long> protectedPids) {
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i).strip();
@@ -222,14 +236,17 @@ final class SelfProtection {
         return null;
     }
 
+    // 兼容 Stop-Process 的逗号多 PID、冒号/等号内联和无开关位置参数写法
     private static boolean isProtectedStopProcessArg(String arg, String lower, String nextVal,
             Set<Long> protectedPids) {
+        // 按 PID（支持 123,456 逗号列表）查杀
         if ("-id".equals(lower) || "-pid".equals(lower)) {
             return nextVal != null && targetsAnyProtectedPid(nextVal, protectedPids);
         }
         if (lower.startsWith("-id:") || lower.startsWith("-id=")) {
             return targetsAnyProtectedPid(arg.substring(4), protectedPids);
         }
+        // 按进程名（显式 -Name 或位置参数）查杀
         if ("-name".equals(lower) || "-processname".equals(lower)) {
             return nextVal != null && targetsPilotProcessName(nextVal, false);
         }
@@ -239,6 +256,7 @@ final class SelfProtection {
         return !arg.startsWith("-") && targetsPilotProcessName(arg, false);
     }
 
+    // 扫描嵌套 shell 参数/heredoc 中的 kill/pkill/taskkill 调用片段
     private static String checkShellPayloads(List<String> payloads, Set<Long> protectedPids) {
         for (String payload : payloads) {
             String err = checkSingleShellPayload(payload, protectedPids);
@@ -247,6 +265,7 @@ final class SelfProtection {
         return null;
     }
 
+    // 从单段 shell 脚本文本里抠出所有杀进程调用，复用直接 kill 校验逻辑
     private static String checkSingleShellPayload(String payload, Set<Long> protectedPids) {
         Matcher matcher = SHELL_KILL_INVOCATION.matcher(payload);
         while (matcher.find()) {
@@ -268,16 +287,19 @@ final class SelfProtection {
         return result;
     }
 
+    // 扫描 python/node/ruby/perl/php 脚本文本：出现杀进程 API 时，禁止引用父 PID、广播 PID、Pilot 标识或受保护 PID 字面量
     private static String checkScriptPayloads(String runtime, List<String> payloads, Set<Long> protectedPids) {
         for (String payload : payloads) {
             if (!SCRIPT_KILL_CALL.matcher(payload).find()) {
                 continue;
             }
+            // 先查脚本 API 级别的自杀特征（ppid / kill(-1) / pilot 进程名 / 硬编码受保护 PID）
             if (PARENT_PID_REFERENCE.matcher(payload).find() || BROADCAST_OR_INIT_CALL.matcher(payload).find()
                     || WINDOWS_JAVA_OR_PILOT_TARGET.matcher(payload).find() || mentionsPilotMarker(payload)
                     || containsProtectedPidLiteral(payload, protectedPids)) {
                 return selfKillError(runtime);
             }
+            // 再兜底查脚本里用 subprocess/exec 拼出来的 shell kill 语句
             String nestedShellErr = checkShellPayloads(List.of(payload), protectedPids);
             if (nestedShellErr != null) {
                 return selfKillError(runtime);
@@ -331,11 +353,13 @@ final class SelfProtection {
         return "$ppid".equals(lower) || "${ppid}".equals(lower) || "$pid".equals(lower) || "${pid}".equals(lower);
     }
 
+    // 判断进程名或正则模式会不会打到 java/pilot 自身（剥掉正则首尾锚点 ^ / $ 再比对）
     private static boolean targetsPilotProcessName(String rawTarget, boolean fullMatch) {
         String cleaned = CommandRiskGuard.stripQuotes(rawTarget).toLowerCase(Locale.ROOT);
         if (cleaned.isEmpty()) {
             return false;
         }
+        // 剥掉正则 ^ / $ 锚点，防止用 ^java$ 绕过精确名拦截
         String unanchored = cleaned;
         while (unanchored.startsWith("^")) {
             unanchored = unanchored.substring(1);
@@ -343,6 +367,7 @@ final class SelfProtection {
         while (unanchored.endsWith("$")) {
             unanchored = unanchored.substring(0, unanchored.length() - 1);
         }
+        // 命中受保护精确进程名、Pilot 特征词，或非 -f 模式下的 java*/pilot* 通配符即拦截
         String baseName = bare(unanchored);
         if (PROTECTED_EXACT_NAMES.contains(baseName) || PROTECTED_EXACT_NAMES.contains(unanchored)) {
             return true;

@@ -27,11 +27,13 @@ final class RuntimeServiceRecipeStore {
     private RuntimeServiceRecipeStore() {
     }
 
+    // 按工作区真实路径的 SHA-256 哈希分目录定位本机配方文件，避免污染目标项目仓库
     static Path file(Path workspace) throws IOException {
         String key = Sha256.hex(workspace.toRealPath().toString().getBytes(StandardCharsets.UTF_8));
         return PilotTemp.dataDir().resolve("projects").resolve(key).resolve("runtime-services.json");
     }
 
+    // 读取该工作区已保存的本机服务配方 JSON，越界或超过 64 KiB 时返回空串
     static String read(Path workspace) {
         try {
             Path file = file(workspace);
@@ -46,6 +48,7 @@ final class RuntimeServiceRecipeStore {
         }
     }
 
+    // 合并并原子落盘某服务的成功启动配方，供下次 manage_service(action="detect") 自动复用
     static void persist(Path workspace, String name, Map<String, Object> recipe) {
         try {
             Path file = file(workspace);
@@ -60,6 +63,7 @@ final class RuntimeServiceRecipeStore {
         }
     }
 
+    // 反序列化已有配方里的 services 映射，跳过非法的空键或非 Map 脏项
     @SuppressWarnings("unchecked")
     private static Map<String, Object> loadExistingServices(String raw) {
         Map<String, Object> services = new LinkedHashMap<>();

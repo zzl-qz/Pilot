@@ -27,6 +27,8 @@ public enum RunOutcome {
         if (code == null || code.isBlank()) {
             return COMPLETED;
         }
+
+        // 把历史旧名字（如 TASK_INCOMPLETE / BUDGET_EXHAUSTED）归一到统一枚举，不认识的兜底算 FAILED
         return switch (code.strip().toUpperCase(Locale.ROOT)) {
             case "COMPLETED" -> COMPLETED;
             case "TASK_INCOMPLETE", "PARTIAL" -> PARTIAL;

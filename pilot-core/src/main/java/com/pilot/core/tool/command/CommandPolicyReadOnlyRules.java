@@ -104,6 +104,7 @@ final class CommandPolicyReadOnlyRules {
         return INSPECTION_SUBCOMMAND_TOOLS.contains(executable);
     }
 
+    // 判断 git 命令是否只读：先排除危险全局选项（如 -c 注入 hook），再核对子命令和子命令参数
     private static boolean isGitCommandReadOnly(List<String> tokens) {
         int subIndex = CommandRiskGuard.gitSubcommandIndex(tokens);
         if (subIndex <= 0) {
@@ -138,10 +139,13 @@ final class CommandPolicyReadOnlyRules {
      * 识别不改文件、不执行任意脚本的安全环境诊断命令，使只读模式可核查工具链与依赖
      */
     private static boolean isSafeReadOnlyDiagnostic(List<String> tokens, String executable) {
+        // 拒绝带路径的自定义可执行文件（如 ./pip / /tmp/env），只放行 PATH 上的标准工具名
         String rawHead = tokens.getFirst();
         if (rawHead.contains("/") || rawHead.contains("\\")) {
             return false;
         }
+
+        // 逐类匹配只读环境检查：裸 env、command -v、python -m 只读模块、pip/uv/npm 依赖查看
         if ("env".equals(executable)) {
             return tokens.size() == 1;
         }
@@ -163,8 +167,11 @@ final class CommandPolicyReadOnlyRules {
         return false;
     }
 
+    // 确认 command 只在做 -v/-V 命令位置查询，而不是借 command <cmd> 绕过包装器直接执行命令
     private static boolean isCommandLookupOnly(List<String> tokens) {
         boolean sawLookupFlag = false;
+
+        // 只有明确看到 -v/-V 之后再出现目标名才算只读查询，带其他选项一律拒判只读
         for (int i = 1; i < tokens.size(); i++) {
             String tok = tokens.get(i);
             if ("-v".equals(tok) || "-V".equals(tok)) {
@@ -180,10 +187,13 @@ final class CommandPolicyReadOnlyRules {
         return false;
     }
 
+    // 放行 python -m site / pytest --version / pip list 等极少数只读模块诊断，防止执行任意模块代码
     private static boolean isSafePythonModuleDiagnostic(List<String> tokens) {
         if (tokens.size() < 3 || !"-m".equals(tokens.get(1))) {
             return false;
         }
+
+        // 只白名单 site、pytest 版本/帮助、以及 pip 的版本/只读依赖查看
         String module = tokens.get(2).toLowerCase(Locale.ROOT);
         if ("site".equals(module)) {
             return tokens.size() == 3;
@@ -198,6 +208,7 @@ final class CommandPolicyReadOnlyRules {
         return false;
     }
 
+    // 判断 pip 子命令是否属于 list / freeze / show <pkg> 这类纯查包操作
     private static boolean isSafePipReadSubcommand(List<String> tokens, int subIndex) {
         if (subIndex >= tokens.size()) {
             return false;
@@ -206,6 +217,7 @@ final class CommandPolicyReadOnlyRules {
         return "list".equals(sub) || "freeze".equals(sub) || ("show".equals(sub) && subIndex + 1 < tokens.size());
     }
 
+    // 判断 uv 子命令是否为只读（uv pip list/freeze/show 或 uv python list）
     private static boolean isSafeUvReadSubcommand(List<String> tokens) {
         if (tokens.size() < 3) {
             return false;
@@ -223,12 +235,16 @@ final class CommandPolicyReadOnlyRules {
     private static boolean isGitSubcommandReadOnly(List<String> tokens, int subIndex) {
         String sub = tokens.get(subIndex);
         List<String> args = tokens.subList(subIndex + 1, tokens.size());
+
+        // 拦掉 --no-index（会读仓库外任意文件）、--output（会写文件）以及拉起交互编辑器的选项
         for (String arg : args) {
             if ("--no-index".equals(arg) || "--output".equals(arg) || arg.startsWith("--output=")
                     || "-O".equals(arg) || arg.startsWith("--open-files-in-pager")) {
                 return false;
             }
         }
+
+        // branch / remote / symbolic-ref 既能查又能改，必须按各自参数形态把“建/改/删”排除掉
         return switch (sub) {
             case "branch" -> args.stream().allMatch(arg -> arg.startsWith("-")
                     ? GIT_BRANCH_READ_FLAGS.contains(arg) || arg.startsWith("--sort=") || arg.startsWith("--format=")
@@ -241,8 +257,11 @@ final class CommandPolicyReadOnlyRules {
         };
     }
 
+    // git symbolic-ref 带 -d/-m 或给 2 个位置参数时会修改/删除 HEAD 引用，只放行单参数查询
     private static boolean isGitSymbolicRefReadOnly(List<String> args) {
         int positionals = 0;
+
+        // 看到删除或写日志选项立即否决，位置参数超过 1 个说明在改写指向也否决
         for (String arg : args) {
             if ("-d".equals(arg) || "--delete".equals(arg) || "-m".equals(arg) || arg.startsWith("--message")) {
                 return false;

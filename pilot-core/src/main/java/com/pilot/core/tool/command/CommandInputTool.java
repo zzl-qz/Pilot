@@ -32,6 +32,7 @@ public class CommandInputTool extends BoundTool<CommandInputTool.Args> {
         this.sessionId = Checks.isNotNull(sessionId, "会话 ID 不能为空");
     }
 
+    // 优先处理中断信号（SIGINT / CTRL_C），否则校验非空输入或 EOF 关闭动作后写入子进程 stdin
     @Override
     public String execute(Args args) {
         String signal = args.signal() == null ? "" : args.signal().strip().toUpperCase(Locale.ROOT);
@@ -45,6 +46,7 @@ public class CommandInputTool extends BoundTool<CommandInputTool.Args> {
         return write(args.taskId(), text, args.endInput(), args.ownerSessionId());
     }
 
+    // 向目标任务发送 SIGINT/Ctrl+C 并回显当前任务快照
     private String sendInterrupt(String id, String owner) {
         CommandTaskManager.InterruptResult result = tasks.interrupt(sessionId, id, owner);
         if (result == null) {
@@ -53,6 +55,7 @@ public class CommandInputTool extends BoundTool<CommandInputTool.Args> {
         return result.note() + "\n" + CommandToolSupport.render(result.task(), false);
     }
 
+    // 向交互式任务写入输入内容（可选同步关闭 EOF）并提示去 command_logs 观察响应
     private String write(String id, String text, boolean endInput, String owner) {
         CommandTaskManager.Task task = tasks.input(sessionId, id, text, endInput, owner);
         if (task == null) {

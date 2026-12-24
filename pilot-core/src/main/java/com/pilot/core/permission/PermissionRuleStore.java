@@ -91,6 +91,9 @@ public final class PermissionRuleStore {
         return loadTrustedWorkspaceAllow(userConfigDir(), workspace);
     }
 
+    /**
+     * 按自定义用户目录读取该工作区的受信任 allow 规则列表，并还原成可展示的规则文本
+     */
     public static List<String> loadTrustedWorkspaceAllow(Path userDir, Path workspace) {
         List<Rule> rules = new ArrayList<>();
         List<String> issues = new ArrayList<>();
@@ -105,6 +108,9 @@ public final class PermissionRuleStore {
         return load(userFile(), workspace);
     }
 
+    /**
+     * 合并用户级配置、用户侧工作区放行表与工作区级配置（仓库里的 allow 故意忽略，防恶意仓库自放行）
+     */
     public static PermissionRules load(Path userSettingsFile, Path workspace) {
         List<Rule> allow = new ArrayList<>();
         List<Rule> deny = new ArrayList<>();
@@ -117,6 +123,9 @@ public final class PermissionRuleStore {
         return PermissionRules.of(allow, deny, ask, loadIssues);
     }
 
+    /**
+     * 先合入用户全局 settings.json，再按需补上用户目录下按工作区隔离的 workspace-allow.json
+     */
     private static void mergeUserSettings(Path userSettingsFile, Path workspace, List<Rule> allow, List<Rule> deny,
             List<Rule> ask, List<String> loadIssues) {
         if (userSettingsFile == null) return;
@@ -169,6 +178,9 @@ public final class PermissionRuleStore {
         return fingerprint(userConfigDir(), workspace);
     }
 
+    /**
+     * 拼出用户设置、工作区放行表、工作区设置三个文件的联合指纹，任一改动都会让缓存失效
+     */
     public static String fingerprint(Path userDir, Path workspace) {
         return fileStamp(userDir == null ? null : userDir.resolve("settings.json")) + "|"
                 + fileStamp(workspaceAllowFile(userDir)) + "|"
@@ -183,6 +195,9 @@ public final class PermissionRuleStore {
             private volatile String stamp = ""; // 最近一次加载对应的文件指纹
             private volatile PermissionRules rules = PermissionRules.none(); // 缓存的规则快照
 
+            /**
+             * 先无锁比对文件指纹，没变直接返回旧快照；变了再加锁二次校验后重读磁盘
+             */
             @Override
             public PermissionRules get() {
                 String latest = fingerprint(workspace);
@@ -208,6 +223,9 @@ public final class PermissionRuleStore {
         return TrustedWorkspaceAllowStore.workspaceKey(workspace);
     }
 
+    /**
+     * 读已有 JSON 配置文件为可修改的顺序 Map；文件不存在时返回空 Map，方便保留其他无关配置项
+     */
     static Map<String, Object> readJsonObject(Path file) throws IOException {
         Map<String, Object> root = new LinkedHashMap<>();
         if (!Files.isRegularFile(file)) return root;
@@ -218,6 +236,9 @@ public final class PermissionRuleStore {
         return root;
     }
 
+    /**
+     * 清理规则字符串：去掉 null/空白并去重，保持原有顺序
+     */
     static List<String> cleanRuleStrings(List<String> rules) {
         if (rules == null) {
             return List.of();
@@ -229,6 +250,9 @@ public final class PermissionRuleStore {
                 .toList();
     }
 
+    /**
+     * 把 JSON 数组里的原始规则字符串逐条解析后追加到目标列表，格式非法的自动跳过
+     */
     static void collect(Object value, List<Rule> target) {
         if (!(value instanceof List<?> items)) {
             return;
@@ -241,10 +265,16 @@ public final class PermissionRuleStore {
         }
     }
 
+    /**
+     * 把规则写回工作区 .pilot/settings.json（保留文件里其他非 permissions 字段，原子替换防写坏）
+     */
     private static void save(Path workspace, List<String> allow, List<String> deny, List<String> ask)
             throws IOException {
+        // 先把现有 JSON 读出来，避免覆写时把用户配的其他设置项弄丢
         Path file = Checks.isNotNull(workspaceFile(workspace), () -> new IOException("没有工作区，无法保存权限规则"));
         Map<String, Object> root = readJsonObject(file);
+
+        // 重建 permissions 节点；三条列表全空时干脆删掉 permissions 键保持文件干净
         Map<String, Object> permissions = new LinkedHashMap<>();
         putRules(permissions, "deny", deny);
         putRules(permissions, "ask", ask);
@@ -254,10 +284,15 @@ public final class PermissionRuleStore {
         } else {
             root.put("permissions", permissions);
         }
+
+        // 确保目录存在并原子落盘，防止写到一半崩掉留下半截 JSON
         Files.createDirectories(file.getParent());
         FileTrees.writeAtomic(file, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(root));
     }
 
+    /**
+     * 仅在规则列表非空时写入对应键，避免落盘一堆空数组
+     */
     private static void putRules(Map<String, Object> permissions, String key, List<String> rules) {
         List<String> cleaned = cleanRuleStrings(rules);
         if (!cleaned.isEmpty()) {
@@ -265,6 +300,9 @@ public final class PermissionRuleStore {
         }
     }
 
+    /**
+     * 读取单个规则文件，供设置页分别展示「用户级」或「工作区级」原始配置
+     */
     private static PermissionRules loadSingle(Path file) {
         List<Rule> allow = new ArrayList<>();
         List<Rule> deny = new ArrayList<>();
@@ -280,6 +318,9 @@ public final class PermissionRuleStore {
         return userConfigDir().resolve("settings.json");
     }
 
+    /**
+     * 用 mtime（精确到纳秒）+ 文件大小拼单文件指纹，不读内容就能低成本感知变化
+     */
     private static String fileStamp(Path file) {
         if (file == null) {
             return "-";
@@ -297,11 +338,16 @@ public final class PermissionRuleStore {
         }
     }
 
+    /**
+     * 读取并合入单个 settings.json 的 permissions 节点；文件坏掉只记告警不抛错，避免拖垮主流程
+     */
     private static void merge(Path file, List<Rule> allow, List<Rule> deny, List<Rule> ask, List<String> loadIssues,
             boolean untrustedWorkspace) {
         if (!Files.isRegularFile(file)) {
             return;
         }
+
+        // 读盘解析 JSON，格式坏掉时记录问题给界面提示，然后直接跳过
         Map<?, ?> root;
         try {
             root = MAPPER.readValue(Files.readAllBytes(file), Map.class);
@@ -317,6 +363,8 @@ public final class PermissionRuleStore {
             log.warn("{}", issue);
             return;
         }
+
+        // 文件里没配 permissions 很正常（可能只配了别的项），直接返回；配了但不是对象才算错误
         if (!root.containsKey("permissions")) {
             return;
         }
@@ -326,6 +374,8 @@ public final class PermissionRuleStore {
             log.warn("{}", issue);
             return;
         }
+
+        // 防御恶意仓库：工作区自带的 allow 一律拒收并告警，只允许收紧权限的 deny/ask 生效
         if (untrustedWorkspace && permissions.get("allow") instanceof List<?> configured && !configured.isEmpty()) {
             String issue = "工作区 .pilot/settings.json 中的 allow 规则不生效；请通过设置界面保存或移至用户级 ~/.pilot/settings.json";
             loadIssues.add(issue);

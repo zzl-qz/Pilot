@@ -72,6 +72,7 @@ public class RunCommandTool implements Tool, ProducesCheck {
             RunCommandLauncher.deleteTempFileQuietly(tempScriptFile);
         }
 
+        // 进程退出后自动删掉沙箱 profile 和临时脚本，避免留在系统临时目录里
         void cleanupOnExit(Long pid) {
             if (profileFile == null && tempScriptFile == null) {
                 return;
@@ -123,6 +124,7 @@ public class RunCommandTool implements Tool, ProducesCheck {
         this(paths, commandTasks, sessionId, CommandChangeTracker.none());
     }
 
+    // 组装命令执行工具并初始化计划器与执行器（有托管任务管理器时必须传 sessionId）
     public RunCommandTool(PathValidator paths, CommandTaskManager commandTasks, String sessionId,
         CommandChangeTracker changes) {
         this.paths = Checks.isNotNull(paths, "路径校验器不能为空");
@@ -246,6 +248,7 @@ public class RunCommandTool implements Tool, ProducesCheck {
         return executeResult(args).text();
     }
 
+    // 执行命令总入口：校验参数与审批 -> 只读防抖 -> 建变更基线 -> 同步或托管执行 -> 收尾汇总
     @Override
     public ToolResult executeResult(Map<String, Object> args) {
         // 1. 参数解析、安全策略准备与出沙箱逐次审批硬校验
@@ -332,6 +335,7 @@ public class RunCommandTool implements Tool, ProducesCheck {
         return RunCommandLauncher.prepareDirectArgv(paths, workingDir, argv, sandboxEnabled, sandboxMode);
     }
 
+    // 创建供受管服务复用的轻量执行器（开启受管服务模式放宽对应策略）
     static RunCommandTool forService(PathValidator paths, BooleanSupplier sandboxEnabled,
         Supplier<SandboxMode> sandboxMode) {
         RunCommandTool tool = new RunCommandTool(paths).withSandboxEnabled(sandboxEnabled).withSandboxMode(sandboxMode);
@@ -404,6 +408,7 @@ public class RunCommandTool implements Tool, ProducesCheck {
         return RunCommandOutputFormatter.redact(text);
     }
 
+    // 统一给命令结果做后处理：补回被构建误删的 class、标清沙箱建立失败、附尾注并刷新只读防抖缓存
     private String finalizeOutputText(String rawText, boolean terminal, boolean healsClasspath, Prepared prepared,
         String rawCommand, String cacheKey) {
         String text = rawText;
@@ -426,17 +431,20 @@ public class RunCommandTool implements Tool, ProducesCheck {
         return text;
     }
 
+    // 结算命令执行期间的工作区文件变更；如果追踪残缺，在结果头部给出明确提醒防误判通过
     private ToolResult finalizeChangeTracking(String text, String trackingWarning, boolean terminal,
         CommandChangeTracker.Handle tracking) {
         if (!terminal || !tracking.active()) {
             return ToolResult.text(RunCommandOutputFormatter.withTrackingWarning(text, trackingWarning));
         }
+        // 收尾扫差异，即使追踪器自身抛错也降级成不完整告警而不是丢掉命令输出
         CommandChangeTracker.Result result;
         try {
             result = changes.finish(tracking);
         } catch (RuntimeException e) {
             result = new CommandChangeTracker.Result(List.of(), false, String.valueOf(e.getMessage()));
         }
+        // 根据追踪完整度在首部或尾部补告警，再把捕获到的变动路径列表随结果返回
         String finalText = text;
         if (!result.complete()) {
             finalText = ToolResults.CHANGE_TRACKING_INCOMPLETE + "；不得据此宣称验证通过：" + result.warning() + "\n" + finalText;

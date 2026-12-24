@@ -47,6 +47,8 @@ final class RunCommandLauncher {
         if (paths == null) {
             return DirectArgvLaunch.error("缺少工作区路径校验器");
         }
+
+        // 1. 先查参数数组安全红线（禁 shell/sudo/NUL 字符）和工作目录边界
         String argvError = RunCommandArgChecks.validateDirectArgv(argv);
         if (argvError != null) {
             return DirectArgvLaunch.error(argvError);
@@ -55,12 +57,16 @@ final class RunCommandLauncher {
         if (resolvedWorkdir == null) {
             return DirectArgvLaunch.error("工作目录越界或不存在: " + workingDir);
         }
+
+        // 2. 走完整的单段命令安全策略校验，高危或需要出沙箱的命令直接拒绝
         SegmentCheck check = RunCommandSegmentValidator.checkSegment(paths,
             new CommandChain.Segment(List.copyOf(argv), true), resolvedWorkdir, true);
         String policyError = RunCommandArgChecks.directArgvPolicyError(check);
         if (policyError != null) {
             return DirectArgvLaunch.error(policyError);
         }
+
+        // 3. 补齐 mvnw/gradlew 包装器并套上 OS 沙箱生成 ProcessBuilder
         List<String> actual =
             RunCommandScriptBuilder.withWrapper(paths.root(), check.getTokens(), System.getenv("PATH"), resolvedWorkdir);
         SandboxMode mode = RunCommandPlanner.resolveConfiguredSandboxMode(sandboxEnabled, sandboxMode);
@@ -93,6 +99,7 @@ final class RunCommandLauncher {
     static CommandLaunch launch(PathValidator paths, SandboxMode configuredMode, boolean managedServiceMode,
         List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed, boolean discardStderr,
         List<String> toolHintTokens, String pendingPowerShellScript) {
+        // 1. Windows 超长 PowerShell 脚本延迟到这里才真正落盘，再把占位符替换成真实 .ps1 路径
         Path tempScriptFile;
         List<String> effectiveCommand;
         try {
@@ -102,12 +109,14 @@ final class RunCommandLauncher {
             return new CommandLaunch(null, "无法写入临时 PowerShell 脚本：" + e.getMessage(), null, null);
         }
 
+        // 2. 包装 OS 沙箱命令；包装失败要顺手删掉刚落盘的临时脚本，不留垃圾文件
         OsSandbox.Launch sandbox = wrapCommandForLaunch(paths, configuredMode, effectiveCommand, workdir, unsandboxed);
         if (sandbox.command().isEmpty()) {
             deleteTempFileQuietly(tempScriptFile);
             return new CommandLaunch(null, sandbox.label(), null, null);
         }
 
+        // 3. 组装 ProcessBuilder：按 2>/dev/null 决定丢弃还是合并 stderr，再注入清洗后的环境与独立临时目录
         ProcessBuilder builder = new ProcessBuilder(sandbox.command()).directory(workdir.toFile());
         if (discardStderr) {
             builder.redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -125,6 +134,7 @@ final class RunCommandLauncher {
         return scriptText == null ? null : materializeTempPowerShellScript(workspaceRoot, scriptText);
     }
 
+    // 沙箱分配了专属可写临时目录时，同时覆盖 TMPDIR/TEMP/TMP，兼容 Unix 与 Windows 各类工具
     private static void applyIsolatedTempDir(Map<String, String> environment, Path tempDir) {
         if (tempDir == null) return;
         String isolatedTemp = tempDir.toString();
@@ -133,6 +143,7 @@ final class RunCommandLauncher {
         environment.put("TMP", isolatedTemp);
     }
 
+    // 静默清理临时脚本文件，删除失败只记 debug 日志不影响主流程
     static void deleteTempFileQuietly(Path file) {
         if (file == null) {
             return;
@@ -144,6 +155,7 @@ final class RunCommandLauncher {
         }
     }
 
+    // 根据是否批准单次出沙箱，决定直接放行还是先准备 Windows 工作区 ACL 再套上 OS 沙箱
     private static OsSandbox.Launch wrapCommandForLaunch(PathValidator paths, SandboxMode configuredMode,
         List<String> effectiveCommand, Path workdir, boolean unsandboxed) {
         if (unsandboxed) {
@@ -156,9 +168,11 @@ final class RunCommandLauncher {
         return OsSandbox.wrap(effectiveCommand, paths.root(), paths.roots(), configuredMode, workdir);
     }
 
+    // 按顺序准备子进程环境变量：先做基础清洗和工具链补齐，再应用构建工具护栏，最后叠加安全的命令前缀变量
     private static void applyLaunchEnvironment(Path workspace, boolean managedServiceMode, Map<String, String> env,
         List<String> effectiveCommand, List<String> actualCommand, List<String> toolHintTokens, Path workdir,
         boolean sandboxEnforced, Map<String, String> extra) {
+        // 1. 过滤宿主凭据、补齐 PATH/JDK/venv，并在沙箱跑 Node 工具时屏蔽宿主 ~/.npmrc
         CommandRuntimeEnvironment.prepareEnvironment(env, workspace, workdir, managedServiceMode);
         List<String> hintTokens = toolHintTokens == null || toolHintTokens.isEmpty() ? actualCommand : toolHintTokens;
         if (sandboxEnforced && (referencesNodeJsTool(effectiveCommand) || referencesNodeJsTool(hintTokens))) {
@@ -166,6 +180,8 @@ final class RunCommandLauncher {
         }
         BuildToolEnvironment.applyTo(env, hintTokens, workdir);
         BuildToolEnvironment.applyMavenIncrementalGuard(env, hintTokens, workdir);
+
+        // 2. 叠加命令段自带的 NAME=value 前缀（跳过被禁止覆盖的高危变量，显式 JAVA_HOME 走同步 PATH 的专用入口）
         if (extra == null) {
             return;
         }
@@ -182,6 +198,7 @@ final class RunCommandLauncher {
         }
     }
 
+    // 把超长 PowerShell 脚本落到工作区外的专属沙箱临时目录，避免污染项目 git 状态
     private static Path materializeTempPowerShellScript(Path workspaceRoot, String scriptText) throws IOException {
         Path root = workspaceRoot.toAbsolutePath().normalize();
         String dirName = "sandbox-" + Integer.toUnsignedString(root.toString().hashCode());
@@ -194,6 +211,7 @@ final class RunCommandLauncher {
         return scriptFile;
     }
 
+    // 将命令行里的临时脚本占位符替换为刚落盘的真实文件路径
     private static List<String> replaceTempScriptPlaceholder(List<String> command, Path scriptFile) {
         List<String> replaced = new ArrayList<>(command.size());
         for (String arg : command) {
@@ -203,6 +221,7 @@ final class RunCommandLauncher {
         return List.copyOf(replaced);
     }
 
+    // 判断命令行中是否会调用 npm/pnpm/yarn/node 等 Node.js 工具，用于触发沙箱 npmrc 护栏
     private static boolean referencesNodeJsTool(List<String> command) {
         if (command == null || command.isEmpty()) return false;
         for (String token : command) {

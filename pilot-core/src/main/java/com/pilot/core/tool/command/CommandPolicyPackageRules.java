@@ -133,6 +133,7 @@ final class CommandPolicyPackageRules {
         return args.stream().anyMatch(arg -> "-g".equals(arg) || "--global".equals(arg) || "global".equals(arg));
     }
 
+    // 提取第一个非选项参数作为包管理器的子命令（转小写）
     private static String firstNonFlag(List<String> args) {
         for (String arg : args) {
             if (!arg.startsWith("-")) {
@@ -142,11 +143,13 @@ final class CommandPolicyPackageRules {
         return "";
     }
 
+    // 判断 pacman 是否执行安装/卸载/本地包更新（排除 -Ss/-Si/-Sg/-Sl 这类纯查询标志）
     private static boolean isPacmanMutating(List<String> args) {
         for (String arg : args) {
             if (!arg.startsWith("-") || arg.startsWith("--")) {
                 continue;
             }
+            // -S 同步安装若不含 s(搜索)/i(信息)/g(分组)/l(列表) 才算会改动宿主机包
             if (arg.startsWith("-S") && !arg.contains("s") && !arg.contains("i") && !arg.contains("g")
                     && !arg.contains("l")) {
                 return true;

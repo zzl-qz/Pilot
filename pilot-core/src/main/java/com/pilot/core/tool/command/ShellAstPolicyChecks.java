@@ -53,6 +53,7 @@ final class ShellAstPolicyChecks {
      * 校验 AST 解析状态、深度上限、禁止语法构造与命令/参数数量边界
      */
     static String checkStructuralInvariants(PilotNativeShell.ShellInspection ast) {
+        // 先卡死 AST 解析完整性与禁用高危语法（后台 &、动态命令名、ANSI-C 转义、PowerShell .NET 静态调用）
         if (ast == null || !ast.parsed() || ast.depthExceeded() || ast.hasSyntaxError()) {
             return "命令语法结构过深、不完整或存在语法错误，已拒绝执行";
         }
@@ -66,6 +67,8 @@ final class ShellAstPolicyChecks {
                     ? "命令包含不安全的 ANSI-C 转义字符串（$'...'），仅允许纯空白分隔符（如 $'\\t'）"
                     : "禁止通过 PowerShell .NET 静态方法调用绕过安全边界";
         }
+
+        // 再卡命令条数和单条参数个数上限，防超长脚本拖垮校验器
         if (ast.commands().isEmpty() || ast.commands().size() > MAX_COMMANDS) {
             return ast.commands().isEmpty() ? "命令为空" : "单次最多执行 " + MAX_COMMANDS + " 条命令，请拆开执行";
         }
@@ -85,6 +88,7 @@ final class ShellAstPolicyChecks {
         return null;
     }
 
+    // 检查单条环境变量赋值：非 PATH 走黑名单，PATH 禁止 unset 且只允许在沙箱内追加受信任目录
     private static String checkSingleAssignment(PilotNativeShell.EnvAssignment assign, Context ctx) {
         String name = assign.name() == null ? "" : assign.name().strip();
         if (name.isEmpty()) return null;
@@ -104,6 +108,7 @@ final class ShellAstPolicyChecks {
         Map<String, List<String>> bindings = new LinkedHashMap<>();
         Set<String> poisoned = new LinkedHashSet<>();
 
+        // 1. 收集 for x in a b c 这类纯字面循环变量；只要列表里有动态展开就标为污染
         for (PilotNativeShell.LoopBinding loop : ast.loopBindings()) {
             if (loop.varName() == null || loop.varName().isBlank()) {
                 continue;
@@ -115,6 +120,8 @@ final class ShellAstPolicyChecks {
                 poisoned.add(loop.varName());
             }
         }
+
+        // 2. 收集静态变量赋值；同一变量哪怕被动态改写过一次，最后也整条删掉防误信旧静态值
         for (PilotNativeShell.EnvAssignment assign : ast.assignments()) {
             if (assign.name() == null || assign.name().isBlank() || "unset".equals(assign.scope())) {
                 continue;
@@ -138,6 +145,7 @@ final class ShellAstPolicyChecks {
             if (!write && !"read".equals(redir.kind())) {
                 continue;
             }
+            // 只读任务/只读沙箱直接禁写重定向；允许写入时同步取消脚本只读态并开启变更追踪
             if (write && state.readOnlyEnforced) {
                 return state.scope != null && !state.scope.writable()
                         ? "只读任务不允许输出重定向写文件"
@@ -147,6 +155,7 @@ final class ShellAstPolicyChecks {
                 state.readOnly = false;
                 state.trackChanges = true;
             }
+            // 静态展开重定向目标里的变量；非完整沙箱下遇到未知动态路径直接拒绝
             List<String> targets = !redir.dynamicTarget() && !CommandPolicy.hasDynamicSyntax(redir.target())
                     ? List.of(redir.target())
                     : CommandPolicy.expandStaticVars(redir.target(), state.bindings);
@@ -169,10 +178,12 @@ final class ShellAstPolicyChecks {
         return null;
     }
 
+    // 校验单个具体重定向路径：/dev/null 直接放行，敏感凭据标二次确认，临时文件仅对 stdin/stderr 放行，其余须在工作区内
     private static String validateConcreteRedirect(EvalState state, String operator, String target, boolean write) {
         if (RunCommandTool.isNullDeviceRedirect(target)) {
             return null;
         }
+        // 重定向碰了敏感文件时记下二次确认，不能在 AUTO 模式静默读写密钥
         if (state.confirmReason == null && SensitiveFileGuard.isSensitivePath(target)) {
             state.confirmReason = "高危命令需二次确认：" + (write ? "重定向输出目标" : "输入重定向源文件")
                     + "属于疑似敏感凭据或密钥文件（" + target + "）";
@@ -181,6 +192,7 @@ final class ShellAstPolicyChecks {
         if ((!write || stderr) && CurlCommandPolicy.isSafeTempFile(target)) {
             return null;
         }
+        // 解析路径并确认既没逃出工作区也没指到目录上
         try {
             String full = state.ctx.workdir().resolve(target).toString();
             Path resolved = write ? state.ctx.paths().resolveWritable(full) : state.ctx.paths().resolve(full);
@@ -198,9 +210,11 @@ final class ShellAstPolicyChecks {
      * 校验 cd 命令目标目录落在工作区内，并推进当前作用域的工作目录状态
      */
     static String handleCdCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd, boolean single) {
+        // 单独一条 cd 对下次调用无效，直接提示改用 workdir 参数
         if (single) {
             return "cd 只能写成命令开头的 \"cd 目录 && 命令\"；目录不会保留到下一次调用，请改用 workdir 参数";
         }
+        // 展开目标目录里的静态变量（未绑定变量直接判非法）
         int targetIndex = CommandPolicy.extractCdTargetIndex(cmd.argv());
         String rawTarget = targetIndex > 0 ? cmd.argv().get(targetIndex) : "";
         boolean hasExp = targetIndex > 0 && tokenHasExpansion(cmd, cmd.argv(), targetIndex);
@@ -213,6 +227,7 @@ final class ShellAstPolicyChecks {
             return "cd 目标无效：目录必须落在工作区内（" + rawTarget + "）";
         }
 
+        // 逐个校验候选目标落在工作区内，再推进当前子 shell 作用域的 activeWorkdir
         Path nextDir = state.activeWorkdir;
         for (String item : targets) {
             CdResolution step = resolveCdTarget(state, item);
@@ -226,6 +241,7 @@ final class ShellAstPolicyChecks {
         return null;
     }
 
+    // 解析单个 cd 目标：拦截 cd - / cd ~ 和普通文件，确保落在工作区内
     private static CdResolution resolveCdTarget(EvalState state, String item) {
         if (item.isBlank() || "-".equals(item) || item.startsWith("~")) {
             return new CdResolution(null, "cd 目标无效：目录必须落在工作区内（" + item + "）");
@@ -246,10 +262,12 @@ final class ShellAstPolicyChecks {
      */
     static String checkSourceCommand(EvalState state, PilotNativeShell.ExtractedCommand cmd, List<String> effective,
                                      Path cmdWorkdir) {
+        // 先卡死运行环境：必须处于完整可写沙箱，只读模式或裸机一律不允许 source
         if (state.ctx.tier() != SandboxTier.FULL_SANDBOX || state.ctx.sandboxMode() != SandboxMode.WORKSPACE_WRITE
                 || state.readOnlyEnforced) {
             return "仅完整 OS 沙箱工作区可写模式允许 source / . 加载工作区内脚本";
         }
+        // 再卡脚本路径：不能含变量展开、不能是敏感凭据、且必须在工作区内
         String target = effective.size() >= 2 ? effective.get(1) : "";
         if (cmd.hasExpansion() || target.isBlank() || target.startsWith("~") || CommandPolicy.hasDynamicSyntax(target)) {
             return "source / . 仅允许加载工作区内的静态非敏感脚本：" + target;
@@ -270,6 +288,7 @@ final class ShellAstPolicyChecks {
      */
     static String checkDynamicKillGuard(PilotNativeShell.ExtractedCommand cmd, List<String> effective,
                                         PilotNativeShell.ShellInspection ast) {
+        // 1. 直接拦截 kill $PPID / $$ / $BASHPID 这类指向自身或父进程的动态参数
         for (String arg : effective.subList(1, effective.size())) {
             String lower = arg.toLowerCase(Locale.ROOT);
             if (lower.contains("$ppid") || lower.contains("${ppid}") || lower.contains("$$")
@@ -281,6 +300,7 @@ final class ShellAstPolicyChecks {
             return null;
         }
 
+        // 2. 含变量展开或 $(...) 时，扫描同脚本里有没有 ps/pgrep/jps 找 java/pilot 或 lsof/ss 查受保护控制端口
         Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
         boolean hasProcQuery = false;
         boolean mentionsJavaOrPilot = false;
@@ -304,6 +324,7 @@ final class ShellAstPolicyChecks {
                 : null;
     }
 
+    // 判断解包后的第 idx 个参数是否包含 AST 标记的动态变量展开（对齐拆壳后的下标偏移）
     static boolean tokenHasExpansion(PilotNativeShell.ExtractedCommand cmd, List<String> effective, int idx) {
         if (cmd == null || cmd.argHasExpansion() == null || cmd.argHasExpansion().size() != cmd.argv().size()) {
             return idx >= 0 && idx < effective.size() && CommandPolicy.hasDynamicSyntax(effective.get(idx));
@@ -316,6 +337,7 @@ final class ShellAstPolicyChecks {
         return idx >= 0 && idx < effective.size() && CommandPolicy.hasDynamicSyntax(effective.get(idx));
     }
 
+    // 把命令参数里的静态变量按笛卡尔积展开成多组具体命令变体，供后续逐一过路径安全检查
     static List<List<String>> expandTokenVariants(List<String> tokens, IntPredicate skipIndex,
                                                   Map<String, List<String>> bindings, boolean allowUnboundDot) {
         List<List<String>> results = List.of(tokens);
@@ -324,6 +346,7 @@ final class ShellAstPolicyChecks {
             if (!CommandPolicy.hasDynamicSyntax(tok) || skipIndex.test(i)) {
                 continue;
             }
+            // 未静态绑定的变量：在完整沙箱只读命令下可退化为 "." 占位继续查，否则直接判展开失败
             List<String> expanded = CommandPolicy.expandStaticVars(tok, bindings);
             if (expanded == null && !allowUnboundDot) {
                 return null;

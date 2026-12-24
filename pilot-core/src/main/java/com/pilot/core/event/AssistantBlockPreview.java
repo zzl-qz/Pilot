@@ -24,6 +24,7 @@ public record AssistantBlockPreview(
         Boolean reset,
         AssistantBlockPhase phase) implements SessionEvent {
 
+    // 校验预览块头；非重置的 tool 预览必须带 toolCall，文本类预览把 null 增量转空串
     public AssistantBlockPreview {
         AssistantBlock.validateHeader(blockId, ordinal, kind, revision);
         boolean isReset = Boolean.TRUE.equals(reset);
@@ -36,23 +37,27 @@ public record AssistantBlockPreview(
         }
     }
 
+    // 构造流式正文增量预览事件
     public static AssistantBlockPreview textDelta(
             String blockId, int ordinal, int revision, String delta, AssistantBlockPhase phase) {
         return new AssistantBlockPreview(
                 blockId, ordinal, AssistantBlockKind.TEXT, revision, Copies.text(delta), null, null, phase);
     }
 
+    // 构造流式思考过程增量预览事件
     public static AssistantBlockPreview reasoningDelta(String blockId, int ordinal, int revision, String delta) {
         return new AssistantBlockPreview(
                 blockId, ordinal, AssistantBlockKind.REASONING, revision, Copies.text(delta), null, null, null);
     }
 
+    // 构造工具调用实时状态更新预览事件
     public static AssistantBlockPreview toolUpdate(
             String blockId, int ordinal, int revision, AssistantBlockToolCall toolCall) {
         return new AssistantBlockPreview(
                 blockId, ordinal, AssistantBlockKind.TOOL, revision, null, toolCall, null, null);
     }
 
+    // 构造重置块预览事件（流式重试时通知前端清空当前半截内容）
     public static AssistantBlockPreview resetBlock(String blockId, int ordinal, AssistantBlockKind kind, int revision) {
         return new AssistantBlockPreview(
                 blockId, ordinal, kind, revision, kind == AssistantBlockKind.TOOL ? null : "", null, Boolean.TRUE,

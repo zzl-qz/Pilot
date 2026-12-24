@@ -27,6 +27,7 @@ final class CurlTargetValidator {
     private CurlTargetValidator() {
     }
 
+    // 收集当前系统允许的临时目录根（Unix 额外带上 /tmp 与 macOS 的 /private/tmp）
     static List<Path> allowedTempRoots() {
         Set<Path> roots = new LinkedHashSet<>();
         String tmpProp = System.getProperty("java.io.tmpdir", "");
@@ -52,6 +53,7 @@ final class CurlTargetValidator {
      * 解析路径最近已存在父目录的真实路径并拼回尾部相对段，防止经由符号链接逃出临时目录
      */
     static Path resolveNearestReal(Path path) {
+        // 沿父目录一路往上找，直到遇到真实存在的目录节点，沿途把尚不存在的子路径段先攒起来
         Path normalized = path.toAbsolutePath().normalize();
         List<Path> tail = new ArrayList<>();
         Path cursor = normalized;
@@ -66,6 +68,8 @@ final class CurlTargetValidator {
         if (cursor == null) {
             return normalized;
         }
+
+        // 把已存在祖先解析成真实路径（展开所有符号链接），再把尾部子路径按原序拼回去
         Path realBase;
         try {
             realBase = cursor.toRealPath();
@@ -86,6 +90,8 @@ final class CurlTargetValidator {
         if (hasControlOrNullChar(token)) {
             return "URL 包含非法控制字符：" + token;
         }
+
+        // 缺省协议补 http://，拒绝带 user:pass@ 的 URL 和非 http/https 协议（防 file:// / gopher://）
         String candidate = token.contains("://") ? token : "http://" + token;
         URI uri = parseUrl(candidate);
         if (uri == null) {
@@ -98,6 +104,8 @@ final class CurlTargetValidator {
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             return "只支持 http/https";
         }
+
+        // 仅放行本机回环地址，并拦截 Pilot 自身控制面/桌面调试端口防自调用或提权
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (!LOOPBACK_HOSTS.contains(host)) {
             return "只允许访问本机地址（localhost / 127.0.0.1 / [::1]），外部网页请用 web_fetch：" + token;
@@ -109,6 +117,7 @@ final class CurlTargetValidator {
         return null;
     }
 
+    // 解析 URI；若因查询串含未编码字符（如方括号）报错，仅截取 ? / # 之前的基础地址再严格解析
     private static URI parseUrl(String candidate) {
         try {
             return URI.create(candidate);
@@ -143,6 +152,7 @@ final class CurlTargetValidator {
         return "-".equals(value) || isNullDevice(value);
     }
 
+    // 检查是否含 ASCII 控制字符（含 \0/\r/\n/DEL），防止响应头或路径注入
     static boolean hasControlOrNullChar(String value) {
         for (int i = 0; i < value.length(); i++) {
             char ch = value.charAt(i);
@@ -153,6 +163,7 @@ final class CurlTargetValidator {
         return false;
     }
 
+    // 检查路径中是否夹带 ".." 父目录段
     static boolean hasParentTraversal(String value) {
         String normalized = value.replace('\\', '/');
         for (String seg : normalized.split("/")) {
@@ -163,6 +174,7 @@ final class CurlTargetValidator {
         return false;
     }
 
+    // 检查相对路径是否触及 .git / .pilot / .mcp.json 等受保护工作区元数据
     static boolean hasProtectedRelativeSegment(String value) {
         String normalized = value.replace('\\', '/');
         for (String seg : normalized.split("/")) {
@@ -173,6 +185,7 @@ final class CurlTargetValidator {
         return false;
     }
 
+    // 判断是否为 Unix 绝对路径、UNC 路径或 Windows 盘符路径（如 C:\...）
     static boolean isAbsoluteOrDrivePath(String value) {
         if (value.startsWith("/") || value.startsWith("\\")) {
             return true;
@@ -180,6 +193,7 @@ final class CurlTargetValidator {
         return value.length() >= 2 && Character.isLetter(value.charAt(0)) && value.charAt(1) == ':';
     }
 
+    // 综合敏感文件、敏感目录和命令行凭据规则，判断目标路径是否禁止读写
     static boolean isSensitiveTarget(String path) {
         return SensitiveFileGuard.isSensitivePath(path) || SensitiveFileGuard.isSensitiveDirectory(path)
                 || CommandRiskGuard.referencesSecretOrSensitiveFile(path);

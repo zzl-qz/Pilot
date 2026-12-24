@@ -97,11 +97,10 @@ final class MavenServiceDetector {
     private MavenServiceDetector() {
     }
 
-    /**
-     * 探测根 {@code pom.xml} 声明的多模块 Maven Reactor 下所有可运行服务，并按可识别依赖角色排序
-     */
+    /** 探测根 pom.xml 声明的多模块 Maven Reactor 下所有可运行服务，并按可识别依赖角色排序 */
     static List<DetectedService> detectReactorServices(Path realRoot, boolean windows, Set<String> coveredWorkdirs,
         Set<Path> claimedDirs) {
+        // 先检查根 pom.xml 是否真的声明了 <modules>，再最多递归两层收齐子模块目录
         String rootPom = stripXmlComments(ServiceRecipeSupport.readBounded(realRoot, realRoot.resolve("pom.xml")));
         if (rootPom.isBlank() || !rootPom.toLowerCase(Locale.ROOT).contains("<modules>")) {
             return List.of();
@@ -111,6 +110,8 @@ final class MavenServiceDetector {
         if (moduleDirs.isEmpty()) {
             return List.of();
         }
+
+        // 逐个检查子模块：已被配方覆盖或自带独立 mvnw 且无 <parent> 的独立子项目让给常规探测，其余归入聚合探测
         String rootMvn = resolveRootMavenBin(realRoot, windows);
         List<MavenCandidate> candidates = new ArrayList<>();
         int index = 0;
@@ -164,9 +165,7 @@ final class MavenServiceDetector {
         return xml == null || xml.isBlank() ? "" : XML_COMMENT.matcher(xml).replaceAll("");
     }
 
-    /**
-     * 线性剔除 {@code <scope>test</scope>} 依赖块（O(n) 时间、O(1) 栈深），避免长依赖块触发正则栈溢出
-     */
+    /** 线性剔除 <scope>test</scope> 依赖块（O(n) 不回溯），避免长 pom.xml 触发正则栈溢出 */
     static String stripTestDependencies(String xml) {
         if (xml == null || xml.isEmpty()) {
             return "";
@@ -176,12 +175,13 @@ final class MavenServiceDetector {
         int closeLen = "</dependency>".length();
         StringBuilder out = new StringBuilder(xml.length());
         int cursor = 0;
-        while (cursor < xml.length()) {
+        while (cursor < xml.length()) { // 按游标扫每个 <dependency>...</dependency>，只保留非 test 作用域的块
             int start = lower.indexOf("<dependency", cursor);
             if (start < 0) {
                 out.append(xml, cursor, xml.length());
                 break;
             }
+            // 排除 <dependencyManagement> 这类前缀相同的标签
             int nextIdx = start + openLen;
             char next = nextIdx < xml.length() ? lower.charAt(nextIdx) : '>';
             if (next != '>' && !Character.isWhitespace(next)) {
@@ -205,12 +205,13 @@ final class MavenServiceDetector {
         return out.toString();
     }
 
+    // 递归解析 pom.xml 里的 <module> 列表（最多两层），跳过含 .. 或越出工作区的目录
     private static void collectMavenModules(Path realRoot, Path parentDir, String pom, int depth, Set<Path> seen,
         List<Path> out) {
         if (depth >= MAX_MAVEN_DEPTH) {
             return;
         }
-        Matcher m = XML_MODULE.matcher(pom);
+        Matcher m = XML_MODULE.matcher(pom); // 逐条收齐子模块，如果子模块自身还是聚合父模块再下钻一层
         while (m.find()) {
             String rel = m.group(1).strip().replace('\\', '/');
             if (rel.isEmpty() || rel.contains("..")) {
@@ -228,6 +229,7 @@ final class MavenServiceDetector {
         }
     }
 
+    // 分析单个 Maven 模块是不是可运行服务，并组装启动命令（优先已有 jar，其次 spring-boot:run）和端口/探活信息
     private static MavenCandidate inspectMavenModule(Path realRoot, Path modDir, String relWorkdir, String modPom,
         String rootMvn, int index) {
         if (modPom.isBlank() || isAggregatorModule(modPom)) {
@@ -238,6 +240,8 @@ final class MavenServiceDetector {
         if (!springBoot && !execJar) {
             return null;
         }
+
+        // 读取模块名、端口配置和已打好的可执行 jar，决定推荐直接 java -jar 还是 mvn spring-boot:run
         String artifactId = extractModuleArtifactId(modPom);
         String name = artifactId.isBlank() ? modDir.getFileName().toString() : artifactId;
         String finalName = firstGroup(XML_FINAL_NAME, modPom);
@@ -259,6 +263,8 @@ final class MavenServiceDetector {
             command = "java -jar " + relWorkdir + "/target/" + jarName;
             buildHint = "构建前提: " + rootMvn + " -DskipTests install";
         }
+
+        // 组装探活配置、来源备注以及依赖角色层级（用于给多服务排推荐启动顺序）
         String portEnv = springBoot ? SPRING_PORT_ENV : ServiceReadinessProbe.DEFAULT_PORT_ENV;
         String readyUrl = resolveJavaReadyUrl(portEnv, cfg, springBoot);
         String readyPattern = springBoot ? SPRING_READY_LOG : EXEC_JAR_READY_LOG;
@@ -272,10 +278,12 @@ final class MavenServiceDetector {
             tier, startupRoleLabel(tier), index);
     }
 
+    // 按启动角色层级排序（注册中心 -> 网关 -> 业务服务 -> 后台管理），存在明确分层时在备注里标出启动序号
     private static List<DetectedService> finalizeCandidates(List<MavenCandidate> list) {
         if (list.isEmpty()) {
             return List.of();
         }
+        // 至少出现两种已知角色时，把 "#1 registry/nameserver" 这类启动顺序写进 source 提示调用方
         list.sort(Comparator.comparingInt(MavenCandidate::getTier).thenComparingInt(MavenCandidate::getOrderIndex));
         long distinctKnownTiers = list.stream().map(MavenCandidate::getTier).filter(t -> t != 3).distinct().count();
         boolean annotateOrder = list.size() >= 2 && distinctKnownTiers >= 2;
@@ -293,6 +301,7 @@ final class MavenServiceDetector {
         return out;
     }
 
+    // 在模块 target 目录下找可执行 jar（过滤 sources/javadoc/tests/plain/original，尊重显式 finalName）
     private static String findBuiltExecutableJar(Path realRoot, Path modDir, String finalName, String artifactId) {
         Path targetDir = modDir.resolve("target");
         if (Files.isSymbolicLink(targetDir) || !Files.isDirectory(targetDir)) {
@@ -326,6 +335,7 @@ final class MavenServiceDetector {
         return jars.isEmpty() ? "" : jars.getFirst();
     }
 
+    // 校验文件是工作区内的普通 jar（拒绝符号链接防越界）
     private static boolean isSafeRegularJar(Path realRoot, Path file) {
         if (!Files.isRegularFile(file) || Files.isSymbolicLink(file)) {
             return false;
@@ -350,6 +360,7 @@ final class MavenServiceDetector {
         return firstGroup(XML_ARTIFACT_ID, XML_STRIP_SECTIONS.matcher(pom).replaceAll(""));
     }
 
+    // 按操作系统优先挑根目录自带的 mvnw / mvnw.cmd，没有再回退全局 mvn
     private static String resolveRootMavenBin(Path realRoot, boolean windows) {
         if (windows && Files.isRegularFile(realRoot.resolve("mvnw.cmd"))) {
             return "mvnw.cmd";
@@ -360,6 +371,7 @@ final class MavenServiceDetector {
         return windows ? "mvn.cmd" : "mvn";
     }
 
+    // 解析并校验子模块目录不是软链且真实路径仍在工作区内
     private static Path resolveSafeChildDir(Path realRoot, Path parentDir, String rel) {
         try {
             Path candidate = parentDir.resolve(rel).normalize();
@@ -374,8 +386,9 @@ final class MavenServiceDetector {
         }
     }
 
+    // 按模块名/目录名关键字粗分启动顺序：1=注册/配置中心、2=网关、3=普通业务服务、4=控制台/监控
     private static int classifyStartupTier(String name, String relWorkdir) {
-        int slash = relWorkdir.lastIndexOf('/');
+        int slash = relWorkdir.lastIndexOf('/'); // 拼上模块名和最后一段目录名做大小写无关关键字匹配
         String leaf = slash >= 0 ? relWorkdir.substring(slash + 1) : relWorkdir;
         String lower = (name + " " + leaf).toLowerCase(Locale.ROOT);
         if (lower.contains("nameserver") || lower.contains("registry") || lower.contains("eureka")
@@ -393,6 +406,7 @@ final class MavenServiceDetector {
         return 3;
     }
 
+    // 把角色层级转成展示用标签
     private static String startupRoleLabel(int tier) {
         return switch (tier) {
             case 1 -> "registry/nameserver";

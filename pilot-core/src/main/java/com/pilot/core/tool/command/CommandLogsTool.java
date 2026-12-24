@@ -30,6 +30,7 @@ public class CommandLogsTool extends BoundTool.ParallelReadOnly<CommandLogsTool.
         this.sessionId = Checks.isNotNull(sessionId, "会话 ID 不能为空");
     }
 
+    // 按 offset + limit 拉取一段任务日志，若文本命中嵌套沙箱拒绝特征则在顶部置入诊断提示
     @Override
     public String execute(Args args) {
         long offset = args.offset() == null ? 0L : args.offset();

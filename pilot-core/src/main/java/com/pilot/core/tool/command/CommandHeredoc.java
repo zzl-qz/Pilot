@@ -72,6 +72,7 @@ final class CommandHeredoc {
      * 尝试从多行命令中提取字面量 heredoc；首行不含未加引号的 {@code <<} 时返回 null
      */
     static Split tryExtract(String raw) {
+        // 先统一换行符，定位第一行里未加引号的 << 标记
         String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
         int firstNewline = normalized.indexOf('\n');
         if (firstNewline < 0) {
@@ -83,6 +84,7 @@ final class CommandHeredoc {
             return null;
         }
 
+        // 解析结束标记（如 <<'EOF' 或 <<-EOF），把这段标记从首行抠掉后得到纯命令头
         DelimiterParse parsed = parseDelimiter(firstLine, marker.getPosition());
         if (parsed.getError() != null) {
             return new Split(null, null, 0, parsed.getError());
@@ -108,6 +110,7 @@ final class CommandHeredoc {
             return "heredoc 仅支持单条命令或单个工作区内 cd <dir> && <cmd>，禁止多级管道或额外命令拼接";
         }
 
+        // heredoc 在第二段时，只允许前缀是工作区内的 cd <dir> &&
         String operator = parsed.operators().getFirst();
         if (segmentIndex == 1) {
             if (!"&&".equals(operator)) {
@@ -118,6 +121,8 @@ final class CommandHeredoc {
         if (segmentIndex != 0) {
             return "heredoc 无法定位所属命令段";
         }
+
+        // heredoc 在第一段时，后接单级 | 或 && 才放行，且禁止通过管道直接喂给 shell/eval
         if (!"|".equals(operator) && !"&&".equals(operator)) {
             return "heredoc 不能与 " + operator + " 混用";
         }
@@ -127,6 +132,7 @@ final class CommandHeredoc {
         return null;
     }
 
+    // 解析 << 后的可选 '-'（剥离行首 Tab）、可选引号和合法标识符形式的结束标记名
     private static DelimiterParse parseDelimiter(String firstLine, int markerPos) {
         int cursor = markerPos + 2;
         boolean stripTabs = false;
@@ -141,6 +147,7 @@ final class CommandHeredoc {
             return new DelimiterParse(null, stripTabs, cursor, "heredoc 缺少结束标记（例如 <<'EOF'）");
         }
 
+        // 读取引号包裹或无引号的标记名，直到遇到闭合引号、空白或下一个 shell 操作符
         char delimQuote = 0;
         if (firstLine.charAt(cursor) == '\'' || firstLine.charAt(cursor) == '"') {
             delimQuote = firstLine.charAt(cursor++);
@@ -153,6 +160,7 @@ final class CommandHeredoc {
             cursor++;
         }
 
+        // 校验引号闭合以及标记名字符集，防止奇怪符号混进结束行判定
         String delimiter = firstLine.substring(start, cursor);
         if (delimQuote != 0 && (cursor >= firstLine.length() || firstLine.charAt(cursor) != delimQuote)) {
             return new DelimiterParse(null, stripTabs, cursor, "heredoc 标记引号没有闭合");
@@ -164,8 +172,10 @@ final class CommandHeredoc {
         return new DelimiterParse(delimiter, stripTabs, cursor, null);
     }
 
+    // 扫描首行之后的文本提取 heredoc 正文，确保结束标记独占一行且后面不夹带额外命令
     private static Split extractBody(String rest, String header, String delimiter, boolean stripTabs,
                                      int segmentIndex) {
+        // 先找到结束标记所在行，顺便拦截 "EOF && rm -rf ..." 这种把命令塞在结束行后的偷渡写法
         String[] bodyLines = rest.split("\n", -1);
         int closing = -1;
         for (int idx = 0; idx < bodyLines.length; idx++) {
@@ -187,6 +197,7 @@ final class CommandHeredoc {
             }
         }
 
+        // 按原样拼接正文（<<- 时去掉每行前导 Tab），并守住 256 KiB 体积上限
         StringBuilder body = new StringBuilder();
         for (int idx = 0; idx < closing; idx++) {
             if (idx > 0) {
@@ -203,6 +214,7 @@ final class CommandHeredoc {
         return new Split(header, body.toString(), segmentIndex, null);
     }
 
+    // 判断某行是不是以结束标记开头但后面又紧跟空白或连接符（试图在结束行后面偷接命令）
     private static boolean hasTrailingCommandAfterDelimiter(String trimmedLine, String delimiter) {
         if (trimmedLine.length() <= delimiter.length() || !trimmedLine.startsWith(delimiter)) {
             return false;
@@ -211,6 +223,7 @@ final class CommandHeredoc {
         return Character.isWhitespace(next) || ";|&><".indexOf(next) >= 0;
     }
 
+    // 去掉行首连续 Tab，对应 shell 的 <<- 语义
     private static String stripLeadingTabs(String line) {
         int start = 0;
         while (start < line.length() && line.charAt(start) == '\t') {
@@ -219,6 +232,7 @@ final class CommandHeredoc {
         return start == 0 ? line : line.substring(start);
     }
 
+    // 在首行中查找未加引号的 << 位置（跳过 <<< here-string），同时统计它落在第几个命令段
     private static MarkerLocation findUnquotedHeredoc(String line) {
         int segmentIndex = 0;
         char quote = 0;
@@ -251,6 +265,7 @@ final class CommandHeredoc {
         return null;
     }
 
+    // 校验 heredoc 前置的 cd 段：必须是不带重定向、单目标且不越出工作区的相对目录
     private static String validateLeadingCd(CommandChain.Segment firstSegment) {
         List<String> tokens = firstSegment.tokens();
         if (tokens.isEmpty() || !"cd".equals(tokens.getFirst())) {
@@ -260,6 +275,8 @@ final class CommandHeredoc {
                 || firstSegment.stderrRedirectTo() != null) {
             return "heredoc 前置 cd 段不允许携带重定向";
         }
+
+        // 只接受 cd <dir> 或 cd -- <dir>，再通过深度计数确认不会用 .. 跳出工作区
         String target = extractSafeCdTarget(tokens);
         if (target == null) {
             return "heredoc 前置 cd 必须且只能指定单个工作区内相对目录";
@@ -269,6 +286,7 @@ final class CommandHeredoc {
                 : "heredoc 前置 cd 禁止越出工作区或使用绝对/主目录路径：" + target;
     }
 
+    // 提取 cd 的单个目标目录参数，拒绝 cd - 或带多个参数的写法
     private static String extractSafeCdTarget(List<String> tokens) {
         if (tokens.size() == 2) {
             String candidate = tokens.get(1);
@@ -287,12 +305,16 @@ final class CommandHeredoc {
         if (rawTarget == null || rawTarget.isBlank()) {
             return false;
         }
+
+        // 先拦下绝对路径、~ 主目录、$ 变量以及 Windows 盘符路径（如 C:\...）
         String target = rawTarget.strip();
         if ("-".equals(target) || target.startsWith("~") || target.startsWith("/") || target.startsWith("\\")
                 || target.indexOf('$') >= 0
                 || (target.length() >= 2 && Character.isLetter(target.charAt(0)) && target.charAt(1) == ':')) {
             return false;
         }
+
+        // 按路径段累计深度，只要任意时刻 depth 跌破 0 说明已经用 .. 越出起始目录
         int depth = 0;
         for (String part : target.replace('\\', '/').split("/", -1)) {
             if (part.isEmpty() || ".".equals(part)) {
@@ -307,6 +329,7 @@ final class CommandHeredoc {
         return true;
     }
 
+    // 剥掉环境变量前缀和 env/timeout 等包装器后，判断管道下游是不是 shell/eval 等危险解释器
     private static boolean isDangerousPipeSink(CommandChain.Segment sinkSegment) {
         List<String> tokens = sinkSegment.tokens();
         if (tokens.isEmpty()) {

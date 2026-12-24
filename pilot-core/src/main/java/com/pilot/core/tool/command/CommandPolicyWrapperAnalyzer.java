@@ -38,9 +38,7 @@ final class CommandPolicyWrapperAnalyzer {
     private CommandPolicyWrapperAnalyzer() {
     }
 
-    /**
-     * 逐层剥离外层命令包装器，提取真实执行词数组、env -C 目录链与 xargs 参数文件
-     */
+    /** 逐层剥离外层包装器（最多 8 层），抽出真实命令、env -C 目录链与 xargs 参数文件 */
     static CommandPolicy.Unwrapped unwrapWrappers(List<String> tokens) {
         if (tokens == null || tokens.isEmpty()) {
             return new CommandPolicy.Unwrapped(List.of(), null);
@@ -50,6 +48,7 @@ final class CommandPolicyWrapperAnalyzer {
         List<String> chdirs = new ArrayList<>();
         List<String> xargsArgFiles = new ArrayList<>();
 
+        // 循环剥壳（比如 timeout 30 env FOO=1 nice -n 5 ...），直到露出真正要执行的命令或报错
         for (int depth = 0; depth < MAX_UNWRAP_DEPTH && !current.isEmpty(); depth++) {
             CommandPolicy.Unwrapped step = unwrapSingleLayer(current, chdirs, xargsArgFiles);
             if (step == null) break;
@@ -60,6 +59,7 @@ final class CommandPolicyWrapperAnalyzer {
         return new CommandPolicy.Unwrapped(current, null, viaXargs, List.copyOf(chdirs), List.copyOf(xargsArgFiles));
     }
 
+    // 剥掉最外层单个包装命令（env/xargs/nohup/nice/timeout 等），不是包装器返回 null
     private static CommandPolicy.Unwrapped unwrapSingleLayer(List<String> current, List<String> chdirs,
                                                              List<String> xargsArgFiles) {
         String exec = CommandPolicy.leaf(current.getFirst());
@@ -100,10 +100,11 @@ final class CommandPolicyWrapperAnalyzer {
         return start < tokens.size() && "--".equals(tokens.get(start)) ? start + 1 : start;
     }
 
+    // 剥离 command 包装器；如果带了 -v/-V 只是查命令路径而不执行，返回 -1 表示不用继续解包
     private static int unwrapCommandWrapper(List<String> tokens) {
         int idx = 1;
         boolean queryOnly = false;
-        while (idx < tokens.size()) {
+        while (idx < tokens.size()) { // 跳过开关参数，遇到 -- 或第一个非选项词即停
             String t = tokens.get(idx);
             if ("--".equals(t)) {
                 idx++;
@@ -123,9 +124,10 @@ final class CommandPolicyWrapperAnalyzer {
         return queryOnly ? -1 : idx;
     }
 
+    // 跳过包装命令自身的选项（区分带值参数和纯开关），定位内层真实命令的起始下标
     private static int skipFlagOptions(List<String> tokens, Set<String> valuedFlags, boolean requireNonSingleDash) {
         int idx = 1;
-        while (idx < tokens.size()) {
+        while (idx < tokens.size()) { // 带值选项多跳 1 格，遇到 -- 或首个普通参数结束
             String t = tokens.get(idx);
             if ("--".equals(t)) {
                 idx++;
@@ -144,10 +146,11 @@ final class CommandPolicyWrapperAnalyzer {
         return idx;
     }
 
+    // 解析 xargs 选项，收齐 -a/--arg-file 输入文件路径，再抽出后面真正被反复调用的内层命令
     private static CommandPolicy.Unwrapped unwrapXargs(List<String> tokens) {
         int idx = 1;
         List<String> argFiles = new ArrayList<>();
-        while (idx < tokens.size()) {
+        while (idx < tokens.size()) { // 逐个吃掉 xargs 自身的长/短选项，并收集所有 --arg-file / -a 文件
             String t = tokens.get(idx);
             if ("--".equals(t)) {
                 idx++;
@@ -175,6 +178,7 @@ final class CommandPolicyWrapperAnalyzer {
             if (next < 0) return CommandPolicy.Unwrapped.error("xargs -a 缺少文件路径参数");
             idx = next;
         }
+        // xargs 后面没跟子命令时默认跑 echo，标记 viaXargs=false；跟了子命令则截取出来继续安检
         if (idx >= tokens.size()) {
             return new CommandPolicy.Unwrapped(tokens, null, false, List.of(), List.copyOf(argFiles));
         }
@@ -182,10 +186,11 @@ final class CommandPolicyWrapperAnalyzer {
                 List.of(), List.copyOf(argFiles));
     }
 
+    // 消费合并短选项（如 -0afile 或 -n 1），遇到 -a 提取参数文件路径并返回下一个下标
     private static int consumeXargsShortFlags(String flag, List<String> tokens, int idx, List<String> argFiles) {
         boolean consumesNext = false;
         boolean argFileNext = false;
-        for (int c = 1; c < flag.length(); c++) {
+        for (int c = 1; c < flag.length(); c++) { // 遍历合并短参：带值选项会吃掉本段剩余字符或下一个 token
             char opt = flag.charAt(c);
             if (opt == 'e') break;
             if ("nPLIJdEsaRS".indexOf(opt) < 0) continue;
@@ -203,6 +208,7 @@ final class CommandPolicyWrapperAnalyzer {
         return idx + 2;
     }
 
+    // 剥离 env 选项与环境变量赋值：禁 env -S 二次拆命令，收集 -C/--chdir 目录链，拦截危险环境变量
     private static CommandPolicy.Unwrapped unwrapEnv(List<String> tokens) {
         int idx = 1;
         List<String> chdirs = new ArrayList<>();
@@ -212,10 +218,12 @@ final class CommandPolicyWrapperAnalyzer {
                 idx++;
                 break;
             }
+            // 严禁 -S/--split-string 把单个字符串二次拆成任意命令绕过词法分析
             if ("-S".equals(t) || (t.startsWith("-S") && t.length() > 2) || "--split-string".equals(t)
                     || t.startsWith("--split-string=")) {
                 return CommandPolicy.Unwrapped.error("禁止通过 env -S/--split-string 二次拆分执行命令");
             }
+            // 收集所有 -C / --chdir 切换目录，后面统一做工作区越界校验
             if (("-C".equals(t) || "--chdir".equals(t)) && idx + 1 >= tokens.size()) {
                 return CommandPolicy.Unwrapped.error("env " + t + " 缺少目录参数");
             }
@@ -242,6 +250,7 @@ final class CommandPolicyWrapperAnalyzer {
                 idx++;
                 continue;
             }
+            // 检查 KEY=VAL 赋值里的危险环境变量名，遇到非赋值词元即定位到内层真实命令
             int eq = t.indexOf('=');
             if (eq <= 0 || !t.substring(0, eq).matches("[A-Za-z_][A-Za-z0-9_]*")) break;
             String problem = CommandPolicy.unsafeEnv(t.substring(0, eq));
@@ -270,12 +279,14 @@ final class CommandPolicyWrapperAnalyzer {
         return new CommandPolicy.ChdirResolution(current, null);
     }
 
+    // 展开单个 env -C 目录里的静态变量并逐个校验都落在工作区内
     private static CommandPolicy.ChdirResolution resolveSingleChdirEntry(Path current, String rawDir,
                                                                          PathValidator paths,
                                                                          Map<String, List<String>> bindings) {
         if (rawDir == null || rawDir.isBlank()) {
             return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录不能为空");
         }
+        // 含 $ 或反引号时必须能完全展开成静态绑定值，否则直接拒绝防动态目录逃逸
         List<String> candidates = rawDir.indexOf('$') >= 0 || rawDir.indexOf('`') >= 0
                 ? CommandPolicy.expandStaticVars(rawDir, bindings == null ? Map.of() : bindings)
                 : List.of(rawDir);
@@ -291,6 +302,7 @@ final class CommandPolicyWrapperAnalyzer {
         return new CommandPolicy.ChdirResolution(nextDir, null);
     }
 
+    // 校验单个切换目标在工作区内且不是已存在的普通文件
     private static CommandPolicy.ChdirResolution resolveCandidateChdir(Path current, String candidate,
                                                                        PathValidator paths) {
         if (candidate.isBlank() || candidate.startsWith("~")) {
@@ -307,14 +319,13 @@ final class CommandPolicyWrapperAnalyzer {
         }
     }
 
-    /**
-     * 校验 {@code xargs} 的输入文件与解包后的内层命令：禁止向高危/变更命令传入动态 stdin，并防范路径逃逸
-     */
+    /** 校验 xargs 的输入文件、内层命令和上游管道来源，堵住借 stdin 绕过路径检查或批量删文件的洞 */
     static String checkXargs(CommandPolicy.Unwrapped unwrapped, Path workdir, PathValidator paths,
                              List<List<String>> priorPipelineCommands) {
         if (unwrapped == null) {
             return null;
         }
+        // 先审 -a/--arg-file 参数文件，再审内层命令，最后对读路径类命令核对上游来源是否可信
         String argFileErr = validateXargsArgFiles(unwrapped.xargsArgFiles(), workdir, paths);
         if (argFileErr != null || !unwrapped.viaXargs() || unwrapped.tokens().isEmpty()) {
             return argFileErr;
@@ -331,8 +342,9 @@ final class CommandPolicyWrapperAnalyzer {
                 priorPipelineCommands, workdir, paths);
     }
 
+    // 校验 xargs -a/--arg-file 指定的文件必须在工作区内且不是敏感凭据
     private static String validateXargsArgFiles(List<String> argFiles, Path workdir, PathValidator paths) {
-        for (String argFile : argFiles) {
+        for (String argFile : argFiles) { // 逐个拦截波浪号、敏感凭据和越出工作区的路径
             if (argFile == null || argFile.isBlank() || argFile.startsWith("~")) {
                 return "xargs -a/--arg-file 路径必须在工作区内：" + argFile;
             }
@@ -348,6 +360,7 @@ final class CommandPolicyWrapperAnalyzer {
         return null;
     }
 
+    // 禁止把动态 stdin 喂给删除、杀进程、提权、脚本解释器、网络命令或 sed -i
     private static String validateXargsInnerCommand(List<String> tokens) {
         String innerLeaf = CommandPolicy.leaf(tokens.getFirst());
         if (XARGS_ALWAYS_BLOCKED.contains(innerLeaf)) {
@@ -359,6 +372,7 @@ final class CommandPolicyWrapperAnalyzer {
         return null;
     }
 
+    // 核对管道上游必须是可信路径生成器；如果是 echo/printf，还要把里面的字面路径全扫一遍
     private static String validateXargsPipelineProducers(String innerLeaf, boolean hasArgFile,
                                                          List<List<String>> priorPipelineCommands,
                                                          Path workdir, PathValidator paths) {
@@ -376,9 +390,10 @@ final class CommandPolicyWrapperAnalyzer {
                 : "xargs 将动态输入传给 " + innerLeaf + " 仅允许接在工作区内路径生成器（find/git/rg/grep/ls）之后";
     }
 
+    // 跳过 echo 选项和 printf 格式串，逐个校验准备送进 xargs 的路径参数
     private static String validateXargsEchoArgs(String innerLeaf, List<String> echoTokens, Path workdir,
                                                 PathValidator paths) {
-        int start = 1;
+        int start = 1; // 跳过 echo -n/-e 开关和 printf 的 % 格式化模板
         String head = CommandPolicy.leaf(echoTokens.getFirst());
         while (start < echoTokens.size() && "echo".equals(head) && echoTokens.get(start).matches("-[neE]+")) {
             start++;
@@ -393,10 +408,11 @@ final class CommandPolicyWrapperAnalyzer {
         return null;
     }
 
+    // 拆分 echo/printf 单个参数里的空白或空字节分隔项，拦截动态变量、敏感文件和工作区外路径
     private static String validateXargsEchoToken(String innerLeaf, String rawToken, Path workdir,
                                                  PathValidator paths) {
         String raw = CommandRiskGuard.stripQuotes(rawToken);
-        for (String part : raw.split("[\\s\\u0000]+")) {
+        for (String part : raw.split("[\\s\\u0000]+")) { // 逐项卡死变量展开、敏感凭据和越界路径
             if (part.isEmpty()) continue;
             if (part.indexOf('$') >= 0 || part.indexOf('`') >= 0 || part.startsWith("~")) {
                 return "禁止通过 xargs 向 " + innerLeaf + " 传递动态或工作区外路径：" + part;

@@ -163,6 +163,7 @@ final class CommandToolSupportSandbox {
         return nestedSandboxHint(tail.getText(), task.exitCode());
     }
 
+    // 只在失败输出命中控制台单测错误时，交叉检查本次新生成的 XML 报告是不是全部被嵌套沙箱拦住
     private static Boolean inspectTestReportSandboxBlock(CommandTaskManager.Task task, String tailText) {
         if (task.workdir() == null || task.workdir().isBlank() || !CONSOLE_TEST_FAILURE.matcher(tailText).find()) {
             return null;
@@ -177,17 +178,18 @@ final class CommandToolSupportSandbox {
         return CommandToolSupportTestReports.nestedSandboxHintFromTestReports(workdir, startedAt);
     }
 
-    /**
-     * 将真实 OS 沙箱拒绝分类为结构化 SandboxDenial，普通命令失败与权限提权错误返回 null
-     */
+    /** 将真实 OS 沙箱拒绝分类为结构化 SandboxDenial；提权失败、命令不存在等普通报错返回 null */
     static SandboxDenial classifySandboxDenial(String command, String output, Integer exitCode, Path workspace) {
         if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
             return null;
         }
+        // 先排除 sudo 提权报错和命令找不到，避免把普通错误误诊成沙箱拦截
         String lower = output.toLowerCase(Locale.ROOT);
         if (isPrivilegeEscalationFailure(lower) || isMissingExecutableFailure(lower)) {
             return null;
         }
+
+        // 优先识别最具体的几类硬特征：嵌套沙箱、Docker socket、macOS 钥匙串
         if (!nestedSandboxHint(output, exitCode).isEmpty()) {
             return new SandboxDenial("sandbox-apply", "当前进程已在 OS 沙箱内，系统禁止嵌套创建子沙箱（sandbox_apply / bwrap namespace）",
                 "不要反复重试嵌套沙箱命令；改跑与改动直接相关的定向单测或本地非嵌套流程。", false);
@@ -205,6 +207,7 @@ final class CommandToolSupportSandbox {
                 true);
         }
 
+        // 再结合权限拒绝报错区分：宿主机缓存目录、全局安装目录、外网拦截、以及通用越界路径拦截
         boolean hasDenialErr = SANDBOX_DENIAL_ERR.matcher(output).find();
         if (HOST_CACHE_CONTEXT.matcher(output).find() && (hasDenialErr || CACHE_WRITE_ERR.matcher(output).find())) {
             return hostCacheDenial(command, lower);
@@ -227,6 +230,7 @@ final class CommandToolSupportSandbox {
         return null;
     }
 
+    // 针对非嵌套沙箱拦截生成可读提示块，引导模型改离线/本地目录或申请单次出沙箱审批
     static String sandboxEscalationHint(String command, String output, Integer exitCode, Path workspace) {
         if (output == null || output.isBlank() || exitCode == null || exitCode == 0
             || !nestedSandboxHint(output, exitCode).isEmpty()) {
@@ -257,9 +261,12 @@ final class CommandToolSupportSandbox {
         return tail == null ? "" : unsandboxedDockerUnavailableHint(tail.getText(), task.exitCode());
     }
 
+    // 根据命令和日志关键字细化是 Node/Python/Cargo/Gradle/Maven 哪类宿主机缓存被拦，给出对应的离线绕行建议
     private static SandboxDenial hostCacheDenial(String command, String lowerOutput) {
         String cmd = command == null ? "" : command.toLowerCase(Locale.ROOT);
         String ctx = cmd + "\n" + lowerOutput;
+
+        // Node/前端生态单独识别：区分前端编译缓存（tsc/vite/eslint）与通用 npm/pnpm 缓存
         if (NODE_CACHE_MARKERS.stream().anyMatch(ctx::contains) || JS_EXPLICIT_TOOL.matcher(cmd).find()) {
             boolean frontendCache =
                 FRONTEND_CACHE_OUTPUT.matcher(lowerOutput).find() || JS_BUILD_OR_LINT_SCRIPT.matcher(cmd).find();
@@ -268,6 +275,8 @@ final class CommandToolSupportSandbox {
                 "访问宿主机 Node 本地缓存",
                 frontendCache ? CommandToolSupport.FRONTEND_CACHE_REROUTE_HINT : CommandToolSupport.GENERIC_REROUTE_HINT);
         }
+
+        // 依次匹配 Python / Cargo / Gradle / Maven 缓存规则，都没命中走通用缓存拦截文案
         for (HostCacheRule rule : HOST_CACHE_RULES) {
             if (rule.getMarkers().stream().anyMatch(ctx::contains)) {
                 return hostCache(rule.getSummary(), rule.getPrimary(), rule.getReason(),
@@ -301,6 +310,7 @@ final class CommandToolSupportSandbox {
             || (DOCKER_SOCKET_TARGET.matcher(output).find() && DOCKER_CONNECT_ERR.matcher(output).find());
     }
 
+    // 检查报错里是否出现了工作区之外的绝对路径（如 /etc、~/.ssh 或其他宿主机目录）
     private static boolean hasExternalHostPath(String output, Path workspace) {
         if (ALWAYS_EXTERNAL_HOST_PATH.matcher(output).find()) {
             return true;
@@ -316,6 +326,7 @@ final class CommandToolSupportSandbox {
         return false;
     }
 
+    // 收集工作区的规范路径和软链真实路径，作为判断「是否属于工作区内」的白名单前缀
     private static List<String> workspacePrefixes(Path workspace) {
         if (workspace == null) {
             return List.of();
@@ -352,6 +363,7 @@ final class CommandToolSupportSandbox {
         if (workspace == null) {
             return output;
         }
+        // 同时把正斜杠和反斜杠形态的工作区前缀都替换成 <workspace>，Windows 盘符路径忽略大小写
         String masked = output;
         for (String prefix : workspacePrefixes(workspace)) {
             boolean windowsDrive = prefix.length() >= 2 && prefix.charAt(1) == ':';
@@ -364,6 +376,7 @@ final class CommandToolSupportSandbox {
         return masked;
     }
 
+    // 按路径边界把文本里出现的前缀替换成 <workspace>（延迟分配 StringBuilder，未命中时零拷贝返回原串）
     private static String replacePathPrefix(String text, String prefix, boolean ignoreCase) {
         if (prefix.isEmpty() || text.length() < prefix.length()) {
             return text;
@@ -371,6 +384,8 @@ final class CommandToolSupportSandbox {
         StringBuilder out = null;
         int i = 0;
         int len = prefix.length();
+
+        // 线性扫描匹配前缀并校验结尾必须是路径分隔符/引号/空白，防止把 /tmp/foo 误伤成 /tmp/foobar
         while (i <= text.length() - len) {
             int end = i + len;
             boolean matched = (end == text.length() || isPathPrefixBoundary(text.charAt(end)))

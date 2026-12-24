@@ -89,6 +89,7 @@ final class RunCommandPlanBuilder {
             enforceScope);
     }
 
+    // 解析并校验工作目录，缺省时直接落到工作区根目录
     private static ResolvedWorkdir resolveWorkdir(PathValidator paths, String directory) {
         if (directory == null) return new ResolvedWorkdir(paths.root(), null);
         Path workdir;
@@ -101,6 +102,7 @@ final class RunCommandPlanBuilder {
         return new ResolvedWorkdir(workdir, null);
     }
 
+    // 交互/PTY 模式不走 AST 直通；其余命令优先用原生 tree-sitter 解析，遇到可回退字面语法误差时让 Java 链兜底
     private static PilotNativeShell.ShellInspection inspectEligibleAst(RunCommandArgs args, String raw) {
         if (Boolean.TRUE.equals(args.getInteractive()) || Boolean.TRUE.equals(args.getPty())) return null;
         String dialect =
@@ -110,9 +112,11 @@ final class RunCommandPlanBuilder {
         return ast;
     }
 
+    // 基于原生 AST 评估结果组装执行计划：单条纯命令直接走进程启动，带管道/重定向/特性则交给真实 Shell
     private static Preparation prepareWithAst(PathValidator paths, boolean supportsTasks, boolean managedServiceMode,
         RunCommandArgs args, String raw, Path workdir, boolean enforceScope, SandboxMode sandboxMode,
         ShellAstPolicyEvaluator.SandboxTier sandboxTier, PilotNativeShell.ShellInspection ast) {
+        // 先跑 AST 安全评估，再核算是否需要出沙箱及运行环境是否允许后台任务
         ShellAstPolicyEvaluator.Evaluation eval = ShellAstPolicyEvaluator.evaluate(ast,
             new ShellAstPolicyEvaluator.Context(workdir, paths, sandboxTier, sandboxMode, enforceScope));
         if (eval.error() != null) {
@@ -128,18 +132,21 @@ final class RunCommandPlanBuilder {
         if (background && !supportsTasks && !managedServiceMode) {
             return Preparation.error("ERROR: 当前运行环境不支持后台命令");
         }
+
+        // 没有任何 shell 特性且只有单条无重定向命令时直接 exec，省去多起一层 shell 进程
         AstPlan plan = new AstPlan(workdir, background,
             RunCommandArgs.resolveTimeoutMs(args.getTimeoutSeconds(), background), eval, readOnly, unsandboxed,
             unsandboxedReason);
-
         if (!ast.hasShellFeatures() && ast.commands().size() == 1 && ast.redirects().isEmpty()) {
             return prepareDirectAstCommand(paths.root(), ast.commands().getFirst(), plan);
         }
         return prepareRealShellCommand(paths, supportsTasks, managedServiceMode, raw, plan, enforceScope);
     }
 
+    // 构造直启进程的执行计划：处理 mvnw/gradlew 包装器路径，并提取 AST 中的前缀环境变量赋值
     private static Preparation prepareDirectAstCommand(Path workspaceRoot, PilotNativeShell.ExtractedCommand only,
         AstPlan plan) {
+        // 归一化可执行名（如 ./mvnw -> mvnw），方便后续统一替换成当前平台的 wrapper 脚本
         List<String> tokens = new ArrayList<>(only.argv());
         String executable = CommandPolicy.leaf(tokens.getFirst());
         boolean hasSeparator = tokens.getFirst().indexOf('/') >= 0 || tokens.getFirst().indexOf('\\') >= 0;
@@ -147,12 +154,16 @@ final class RunCommandPlanBuilder {
         if (wrapper || (!hasSeparator && !executable.equals(tokens.getFirst()))) {
             tokens.set(0, executable);
         }
+
+        // 收集命令前缀里的 FOO=bar 赋值，挂到子进程 env，不通过 shell 展开
         Map<String, String> env = new LinkedHashMap<>();
         for (PilotNativeShell.EnvAssignment assign : only.envAssignments()) {
             if (assign.name() != null && !assign.name().isBlank()) {
                 env.put(assign.name(), assign.value());
             }
         }
+
+        // 解析最终可执行命令（必要时切到项目自带 wrapper）并拼装 Prepared
         List<String> command =
             RunCommandScriptBuilder.withWrapper(workspaceRoot, tokens, System.getenv("PATH"), plan.getWorkdir());
         List<String> hints = new ArrayList<>(plan.getEval().allCommandNames());
@@ -163,8 +174,10 @@ final class RunCommandPlanBuilder {
             plan.getEval().confirmReason(), false, null, "", List.copyOf(hints), null), null);
     }
 
+    // 构造真实 Shell（Unix bash / Windows PowerShell）执行计划；Windows 超长脚本自动切临时文件模式
     private static Preparation prepareRealShellCommand(PathValidator paths, boolean supportsTasks,
         boolean managedServiceMode, String raw, AstPlan plan, boolean enforceScope) {
+        // 非 Windows 直接走 bash -c 原样执行
         if (!RunCommandScriptBuilder.WINDOWS) {
             String posixShell = NativeShellResolver.resolvePosixBash();
             List<String> commandLine = List.of(posixShell, "-c", raw);
@@ -183,6 +196,7 @@ final class RunCommandPlanBuilder {
             enforceScope, shell);
         if (legacyFallback != null) return legacyFallback;
 
+        // 拼 UTF-8 前置序言后优先用 -EncodedCommand 避免引号转义坑；超长则延迟落盘用 -File 执行
         String fullScript = NativeShellResolver.PWSH_UTF8_PREAMBLE + "\n" + raw;
         String encoded = Base64.getEncoder().encodeToString(fullScript.getBytes(StandardCharsets.UTF_16LE));
         List<String> commandLine;
@@ -200,6 +214,7 @@ final class RunCommandPlanBuilder {
             plan.getEval().confirmReason(), false, null, "", plan.getEval().allCommandNames(), pendingScript), null);
     }
 
+    // 针对 Windows 自带 PowerShell 5.1 遇到 && / || 时回退到兼容链式脚本路径
     private static Preparation tryLegacyPowerShellFallback(PathValidator paths, boolean supportsTasks,
         boolean managedServiceMode, String raw, AstPlan plan, boolean enforceScope, Path shell) {
         if (!RunCommandScriptBuilder.isLegacyWindowsPowerShell(shell)) return null;
@@ -213,8 +228,10 @@ final class RunCommandPlanBuilder {
             plan.getWorkdir(), enforceScope);
     }
 
+    // 纯 Java 回退链准备流程：词法切段 -> 剥离前置 cd -> 逐段策略校验 -> 交互/PTY 约束校验
     private static Preparation prepareFallbackCommandChain(PathValidator paths, boolean supportsTasks,
         boolean managedServiceMode, RunCommandArgs args, String raw, Path initialWorkdir, boolean enforceScope) {
+        // 1. 词法拆分并剥离合法的前置 cd，把目录切换折算成实际 workdir
         CommandChain.Parsed parsed = CommandChain.parse(raw);
         if (parsed.error() != null) {
             return Preparation.error("ERROR: " + parsed.error());
@@ -225,6 +242,8 @@ final class RunCommandPlanBuilder {
         if (cd.getError() != null) {
             return Preparation.error(cd.getError());
         }
+
+        // 2. 逐段做权限/路径/高危校验，再校验出沙箱与后台运行前置条件
         Path workdir = cd.getWorkdir();
         FallbackCheckSummary summary =
             RunCommandSegmentValidator.checkFallbackSegments(paths, segments, operators, workdir, enforceScope);
@@ -240,6 +259,8 @@ final class RunCommandPlanBuilder {
         if (background && !supportsTasks && !managedServiceMode) {
             return Preparation.error("ERROR: 当前运行环境不支持后台命令");
         }
+
+        // 3. 校验 interactive / pty 组合约束（例如多段串联或重定向不能混用 PTY）
         String stdinText =
             segments.stream().map(CommandChain.Segment::stdinText).filter(Objects::nonNull).findFirst().orElse(null);
         String modeErr = RunCommandArgChecks.validateInteractiveAndPty(args, supportsTasks, background,
@@ -250,6 +271,7 @@ final class RunCommandPlanBuilder {
         return buildFallbackPrepared(paths.root(), args, segments, operators, summary, workdir, unsandboxedReason);
     }
 
+    // 把回退链校验结果装配成最终 Prepared：单段无重定向直接起进程（可选包 PTY），多段或带重定向生成跨平台脚本
     private static Preparation buildFallbackPrepared(Path workspaceRoot, RunCommandArgs args,
         List<CommandChain.Segment> segments, List<String> operators, FallbackCheckSummary summary, Path workdir,
         String unsandboxedReason) {
@@ -259,6 +281,7 @@ final class RunCommandPlanBuilder {
         boolean background = Boolean.TRUE.equals(args.getBackground());
         long timeoutMs = RunCommandArgs.resolveTimeoutMs(args.getTimeoutSeconds(), background);
 
+        // 单段且无文件重定向：直接启动目标进程，必要时在外层套上 PTY 包装器
         if (segments.size() == 1 && !summary.isRedirected()) {
             SegmentCheck only = summary.getChecks().getFirst();
             List<String> command =
@@ -275,6 +298,7 @@ final class RunCommandPlanBuilder {
                 segments.getFirst().discardStderr(), stdinText, ptyNote, command, null), null);
         }
 
+        // 多段串联或带重定向：逐段补齐 wrapper 后按平台生成 PowerShell 或 POSIX bash 执行脚本
         List<List<String>> checked = summary.getChecks().stream().map(SegmentCheck::getTokens).toList();
         String display = String.join(" ", RunCommandScriptBuilder.segmentsDisplay(checked, operators));
         List<List<String>> resolved =

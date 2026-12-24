@@ -108,6 +108,7 @@ final class RunCommandScriptBuilder {
         List<CommandChain.Segment> segments) {
         List<String> units = new ArrayList<>();
         List<String> gates = new ArrayList<>();
+        // 先把用 | 连接的相邻段揉成同一个管道单元，&& / || / ; 作为单元之间的门控连接符
         StringBuilder unit = new StringBuilder(segmentScript(resolved.get(0), checks.get(0), segments.get(0)));
         for (int i = 1; i < resolved.size(); i++) {
             String operator = operators.get(i - 1);
@@ -240,7 +241,9 @@ final class RunCommandScriptBuilder {
         return POWERSHELL_BUILTINS.contains(executableName(executable).toLowerCase(Locale.ROOT));
     }
 
+    // 把 Windows 下没有独立 exe 的内置命令（如 mkdir/copy/Remove-Item）包进 pwsh/powershell -Command 执行
     private static List<String> withPowershell(List<String> tokens) {
+        // 优先找 pwsh 7，找不到回退系统自带 powershell 5.1
         Path shell = CommandRuntimeEnvironment.resolveOnPath("pwsh", System.getenv("PATH"), true);
         if (shell == null) {
             shell = CommandRuntimeEnvironment.resolveOnPath("powershell", System.getenv("PATH"), true);
@@ -248,6 +251,7 @@ final class RunCommandScriptBuilder {
         if (shell == null) {
             return tokens;
         }
+        // 非选项参数统一单引号转义，防止路径里的空格或 $ 被 PowerShell 二次解析
         StringBuilder script = new StringBuilder(tokens.get(0));
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
@@ -270,11 +274,13 @@ final class RunCommandScriptBuilder {
         return wrapped;
     }
 
+    // 生成独立环境变量赋值段的平台脚本（Windows 转成 $env:K='V'，POSIX 用单引号赋值）
     private static String environmentAssignmentScript(String token, SegmentCheck check) {
         int equals = token.indexOf('=');
         String name = token.substring(0, equals);
         String value = token.substring(equals + 1);
         StringBuilder out = new StringBuilder();
+        // 按操作系统分别拼接当前赋值与该段携带的额外环境变量前缀
         if (WINDOWS) {
             String psName = name.startsWith("$env:") ? name : "$env:" + name;
             out.append(psName).append('=').append(psQuote(value)).append("; ");
@@ -288,6 +294,7 @@ final class RunCommandScriptBuilder {
         return out.toString().stripTrailing();
     }
 
+    // 把单条已校验命令段拼成目标平台的可执行脚本片段（处理内联 cd、前缀 env、heredoc 喂入和单引号转义）
     private static String segmentScript(List<String> tokens, SegmentCheck check, CommandChain.Segment segment) {
         if (check.getCdTarget() != null) {
             return WINDOWS ? "Set-Location -LiteralPath " + psQuote(check.getCdTarget().toString())
@@ -337,8 +344,10 @@ final class RunCommandScriptBuilder {
         return out.toString();
     }
 
+    // 按平台语法把已校验的 stdin/stdout/stderr 重定向拼到单段脚本末尾
     private static void appendRedirects(StringBuilder out, SegmentCheck check, CommandChain.Segment segment,
         boolean inlineHeredoc) {
+        // 先拼 POSIX 输入重定向，再拼 stdout 覆盖/追加或空设备丢弃
         appendPosixInputRedirect(out, check, segment, inlineHeredoc);
         if (check.getRedirect() != null) {
             out.append(check.isAppend() ? " >> " : " > ");
@@ -347,6 +356,7 @@ final class RunCommandScriptBuilder {
         } else if (isNullDeviceRedirect(segment.redirectTo())) {
             out.append(WINDOWS ? " > $null" : " > /dev/null");
         }
+        // 最后拼 stderr 合并(2>&1)、丢弃或写文件
         if (segment.mergeStderr()) {
             out.append(" 2>&1");
         } else if (segment.discardStderr()) {

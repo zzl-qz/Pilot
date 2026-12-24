@@ -90,6 +90,7 @@ final class ProjectServiceStackDetectors {
     private ProjectServiceStackDetectors() {
     }
 
+    // 依次对单个目录运行 Node / Spring Boot / Python / Go / Rust 探测，收集识别出的服务
     static void detectDirectory(Path realRoot, Path dir, String workdir, boolean windows, boolean skipMaven,
         List<DetectedService> out) {
         for (DetectedService svc : Arrays.asList(detectNode(realRoot, dir, workdir, windows),
@@ -101,6 +102,7 @@ final class ProjectServiceStackDetectors {
         }
     }
 
+    // 探测 Node 服务：解析 package.json -> 挑启动脚本 -> 识别包管理器与框架画像 -> 推断端口和环境变量
     @SuppressWarnings("unchecked")
     private static DetectedService detectNode(Path realRoot, Path dir, String workdir, boolean windows) {
         String content = ProjectServiceDetector.readBoundedFile(realRoot, dir.resolve("package.json"));
@@ -117,6 +119,8 @@ final class ProjectServiceStackDetectors {
         if (manifest == null || !(manifest.get("scripts") instanceof Map<?, ?> scripts)) {
             return null;
         }
+
+        // 挑出最像启动服务的脚本，并结合 lockfile 和依赖名识别包管理器、框架画像与真实端口
         ServiceRecipeSupport.NodeScriptSelection selected = ServiceRecipeSupport.selectNodeScript(scripts);
         if (selected == null) {
             return null;
@@ -130,6 +134,8 @@ final class ProjectServiceStackDetectors {
             ServiceRecipeSupport.detectNodePortHint(realRoot, dir, manifest, chosenScript, profile.getDefaultPort());
         int effectivePort = portHintObj.getPort() > 0 ? portHintObj.getPort() : profile.getDefaultPort();
         String portEnv = ProjectServiceDetector.nonBlankOr(portHintObj.getPortEnv(), DEFAULT_PORT_ENV);
+
+        // 组装来源备注（对支持 --port 的前端框架注明 pnpm 传参注意事项）并返回探测结果
         boolean isPnpm = "pnpm".equals(packageManager) || "pnpm.cmd".equals(packageManager);
         String portHint = "";
         if (profile.isCliPortFlag()) {
@@ -142,6 +148,7 @@ final class ProjectServiceStackDetectors {
             "package.json (scripts." + chosenName + ", " + profile.getLabel() + portHint + ")");
     }
 
+    // 按脚本内容和依赖名匹配前端/Node 框架画像（Vite preview 单独修正默认端口为 4173）
     private static NodeProfile classifyNodeProfile(String scriptName, String script, Set<String> deps) {
         String lower = script.toLowerCase(Locale.ROOT);
         for (NodeProfile p : NODE_PROFILES) {
@@ -151,6 +158,7 @@ final class ProjectServiceStackDetectors {
                 default -> lower.contains(p.getLabel()) || deps.contains(p.getLabel());
             };
             if (!matched) continue;
+            // vite preview 默认监听 4173 而不是 dev 的 5173，单独返回修正端口的画像
             boolean preview = "preview".equals(scriptName) || scriptName.startsWith("preview:")
                 || scriptName.startsWith("preview-") || scriptName.startsWith("preview_");
             return "vite".equals(p.getLabel()) && preview
@@ -160,6 +168,7 @@ final class ProjectServiceStackDetectors {
         return GENERIC_NODE_PROFILE;
     }
 
+    // 汇总 package.json 里的 dependencies 和 devDependencies 小写包名
     private static Set<String> collectDependencyNames(Map<String, Object> manifest) {
         Set<String> names = new LinkedHashSet<>();
         for (String key : List.of("dependencies", "devDependencies")) {
@@ -171,8 +180,9 @@ final class ProjectServiceStackDetectors {
         return names;
     }
 
+    // 按当前目录 -> 仓库根顺序检查 lockfile，依次优先 pnpm / yarn / bun，最后兜底 npm
     private static String detectNodePackageManager(Path realRoot, Path dir, boolean windows) {
-        for (Path base : List.of(dir, realRoot)) {
+        for (Path base : List.of(dir, realRoot)) { // 支持 monorepo：子目录没 lockfile 时回查仓库根目录
             if (ProjectServiceDetector.isSafeRegularFile(realRoot, base.resolve("pnpm-lock.yaml"))) {
                 return windows ? "pnpm.cmd" : "pnpm";
             }
@@ -187,10 +197,13 @@ final class ProjectServiceStackDetectors {
         return windows ? "npm.cmd" : "npm";
     }
 
+    // 探测单模块 Spring Boot 服务（先看 pom.xml，再看 build.gradle / build.gradle.kts），并提取配置端口和健康路径
     private static DetectedService detectSpringBoot(Path realRoot, Path dir, String workdir, boolean windows,
         boolean skipMaven) {
         String command = null;
         String source = null;
+
+        // 1. 优先识别 Maven（若已被多模块 Reactor 认领则跳过），否则再扫 Gradle 构建脚本
         String pom = skipMaven ? "" : ProjectServiceDetector.readBoundedFile(realRoot, dir.resolve("pom.xml"));
         if (!pom.isBlank() && MavenServiceDetector.isSpringBootRunnable(realRoot, dir, pom)) {
             command = wrapperCommand(realRoot, dir, windows, MAVEN_SPRING);
@@ -210,6 +223,8 @@ final class ProjectServiceStackDetectors {
         if (command == null) {
             return null;
         }
+
+        // 2. 扫 application.yml/properties 推断实际端口和 actuator 健康检查路径
         MavenServiceDetector.JavaServiceConfig cfg =
             MavenServiceDetector.inspectJavaServiceConfig(realRoot, dir, pom, true);
         return new DetectedService(ProjectServiceDetector.deriveServiceName(workdir, "", "backend"), "java-spring-boot",
@@ -217,6 +232,7 @@ final class ProjectServiceStackDetectors {
             MavenServiceDetector.resolveJavaReadyUrl(SPRING_PORT_ENV, cfg, true), SPRING_READY_LOG, source);
     }
 
+    // 优先使用项目自带 mvnw/gradlew 包装脚本，没有再回退全局命令
     private static String wrapperCommand(Path realRoot, Path dir, boolean windows, BuildWrapper spec) {
         if (windows && ProjectServiceDetector.isSafeRegularFile(realRoot, dir.resolve(spec.getWinWrapper()))) {
             return spec.getWinWrapper() + " " + spec.getGoal();
@@ -227,6 +243,7 @@ final class ProjectServiceStackDetectors {
         return (windows ? spec.getWinTool() : spec.getUnixTool()) + " " + spec.getGoal();
     }
 
+    // 探测 Python Web 服务：从 pyproject.toml / requirements.txt / manage.py 依次识别 FastAPI、Django 和 Flask
     private static DetectedService detectPython(Path realRoot, Path dir, String workdir, boolean windows) {
         String pyproject = ProjectServiceDetector.readBoundedFile(realRoot, dir.resolve("pyproject.toml"));
         String requirements = ProjectServiceDetector.readBoundedFile(realRoot, dir.resolve("requirements.txt"));
@@ -234,6 +251,8 @@ final class ProjectServiceStackDetectors {
         if (pyproject.isBlank() && requirements.isBlank() && !hasManagePy) {
             return null;
         }
+
+        // 优先使用目录下的 .venv 虚拟环境解释器，按框架生成绑定 127.0.0.1 的启动命令
         String combined = (pyproject + "\n" + requirements).toLowerCase(Locale.ROOT);
         String sourceFile =
             !pyproject.isBlank() ? "pyproject.toml" : (!requirements.isBlank() ? "requirements.txt" : "manage.py");
@@ -258,6 +277,7 @@ final class ProjectServiceStackDetectors {
         return null;
     }
 
+    // 优先使用工作区自带 .venv 解释器，避免沙箱里找不到全局依赖
     private static String resolvePythonBin(Path realRoot, Path dir, boolean windows) {
         Path venv = windows ? dir.resolve(".venv/Scripts/python.exe") : dir.resolve(".venv/bin/python");
         if (ProjectServiceDetector.isSafeRegularFile(realRoot, venv)) {
@@ -266,6 +286,7 @@ final class ProjectServiceStackDetectors {
         return windows ? "python" : "python3";
     }
 
+    // 探测常见的 FastAPI/Uvicorn 入口模块路径（如 src/main.py -> src.main:app）
     private static String detectAsgiTarget(Path realRoot, Path dir) {
         for (String candidate : PYTHON_ASGI_CANDIDATES) {
             if (ProjectServiceDetector.isSafeRegularFile(realRoot, dir.resolve(candidate))) {
@@ -275,10 +296,12 @@ final class ProjectServiceStackDetectors {
         return "main:app";
     }
 
+    // 探测 Go 服务：存在 go.mod 且有根目录 main.go 或 cmd/<entry> 子目录时生成 go run 启动项
     private static DetectedService detectGo(Path realRoot, Path dir, String workdir) {
         if (!ProjectServiceDetector.isSafeRegularFile(realRoot, dir.resolve("go.mod"))) {
             return null;
         }
+        // 优先根目录 main.go，没有再取 cmd/ 下的第一个子目录入口
         String cmdTarget = ProjectServiceDetector.isSafeRegularFile(realRoot, dir.resolve("main.go")) ? ""
             : findFirstGoCmdEntry(realRoot, dir.resolve("cmd"));
         if (cmdTarget == null) {
@@ -291,6 +314,7 @@ final class ProjectServiceStackDetectors {
             "(?i)listening|serving|started", detail);
     }
 
+    // 找 Go cmd/ 目录下字典序第一个非软链子目录作为默认启动入口
     private static String findFirstGoCmdEntry(Path realRoot, Path cmdDir) {
         if (Files.isSymbolicLink(cmdDir) || !Files.isDirectory(cmdDir)
             || !ProjectServiceDetector.isWithinRoot(realRoot, cmdDir)) {
@@ -306,15 +330,18 @@ final class ProjectServiceStackDetectors {
         }
     }
 
+    // 探测 Rust Web 服务：跳过纯 Cargo workspace 根，匹配 axum/actix-web/rocket 等依赖并推断默认端口
     private static DetectedService detectRust(Path realRoot, Path dir, String workdir) {
         String cargo = ProjectServiceDetector.readBoundedFile(realRoot, dir.resolve("Cargo.toml"));
         if (cargo.isBlank()) {
             return null;
         }
+        // 仅声明 [workspace] 没有 [package] 的聚合根目录不能直接 cargo run
         String lower = cargo.toLowerCase(Locale.ROOT);
         if (lower.contains("[workspace]") && !lower.contains("[package]")) {
             return null;
         }
+        // 识别常见 Rust Web 框架依赖并给出对应的默认端口和启动日志正则
         for (String crate : RUST_WEB_CRATES) {
             if (!Pattern.compile("(?m)^\\s*" + Pattern.quote(crate) + "\\s*=").matcher(lower).find()
                 && !lower.contains("\"" + crate + "\"")) continue;

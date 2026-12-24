@@ -19,6 +19,7 @@ public record GuardianAuditEvent(
         long elapsedMillis,
         Instant reviewedAt) {
 
+    // 规整空串、把风险分钳在 0~100、并兜底补上当前时间，保证审计记录字段齐全
     public GuardianAuditEvent {
         sessionId = Copies.trimmed(sessionId);
         callId = Copies.trimmed(callId);

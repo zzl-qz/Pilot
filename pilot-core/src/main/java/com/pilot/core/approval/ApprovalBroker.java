@@ -61,7 +61,7 @@ public interface ApprovalBroker {
     }
 
     /**
-     * 为特定会话绑定所属 sessionId 的轻量包装器
+     * 给审批注册表套一层默认 sessionId，省得调用方每次 register 都要手动传会话号
      */
     static ApprovalBroker forSession(ApprovalBroker delegate, String sessionId) {
         Checks.isNotNull(delegate, "delegate 不能为空");
@@ -69,6 +69,8 @@ public interface ApprovalBroker {
         if (cleanSessionId.isEmpty()) {
             return delegate;
         }
+
+        // 只在注册时补上默认 sessionId，其余查询和审批操作原样透传给底层实现
         return new ApprovalBroker() {
             @Override
             public CompletableFuture<Boolean> register(String callId, String toolName, String argsSummary,
@@ -79,6 +81,7 @@ public interface ApprovalBroker {
             @Override
             public CompletableFuture<Boolean> register(String explicitSessionId, String callId, String toolName,
                                                        String argsSummary, Map<String, Object> args) {
+                // 调用方如果已经显式传了 sessionId 就以它为准，没传才补默认的
                 String owner = Copies.firstNonBlank(explicitSessionId, cleanSessionId);
                 return delegate.register(owner, callId, toolName, argsSummary, args);
             }

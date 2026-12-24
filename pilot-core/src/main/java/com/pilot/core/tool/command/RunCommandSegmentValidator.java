@@ -79,10 +79,11 @@ final class RunCommandSegmentValidator {
         private final String confirmReason; // 高危二次确认原因
         private final String error; // 校验失败错误
 
+        // 保存单段静态校验的全部产出，供后续拼脚本和聚合只读/变更追踪标记
         SegmentCheck(List<String> tokens, List<String> effectiveTokens, Map<String, String> env, boolean readOnly,
             boolean trackChanges, Path redirect, boolean append, Path inputRedirect, Path stderrRedirect,
             boolean stderrAppend, Path cdTarget, String hostInstallReason, String confirmReason, String error) {
-            this.tokens = tokens;
+            this.tokens = tokens; // 原始规整参数
             this.effectiveTokens = effectiveTokens;
             this.env = env;
             this.readOnly = readOnly;
@@ -121,10 +122,11 @@ final class RunCommandSegmentValidator {
     private RunCommandSegmentValidator() {
     }
 
+    // 剥掉开头连续的 "cd 目录 &&"，直接折算成启动 workdir，顺手拦住越出工作区或不存在的目录
     static LeadingCdResult stripLeadingCd(PathValidator paths, List<CommandChain.Segment> segments,
         List<String> operators, Path workdir) {
         Path current = workdir;
-        while (!segments.isEmpty() && "cd".equals(segments.getFirst().tokens().getFirst())) {
+        while (!segments.isEmpty() && "cd".equals(segments.getFirst().tokens().getFirst())) { // 逐个吃掉开头的 cd
             List<String> cd = segments.getFirst().tokens();
             int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(cd);
             if (segments.size() == 1 || targetIdx < 0
@@ -132,7 +134,7 @@ final class RunCommandSegmentValidator {
                 return new LeadingCdResult(current,
                     "ERROR: cd 只能写成命令开头的 \"cd 目录 && 命令\"；目录不会保留到下一次调用，请改用 workdir 参数");
             }
-            String cdTarget = cd.get(targetIdx);
+            String cdTarget = cd.get(targetIdx); // 逐级拼在当前目录后面校验，防止逃出工作区
             try {
                 current = paths.resolve(current.resolve(cdTarget).toString());
             } catch (RuntimeException e) {
@@ -147,6 +149,7 @@ final class RunCommandSegmentValidator {
         return new LeadingCdResult(current, null);
     }
 
+    // 逐段校验整条命令链，同步推进内联 cd 改变的工作目录，最后汇总只读/追踪/确认/重定向标记
     static FallbackCheckSummary checkFallbackSegments(PathValidator paths, List<CommandChain.Segment> segments,
         List<String> operators, Path workdir, boolean enforceScope) {
         List<SegmentCheck> checks = new ArrayList<>(segments.size());
@@ -158,6 +161,7 @@ final class RunCommandSegmentValidator {
         String firstConfirm = null;
         Path activeWorkdir = workdir;
 
+        // 顺序不能乱：内联 cd 会改后续段的工作目录，xargs 校验也要看前面已通过的段
         for (int idx = 0; idx < segments.size(); idx++) {
             CommandChain.Segment segment = segments.get(idx);
             SegmentCheck check;
@@ -184,6 +188,7 @@ final class RunCommandSegmentValidator {
             firstConfirm = firstConfirm != null ? firstConfirm : check.getConfirmReason();
         }
 
+        // 单段都没撞确认项时，再做整链跨段组合风险检查（比如 curl | sh 这类拼接）
         String confirmReason =
             firstConfirm != null ? firstConfirm : CommandRiskGuard.confirmChainReason(effectiveSegments);
         readOnly &= confirmReason == null;
@@ -286,10 +291,11 @@ final class RunCommandSegmentValidator {
         return !segment.tokens().isEmpty() && "cd".equals(segment.tokens().getFirst());
     }
 
+    // 校验命令链中间的 cd 段：禁管道、禁放末尾、禁切出工作区或指到普通文件
     private static SegmentCheck checkInlineCdSegment(PathValidator paths, CommandChain.Segment segment, int index,
         int totalSegments, List<String> operators, Path activeWorkdir) {
         List<String> tokens = segment.tokens();
-        int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(tokens);
+        int targetIdx = ShellAstPolicyEvaluator.extractCdTargetIndex(tokens); // 先卡写法：不能带重定向、不能沾管道、不能放末尾
         if (targetIdx < 0 || segment.redirectTo() != null || segment.redirectFrom() != null
             || segment.stderrRedirectTo() != null) {
             return SegmentCheck.error("cd 必须写成 \"cd 目录\"，不能带重定向或多余参数");
@@ -301,7 +307,7 @@ final class RunCommandSegmentValidator {
         if (index == totalSegments - 1) {
             return SegmentCheck.error("cd 不能放在命令末尾；目录不会保留到下一次调用");
         }
-        String rawTarget = tokens.get(targetIdx);
+        String rawTarget = tokens.get(targetIdx); // 禁止 cd - / cd ~ 逃出工作区，再解析绝对路径校验
         if (rawTarget.isBlank() || "-".equals(rawTarget) || rawTarget.startsWith("~")) {
             return SegmentCheck.error("cd 目标必须在工作区内：" + rawTarget);
         }
@@ -318,9 +324,10 @@ final class RunCommandSegmentValidator {
             null, null);
     }
 
+    // 回退路径下提前拆壳检查 xargs，结合上游管道输出判断会不会拼出高危命令
     private static String checkFallbackXargs(PathValidator paths, CommandChain.Segment segment, Path workdir,
         List<List<String>> priorSegments) {
-        CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
+        CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens()); // 先剥环境变量前缀，再拆 env/nice 壳
         if (prefix.error() != null || prefix.tokens().isEmpty()) {
             return null;
         }
@@ -336,9 +343,10 @@ final class RunCommandSegmentValidator {
         return CommandPolicy.checkXargs(unwrapped, chdir.workdir(), paths, priorSegments);
     }
 
+    // 汇总本段是否需要人工二次确认：先看命令本身风险，再看三个重定向有没有碰敏感凭据文件
     private static String resolveConfirmReason(List<String> effectiveTokens, String stdinText,
         CommandChain.Segment segment) {
-        String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText);
+        String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText); // 命令本身没命中，再逐个查重定向路径
         if (confirmReason == null && segment.redirectTo() != null
             && SensitiveFileGuard.isSensitivePath(segment.redirectTo())) {
             confirmReason = "高危命令需二次确认：重定向输出目标属于疑似敏感凭据或密钥文件（" + segment.redirectTo() + "）";
@@ -354,9 +362,10 @@ final class RunCommandSegmentValidator {
         return confirmReason;
     }
 
+    // 校验子代理读写作用域（禁只读任务重定向写文件）、包管理器目标目录和通用参数安全边界
     private static String checkScopeAndArgs(PathValidator paths, AgentScope scope, List<String> tokens,
         List<String> effectiveTokens, Path effectiveWorkdir, CommandChain.Segment segment) {
-        if (scope != null && !scope.writable()
+        if (scope != null && !scope.writable() // 只读作用域禁非空设备重定向，但允许 >/dev/null
             && ((segment.redirectTo() != null && !RunCommandScriptBuilder.isNullDeviceRedirect(segment.redirectTo()))
                 || segment.stderrRedirectTo() != null)) {
             return "只读任务不允许输出重定向写文件";
@@ -371,16 +380,18 @@ final class RunCommandSegmentValidator {
         return CommandPolicy.arguments(effectiveTokens, effectiveWorkdir, paths);
     }
 
+    // 统一解析 stdout/stdin/stderr 三个重定向并折算本段最终的只读与文件变更追踪标记
     private static SegmentCheck finalizeSegmentRedirects(PathValidator paths, CommandChain.Segment segment,
         Path workdir, List<String> tokens, List<String> effectiveTokens, Map<String, String> env,
         boolean trackChanges, String hostInstallReason, String confirmReason) {
-        ResolvedRedirect stdout = resolveStdoutRedirect(paths, workdir, segment.redirectTo());
+        ResolvedRedirect stdout = resolveStdoutRedirect(paths, workdir, segment.redirectTo()); // 依次校验三个方向重定向
         if (stdout.getError() != null) return SegmentCheck.error(stdout.getError());
         ResolvedRedirect stdin = resolveStdinRedirect(paths, workdir, segment.redirectFrom());
         if (stdin.getError() != null) return SegmentCheck.error(stdin.getError());
         ResolvedRedirect stderr = resolveStderrRedirect(paths, workdir, segment.stderrRedirectTo());
         if (stderr.getError() != null) return SegmentCheck.error(stderr.getError());
 
+        // 只要写了文件或命中二次确认就不算只读；确认纯只读后关掉变更追踪省开销
         boolean effectiveTrack = trackChanges || stdout.isTracksChanges() || stderr.isTracksChanges();
         boolean segmentReadOnly = stdout.getPath() == null && stderr.getPath() == null && confirmReason == null
             && CommandPolicy.readOnly(tokens) && CommandPolicy.readOnly(effectiveTokens);
@@ -390,6 +401,7 @@ final class RunCommandSegmentValidator {
             confirmReason, null);
     }
 
+    // 拦住通过 FOO=bar 或 $env:FOO=bar 前缀偷偷覆盖危险环境变量（如 PATH/LD_PRELOAD）
     private static String checkEnvAssignmentPrefix(List<String> tokens) {
         if (!RunCommandScriptBuilder.isEnvironmentAssignment(tokens)) return null;
         String assignToken = tokens.getFirst();
@@ -398,12 +410,14 @@ final class RunCommandSegmentValidator {
         return CommandPolicy.isBlockedPrefixEnv(envName) ? "禁止通过命令前缀覆盖或设置 " + envName : null;
     }
 
+    // 判断 git 子命令是否属于纯只读查询
     private static boolean isGitReadOnlySubcommand(List<String> effectiveTokens) {
         int subIndex = CommandRiskGuard.gitSubcommandIndex(effectiveTokens);
         String sub = subIndex > 0 ? effectiveTokens.get(subIndex).toLowerCase(Locale.ROOT) : "";
         return CommandPolicy.GIT_READONLY.contains(sub);
     }
 
+    // 校验非只读 git 子命令：只读任务直接拒，写类子命令再细查参数边界
     private static String checkGitWriteSegment(List<String> effectiveTokens, AgentScope scope, Path effectiveWorkdir,
         PathValidator paths) {
         int subIndex = CommandRiskGuard.gitSubcommandIndex(effectiveTokens);
@@ -413,6 +427,7 @@ final class RunCommandSegmentValidator {
         return RunCommandArgChecks.checkGitWrite(effectiveTokens, sub, subIndex, effectiveWorkdir, paths);
     }
 
+    // 校验 stdout 重定向：/dev/null 直接放行，其余必须落在工作区可写文件且不能是目录
     private static ResolvedRedirect resolveStdoutRedirect(PathValidator paths, Path workdir, String rawOut) {
         if (rawOut == null || RunCommandScriptBuilder.isNullDeviceRedirect(rawOut)) {
             return new ResolvedRedirect(null, false, null);
@@ -427,12 +442,13 @@ final class RunCommandSegmentValidator {
         return new ResolvedRedirect(redirect, true, null);
     }
 
+    // 校验 stdin 重定向：允许读安全临时文件或工作区内文件，禁止拿目录当输入
     private static ResolvedRedirect resolveStdinRedirect(PathValidator paths, Path workdir, String rawInput) {
         if (rawInput == null || RunCommandScriptBuilder.isNullDeviceRedirect(rawInput)) {
             return new ResolvedRedirect(null, false, null);
         }
         Path inputRedirect;
-        if (CurlCommandPolicy.isSafeTempFile(rawInput)) {
+        if (CurlCommandPolicy.isSafeTempFile(rawInput)) { // 放行临时文件（如 curl/脚本生成的中间载荷），其余走工作区校验
             inputRedirect = Path.of(rawInput.strip()).toAbsolutePath().normalize();
         } else {
             try {
@@ -445,11 +461,12 @@ final class RunCommandSegmentValidator {
         return new ResolvedRedirect(inputRedirect, false, null);
     }
 
+    // 校验 stderr 重定向：允许写安全临时文件（不追踪）或工作区内文件（开启变更追踪）
     private static ResolvedRedirect resolveStderrRedirect(PathValidator paths, Path workdir, String rawErr) {
         if (rawErr == null) return new ResolvedRedirect(null, false, null);
         Path stderrRedirect;
         boolean track = false;
-        if (CurlCommandPolicy.isSafeTempFile(rawErr)) {
+        if (CurlCommandPolicy.isSafeTempFile(rawErr)) { // 写到临时目录不算工作区改动，写工作区才需要追文件变化
             stderrRedirect = Path.of(rawErr.strip()).toAbsolutePath().normalize();
         } else {
             try {

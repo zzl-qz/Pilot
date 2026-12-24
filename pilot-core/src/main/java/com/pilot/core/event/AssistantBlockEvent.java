@@ -26,6 +26,7 @@ public record AssistantBlockEvent(
         Boolean aborted,
         AssistantBlockPhase phase) implements SessionEvent {
 
+    // 校验块头字段；非作废的 tool 块必须带 toolCall，定稿的文本/思考块把 null 归一成空串
     public AssistantBlockEvent {
         AssistantBlock.validateHeader(blockId, ordinal, kind, revision);
         boolean isAborted = Boolean.TRUE.equals(aborted);
@@ -37,28 +38,33 @@ public record AssistantBlockEvent(
         }
     }
 
+    // 构造已定稿的正文块事件
     public static AssistantBlockEvent settledText(
             String blockId, int ordinal, int revision, String text, AssistantBlockPhase phase) {
         return new AssistantBlockEvent(
                 blockId, ordinal, AssistantBlockKind.TEXT, revision, null, Copies.text(text), null, true, null, phase);
     }
 
+    // 构造已定稿的思考过程块事件
     public static AssistantBlockEvent settledReasoning(String blockId, int ordinal, int revision, String text) {
         return new AssistantBlockEvent(
                 blockId, ordinal, AssistantBlockKind.REASONING, revision, null, Copies.text(text), null, true, null,
                 null);
     }
 
+    // 构造已定稿的工具调用块事件
     public static AssistantBlockEvent settledTool(
             String blockId, int ordinal, int revision, AssistantBlockToolCall toolCall) {
         return new AssistantBlockEvent(
                 blockId, ordinal, AssistantBlockKind.TOOL, revision, null, null, toolCall, true, null, null);
     }
 
+    // 构造重试/撤回作废的审计块事件
     public static AssistantBlockEvent aborted(String blockId, int ordinal, AssistantBlockKind kind, int revision) {
         return new AssistantBlockEvent(blockId, ordinal, kind, revision, null, null, null, false, Boolean.TRUE, null);
     }
 
+    // 转成持久化用的 AssistantBlock 实体（非工具块优先取定稿全文，否则取增量片段）
     public AssistantBlock toBlock() {
         String blockText = kind == AssistantBlockKind.TOOL ? null : (text != null ? text : Copies.text(delta));
         return new AssistantBlock(

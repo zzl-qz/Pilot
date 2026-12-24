@@ -101,6 +101,7 @@ final class CommandPolicy {
         return name != null && unsafeEnv(name.strip()) != null;
     }
 
+    // 检查环境变量名是否命中禁止覆盖的高危列表（动态库注入、shell 钩子、Pilot 内部配置等）
     static String unsafeEnv(String name) {
         String upper = name.toUpperCase(Locale.ROOT);
         if (BLOCKED_PREFIX_ENV.contains(upper) || upper.startsWith("DYLD_") || upper.startsWith("LD_")
@@ -116,6 +117,8 @@ final class CommandPolicy {
     static Prefix prefix(List<String> tokens) {
         Map<String, String> env = new LinkedHashMap<>();
         int index = 0;
+
+        // 从头扫描连续的 NAME=value 赋值，遇到首个非合法变量赋值就停下作为真正的命令入口
         while (index < tokens.size()) {
             String token = tokens.get(index);
             int split = token.indexOf('=');
@@ -133,6 +136,8 @@ final class CommandPolicy {
             env.put(name, token.substring(split + 1));
             index++;
         }
+
+        // 没有前缀原样返回；只有变量赋值后面没跟命令则直接报错
         if (index == 0) {
             return new Prefix(Map.of(), tokens, null);
         }
@@ -262,6 +267,7 @@ final class CommandPolicy {
         return blocked(tokens, workdir, paths, null);
     }
 
+    // 依次检查四条不可绕过的硬红线：提权工具、高危内联 shell、高危内联脚本和越界删除
     static String blocked(List<String> tokens, Path workdir, PathValidator paths, String stdinText) {
         if (tokens == null || tokens.isEmpty()) {
             return null;
@@ -270,6 +276,8 @@ final class CommandPolicy {
         if (ELEVATION_TOOLS.contains(executable)) {
             return "禁止提权，请在工作区内直接运行命令";
         }
+
+        // 先查嵌套 shell（sh -c / powershell -ec）和脚本运行时（python -c / node -e），最后查删除类命令
         String shellBlocked = CommandRiskGuard.blockedShellInline(tokens, stdinText);
         if (shellBlocked != null) {
             return shellBlocked;

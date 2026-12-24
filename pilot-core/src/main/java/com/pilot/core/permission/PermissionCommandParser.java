@@ -25,6 +25,9 @@ final class PermissionCommandParser {
     private PermissionCommandParser() {
     }
 
+    /**
+     * 为 run_command 抽取匹配候选：allow 只认整条原文，deny/ask 会拆段剥壳把藏在里面的子命令全抖出来
+     */
     static List<List<String>> commandTargetGroups(Map<String, Object> args, boolean allowRule) {
         String command = PermissionTargetExtractor.stringValue(args.get("command"));
         if (command.isEmpty()) {
@@ -39,16 +42,23 @@ final class PermissionCommandParser {
         return List.of(List.copyOf(candidates));
     }
 
+    /**
+     * 递归收集整条命令、分段命令、剥环境变量后、剥路径后的等价形式，防止用 sh -c / 绝对路径绕过黑名单
+     */
     private static void collectCommandCandidates(String command, int depth, Set<String> out) {
         if (command == null || command.isBlank() || depth > MAX_UNWRAP_DEPTH) {
             return;
         }
+
+        // 先保留整条原文，再按 && / || / ; / | 拆段逐一展开变体
         String trimmed = command.strip();
         out.add(trimmed);
         for (String segment : splitShellSegments(trimmed)) {
             String seg = segment.strip();
             if (seg.isEmpty()) continue;
             out.add(seg);
+
+            // 剥掉开头的 env 与 FOO=bar 赋值、再把 /usr/bin/rm 归成 rm，最后递归拆 sh -c 里面的脚本
             String withoutEnv = stripLeadingEnv(seg);
             if (withoutEnv.isEmpty()) continue;
             out.add(withoutEnv);
@@ -59,11 +69,16 @@ final class PermissionCommandParser {
         }
     }
 
+    /**
+     * 在尊重单双引号和反斜杠转义的前提下，按 ; / 换行 / && / || / | 切分复合命令段
+     */
     private static List<String> splitShellSegments(String command) {
         List<String> segments = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char quote = 0;
         boolean escaped = false;
+
+        // 逐字符扫描：引号和转义里的操作符不算分隔符，裸操作符触发分段
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
             if (escaped) {
@@ -76,6 +91,8 @@ final class PermissionCommandParser {
                 escaped = true;
                 continue;
             }
+
+            // 引号内的内容原样累计，直到遇到配对的结束引号
             if (quote != 0 && ch == quote) {
                 quote = 0;
                 current.append(ch);
@@ -90,6 +107,8 @@ final class PermissionCommandParser {
                 current.append(ch);
                 continue;
             }
+
+            // 引号外的 ;、换行、&&、||、| 都视为命令分隔符
             if (ch == ';' || ch == '\n' || ch == '\r') {
                 flushSegment(segments, current);
                 continue;
@@ -109,6 +128,9 @@ final class PermissionCommandParser {
         return segments;
     }
 
+    /**
+     * 把当前累计的非空命令段刷进结果列表并清空缓冲
+     */
     private static void flushSegment(List<String> segments, StringBuilder current) {
         String text = current.toString().strip();
         if (!text.isEmpty()) {
@@ -117,9 +139,14 @@ final class PermissionCommandParser {
         current.setLength(0);
     }
 
+    /**
+     * 剥掉命令开头的 env [-u ...] 和 KEY=VAL 赋值前缀，让真正的目标命令露出来
+     */
     private static String stripLeadingEnv(String segment) {
         List<String> tokens = tokenizeShell(segment);
         int index = 0;
+
+        // 连续跳过 env 包装和环境变量赋值，直到遇到第一个真实命令名
         while (index < tokens.size()) {
             String token = tokens.get(index);
             if ("env".equals(leafExecutable(token))) {
@@ -133,6 +160,8 @@ final class PermissionCommandParser {
             }
             break;
         }
+
+        // 没前缀原样返回，全都是赋值没有命令则返回空串
         if (index == 0) {
             return segment;
         }
@@ -142,6 +171,9 @@ final class PermissionCommandParser {
         return String.join(" ", tokens.subList(index, tokens.size()));
     }
 
+    /**
+     * 跳过 env 后紧跟的短/长选项标记
+     */
     private static int skipEnvFlags(List<String> tokens, int start) {
         int index = start;
         while (index < tokens.size() && tokens.get(index).startsWith("-")) {
@@ -150,6 +182,9 @@ final class PermissionCommandParser {
         return index;
     }
 
+    /**
+     * 把开头可执行文件路径归一化成纯命令名（如 /bin/rm 或 rm.exe -> rm），防路径变形绕过规则
+     */
     private static String normalizeLeadingExecutable(String segment) {
         List<String> tokens = tokenizeShell(segment);
         if (tokens.isEmpty()) {
@@ -165,6 +200,9 @@ final class PermissionCommandParser {
         return String.join(" ", rebuilt);
     }
 
+    /**
+     * 识别 bash -c / cmd /c / pwsh -Command 这类内嵌壳，把里面真正要跑的命令字符串抠出来
+     */
     private static String unwrapInlineShell(String segment) {
         List<String> tokens = tokenizeShell(segment);
         if (tokens.size() < 3) return null;
@@ -175,6 +213,9 @@ final class PermissionCommandParser {
         return null;
     }
 
+    /**
+     * 抽取 POSIX shell 的 -c（或合并短参 -lc）后面的内联脚本文本
+     */
     private static String unwrapPosixShell(List<String> tokens) {
         for (int i = 1; i + 1 < tokens.size(); i++) {
             String flag = tokens.get(i);
@@ -185,6 +226,9 @@ final class PermissionCommandParser {
         return null;
     }
 
+    /**
+     * 抽取 Windows cmd /c 或 /k 后面拼接的命令文本
+     */
     private static String unwrapCmdShell(List<String> tokens) {
         for (int i = 1; i + 1 < tokens.size(); i++) {
             String flag = tokens.get(i).toLowerCase(Locale.ROOT);
@@ -195,6 +239,9 @@ final class PermissionCommandParser {
         return null;
     }
 
+    /**
+     * 抽取 PowerShell -c / -Command / /c 后面的命令文本
+     */
     private static String unwrapPowerShell(List<String> tokens) {
         for (int i = 1; i + 1 < tokens.size(); i++) {
             String flag = tokens.get(i).toLowerCase(Locale.ROOT);
@@ -205,11 +252,16 @@ final class PermissionCommandParser {
         return null;
     }
 
+    /**
+     * 按空白切分命令词元，同时处理单双引号包裹和反斜杠转义（并脱掉外层引号）
+     */
     private static List<String> tokenizeShell(String command) {
         List<String> tokens = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char quote = 0;
         boolean escaped = false;
+
+        // 逐字符拆词：单引号里反斜杠不做转义，引号外遇到空白就切出一个 token
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
             if (escaped) {
@@ -221,6 +273,8 @@ final class PermissionCommandParser {
                 escaped = true;
                 continue;
             }
+
+            // 引号成对剥离，引号内空白保留在同一个词元里
             if (quote != 0 && ch == quote) {
                 quote = 0;
                 continue;
@@ -249,6 +303,9 @@ final class PermissionCommandParser {
         current.setLength(0);
     }
 
+    /**
+     * 取路径最后一段并去掉 Windows 常见后缀（.exe/.cmd/.bat），统一小写返回
+     */
     private static String leafExecutable(String raw) {
         String normalized = raw.replace('\\', '/');
         int slash = normalized.lastIndexOf('/');

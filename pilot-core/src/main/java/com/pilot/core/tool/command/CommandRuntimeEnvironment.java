@@ -116,11 +116,13 @@ final class CommandRuntimeEnvironment {
         }
     }
 
+    // 检查给定目录是否为可用的 Java 安装目录；需要编译能力时顺带校验 bin/javac 是否存在
     static boolean isValidJavaHome(String dir, boolean requireCompiler, boolean windows) {
         if (dir == null || dir.isBlank()) {
             return false;
         }
         try {
+            // 先确认 bin/java 存在，按需再确认 bin/javac（区分纯 JRE 和完整 JDK）
             Path bin = Path.of(dir.strip(), "bin");
             String javaBin = windows ? "java.exe" : "java";
             if (!Files.isRegularFile(bin.resolve(javaBin))) {
@@ -145,6 +147,7 @@ final class CommandRuntimeEnvironment {
      */
     static Path resolveOnPath(String name, String path, Path workspace, Path workdir, boolean windows) {
         try {
+            // 先在临时 env 里走一遍完整环境准备，确保工作区本地 bin、JDK 和开发者 PATH 都能被搜索到
             Map<String, String> environment = new HashMap<>();
             boolean hasPath = path != null && !path.isBlank();
             environment.put("PATH", hasPath ? path : "");
@@ -152,6 +155,7 @@ final class CommandRuntimeEnvironment {
             prepareEnvironment(environment, workspace, workdir, System.getProperty("java.home"), windows, false,
                 hasPath && windows == hostWindows);
 
+            // 按 PATH 顺序枚举候选可执行文件（Windows 自动补 .exe/.cmd/.bat），取第一个真实文件
             Stream<Path> directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
             return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile)
                 .findFirst().orElse(null);
@@ -160,6 +164,7 @@ final class CommandRuntimeEnvironment {
         }
     }
 
+    // 在工作区根目录查找 mvnw / gradlew 等构建包装脚本（Windows 优先 .cmd/.bat）
     static Path findWrapper(Path workspace, String baseName, boolean windows) {
         List<String> names = windows ? List.of(baseName + ".cmd", baseName + ".bat") : List.of(baseName);
         for (String name : names) {
@@ -188,6 +193,7 @@ final class CommandRuntimeEnvironment {
         return false;
     }
 
+    // 根据项目配置（如 pom.xml / .java-version）自动切换对应的本机 JDK 版本
     private static boolean applyWorkspaceJdk(Map<String, String> environment, Path workspace, String javaHomeKey,
         String pathKey, String existingJavaHome, boolean windows) {
         if (workspace == null) {
@@ -197,6 +203,8 @@ final class CommandRuntimeEnvironment {
         if (requiredMajor.isEmpty()) {
             return false;
         }
+
+        // 现有 JAVA_HOME 版本已经匹配项目要求就不动，否则从本机已装 JDK 中找匹配主版本置顶 PATH
         int target = requiredMajor.getAsInt();
         if (matchesExistingJdkMajor(existingJavaHome, target, windows)) return true;
         Optional<Path> matched = ProjectToolchainResolver.findInstalledJdk(target);
@@ -209,6 +217,7 @@ final class CommandRuntimeEnvironment {
         return true;
     }
 
+    // 桌面应用或非登录 shell 启动时 PATH 常缺 Homebrew/nvm/cargo 等路径，这里按开关补齐常见开发工具目录
     private static void augmentDeveloperPathIfEnabled(Map<String, String> environment, String pathKey,
         boolean windows, boolean augmentDeveloperPath) {
         if (!augmentDeveloperPath) return;
@@ -217,6 +226,7 @@ final class CommandRuntimeEnvironment {
         if (!augmentedPath.isBlank()) environment.put(pathKey, augmentedPath);
     }
 
+    // 判断现有 JAVA_HOME 是否为完整 JDK 且主版本号正好等于项目要求
     private static boolean matchesExistingJdkMajor(String existingJavaHome, int target, boolean windows) {
         if (!isValidJavaHome(existingJavaHome, true, windows)) return false;
         try {
@@ -227,15 +237,20 @@ final class CommandRuntimeEnvironment {
         }
     }
 
+    // 把工作区本地 node_modules/.bin 和 Python venv/bin 插到 PATH 最前面，优先用项目自带工具
     private static void applyWorkspaceLocalBins(Map<String, String> environment, Path workspace, Path workdir,
         String pathKey, boolean windows) {
         if (workspace == null) {
             return;
         }
+
+        // 倒序 prepend，确保 nodeBins 列表里排在最前面（更靠近当前 workdir）的目录最终优先级最高
         List<Path> nodeBins = ProjectToolchainResolver.detectLocalNodeBins(workspace, workdir);
         for (int i = nodeBins.size() - 1; i >= 0; i--) {
             prependPath(environment, pathKey, nodeBins.get(i).toString());
         }
+
+        // 若项目建了本地 Python 虚拟环境，把它的 bin/Scripts 置顶并补上 VIRTUAL_ENV
         Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(workspace, windows);
         if (venv.isEmpty()) return;
         Path venvRoot = venv.get();
@@ -244,6 +259,7 @@ final class CommandRuntimeEnvironment {
         environment.putIfAbsent("VIRTUAL_ENV", venvRoot.toString());
     }
 
+    // Node/pnpm 项目下关闭运行前自动校验依赖并屏蔽宿主 .npmrc，避免沙箱里因只读缓存或配置触发误报
     private static void applyNodePnpmSandboxGuard(Map<String, String> environment, Path workspace, Path workdir,
         boolean windows) {
         if (!isNodePnpmWorkspace(workspace, workdir)) {
@@ -259,6 +275,7 @@ final class CommandRuntimeEnvironment {
         applySandboxedNpmUserConfigGuard(environment, windows);
     }
 
+    // 判断工作区或当前执行目录是否属于 Node/pnpm 项目
     private static boolean isNodePnpmWorkspace(Path workspace, Path workdir) {
         for (Path dir : List.of(workspace == null ? Path.of("") : workspace, workdir == null ? Path.of("") : workdir)) {
             if (dir.toString().isEmpty() || !Files.isDirectory(dir)) {
@@ -274,6 +291,7 @@ final class CommandRuntimeEnvironment {
         return false;
     }
 
+    // 大小写不敏感判断环境变量里是否已有某键（兼容 Windows 大小写不敏感的环境变量名）
     private static boolean containsKeyIgnoreCase(Map<String, String> environment, String targetKey) {
         for (String key : environment.keySet()) {
             if (targetKey.equalsIgnoreCase(key)) {
@@ -283,6 +301,7 @@ final class CommandRuntimeEnvironment {
         return false;
     }
 
+    // 从环境变量提取用户主目录，取不到时退回 JVM 的 user.home
     private static String resolveHomeDirectory(Map<String, String> environment, boolean windows) {
         String key = findKey(environment, windows ? "USERPROFILE" : "HOME");
         String value = environment.get(key);
@@ -296,6 +315,7 @@ final class CommandRuntimeEnvironment {
         environment.keySet().removeIf(key -> targetKey.equalsIgnoreCase(key));
     }
 
+    // 把目录插到 PATH 头部，若头部已重复出现同一目录先去重，避免 PATH 越拼越长
     private static void prependPath(Map<String, String> environment, String pathKey, String bin) {
         String current = environment.getOrDefault(pathKey, "");
         String prefix = bin + File.pathSeparator;
@@ -303,6 +323,7 @@ final class CommandRuntimeEnvironment {
         environment.put(pathKey, current.isBlank() ? bin : bin + File.pathSeparator + current);
     }
 
+    // 大小写不敏感查找已有环境变量的实际键名，找不到时返回默认写法
     private static String findKey(Map<String, String> environment, String fallback) {
         for (String key : environment.keySet()) {
             if (fallback.equalsIgnoreCase(key)) {
@@ -312,6 +333,7 @@ final class CommandRuntimeEnvironment {
         return fallback;
     }
 
+    // 仅读取脚本文件前 16 KiB 用于嗅探 wrapper 类型，避免误读大文件
     private static String readPrefix(Path file) {
         try {
             byte[] bytes = Files.readAllBytes(file);

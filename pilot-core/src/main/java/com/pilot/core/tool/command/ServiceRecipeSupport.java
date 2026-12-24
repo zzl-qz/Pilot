@@ -99,19 +99,19 @@ final class ServiceRecipeSupport {
     private ServiceRecipeSupport() {
     }
 
-    /**
-     * 选择最合适的 Node 启动脚本：优先 dev/start/preview/serve，其次 start:dev、dev:ui、serve:api 等变体，排除测试/构建/lint
-     */
+    /** 选择最合适的 Node 启动脚本：先找 dev/start/preview/serve，没有再挑 start:dev/dev:ui 等变体，排除构建和测试脚本 */
     static NodeScriptSelection selectNodeScript(Map<?, ?> scripts) {
         if (scripts == null || scripts.isEmpty()) {
             return null;
         }
+        // 第一梯队：直接命中常见开发/启动脚本名且开头不是 eslint/jest 这类非服务命令
         for (String exact : NODE_EXACT_PRIORITY) {
             String body = str(scripts.get(exact));
             if (!body.isBlank() && !startsWithNonServerCommand(body)) {
                 return new NodeScriptSelection(exact, body);
             }
         }
+        // 第二梯队：给带后缀的变体脚本打分，按权重优先、同权按名字字典序挑第一个
         List<RankedScript> candidates = new ArrayList<>();
         for (Map.Entry<?, ?> entry : scripts.entrySet()) {
             if (entry.getKey() == null) {
@@ -132,11 +132,10 @@ final class ServiceRecipeSupport {
         return new NodeScriptSelection(best.getName(), best.getScript());
     }
 
-    /**
-     * 从脚本参数、Node 入口源码、框架配置与本地 .env 推断真实默认端口与端口环境变量名
-     */
+    /** 按「脚本命令行参数 -> 入口源码 -> 框架配置 -> .env 文件」的顺序推断 Node 服务默认端口与端口变量 */
     static PortHint detectNodePortHint(Path realRoot, Path dir, Map<String, Object> manifest, String scriptBody,
         int fallbackPort) {
+        // 1. 脚本里已经显式写了 --port / -p 或 PORT=xxx，优先级最高
         int flagPort = firstPort(EXPLICIT_PORT_FLAG, scriptBody);
         if (flagPort > 0) {
             return new PortHint(flagPort, ServiceReadinessProbe.DEFAULT_PORT_ENV);
@@ -145,6 +144,7 @@ final class ServiceRecipeSupport {
         if (inline != null) {
             return inline;
         }
+        // 2. 扫入口源码和 vite/next/nuxt 等框架配置里的 listen/port 常量
         for (Path entry : collectNodeInspectFiles(realRoot, dir, manifest, scriptBody)) {
             String code = readBounded(realRoot, entry);
             if (code.isBlank()) {
@@ -165,6 +165,7 @@ final class ServiceRecipeSupport {
                 return fromCfg;
             }
         }
+        // 3. 最后查 .env.development / .env.local / .env，全都没线索就回退框架默认端口
         for (String dotenv : DOTENV_FILES) {
             String content = readBounded(realRoot, dir.resolve(dotenv));
             PortHint fromEnv = matchEnvAndPort(DOTENV_PORT_LINE, content);
@@ -175,9 +176,7 @@ final class ServiceRecipeSupport {
         return new PortHint(fallbackPort, ServiceReadinessProbe.DEFAULT_PORT_ENV);
     }
 
-    /**
-     * 自动学习的配方不写入项目，保留只读工作区不持久化的约束
-     */
+    /** 服务探活通过后把启动配方写到本机数据目录（只读任务不写） */
     static void persistVerifiedRecipe(ServiceHarness.StartRequest request, ServiceHarness.ServiceInfo info,
         String rawReadyUrl, String rawReadyPattern) {
         if (!canPersistRecipe(request, info)) {
@@ -188,11 +187,12 @@ final class ServiceRecipeSupport {
             buildRecipeEntry(root, request, info, rawReadyUrl, rawReadyPattern));
     }
 
+    // 把工作目录转成相对工作区根目录的正斜杠路径；越界或非法时兜底返回 "."
     static String normalizeRelativeWorkdir(Path root, String rawWorkdir) {
         if (rawWorkdir == null || rawWorkdir.isBlank()) {
             return ".";
         }
-        try {
+        try { // 尽量解真实路径再相对化，消掉软链或大小写路径差异
             Path realRoot = root.toRealPath();
             Path resolved = Path.of(rawWorkdir).toAbsolutePath().normalize();
             if (Files.exists(resolved)) {
@@ -208,6 +208,7 @@ final class ServiceRecipeSupport {
         return ".";
     }
 
+    // 提取正则命中到的第一个合法端口号（1~65535），没命中返回 0
     static int firstPort(Pattern pattern, String text) {
         if (text == null || text.isBlank()) {
             return 0;
@@ -216,11 +217,12 @@ final class ServiceRecipeSupport {
         return m.find() ? parsePort(m.group(1)) : 0;
     }
 
+    // 有上限且限工作区内的安全读文件：超 64KB 或软链逃出工作区直接返回空串
     static String readBounded(Path realRoot, Path candidate) {
         if (candidate == null || !Files.isRegularFile(candidate)) {
             return "";
         }
-        try {
+        try { // 先校验真实路径仍在工作区内且体积没超限，再一次性读入 UTF-8 文本
             Path real = candidate.toRealPath();
             if (!real.startsWith(realRoot) || Files.size(real) > MAX_INSPECT_BYTES) {
                 return "";
@@ -252,17 +254,15 @@ final class ServiceRecipeSupport {
         return ServiceCommandPortRewriter.invokesVite(scriptBody);
     }
 
-    /**
-     * 检查已构建 JAR 是否明显早于模块 pom.xml 或 src/main 源码，避免把陈旧产物报成已就绪构件
-     */
+    /** 检查已构建 JAR 是否比 pom.xml 或 src/main 源码更旧（超过 1 秒容差），防止拿陈旧包当最新构件 */
     static boolean isBuiltJarStale(Path modDir, Path jarFile, int maxSourceScanFiles) {
         try {
-            long jarMillis = Files.getLastModifiedTime(jarFile).toMillis();
+            long jarMillis = Files.getLastModifiedTime(jarFile).toMillis(); // 先比对 pom.xml，改了依赖配置包必然过时
             Path pomFile = modDir.resolve("pom.xml");
             if (Files.isRegularFile(pomFile) && Files.getLastModifiedTime(pomFile).toMillis() - jarMillis > 1_000L) {
                 return true;
             }
-            Path srcMain = modDir.resolve("src/main");
+            Path srcMain = modDir.resolve("src/main"); // 再抽样扫描 src/main，任一源文件比 jar 新即判陈旧
             if (!Files.isDirectory(srcMain)) {
                 return false;
             }
@@ -276,11 +276,12 @@ final class ServiceRecipeSupport {
         }
     }
 
+    // 给 start:dev / dev:api 这类变体脚本排优先级；包含 build/test/lint 等词的直接排除（返回 -1）
     private static int rankVariantScript(String name, String body) {
         if (name.isBlank() || body.isBlank() || startsWithNonServerCommand(body)) {
             return -1;
         }
-        String lower = name.toLowerCase(Locale.ROOT);
+        String lower = name.toLowerCase(Locale.ROOT); // 按 :/_/- 拆段，首段必须是服务启动词且后续段不含排除词
         String[] parts = lower.split("[:_-]+");
         if (parts.length < 2) {
             return -1;
@@ -294,7 +295,7 @@ final class ServiceRecipeSupport {
                 return -1;
             }
         }
-        if ("start".equals(head) && "dev".equals(parts[1])) {
+        if ("start".equals(head) && "dev".equals(parts[1])) { // start:dev 最贴近本地开发启动，排最前
             return 10;
         }
         return switch (head) {
@@ -306,6 +307,7 @@ final class ServiceRecipeSupport {
         };
     }
 
+    // 判断脚本第一个命令是不是 eslint/jest/tsc 这类工具命令（肯定不是常驻服务）
     private static boolean startsWithNonServerCommand(String body) {
         String[] tokens = body.strip().split("\\s+");
         if (tokens.length == 0) {
@@ -315,6 +317,7 @@ final class ServiceRecipeSupport {
         return NON_SERVER_COMMANDS.contains(first);
     }
 
+    // 按「脚本命令行引用的入口 -> package.json main -> 常见默认入口」收集待扫的 Node 源码文件
     private static List<Path> collectNodeInspectFiles(Path realRoot, Path dir, Map<String, Object> manifest,
         String scriptBody) {
         Set<Path> candidates = new LinkedHashSet<>();
@@ -331,6 +334,7 @@ final class ServiceRecipeSupport {
         return List.copyOf(candidates);
     }
 
+    // 仅在候选文件存在且真实路径未逃出工作区时加入列表
     private static void addIfSafe(Path realRoot, Path dir, String rel, Set<Path> out) {
         if (rel == null || rel.isBlank()) return;
         try {
@@ -343,6 +347,7 @@ final class ServiceRecipeSupport {
         }
     }
 
+    // 从源码或配置文件中提取端口：优先找 process.env.XXX || 3000，再找 listen(3000) / port: 3000
     private static PortHint parseCodePortHint(String code) {
         Matcher fallback = PROCESS_ENV_PORT_FALLBACK.matcher(code);
         while (fallback.find()) {
@@ -356,6 +361,7 @@ final class ServiceRecipeSupport {
         return new PortHint(literalPort, detectedEnv == null ? ServiceReadinessProbe.DEFAULT_PORT_ENV : detectedEnv);
     }
 
+    // 查找代码里引用的 process.env.*PORT* 变量名
     private static String detectPortEnvRef(String code) {
         Matcher envRef = PROCESS_ENV_PORT_REF.matcher(code);
         if (!envRef.find()) return null;
@@ -372,6 +378,7 @@ final class ServiceRecipeSupport {
         return valid == null ? ServiceReadinessProbe.DEFAULT_PORT_ENV : valid;
     }
 
+    // 只有可写工作区且根目录存在时才允许落盘运行期学到的服务配方
     private static boolean canPersistRecipe(ServiceHarness.StartRequest request, ServiceHarness.ServiceInfo info) {
         if (request == null || info == null || request.paths() == null) {
             return false;
@@ -383,11 +390,12 @@ final class ServiceRecipeSupport {
         return root != null && Files.isDirectory(root);
     }
 
+    // 把探活通过的服务参数组装成可复用的 JSON 配方项（readyUrl 中的动态端口自动还原为 ${PORT} 占位符）
     private static Map<String, Object> buildRecipeEntry(Path root, ServiceHarness.StartRequest request,
         ServiceHarness.ServiceInfo info, String rawReadyUrl, String rawReadyPattern) {
         String portEnv = info.portEnv() == null || info.portEnv().isBlank() ? ServiceReadinessProbe.DEFAULT_PORT_ENV
             : info.portEnv();
-        String templateReadyUrl = formatTemplateReadyUrl(rawReadyUrl, info.url(), portEnv, info.port());
+        String templateReadyUrl = formatTemplateReadyUrl(rawReadyUrl, info.url(), portEnv, info.port()); // 端口占位模板化，下次换端口也能直接用
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("name", info.name());
         entry.put("kind", "runtime-verified");
@@ -407,6 +415,7 @@ final class ServiceRecipeSupport {
         return entry;
     }
 
+    // 把具体端口的运行地址还原成含 ${PORT} 占位符的模板地址，避免配方写死一次性的临时端口
     private static String formatTemplateReadyUrl(String rawReadyUrl, String runtimeUrl, String portEnv, Integer port) {
         if (rawReadyUrl != null && !rawReadyUrl.isBlank()) {
             return rawReadyUrl.strip();
@@ -420,6 +429,7 @@ final class ServiceRecipeSupport {
         return runtimeUrl;
     }
 
+    // 同时提取正则里的 (环境变量名, 端口号) 组合
     private static PortHint matchEnvAndPort(Pattern pattern, String text) {
         if (text == null || text.isBlank()) {
             return null;
@@ -432,6 +442,7 @@ final class ServiceRecipeSupport {
         return port > 0 ? new PortHint(port, safePortEnv(m.group(1))) : null;
     }
 
+    // 安全解析 1~65535 范围内的端口号，非法返回 0
     private static int parsePort(String raw) {
         if (raw == null || raw.isBlank()) {
             return 0;

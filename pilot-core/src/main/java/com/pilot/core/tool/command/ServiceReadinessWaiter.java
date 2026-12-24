@@ -42,7 +42,9 @@ class ServiceReadinessWaiter {
         this.onCancelledRemove = onCancelledRemove;
     }
 
+    // 按指数退避轮询等待服务就绪；遇到线程中断、服务被取消/替换、进程早退或超时，立刻收尾返回
     ServiceOutcome awaitReadiness(ManagedService service, ServiceReadinessProbe.ProbeSpec spec, int timeoutSeconds) {
+        // 无探活条件时只等短暂的启动宽限期确认进程没秒退，否则按完整就绪超时计时
         long timeoutMs = spec.hasAny() ? TimeUnit.SECONDS.toMillis(timeoutSeconds) : startupGraceMs;
         long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
         long pollMs = initialPollMs;
@@ -50,6 +52,7 @@ class ServiceReadinessWaiter {
         var patternTracker = new ServiceReadinessProbe.PatternTracker(spec.getReadyPattern());
         String[] lastProbeReason = {""};
 
+        // 每次迭代按顺序检查：线程中断 -> 取消/关闭 -> 进程早退 -> 本轮探活 -> 退避休眠
         for (int iteration = 0; iteration < maxIterations; iteration++) {
             if (Thread.currentThread().isInterrupted()) {
                 Thread.currentThread().interrupt();
@@ -62,6 +65,8 @@ class ServiceReadinessWaiter {
             if (exited != null) {
                 return exited;
             }
+
+            // 执行一轮探活（通过则直接返回 READY），未就绪且未超时则按 1.5 倍退避睡一觉
             long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
             ServiceOutcome stepOutcome =
                 evaluateReadinessStep(service, spec, patternTracker, remainingMs, lastProbeReason);
@@ -78,12 +83,14 @@ class ServiceReadinessWaiter {
             pollMs = Math.min(maxPollMs, (long)Math.ceil(pollMs * 1.5));
         }
 
+        // 超时仍未就绪：主动杀掉整棵进程树，避免留下半死不活的僵尸监听服务
         String probeNote = lastProbeReason[0].isBlank() ? "" : "（" + lastProbeReason[0] + "）";
         String reason = "就绪探活超时（" + timeoutSeconds + " 秒）" + probeNote + "，已自动终止进程树";
         return terminateAndFail(service, ServiceStatus.TIMED_OUT, reason,
             "服务 \"" + service.getBase().name() + "\" " + reason);
     }
 
+    // 停止底层后台任务并等待进程退出；若此前已是 FAILED / TIMED_OUT 终态则保留原失败原因不覆盖
     void stopTaskAndWait(ManagedService service, String reason) {
         if (service == null) {
             return;
@@ -96,6 +103,7 @@ class ServiceReadinessWaiter {
         }
     }
 
+    // 读取服务当前实时快照；如果原本登记为活跃态但底层进程已悄悄退出，在这里同步修正为 STOPPED 或 FAILED
     ServiceInfo snapshot(ManagedService service) {
         CommandTaskManager.Task task = null;
         try {
@@ -107,6 +115,8 @@ class ServiceReadinessWaiter {
         String detail = service.getDetail();
         Long pid = task == null ? null : task.pid();
         Integer exitCode = task == null ? null : task.exitCode();
+
+        // 进程还在跑、记录查不到或本身已处终态时直接返回，无需改写状态
         if (task == null || CommandToolSupport.running(task) || !ServiceHarness.isActiveStatus(currentStatus)) {
             return service.getBase().withRuntime(currentStatus, pid, exitCode, detail);
         }
@@ -119,6 +129,7 @@ class ServiceReadinessWaiter {
         return service.getBase().withRuntime(currentStatus, pid, exitCode, detail);
     }
 
+    // 检查服务进程是否在就绪前提前退出，退出则立刻标为 FAILED 并捞取最近 15 行尾日志返回
     private ServiceOutcome checkEarlyExit(ManagedService service) {
         CommandTaskManager.Task task = taskManager.get(service.getBase().sessionId(), service.getBase().taskId());
         if (task != null && CommandToolSupport.running(task)) {
@@ -133,8 +144,10 @@ class ServiceReadinessWaiter {
                 FAILURE_TAIL_CHARS, FAILURE_TAIL_LINES));
     }
 
+    // 执行单轮探活判定：无探活条件走宽限期后判 RUNNING；有探活条件时兼顾日志实际端口采纳与 SSRF 拦截
     private ServiceOutcome evaluateReadinessStep(ManagedService service, ServiceReadinessProbe.ProbeSpec spec,
         ServiceReadinessProbe.PatternTracker patternTracker, long remainingMs, String[] lastProbeReason) {
+        // 未配置端口/URL/日志匹配条件：只要稳过启动宽限期没崩溃就算 RUNNING
         if (!spec.hasAny()) {
             if (remainingMs > 0L) {
                 return null;
@@ -146,6 +159,7 @@ class ServiceReadinessWaiter {
                     FAILURE_TAIL_CHARS, 0));
         }
 
+        // 调用探活并顺便从日志识别服务自行换绑的实际端口（例如 Vite/Spring 遇到冲突自动跳口）
         ServiceLaunchPlanner.AdoptedPort step = ServiceLaunchPlanner.evaluateWithActualPort(probe, taskManager,
             service.getBase().sessionId(), service.getBase().taskId(), spec, patternTracker, remainingMs);
         ServiceReadinessProbe.ProbeResult result = step.getResult();
@@ -169,6 +183,7 @@ class ServiceReadinessWaiter {
         return null;
     }
 
+    // 统一收尾失败/超时/中断场景：置取消标志、停进程树、回写终态并附带失败尾日志
     private ServiceOutcome terminateAndFail(ManagedService service, ServiceStatus terminalStatus, String reason,
         String message) {
         service.setCancelled(true);

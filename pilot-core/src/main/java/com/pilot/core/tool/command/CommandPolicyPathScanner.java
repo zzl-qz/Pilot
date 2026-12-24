@@ -85,7 +85,9 @@ final class CommandPolicyPathScanner {
         return null;
     }
 
+    // 按当前扫描状态检查单个参数：消费带值选项、跳过正则/表达式，再对候选路径做工作区边界校验
     private static String inspectPathToken(PathScanState state, String token, Path workdir, PathValidator paths) {
+        // 上一个选项声明后面跟非路径值或显式路径值时，这里优先吃掉当前 token
         if (state.skipValues > 0) {
             state.skipValues--;
             return null;
@@ -98,11 +100,15 @@ final class CommandPolicyPathScanner {
             state.afterDoubleDash = true;
             return null;
         }
+
+        // 还在选项区时，按具体工具规则识别带值选项，避免把选项值误当成文件路径（或漏查 -f 后的路径）
         if (!state.afterDoubleDash) {
             String optionResult = consumeToolOption(state, token, workdir, paths);
             if (optionResult != null) return optionResult;
             if (state.skipValues > 0 || state.pathValuePending || isSkippedOptionToken(state, token)) return null;
         }
+
+        // grep/rg/jq 的首个位置参数是正则或过滤脚本，不是路径，放行一次后再查后面的路径参数
         String value = extractCandidatePath(token, state.patternPending, state.afterDoubleDash);
         if ((state.afterDoubleDash || !token.startsWith("-")) && state.patternPending) {
             state.patternPending = false;
@@ -112,6 +118,7 @@ final class CommandPolicyPathScanner {
         return validateCheckedPath(state.executable, value, workdir, paths);
     }
 
+    // 判断路径字符串里是否带 shell glob 通配符
     static boolean containsGlob(String value) {
         if (value == null || value.isEmpty()) {
             return false;
@@ -120,6 +127,7 @@ final class CommandPolicyPathScanner {
                 || value.indexOf('{') >= 0;
     }
 
+    // 检查路径中是否包含 ".." 父目录段，防止 glob 路径里夹带越界跳转
     static boolean hasParentTraversalSegment(String value) {
         if (value == null || value.isEmpty()) {
             return false;
@@ -137,6 +145,7 @@ final class CommandPolicyPathScanner {
      * 提取 glob 通配符之前的最长字面目录前缀，避免将通配符直接交给 Windows Path.of 抛出异常
      */
     static String globLiteralDirectoryPrefix(String value) {
+        // 先找到第一个通配符的位置，没有通配符就直接原样返回
         String normalized = value.replace('\\', '/');
         int firstGlob = -1;
         for (int i = 0; i < normalized.length(); i++) {
@@ -149,6 +158,8 @@ final class CommandPolicyPathScanner {
         if (firstGlob < 0) {
             return value;
         }
+
+        // 截到通配符前最后一个斜杠作为目录前缀，单独兼容根目录 "/" 和 Windows 盘符根 "C:/"
         String before = normalized.substring(0, firstGlob);
         int lastSlash = before.lastIndexOf('/');
         if (lastSlash < 0) {
@@ -163,7 +174,9 @@ final class CommandPolicyPathScanner {
         return before.substring(0, lastSlash);
     }
 
+    // 按工具名分派专属选项解析，决定下一批 token 该跳过、按路径校验还是进入表达式区
     private static String consumeToolOption(PathScanState state, String token, Path workdir, PathValidator paths) {
+        // grep/rg、sort、uniq、jq、find 各自有一套独特的带值参数规则
         if (state.searchTool) {
             consumeSearchOption(state, token);
             return null;
@@ -181,6 +194,8 @@ final class CommandPolicyPathScanner {
             consumeFindOption(state, token);
             return null;
         }
+
+        // 其余常见文件工具的单值非路径选项统一跳过一个值；cp/mv 的 -t/--target-directory 后接目标目录必须校验
         if (isSingleValueNonPathFlag(state.executable, token)) {
             state.skipValues = 1;
             return null;
@@ -194,6 +209,7 @@ final class CommandPolicyPathScanner {
         return null;
     }
 
+    // 解析 grep / rg 的带值选项：-e/-g 等后接模式直接跳过，-f/--ignore-file 后接文件路径要校验
     private static void consumeSearchOption(PathScanState state, String token) {
         if ("-e".equals(token) || "--regexp".equals(token) || SEARCH_NON_PATH_VALUED_FLAGS.contains(token)
                 || ("rg".equals(state.executable) && RG_ONLY_NON_PATH_VALUED_FLAGS.contains(token))) {
@@ -206,6 +222,7 @@ final class CommandPolicyPathScanner {
         }
     }
 
+    // 判断常规查看/比较工具的 token 是否为后跟 1 个非路径参数的选项
     private static boolean isSingleValueNonPathFlag(String executable, String token) {
         return switch (executable) {
             case "head", "tail" -> HEAD_TAIL_VALUED_FLAGS.contains(token);
@@ -218,12 +235,14 @@ final class CommandPolicyPathScanner {
         };
     }
 
+    // 解析 jq 的带值选项：--arg 跳过 2 个值，--rawfile 先跳过变量名再把第二个值按文件路径校验
     private static String consumeJqOption(PathScanState state, String token, Path workdir, PathValidator paths) {
         int jqSkip = jqNonPathSkipCount(token);
         if (jqSkip > 0) {
             state.skipValues = jqSkip;
             return null;
         }
+        // --rawfile/--slurpfile/--argfile 语法是 <flag> <varName> <filePath>，所以跳过 1 个变量名后紧接着校验路径
         if ("--rawfile".equals(token) || "--slurpfile".equals(token) || "--argfile".equals(token)) {
             state.skipValues = 1;
             state.pathValuePending = true;
@@ -239,6 +258,7 @@ final class CommandPolicyPathScanner {
         return null;
     }
 
+    // 跟踪 find 的参数阶段：路径区结束后一旦遇到表达式（如 -name / ( / !），后续都不再当搜索根目录
     private static void consumeFindOption(PathScanState state, String token) {
         boolean beforePaths = !state.findSeenPath && !state.expression;
         if (beforePaths && (Set.of("-H", "-L", "-P").contains(token) || token.matches("-O[0-9]+"))) return;
@@ -253,6 +273,7 @@ final class CommandPolicyPathScanner {
         }
     }
 
+    // 判断当前选项 token 本身已经自包含值（如 --regexp=...）或已落入 find 表达式区，无需继续当路径检查
     private static boolean isSkippedOptionToken(PathScanState state, String token) {
         if (state.searchTool && (token.startsWith("--regexp=") || (token.startsWith("-e") && token.length() > 2))) {
             return true;
@@ -274,15 +295,18 @@ final class CommandPolicyPathScanner {
         return "--indent".equals(token) ? 1 : 0;
     }
 
+    // 从当前 token 抽取需要校验的候选路径：支持 --flag=path、短选项紧贴路径（如 -f/etc/passwd）和普通位置参数
     private static String extractCandidatePath(String token, boolean patternPending, boolean afterDoubleDash) {
         if (afterDoubleDash) {
             return patternPending ? null : token;
         }
+        // --target-directory=/tmp 这类长选项带等号时，只抽取白名单路径选项的值
         if (token.startsWith("--") && token.contains("=")) {
             int eq = token.indexOf('=');
             String flagName = token.substring(0, eq);
             return PATH_VALUED_LONG_OPTIONS.contains(flagName) ? token.substring(eq + 1) : null;
         }
+        // 短选项紧贴绝对/主目录路径（如 -f/etc/passwd 或 -t~/dir）时把后面的路径抠出来校验
         if (token.startsWith("-") && token.length() > 2 && token.charAt(1) != '-'
                 && (token.charAt(2) == '/' || token.charAt(2) == '~')) {
             return token.substring(2);
@@ -290,6 +314,7 @@ final class CommandPolicyPathScanner {
         return !token.startsWith("-") && !patternPending ? token : null;
     }
 
+    // 校验单个路径或 glob 模式是否严格落在工作区内；查看类工具允许读取 /dev/null 和安全临时文件
     private static String validateCheckedPath(String executable, String value, Path workdir, PathValidator paths) {
         if (CommandPolicy.INSPECTION.contains(executable)
                 && ("/dev/null".equals(value) || "nul".equalsIgnoreCase(value)
@@ -299,6 +324,8 @@ final class CommandPolicyPathScanner {
         if (containsGlob(value)) {
             return validateGlobCheckedPath(executable, value, workdir, paths);
         }
+
+        // 普通路径直接相对于当前 workdir 解析，让 PathValidator 统一拦截符号链接逃逸和越界访问
         try {
             paths.resolve(workdir.resolve(value).toString());
             return null;
@@ -307,6 +334,7 @@ final class CommandPolicyPathScanner {
         }
     }
 
+    // 校验带通配符的路径：拒绝 ~ 和 ..，再验证通配符之前的字面目录前缀在工作区内
     private static String validateGlobCheckedPath(String executable, String value, Path workdir, PathValidator paths) {
         if (value.startsWith("~") || hasParentTraversalSegment(value)) {
             return executable + " 的路径参数必须在工作区内：" + value;

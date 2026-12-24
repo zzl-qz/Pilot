@@ -39,6 +39,7 @@ public record EventEnvelope(
         this(sequence, timestamp, type, sessionId, runId, payload, 1);
     }
 
+    // 强制校验信封必填元数据，且外层 type 必须和 payload 自报的协议名一致，防止发错事件类型
     public EventEnvelope {
         Checks.isTrue(sequence >= 1, "sequence 必须大于等于 1，实际为 " + sequence);
         Checks.isNotNull(timestamp, "timestamp 不能为空");
@@ -50,6 +51,7 @@ public record EventEnvelope(
         Checks.isTrue(type.equals(payload.type().wireName()), "type 必须与 payload 的事件类型一致");
     }
 
+    // 按 payload 自动填好 wireName 和默认版本号 v1
     public static EventEnvelope of(
             long sequence, Instant timestamp, String sessionId, String runId, SessionEvent payload) {
         Checks.isNotNull(payload, "payload 不能为空");

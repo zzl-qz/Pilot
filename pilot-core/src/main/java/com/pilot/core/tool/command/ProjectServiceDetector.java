@@ -82,6 +82,7 @@ public final class ProjectServiceDetector {
         return deduplicateNames(raw);
     }
 
+    // 根据子目录名或 manifest 包名推导干净的服务名（根目录服务优先用包名，子目录服务直接用相对路径）
     static String deriveServiceName(String workdir, String manifestName, String fallback) {
         if (!".".equals(workdir)) {
             return sanitizeServiceName(workdir.replace('/', '-'), fallback);
@@ -93,6 +94,7 @@ public final class ProjectServiceDetector {
         return sanitizeServiceName(fallback, "service");
     }
 
+    // 拼出带端口环境变量占位符的本机健康检查地址
     static String loopbackReadyUrl(String portEnv) {
         return "http://127.0.0.1:${" + portEnv + "}/";
     }
@@ -105,15 +107,18 @@ public final class ProjectServiceDetector {
         return value == null ? "" : String.valueOf(value).strip();
     }
 
+    // 校验目标路径的真实位置仍落在工作区根目录内，防止符号链接跳出工作区
     static boolean isWithinRoot(Path realRoot, Path candidate) {
         Path real = toRealPathSafe(candidate);
         return real != null && real.startsWith(realRoot);
     }
 
+    // 确认候选文件是工作区内的普通文件
     static boolean isSafeRegularFile(Path realRoot, Path candidate) {
         return candidate != null && Files.isRegularFile(candidate) && isWithinRoot(realRoot, candidate);
     }
 
+    // 安全读取体积受限的配置文件（超过 512 KiB 或读取失败直接返回空串）
     static String readBoundedFile(Path realRoot, Path candidate) {
         if (!isSafeRegularFile(realRoot, candidate)) {
             return "";
@@ -127,6 +132,7 @@ public final class ProjectServiceDetector {
         }
     }
 
+    // 收集需要扫描的目录列表：根目录排第一，再向下最多扫 2 层子目录
     private static List<Path> collectScanDirectories(Path realRoot) {
         List<Path> ordered = new ArrayList<>();
         Set<Path> seen = new LinkedHashSet<>();
@@ -136,13 +142,18 @@ public final class ProjectServiceDetector {
         return ordered;
     }
 
+    // 递归收集工作区内的安全子目录，常见服务目录优先排前面，同时守住深度与目录总数上限
     private static void collectSubdirs(Path realRoot, Path current, int depth, Set<Path> seen, List<Path> out) {
         if (depth >= MAX_SCAN_DEPTH || out.size() >= MAX_SCANNED_DIRS) {
             return;
         }
+
+        // 先按常见目录名（frontend/backend/api 等）优先排序，确保大仓里优先扫到核心服务目录
         List<Path> children = listSafeChildDirs(realRoot, current);
         children.sort(Comparator.comparingInt(ProjectServiceDetector::dirPriority)
             .thenComparing(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)));
+
+        // 按真实路径去重后递归下一层，防止超上限把大仓拖慢
         for (Path child : children) {
             if (out.size() >= MAX_SCANNED_DIRS) {
                 return;
@@ -155,6 +166,7 @@ public final class ProjectServiceDetector {
         }
     }
 
+    // 列出直接子目录，跳过符号链接、隐藏目录和 node_modules/target 等构建依赖目录
     private static List<Path> listSafeChildDirs(Path realRoot, Path dir) {
         List<Path> dirs = new ArrayList<>();
         try (Stream<Path> stream = Files.list(dir)) {
@@ -168,11 +180,13 @@ public final class ProjectServiceDetector {
         return dirs;
     }
 
+    // 计算子目录扫描优先级：命中常见服务目录名排前面，其余按默认优先级排后面
     private static int dirPriority(Path dir) {
         int idx = COMMON_SERVICE_DIRS.indexOf(dir.getFileName().toString().toLowerCase(Locale.ROOT));
         return idx >= 0 ? idx : COMMON_SERVICE_DIRS.size();
     }
 
+    // 按优先级依次读取运行期记录与项目配置文件里的 services 定义，同名服务后者覆盖前者
     @SuppressWarnings("unchecked")
     private static List<DetectedService> readConfiguredServices(Path realRoot) {
         Map<String, DetectedService> merged = new LinkedHashMap<>();
@@ -194,6 +208,7 @@ public final class ProjectServiceDetector {
         return List.copyOf(merged.values());
     }
 
+    // 兼容 services 字段写成数组或按服务名映射的 Map 两种配置写法
     private static void parseConfiguredEntries(Path realRoot, Object servicesObj, String source,
         Map<String, DetectedService> out) {
         if (servicesObj instanceof List<?> list) {
@@ -207,6 +222,7 @@ public final class ProjectServiceDetector {
         }
     }
 
+    // 解析数组形态的 services 列表，缺省名称按序号兜底为 service-1、service-2
     private static void parseConfiguredList(Path realRoot, List<?> list, String source,
         Map<String, DetectedService> out) {
         int idx = 0;
@@ -216,6 +232,7 @@ public final class ProjectServiceDetector {
         }
     }
 
+    // 校验单条自定义服务配置并写入结果表，缺失 command 或 workdir 越界时静默跳过
     private static void putConfigured(Path realRoot, Map<?, ?> cfg, String fallbackName, String source,
         Map<String, DetectedService> out) {
         String command = str(cfg.get("command"));
@@ -232,11 +249,13 @@ public final class ProjectServiceDetector {
             str(cfg.get("readyPattern")), source));
     }
 
+    // 归一化配置里的 workdir，禁止通过 .. 或符号链接指向工作区外部，越界时返回 null
     private static String sanitizeConfiguredWorkdir(Path realRoot, String rawWorkdir) {
         if (rawWorkdir.isBlank() || ".".equals(rawWorkdir)) {
             return ".";
         }
         try {
+            // 先做词法归一化拦住明显的 ../ 越界，目录已存在时再解析真实路径防符号链接逃逸
             Path resolved = realRoot.resolve(rawWorkdir.replace('\\', '/')).normalize();
             if (!resolved.startsWith(realRoot)) {
                 return null;
@@ -251,9 +270,12 @@ public final class ProjectServiceDetector {
         }
     }
 
+    // 给重名的探测结果追加 -2 / -3 后缀去重，同时控制总长度不超过 64 字符
     private static List<DetectedService> deduplicateNames(List<DetectedService> raw) {
         List<DetectedService> out = new ArrayList<>(raw.size());
         Set<String> used = new LinkedHashSet<>();
+
+        // 逐个清洗并检查重名，撞名时截断前缀腾出 "-序号" 空间
         for (DetectedService svc : raw) {
             String base = sanitizeServiceName(svc.name(), "service");
             String candidate = base;
@@ -269,6 +291,7 @@ public final class ProjectServiceDetector {
         return List.copyOf(out);
     }
 
+    // 清洗服务名中的非法字符并裁剪首尾横线，保证结果符合服务名格式且不超过 64 字符
     private static String sanitizeServiceName(String raw, String fallback) {
         String cleaned = raw == null ? "" : NON_NAME_CHARS.matcher(raw.strip()).replaceAll("-");
         cleaned = cleaned.replaceAll("^[^A-Za-z0-9]+", "").replaceAll("-+$", "");
@@ -278,6 +301,7 @@ public final class ProjectServiceDetector {
         return cleaned.length() > 64 ? cleaned.substring(0, 64) : cleaned;
     }
 
+    // 解析合法端口号（1~65535），兼容 JSON 数字和字符串两种写法
     private static int parseIntPort(Object raw, int fallback) {
         if (raw instanceof Number n) {
             int p = n.intValue();

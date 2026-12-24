@@ -108,6 +108,7 @@ class ServiceReadinessProbe implements AutoCloseable {
             return readyUrl != null || readyPort != null || readyPattern != null;
         }
 
+        // 拼出可读的探活方式摘要，供状态卡片展示
         String describe() {
             List<String> parts = new ArrayList<>();
             if (readyUrl != null) {
@@ -138,13 +139,14 @@ class ServiceReadinessProbe implements AutoCloseable {
             return matched;
         }
 
+        // 增量追读新日志拼进滑动窗口并匹配正则，保留末尾重叠防止关键字被分片劈成两半
         boolean check(CommandTaskManager taskManager, String sessionId, String taskId) {
             for (int i = 0; !matched && i < MAX_PATTERN_CHUNKS_PER_POLL; i++) {
                 CommandTaskManager.LogChunk chunk = taskManager.logs(sessionId, taskId, offset, 8_192);
                 if (chunk == null || chunk.text().isEmpty() || chunk.nextOffset() <= offset) {
                     return false;
                 }
-                offset = chunk.nextOffset();
+                offset = chunk.nextOffset(); // 推进偏移并裁剪超长窗口，只保留后半段和重叠区
                 window.append(chunk.text());
                 if (window.length() > PATTERN_BUFFER_MAX_CHARS) {
                     window.delete(0, window.length() - Math.max(PATTERN_OVERLAP_CHARS, PATTERN_BUFFER_MAX_CHARS / 2));
@@ -168,6 +170,7 @@ class ServiceReadinessProbe implements AutoCloseable {
                 .proxy(ProxySelector.of(null)).connectTimeout(Duration.ofMillis(HTTP_PROBE_TIMEOUT_MS)).build();
     }
 
+    // 执行一轮综合探活：按「日志正则 -> TCP 端口 -> HTTP 地址」顺序逐级放行
     ProbeResult evaluateOnce(CommandTaskManager taskManager, String sessionId, String taskId, ProbeSpec spec,
         PatternTracker patternTracker, long remainingMs) {
         if (!patternTracker.check(taskManager, sessionId, taskId)) {
@@ -180,9 +183,11 @@ class ServiceReadinessProbe implements AutoCloseable {
             : ProbeResult.READY;
     }
 
+    // 发一次不跟随跳转的本机 HTTP GET：2xx 算就绪，根路径 4xx 也算服务已起（常见于纯 API 后端），3xx 再查同源防 SSRF
     ProbeResult probeHttpLoopback(ValidatedReadyUrl target, long remainingMs) {
         long timeoutMs = Math.max(100L, Math.min(HTTP_PROBE_TIMEOUT_MS, remainingMs));
         try {
+            // 丢弃响应体省内存，只根据状态码和 Location 判断服务是否就绪
             HttpRequest req =
                 HttpRequest.newBuilder(target.getUri()).GET().timeout(Duration.ofMillis(timeoutMs)).build();
             HttpResponse<Void> resp = httpClient.send(req, HttpResponse.BodyHandlers.discarding());
@@ -269,13 +274,14 @@ class ServiceReadinessProbe implements AutoCloseable {
         return DEFAULT_PORT_ENV.equals(portEnv) ? out : out.replace("${" + portEnv + "}", value);
     }
 
+    // 启动前静态预检 readyUrl：含 ${PORT} 占位符时先拿 18080 假端口试跑一遍回环 SSRF 校验
     static String validateStaticReadyUrl(String rawReadyUrl, String portEnv, boolean hasPort) {
         if (rawReadyUrl == null || rawReadyUrl.isBlank()) {
             return null;
         }
         String effectivePortEnv = portEnv == null || portEnv.isBlank() ? DEFAULT_PORT_ENV : portEnv.strip();
         String trimmed = rawReadyUrl.strip();
-        boolean placeholder = hasPortPlaceholder(trimmed, effectivePortEnv);
+        boolean placeholder = hasPortPlaceholder(trimmed, effectivePortEnv); // 写了端口占位符但没配端口来源，直接报错
         if (placeholder && !hasPort) {
             return "readyUrl 包含端口占位符，但未设置 port 或 autoPort=true";
         }
@@ -287,9 +293,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
-    /**
-     * 严格校验 readyUrl 仅允许本机回环（127.0.0.1 / localhost / ::1），拒绝公网、内网非回环、用户信息与受保护端口
-     */
+    /** 严格校验 readyUrl 仅允许本机回环（127.0.0.1 / localhost / ::1），拒绝公网、认证段与受保护端口 */
     static ValidatedReadyUrl validateLoopbackReadyUrl(String rawUrl) {
         URI uri = parseStrictHttpUri(rawUrl);
         String scheme = uri.getScheme().toLowerCase(Locale.ROOT);
@@ -350,6 +354,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         }
     }
 
+    // 发起停止并短轮询等到进程真正退出（或超上限放弃）
     static void stopTaskAndWait(CommandTaskManager taskManager, String sessionId, String taskId, long stopWaitMs) {
         try {
             taskManager.stop(sessionId, taskId);
@@ -397,11 +402,12 @@ class ServiceReadinessProbe implements AutoCloseable {
         return false;
     }
 
+    // 审查 3xx 跳转目标：必须仍指向同一个回环协议+主机+端口，防止服务把探活诱导到外网或其他本地端口
     private static ProbeResult evaluateRedirect(ValidatedReadyUrl target, String location, int statusCode) {
         if (location.isEmpty()) {
             return ProbeResult.notReady("HTTP " + statusCode + " 缺少 Location (" + target.getUri() + ")");
         }
-        ValidatedReadyUrl redirected;
+        ValidatedReadyUrl redirected; // 解析相对/绝对 Location 并复走完整回环安全校验
         try {
             redirected = validateLoopbackReadyUrl(target.getUri().resolve(location).toString());
         } catch (IllegalArgumentException e) {
@@ -414,6 +420,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         return ProbeResult.READY;
     }
 
+    // 严苛解析 HTTP(S) URI：拦掉反斜杠、换行、user@host 认证段以及非 http/https 协议
     private static URI parseStrictHttpUri(String rawUrl) {
         String trimmed = Checks.isNotBlank(rawUrl, "readyUrl 不能为空");
         Checks.isTrue(trimmed.indexOf('\\') < 0 && trimmed.indexOf('\r') < 0 && trimmed.indexOf('\n') < 0,
@@ -424,6 +431,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         } catch (URISyntaxException e) {
             throw new IllegalArgumentException("readyUrl 格式不合法：" + trimmed);
         }
+        // 拒绝带 @ 认证段的 URL（如 http://127.0.0.1@evil.com），防解析歧义绕过主机检查
         String rawAuthority = uri.getRawAuthority();
         Checks.isTrue(uri.getRawUserInfo() == null && uri.getUserInfo() == null && rawAuthority != null
             && !rawAuthority.isBlank() && rawAuthority.indexOf('@') < 0,
@@ -433,6 +441,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         return uri;
     }
 
+    // 去掉 IPv6 方括号并卡死只允许 localhost / 127.0.0.1 / ::1
     private static String normalizeLoopbackHost(String rawHost, String rawUrl) {
         String host = Checks.isNotBlank(rawHost, "readyUrl 缺少主机名：" + rawUrl).toLowerCase(Locale.ROOT);
         if (host.startsWith("[") && host.endsWith("]")) {
@@ -443,6 +452,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         return host;
     }
 
+    // 解析最终端口并禁止探测 Pilot 自身占用的受保护控制端口
     private static int resolveValidatedPort(URI uri, String scheme) {
         int port = uri.getPort() > 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
         Checks.isTrue(port >= 1 && port <= 65535, "readyUrl 端口超出有效范围（1-65535）：" + port);
@@ -450,6 +460,7 @@ class ServiceReadinessProbe implements AutoCloseable {
         return port;
     }
 
+    // 二次校验 DNS 解析出的全部 IP 都必须是回环地址，防止本地 hosts 篡改或 DNS 重绑定
     private static void verifyLoopbackDns(String host) {
         try {
             InetAddress[] resolved = InetAddress.getAllByName(host);

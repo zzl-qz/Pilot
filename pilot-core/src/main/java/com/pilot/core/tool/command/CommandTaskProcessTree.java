@@ -49,6 +49,7 @@ final class CommandTaskProcessTree {
         if (process == null) {
             return;
         }
+        // 先收录主进程的直接/间接后代，再顺着已登记后代向下续扫，防止父壳退出后漏追孤儿子进程
         process.descendants().forEach(handle -> remember(entry, handle));
         Iterator<Map.Entry<Long, CommandTaskEntry.TrackedProcess>> iterator =
             entry.getDescendants().entrySet().iterator();
@@ -70,6 +71,7 @@ final class CommandTaskProcessTree {
      * 按时间推进终止进程树：先停后代再停父进程，超过宽限期升级为强制终止
      */
     static void terminateStep(CommandTaskEntry entry) {
+        // 先让子进程退，延迟 100ms 再停父进程，避免父 shell 先死导致子进程脱离进程树
         long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - entry.getStoppingAt());
         for (CommandTaskEntry.TrackedProcess child : entry.getDescendants().values()) {
             if (!child.isAlive()) {
@@ -81,6 +83,8 @@ final class CommandTaskProcessTree {
                 child.getHandle().destroy();
             }
         }
+
+        // 父进程宽限期满后升级强杀，保证不会卡在 STOPPING
         Process process = entry.getProcess();
         if (elapsed < PARENT_DESTROY_MILLIS || !process.isAlive()) return;
         if (elapsed >= PARENT_FORCE_KILL_MILLIS) {
@@ -94,6 +98,7 @@ final class CommandTaskProcessTree {
      * 立即强制终止整棵进程树并短时等待主进程退出
      */
     static void forceTerminateTree(CommandTaskEntry entry) {
+        // 先刷新一遍后代再全部强杀，最后终止主进程并最多等 2 秒确认退出
         discoverDescendants(entry);
         entry.getDescendants().values().stream().filter(CommandTaskEntry.TrackedProcess::isAlive)
             .forEach(child -> child.getHandle().destroyForcibly());
@@ -119,6 +124,7 @@ final class CommandTaskProcessTree {
         try {
             entry.getReader().get(READER_WAIT_SECONDS, TimeUnit.SECONDS);
         } catch (Exception e) {
+            // 有后代进程仍占着 stdout 写端时读线程会一直卡在 read()，主动关流打破阻塞再给 500ms 收尾
             try {
                 entry.getProcess().getInputStream().close();
             } catch (IOException ignored) {
@@ -151,6 +157,7 @@ final class CommandTaskProcessTree {
         return status.lines().anyMatch(line -> ZOMBIE_STATE_PATTERN.matcher(line).matches());
     }
 
+    // 登记存活的后代进程并记下其启动时间戳，供后续比对防 PID 复用误杀
     private static void remember(CommandTaskEntry entry, ProcessHandle handle) {
         Process process = entry.getProcess();
         Map<Long, CommandTaskEntry.TrackedProcess> descendants = entry.getDescendants();

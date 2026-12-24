@@ -51,6 +51,7 @@ class FileStatChangeTracker implements CommandChangeTracker {
         }
     }
 
+    // 命令开始前拍一份工作区文件大小与修改时间基线快照，供结束后比对
     @Override
     public Handle begin(Path workspace) {
         if (workspace == null || !Files.isDirectory(workspace)) {
@@ -62,6 +63,7 @@ class FileStatChangeTracker implements CommandChangeTracker {
         return new Handle("stat", id);
     }
 
+    // 取出命令前基线并与当前工作区重新扫描结果比对，找出新增、修改和被删除的文件路径
     @Override
     public Result finish(Handle handle) {
         if (handle == null || !handle.active()) {
@@ -71,6 +73,8 @@ class FileStatChangeTracker implements CommandChangeTracker {
         if (before == null) {
             return Result.empty();
         }
+
+        // 先比对现存文件里新增或 size/mtime 变化的，再补上命令前存在但现已删除的文件
         Map<String, FileEntry> after = scan(before.getRoot());
         ArrayList<String> changed = new ArrayList<>();
         after.forEach((path, entry) -> {
@@ -86,6 +90,7 @@ class FileStatChangeTracker implements CommandChangeTracker {
         return new Result(changed, true, "");
     }
 
+    // 深度上限 10 层遍历工作区普通文件，构建相对路径到 (size, mtime) 的快照表
     private static Map<String, FileEntry> scan(Path root) {
         Map<String, FileEntry> map = new HashMap<>();
         try (Stream<Path> walk = Files.walk(root, MAX_DEPTH)) {
@@ -96,6 +101,7 @@ class FileStatChangeTracker implements CommandChangeTracker {
         return map;
     }
 
+    // 记录单个文件元数据，自动跳过位于 .git/node_modules/target 等构建依赖目录下的产物
     private static void recordFile(Path root, Path file, Map<String, FileEntry> map) {
         Path rel = root.relativize(file);
         for (int i = 0; i < rel.getNameCount() - 1; i++) {

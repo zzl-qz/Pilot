@@ -30,9 +30,14 @@ final class PermissionTargetExtractor {
     private PermissionTargetExtractor() {
     }
 
+    /**
+     * 按工具类型把入参拆成「逻辑目标组」：不同工具的字段名各不相同，这里统一抽出来给规则匹配器用
+     */
     static List<List<String>> targetGroups(ToolCall call, boolean allowRule) {
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
         String name = call.name() == null ? "" : call.name().toLowerCase(Locale.ROOT);
+
+        // 文件补丁、批量编辑、提交、移动这类多目标工具，必须把涉及的每个文件路径单独成组
         if (ToolNames.APPLY_PATCH.equals(name)) {
             return patchTargetGroups(args.get("patch"));
         }
@@ -45,6 +50,8 @@ final class PermissionTargetExtractor {
         if (ToolNames.MOVE_FILE.equals(name)) {
             return moveTargetGroups(args);
         }
+
+        // 网络、MCP、技能安装与 Shell 命令各有专用的候选展开规则，其余工具回退通用参数键
         if (ToolNames.WEB_FETCH.equals(name)) {
             return webFetchTargetGroups(args);
         }
@@ -63,6 +70,9 @@ final class PermissionTargetExtractor {
         return genericArgTargetGroups(args);
     }
 
+    /**
+     * 从常见路径/命令字段（path/file_path/command 等）抽取通用匹配目标
+     */
     static List<List<String>> genericArgTargetGroups(Map<String, Object> args) {
         List<List<String>> groups = new ArrayList<>();
         for (String key : GENERIC_ARG_KEYS) {
@@ -71,6 +81,9 @@ final class PermissionTargetExtractor {
         return groups;
     }
 
+    /**
+     * 兼容字符串或字符串列表两种参数形态，跳过空白项后逐个加入目标组
+     */
     private static void appendTargetValue(Object value, List<List<String>> groups) {
         if (value instanceof String text) {
             if (!text.isBlank()) groups.add(List.of(text.strip()));
@@ -92,6 +105,8 @@ final class PermissionTargetExtractor {
         if (!PermissionRuleMatcher.isNativeMcpTool(rawToolName)) {
             return List.of();
         }
+
+        // 剥掉 "mcp__" 前缀，按每一个可能的 "__" 切点枚举 (server, tool) 组合防多义绕过
         String body = rawToolName.strip().substring(5);
         List<List<String>> groups = new ArrayList<>();
         int searchFrom = 1;
@@ -108,6 +123,8 @@ final class PermissionTargetExtractor {
             }
             searchFrom = sep + 1;
         }
+
+        // 名字里完全没有第二个 "__" 时，把整段 body 兜底当成单个目标
         if (groups.isEmpty() && !body.isEmpty()) {
             groups.add(List.of(body));
         }
@@ -135,6 +152,9 @@ final class PermissionTargetExtractor {
         return raw instanceof String text ? text.strip() : "";
     }
 
+    /**
+     * 抽取 anchored_edit 涉及的所有文件路径（兼容单对象和数组两种传参）
+     */
     private static List<List<String>> anchoredEditTargetGroups(Object rawFiles) {
         if (rawFiles instanceof Map<?, ?> singleMap) {
             return extractFilePatchPath(singleMap);
@@ -142,6 +162,8 @@ final class PermissionTargetExtractor {
         if (!(rawFiles instanceof List<?> files)) {
             return List.of();
         }
+
+        // 遍历每个文件编辑项抽出 path 并去重，保证每个被改文件都过一遍权限规则
         Set<String> paths = new LinkedHashSet<>();
         for (Object item : files) {
             if (item instanceof Map<?, ?> map && map.get("path") instanceof String rawPath && !rawPath.isBlank()) {
@@ -151,6 +173,9 @@ final class PermissionTargetExtractor {
         return paths.stream().map(List::of).toList();
     }
 
+    /**
+     * 从单个文件编辑对象里取出 path 字段
+     */
     private static List<List<String>> extractFilePatchPath(Map<?, ?> map) {
         if (map.get("path") instanceof String rawPath && !rawPath.isBlank()) {
             return List.of(List.of(rawPath.strip()));
@@ -158,6 +183,9 @@ final class PermissionTargetExtractor {
         return List.of();
     }
 
+    /**
+     * 抽取字符串列表参数里的所有非空路径，同时兼容模型传成单个字符串的情况
+     */
     private static List<List<String>> stringListTargetGroups(Object rawPaths) {
         // ArgsBinder.convertList 会把标量 String 宽容包装成单元素 List，权限匹配必须覆盖同一形态
         if (rawPaths instanceof String rawPath) {
@@ -175,6 +203,9 @@ final class PermissionTargetExtractor {
         return paths.stream().map(List::of).toList();
     }
 
+    /**
+     * 扫描补丁正文里的文件头行，把增/改/删/移动涉及的所有文件路径全部抠出来
+     */
     private static List<List<String>> patchTargetGroups(Object rawPatch) {
         if (!(rawPatch instanceof String patch) || patch.isBlank()) {
             return List.of();
@@ -189,6 +220,9 @@ final class PermissionTargetExtractor {
         return paths.stream().map(List::of).toList();
     }
 
+    /**
+     * 识别 apply_patch 头（*** Update File: ...）以及标准 unified diff 的 +++ / --- 路径行
+     */
     private static String extractPatchPath(String line) {
         for (String prefix : PATCH_HEADER_PREFIXES) {
             if (line.startsWith(prefix)) {
@@ -203,6 +237,9 @@ final class PermissionTargetExtractor {
         return value;
     }
 
+    /**
+     * 把 move_file 的源路径和目标路径都作为独立目标组返回，防止从敏感目录偷移文件或覆写敏感目标
+     */
     private static List<List<String>> moveTargetGroups(Map<String, Object> args) {
         List<List<String>> groups = new ArrayList<>();
         for (String key : MOVE_ARG_KEYS) {
@@ -214,6 +251,9 @@ final class PermissionTargetExtractor {
         return groups;
     }
 
+    /**
+     * 为 web_fetch 生成等价候选（完整 URL、域名、origin），让按域名或前缀写的规则都能匹配上
+     */
     private static List<List<String>> webFetchTargetGroups(Map<String, Object> args) {
         Object value = args.get("url");
         if (!(value instanceof String text) || text.isBlank()) {
@@ -237,6 +277,9 @@ final class PermissionTargetExtractor {
         return List.of(List.copyOf(candidates));
     }
 
+    /**
+     * 抽取 mcp_call 的 server 和 tool，拼出所有等价匹配写法
+     */
     private static List<List<String>> mcpTargetGroups(Map<String, Object> args) {
         String server = stringValue(args.get("server"));
         String tool = stringValue(args.get("tool"));
@@ -244,6 +287,9 @@ final class PermissionTargetExtractor {
         return candidates.isEmpty() ? List.of() : List.of(candidates);
     }
 
+    /**
+     * 生成 MCP 规则支持的四种写法：server/tool、server:tool、单 server、单 tool
+     */
     private static List<String> buildMcpCandidates(String server, String tool) {
         Set<String> candidates = new LinkedHashSet<>();
         if (!server.isEmpty() && !tool.isEmpty()) {
@@ -259,6 +305,9 @@ final class PermissionTargetExtractor {
         return List.copyOf(candidates);
     }
 
+    /**
+     * 抽取 install_skill 的来源地址，并附带 action:source 形式以便按动作细粒度控权
+     */
     private static List<List<String>> installSkillTargetGroups(Map<String, Object> args) {
         String source = stringValue(args.get("source"));
         if (source.isEmpty()) return List.of();

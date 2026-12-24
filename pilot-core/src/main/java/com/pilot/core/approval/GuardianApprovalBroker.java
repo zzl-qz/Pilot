@@ -56,6 +56,7 @@ public class GuardianApprovalBroker implements ApprovalBroker {
             Consumer<GuardianAuditEvent> auditListener,
             Clock clock) {
 
+        // 没传的回调和时钟都给安全空实现，避免后续判空满天飞
         public Options {
             sessionId = Copies.trimmed(sessionId);
             contextProvider = contextProvider == null ? ignored -> List.of() : contextProvider;
@@ -65,6 +66,9 @@ public class GuardianApprovalBroker implements ApprovalBroker {
         }
     }
 
+    /**
+     * 组装 Guardian 审查代理；如果指定了 sessionId，顺手把底层审批注册表绑定到该会话
+     */
     public GuardianApprovalBroker(ApprovalBroker delegate, GuardianApprovalReviewer reviewer, Options options) {
         Checks.isNotNull(delegate, "delegate 不能为空");
         this.reviewer = Checks.isNotNull(reviewer, "reviewer 不能为空");
@@ -96,6 +100,9 @@ public class GuardianApprovalBroker implements ApprovalBroker {
         return applyOutcome(call, outcome);
     }
 
+    /**
+     * 按 Guardian 的裁决落地：放行直接返回 true，拦截记下理由后返回 false，拿不准就转给人工审批
+     */
     private CompletableFuture<Boolean> applyOutcome(PendingCall call, ReviewOutcome outcome) {
         return switch (outcome.decision()) {
             case ALLOW -> CompletableFuture.completedFuture(true);
@@ -111,6 +118,9 @@ public class GuardianApprovalBroker implements ApprovalBroker {
         };
     }
 
+    /**
+     * 兜底拿最近几步父会话上下文；就算取上下文抛异常也不能影响主流程，直接退化成空列表
+     */
     private List<String> safeRecentSteps() {
         try {
             List<String> steps = options.contextProvider().apply(options.sessionId());
@@ -122,7 +132,11 @@ public class GuardianApprovalBroker implements ApprovalBroker {
         }
     }
 
+    /**
+     * 打印审计日志并通知外部监听器；监听回调出错只打告警，绝不把审批主流程带崩
+     */
     private void emitAudit(GuardianAuditEvent event) {
+        // 放行走 info，拦截或升级人工走 warn，方便线上快速筛出高风险记录
         if (event.decision() == Decision.ALLOW) {
             log.info("[GuardianAudit] decision=ALLOW riskScore={} tool={} callId={} sessionId={} elapsedMs={} reason={}",
                     event.riskScore(), event.toolName(), event.callId(), event.sessionId(), event.elapsedMillis(),
@@ -132,6 +146,8 @@ public class GuardianApprovalBroker implements ApprovalBroker {
                     event.decision(), event.riskScore(), event.toolName(), event.callId(), event.sessionId(),
                     event.elapsedMillis(), event.reason());
         }
+
+        // 回调外部监听器（如入库或推前端），吞掉异常防止卡死审批返回
         try {
             options.auditListener().accept(event);
         } catch (RuntimeException listenerError) {

@@ -81,6 +81,7 @@ final class CommandChainTokenizer {
         LineScanState state = new LineScanState();
         int length = raw.length();
 
+        // 逐字符扫描：引号内只认双引号转义和闭合引号，引号外再交给连接符与重定向状态机
         for (int i = 0; i < length; i++) {
             char ch = raw.charAt(i);
             if (state.quote != 0 && CommandChain.isDoubleQuoteEscape(state.quote, raw, i)) {
@@ -95,15 +96,19 @@ final class CommandChainTokenizer {
                 state.current.append(ch);
                 continue;
             }
+
+            // 引号外的普通字符、空白、重定向和连接符统一在这里推进游标
             i = stepUnquoted(state, raw, i, length, ch);
             if (state.error != null) return Parsed.error(state.error);
         }
         return finishSingleLine(state, heredocBody);
     }
 
+    // 处理引号外的单个字符，识别引号开启、空白分词、禁止构造以及重定向/连接符
     private static int stepUnquoted(LineScanState state, String raw, int i, int length, char ch) {
         switch (ch) {
             case '"', '\'' -> {
+                // 空引号（"" / ''）也要算一个有效空词，所以这里立刻置 hasToken=true
                 state.quote = ch;
                 state.hasToken = true;
             }
@@ -112,6 +117,7 @@ final class CommandChainTokenizer {
             case '`' -> state.error = "不支持反引号命令替换";
             case '$' -> handleDollar(state, raw, i, length, ch);
             case '<' -> {
+                // 输入重定向失败时，统一交给 inputRedirectError 生成更具体的中文拒绝原因
                 int next = handleInputRedirect(state, raw, i, length);
                 if (next < 0) {
                     state.error = inputRedirectError(state, raw, i, length);
@@ -120,6 +126,7 @@ final class CommandChainTokenizer {
                 return next;
             }
             case '>' -> {
+                // 输出/错误重定向解析成功后，游标直接跳到目标路径末尾
                 RedirectTarget step = handleOutputRedirect(state, raw, i, length);
                 if (step.getError() != null) {
                     state.error = step.getError();
@@ -138,6 +145,7 @@ final class CommandChainTokenizer {
         return i;
     }
 
+    // 拦截 $(...) 命令替换和 $'...' ANSI-C 转义，普通 $VAR 按字面保留给后续策略检查
     private static void handleDollar(LineScanState state, String raw, int i, int length, char ch) {
         if (i + 1 < length && raw.charAt(i + 1) == '(') {
             state.error = "不支持 $( ) 命令替换";
@@ -151,6 +159,7 @@ final class CommandChainTokenizer {
         state.hasToken = true;
     }
 
+    // 识别 ; / && / || / | 四种合法连接符，拒绝单独的 &，并把前一段命令打包入队
     private static int handleOperator(LineScanState state, String raw, int i, int length, char ch) {
         String operator;
         if (ch == ';') {
@@ -164,6 +173,8 @@ final class CommandChainTokenizer {
             state.error = "不支持单个 &（后台运行）；后台运行请用 background=true";
             return i;
         }
+
+        // 先冲刷当前缓冲词，再校验连接符前面确实有命令（防止出现 "&& ls" 或 "ls && && pwd"）
         state.flushTokenIfPresent();
         if (state.tokens.isEmpty()) {
             state.error = "连接符 " + operator + " 前缺少命令";
@@ -174,6 +185,7 @@ final class CommandChainTokenizer {
         return i;
     }
 
+    // 解析单个 < 输入重定向，拒绝 <(...) 进程替换、<< / <<< 和重复输入重定向
     private static int handleInputRedirect(LineScanState state, String raw, int i, int length) {
         if ((i + 1 < length && (raw.charAt(i + 1) == '(' || raw.charAt(i + 1) == '<')) || state.redirectFrom != null) {
             return -1;
@@ -187,6 +199,7 @@ final class CommandChainTokenizer {
         return parsedTarget.getNextIndex() - 1;
     }
 
+    // 根据 < 后紧跟的字符给出精确报错提示
     private static String inputRedirectError(LineScanState state, String raw, int i, int length) {
         if (i + 1 < length && raw.charAt(i + 1) == '(') {
             return "命令包含进程替换（<(...) / >(...)），已拒绝执行";
@@ -200,6 +213,7 @@ final class CommandChainTokenizer {
         return readRedirectTarget(raw, i + 1, length, "输入重定向缺少源文件").getError();
     }
 
+    // 解析 > / >> / 2>&1 / 2> / 2>> 输出与错误重定向，先拦截 >(...) 进程替换
     private static RedirectTarget handleOutputRedirect(LineScanState state, String raw, int i, int length) {
         if (i + 1 < length && raw.charAt(i + 1) == '(') {
             return new RedirectTarget(null, i, "命令包含进程替换（<(...) / >(...)），已拒绝执行");
@@ -235,10 +249,13 @@ final class CommandChainTokenizer {
         return new RedirectTarget(null, parsedOut.getNextIndex() - 1, null);
     }
 
+    // 解析 2> / 2>> 标准错误重定向；目标是空设备时仅标记丢弃，避免把 /dev/null 当普通文件校验
     private static RedirectTarget handleStderrRedirect(LineScanState state, String raw, int i, int length) {
         boolean errAppending = i + 1 < length && raw.charAt(i + 1) == '>';
         RedirectTarget parsedErr = readRedirectTarget(raw, i + (errAppending ? 2 : 1), length, "标准错误重定向缺少目标文件");
         if (parsedErr.getError() != null) return parsedErr;
+
+        // 缓冲区里的 "2" 属于文件描述符而不是命令参数，这里要清空
         String stderrTarget = parsedErr.getTarget();
         state.clearCurrentBuffer();
         if (!errAppending && ("/dev/null".equals(stderrTarget) || "nul".equalsIgnoreCase(stderrTarget)
@@ -252,6 +269,7 @@ final class CommandChainTokenizer {
         return new RedirectTarget(null, parsedErr.getNextIndex() - 1, null);
     }
 
+    // 扫描到行尾后做收尾：检查未闭合引号、处理尾部分号、限制段数，并按需挂载 heredoc 正文
     private static Parsed finishSingleLine(LineScanState state, String heredocBody) {
         if (state.quote != 0) {
             return Parsed.error("引号没有闭合");
@@ -272,6 +290,8 @@ final class CommandChainTokenizer {
         if (state.segments.size() > CommandChain.MAX_SEGMENTS) {
             return Parsed.error("单次最多 " + CommandChain.MAX_SEGMENTS + " 条命令串联，请拆开执行");
         }
+
+        // 无 heredoc 直接返回；带 heredoc 时只允许单段且不能同时再用 < 输入重定向
         if (heredocBody == null) {
             return new Parsed(List.copyOf(state.segments), List.copyOf(state.operators), null);
         }
@@ -286,6 +306,7 @@ final class CommandChainTokenizer {
         return new Parsed(List.copyOf(state.segments), List.copyOf(state.operators), null);
     }
 
+    // 读取紧跟在重定向符号后面的目标路径（支持带引号路径与普通无空白路径）
     private static RedirectTarget readRedirectTarget(String raw, int start, int length, String missingMessage) {
         int cursor = start;
         while (cursor < length && (raw.charAt(cursor) == ' ' || raw.charAt(cursor) == '\t')) {
@@ -295,6 +316,8 @@ final class CommandChainTokenizer {
         if (raw.charAt(cursor) == '"' || raw.charAt(cursor) == '\'') {
             return readQuotedRedirectTarget(raw, cursor, length, missingMessage);
         }
+
+        // 未加引号时一直读到空白或下一个 shell 操作符为止
         int end = cursor;
         while (end < length && !Character.isWhitespace(raw.charAt(end)) && "&|;<>".indexOf(raw.charAt(end)) < 0) {
             end++;
@@ -304,10 +327,13 @@ final class CommandChainTokenizer {
         return new RedirectTarget(target, end, null);
     }
 
+    // 读取带单/双引号的重定向目标路径，双引号内支持 \" 和 \\ 转义
     private static RedirectTarget readQuotedRedirectTarget(String raw, int cursor, int length, String missingMessage) {
         char mark = raw.charAt(cursor);
         StringBuilder targetBuf = new StringBuilder();
         int end = -1;
+
+        // 逐字符找到匹配的闭合引号，找不到则报引号未闭合
         for (int p = cursor + 1; p < length; p++) {
             char tc = raw.charAt(p);
             if (CommandChain.isDoubleQuoteEscape(mark, raw, p)) {

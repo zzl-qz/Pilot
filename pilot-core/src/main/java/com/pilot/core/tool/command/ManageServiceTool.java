@@ -129,6 +129,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             + "早退崩溃即返退出码与日志尾，同名重起自动替换；会话最多 6 个活跃服务，结束时自动回收进程树。";
     }
 
+    // 只读动作直接放行；start/restart 如果注定被硬拦也当只读放给执行层直接报错，避免先弹审批卡再失败
     @Override
     public boolean readOnly(Map<String, Object> args) {
         String action = rawAction(args);
@@ -144,12 +145,14 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         return prep != null && prep.error() == null && prep.prepared().confirmReason() != null;
     }
 
+    // 预检 start/restart 命令和 readyUrl 是否命中硬阻断（Windows 缺 PowerShell 除外）
     @Override
     public boolean hardBlocked(Map<String, Object> args) {
         String action = rawAction(args);
         if (!isStartLike(action)) {
             return false;
         }
+        // 先跑受管服务命令预检，再静态核对 readyUrl 是否越出回环地址
         Map<String, Object> effective = resolveEffectiveStartMap(args, action);
         RunCommandTool.Preparation prep = prepareStart(effective);
         if (prep != null && prep.error() != null && !prep.error().contains("Windows 上执行命令需要 PowerShell")) {
@@ -162,6 +165,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             ToolSupport.stringArg(effective, "portEnv"), hasPort) != null;
     }
 
+    // 命中二次确认时生成带脱敏命令文本的审批卡说明
     @Override
     public String approvalDescription(Map<String, Object> args) {
         String action = rawAction(args);
@@ -192,10 +196,12 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         };
     }
 
+    // 扫描工作区（或指定子目录）识别可启动的本地服务及推荐参数
     private String handleDetect(Args args) {
         if (args.workdir() == null || args.workdir().isBlank()) {
             return ServiceToolFormatter.renderDetect(ProjectServiceDetector.detect(paths.root()), "");
         }
+        // 指定了子目录时先做工作区越界校验，并把相对前缀传给格式化器拼回完整 workdir 建议
         Path scanRoot;
         try {
             scanRoot = paths.resolve(args.workdir());
@@ -208,6 +214,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         return ServiceToolFormatter.renderDetect(ProjectServiceDetector.detect(scanRoot), basePrefix);
     }
 
+    // 校验必填 name/command 后组装配置并启动服务
     private String handleStart(Args args) {
         if (args.name() == null || args.name().isBlank()) {
             return "ERROR: start 缺少参数 name";
@@ -221,6 +228,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
                 args.readyTimeoutSeconds()));
     }
 
+    // 取出同名服务的历史启动配置，叠加上本次传的新字段后原地重启
     private String handleRestart(Args args) {
         if (args.name() == null || args.name().isBlank()) {
             return "ERROR: restart 缺少参数 name";
@@ -236,6 +244,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             : ServiceToolFormatter.renderOutcome(harness.status(sessionId, args.name()));
     }
 
+    // 读取服务日志：未传 offset 时默认从末尾 tail 模式读最新 8KB，支持按关键词过滤行
     private String handleLogs(Args args) {
         if (args.name() == null || args.name().isBlank()) {
             return "ERROR: logs 缺少参数 name";
@@ -253,6 +262,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             : ServiceToolFormatter.renderOutcome(harness.stop(sessionId, args.name()));
     }
 
+    // 调 ServiceHarness 真正起服务；只要拉出了实例（哪怕探活失败）就记住本次配置方便下次直接 restart
     private String startWithConfig(String name, SavedStartConfig config) {
         String currentRunId = runIdSupplier == null ? "" : runIdSupplier.get();
         var request = new ServiceHarness.StartRequest(sessionId, currentRunId, name, config.getCommand(), paths,
@@ -266,6 +276,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         return ServiceToolFormatter.renderOutcome(outcome);
     }
 
+    // 合并历史配置与本次 restart 覆盖参数，只覆盖显式传了的非空项
     private SavedStartConfig mergeRestartConfig(SavedStartConfig prev, Args o) {
         return new SavedStartConfig(firstNonBlank(o.command(), prev.getCommand()),
             firstNonBlank(o.workdir(), prev.getWorkdir()), o.port() != null ? o.port() : prev.getPort(),
@@ -276,6 +287,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             o.readyTimeoutSeconds() != null ? o.readyTimeoutSeconds() : prev.getReadyTimeoutSeconds());
     }
 
+    // 按会话缓存服务启动配置（超 128 个会话时整体清一次防内存无限涨）
     private void rememberConfig(String name, SavedStartConfig config) {
         if (SESSION_CONFIGS.size() >= MAX_CACHED_SESSIONS && !SESSION_CONFIGS.containsKey(sessionId)) {
             SESSION_CONFIGS.clear();
@@ -283,11 +295,13 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         SESSION_CONFIGS.computeIfAbsent(sessionId, ignored -> new ConcurrentHashMap<>()).put(name, config);
     }
 
+    // 查找历史启动配置：先查会话缓存，没命中再反查 ServiceHarness 里当前登记的运行信息做兜底
     private SavedStartConfig lookupSavedConfig(String name) {
         Map<String, SavedStartConfig> map = SESSION_CONFIGS.get(sessionId);
         if (map != null && map.containsKey(name)) {
             return map.get(name);
         }
+        // 缓存里没有时（比如服务由外部或其他实例起过），从实时状态里还原一份基础重启配置
         ServiceHarness.ServiceOutcome status = harness.status(sessionId, name);
         ServiceHarness.ServiceInfo info = status.ok() ? status.service() : null;
         if (info == null || info.command() == null || info.command().isBlank()) {
@@ -299,6 +313,7 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
             Map.of(), readyUrl, null, null, null);
     }
 
+    // 把绝对工作目录折回工作区相对路径，根目录本身或越界返回 null
     private String resolveRelativeWorkdir(String rawWorkdir) {
         if (rawWorkdir == null || rawWorkdir.isBlank()) {
             return null;
@@ -319,12 +334,14 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
         return isStartLike(action) ? prepareStart(resolveEffectiveStartMap(args, action)) : null;
     }
 
+    // 在权限预检阶段为 restart 补全历史保存的 command/workdir/port/readyUrl，避免因参数省略漏检风险
     private Map<String, Object> resolveEffectiveStartMap(Map<String, Object> args, String action) {
         String name = "restart".equals(action) && args != null ? ToolSupport.stringArg(args, "name") : null;
         SavedStartConfig saved = name == null || name.isBlank() ? null : lookupSavedConfig(name.strip());
         if (saved == null) {
             return args;
         }
+        // 先铺上历史字段再覆盖本次显式传入的参数，确保预检看到的是实际会执行的最终参数
         Map<String, Object> merged = new LinkedHashMap<>();
         merged.put("command", saved.getCommand());
         merged.put("autoPort", saved.isAutoPort());

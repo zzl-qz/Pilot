@@ -74,6 +74,7 @@ class RunCommandExecutor {
         String stdinText = prepared.stdinText();
         long startedAt = System.nanoTime();
 
+        // 1. 装配沙箱 profile 和进程启动器，失败直接返回原因
         CommandLaunch launch = RunCommandLauncher.launch(paths, planner.resolveConfiguredSandboxMode(),
             planner.isManagedServiceMode(), command, workdir, prepared.env(), unsandboxed, prepared.discardStderr(),
             prepared.toolHintTokens(), prepared.pendingPowerShellScript());
@@ -81,6 +82,7 @@ class RunCommandExecutor {
             return "ERROR: " + launch.label();
         }
 
+        // 2. 启动子进程并异步排空输出（防写满管道死锁），超时或中断立刻杀整棵进程树，finally 清理临时文件
         try {
             Process process;
             try {
@@ -103,6 +105,7 @@ class RunCommandExecutor {
             }
             terminateTimedOutSyncProcess(process, finished);
 
+            // 3. 收齐已捕获的输出字节、解码脱敏并拼装最终返回文本
             CapturedOutput captured = await(output, process);
             String text = RunCommandOutputFormatter.decode(captured.getBytes());
             if (captured.isTruncated()) {
@@ -123,6 +126,7 @@ class RunCommandExecutor {
      */
     ManagedRun runManaged(Prepared prepared, CommandChangeTracker.Handle tracking, long silenceLimitMs,
         long holdLimitMs, long backgroundTestGraceMs) {
+        // 1. 装配启动器并交给 CommandTaskManager 拉起进程，同时挂上进程退出清理钩子
         CommandLaunch launch = RunCommandLauncher.launch(paths, planner.resolveConfiguredSandboxMode(),
             planner.isManagedServiceMode(), prepared.command(), prepared.workdir(), prepared.env(),
             prepared.unsandboxed(), prepared.discardStderr(), prepared.toolHintTokens(),
@@ -143,6 +147,7 @@ class RunCommandExecutor {
         }
         launch.cleanupOnExit(task.pid());
 
+        // 2. 后台启动先短等几秒宽限（短单测跑完了就直接给终态，省一次查状态往返）
         boolean longCommand = ForegroundPace.expectsLong(displayCommand);
         boolean devServer = RunCommandOutputFormatter.isDevServerCommand(displayCommand);
         ManagedRun bgResult = prepared.background() && CommandToolSupport.running(task)
@@ -151,6 +156,7 @@ class RunCommandExecutor {
         if (bgResult != null) return bgResult;
         if (prepared.background() && CommandToolSupport.running(task)) task = commandTasks.get(sessionId, task.taskId());
 
+        // 3. 前台轮询等待：长时间静默或超过 2 分钟自动转后台，否则等到自然结束并渲染结果
         ManagedRun handoff = awaitManagedForeground(task, displayCommand, longCommand, silenceLimitMs, holdLimitMs);
         if (handoff != null) {
             return handoff;
@@ -158,6 +164,7 @@ class RunCommandExecutor {
         return renderCompletedManagedRun(task.taskId(), prepared, launch);
     }
 
+    // 后台任务宽限期结束后如果还在跑，就附带当前尾日志直接以非终态返回给模型
     private ManagedRun tryReturnBackgroundTask(CommandTaskManager.Task task, Prepared prepared, String displayCommand,
         boolean longCommand, boolean devServer, long backgroundTestGraceMs) {
         long graceMs = !prepared.interactive() && longCommand ? backgroundTestGraceMs
@@ -173,6 +180,7 @@ class RunCommandExecutor {
         return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg, false);
     }
 
+    // 包装前台轮询，如果当前调用线程被中断（如用户点取消）则立刻停掉子任务
     private ManagedRun awaitManagedForeground(CommandTaskManager.Task initial, String displayCommand,
         boolean longCommand, long silenceLimitMs, long holdLimitMs) {
         try {
@@ -182,12 +190,15 @@ class RunCommandExecutor {
         }
     }
 
+    // 每 50ms 轮询前台托管任务：静默超 5 秒后每秒探一次嵌套沙箱卡死，触发静默/总时长阈值则转入后台
     private ManagedRun pollManagedForeground(CommandTaskManager.Task initial, String displayCommand,
         boolean longCommand, long silenceLimitMs, long holdLimitMs) throws InterruptedException {
         CommandTaskManager.Task task = initial;
         String taskId = initial.taskId();
         long heldFrom = System.nanoTime();
         long lastSandboxProbe = heldFrom;
+
+        // 进程一退出就立刻跳出循环；仍在跑时按节拍检查嵌套沙箱卡死与前台转后台阈值
         while (CommandToolSupport.running(task)) {
             Thread.sleep(50);
             task = commandTasks.get(sessionId, taskId);
@@ -205,6 +216,7 @@ class RunCommandExecutor {
         return null;
     }
 
+    // 日志里已经出现嵌套沙箱拒绝时提前转后台并报警，避免傻等超时
     private ManagedRun handoffIfLiveSandboxDenied(String taskId, CommandTaskManager.Task task) {
         String liveHint = CommandToolSupport.liveNestedSandboxHint(commandTasks, task, null);
         if (liveHint.isEmpty()) return null;
@@ -214,6 +226,7 @@ class RunCommandExecutor {
             false);
     }
 
+    // 把运行中的前台任务标记成后台，拼上转场说明和当前尾日志返回给模型
     private ManagedRun handoffToBackground(String taskId, String displayCommand, ForegroundPace.Release release) {
         commandTasks.markBackground(sessionId, taskId);
         CommandTaskManager.Task updated = commandTasks.get(sessionId, taskId);
@@ -223,6 +236,7 @@ class RunCommandExecutor {
         return new ManagedRun(liveHint.isEmpty() ? body : liveHint + "\n" + body, false);
     }
 
+    // 同步命令超时后终止进程树，并最多等 2 秒让进程收敛以便读完最后一点输出
     private static void terminateTimedOutSyncProcess(Process process, boolean finished) {
         if (finished) return;
         ProcessSupport.terminate(process);
@@ -233,10 +247,13 @@ class RunCommandExecutor {
         }
     }
 
+    // 前台等待被打断时主动停止托管任务，最多等 3 秒收齐终态再恢复当前线程中断位
     private ManagedRun handleManagedInterrupt(String taskId, CommandTaskManager.Task task) {
         commandTasks.stop(sessionId, taskId);
         CommandTaskManager.Task current = task;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+
+        // 短轮询等子进程树落入终态，期间即使再次收到中断也要恢复中断标志
         while (CommandToolSupport.running(current) && System.nanoTime() < deadline) {
             try {
                 Thread.sleep(25);
@@ -249,11 +266,14 @@ class RunCommandExecutor {
         return new ManagedRun("ERROR: 命令执行被中断\n" + CommandToolSupport.render(current), true);
     }
 
+    // 渲染已结束的托管命令结果：紧凑成功卡片、沙箱诊断提示、日志首尾节选、测试失败摘要和误写工具名提醒
     private ManagedRun renderCompletedManagedRun(String taskId, Prepared prepared, CommandLaunch launch) {
         CommandTaskManager.Task task = commandTasks.get(sessionId, taskId);
         if (task == null) {
             return new ManagedRun("ERROR: 命令记录已清理，无法确认最终结果：" + taskId, true);
         }
+
+        // 1. 判定是否走精简成功输出格式，并读取完整或首尾裁剪后的日志内容
         boolean compactSuccess =
             !CommandToolSupport.running(task) && CommandTaskStatus.COMPLETED.is(task.status()) && !task.background()
                 && Integer.valueOf(0).equals(task.exitCode()) && (task.reason() == null || task.reason().isBlank());
@@ -262,6 +282,8 @@ class RunCommandExecutor {
         String rendered = RunCommandOutputFormatter.quickFailure(task)
             + (compactSuccess ? CommandToolSupport.renderCompletedForeground(task, outputCompleteInline)
                 : CommandToolSupport.render(task));
+
+        // 2. 拼上沙箱诊断提示、日志正文以及多语言编译/单测失败摘要
         String hintPrefix = managedSandboxHint(task, prepared.unsandboxed());
         if (!hintPrefix.isEmpty()) {
             rendered = hintPrefix + "\n" + rendered;
@@ -271,6 +293,8 @@ class RunCommandExecutor {
         if (!failureDigest.isEmpty()) {
             rendered += failureDigest;
         }
+
+        // 3. 缺可执行文件时检查是不是把内置工具名（如 git_status）当成 shell 命令了，最后决定是否带沙箱头标签
         boolean omitDisabledSandboxLabel =
             compactSuccess && !prepared.unsandboxed() && launch.label() != null && launch.label().startsWith("隔离：已关闭");
         boolean missingBinaryFailure = (task.reason() != null && task.reason().startsWith("命令启动失败："))
@@ -281,6 +305,7 @@ class RunCommandExecutor {
         return new ManagedRun(omitDisabledSandboxLabel ? rendered : launch.label() + "\n" + rendered, true);
     }
 
+    // 按优先级提取托管任务的沙箱提示：嵌套沙箱 > 无沙箱 Docker 不可用 > 可申请出沙箱提示
     private String managedSandboxHint(CommandTaskManager.Task task, boolean unsandboxed) {
         String sandboxHint = CommandToolSupport.nestedSandboxHint(commandTasks, task);
         if (!sandboxHint.isEmpty()) {
@@ -290,6 +315,7 @@ class RunCommandExecutor {
             : CommandToolSupport.sandboxEscalationHint(commandTasks, task, paths.root());
     }
 
+    // 后台启动后的短宽限等待：命令提前退出或开发服务已吐出首条日志就立刻返回
     private CommandTaskManager.Task awaitBackgroundGrace(String taskId, CommandTaskManager.Task task, long graceMs,
         boolean stopOnceOutputSeen) {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(graceMs);
@@ -306,10 +332,13 @@ class RunCommandExecutor {
         return current;
     }
 
+    // 拼装进程启动失败文案，并统计连续缺 Unix 文件命令的次数以升级纠偏提示
     private String launchFailure(List<String> command, List<String> displayTokens, String message) {
         String headline =
             "ERROR: 无法启动命令 " + String.join(" ", displayTokens) + "：" + RunCommandOutputFormatter.redact(message);
         String executable = command.isEmpty() ? "" : RunCommandScriptBuilder.executableName(command.get(0));
+
+        // 优先纠正把内置工具名当 shell 命令的情况；其次统计常见缺失文件命令的连续失败次数
         String toolHint = RunCommandOutputFormatter.toolNameCommandHint(command);
         if (!toolHint.isEmpty()) {
             missingCommandFailures = 0;
@@ -323,8 +352,10 @@ class RunCommandExecutor {
         return RunCommandOutputFormatter.launchFailureText(headline, executable, missingCommandFailures);
     }
 
+    // 有标准输入内容时起虚拟线程写入并关流防阻塞，没有则立刻关 stdin 给子进程发 EOF
     private static void writeOrCloseStdin(Process process, String stdinText) {
         if (stdinText != null && !stdinText.isEmpty()) {
+            // 异步写入避免大段 heredoc 把 OS 管道缓冲区写满而与主线程死锁
             byte[] payload = stdinText.getBytes(StandardCharsets.UTF_8);
             Thread.ofVirtual().start(() -> {
                 try (OutputStream stdin = process.getOutputStream()) {
@@ -336,6 +367,7 @@ class RunCommandExecutor {
             });
             return;
         }
+        // 无输入时主动关闭 stdin，防止交互命令干等键盘输入卡死
         try {
             process.getOutputStream().close();
         } catch (IOException e) {
@@ -343,6 +375,7 @@ class RunCommandExecutor {
         }
     }
 
+    // 捕获同步子进程最多 MAX_SYNC_OUTPUT_BYTES 字节输出，超过上限只丢弃不塞死管道
     private static CapturedOutput readLimited(Process process) {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         boolean truncated = false;
@@ -354,6 +387,7 @@ class RunCommandExecutor {
         return new CapturedOutput(output.toByteArray(), truncated);
     }
 
+    // 持续排空子进程输出流：前 1 MiB 写入内存，超限后仍继续读完丢弃防止子进程因管道满而卡死
     private static boolean drainLimitedStream(InputStream stream, ByteArrayOutputStream output) throws IOException {
         boolean truncated = false;
         byte[] chunk = new byte[8_192];
@@ -361,7 +395,7 @@ class RunCommandExecutor {
         while ((count = stream.read(chunk)) != -1) {
             int remaining = RunCommandOutputFormatter.MAX_SYNC_OUTPUT_BYTES - output.size();
             if (remaining <= 0) {
-                truncated = true;
+                truncated = true; // 超过上限后继续消费管道但不存内存，防子进程写阻塞
                 continue;
             }
             output.write(chunk, 0, Math.min(count, remaining));
@@ -370,6 +404,7 @@ class RunCommandExecutor {
         return truncated;
     }
 
+    // 最多等 5 秒收完输出读线程结果，超时则关流取消防无限挂起
     private static CapturedOutput await(CompletableFuture<CapturedOutput> future, Process process) {
         try {
             return future.get(5, TimeUnit.SECONDS);

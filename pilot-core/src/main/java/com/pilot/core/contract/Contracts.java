@@ -106,8 +106,12 @@ public final class Contracts {
     private Contracts() {
     }
 
+    /**
+     * 登记当前核心对外承诺的全部稳定能力清单，用 TreeMap 保证遍历和展示顺序稳定
+     */
     private static Map<String, Contract> published() {
         Map<String, Contract> map = new TreeMap<>();
+        // 统一维护工具、钩子、事件与扩展协议的主版本号，破坏兼容时这里必须升 major
         for (Contract contract : List.of(
                 new Contract("tool.read_file", 1, "1.0", "读取工作区文件，返回文本或图片"),
                 new Contract("tool.list_dir", 1, "1.0", "列目录"),
@@ -141,13 +145,14 @@ public final class Contracts {
     }
 
     /**
-     * 校验一组契约声明是否被当前核心满足；格式非法或未知标识一律按不满足降级处理
+     * 校验插件声明的一组契约是否都被当前核心支持；格式写错或版本对不上就汇总报错，不放行半残插件
      */
     public static Check check(List<String> declared) {
         if (declared == null || declared.isEmpty()) {
             return Check.ok();
         }
 
+        // 逐条拆出 id@major，分别归类「不认识/格式坏掉」和「主版本对不上」
         List<String> missing = new ArrayList<>();
         List<String> unknown = new ArrayList<>();
         for (String raw : declared) {
@@ -158,6 +163,7 @@ public final class Contracts {
                 continue;
             }
 
+            // 解析 @ 后面的主版本号，非数字一律当成非法声明
             String id = reference.substring(0, at).strip();
             int major;
             try {
@@ -167,6 +173,7 @@ public final class Contracts {
                 continue;
             }
 
+            // 对照已发布清单：查不到算 unknown，主版本不一致算 missing
             Optional<Contract> contract = find(id);
             if (contract.isEmpty()) {
                 unknown.add(reference);

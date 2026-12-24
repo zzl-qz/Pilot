@@ -67,10 +67,14 @@ public final class SensitiveFileGuard {
         if (rawPath == null || rawPath.isBlank()) {
             return false;
         }
+
+        // 先查目录段，只要路径穿过 .ssh / .aws / .gnupg 就直接拦
         String normalized = normalizeRaw(rawPath);
         if (containsSensitiveDirectorySegment(normalized)) {
             return true;
         }
+
+        // 放行 .env.example 这类公开模板文件，拦截真正的 .env.* 和已知敏感文件名
         int slash = normalized.lastIndexOf('/');
         String name = slash >= 0 ? normalized.substring(slash + 1) : normalized;
         if (name.isEmpty() || SAFE_ENV_TEMPLATES.contains(name)) {
@@ -79,6 +83,8 @@ public final class SensitiveFileGuard {
         if (SENSITIVE_EXACT_NAMES.contains(name) || name.startsWith(".env.")) {
             return true;
         }
+
+        // 命中私钥/证书后缀直接拦；普通源码/文档文件不做关键字启发式，避免误杀 SecretScrubber.java 之类源码
         for (String ext : SENSITIVE_EXTENSIONS) {
             if (name.endsWith(ext)) {
                 return true;
@@ -97,6 +103,8 @@ public final class SensitiveFileGuard {
         if (rawPath == null || rawPath.isBlank()) {
             return false;
         }
+
+        // 统一正斜杠并去掉末尾多余斜杠，再逐段比对内置敏感目录名
         String normalized = normalizeRaw(rawPath);
         while (normalized.endsWith("/")) {
             normalized = normalized.substring(0, normalized.length() - 1);
@@ -200,6 +208,9 @@ public final class SensitiveFileGuard {
             return check(rawPath, candidate, true);
         }
 
+        /**
+         * 统一入口：先跑硬敏感规则，再按候选路径和真实路径跑忽略规则，最后拿原始相对文本兜底
+         */
         private Decision check(String rawPath, Path candidate, boolean directory) {
             // 1. 内置硬敏感规则永远优先且不可被忽略文件否定规则覆盖
             if (hitsBuiltin(rawPath, candidate, directory)) return Decision.sensitive();
@@ -215,6 +226,9 @@ public final class SensitiveFileGuard {
             return rel.isEmpty() ? Decision.ALLOW : WorkspaceIgnoreRules.matchRelative(rules, rel, directory);
         }
 
+        /**
+         * 同时校验路径本身和符号链接解析后的真实路径，堵住建个软链绕过 .pilotignore 的漏洞
+         */
         private Decision checkCandidatePath(Path candidate, boolean directory) {
             if (candidate == null) return Decision.ALLOW;
             Decision direct = WorkspaceIgnoreRules.matchRelative(rules, relativeOf(candidate), directory);
@@ -224,6 +238,9 @@ public final class SensitiveFileGuard {
             return WorkspaceIgnoreRules.matchRelative(rules, relativeOf(real), directory);
         }
 
+        /**
+         * 从原始路径、绝对路径、相对路径、软链真实路径四个视角轮番过内置敏感规则，任一命中即拦
+         */
         private boolean hitsBuiltin(String rawPath, Path candidate, boolean directory) {
             if (rawPath != null && !rawPath.isBlank() && matchesBuiltin(rawPath, directory)) return true;
             if (candidate == null) return false;
@@ -237,6 +254,9 @@ public final class SensitiveFileGuard {
             return !realRel.isEmpty() && matchesBuiltin(realRel, directory);
         }
 
+        /**
+         * 把工作区内的绝对路径转成正斜杠相对路径；不在工作区下或就是根目录本身时返回空串
+         */
         private String relativeOf(Path candidate) {
             if (root == null || candidate == null) {
                 return "";
@@ -253,6 +273,9 @@ public final class SensitiveFileGuard {
         return directory ? isSensitiveDirectory(path) : isSensitivePath(path);
     }
 
+    /**
+     * 判断路径中间或开头是否经过 .ssh / .aws / .gnupg 这类敏感目录
+     */
     private static boolean containsSensitiveDirectorySegment(String normalized) {
         for (String dir : SENSITIVE_DIRECTORIES) {
             if (normalized.contains("/" + dir + "/") || normalized.startsWith(dir + "/")) {
@@ -266,6 +289,9 @@ public final class SensitiveFileGuard {
         return rawPath.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
     }
 
+    /**
+     * 判断文件名后缀是不是普通代码或文档（用来豁免 *secret* / *credentials* 的文件名启发式）
+     */
     private static boolean isSourceOrDocExtension(String lowerFileName) {
         for (String ext : NON_SECRET_SOURCE_EXTENSIONS) {
             if (lowerFileName.endsWith(ext)) {
@@ -275,6 +301,9 @@ public final class SensitiveFileGuard {
         return false;
     }
 
+    /**
+     * 尽量解析工作区根目录的真实路径（消掉 macOS /var -> /private/var 这类软链差异）
+     */
     private static Path resolveRoot(Path workspaceRoot) {
         Path normalized = workspaceRoot.toAbsolutePath().normalize();
         try {
@@ -285,6 +314,9 @@ public final class SensitiveFileGuard {
         }
     }
 
+    /**
+     * 尽量还原目标文件的真实路径；文件还没创建时则解析父目录真实路径再拼回文件名
+     */
     private static Path resolveRealPath(Path candidate) {
         try {
             if (Files.exists(candidate)) {

@@ -32,6 +32,7 @@ class CommandTaskEntry {
             this.start = start;
         }
 
+        // 既要确认进程仍在运行，又要核对启动时刻一致，防止操作系统复用了相同 PID 造成误判
         boolean isAlive() {
             return CommandTaskProcessTree.isProcessRunning(handle)
                 && (start == null || handle.info().startInstant().map(start::equals).orElse(false));
@@ -71,6 +72,7 @@ class CommandTaskEntry {
         this.stdinOpen = interactive;
     }
 
+    // 累加日志字节数与码点数，并刷新最近一次产生输出的时间戳（供静默挂起检测用）
     void addLogUsage(long bytesDelta, long pointsDelta, long outputNanos) {
         this.logBytes += bytesDelta;
         this.logPoints += pointsDelta;
@@ -86,10 +88,12 @@ class CommandTaskEntry {
         this.rolledTailBytes -= byteDelta;
     }
 
+    // CAS 抢占终态完成通知发送权，确保只回调一次
     boolean markCompletionNotified() {
         return completionNotified.compareAndSet(false, true);
     }
 
+    // 返回最近活跃时刻（还没产生过任何输出时以启动时刻为准）
     long lastActivityNanos() {
         return lastOutputNanos > 0 ? lastOutputNanos : startedNanos;
     }

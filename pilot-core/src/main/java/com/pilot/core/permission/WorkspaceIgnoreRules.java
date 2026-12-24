@@ -47,6 +47,9 @@ final class WorkspaceIgnoreRules {
             this.source = source;
         }
 
+        /**
+         * 判断当前规则是否匹配目标路径：含斜杠的锚定规则只配完整相对路径，否则文件名或相对路径任一命中即可
+         */
         boolean matches(String relativePath, String basename, boolean directory) {
             if (dirOnly && !directory) {
                 return false;
@@ -69,6 +72,9 @@ final class WorkspaceIgnoreRules {
         return List.copyOf(rules);
     }
 
+    /**
+     * 读取单个忽略文件并逐行编译成规则（显式不跟随软链，防止恶意软链指向仓库外大文件）
+     */
     private static void loadRulesFromFile(Path ignoreFile, String fileName, List<Rule> rules) {
         if (!Files.isRegularFile(ignoreFile, LinkOption.NOFOLLOW_LINKS)) return;
         String content = readIgnoreContent(ignoreFile);
@@ -79,6 +85,9 @@ final class WorkspaceIgnoreRules {
         }
     }
 
+    /**
+     * 有上限地读取忽略文件内容，超 256KB 直接跳过防内存被打爆
+     */
     private static String readIgnoreContent(Path ignoreFile) {
         try {
             if (Files.size(ignoreFile) > MAX_IGNORE_FILE_BYTES) {
@@ -96,6 +105,7 @@ final class WorkspaceIgnoreRules {
      * 将调用方传入的路径文本归一化为工作区内的正斜杠相对路径
      */
     static String normalizeRelativeCandidate(Path root, String rawPath) {
+        // 先剥掉工作区绝对前缀，再清掉开头 "./" "/" 和结尾 "/"
         String text = stripRootPrefix(root, rawPath.strip().replace('\\', '/'));
         while (text.startsWith("./")) {
             text = text.substring(2);
@@ -107,6 +117,8 @@ final class WorkspaceIgnoreRules {
             text = text.substring(0, text.length() - 1);
         }
         if (text.isEmpty() || ".".equals(text)) return "";
+
+        // 用栈折叠中间的 "." 和 ".."，避免用 a/../b 绕过忽略匹配
         Deque<String> segments = new ArrayDeque<>();
         for (String segment : text.split("/")) {
             if (segment.isEmpty() || ".".equals(segment)) continue;
@@ -119,6 +131,9 @@ final class WorkspaceIgnoreRules {
         return String.join("/", segments);
     }
 
+    /**
+     * 如果传入的是工作区内的绝对路径，把根目录前缀截掉变成相对路径
+     */
     private static String stripRootPrefix(Path root, String text) {
         if (root == null) return text;
         String rootStr = root.toString().replace('\\', '/');
@@ -141,6 +156,9 @@ final class WorkspaceIgnoreRules {
         return evaluateSingle(rules, relativePath, basename, directory);
     }
 
+    /**
+     * 从顶层目录一路向下检查祖先目录；只要上级目录被忽略，下级文件无论写没写 ! 取反都不再放行
+     */
     private static Decision matchAncestorDirectories(List<Rule> rules, String[] segments) {
         if (segments.length <= 1) return Decision.ALLOW;
         StringBuilder prefix = new StringBuilder();
@@ -153,6 +171,9 @@ final class WorkspaceIgnoreRules {
         return Decision.ALLOW;
     }
 
+    /**
+     * 按规则从上到下顺序覆盖（last match wins），后面的 ! 取反规则可覆盖前面普通忽略规则
+     */
     private static Decision evaluateSingle(List<Rule> rules, String relativePath, String basename, boolean directory) {
         boolean ignored = false;
         String matchedSource = "";
@@ -164,14 +185,21 @@ final class WorkspaceIgnoreRules {
         return ignored ? Decision.ignored(matchedSource) : Decision.ALLOW;
     }
 
+    /**
+     * 按 gitignore 语法解析单行规则，提取取反(!)、仅目录(/)、锚定(含/)标记并编译成正则
+     */
     private static Rule parseRule(String rawLine, String source) {
         if (rawLine == null) {
             return null;
         }
+
+        // 去掉未转义的尾随空格，跳过空行和 # 注释行
         String line = stripTrailingUnescapedSpaces(rawLine.stripLeading());
         if (line.isEmpty() || line.startsWith("#")) {
             return null;
         }
+
+        // 处理开头 ! 取反和 \# / \! 字面转义
         boolean negated = false;
         if (line.startsWith("!")) {
             negated = true;
@@ -182,6 +210,8 @@ final class WorkspaceIgnoreRules {
         if (line.isEmpty()) {
             return null;
         }
+
+        // 统一斜杠并解析「仅目录」(结尾 /) 和「锚定相对路径」(开头或中间带 /)
         line = line.replace('\\', '/');
         while (line.startsWith("./")) {
             line = line.substring(2);
@@ -203,6 +233,9 @@ final class WorkspaceIgnoreRules {
         return new Rule(negated, dirOnly, anchored, compileGlob(line), source);
     }
 
+    /**
+     * 剥掉行尾普通空白，但保留用反斜杠显式转义的末尾空格（遵循 gitignore 语义）
+     */
     private static String stripTrailingUnescapedSpaces(String text) {
         int end = text.length();
         while (end > 0 && Character.isWhitespace(text.charAt(end - 1))) {
@@ -214,9 +247,14 @@ final class WorkspaceIgnoreRules {
         return text.substring(0, end);
     }
 
+    /**
+     * 把 gitignore 风格的 glob 模式编译成不区分大小写的完整匹配正则
+     */
     private static Pattern compileGlob(String pattern) {
         StringBuilder regex = new StringBuilder("^");
         int len = pattern.length();
+
+        // 逐字符翻译通配符：* / **、?、[abc] 字符类，其余正则元字符全部转义
         for (int i = 0; i < len; i++) {
             char ch = pattern.charAt(i);
             if (ch == '*') {
@@ -235,6 +273,9 @@ final class WorkspaceIgnoreRules {
         return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
+    /**
+     * 翻译 *（单层目录）、**（跨目录）和 **\/（零或多层目录前缀）并返回消费到的最后下标
+     */
     private static int appendWildcard(String pattern, int index, StringBuilder regex) {
         int next = index + 1;
         if (next >= pattern.length() || pattern.charAt(next) != '*') {
@@ -250,12 +291,17 @@ final class WorkspaceIgnoreRules {
         return next;
     }
 
+    /**
+     * 翻译 [...] 字符类（把 glob 的 [!a] 转成正则 [^a]）；找不到右括号时当普通 '[' 字面处理
+     */
     private static int appendCharacterClass(String pattern, int openIndex, StringBuilder regex) {
         int close = pattern.indexOf(']', openIndex + 1);
         if (close < 0) {
             regex.append("\\[");
             return openIndex;
         }
+
+        // 转义内部反斜杠并规范取反符号，避免构造出非法正则
         String content = pattern.substring(openIndex + 1, close);
         regex.append('[');
         if (content.startsWith("!") || content.startsWith("^")) {

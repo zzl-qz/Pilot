@@ -43,6 +43,9 @@ final class PermissionRuleMatcher {
         return call != null && toolNameMatches(rule.tool(), call.name());
     }
 
+    /**
+     * 匹配规则工具名与实际调用名：支持 "*"、精确匹配、mcp_call 覆盖原生 mcp__* 以及通配符
+     */
     static boolean toolNameMatches(String ruleTool, String callName) {
         if (ruleTool == null || ruleTool.isEmpty() || callName == null || callName.isEmpty()) {
             return false;
@@ -56,6 +59,9 @@ final class PermissionRuleMatcher {
         return ruleTool.indexOf('*') >= 0 && glob(ruleTool).matcher(callName).matches();
     }
 
+    /**
+     * 判断是不是由 MCP 适配器暴露出来的原生工具名（固定以 mcp__ 开头）
+     */
     static boolean isNativeMcpTool(String toolName) {
         if (toolName == null) {
             return false;
@@ -64,6 +70,9 @@ final class PermissionRuleMatcher {
         return trimmed.length() > 5 && trimmed.regionMatches(true, 0, "mcp__", 0, 5);
     }
 
+    /**
+     * 判断某个逻辑目标组里的任一等价候选是否匹配规则模式；allow 下的复合命令直接跳过防注入放行
+     */
     static boolean groupMatchesSpecifier(String specifier, List<String> candidates, boolean command,
             boolean allowRule) {
         for (String target : candidates) {
@@ -77,11 +86,16 @@ final class PermissionRuleMatcher {
         return false;
     }
 
+    /**
+     * 检查 allow 列表里是否有显式带「动作:站点」前缀的浏览器放行规则（通用站点规则不算，防顺带放开 script）
+     */
     static boolean allowsBrowserAction(List<Rule> allowRules, String action, Map<String, Object> args) {
         String wanted = Copies.trimmed(action).toLowerCase(Locale.ROOT);
         if (wanted.isEmpty() || allowRules.isEmpty() || args == null) {
             return false;
         }
+
+        // 构造一个临时 ToolCall 复用标准浏览器规则匹配逻辑，但强制要求规则带 "action:" 前缀
         Map<String, Object> scoped = new LinkedHashMap<>(args);
         scoped.put("action", wanted);
         ToolCall call = new ToolCall("browser-trust-check", ToolNames.BROWSER, scoped);
@@ -95,11 +109,16 @@ final class PermissionRuleMatcher {
         return false;
     }
 
+    /**
+     * 检查 allow 列表里是否有覆盖指定域名的通用浏览器站点规则（跳过带动作前缀的专用规则）
+     */
     static boolean allowsBrowserDomain(List<Rule> allowRules, String host) {
         String normalized = Copies.trimmed(host).toLowerCase(Locale.ROOT);
         if (normalized.isEmpty() || allowRules.isEmpty()) {
             return false;
         }
+
+        // 拼一个标准 https 探测地址，逐条过滤掉带 "action:" 前缀的规则后比对站点
         String probeUrl = "https://" + normalized + "/";
         for (Rule rule : allowRules) {
             if (!ToolNames.BROWSER.equalsIgnoreCase(rule.tool()) && !"*".equals(rule.tool())) {
@@ -117,6 +136,9 @@ final class PermissionRuleMatcher {
         return false;
     }
 
+    /**
+     * 匹配浏览器规则（支持 "站点"、"动作:"、"动作:站点" 三种写法）
+     */
     static boolean browserMatches(String specifier, ToolCall call) {
         String spec = Copies.trimmed(specifier).toLowerCase(Locale.ROOT);
         if (spec.isEmpty()) return false;
@@ -130,6 +152,9 @@ final class PermissionRuleMatcher {
         return false;
     }
 
+    /**
+     * 拆分浏览器限定串里的可选动作前缀（注意 http:// 和 https:// 的冒号不是动作分隔符）
+     */
     private static BrowserSpec parseBrowserSpec(String spec) {
         if (spec.startsWith("http://") || spec.startsWith("https://")) return new BrowserSpec("", spec);
         int colon = spec.indexOf(':');
@@ -137,6 +162,9 @@ final class PermissionRuleMatcher {
         return new BrowserSpec(spec.substring(0, colon), spec.substring(colon + 1).strip());
     }
 
+    /**
+     * 核对调用参数里的 action 是否满足规则要求的浏览器动作
+     */
     private static boolean matchesRequiredAction(String requiredAction, Map<String, Object> args) {
         if (requiredAction.isEmpty()) return true;
         Object rawAction = args.get("action");
@@ -161,6 +189,9 @@ final class PermissionRuleMatcher {
         return normalized.equals(specifier.strip().replace('\\', '/'));
     }
 
+    /**
+     * 检查命令里是否混入了连接符、管道、命令替换或重定向（命中就不给 allow 规则直接放行）
+     */
     static boolean hasCommandControl(String command) {
         return command.contains("&&") || command.contains("||") || command.contains(";") || command.contains("|")
                 || command.contains("\n") || command.contains("\r") || command.contains("`") || command.contains("$(")
@@ -182,6 +213,9 @@ final class PermissionRuleMatcher {
         return glob(pattern).matcher(normalized).matches();
     }
 
+    /**
+     * 对非 URL 的文件路径做 normalize 消除 .. 和冗余斜杠，防止路径变形绕过 glob 规则
+     */
     private static String normalizeGlobTarget(String raw) {
         if (raw.contains("://")) return raw;
         try {
@@ -192,6 +226,9 @@ final class PermissionRuleMatcher {
         }
     }
 
+    /**
+     * 按站点规则匹配目标 URL：本地回环强校验协议+主机+端口，外网支持完整 origin、*.域名 和通配主机
+     */
     private static boolean siteMatches(String siteSpec, String rawUrl) {
         String origin = Urls.originOf(rawUrl);
         if (origin == null) {
@@ -219,6 +256,9 @@ final class PermissionRuleMatcher {
         return host.equals(siteSpec) || globMatches(siteSpec, host);
     }
 
+    /**
+     * 抽取浏览器工具参数里的预期地址和目标地址（expected_url 与 url 都要过一遍）
+     */
     private static List<String> browserUrls(Map<String, Object> args) {
         List<String> urls = new ArrayList<>();
         for (String key : BROWSER_URL_KEYS) {
@@ -230,8 +270,13 @@ final class PermissionRuleMatcher {
         return urls;
     }
 
+    /**
+     * 把规则里的 glob 通配串转成不区分大小写的正则
+     */
     private static Pattern glob(String pattern) {
         StringBuilder regex = new StringBuilder();
+
+        // 逐字符转译 * / ** / ?，其余正则特殊字符全部加反斜杠转义
         for (int i = 0; i < pattern.length(); i++) {
             char ch = pattern.charAt(i);
             if (ch == '*') {
@@ -247,6 +292,9 @@ final class PermissionRuleMatcher {
         return Pattern.compile(regex.toString(), Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
     }
 
+    /**
+     * 处理单个 *（不跨目录）、**（跨目录）以及 **\/（可选多层前缀）
+     */
     private static int appendGlobWildcard(String pattern, int index, StringBuilder regex) {
         if (index + 1 >= pattern.length() || pattern.charAt(index + 1) != '*') {
             regex.append("[^/]*");

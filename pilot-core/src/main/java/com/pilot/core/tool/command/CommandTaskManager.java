@@ -83,6 +83,7 @@ public class CommandTaskManager implements AutoCloseable {
         this(storage, mapper, outputLimit, concurrencyLimit, retainedLimit, false);
     }
 
+    // 初始化存储、日志读写和进程监督器，启动时立刻从磁盘恢复上次遗留的任务状态
     CommandTaskManager(Path storage, ObjectMapper mapper, long outputLimit, int concurrencyLimit, int retainedLimit,
         boolean rollingLogs) {
         Checks.isNotNull(storage, "任务存储目录不能为空");
@@ -197,6 +198,7 @@ public class CommandTaskManager implements AutoCloseable {
         return quietMillis(sessionId, taskId, null);
     }
 
+    // 按指定归属会话查询命令距离上次吐日志已经安静了多久
     public long quietMillis(String sessionId, String taskId, String ownerSessionId) {
         CommandTaskEntry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
         if (entry == null) {
@@ -209,14 +211,13 @@ public class CommandTaskManager implements AutoCloseable {
         return TimeUnit.NANOSECONDS.toMillis(Math.max(0L, System.nanoTime() - mark));
     }
 
-    /**
-     * 前台任务转入后台继续运行
-     */
+    /** 前台任务转入后台继续运行 */
     public void markBackground(String sessionId, String taskId) {
         CommandTaskEntry entry = owned(sessionId, taskId);
         if (entry == null) {
             return;
         }
+        // 在条目锁内把 background 翻成 true 并落盘发布，已经退出或本来就在后台就跳过
         synchronized (entry) {
             Task current = entry.getTask();
             if (current.background() || !running(current)) {
@@ -244,6 +245,7 @@ public class CommandTaskManager implements AutoCloseable {
         return logLength(sessionId, taskId, null);
     }
 
+    // 查询任务当前累计输出的日志总码点数
     public long logLength(String sessionId, String taskId, String ownerSessionId) {
         CommandTaskEntry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
         if (entry == null) {
@@ -254,6 +256,7 @@ public class CommandTaskManager implements AutoCloseable {
         }
     }
 
+    // 列出当前会话下所有受管命令，按启动时间从新到旧排
     public List<Task> list(String sessionId) {
         store.sessionDirectory(sessionId);
         return entries.values().stream().map(CommandTaskEntry::getTask)
@@ -286,6 +289,7 @@ public class CommandTaskManager implements AutoCloseable {
         return stop(sessionId, taskId, null);
     }
 
+    // 请求停止单个受管命令（标记 CANCELLED 并回收进程树）
     public Task stop(String sessionId, String taskId, String ownerSessionId) {
         CommandTaskEntry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
         if (entry == null) {
@@ -340,9 +344,10 @@ public class CommandTaskManager implements AutoCloseable {
         return CommandTaskProcessTree.isZombieStatus(status);
     }
 
+    // 幂等优雅关闭：锁内把所有还在跑的任务标停并关线程池，锁外等虚拟线程收尾（超时强杀）
     @Override
     public void close() {
-        synchronized (this) {
+        synchronized (this) { // 先置关闭标记并给所有任务发停止信号，阻止新任务再进来
             if (closed) {
                 return;
             }
@@ -351,6 +356,7 @@ public class CommandTaskManager implements AutoCloseable {
                 entry -> supervisor.requestStop(entry, CommandTaskStatus.INTERRUPTED, "服务停止，命令已终止"));
             workers.shutdown();
         }
+        // 等输出读取和监督线程有序退出，5 秒没退完再 shutdownNow 强行收场
         try {
             if (!workers.awaitTermination(5, TimeUnit.SECONDS)) {
                 workers.shutdownNow();
@@ -362,6 +368,7 @@ public class CommandTaskManager implements AutoCloseable {
         }
     }
 
+    // 启动前硬校验：会话未关闭、超时合法、命令非空且不超长、并发数没撞天花板
     private void validateStartPreconditions(String sessionId, String displayCommand, ProcessBuilder builder,
         boolean background, long timeoutMillis) {
         store.sessionDirectory(sessionId);
@@ -376,6 +383,7 @@ public class CommandTaskManager implements AutoCloseable {
             () -> new IllegalStateException("后台命令并发数已达上限 " + concurrencyLimit));
     }
 
+    // 进程拉起中途失败时的收尾：杀掉可能已起半截的进程、把脱敏失败态落盘并补发完成通知
     private void handleStartFailure(String id, String displayCommand, CommandTaskEntry entry, List<String> secrets,
         Exception failure) {
         log.warn("命令启动失败（{}）：{}", displayCommand, failure.toString());
@@ -391,11 +399,13 @@ public class CommandTaskManager implements AutoCloseable {
         notifyCompletion(entry, failed);
     }
 
+    // 仅在任务首次进入终态时广播一次完成事件（附带尾日志）；单个监听器抛异常不影响其他监听器
     private void notifyCompletion(CommandTaskEntry entry, Task terminal) {
         if (terminal == null || running(terminal) || completionListeners.isEmpty()
             || !entry.markCompletionNotified()) {
             return;
         }
+        // 尽量顺手带一段尾日志，读失败就退化为空串不阻塞通知
         String tailText = "";
         try {
             LogChunk tailChunk = tail(terminal.sessionId(), terminal.taskId(), COMPLETION_TAIL_CHARS, null);
@@ -405,6 +415,7 @@ public class CommandTaskManager implements AutoCloseable {
         } catch (RuntimeException e) {
             log.debug("读取命令完成尾日志失败 {}（{}）", terminal.taskId(), e.getClass().getSimpleName());
         }
+        // 逐个通知订阅方，隔离单个回调异常
         CompletionEvent event = new CompletionEvent(terminal, tailText);
         for (Consumer<CompletionEvent> listener : completionListeners) {
             try {
@@ -415,6 +426,7 @@ public class CommandTaskManager implements AutoCloseable {
         }
     }
 
+    // 校验会话合法并做归属隔离，防止跨会话越权查停别人的任务
     private CommandTaskEntry owned(String session, String id) {
         store.sessionDirectory(session);
         CommandTaskEntry entry = id == null ? null : entries.get(id);

@@ -31,10 +31,15 @@ final class TrustedWorkspaceAllowStore {
     private TrustedWorkspaceAllowStore() {
     }
 
+    /**
+     * 整体覆盖某工作区的受信任 allow 规则列表；列表为空时删掉该工作区条目
+     */
     static void save(Path userDir, Path workspace, List<String> allow) throws IOException {
         Checks.isNotNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
         Path file = Checks.isNotNull(PermissionRuleStore.workspaceAllowFile(userDir),
                 () -> new IOException("缺少用户配置目录，无法保存放行规则"));
+
+        // 锁内读改写整份 workspace-allow.json，防止并发审批把彼此刚存的规则覆盖掉
         String key = workspaceKey(workspace);
         List<String> cleaned = PermissionRuleStore.cleanRuleStrings(allow);
         synchronized (LOCK) {
@@ -49,10 +54,15 @@ final class TrustedWorkspaceAllowStore {
         }
     }
 
+    /**
+     * 给指定工作区原子追加一条受信任 allow 规则（自动去重），并返回追加后的完整列表
+     */
     static List<String> append(Path userDir, Path workspace, String rule) throws IOException {
         Checks.isNotNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
         Path file = Checks.isNotNull(PermissionRuleStore.workspaceAllowFile(userDir),
                 () -> new IOException("缺少用户配置目录，无法保存放行规则"));
+
+        // 锁内完成「读取旧列表 -> 去重追加 -> 原子写盘」，避免连点两次“始终允许”丢规则
         String cleanedRule = Copies.trimmed(rule);
         String key = workspaceKey(workspace);
         synchronized (LOCK) {
@@ -72,10 +82,15 @@ final class TrustedWorkspaceAllowStore {
         }
     }
 
+    /**
+     * 读取 ~/.pilot/workspace-allow.json 并把当前工作区对应的 allow 规则并入目标列表
+     */
     static void merge(Path file, Path workspace, List<Rule> allow, List<String> loadIssues) {
         if (file == null || workspace == null || !Files.isRegularFile(file)) {
             return;
         }
+
+        // 文件坏掉时记告警并降级为空，不影响主流程启动
         Map<?, ?> root;
         try {
             root = PermissionRuleStore.MAPPER.readValue(Files.readAllBytes(file), Map.class);
@@ -85,12 +100,17 @@ final class TrustedWorkspaceAllowStore {
             log.warn("{}", issue);
             return;
         }
+
+        // 只取当前工作区键名下的规则，确保不同项目的授权互相隔离
         if (root == null || !(root.get("workspaces") instanceof Map<?, ?> workspaces)) {
             return;
         }
         PermissionRuleStore.collect(resolveConfiguredRules(workspaces, workspace), allow);
     }
 
+    /**
+     * 先按真实路径键查，查不到再按原始规范化路径兜底，兼容软链或目录未创建时的历史键
+     */
     private static Object resolveConfiguredRules(Map<?, ?> workspaces, Path workspace) {
         Object configured = workspaces.get(workspaceKey(workspace));
         if (configured != null) return configured;
@@ -100,6 +120,9 @@ final class TrustedWorkspaceAllowStore {
         return workspaces.get(fallback);
     }
 
+    /**
+     * 计算跨平台一致的工作区唯一键：尽量解真实路径、统一正斜杠、去末尾斜杠，Windows 转小写
+     */
     static String workspaceKey(Path workspace) {
         Path normalized = Checks.isNotNull(workspace, "工作区路径 workspace 不能为空").toAbsolutePath().normalize();
         try {
@@ -116,6 +139,9 @@ final class TrustedWorkspaceAllowStore {
         return HostOs.isWindows() ? key.toLowerCase(Locale.ROOT) : key;
     }
 
+    /**
+     * 从根 JSON 中抽出 workspaces 映射表并清洗每条工作区的规则数组
+     */
     private static Map<String, List<String>> readWorkspaceAllowMap(Map<String, Object> root) {
         Map<String, List<String>> result = new LinkedHashMap<>();
         if (!(root.get("workspaces") instanceof Map<?, ?> entries)) return result;
@@ -127,6 +153,9 @@ final class TrustedWorkspaceAllowStore {
         return result;
     }
 
+    /**
+     * 清洗反序列化出来的原始列表：去空、去首尾空白并去重
+     */
     private static List<String> cleanRawAllowList(List<?> values) {
         return values.stream()
                 .filter(item -> item != null && !String.valueOf(item).isBlank())
@@ -135,6 +164,9 @@ final class TrustedWorkspaceAllowStore {
                 .toList();
     }
 
+    /**
+     * 原子写回 workspace-allow.json，并把目录和文件权限收紧到仅当前用户可读写（0700 / 0600）
+     */
     private static void writeFile(Path file, Map<String, Object> root, Map<String, List<String>> workspaces)
             throws IOException {
         if (workspaces.isEmpty()) {
@@ -148,6 +180,9 @@ final class TrustedWorkspaceAllowStore {
         applyPosixPermissions(file, "rw-------");
     }
 
+    /**
+     * 在 POSIX 系统上收紧文件权限位，Windows 等不支持 POSIX 的平台静默跳过
+     */
     private static void applyPosixPermissions(Path path, String perms) {
         try {
             Files.setPosixFilePermissions(path, PosixFilePermissions.fromString(perms));

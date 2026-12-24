@@ -46,6 +46,9 @@ public class PolicyPermissionGate implements PermissionGate {
         this.sandboxEnabled = sandboxEnabled == null ? SANDBOX_OFF : sandboxEnabled;
     }
 
+    /**
+     * 综合当前权限档位、工具属性和三层安全边界，裁决本次调用是放行、拒绝还是弹审批
+     */
     @Override
     public PermissionResult check(ToolCall call, Tool tool) {
         Map<String, Object> args = call == null ? null : call.args();
@@ -118,6 +121,9 @@ public class PolicyPermissionGate implements PermissionGate {
         return true;
     }
 
+    /**
+     * 判断本次调用是否显式要求脱离 OS 沙箱执行
+     */
     private static boolean isUnsandboxed(Map<String, Object> args) {
         if (args == null || args.isEmpty()) {
             return false;
@@ -126,6 +132,9 @@ public class PolicyPermissionGate implements PermissionGate {
                 || "unsandboxed_once".equalsIgnoreCase(String.valueOf(args.getOrDefault("sandboxMode", "")));
     }
 
+    /**
+     * 判断本次调用是否触及工作区外部目录或外部站点
+     */
     private static boolean isOutsideWorkspace(Map<String, Object> args) {
         if (args == null || args.isEmpty()) {
             return false;
@@ -135,6 +144,9 @@ public class PolicyPermissionGate implements PermissionGate {
                 || Boolean.TRUE.equals(args.get("external"));
     }
 
+    /**
+     * 区分「需要确认但非破坏性」和「真正有破坏性」的 confirm 动作（比如浏览器仅上传/下载/清配置算破坏性）
+     */
     private static boolean isDestructiveConfirm(String toolName, Map<String, Object> args, boolean confirm,
             boolean unsandboxed) {
         if (!confirm || unsandboxed) {

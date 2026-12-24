@@ -48,6 +48,8 @@ class RunCommandArgs {
      */
     static RunCommandArgs parse(Map<String, Object> args) {
         Map<String, Object> safe = args == null ? Map.of() : args;
+
+        // 清洗 command 与可选 workdir：空白命令归为 null，由后续准备步骤统一报缺参
         Object rawCommand = safe.get("command");
         String command = rawCommand == null ? null : rawCommand.toString().strip();
         if (command != null && command.isEmpty()) {
@@ -60,6 +62,8 @@ class RunCommandArgs {
                 "workdir 必须是工作区内的非空目录路径");
             workdir = (String)rawWorkdir;
         }
+
+        // 强校验布尔开关和出沙箱理由的类型，避免模型误传字符串 "true" 造成静默语义偏差
         Object rawEscalation = safe.get("escalation_reason");
         Checks.isTrue(rawEscalation == null || rawEscalation instanceof String, "escalation_reason 必须是字符串");
         Boolean unsandboxed = booleanValue(safe, "unsandboxed");
@@ -98,6 +102,7 @@ class RunCommandArgs {
         }
     }
 
+    // 合并策略自动识别的出沙箱原因与模型填写的 escalation_reason（先做单行截断与脱敏）
     static String resolveUnsandboxedReason(RunCommandArgs args, String autoDetectedReason) {
         String custom = args == null ? null : args.getEscalationReason();
         String cleanedCustom = custom == null || custom.isBlank() ? null
@@ -111,9 +116,12 @@ class RunCommandArgs {
         return null;
     }
 
+    // 解析超时毫秒数：后台默认 0（不限），前台默认 120 秒，单次最高封顶 600 秒
     static long resolveTimeoutMs(Object value, boolean background) {
         long fallback = background ? 0 : DEFAULT_TIMEOUT_MS / 1000;
         long seconds = fallback;
+
+        // 兼容 JSON 数字和数字字符串，解析失败回退默认值
         if (value instanceof Number number) {
             seconds = number.longValue();
         } else if (value != null) {
@@ -150,6 +158,7 @@ class RunCommandArgs {
      * 构造 run_command 的 JSON Schema 参数定义
      */
     static Map<String, Object> buildSchema(boolean supportsBackground) {
+        // 基础同步参数所有运行环境都暴露
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("command", ToolSchemas.string("完整命令，如 \"mvn -q test\""));
         properties.put("workdir", ToolSchemas.string("可选，工作区内相对目录或项目附加目录，默认根目录"));
@@ -158,6 +167,8 @@ class RunCommandArgs {
         properties.put("unsandboxed",
             Map.of("type", "boolean", "default", false, "description", "可选：确需脱离 OS 沙箱（如全局安装）时设 true，经用户确认仅本次生效"));
         properties.put("escalation_reason", ToolSchemas.string("可选：unsandboxed=true 时的简明原因"));
+
+        // 仅接入了托管任务管理器时才暴露 background / interactive / pty 三个后台交互字段
         if (!supportsBackground) return ToolSchemas.object(properties, List.of("command"));
         properties.put("background", Map.of("type", "boolean", "default", false, "description",
             "仅常驻服务或 interactive=true 时设 true；普通测试与构建保持 false（默认 false，超时自动转后台）"));

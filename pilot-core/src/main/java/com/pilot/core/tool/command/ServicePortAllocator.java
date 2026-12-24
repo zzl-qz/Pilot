@@ -39,6 +39,7 @@ final class ServicePortAllocator {
     private ServicePortAllocator() {
     }
 
+    // 决定受管服务最终端口：指定端口被占且允许 autoPort 时自动换空闲回环口，否则直接报出占用进程提示
     static Integer resolveServicePort(Integer requestedPort, boolean autoPort) throws IOException {
         if (requestedPort == null || (autoPort && !isLoopbackPortFree(requestedPort))) {
             return autoPort ? allocateLoopbackPort() : null;
@@ -51,11 +52,13 @@ final class ServicePortAllocator {
         throw new IllegalStateException("端口 " + requestedPort + " 已被占用" + note + "；可改传 autoPort=true 自动分配空闲回环端口");
     }
 
+    // 跨平台查询占用指定 TCP 端口的监听进程（Windows 用 netstat，Unix 优先 lsof、查不到再试 ss）
     static String diagnosePortOwner(int port) {
         if (port < 1 || port > 65535) {
             return "";
         }
         try {
+            // 某些精简 Linux 镜像没装 lsof，Unix 下 lsof 没结果时自动降级到 ss
             Map<Long, String> owners = HostOs.isWindows()
                 ? parseNetstatOutput(runDiagnosticCommand(List.of("netstat", "-ano", "-p", "TCP")), port)
                 : parseLsofOutput(
@@ -70,9 +73,12 @@ final class ServicePortAllocator {
         }
     }
 
+    // 解析 lsof -F pcn 机器可读输出：'p' 行表示 PID，紧跟的 'c' 行表示进程名
     static Map<Long, String> parseLsofOutput(String output) {
         Map<Long, String> owners = new LinkedHashMap<>();
         Long currentPid = null;
+
+        // lsof -F 输出按进程分块，每遇到 p<pid> 切换当前 PID，遇到 c<cmd> 补齐进程名
         for (String line : output == null || output.isBlank() ? new String[0] : output.split("\\R")) {
             if (line.length() < 2) continue;
             char tag = line.charAt(0);
@@ -88,6 +94,7 @@ final class ServicePortAllocator {
         return owners;
     }
 
+    // 解析 Linux ss -ltnp 输出中的 users:(("proc",pid=123,...)) 片段
     static Map<Long, String> parseSsOutput(String output) {
         Map<Long, String> owners = new LinkedHashMap<>();
         Matcher m = output == null || output.isBlank() ? null : SS_USER_PATTERN.matcher(output);
@@ -100,6 +107,7 @@ final class ServicePortAllocator {
         return owners;
     }
 
+    // 解析 Windows netstat -ano 输出，筛选指定端口的 TCP LISTENING 行并提取 PID
     static Map<Long, String> parseNetstatOutput(String output, int port) {
         Map<Long, String> owners = new LinkedHashMap<>();
         for (String line : output == null || output.isBlank() ? new String[0] : output.split("\\R")) {
@@ -112,6 +120,7 @@ final class ServicePortAllocator {
         return owners;
     }
 
+    // 格式化最多 3 个占用进程信息，优先通过 ProcessHandle 补出完整命令行便于用户定位
     static String formatPortOwners(Map<Long, String> owners) {
         if (owners == null || owners.isEmpty()) {
             return "";
@@ -126,12 +135,14 @@ final class ServicePortAllocator {
         }).reduce((a, b) -> a + ", " + b).orElse("");
     }
 
+    // 检查本机回环端口是否真正空闲可用
     static boolean isLoopbackPortFree(int port) {
         return isLoopbackPortFree(port, ServicePortAllocator::isPortListening,
             p -> tryBind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), p)),
             p -> tryBind(new InetSocketAddress(p)));
     }
 
+    // 先排除非法端口、Pilot 受保护端口和已有 TCP 监听，再通过试绑 socket 确认端口可分配
     static boolean isLoopbackPortFree(int port, IntPredicate listeningCheck, ServiceReadinessProbe.PortBinder loopbackBind,
         ServiceReadinessProbe.PortBinder wildcardBind) {
         if (port < 1 || port > 65535 || OsSandbox.protectedLocalPorts().contains(port) || listeningCheck.test(port)) {
@@ -156,12 +167,14 @@ final class ServicePortAllocator {
         }
     }
 
+    // 区分“权限不足”和“地址已占用”，避免把端口冲突误当成低端口权限问题去二次试绑
     static boolean isPermissionDenied(IOException e) {
         String msg = e == null || e.getMessage() == null ? "" : e.getMessage().toLowerCase(Locale.ROOT);
         return !msg.contains("address already in use") && !msg.contains("in use") && (msg.contains("permission denied")
             || msg.contains("access is denied") || msg.contains("eacces") || msg.contains("operation not permitted"));
     }
 
+    // 让操作系统分配一个空闲回环临时端口，并重试避开 Pilot 受保护控制端口
     static int allocateLoopbackPort() throws IOException {
         Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
         InetAddress loopback = InetAddress.getByName("127.0.0.1");
@@ -172,6 +185,7 @@ final class ServicePortAllocator {
         throw new IOException("无法分配空闲本机回环端口");
     }
 
+    // 绑定 127.0.0.1:0 获取系统挑出的空闲端口后立刻关闭，关闭 SO_REUSEADDR 避免复用冲突端口
     private static int tryAllocateLoopbackPort(InetAddress loopback) throws IOException {
         try (ServerSocket socket = new ServerSocket()) {
             socket.setReuseAddress(false);
@@ -180,6 +194,7 @@ final class ServicePortAllocator {
         }
     }
 
+    // 在短超时内尝试建立一次 TCP 连接，用来探测端口是否已在监听
     static boolean tryTcpConnect(String host, int port, int timeoutMs) {
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress(InetAddress.getByName(host), port), timeoutMs);
@@ -189,6 +204,7 @@ final class ServicePortAllocator {
         }
     }
 
+    // 同时探测 IPv4(127.0.0.1) 和 IPv6(::1)，防只监听 ::1 的服务被误判为空闲
     private static boolean isPortListening(int port) {
         return tryTcpConnect("127.0.0.1", port, PORT_CHECK_TIMEOUT_MS)
             || tryTcpConnect("::1", port, PORT_CHECK_TIMEOUT_MS);
@@ -211,9 +227,11 @@ final class ServicePortAllocator {
         }
     }
 
+    // 以有界输出（64 KiB）和短超时（1.2s）运行本机诊断命令，超时强制杀掉绝不拖慢服务启动
     private static String runDiagnosticCommand(List<String> command) {
         Process proc = null;
         try {
+            // 先限量读输出再等退出，防止诊断输出过大或命令卡住导致当前线程阻塞
             proc = new ProcessBuilder(command).redirectErrorStream(true).start();
             byte[] buf = proc.getInputStream().readNBytes(PORT_OWNER_MAX_OUTPUT_BYTES);
             if (!proc.waitFor(PORT_OWNER_DIAG_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {

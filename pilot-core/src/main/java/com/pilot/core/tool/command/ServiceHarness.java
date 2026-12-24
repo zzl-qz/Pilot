@@ -18,10 +18,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.Setter;
 
-/**
- * 受管本地服务生命周期引擎：负责在安全边界内启动本地开发/测试服务、分配防冲突回环端口、
- * 执行有界退避就绪探活、早退快返，以及按会话/运行自动回收整棵进程树
- */
+/** 受管本地服务管理器：负责在安全边界内起停开发/测试服务、防端口冲突、轮询探活并在结束时收干净整棵进程树 */
 public class ServiceHarness implements AutoCloseable {
 
     public static final int DEFAULT_MAX_SERVICES_PER_SESSION = 6; // 单会话默认活跃受管服务上限
@@ -149,6 +146,7 @@ public class ServiceHarness implements AutoCloseable {
             MAX_POLL_INTERVAL_MS, STARTUP_GRACE_MS, STOP_WAIT_TIMEOUT_MS);
     }
 
+    // 初始化服务上限与探活等待器，超参非法直接失败
     ServiceHarness(CommandTaskManager taskManager, int maxServicesPerSession, int maxRestartsPerRunName,
         long initialPollMs, long maxPollMs, long startupGraceMs, long stopWaitMs) {
         this.taskManager = Checks.isNotNull(taskManager, "命令任务管理器不能为空");
@@ -162,10 +160,9 @@ public class ServiceHarness implements AutoCloseable {
             svc -> services.remove(new ServiceKey(svc.getBase().sessionId(), svc.getBase().name()), svc));
     }
 
-    /**
-     * 启动受管本地服务并执行有界就绪探活；同名服务先停旧实例（幂等替换）
-     */
+    /** 启动受管本地服务并等到探活就绪；如果已有同名服务，先停掉旧实例再拉新的 */
     public ServiceOutcome start(StartRequest request) {
+        // 先校验参数再占坑；顺序不能乱，避免无效请求白白消耗防风暴重启次数
         ServiceLaunchPlanner.ValidatedStart validated = ServiceLaunchPlanner.validateStartRequest(request);
         if (validated.getError() != null) {
             return ServiceOutcome.error(null, validated.getError(), "");
@@ -180,10 +177,9 @@ public class ServiceHarness implements AutoCloseable {
         return launchAndAwait(validated);
     }
 
-    /**
-     * 查询单个受管服务的实时状态（刷新底层进程存活态，崩溃即刻可见）
-     */
+    /** 查询单个受管服务的最新状态（会实时刷新底层进程是否还活着） */
     public ServiceOutcome status(String sessionId, String name) {
+        // 先校验会话和服务名并从登记表捞出实例
         ServiceKey key = validKey(sessionId, name);
         if (key == null) {
             return ServiceOutcome.error(null, "会话或服务名参数无效", "");
@@ -192,6 +188,7 @@ public class ServiceHarness implements AutoCloseable {
         if (service == null) {
             return ServiceOutcome.error(null, "当前会话没有名为 \"" + key.getName() + "\" 的受管服务", "");
         }
+        // 刷新实时状态快照并附带末尾日志，服务崩了也能一眼看到原因
         ServiceInfo info = waiter.snapshot(service);
         String tail = ServiceLaunchPlanner.readLogTail(taskManager, key.getSessionId(), service.getBase().taskId(),
             ServiceReadinessWaiter.FAILURE_TAIL_CHARS, 0);
@@ -200,10 +197,9 @@ public class ServiceHarness implements AutoCloseable {
         return ServiceOutcome.ok(info, msg, tail);
     }
 
-    /**
-     * 读取指定受管服务的增量脱敏日志
-     */
+    /** 从指定 offset 增量读取服务日志，单次长度按上限截断防撑爆上下文 */
     public ServiceLogs logs(String sessionId, String name, long offset, int limit) {
+        // 先核对参数和目标服务是否存在
         ServiceKey key = validKey(sessionId, name);
         if (key == null) {
             return ServiceLogs.error("会话或服务名参数无效");
@@ -215,6 +211,7 @@ public class ServiceHarness implements AutoCloseable {
         if (service == null) {
             return ServiceLogs.error("当前会话没有名为 \"" + key.getName() + "\" 的受管服务");
         }
+        // 把读取长度限制在允许区间内，再从底层任务日志里切一段返回
         int boundedLimit = Math.max(1, Math.min(limit <= 0 ? DEFAULT_LOG_LIMIT : limit, MAX_LOG_LIMIT));
         CommandTaskManager.LogChunk chunk =
             taskManager.logs(key.getSessionId(), service.getBase().taskId(), offset, boundedLimit);
@@ -225,14 +222,13 @@ public class ServiceHarness implements AutoCloseable {
             chunk.text(), chunk.eof(), chunk.truncated(), "");
     }
 
-    /**
-     * 停止单个受管服务及其整棵进程树
-     */
+    /** 停止单个受管服务并杀干净整棵子进程树 */
     public ServiceOutcome stop(String sessionId, String name) {
         ServiceKey key = validKey(sessionId, name);
         if (key == null) {
             return ServiceOutcome.error(null, "会话或服务名参数无效", "");
         }
+        // 先在锁内摘表并标 cancelled，再在锁外等进程退出，避免长时间占锁阻塞其他服务操作
         ManagedService service;
         synchronized (lock) {
             service = services.remove(key);
@@ -247,9 +243,7 @@ public class ServiceHarness implements AutoCloseable {
         return ServiceOutcome.ok(waiter.snapshot(service), "已停止服务 \"" + key.getName() + "\"", "");
     }
 
-    /**
-     * 停止指定会话下的全部受管服务（不清除本 run 重启计数，防止 stop_all 绕过防风暴上限）
-     */
+    /** 停止指定会话的全部受管服务（故意保留本 run 重启计数，防止 stop_all 绕过防风暴限制） */
     public List<ServiceInfo> stopAll(String sessionId) {
         String validSession = ServiceReadinessProbe.normalizeSession(sessionId);
         if (validSession == null) {
@@ -262,9 +256,7 @@ public class ServiceHarness implements AutoCloseable {
         }).toList();
     }
 
-    /**
-     * 列出指定会话内登记的受管服务，按运行中优先、启动时间倒序排列
-     */
+    /** 列出指定会话里登记的服务，活着的排前面、再按启动时间倒序 */
     public List<ServiceInfo> list(String sessionId) {
         String validSession = ServiceReadinessProbe.normalizeSession(sessionId);
         if (validSession == null) {
@@ -276,9 +268,7 @@ public class ServiceHarness implements AutoCloseable {
             .toList();
     }
 
-    /**
-     * 回收指定 (sessionId, runId) 启动的全部受管服务，并重置该 run 的重启计数
-     */
+    /** 回收指定 (sessionId, runId) 起过的全部服务，同时清掉这一轮的重启计数 */
     public int stopByRun(String sessionId, String runId) {
         String s = ServiceReadinessProbe.normalizeSession(sessionId);
         if (s == null) {
@@ -292,9 +282,7 @@ public class ServiceHarness implements AutoCloseable {
         return targets.size();
     }
 
-    /**
-     * 回收指定会话的全部受管服务，并清理该会话的重启计数
-     */
+    /** 回收指定会话的全部服务，并清掉该会话的重启计数 */
     public int stopBySession(String sessionId) {
         String s = ServiceReadinessProbe.normalizeSession(sessionId);
         if (s == null) {
@@ -306,10 +294,11 @@ public class ServiceHarness implements AutoCloseable {
         return targets.size();
     }
 
+    /** 幂等关闭管理器：锁内一次性摘出所有服务并置关闭标记，锁外逐个停进程并关探活器 */
     @Override
     public void close() {
         List<ManagedService> targets;
-        synchronized (lock) {
+        synchronized (lock) { // 锁内先清空登记表和计数，防止关停期间又冒出新服务
             if (closed) {
                 return;
             }
@@ -327,6 +316,7 @@ public class ServiceHarness implements AutoCloseable {
         return status == ServiceStatus.READY || status == ServiceStatus.RUNNING || status == ServiceStatus.STARTING;
     }
 
+    // 锁内占坑：依次卡防风暴重启上限和单会话并发上限，顺手摘掉同名旧实例
     private SlotReservation reserveStartSlot(String sessionId, String runId, String name) {
         ServiceKey key = new ServiceKey(sessionId, name);
         RestartKey restartKey = new RestartKey(sessionId, runId, name);
@@ -334,7 +324,7 @@ public class ServiceHarness implements AutoCloseable {
             if (closed) {
                 return new SlotReservation(null, "服务管理器已关闭，无法启动新服务");
             }
-            int previousStarts = restartCounts.getOrDefault(restartKey, 0);
+            int previousStarts = restartCounts.getOrDefault(restartKey, 0); // 防同名服务无限崩了又起
             if (previousStarts > maxRestartsPerRunName) {
                 return new SlotReservation(null,
                     "服务 \"" + name + "\" 在当前运行中已重启 " + maxRestartsPerRunName + " 次，达到防风暴上限，已阻止继续重启。请先排查日志根因后再处理。");
@@ -343,7 +333,7 @@ public class ServiceHarness implements AutoCloseable {
                 return new SlotReservation(null,
                     "当前会话运行中的受管服务已达上限（" + maxServicesPerSession + " 个）；请先停止不再需要的服务再启动新服务。");
             }
-            ManagedService previous = services.remove(key);
+            ManagedService previous = services.remove(key); // 先把同名旧实例标 cancelled 摘出来，等会到锁外再停
             if (previous != null) {
                 previous.setCancelled(true);
             }
@@ -352,6 +342,7 @@ public class ServiceHarness implements AutoCloseable {
         }
     }
 
+    // 执行真正的启动和就绪等待：准备端口环境 -> 拉进程 -> 登记实例 -> 轮询探活并缓存配方
     private ServiceOutcome launchAndAwait(ServiceLaunchPlanner.ValidatedStart v) {
         // 1. 生成端口/环境/探活启动计划并拉起底层服务进程
         ServiceLaunchPlanner.LaunchPlan plan = ServiceLaunchPlanner.prepare(v);
@@ -413,11 +404,12 @@ public class ServiceHarness implements AutoCloseable {
         return outcome;
     }
 
+    // 进程拉起后二次复核并发关闭和上限，再把活实例写进登记表；被挤掉或拒绝的旧/新实例到锁外停掉
     private String registerLiveService(ManagedService service) {
         ManagedService raced = null;
         String rejectReason = null;
         ServiceKey key = new ServiceKey(service.getBase().sessionId(), service.getBase().name());
-        synchronized (lock) {
+        synchronized (lock) { // 锁内二次检查，防止拉进程这段空窗期里管理器刚关或并发把槽位占满
             if (closed) {
                 service.setCancelled(true);
                 rejectReason = "服务管理器已关闭，新启动的服务已回收";
@@ -426,7 +418,7 @@ public class ServiceHarness implements AutoCloseable {
                 rejectReason = "当前会话运行中的受管服务已达上限（" + maxServicesPerSession + " 个）；请先停止不再需要的服务再启动新服务。";
             } else {
                 pruneInactiveLocked();
-                raced = services.put(key, service);
+                raced = services.put(key, service); // 两个同名请求并发起时，后进来的顶掉先登记的
                 if (raced != null) {
                     raced.setCancelled(true);
                 }
@@ -442,16 +434,18 @@ public class ServiceHarness implements AutoCloseable {
         return null;
     }
 
+    // 校验并规整 (sessionId, name)，任意一个不合法就返回 null
     private static ServiceKey validKey(String sessionId, String name) {
         String s = ServiceReadinessProbe.normalizeSession(sessionId);
         String n = ServiceReadinessProbe.normalizeServiceName(name);
         return s == null || n == null ? null : new ServiceKey(s, n);
     }
 
+    // 锁内一次性把命中的服务摘出登记表并标 cancelled，按需顺手清掉对应的重启计数
     private List<ManagedService> drainMatching(Predicate<ManagedService> serviceFilter,
         Predicate<RestartKey> restartFilter) {
         List<ManagedService> targets = new ArrayList<>();
-        synchronized (lock) {
+        synchronized (lock) { // 只在锁内摘引用，真正的杀进程放锁外避免阻塞其他会话
             for (var it = services.entrySet().iterator(); it.hasNext();) {
                 ManagedService svc = it.next().getValue();
                 if (serviceFilter.test(svc)) {
@@ -467,6 +461,7 @@ public class ServiceHarness implements AutoCloseable {
         return targets;
     }
 
+    // 统计会话里除 excludedName 外仍在跑的服务数（同名重启替换时不把自己算进上限）
     private int countActiveServicesLocked(String sessionId, String excludedName) {
         int count = 0;
         for (ManagedService svc : services.values()) {
@@ -479,11 +474,12 @@ public class ServiceHarness implements AutoCloseable {
         return count;
     }
 
+    // 登记表快满时按启动时间从老到新淘汰已退出的历史记录，防止内存只增不减
     private void pruneInactiveLocked() {
         if (services.size() < MAX_RETAINED_SERVICES) {
             return;
         }
-        List<Map.Entry<ServiceKey, ManagedService>> inactive = services.entrySet().stream()
+        List<Map.Entry<ServiceKey, ManagedService>> inactive = services.entrySet().stream() // 只淘汰已经不跑的历史项
             .filter(entry -> !CommandToolSupport
                 .running(taskManager.get(entry.getValue().getBase().sessionId(), entry.getValue().getBase().taskId())))
             .sorted(Comparator.comparing(entry -> entry.getValue().getBase().startedAt())).toList();

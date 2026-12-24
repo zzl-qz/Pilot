@@ -32,12 +32,14 @@ final class RunCommandArgChecks {
      * 仅当单行无危险构造且仅因未加引号的括号/Windows 反斜杠导致 Bash 语法报错时，才允许回退到字面量转义的 CommandChain
      */
     static boolean canFallbackLiteralSyntaxError(String raw, PilotNativeShell.ShellInspection ast) {
+        // 只要 AST 识别出任何控制流、命令替换、eval、危险转义或包含换行，一律不回退，宁可报错也不漏放
         if (!ast.parsed() || !ast.hasSyntaxError() || ast.depthExceeded() || ast.hasControlFlow() || ast.hasBackground()
             || ast.hasCommandSubstitution() || ast.hasProcessSubstitution() || ast.hasEvalOrSource()
             || ast.hasUnsafeAnsiCString() || ast.hasUnsafeDotnetCall() || ast.hasDynamicCommandName()
             || raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
             return false;
         }
+        // 再挡一遍 shell 控制流关键字，最后确认 CommandChain 能完整按字面量解析才放行回退
         String lower = " " + raw.toLowerCase(Locale.ROOT) + " ";
         for (String kw : SHELL_CONTROL_KEYWORDS) {
             if (lower.contains(kw)) {
@@ -58,6 +60,8 @@ final class RunCommandArgChecks {
         if (parsed.error() != null) {
             return true;
         }
+
+        // 逐段检查：任一段命中硬红线/自保护/禁止规则就直接返回 true 让执行层报错，否则所有段都只读才算只读
         boolean readOnly = true;
         for (CommandChain.Segment segment : parsed.segments()) {
             CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
@@ -75,6 +79,7 @@ final class RunCommandArgChecks {
         return readOnly;
     }
 
+    // 校验 interactive 与 pty 标志的前置组合约束（都必须配 background=true 且仅支持单条无重定向命令）
     static String validateInteractiveAndPty(RunCommandArgs args, boolean supportsTasks, boolean background,
         boolean chained, boolean redirected, String stdinText) {
         boolean interactive = Boolean.TRUE.equals(args.getInteractive());
@@ -89,6 +94,7 @@ final class RunCommandArgChecks {
         return null;
     }
 
+    // 校验交互式输入通道的约束：前台调用和 heredoc 均不能开启 interactive
     private static String validateInteractiveOptions(boolean supportsTasks, boolean background, boolean chained,
         boolean redirected, String stdinText) {
         if (!supportsTasks) return "ERROR: 当前运行环境不支持交互式命令";
@@ -115,6 +121,7 @@ final class RunCommandArgChecks {
         return null;
     }
 
+    // 拆出 --prefix=/path、--dir=/path、--cwd=/path 这类等号紧贴形态的 [标志名, 目录值]
     private static String[] extractAttachedDirSelector(String token) {
         for (String flag : DIR_SELECTOR_PREFIXES) {
             if (token.startsWith(flag)) {
@@ -124,6 +131,7 @@ final class RunCommandArgChecks {
         return null;
     }
 
+    // 校验目录选择器给出的路径真实存在且在工作区内
     private static String validatePackageDirectoryTarget(String selector, String value, Path workdir,
         PathValidator paths) {
         if (value.isBlank() || value.startsWith("-")) return selector + " 缺少目录";
@@ -139,11 +147,14 @@ final class RunCommandArgChecks {
      * 校验 git 写操作：commit 必须非交互指定消息，且目标路径规范化后必须落在工作区内
      */
     static String checkGitWrite(List<String> tokens, String sub, int subIndex, Path workdir, PathValidator paths) {
+        // git commit 不带 -m / -F / --no-edit 等消息参数会拉起默认编辑器卡死子进程
         List<String> subArgs = tokens.subList(subIndex + 1, tokens.size());
         boolean hasMessage = subArgs.stream().anyMatch(RunCommandArgChecks::isGitCommitNonInteractiveMessageFlag);
         if ("commit".equals(sub) && !hasMessage) {
             return "git commit 必须带 -m \"提交说明\"（或 --no-edit），否则会打开编辑器并卡住";
         }
+
+        // 跳过 -m/-F/--author 等选项值，仅对路径参数做绝对路径与 ".." 越界检查
         boolean skipNext = false;
         for (String token : subArgs) {
             if (skipNext) {
@@ -169,10 +180,12 @@ final class RunCommandArgChecks {
         return null;
     }
 
+    // 校验直启 argv 通道的参数数组：禁止空字符、换行符以及直接调起 shell/env/sudo 等逃逸入口
     static String validateDirectArgv(List<String> argv) {
         if (argv == null || argv.isEmpty()) {
             return "argv 不能为空";
         }
+        // 任一参数含 \0 都会截断底层 C 字符串，可执行文件名里也不允许带换行
         for (String arg : argv) {
             if (arg == null || arg.indexOf('\0') >= 0) {
                 return "命令参数包含非法 NUL 字符";
@@ -182,6 +195,8 @@ final class RunCommandArgChecks {
         if (first.isBlank() || first.indexOf('\n') >= 0 || first.indexOf('\r') >= 0) {
             return "非法可执行文件名";
         }
+
+        // Windows 允许文件名尾部带 '.' 或空格（如 "cmd.exe."），剥干净后再对照禁用表防止绕过
         String leaf = CommandPolicy.leaf(first);
         while (leaf.endsWith(".") || leaf.endsWith(" ")) {
             leaf = leaf.substring(0, leaf.length() - 1);
@@ -192,6 +207,7 @@ final class RunCommandArgChecks {
         return null;
     }
 
+    // 解析直启 argv 的工作目录，越界或不存在返回 null
     static Path resolveDirectWorkdir(PathValidator paths, Path workingDir) {
         try {
             Path target = workingDir == null ? paths.root() : workingDir.toAbsolutePath().normalize();
@@ -202,6 +218,7 @@ final class RunCommandArgChecks {
         }
     }
 
+    // 受限直启通道不弹窗审批，策略错误、出沙箱安装或需二次确认的高危命令一律直接拒绝
     static String directArgvPolicyError(SegmentCheck check) {
         if (check.getError() != null) {
             return check.getError();
@@ -215,6 +232,7 @@ final class RunCommandArgChecks {
         return null;
     }
 
+    // 判断是否为免交互提交消息选项（含 -am 这类合并短选项里的 m）
     private static boolean isGitCommitNonInteractiveMessageFlag(String token) {
         return "-m".equals(token) || "--message".equals(token) || token.startsWith("--message=") || "-F".equals(token)
             || "--file".equals(token) || token.startsWith("--file=") || "--no-edit".equals(token) || "-C".equals(token)
@@ -222,6 +240,7 @@ final class RunCommandArgChecks {
             || (token.startsWith("-") && !token.startsWith("--") && token.length() > 1 && token.indexOf('m', 1) > 0);
     }
 
+    // 判断是否为下一个参数是文本值的 git commit 选项（防止把提交说明或日期当路径检查）
     private static boolean isGitValuedCommitFlag(String token) {
         return "-m".equals(token) || "--message".equals(token) || "-F".equals(token) || "--file".equals(token)
             || "-C".equals(token) || "--reuse-message".equals(token) || "--author".equals(token)

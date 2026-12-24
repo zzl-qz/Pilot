@@ -18,6 +18,7 @@ final class BuildTestFailureExtractor {
     private BuildTestFailureExtractor() {
     }
 
+    // 按识别出的构建/测试生态分派对应日志提取器，返回去重后的高信号错误行
     static List<String> extractItems(BuildTestFailureDigest.Kind kind, String cleanOutput) {
         List<String> lines = BuildTestFailureDigest.splitLines(cleanOutput);
         Set<String> items = new LinkedHashSet<>();
@@ -33,6 +34,7 @@ final class BuildTestFailureExtractor {
         return List.copyOf(items);
     }
 
+    // 扫 Maven/Gradle 日志：把断言失败/编译错误放 critical，把同类 Errors 放 errors，把内联栈头放 inline，最后按优先级装入上限
     private static void extractMaven(List<String> lines, Set<String> items) {
         // 三级优先级全量线性扫描，避免重复清理异常挤掉底部的真实断言失败与汇总
         Set<String> critical = new LinkedHashSet<>();
@@ -113,6 +115,7 @@ final class BuildTestFailureExtractor {
     private static void appendPerClassCapped(Set<String> target, List<String> errors) {
         Map<String, Integer> counts = new LinkedHashMap<>();
         Map<String, Integer> omitted = new LinkedHashMap<>();
+        // 第一遍按测试类名限流，每个类只收前 3 条，超出部分累计到 omitted
         for (String entry : errors) {
             String key = mavenErrorClassKey(entry);
             int seen = counts.merge(key, 1, Integer::sum);
@@ -122,6 +125,7 @@ final class BuildTestFailureExtractor {
             }
             if (target.size() < MAX_ITEMS) target.add(entry);
         }
+        // 第二遍把被折叠的条数以摘要行补到末尾，既省篇幅又不掩盖规模
         for (Map.Entry<String, Integer> pair : omitted.entrySet()) {
             if (target.size() >= MAX_ITEMS) {
                 return;
@@ -148,6 +152,7 @@ final class BuildTestFailureExtractor {
             || line.startsWith("位置:") || line.startsWith("需要:") || line.startsWith("找到:");
     }
 
+    // 提取 Jest/Vitest/Node/TS 失败用例头、TS 编译错误、断言行与底部失败汇总
     private static void extractJs(List<String> lines, Set<String> items) {
         for (String raw : lines) {
             if (items.size() >= MAX_ITEMS) {
@@ -161,6 +166,7 @@ final class BuildTestFailureExtractor {
         }
     }
 
+    // 提取 Pytest 失败用例、E 断言行与底部 failed/error 统计行
     private static void extractPytest(List<String> lines, Set<String> items) {
         for (String raw : lines) {
             if (items.size() >= MAX_ITEMS) {
@@ -174,6 +180,7 @@ final class BuildTestFailureExtractor {
         }
     }
 
+    // 提取 Cargo 测试失败、rustc 编译错误、panic/断言行以及紧跟错误后的源码定位行（-->）
     private static void extractCargo(List<String> lines, Set<String> items) {
         int followLocation = 0;
         for (String raw : lines) {
@@ -184,6 +191,7 @@ final class BuildTestFailureExtractor {
             if (trimmed.isEmpty()) {
                 continue;
             }
+            // 命中用例失败或编译错误时，顺手放行后面紧跟的 "--> file:line" 位置行
             if (isCargoTestFailure(trimmed) || isCargoCompilerError(trimmed)) {
                 items.add(trimmed);
                 followLocation = 2;
@@ -200,6 +208,7 @@ final class BuildTestFailureExtractor {
         }
     }
 
+    // 提取 Go test 失败用例、包级 FAIL 行、编译报错行以及失败用例下缩进的最多 3 条断言详情
     private static void extractGo(List<String> lines, Set<String> items) {
         boolean inFailedTest = false;
         int testDetailRemaining = 0;
@@ -211,6 +220,7 @@ final class BuildTestFailureExtractor {
             if (trimmed.isEmpty()) {
                 continue;
             }
+            // 遇到新的 RUN/PASS/SKIP 立刻重置状态，防止把通过用例的缩进日志误归到上一个失败用例
             if (trimmed.startsWith("=== RUN") || trimmed.startsWith("--- PASS:") || trimmed.startsWith("--- SKIP:")
                 || "PASS".equals(trimmed)) {
                 inFailedTest = false;
@@ -229,6 +239,7 @@ final class BuildTestFailureExtractor {
                 testDetailRemaining = 0;
                 continue;
             }
+            // 顶格的 foo.go:123 多为编译错误直接收录；缩进的只在当前失败用例配额内收录
             boolean indented = !raw.isEmpty() && Character.isWhitespace(raw.charAt(0));
             if (!isGoCompilerOrTestLine(trimmed)) continue;
             if (!indented) {

@@ -72,6 +72,7 @@ final class CurlCommandPolicy {
         boolean afterDoubleDash = false;
         Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
 
+        // 逐个检查参数：-- 之前以 '-' 开头的按白名单选项校验，其余全按目标 URL 走本机回环校验
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
             if (!afterDoubleDash && "--".equals(token)) {
@@ -102,7 +103,9 @@ final class CurlCommandPolicy {
         return true;
     }
 
+    // 检查单个 curl 选项是否破坏只读性，返回消费后的最新索引；若存在写入或非 GET/HEAD 请求返回 -1
     private static int advanceReadOnlyOption(String token, List<String> tokens, int index) {
+        // -o 只有丢到空设备才算只读；-c / -D 只有写到 stdout(-) 或空设备才算只读
         if (isOutputOption(token)) {
             OptionValue opt = readOptionValue(token, tokens, index, "-o", "--output");
             return opt.getError() == null && CurlTargetValidator.isNullDevice(opt.getValue()) ? opt.getNextIndex() : -1;
@@ -114,6 +117,8 @@ final class CurlCommandPolicy {
             return opt.getError() == null && CurlTargetValidator.isStdoutOrNull(opt.getValue())
                     ? opt.getNextIndex() : -1;
         }
+
+        // 带请求体参数或显式指定 POST/PUT/DELETE 等非 GET/HEAD 方法一律不算只读
         if (isMutatingDataFlag(token)) return -1;
         if (isRequestMethodOption(token)) {
             OptionValue opt = readOptionValue(token, tokens, index, "-X", "--request");
@@ -130,11 +135,14 @@ final class CurlCommandPolicy {
         return CurlCommandPathRules.isSafeTempFile(rawValue);
     }
 
+    // 校验单个 curl 选项是否在白名单内，并把涉及文件读写的选项值转交给 CurlCommandPathRules 检查
     private static OptionStep validateOption(String token, List<String> tokens, int index, Path workdir,
                                              PathValidator paths) {
         if (isBareFlag(token)) {
             return new OptionStep(index, null);
         }
+
+        // 文件输出与 Cookie 读写选项（-o / -c / -D / -b）分别走对应的本地路径边界规则
         if (isOutputOption(token)) {
             OptionValue opt = readOptionValue(token, tokens, index, "-o", "--output");
             if (opt.getError() != null) {
@@ -161,6 +169,8 @@ final class CurlCommandPolicy {
             return new OptionStep(opt.getNextIndex(),
                     CurlCommandPathRules.validateCookieSource(opt.getFlag(), opt.getValue(), workdir, paths));
         }
+
+        // 其余常规带值选项走白名单匹配，不在白名单（如 -L 重定向、-x 代理、-T 上传）直接拒绝
         OptionValue valued = tryReadValuedOption(token, tokens, index);
         if (valued == null) {
             return new OptionStep(index, "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写任意本地文件、跟随重定向或使用代理）");
@@ -171,6 +181,7 @@ final class CurlCommandPolicy {
                         valued.getFlag(), valued.getValue(), workdir, paths));
     }
 
+    // 判断是否为无值开关（支持 -sS / -fsSL 这类多短选项合并写法，逐字符核对白名单）
     private static boolean isBareFlag(String token) {
         if (BARE_FLAGS.contains(token)) {
             return true;
@@ -210,6 +221,7 @@ final class CurlCommandPolicy {
                 || "--form".equals(token) || token.startsWith("--form=");
     }
 
+    // 读取指定短/长选项的参数值，兼容 "-o file"、"--output=file"、"-ofile" 三种写法
     private static OptionValue readOptionValue(String token, List<String> tokens, int index, String shortFlag,
                                                String longFlag) {
         if (token.equals(shortFlag) || token.equals(longFlag)) {
@@ -224,6 +236,7 @@ final class CurlCommandPolicy {
         return new OptionValue(shortFlag, token.substring(shortFlag.length()), index, null);
     }
 
+    // 尝试按白名单解析通用带值选项（如 -H/-d/-X/-F），支持分离值、--flag=val 和短选项紧贴值
     private static OptionValue tryReadValuedOption(String token, List<String> tokens, int index) {
         if (VALUED_FLAGS.contains(token)) {
             if (index + 1 >= tokens.size()) {
@@ -231,6 +244,8 @@ final class CurlCommandPolicy {
             }
             return new OptionValue(token, tokens.get(index + 1), index + 1, null);
         }
+
+        // 长选项带等号或短选项紧贴参数值时，核对选项名是否在白名单里
         if (token.startsWith("--")) {
             int eq = token.indexOf('=');
             String name = eq > 2 ? token.substring(0, eq) : "";

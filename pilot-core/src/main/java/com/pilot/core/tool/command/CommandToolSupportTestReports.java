@@ -50,6 +50,7 @@ final class CommandToolSupportTestReports {
         return failingReports > 0 ? Boolean.TRUE : null;
     }
 
+    // 统计单个报告目录里因嵌套沙箱失败的报告数；只要发现哪怕 1 份不含沙箱特征的真实业务失败就返回 -1
     private static int countSandboxBlockedFailures(Path dir, long minMtime) {
         int failingReports = 0;
         for (Path xml : recentXmlReports(dir, minMtime)) {
@@ -61,6 +62,7 @@ final class CommandToolSupportTestReports {
         return failingReports;
     }
 
+    // 收集工作区根目录及一级子模块下的 Maven/Gradle 测试报告目录
     private static List<Path> findTestReportDirs(Path workdir) {
         List<Path> found = new ArrayList<>();
         collectTestReportDirs(workdir, found);
@@ -73,6 +75,7 @@ final class CommandToolSupportTestReports {
         return found;
     }
 
+    // 检查单个模块根下常见的三类测试 XML 报告目录是否存在
     private static void collectTestReportDirs(Path moduleRoot, List<Path> found) {
         for (String rel : List.of("target/surefire-reports", "target/failsafe-reports", "build/test-results")) {
             Path candidate = moduleRoot.resolve(rel);
@@ -87,6 +90,7 @@ final class CommandToolSupportTestReports {
         return n.startsWith(".") || "node_modules".equals(n) || "target".equals(n) || "build".equals(n);
     }
 
+    // 找出本轮命令启动后新修改的 TEST-*.xml 报告（最多扫 24 份，防大仓报告堆积拖慢收尾）
     private static List<Path> recentXmlReports(Path dir, long minMtime) {
         List<Path> files = new ArrayList<>();
         try (Stream<Path> walk = Files.walk(dir, 2)) {
@@ -100,6 +104,7 @@ final class CommandToolSupportTestReports {
         return files;
     }
 
+    // 按修改时间过滤，避免把之前历史遗留的旧失败 XML 误算到本次运行头上
     private static boolean modifiedAtLeast(Path file, long minMtime) {
         try {
             return minMtime <= 0L || Files.getLastModifiedTime(file).toMillis() >= minMtime;
@@ -108,6 +113,7 @@ final class CommandToolSupportTestReports {
         }
     }
 
+    // 限量读取单份 XML（上限 256 KiB）防止超大日志 XML 撑爆堆内存
     private static String readBounded(Path file) {
         try (InputStream in = Files.newInputStream(file)) {
             return new String(in.readNBytes(MAX_REPORT_READ_BYTES), StandardCharsets.UTF_8);

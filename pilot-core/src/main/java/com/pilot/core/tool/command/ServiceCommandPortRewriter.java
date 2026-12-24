@@ -36,10 +36,12 @@ final class ServiceCommandPortRewriter {
     private ServiceCommandPortRewriter() {
     }
 
+    // 把自动分配到的回环端口写进启动命令行（如果外层包了 cmd /c，只改内层命令再拼回前缀）
     static List<String> applyAllocatedPort(List<String> command, Path workdir, int resolvedPort) {
         if (command == null || command.isEmpty() || resolvedPort < 1 || resolvedPort > 65535) {
             return command;
         }
+        // Windows 包装的 cmd /c ... 需要保留前两个词元，把真正命令拆出来改端口
         int prefixLen = isCmdShellWrapper(command) ? 2 : 0;
         if (command.size() <= prefixLen) {
             return command;
@@ -58,6 +60,7 @@ final class ServiceCommandPortRewriter {
         return List.copyOf(out);
     }
 
+    // 判断启动命令是不是 Spring Boot 或可执行 java -jar（决定是否顺手注入 SERVER_PORT 并改 --server.port）
     static boolean isSpringBootOrJavaJar(List<String> tokens, Path workdir,
         ProjectServiceDetector.DetectedService inferred) {
         if (inferred != null
@@ -67,6 +70,7 @@ final class ServiceCommandPortRewriter {
         if (tokens == null || tokens.isEmpty()) {
             return false;
         }
+        // 剥掉可选 cmd /c 前缀，再识别 java -jar、mvn spring-boot:run 或 gradle bootRun
         int start = isCmdShellWrapper(tokens) ? 2 : 0;
         if (start >= tokens.size()) {
             return false;
@@ -136,6 +140,7 @@ final class ServiceCommandPortRewriter {
         return scriptBody != null && SCRIPT_VITE_TOKEN.matcher(scriptBody).find();
     }
 
+    // 按框架类型把新端口改写进命令行（支持 Python Web、Vite/Next 等前端 CLI、Node 包管理器以及 Spring Boot）
     private static List<String> rewriteInnerCommandPort(List<String> tokens, Path workdir, int port) {
         String head = CommandPolicy.leaf(tokens.getFirst()).toLowerCase(Locale.ROOT);
 
@@ -164,6 +169,7 @@ final class ServiceCommandPortRewriter {
         return tokens;
     }
 
+    // 针对 npm/pnpm/yarn/bun 转发的前端框架脚本：按包管理器习惯处理 -- 分隔符并追加 --port / --host
     private static List<String> rewriteNodePackageManagerPort(String head, List<String> tokens, Path workdir,
         int port) {
         int scriptIndex = packageScriptIndex(tokens);
@@ -177,10 +183,13 @@ final class ServiceCommandPortRewriter {
         return invokesVite(scriptBody) ? ensureViteLoopbackHost(updated, scriptBody, needsDoubleDash) : updated;
     }
 
+    // 仅覆写命令里已经显式写死的 Spring Boot 端口参数（未写死时靠注入 SERVER_PORT 环境变量生效）
     private static List<String> rewriteSpringBootPort(List<String> tokens, int port) {
         String portStr = String.valueOf(port);
         List<String> out = new ArrayList<>(tokens);
         boolean changed = false;
+
+        // 逐个参数查找 --server.port、-Dserver.port= 和内嵌 spring-boot.run.arguments 里的端口
         for (int i = 1; i < out.size(); i++) {
             String tok = out.get(i);
             if ("--server.port".equals(tok) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
@@ -209,10 +218,13 @@ final class ServiceCommandPortRewriter {
         return tok.startsWith(prefix) && tok.substring(prefix.length()).matches("\\d{2,5}");
     }
 
+    // 命令行里已经有 --port/-p/--port= 就原地替换，没有就在末尾追加（npm run 需要先补 -- 透传）
     private static List<String> replaceOrAppendPortFlag(List<String> tokens, int port, boolean insertDoubleDash) {
         String portStr = String.valueOf(port);
         List<String> out = new ArrayList<>(tokens);
         boolean replaced = false;
+
+        // 先尝试原地替换已有端口开关
         for (int i = 1; i < out.size(); i++) {
             String tok = out.get(i);
             if (("--port".equals(tok) || "-p".equals(tok)) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
@@ -226,6 +238,7 @@ final class ServiceCommandPortRewriter {
         if (replaced) {
             return out;
         }
+        // 原命令没写端口开关时，按需先加 "--" 再追加 "--port <port>"
         if (insertDoubleDash && !out.contains("--")) {
             out.add("--");
         }
@@ -234,6 +247,7 @@ final class ServiceCommandPortRewriter {
         return out;
     }
 
+    // 改写 Django manage.py runserver 后面的 [host:]port 位置参数，没写则补 127.0.0.1:<port>
     private static List<String> rewriteDjangoRunserverPort(List<String> tokens, int runserverIdx, int port) {
         List<String> out = new ArrayList<>(tokens);
         for (int i = runserverIdx + 1; i < out.size(); i++) {
@@ -248,6 +262,7 @@ final class ServiceCommandPortRewriter {
         return out;
     }
 
+    // 定位 npm/pnpm/yarn/bun 命令里的脚本名下标（如 "npm run dev" 返回 2，"pnpm dev" 返回 1）
     private static int packageScriptIndex(List<String> tokens) {
         if (tokens.size() >= 3 && "run".equalsIgnoreCase(tokens.get(1))) {
             return 2;
@@ -259,6 +274,7 @@ final class ServiceCommandPortRewriter {
         return -1;
     }
 
+    // 读 package.json 里的 scripts.<scriptName>，确认它调用的是支持 --port 的前端 CLI 框架才返回脚本正文
     @SuppressWarnings("unchecked")
     private static String findCliPortNodeScriptBody(Path workdir, String scriptName) {
         if (workdir == null || scriptName == null || scriptName.isBlank()) {
@@ -268,6 +284,7 @@ final class ServiceCommandPortRewriter {
         if (!Files.isRegularFile(pkg)) {
             return null;
         }
+        // 限制文件体积在 64KB 以内解析 JSON，只有命中 vite/next/nuxt/astro 才允许追加 --port
         try {
             if (Files.size(pkg) > MAX_MANIFEST_BYTES) {
                 return null;

@@ -69,6 +69,8 @@ final class CommandPolicyShellAnalyzer {
         if (flags.isEmpty()) {
             return null;
         }
+
+        // 遇到 -- 后停止扫描选项；支持 "-c code" 和 "-ccode" / "--eval=code" 两种紧贴写法
         for (int i = 1; i < tokens.size(); i++) {
             String tok = tokens.get(i);
             if ("--".equals(tok)) {
@@ -85,6 +87,7 @@ final class CommandPolicyShellAnalyzer {
         return null;
     }
 
+    // 返回各脚本运行时用于传递内联代码片段的标志集合
     private static Set<String> runtimeScriptFlags(String executable) {
         return switch (executable) {
             case "python", "python3" -> Set.of("-c");
@@ -95,6 +98,7 @@ final class CommandPolicyShellAnalyzer {
         };
     }
 
+    // 提取紧贴在选项后面的内联脚本（如 --eval=... 或 -c...），node 还额外兼容 -e=...
     private static String extractAttachedRuntimeScript(String executable, Set<String> flags, String tok) {
         for (String flag : flags) {
             if (flag.startsWith("--") && tok.startsWith(flag + "=")) {
@@ -115,6 +119,8 @@ final class CommandPolicyShellAnalyzer {
         if (tokens == null || tokens.size() < 2) {
             return InlineShellExtract.EMPTY;
         }
+
+        // 按壳类型分别解析：POSIX 看 -c，PowerShell 看 -Command/-EncodedCommand，cmd 看 /c /k
         String executable = CommandPolicy.leaf(tokens.getFirst());
         if (POSIX_SHELLS.contains(executable)) {
             return extractPosixShellScript(tokens);
@@ -128,9 +134,12 @@ final class CommandPolicyShellAnalyzer {
         return InlineShellExtract.EMPTY;
     }
 
+    // 提取 sh/bash/zsh 等 POSIX shell 的 -c（含 -lc / -ec 等合并短选项）后面的脚本参数
     private static InlineShellExtract extractPosixShellScript(List<String> tokens) {
         int i = 1;
         boolean sawCommandFlag = false;
+
+        // 跳过 -o/+o 这类带值的 shell 选项，定位选项结束后紧跟的第一个位置参数作为脚本文本
         while (i < tokens.size()) {
             String tok = tokens.get(i);
             String lower = tok.toLowerCase(Locale.ROOT);
@@ -157,7 +166,9 @@ final class CommandPolicyShellAnalyzer {
                 : InlineShellExtract.EMPTY;
     }
 
+    // 提取 PowerShell 的 -Command 或 -EncodedCommand（支持缩写如 -c / -enc / -ec），无法解码时标为非法
     private static InlineShellExtract extractPowerShellScript(List<String> tokens) {
+        // PowerShell 允许任意长度前缀缩写参数，这里用 startsWith 匹配防缩写绕过
         for (int i = 1; i < tokens.size(); i++) {
             String flag = tokens.get(i).toLowerCase(Locale.ROOT);
             if (flag.length() >= 2 && "-command".startsWith(flag)) {
@@ -173,6 +184,7 @@ final class CommandPolicyShellAnalyzer {
         return InlineShellExtract.EMPTY;
     }
 
+    // 提取 Windows cmd /c 或 /k 后紧跟的命令字符串
     private static InlineShellExtract extractCmdShellScript(List<String> tokens) {
         for (int i = 1; i < tokens.size() - 1; i++) {
             String flag = tokens.get(i).toLowerCase(Locale.ROOT);
@@ -183,6 +195,7 @@ final class CommandPolicyShellAnalyzer {
         return InlineShellExtract.EMPTY;
     }
 
+    // 识别合并短选项里是否夹带了 c（例如 bash -lc / sh -ec），防止合并写法绕过 -c 检测
     private static boolean isPosixMergedCommandFlag(String flag) {
         if (flag.length() < 3 || flag.charAt(0) != '-' || flag.charAt(1) == '-' || flag.indexOf('c', 1) < 0) {
             return false;
@@ -203,10 +216,13 @@ final class CommandPolicyShellAnalyzer {
         if (encoded == null || encoded.isBlank()) {
             return null;
         }
+        // 剥掉包裹引号和空白后，长度必须是 4 的倍数才可能是合法 Base64
         String cleaned = CommandRiskGuard.stripQuotes(encoded).replaceAll("\\s+", "");
         if (cleaned.isEmpty() || cleaned.length() % 4 != 0) {
             return null;
         }
+
+        // PowerShell -EncodedCommand 固定按 UTF-16LE 编码，字节数必须是偶数且解码结果不能含 \0
         try {
             byte[] raw = Base64.getDecoder().decode(cleaned);
             if (raw.length == 0 || raw.length % 2 != 0) {
@@ -226,6 +242,8 @@ final class CommandPolicyShellAnalyzer {
         if (raw == null || raw.contains("$(") || raw.contains("`")) {
             return null;
         }
+
+        // 逐个替换变量引用并做笛卡尔积展开；只要遇到未知变量或组合数超上限就整体放弃（返回 null）
         Matcher matcher = SHELL_VAR_REF.matcher(raw);
         List<String> current = List.of("");
         int lastEnd = 0;
@@ -240,6 +258,8 @@ final class CommandPolicyShellAnalyzer {
             }
             lastEnd = matcher.end();
         }
+
+        // 拼上尾部字面量并复查是否还残留未展开的 $ 或反引号，确保结果完全静态可控
         String tail = raw.substring(lastEnd);
         List<String> done = new ArrayList<>(current.size());
         for (String item : current) {
@@ -251,6 +271,7 @@ final class CommandPolicyShellAnalyzer {
         return done;
     }
 
+    // 把上一轮前缀列表与当前字面量及变量候选值做笛卡尔积拼接
     private static List<String> appendExpanded(List<String> prefixes, String literal, List<String> values) {
         List<String> next = new ArrayList<>();
         for (String prefix : prefixes) {
@@ -259,6 +280,7 @@ final class CommandPolicyShellAnalyzer {
         return next;
     }
 
+    // 追加单个前缀对应的全部变量取值，任一值含动态语法或总结果数达上限时中止展开
     private static boolean appendExpandedValues(List<String> next, String base, List<String> values) {
         for (String val : values) {
             if (hasDynamicSyntax(val) || next.size() >= CommandPolicy.MAX_STATIC_EXPANDED) return false;
@@ -267,6 +289,7 @@ final class CommandPolicyShellAnalyzer {
         return true;
     }
 
+    // 判断文本中是否仍含 $ 或反引号等动态 shell 语法
     static boolean hasDynamicSyntax(String value) {
         return value != null && (value.indexOf('$') >= 0 || value.indexOf('`') >= 0);
     }

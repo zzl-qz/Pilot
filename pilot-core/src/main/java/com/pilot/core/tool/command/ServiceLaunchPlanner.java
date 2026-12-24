@@ -115,10 +115,12 @@ final class ServiceLaunchPlanner {
     private ServiceLaunchPlanner() {
     }
 
+    // 校验启动请求的会话、服务名、命令安全性、端口环境变量、探活地址与正则，任一项不合法就早退报错
     static ValidatedStart validateStartRequest(ServiceHarness.StartRequest request) {
         if (request == null) {
             return ValidatedStart.error("缺少启动参数");
         }
+        // 先核对会话 ID、服务名格式和路径校验器
         String sessionId = ServiceReadinessProbe.normalizeSession(request.sessionId());
         if (sessionId == null) {
             return ValidatedStart.error("非法会话标识符");
@@ -130,12 +132,14 @@ final class ServiceLaunchPlanner {
         if (request.paths() == null) {
             return ValidatedStart.error("缺少工作区路径校验器");
         }
+        // 复用 run_command 的受管服务模式预检启动命令，确保走同一套安全边界
         RunCommandTool launcher =
             RunCommandTool.forService(request.paths(), request.sandboxEnabled(), request.sandboxMode());
         RunCommandTool.Preparation prep = launcher.prepareForService(request.command(), request.workdir(), true);
         if (prep.error() != null) {
             return ValidatedStart.error(stripErrorPrefix(prep.error()));
         }
+        // 再校验端口环境变量名、附加 env、端口范围、readyUrl 静态安全性和 readyPattern 正则
         String portEnv = ServiceReadinessProbe.resolvePortEnv(request.portEnv());
         if (portEnv == null) {
             return ValidatedStart.error("portEnv 无效或不允许覆盖受保护环境变量：" + request.portEnv());
@@ -157,6 +161,7 @@ final class ServiceLaunchPlanner {
         }
     }
 
+    // 生成最终启动计划：确定空闲端口 -> 组装探活条件 -> 注入端口环境变量并改写命令行端口参数
     static LaunchPlan prepare(ValidatedStart v) {
         // 1. 结合工作区项目探测结果确定首选端口并完成回环防冲突解析
         ProjectServiceDetector.DetectedService inferred =
@@ -191,6 +196,7 @@ final class ServiceLaunchPlanner {
         return new LaunchPlan(resolvedPort, injectedPortEnv, spec, effectiveCommand, Map.copyOf(injectedEnv), null);
     }
 
+    // 注入最终分配的端口环境变量；未显式指定 portEnv 时顺手补上探测到的框架变量和 Spring Boot SERVER_PORT
     private static void injectResolvedPortEnv(Map<String, String> injectedEnv, ValidatedStart v,
         ProjectServiceDetector.DetectedService inferred, Integer resolvedPort) {
         if (resolvedPort == null) return;
@@ -207,6 +213,7 @@ final class ServiceLaunchPlanner {
         }
     }
 
+    // 结合工作目录静态探测结果匹配对应服务定义（按命令完全一致 -> portEnv 唯一匹配 -> 目录下仅单服务）
     static ProjectServiceDetector.DetectedService inferServiceForWorkdir(Path workdir, String rawCommand,
         String portEnv) {
         if (workdir == null || !Files.isDirectory(workdir)) {
@@ -217,6 +224,7 @@ final class ServiceLaunchPlanner {
         if (local.isEmpty()) {
             return null;
         }
+        // 优先找和启动命令完全一致的探测项，找不到再按 portEnv 匹配，最后如果目录里只有一个服务直接用它
         String normalizedCmd = normalizeCommand(rawCommand);
         for (ProjectServiceDetector.DetectedService svc : local) {
             if (!normalizedCmd.isEmpty() && normalizedCmd.equals(normalizeCommand(svc.command()))) {
@@ -261,14 +269,13 @@ final class ServiceLaunchPlanner {
             || !adopted.getResult().getReason().isBlank()) ? adopted : new AdoptedPort(0, "", "", primary);
     }
 
-    /**
-     * 在主探活未就绪时，从服务日志识别实际监听端口并动态探测（避免服务忽略 PORT 环境变量时白等超时）
-     */
+    /** 在主探活未就绪时，从服务日志抠出真实监听端口并试探（防止服务无视 PORT 环境变量导致白等超时） */
     static AdoptedPort probeActualBoundPort(ServiceReadinessProbe probe, CommandTaskManager taskManager,
         String sessionId, String taskId, ServiceReadinessProbe.ProbeSpec spec, long remainingMs) {
         if (spec.getReadyUrl() == null && spec.getReadyPort() == null) {
             return null;
         }
+        // 从最新日志尾部提取所有可能的监听端口，逐一跳过已经测过的原端口去试探
         List<Integer> candidates =
             extractBoundPorts(readLogTail(taskManager, sessionId, taskId, ACTUAL_PORT_LOG_TAIL_CHARS, 0));
         if (candidates.isEmpty()) {
@@ -293,6 +300,7 @@ final class ServiceLaunchPlanner {
         return lastAlternate == null ? null : new AdoptedPort(0, "", "", lastAlternate);
     }
 
+    // 容错读取任务末尾日志，按需只保留最后 maxLines 行，读不到返回空串
     static String readLogTail(CommandTaskManager taskManager, String sessionId, String taskId, int charLimit,
         int maxLines) {
         try {
@@ -336,12 +344,13 @@ final class ServiceLaunchPlanner {
         }
     }
 
+    // 把 readyUrl 的端口替换成从日志里发现的新端口，并复走回环安全校验防越界
     static ServiceReadinessProbe.ValidatedReadyUrl rewriteReadyUrlPort(ServiceReadinessProbe.ValidatedReadyUrl target,
         int port) {
         if (target == null || port < 1 || port > 65535) {
             return null;
         }
-        URI uri = target.getUri();
+        URI uri = target.getUri(); // 保留原协议、路径和查询串，仅替换端口（IPv6 补回方括号）
         String host = "::1".equals(target.getHost()) ? "[::1]" : target.getHost();
         String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
         String query = uri.getRawQuery() == null ? "" : "?" + uri.getRawQuery();
@@ -354,6 +363,7 @@ final class ServiceLaunchPlanner {
         }
     }
 
+    // 截出文本末尾最多 maxLines 行，用于失败诊断摘录
     static String tailLastLines(String text, int maxLines) {
         if (text == null || text.isBlank() || maxLines <= 0) {
             return "";
@@ -364,9 +374,10 @@ final class ServiceLaunchPlanner {
             : String.join("\n", Arrays.copyOfRange(lines, lines.length - maxLines, lines.length));
     }
 
+    // 针对单个从日志抠出的候选端口试探：配了 readyUrl 就改端口测 HTTP，否则直接测 TCP 连通
     private static AdoptedPort probeCandidatePort(ServiceReadinessProbe probe, ServiceReadinessProbe.ProbeSpec spec,
         int actualPort, long remainingMs) {
-        if (spec.getReadyUrl() != null) {
+        if (spec.getReadyUrl() != null) { // HTTP 路径：重写端口后发回环探活，通了就同步更新对外展示的 readyCheck
             ServiceReadinessProbe.ValidatedReadyUrl rewritten = rewriteReadyUrlPort(spec.getReadyUrl(), actualPort);
             if (rewritten == null) {
                 return null;
@@ -379,6 +390,7 @@ final class ServiceLaunchPlanner {
                 : spec.describe();
             return new AdoptedPort(actualPort, rewritten.getUri().toString(), check, res);
         }
+        // 纯 TCP 路径：能连上就采纳这个实际监听端口
         if (!ServiceReadinessProbe.probeTcpLoopback(actualPort, Math.max(50L, remainingMs))) {
             return null;
         }
@@ -392,8 +404,9 @@ final class ServiceLaunchPlanner {
         return command == null ? "" : command.strip().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
+    // 串联校验附加环境变量、主端口/探活端口范围与 readyUrl 静态安全性
     private static String validatePortsEnvAndReadyUrl(ServiceHarness.StartRequest request, String portEnv) {
-        String envError = validateExtraEnv(request.env());
+        String envError = validateExtraEnv(request.env()); // 先拦非法或受保护环境变量，再查端口和探活地址
         if (envError != null) {
             return envError;
         }
@@ -410,6 +423,7 @@ final class ServiceLaunchPlanner {
             request.port() != null || request.autoPort());
     }
 
+    // 限制长度并预编译日志就绪正则，防止超长或语法错误正则把探活线程炸掉
     private static Pattern compileReadyPattern(String rawPattern) {
         if (rawPattern == null || rawPattern.isBlank()) {
             return null;
@@ -424,6 +438,7 @@ final class ServiceLaunchPlanner {
         }
     }
 
+    // 校验端口在 1~65535 内且不撞 Pilot 自身受保护的控制端口
     private static String validatePortNumber(String field, int port) {
         if (port < 1 || port > 65535) {
             return field + " 必须在 1-65535 之间";
@@ -431,11 +446,12 @@ final class ServiceLaunchPlanner {
         return OsSandbox.protectedLocalPorts().contains(port) ? field + " 禁止使用 Pilot 受保护控制端口（" + port + "）" : null;
     }
 
+    // 逐条校验附加环境变量：拦截非法键名、危险/受保护变量以及 null 值
     private static String validateExtraEnv(Map<String, String> env) {
         if (env == null || env.isEmpty()) {
             return null;
         }
-        for (Map.Entry<String, String> entry : env.entrySet()) {
+        for (Map.Entry<String, String> entry : env.entrySet()) { // 既卡格式又防覆盖 PATH/LD_PRELOAD 等高危变量
             String key = entry.getKey();
             if (key == null || !ServiceReadinessProbe.ENV_NAME_PATTERN.matcher(key).matches()) {
                 return "环境变量名无效：" + key;
