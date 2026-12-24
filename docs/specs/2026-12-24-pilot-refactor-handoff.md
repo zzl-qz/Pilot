@@ -1,6 +1,6 @@
 # Pilot 全仓分层风格重构（断网交接与续跑计划）
 
-> 截至 2026-12-24 12:11（UTC+8），三个 Java 模块的分层重构和中文注释补充均已验收。最新回归共 4,825 项，4,800 项通过，25 项跳过，失败和错误均为 0。步骤 4 记录了审查入口、测试计数差异和两个已复现的问题。
+> 截至 2026-12-24 15:06（UTC+8），三个 Java 模块的分层重构、中文注释补充、提示词单一出处收口、防回归架构守卫与改造目标全仓违例纠偏均已验收。最新三模块全量回归共 4,859 项，4,834 项通过，25 项按平台或配置跳过，失败和错误均为 0；全仓 1,440 份主源码嵌套、红线注释与提示词单一出处守卫全部 0 违规。
 
 ## 一、分层重构阶段回顾
 
@@ -44,6 +44,8 @@
 | 全仓取反熔断 (`pilot-server`) | 7 切片（Server-S1..S7 含 `agent`）624 文件清零（1,231 -> 0 块），全仓 1,440/1,440 主类 0 命中 | `fb78094c` .. `08e5e0da` |
 | 最终验收修复 | 补回 `AgentRunPreparation` 反射测试兼容方法 `sessionTools`/`reviewTools`（`f405b402`，`WorkProductsApiTest` 4/4）；消除 `PreFlightLocatorTest` 虚拟线程回调顺序竞态（`0933b5de`）；三模块全量 **4,833 跑 / 0 失败 / 0 错误** + 终审风格债/深嵌套全 0 | `f405b402` .. `0933b5de` |
 | 中文注释补充 | 说明三个模块里容易误读的操作顺序、失败处理和边界条件，逐文件核对代码与字面量 | `f0a526b0` .. `fa5ad4f4` |
+| 历史审查缺陷修复 | 修复 `WorkspaceDirectoryDiff` 大目录误报删除项（`10d1134a`）与 `SubagentServiceRegistry` 多层子代理取消遗漏（`388c34fb`） | `10d1134a` .. `388c34fb` |
+| 提示词单一出处收口与全仓违例纠偏 | 3 切片迁回 61 份新模板（合 1 份，现存 156 份 / 25 目录）并接入 `PromptLibrary` 热覆盖；2 切片修复全仓中断位丢失、YAML DoS、静默吞异常、Linux `ss` 端口降级与 `Checks`/路径细节；Step 4 落地 `PromptSingleSourceArchitectureTest`、`PromptLibraryTest` 全模板遍历校验与 `prompts/README.md` 同步 | `c63a635a` .. `448ddab9` |
 
 ---
 
@@ -172,8 +174,39 @@
 
 两项都用原提交和本轮源码分别复现，结果一致。本轮只补充说明，保留现有行为。
 
-- [WorkspaceDirectoryDiff.compute](../../pilot-server/src/main/java/com/pilot/server/session/history/WorkspaceDirectoryDiff.java) 在左侧超过 4,000 个文件时跳过右侧扫描。两边各有 4,000 个相同文件时差异为零，增至 4,001 个时误报 100 个删除项。
-- [SubagentServiceRegistry.cancelDescendants](../../pilot-server/src/main/java/com/pilot/server/multi/SubagentServiceRegistry.java) 查第一层时就把更深层的编号记为已访问。在三层子任务的独立测试中，只有第一层收到了取消信号。
+- [WorkspaceDirectoryDiff.compute](../../pilot-server/src/main/java/com/pilot/server/session/history/WorkspaceDirectoryDiff.java) 在左侧超过 4,000 个文件时跳过右侧扫描。两边各有 4,000 个相同文件时差异为零，增至 4,001 个时误报 100 个删除项。（已于 `10d1134a` 修复）
+- [SubagentServiceRegistry.cancelDescendants](../../pilot-server/src/main/java/com/pilot/server/multi/SubagentServiceRegistry.java) 查第一层时就把更深层的编号记为已访问。在三层子任务的独立测试中，只有第一层收到了取消信号。（已于 `388c34fb` 修复）
+
+---
+
+### 步骤 5　提示词单一出处收口、防回归架构守卫与改造目标全仓违例纠偏（2026-12-24 实机验收通过）
+
+本轮围绕「提示词单一出处收口」与「改造目标 8 维度审计违例清零」完成 6 笔原子提交（`c63a635a` .. `448ddab9`）：
+
+1. **提示词单一出处全面收口（3 个互斥切片）**：
+   - `pilot-core`（`2452fd91`）：新增 23 份并合并 1 份模板（`approval/`、`completion/`、`compact/`、`model/text-tool-protocol.md`、`loop/`），13 份核心源码全部改经 `PromptLibrary` / `LoopPromptCatalog` 渲染；`AdversarialReasoningReviewer` 取消 `classpathOnly()` 静态缓存以支持外部热覆盖；`TextToolCallProtocol` 独立读模板规避 `model <-> prompt` 循环依赖。
+   - `pilot-server` 代理与编排层（`5c2bc9d9`）：新增 24 份模板（`goal/`、`mode/`、`browser/ego-protocol.md`、`subagent/`、`delegation/`、`context/task-contract.md`、`session/next-step-suggestion.md`），覆盖 `agent`/`multi`/`coordination`/`run` 13 份主源码。
+   - `pilot-server` 入口与工作台层（`c63a635a`）：新增 14 份模板（`ide/`、`mapreduce/`、`schedule/`、`surface/`、`workbench/`、`context/task-capsule-handoff.md`），覆盖 `ide`/`pipeline`/`schedule`/`cli`/`acp`/`work` 10 份主源码。
+   - 收口后 `pilot-core/src/main/resources/prompts/` 共维护 **156 份** `.md` 模板（不含 `README.md`），分布于 **25 个**目录。
+2. **改造目标全仓审计违例纠偏（2 个互斥切片）**：
+   - `pilot-core`（`21d8ea97`）：修复 `PlaywrightBackendProcess`（2 处）、`LocalExecutionBackend`、`RunCommandExecutor` 4 处中断位丢失；统一 `AgentLoopVerificationGate` 跨平台相对路径 `/` 分隔符；`E2eAcceptanceSpec` 与 `RunE2eSpecTool` 改用 `Checks`；补齐 5 组单测。
+   - `pilot-server`（`80e7ecfa`）：为 `PipelineStore` / `SelectorStore` 增加 256 KB 文件体积上限与 `Frontmatter.loaderOptions(256 * 1024)` + `SafeConstructor` 防 YAML DoS；修复 `NativeWorkspaceLauncher` 中断位丢失；消除 `InterruptedRunRecovery`、`GitWorktreeHandoff`、`GitWorktrees`、`GitWorktreeProcess`、`ShadowGitSupport` 全部 8 处静默空 `catch`；为 `PortConflictResolver` 增加 Linux `ss -ltnp` 端口探测降级；统一 `AgentRunServiceLifecycle` 中文日志并更新 `pilot-server/pom.xml` 过时注释；新增 `YamlStoreSecurityTest` 并扩展 `PortConflictResolverTest`。
+3. **防回归架构守卫与文档收尾（`448ddab9`）**：
+   - 更新 `pilot-core/src/main/resources/prompts/README.md`，清除已废弃的 `dispatch_agents` / `system/tools-dispatch.md` 过时引用，补齐全部 25 个目录职责，并注明 `system/{today,memory,project-rules,plan-context,plan-done}` 按需渲染与 `plan/continue.md` 预留用途。
+   - 扩展 `PromptLibraryTest.allClasspathPromptTemplatesLoadAndRenderCleanly()`，递归遍历全部 156 份模板校验加载、frontmatter、无孤立 `{{`/`}}` 及样例渲染零残留。
+   - 新增 `PromptSingleSourceArchitectureTest`，扫描 `pilot-core` 与 `pilot-server` 生产源码拦截硬编码提示词文本块、静态提示词常量及 `Message.system(...)` 内联长字面量，并内置正反例自测。
+
+**最终全仓实测验收结果（macOS ARM64 JDK 25.0.5 + 实机原生库 + 真实 Chromium）**
+
+- **三模块完整 Maven 测试**（`mvn test -pl pilot-kit,pilot-core,pilot-server -DskipFrontend=true`）：
+  - `pilot-kit`：**30 run, 0 failures, 0 errors, 0 skipped**
+  - `pilot-core`：**2,686 run, 0 failures, 0 errors, 18 skipped**（含 `PromptLibraryTest` **22/22**、`GuardianApprovalReviewerTest` 6/6、`LoopPromptCatalogTest` 2/2、`TextToolCallProtocolTest` 6/6）
+  - `pilot-server`：**2,143 run, 0 failures, 0 errors, 7 skipped**（含 `PromptSingleSourceArchitectureTest` **2/2**、`PackageDependencyTest` **13/13**、`RegexSafetyArchitectureTest` **2/2**、`SchemaContractRoundTripTest` **2/2**、`RealChromiumJourneyE2eTest` **2/2**、`NativeAgentEquivalenceTest` **2/2**、`YamlStoreSecurityTest` **2/2**、`PortConflictResolverTest` **4/4**）
+  - **三模块合计：4,859 run, 0 failures, 0 errors, 25 OS/opt-in 基线跳过**
+- **前后端协议单源校验**：`node scripts/gen-schema.mjs --check` **7/7 同步通过**
+- **全仓控制流嵌套扫描**：`scan_nesting.py` **1,440/1,440 文件，0 命中**（深嵌套 0 块 / 正向大块 `if` 0 块）
+- **全仓中文注释与红线验收**：`check_comments.py` **1,440/1,440 文件，0 硬红线错 / 0 软警 / 0 裸奔长方法 / 全仓 `<= 500L`**（最长 `ServiceHarness.java` 500L）
+- **跨平台验证范围**：已在 macOS ARM64 JDK 25.0.5 实机完成全量单测、原生库与真实 Chromium 回归，Linux `ss -ltnp` 降级与 Windows 路径分隔符均通过跨平台单元测试模拟覆盖，尚未在 Windows / Linux 实体机重跑。
 
 ---
 
