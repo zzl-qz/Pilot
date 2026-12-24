@@ -27,6 +27,7 @@ public record Session(
         String forkedFromTitle,
         boolean scratch) {
 
+    // 紧凑构造：校验核心字段并把空白可选字段归一成 null，防止出现负的分叉序号
     public Session {
         Checks.isNotBlank(id, "id 不能为空");
         title = Checks.isNotBlank(title, "title 不能为空");
@@ -41,6 +42,7 @@ public record Session(
         forkedAtSequence = Math.max(0L, forkedAtSequence);
     }
 
+    // 兼容不含分叉血缘与 scratch 标记的 14 参构造
     public Session(String id, String title, Instant createdAt, SessionStatus status, String workspace, String projectId,
                    boolean isBlank, boolean archived, String parentSessionId, Instant updatedAt, boolean pinned,
                    boolean unread, boolean titleManual, long historyRevision) {
@@ -48,6 +50,7 @@ public record Session(
                 unread, titleManual, historyRevision, null, 0L, null, false);
     }
 
+    // 兼容未传 historyRevision 的 13 参构造（修订号默认从 0 开始）
     public Session(String id, String title, Instant createdAt, SessionStatus status, String workspace, String projectId,
                    boolean isBlank, boolean archived, String parentSessionId, Instant updatedAt, boolean pinned,
                    boolean unread, boolean titleManual) {
@@ -103,30 +106,35 @@ public record Session(
                 forkedFromTitle, scratch);
     }
 
+    // 返回切换归档状态后的新快照
     public Session withArchived(boolean value) {
         return new Session(id, title, createdAt, status, workspace, projectId, isBlank, value, parentSessionId,
                 updatedAt, pinned, unread, titleManual, historyRevision, forkedFromSessionId, forkedAtSequence,
                 forkedFromTitle, scratch);
     }
 
+    // 返回手动改名后的新快照，同时锁定 titleManual 避免后续自动命名覆盖
     public Session withTitle(String newTitle) {
         return new Session(id, newTitle, createdAt, status, workspace, projectId, isBlank, archived, parentSessionId,
                 updatedAt, pinned, unread, true, historyRevision, forkedFromSessionId, forkedAtSequence,
                 forkedFromTitle, scratch);
     }
 
+    // 返回切换工作目录后的新快照
     public Session withWorkspace(String newWorkspace) {
         return new Session(id, title, createdAt, status, newWorkspace, projectId, isBlank, archived, parentSessionId,
                 updatedAt, pinned, unread, titleManual, historyRevision, forkedFromSessionId, forkedAtSequence,
                 forkedFromTitle, scratch);
     }
 
+    // 补录检查点分叉血缘信息，方便前端展示来源并跳回原对话
     public Session withForkOrigin(String sourceSessionId, long sourceSequence, String sourceTitle) {
         return new Session(id, title, createdAt, status, workspace, projectId, isBlank, archived, parentSessionId,
                 updatedAt, pinned, unread, titleManual, historyRevision, sourceSessionId, sourceSequence, sourceTitle,
                 scratch);
     }
 
+    // 标记或取消临时随手会话
     public Session withScratch(boolean value) {
         return new Session(id, title, createdAt, status, workspace, projectId, isBlank, archived, parentSessionId,
                 updatedAt, pinned, unread, titleManual, historyRevision, forkedFromSessionId, forkedAtSequence,

@@ -14,18 +14,19 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * OpenAI Responses API 请求体编码器：负责上下文裁剪、历史输出回放、加密推理项过滤与工具声明组装
+ * 把对话整理成 Responses 的输入。上一轮可能先说了一句话，再调用工具，接着又说了几句，这个顺序要保留。
  */
 final class OpenAiResponsesRequestEncoder {
 
     private OpenAiResponsesRequestEncoder() {
     }
 
+    // 先处理历史消息，确定这一轮能用哪些工具，最后才把本次请求的选项加进去
     static Map<String, Object> encode(ObjectMapper mapper, String model, ModelProfile profile,
             ModelProfile activeProfile, Set<NativeCapability> capabilities, ModelParameterState parameters,
             ModelCapacity capacity, String source, boolean deepSeek, String reasoningEffort,
             Set<String> rejectedCiphertexts, List<Message> messages, List<ToolDefinition> definitions, boolean stream) {
-        // 先执行上下文预算裁剪和 Responses 协议轮次净化
+        // 删掉放不下的旧消息后，还要检查剩下的工具调用和结果能不能对上
         messages = RequestBudget.enforce(messages, definitions, capacity, source);
         messages = ConversationProtocolSanitizer.sanitize(messages,
                 ConversationProtocolSanitizer.ProviderKind.OPENAI_RESPONSES);
@@ -42,7 +43,7 @@ final class OpenAiResponsesRequestEncoder {
             }
         }
 
-        // 组装自定义工具与受允许的原生工具（如 web_search）
+        // 调用方传进来的工具和模型自带的网页搜索放在同一份列表里
         ModelRequestScope.State scope = ModelRequestScope.current();
         boolean toolsDisabled = scope.toolsDisabled();
         Set<NativeCapability> activeNative = NativeCapability.permitted(capabilities);
@@ -57,7 +58,7 @@ final class OpenAiResponsesRequestEncoder {
             requestTools.add(Map.of("type", "web_search"));
         }
 
-        // 构造请求体并应用推理选项、缓存键及参数投影
+        // 根据当前模型和服务实际接受的字段填入思考设置和缓存选项
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
         body.put("max_output_tokens", capacity.outputTokens());
@@ -75,7 +76,7 @@ final class OpenAiResponsesRequestEncoder {
         if (!toolsDisabled) {
             body.put("tools", requestTools);
         } else if (hasDefinitions) {
-            // 带历史工具调用的压缩或收尾保留 tools 维持缓存前缀，仅用 tool_choice="none" 禁调工具
+            // 这轮只要总结时仍保留工具列表，避免开头变动影响缓存，用 tool_choice=none 禁止发起新调用
             body.put("tools", requestTools);
             body.put("tool_choice", "none");
         } else {
@@ -88,6 +89,7 @@ final class OpenAiResponsesRequestEncoder {
         return body;
     }
 
+    // 由当前模型决定思考强度怎么填、要不要带回加密内容
     private static void addReasoningOptions(Map<String, Object> body, ModelProfile profile, String model,
             String reasoningEffort, ModelRequestScope.State scope) {
         ModelAdapter adapter = ModelAdapter.forRequest(profile, model, "openai-responses", reasoningEffort);
@@ -95,6 +97,7 @@ final class OpenAiResponsesRequestEncoder {
                 reasoningEffort, OpenAiResponsesModelClient.VALID_EFFORTS);
     }
 
+    // 能还原原来的输出顺序就沿用，还原不了时照常发送助手消息和工具调用
     private static void appendAssistant(ObjectMapper mapper, String source, boolean deepSeek,
             Set<String> rejectedCiphertexts, List<Map<String, Object>> input, Message message) {
         JsonNode output = ReasoningEnvelope.decodeOpenAiOutput(mapper, message, source);
@@ -116,6 +119,8 @@ final class OpenAiResponsesRequestEncoder {
             List<Map<String, Object>> input, JsonNode items, Message message) {
         List<Map<String, Object>> restored = new ArrayList<>();
         int[] cursors = new int[2]; // [0]=正文偏移, [1]=下个工具调用下标
+
+        // 先在临时列表里按原顺序还原，避免中途发现记录对不上时，半条回复已经发进请求。
         for (JsonNode item : items) {
             if (!replayItem(mapper, deepSeek, rejectedCiphertexts, restored, item, message, cursors)) return false;
         }
@@ -125,6 +130,8 @@ final class OpenAiResponsesRequestEncoder {
             input.addAll(restored);
             return false;
         }
+
+        // 工具调用必须一一对上。正文还有没用完的部分，可以直接补在最后。
         if (nextCall != message.toolCalls().size()) return false;
         if (offset < message.content().length()) {
             restored.add(Map.of("role", "assistant", "content", message.content().substring(offset)));
@@ -133,8 +140,10 @@ final class OpenAiResponsesRequestEncoder {
         return true;
     }
 
+    // 按顺序把上一轮的内容还原出来。只要有一项对不上，就让调用方重新按普通消息处理
     private static boolean replayItem(ObjectMapper mapper, boolean deepSeek, Set<String> rejectedCiphertexts,
             List<Map<String, Object>> restored, JsonNode item, Message message, int[] cursors) {
+        // 不把没认出来的字段直接发给服务，以免整条请求都被拒绝
         return switch (ModelHttp.text(item.get("type"))) {
             case "reasoning", "deepseek_reasoning" -> {
                 replayReasoning(deepSeek, rejectedCiphertexts, restored, item);
@@ -150,6 +159,7 @@ final class OpenAiResponsesRequestEncoder {
         };
     }
 
+    // 按记下的长度从原文切出这一段，并还原它是过程说明还是最终回答
     private static boolean replayMessageItem(List<Map<String, Object>> restored, JsonNode item, Message message,
             int[] cursors) {
         int offset = cursors[0];
@@ -163,6 +173,7 @@ final class OpenAiResponsesRequestEncoder {
         return true;
     }
 
+    // 先核对调用编号，别把另一个工具的参数拼到这次调用上
     private static boolean replayFunctionCallItem(ObjectMapper mapper, List<Map<String, Object>> restored,
             JsonNode item, Message message, int[] cursors) {
         if (cursors[1] >= message.toolCalls().size()) return false;
@@ -172,6 +183,7 @@ final class OpenAiResponsesRequestEncoder {
         return true;
     }
 
+    // DeepSeek 要的是原来的思考内容，OpenAI 用的是密文，已经被拒绝的那条不能再发
     private static void replayReasoning(boolean deepSeek, Set<String> rejectedCiphertexts,
             List<Map<String, Object>> restored, JsonNode item) {
         if (deepSeek) {
@@ -187,6 +199,7 @@ final class OpenAiResponsesRequestEncoder {
         }
     }
 
+    // 工具参数按固定的键顺序写入，同一份参数每次转成 JSON 都一样
     private static Map<String, Object> functionCall(ObjectMapper mapper, ToolCall call, String itemId) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("type", "function_call");
@@ -200,6 +213,7 @@ final class OpenAiResponsesRequestEncoder {
         return item;
     }
 
+    // 纯文本直接写字符串，有图时把文字和图片分成几项一起发
     private static Object content(Message message) {
         List<ModelHttp.ContentPart> parts = ModelHttp.contentParts(message);
         if (parts.isEmpty()) {

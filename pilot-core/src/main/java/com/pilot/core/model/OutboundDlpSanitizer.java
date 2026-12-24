@@ -53,6 +53,8 @@ final class OutboundDlpSanitizer {
         if (!(payload instanceof Map<?, ?> map)) {
             return sanitizeValue(payload, ctx);
         }
+
+        // 按需写时拷贝：冻结的系统指令/工具字段直接放行，消息数组走首条冻结扫描，无命中时零分配返回原对象
         Map<Object, Object> copy = null;
         int index = 0;
         for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -91,6 +93,7 @@ final class OutboundDlpSanitizer {
         return updated == null ? messages : List.copyOf(updated);
     }
 
+    // 扫描并脱敏单条 WireMessage 的文本正文与工具调用入参，未改动时复用原对象
     private static WireMessage sanitizeWireMessage(WireMessage msg, ScanContext ctx) {
         String cleanContent = sanitizeString(msg.getContent(), ctx);
         boolean changed = !cleanContent.equals(msg.getContent());
@@ -101,6 +104,7 @@ final class OutboundDlpSanitizer {
                 msg.getAttachments());
     }
 
+    // 扫描 WireToolCall 参数表（不动 thoughtSignature，防止破坏签名校验）
     @SuppressWarnings("unchecked")
     private static List<WireToolCall> sanitizeWireToolCalls(List<WireToolCall> calls, ScanContext ctx) {
         List<WireToolCall> updated = null;
@@ -116,6 +120,7 @@ final class OutboundDlpSanitizer {
         return updated == null ? calls : List.copyOf(updated);
     }
 
+    // 扫描 messages / input 列表：首条 system/developer 保持原样守住前缀缓存，其余逐条脱敏
     private static List<?> sanitizeMessageList(List<?> messages, ScanContext ctx) {
         List<Object> copy = null;
         for (int i = 0; i < messages.size(); i++) {
@@ -127,6 +132,7 @@ final class OutboundDlpSanitizer {
         return copy == null ? messages : copy;
     }
 
+    // 判断消息对象是不是首条应冻结的 system 或 developer 角色消息
     private static boolean isFrozenSystemMessage(Object item) {
         if (item instanceof Map<?, ?> map) {
             Object role = map.get("role");
@@ -147,10 +153,13 @@ final class OutboundDlpSanitizer {
         return "system".equals(lower) || "developer".equals(lower);
     }
 
+    // 按值类型分发递归脱敏（String / Map / List / JsonNode），其他标量直接透传
     private static Object sanitizeValue(Object value, ScanContext ctx) {
         if (value == null) {
             return null;
         }
+
+        // 分别处理字符串、集合映射和 Jackson 树节点，数字布尔等原生标量无需扫描
         if (value instanceof String text) {
             return sanitizeString(text, ctx);
         }
@@ -166,9 +175,12 @@ final class OutboundDlpSanitizer {
         return value;
     }
 
+    // 写时拷贝脱敏 Map：跳过不透明签名、图片 Base64 与 thinking 块，其余递归脱敏
     private static Object sanitizeMap(Map<?, ?> map, ScanContext ctx) {
         Map<Object, Object> copy = null;
         int index = 0;
+
+        // 仅在真正有字段被脱敏替换时才延迟分配新 LinkedHashMap 并补拷前半截条目
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             String key = String.valueOf(entry.getKey());
             Object original = entry.getValue();
@@ -184,6 +196,7 @@ final class OutboundDlpSanitizer {
         return copy == null ? map : copy;
     }
 
+    // 写时拷贝脱敏 List：全部元素未变时直接返回原列表引用
     private static Object sanitizeList(List<?> list, ScanContext ctx) {
         List<Object> copy = null;
         for (int i = 0; i < list.size(); i++) {
@@ -195,6 +208,7 @@ final class OutboundDlpSanitizer {
         return copy == null ? list : copy;
     }
 
+    // 递归脱敏 Jackson JsonNode（文本节点、对象节点与数组节点）
     private static JsonNode sanitizeJsonNode(JsonNode node, ScanContext ctx) {
         if (node.isString()) {
             String original = node.asString();
@@ -206,6 +220,7 @@ final class OutboundDlpSanitizer {
         return node;
     }
 
+    // 写时拷贝脱敏 ObjectNode，跳过签名、密文与图片 Base64 字段
     private static JsonNode sanitizeObjectNode(ObjectNode obj, ScanContext ctx) {
         ObjectNode copy = null;
         for (String field : obj.propertyNames()) {
@@ -218,6 +233,7 @@ final class OutboundDlpSanitizer {
         return copy == null ? obj : copy;
     }
 
+    // 写时拷贝脱敏 ArrayNode，无变更时返回原节点
     private static JsonNode sanitizeArrayNode(ArrayNode arr, ScanContext ctx) {
         ArrayNode copy = null;
         for (int i = 0; i < arr.size(); i++) {
@@ -230,6 +246,7 @@ final class OutboundDlpSanitizer {
         return copy == null ? arr : copy;
     }
 
+    // 签名、密文和图片编码一旦被替换就无法再用，这几类字段需要单独识别
     private static boolean shouldSkipMapField(String key, Object value, Map<?, ?> parent) {
         String lower = key.toLowerCase(Locale.ROOT);
         if (OPAQUE_REPLAY_KEYS.contains(lower)) return true;
@@ -241,6 +258,7 @@ final class OutboundDlpSanitizer {
         return parent.containsKey("mimeType") || parent.containsKey("mime_type") || parent.containsKey("media_type");
     }
 
+    // 与 shouldSkipMapField 口径一致的 ObjectNode 豁免判断
     private static boolean shouldSkipJsonField(String key, JsonNode value, ObjectNode parent) {
         String lower = key.toLowerCase(Locale.ROOT);
         if (OPAQUE_REPLAY_KEYS.contains(lower)) return true;
@@ -254,6 +272,7 @@ final class OutboundDlpSanitizer {
         return parent.has("mimeType") || parent.has("mime_type") || parent.has("media_type");
     }
 
+    // 判断父 Map 是否为 Anthropic 带签名的思考块（修改 thinking 文本会让服务端签名校验 400）
     private static boolean isAnthropicThinkingBlock(Map<?, ?> parent) {
         if ("thinking".equals(parent.get("type"))) {
             return true;
@@ -261,6 +280,7 @@ final class OutboundDlpSanitizer {
         return parent.get("signature") instanceof String sig && !sig.isBlank();
     }
 
+    // 与 isAnthropicThinkingBlock 一致的 JsonNode 判断
     private static boolean isAnthropicThinkingJsonBlock(ObjectNode parent) {
         if ("thinking".equals(parent.path("type").asString(""))) {
             return true;
@@ -269,6 +289,7 @@ final class OutboundDlpSanitizer {
         return sig != null && sig.isString() && !sig.asString("").isBlank();
     }
 
+    // 对单个字符串跑出站密钥扫描，命中时累加计数与类别并返回打码后文本
     private static String sanitizeString(String text, ScanContext ctx) {
         if (text == null || text.length() < 8) {
             return text;
@@ -281,6 +302,7 @@ final class OutboundDlpSanitizer {
         return scan.text();
     }
 
+    // 写时拷贝辅助：把原列表前 count 个未变更元素先拷进新列表
     private static <T> List<T> copyPrefixList(List<? extends T> source, int count) {
         List<T> copy = new ArrayList<>(source.size());
         for (int j = 0; j < count; j++) {
@@ -289,6 +311,7 @@ final class OutboundDlpSanitizer {
         return copy;
     }
 
+    // 写时拷贝辅助：把原 Map 前 count 个未变更键值对先拷进新 LinkedHashMap
     private static Map<Object, Object> copyPrefixEntries(Map<?, ?> source, int count) {
         Map<Object, Object> copy = new LinkedHashMap<>(source.size());
         int copied = 0;

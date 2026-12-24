@@ -14,6 +14,7 @@ public enum SessionStatus {
     PAUSED,
     INTERRUPTED;
 
+    // 是否处于本轮已结束状态（完成后用户仍可发新消息开启下一轮）
     public boolean terminal() {
         return this == COMPLETED
                 || this == FAILED

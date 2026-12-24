@@ -17,6 +17,7 @@ public record AssistantBlockToolCall(
         String meta,
         String agentId) {
 
+    // 工具刚开始还没有结果时先显示运行中，没有子任务就不填 agentId
     public AssistantBlockToolCall {
         Checks.isNotBlank(callId, "callId 不能为空");
         Checks.isNotBlank(name, "name 不能为空");

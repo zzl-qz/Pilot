@@ -75,6 +75,7 @@ public class MemoryStore {
         this(root, Clock.systemUTC());
     }
 
+    // 构造外置记忆存储并规范化根目录路径，后续所有锁和符号链接边界都以该目录为准
     public MemoryStore(Path root, Clock clock) {
         Path normalizedRoot = Checks.isNotNull(root, "记忆根目录 root 不能为空").toAbsolutePath().normalize();
         this.clock = Checks.isNotNull(clock, "时钟 clock 不能为空");
@@ -206,6 +207,7 @@ public class MemoryStore {
     public Entry approveDraft(Path workspace, String draftId, String scope, MemoryType typeOverride,
             String titleOverride, String noteOverride, String whyOverride) {
         synchronized (files.lock()) {
+            // 1. 从候选区找到对应草稿，找不到直接报错
             Checks.isNotBlank(draftId, "缺少草稿 id");
             Path draftFile = projectDir(workspace).resolve(DRAFTS_FILE);
             List<Draft> drafts = new ArrayList<>(files.readDrafts(draftFile));
@@ -214,6 +216,7 @@ public class MemoryStore {
                     .findFirst()
                     .orElseThrow(() -> new NoSuchElementException("记忆草稿不存在：" + draftId));
 
+            // 2. 合并人工审阅时可能改写的作用域、分类、标题、正文和原因
             String targetScope = scope == null || scope.isBlank()
                     ? validateScope(found.scope())
                     : validateScope(scope);
@@ -224,6 +227,7 @@ public class MemoryStore {
             String note = noteOverride != null && !noteOverride.isBlank() ? noteOverride : found.note();
             String why = whyOverride != null ? whyOverride : found.why();
 
+            // 3. 顺序不能乱：先成功落盘正式记忆并刷新索引，再从 drafts.json 删掉草稿，防落盘失败丢草稿
             Entry saved = saveEntry(workspace, targetScope, null, type, title, note, why);
             drafts.removeIf(item -> draftId.equals(item.id()));
             files.writeDrafts(draftFile, drafts);
@@ -332,11 +336,15 @@ public class MemoryStore {
     public Optional<Entry> readEntry(Path workspace, String scopeOrNull, String slug) {
         synchronized (files.lock()) {
             validateSlug(slug);
+
+            // 指定了作用域就精准直查该目录
             if (scopeOrNull != null && !scopeOrNull.isBlank()) {
                 String actualScope = validateScope(scopeOrNull);
                 return readEntryFile(files.scopeDir(workspace, actualScope).resolve(TOPICS_DIR).resolve(slug + ".md"),
                         slug, actualScope);
             }
+
+            // 未指定作用域时按就近原则先查项目记忆，找不到再回落到用户全局记忆
             Optional<Entry> project = readEntryFile(
                     files.scopeDir(workspace, SCOPE_PROJECT).resolve(TOPICS_DIR).resolve(slug + ".md"),
                     slug, SCOPE_PROJECT);
@@ -353,6 +361,7 @@ public class MemoryStore {
      */
     public IndexView loadIndex(Path workspace, String scope) {
         synchronized (files.lock()) {
+            // 1. 校验作用域并防符号链接逃逸，若索引缺失但主题文件还在则现场重建
             String actualScope = validateScope(scope);
             Path dir = files.scopeDir(workspace, actualScope);
             Path indexFile = dir.resolve(INDEX_FILE);
@@ -362,12 +371,15 @@ public class MemoryStore {
             if (!ensureIndexBuilt(dir, actualScope, indexFile)) {
                 return new IndexView("", false, 0);
             }
+
+            // 2. 读取索引原文并按行数和字符上限裁剪后返回
             return files.readRegularText(indexFile)
                     .map(MemoryMarkdownCodec::parseIndexView)
                     .orElseGet(() -> new IndexView("", false, 0));
         }
     }
 
+    // 确认 MEMORY.md 存在；如果被删掉但 topics 目录下还有主题文件，就地重建一份
     private boolean ensureIndexBuilt(Path dir, String actualScope, Path indexFile) {
         if (Files.isRegularFile(indexFile, LinkOption.NOFOLLOW_LINKS)) return true;
         List<Entry> entries = readAllEntries(dir, actualScope);
@@ -377,6 +389,7 @@ public class MemoryStore {
                 && Files.isRegularFile(indexFile, LinkOption.NOFOLLOW_LINKS);
     }
 
+    // 全量扫描主题目录重渲染 MEMORY.md，所有条目清空时顺手删掉空索引文件
     private void rebuildIndex(Path scopeDir, String scope) {
         Path indexFile = scopeDir.resolve(INDEX_FILE);
         files.ensureNotSymlink(indexFile);
@@ -388,11 +401,14 @@ public class MemoryStore {
         files.writeAtomicText(indexFile, MemoryMarkdownCodec.renderIndex(entries), "更新记忆索引失败");
     }
 
+    // 读取指定作用域下全部合法主题文件，按更新时间倒序、slug 升序稳定排列
     private List<Entry> readAllEntries(Path scopeDir, String scope) {
         List<Path> topicFiles = files.listTopicFiles(scopeDir.resolve(TOPICS_DIR));
         if (topicFiles.isEmpty()) {
             return List.of();
         }
+
+        // 逐个校验文件名 slug 合法性并解码 frontmatter，忽略不合规文件
         List<Entry> entries = new ArrayList<>(topicFiles.size());
         for (Path file : topicFiles) {
             String filename = file.getFileName().toString();

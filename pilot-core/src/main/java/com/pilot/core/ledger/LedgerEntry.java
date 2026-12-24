@@ -36,6 +36,7 @@ public sealed interface LedgerEntry permits LedgerEntry.UserGoalEntry, LedgerEnt
         private final List<String> constraints; // 不可违反的硬约束清单
         private final Instant recordedAt; // 事实写入时间
 
+        // 记录用户本轮目标和硬约束，禁止空目标混进账本
         public UserGoalEntry(String goalText, List<String> constraints, Instant recordedAt) {
             this.goalText = Checks.isNotBlank(goalText, "goalText 不能为空");
             this.constraints = Copies.list(constraints);
@@ -67,6 +68,7 @@ public sealed interface LedgerEntry permits LedgerEntry.UserGoalEntry, LedgerEnt
         private final ToolOutcome outcome; // 强类型工具执行结果
         private final Instant recordedAt; // 事实写入时间
 
+        // 记录单次工具调用的结构化执行事实
         public ToolFactEntry(String callId, String toolName, ToolOutcome outcome, Instant recordedAt) {
             this.callId = Checks.isNotBlank(callId, "callId 不能为空");
             this.toolName = Checks.isNotBlank(toolName, "toolName 不能为空");
@@ -102,6 +104,7 @@ public sealed interface LedgerEntry permits LedgerEntry.UserGoalEntry, LedgerEnt
         private final String sourceVersion; // 验证对应的源码版本标识
         private final Instant recordedAt; // 事实写入时间
 
+        // 记录独立验证器跑出来的测试/构建结论，绑定当时源码版本
         public VerificationEntry(ToolOutcome.VerifyOutcome outcome, String sourceVersion, Instant recordedAt) {
             this.outcome = Checks.isNotNull(outcome, "outcome 不能为空");
             this.sourceVersion = Copies.text(sourceVersion);
@@ -132,6 +135,7 @@ public sealed interface LedgerEntry permits LedgerEntry.UserGoalEntry, LedgerEnt
         private final List<String> findings; // 审查问题明细清单
         private final Instant recordedAt; // 事实写入时间
 
+        // 记录独立代码审查结论与具体问题列表
         public ReviewVerdictEntry(ReviewVerdict verdict, List<String> findings, Instant recordedAt) {
             // 保持对既有单测 NullPointerException 契约的兼容
             this.verdict = Checks.isNotNull(verdict, () -> new NullPointerException("verdict 不能为空"));

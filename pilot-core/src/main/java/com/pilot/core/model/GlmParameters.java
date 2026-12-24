@@ -19,6 +19,7 @@ public final class GlmParameters {
     private GlmParameters() {
     }
 
+    // 去掉厂商路由前缀、日期快照与 [1m] 长上下文后缀后，精确映射 GLM 代际枚举
     private static Series resolveSeries(String model) {
         String name = model == null ? "" : model.strip().toLowerCase(Locale.ROOT);
         String id = name.substring(name.lastIndexOf('/') + 1);
@@ -53,9 +54,12 @@ public final class GlmParameters {
         };
     }
 
+    // 把用户请求的档位折算成对应 GLM 代际能接受的线上传输值（GLM-5.3/5.4 常开推理，关不掉则落 low）
     private static String resolveEffort(Series series, String requested) {
         String level = requested == null ? "" : requested.strip().toLowerCase(Locale.ROOT);
         boolean disabled = "off".equals(level) || "none".equals(level) || "disabled".equals(level);
+
+        // 老代际只认开/关两档；5.2 支持关/高/满，5.3/5.4 强制常开最低落到 low
         return switch (series) {
             case UNKNOWN -> "";
             case GLM_45, GLM_46, GLM_47_TO_51 -> disabled ? "none" : "enabled";
@@ -110,6 +114,7 @@ public final class GlmParameters {
         applyThinking(body, resolveSeries(model), effort, false);
     }
 
+    // 禁工具轮次直接把 tools/tool_choice/tool_stream 整组摘掉，防 GLM 忽略 tool_choice=none
     private static void removeTools(Map<String, Object> body) {
         // Chat 仅接受 auto，保留定义并发送 none 可能被兼容层忽略
         body.remove("tools");
@@ -117,6 +122,7 @@ public final class GlmParameters {
         body.remove("tool_stream");
     }
 
+    // 按 Chat 与 Messages 协议差异写入 thinking（含 clear_thinking=false）与 effort 字段
     private static void applyThinking(Map<String, Object> body, Series series, String effort, boolean chat) {
         String level = resolveEffort(series, effort);
         if (level.isEmpty()) {

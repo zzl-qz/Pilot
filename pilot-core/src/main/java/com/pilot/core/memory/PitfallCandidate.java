@@ -48,6 +48,7 @@ public class PitfallCandidate {
         }
     }
 
+    // 构造规则候选：触发条件和建议规则都在入队前立刻脱敏并压成单行，防止密钥漏进草稿
     public PitfallCandidate(Category category, String triggerCondition, String suggestedRule, int evidenceCount) {
         this.category = Checks.isNotNull(category, "候选类别 category 不能为空");
         this.triggerCondition = sanitizeField(triggerCondition, MAX_TRIGGER_CHARS);
@@ -94,6 +95,7 @@ public class PitfallCandidate {
         return evidenceCount;
     }
 
+    // 先过密钥脱敏器再压成单行截断
     private static String sanitizeField(String rawText, int maxChars) {
         if (rawText == null || rawText.isBlank()) {
             return "";

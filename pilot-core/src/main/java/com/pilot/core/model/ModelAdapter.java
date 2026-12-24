@@ -17,7 +17,9 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
 
     private static final Map<String, String> PROVIDERS = buildProviderOptions();
 
+    // 构建前端设置页下拉框用的供应商标识与中文显示名映射（按展示顺序排列）
     private static Map<String, String> buildProviderOptions() {
+        // 顺序即前端配置下拉框的展示顺序：自动识别放最前，通用兼容端点放最后
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put(ModelProfile.AUTO, "自动识别");
         labels.put(ModelProfile.PROVIDER_OPENAI, "OpenAI");
@@ -41,7 +43,9 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         return PROVIDERS;
     }
 
+    // 根据端点官方域名识别厂商标识，未命中已知域名时回落 generic
     static String detectProvider(URI endpoint) {
+        // 严格按精确 host 匹配，避免第三方代理把官方域名塞进路径或子域造成误判
         String host = endpoint == null || endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);
         return switch (host) {
             case ModelProfile.HOST_OPENAI -> ModelProfile.PROVIDER_OPENAI;
@@ -61,6 +65,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         };
     }
 
+    // 用户只填厂商根域名时，为非标准 /v1 路径的网关补齐实际 Chat Completions 路径
     static URI chatEndpoint(URI endpoint) {
         if (endpoint == null || endpoint.getRawPath() == null || !endpoint.getRawPath().matches("/?")) {
             return endpoint;
@@ -73,6 +78,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         };
     }
 
+    // 紧凑构造：把请求的推理力度归一成小写，auto 视为未指定
     public ModelAdapter {
         requested = requested == null ? "" : requested.strip().toLowerCase(Locale.ROOT);
         if ("auto".equals(requested)) {
@@ -80,6 +86,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         }
     }
 
+    // 为单次请求构造适配器：优先采用当前调用栈临时指定的 reasoningEffort
     static ModelAdapter forRequest(ModelProfile profile, String model, String protocol, String fallback) {
         String scoped = ModelRequestScope.current().reasoningEffort();
         return new ModelAdapter(profile.provider(), model, protocol,
@@ -127,6 +134,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
                 : "max_tokens";
     }
 
+    // 判断当前厂商+型号在多轮对话中是否要求把历史推理内容带回给模型
     boolean preservesThinking(boolean tools) {
         return switch (provider) {
             case ModelProfile.PROVIDER_DEEPSEEK -> tools && DeepSeekParameters.preserved(model);
@@ -140,10 +148,13 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
                 && OpenAiParameters.chatToolsRequireOff(model);
     }
 
+    // 枚举当前供应商+协议+模型实际支持的推理档位（返回 null 表示按通用标准档位处理）
     public List<String> supportedEfforts() {
         if (chatToolsRequireOff()) {
             return List.of("off");
         }
+
+        // 1. Gemini 与原生 Claude 走协议层档位规则
         if (usesProtocolEfforts()) {
             if ("gemini-generate-content".equals(protocol)) {
                 return geminiSupportedEfforts();
@@ -155,6 +166,8 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
                     ? List.of("off", "low", "medium", "high", "max")
                     : List.of();
         }
+
+        // 2. 其余走各厂商专属规则表（OpenAI / GLM / DeepSeek / 兼容第三方）
         return switch (provider) {
             case ModelProfile.PROVIDER_OPENAI -> OpenAiParameters.supportedEfforts(model);
             case ModelProfile.PROVIDER_GLM ->
@@ -165,10 +178,13 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         };
     }
 
+    // 计算真正发往服务端的生效推理档位，非法或未指定时返回 auto
     public String effectiveEffort() {
         if (chatToolsRequireOff()) {
             return "off";
         }
+
+        // 1. Gemini / 原生 Claude 按协议支持的档位表折算（如 Gemini 把 xhigh/max 降到 high）
         if (usesProtocolEfforts()) {
             List<String> supported = supportedEfforts();
             if (supported.isEmpty()) {
@@ -184,6 +200,8 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             }
             return supported.contains(value) ? value : "auto";
         }
+
+        // 2. 其他厂商按各自参数类折算，并把协议里的 none 统一对外展示为 off
         String level = switch (provider) {
             case ModelProfile.PROVIDER_OPENAI -> OpenAiParameters.effectiveEffort(model, requested);
             case ModelProfile.PROVIDER_DEEPSEEK -> DeepSeekParameters.effectiveEffort(model, requested);
@@ -198,6 +216,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         return level.isBlank() ? "auto" : level;
     }
 
+    // 把厂商专属推理/工具流式参数写入 Chat Completions 请求体
     void applyChat(Map<String, Object> body, boolean streaming, boolean toolsDisabled) {
         switch (provider) {
             case ModelProfile.PROVIDER_OPENAI -> OpenAiParameters.applyChat(body, model, requested);
@@ -209,6 +228,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         }
     }
 
+    // 把 DeepSeek / GLM 专属思考参数写入 Anthropic Messages 兼容请求体
     void applyMessages(Map<String, Object> body, boolean toolsDisabled) {
         if (ModelProfile.PROVIDER_DEEPSEEK.equals(provider)) {
             DeepSeekParameters.applyMessages(body, model, requested, toolsDisabled);
@@ -217,8 +237,10 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         }
     }
 
+    // 为 OpenAI Responses 协议写入 reasoning.effort、summary=auto 及加密推理内容回传请求
     void applyResponses(Map<String, Object> body, boolean openAiReasoningModel, String scopedEffort,
             String fallbackEffort, Set<String> fallbackEfforts) {
+        // 1. DeepSeek 走 Responses 时只认精简的 reasoning.effort 字段
         if (ModelProfile.PROVIDER_DEEPSEEK.equals(provider)) {
             String effort = DeepSeekParameters.effectiveEffort(model, requested);
             if (!effort.isBlank()) {
@@ -226,6 +248,8 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
             }
             return;
         }
+
+        // 2. OpenAI 与兼容端：计算最终 effort，关闭时显式发 none，开启时申请 encrypted_content 供多轮回放
         boolean openAi = ModelProfile.PROVIDER_OPENAI.equals(provider);
         if (!openAi && ("off".equals(requested) || "none".equals(requested))) {
             return;
@@ -250,12 +274,15 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
                 || ("anthropic-messages".equals(protocol) && !providerThinking());
     }
 
+    // 按 Gemini 代际返回支持的思考档位：3/4 代多一个 minimal，2.5 与 thinking 版支持四档
     private List<String> geminiSupportedEfforts() {
         boolean gemini = ModelProfile.PROVIDER_GEMINI.equals(provider)
                 || ModelProfile.FAMILY_GEMINI.equals(ModelProfile.detectModelFamily(model));
         if (!gemini) {
             return List.of();
         }
+
+        // 剥掉 models/ 等路径前缀再按系列号匹配
         String normalized = normalizeGeminiModel(model);
         if (normalized.startsWith("gemini-3") || normalized.startsWith("gemini-4")) {
             return List.of("off", "minimal", "low", "medium", "high");
@@ -266,6 +293,7 @@ public record ModelAdapter(String provider, String model, String protocol, Strin
         return List.of();
     }
 
+    // 剥除路由前缀（如 models/）并转小写，方便按 Gemini 型号前缀判定
     private static String normalizeGeminiModel(String name) {
         if (name == null || name.isBlank()) {
             return "";

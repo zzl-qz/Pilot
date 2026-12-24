@@ -12,6 +12,7 @@ public final class NativeToolNames {
     private NativeToolNames() {
     }
 
+    // 本地联网搜索/抓取已被服务端原生能力接管时返回 true，发送工具列表时隐藏它防重复声明
     public static boolean isHidden(String name, Set<NativeCapability> capabilities) {
         if (name == null || capabilities == null) {
             return false;

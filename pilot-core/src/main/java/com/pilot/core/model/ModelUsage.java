@@ -18,6 +18,7 @@ public record ModelUsage(long inputTokens, long outputTokens, long reasoningToke
         this(inputTokens, outputTokens, reasoningTokens, 0L, 0L, exact, false, false);
     }
 
+    // 紧凑构造：把负数归零，并把缓存读写量夹取在总输入范围内，同时剔除自相矛盾的观测标记
     public ModelUsage {
         inputTokens = Math.max(0L, inputTokens);
         outputTokens = Math.max(0L, outputTokens);

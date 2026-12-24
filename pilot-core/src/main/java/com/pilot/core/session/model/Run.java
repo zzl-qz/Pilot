@@ -9,6 +9,7 @@ import java.time.Instant;
  */
 public record Run(String runId, String sessionId, Instant startedAt) {
 
+    // 构造校验：runId、sessionId 必填，startedAt 缺失按单测契约抛 NPE
     public Run {
         Checks.isNotBlank(runId, "runId 不能为空");
         Checks.isNotBlank(sessionId, "sessionId 不能为空");

@@ -32,6 +32,7 @@ public final class RequestBudget {
         }
     }
 
+    // 按本地配置的上下文水位（默认留 80% 给输入）快速估算本次请求是否装得下
     public static Assessment assess(List<Message> messages, List<ToolDefinition> tools, int configuredLimit) {
         int limit = Math.max(1, configuredLimit);
         ContextComposition composition = ContextComposition.estimateRequest(messages, tools, List.of());
@@ -59,6 +60,7 @@ public final class RequestBudget {
                 wire.estimatedInputTokens() <= inputLimit);
     }
 
+    // 文字模型收到的是图片的替代说明，先按实际要发的内容换算，再看上下文够不够
     public static Assessment assess(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity) {
         return assess(projectImages(messages, capacity, false), tools, capacity, null,
                 capacity.limits().preservesThinking(tools != null && !tools.isEmpty()));
@@ -83,6 +85,7 @@ public final class RequestBudget {
         return enforce(messages, tools, capacity, null);
     }
 
+    // 按指定来源指纹校验协议、图片数与 Token 预算，自动按容量规则推导是否回放历史思考
     public static List<Message> enforce(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity,
             String source) {
         return enforce(messages, tools, capacity, source,
@@ -92,6 +95,7 @@ public final class RequestBudget {
     /**
      * 按本次实际请求的来源和历史回放策略计量，避免切换模型后计入已经失效的签名或密文
      */
+    // 按指定来源指纹校验协议、图片数与 Token 预算，自动按容量规则推导是否回放历史思考
     public static List<Message> enforce(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity,
             String source, boolean preserveHistory) {
         List<Message> safe = projectImages(repairedDanglingToolCalls(messages), capacity, true);
@@ -105,9 +109,12 @@ public final class RequestBudget {
         return safe;
     }
 
+    // 严格校验消息里的工具调用配对协议：不允许空/重复 callId、不允许孤立结果、不允许下一轮还没闭合就发新消息
     public static void validateProtocol(List<Message> messages) {
         Set<String> pending = new HashSet<>();
         Set<String> seen = new HashSet<>();
+
+        // 顺序扫一遍：遇到 tool 必须消掉挂起的 callId；遇到非 tool 时挂起集合必须已全部清零
         for (Message message : messages) {
             if ("tool".equals(message.role())) {
                 boolean matched = pending.remove(message.toolCallId());
@@ -125,9 +132,12 @@ public final class RequestBudget {
         Checks.isTrue(pending.isEmpty(), "INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending);
     }
 
+    // 计算完整发送请求的保守 Token 账本：正文估算 + 协议结构开销 + 实际回放推理差额 + 图片差额
     private static Assessment assess(List<Message> messages, List<ToolDefinition> tools, ModelCapacity capacity,
             String source, boolean preserveHistory) {
         ContextComposition composition = ContextComposition.estimateRequest(messages, tools, List.of());
+
+        // 叠加 JSON 封装、callId 和实际回放推理块的净增量（剔除已在 ContextComposition 算过的部分）
         long overhead = 16L * messages.size() + 32L * (tools == null ? 0 : tools.size()) + 256L;
         int lastUser = Message.lastRealUserTurnIndex(messages);
         for (int i = 0; i < messages.size(); i++) {
@@ -144,6 +154,7 @@ public final class RequestBudget {
                 input <= capacity.inputBudget());
     }
 
+    // 计算单条消息因“实际回放思考信封”与“基础可见估算”之间的 Token 净差额
     private static long reasoningOverheadDelta(Message message, boolean afterLastUser, String source,
             boolean preserveHistory) {
         String stored = message.reasoningContent();
@@ -157,6 +168,7 @@ public final class RequestBudget {
         return delta + ReasoningEnvelope.replayTokens(message, source, preserveHistory || afterLastUser);
     }
 
+    // 检查工具是否缺结果，缺的话就补一条调用中断，同时丢弃找不到主人的孤立 tool 结果
     private static List<Message> repairedDanglingToolCalls(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
             return messages;
@@ -194,6 +206,8 @@ public final class RequestBudget {
         if (message.toolCalls().isEmpty()) {
             return message;
         }
+
+        // 过滤空 callId 和跨消息重复出现的 callId，全部合法时原样复用消息免分配
         List<ToolCall> kept = new ArrayList<>();
         for (ToolCall call : message.toolCalls()) {
             if (call.callId() == null || call.callId().isBlank() || !seen.add(call.callId())) {
@@ -213,6 +227,8 @@ public final class RequestBudget {
         if (capacity.limits().maxImages != 0) {
             return messages;
         }
+
+        // 历史轮图片摘除附件并补一句占位提示让对话继续；本轮刚发的图片在真正发送时直接报错提示换模型
         List<Message> projected = null;
         int lastUser = Message.lastRealUserTurnIndex(messages);
         for (int i = 0; i < messages.size(); i++) {

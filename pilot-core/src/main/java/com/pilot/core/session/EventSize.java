@@ -4,7 +4,7 @@ import java.lang.reflect.RecordComponent;
 import java.util.Map;
 
 /**
- * 事件载荷的 UTF-8 编码保守字节预算工具，不依赖传输层或完整 JSON 序列化
+ * 事件排队前先估一下要占多少字节，省得为了算大小把整条消息转成 JSON。
  */
 public final class EventSize {
 
@@ -15,6 +15,7 @@ public final class EventSize {
      * 估算任意事件或记录对象的保守字节上限（字符串按 JSON 转义最坏情况每字符 6 字节计）
      */
     public static long estimate(Object value) {
+        // 一个字符转义后可能要写成反斜杠、字母 u 和四位数字，另外还得算上两端的引号
         if (value == null) {
             return 4;
         }
@@ -24,6 +25,8 @@ public final class EventSize {
         if (value instanceof Number || value instanceof Boolean || value instanceof Enum<?>) {
             return 64;
         }
+
+        // 两端的括号先占两个字节，再把每一项和它后面的分隔符算进去
         if (value instanceof Iterable<?> items) {
             long size = 2;
             for (Object item : items) {
@@ -38,10 +41,13 @@ public final class EventSize {
             }
             return size;
         }
+
+        // record 可以逐项读，其他对象就按它转成文字后的长度估算
         if (value.getClass().isRecord()) return estimateRecord(value);
         return 6L * value.toString().length() + 64;
     }
 
+    // 例如 {"name":"Tom"}，除了值还要算上字段名、引号、冒号和逗号
     private static long estimateRecord(Object value) {
         long size = 2;
         for (RecordComponent part : value.getClass().getRecordComponents()) {
@@ -50,6 +56,7 @@ public final class EventSize {
         return size;
     }
 
+    // 读不到字段就报错，跳过它会把整条事件算小
     private static Object readComponent(RecordComponent part, Object value) {
         try {
             return part.getAccessor().invoke(value);

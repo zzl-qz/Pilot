@@ -12,6 +12,7 @@ import java.util.Locale;
 public record ModelPricing(String currency, BigDecimal input, BigDecimal cachedInput, BigDecimal cacheWrite,
         BigDecimal output, String source) {
 
+    // 校验币种格式（3 位大写字母）、各单价非负上限与来源说明长度
     public ModelPricing {
         currency = currency == null || currency.isBlank() ? "USD" : currency.strip().toUpperCase(Locale.ROOT);
         Checks.isTrue(currency.matches("[A-Z]{3}"), "币种必须是三个英文字母");
@@ -27,14 +28,19 @@ public record ModelPricing(String currency, BigDecimal input, BigDecimal cachedI
         return new ModelPricing("USD", null, null, null, null, "");
     }
 
+    // 根据模型返回的精确用量与配置单价估算本次请求费用；任一关键维度缺失直接返回未知费用
     public Cost estimate(ModelUsage usage) {
         if (usage == null || !usage.exact()) {
             return Cost.unknown(currency, "模型未返回完整用量");
         }
+
+        // 缓存读写单价与普通输入不同但响应没报对应缓存用量时，宁可报未知也绝不瞎算误导用户
         if ((!usage.cacheReadObserved() && cachedInput != null && !same(input, cachedInput))
                 || (!usage.cacheWriteObserved() && cacheWrite != null && !same(input, cacheWrite))) {
             return Cost.unknown(currency, "缓存计费用量不完整");
         }
+
+        // 分别核算全价输入、缓存命中读、缓存写入与输出四段费用并求和
         BigDecimal plain = charge(usage.fullPriceInputTokens(), input);
         BigDecimal read = charge(usage.cachedInputTokens(), cachedInput);
         BigDecimal write = charge(usage.cacheWriteTokens(), cacheWrite);
@@ -50,6 +56,7 @@ public record ModelPricing(String currency, BigDecimal input, BigDecimal cachedI
         return a != null && b != null && a.compareTo(b) == 0;
     }
 
+    // 按每百万 token 单价计算分项金额，0 token 直接返回 0（不强求该项有报价）
     private static BigDecimal charge(long tokens, BigDecimal price) {
         if (tokens == 0) {
             return BigDecimal.ZERO;

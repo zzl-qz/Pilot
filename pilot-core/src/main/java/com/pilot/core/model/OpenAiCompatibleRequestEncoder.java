@@ -21,6 +21,7 @@ final class OpenAiCompatibleRequestEncoder {
     private OpenAiCompatibleRequestEncoder() {
     }
 
+    // 先决定哪些历史消息能发，再按当前服务接受的格式写入工具、思考和缓存设置
     static Map<String, Object> encode(ObjectMapper objectMapper, String model, ModelProfile profile,
             ModelProfile activeProfile, ModelAdapter adapter, ModelParameterState parameters, ModelCapacity capacity,
             String source, List<Message> messages, List<ToolDefinition> definitions, boolean streaming,
@@ -108,6 +109,7 @@ final class OpenAiCompatibleRequestEncoder {
         }).toList();
     }
 
+    // 逐条序列化消息列表：STORED 档位全量回放历史推理，否则仅回放最后真实用户轮之后的推理
     private static List<Map<String, Object>> messageItems(ObjectMapper objectMapper, ModelAdapter adapter,
             String source, List<Message> messages, OpenAiCompatibleModelClient.ReasoningReplay replay) {
         int lastUser = Message.lastRealUserTurnIndex(messages);
@@ -119,10 +121,13 @@ final class OpenAiCompatibleRequestEncoder {
         return items;
     }
 
+    // 编码单条 OpenAI Chat 消息：序列化工具调用参数、多模态内容及同源 reasoning_content
     private static Map<String, Object> messagePayload(ObjectMapper objectMapper, ModelAdapter adapter, String source,
             Message message, boolean includeReasoning) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("role", message.role());
+
+        // 1. 带工具调用的助手消息：厂商思考模式要求空正文传 "" 而非 null；工具参数按 CanonicalJson 固定键序
         if (message.hasToolCalls()) {
             payload.put("content",
                     message.content().isBlank() ? (adapter.providerThinking() ? "" : null) : message.content());
@@ -137,6 +142,8 @@ final class OpenAiCompatibleRequestEncoder {
         if (message.toolCallId() != null && !message.toolCallId().isBlank()) {
             payload.put("tool_call_id", message.toolCallId());
         }
+
+        // 2. 按需附带同源 reasoning_content；严格回放厂商（DeepSeek）在空思考轮必须显式带空串占位
         if (!includeReasoning) return payload;
         String reasoning = storedReasoning(message, source);
         if (!reasoning.isBlank()) {
@@ -148,12 +155,14 @@ final class OpenAiCompatibleRequestEncoder {
         return payload;
     }
 
+    // 流式请求写入 stream=true，并在网关支持时请求尾帧返回精确 token 用量
     private static void applyStreamingOptions(Map<String, Object> body, boolean streaming, ModelProfile activeProfile) {
         if (!streaming) return;
         body.put("stream", true);
         if (activeProfile.streamUsage()) body.put("stream_options", Map.of("include_usage", true));
     }
 
+    // 写入 tools 列表及 tool_choice（禁工具轮发 none，流式发 auto）
     private static void applyToolsOptions(Map<String, Object> body, List<Map<String, Object>> tools,
             boolean streaming) {
         if (tools.isEmpty()) return;
@@ -165,6 +174,7 @@ final class OpenAiCompatibleRequestEncoder {
         }
     }
 
+    // 当本轮无法满足严格思考回放条件时，强制把整个请求体切回非思考模式并剥掉所有 reasoning_content
     private static void disableThinkingInBody(Map<String, Object> body, List<Map<String, Object>> items,
             boolean disableThinking) {
         if (!disableThinking) return;
@@ -176,6 +186,7 @@ final class OpenAiCompatibleRequestEncoder {
         }
     }
 
+    // 检查最后真实用户轮之后是否存在缺推理的助手消息（存在则本轮只能直接关闭思考）
     private static boolean hasMissingReasoningAfterLastUser(List<Message> messages, String source) {
         int lastUser = Message.lastRealUserTurnIndex(messages);
         for (int i = lastUser + 1; i < messages.size(); i++) {
@@ -190,6 +201,7 @@ final class OpenAiCompatibleRequestEncoder {
                 Map.of("name", tool.name(), "description", tool.description(), "parameters", tool.parameters()));
     }
 
+    // 检查整段历史中是否有无法回放推理的助手消息
     private static boolean hasAssistantWithoutReasoning(List<Message> messages, String source) {
         for (Message message : messages) {
             if ("assistant".equals(message.role()) && !hasReplayableReasoning(message, source)) {
@@ -205,6 +217,8 @@ final class OpenAiCompatibleRequestEncoder {
     private static List<Message> withoutUnreplayableReasoning(List<Message> messages, String source) {
         List<Message> kept = new ArrayList<>(messages.size());
         Set<String> droppedCalls = new HashSet<>();
+
+        // 跳过缺推理的旧助手消息时，必须同步记录它的 callId，把紧跟其后的对应 tool 结果也一并剔除防孤儿
         for (Message message : messages) {
             if ("assistant".equals(message.role()) && !hasReplayableReasoning(message, source)) {
                 collectDroppedCallIds(message, droppedCalls);
@@ -219,12 +233,14 @@ final class OpenAiCompatibleRequestEncoder {
         return kept;
     }
 
+    // 收集被剔除助手消息名下的全部 toolCallId，供下游顺带清理配对的 tool 结果
     private static void collectDroppedCallIds(Message message, Set<String> droppedCalls) {
         for (ToolCall call : message.toolCalls()) {
             droppedCalls.add(call.callId());
         }
     }
 
+    // 提取可按纯文本 reasoning_content 回传给当前端点的思考正文（拒绝跨源或结构化信封）
     private static String storedReasoning(Message message, String source) {
         if (!"assistant".equals(message.role())) {
             return "";
@@ -245,6 +261,8 @@ final class OpenAiCompatibleRequestEncoder {
         if (parameters.disabled("cache_control") || !profile.cacheMode().equals(ModelProfile.CACHE_EXPLICIT)) {
             return;
         }
+
+        // 构造 ephemeral 缓存标记（含可选 TTL），分别打在工具尾部、首条 system 与对话稳定尾部三处
         Map<String, Object> marker = new LinkedHashMap<>();
         marker.put("type", "ephemeral");
         if (!profile.cacheTtl().isBlank()) {
@@ -259,8 +277,10 @@ final class OpenAiCompatibleRequestEncoder {
         markConversationBreakpoint(items, messages, marker, "compaction".equals(ModelRequestScope.current().purpose()));
     }
 
+    // 定位对话里的最佳缓存断点：跳过尾部易变的临时提示，压缩场景则往前退一条复用主对话缓存
     private static void markConversationBreakpoint(List<Map<String, Object>> items, List<Message> messages,
             Map<String, Object> marker, boolean compaction) {
+        // 1. 从尾部剥掉所有临时运行态/系统提示消息，找到最后一条稳定历史
         int tailStable = items.size() - 1;
         while (tailStable > 0 && isTrailingEphemeral(messages.get(tailStable))) {
             tailStable--;
@@ -269,6 +289,8 @@ final class OpenAiCompatibleRequestEncoder {
         if (tailStable < firstConversation) {
             return;
         }
+
+        // 最后的压缩指令只用一次，优先把缓存标记放到前一条可复用的消息上
         int preferred = compaction && tailStable > firstConversation ? tailStable - 1 : tailStable;
         for (int index = preferred; index >= firstConversation; index--) {
             if (!isTrailingEphemeral(messages.get(index)) && markMessage(items.get(index), marker, false)) {
@@ -286,8 +308,11 @@ final class OpenAiCompatibleRequestEncoder {
         return "system".equals(message.role()) || message.isEphemeralRuntimeContext();
     }
 
+    // 给单条消息挂 cache_control：纯文本 system 按动态分界切成两块只缓前半，块数组则打在最后一个非空文本块上
     private static boolean markMessage(Map<String, Object> payload, Map<String, Object> marker, boolean stableSystem) {
         Object content = payload.get("content");
+
+        // 1. 纯文本形态：首条 system 若带动态分界符则一分为二，保证静态前缀长期命中缓存
         if (content instanceof String text && !text.isBlank()) {
             int boundary = stableSystem ? ContextComposition.dynamicBoundaryIndex(text) : -1;
             if (boundary > 0) {
@@ -299,6 +324,8 @@ final class OpenAiCompatibleRequestEncoder {
             }
             return true;
         }
+
+        // 2. 多模态块数组形态：倒序找最后一个非空文本块浅拷贝挂载 cache_control
         if (!(content instanceof List<?> blocks)) return false;
         List<Object> changed = new ArrayList<>(blocks);
         for (int i = changed.size() - 1; i >= 0; i--) {

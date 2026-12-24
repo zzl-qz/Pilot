@@ -40,6 +40,7 @@ public final class DeepSeekParameters {
         return PRO.equals(name) || FLASH.contains(name);
     }
 
+    // 为 Chat Completions 请求注入 DeepSeek 思考参数；非流式场景移除多余的 stream_options
     public static void applyChat(Map<String, Object> body, String model, String effort, boolean streaming,
             boolean toolsDisabled) {
         apply(body, model, effort, false, toolsDisabled);
@@ -48,11 +49,13 @@ public final class DeepSeekParameters {
         }
     }
 
+    // 为 Anthropic Messages 兼容端点注入 DeepSeek 思考参数，并剔除 DeepSeek 不认的 top_k
     public static void applyMessages(Map<String, Object> body, String model, String effort, boolean toolsDisabled) {
         apply(body, model, effort, true, toolsDisabled);
         body.remove("top_k");
     }
 
+    // 按 DeepSeek 的要求写入思考和采样参数，开着思考时不能强制指定要调用哪个工具
     private static void apply(Map<String, Object> body, String model, String effort, boolean messages,
             boolean toolsDisabled) {
         String name = model == null ? "" : model.strip().toLowerCase(Locale.ROOT);

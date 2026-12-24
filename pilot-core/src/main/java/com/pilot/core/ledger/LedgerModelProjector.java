@@ -31,6 +31,7 @@ public final class LedgerModelProjector {
         return builder.toString().strip();
     }
 
+    // 从账本快照里汇总所有被改过的文件路径（按首次改动顺序去重）
     private static Set<String> extractChangedPaths(List<LedgerEntry> snapshot) {
         Set<String> paths = new LinkedHashSet<>();
         for (LedgerEntry entry : snapshot) {
@@ -41,6 +42,7 @@ public final class LedgerModelProjector {
         return paths;
     }
 
+    // 倒序找最近一次测试/构建验证记录
     private static Optional<LedgerEntry.VerificationEntry> findLatestVerification(List<LedgerEntry> snapshot) {
         for (int i = snapshot.size() - 1; i >= 0; i--) {
             if (snapshot.get(i) instanceof LedgerEntry.VerificationEntry verification) {
@@ -50,6 +52,7 @@ public final class LedgerModelProjector {
         return Optional.empty();
     }
 
+    // 提取账本里所有失败的工具执行事实，供交接摘要提醒模型别重复踩坑
     private static List<ToolOutcome.FailureOutcome> extractFailures(List<LedgerEntry> snapshot) {
         List<ToolOutcome.FailureOutcome> failures = new ArrayList<>();
         for (LedgerEntry entry : snapshot) {
@@ -61,6 +64,7 @@ public final class LedgerModelProjector {
         return failures;
     }
 
+    // 输出用户目标及对应约束清单
     private static void appendGoalsSection(StringBuilder builder, List<LedgerEntry> entries) {
         for (LedgerEntry entry : entries) {
             if (entry instanceof LedgerEntry.UserGoalEntry goal) {
@@ -70,18 +74,21 @@ public final class LedgerModelProjector {
         }
     }
 
+    // 缩进拼接单条目标下的硬约束
     private static void appendConstraints(StringBuilder builder, List<String> constraints) {
         for (String constraint : constraints) {
             builder.append("  - Constraint: ").append(constraint).append('\n');
         }
     }
 
+    // 输出改动文件列表（没改文件就省略整行）
     private static void appendChangedFilesSection(StringBuilder builder, Set<String> changedPaths) {
         if (!changedPaths.isEmpty()) {
             builder.append("- Changed Files: ").append(String.join(", ", changedPaths)).append('\n');
         }
     }
 
+    // 输出最近一次验证适配器的通过/失败计数
     private static void appendVerificationSection(StringBuilder builder,
                                                   Optional<LedgerEntry.VerificationEntry> latest) {
         latest.ifPresent(entry -> {
@@ -93,6 +100,7 @@ public final class LedgerModelProjector {
         });
     }
 
+    // 输出最近失败记录（最多只带最后 3 条，免得摘要过长）
     private static void appendFailuresSection(StringBuilder builder, List<ToolOutcome.FailureOutcome> failures) {
         if (failures.isEmpty()) {
             return;

@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
- * 会话事件传输中心：统一管理预览聚合、实时快照缓存、订阅注册表、全局字节预算与回放并发槽位
+ * 同一会话可以同时开几个页面。这里把新消息分给各个页面，也限制所有连接一共能占多少内存。
  */
 class SessionEventTransport implements AutoCloseable {
 
@@ -52,6 +52,7 @@ class SessionEventTransport implements AutoCloseable {
     private final ConcurrentMap<String, CopyOnWriteArrayList<SessionEventDelivery>> subscribers =
             new ConcurrentHashMap<>(); // sessionId -> 活跃订阅投递管道列表
 
+    // 能同时补几页历史取决于可用空间，别让一批重连请求把数据全读进内存
     SessionEventTransport(SessionRepository repository, EventStreamLimits limits, PreviewLimits previewLimits) {
         this.repository = Checks.isNotNull(repository, "repository 不能为空");
         this.limits = Checks.isNotNull(limits, "limits 不能为空");
@@ -67,6 +68,7 @@ class SessionEventTransport implements AutoCloseable {
                 Math.clamp(limits.totalBytes() / REPLAY_SLOT_UNIT_BYTES, MIN_REPLAY_SLOTS, MAX_REPLAY_SLOTS), true);
     }
 
+    // 预览先攒一小段一起发。定时发送时也要拿会话锁，免得排到对应的正式消息后面
     void acceptPreview(String sessionId, String runId, SessionEvent event, Instant timestamp,
                        LongSupplier sequenceWithoutPending, Consumer<Runnable> sessionLock) {
         Checks.isTrue(event instanceof AssistantBlockPreview, "preview 只接收块预览增量");
@@ -83,6 +85,7 @@ class SessionEventTransport implements AutoCloseable {
         blockPreviews.finish(sessionId, this::deliverBlockPreview, discard);
     }
 
+    // 正式消息已经入库，先从临时输出里移走对应草稿，再通知前端，避免重连时两份都看到
     void eventAppended(EventEnvelope envelope, boolean terminal) {
         if (envelope.payload().type() == EventType.RUN_STARTED) {
             liveOutputs.begin(envelope.sessionId(), envelope.runId());
@@ -97,6 +100,7 @@ class SessionEventTransport implements AutoCloseable {
                 EventSize.estimate(envelope.payload()) + SessionEventDelivery.ENVELOPE_OVERHEAD_BYTES);
     }
 
+    // 删会话或改历史后，旧连接记着的序号已经不可靠，要让它重新订阅
     void clearSession(String sessionId) {
         liveOutputs.clear(sessionId);
         CopyOnWriteArrayList<SessionEventDelivery> current = subscribers.get(sessionId);
@@ -110,17 +114,20 @@ class SessionEventTransport implements AutoCloseable {
     }
 
     /**
-     * 在会话锁内校验连接配额并注册订阅投递管道；调用方释放锁后再调用返回对象的 {@link SessionEventDelivery#start()}
+     * 拿着会话锁登记新连接，释放锁后再调用 {@link SessionEventDelivery#start()}。
      */
     SessionEventDelivery register(String sessionId, Consumer<EventEnvelope> listener,
                                   Consumer<EventReference> references, Runnable onClosed, long afterSequence,
                                   long highWater, long revision, Consumer<LiveOutput> snapshots, LiveOutput snapshot) {
+        // 同一个会话能开几个页面、整个服务能接多少连接，两个限制都要满足
         Checks.isTrue(listeners(sessionId).size() < limits.subscribersPerSession(),
                 () -> new IllegalStateException("会话订阅数量已达上限"));
         if (workers.incrementAndGet() > limits.subscribers()) {
             workers.decrementAndGet();
             throw new IllegalStateException("事件流连接数量已达上限");
         }
+
+        // 创建连接时还要给草稿留空间，失败了别白占一个连接名额
         SessionEventDelivery delivery;
         try {
             delivery = new SessionEventDelivery(this, sessionId, listener, references, onClosed, afterSequence,
@@ -129,6 +136,8 @@ class SessionEventTransport implements AutoCloseable {
             workers.decrementAndGet();
             throw failure;
         }
+
+        // 先加入列表，从这刻起就能排队收新消息，不必等历史发完
         listeners(sessionId).add(delivery);
         return delivery;
     }
@@ -137,6 +146,7 @@ class SessionEventTransport implements AutoCloseable {
         return subscribers.values().stream().mapToInt(List::size).sum();
     }
 
+    // 看当前还有多少人连接、消息排了多少，以及之前断开都是因为什么
     SessionService.StreamMetrics metrics() {
         Map<String, Long> reasons = new TreeMap<>();
         closedReasons.forEach((key, value) -> reasons.put(key, value.get()));
@@ -158,6 +168,7 @@ class SessionEventTransport implements AutoCloseable {
         return monitor;
     }
 
+    // 多个会话共用总额度，别人先占了空间就按最新余额重算
     boolean reserveGlobalBytes(long size) {
         long current;
         do {
@@ -174,6 +185,7 @@ class SessionEventTransport implements AutoCloseable {
         queuedBytes.addAndGet(-size);
     }
 
+    // 重连时大家都要读历史，限制同时读取的页数，避免请求一下子全压到数据库上
     void acquireReplaySlot() throws InterruptedException {
         replaySlots.acquire();
         peakReplayPages.accumulateAndGet(replayPages.incrementAndGet(), Math::max);
@@ -200,6 +212,7 @@ class SessionEventTransport implements AutoCloseable {
         workers.decrementAndGet();
     }
 
+    // 最后一个人断开时顺便移除会话，别让空列表一直留在内存里
     void unsubscribe(String sessionId, SessionEventDelivery delivery) {
         subscribers.compute(sessionId, (key, current) -> {
             if (current == null) {
@@ -210,12 +223,14 @@ class SessionEventTransport implements AutoCloseable {
         });
     }
 
+    // 先关掉订阅，再停掉共用的定时检查
     @Override
     public void close() {
         subscribers.values().forEach(deliveries -> deliveries.forEach(SessionEventDelivery::close));
         monitor.shutdownNow();
     }
 
+    // 先把拼好的文字记进草稿，再把带位置编号的预览发出去，重连时才能接上
     private void deliverBlockPreview(BlockPreviewAggregator.Output preview) {
         previewOutputs.incrementAndGet();
         EventEnvelope envelope = liveOutputs.update(EventEnvelope.of(preview.getSequence(), preview.getTimestamp(),
@@ -224,6 +239,7 @@ class SessionEventTransport implements AutoCloseable {
                 EventSize.estimate(preview.getPreview()) + SessionEventDelivery.ENVELOPE_OVERHEAD_BYTES);
     }
 
+    // 同一条消息分别入队，各个页面按自己的速度读
     private void deliver(String sessionId, EventEnvelope envelope, long size) {
         CopyOnWriteArrayList<SessionEventDelivery> current = subscribers.get(sessionId);
         if (current != null) {

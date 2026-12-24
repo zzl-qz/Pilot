@@ -53,6 +53,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         }
     }
 
+    // 构造记账包装客户端，绑定缓存分组、默认用途、系统提示词来源分段与报告输出回调
     public MeteredModelClient(ModelClient delegate, String group, String purpose,
             List<ContextComposition.Source> sources, Consumer<RequestReport> sink) {
         super(delegate);
@@ -79,6 +80,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         return this;
     }
 
+    // 按当前工作区的原生工具策略动态过滤底层客户端声明的原生能力集合
     @Override
     public Set<NativeCapability> nativeCapabilities() {
         Set<NativeCapability> allowed = nativeToolPolicy.get();
@@ -132,8 +134,10 @@ public class MeteredModelClient extends DelegatingModelClient {
         return invoke(messages, tools, text, reasoning, true);
     }
 
+    // 统一调度入口：切模型时先清洗不兼容的思考签名；若未吐字且因缓存参数被拒则自动关闭缓存重发一次
     private ModelResponse invoke(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
             Consumer<String> reasoning, boolean streaming) {
+        // 1. 抓一份底层客户端快照；如果前后两次实际模型变了，先剥离不兼容的跨模型思考签名/密文
         ModelClient target = delegate().snapshot();
         ModelProfile targetProfile = target.profile();
         String model = targetProfile == null ? "" : targetProfile.model();
@@ -144,6 +148,8 @@ public class MeteredModelClient extends DelegatingModelClient {
         if (model != null && !model.isBlank()) {
             previousModel = model;
         }
+
+        // 2. 发起请求；若尚未吐出首字且服务端明确拒绝显式缓存/参数，自动禁用该参数后重发一次
         AtomicLong first = new AtomicLong(-1);
         try {
             return attempt(target, outbound, tools, text, reasoning, streaming, first);
@@ -156,8 +162,10 @@ public class MeteredModelClient extends DelegatingModelClient {
         }
     }
 
+    // 一次重试也是一次单独的请求，无论成功还是中途断开都要留下这次的耗时和用量
     private ModelResponse attempt(ModelClient target, List<Message> messages, List<ToolDefinition> tools,
             Consumer<String> text, Consumer<String> reasoning, boolean streaming, AtomicLong first) {
+        // 调用结束后可能已经切到下一阶段，要按发请求时的模型和阶段记账
         ModelProfile profile = target.profile();
         String phaseBeforeCall = target instanceof PhaseRoutingModelClient phased ? phased.currentPhase().name() : "";
         long startedAt = System.currentTimeMillis();
@@ -169,6 +177,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         ModelResponse response = null;
         String status = "failed";
         try {
+            // 思考和正文谁先有内容，就用谁的时间计算首字延迟。空片段不算
             Consumer<String> onText = value -> {
                 if (value != null && !value.isEmpty()) {
                     first.compareAndSet(-1, elapsed(started));
@@ -187,7 +196,7 @@ public class MeteredModelClient extends DelegatingModelClient {
             };
             Set<NativeCapability> allowed = nativeToolPolicy.get();
             if ("subagent".equals(purpose)) {
-                // 子代理只继承其实际工具白名单，不能靠原生实现恢复被裁掉的联网工具
+                // 子任务没有拿到的工具，不能借模型内置的同名工具重新用上
                 allowed = allowed.stream()
                         .filter(cap -> tools != null && tools.stream().anyMatch(tool -> cap.toolName().equals(tool.name())))
                         .collect(Collectors.toUnmodifiableSet());
@@ -200,6 +209,7 @@ public class MeteredModelClient extends DelegatingModelClient {
             status = "completed";
             return response;
         } finally {
+            // 出错也可能已经花了时间和额度。没有完整回答时仍要留下本次尝试的记录
             ModelUsage usage = resolveReportedUsage(response, composition);
             String effectiveEffort = ModelRequestScope.current().reasoningEffort();
             String scopedPhase = ModelRequestScope.currentPhase();
@@ -210,6 +220,8 @@ public class MeteredModelClient extends DelegatingModelClient {
                     profile.provider(), startedAt, elapsed(started), first.get() < 0 ? null : first.get(), status,
                     usage, composition, profile.pricing().estimate(usage), prefix,
                     effectiveEffort == null || effectiveEffort.isBlank() ? null : effectiveEffort, effectivePhase);
+
+            // 写统计失败不能让上层再发一遍已经成功的请求
             try {
                 sink.accept(report);
             } catch (RuntimeException failure) {
@@ -218,6 +230,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         }
     }
 
+    // 没有拿到准确用量时先用本地估值，免得面板把一次实际调用显示成零消耗
     private static ModelUsage resolveReportedUsage(ModelResponse response, ContextComposition composition) {
         if (response == null) {
             return ModelUsage.unknown();
@@ -233,6 +246,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         return usage;
     }
 
+    // 对比本轮与上一轮的稳定前缀哈希，诊断缓存是否命中或因改模型/改工具/改指令/改历史而失效
     private RequestReport.Prefix inspect(ModelProfile profile, List<Message> messages, List<ToolDefinition> tools,
             String purpose) {
         String toolHash = hash(JSON.writeValueAsString(CanonicalJson.ordered(tools == null
@@ -275,6 +289,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         return new RequestReport.Prefix(profile.cacheMode(), digest, common, reason);
     }
 
+    // 计算两份消息哈希列表的公共前缀条数
     private static int commonPrefixLength(List<String> current, List<String> prior) {
         int common = 0;
         while (common < current.size() && common < prior.size() && current.get(common).equals(prior.get(common))) {
@@ -283,6 +298,7 @@ public class MeteredModelClient extends DelegatingModelClient {
         return common;
     }
 
+    // 识别挂在消息列表尾部的瞬态上下文或模型切换提示，排除出稳定前缀对比
     private static boolean isTrailingEphemeral(Message message) {
         if (message.isEphemeralRuntimeContext()) {
             return true;

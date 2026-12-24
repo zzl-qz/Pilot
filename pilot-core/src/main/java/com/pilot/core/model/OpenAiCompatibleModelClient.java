@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
- * OpenAI 兼容 Chat Completions 协议客户端：负责端点归一化、请求发送、失败降级重试与流式/非流式响应协调
+ * 按 Chat Completions 调模型。不同服务接受的参数不完全一样，有些要等第一次请求被拒才知道。
  */
 public class OpenAiCompatibleModelClient implements ModelClient {
 
@@ -49,7 +49,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
     private volatile ReasoningReplay reasoningReplay = ReasoningReplay.NONE; // 思考模式历史回放档位
 
     /**
-     * thinking 模式下历史思考的回传档位，按端点的拒绝反馈逐档升级
+     * 有些服务只要当前轮的思考内容，有些还会要求带上之前几轮。
      */
     enum ReasoningReplay {
         NONE, STORED
@@ -67,6 +67,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         private final boolean switchedOutputParam; // 是否已切换过输出上限字段
         private final long startedAt; // 请求启动单调时钟纳秒数
 
+        // 出错时要知道刚才发了哪些参数，才能决定换什么再试，避免在两个字段名之间来回切换
         private AttemptState(List<Message> messages, ReasoningReplay replay, String outputParam,
                 boolean switchedOutputParam, long startedAt) {
             this.messages = messages;
@@ -96,12 +97,14 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         withProfile(profile);
     }
 
+    // 换服务后要重新核对历史思考的来源，别把上一个服务返回的内容发错地方
     public OpenAiCompatibleModelClient withProfile(ModelProfile value) {
         this.profile = Checks.isNotNull(value, "profile 不能为空");
         this.source = ReasoningEnvelope.source(endpoint, "chat-completions", profile.provider(), model, apiKey);
         return this;
     }
 
+    // 记住这个服务明确拒绝过的参数，下一次请求直接避开
     public OpenAiCompatibleModelClient withParameterState(ModelParameterState state) {
         this.parameters = Checks.isNotNull(state, "state 不能为空");
         return this;
@@ -117,6 +120,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return this;
     }
 
+    // 心跳只能证明连接还在，不能让一直没有内容的请求无限等下去
     public OpenAiCompatibleModelClient withHeartbeatLimit(Duration limit) {
         this.heartbeatLimit = Checks.isNotNull(limit, "heartbeatLimit 不能为空");
         return this;
@@ -142,6 +146,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return override != null ? override : ModelCapacity.active();
     }
 
+    // 配置里开了缓存，服务却拒收 cache_control 时，后面就按不支持缓存处理
     @Override
     public ModelProfile profile() {
         return profile
@@ -155,6 +160,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return parameters.rejectSent(failure);
     }
 
+    // 这里决定要不要限制输出长度。用哪个字段传这个限制，在下面单独选
     static boolean sendOutputLimit() {
         String value = System.getProperty("pilot.model.chat-send-output-limit",
                 System.getenv("PILOT_MODEL_CHAT_SEND_OUTPUT_LIMIT"));
@@ -171,6 +177,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                 capacity(), source, messages, definitions, streaming, replay, outputParameter);
     }
 
+    // 先避开服务明确拒绝过的字段，再看用户配置和模型的默认选择
     private String resolveOutputParameter() {
         if (parameters.disabled("max_tokens")) {
             return "max_completion_tokens";
@@ -186,6 +193,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return adapter().preferredChatOutputParameter(isOpenAiReasoningModel(model));
     }
 
+    // 识别模型名时要把中转服务加在前面的厂商名去掉
     static boolean isOpenAiReasoningModel(String modelName) {
         if (modelName == null || modelName.isBlank()) {
             return false;
@@ -199,14 +207,18 @@ public class OpenAiCompatibleModelClient implements ModelClient {
     }
 
     /**
-     * 兼容根地址或 /v1（含自定义前缀如 /api/llm/v1）自动补齐 chat completions 路径，完整路径原样保留
+     * 只给没写完整的地址补路径，保留用户自己的前缀，例如 /api/llm/v1。
      */
     static URI resolveEndpoint(URI endpoint) {
         Checks.isNotNull(endpoint, "模型端点地址不能为空");
+
+        // 有些厂商的接口地址不能直接拼出来，先看有没有专门的写法
         URI routed = ModelAdapter.chatEndpoint(endpoint);
         if (!routed.equals(endpoint)) {
             return routed;
         }
+
+        // 用户已经填到具体接口时，不要再接一遍 /chat/completions
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return ModelCatalog.appendPath(endpoint,
@@ -228,8 +240,10 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return chatInternal(messages, tools, false);
     }
 
+    // 服务明确说参数不合适时，可以换一种写法再发。重发时要记得上次已经换过什么
     private ModelResponse chatInternal(List<Message> messages, List<ToolDefinition> tools,
             boolean switchedOutputParam) {
+        // 有的模型接着处理工具结果时，还要看到之前的思考内容
         ModelAdapter currentAdapter = adapter();
         ReasoningReplay replay = currentAdapter.preservesThinking(tools != null && !tools.isEmpty())
                 ? ReasoningReplay.STORED : reasoningReplay;
@@ -237,6 +251,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         HttpRequest request = ModelHttp.withBearerAuth(ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper,
                 requestBody(messages, tools, false, replay, outputParam)), apiKey).build();
 
+        // 普通请求要等整个回答，读取时同时限制等待时间和返回大小
         long startedAt = System.nanoTime();
         BoundedHttp.TextResponse response;
         try {
@@ -249,6 +264,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                     "模型请求失败（" + elapsedMs(startedAt) + " ms, model=" + model + "）：" + ModelHttp.ioDetail(e));
         }
 
+        // 只有能换参数解决的错误才会走到重发，其余错误在分类时就抛出了
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             RetryAction retry = classifyHttpFailure(response.statusCode(), response.headers(), response.body(),
                     new AttemptState(messages, replay, outputParam, switchedOutputParam, startedAt), true);
@@ -266,6 +282,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return chatStreamInternal(messages, tools, textDelta, reasoningDelta, false);
     }
 
+    // 收到第一段内容之前先确认回复真的是模型数据。有的代理会用成功状态码返回 HTML 错误页
     private ModelResponse chatStreamInternal(List<Message> messages, List<ToolDefinition> tools,
             Consumer<String> textDelta, Consumer<String> reasoningDelta, boolean switchedOutputParam) {
         ModelAdapter currentAdapter = adapter();
@@ -303,21 +320,25 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         } catch (InterruptedException e) {
             throw ModelHttp.wrapInterrupted(e);
         } catch (IOException e) {
-            // 流式响应中途断连归为网络类，便于上层按预算退避重连
+            // 读到一半断开也要带上已等待的时间，方便区分连接失败和中途断流
             throw ModelHttp.wrapIo(e, "流式模型请求失败（" + elapsedMs(startedAt) + " ms）：" + ModelHttp.ioDetail(e));
         }
     }
 
+    // 代理可能回一整页错误详情，截取开头就够定位问题了
     private static String readErrorBody(InputStream body) throws IOException {
         try (InputStream stream = body) {
             return new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
         }
     }
 
+    // 正常返回代表有办法调整请求，没法处理的错误会直接抛出去
     private RetryAction classifyHttpFailure(int statusCode, HttpHeaders headers, String raw, AttemptState attempt,
             boolean includeMeta) {
         String rawError = raw == null ? "" : raw;
         String errorBody = ModelHttp.snippet(rawError);
+
+        // 输出长度有两种字段名，只能换一次。历史思考也只在手里真有内容时才补发
         if (!attempt.isSwitchedOutputParam()
                 && switchOutputParameterIfRejected(statusCode, rawError, attempt.getOutputParam())) {
             return RetryAction.SWITCH_OUTPUT_PARAM;
@@ -326,6 +347,8 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                 && escalateReasoningReplay(attempt.getMessages(), attempt.getReplay())) {
             return RetryAction.ESCALATE_REASONING;
         }
+
+        // 服务一定要看旧的思考内容，手里却没有能发的，再试同一个请求也没用
         Checks.isTrue(!requiresEarlierReasoningReplay(statusCode, rawError),
                 () -> new ModelClientException(ModelFailureKind.PERMANENT,
                         "该端点要求回传历史思考内容（reasoning_content），历史思考缺失或不兼容。请切回原模型或压缩历史后继续（"
@@ -340,6 +363,7 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                 ModelHttp.retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + suffix);
     }
 
+    // 只记下这次确实发过而且被点名拒绝的字段，不能看见 400 就换参数
     private boolean switchOutputParameterIfRejected(int statusCode, String rawError, String attemptedParam) {
         if (!sendOutputLimit() || rawError == null || parameters.disabled("max_completion_tokens")
                 || parameters.disabled("max_tokens")) {
@@ -349,12 +373,14 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         return ModelHttp.rejectsParameter(error, attemptedParam) && parameters.reject(attemptedParam);
     }
 
+    // 只认明确要求带回 reasoning_content 的提示，别把一般参数错误当成缺历史
     private static boolean requiresEarlierReasoningReplay(int statusCode, String errorBody) {
         String error = errorBody.toLowerCase(Locale.ROOT);
         return statusCode == 400 && error.contains("reasoning_content") && error.contains("thinking mode")
                 && error.contains("passed back");
     }
 
+    // 只查最后一条用户消息之前的记录。找到来源匹配的内容才值得再发一次
     private boolean escalateReasoningReplay(List<Message> messages, ReasoningReplay attempted) {
         if (attempted == ReasoningReplay.STORED) {
             return false;

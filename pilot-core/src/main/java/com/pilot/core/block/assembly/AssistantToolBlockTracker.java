@@ -57,6 +57,7 @@ class AssistantToolBlockTracker {
         private AssistantBlockToolCall toolCall; // 当前工具调用状态快照
         private int revision; // 块修订号（单调递增）
 
+        // 记录新开工具块的初始状态（首版 revision 从 1 开始）
         OpenTool(String blockId, int ordinal, AssistantBlockToolCall toolCall) {
             this.blockId = blockId;
             this.ordinal = ordinal;
@@ -73,6 +74,7 @@ class AssistantToolBlockTracker {
      * 处理工具开始执行事件：复用已有待审批槽位或分配新块并推送运行中预览
      */
     void onToolStarted(ToolStarted started, Supplier<BlockSlot> slotAllocator, Consumer<SessionEvent> emit) {
+        // 等审批时已经有一张卡了，直接改成运行中，别让同一次调用在页面上出现两遍
         OpenTool existing = openTools.get(started.callId());
         if (existing != null) {
             AssistantBlockToolCall previous = existing.getToolCall();
@@ -82,6 +84,8 @@ class AssistantToolBlockTracker {
                     existing.nextRevision(), existing.getToolCall()));
             return;
         }
+
+        // 不需要先审批的工具，到真正开始执行时才会第一次出现
         BlockSlot slot = slotAllocator.get();
         AssistantBlockToolCall call = new AssistantBlockToolCall(started.callId(), started.name(), started.summary(),
                 "run", null, null, started.agentId());
@@ -95,6 +99,7 @@ class AssistantToolBlockTracker {
      * 处理工具挂起审批事件：标记为 wait 状态并推送预览
      */
     void onApprovalRequired(ApprovalRequired approval, Supplier<BlockSlot> slotAllocator, Consumer<SessionEvent> emit) {
+        // 用户可能先看到审批请求，工具还没启动。这时先显示一张等待确认的卡片
         OpenTool open = openTools.get(approval.callId());
         if (open == null) {
             BlockSlot slot = slotAllocator.get();

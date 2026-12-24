@@ -24,6 +24,7 @@ public class RequestTotals {
     private boolean exact = true; // 是否全部请求均为端点返回的精确用量
     private final Map<String, BigDecimal> costs = new LinkedHashMap<>(); // 按币种汇总的估算费用
 
+    // 累加单次模型请求报告：跳过无精确计费的失败重连尝试，防 token 虚增
     public synchronized void add(RequestReport report) {
         if (report == null) {
             return;
@@ -57,6 +58,7 @@ public class RequestTotals {
         return outputTokens;
     }
 
+    // 导出当前累计的请求数、缓存命中基数与分币种费用汇总快照
     public synchronized Summary summary() {
         return new Summary(requests, observedCacheRequests, observedCacheInputTokens, cacheReadTokens, cacheWriteTokens,
                 pricedRequests, Map.copyOf(costs), exact);

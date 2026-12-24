@@ -38,6 +38,7 @@ public interface RunRepository {
      * 不落盘的空实现，用于无需追踪运行生命周期的场景
      */
     static RunRepository noop() {
+        // 起止记录静默丢弃、重启巡检返回空列表，供不追踪运行记录的场景占位
         return new RunRepository() {
             @Override
             public void started(String runId, String sessionId, Instant at) {

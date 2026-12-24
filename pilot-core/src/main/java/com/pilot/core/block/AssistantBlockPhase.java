@@ -24,6 +24,7 @@ public enum AssistantBlockPhase {
         return wireName;
     }
 
+    // 解析阶段协议名；老数据或推理/工具块不带 phase 时允许返回 null
     @JsonCreator
     public static AssistantBlockPhase fromWire(String raw) {
         if (raw == null || raw.isBlank()) {

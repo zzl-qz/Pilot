@@ -37,6 +37,7 @@ public class AnthropicMessagesModelClient implements ModelClient {
         private final int budgetTokens; // enabled 模式下的思考预算 token（最少 1024）
         private final String effort; // adaptive 模式下的输出强度（low / medium / high / max）
 
+        // 配置里的大小写不影响选择，负数按没给思考额度处理
         public ThinkingConfig(String mode, int budgetTokens, String effort) {
             this.mode = mode == null || mode.isBlank() ? "off" : mode.strip().toLowerCase(Locale.ROOT);
             this.budgetTokens = Math.max(0, budgetTokens);
@@ -100,6 +101,7 @@ public class AnthropicMessagesModelClient implements ModelClient {
                 apiKey);
     }
 
+    // 有些代理不接受缓存标记，记住这类反馈后，下一次请求就可以省掉该字段
     public AnthropicMessagesModelClient withParameterState(ModelParameterState state) {
         this.parameters = Checks.isNotNull(state, "state 不能为空");
         return this;
@@ -119,6 +121,7 @@ public class AnthropicMessagesModelClient implements ModelClient {
         return this;
     }
 
+    // 思考时间长的模型可能很晚才有第一条消息，可以单独放宽这段等待时间
     public AnthropicMessagesModelClient withFirstEventTimeout(Duration value) {
         this.firstEventTimeout = Checks.isNotNull(value, "firstEventTimeout 不能为空");
         return this;
@@ -160,6 +163,7 @@ public class AnthropicMessagesModelClient implements ModelClient {
         return nativeCapabilities;
     }
 
+    // 普通请求等整个回答到齐，再一次性读出文字和工具调用
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
         HttpRequest request = messagesRequest(messages, tools, false).build();
@@ -169,9 +173,11 @@ public class AnthropicMessagesModelClient implements ModelClient {
                 ModelHttp.parseJson(mapper, response.body()));
     }
 
+    // 请求流式返回时要兼容两种情况，既有逐段到达的消息，也有中转服务一次发回的整份结果
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
             Consumer<String> reasoningDelta) {
+        // 有些服务自己开启了思考，所以计算等待时间时也得看服务的默认行为
         ModelAdapter currentAdapter = adapter();
         HttpRequest request = messagesRequest(messages, tools, true).header("Accept", "text/event-stream").build();
         AnthropicMessagesStreamDecoder decoder = new AnthropicMessagesStreamDecoder(mapper, currentAdapter, source,
@@ -182,6 +188,7 @@ public class AnthropicMessagesModelClient implements ModelClient {
                         || currentAdapter.providerThinking(),
                 timeout, idleTimeout, firstEventTimeout, heartbeatLimit);
 
+        // 逐段收到的数据交给同一个解码器，整份 JSON 则一次解析完再通知调用方
         return ProviderStreamSupport.streamEventSse(httpClient, request, streamTimeouts,
                 frame -> decoder.dispatch(frame.getEvent(), frame.getData()),
                 raw -> AnthropicMessagesResponseParser.emitBufferedJson(mapper, currentAdapter, source, raw, textDelta,
@@ -202,6 +209,7 @@ public class AnthropicMessagesModelClient implements ModelClient {
         return ModelAdapter.forRequest(profile, model, "anthropic-messages", reasoningEffort);
     }
 
+    // 这里用 x-api-key 传密钥，还要告诉服务本次按哪个版本的协议发送
     private HttpRequest.Builder messagesRequest(List<Message> messages, List<ToolDefinition> tools, boolean stream) {
         return ModelHttp
                 .withHeaderIfPresent(ModelHttp.jsonPost(endpoint, timeout, mapper, requestBody(messages, tools, stream)),

@@ -121,6 +121,7 @@ public class RunLedger {
         return List.copyOf(failures);
     }
 
+    // 倒序找最后一次真正改了文件的条目下标，用来判断之后的验证和审查是否还新鲜有效
     private static int findLastEditIndex(List<LedgerEntry> snapshot) {
         for (int i = snapshot.size() - 1; i >= 0; i--) {
             if (snapshot.get(i) instanceof LedgerEntry.ToolFactEntry toolEntry

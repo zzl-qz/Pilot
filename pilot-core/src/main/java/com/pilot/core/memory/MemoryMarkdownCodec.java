@@ -240,6 +240,7 @@ final class MemoryMarkdownCodec {
         return raw.startsWith("\uFEFF") ? raw.substring(1) : raw;
     }
 
+    // 格式化 MEMORY.md 中的单条索引行，过长时按字数截断且不劈断 UTF-16 代理对
     private static String formatIndexLine(Entry entry) {
         String title = oneLine(entry.title(), 60);
         String desc = oneLine(entry.description(), 100);
@@ -255,6 +256,7 @@ final class MemoryMarkdownCodec {
         return line.substring(0, cut) + "…";
     }
 
+    // 使用 SafeConstructor 并限制别名/嵌套深度，安全解析 YAML frontmatter（防 YAML 炸弹）
     private static Map<?, ?> parseYaml(String headerText) {
         LoaderOptions options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
@@ -269,6 +271,7 @@ final class MemoryMarkdownCodec {
         }
     }
 
+    // 宽松解析记忆类型：识别不了或为空时默认归到 feedback，避免老文件被整篇丢弃
     private static MemoryType parseTypeLenient(String raw) {
         if (raw == null || raw.isBlank()) {
             return MemoryType.FEEDBACK;
@@ -280,6 +283,7 @@ final class MemoryMarkdownCodec {
         }
     }
 
+    // 把 YAML 里的任意标量值转成去空白字符串，缺失或纯空白时回退默认值
     private static String stringField(Object value, String fallback) {
         if (value == null) {
             return fallback;
@@ -288,6 +292,7 @@ final class MemoryMarkdownCodec {
         return text.isEmpty() ? fallback : text;
     }
 
+    // 把 SnakeYAML 解析出来的 Date 对象转成 UTC 的 yyyy-MM-dd 日期串
     private static String formatDateField(Object value) {
         if (value == null) {
             return "";
@@ -298,6 +303,7 @@ final class MemoryMarkdownCodec {
         return String.valueOf(value).strip();
     }
 
+    // 对超长主题正文按字符上限截断，并附截断提示避免单条记忆撑爆上下文
     private static String boundedBody(String body) {
         if (body.length() <= MemoryStore.MAX_BODY_CHARS) {
             return body;
@@ -309,6 +315,7 @@ final class MemoryMarkdownCodec {
         return body.substring(0, end) + "\n…（记忆正文过长，已截断）";
     }
 
+    // 依次按行数上限和字符上限裁剪索引文本，超限时在末尾补上检索提示
     private static IndexView truncateIndex(String raw, int entryCount) {
         String lineClipped = clipIndexLines(raw);
         String charClipped = clipIndexChars(lineClipped);
@@ -319,6 +326,7 @@ final class MemoryMarkdownCodec {
         return new IndexView(text, truncated, entryCount);
     }
 
+    // 按最大行数上限截断索引
     private static String clipIndexLines(String raw) {
         String[] lines = raw.split("\n", -1);
         if (lines.length <= MemoryStore.MAX_INDEX_LINES) return raw;
@@ -330,6 +338,7 @@ final class MemoryMarkdownCodec {
         return joined.toString();
     }
 
+    // 按最大字符上限截断索引，优先对齐到最近的换行符，避免把一条索引腰斩
     private static String clipIndexChars(String text) {
         if (text.length() <= MemoryStore.MAX_INDEX_CHARS) return text;
         int end = MemoryStore.MAX_INDEX_CHARS;

@@ -21,12 +21,14 @@ public class InMemoryPlanRepository implements PlanRepository {
         return sessionId == null ? List.of() : plans.getOrDefault(sessionId, List.of());
     }
 
+    // 覆盖保存计划清单的不可变副本
     @Override
     public void save(String sessionId, List<PlanItem> items) {
         Checks.isNotNull(sessionId, "sessionId 不能为空");
         plans.put(sessionId, Copies.list(items));
     }
 
+    // 按会话 ID 清空计划清单，null 直接忽略
     @Override
     public void delete(String sessionId) {
         if (sessionId == null) {

@@ -45,6 +45,7 @@ public final class ProviderStreamSupport {
         private final Duration interEventIdleTimeout; // 帧间空闲等待上限
         private final Duration heartbeatLimit; // 连续心跳无进展上限
 
+        // 封装解析好的首字超时、帧间空闲超时和连续心跳上限
         public StreamTimeouts(Duration firstEventTimeout, Duration interEventIdleTimeout, Duration heartbeatLimit) {
             this.firstEventTimeout = firstEventTimeout;
             this.interEventIdleTimeout = interEventIdleTimeout;
@@ -75,6 +76,8 @@ public final class ProviderStreamSupport {
         if (normalized.isEmpty()) {
             return false;
         }
+
+        // 匹配首字思考普遍偏慢的深度推理系列（gpt-6、codex、r1/reasoner、qwq、gpt-5-pro 与 o1/o3/o4）
         for (String prefix : SLOW_REASONING_PREFIXES) {
             if (normalized.startsWith(prefix)) {
                 return true;
@@ -89,6 +92,7 @@ public final class ProviderStreamSupport {
         return isOpenAiOSeries(normalized);
     }
 
+    // 去掉中转厂商路径前缀（如 openai/）并转小写
     private static String stripVendorPrefix(String model) {
         if (model == null || model.isBlank()) {
             return "";
@@ -98,6 +102,7 @@ public final class ProviderStreamSupport {
         return slash >= 0 && slash + 1 < normalized.length() ? normalized.substring(slash + 1) : normalized;
     }
 
+    // 识别 OpenAI o1 / o3 / o4 系列（要求后面紧跟分隔符或结束，防误伤其他型号）
     private static boolean isOpenAiOSeries(String normalized) {
         if (normalized.length() < 2 || normalized.charAt(0) != 'o') {
             return false;
@@ -137,6 +142,7 @@ public final class ProviderStreamSupport {
     public static StreamTimeouts resolveStreamTimeouts(String model, String reasoningEffort, boolean thinkingActive,
             Duration requestTimeout, Duration configuredIdleTimeout, Duration explicitFirstEvent,
             Duration explicitHeartbeatLimit) {
+        // 1. 确定基础帧间超时和当前生效推理力度（线程作用域优先级高于客户端默认配置）
         Duration total = isPositive(requestTimeout) ? requestTimeout : configuredIdleTimeout;
         Duration interEvent = isPositive(configuredIdleTimeout) ? configuredIdleTimeout : total;
         String effectiveEffort = ModelRequestScope.current().reasoningEffort();
@@ -144,6 +150,7 @@ public final class ProviderStreamSupport {
             effectiveEffort = reasoningEffort;
         }
 
+        // 2. 仅在生产级长超时（>= 120s）下抬高慢推理首字与心跳保底，避免单元测试配短超时被拉长卡死
         boolean productionScale = interEvent.compareTo(Duration.ofSeconds(PRODUCTION_IDLE_FLOOR_SECONDS)) >= 0;
         Duration firstEvent;
         if (isPositive(explicitFirstEvent)) {
@@ -165,6 +172,7 @@ public final class ProviderStreamSupport {
             heartbeat = interEvent.multipliedBy(2);
         }
 
+        // 3. 叠加重试放宽倍率，并统一封顶到单次总请求超时以内
         double scale = ModelRequestScope.currentTimeoutScale();
         return new StreamTimeouts(scaleAndCap(firstEvent, scale, total), scaleAndCap(interEvent, scale, total),
                 scaleAndCap(heartbeat, scale, total));
@@ -177,6 +185,7 @@ public final class ProviderStreamSupport {
         return scaleAndCap(base, ModelRequestScope.currentTimeoutScale(), totalCap);
     }
 
+    // 按倍率拉长单个超时并用总超时封顶
     private static Duration scaleAndCap(Duration value, double scale, Duration cap) {
         Duration scaled = value;
         if (Double.isFinite(scale) && scale > 1.0) {
@@ -204,11 +213,13 @@ public final class ProviderStreamSupport {
                 onBufferedJson, onEnd);
     }
 
+    // 打开受限 SSE 连接：拦截非 2xx 错误、HTML 代理页与整包 JSON 降级，正常 SSE 逐帧回调并刷新心跳/进度
     static ModelResponse streamEventSse(HttpClient httpClient, HttpRequest request, StreamTimeouts timeouts,
             Consumer<SseReader.Frame> onFrame, Function<String, ModelResponse> onBufferedJson,
             Supplier<ModelResponse> onEnd) {
         try (var response = BoundedHttp.openEventStream(httpClient, request, timeouts.firstEventTimeout(),
                 timeouts.interEventIdleTimeout(), timeouts.heartbeatLimit(), BoundedHttp.STREAM_BYTES)) {
+            // 1. 先排查非 2xx、网关 HTML 错误页和直接回了整包 JSON 的伪流响应
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 response.enableByteProgress();
                 String raw = new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
@@ -224,6 +235,8 @@ public final class ProviderStreamSupport {
                 response.enableByteProgress();
                 return onBufferedJson.apply(SseReader.readLimitedJson(response.body(), BoundedHttp.JSON_BYTES));
             }
+
+            // 2. 正常 SSE 流：ping 算保活心跳，非空 data 算实质进展（用于区分“一直 ping 不吐字”的假活）
             return SseReader.readEventStream(response.body(), STREAM_LIMITS, frame -> {
                 if ("ping".equalsIgnoreCase(frame.getEvent())) {
                     response.recordHeartbeat();

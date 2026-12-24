@@ -29,6 +29,7 @@ public class InMemorySessionRepository implements SessionRepository {
 
     private final ConcurrentMap<String, State> sessions = new ConcurrentHashMap<>(); // sessionId -> 会话可变状态
 
+    // 用会话级锁模拟事务：执行前记快照，抛异常时整体把事件、状态和历史版本回滚回来
     @Override
     public <T> T transaction(String sessionId, Supplier<T> work) {
         Checks.isNotNull(work, "work 不能为空");
@@ -52,6 +53,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 读取会话历史编辑修订号，供并发编辑做乐观锁校验
     @Override
     public long historyRevision(String sessionId) {
         State state = require(sessionId);
@@ -60,6 +62,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 历史被截断或重放后递增修订号，让旧视角客户端感知变更
     @Override
     public void advanceHistoryRevision(String sessionId) {
         State state = require(sessionId);
@@ -68,6 +71,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 创建内存会话：先建快照校验必填字段，通过后再放进 Map
     @Override
     public Session create(String sessionId, String title, String workspace, Instant createdAt, String projectId,
                           boolean isBlank, String parentSessionId) {
@@ -78,6 +82,7 @@ public class InMemorySessionRepository implements SessionRepository {
         return snapshot;
     }
 
+    // 清除空白会话标记，仅当原本是空白会话时返回 true
     @Override
     public boolean markNotBlank(String sessionId) {
         State state = findState(sessionId);
@@ -101,6 +106,7 @@ public class InMemorySessionRepository implements SessionRepository {
         return mutateIfPresent(sessionId, state -> state.workspace = workspace);
     }
 
+    // 记录分叉来源会话、序号和标题快照
     @Override
     public boolean updateForkOrigin(String sessionId, String forkedFromSessionId, long forkedAtSequence,
                                     String forkedFromTitle) {
@@ -127,6 +133,7 @@ public class InMemorySessionRepository implements SessionRepository {
         return state == null ? Optional.empty() : Optional.of(state.snapshot());
     }
 
+    // 按置顶优先、最近活动倒序返回全部会话快照
     @Override
     public List<Session> list() {
         return sessions.values().stream()
@@ -135,6 +142,7 @@ public class InMemorySessionRepository implements SessionRepository {
                 .toList();
     }
 
+    // 用户手动改名，顺便打上 titleManual 标记防止自动标题覆盖
     @Override
     public boolean rename(String sessionId, String title) {
         return mutateIfPresent(sessionId, state -> {
@@ -143,6 +151,7 @@ public class InMemorySessionRepository implements SessionRepository {
         });
     }
 
+    // 自动生成标题：只要用户已经手动改过名就直接跳过
     @Override
     public boolean autoRename(String sessionId, String title) {
         State state = require(sessionId);
@@ -155,6 +164,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 按需更新置顶或未读标记（传 null 的字段保持原样）
     @Override
     public boolean updatePreferences(String sessionId, Boolean pinned, Boolean unread) {
         State state = require(sessionId);
@@ -169,6 +179,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 仅在时间戳更新时推进最近活动时间，防止乱序事件把时间倒推回去
     @Override
     public boolean touch(String sessionId, Instant timestamp) {
         Checks.isNotNull(timestamp, "timestamp 不能为空");
@@ -186,6 +197,7 @@ public class InMemorySessionRepository implements SessionRepository {
         return sessionId != null && sessions.remove(sessionId) != null;
     }
 
+    // 返回当前会话全部事件的不可变快照
     @Override
     public List<EventEnvelope> events(String sessionId) {
         State state = require(sessionId);
@@ -194,6 +206,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 返回序号严格大于 afterSequence 的所有增量事件
     @Override
     public List<EventEnvelope> eventsAfter(String sessionId, long afterSequence) {
         State state = require(sessionId);
@@ -203,6 +216,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 截断序号 >= fromSequence 的事件（序号计数器故意不回退，防 SSE 游标撞号）
     @Override
     public int dropEventsFrom(String sessionId, long fromSequence) {
         State state = require(sessionId);
@@ -213,6 +227,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 按 (after, through] 区间分页拉回放事件，避免实时新事件混进历史页
     @Override
     public List<EventEnvelope> replayPage(String sessionId, long after, long through, int limit) {
         State state = require(sessionId);
@@ -234,6 +249,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 读取尾部事件序号与 runId，用来划定断线重连时的回放高水位
     @Override
     public Optional<EventPosition> latestEvent(String sessionId) {
         State state = findState(sessionId);
@@ -249,6 +265,7 @@ public class InMemorySessionRepository implements SessionRepository {
         }
     }
 
+    // 原子递增序号并追加事件，同时推进活动时间与会话状态
     @Override
     public EventEnvelope append(String sessionId, String runId, Instant timestamp, SessionEvent event,
                                 SessionStatus status) {
@@ -271,6 +288,7 @@ public class InMemorySessionRepository implements SessionRepository {
         return sessionId == null ? null : sessions.get(sessionId);
     }
 
+    // 在会话锁内执行原地字段更新，会话不存在时直接返回 false
     private boolean mutateIfPresent(String sessionId, Consumer<State> updater) {
         State state = findState(sessionId);
         if (state == null) {
@@ -282,12 +300,14 @@ public class InMemorySessionRepository implements SessionRepository {
         return true;
     }
 
+    // 查不到会话时直接抛 NoSuchSessionException，统一替代散落判空
     private State require(String sessionId) {
         State state = findState(sessionId);
         Checks.isNotNull(state, () -> new NoSuchSessionException(sessionId));
         return state;
     }
 
+    // 二分查找首条序号严格大于 afterSequence 的位置，事件列表天然按序号升序
     private static int firstIndexAfter(List<EventEnvelope> events, long afterSequence) {
         int lo = 0;
         int hi = events.size();
@@ -328,6 +348,7 @@ public class InMemorySessionRepository implements SessionRepository {
         private String forkedFromTitle; // 分叉来源标题快照
         private boolean scratch; // 是否为项目外临时随手会话
 
+        // 初始化单会话的可变内存状态，默认 updatedAt 与创建时间一致
         private State(String id, String title, String workspace, Instant createdAt, String projectId, boolean isBlank,
                       String parentSessionId) {
             this.id = id;
@@ -340,6 +361,7 @@ public class InMemorySessionRepository implements SessionRepository {
             this.parentSessionId = parentSessionId;
         }
 
+        // 在会话锁下拷贝一份不可变 Session 快照对外返回
         private Session snapshot() {
             synchronized (this) {
                 return new Session(id, title, createdAt, status, workspace, projectId, isBlank, archived,

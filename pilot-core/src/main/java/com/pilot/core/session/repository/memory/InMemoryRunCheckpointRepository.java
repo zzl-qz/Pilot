@@ -29,6 +29,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         checkpoints.put(checkpoint.runId(), checkpoint);
     }
 
+    // 首次写入并原子抢占启动租约，已有未过期租约时直接返回 false
     @Override
     public synchronized boolean claimStart(RunCheckpoint checkpoint, Instant now, Duration lease) {
         Checks.isNotNull(checkpoint, "checkpoint 不能为空");
@@ -47,6 +48,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         return runId == null ? Optional.empty() : Optional.ofNullable(checkpoints.get(runId));
     }
 
+    // 查指定会话下最近一条仍可恢复（运行中/中断/暂停）的检查点
     @Override
     public synchronized Optional<RunCheckpoint> activeForSession(String sessionId) {
         if (sessionId == null) {
@@ -58,6 +60,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
                 .max(BY_UPDATED_AT);
     }
 
+    // 查指定会话下最近更新的检查点（不论是否已终态）
     @Override
     public synchronized Optional<RunCheckpoint> latestForSession(String sessionId) {
         if (sessionId == null) {
@@ -68,6 +71,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
                 .max(BY_UPDATED_AT);
     }
 
+    // 按更新时间升序返回全部可恢复检查点，供重启恢复调度扫描
     @Override
     public synchronized List<RunCheckpoint> resumable() {
         return checkpoints.values().stream()
@@ -76,6 +80,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
                 .toList();
     }
 
+    // 尝试抢占指定运行的租约：只要不被别人持有有效租约就签发给自己
     @Override
     public synchronized boolean claimLease(String runId, String owner, Instant now, Duration lease) {
         RunCheckpoint checkpoint = runId == null ? null : checkpoints.get(runId);
@@ -88,6 +93,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         return true;
     }
 
+    // 仅当前租约持有者才能续租，防止失联旧节点抢回租约
     @Override
     public synchronized boolean renewLease(String runId, String owner, Instant now, Duration lease) {
         RunCheckpoint checkpoint = runId == null ? null : checkpoints.get(runId);
@@ -98,6 +104,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         return true;
     }
 
+    // 释放租约并写入终态，仅允许当前持有者操作
     @Override
     public synchronized void releaseLease(String runId, String owner, String status, Instant now) {
         RunCheckpoint checkpoint = runId == null ? null : checkpoints.get(runId);
@@ -108,6 +115,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         checkpoints.put(runId, withLeaseState(checkpoint, targetStatus, null, null, resolveNow(now)));
     }
 
+    // 新运行启动时把同会话遗留的中断/暂停检查点标成 SUPERSEDED，避免被重复恢复
     @Override
     public synchronized int retirePriorForSession(String sessionId, String activeRunId) {
         if (sessionId == null) {
@@ -124,6 +132,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         return retired;
     }
 
+    // 删除会话名下全部检查点并返回实际清理条数
     @Override
     public synchronized int deleteBySession(String sessionId) {
         if (sessionId == null) {
@@ -138,6 +147,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
         return now == null ? Instant.now() : now;
     }
 
+    // 判断检查点是不是同会话的旧中断/暂停记录（可被新运行接替退役）
     private static boolean isRetirablePrior(RunCheckpoint cp, String sessionId, String activeRunId) {
         return cp.sessionId().equals(sessionId)
                 && !cp.runId().equals(activeRunId)
@@ -145,6 +155,7 @@ public class InMemoryRunCheckpointRepository implements RunCheckpointRepository 
                         || RunCheckpoint.STATUS_PAUSED.equals(cp.status()));
     }
 
+    // 仅替换状态、租约归属与更新时间，其余运行态字段原样保留
     private static RunCheckpoint withLeaseState(RunCheckpoint cp, String status, String owner,
                                                 Instant leaseExpiresAt, Instant updatedAt) {
         return new RunCheckpoint(cp.runId(), cp.sessionId(), cp.phase(), cp.step(),

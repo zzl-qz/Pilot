@@ -53,15 +53,20 @@ public final class ModelCatalog {
         return appendPath(endpoint, "/models");
     }
 
+    // 按官方域名或 :generateContent / /v1beta 路径特征判断是否为 Gemini 风格端点
     static boolean isGeminiEndpoint(URI endpoint) {
         if (endpoint == null || isAnthropicEndpoint(endpoint)) {
             return false;
         }
+
+        // 1. 先查 Google 官方域名
         String host = endpoint.getHost();
         if (host != null && (host.equalsIgnoreCase(ModelProfile.HOST_GEMINI)
                 || host.toLowerCase(Locale.ROOT).endsWith(".generativelanguage.googleapis.com"))) {
             return true;
         }
+
+        // 2. 再按路径里的 Gemini 特有动作后缀或 /v1beta 路由识别中转代理
         String path = endpoint.getPath();
         if (path == null || path.isEmpty()) {
             return false;
@@ -70,6 +75,7 @@ public final class ModelCatalog {
                 || path.startsWith("/v1beta/") || path.endsWith("/v1beta") || path.contains("/v1beta/");
     }
 
+    // 按 Anthropic 域名或 /messages 路径后缀识别 Anthropic 端点
     static boolean isAnthropicEndpoint(URI endpoint) {
         if (endpoint == null) {
             return false;
@@ -136,6 +142,7 @@ public final class ModelCatalog {
         return extractModelIds(items);
     }
 
+    // 在保留原有 query 参数的前提下，去掉尾部斜杠并拼接新路径段
     static URI appendPath(URI endpoint, String suffix) {
         String[] split = ModelHttp.splitQuery(endpoint);
         String base = split[0];
@@ -145,7 +152,9 @@ public final class ModelCatalog {
         return URI.create(base + suffix + split[1]);
     }
 
+    // 把各种形态的 Gemini 端点（根域名、/v1beta、带 :generateContent 的完整地址）统一归一到 .../models
     private static URI resolveGeminiModelsUri(URI endpoint) {
+        // 1. 分离查询串与路径，同时剥掉尾部多余斜杠
         String[] split = ModelHttp.splitQuery(endpoint);
         String base = split[0];
         String query = split[1];
@@ -157,6 +166,7 @@ public final class ModelCatalog {
         String authority = pathStart < 0 ? base : base.substring(0, pathStart);
         String path = pathStart < 0 ? "" : base.substring(pathStart);
 
+        // 2. 按已有路径前缀补齐 /v1beta/models 或直接截到 /models
         String resolvedPath;
         int modelsSegment = path.indexOf("/models/");
         if (modelsSegment >= 0) {
@@ -174,6 +184,7 @@ public final class ModelCatalog {
         return URI.create(authority + resolvedPath + query);
     }
 
+    // 按端点协议风格挂载对应鉴权头（Anthropic 用 x-api-key，Gemini 用 x-goog-api-key，其余用 Bearer）
     private static void applyAuthHeaders(HttpRequest.Builder request, URI endpoint, String apiKey) {
         if (isAnthropicEndpoint(endpoint)) {
             ModelHttp.withHeaderIfPresent(request, "x-api-key", apiKey).header("anthropic-version", "2023-06-01");
@@ -184,6 +195,7 @@ public final class ModelCatalog {
         }
     }
 
+    // 从响应数组抽取模型 ID：过滤不支持文本生成的向量/嵌入模型，并剥掉 Gemini 的 models/ 前缀
     private static List<String> extractModelIds(JsonNode items) {
         SortedSet<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (JsonNode item : items) {
@@ -198,6 +210,7 @@ public final class ModelCatalog {
         return List.copyOf(ids);
     }
 
+    // 若 Gemini 列表返回了 supportedGenerationMethods，仅保留支持 generateContent 的对话模型
     private static boolean supportsGenerateContent(JsonNode item) {
         JsonNode methods = item.get("supportedGenerationMethods");
         if (methods == null || !methods.isArray()) {
@@ -211,6 +224,7 @@ public final class ModelCatalog {
         return false;
     }
 
+    // 保留 query 参数，把路径尾部的协议后缀替换为 /models
     private static URI replaceSuffix(URI endpoint, String suffix, String replacement) {
         String[] split = ModelHttp.splitQuery(endpoint);
         String base = split[0];

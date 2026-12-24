@@ -144,12 +144,16 @@ public final class ModelFailureSignals {
         if (combined.isEmpty() && !explicitRetryable) {
             return false;
         }
+
+        // 1. 欠费/额度耗尽与 API Key 错误绝不重试，优先级高于一切瞬态信号
         if (billingOrQuota(combined) || clientAuthError(combined)) {
             return false;
         }
         if (explicitRetryable) {
             return true;
         }
+
+        // 2. 命中常见流式瞬态错误码、中转节点抖动或限流/过载关键词时允许上层退避重试
         String lowerCode = code == null ? "" : code.strip().toLowerCase(Locale.ROOT);
         String lowerType = type == null ? "" : type.strip().toLowerCase(Locale.ROOT);
         if (TRANSIENT_STREAM_CODES.contains(lowerCode) || TRANSIENT_STREAM_CODES.contains(lowerType)) {
@@ -187,6 +191,8 @@ public final class ModelFailureSignals {
         if ((statusCode != 400 && statusCode != 422) || body == null || body.isBlank()) {
             return false;
         }
+
+        // 命中显式“不支持视觉”文案，或服务端反序列化多模态 content 数组/image_url 变体时报错
         String lower = body.toLowerCase(Locale.ROOT);
         if (containsAny(lower, UNSUPPORTED_VISION_MARKERS)) {
             return true;
@@ -239,6 +245,7 @@ public final class ModelFailureSignals {
         return containsAny(text.toLowerCase(Locale.ROOT), CLIENT_AUTH_MARKERS);
     }
 
+    // 判断错误正文是否包含任意一个预设特征词
     private static boolean containsAny(String lowerText, List<String> markers) {
         for (String marker : markers) {
             if (lowerText.contains(marker)) {

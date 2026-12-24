@@ -99,6 +99,7 @@ final class ModelHttp {
     private ModelHttp() {
     }
 
+    // 拆分 URI 主体与查询串，便于改写路径时无损保留 ?key=... 等参数
     static String[] splitQuery(URI endpoint) {
         String raw = endpoint.toString();
         int queryIndex = raw.indexOf('?');
@@ -106,6 +107,7 @@ final class ModelHttp {
                 : new String[] {raw, ""};
     }
 
+    // 把基础地址或 /chat/completions 地址归一化成目标原生协议端点（如 /messages、/responses）
     static URI nativeEndpoint(URI endpoint, String suffix, boolean preserveExplicitPath) {
         Checks.isNotNull(endpoint, "模型端点地址不能为空");
         String[] split = splitQuery(endpoint);
@@ -114,6 +116,8 @@ final class ModelHttp {
         if (preserveExplicitPath && base.endsWith(suffix)) {
             return endpoint;
         }
+
+        // 先剥掉可能误填的 /chat/completions 或尾斜杠，再按需补 /v1 和协议后缀
         String chatPath = "/chat/completions";
         if (base.endsWith(chatPath)) {
             base = base.substring(0, base.length() - chatPath.length());
@@ -126,6 +130,7 @@ final class ModelHttp {
         return URI.create(base + (base.endsWith("/v1") ? "" : "/v1") + suffix + query);
     }
 
+    // 统一 JSON POST 出口：先按 CanonicalJson 固定键序，再过外发 DLP 防泄密与可选调试落盘
     static HttpRequest.Builder jsonPost(URI endpoint, Duration timeout, ObjectMapper mapper, Map<String, Object> body) {
         Object ordered = CanonicalJson.ordered(body);
         Object guarded = OutboundDlpGate.guard(endpoint, ordered);
@@ -154,6 +159,7 @@ final class ModelHttp {
         return builder;
     }
 
+    // 检测响应是不是 Cloudflare/Nginx 之类的 HTML 错误页，这类错误归为可重试瞬态故障
     static boolean looksLikeHtml(String body) {
         if (body == null || body.isBlank()) {
             return false;
@@ -163,6 +169,7 @@ final class ModelHttp {
                 || lower.startsWith("<body") || lower.startsWith("<title");
     }
 
+    // 解析模型 JSON 响应：细分 HTML 代理页（瞬态）、半截 JSON（不完整）与彻底非法文本（永久）
     static JsonNode parseJson(ObjectMapper mapper, String body) {
         try {
             return mapper.readTree(body);
@@ -187,6 +194,7 @@ final class ModelHttp {
         return wrapIo(e, "模型请求失败：" + ioDetail(e));
     }
 
+    // 提取 IO 异常里最有诊断价值的错误文案（优先 message，其次 cause，最后类名）
     static String ioDetail(IOException e) {
         if (e == null) {
             return "未知网络错误";
@@ -197,6 +205,7 @@ final class ModelHttp {
                 ? cause.getClass().getSimpleName() + ": " + cause.getMessage() : e.getClass().getSimpleName();
     }
 
+    // 把底层 IO 异常归类为中断、响应超限永久失败或普通网络故障
     static ModelClientException wrapIo(IOException e, String message) {
         boolean limitHit = e instanceof BoundedHttp.ResponseLimitException
                 || e instanceof SseReader.LimitExceededException;
@@ -207,6 +216,7 @@ final class ModelHttp {
         return new ModelClientException(kind, message, e);
     }
 
+    // 处理非 2xx 原生协议响应：优先识别原生工具被拒（便于降级），否则按状态码与 Retry-After 抛出
     static void throwNativeHttpError(int statusCode, HttpHeaders headers, String rawBody) {
         String fullBody = rawBody == null ? "" : rawBody;
         String detail = snippet(fullBody);
@@ -216,6 +226,7 @@ final class ModelHttp {
                 retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + "：" + detail);
     }
 
+    // 发送有界非流式 HTTP 请求并在非 2xx 时统一转成结构化异常
     static BoundedHttp.TextResponse sendNative(HttpClient httpClient, HttpRequest request, Duration idleTimeout) {
         BoundedHttp.TextResponse response;
         try {
@@ -231,6 +242,7 @@ final class ModelHttp {
         return response;
     }
 
+    // 判断 400/422 报错是否明确指出服务端不认识指定字段（排掉“字段认识但值不对”的 unsupported_value）
     static boolean rejectsParameter(Throwable failure, String field) {
         if (!(failure instanceof ModelClientException error) || error.getMessage() == null) {
             return false;
@@ -240,6 +252,8 @@ final class ModelHttp {
         if (code != 400 && code != 422 && !(code == 0 && message.matches("(?s)^http (400|422)\\b.*"))) {
             return false;
         }
+
+        // 确认是“未知/不支持字段”报错后，优先比对显式 param 名，否则按完整词边界匹配字段名
         Matcher unsupported = UNSUPPORTED.matcher(message);
         if (!unsupported.find() || message.contains("unsupported_value") || message.contains("unsupported value")) {
             return false;
@@ -254,6 +268,7 @@ final class ModelHttp {
         return Pattern.compile("(?<![\\w.-])" + Pattern.quote(field) + "(?![\\w-]|\\.\\w|\\[)").matcher(message).find();
     }
 
+    // 有些代理只报 400，还要看它是不是明确不接受缓存字段
     static boolean isRejectedCache400(Throwable failure) {
         if (!(failure instanceof ModelClientException mce) || mce.getMessage() == null) {
             return false;
@@ -293,6 +308,7 @@ final class ModelHttp {
         return parseToolArgs(mapper, node, "");
     }
 
+    // 解析 JSON 节点形式的工具参数（兼容服务端已解成对象或仍包成 JSON 字符串两种形态）
     static Map<String, Object> parseToolArgs(ObjectMapper mapper, JsonNode node, String toolName) {
         if (node == null || node.isNull()) {
             return Map.of();
@@ -330,6 +346,7 @@ final class ModelHttp {
         calls.add(call);
     }
 
+    // 把 Jackson ObjectNode 转为保序的 LinkedHashMap
     static Map<String, Object> toObjectMap(ObjectMapper mapper, JsonNode node) {
         if (node == null || !node.isObject()) {
             return Map.of();
@@ -344,6 +361,7 @@ final class ModelHttp {
         }
     }
 
+    // 安全读取 JsonNode 文本值，缺失或 null 统一转为空字符串
     static String text(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return "";
@@ -361,6 +379,8 @@ final class ModelHttp {
         }
         List<ContentPart> parts = new ArrayList<>();
         List<Integer> positions = message.imagePositions();
+
+        // 1. 没记录插图位置时，按“全文在前、图片附后”顺序拼接
         if (positions.isEmpty()) {
             if (!message.content().isBlank()) {
                 parts.add(new TextPart(message.content()));
@@ -371,6 +391,7 @@ final class ModelHttp {
             return List.copyOf(parts);
         }
 
+        // 2. 有精确插图偏移时，按用户图文混排原位切分文本并在对应位置穿插图片
         int cursor = 0;
         for (int i = 0; i < images.size(); i++) {
             int position = Math.max(cursor, Math.min(message.content().length(), positions.get(i)));
@@ -393,12 +414,14 @@ final class ModelHttp {
         return imagePart(image, MAX_INLINE_IMAGE_BYTES, HARD_MAX_IMAGE_BYTES);
     }
 
+    // 按软硬体积上限读取并校验单张图片：合格直出 Base64，超尺寸/体积则缩放转码，坏图降级文本说明
     static ContentPart imagePart(Attachment image, int softLimitBytes, int hardLimitBytes) {
         Path path = Path.of(image.path());
         if (!Files.isRegularFile(path)) {
             return new TextPart("[图片已不存在：" + image.name() + "]");
         }
         try {
+            // 1. 读盘验魔数与分辨率，未超限且格式合规时直接免转码发原图
             byte[] bytes = Files.readAllBytes(path);
             ImageFiles.Inspection info = ImageFiles.inspect(bytes);
             if (!info.valid()) {
@@ -408,6 +431,8 @@ final class ModelHttp {
             if (!info.needsTranscode() && !oversizedDim && bytes.length <= softLimitBytes) {
                 return new ImagePart(info.detectedMime(), Base64.getEncoder().encodeToString(bytes));
             }
+
+            // 2. 超分辨率、超体积或非标准格式时压缩转码，仍压不下则降级占位避免整轮 400
             ImageFiles.Normalization norm = ImageFiles.normalize(bytes, MAX_INLINE_IMAGE_DIMENSION, softLimitBytes,
                     hardLimitBytes);
             if (norm.ok()) {

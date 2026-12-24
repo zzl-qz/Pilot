@@ -12,6 +12,7 @@ public record PreviewLimits(
         long totalSnapshotBytes,
         int sessions) {
 
+    // 校验预览合并窗口、单会话快照与全局快照预算的递进约束
     public PreviewLimits {
         Checks.isTrue(mergeMillis >= 1
                 && mergeBytes >= 4

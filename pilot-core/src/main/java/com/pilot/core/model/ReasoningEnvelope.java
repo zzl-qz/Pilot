@@ -84,6 +84,7 @@ public final class ReasoningEnvelope {
         return unbound(stored);
     }
 
+    // 提取信封头里绑定的 64 位 SHA-256 来源指纹，未绑定时返回 null
     static String extractBoundSource(String stored) {
         if (bound(stored) && stored.length() > SOURCE_END && stored.charAt(SOURCE_END) == ':') {
             return stored.substring(SOURCE_PREFIX.length(), SOURCE_END);
@@ -91,6 +92,7 @@ public final class ReasoningEnvelope {
         return null;
     }
 
+    // 重新标记来源之前先去掉旧标记，避免每过一轮就多包一层
     static String unbound(String stored) {
         if (stored.length() <= SOURCE_END || stored.charAt(SOURCE_END) != ':') {
             return "";
@@ -106,6 +108,8 @@ public final class ReasoningEnvelope {
         if (stored == null || stored.isEmpty()) {
             return "";
         }
+
+        // 先剥来源绑定外壳，再按各厂商信封前缀提取纯可读思考文本，不认识的内部协议前缀一律隐藏
         if (bound(stored)) {
             stored = unbound(stored);
         }
@@ -176,6 +180,8 @@ public final class ReasoningEnvelope {
         if (messages == null || messages.isEmpty()) {
             return messages;
         }
+
+        // 仅清空跨模型不兼容的协议推理外壳，正文、工具调用与附件原封不动；全未改动时免拷贝返回原列表
         boolean changed = false;
         List<Message> sanitized = new ArrayList<>(messages.size());
         for (Message msg : messages) {
@@ -208,6 +214,7 @@ public final class ReasoningEnvelope {
         return ReasoningEnvelopeCodec.replayTokens(message, source, includeThinking);
     }
 
+    // 判断推理字段是否包含厂商绑定信封、加密签名或密文（切模型时必须清空防 400）
     private static boolean hasOpaqueCrossModelReasoning(String stored, ModelProfile targetProfile) {
         if (stored == null || stored.isBlank()) {
             return false;
@@ -220,6 +227,7 @@ public final class ReasoningEnvelope {
         return targetProfile != null && (payload.contains("thoughtSignature") || payload.contains("encrypted_content"));
     }
 
+    // 判断消息尾部是否已存在模型切换提醒，防内外两层客户端重复注入
     private static boolean hasTrailingSwitchMarker(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
             return false;

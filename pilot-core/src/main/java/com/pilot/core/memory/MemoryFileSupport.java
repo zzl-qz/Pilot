@@ -104,11 +104,14 @@ class MemoryFileSupport {
      * 在主题目录下分配不冲突的唯一 slug（重名时追加数字后缀，极端碰撞回落随机 ID）
      */
     String allocateUniqueSlug(Path topicsDir, String title, String note) {
+        // 先拿标题/正文派生基准 slug；如果同名文件还没占位，直接用就行
         String base = MemoryMarkdownCodec.slugOf(title, note);
         MemoryMarkdownCodec.validateSlug(base);
         if (!Files.exists(topicsDir.resolve(base + ".md"), LinkOption.NOFOLLOW_LINKS)) {
             return base;
         }
+
+        // 重名就依次试 -2、-3 ... 最多试到 999，注意总长别超 64 且别以连字符开头
         for (int suffix = 2; suffix < 1_000; suffix++) {
             String tag = "-" + suffix;
             int prefixLen = Math.min(base.length(), 64 - tag.length());
@@ -121,6 +124,8 @@ class MemoryFileSupport {
                 return candidate;
             }
         }
+
+        // 按原来的名字一直找不到空位，最后换个随机编号再试
         return "mem-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
     }
 
@@ -128,10 +133,13 @@ class MemoryFileSupport {
      * 读取候选区草稿列表，文件不存在或为空时返回空列表
      */
     List<Draft> readDrafts(Path file) {
+        // 先防符号链接逃逸，没建过草稿文件或内容为空就直接当空列表
         ensureNotSymlink(file);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
         }
+
+        // 反序列化 JSON 数组为不可变草稿列表
         try {
             String raw = Files.readString(file, StandardCharsets.UTF_8);
             if (raw.isBlank()) {
@@ -162,6 +170,8 @@ class MemoryFileSupport {
         if (hasSymlinkUnderRoot(topicsDir) || !Files.isDirectory(topicsDir, LinkOption.NOFOLLOW_LINKS)) {
             return List.of();
         }
+
+        // 只收普通 .md 文件并跳过符号链接，排序保证索引和遍历顺序稳定
         try (Stream<Path> stream = Files.list(topicsDir)) {
             return stream
                     .filter(path -> !Files.isSymbolicLink(path))
@@ -239,6 +249,7 @@ class MemoryFileSupport {
         }
     }
 
+    // 预创建固定数量的条纹锁对象，避免按工作区路径建 Map 导致锁对象越攒越多
     private static Object[] createLockStripes(int count) {
         Object[] stripes = new Object[count];
         for (int i = 0; i < count; i++) {
@@ -247,6 +258,7 @@ class MemoryFileSupport {
         return stripes;
     }
 
+    // 尝试从 .git 文件反查 worktree 所属的主仓根目录，读失败时安静返回 null
     private static Path resolveWorktreeRoot(Path worktreeDir, Path dotGit) {
         try {
             return resolveWorktreeRootOrNull(worktreeDir, dotGit);
@@ -255,6 +267,7 @@ class MemoryFileSupport {
         }
     }
 
+    // 读取 .git 文件首行 gitdir: 指针，优先按 commondir 回溯主仓，其次按 .git/worktrees/<name> 结构反推
     private static Path resolveWorktreeRootOrNull(Path worktreeDir, Path dotGit) throws IOException {
         List<String> lines = Files.readAllLines(dotGit, StandardCharsets.UTF_8);
         if (lines.isEmpty()) return null;
@@ -274,6 +287,7 @@ class MemoryFileSupport {
         return fromWorktrees != null ? fromWorktrees : realOrNormalized(worktreeDir);
     }
 
+    // 读取 worktree 下的 commondir 文件定位共享 .git 目录，再取其父目录作为主仓根
     private static Path resolveCommonDirRoot(Path gitDir) throws IOException {
         Path commonDirFile = gitDir.resolve("commondir");
         if (!Files.isRegularFile(commonDirFile, LinkOption.NOFOLLOW_LINKS)) return null;
@@ -287,6 +301,7 @@ class MemoryFileSupport {
         return realOrNormalized(resolvedCommon);
     }
 
+    // 识别标准 .git/worktrees/<name> 路径布局并向上跳两级拿到主仓根目录
     private static Path resolveStandardWorktreesRoot(Path gitDir) {
         Path parent = gitDir.getParent();
         if (parent == null || !"worktrees".equals(fileName(parent)) || parent.getParent() == null) return null;
@@ -300,6 +315,7 @@ class MemoryFileSupport {
         return name == null ? "" : name.toString();
     }
 
+    // 优先取真实规范路径（消解软链），目录尚不存在时退回绝对规范化路径
     private static Path realOrNormalized(Path path) {
         Path real = RealPaths.directory(path);
         return real != null ? real : path.toAbsolutePath().normalize();

@@ -32,8 +32,8 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * 将 WireClient 与 WireAdapter 桥接为 ModelClient：
- * 新增厂商只需实现轻量的 WireAdapter，即可复用循环控制、重试预算、用量统计与流式输出
+ * 让主循环用同一种方式调用不同厂商的模型。
+ * 厂商特有的请求和响应格式交给 WireAdapter，重试、用量统计和流式输出逻辑可以共用。
  */
 public class WireModelClient implements ModelClient {
 
@@ -73,7 +73,7 @@ public class WireModelClient implements ModelClient {
     }
 
     /**
-     * 构造基于 GeminiGenerateContentAdapter 的 Google Gemini 原生协议客户端
+     * 接入 Gemini 时，把本次请求的来源也记下来，下轮带回思考签名时才能核对是否发往同一个服务。
      */
     public static WireModelClient gemini(HttpClient httpClient, ObjectMapper mapper, URI endpoint, String apiKey,
             String model, Duration timeout) {
@@ -115,6 +115,7 @@ public class WireModelClient implements ModelClient {
         return this;
     }
 
+    // 服务明确拒绝了思考参数才关掉它们，普通的 400 错误不能一概重试
     @Override
     public synchronized boolean disableRejectedCache(Throwable failure) {
         if (thinkingParametersDisabled || !ModelHttp.isRejectedCache400(failure)) {
@@ -139,6 +140,7 @@ public class WireModelClient implements ModelClient {
         return override != null ? override : ModelCapacity.active();
     }
 
+    // 超过预算要让调用方单独处理，不能把它当成网络失败再试一次
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
         try {
@@ -150,12 +152,15 @@ public class WireModelClient implements ModelClient {
         }
     }
 
+    // 回调可能是为了阻止模型重复输出才抛异常。这里要把原来的异常交还给调用方
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
             Consumer<String> reasoningDelta) {
+        // 记下是谁主动叫停的，免得底层包装后只看到一次读取失败
         RuntimeException[] callbackFailure = new RuntimeException[1];
         Consumer<String> safeText = wrapCallback(textDelta, callbackFailure);
         Consumer<String> safeReasoning = wrapCallback(reasoningDelta, callbackFailure);
+
         try {
             WireDeltaSink sink = new WireDeltaSink(safeText, safeReasoning);
             return toModelResponse(wireClient.stream(toWireRequest(messages, tools), sink));
@@ -169,6 +174,7 @@ public class WireModelClient implements ModelClient {
         }
     }
 
+    // 先把回调抛出的异常记住，外层才能认出来
     private static Consumer<String> wrapCallback(Consumer<String> delegate, RuntimeException[] failure) {
         if (delegate == null) {
             return null;
@@ -183,8 +189,9 @@ public class WireModelClient implements ModelClient {
         };
     }
 
+    // 准备厂商请求之前，先把历史和工具调用整理成可以发送的一轮对话
     WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
-        // 先执行上下文预算裁剪和协议轮次净化
+        // 先检查上下文能放下多少，整理被截断的工具调用和返回结果
         List<Message> guarded = messages == null || messages.isEmpty() ? List.of()
                 : RequestBudget.enforce(messages, tools, capacity(), source);
         guarded = ConversationProtocolSanitizer.sanitize(guarded,
@@ -196,7 +203,7 @@ public class WireModelClient implements ModelClient {
         List<WireTool> wireTools = tools == null ? List.of()
                 : tools.stream().map(t -> new WireTool(t.name(), t.description(), t.parameters())).toList();
 
-        // 透传输出上限、工具禁用与思考档位属性
+        // 输出长度、是否允许工具和思考设置都可能随这次调用改变
         Map<String, Object> attrs = new LinkedHashMap<>();
         attrs.put("maxOutputTokens", capacity().outputTokens());
         if (ModelRequestScope.current().toolsDisabled()) {
@@ -223,6 +230,7 @@ public class WireModelClient implements ModelClient {
                 ProviderStreamSupport.scaleTimeout(idleTimeout, requestTimeout), attrs);
     }
 
+    // 历史里的 Gemini 签名只能发回原来的服务，图片则要把文件内容带上
     private WireMessage toWireMessage(Message msg) {
         String stored = source == null && !ReasoningEnvelope.bound(msg.reasoningContent()) ? msg.reasoningContent()
                 : ReasoningEnvelope.forSource(msg.reasoningContent(), source);
@@ -238,6 +246,7 @@ public class WireModelClient implements ModelClient {
                 ReasoningEnvelope.displayText(stored), attachments);
     }
 
+    // 某一张图读不了时，在原消息里写明原因，其余图片照常发
     private static void appendImageAttachments(List<Attachment> sourceAttachments, StringBuilder content,
             List<WireAttachment> attachments) {
         if (sourceAttachments == null) return;
@@ -247,6 +256,7 @@ public class WireModelClient implements ModelClient {
         }
     }
 
+    // 能附图就传图片，失败时把提示放在原消息里，免得模型误以为已经看到了图
     private static void appendImageAttachment(Attachment att, StringBuilder content, List<WireAttachment> attachments) {
         ModelHttp.ContentPart part = ModelHttp.imagePart(att);
         if (part instanceof ModelHttp.ImagePart img) {
@@ -258,7 +268,9 @@ public class WireModelClient implements ModelClient {
         content.append(fallback.text());
     }
 
+    // 把回答交回主循环时，也要留下下一轮调用工具所需的签名
     private ModelResponse toModelResponse(WireResponse res) {
+        // 把签名和对应的工具调用配好，不能只留最后一个工具的签名
         List<ToolCall> calls = res.getToolCalls().stream()
                 .map(tc -> new ToolCall(tc.getCallId(), tc.getName(), tc.getArgs())).toList();
         Map<String, String> signatures = new LinkedHashMap<>();
@@ -269,6 +281,7 @@ public class WireModelClient implements ModelClient {
             }
         }
 
+        // 除了页面上要显示的文字，还要记住签名来自哪个服务，方便下一轮核对
         WireUsage wu = res.getUsage();
         ModelUsage usage = wu != null && wu.isReported()
                 ? new ModelUsage(wu.getInputTokens(), wu.getOutputTokens(), wu.getReasoningTokens(),
@@ -281,10 +294,13 @@ public class WireModelClient implements ModelClient {
                 source == null ? reasoning : ReasoningEnvelope.bind(reasoning, source));
     }
 
+    // 把厂商返回的失败原因换成上层可以据此决定是否重试的错误类型
     private static ModelClientException translateFailure(RuntimeException error) {
         if (error instanceof ModelClientException existing) {
             return existing;
         }
+
+        // 消息太大、用户中断和网络中断需要分别处理，重连并不能解决前两种问题
         if (error instanceof WireAdapter.WireHttpException httpErr) {
             ModelFailureKind kind = ModelFailureSignals.statusKind(httpErr.getStatusCode(), httpErr.getMessage());
             return ModelClientException.httpError(kind, httpErr.getStatusCode(), httpErr.getRetryAfterMs(),

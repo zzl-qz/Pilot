@@ -10,6 +10,7 @@ public final class ModelUsageParser {
     private ModelUsageParser() {
     }
 
+    // 解析各厂商格式的 usage 节点：区分精确上报与缺字段，校验缓存命中/未命中自洽性
     public static ModelUsage parse(JsonNode node) {
         if (node == null || node.isNull() || node.isMissingNode()) {
             return null;
@@ -98,6 +99,7 @@ public final class ModelUsageParser {
                 || completeWriteSplit(node.path("cache_creation"));
     }
 
+    // 判断网关是否按 DeepSeek 拆段口径（hit + miss 且无 input_tokens）上报总输入
     private static boolean splitInputIsTotal(JsonNode node) {
         return !number(node, "input_tokens") && number(node, "prompt_cache_hit_tokens")
                 && number(node, "prompt_cache_miss_tokens");
@@ -113,6 +115,7 @@ public final class ModelUsageParser {
         return number(node, "prompt_tokens") || number(node, "input_tokens");
     }
 
+    // 仅接受非负精确整型值，过滤字符串、浮点或负数脏读数
     private static boolean number(JsonNode node, String name) {
         JsonNode value = node == null ? null : node.get(name);
         return value != null && value.canConvertToExactIntegral() && value.canConvertToLong() && value.asLong() >= 0;

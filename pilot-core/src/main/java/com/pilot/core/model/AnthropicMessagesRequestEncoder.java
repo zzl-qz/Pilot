@@ -20,6 +20,7 @@ final class AnthropicMessagesRequestEncoder {
     private AnthropicMessagesRequestEncoder() {
     }
 
+    // 编码完整 Anthropic Messages 请求体（保持 500 行内精简注释）
     static Map<String, Object> encode(ObjectMapper mapper, String model, ModelProfile profile,
             Set<NativeCapability> nativeCapabilities, ModelAdapter adapter, ModelParameterState parameters,
             ModelCapacity capacity, String source, AnthropicMessagesModelClient.ThinkingConfig thinkingConfig,
@@ -75,12 +76,14 @@ final class AnthropicMessagesRequestEncoder {
         return body;
     }
 
+    // 合并调用栈覆盖的推理力度与客户端默认思考配置（xhigh 映射到 Anthropic 的 max）
     static AnthropicMessagesModelClient.ThinkingConfig resolveEffectiveThinking(
             AnthropicMessagesModelClient.ThinkingConfig baseConfig) {
         String scoped = ModelRequestScope.current().reasoningEffort();
         if (scoped == null || scoped.isBlank()) {
             return baseConfig;
         }
+        // off/none 显式关闭思考；其余合法档位切到 adaptive 模式
         String normalized = scoped.strip().toLowerCase(Locale.ROOT);
         if ("off".equals(normalized) || "none".equals(normalized)) {
             return AnthropicMessagesModelClient.ThinkingConfig.OFF;
@@ -92,6 +95,7 @@ final class AnthropicMessagesRequestEncoder {
         return baseConfig;
     }
 
+    // 构造标准文本内容块
     static Map<String, Object> textBlock(String text) {
         Map<String, Object> block = new LinkedHashMap<>();
         block.put("type", "text");
@@ -99,12 +103,14 @@ final class AnthropicMessagesRequestEncoder {
         return block;
     }
 
+    // 写入 thinking 与 output_config；enabled 模式下 max_tokens 必须大于 budget_tokens 否则服务端 400
     private static void applyThinkingConfig(Map<String, Object> body, ModelParameterState parameters,
             AnthropicMessagesModelClient.ThinkingConfig thinkingConfig, int maxTokens, boolean toolsDisabled) {
         AnthropicMessagesModelClient.ThinkingConfig cfg = resolveEffectiveThinking(thinkingConfig);
         if (parameters.disabled("thinking") || cfg == null || !cfg.active()) {
             return;
         }
+        // enabled 模式要求预算至少 1024 且小于总输出上限；adaptive 模式按需下发 effort
         if ("enabled".equals(cfg.mode())) {
             int budget = Math.max(AnthropicMessagesModelClient.MIN_THINKING_BUDGET, cfg.budgetTokens());
             int effectiveMax = maxTokens <= budget ? budget + 1024 : maxTokens;
@@ -118,6 +124,7 @@ final class AnthropicMessagesRequestEncoder {
         }
     }
 
+    // 将内部消息序列编码成 Anthropic 严格 user/assistant 交替数组，并把易变引导摘到 tailGuidance
     private static List<Map<String, Object>> encodeConversation(ObjectMapper mapper, ModelAdapter adapter,
             String source, List<Message> messages, List<String> tailGuidance, boolean allowToolBlocks) {
         List<Map<String, Object>> conversation = new ArrayList<>();
@@ -152,6 +159,7 @@ final class AnthropicMessagesRequestEncoder {
         if (toolsDisabled) body.put("tool_choice", Map.of("type", "none"));
     }
 
+    // 若该助手轮保留了原始 Anthropic 思考+输出信封，原样按块顺序回放以保签名校验通过
     private static boolean tryAppendDecodedAnthropicOutput(ObjectMapper mapper, ModelAdapter adapter, String source,
             List<Map<String, Object>> conversation, Message message, boolean replayThinking, boolean allowToolBlocks) {
         if (!"assistant".equals(message.role()) || !replayThinking || (message.hasToolCalls() && !allowToolBlocks)) {
@@ -167,6 +175,7 @@ final class AnthropicMessagesRequestEncoder {
         if (!message.content().isBlank()) tailGuidance.add(message.content());
     }
 
+    // 把连续多条 tool 结果合并塞进一条 user 消息（Anthropic 协议要求 tool_result 挂在 user 下）
     private static int appendToolResults(List<Map<String, Object>> conversation, List<Message> messages,
             int startIndex, boolean allowToolBlocks) {
         List<Map<String, Object>> results = new ArrayList<>();
@@ -178,6 +187,7 @@ final class AnthropicMessagesRequestEncoder {
         return index - 1;
     }
 
+    // 编码单条 tool_result；禁用工具时拍平成纯文本块防服务端校验报错
     private static Map<String, Object> toolResultBlock(Message result, boolean allowToolBlocks) {
         if (!allowToolBlocks) {
             return textBlock("[tool_result:" + result.toolCallId() + "]\n" + result.content());
@@ -205,9 +215,11 @@ final class AnthropicMessagesRequestEncoder {
         appendOrMergeMessage(conversation, message.role(), userContent(message));
     }
 
+    // 编码普通助手文本消息：按需前置可回放 thinking 块，全空时补空格防 Anthropic 拒收空内容
     private static void appendAssistantTextMessage(ObjectMapper mapper, ModelAdapter adapter,
             List<Map<String, Object>> conversation, Message message, boolean replayThinking) {
         List<Map<String, Object>> blocks = new ArrayList<>();
+        // 仅回放同源/未绑定来源的签名思考块，避免跨模型切换触发签名校验 400
         if (replayThinking && !ReasoningEnvelope.bound(message.reasoningContent()) && !adapter.providerThinking()) {
             blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
         }
@@ -244,6 +256,7 @@ final class AnthropicMessagesRequestEncoder {
      * 合并连续同角色消息，满足 Anthropic 严格的 user/assistant 交替约束
      */
     private static void appendOrMergeMessage(List<Map<String, Object>> conversation, String role, Object content) {
+        // 相邻同角色消息把 content 块拍成一个数组合并，否则 Anthropic 会直接报 400 角色不交替
         if (!conversation.isEmpty() && role.equals(conversation.getLast().get("role"))) {
             Map<String, Object> previous = conversation.removeLast();
             List<Object> merged = new ArrayList<>(blocksOf(previous.get("content")));
@@ -260,9 +273,11 @@ final class AnthropicMessagesRequestEncoder {
         conversation.add(entry);
     }
 
+    // 编码带工具调用的助手消息：先放思考块和说明文本，再按序追加 tool_use 块
     private static List<Map<String, Object>> assistantToolUseBlocks(ObjectMapper mapper, ModelAdapter adapter,
             Message message, boolean replayThinking) {
         List<Map<String, Object>> blocks = new ArrayList<>();
+        // 顺序不能乱：Anthropic 要求 thinking 块必须排在同轮 text 和 tool_use 之前
         if (replayThinking && !ReasoningEnvelope.bound(message.reasoningContent()) && !adapter.providerThinking()) {
             blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
         }
@@ -280,12 +295,14 @@ final class AnthropicMessagesRequestEncoder {
         return blocks;
     }
 
+    // 禁用工具模式（如压缩摘要）下把历史 tool_use 拍平成纯文本，避免未传 tools 定义触发 400
     private static List<Map<String, Object>> flattenToolUseBlocks(ObjectMapper mapper, ModelAdapter adapter,
             Message message, boolean replayThinking) {
         List<Map<String, Object>> blocks = new ArrayList<>();
         if (replayThinking && !ReasoningEnvelope.bound(message.reasoningContent()) && !adapter.providerThinking()) {
             blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
         }
+        // 参数经 CanonicalJson 排序保证文本形态确定，尽量少破坏前缀缓存
         StringBuilder out = new StringBuilder();
         if (!message.content().isBlank()) {
             out.append(message.content()).append('\n');
@@ -308,6 +325,7 @@ final class AnthropicMessagesRequestEncoder {
                 .filter(definition -> !NativeToolNames.isHidden(definition.name(), activeNative)).count();
     }
 
+    // 拼装工具声明：先放自定义函数工具，再按授权附加服务端原生 web_search / web_fetch
     private static List<Map<String, Object>> buildRequestTools(List<ToolDefinition> definitions, boolean includeNative,
             Set<NativeCapability> activeNative) {
         List<Map<String, Object>> requestTools = new ArrayList<>();
@@ -335,6 +353,7 @@ final class AnthropicMessagesRequestEncoder {
         }
     }
 
+    // 构造显式缓存控制标记（含可选 TTL），未开显式缓存或服务端曾拒收时返回 null
     private static Map<String, Object> explicitCacheMarker(ModelParameterState parameters, ModelProfile profile) {
         if (parameters.disabled("cache_control") || !ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode())) {
             return null;
@@ -347,6 +366,7 @@ final class AnthropicMessagesRequestEncoder {
         return Map.copyOf(marker);
     }
 
+    // 给 system 提示词落缓存断点：若含动态分界符只缓存前面稳定静态前缀
     private static Object systemPayload(String topSystem, Map<String, Object> marker) {
         if (marker == null) {
             return topSystem;
@@ -359,6 +379,7 @@ final class AnthropicMessagesRequestEncoder {
         return List.of(cacheTextBlock(topSystem, marker));
     }
 
+    // 在最后一个自定义工具和对话尾部合适消息上打 cache_control 断点，最大化前缀缓存命中
     private static void applyCacheMarkers(List<Map<String, Object>> requestTools, int customToolsEnd,
             List<Map<String, Object>> conversation, Map<String, Object> marker, boolean compaction) {
         if (marker == null) {
@@ -382,6 +403,7 @@ final class AnthropicMessagesRequestEncoder {
         }
     }
 
+    // 在单条消息最后一个可缓存块（非空 text 或 tool_result）上拷贝并挂载 cache_control
     private static boolean markConversationMessage(Map<String, Object> message, Map<String, Object> marker) {
         Object content = message.get("content");
         if (content instanceof String text && !text.isBlank()) {
@@ -389,6 +411,7 @@ final class AnthropicMessagesRequestEncoder {
             return true;
         }
         if (!(content instanceof List<?> blocks)) return false;
+        // 倒序找最后一个可打断点的块并浅拷贝挂载 cache_control，避免改到共享不可变 Map
         List<Object> changed = new ArrayList<>(blocks);
         for (int i = changed.size() - 1; i >= 0; i--) {
             if (!(changed.get(i) instanceof Map<?, ?> part) || !isMarkableBlock(part)) continue;
@@ -446,6 +469,7 @@ final class AnthropicMessagesRequestEncoder {
         }).toList();
     }
 
+    // 把内部 Message 转成 Anthropic content（纯文本直接字符串，带图片则转 base64 多模态块列表）
     private static Object content(Message message) {
         List<ModelHttp.ContentPart> parts = ModelHttp.contentParts(message);
         if (parts.isEmpty()) {

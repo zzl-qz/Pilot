@@ -38,6 +38,7 @@ public final class OutboundDlpGate {
         private final int hitCount; // 命中的凭据总次数
         private final Set<String> categories; // 命中的凭据类别集合
 
+        // 封装单次出站 DLP 评估结果
         public GateResult(Object payload, boolean triggered, Mode mode, int hitCount, Set<String> categories) {
             this.payload = payload;
             this.triggered = triggered;
@@ -94,10 +95,13 @@ public final class OutboundDlpGate {
         return parseMode(raw);
     }
 
+    // 解析出站 DLP 模式字符串，缺省或无效值按 fail-closed 原则回落 REDACT 防误关闭保护
     public static Mode parseMode(String raw) {
         if (raw == null || raw.isBlank()) {
             return Mode.REDACT;
         }
+
+        // 仅明确写 off/disabled/none 才放行，未知拼写全部保守回落脱敏模式
         String normalized = raw.strip().toLowerCase(Locale.ROOT);
         return switch (normalized) {
             case "redact" -> Mode.REDACT;
@@ -121,6 +125,8 @@ public final class OutboundDlpGate {
         if (host == null || host.isBlank()) {
             return false;
         }
+
+        // 去掉 IPv6 方括号，纯词法比对 localhost、IPv6 回环与 127.0.0.0/8（绝不发起 DNS 解析防卡顿）
         String normalized = host.strip().toLowerCase(Locale.ROOT);
         if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length() > 2) {
             normalized = normalized.substring(1, normalized.length() - 1);
@@ -166,6 +172,7 @@ public final class OutboundDlpGate {
         return (request, sink, next) -> next.proceed(guardWireRequest(endpoint, request, resolveMode()), sink);
     }
 
+    // 对 WireRequest（如 Gemini 原生协议）执行与 JSON 路径口径一致的出站 DLP 扫描与阻断
     static WireRequest guardWireRequest(URI endpoint, WireRequest request, Mode mode) {
         Mode effectiveMode = mode == null ? Mode.REDACT : mode;
         if (effectiveMode == Mode.OFF || request == null || isLoopbackEndpoint(endpoint)) {
@@ -181,6 +188,7 @@ public final class OutboundDlpGate {
                 request.getIdleTimeout(), request.getAttributes());
     }
 
+    // 命中疑似明文凭据后记录审计告警；BLOCK 模式下直接抛永久异常阻断请求外发
     private static Set<String> reportOrBlockHit(URI endpoint, Mode effectiveMode,
             OutboundDlpSanitizer.ScanContext ctx) {
         Set<String> categories = Set.copyOf(ctx.getCategories());
@@ -197,6 +205,7 @@ public final class OutboundDlpGate {
         return categories;
     }
 
+    // 判断 IPv4 地址是否落在 127.0.0.0/8 回环网段（纯数字段校验，无正则回溯）
     private static boolean isIpv4Loopback(String host) {
         if (!host.startsWith("127.")) return false;
         String[] parts = host.split("\\.", -1);
@@ -207,6 +216,7 @@ public final class OutboundDlpGate {
         return true;
     }
 
+    // 校验单个 IPv4 八位段（0~255）
     private static boolean isIpv4Octet(String part) {
         if (part.isEmpty() || part.length() > 3) return false;
         int value = 0;
@@ -218,6 +228,7 @@ public final class OutboundDlpGate {
         return value <= 255;
     }
 
+    // 剥离 URL 里的查询串和 userinfo，避免把网关 key 打进 DLP 告警日志
     private static String sanitizeEndpoint(URI endpoint) {
         if (endpoint == null) {
             return "unknown";

@@ -22,12 +22,14 @@ public class InMemoryConversationRepository implements ConversationRepository {
         return sessionId == null ? List.of() : conversations.getOrDefault(sessionId, List.of());
     }
 
+    // 覆盖保存会话消息的不可变副本，防止外部修改入参 List 污染内存库
     @Override
     public void save(String sessionId, List<Message> messages) {
         Checks.isNotNull(sessionId, "sessionId 不能为空");
         conversations.put(sessionId, Copies.list(messages));
     }
 
+    // 按会话 ID 删除对话记忆，null 直接忽略
     @Override
     public void delete(String sessionId) {
         if (sessionId == null) {

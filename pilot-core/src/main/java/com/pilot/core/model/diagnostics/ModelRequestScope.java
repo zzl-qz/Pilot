@@ -38,6 +38,7 @@ public final class ModelRequestScope {
             this.nativeToolAllowed = nativeToolAllowed;
         }
 
+        // 调用方没单独指定某个内置工具能不能用时，这一层不再按工具名过滤
         public State(String purpose, String cacheGroup, boolean toolsDisabled, String sessionId, String runId,
                 String reasoningEffort) {
             this(purpose, cacheGroup, toolsDisabled, sessionId, runId, reasoningEffort, name -> true);
@@ -165,6 +166,7 @@ public final class ModelRequestScope {
         }
     }
 
+    // 退出 withPhase / withTimeoutScale 时还原外层调优参数，最外层时 remove 防止线程复用泄漏
     private static void restoreTuning(ExecutionTuning previous) {
         if (previous == null) {
             TUNING.remove();
@@ -177,6 +179,7 @@ public final class ModelRequestScope {
      * 将本轮作用域中的推理力度映射到 OpenAI 支持的档位，未指定或非法时回落到客户端默认值
      */
     public static String resolveOpenAiEffort(String scopedEffort, String fallbackEffort, Set<String> validEfforts) {
+        // 1. 先把客户端默认档位做一次归一（统一把 max 映成 OpenAI 的 xhigh）并校验是否受模型支持
         String fallback = fallbackEffort == null ? "" : fallbackEffort.strip().toLowerCase(Locale.ROOT);
         if ("max".equals(fallback)) {
             fallback = "xhigh";
@@ -187,6 +190,8 @@ public final class ModelRequestScope {
         if (scopedEffort == null || scopedEffort.isBlank()) {
             return fallback;
         }
+
+        // 2. 本轮显式要求 off/none 直接关闭推理；其余档位合法就采用，非法回退默认值
         String normalized = scopedEffort.strip().toLowerCase(Locale.ROOT);
         if ("off".equals(normalized) || "none".equals(normalized)) {
             return "";
@@ -204,6 +209,7 @@ public final class ModelRequestScope {
      * 在当前线程叠加新的作用域状态执行回调，退出时恢复原有状态
      */
     public static <T> T within(State request, Supplier<T> call) {
+        // 叠加内层作用域：未指定的字段沿用外层值，禁用工具取并集、原生工具许可取交集（只收紧不放宽）
         State previous = CURRENT.get();
         State base = current();
         CURRENT.set(new State(inherit(request.getPurpose(), base.getPurpose()),
@@ -213,6 +219,8 @@ public final class ModelRequestScope {
                 inherit(request.getRunId(), base.getRunId()),
                 inherit(request.getReasoningEffort(), base.getReasoningEffort()).strip(),
                 base.getNativeToolAllowed().and(request.getNativeToolAllowed())));
+
+        // 执行回调并在 finally 精确还原或清理 ThreadLocal，避免污染池化线程
         try {
             return call.get();
         } finally {

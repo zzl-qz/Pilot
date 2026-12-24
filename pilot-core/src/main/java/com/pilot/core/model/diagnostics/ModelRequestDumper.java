@@ -112,6 +112,7 @@ public final class ModelRequestDumper {
         }
     }
 
+    // 在 POSIX 系统下把落盘文件收紧为 600（仅本人可读写），Windows 下静默跳过
     private static void restrictOwnerOnly(Path file) {
         try {
             Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
@@ -137,10 +138,13 @@ public final class ModelRequestDumper {
         }
     }
 
+    // 递归脱敏请求体里的任意嵌套结构：敏感键/推理密文直接替成 [REDACTED]，普通字符串再走 SecretScrubber
     private static Object sanitizeValue(Object value, ObjectMapper mapper) {
         if (value instanceof JsonNode node) {
             return sanitizeValue(mapper.convertValue(node, Object.class), mapper);
         }
+
+        // Map 按键名和所在块类型判断是否敏感；List 逐项递归；字符串过一遍密钥扫描器
         if (value instanceof Map<?, ?> map) {
             Map<String, Object> clean = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -162,6 +166,7 @@ public final class ModelRequestDumper {
         return value;
     }
 
+    // 识别需要整值打码的字段：除鉴权密钥外，还遮罩各家协议里的思考原文、加密签名与密文块
     private static boolean isSensitiveKey(String name, Map<?, ?> block) {
         String key = name.toLowerCase(Locale.ROOT).strip();
         if (SENSITIVE_KEYS.contains(key)) {
@@ -176,6 +181,7 @@ public final class ModelRequestDumper {
         };
     }
 
+    // 把 sessionId / runId 洗成安全的单级目录名（防路径穿越和前导点号），并截断到 96 字符
     private static String safeSegment(String raw, String fallback) {
         if (raw == null || raw.isBlank()) {
             return fallback;

@@ -19,7 +19,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 进程内实时未定稿输出缓存：调用方持有会话锁，内部短锁仅保护全局缓存预算且不执行 IO
+ * 把还没写完的回答暂存在内存里，页面重连时也能看到正在输出的部分。调用方负责锁住当前会话。
  */
 class LiveOutputCache {
 
@@ -35,6 +35,7 @@ class LiveOutputCache {
         this.limits = Checks.isNotNull(limits, "previewLimits 不能为空");
     }
 
+    // 这份草稿占的空间还算在所有会话的总数里，清掉时也要扣回来
     synchronized void clear(String sessionId) {
         State old = states.remove(sessionId);
         if (old != null) {
@@ -42,6 +43,7 @@ class LiveOutputCache {
         }
     }
 
+    // 开新一轮先清掉上一轮的草稿，能同时缓存的会话数有限
     synchronized void begin(String sessionId, String runId) {
         clear(sessionId);
         if (states.size() < limits.sessions()) {
@@ -58,12 +60,18 @@ class LiveOutputCache {
         if (state == null || !state.runId.equals(runId)) {
             return;
         }
+
+        // 记住已经结束的块，免得迟到的文字又把它显示成“正在输入”
         if (state.settledBlocks.size() < MAX_SETTLED_BLOCK_IDS) {
             state.settledBlocks.add(blockId);
         }
+
+        // 如果最后一段草稿也已经结束，就没有缺失的内容需要补了
         if (releaseBlock(state, blockId) && state.blocks.isEmpty()) {
             state.blocksComplete = true;
         }
+
+        // 正文都出来了，页面上的思考计时就该停了
         if (kind == AssistantBlockKind.TEXT && state.reasoningStartedAt != null && state.reasoningFinishedAt == null) {
             state.reasoningFinishedAt = timestamp;
         }
@@ -84,11 +92,15 @@ class LiveOutputCache {
         return event;
     }
 
+    // 给刚重连的页面补上还查不到的草稿，已保存的部分由历史记录提供
     synchronized LiveOutput snapshot(String sessionId, String runId, long sequence, long revision, boolean active) {
         State state = states.get(sessionId);
         if (state == null) {
+            // 查不到草稿有两种可能，已经结束的会话本来就没有，仍在输出的会话却可能少了一段
             return new LiveOutput(runId, "", 0, sequence, revision, !active, null, null, List.of());
         }
+
+        // 按原来的块顺序还原，序号一样时再看块 ID，避免刷新后顺序来回变
         List<AssistantBlock> blocks = state.blocks.values().stream()
                 .filter(buffer -> buffer.kind == AssistantBlockKind.TOOL
                         ? buffer.toolCall != null
@@ -108,13 +120,14 @@ class LiveOutputCache {
         return states.size();
     }
 
+    // 尽量把新内容续在原来的草稿后面，放不下时明确告诉前端内容有缺失
     private EventEnvelope updateBlockPreview(State state, EventEnvelope event, AssistantBlockPreview preview) {
-        // 1. 已终态块直接忽略迟到预览，仅推进偏移
+        // 已经定稿的部分不能再改，但前端还得知道这条更新已经处理过了
         if (state.settledBlocks.contains(preview.blockId())) {
             return stamp(event, state);
         }
 
-        // 2. 重置帧立即清空该块缓冲，并在全部块清空时恢复完整性标记
+        // 重置只清这一块。没有别的草稿时，下一段就可以从头开始记
         if (preview.isReset()) {
             releaseBlock(state, preview.blockId());
             if (state.blocks.isEmpty()) {
@@ -123,7 +136,7 @@ class LiveOutputCache {
             return stamp(event, state);
         }
 
-        // 3. 更新推理计时并按预算创建或定位块缓冲
+        // 可能是第一次收到这一块的文字，先记时间再找存放的位置
         boolean hasText =
                 preview.kind() != AssistantBlockKind.TOOL && preview.delta() != null && !preview.delta().isEmpty();
         if (preview.kind() == AssistantBlockKind.REASONING || preview.kind() == AssistantBlockKind.TEXT) {
@@ -135,7 +148,7 @@ class LiveOutputCache {
             return stamp(event, state);
         }
 
-        // 4. 按块类型更新工具调用或追加有界文本，超预算时标记快照不完整
+        // 工具状态要更新整块，正文和思考只需往后接。空间不够就标记为不完整
         buffer.revision = preview.revision();
         if (preview.phase() != null) {
             buffer.phase = preview.phase();
@@ -165,14 +178,19 @@ class LiveOutputCache {
         return stamp(event, state);
     }
 
+    // 前面已经漏了一段时，不再从中间拼出一份看似完整的草稿
     private BlockBuffer resolveOrCreateBuffer(State state, AssistantBlockPreview preview) {
         BlockBuffer existing = state.blocks.get(preview.blockId());
         if (existing != null) return existing;
+
+        // 即使还没有正文，很多小块的编号和类型加起来也要占空间
         long overhead = BLOCK_OVERHEAD_BYTES + MAX_BYTES_PER_CHAR * preview.blockId().length();
         if (!state.blocksComplete || overhead > availableBytes(state)) {
             state.blocksComplete = false;
             return null;
         }
+
+        // 把新块本身的开销分别记到本次会话和全局
         BlockBuffer created = new BlockBuffer(
                 preview.blockId(), preview.ordinal(), preview.kind(), preview.phase(), overhead);
         state.blocks.put(preview.blockId(), created);
@@ -185,6 +203,7 @@ class LiveOutputCache {
         return Math.min(limits.snapshotBytes() - state.blockBytes, limits.totalSnapshotBytes() - blockBytes);
     }
 
+    // 移除草稿时，记得把给这个块预留的空间也还回去
     private boolean releaseBlock(State state, String blockId) {
         BlockBuffer removed = state.blocks.remove(blockId);
         if (removed == null) {
@@ -195,6 +214,7 @@ class LiveOutputCache {
         return true;
     }
 
+    // 从出现思考内容开始计时，切到正文后就不再累加
     private static void updateReasoningClock(State state, boolean reasoningChannel, boolean nonEmpty,
                                              Instant timestamp) {
         if (!nonEmpty) {
@@ -210,6 +230,7 @@ class LiveOutputCache {
         }
     }
 
+    // 按剩下的字节数决定能留几个字符，别把一个表情截成一半
     private static int boundedCopyLength(String part, long available) {
         int length = (int) Math.min(part.length(), Math.max(0, available / MAX_BYTES_PER_CHAR));
         if (length > 0 && length < part.length() && Character.isHighSurrogate(part.charAt(length - 1))) {
@@ -218,6 +239,7 @@ class LiveOutputCache {
         return length;
     }
 
+    // 估算工具调用块所有文本字段占用的保守字节数
     private static long toolSize(AssistantBlockToolCall call) {
         if (call == null) {
             return 0;
@@ -229,6 +251,7 @@ class LiveOutputCache {
         return MAX_BYTES_PER_CHAR * chars;
     }
 
+    // 给每次更新标上它属于哪份草稿、排在第几条，前端重连后就知道哪些已经看过了
     private static EventEnvelope stamp(EventEnvelope event, State state) {
         return new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(), event.runId(),
                 event.payload(), event.version(), state.id, ++state.offset);
@@ -259,6 +282,7 @@ class LiveOutputCache {
             this.bytes = baseBytes;
         }
 
+        // 交给前端的是这一刻的内容，后续追加文字不会再改动它
         private AssistantBlock toBlock() {
             return new AssistantBlock(blockId, ordinal, kind, revision, false, null, phase,
                     kind == AssistantBlockKind.TOOL ? null : text.toString(), toolCall,

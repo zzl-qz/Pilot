@@ -43,12 +43,14 @@ public class AssistantBlockReducer {
         private AssistantBlockToolCall toolCall; // 工具调用块载荷
         private String provenance = AssistantBlock.PROVENANCE_STREAMED; // 块来源标记
 
+        // 初始化单个块的归约条目
         Entry(String blockId, int ordinal, AssistantBlockKind kind) {
             this.blockId = blockId;
             this.ordinal = ordinal;
             this.kind = kind;
         }
 
+        // 导出当前条目的不可变块快照（工具块不携带 text 字段）
         AssistantBlock snapshot() {
             return new AssistantBlock(blockId, ordinal, kind, revision, settled, aborted ? Boolean.TRUE : null, phase,
                     kind == AssistantBlockKind.TOOL ? null : text.toString(), toolCall, provenance);
@@ -70,12 +72,15 @@ public class AssistantBlockReducer {
      * 归约持久化块事件（含定稿与作废）
      */
     public void applyBlock(AssistantBlockEvent event) {
+        // 忽略缺字段的脏事件，以及已经进入作废黑名单的旧 blockId
         if (event == null || event.blockId() == null || event.blockId().isBlank() || event.kind() == null) {
             return;
         }
         if (abortedIds.contains(event.blockId())) {
             return;
         }
+
+        // 幂等防倒退：版本号不够新，或者已定稿后又来了非定稿旧事件，直接丢弃
         Entry current = entries.get(event.blockId());
         if (current != null && current.revision >= event.revision()) {
             return;
@@ -84,11 +89,14 @@ public class AssistantBlockReducer {
             return;
         }
 
+        // 创建或更新条目头部版本与阶段
         Entry target = current == null ? new Entry(event.blockId(), event.ordinal(), event.kind()) : current;
         target.revision = event.revision();
         if (event.phase() != null) {
             target.phase = event.phase();
         }
+
+        // 作废事件一锤定音：打上作废标记并拉入黑名单，后续该 blockId 的迟到事件全拒收
         if (event.isAborted()) {
             target.aborted = true;
             target.settled = false;
@@ -96,6 +104,8 @@ public class AssistantBlockReducer {
             entries.put(event.blockId(), target);
             return;
         }
+
+        // 按块类型合并内容：定稿或全量文本直接覆盖，否则按增量追加
         if (event.kind() == AssistantBlockKind.TOOL) {
             target.toolCall = event.toolCall();
         } else if (event.settled() || event.text() != null) {
@@ -112,14 +122,19 @@ public class AssistantBlockReducer {
      * 归约实时预览增量或重置帧
      */
     public void applyPreview(AssistantBlockPreview preview) {
+        // 过滤无效预览与已作废块
         if (preview == null || preview.blockId() == null || preview.blockId().isBlank() || preview.kind() == null
                 || abortedIds.contains(preview.blockId())) {
             return;
         }
+
+        // 已经定稿或收到过更新版本的块，不再吃迟到的实时预览帧
         Entry current = entries.get(preview.blockId());
         if (current != null && (current.settled || current.revision >= preview.revision())) {
             return;
         }
+
+        // 收到重置帧时清空已有草稿内容，等待后面重发
         if (preview.isReset()) {
             if (current != null) {
                 current.revision = preview.revision();
@@ -129,6 +144,7 @@ public class AssistantBlockReducer {
             return;
         }
 
+        // 正常追加预览增量或更新工具卡片状态
         Entry target = current == null ? new Entry(preview.blockId(), preview.ordinal(), preview.kind()) : current;
         target.revision = preview.revision();
         if (preview.phase() != null) {
@@ -149,6 +165,8 @@ public class AssistantBlockReducer {
         if (snapshot == null || snapshot.isEmpty()) {
             return;
         }
+
+        // 逐块合并重连快照：只接受比本地更新、且未定稿未作废的块，防旧快照把新流覆盖回去
         for (AssistantBlock block : snapshot) {
             if (block == null || block.isAborted() || abortedIds.contains(block.blockId())) {
                 continue;

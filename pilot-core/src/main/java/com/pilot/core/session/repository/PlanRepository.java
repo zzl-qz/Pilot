@@ -19,6 +19,7 @@ public interface PlanRepository {
      * 不落盘的空实现，用于无需保存计划进度的场景
      */
     static PlanRepository noop() {
+        // 读永远返回空清单，写删直接忽略，供无计划持久化场景占位
         return new PlanRepository() {
             @Override
             public List<PlanItem> load(String sessionId) {

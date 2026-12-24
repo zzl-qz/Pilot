@@ -21,8 +21,9 @@ public record AssistantBlock(
         AssistantBlockToolCall toolCall,
         String provenance) {
 
-    public static final String PROVENANCE_STREAMED = "streamed";
+    public static final String PROVENANCE_STREAMED = "streamed"; // 默认来源标记：由本轮流式生成
 
+    // 工具卡片必须能找到对应的调用，文字块还没收到内容时可以先留空
     public AssistantBlock {
         validateHeader(blockId, ordinal, kind, revision);
         if (kind == AssistantBlockKind.TOOL) {

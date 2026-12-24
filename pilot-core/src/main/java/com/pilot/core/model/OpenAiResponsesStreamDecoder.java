@@ -39,6 +39,7 @@ class OpenAiResponsesStreamDecoder {
     private JsonNode completedResponse;
     private boolean anyEvent;
 
+    // 初始化 Responses 流式解码器，绑定来源指纹和正文/推理增量回调
     OpenAiResponsesStreamDecoder(ObjectMapper mapper, String source, boolean deepSeek, Consumer<String> textDelta,
             Consumer<String> reasoningDelta) {
         this.mapper = mapper;
@@ -52,6 +53,7 @@ class OpenAiResponsesStreamDecoder {
         return anyEvent;
     }
 
+    // 分发单帧 Responses SSE 事件：按序去重，并路由到输出项归并、工具分片、文本增量或终态收尾
     void dispatch(String eventName, String data) {
         String payload = data == null ? "" : data.strip();
         if (payload.isEmpty() || "[DONE]".equals(payload)) {
@@ -66,6 +68,7 @@ class OpenAiResponsesStreamDecoder {
             throw new ModelClientException(ModelFailureKind.NETWORK, "流式 Responses 事件 JSON 损坏");
         }
 
+        // 事件名可能在 JSON 里，也可能单独写在 SSE 的 event 行
         String type = ModelHttp.text(root.get("type"));
         if (type.isBlank()) {
             type = eventName == null ? "" : eventName;
@@ -75,6 +78,8 @@ class OpenAiResponsesStreamDecoder {
             type = "response." + ModelHttp.text(root.get("status"));
             root = mapper.createObjectNode().set("response", root);
         }
+
+        // 先跳过原样重发的消息。结束后又来了不同内容，就不能确定哪一份工具参数才算数
         if (duplicate(root, type, payload)) {
             return;
         }
@@ -88,6 +93,8 @@ class OpenAiResponsesStreamDecoder {
             case "response.function_call_arguments.delta", "response.function_call_arguments.done" -> {
                 StreamItem item = lookup(ModelHttp.text(root.get("item_id")), root.path("output_index").asInt(-1),
                         "function_call");
+
+                // 结束通知可能带回整份参数，不能把它当新片段再拼一次
                 if (type.endsWith(".done")) {
                     item.call.acceptFinalArguments(root.get("arguments"));
                 } else {
@@ -105,6 +112,7 @@ class OpenAiResponsesStreamDecoder {
         }
     }
 
+    // 识别重传帧：先按 sequence_number 哈希去重，再兼容重复到达的相同终态完成事件
     private boolean duplicate(JsonNode root, String type, String payload) {
         long sequence = root.path("sequence_number").asLong(-1);
         if (sequence >= 0 && isDuplicateSequence(sequence, type, payload)) return true;
@@ -113,6 +121,7 @@ class OpenAiResponsesStreamDecoder {
                 && completedResponse.equals(root.get("response"));
     }
 
+    // 校验同序号事件哈希：完全相同视为网络重传跳过，同号不同内容直接报错防乱流
     private boolean isDuplicateSequence(long sequence, String type, String payload) {
         String digest = Sha256.hex(type + "\n" + payload);
         String previous = sequences.putIfAbsent(sequence, digest);
@@ -123,6 +132,7 @@ class OpenAiResponsesStreamDecoder {
         return true;
     }
 
+    // 校验并登记 response.completed / response.incomplete 终态响应快照
     private void terminal(String type, JsonNode response) {
         if (response.hasNonNull("error") || "failed".equals(ModelHttp.text(response.get("status")))) {
             throw OpenAiResponsesOutputAssembler.classifyResponsesFailure(response.get("error"), "");
@@ -133,6 +143,7 @@ class OpenAiResponsesStreamDecoder {
         completedResponse = response;
     }
 
+    // 分发正文、推理摘要、网页引用注解与安全拒答的流式增量事件
     private void acceptText(String type, JsonNode root) {
         switch (type) {
             case "response.output_text.delta", "response.output_text.done" ->
@@ -165,6 +176,7 @@ class OpenAiResponsesStreamDecoder {
         if (piece.isEmpty()) {
             return;
         }
+        // 1. 定位到具体输出项与分段缓冲，用来和 done 完整快照做前缀补差
         StringBuilder visible = reasoning ? summary : text;
         StringBuilder part = visible;
         int index = root.path("output_index").asInt(-1);
@@ -174,6 +186,7 @@ class OpenAiResponsesStreamDecoder {
             int position = root.path(reasoning && !deepSeek ? "summary_index" : "content_index").asInt(0);
             part = item.parts.computeIfAbsent(position, ignored -> new StringBuilder());
         }
+        // 2. 算出本次净增量后分别送往推理回调或内联思考拆分器
         piece = resolveTextIncrement(piece, delta, reasoning, visible, part);
         if (reasoning) {
             String normalized = InlineThoughtSplitter.normalizeReasoningMarkdown(piece);
@@ -190,6 +203,7 @@ class OpenAiResponsesStreamDecoder {
         });
     }
 
+    // 计算净增量：delta 直接追加，done 则与已收片段比对补出缺失尾巴，多段推理间自动插换行
     private String resolveTextIncrement(String piece, boolean delta, boolean reasoning, StringBuilder visible,
             StringBuilder part) {
         String increment = delta ? piece : diffCompletedPart(piece, part);
@@ -199,6 +213,7 @@ class OpenAiResponsesStreamDecoder {
         return separator ? "\n" + increment : increment;
     }
 
+    // 校验 done 全文必须以已收 delta 为前缀，并返回未收到的剩余尾巴
     private static String diffCompletedPart(String piece, StringBuilder part) {
         if (!piece.startsWith(part.toString())) {
             throw new ModelClientException(ModelFailureKind.INCOMPLETE, "流式文本分片与完成事件不一致");
@@ -210,6 +225,7 @@ class OpenAiResponsesStreamDecoder {
      * 中转可能只提供 item_id 或 output_index；两者均存在时必须指向同一输出项
      */
     private StreamItem lookup(String id, int index, String type) {
+        // 先按 item_id 找原来的内容，缺了再看位置。两者都找不到才新开一项
         StreamItem item = byId.get(id);
         StreamItem indexed = byIndex.get(index);
         if (item == null) {
@@ -219,6 +235,7 @@ class OpenAiResponsesStreamDecoder {
             item = new StreamItem(type);
             items.add(item);
         }
+        // 2. 强校验 id / index / type 不能互相打架，通过后补全双索引映射
         if (!type.equals(item.type) || (indexed != null && indexed != item)
                 || (index >= 0 && item.outputIndex >= 0 && index != item.outputIndex)
                 || (!id.isBlank() && !item.itemId.isBlank() && !id.equals(item.itemId))) {
@@ -235,6 +252,7 @@ class OpenAiResponsesStreamDecoder {
         return item;
     }
 
+    // 开始和结束通知说的是同一项，要合在一起，不能把工具调用记两遍
     private StreamItem mergeItem(JsonNode item, int index, boolean done) {
         String type = ModelHttp.text(item.get("type"));
         String id = ModelHttp.text(item.get("id"));
@@ -249,7 +267,9 @@ class OpenAiResponsesStreamDecoder {
         return current;
     }
 
+    // SSE 流结束收口：合并终态快照、冲出思考缓冲、统一装配 ModelResponse 并补发遗漏尾字
     ModelResponse finish() {
+        // 1. 必须先收到终态事件，随后合入 completedResponse.output 快照并冲出内联思考缓冲
         Checks.isTrue(completedResponse != null,
                 () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流提前结束且未收到完成事件，未提交本次输出或执行工具"));
         ModelResponse.FinishReason reason = OpenAiResponsesOutputAssembler.finishReasonOf(completedResponse);
@@ -263,6 +283,7 @@ class OpenAiResponsesStreamDecoder {
             ModelHttp.emit(reasoningDelta, chunk);
         });
 
+        // 2. 按 outputIndex 排序送入统一装配器，最后把快照比流式多出的尾巴补吐给前端回调
         items.sort(Comparator.comparingInt(item -> item.outputIndex < 0 ? Integer.MAX_VALUE : item.outputIndex));
         OpenAiResponsesOutputAssembler output = new OpenAiResponsesOutputAssembler(mapper, source, deepSeek, reason);
         output.addCitations(citations);
@@ -283,6 +304,7 @@ class OpenAiResponsesStreamDecoder {
         return response;
     }
 
+    // 把完成事件里附带的 output 快照合并到已有流项并打上 inSnapshot 标记
     private void mergeCompletedSnapshot() {
         if (!completedResponse.has("output")) return;
         if (!completedResponse.path("output").isArray()) {
@@ -301,6 +323,7 @@ class OpenAiResponsesStreamDecoder {
         private String completeArguments = "";
         private boolean completed;
 
+        // 接收函数调用最终完整 arguments，并检查多次 done 事件之间参数不能自相矛盾
         private void acceptFinalArguments(JsonNode argumentsNode) {
             if (argumentsNode == null || argumentsNode.isNull()) {
                 return;
@@ -318,6 +341,7 @@ class OpenAiResponsesStreamDecoder {
             completeArguments = value;
         }
 
+        // 校验并解析最终 ToolCall：核对 delta 分片与 completeArguments 一致，防半截参数误执行
         private ToolCall resolved() {
             if (callId.isBlank() || name.isBlank()) {
                 throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
@@ -330,6 +354,7 @@ class OpenAiResponsesStreamDecoder {
             if (completeArguments.isEmpty()) {
                 return new ToolCall(callId, name, ModelHttp.parseToolArgs(mapper, delta, name));
             }
+            // 有完成快照时以快照为准，并验证它与之前收到的分片语义一致
             Map<String, Object> result = ModelHttp.parseToolArgs(mapper, completeArguments, name);
             if (!completeArguments.startsWith(delta) && !result.equals(ModelHttp.parseToolArgs(mapper, delta, name))) {
                 throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用分片与完成事件参数不一致");
@@ -354,11 +379,13 @@ class OpenAiResponsesStreamDecoder {
             this.call = "function_call".equals(type) ? new StreamCall() : null;
         }
 
+        // 合并 function_call 的 added/done 快照，强校验 call_id 与 name 不允许前后突变
         private void mergeCall(JsonNode item, boolean done) {
             if (done) {
                 String status = ModelHttp.text(item.get("status"));
                 incompleteCall |= !status.isBlank() && !"completed".equals(status);
             }
+            // 校验 call_id 与 name 冲突，再按 done 与否分别走终态赋值或增量追加
             String callId = ModelHttp.text(item.get("call_id"));
             String name = ModelHttp.text(item.get("name"));
             if ((!callId.isBlank() && !call.callId.isBlank() && !callId.equals(call.callId))
@@ -381,11 +408,13 @@ class OpenAiResponsesStreamDecoder {
             }
         }
 
+        // 合并多次到达的 reasoning 完成快照：校验密文不冲突，并从旧快照回填新快照漏掉的字段
         private void mergeOutput(JsonNode item) {
             if (!"reasoning".equals(type) || completed == null || !(item instanceof ObjectNode snapshot)) {
                 completed = item;
                 return;
             }
+            // 同一个 reasoning 项若前后密文对不上直接判流损坏，否则补齐缺失的 summary/encrypted_content/content
             if (item.hasNonNull("encrypted_content") && completed.hasNonNull("encrypted_content")
                     && !item.get("encrypted_content").equals(completed.get("encrypted_content"))) {
                 throw new ModelClientException(ModelFailureKind.INCOMPLETE, "同一输出项的推理密文不一致");
@@ -402,11 +431,13 @@ class OpenAiResponsesStreamDecoder {
             return !item.hasNonNull(field) || (item.path(field).isArray() && item.path(field).isEmpty());
         }
 
+        // 把单个流式项交付给统一装配器：若快照缺失内容则用流式累积的 parts 现场补齐
         private void apply(OpenAiResponsesOutputAssembler output, boolean hasSnapshot) {
             if (call != null) {
                 applyCall(output, hasSnapshot);
                 return;
             }
+            // 部分网关的 completed 快照不带正文/摘要数组，此时用流式攒下的 parts 合成完整项喂给装配器
             boolean reasoning = "reasoning".equals(type);
             String field = reasoning && !deepSeek ? "summary" : "content";
             if (!parts.isEmpty() && (completed == null || completed.path(field).isEmpty())) {
@@ -423,6 +454,7 @@ class OpenAiResponsesStreamDecoder {
             }
         }
 
+        // 校验工具项已完成且在终态快照中出现（防已撤回的幽灵工具调用），再登记进装配器
         private void applyCall(OpenAiResponsesOutputAssembler output, boolean hasSnapshot) {
             if (output.finishReason() != ModelResponse.FinishReason.STOP) return;
             if (incompleteCall) {

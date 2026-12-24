@@ -17,7 +17,9 @@ final class OpenAiParameters {
     private OpenAiParameters() {
     }
 
+    // 剥掉日期快照后缀后查询该 OpenAI 型号官方支持的推理档位（未知型号返回 null 走通用兼容）
     static List<String> supportedEfforts(String model) {
+        // 去掉 -YYYY-MM-DD 日期后缀再查表，保证固定快照与主别名规则一致
         String name = model == null ? ""
                 : model.strip().toLowerCase(Locale.ROOT).replaceFirst("-[0-9]{4}-[0-9]{2}-[0-9]{2}$", "");
         return switch (name) {
@@ -33,11 +35,14 @@ final class OpenAiParameters {
         };
     }
 
+    // 把用户请求的档位折算成当前 OpenAI 型号实际支持的最近档位
     static String effectiveEffort(String model, String requested) {
         List<String> levels = supportedEfforts(model);
         if (levels == null) {
             return ModelRequestScope.resolveOpenAiEffort(requested, "", COMPATIBLE);
         }
+
+        // 直接命中就原样返回，否则按高低两端折算到该型号的最小/最大支持档位
         String desired = requested == null ? "" : requested.strip().toLowerCase(Locale.ROOT);
         if (levels.contains(desired)) {
             return desired;
@@ -50,6 +55,7 @@ final class OpenAiParameters {
         };
     }
 
+    // GPT-6 Sol 在 Chat 协议下带工具调用时服务端硬性要求关闭思考
     static boolean chatToolsRequireOff(String model) {
         return model != null && model.matches("gpt-6-sol(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?");
     }
@@ -59,6 +65,7 @@ final class OpenAiParameters {
         if (!level.isBlank()) body.put("reasoning_effort", "off".equals(level) ? "none" : level);
     }
 
+    // 校验 Chat 场景下的思考档位兼容性：带工具的 GPT-6 Sol 开思考直接拦下并提示切 Responses
     private static String resolveChatEffort(Map<String, Object> body, String model, String requested) {
         String level = effectiveEffort(model, requested);
         if (!chatToolsRequireOff(model) || !body.containsKey("tools")) return level;

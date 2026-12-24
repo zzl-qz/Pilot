@@ -8,6 +8,7 @@ import com.pilot.kit.util.Copies;
  */
 public record Attachment(String name, String mimeType, String path) {
 
+    // 文件名和类型可以补默认值，实际文件路径必须有，否则模型请求发不出附件内容
     public Attachment {
         name = Copies.trimmedOr(name, "attachment");
         mimeType = Copies.trimmedOr(mimeType, "application/octet-stream");

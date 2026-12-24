@@ -64,6 +64,7 @@ public class SessionService implements AutoCloseable {
         this(clock, repository, limits, PreviewLimits.defaults());
     }
 
+    // 全参数构造：装配时间源、会话仓储与事件流/预览两套有界预算
     public SessionService(Clock clock, SessionRepository repository, EventStreamLimits limits,
                           PreviewLimits previewLimits) {
         this.clock = Checks.isNotNull(clock, "clock 不能为空");
@@ -170,9 +171,13 @@ public class SessionService implements AutoCloseable {
             if (current == null) {
                 return;
             }
+
+            // 还没手动改过名且仍是空白/占位标题时，顺手用首条用户输入自动起名
             if (shouldAutoRename(current) && firstInput != null && !firstInput.isBlank()) {
                 repository.autoRename(sessionId, SessionTitles.from(firstInput));
             }
+
+            // 清除空白标记、解除意外归档并推进最近活动时间，让会话立刻浮到列表顶部
             if (current.isBlank()) {
                 repository.markNotBlank(sessionId);
             }
@@ -293,8 +298,11 @@ public class SessionService implements AutoCloseable {
         Checks.isNotNull(otherWrites, "otherWrites 不能为空");
         Object lock = lockFor(sessionId);
         synchronized (lock) {
+            // 先校验会话存在并把挂着的预览刷出，避免截断后仍有旧预览漂出来
             Checks.isTrue(repository.find(sessionId).isPresent(), () -> new NoSuchSessionException(sessionId));
             transport.finishPreview(sessionId, false);
+
+            // 在同一个仓储事务里做乐观锁校验、外部联动写入、截断事件、重算状态并递增历史修订号
             int removed = repository.transaction(sessionId, () -> {
                 Checks.isTrue(expectedRevision == null || historyRevision(sessionId) == expectedRevision,
                         HistoryChangedException::new);
@@ -305,6 +313,8 @@ public class SessionService implements AutoCloseable {
                 repository.advanceHistoryRevision(sessionId);
                 return count;
             });
+
+            // 历史已经改写，清掉实时缓存并断开旧订阅，逼前端重新拉最新历史
             transport.clearSession(sessionId);
             return removed;
         }
@@ -385,6 +395,7 @@ public class SessionService implements AutoCloseable {
         return locks.computeIfAbsent(sessionId, key -> new Object());
     }
 
+    // 为临时预览找一个合法的基准落库序号：会话不存在、已终态或已换新 runId 时返回 0 丢弃迟到预览
     private long resolvePreviewSequence(String sessionId, String runId, Object lock) {
         Session session = repository.find(sessionId).orElse(null);
         if (session == null) {
@@ -394,6 +405,8 @@ public class SessionService implements AutoCloseable {
         if (session.status().terminal()) {
             return 0L;
         }
+
+        // 只允许属于当前最新一次运行的预览通过，防上一轮的迟到增量串到新一轮里
         Optional<SessionRepository.EventPosition> latest = repository.latestEvent(sessionId);
         if (latest.isEmpty() || !latest.get().runId().equals(runId)) {
             return 0L;
@@ -401,6 +414,7 @@ public class SessionService implements AutoCloseable {
         return repository.latestSequence(sessionId);
     }
 
+    // 收到首条 RUN_STARTED 时顺手触发自动命名、去空白和取消归档
     private void applyRunStartedSideEffects(String sessionId, Session current, SessionEvent event) {
         if (event.type() != EventType.RUN_STARTED) return;
         if (shouldAutoRename(current)) {

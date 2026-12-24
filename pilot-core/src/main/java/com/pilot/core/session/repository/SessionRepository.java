@@ -162,6 +162,7 @@ public interface SessionRepository {
         return List.copyOf(all.subList(start, end));
     }
 
+    // 找到第一个序号 >= before 的下标作为分页右边界（不包含）
     private static int findEndExclusive(List<EventEnvelope> all, Long before) {
         if (before == null) return all.size();
         int end = 0;
@@ -202,6 +203,7 @@ public interface SessionRepository {
     record EventPosition(long sequence, String runId) {
     }
 
+    // 取当前会话最后一条事件的序号与 runId，默认通过拉最后 1 条实现
     default Optional<EventPosition> latestEvent(String sessionId) {
         return eventsPage(sessionId, null, 1).stream()
                 .findFirst()

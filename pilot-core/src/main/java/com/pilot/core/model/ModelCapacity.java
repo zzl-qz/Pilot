@@ -31,6 +31,7 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
             this.maxImages = maxImages;
         }
 
+        // 判断官方端点型号在带工具或多轮下是否需要保留历史思考
         boolean preservesThinking(boolean tools) {
             return switch (this) {
                 case DEEPSEEK_FLASH, DEEPSEEK_PRO -> tools;
@@ -46,6 +47,7 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         this(contextTokens, inputTokens, outputTokens, marginTokens, imageTokens, Limits.CUSTOM);
     }
 
+    // 校验窗口、输出预留与安全余量的几何关系，保证输入预算一定为正
     public ModelCapacity {
         limits = limits == null ? Limits.CUSTOM : limits;
         Checks.isTrue(contextTokens >= 1 && inputTokens >= 1 && outputTokens >= 1 && marginTokens >= 0
@@ -65,6 +67,8 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         if (limits == Limits.CUSTOM) {
             return of(contextTokens, outputTokens);
         }
+
+        // 用官方上限向下夹取用户或环境变量配置，绝不偷偷把用户设小的预算调大
         long context = Math.min(limits.context,
                 contextTokens == null || contextTokens < 1 ? value("context-tokens", limits.context) : contextTokens);
         long input = Math.min(context, value("input-tokens", context));
@@ -84,6 +88,7 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         return of(contextTokens, contextTokens, outputTokens);
     }
 
+    // 组装指定窗口与输出预留的容量对象：输出最多不超过总窗口一半，余量自动夹取不越界
     public static ModelCapacity of(Long contextTokens, Long inputTokens, Integer outputTokens) {
         ModelCapacity defaults = configured();
         long context = contextTokens == null || contextTokens < 1 ? defaults.contextTokens() : contextTokens;
@@ -106,12 +111,14 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         ACTIVE.set(capacity);
     }
 
+    // 从系统属性/环境变量加载进程级默认容量（默认 128K 窗口、16K 输出、8K 安全余量）
     public static ModelCapacity configured() {
         return new ModelCapacity(value("context-tokens", 128000), value("input-tokens", 128000),
                 Math.toIntExact(value("output-tokens", 16000)), value("margin-tokens", 8000),
                 Math.toIntExact(value("image-tokens", 2048)));
     }
 
+    // 严格校验是否为标准 443 端口且不带 userinfo 的 HTTPS 地址，非标准地址一律不当官方端点
     private static URI standardHttpsEndpoint(String endpoint) {
         if (endpoint == null) {
             return null;
@@ -122,6 +129,8 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         } catch (IllegalArgumentException ignored) {
             return null;
         }
+
+        // 只放行标准 https://host(:443)/path，拒绝明文 http、非标端口和带账号信息的 URL
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getRawUserInfo() != null
                 || (uri.getPort() != -1 && uri.getPort() != 443)) {
             return null;
@@ -129,6 +138,7 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         return uri;
     }
 
+    // 仅当域名、路径和型号同时命中已核验官方组合时才启用官方硬限制，防中转网关误用大窗口
     private static Limits limitsFor(String endpoint, String model) {
         URI uri = standardHttpsEndpoint(endpoint);
         if (uri == null || model == null) {
@@ -136,11 +146,15 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         }
         String path = uri.getRawPath().replaceFirst("/$", "");
         String name = model.strip().toLowerCase(Locale.ROOT);
+
+        // 1. DeepSeek 官方端点：Pro 纯文本（0 图），Flash 最多 600 图
         if (ModelProfile.HOST_DEEPSEEK.equalsIgnoreCase(uri.getHost()) && DeepSeekParameters.preserved(name)
                 && (path.matches("(?:/v1|/beta)?(?:/chat/completions|/responses)?")
                         || path.matches("/anthropic(?:/v1)?(?:/messages)?"))) {
             return "deepseek-v4-pro".equals(name) ? Limits.DEEPSEEK_PRO : Limits.DEEPSEEK_FLASH;
         }
+
+        // 2. 智谱 GLM 官方端点：按代际匹配 200K / 1M 窗口与视觉能力
         if (ModelProfile.glmHost(uri) && (path.matches("/api/(?:coding/)?paas/v4(?:/chat/completions)?")
                 || path.matches("/api/anthropic(?:/v1)?(?:/messages)?") || path.matches("/api/v1(?:/responses)?"))) {
             return switch (name) {
@@ -153,6 +167,7 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
         return Limits.CUSTOM;
     }
 
+    // 按“JVM 系统属性 > 环境变量 > 默认值”读取数值配置
     private static long value(String key, long fallback) {
         String property = System.getProperty("pilot.model." + key);
         String text = property == null

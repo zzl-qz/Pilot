@@ -26,7 +26,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
     }
 
     /**
-     * 命令执行结果事实
+     * 命令实际怎么结束、在哪个目录运行，都从这里取。
      */
     @Getter
     @EqualsAndHashCode
@@ -38,6 +38,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
         private final String outputSummary; // 输出摘要
         private final List<String> changedPaths; // 改动文件路径清单
 
+        // 构造命令执行结果，workdir 缺省落到当前目录
         public CommandOutcome(String command, String workdir, int exitCode, boolean isTimedOut, String outputSummary,
                               List<String> changedPaths) {
             this.command = Checks.isNotBlank(command, "command 不能为空");
@@ -76,7 +77,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
     }
 
     /**
-     * 跨文件原子编辑事务结果事实
+     * 一次编辑可能涉及多个文件，哪些文件改了、有没有诊断错误要一起看。
      */
     @Getter
     @EqualsAndHashCode
@@ -85,6 +86,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
         private final List<String> changedPaths; // 改动文件路径清单
         private final List<String> diagnosticErrors; // 编辑后诊断错误清单
 
+        // 构造文件编辑事务结果，存在诊断错误即视为未完全成功
         public EditOutcome(String transactionId, List<String> changedPaths, List<String> diagnosticErrors) {
             this.transactionId = Checks.isNotBlank(transactionId, "transactionId 不能为空");
             this.changedPaths = Copies.list(changedPaths);
@@ -111,7 +113,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
     }
 
     /**
-     * 代码检索与符号查询事实
+     * 搜索执行成功时，匹配的数量也可以是零。
      */
     @Getter
     @EqualsAndHashCode
@@ -146,7 +148,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
     }
 
     /**
-     * 结构化构建/测试验证器结果事实
+     * 记录构建或测试的结果，既看命令是否通过，还要看有没有失败项。
      */
     @Getter
     @EqualsAndHashCode
@@ -191,7 +193,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
     }
 
     /**
-     * 一等公民 Git/PR 操作事实
+     * 代码提交、分支操作或拉取请求完成后，留下操作说明和涉及的文件。
      */
     @Getter
     @EqualsAndHashCode
@@ -226,7 +228,7 @@ public sealed interface ToolOutcome permits ToolOutcome.CommandOutcome, ToolOutc
     }
 
     /**
-     * 结构化失败事实：显式携带错误码、可读消息与可重试标记
+     * 把失败原因和能否重试分开记录，调用方不用从报错文案里猜。
      */
     @Getter
     @EqualsAndHashCode

@@ -23,10 +23,10 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * 工作区已验证命令菜谱持久化存储（落盘至 .pilot/verified-recipes.json）
+ * 把当前项目里实际跑通过的命令记在 .pilot/verified-recipes.json 里。
  * <p>
- * 仅接受真实退出码为 0 的命令观测，按 (module, category) 维护最快成功命令与平均耗时，
- * 落盘前严格脱敏，读取异常时安全降级为空集合，避免影响主会话启动。
+ * 只记退出码为 0 的命令。每个模块按用途分别记录最快的一条和历次平均耗时。
+ * 保存前隐去敏感内容，旧记录读不了也不影响启动会话。
  */
 @Slf4j
 public class VerifiedCommandRecipeStore {
@@ -81,14 +81,14 @@ public class VerifiedCommandRecipeStore {
             return false;
         }
 
-        // 1. 读取当前菜谱并按 (module, category) 合并最快命令与平均耗时
+        // 只和同一个模块、同一种用途的成功记录比较
         Map<RecipeKey, VerifiedCommandRecipe> indexed = loadIndexed(workspace);
         String normalizedModule = VerifiedCommandRecipe.normalizeModule(observation.module());
         RecipeKey recipeKey = new RecipeKey(normalizedModule, observation.category());
         long durationMs = Math.max(0L, observation.durationMs());
         indexed.put(recipeKey, mergeRecipe(indexed.get(recipeKey), recipeKey, safeCommand, durationMs));
 
-        // 2. 按确定性顺序原子写回磁盘
+        // 按固定顺序写回，免得没有变化的记录也在文件里换来换去
         return writeIndexed(workspace, indexed);
     }
 
@@ -129,6 +129,7 @@ public class VerifiedCommandRecipeStore {
         return VerifiedCommandRecipe.renderCompactPrompt(loadRecipes(workspace), maxTokens);
     }
 
+    // 更新这个模块的成功记录。第一次跑通时，最快和平均耗时都用这次的值
     private VerifiedCommandRecipe mergeRecipe(VerifiedCommandRecipe existing, RecipeKey recipeKey, String safeCommand,
             long durationMs) {
         String nowText = clock.instant().toString();
@@ -136,6 +137,8 @@ public class VerifiedCommandRecipeStore {
             return new VerifiedCommandRecipe(recipeKey.getModule(), recipeKey.getCategory(), safeCommand,
                     durationMs, durationMs, durationMs, 1, nowText);
         }
+
+        // 每次成功都要计入平均值。另一条命令只有不比原来的慢时才替换它
         int nextCount = existing.successCount() + 1;
         long nextAverage = Math.round(
                 ((double) existing.averageDurationMs() * existing.successCount() + durationMs) / nextCount);
@@ -147,6 +150,7 @@ public class VerifiedCommandRecipeStore {
                 chosenFastest, nextAverage, durationMs, nextCount, nowText);
     }
 
+    // 按模块和用途找出之前跑通过的命令，没有可读记录时就从空表开始
     private Map<RecipeKey, VerifiedCommandRecipe> loadIndexed(Path workspace) {
         Path recipeFile = resolveRecipeFile(workspace);
         if (!Files.isRegularFile(recipeFile)) {
@@ -159,6 +163,7 @@ public class VerifiedCommandRecipeStore {
         return parseRecipes(rootNode.get(), recipeFile);
     }
 
+    // 读完整个文件前先看大小，避免误把异常的大文件读进内存
     private Optional<JsonNode> readJsonFile(Path recipeFile) {
         try {
             long fileSize = Files.size(recipeFile);
@@ -174,12 +179,16 @@ public class VerifiedCommandRecipeStore {
         }
     }
 
+    // 先认版本，再逐条读取。一条记录缺字段不影响其他记录
     private Map<RecipeKey, VerifiedCommandRecipe> parseRecipes(JsonNode rootNode, Path recipeFile) {
+        // 旧版本的字段含义可能不同，不能拿新格式硬套
         int version = rootNode.path("version").asInt(-1);
         if (version != FORMAT_VERSION) {
             log.warn("命令菜谱文件 {} 版本不匹配（实际 {}，期望 {}），已按空缓存降级", recipeFile, version, FORMAT_VERSION);
             return new LinkedHashMap<>();
         }
+
+        // 后面要按模块和用途查找，这里读到一条就记到对应位置
         JsonNode listNode = rootNode.path("recipes");
         if (!listNode.isArray()) {
             return new LinkedHashMap<>();
@@ -192,6 +201,7 @@ public class VerifiedCommandRecipeStore {
         return indexed;
     }
 
+    // 用户也可能手动改过这个文件，读回来还得再检查命令里有没有密钥
     private Optional<VerifiedCommandRecipe> parseSingleRecipe(JsonNode item) {
         if (item == null || !item.isObject()) {
             return Optional.empty();
@@ -207,8 +217,11 @@ public class VerifiedCommandRecipeStore {
                 item.path("updatedAt").asString("")));
     }
 
+    // 先写好整份记录再替换旧文件，免得中途退出时只留下半份 JSON
     private boolean writeIndexed(Path workspace, Map<RecipeKey, VerifiedCommandRecipe> indexed) {
         Path recipeFile = resolveRecipeFile(workspace);
+
+        // 先排好序，方便对比这次到底改了哪几条命令
         List<Map<String, Object>> serialized = new ArrayList<>(indexed.size());
         indexed.values().stream()
                 .sorted(VerifiedCommandRecipe.DETERMINISTIC_ORDER)
@@ -216,6 +229,8 @@ public class VerifiedCommandRecipeStore {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("version", FORMAT_VERSION);
         payload.put("recipes", serialized);
+
+        // 写不进去只影响下次查记录，不能因此把这次已跑通的命令报成失败
         try {
             FileTrees.writeAtomic(recipeFile, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(payload));
             return true;

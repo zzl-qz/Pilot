@@ -28,6 +28,7 @@ public record Message(
 
     private static final String RUNTIME_CONTEXT_MARKER = "[Runtime task context]";
 
+    // 统一做空值归一与协议约束检查：图片位置数要跟图片附件对齐，tool 消息必须带 toolCallId
     public Message {
         Checks.isNotBlank(role, "role 不能为空");
         content = Copies.text(content);
@@ -108,6 +109,7 @@ public record Message(
         return "user".equals(role) && isEphemeralRuntimeText(content);
     }
 
+    // 判断文本是不是仅用于本次请求的临时运行上下文（发完即弃，不进历史和缓存断点）
     public static boolean isEphemeralRuntimeText(String text) {
         String trimmed = Copies.text(text).stripLeading();
         return trimmed.startsWith(RUNTIME_CHECKPOINT_MARKER)

@@ -46,6 +46,7 @@ final class SessionStatusTransitions {
         return status;
     }
 
+    // 细分 RunFailed 里的失败码：用户主动暂停落 PAUSED、进程崩溃落 INTERRUPTED，其余才是 FAILED
     private static SessionStatus failedStatus(SessionEvent event) {
         if (!(event instanceof RunFailed failed)) return SessionStatus.FAILED;
         if (RunFailureCode.PAUSED.is(failed.code())) return SessionStatus.PAUSED;

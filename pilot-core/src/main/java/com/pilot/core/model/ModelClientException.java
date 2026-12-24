@@ -29,6 +29,7 @@ public class ModelClientException extends RuntimeException {
         this(kind, 0, -1L, message, cause);
     }
 
+    // 没拿到有效的 HTTP 状态码就记作 0，保留服务建议的等待时间供重试时使用
     private ModelClientException(ModelFailureKind kind, int statusCode, long retryAfterMs, String message,
             Throwable cause) {
         super(message, cause);

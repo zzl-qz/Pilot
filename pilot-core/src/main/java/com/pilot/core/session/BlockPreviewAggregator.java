@@ -42,7 +42,7 @@ class BlockPreviewAggregator {
             return false;
         }
 
-        // 1. 重置帧、工具块或切换块/类型前，先把当前待刷出聚合块顺序发出
+        // 换块之前先发完上一段，否则文字可能跑到工具结果后面
         boolean immediate = preview.isReset() || preview.kind() == AssistantBlockKind.TOOL;
         if (current != null
                 && (immediate || !current.blockId.equals(preview.blockId()) || current.kind != preview.kind())) {
@@ -50,7 +50,7 @@ class BlockPreviewAggregator {
             current = null;
         }
 
-        // 2. 确认基准游标序号；无已落库基线时丢弃迟到预览
+        // 预览要跟在一条已保存的消息后面。找不到它时，这段预览就没地方可放了
         long sequence = current == null ? sequenceWithoutPending.getAsLong() : current.sequence;
         if (sequence < 1) {
             return false;
@@ -60,7 +60,7 @@ class BlockPreviewAggregator {
             return true;
         }
 
-        // 3. 文本/推理增量按窗口和字节上限聚合
+        // 同一块连续到达的小段文字先攒起来，满了或到点了再发
         return appendText(input, sequence, current, output, timerDispatch);
     }
 
@@ -85,6 +85,7 @@ class BlockPreviewAggregator {
         return pendingSessions.get();
     }
 
+    // 合起来太大就先发前一段。单独一段就超限的，保留原样发出去
     private boolean appendText(Input input, long sequence, Pending current, Consumer<Output> output,
                                Consumer<Runnable> timerDispatch) {
         AssistantBlockPreview preview = input.getPreview();
@@ -103,7 +104,7 @@ class BlockPreviewAggregator {
             target = null;
         }
 
-        // 单帧超过合并上限时整帧透传，严禁拆成多个同 revision 碎片（接收端按 revision 幂等会丢弃后续碎片）
+        // 同一版本的预览前端只收一次。如果把这一段拆开发，后面的文字会丢
         if (target == null && incomingBytes >= limits.mergeBytes()) {
             output.accept(new Output(input.getSessionId(), input.getRunId(), sequence, input.getTimestamp(), preview));
             return true;
@@ -121,6 +122,7 @@ class BlockPreviewAggregator {
         return true;
     }
 
+    // 第一段文字进来就开始计时。正在等待合并的会话太多时直接发，不再多攒一份
     private Pending openPending(Input input, long sequence, Consumer<Output> output,
                                 Consumer<Runnable> timerDispatch) {
         if (pendingSessions.incrementAndGet() > limits.sessions()) {
@@ -137,6 +139,7 @@ class BlockPreviewAggregator {
         return created;
     }
 
+    // 旧定时器触发时可能已经换了下一段，所以还得确认等着发的是原来那一段
     private void finishIfCurrent(String sessionId, Pending expected, Consumer<Output> output) {
         if (pending.remove(sessionId, expected)) {
             pendingSessions.decrementAndGet();
@@ -144,12 +147,14 @@ class BlockPreviewAggregator {
         }
     }
 
+    // 多段文字拼成一次更新，保留第一段的序号和时间
     private static void emit(String sessionId, Pending value, Consumer<Output> output) {
         AssistantBlockPreview merged = new AssistantBlockPreview(value.blockId, value.ordinal, value.kind,
                 value.revision, value.delta.toString(), null, null, value.phase);
         output.accept(new Output(sessionId, value.runId, value.sequence, value.timestamp, merged));
     }
 
+    // 这里只需要知道有多少字节，不必真的把每段文字都转成字节数组
     private static int utf8Length(String text) {
         int total = 0;
         for (int i = 0; i < text.length(); ) {

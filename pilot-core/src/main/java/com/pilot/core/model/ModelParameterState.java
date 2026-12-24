@@ -39,12 +39,17 @@ public class ModelParameterState {
         project(body, toolsDisabled, explicitCache, false);
     }
 
+    // 根据已记录的拒绝列表裁剪请求体里的可选参数，并把本轮真正发出去的可选字段记进 ThreadLocal 供失败归因
     void project(Map<String, Object> body, boolean toolsDisabled, boolean explicitCache, boolean requiredEffort) {
         Set<String> excluded = Set.copyOf(rejected);
         Set<String> fields = new TreeSet<>();
+
+        // 1. 若缓存控制未被禁用且请求体里真打了 cache_control，先纳入本轮待归因集合
         if (explicitCache && !excluded.contains("cache_control") && hasCacheMarker(body)) {
             fields.add("cache_control");
         }
+
+        // 2. 剔除已被服务端拒绝的顶层可选字段（必须强制关思考的型号不能删 reasoning_effort）
         for (String field : OPTIONAL) {
             if (excluded.contains(field) && !(requiredEffort && "reasoning_effort".equals(field))) {
                 body.remove(field);
@@ -54,6 +59,8 @@ public class ModelParameterState {
             body.remove("tools");
             body.remove("tool_stream");
         }
+
+        // 3. 逐个处理嵌套子字段（如 thinking.clear_thinking）：已拒绝则摘掉，空对象顺手整个移除
         for (String field : NESTED) {
             int dot = field.indexOf('.');
             String parent = field.substring(0, dot);
@@ -73,6 +80,8 @@ public class ModelParameterState {
                 body.put(parent, remaining);
             }
         }
+
+        // 4. 登记本轮实际保留发出的所有可选字段，留给失败时的 rejectSent 精准定位罪魁祸首
         for (String field : OPTIONAL) {
             if (body.containsKey(field)) {
                 fields.add(field);
@@ -87,6 +96,7 @@ public class ModelParameterState {
         sent.set(fields);
     }
 
+    // 请求失败后按本线程刚发出的字段归因：仅当报错唯一命中某一个可选字段时才拉黑并返回 true 触发重发
     boolean rejectSent(Throwable failure) {
         Set<String> fields = sent.get();
         sent.remove();
@@ -101,6 +111,7 @@ public class ModelParameterState {
         return matches.size() == 1 && reject(matches.getFirst());
     }
 
+    // 递归检查请求体里是否真正挂了 cache_control 断点，避免无断点时误判缓存参数被拒
     private static boolean hasCacheMarker(Object value) {
         if (value instanceof List<?> list) {
             return list.stream().anyMatch(ModelParameterState::hasCacheMarker);

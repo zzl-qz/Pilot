@@ -68,6 +68,7 @@ public class OpenAiResponsesModelClient implements ModelClient {
         this.deepSeek = ModelProfile.PROVIDER_DEEPSEEK.equals(this.profile.provider());
     }
 
+    // 同一个服务明确拒收过的参数，下次就不用再试了
     public OpenAiResponsesModelClient withParameterState(ModelParameterState state) {
         this.parameters = Checks.isNotNull(state, "state 不能为空");
         return this;
@@ -87,6 +88,7 @@ public class OpenAiResponsesModelClient implements ModelClient {
         return this;
     }
 
+    // 只收到保活消息时，单独限制等待模型给出内容的时间
     public OpenAiResponsesModelClient withHeartbeatLimit(Duration value) {
         this.heartbeatLimit = Checks.isNotNull(value, "heartbeatLimit 不能为空");
         return this;
@@ -111,12 +113,14 @@ public class OpenAiResponsesModelClient implements ModelClient {
         return override != null ? override : ModelCapacity.active();
     }
 
+    // 服务拒收了 prompt_cache_key，就算原配置允许缓存，后面也不能再带这个键
     @Override
     public ModelProfile profile() {
         ModelProfile p = profile;
         return parameters.disabled("prompt_cache_key") ? p.withCacheKey(false) : p;
     }
 
+    // 记下具体哪段密文出了问题，下一次只跳过这一段。普通参数错误还是按字段名处理
     @Override
     public synchronized boolean disableRejectedCache(Throwable failure) {
         String cipher = rejectedFields.remove(failure);
@@ -157,6 +161,7 @@ public class OpenAiResponsesModelClient implements ModelClient {
                 capacity(), source, deepSeek, reasoningEffort, rejectedCiphertexts, messages, definitions, stream);
     }
 
+    // 调用方会按型号决定要不要给思考过程多留些时间
     static boolean isReasoningModel(String modelName) {
         if (modelName == null || modelName.isBlank()) {
             return false;
@@ -169,13 +174,17 @@ public class OpenAiResponsesModelClient implements ModelClient {
         return lower.matches("(?:gpt-[56](?:[.-].*)?|o[134](?:[.-].*)?|codex-mini(?:[.-].*)?)");
     }
 
+    // 普通和流式请求都从这里发。流里已经有内容后就不能随便重发，免得用户看到两份回答
     private ModelResponse send(List<Message> messages, List<ToolDefinition> tools, boolean stream,
             Consumer<String> textDelta, Consumer<String> reasoningDelta) {
+        // 留着实际发出的请求，后面才知道报错里的 input 下标对应哪一段
         Map<String, Object> body = requestBody(messages, tools, stream);
         HttpRequest.Builder request = ModelHttp.withBearerAuth(
                 ModelHttp.jsonPost(endpoint, timeout, mapper, body), apiKey);
         OpenAiResponsesStreamDecoder decoder = stream
                 ? new OpenAiResponsesStreamDecoder(mapper, source, deepSeek, textDelta, reasoningDelta) : null;
+
+        // 普通请求等整份 JSON，流式请求则边收边交给外面的回调
         try {
             if (!stream) {
                 var response = ModelHttp.sendNative(httpClient, request.build(),
@@ -197,6 +206,7 @@ public class OpenAiResponsesModelClient implements ModelClient {
         }
     }
 
+    // 有些代理收到流式请求却一次回完整份 JSON，这时也要按顺序通知思考和正文两个回调
     private ModelResponse emitBufferedJson(String raw, Consumer<String> textDelta, Consumer<String> reasoningDelta) {
         ModelResponse parsed = OpenAiResponsesOutputAssembler.parseJsonResponse(mapper, source, deepSeek,
                 ModelHttp.parseJson(mapper, raw), raw);
@@ -207,12 +217,14 @@ public class OpenAiResponsesModelClient implements ModelClient {
     }
 
     /**
-     * 仅记录流输出前明确拒绝的 HTTP 400/422 异常，弱键关联被拒密文摘要而不持有完整请求体
+     * 这里只记下服务明确拒收的内容，用异常找到对应记录即可，不用留着整份请求。
      */
     private void recordRejection(ModelClientException failure, Map<String, Object> body) {
         if (failure.statusCode() != 400 && failure.statusCode() != 422) {
             return;
         }
+
+        // 被拒的是之前那一段密文，还是请求里某个可选参数，处理方式不同
         String rawMessage = failure.getMessage();
         String detail = rawMessage == null ? "" : rawMessage.toLowerCase(Locale.ROOT);
         Matcher index = ENCRYPTED_INDEX.matcher(detail);
@@ -227,9 +239,12 @@ public class OpenAiResponsesModelClient implements ModelClient {
         rejectedFields.put(failure, "");
     }
 
+    // 只记录能确定出错的那一项的摘要，不把密文本身存进列表
     private static String rejectedCiphertext(String detail, List<?> input) {
         Matcher index = ENCRYPTED_INDEX.matcher(detail);
         String target = index.find() ? index.group(1) : "";
+
+        // 优先按错误里的下标找。服务没给下标且有多条密文时，没法确定是哪条就别猜
         String selected = null;
         for (int i = 0; i < input.size(); i++) {
             if ((!target.isEmpty() && !Integer.toString(i).equals(target)) || !(input.get(i) instanceof Map<?, ?> item)

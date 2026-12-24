@@ -19,6 +19,7 @@ final class AnthropicMessagesResponseParser {
     private AnthropicMessagesResponseParser() {
     }
 
+    // 有些代理一次回了整份 JSON，也得各通知一次思考和正文回调，否则前端看不到回答
     static ModelResponse emitBufferedJson(ObjectMapper mapper, ModelAdapter adapter, String source, String raw,
             Consumer<String> textDelta, Consumer<String> reasoningDelta) {
         JsonNode root = ModelHttp.parseJson(mapper, raw);
@@ -30,6 +31,7 @@ final class AnthropicMessagesResponseParser {
         return parsed;
     }
 
+    // 未带签名被过滤掉时，从原始 content 数组捞出裸 thinking 文本仅作前端展示
     private static String extractRawThinking(JsonNode root) {
         StringBuilder rawThinking = new StringBuilder();
         for (JsonNode block : root.path("content")) {
@@ -39,6 +41,7 @@ final class AnthropicMessagesResponseParser {
         return rawThinking.toString();
     }
 
+    // 解析整包 Anthropic JSON 响应：逐块拆出思考/正文/工具调用/服务端引用，并打包回放信封
     static ModelResponse parseJsonResponse(ObjectMapper mapper, ModelAdapter adapter, String source, JsonNode root) {
         if (root.hasNonNull("error")) {
             throw classifyAnthropicError(root);
@@ -46,6 +49,7 @@ final class AnthropicMessagesResponseParser {
         Checks.isTrue(root.path("content").isArray(), () -> new ModelClientException(ModelFailureKind.INCOMPLETE,
                 "模型响应缺少 content：" + ModelHttp.snippet(root.toString())));
 
+        // 1. 解析停止原因并逐块收集思考块、正文、工具调用与网页引用
         ModelResponse.FinishReason reason = finishReason(ModelHttp.text(root.get("stop_reason")));
         StringBuilder text = new StringBuilder();
         List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
@@ -56,6 +60,7 @@ final class AnthropicMessagesResponseParser {
             processContentBlock(mapper, adapter, reason, block, text, thinkingBlocks, calls, citations);
         }
 
+        // 2. 把服务端网页引用追加到正文末尾，并把块序列封进 ReasoningEnvelope 供后续轮次原样回放
         NativeModelCitations.append(text, citations, url -> url.replace("(", "%28").replace(")", "%29"));
         String reasoning = ReasoningEnvelope.encodeAnthropicOutput(mapper, thinkingBlocks, text.toString(), calls,
                 source);
@@ -63,10 +68,13 @@ final class AnthropicMessagesResponseParser {
                 .requireOutput();
     }
 
+    // 按块类型分发解析：思考块保留签名用于回放，被长度截断的残缺 tool_use 不予采纳
     private static void processContentBlock(ObjectMapper mapper, ModelAdapter adapter,
             ModelResponse.FinishReason reason, JsonNode block, StringBuilder text,
             List<Map<String, Object>> thinkingBlocks, List<ToolCall> calls, Map<String, String> citations) {
         String type = ModelHttp.text(block.get("type"));
+
+        // 1. 思考与加密思考块：原样保留供多轮回放校验
         if ("thinking".equals(type)) {
             appendThinkingBlock(adapter, block, thinkingBlocks);
             return;
@@ -75,6 +83,8 @@ final class AnthropicMessagesResponseParser {
             appendRedactedThinkingBlock(block, thinkingBlocks);
             return;
         }
+
+        // 2. 正文块：累积文本、保留块位序并摘出网页引用
         if ("text".equals(type)) {
             String blockText = ModelHttp.text(block.get("text"));
             text.append(blockText);
@@ -82,6 +92,8 @@ final class AnthropicMessagesResponseParser {
             collectCitations(block.get("citations"), citations);
             return;
         }
+
+        // 3. 工具调用块仅在正常结束或明确 tool_use 停止时采纳；长度截断时参数可能残缺直接忽略
         if ("tool_use".equals(type)
                 && (reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS)) {
             appendToolUseBlock(mapper, block, thinkingBlocks, calls);
@@ -92,6 +104,7 @@ final class AnthropicMessagesResponseParser {
         }
     }
 
+    // 收集可回放的 thinking 块；原生 Anthropic 要求必须有 signature，无签名直接跳过防下轮 400
     private static void appendThinkingBlock(ModelAdapter adapter, JsonNode block,
             List<Map<String, Object>> thinkingBlocks) {
         String sig = ModelHttp.text(block.get("signature"));
@@ -103,6 +116,7 @@ final class AnthropicMessagesResponseParser {
         thinkingBlocks.add(item);
     }
 
+    // 收集加密思考密文块，后续轮次必须原样带回
     private static void appendRedactedThinkingBlock(JsonNode block, List<Map<String, Object>> thinkingBlocks) {
         String data = ModelHttp.text(block.get("data"));
         if (data.isBlank()) return;
@@ -112,6 +126,7 @@ final class AnthropicMessagesResponseParser {
         thinkingBlocks.add(item);
     }
 
+    // 解析单个 tool_use 块并在思考回放序列里留占位标记，保证原顺序不乱
     private static void appendToolUseBlock(ObjectMapper mapper, JsonNode block,
             List<Map<String, Object>> thinkingBlocks, List<ToolCall> calls) {
         String id = ModelHttp.text(block.get("id"));
@@ -123,15 +138,19 @@ final class AnthropicMessagesResponseParser {
                 new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"), name)));
     }
 
+    // 把 Anthropic 错误体映射为统一异常分类（区分限流/过载可重试、上下文溢出、非法图片与原生工具被拒）
     static ModelClientException classifyAnthropicError(JsonNode root) {
         JsonNode error = root.path("error");
         String errType = ModelHttp.text(error.get("type"));
         String message = ModelHttp.text(error.get("message"));
         String rawDetail = errType.isBlank() ? root.toString() : errType + ": " + message;
         String detail = ModelHttp.snippet(rawDetail);
+
+        // 1. 优先识别原生工具/协议被代理拒绝，方便上层自动降级关闭原生能力重试
         Checks.isTrue(!NativeToolRejectedException.rejected(400, rawDetail),
                 () -> new NativeToolRejectedException("服务端拒绝原生工具或协议"));
 
+        // 2. 限流、过载、服务端临时错误与明确标 retryable 的流错误一律归 TRANSIENT
         if ("rate_limit_error".equals(errType)) {
             return ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L, "模型流返回限流错误：" + detail);
         }
@@ -148,6 +167,8 @@ final class AnthropicMessagesResponseParser {
                 explicitRetryable)) {
             return ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, -1L, "模型流返回临时错误：" + detail);
         }
+
+        // 3. 其余错误按上下文超限、坏图或永久错误细分类
         ModelFailureKind kind = "invalid_request_error".equals(errType)
                 ? ModelFailureSignals.statusKind(400, rawDetail)
                 : (ModelFailureSignals.contextOverflow(400, rawDetail) ? ModelFailureKind.CONTEXT_OVERFLOW
@@ -156,6 +177,7 @@ final class AnthropicMessagesResponseParser {
         return new ModelClientException(kind, "模型流返回错误：" + detail);
     }
 
+    // 映射 Anthropic stop_reason 到统一 FinishReason；缺失或未知停止原因视为截断不提交输出
     static ModelResponse.FinishReason finishReason(String stopReason) {
         return switch (stopReason == null ? "" : stopReason) {
             case "max_tokens", "model_context_window_exceeded", "pause_turn" -> ModelResponse.FinishReason.LENGTH;
@@ -166,6 +188,7 @@ final class AnthropicMessagesResponseParser {
         };
     }
 
+    // 处理服务端托管网页搜索/抓取结果块：报错则附提示（或触发原生工具降级），并提取引用链接
     static void handleServerToolBlock(JsonNode block, StringBuilder text, Map<String, String> citations) {
         JsonNode result = block.path("content");
         if (result.path("type").asString().endsWith("_error")) {
@@ -177,10 +200,13 @@ final class AnthropicMessagesResponseParser {
         collectCitations(block, citations);
     }
 
+    // 递归扫描 JSON 树中的 url/title 引用对，兼容不同服务端工具版本的嵌套返回结构
     static void collectCitations(JsonNode value, Map<String, String> citations) {
         if (value == null || value.isNull()) {
             return;
         }
+
+        // 数组逐项递归，对象先采当前层的 url/title 再深搜全部子字段
         if (value.isArray()) {
             for (JsonNode item : value) {
                 collectCitations(item, citations);

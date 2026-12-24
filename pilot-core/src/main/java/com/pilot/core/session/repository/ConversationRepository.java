@@ -24,6 +24,7 @@ public interface ConversationRepository {
      * 不落盘的空实现，用于无需保留对话记忆的场景
      */
     static ConversationRepository noop() {
+        // 读永远返回空列表，写删直接忽略，供无需落盘记忆的场景占位
         return new ConversationRepository() {
             @Override
             public List<Message> load(String sessionId) {

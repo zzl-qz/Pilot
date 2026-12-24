@@ -12,6 +12,7 @@ final class NativeModelCitations {
     private NativeModelCitations() {
     }
 
+    // 仅接收干净的 http/https 链接（拒绝带账号信息或非法协议的 URL），按 ASCII URL 去重
     static void add(String rawUrl, String title, Map<String, String> citations) {
         try {
             URI citation = URI.create(rawUrl);
@@ -26,6 +27,7 @@ final class NativeModelCitations {
         }
     }
 
+    // 把收集到的引用追加成 Markdown 列表（转义方括号和换行避免破坏链接语法）
     static void append(StringBuilder text, Map<String, String> citations, UnaryOperator<String> formatUrl) {
         if (citations.isEmpty()) return;
         text.append("\n\n来源：\n");

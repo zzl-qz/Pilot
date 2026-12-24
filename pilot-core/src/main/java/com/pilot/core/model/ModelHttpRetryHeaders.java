@@ -66,10 +66,13 @@ final class ModelHttpRetryHeaders {
         return anthropicReset >= 0 ? anthropicReset : -1L;
     }
 
+    // 配对解析 (remaining, reset) 限流头：优先采纳真正耗尽（remaining==0）维度的最长等待时间
     private static long parsePairedRateLimitHeaders(HttpHeaders headers, List<String[]> pairs,
             ToLongFunction<String> parser) {
         long exhaustedDelay = -1L;
         long fallbackDelay = -1L;
+
+        // 比如请求次数已经用完，但可用字数还有剩余，这时只等请求次数恢复就行
         for (String[] pair : pairs) {
             Optional<String> reset = headers.firstValue(pair[1]);
             if (reset.isEmpty()) {
@@ -89,14 +92,19 @@ final class ModelHttpRetryHeaders {
         return exhaustedDelay >= 0 ? exhaustedDelay : fallbackDelay;
     }
 
+    // 解析纯秒数或复合时长串（如 "1m30s"、"250ms"），向上取整为毫秒；格式非法返回 -1
     static long parseDurationMillis(String raw) {
         if (raw == null || raw.isBlank()) {
             return -1L;
         }
+
+        // 1. 先按纯数字秒解析
         long numericSeconds = parseNonNegativeMillis(raw, 1_000.0);
         if (numericSeconds >= 0) {
             return numericSeconds;
         }
+
+        // 2. 再按连续的 <数值><单位> 片段累加，要求严丝合缝匹配整串不留非法夹杂字符
         String text = raw.strip().toLowerCase(Locale.ROOT);
         Matcher matcher = DURATION_PART.matcher(text);
         int cursor = 0;
@@ -132,10 +140,13 @@ final class ModelHttpRetryHeaders {
         return (long) Math.ceil(totalMs);
     }
 
+    // 解析 ISO-8601 绝对重置时刻并换算成距当前的毫秒差（已过时返回 0）
     private static long parseIsoInstantDelayMs(String raw, Instant now) {
         if (raw == null || raw.isBlank()) {
             return -1L;
         }
+
+        // 先按 UTC Instant 解析，失败再尝试带时区偏移的 OffsetDateTime
         String text = raw.strip();
         try {
             Instant target = Instant.parse(text);
@@ -150,6 +161,7 @@ final class ModelHttpRetryHeaders {
         }
     }
 
+    // 解析标准 Retry-After 头：兼容相对秒数和 HTTP RFC-1123 绝对日期两种写法
     private static long parseRetryAfterValue(String raw, Instant now) {
         long seconds = parseNonNegativeMillis(raw, 1_000.0);
         if (seconds >= 0) {
@@ -163,6 +175,7 @@ final class ModelHttpRetryHeaders {
         }
     }
 
+    // 解析非负实数并乘以单位倍率向上取整为毫秒，负数/NaN/非数字返回 -1
     private static long parseNonNegativeMillis(String raw, double multiplier) {
         if (raw == null || raw.isBlank()) {
             return -1L;

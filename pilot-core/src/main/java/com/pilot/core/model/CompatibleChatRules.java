@@ -80,6 +80,7 @@ final class CompatibleChatRules {
             this.levels = List.of(values);
         }
 
+        // 把用户请求的推理档位折算成当前模型实际支持的档位（不支持关闭的常开模型退回最低档）
         String level(String requested) {
             if (this == STANDARD) {
                 return ModelRequestScope.resolveOpenAiEffort(requested, "", OPENAI_EFFORTS);
@@ -104,6 +105,7 @@ final class CompatibleChatRules {
     private CompatibleChatRules() {
     }
 
+    // 有的服务收到工具结果时，还要看到模型之前的思考内容
     static boolean preservesThinking(String provider, String model, String protocol, String requested, boolean tools) {
         ChatMode mode = chatMode(provider, model, protocol);
         boolean toolHistory = switch (mode) {
@@ -126,15 +128,20 @@ final class CompatibleChatRules {
         return ChatMode.STANDARD.level(requested);
     }
 
+    // 同一个思考强度，不同厂商接受的字段名和值可能都不一样
     static void applyChat(String provider, String model, String protocol, String requested, Map<String, Object> body,
             boolean streaming, boolean toolsDisabled) {
         ChatMode mode = chatMode(provider, model, protocol);
         String effort = mode.level(requested);
         boolean off = "off".equals(effort);
+
+        // 1. Qwen 有独立的 tool_stream / preserve_thinking / enable_thinking 组合规则，单独处理
         if ("qwen".equals(provider) && mode != ChatMode.STANDARD) {
             applyQwenChat(body, mode, effort, streaming, toolsDisabled);
             return;
         }
+
+        // 2. MiniMax 开启推理时必须带 reasoning_split 才能把思考和正文分字段返回
         if (!off && (mode == ChatMode.MINIMAX_SPLIT || mode == ChatMode.MINIMAX_M3
                 || mode == ChatMode.MINIMAX_EFFORT)) {
             body.put("reasoning_split", true);
@@ -142,6 +149,8 @@ final class CompatibleChatRules {
         if (effort.isEmpty()) {
             return;
         }
+
+        // 3. 其余兼容网关按协议差异写入对应推理控制字段
         String wire = off ? "none" : effort;
         switch (mode) {
             case OPENROUTER -> body.put("reasoning", Map.of("effort", wire));
@@ -168,7 +177,9 @@ final class CompatibleChatRules {
         };
     }
 
+    // 按 Qwen 具体型号区分它支持开关式思考、多档位 effort 还是多轮工具保思考模式
     private static ChatMode qwenMode(String name) {
+        // 不同代际 Qwen 的推理参数不兼容（有的只认 enable_thinking，有的认 reasoning_effort）
         return switch (name) {
             case "qwen4-max" -> ChatMode.QWEN_MAX;
             case "qwen4-35b-a3b" -> ChatMode.QWEN_FOUR;
@@ -184,12 +195,15 @@ final class CompatibleChatRules {
         };
     }
 
+    // 写入 Qwen 专有参数：流式带工具时开 tool_stream，多轮工具思考链开 preserve_thinking
     private static void applyQwenChat(Map<String, Object> body, ChatMode mode, String effort, boolean streaming,
             boolean toolsDisabled) {
         boolean tools = !toolsDisabled && body.get("tools") instanceof List<?> list
                 && list.stream().anyMatch(tool -> tool instanceof Map<?, ?> item && "function".equals(item.get("type")));
         boolean off = "off".equals(effort);
         boolean preserve = QWEN_HISTORY.contains(mode);
+
+        // 1. 流式且带函数工具时开启 tool_stream，多轮保思考型号同时打开 preserve_thinking
         if (streaming && tools && (preserve || mode == ChatMode.QWEN_STREAM)) {
             body.put("tool_stream", true);
         }
@@ -199,6 +213,8 @@ final class CompatibleChatRules {
         if (effort.isEmpty()) {
             return;
         }
+
+        // 2. 老开关型或显式关闭用 enable_thinking，新一代多档位型号直接传 reasoning_effort
         if (off || mode == ChatMode.QWEN_SWITCH || mode == ChatMode.QWEN_STREAM || mode == ChatMode.QWEN_PRESERVED) {
             body.put("enable_thinking", !off);
         } else {

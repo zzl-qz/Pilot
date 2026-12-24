@@ -113,13 +113,16 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         return PROVIDER_GENERIC.equals(provider);
     }
 
+    // 同一型号可能接在不同的中转服务后面，要把服务地址、型号和用户配置放在一起判断
     public static ModelProfile resolve(URI endpoint, String model, String provider, String cacheMode, String ttl,
             Boolean instructionMessages, Boolean streamUsage, String compactionMode, ModelPricing pricing) {
+        // 1. 判定最终生效的端点供应商（auto 时按精确域名自动探测）
         String host = endpoint == null || endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);
         String detected = ModelAdapter.detectProvider(endpoint);
         String actual = provider == null || provider.equals(AUTO) ? detected : provider;
         Checks.isTrue(!AUTO.equals(actual) && ModelAdapter.providerOptions().containsKey(actual), "不支持的模型端点类型");
 
+        // 2. 确定缓存模式与 TTL：仅 Anthropic、Anthropic 兼容或中转 Claude 家族允许显式 cache_control
         String family = detectModelFamily(model);
         boolean relay = isRelayProvider(actual);
         boolean explicitCacheAllowed = actual.equals(PROVIDER_ANTHROPIC) || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE)
@@ -137,6 +140,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         Checks.isTrue(Set.of("", "5m", "1h").contains(lifetime), "显式缓存有效期只支持默认、5m 或 1h");
         Checks.isTrue(lifetime.isBlank() || mode.equals(CACHE_EXPLICIT), "当前端点不支持显式缓存有效期");
 
+        // 3. 选定上下文压缩策略（DeepSeek 保思考版走本地压缩避免丢推理链）
         String compact = compactionMode;
         if (AUTO.equals(compact) || compact == null) {
             compact = PROVIDER_DEEPSEEK.equals(actual)
@@ -145,6 +149,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         }
         Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX, COMPACTION_LOCAL).contains(compact), "不支持的压缩策略");
 
+        // 4. 推导 prompt_cache_key、developer 指令消息与流式 include_usage 开关默认值
         boolean openAiModel = supportsOpenAiCacheKey(model);
         boolean key = (actual.equals(PROVIDER_OPENAI) || relay) && openAiModel;
         boolean defaultInstructionMessages = actual.equals(PROVIDER_OPENAI) || (relay && openAiModel);
@@ -161,6 +166,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
      * 按归一化模型 ID 识别模型家族（自动剥离 openai/、anthropic/、google/ 等中转前缀）
      */
     public static String detectModelFamily(String model) {
+        // 先剥掉 openai/、anthropic/ 等网关前缀，再按家族前缀依次归类
         String normalized = normalizeModelId(model);
         if (normalized.isEmpty()) {
             return FAMILY_UNKNOWN;
@@ -215,6 +221,8 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         if (normalized.isEmpty()) {
             return false;
         }
+
+        // 匹配 GPT-4/5/6、Codex 以及 o1/o3/o4 推理系列（带边界检查防止误伤 o100 等非 OpenAI 名字）
         if (normalized.startsWith("gpt-4") || normalized.startsWith("gpt-5") || normalized.startsWith("gpt-6")) {
             return true;
         }
@@ -234,6 +242,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         return PROVIDER_OPENROUTER.equals(provider) || PROVIDER_GENERIC.equals(provider);
     }
 
+    // 匹配 codex* 或 *-codex* 命名，要求前后落在分隔符边界上
     private static boolean isCodexModel(String normalized) {
         if (normalized.startsWith("codex")) {
             return normalized.length() == 5 || isModelDelimiter(normalized.charAt(5));
@@ -246,6 +255,7 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         return false;
     }
 
+    // 去空白转小写并剥除最后一个斜杠前的厂商中转前缀（如 openai/gpt-5 -> gpt-5）
     private static String normalizeModelId(String model) {
         if (model == null || model.isBlank()) {
             return "";

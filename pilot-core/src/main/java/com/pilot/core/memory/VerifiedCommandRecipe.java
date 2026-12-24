@@ -95,6 +95,7 @@ public class VerifiedCommandRecipe {
         private final int exitCode; // 进程退出码
         private final long durationMs; // 执行耗时（毫秒）
 
+        // 记录单次命令执行的模块、类别、原始命令、退出码与耗时
         public Observation(String module, Category category, String command, int exitCode, long durationMs) {
             this.module = module;
             this.category = category;
@@ -124,6 +125,7 @@ public class VerifiedCommandRecipe {
         }
     }
 
+    // 要把命令留给以后用，先去掉敏感内容，把同一个模块的不同路径写法统一起来
     public VerifiedCommandRecipe(String module, Category category, String command, long fastestDurationMs,
             long averageDurationMs, long lastDurationMs, int successCount, String updatedAt) {
         this.module = normalizeModule(module);
@@ -216,6 +218,8 @@ public class VerifiedCommandRecipe {
         if (text == null || text.isEmpty()) {
             return 0;
         }
+
+        // 保守按英文每 4 字符 1 token、非 ASCII（汉字等）每字 1 token 估算，保证不会超预算
         int asciiChars = 0;
         int nonAsciiChars = 0;
         for (int i = 0; i < text.length(); i++) {
@@ -228,11 +232,14 @@ public class VerifiedCommandRecipe {
         return (asciiChars + 3) / 4 + nonAsciiChars;
     }
 
+    // 逐条往 [Verified Commands] 后拼接菜谱行，一旦下一条会超 Token 预算就立刻停手
     private static String assembleLinesWithinBudget(List<VerifiedCommandRecipe> sorted, int tokenBudget) {
         String header = "[Verified Commands]";
         if (estimateTokens(header) > tokenBudget) {
             return "";
         }
+
+        // 按确定性顺序逐行塞入，保证同样菜谱每次渲染出的前缀字节级一致（保 KV Cache）
         StringBuilder output = new StringBuilder(header);
         int included = 0;
         for (VerifiedCommandRecipe recipe : sorted) {
@@ -249,6 +256,7 @@ public class VerifiedCommandRecipe {
         return included == 0 ? "" : output.toString();
     }
 
+    // 格式化单条菜谱为 "- 类别 (模块): 命令 (~平均耗时)"（刻意不带 updatedAt 时间戳）
     private static String formatRecipeLine(VerifiedCommandRecipe recipe) {
         if (recipe.command().isBlank()) {
             return "";
@@ -257,6 +265,7 @@ public class VerifiedCommandRecipe {
                 + formatDuration(recipe.averageDurationMs()) + ")";
     }
 
+    // 把毫秒耗时渲染成易读短串（小于 1 秒显示 ms，大于等于 1 秒保留 1 位小数秒）
     private static String formatDuration(long durationMs) {
         if (durationMs < 1_000L) {
             return durationMs + "ms";
@@ -265,6 +274,7 @@ public class VerifiedCommandRecipe {
         return (tenths / 10) + "." + (tenths % 10) + "s";
     }
 
+    // 逐个词元扫描命令里的 KEY=VALUE 内联赋值，把敏感环境变量或令牌打码
     private static String maskInlineAssignments(String command) {
         List<String> tokens = splitWhitespaceTokens(command);
         List<String> masked = new ArrayList<>(tokens.size());
@@ -274,10 +284,13 @@ public class VerifiedCommandRecipe {
         return String.join(" ", masked);
     }
 
+    // 手写空白切词避免正则开销，同时把连续空白折叠成单个空格
     private static List<String> splitWhitespaceTokens(String text) {
         List<String> tokens = new ArrayList<>();
         int index = 0;
         int length = text.length();
+
+        // 跳过前导空白，再扫出一段连续非空白词元加入结果
         while (index < length) {
             while (index < length && Character.isWhitespace(text.charAt(index))) {
                 index++;
@@ -293,6 +306,7 @@ public class VerifiedCommandRecipe {
         return tokens;
     }
 
+    // 检查单个 key=value 词元：键名带敏感词或值长得像密钥时把等号右侧打成 ***
     private static String maskSingleToken(String token) {
         int equalsIndex = token.indexOf('=');
         if (equalsIndex <= 0 || equalsIndex >= token.length() - 1) {
@@ -306,6 +320,7 @@ public class VerifiedCommandRecipe {
         return key + "=" + MASK;
     }
 
+    // 去掉 CLI 参数前导横杠后判断键名是否命中敏感环境变量关键词
     private static boolean isSensitiveKey(String rawKey) {
         String normalized = LEADING_DASHES.matcher(rawKey).replaceFirst("").toUpperCase(Locale.ROOT);
         for (String sensitive : SENSITIVE_ENV_TOKENS) {

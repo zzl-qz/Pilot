@@ -26,6 +26,7 @@ public enum AssistantBlockKind {
         return wireName;
     }
 
+    // 从前端/持久化里的协议名反查块类型，兼容老的 tool-call 写法
     @JsonCreator
     public static AssistantBlockKind fromWire(String raw) {
         String normalized = Checks.isNotBlank(raw, "块类型不能为空").toLowerCase(Locale.ROOT);

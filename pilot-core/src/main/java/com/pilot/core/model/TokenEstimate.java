@@ -23,10 +23,13 @@ public final class TokenEstimate {
     private TokenEstimate() {
     }
 
+    // 启发式估算整批消息的 Token 总数（含正文、推理、工具参数与图片附件）
     public static int of(List<Message> messages) {
         if (messages == null || messages.isEmpty()) {
             return 0;
         }
+
+        // 逐条累加文本、工具入参和图片固定估值
         int total = 0;
         int imageTokens = ModelCapacity.active().imageTokens();
         for (Message message : messages) {
@@ -55,6 +58,8 @@ public final class TokenEstimate {
         if (messages == null || messages.isEmpty()) {
             return 0;
         }
+
+        // 先把所有待分词文本打包成一次 FFM 批量调用减少跨边界开销；原生库不可用时平滑回退启发式
         List<String> texts = new ArrayList<>();
         int structuralTokens = 0;
         int imageTokens = ModelCapacity.active().imageTokens();
@@ -67,8 +72,11 @@ public final class TokenEstimate {
         return of(messages);
     }
 
+    // 抽出单条消息里需要做 BPE 分词的所有文本片段，并返回图片与嵌套结构的固定开销
     private static int collectMessageTexts(Message message, List<String> texts, int imageTokens) {
         int structural = 0;
+
+        // 分别收集正文、推理、工具名/参数与附件（图片直接计固定估值，非图片只算文件名）
         addIfNonEmpty(texts, message.content());
         addIfNonEmpty(texts, message.reasoningContent());
         for (ToolCall call : message.toolCalls()) {
@@ -111,6 +119,8 @@ public final class TokenEstimate {
         if (content == null || content.isEmpty()) {
             return 0;
         }
+
+        // 单遍线性扫描统计四类字符以及中英混排切换次数（BPE 在语种切换处常额外断词）
         int asciiWord = 0;
         int asciiSymbol = 0;
         int wide = 0;
@@ -139,11 +149,14 @@ public final class TokenEstimate {
                 prevClass = CLASS_WIDE;
             }
         }
+
+        // 汇总 ASCII 词、代码符号、宽字符、emoji 代理对与切换边界开销
         int asciiTokens = (asciiWord + 3) / 4 + (asciiSymbol + 1) / 2;
         int boundaryTokens = scriptTransitions / 4;
         return asciiTokens + wide + supplementary * 2 + boundaryTokens;
     }
 
+    // 递归估算任意工具参数对象（Map/List/String）的 Token 数，避免为此临时序列化整份 JSON
     private static int ofValue(Object value) {
         if (value == null) {
             return 0;
@@ -151,6 +164,8 @@ public final class TokenEstimate {
         if (value instanceof String text) {
             return of(text);
         }
+
+        // Map 与集合按每个键值/元素加 1 个结构分隔 token 递归累计
         if (value instanceof Map<?, ?> map) {
             int sum = 0;
             for (Map.Entry<?, ?> entry : map.entrySet()) {
@@ -166,6 +181,7 @@ public final class TokenEstimate {
         return sum;
     }
 
+    // 递归把工具参数里的所有文本叶子收集到批处理列表，同时累计 JSON 结构分隔 token
     private static int collectValueTexts(Object value, List<String> texts) {
         if (value == null) {
             return 0;
@@ -174,6 +190,8 @@ public final class TokenEstimate {
             addIfNonEmpty(texts, text);
             return 0;
         }
+
+        // Map / List 递归收集子文本，每条键值或元素记 1 个结构 token
         if (value instanceof Map<?, ?> map) {
             int extra = 0;
             for (Map.Entry<?, ?> entry : map.entrySet()) {

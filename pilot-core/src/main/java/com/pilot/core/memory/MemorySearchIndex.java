@@ -109,6 +109,7 @@ class MemorySearchIndex {
         PilotNativeNlp.indexDelete(indexDir, scope, List.of(docId));
     }
 
+    // 优先调原生 Tantivy 混合检索算相关性加权分，不可用或无命中时退回原生 BM25
     private Map<String, Integer> computeNativeSearchBoosts(Path workspace, String scopeOrNull, String query,
             List<Entry> entries, MemoryType typeOrNull, int cap) {
         if (entries.isEmpty() || !PilotNativeLibrary.isAvailable()) {
@@ -121,8 +122,10 @@ class MemorySearchIndex {
         return computeNativeBm25Boosts(query, entries, cap);
     }
 
+    // 遍历目标作用域的原生混合索引并把浮点分放大为整型加权，任一作用域建索引失败则整体放弃混合路径
     private Map<String, Integer> computeNativeHybridBoosts(Path workspace, String scopeOrNull, String query,
             List<Entry> entries, MemoryType typeOrNull, int cap) {
+        // 1. 决定要搜的作用域（未指定时项目记忆 + 用户记忆一起查）
         List<String> scopes = scopeOrNull != null && !scopeOrNull.isBlank()
                 ? List.of(MemoryMarkdownCodec.validateScope(scopeOrNull))
                 : List.of(MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER);
@@ -130,6 +133,7 @@ class MemorySearchIndex {
         Map<String, Integer> boosts = new LinkedHashMap<>();
         int fetchCap = Math.max(cap * 2, DEFAULT_LIMIT);
 
+        // 2. 逐作用域懒初始化索引并汇总命中分（放大 40 倍与词法打分对齐量级）
         for (String scope : scopes) {
             Path indexDir = files.scopeDir(workspace, scope).resolve(SEARCH_INDEX_DIR);
             if (files.hasSymlinkUnderRoot(indexDir)) {
@@ -148,6 +152,7 @@ class MemorySearchIndex {
         return boosts;
     }
 
+    // 首次搜索某作用域时如果还没建 meta.json，就把现有条目全量灌进原生索引
     private static boolean ensureNativeIndexSeeded(Path indexDir, String scope, List<Entry> entries) {
         if (Files.isRegularFile(indexDir.resolve(scope).resolve("meta.json"), LinkOption.NOFOLLOW_LINKS)) {
             return true;
@@ -159,16 +164,21 @@ class MemorySearchIndex {
         return seed.isEmpty() || !PilotNativeNlp.indexUpsert(indexDir, scope, seed).isEmpty();
     }
 
+    // 混合索引不可用时的降级打分：把候选条目直接送进无状态原生 BM25 排序器
     private static Map<String, Integer> computeNativeBm25Boosts(String query, List<Entry> entries, int cap) {
         if (entries.isEmpty()) {
             return Map.of();
         }
+
+        // 1. 组装内存文档列表，把 slug+标题放标题域，描述+正文放正文域
         List<Bm25Doc> docs = new ArrayList<>(entries.size());
         for (Entry entry : entries) {
             String title = entry.slug() + " " + entry.title();
             String body = Copies.text(entry.description()) + "\n" + Copies.text(entry.body());
             docs.add(new Bm25Doc(entryKey(entry), title, body));
         }
+
+        // 2. 调原生 BM25 排序，把结果分值放大 8 倍后返回
         Optional<List<Bm25Hit>> ranked = PilotNativeNlp.bm25Rank(query, docs, Math.max(cap * 2, DEFAULT_LIMIT));
         if (ranked.isEmpty() || ranked.get().isEmpty()) {
             return Map.of();
@@ -185,6 +195,7 @@ class MemorySearchIndex {
         return entry.scope() + ":" + entry.slug();
     }
 
+    // 把记忆条目打包成原生搜索索引文档格式
     private static IndexDoc toIndexDoc(Entry entry) {
         String title = entry.slug() + " " + entry.title();
         String body = Copies.text(entry.description()) + "\n" + Copies.text(entry.body());
@@ -192,6 +203,7 @@ class MemorySearchIndex {
         return new IndexDoc(entryKey(entry), title, body, tags, Copies.text(entry.updated()));
     }
 
+    // 按空白与中英文标点拆分查询词并去重，最多留 12 个词防长查询拖慢打分
     private static List<String> tokenizeQuery(String needle) {
         List<String> terms = new ArrayList<>();
         for (String piece : QUERY_SPLIT.split(needle)) {
@@ -203,6 +215,7 @@ class MemorySearchIndex {
         return terms.isEmpty() ? List.of(needle) : terms;
     }
 
+    // 计算单条记忆的本地词法总分：整句命中权重最高，再累加各分词得分，多词全中额外奖励
     private static int scoreEntry(Entry entry, String needle, List<String> terms) {
         String slug = lower(entry.slug());
         String title = lower(entry.title());
@@ -210,6 +223,7 @@ class MemorySearchIndex {
         String body = lower(entry.body());
         int score = 0;
 
+        // 1. 整串精确/包含匹配：按 slug > 标题 > 描述 > 正文递减给分
         if (slug.equals(needle)) {
             score += 100;
         }
@@ -226,6 +240,7 @@ class MemorySearchIndex {
             score += 10;
         }
 
+        // 2. 逐词打分，多个查询词全部命中的条目额外加 25 分拉开区分度
         int matchedTerms = 0;
         for (String term : terms) {
             int termScore = scoreTerm(term, slug, title, desc, body);
@@ -240,7 +255,9 @@ class MemorySearchIndex {
         return score;
     }
 
+    // 计算单个分词的相关性分：先做直接包含匹配，未命中且为纯汉字时降级到简称近邻或 2-gram 召回
     private static int scoreTerm(String term, String slug, String title, String desc, String body) {
+        // 1. 常规子串包含打分
         int score = 0;
         if (slug.contains(term)) {
             score += 20;
@@ -260,12 +277,16 @@ class MemorySearchIndex {
         if (!isCjk(term)) {
             return 0;
         }
+
+        // 2. 2 字纯中文词尝试近邻匹配（例如“单测”命中“单元测试”）
         if (term.length() == 2) {
             if (matchesNearbyChars(title, term) || matchesNearbyChars(desc, term)) {
                 return 8;
             }
             return matchesNearbyChars(body, term) ? 4 : 0;
         }
+
+        // 3. 3 字及以上中文词走 2-gram 召回，至少命中一半切片才给分，防止无意义单字偶合
         if (term.length() < 3) return 0;
         int total = term.length() - 1;
         int hits = 0;
@@ -276,6 +297,7 @@ class MemorySearchIndex {
         return hits * 2 >= total ? 4 + hits * 2 : 0;
     }
 
+    // 判断词条是否全部由汉字组成（只有纯汉字才走简称近邻和 2-gram 模糊召回）
     private static boolean isCjk(String text) {
         if (text.isEmpty()) {
             return false;

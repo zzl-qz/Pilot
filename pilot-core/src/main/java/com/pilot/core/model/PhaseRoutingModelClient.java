@@ -115,11 +115,15 @@ public class PhaseRoutingModelClient implements ModelClient {
         if (authorProfile == null || reviewerProfile == null) {
             return false;
         }
+
+        // 1. 优先按归一化模型家族（如 openai vs claude vs gemini）判断异构性
         String authorGroup = canonicalFamilyGroup(authorProfile);
         String reviewerGroup = canonicalFamilyGroup(reviewerProfile);
         if (!authorGroup.isEmpty() && !reviewerGroup.isEmpty()) {
             return !authorGroup.equals(reviewerGroup);
         }
+
+        // 2. 家族识别不出时退回比较厂商名，最后退回比较具体模型名
         String authorProvider = canonicalProvider(authorProfile.provider());
         String reviewerProvider = canonicalProvider(reviewerProfile.provider());
         if (!authorProvider.isEmpty() && !reviewerProvider.isEmpty() && !authorProvider.equals(reviewerProvider)) {
@@ -132,6 +136,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         return !authorModel.isEmpty() && !reviewerModel.isEmpty() && !authorModel.equals(reviewerModel);
     }
 
+    // 把 GPT-5/6、Codex 等同门家族统一归并到 openai 阵营，避免同源模型互相审阅
     private static String canonicalFamilyGroup(ModelProfile profile) {
         String family = profile.modelFamily();
         if (ModelProfile.FAMILY_GPT_5.equals(family) || ModelProfile.FAMILY_GPT_6.equals(family)
@@ -144,6 +149,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         return canonicalProvider(profile.provider());
     }
 
+    // 归一化端点供应商：anthropic-compatible 归并到 anthropic，generic/openrouter/auto 中转不代表模型阵营
     private static String canonicalProvider(String provider) {
         if (provider == null || provider.isBlank()) {
             return "";
@@ -244,6 +250,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         return current == Phase.EXECUTION ? executorClient : plannerClient;
     }
 
+    // 模型返回后推进 REPLAN/VERIFY 状态机：纯只读排查最多续 3 轮，完成后交回执行模型
     private void afterModelTurn(ModelResponse response) {
         Phase current = phase.get();
         if (current != Phase.REPLAN && current != Phase.VERIFY) return;
@@ -261,6 +268,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         recordTransition(current, Phase.EXECUTION, msg);
     }
 
+    // 判断本轮模型是否只调用了只读诊断工具（看文件/搜代码等），用来决定重规划期要不要再给一轮
     private static boolean isReadOnlyDiagnosticTurn(ModelResponse response) {
         if (response == null || response.toolCalls() == null || response.toolCalls().isEmpty()) {
             return false;
@@ -273,6 +281,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         return true;
     }
 
+    // 记录阶段切换日志并通知外部监听器（供 UI 展示模型路由轨迹）
     private void recordTransition(Phase from, Phase to, String reason) {
         Transition transition = new Transition(from, to, reason);
         transitions.add(transition);
@@ -334,6 +343,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         return invoke(target -> target.chat(prepareOutbound(messages, target), tools, textDelta, reasoningDelta));
     }
 
+    // 在作用域里注入当前阶段标识并调用目标客户端，返回后再驱动状态机流转
     private ModelResponse invoke(Function<ModelClient, ModelResponse> call) {
         Phase activePhase = phase.get();
         ModelClient target = activeClient(activePhase);
@@ -342,6 +352,7 @@ public class PhaseRoutingModelClient implements ModelClient {
         return response;
     }
 
+    // 若本次路由选中的模型与上一轮不同，先剥离不兼容的跨模型推理签名/密文防 400
     private List<Message> prepareOutbound(List<Message> messages, ModelClient target) {
         ModelProfile targetProfile = target.profile();
         String model = targetProfile == null ? "" : targetProfile.model();

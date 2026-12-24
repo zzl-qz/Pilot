@@ -20,6 +20,7 @@ public final class SessionTitles {
      * 取首条非空、非代码块围栏的行并清理 Markdown 前缀与多余空白，超长按码点截断
      */
     public static String from(String input) {
+        // 跳过空行和代码块围栏行，取第一行有效正文并去掉标题井号、列表符号
         String text = input == null ? "" : input.strip();
         String firstLine = text.lines()
                 .map(String::strip)
@@ -28,6 +29,8 @@ public final class SessionTitles {
                 .map(line -> LEADING_MARKDOWN_PREFIX.matcher(line).replaceFirst(""))
                 .findFirst()
                 .orElse("");
+
+        // 合并连续空白；纯发图或空文本时给默认标题，超长按 Unicode 码点截断防止劈断 emoji
         String normalized = WHITESPACE.matcher(firstLine).replaceAll(" ").strip();
         if (normalized.isBlank()) {
             return "附件任务";

@@ -14,6 +14,7 @@ public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage
     public enum FinishReason {
         STOP, TOOL_CALLS, LENGTH, CONTENT_FILTER, ERROR, UNKNOWN;
 
+        // 把 OpenAI / Anthropic / Gemini 各自的停止原因字符串统一映射成内部 FinishReason
         public static FinishReason fromWire(String value) {
             if (value == null || value.isBlank()) {
                 return UNKNOWN;
@@ -29,6 +30,7 @@ public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage
         }
     }
 
+    // 紧凑构造：把缺省用量、停止原因和推理内容归一为非空安全默认值
     public ModelResponse {
         usage = usage == null ? ModelUsage.unknown() : usage;
         finishReason = finishReason == null ? FinishReason.UNKNOWN : finishReason;
