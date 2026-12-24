@@ -39,10 +39,7 @@ final class LintLocalChecks {
             }
             String after = readCurrent(workspace, path);
             for (String line : SuppressionScan.added(path, before, after)) {
-                if (out.length() > 0) {
-                    out.append('\n');
-                }
-                out.append(path).append(": ").append(line);
+                appendLine(out, path + ": " + line);
             }
         }
         return out.toString();
@@ -56,10 +53,7 @@ final class LintLocalChecks {
         for (String path : sources) {
             String before = originalOrNull(originalText, path);
             for (String item : BuiltinLint.scan(path, before, readCurrent(workspace, path))) {
-                if (!out.isEmpty()) {
-                    out.append('\n');
-                }
-                out.append(item);
+                appendLine(out, item);
             }
         }
         return out.toString();
@@ -80,10 +74,7 @@ final class LintLocalChecks {
             }
             String after = readCurrent(workspace, path);
             for (String item : ReuseScan.scan(path, before, after, siblings(workspace, path))) {
-                if (!out.isEmpty()) {
-                    out.append('\n');
-                }
-                out.append(item);
+                appendLine(out, item);
             }
         }
         return out.toString();
@@ -130,29 +121,28 @@ final class LintLocalChecks {
             return List.of();
         }
         String ext = FileNames.extension(relative);
-        List<String> texts = new ArrayList<>();
+        List<Path> candidates;
         try (Stream<Path> list = Files.list(file.getParent())) {
-            for (Path candidate : list.limit(MAX_SIBLING_SCAN).toList()) {
-                if (texts.size() >= MAX_SIBLING_TEXTS || candidate.equals(file)
-                        || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
-                    continue;
-                }
-                if (candidate.toFile().length() > MAX_SIBLING_BYTES) {
-                    continue;
-                }
-                String name = candidate.getFileName().toString();
-                if (!ext.equals(FileNames.extension(name)) || SourceFiles.isTestSource(name)) {
-                    continue;
-                }
-                String rel = root.relativize(candidate.normalize()).toString();
-                String text = readCurrent(workspace, rel);
-                if (!text.isEmpty()) {
-                    texts.add(text);
-                }
-            }
+            candidates = list.limit(MAX_SIBLING_SCAN).toList();
         } catch (Exception ignored) {
             return List.of();
         }
+        List<String> texts = new ArrayList<>();
+        for (Path candidate : candidates) {
+            if (texts.size() >= MAX_SIBLING_TEXTS || candidate.equals(file)
+                    || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) continue;
+            if (candidate.toFile().length() > MAX_SIBLING_BYTES) continue;
+            String name = candidate.getFileName().toString();
+            if (!ext.equals(FileNames.extension(name)) || SourceFiles.isTestSource(name)) continue;
+            String rel = root.relativize(candidate.normalize()).toString();
+            String text = readCurrent(workspace, rel);
+            if (!text.isEmpty()) texts.add(text);
+        }
         return texts;
+    }
+
+    private static void appendLine(StringBuilder out, String line) {
+        if (!out.isEmpty()) out.append('\n');
+        out.append(line);
     }
 }

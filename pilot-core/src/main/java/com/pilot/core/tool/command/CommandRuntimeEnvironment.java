@@ -67,13 +67,7 @@ final class CommandRuntimeEnvironment {
         environment.keySet().removeIf(key -> !sanitizer.allowed(key));
 
         String pathKey = ExecutablePath.key(environment);
-        if (augmentDeveloperPath) {
-            String homeDir = resolveHomeDirectory(environment, windows);
-            String augmentedPath = ExecutablePath.augmentDeveloperPath(environment.get(pathKey), homeDir, windows);
-            if (!augmentedPath.isBlank()) {
-                environment.put(pathKey, augmentedPath);
-            }
-        }
+        augmentDeveloperPathIfEnabled(environment, pathKey, windows, augmentDeveloperPath);
 
         // 2. 匹配项目声明的 JDK；已有有效 JAVA_HOME 必须保留，避免被 Pilot 自带 JDK 或最小 JRE 覆盖
         String javaHomeKey = findKey(environment, "JAVA_HOME");
@@ -204,15 +198,7 @@ final class CommandRuntimeEnvironment {
             return false;
         }
         int target = requiredMajor.getAsInt();
-        if (isValidJavaHome(existingJavaHome, true, windows)) {
-            try {
-                if (ProjectToolchainResolver.readJdkMajor(Path.of(existingJavaHome.strip())) == target) {
-                    return true;
-                }
-            } catch (InvalidPathException e) {
-                log.debug("现有 JAVA_HOME 路径无效，改为按项目声明版本 {} 自动查找 JDK: {}", target, e.getMessage());
-            }
-        }
+        if (matchesExistingJdkMajor(existingJavaHome, target, windows)) return true;
         Optional<Path> matched = ProjectToolchainResolver.findInstalledJdk(target);
         if (matched.isEmpty()) {
             return false;
@@ -221,6 +207,24 @@ final class CommandRuntimeEnvironment {
         environment.put(javaHomeKey, jdkHome.toString());
         prependPath(environment, pathKey, jdkHome.resolve("bin").toString());
         return true;
+    }
+
+    private static void augmentDeveloperPathIfEnabled(Map<String, String> environment, String pathKey,
+        boolean windows, boolean augmentDeveloperPath) {
+        if (!augmentDeveloperPath) return;
+        String homeDir = resolveHomeDirectory(environment, windows);
+        String augmentedPath = ExecutablePath.augmentDeveloperPath(environment.get(pathKey), homeDir, windows);
+        if (!augmentedPath.isBlank()) environment.put(pathKey, augmentedPath);
+    }
+
+    private static boolean matchesExistingJdkMajor(String existingJavaHome, int target, boolean windows) {
+        if (!isValidJavaHome(existingJavaHome, true, windows)) return false;
+        try {
+            return ProjectToolchainResolver.readJdkMajor(Path.of(existingJavaHome.strip())) == target;
+        } catch (InvalidPathException e) {
+            log.debug("现有 JAVA_HOME 路径无效，改为按项目声明版本 {} 自动查找 JDK: {}", target, e.getMessage());
+            return false;
+        }
     }
 
     private static void applyWorkspaceLocalBins(Map<String, String> environment, Path workspace, Path workdir,
@@ -233,12 +237,11 @@ final class CommandRuntimeEnvironment {
             prependPath(environment, pathKey, nodeBins.get(i).toString());
         }
         Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(workspace, windows);
-        if (venv.isPresent()) {
-            Path venvRoot = venv.get();
-            String binDir = windows ? "Scripts" : "bin";
-            prependPath(environment, pathKey, venvRoot.resolve(binDir).toString());
-            environment.putIfAbsent("VIRTUAL_ENV", venvRoot.toString());
-        }
+        if (venv.isEmpty()) return;
+        Path venvRoot = venv.get();
+        String binDir = windows ? "Scripts" : "bin";
+        prependPath(environment, pathKey, venvRoot.resolve(binDir).toString());
+        environment.putIfAbsent("VIRTUAL_ENV", venvRoot.toString());
     }
 
     private static void applyNodePnpmSandboxGuard(Map<String, String> environment, Path workspace, Path workdir,

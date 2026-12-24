@@ -154,16 +154,7 @@ final class ServiceCommandPortRewriter {
             return isViteCommand(head, tokens) ? ensureViteLoopbackHost(updated, "", false) : updated;
         }
         if (NODE_PACKAGE_MANAGERS.contains(head)) {
-            int scriptIndex = packageScriptIndex(tokens);
-            String scriptName = scriptIndex >= 0 ? tokens.get(scriptIndex) : null;
-            String scriptBody = findCliPortNodeScriptBody(workdir, scriptName);
-            if (scriptBody != null) {
-                boolean isPnpm = "pnpm".equals(head) || "pnpm.cmd".equals(head);
-                List<String> normalized = isPnpm ? stripPnpmDoubleDash(tokens, scriptIndex) : tokens;
-                boolean needsDoubleDash = "npm".equals(head) || "npm.cmd".equals(head);
-                List<String> updated = replaceOrAppendPortFlag(normalized, port, needsDoubleDash);
-                return invokesVite(scriptBody) ? ensureViteLoopbackHost(updated, scriptBody, needsDoubleDash) : updated;
-            }
+            return rewriteNodePackageManagerPort(head, tokens, workdir, port);
         }
 
         // 3. Spring Boot / 可执行 JAR 显式端口参数覆写
@@ -171,6 +162,19 @@ final class ServiceCommandPortRewriter {
             return rewriteSpringBootPort(tokens, port);
         }
         return tokens;
+    }
+
+    private static List<String> rewriteNodePackageManagerPort(String head, List<String> tokens, Path workdir,
+        int port) {
+        int scriptIndex = packageScriptIndex(tokens);
+        String scriptName = scriptIndex >= 0 ? tokens.get(scriptIndex) : null;
+        String scriptBody = findCliPortNodeScriptBody(workdir, scriptName);
+        if (scriptBody == null) return tokens;
+        boolean isPnpm = "pnpm".equals(head) || "pnpm.cmd".equals(head);
+        List<String> normalized = isPnpm ? stripPnpmDoubleDash(tokens, scriptIndex) : tokens;
+        boolean needsDoubleDash = "npm".equals(head) || "npm.cmd".equals(head);
+        List<String> updated = replaceOrAppendPortFlag(normalized, port, needsDoubleDash);
+        return invokesVite(scriptBody) ? ensureViteLoopbackHost(updated, scriptBody, needsDoubleDash) : updated;
     }
 
     private static List<String> rewriteSpringBootPort(List<String> tokens, int port) {
@@ -182,21 +186,23 @@ final class ServiceCommandPortRewriter {
             if ("--server.port".equals(tok) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
                 out.set(++i, portStr);
                 changed = true;
-            } else if (hasNumericFlagValue(tok, "--server.port=")) {
-                out.set(i, "--server.port=" + portStr);
+                continue;
+            }
+            String rewritten = rewriteSingleSpringBootToken(tok, portStr);
+            if (rewritten != null) {
+                out.set(i, rewritten);
                 changed = true;
-            } else if (hasNumericFlagValue(tok, "-Dserver.port=")) {
-                out.set(i, "-Dserver.port=" + portStr);
-                changed = true;
-            } else if (tok.startsWith("-Dspring-boot.run.arguments=") || tok.startsWith("--args=")) {
-                Matcher m = EMBEDDED_SERVER_PORT.matcher(tok);
-                if (m.find()) {
-                    out.set(i, m.replaceAll("$1" + portStr));
-                    changed = true;
-                }
             }
         }
         return changed ? out : tokens;
+    }
+
+    private static String rewriteSingleSpringBootToken(String tok, String portStr) {
+        if (hasNumericFlagValue(tok, "--server.port=")) return "--server.port=" + portStr;
+        if (hasNumericFlagValue(tok, "-Dserver.port=")) return "-Dserver.port=" + portStr;
+        if (!tok.startsWith("-Dspring-boot.run.arguments=") && !tok.startsWith("--args=")) return null;
+        Matcher m = EMBEDDED_SERVER_PORT.matcher(tok);
+        return m.find() ? m.replaceAll("$1" + portStr) : null;
     }
 
     private static boolean hasNumericFlagValue(String tok, String prefix) {
@@ -209,11 +215,9 @@ final class ServiceCommandPortRewriter {
         boolean replaced = false;
         for (int i = 1; i < out.size(); i++) {
             String tok = out.get(i);
-            if ("--port".equals(tok) || "-p".equals(tok)) {
-                if (i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
-                    out.set(i + 1, portStr);
-                    replaced = true;
-                }
+            if (("--port".equals(tok) || "-p".equals(tok)) && i + 1 < out.size() && out.get(i + 1).matches("\\d{2,5}")) {
+                out.set(i + 1, portStr);
+                replaced = true;
             } else if (tok.startsWith("--port=") && tok.substring("--port=".length()).matches("\\d{2,5}")) {
                 out.set(i, "--port=" + portStr);
                 replaced = true;
@@ -275,18 +279,20 @@ final class ServiceCommandPortRewriter {
             }
             Object raw = scripts.get(scriptName);
             String body = raw == null ? "" : String.valueOf(raw).strip();
-            String lower = body.toLowerCase(Locale.ROOT);
-            for (String fw : CLI_PORT_FRAMEWORKS) {
-                if (Pattern.compile("(?i)(?:^|[\\s&;/\\\\])" + Pattern.quote(fw) + "(?:$|[\\s\"'])").matcher(lower)
-                    .find()) {
-                    return body;
-                }
-            }
-            return null;
+            return matchesCliPortFramework(body) ? body : null;
         } catch (IOException | RuntimeException e) {
             log.debug("读取 package.json 判断 CLI 端口框架失败 ({}): {}", pkg, e.getMessage());
             return null;
         }
+    }
+
+    private static boolean matchesCliPortFramework(String body) {
+        String lower = body.toLowerCase(Locale.ROOT);
+        for (String fw : CLI_PORT_FRAMEWORKS) {
+            if (Pattern.compile("(?i)(?:^|[\\s&;/\\\\])" + Pattern.quote(fw) + "(?:$|[\\s\"'])").matcher(lower)
+                .find()) return true;
+        }
+        return false;
     }
 
     private static boolean isCmdShellWrapper(List<String> command) {

@@ -167,21 +167,19 @@ public final class BoundedHttp {
             totalTimer = HttpDeadlineScheduler.schedule(() -> expire("HTTP 请求总超时（包含响应体）"), total.toNanos());
             idleTimer = HttpDeadlineScheduler.schedule(this::checkIdle, firstEventNanos);
             pending = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
-            pending.thenAccept(value -> {
-                boolean discard;
-                synchronized (this) {
-                    discard = closed;
-                    if (!discard) {
-                        response = value;
-                        if (trackByteProgress) {
-                            lastProgress = System.nanoTime();
-                        }
-                    }
-                }
-                if (discard) {
-                    closeBody(value.body());
-                }
-            });
+            pending.thenAccept(this::acceptAsyncResponse);
+        }
+
+        private void acceptAsyncResponse(HttpResponse<InputStream> value) {
+            if (attachAsyncResponse(value)) return;
+            closeBody(value.body());
+        }
+
+        private synchronized boolean attachAsyncResponse(HttpResponse<InputStream> value) {
+            if (closed) return false;
+            response = value;
+            if (trackByteProgress) lastProgress = System.nanoTime();
+            return true;
         }
 
         private void awaitHeaders() throws IOException, InterruptedException {
@@ -231,12 +229,9 @@ public final class BoundedHttp {
             firstEventReceived = true;
             lastProgress = now;
             heartbeatWindowStart = now;
-            if (switchingToInterEvent && interEventIdleNanos < firstEventNanos && !closed) {
-                if (idleTimer != null) {
-                    idleTimer.cancel(false);
-                }
-                idleTimer = HttpDeadlineScheduler.schedule(this::checkIdle, interEventIdleNanos);
-            }
+            if (!switchingToInterEvent || interEventIdleNanos >= firstEventNanos || closed) return;
+            if (idleTimer != null) idleTimer.cancel(false);
+            idleTimer = HttpDeadlineScheduler.schedule(this::checkIdle, interEventIdleNanos);
         }
 
         /**

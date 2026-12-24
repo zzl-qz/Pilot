@@ -46,22 +46,10 @@ final class RuntimeServiceRecipeStore {
         }
     }
 
-    @SuppressWarnings("unchecked")
     static void persist(Path workspace, String name, Map<String, Object> recipe) {
         try {
             Path file = file(workspace);
-            Map<String, Object> services = new LinkedHashMap<>();
-            String raw = read(workspace);
-            if (!raw.isBlank()) {
-                Map<String, Object> existing = Jsons.mapper().readValue(raw, Map.class);
-                if (existing != null && existing.get("services") instanceof Map<?, ?> entries) {
-                    entries.forEach((key, value) -> {
-                        if (key != null && value instanceof Map<?, ?>) {
-                            services.put(String.valueOf(key), value);
-                        }
-                    });
-                }
-            }
+            Map<String, Object> services = loadExistingServices(read(workspace));
             services.put(name, recipe);
             String json =
                 Jsons.mapper().writerWithDefaultPrettyPrinter().writeValueAsString(Map.of("services", services)) + "\n";
@@ -70,5 +58,19 @@ final class RuntimeServiceRecipeStore {
         } catch (IOException | RuntimeException e) {
             log.debug("持久化本机服务配方失败 ({}): {}", workspace, e.getMessage());
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> loadExistingServices(String raw) {
+        Map<String, Object> services = new LinkedHashMap<>();
+        if (raw.isBlank()) return services;
+        Map<String, Object> existing = Jsons.mapper().readValue(raw, Map.class);
+        if (existing == null || !(existing.get("services") instanceof Map<?, ?> entries)) return services;
+        for (Map.Entry<?, ?> entry : entries.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() instanceof Map<?, ?>) {
+                services.put(String.valueOf(entry.getKey()), entry.getValue());
+            }
+        }
+        return services;
     }
 }

@@ -61,56 +61,45 @@ final class SiblingNames {
         if (dir == null || !dir.startsWith(root) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
             return "";
         }
+        List<Path> candidates;
+        try (Stream<Path> list = Files.list(dir)) {
+            candidates = list.limit(LIST_LIMIT).toList();
+        }
         List<String> rows = new ArrayList<>();
         int names = 0;
-        try (Stream<Path> list = Files.list(dir)) {
-            for (Path candidate : list.limit(LIST_LIMIT).toList()) {
-                if (rows.size() >= MAX_SIBLINGS || names >= MAX_NAMES) {
-                    break;
-                }
-                if (candidate.equals(file) || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) {
-                    continue;
-                }
-                if (Files.size(candidate) > MAX_FILE_BYTES) {
-                    continue;
-                }
-                String relative = root.relativize(candidate).toString().replace('\\', '/');
-                if (!SourceFiles.isProductionSource(relative)) {
-                    continue;
-                }
-                List<String> found = namesIn(candidate);
-                if (found.isEmpty()) {
-                    continue;
-                }
-                names += found.size();
-                rows.add(candidate.getFileName() + ": " + String.join(", ", found));
-            }
+        for (Path candidate : candidates) {
+            if (rows.size() >= MAX_SIBLINGS || names >= MAX_NAMES) break;
+            if (candidate.equals(file) || !Files.isRegularFile(candidate, LinkOption.NOFOLLOW_LINKS)) continue;
+            if (Files.size(candidate) > MAX_FILE_BYTES) continue;
+            String relative = root.relativize(candidate).toString().replace('\\', '/');
+            if (!SourceFiles.isProductionSource(relative)) continue;
+            List<String> found = namesIn(candidate);
+            if (found.isEmpty()) continue;
+            names += found.size();
+            rows.add(candidate.getFileName() + ": " + String.join(", ", found));
         }
         return String.join("；", rows);
     }
 
     private static List<String> namesIn(Path file) {
-        Set<String> names = new LinkedHashSet<>();
+        List<String> lines;
         try {
-            List<String> lines = Files.readAllLines(file);
-            int seen = 0;
-            for (String raw : lines) {
-                if (seen++ >= MAX_LINES || names.size() >= MAX_NAMES_PER_FILE) {
-                    break;
-                }
-                String line = raw.strip();
-                if (line.length() > MAX_LINE_CHARS || line.startsWith("//") || line.startsWith("*")
-                        || line.startsWith("/*") || line.startsWith("#")) {
-                    continue;
-                }
-                collect(EXPORTED.matcher(line), names);
-                collect(PYTHON.matcher(line), names);
-                collect(GO.matcher(line), names);
-                collect(CONSTANT.matcher(line), names);
-                collect(METHOD.matcher(line), names);
-            }
+            lines = Files.readAllLines(file);
         } catch (IOException e) {
             return List.of();
+        }
+        Set<String> names = new LinkedHashSet<>();
+        int seen = 0;
+        for (String raw : lines) {
+            if (seen++ >= MAX_LINES || names.size() >= MAX_NAMES_PER_FILE) break;
+            String line = raw.strip();
+            if (line.length() > MAX_LINE_CHARS || line.startsWith("//") || line.startsWith("*")
+                    || line.startsWith("/*") || line.startsWith("#")) continue;
+            collect(EXPORTED.matcher(line), names);
+            collect(PYTHON.matcher(line), names);
+            collect(GO.matcher(line), names);
+            collect(CONSTANT.matcher(line), names);
+            collect(METHOD.matcher(line), names);
         }
         return List.copyOf(names);
     }

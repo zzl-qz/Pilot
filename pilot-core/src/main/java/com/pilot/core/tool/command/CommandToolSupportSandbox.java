@@ -156,14 +156,18 @@ final class CommandToolSupportSandbox {
         if (tail == null) {
             return "";
         }
-        if (task.workdir() != null && !task.workdir().isBlank() && CONSOLE_TEST_FAILURE.matcher(tail.getText()).find()) {
-            Boolean allReportsSandboxBlocked =
-                CommandToolSupportTestReports.inspectFailingTestReports(Path.of(task.workdir()), task.startedAt());
-            if (allReportsSandboxBlocked != null) {
-                return allReportsSandboxBlocked ? CommandToolSupport.NESTED_SANDBOX_HINT : "";
-            }
+        Boolean allReportsSandboxBlocked = inspectTestReportSandboxBlock(task, tail.getText());
+        if (allReportsSandboxBlocked != null) {
+            return allReportsSandboxBlocked ? CommandToolSupport.NESTED_SANDBOX_HINT : "";
         }
         return nestedSandboxHint(tail.getText(), task.exitCode());
+    }
+
+    private static Boolean inspectTestReportSandboxBlock(CommandTaskManager.Task task, String tailText) {
+        if (task.workdir() == null || task.workdir().isBlank() || !CONSOLE_TEST_FAILURE.matcher(tailText).find()) {
+            return null;
+        }
+        return CommandToolSupportTestReports.inspectFailingTestReports(Path.of(task.workdir()), task.startedAt());
     }
 
     /**
@@ -319,17 +323,18 @@ final class CommandToolSupportSandbox {
         List<String> prefixes = new ArrayList<>(2);
         Path normalized = workspace.toAbsolutePath().normalize();
         prefixes.add(stripTrailingSlash(normalized.toString().replace('\\', '/')));
+        appendRealWorkspacePrefix(prefixes, normalized);
+        return prefixes;
+    }
+
+    private static void appendRealWorkspacePrefix(List<String> prefixes, Path normalized) {
+        if (!Files.exists(normalized)) return;
         try {
-            if (Files.exists(normalized)) {
-                String real = stripTrailingSlash(normalized.toRealPath().toString().replace('\\', '/'));
-                if (!prefixes.contains(real)) {
-                    prefixes.add(real);
-                }
-            }
+            String real = stripTrailingSlash(normalized.toRealPath().toString().replace('\\', '/'));
+            if (!prefixes.contains(real)) prefixes.add(real);
         } catch (IOException e) {
             log.debug("规范化工作区路径失败 ({}): {}", normalized, e.getMessage());
         }
-        return prefixes;
     }
 
     private static String stripTrailingSlash(String text) {
@@ -368,20 +373,19 @@ final class CommandToolSupportSandbox {
         int len = prefix.length();
         while (i <= text.length() - len) {
             int end = i + len;
-            boolean boundary = end == text.length() || isPathPrefixBoundary(text.charAt(end));
-            if (boundary && text.regionMatches(ignoreCase, i, prefix, 0, len)) {
-                if (out == null) {
-                    out = new StringBuilder(text.length());
-                    out.append(text, 0, i);
-                }
-                out.append("<workspace>");
-                i = end;
-            } else {
-                if (out != null) {
-                    out.append(text.charAt(i));
-                }
+            boolean matched = (end == text.length() || isPathPrefixBoundary(text.charAt(end)))
+                && text.regionMatches(ignoreCase, i, prefix, 0, len);
+            if (!matched && out != null) out.append(text.charAt(i));
+            if (!matched) {
                 i++;
+                continue;
             }
+            if (out == null) {
+                out = new StringBuilder(text.length());
+                out.append(text, 0, i);
+            }
+            out.append("<workspace>");
+            i = end;
         }
         if (out == null) {
             return text;

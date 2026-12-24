@@ -148,23 +148,16 @@ final class CommandHeredoc {
         int start = cursor;
         while (cursor < firstLine.length()) {
             char c = firstLine.charAt(cursor);
-            if (delimQuote != 0) {
-                if (c == delimQuote) {
-                    break;
-                }
-            } else if (Character.isWhitespace(c) || "&|;<>".indexOf(c) >= 0) {
-                break;
-            }
+            boolean done = delimQuote != 0 ? c == delimQuote : (Character.isWhitespace(c) || "&|;<>".indexOf(c) >= 0);
+            if (done) break;
             cursor++;
         }
 
         String delimiter = firstLine.substring(start, cursor);
-        if (delimQuote != 0) {
-            if (cursor >= firstLine.length() || firstLine.charAt(cursor) != delimQuote) {
-                return new DelimiterParse(null, stripTabs, cursor, "heredoc 标记引号没有闭合");
-            }
-            cursor++;
+        if (delimQuote != 0 && (cursor >= firstLine.length() || firstLine.charAt(cursor) != delimQuote)) {
+            return new DelimiterParse(null, stripTabs, cursor, "heredoc 标记引号没有闭合");
         }
+        if (delimQuote != 0) cursor++;
         if (!delimiter.matches("[A-Za-z_][A-Za-z0-9_-]{0,63}")) {
             return new DelimiterParse(null, stripTabs, cursor, "heredoc 结束标记只允许字母、数字、下划线或连字符：" + delimiter);
         }
@@ -235,29 +228,20 @@ final class CommandHeredoc {
                 continue;
             }
             char ch = line.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
                 continue;
             }
+            if (quote != 0) continue;
             if (ch == '\'' || ch == '"') {
                 quote = ch;
             } else if (ch == ';') {
                 segmentIndex++;
-            } else if (ch == '&') {
+            } else if (ch == '&' && i > 0 && line.charAt(i - 1) == '>') {
                 // 2>&1 / 1>&2 等文件描述符复制不是命令段分隔符
-                if (i > 0 && line.charAt(i - 1) == '>') {
-                    continue;
-                }
-                if (i + 1 < line.length() && line.charAt(i + 1) == '&') {
-                    i++;
-                }
-                segmentIndex++;
-            } else if (ch == '|') {
-                if (i + 1 < line.length() && line.charAt(i + 1) == '|') {
-                    i++;
-                }
+                continue;
+            } else if (ch == '&' || ch == '|') {
+                i += (i + 1 < line.length() && line.charAt(i + 1) == ch) ? 1 : 0;
                 segmentIndex++;
             } else if (ch == '<' && line.charAt(i + 1) == '<'
                     && (i + 2 >= line.length() || line.charAt(i + 2) != '<')) {
@@ -314,14 +298,11 @@ final class CommandHeredoc {
             if (part.isEmpty() || ".".equals(part)) {
                 continue;
             }
-            if ("..".equals(part)) {
-                depth--;
-                if (depth < 0) {
-                    return false;
-                }
-            } else {
+            if (!"..".equals(part)) {
                 depth++;
+                continue;
             }
+            if (--depth < 0) return false;
         }
         return true;
     }

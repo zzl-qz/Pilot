@@ -135,15 +135,7 @@ class MemorySearchIndex {
             if (files.hasSymlinkUnderRoot(indexDir)) {
                 continue;
             }
-            if (!Files.isRegularFile(indexDir.resolve(scope).resolve("meta.json"), LinkOption.NOFOLLOW_LINKS)) {
-                List<IndexDoc> seed = entries.stream()
-                        .filter(entry -> scope.equals(entry.scope()))
-                        .map(MemorySearchIndex::toIndexDoc)
-                        .toList();
-                if (!seed.isEmpty() && PilotNativeNlp.indexUpsert(indexDir, scope, seed).isEmpty()) {
-                    return Map.of();
-                }
-            }
+            if (!ensureNativeIndexSeeded(indexDir, scope, entries)) return Map.of();
             Optional<List<HybridHit>> searched = PilotNativeNlp.hybridSearch(indexDir, scope, query, fetchCap, filterTag);
             if (searched.isEmpty()) {
                 return Map.of();
@@ -154,6 +146,17 @@ class MemorySearchIndex {
             }
         }
         return boosts;
+    }
+
+    private static boolean ensureNativeIndexSeeded(Path indexDir, String scope, List<Entry> entries) {
+        if (Files.isRegularFile(indexDir.resolve(scope).resolve("meta.json"), LinkOption.NOFOLLOW_LINKS)) {
+            return true;
+        }
+        List<IndexDoc> seed = entries.stream()
+                .filter(entry -> scope.equals(entry.scope()))
+                .map(MemorySearchIndex::toIndexDoc)
+                .toList();
+        return seed.isEmpty() || !PilotNativeNlp.indexUpsert(indexDir, scope, seed).isEmpty();
     }
 
     private static Map<String, Integer> computeNativeBm25Boosts(String query, List<Entry> entries, int cap) {
@@ -193,12 +196,9 @@ class MemorySearchIndex {
         List<String> terms = new ArrayList<>();
         for (String piece : QUERY_SPLIT.split(needle)) {
             String term = piece.strip();
-            if (!term.isEmpty() && !terms.contains(term)) {
-                terms.add(term);
-                if (terms.size() >= MAX_QUERY_TERMS) {
-                    break;
-                }
-            }
+            if (term.isEmpty() || terms.contains(term)) continue;
+            terms.add(term);
+            if (terms.size() >= MAX_QUERY_TERMS) break;
         }
         return terms.isEmpty() ? List.of(needle) : terms;
     }
@@ -266,20 +266,14 @@ class MemorySearchIndex {
             }
             return matchesNearbyChars(body, term) ? 4 : 0;
         }
-        if (term.length() >= 3) {
-            int total = term.length() - 1;
-            int hits = 0;
-            for (int i = 0; i < total; i++) {
-                String gram = term.substring(i, i + 2);
-                if (title.contains(gram) || desc.contains(gram) || body.contains(gram)) {
-                    hits++;
-                }
-            }
-            if (hits * 2 >= total) {
-                return 4 + hits * 2;
-            }
+        if (term.length() < 3) return 0;
+        int total = term.length() - 1;
+        int hits = 0;
+        for (int i = 0; i < total; i++) {
+            String gram = term.substring(i, i + 2);
+            if (title.contains(gram) || desc.contains(gram) || body.contains(gram)) hits++;
         }
-        return 0;
+        return hits * 2 >= total ? 4 + hits * 2 : 0;
     }
 
     private static boolean isCjk(String text) {
@@ -300,12 +294,8 @@ class MemorySearchIndex {
         char second = twoChars.charAt(1);
         int idx = field.indexOf(first);
         while (idx >= 0) {
-            int limit = Math.min(field.length(), idx + 6);
-            for (int j = idx + 1; j < limit; j++) {
-                if (field.charAt(j) == second) {
-                    return true;
-                }
-            }
+            int hit = field.indexOf(second, idx + 1);
+            if (hit >= 0 && hit < Math.min(field.length(), idx + 6)) return true;
             idx = field.indexOf(first, idx + 1);
         }
         return false;

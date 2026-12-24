@@ -307,12 +307,8 @@ public final class PitfallDistiller {
 
     private static boolean hasNonZeroExitCode(String lowerText) {
         int exitIndex = lowerText.indexOf("exit ");
-        if (exitIndex >= 0 && exitIndex + 5 < lowerText.length()) {
-            char digit = lowerText.charAt(exitIndex + 5);
-            if (digit >= '1' && digit <= '9') {
-                return true;
-            }
-        }
+        char exitDigit = exitIndex >= 0 && exitIndex + 5 < lowerText.length() ? lowerText.charAt(exitIndex + 5) : 0;
+        if (exitDigit >= '1' && exitDigit <= '9') return true;
         int cnExit = lowerText.indexOf("退出码:");
         if (cnExit >= 0) {
             String rest = lowerText.substring(cnExit + 4).stripLeading();
@@ -337,14 +333,14 @@ public final class PitfallDistiller {
         boolean inDigits = false;
         for (int i = 0; i < text.length(); i++) {
             char current = Character.toLowerCase(text.charAt(i));
-            if (current >= '0' && current <= '9') {
-                if (!inDigits) {
-                    normalized.append('#');
-                    inDigits = true;
-                }
-            } else {
+            if (current < '0' || current > '9') {
                 inDigits = false;
                 normalized.append(Character.isWhitespace(current) ? ' ' : current);
+                continue;
+            }
+            if (!inDigits) {
+                normalized.append('#');
+                inDigits = true;
             }
         }
         return normalized.toString().strip();

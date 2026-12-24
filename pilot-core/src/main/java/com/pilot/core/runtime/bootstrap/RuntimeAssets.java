@@ -98,12 +98,12 @@ public class RuntimeAssets {
         try (InputStream embedded = RuntimeAssets.class.getResourceAsStream("/bootstrap/runtime.properties")) {
             if (embedded != null) {
                 value.load(embedded);
-            } else {
-                Path sourceManifest = project.resolve("pilot-core/src/main/resources/bootstrap/runtime.properties");
-                try (InputStream file = Files.newInputStream(sourceManifest)) {
-                    value.load(file);
-                }
+                return value;
             }
+        }
+        Path sourceManifest = project.resolve("pilot-core/src/main/resources/bootstrap/runtime.properties");
+        try (InputStream file = Files.newInputStream(sourceManifest)) {
+            value.load(file);
         }
         return value;
     }
@@ -248,16 +248,7 @@ public class RuntimeAssets {
 
         try {
             // 1. 发起流式 GET 请求，校验响应状态码与重定向后的协议安全
-            HttpClient client = http == null ? BootstrapHttp.client(System.getenv()) : http;
-            HttpResponse<InputStream> response = client.send(
-                    HttpRequest.newBuilder(uri).timeout(downloadTimeout).GET().build(),
-                    HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream input = response.body(); OutputStream output = Files.newOutputStream(partial)) {
-                if (response.statusCode() != 200 || !allowed(response.uri())) {
-                    throw new IOException("官方下载失败，状态 " + response.statusCode());
-                }
-                copyBoundedBody(input, output);
-            }
+            downloadToPartial(uri, partial);
 
             // 2. 校验完整文件 SHA-256，匹配后再替换进入缓存目录
             if (!digest(partial).equals(asset.sha256())) {
@@ -267,6 +258,19 @@ public class RuntimeAssets {
             return cached;
         } finally {
             Files.deleteIfExists(partial);
+        }
+    }
+
+    private void downloadToPartial(URI uri, Path partial) throws Exception {
+        HttpClient client = http == null ? BootstrapHttp.client(System.getenv()) : http;
+        HttpResponse<InputStream> response = client.send(
+                HttpRequest.newBuilder(uri).timeout(downloadTimeout).GET().build(),
+                HttpResponse.BodyHandlers.ofInputStream());
+        try (InputStream input = response.body(); OutputStream output = Files.newOutputStream(partial)) {
+            if (response.statusCode() != 200 || !allowed(response.uri())) {
+                throw new IOException("官方下载失败，状态 " + response.statusCode());
+            }
+            copyBoundedBody(input, output);
         }
     }
 
@@ -325,36 +329,45 @@ public class RuntimeAssets {
      * 带条目数与解压总大小上限校验的受控 zip 解压
      */
     static void unzip(Path archive, Path destination) throws IOException {
+        try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
+            unzipEntries(zip, destination);
+        }
+    }
+
+    private static void unzipEntries(ZipInputStream zip, Path destination) throws IOException {
         long total = 0;
         int entries = 0;
-        try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(archive))) {
-            ZipEntry entry;
-            byte[] buffer = new byte[STREAM_BUFFER_BYTES];
-            while ((entry = zip.getNextEntry()) != null) {
-                if (++entries > MAX_ZIP_ENTRIES) {
-                    throw new IOException("压缩包条目过多");
-                }
-                Path target = safeEntry(destination, entry.getName());
-                if (entry.isDirectory()) {
-                    Files.createDirectories(target);
-                } else {
-                    Files.createDirectories(target.getParent());
-                    try (OutputStream output = Files.newOutputStream(target)) {
-                        int size;
-                        while ((size = zip.read(buffer)) != -1) {
-                            total += size;
-                            if (total > MAX_UNPACKED) {
-                                throw new IOException("运行环境解压后超过大小上限");
-                            }
-                            output.write(buffer, 0, size);
-                        }
-                    }
-                }
-            }
-            if (entries <= 0) {
-                throw new IOException("运行环境压缩包为空或不完整");
-            }
+        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+        ZipEntry entry;
+        while ((entry = zip.getNextEntry()) != null) {
+            if (++entries > MAX_ZIP_ENTRIES) throw new IOException("压缩包条目过多");
+            total = extractZipEntry(zip, destination, entry, buffer, total);
         }
+        if (entries <= 0) throw new IOException("运行环境压缩包为空或不完整");
+    }
+
+    private static long extractZipEntry(ZipInputStream zip, Path destination, ZipEntry entry,
+                                        byte[] buffer, long total) throws IOException {
+        Path target = safeEntry(destination, entry.getName());
+        if (entry.isDirectory()) {
+            Files.createDirectories(target);
+            return total;
+        }
+        Files.createDirectories(target.getParent());
+        try (OutputStream output = Files.newOutputStream(target)) {
+            return copyZipStream(zip, output, buffer, total);
+        }
+    }
+
+    private static long copyZipStream(ZipInputStream zip, OutputStream output,
+                                      byte[] buffer, long total) throws IOException {
+        int size;
+        while ((size = zip.read(buffer)) != -1) {
+            total += size;
+            if (total > MAX_UNPACKED) throw new IOException("运行环境解压后超过大小上限");
+            output.write(buffer, 0, size);
+        }
+        return total;
     }
 
     static void deleteTree(Path directory) throws IOException {

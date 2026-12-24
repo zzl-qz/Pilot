@@ -117,14 +117,13 @@ final class CommandPolicyArgumentValidator {
         int limit = subIndex > 0 ? subIndex : tokens.size();
         for (int i = 1; i < limit; i++) {
             String token = tokens.get(i);
+            boolean splitFlag = "-C".equals(token) || "--git-dir".equals(token) || "--work-tree".equals(token);
+            if (splitFlag && i + 1 >= limit) return "git " + token + " 缺少路径参数";
             String flag = null;
             String value = null;
-            if ("-C".equals(token) || "--git-dir".equals(token) || "--work-tree".equals(token)) {
+            if (splitFlag) {
                 flag = token;
-                if (++i >= limit) {
-                    return "git " + flag + " 缺少路径参数";
-                }
-                value = tokens.get(i);
+                value = tokens.get(++i);
             } else if (token.startsWith("--git-dir=")) {
                 flag = "--git-dir";
                 value = token.substring("--git-dir=".length());
@@ -170,50 +169,34 @@ final class CommandPolicyArgumentValidator {
         boolean afterSeparator = false;
 
         for (String arg : args) {
+            String pathToCheck;
             if (pathNext) {
                 pathNext = false;
-                String problem = checkGitNoIndexPath(sub, arg, workdir, paths);
-                if (problem != null) {
-                    return problem;
-                }
-                continue;
-            }
-            if (skipNext) {
+                pathToCheck = arg;
+            } else if (skipNext) {
                 skipNext = false;
                 continue;
-            }
-            if (!afterSeparator) {
-                if ("--".equals(arg)) {
-                    afterSeparator = true;
-                    continue;
-                }
-                if (grep && ("-f".equals(arg) || "--file".equals(arg))) {
-                    pathNext = true;
-                    continue;
-                }
-                if (grep && arg.startsWith("--file=")) {
-                    String problem = checkGitNoIndexPath(sub, arg.substring("--file=".length()), workdir, paths);
-                    if (problem != null) {
-                        return problem;
-                    }
-                    continue;
-                }
-                if (GIT_NO_INDEX_VALUED_FLAGS.contains(arg)) {
-                    skipNext = true;
-                    continue;
-                }
-                if (arg.startsWith("-")) {
-                    continue;
-                }
-            }
-            if (patternPending) {
+            } else if (!afterSeparator && "--".equals(arg)) {
+                afterSeparator = true;
+                continue;
+            } else if (!afterSeparator && grep && ("-f".equals(arg) || "--file".equals(arg))) {
+                pathNext = true;
+                continue;
+            } else if (!afterSeparator && grep && arg.startsWith("--file=")) {
+                pathToCheck = arg.substring("--file=".length());
+            } else if (!afterSeparator && GIT_NO_INDEX_VALUED_FLAGS.contains(arg)) {
+                skipNext = true;
+                continue;
+            } else if (!afterSeparator && arg.startsWith("-")) {
+                continue;
+            } else if (patternPending) {
                 patternPending = false;
                 continue;
+            } else {
+                pathToCheck = arg;
             }
-            String problem = checkGitNoIndexPath(sub, arg, workdir, paths);
-            if (problem != null) {
-                return problem;
-            }
+            String problem = checkGitNoIndexPath(sub, pathToCheck, workdir, paths);
+            if (problem != null) return problem;
         }
         return null;
     }
@@ -243,19 +226,15 @@ final class CommandPolicyArgumentValidator {
                 skipNext = false;
                 continue;
             }
-            if (!afterDoubleDash) {
-                if ("--".equals(token)) {
-                    afterDoubleDash = true;
-                    continue;
-                }
-                if (UNIQ_VALUED_FLAGS.contains(token)) {
-                    skipNext = true;
-                    continue;
-                }
-                if (token.startsWith("-")) {
-                    continue;
-                }
+            if (!afterDoubleDash && "--".equals(token)) {
+                afterDoubleDash = true;
+                continue;
             }
+            if (!afterDoubleDash && UNIQ_VALUED_FLAGS.contains(token)) {
+                skipNext = true;
+                continue;
+            }
+            if (!afterDoubleDash && token.startsWith("-")) continue;
             count++;
         }
         return count;

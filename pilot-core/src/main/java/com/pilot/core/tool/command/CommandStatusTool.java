@@ -74,35 +74,7 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
     @Override
     protected ToolResult executeResult(Args args) {
         try {
-            // 等待与变更核对分开计时，避免长测试等待耗光变更核对预算
-            long wait = args.waitSeconds() == null ? 0L : args.waitSeconds();
-            String owner = args.ownerSessionId();
-            CommandTaskManager.Task task = tasks.get(sessionId, args.taskId(), owner);
-            long initialLogLen = task == null ? 0L : tasks.logLength(sessionId, task.taskId(), owner);
-            long waitStart = System.nanoTime();
-            long deadline = waitStart + TimeUnit.SECONDS.toNanos(wait);
-            boolean stalledEarly = false;
-
-            while (CommandToolSupport.running(task) && System.nanoTime() < deadline) {
-                Thread.sleep(100);
-                task = tasks.get(sessionId, args.taskId(), owner);
-                if (CommandToolSupport.running(task)) {
-                    long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStart);
-                    if (waitedMillis >= stallMinWaitMillis
-                        && tasks.logLength(sessionId, task.taskId(), owner) == initialLogLen
-                        && tasks.quietMillis(sessionId, task.taskId(), owner) >= stallQuietMillis) {
-                        stalledEarly = true;
-                        break;
-                    }
-                }
-            }
-
-            String rendered = buildRenderedStatus(task, owner, stalledEarly);
-            if (task == null || CommandToolSupport.running(task) || task.changeTracking() == null
-                || !task.changeTracking().active()) {
-                return ToolResult.text(rendered);
-            }
-            return finishChangeTracking(task, rendered);
+            return executeWait(args);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return ToolResult.text("ERROR: 状态等待被中断；命令仍可用原 taskId 查询");
@@ -111,24 +83,48 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
         }
     }
 
+    private ToolResult executeWait(Args args) throws InterruptedException {
+        // 等待与变更核对分开计时，避免长测试等待耗光变更核对预算
+        long wait = args.waitSeconds() == null ? 0L : args.waitSeconds();
+        String owner = args.ownerSessionId();
+        CommandTaskManager.Task task = tasks.get(sessionId, args.taskId(), owner);
+        long initialLogLen = task == null ? 0L : tasks.logLength(sessionId, task.taskId(), owner);
+        long waitStart = System.nanoTime();
+        long deadline = waitStart + TimeUnit.SECONDS.toNanos(wait);
+        boolean stalledEarly = false;
+
+        while (CommandToolSupport.running(task) && System.nanoTime() < deadline) {
+            Thread.sleep(100);
+            task = tasks.get(sessionId, args.taskId(), owner);
+            if (isStalledEarly(task, owner, waitStart, initialLogLen)) {
+                stalledEarly = true;
+                break;
+            }
+        }
+
+        String rendered = buildRenderedStatus(task, owner, stalledEarly);
+        if (task == null || CommandToolSupport.running(task) || task.changeTracking() == null
+            || !task.changeTracking().active()) {
+            return ToolResult.text(rendered);
+        }
+        return finishChangeTracking(task, rendered);
+    }
+
+    private boolean isStalledEarly(CommandTaskManager.Task task, String owner, long waitStart, long initialLogLen) {
+        if (!CommandToolSupport.running(task)) return false;
+        long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - waitStart);
+        return waitedMillis >= stallMinWaitMillis
+            && tasks.logLength(sessionId, task.taskId(), owner) == initialLogLen
+            && tasks.quietMillis(sessionId, task.taskId(), owner) >= stallQuietMillis;
+    }
+
     @Override
     public String checkSummary(ToolCall call, String result) {
         return CommandToolSupport.checkSummary(tasks, sessionId, result, root);
     }
 
     private String buildRenderedStatus(CommandTaskManager.Task task, String owner, boolean stalledEarly) {
-        String rendered = CommandToolSupport.render(task);
-        if (CommandToolSupport.running(task)) {
-            long quietMillis = tasks.quietMillis(sessionId, task.taskId(), owner);
-            long quietSeconds = TimeUnit.MILLISECONDS.toSeconds(quietMillis);
-            if (quietSeconds >= QUIET_DISPLAY_THRESHOLD_SECONDS || stalledEarly) {
-                rendered += "\n静默无输出: " + quietSeconds + "s";
-            }
-            if (stalledEarly || quietMillis >= stallQuietMillis) {
-                rendered += "\n提示：进程已连续静默 " + quietSeconds
-                    + "s 无新输出，疑似测试死锁、端口阻塞或等待交互输入；请结合下方输出尾部判断是否卡住，确认挂起可直接用 stop_command 终止后定位根因，无需继续盲等超时。";
-            }
-        }
+        String rendered = CommandToolSupport.render(task) + runningQuietNote(task, owner, stalledEarly);
         String sandboxHint = CommandToolSupport.running(task)
             ? CommandToolSupport.liveNestedSandboxHint(tasks, task, owner)
             : CommandToolSupport.nestedSandboxHint(tasks, task, owner);
@@ -150,6 +146,21 @@ public class CommandStatusTool extends BoundTool.ParallelReadOnly<CommandStatusT
             rendered += failureDigest;
         }
         return rendered;
+    }
+
+    private String runningQuietNote(CommandTaskManager.Task task, String owner, boolean stalledEarly) {
+        if (!CommandToolSupport.running(task)) return "";
+        long quietMillis = tasks.quietMillis(sessionId, task.taskId(), owner);
+        long quietSeconds = TimeUnit.MILLISECONDS.toSeconds(quietMillis);
+        StringBuilder note = new StringBuilder();
+        if (quietSeconds >= QUIET_DISPLAY_THRESHOLD_SECONDS || stalledEarly) {
+            note.append("\n静默无输出: ").append(quietSeconds).append('s');
+        }
+        if (stalledEarly || quietMillis >= stallQuietMillis) {
+            note.append("\n提示：进程已连续静默 ").append(quietSeconds)
+                .append("s 无新输出，疑似测试死锁、端口阻塞或等待交互输入；请结合下方输出尾部判断是否卡住，确认挂起可直接用 stop_command 终止后定位根因，无需继续盲等超时。");
+        }
+        return note.toString();
     }
 
     private ToolResult finishChangeTracking(CommandTaskManager.Task finished, String rendered)

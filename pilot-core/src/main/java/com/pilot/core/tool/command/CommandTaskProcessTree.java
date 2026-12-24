@@ -82,12 +82,11 @@ final class CommandTaskProcessTree {
             }
         }
         Process process = entry.getProcess();
-        if (elapsed >= PARENT_DESTROY_MILLIS && process.isAlive()) {
-            if (elapsed >= PARENT_FORCE_KILL_MILLIS) {
-                ProcessSupport.terminate(process);
-            } else {
-                process.destroy();
-            }
+        if (elapsed < PARENT_DESTROY_MILLIS || !process.isAlive()) return;
+        if (elapsed >= PARENT_FORCE_KILL_MILLIS) {
+            ProcessSupport.terminate(process);
+        } else {
+            process.destroy();
         }
     }
 
@@ -137,18 +136,15 @@ final class CommandTaskProcessTree {
      * 判定进程是否仍真实运行；Linux 容器下 PID 1 未回收的僵尸进程视为已退出，避免任务长期卡在 STOPPING
      */
     static boolean isProcessRunning(ProcessHandle handle) {
-        if (!handle.isAlive()) {
-            return false;
+        if (!handle.isAlive()) return false;
+        if (!HostOs.isLinux()) return handle.isAlive();
+        try {
+            String status = Files.readString(Path.of("/proc", Long.toString(handle.pid()), "status"));
+            return !isZombieStatus(status);
+        } catch (IOException | SecurityException ignored) {
+            // 无 procfs 或无权读取时回退标准 ProcessHandle 判定，不把未知进程当成已退出
+            return handle.isAlive();
         }
-        if (HostOs.isLinux()) {
-            try {
-                String status = Files.readString(Path.of("/proc", Long.toString(handle.pid()), "status"));
-                return !isZombieStatus(status);
-            } catch (IOException | SecurityException ignored) {
-                // 无 procfs 或无权读取时回退标准 ProcessHandle 判定，不把未知进程当成已退出
-            }
-        }
-        return handle.isAlive();
     }
 
     static boolean isZombieStatus(String status) {

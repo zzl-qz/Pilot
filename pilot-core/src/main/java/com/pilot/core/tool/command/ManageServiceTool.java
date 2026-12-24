@@ -3,7 +3,6 @@ package com.pilot.core.tool.command;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -194,22 +193,19 @@ public class ManageServiceTool extends BoundTool<ManageServiceTool.Args> {
     }
 
     private String handleDetect(Args args) {
-        Path scanRoot = paths.root();
-        String basePrefix = "";
-        if (args.workdir() != null && !args.workdir().isBlank()) {
-            try {
-                scanRoot = paths.resolve(args.workdir());
-            } catch (WorkspaceViolationException | IllegalArgumentException e) {
-                return "ERROR: " + e.getMessage();
-            }
-            if (!Files.isDirectory(scanRoot)) {
-                return "ERROR: 探测目录不存在或不是目录：" + args.workdir();
-            }
-            String rel = paths.display(scanRoot);
-            basePrefix = ".".equals(rel) ? "" : rel;
+        if (args.workdir() == null || args.workdir().isBlank()) {
+            return ServiceToolFormatter.renderDetect(ProjectServiceDetector.detect(paths.root()), "");
         }
-        List<ProjectServiceDetector.DetectedService> services = ProjectServiceDetector.detect(scanRoot);
-        return ServiceToolFormatter.renderDetect(services, basePrefix);
+        Path scanRoot;
+        try {
+            scanRoot = paths.resolve(args.workdir());
+        } catch (WorkspaceViolationException | IllegalArgumentException e) {
+            return "ERROR: " + e.getMessage();
+        }
+        if (!Files.isDirectory(scanRoot)) return "ERROR: 探测目录不存在或不是目录：" + args.workdir();
+        String rel = paths.display(scanRoot);
+        String basePrefix = ".".equals(rel) ? "" : rel;
+        return ServiceToolFormatter.renderDetect(ProjectServiceDetector.detect(scanRoot), basePrefix);
     }
 
     private String handleStart(Args args) {

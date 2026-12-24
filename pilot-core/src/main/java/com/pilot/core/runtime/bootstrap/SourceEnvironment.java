@@ -152,22 +152,28 @@ public class SourceEnvironment {
         Path javaHome = bridgePlatform.equals(platform) ? currentJavaHome() : managedBridgeJava();
         progress.accept("正在验证手机连接原生库与二维码能力");
         int probe = probe(javaHome, libraries);
+        if (probe == 0) {
+            return mobileResult(new Mobile(libraries, javaHome, true, "手机连接环境已就绪"));
+        }
 
         // 2. Windows 探测失败时先切换私有 Temurin（通常自带 VC 运行库），返回码 12 再引导补齐 VC++ 运行库
-        if (probe != 0 && platform.windows()) {
+        if (platform.windows()) {
             javaHome = managedBridgeJava();
-            probe = probe(javaHome, libraries);
-            if (probe == 12) {
-                progress.accept("正在补齐微软 VC++ 运行库，系统可能请求管理员授权");
-                installWindowsRuntime();
-                probe = probe(javaHome, libraries);
-            }
+            probe = probeWindowsBridge(javaHome, libraries);
         }
         if (probe != 0) {
             return mobileResult(new Mobile(libraries, javaHome, false,
                     "手机连接原生能力验证未通过，请查看环境检查状态；代码 " + probe));
         }
         return mobileResult(new Mobile(libraries, javaHome, true, "手机连接环境已就绪"));
+    }
+
+    private int probeWindowsBridge(Path javaHome, Path libraries) throws Exception {
+        int probe = probe(javaHome, libraries);
+        if (probe != 12) return probe;
+        progress.accept("正在补齐微软 VC++ 运行库，系统可能请求管理员授权");
+        installWindowsRuntime();
+        return probe(javaHome, libraries);
     }
 
     private Mobile mobileResult(Mobile result) {
@@ -314,18 +320,18 @@ public class SourceEnvironment {
                 node.getParent().resolve("node_modules/npm/bin/npm-cli.js"),
                 node.getParent().resolve("../lib/node_modules/npm/bin/npm-cli.js").normalize(),
                 Path.of("/usr/share/nodejs/npm/bin/npm-cli.js")));
-        Path sibling = node.getParent().resolve("npm");
-        if (Files.exists(sibling)) {
-            try {
-                Path resolved = sibling.toRealPath();
-                if ("npm-cli.js".equals(resolved.getFileName().toString())) {
-                    candidates.addFirst(resolved);
-                }
-            } catch (IOException e) {
-                // 不完整的系统 Node 会退回自带 npm 的私有运行时
-            }
-        }
+        prependResolvedNpmCli(candidates, node.getParent().resolve("npm"));
         return candidates.stream().filter(Files::isRegularFile).findFirst().orElse(null);
+    }
+
+    private static void prependResolvedNpmCli(List<Path> candidates, Path sibling) {
+        if (!Files.exists(sibling)) return;
+        try {
+            Path resolved = sibling.toRealPath();
+            if ("npm-cli.js".equals(resolved.getFileName().toString())) candidates.addFirst(resolved);
+        } catch (IOException e) {
+            // 不完整的系统 Node 会退回自带 npm 的私有运行时
+        }
     }
 
     private List<Path> pathExecutables(String executable) {
@@ -403,15 +409,14 @@ public class SourceEnvironment {
         env.put(key, prefix + env.getOrDefault(key, ""));
         env.put("JAVA_HOME", javaHome.toString());
         env.put(RuntimeEnvironment.BOOTSTRAP_DIR, cache.toString());
-        if (offline) {
-            env.put("NPM_CONFIG_OFFLINE", "true");
-            env.put("PILOT_RUNTIME_PROVISION", "false");
-            env.put("PILOT_DESKTOP_PROVISION", "false");
-            env.put("PILOT_BROWSER_PROVISION", "false");
-            env.put("PILOT_BROWSER_DOWNLOAD_CHROMIUM", "false");
-            env.put("PILOT_WEB_SEARCH_LOCAL", "false");
-            env.putIfAbsent("PILOT_MOBILE_PROVISION", "true");
-        }
+        if (!offline) return env;
+        env.put("NPM_CONFIG_OFFLINE", "true");
+        env.put("PILOT_RUNTIME_PROVISION", "false");
+        env.put("PILOT_DESKTOP_PROVISION", "false");
+        env.put("PILOT_BROWSER_PROVISION", "false");
+        env.put("PILOT_BROWSER_DOWNLOAD_CHROMIUM", "false");
+        env.put("PILOT_WEB_SEARCH_LOCAL", "false");
+        env.putIfAbsent("PILOT_MOBILE_PROVISION", "true");
         return env;
     }
 

@@ -78,19 +78,12 @@ final class CurlCommandPolicy {
                 afterDoubleDash = true;
                 continue;
             }
-            if (!afterDoubleDash && token.startsWith("-")) {
-                OptionStep step = validateOption(token, tokens, i, workdir, paths);
-                if (step.getError() != null) {
-                    return step.getError();
-                }
-                i = step.getNextIndex();
-                continue;
-            }
-            String urlErr = CurlTargetValidator.validateLoopbackUrl(token, protectedPorts);
-            if (urlErr != null) {
-                return urlErr;
-            }
-            sawUrl = true;
+            OptionStep step = !afterDoubleDash && token.startsWith("-")
+                    ? validateOption(token, tokens, i, workdir, paths)
+                    : new OptionStep(i, CurlTargetValidator.validateLoopbackUrl(token, protectedPorts));
+            if (step.getError() != null) return step.getError();
+            if (afterDoubleDash || !token.startsWith("-")) sawUrl = true;
+            i = step.getNextIndex();
         }
         return sawUrl ? null : "缺少 URL";
     }
@@ -99,47 +92,35 @@ final class CurlCommandPolicy {
      * 判断 curl 命令是否只读：不带请求体写操作、不发非 GET/HEAD 方法、且不向文件写入输出/Cookie/响应头
      */
     static boolean isReadOnly(List<String> tokens) {
-        boolean afterDoubleDash = false;
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
-            if (afterDoubleDash) {
-                continue;
-            }
-            if ("--".equals(token)) {
-                afterDoubleDash = true;
-                continue;
-            }
-            if (isOutputOption(token)) {
-                OptionValue opt = readOptionValue(token, tokens, i, "-o", "--output");
-                if (opt.getError() != null || !CurlTargetValidator.isNullDevice(opt.getValue())) {
-                    return false;
-                }
-                i = opt.getNextIndex();
-                continue;
-            }
-            if (isCookieJarOption(token) || isDumpHeaderOption(token)) {
-                String shortFlag = isCookieJarOption(token) ? "-c" : "-D";
-                String longFlag = isCookieJarOption(token) ? "--cookie-jar" : "--dump-header";
-                OptionValue opt = readOptionValue(token, tokens, i, shortFlag, longFlag);
-                if (opt.getError() != null || !CurlTargetValidator.isStdoutOrNull(opt.getValue())) {
-                    return false;
-                }
-                i = opt.getNextIndex();
-                continue;
-            }
-            if (isMutatingDataFlag(token)) {
-                return false;
-            }
-            if (isRequestMethodOption(token)) {
-                OptionValue opt = readOptionValue(token, tokens, i, "-X", "--request");
-                String method = opt.getValue() == null ? "" : opt.getValue().toUpperCase(Locale.ROOT);
-                if (!"GET".equals(method) && !"HEAD".equals(method)) {
-                    return false;
-                }
-                i = opt.getNextIndex();
-            }
+            if ("--".equals(token)) return true;
+            int next = advanceReadOnlyOption(token, tokens, i);
+            if (next < 0) return false;
+            i = next;
         }
         return true;
+    }
+
+    private static int advanceReadOnlyOption(String token, List<String> tokens, int index) {
+        if (isOutputOption(token)) {
+            OptionValue opt = readOptionValue(token, tokens, index, "-o", "--output");
+            return opt.getError() == null && CurlTargetValidator.isNullDevice(opt.getValue()) ? opt.getNextIndex() : -1;
+        }
+        if (isCookieJarOption(token) || isDumpHeaderOption(token)) {
+            String shortFlag = isCookieJarOption(token) ? "-c" : "-D";
+            String longFlag = isCookieJarOption(token) ? "--cookie-jar" : "--dump-header";
+            OptionValue opt = readOptionValue(token, tokens, index, shortFlag, longFlag);
+            return opt.getError() == null && CurlTargetValidator.isStdoutOrNull(opt.getValue())
+                    ? opt.getNextIndex() : -1;
+        }
+        if (isMutatingDataFlag(token)) return -1;
+        if (isRequestMethodOption(token)) {
+            OptionValue opt = readOptionValue(token, tokens, index, "-X", "--request");
+            String method = opt.getValue() == null ? "" : opt.getValue().toUpperCase(Locale.ROOT);
+            return "GET".equals(method) || "HEAD".equals(method) ? opt.getNextIndex() : -1;
+        }
+        return index;
     }
 
     /**
@@ -181,15 +162,13 @@ final class CurlCommandPolicy {
                     CurlCommandPathRules.validateCookieSource(opt.getFlag(), opt.getValue(), workdir, paths));
         }
         OptionValue valued = tryReadValuedOption(token, tokens, index);
-        if (valued != null) {
-            if (valued.getError() != null) {
-                return new OptionStep(index, valued.getError());
-            }
-            return new OptionStep(valued.getNextIndex(),
-                    CurlCommandPathRules.validateValuedOptionPayload(
-                            valued.getFlag(), valued.getValue(), workdir, paths));
+        if (valued == null) {
+            return new OptionStep(index, "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写任意本地文件、跟随重定向或使用代理）");
         }
-        return new OptionStep(index, "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写任意本地文件、跟随重定向或使用代理）");
+        if (valued.getError() != null) return new OptionStep(index, valued.getError());
+        return new OptionStep(valued.getNextIndex(),
+                CurlCommandPathRules.validateValuedOptionPayload(
+                        valued.getFlag(), valued.getValue(), workdir, paths));
     }
 
     private static boolean isBareFlag(String token) {
@@ -254,13 +233,8 @@ final class CurlCommandPolicy {
         }
         if (token.startsWith("--")) {
             int eq = token.indexOf('=');
-            if (eq > 2) {
-                String name = token.substring(0, eq);
-                if (VALUED_FLAGS.contains(name)) {
-                    return new OptionValue(name, token.substring(eq + 1), index, null);
-                }
-            }
-            return null;
+            String name = eq > 2 ? token.substring(0, eq) : "";
+            return VALUED_FLAGS.contains(name) ? new OptionValue(name, token.substring(eq + 1), index, null) : null;
         }
         if (token.startsWith("-") && token.length() > 2 && SHORT_VALUED_CHARS.indexOf(token.charAt(1)) >= 0) {
             return new OptionValue(token.substring(0, 2), token.substring(2), index, null);

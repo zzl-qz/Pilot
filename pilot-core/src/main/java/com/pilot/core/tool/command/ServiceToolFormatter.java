@@ -115,36 +115,32 @@ final class ServiceToolFormatter {
         } else if (!outcome.message().isBlank()) {
             out.append(outcome.message());
         }
-        ServiceHarness.ServiceInfo info = outcome.service();
-        if (info != null) {
-            if (!out.isEmpty()) {
-                out.append('\n');
-            }
-            out.append("服务名: ").append(info.name()).append("\n状态: ").append(info.status()).append("\n任务ID: ")
-                .append(info.taskId()).append('\n');
-            if (info.pid() != null) {
-                out.append("PID: ").append(info.pid()).append('\n');
-            }
-            if (info.port() != null) {
-                String envSuffix = info.portEnv() != null && !info.portEnv().isBlank()
-                    ? " (" + info.portEnv() + "=" + info.port() + ")" : "";
-                out.append("端口: ").append(info.port()).append(envSuffix).append('\n');
-            }
-            appendIfNonBlank(out, "URL: ", info.url());
-            out.append("工作目录: ").append(info.workdir()).append("\n命令: ").append(info.command()).append('\n');
-            appendIfNonBlank(out, "就绪检查: ", info.readyCheck());
-            if (info.exitCode() != null) {
-                out.append("退出码: ").append(info.exitCode()).append('\n');
-            }
-            if (info.detail() != null && !info.detail().isBlank() && !info.detail().equals(outcome.message())) {
-                out.append("详情: ").append(info.detail()).append('\n');
-            }
-            out.append("日志: manage_service(action=\"logs\", name=\"").append(info.name()).append("\", tail=true)");
-        }
+        appendServiceInfo(out, outcome.service(), outcome.message());
         if (outcome.logTail() != null && !outcome.logTail().isBlank()) {
             out.append("\n输出尾部:\n").append(outcome.logTail());
         }
         return out.toString();
+    }
+
+    private static void appendServiceInfo(StringBuilder out, ServiceHarness.ServiceInfo info, String outcomeMessage) {
+        if (info == null) return;
+        if (!out.isEmpty()) out.append('\n');
+        out.append("服务名: ").append(info.name()).append("\n状态: ").append(info.status()).append("\n任务ID: ")
+            .append(info.taskId()).append('\n');
+        if (info.pid() != null) out.append("PID: ").append(info.pid()).append('\n');
+        if (info.port() != null) {
+            String envSuffix = info.portEnv() != null && !info.portEnv().isBlank()
+                ? " (" + info.portEnv() + "=" + info.port() + ")" : "";
+            out.append("端口: ").append(info.port()).append(envSuffix).append('\n');
+        }
+        appendIfNonBlank(out, "URL: ", info.url());
+        out.append("工作目录: ").append(info.workdir()).append("\n命令: ").append(info.command()).append('\n');
+        appendIfNonBlank(out, "就绪检查: ", info.readyCheck());
+        if (info.exitCode() != null) out.append("退出码: ").append(info.exitCode()).append('\n');
+        if (info.detail() != null && !info.detail().isBlank() && !info.detail().equals(outcomeMessage)) {
+            out.append("详情: ").append(info.detail()).append('\n');
+        }
+        out.append("日志: manage_service(action=\"logs\", name=\"").append(info.name()).append("\", tail=true)");
     }
 
     private static ScannedLogs scanLogWindow(ServiceHarness harness, String sessionId, String name, boolean tailMode,
@@ -158,27 +154,16 @@ final class ServiceToolFormatter {
         StringBuilder buffer = new StringBuilder();
         for (int i = 0; i < MAX_LOG_SCAN_CHUNKS; i++) {
             ServiceHarness.ServiceLogs chunk = harness.logs(sessionId, name, cursor, ServiceHarness.MAX_LOG_LIMIT);
-            if (!chunk.ok()) {
-                return new ScannedLogs("", 0L, 0L, "", true, chunk.error());
-            }
+            if (!chunk.ok()) return new ScannedLogs("", 0L, 0L, "", true, chunk.error());
             if (!sawAny) {
                 taskId = chunk.taskId();
                 bufferStart = chunk.offset();
                 sawAny = true;
             }
-            if (!chunk.text().isEmpty()) {
-                buffer.append(chunk.text());
-                if (tailMode && buffer.length() > windowCap) {
-                    int drop = buffer.length() - windowCap;
-                    buffer.delete(0, drop);
-                    bufferStart += drop;
-                }
-            }
+            bufferStart += appendLogWindowChunk(buffer, chunk.text(), tailMode, windowCap);
             endOffset = chunk.nextOffset();
             eof = chunk.eof();
-            if (eof || endOffset <= cursor) {
-                break;
-            }
+            if (eof || endOffset <= cursor) break;
             cursor = endOffset;
             if (!tailMode && stopAtLimit && buffer.length() >= boundedLimit) {
                 eof = false;
@@ -186,6 +171,15 @@ final class ServiceToolFormatter {
             }
         }
         return new ScannedLogs(taskId, bufferStart, endOffset, buffer.toString(), eof, null);
+    }
+
+    private static int appendLogWindowChunk(StringBuilder buffer, String text, boolean tailMode, int windowCap) {
+        if (text.isEmpty()) return 0;
+        buffer.append(text);
+        if (!tailMode || buffer.length() <= windowCap) return 0;
+        int drop = buffer.length() - windowCap;
+        buffer.delete(0, drop);
+        return drop;
     }
 
     private static ServiceHarness.ServiceLogs buildAssembledLogs(String name, ScannedLogs scanned, boolean tailMode,

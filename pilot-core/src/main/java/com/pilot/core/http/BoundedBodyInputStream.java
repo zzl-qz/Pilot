@@ -48,14 +48,11 @@ class BoundedBodyInputStream extends FilterInputStream {
         }
 
         exchange.checkFailure();
-        if (count > 0) {
-            received += count;
-            if (exchange.tracksByteProgress()) {
-                exchange.progress();
-            }
-            Checks.isTrue(received <= limit,
-                    () -> new BoundedHttp.ResponseLimitException("HTTP 响应超过 " + limit + " 字节上限"));
-        }
+        if (count <= 0) return count;
+        received += count;
+        if (exchange.tracksByteProgress()) exchange.progress();
+        Checks.isTrue(received <= limit,
+                () -> new BoundedHttp.ResponseLimitException("HTTP 响应超过 " + limit + " 字节上限"));
         return count;
     }
 }

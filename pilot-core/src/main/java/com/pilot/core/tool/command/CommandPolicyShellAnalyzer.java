@@ -97,11 +97,10 @@ final class CommandPolicyShellAnalyzer {
 
     private static String extractAttachedRuntimeScript(String executable, Set<String> flags, String tok) {
         for (String flag : flags) {
-            if (flag.startsWith("--")) {
-                if (tok.startsWith(flag + "=")) {
-                    return tok.substring(flag.length() + 1);
-                }
-            } else if (tok.startsWith(flag) && tok.length() > flag.length()) {
+            if (flag.startsWith("--") && tok.startsWith(flag + "=")) {
+                return tok.substring(flag.length() + 1);
+            }
+            if (!flag.startsWith("--") && tok.startsWith(flag) && tok.length() > flag.length()) {
                 String rest = tok.substring(flag.length());
                 return "node".equals(executable) && rest.startsWith("=") ? rest.substring(1) : rest;
             }
@@ -166,13 +165,10 @@ final class CommandPolicyShellAnalyzer {
                         ? new InlineShellExtract(tokens.get(i + 1), false)
                         : InlineShellExtract.EMPTY;
             }
-            if ("-ec".equals(flag) || (flag.length() >= 2 && "-encodedcommand".startsWith(flag))) {
-                if (i + 1 >= tokens.size()) {
-                    return new InlineShellExtract(null, true);
-                }
-                String decoded = decodePowerShellEncodedCommand(tokens.get(i + 1));
-                return decoded == null ? new InlineShellExtract(null, true) : new InlineShellExtract(decoded, false);
-            }
+            if (!"-ec".equals(flag) && (flag.length() < 2 || !"-encodedcommand".startsWith(flag))) continue;
+            if (i + 1 >= tokens.size()) return new InlineShellExtract(null, true);
+            String decoded = decodePowerShellEncodedCommand(tokens.get(i + 1));
+            return decoded == null ? new InlineShellExtract(null, true) : new InlineShellExtract(decoded, false);
         }
         return InlineShellExtract.EMPTY;
     }
@@ -258,14 +254,17 @@ final class CommandPolicyShellAnalyzer {
     private static List<String> appendExpanded(List<String> prefixes, String literal, List<String> values) {
         List<String> next = new ArrayList<>();
         for (String prefix : prefixes) {
-            for (String val : values) {
-                if (hasDynamicSyntax(val) || next.size() >= CommandPolicy.MAX_STATIC_EXPANDED) {
-                    return null;
-                }
-                next.add(prefix + literal + val);
-            }
+            if (!appendExpandedValues(next, prefix + literal, values)) return null;
         }
         return next;
+    }
+
+    private static boolean appendExpandedValues(List<String> next, String base, List<String> values) {
+        for (String val : values) {
+            if (hasDynamicSyntax(val) || next.size() >= CommandPolicy.MAX_STATIC_EXPANDED) return false;
+            next.add(base + val);
+        }
+        return true;
     }
 
     static boolean hasDynamicSyntax(String value) {

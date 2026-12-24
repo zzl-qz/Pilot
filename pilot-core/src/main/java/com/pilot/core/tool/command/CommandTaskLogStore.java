@@ -78,45 +78,50 @@ class CommandTaskLogStore {
     void drainProcessOutput(CommandTaskEntry entry, BiConsumer<CommandTaskStatus, String> stopRequester) {
         StreamingRedactor redactor = new StreamingRedactor(entry.getSecrets());
         OutputDecoder decoder = new OutputDecoder();
-        long inputChars = 0L;
         try (InputStream in = entry.getProcess().getInputStream()) {
-            byte[] buffer = new byte[READ_BUFFER_BYTES];
-            int count;
-            while ((count = in.read(buffer)) >= 0) {
-                String decoded = decoder.decode(buffer, count, false);
-                if (rollingLogs) {
-                    append(entry, SecretScrubber.scrub(redactor.accept(decoded, false)), stopRequester);
-                    continue;
-                }
-                int accepted = (int) Math.min(decoded.length(), outputLimit - inputChars);
-                inputChars += accepted;
-                String chunk = decoded.substring(0, Math.max(0, accepted));
-                append(entry, SecretScrubber.scrub(redactor.accept(chunk, false)), stopRequester);
-                if (accepted < decoded.length()) {
-                    stopRequester.accept(CommandTaskStatus.OUTPUT_LIMIT,
-                        "命令输出达到上限 " + outputLimit + " 字节，已终止进程树");
-                    break;
-                }
-            }
-            if (entry.getStopStatus() != CommandTaskStatus.OUTPUT_LIMIT) {
-                append(entry, SecretScrubber.scrub(redactor.accept(decoder.decode(new byte[0], 0, true), false)),
-                    stopRequester);
-                // 上限截断可能恰好把凭据劈成两半，仅在未触发 OUTPUT_LIMIT 时刷新挂起尾缀
-                append(entry, SecretScrubber.scrub(redactor.accept("", true)), stopRequester);
-                if (rollingLogs) {
-                    flushRolledLog(entry, true);
-                }
-            }
+            drainInputStream(in, entry, redactor, decoder, stopRequester);
+            flushTailOutput(entry, redactor, decoder, stopRequester);
         } catch (IOException e) {
-            if (entry.getStopStatus() == null) {
-                stopRequester.accept(CommandTaskStatus.FAILED, "读取命令输出失败");
-            }
+            if (entry.getStopStatus() == null) stopRequester.accept(CommandTaskStatus.FAILED, "读取命令输出失败");
         } catch (RuntimeException e) {
             log.warn("读取命令输出异常：{}", e.toString());
             if (entry.getStopStatus() == null) {
                 stopRequester.accept(CommandTaskStatus.FAILED, "读取命令输出异常：" + e);
             }
         }
+    }
+
+    private void drainInputStream(InputStream in, CommandTaskEntry entry, StreamingRedactor redactor,
+        OutputDecoder decoder, BiConsumer<CommandTaskStatus, String> stopRequester) throws IOException {
+        long inputChars = 0L;
+        byte[] buffer = new byte[READ_BUFFER_BYTES];
+        int count;
+        while ((count = in.read(buffer)) >= 0) {
+            String decoded = decoder.decode(buffer, count, false);
+            if (rollingLogs) {
+                append(entry, SecretScrubber.scrub(redactor.accept(decoded, false)), stopRequester);
+                continue;
+            }
+            int accepted = (int) Math.min(decoded.length(), outputLimit - inputChars);
+            inputChars += accepted;
+            String chunk = decoded.substring(0, Math.max(0, accepted));
+            append(entry, SecretScrubber.scrub(redactor.accept(chunk, false)), stopRequester);
+            if (accepted < decoded.length()) {
+                stopRequester.accept(CommandTaskStatus.OUTPUT_LIMIT,
+                    "命令输出达到上限 " + outputLimit + " 字节，已终止进程树");
+                break;
+            }
+        }
+    }
+
+    private void flushTailOutput(CommandTaskEntry entry, StreamingRedactor redactor, OutputDecoder decoder,
+        BiConsumer<CommandTaskStatus, String> stopRequester) throws IOException {
+        if (entry.getStopStatus() == CommandTaskStatus.OUTPUT_LIMIT) return;
+        append(entry, SecretScrubber.scrub(redactor.accept(decoder.decode(new byte[0], 0, true), false)),
+            stopRequester);
+        // 上限截断可能恰好把凭据劈成两半，仅在未触发 OUTPUT_LIMIT 时刷新挂起尾缀
+        append(entry, SecretScrubber.scrub(redactor.accept("", true)), stopRequester);
+        if (rollingLogs) flushRolledLog(entry, true);
     }
 
     static String redact(String text, List<String> secrets) {
@@ -135,24 +140,10 @@ class CommandTaskLogStore {
     }
 
     private CommandTaskManager.LogChunk readLogsLocked(CommandTaskEntry entry, String taskId, long offset, int limit) {
-        long actual = 0L;
+        long actual;
         StringBuilder text = new StringBuilder();
         try {
-            Path logPath = store.logFile(entry.getTask());
-            if (Files.exists(logPath)) {
-                try (Reader reader = Files.newBufferedReader(logPath, StandardCharsets.UTF_8)) {
-                    while (actual < offset && readCodePoint(reader) >= 0) {
-                        actual++;
-                    }
-                    for (int count = 0; count < limit; count++) {
-                        int point = readCodePoint(reader);
-                        if (point < 0) {
-                            break;
-                        }
-                        text.appendCodePoint(point);
-                    }
-                }
-            }
+            actual = readLogSlice(store.logFile(entry.getTask()), offset, limit, text);
         } catch (IOException e) {
             throw new UncheckedIOException("读取命令日志失败", e);
         }
@@ -160,6 +151,26 @@ class CommandTaskLogStore {
         boolean eof = !CommandTaskStatus.active(entry.getTask().status()) && next >= entry.getLogPoints();
         boolean truncated = entry.isLogRolled() || CommandTaskStatus.OUTPUT_LIMIT.is(entry.getTask().status());
         return new CommandTaskManager.LogChunk(taskId, actual, next, text.toString(), eof, truncated);
+    }
+
+    private static long readLogSlice(Path logPath, long offset, int limit, StringBuilder text) throws IOException {
+        if (!Files.exists(logPath)) return 0L;
+        try (Reader reader = Files.newBufferedReader(logPath, StandardCharsets.UTF_8)) {
+            return readCodePoints(reader, offset, limit, text);
+        }
+    }
+
+    private static long readCodePoints(Reader reader, long offset, int limit, StringBuilder text) throws IOException {
+        long actual = 0L;
+        while (actual < offset && readCodePoint(reader) >= 0) {
+            actual++;
+        }
+        for (int count = 0; count < limit; count++) {
+            int point = readCodePoint(reader);
+            if (point < 0) break;
+            text.appendCodePoint(point);
+        }
+        return actual;
     }
 
     private void append(CommandTaskEntry entry, String output, BiConsumer<CommandTaskStatus, String> stopRequester)
@@ -327,19 +338,16 @@ class CommandTaskLogStore {
             carry.write(chunk, 0, length);
             byte[] bytes = carry.toByteArray();
             carry.reset();
-            if (!gbkMode) {
-                CharBuffer out = CharBuffer.allocate(bytes.length + 1);
-                ByteBuffer in = ByteBuffer.wrap(bytes);
-                CoderResult result = utf8.decode(in, out, endOfInput);
-                if (result.isUnderflow()) {
-                    if (in.remaining() > 0) {
-                        carry.write(bytes, bytes.length - in.remaining(), in.remaining());
-                    }
-                    out.flip();
-                    return out.toString();
-                }
-                gbkMode = true;
+            if (gbkMode) return decodeGbk(bytes, endOfInput);
+            CharBuffer out = CharBuffer.allocate(bytes.length + 1);
+            ByteBuffer in = ByteBuffer.wrap(bytes);
+            CoderResult result = utf8.decode(in, out, endOfInput);
+            if (result.isUnderflow()) {
+                saveCarry(bytes, in, false);
+                out.flip();
+                return out.toString();
             }
+            gbkMode = true;
             return decodeGbk(bytes, endOfInput);
         }
 
@@ -353,16 +361,17 @@ class CommandTaskLogStore {
                 text.append(out);
                 out.clear();
                 if (result.isUnderflow()) {
-                    if (!endOfInput && in.remaining() > 0) {
-                        carry.write(bytes, bytes.length - in.remaining(), in.remaining());
-                    }
+                    saveCarry(bytes, in, endOfInput);
                     break;
                 }
-                if (!result.isOverflow()) {
-                    break;
-                }
+                if (!result.isOverflow()) break;
             }
             return text.toString();
+        }
+
+        private void saveCarry(byte[] bytes, ByteBuffer in, boolean endOfInput) {
+            if (endOfInput || in.remaining() <= 0) return;
+            carry.write(bytes, bytes.length - in.remaining(), in.remaining());
         }
     }
 
@@ -384,35 +393,35 @@ class CommandTaskLogStore {
             StringBuilder output = new StringBuilder();
             int offset = 0;
             while (offset < pending.length()) {
-                int match = 0;
-                boolean partial = false;
-                for (String secret : byFirst.getOrDefault(pending.charAt(offset), List.of())) {
-                    int length = Math.min(secret.length(), pending.length() - offset);
-                    if (matchesPrefix(secret, offset, length)) {
-                        if (length < secret.length()) {
-                            partial = true;
-                        } else {
-                            match = Math.max(match, length);
-                        }
-                    }
-                }
-                if (partial && !end) {
-                    break;
-                }
+                int match = matchSecretAt(offset, end);
+                if (match < 0) break;
                 if (match > 0) {
                     output.append(REDACTED);
                     offset += match;
                     continue;
                 }
                 char value = pending.charAt(offset);
-                if (Character.isHighSurrogate(value) && offset + 1 == pending.length() && !end) {
-                    break;
-                }
+                if (Character.isHighSurrogate(value) && offset + 1 == pending.length() && !end) break;
                 output.append(value);
                 offset++;
             }
             pending.delete(0, offset);
             return output.toString();
+        }
+
+        private int matchSecretAt(int offset, boolean end) {
+            int match = 0;
+            boolean partial = false;
+            for (String secret : byFirst.getOrDefault(pending.charAt(offset), List.of())) {
+                int length = Math.min(secret.length(), pending.length() - offset);
+                if (!matchesPrefix(secret, offset, length)) continue;
+                if (length < secret.length()) {
+                    partial = true;
+                } else {
+                    match = Math.max(match, length);
+                }
+            }
+            return partial && !end ? -1 : match;
         }
 
         private boolean matchesPrefix(String secret, int offset, int length) {

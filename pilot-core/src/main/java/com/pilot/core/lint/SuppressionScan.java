@@ -85,20 +85,19 @@ final class SuppressionScan {
         boolean escaped = false;
         for (int i = 0; i < line.length(); i++) {
             char ch = line.charAt(i);
-            if (quote != 0) {
-                if (escaped) {
-                    escaped = false;
-                    continue;
-                }
-                if (ch == '\\' && quote != '`') {
-                    escaped = true;
-                    continue;
-                }
-                if (ch == quote) {
-                    quote = 0;
-                }
+            if (quote != 0 && escaped) {
+                escaped = false;
                 continue;
             }
+            if (quote != 0 && ch == '\\' && quote != '`') {
+                escaped = true;
+                continue;
+            }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                continue;
+            }
+            if (quote != 0) continue;
             if (ch == '"' || ch == '\'' || ch == '`') {
                 quote = ch;
                 continue;

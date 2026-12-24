@@ -79,46 +79,37 @@ final class CommandPolicyPathScanner {
     static String pathProblem(List<String> tokens, Path workdir, PathValidator paths) {
         PathScanState state = new PathScanState(tokens);
         for (int i = 1; i < tokens.size(); i++) {
-            String token = tokens.get(i);
-            if (state.skipValues > 0) {
-                state.skipValues--;
-                continue;
-            }
-            if (state.pathValuePending) {
-                state.pathValuePending = false;
-                String problem = validateCheckedPath(state.executable, token, workdir, paths);
-                if (problem != null) {
-                    return problem;
-                }
-                continue;
-            }
-            if (!state.afterDoubleDash && "--".equals(token)) {
-                state.afterDoubleDash = true;
-                continue;
-            }
-            if (!state.afterDoubleDash) {
-                String optionResult = consumeToolOption(state, token, workdir, paths);
-                if (optionResult != null) {
-                    return optionResult.isEmpty() ? null : optionResult;
-                }
-                if (state.skipValues > 0 || state.pathValuePending || isSkippedOptionToken(state, token)) {
-                    continue;
-                }
-            }
-            String value = extractCandidatePath(token, state.patternPending, state.afterDoubleDash);
-            if ((state.afterDoubleDash || !token.startsWith("-")) && state.patternPending) {
-                state.patternPending = false;
-                continue;
-            }
-            if (value == null) {
-                continue;
-            }
-            String problem = validateCheckedPath(state.executable, value, workdir, paths);
-            if (problem != null) {
-                return problem;
-            }
+            String result = inspectPathToken(state, tokens.get(i), workdir, paths);
+            if (result != null) return result.isEmpty() ? null : result;
         }
         return null;
+    }
+
+    private static String inspectPathToken(PathScanState state, String token, Path workdir, PathValidator paths) {
+        if (state.skipValues > 0) {
+            state.skipValues--;
+            return null;
+        }
+        if (state.pathValuePending) {
+            state.pathValuePending = false;
+            return validateCheckedPath(state.executable, token, workdir, paths);
+        }
+        if (!state.afterDoubleDash && "--".equals(token)) {
+            state.afterDoubleDash = true;
+            return null;
+        }
+        if (!state.afterDoubleDash) {
+            String optionResult = consumeToolOption(state, token, workdir, paths);
+            if (optionResult != null) return optionResult;
+            if (state.skipValues > 0 || state.pathValuePending || isSkippedOptionToken(state, token)) return null;
+        }
+        String value = extractCandidatePath(token, state.patternPending, state.afterDoubleDash);
+        if ((state.afterDoubleDash || !token.startsWith("-")) && state.patternPending) {
+            state.patternPending = false;
+            return null;
+        }
+        if (value == null) return null;
+        return validateCheckedPath(state.executable, value, workdir, paths);
     }
 
     static boolean containsGlob(String value) {
@@ -174,16 +165,8 @@ final class CommandPolicyPathScanner {
 
     private static String consumeToolOption(PathScanState state, String token, Path workdir, PathValidator paths) {
         if (state.searchTool) {
-            if ("-e".equals(token) || "--regexp".equals(token) || SEARCH_NON_PATH_VALUED_FLAGS.contains(token)
-                    || ("rg".equals(state.executable) && RG_ONLY_NON_PATH_VALUED_FLAGS.contains(token))) {
-                state.skipValues = 1;
-                return null;
-            }
-            if ("-f".equals(token) || "--file".equals(token)
-                    || ("rg".equals(state.executable) && "--ignore-file".equals(token))) {
-                state.pathValuePending = true;
-                return null;
-            }
+            consumeSearchOption(state, token);
+            return null;
         }
         if (state.sortTool && SORT_NON_PATH_VALUED_FLAGS.contains(token)) {
             state.skipValues = 1;
@@ -193,9 +176,7 @@ final class CommandPolicyPathScanner {
             state.skipValues = 1;
             return null;
         }
-        if (state.jqTool) {
-            return consumeJqOption(state, token, workdir, paths);
-        }
+        if (state.jqTool) return consumeJqOption(state, token, workdir, paths);
         if ("find".equals(state.executable)) {
             consumeFindOption(state, token);
             return null;
@@ -204,17 +185,25 @@ final class CommandPolicyPathScanner {
             state.skipValues = 1;
             return null;
         }
-        if ("cp".equals(state.executable) || "mv".equals(state.executable)) {
-            if ("-t".equals(token) || "--target-directory".equals(token)) {
-                state.pathValuePending = true;
-                return null;
-            }
-            if (COPY_MOVE_NON_PATH_VALUED_FLAGS.contains(token)) {
-                state.skipValues = 1;
-                return null;
-            }
+        if (!"cp".equals(state.executable) && !"mv".equals(state.executable)) return null;
+        if ("-t".equals(token) || "--target-directory".equals(token)) {
+            state.pathValuePending = true;
+            return null;
         }
+        if (COPY_MOVE_NON_PATH_VALUED_FLAGS.contains(token)) state.skipValues = 1;
         return null;
+    }
+
+    private static void consumeSearchOption(PathScanState state, String token) {
+        if ("-e".equals(token) || "--regexp".equals(token) || SEARCH_NON_PATH_VALUED_FLAGS.contains(token)
+                || ("rg".equals(state.executable) && RG_ONLY_NON_PATH_VALUED_FLAGS.contains(token))) {
+            state.skipValues = 1;
+            return;
+        }
+        if ("-f".equals(token) || "--file".equals(token)
+                || ("rg".equals(state.executable) && "--ignore-file".equals(token))) {
+            state.pathValuePending = true;
+        }
     }
 
     private static boolean isSingleValueNonPathFlag(String executable, String token) {
@@ -251,14 +240,11 @@ final class CommandPolicyPathScanner {
     }
 
     private static void consumeFindOption(PathScanState state, String token) {
-        if (!state.findSeenPath && !state.expression) {
-            if (Set.of("-H", "-L", "-P").contains(token) || token.matches("-O[0-9]+")) {
-                return;
-            }
-            if ("-D".equals(token)) {
-                state.skipValues = 1;
-                return;
-            }
+        boolean beforePaths = !state.findSeenPath && !state.expression;
+        if (beforePaths && (Set.of("-H", "-L", "-P").contains(token) || token.matches("-O[0-9]+"))) return;
+        if (beforePaths && "-D".equals(token)) {
+            state.skipValues = 1;
+            return;
         }
         if (token.startsWith("-") || "(".equals(token) || "!".equals(token)) {
             state.expression = true;

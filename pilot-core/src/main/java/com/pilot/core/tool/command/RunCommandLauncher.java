@@ -93,15 +93,13 @@ final class RunCommandLauncher {
     static CommandLaunch launch(PathValidator paths, SandboxMode configuredMode, boolean managedServiceMode,
         List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed, boolean discardStderr,
         List<String> toolHintTokens, String pendingPowerShellScript) {
-        Path tempScriptFile = null;
-        List<String> effectiveCommand = command;
-        if (pendingPowerShellScript != null) {
-            try {
-                tempScriptFile = materializeTempPowerShellScript(paths.root(), pendingPowerShellScript);
-                effectiveCommand = replaceTempScriptPlaceholder(command, tempScriptFile);
-            } catch (IOException e) {
-                return new CommandLaunch(null, "无法写入临时 PowerShell 脚本：" + e.getMessage(), null, null);
-            }
+        Path tempScriptFile;
+        List<String> effectiveCommand;
+        try {
+            tempScriptFile = maybeMaterializeTempPowerShellScript(paths.root(), pendingPowerShellScript);
+            effectiveCommand = tempScriptFile == null ? command : replaceTempScriptPlaceholder(command, tempScriptFile);
+        } catch (IOException e) {
+            return new CommandLaunch(null, "无法写入临时 PowerShell 脚本：" + e.getMessage(), null, null);
         }
 
         OsSandbox.Launch sandbox = wrapCommandForLaunch(paths, configuredMode, effectiveCommand, workdir, unsandboxed);
@@ -119,13 +117,20 @@ final class RunCommandLauncher {
 
         applyLaunchEnvironment(paths.root(), managedServiceMode, builder.environment(), effectiveCommand,
             sandbox.command(), toolHintTokens, workdir, sandbox.enforced(), extra);
-        if (sandbox.tempDir() != null) {
-            String isolatedTemp = sandbox.tempDir().toString();
-            builder.environment().put("TMPDIR", isolatedTemp);
-            builder.environment().put("TEMP", isolatedTemp);
-            builder.environment().put("TMP", isolatedTemp);
-        }
+        applyIsolatedTempDir(builder.environment(), sandbox.tempDir());
         return new CommandLaunch(builder, sandbox.label(), sandbox.profileFile(), tempScriptFile);
+    }
+
+    private static Path maybeMaterializeTempPowerShellScript(Path workspaceRoot, String scriptText) throws IOException {
+        return scriptText == null ? null : materializeTempPowerShellScript(workspaceRoot, scriptText);
+    }
+
+    private static void applyIsolatedTempDir(Map<String, String> environment, Path tempDir) {
+        if (tempDir == null) return;
+        String isolatedTemp = tempDir.toString();
+        environment.put("TMPDIR", isolatedTemp);
+        environment.put("TEMP", isolatedTemp);
+        environment.put("TMP", isolatedTemp);
     }
 
     static void deleteTempFileQuietly(Path file) {
@@ -199,21 +204,18 @@ final class RunCommandLauncher {
     }
 
     private static boolean referencesNodeJsTool(List<String> command) {
-        if (command == null || command.isEmpty()) {
-            return false;
-        }
+        if (command == null || command.isEmpty()) return false;
         for (String token : command) {
-            if (token == null || token.isBlank()) {
-                continue;
-            }
-            if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(token))) {
-                return true;
-            }
-            for (String part : token.split("[^A-Za-z0-9._-]+")) {
-                if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(part))) {
-                    return true;
-                }
-            }
+            if (tokenReferencesNodeJsTool(token)) return true;
+        }
+        return false;
+    }
+
+    private static boolean tokenReferencesNodeJsTool(String token) {
+        if (token == null || token.isBlank()) return false;
+        if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(token))) return true;
+        for (String part : token.split("[^A-Za-z0-9._-]+")) {
+            if (NODE_JS_TOOLS.contains(CommandPolicy.leaf(part))) return true;
         }
         return false;
     }

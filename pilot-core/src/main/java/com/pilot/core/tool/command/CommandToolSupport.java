@@ -141,17 +141,17 @@ final class CommandToolSupport {
         if (ToolResults.isChangeTrackingIncomplete(result)) {
             return command + " → CHANGE_TRACKING_INCOMPLETE";
         }
-        if (WireEnum.in(task.status(), CommandTaskStatus.COMPLETED, CommandTaskStatus.FAILED)) {
-            if (task.exitCode() == 0
-                && VerificationCheck.classifyCommand(task.command(), workdir) == VerificationCheck.Kind.TEST) {
-                LogTail tail = readLogTail(manager, task, null, SANDBOX_LOG_TAIL_CHARS);
-                return VerifyCoordinator.testCheck(command, 0, tail == null ? result : tail.getText(),
-                    manager.testReport(sessionId, task.taskId()), workdir, task.command());
-            }
-            return command + " → exit " + task.exitCode();
+        if (!WireEnum.in(task.status(), CommandTaskStatus.COMPLETED, CommandTaskStatus.FAILED)) {
+            // 超时或取消不是成功验证，即使恰好捕获到退出码 0 也不能满足收尾门
+            return command + " → " + task.status() + "（进程退出码 " + task.exitCode() + "）";
         }
-        // 超时或取消不是成功验证，即使恰好捕获到退出码 0 也不能满足收尾门
-        return command + " → " + task.status() + "（进程退出码 " + task.exitCode() + "）";
+        if (task.exitCode() == 0
+            && VerificationCheck.classifyCommand(task.command(), workdir) == VerificationCheck.Kind.TEST) {
+            LogTail tail = readLogTail(manager, task, null, SANDBOX_LOG_TAIL_CHARS);
+            return VerifyCoordinator.testCheck(command, 0, tail == null ? result : tail.getText(),
+                manager.testReport(sessionId, task.taskId()), workdir, task.command());
+        }
+        return command + " → exit " + task.exitCode();
     }
 
     /**

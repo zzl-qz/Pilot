@@ -51,64 +51,49 @@ final class CommandPolicyWrapperAnalyzer {
         List<String> xargsArgFiles = new ArrayList<>();
 
         for (int depth = 0; depth < MAX_UNWRAP_DEPTH && !current.isEmpty(); depth++) {
-            String exec = CommandPolicy.leaf(current.getFirst());
-            int nextIdx;
-            switch (exec) {
-                case "env" -> {
-                    CommandPolicy.Unwrapped envResult = unwrapEnv(current);
-                    if (envResult.error() != null) {
-                        return envResult;
-                    }
-                    chdirs.addAll(envResult.chdirs());
-                    if (envResult.tokens().equals(current)) {
-                        return new CommandPolicy.Unwrapped(current, null, viaXargs,
-                                List.copyOf(chdirs), List.copyOf(xargsArgFiles));
-                    }
-                    current = envResult.tokens();
-                    continue;
-                }
-                case "xargs" -> {
-                    CommandPolicy.Unwrapped xargsResult = unwrapXargs(current);
-                    if (xargsResult.error() != null) {
-                        return xargsResult;
-                    }
-                    xargsArgFiles.addAll(xargsResult.xargsArgFiles());
-                    if (!xargsResult.viaXargs()) {
-                        return new CommandPolicy.Unwrapped(current, null, viaXargs,
-                                List.copyOf(chdirs), List.copyOf(xargsArgFiles));
-                    }
-                    viaXargs = true;
-                    current = xargsResult.tokens();
-                    continue;
-                }
-                case "nohup", "exec", "builtin" -> nextIdx = skipDoubleDash(current, 1);
-                case "command" -> {
-                    nextIdx = unwrapCommandWrapper(current);
-                    if (nextIdx < 0) {
-                        return new CommandPolicy.Unwrapped(current, null, viaXargs,
-                                List.copyOf(chdirs), List.copyOf(xargsArgFiles));
-                    }
-                }
-                case "nice" -> nextIdx = skipFlagOptions(current, NICE_VALUED_FLAGS, false);
-                case "time" -> nextIdx = skipFlagOptions(current, Set.of(), true);
-                case "timeout", "gtimeout" -> {
-                    int idx = skipFlagOptions(current, TIMEOUT_VALUED_FLAGS, false);
-                    // 跳过 timeout 的 duration 参数，进入被包装的真实命令
-                    nextIdx = idx < current.size() ? idx + 1 : idx;
-                }
-                case "stdbuf" -> nextIdx = skipFlagOptions(current, STDBUF_VALUED_FLAGS, false);
-                default -> {
-                    return new CommandPolicy.Unwrapped(current, null, viaXargs,
-                            List.copyOf(chdirs), List.copyOf(xargsArgFiles));
-                }
-            }
-            if (nextIdx <= 0 || nextIdx >= current.size()) {
-                return new CommandPolicy.Unwrapped(current, null, viaXargs,
-                        List.copyOf(chdirs), List.copyOf(xargsArgFiles));
-            }
-            current = List.copyOf(current.subList(nextIdx, current.size()));
+            CommandPolicy.Unwrapped step = unwrapSingleLayer(current, chdirs, xargsArgFiles);
+            if (step == null) break;
+            if (step.error() != null) return step;
+            viaXargs |= step.viaXargs();
+            current = step.tokens();
         }
         return new CommandPolicy.Unwrapped(current, null, viaXargs, List.copyOf(chdirs), List.copyOf(xargsArgFiles));
+    }
+
+    private static CommandPolicy.Unwrapped unwrapSingleLayer(List<String> current, List<String> chdirs,
+                                                             List<String> xargsArgFiles) {
+        String exec = CommandPolicy.leaf(current.getFirst());
+        int nextIdx;
+        switch (exec) {
+            case "env" -> {
+                CommandPolicy.Unwrapped envResult = unwrapEnv(current);
+                if (envResult.error() != null) return envResult;
+                chdirs.addAll(envResult.chdirs());
+                return envResult.tokens().equals(current) ? null : envResult;
+            }
+            case "xargs" -> {
+                CommandPolicy.Unwrapped xargsResult = unwrapXargs(current);
+                if (xargsResult.error() != null) return xargsResult;
+                xargsArgFiles.addAll(xargsResult.xargsArgFiles());
+                return xargsResult.viaXargs() ? xargsResult : null;
+            }
+            case "nohup", "exec", "builtin" -> nextIdx = skipDoubleDash(current, 1);
+            case "command" -> nextIdx = unwrapCommandWrapper(current);
+            case "nice" -> nextIdx = skipFlagOptions(current, NICE_VALUED_FLAGS, false);
+            case "time" -> nextIdx = skipFlagOptions(current, Set.of(), true);
+            case "timeout", "gtimeout" -> {
+                int idx = skipFlagOptions(current, TIMEOUT_VALUED_FLAGS, false);
+                // 跳过 timeout 的 duration 参数，进入被包装的真实命令
+                nextIdx = idx < current.size() ? idx + 1 : idx;
+            }
+            case "stdbuf" -> nextIdx = skipFlagOptions(current, STDBUF_VALUED_FLAGS, false);
+            default -> {
+                return null;
+            }
+        }
+        if (nextIdx <= 0 || nextIdx >= current.size()) return null;
+        return new CommandPolicy.Unwrapped(List.copyOf(current.subList(nextIdx, current.size())), null, false,
+                List.of(), List.of());
     }
 
     private static int skipDoubleDash(List<String> tokens, int start) {
@@ -168,57 +153,54 @@ final class CommandPolicyWrapperAnalyzer {
                 idx++;
                 break;
             }
+            if ("--arg-file".equals(t) && idx + 1 >= tokens.size()) {
+                return CommandPolicy.Unwrapped.error("xargs --arg-file 缺少文件路径参数");
+            }
+            if ("--arg-file".equals(t)) {
+                argFiles.add(tokens.get(idx + 1));
+                idx += 2;
+                continue;
+            }
+            if (t.startsWith("--arg-file=")) {
+                argFiles.add(t.substring("--arg-file=".length()));
+                idx++;
+                continue;
+            }
             if (t.startsWith("--")) {
-                if ("--arg-file".equals(t)) {
-                    if (idx + 1 >= tokens.size()) {
-                        return CommandPolicy.Unwrapped.error("xargs --arg-file 缺少文件路径参数");
-                    }
-                    argFiles.add(tokens.get(idx + 1));
-                    idx += 2;
-                    continue;
-                }
-                if (t.startsWith("--arg-file=")) {
-                    argFiles.add(t.substring("--arg-file=".length()));
-                    idx++;
-                    continue;
-                }
                 idx += XARGS_VALUED_LONG_FLAGS.contains(t) ? 2 : 1;
                 continue;
             }
-            if (t.startsWith("-") && t.length() > 1) {
-                boolean consumesNext = false;
-                boolean argFileNext = false;
-                for (int c = 1; c < t.length(); c++) {
-                    char opt = t.charAt(c);
-                    if ("nPLIJdEsaRS".indexOf(opt) >= 0) {
-                        if (c + 1 == t.length()) {
-                            consumesNext = true;
-                            argFileNext = opt == 'a';
-                        } else if (opt == 'a') {
-                            argFiles.add(t.substring(c + 1));
-                        }
-                        break;
-                    }
-                    if (opt == 'e') {
-                        break;
-                    }
-                }
-                if (argFileNext) {
-                    if (idx + 1 >= tokens.size()) {
-                        return CommandPolicy.Unwrapped.error("xargs -a 缺少文件路径参数");
-                    }
-                    argFiles.add(tokens.get(idx + 1));
-                }
-                idx += consumesNext ? 2 : 1;
-                continue;
-            }
-            break;
+            if (!t.startsWith("-") || t.length() <= 1) break;
+            int next = consumeXargsShortFlags(t, tokens, idx, argFiles);
+            if (next < 0) return CommandPolicy.Unwrapped.error("xargs -a 缺少文件路径参数");
+            idx = next;
         }
         if (idx >= tokens.size()) {
             return new CommandPolicy.Unwrapped(tokens, null, false, List.of(), List.copyOf(argFiles));
         }
         return new CommandPolicy.Unwrapped(List.copyOf(tokens.subList(idx, tokens.size())), null, true,
                 List.of(), List.copyOf(argFiles));
+    }
+
+    private static int consumeXargsShortFlags(String flag, List<String> tokens, int idx, List<String> argFiles) {
+        boolean consumesNext = false;
+        boolean argFileNext = false;
+        for (int c = 1; c < flag.length(); c++) {
+            char opt = flag.charAt(c);
+            if (opt == 'e') break;
+            if ("nPLIJdEsaRS".indexOf(opt) < 0) continue;
+            if (c + 1 == flag.length()) {
+                consumesNext = true;
+                argFileNext = opt == 'a';
+            } else if (opt == 'a') {
+                argFiles.add(flag.substring(c + 1));
+            }
+            break;
+        }
+        if (!argFileNext) return idx + (consumesNext ? 2 : 1);
+        if (idx + 1 >= tokens.size()) return -1;
+        argFiles.add(tokens.get(idx + 1));
+        return idx + 2;
     }
 
     private static CommandPolicy.Unwrapped unwrapEnv(List<String> tokens) {
@@ -234,10 +216,10 @@ final class CommandPolicyWrapperAnalyzer {
                     || t.startsWith("--split-string=")) {
                 return CommandPolicy.Unwrapped.error("禁止通过 env -S/--split-string 二次拆分执行命令");
             }
+            if (("-C".equals(t) || "--chdir".equals(t)) && idx + 1 >= tokens.size()) {
+                return CommandPolicy.Unwrapped.error("env " + t + " 缺少目录参数");
+            }
             if ("-C".equals(t) || "--chdir".equals(t)) {
-                if (idx + 1 >= tokens.size()) {
-                    return CommandPolicy.Unwrapped.error("env " + t + " 缺少目录参数");
-                }
                 chdirs.add(tokens.get(idx + 1));
                 idx += 2;
                 continue;
@@ -261,15 +243,10 @@ final class CommandPolicyWrapperAnalyzer {
                 continue;
             }
             int eq = t.indexOf('=');
-            if (eq > 0 && t.substring(0, eq).matches("[A-Za-z_][A-Za-z0-9_]*")) {
-                String problem = CommandPolicy.unsafeEnv(t.substring(0, eq));
-                if (problem != null) {
-                    return CommandPolicy.Unwrapped.error(problem);
-                }
-                idx++;
-                continue;
-            }
-            break;
+            if (eq <= 0 || !t.substring(0, eq).matches("[A-Za-z_][A-Za-z0-9_]*")) break;
+            String problem = CommandPolicy.unsafeEnv(t.substring(0, eq));
+            if (problem != null) return CommandPolicy.Unwrapped.error(problem);
+            idx++;
         }
         if (idx >= tokens.size()) {
             return new CommandPolicy.Unwrapped(tokens, null, false, List.copyOf(chdirs), List.of());
@@ -284,40 +261,50 @@ final class CommandPolicyWrapperAnalyzer {
     static CommandPolicy.ChdirResolution resolveEnvChdirs(List<String> chdirs, Path baseWorkdir, PathValidator paths,
                                                           Map<String, List<String>> bindings) {
         Path current = baseWorkdir;
-        if (chdirs == null || chdirs.isEmpty()) {
-            return new CommandPolicy.ChdirResolution(current, null);
-        }
+        if (chdirs == null || chdirs.isEmpty()) return new CommandPolicy.ChdirResolution(current, null);
         for (String rawDir : chdirs) {
-            if (rawDir == null || rawDir.isBlank()) {
-                return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录不能为空");
-            }
-            List<String> candidates;
-            if (rawDir.indexOf('$') >= 0 || rawDir.indexOf('`') >= 0) {
-                candidates = CommandPolicy.expandStaticVars(rawDir, bindings == null ? Map.of() : bindings);
-                if (candidates == null || candidates.isEmpty()) {
-                    return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 禁止使用未静态绑定的动态目录：" + rawDir);
-                }
-            } else {
-                candidates = List.of(rawDir);
-            }
-            Path nextDir = current;
-            for (String candidate : candidates) {
-                if (candidate.isBlank() || candidate.startsWith("~")) {
-                    return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录必须在工作区内：" + candidate);
-                }
-                try {
-                    Path resolved = paths.resolve(current.resolve(candidate).toString());
-                    if (Files.exists(resolved) && !Files.isDirectory(resolved)) {
-                        return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目标不是目录：" + candidate);
-                    }
-                    nextDir = resolved;
-                } catch (RuntimeException e) {
-                    return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录必须在工作区内：" + candidate);
-                }
-            }
-            current = nextDir;
+            CommandPolicy.ChdirResolution step = resolveSingleChdirEntry(current, rawDir, paths, bindings);
+            if (step.error() != null) return step;
+            current = step.workdir();
         }
         return new CommandPolicy.ChdirResolution(current, null);
+    }
+
+    private static CommandPolicy.ChdirResolution resolveSingleChdirEntry(Path current, String rawDir,
+                                                                         PathValidator paths,
+                                                                         Map<String, List<String>> bindings) {
+        if (rawDir == null || rawDir.isBlank()) {
+            return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录不能为空");
+        }
+        List<String> candidates = rawDir.indexOf('$') >= 0 || rawDir.indexOf('`') >= 0
+                ? CommandPolicy.expandStaticVars(rawDir, bindings == null ? Map.of() : bindings)
+                : List.of(rawDir);
+        if (candidates == null || candidates.isEmpty()) {
+            return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 禁止使用未静态绑定的动态目录：" + rawDir);
+        }
+        Path nextDir = current;
+        for (String candidate : candidates) {
+            CommandPolicy.ChdirResolution resolved = resolveCandidateChdir(current, candidate, paths);
+            if (resolved.error() != null) return resolved;
+            nextDir = resolved.workdir();
+        }
+        return new CommandPolicy.ChdirResolution(nextDir, null);
+    }
+
+    private static CommandPolicy.ChdirResolution resolveCandidateChdir(Path current, String candidate,
+                                                                       PathValidator paths) {
+        if (candidate.isBlank() || candidate.startsWith("~")) {
+            return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录必须在工作区内：" + candidate);
+        }
+        try {
+            Path resolved = paths.resolve(current.resolve(candidate).toString());
+            if (Files.exists(resolved) && !Files.isDirectory(resolved)) {
+                return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目标不是目录：" + candidate);
+            }
+            return new CommandPolicy.ChdirResolution(resolved, null);
+        } catch (RuntimeException e) {
+            return new CommandPolicy.ChdirResolution(current, "env -C/--chdir 目录必须在工作区内：" + candidate);
+        }
     }
 
     /**
@@ -376,20 +363,14 @@ final class CommandPolicyWrapperAnalyzer {
                                                          List<List<String>> priorPipelineCommands,
                                                          Path workdir, PathValidator paths) {
         boolean hasTrustedProducer = hasArgFile;
-        if (priorPipelineCommands != null) {
-            for (List<String> prior : priorPipelineCommands) {
-                if (prior == null || prior.isEmpty()) {
-                    continue;
-                }
-                String priorLeaf = CommandPolicy.leaf(prior.getFirst());
-                hasTrustedProducer |= XARGS_TRUSTED_PATH_PRODUCERS.contains(priorLeaf);
-                if ("echo".equals(priorLeaf) || "printf".equals(priorLeaf)) {
-                    String err = validateXargsEchoArgs(innerLeaf, prior, workdir, paths);
-                    if (err != null) {
-                        return err;
-                    }
-                }
-            }
+        List<List<String>> priors = priorPipelineCommands == null ? List.of() : priorPipelineCommands;
+        for (List<String> prior : priors) {
+            if (prior == null || prior.isEmpty()) continue;
+            String priorLeaf = CommandPolicy.leaf(prior.getFirst());
+            hasTrustedProducer |= XARGS_TRUSTED_PATH_PRODUCERS.contains(priorLeaf);
+            if (!"echo".equals(priorLeaf) && !"printf".equals(priorLeaf)) continue;
+            String err = validateXargsEchoArgs(innerLeaf, prior, workdir, paths);
+            if (err != null) return err;
         }
         return hasTrustedProducer ? null
                 : "xargs 将动态输入传给 " + innerLeaf + " 仅允许接在工作区内路径生成器（find/git/rg/grep/ls）之后";
@@ -406,22 +387,27 @@ final class CommandPolicyWrapperAnalyzer {
             start++;
         }
         for (int i = start; i < echoTokens.size(); i++) {
-            String raw = CommandRiskGuard.stripQuotes(echoTokens.get(i));
-            for (String part : raw.split("[\\s\\u0000]+")) {
-                if (part.isEmpty()) {
-                    continue;
-                }
-                if (part.indexOf('$') >= 0 || part.indexOf('`') >= 0 || part.startsWith("~")) {
-                    return "禁止通过 xargs 向 " + innerLeaf + " 传递动态或工作区外路径：" + part;
-                }
-                if (SensitiveFileGuard.isSensitivePath(part)) {
-                    return "禁止通过 xargs 向 " + innerLeaf + " 传递疑似敏感凭据文件：" + part;
-                }
-                try {
-                    paths.resolve(workdir.resolve(part).toString());
-                } catch (RuntimeException e) {
-                    return "禁止通过 xargs 向 " + innerLeaf + " 传递工作区外路径：" + part;
-                }
+            String err = validateXargsEchoToken(innerLeaf, echoTokens.get(i), workdir, paths);
+            if (err != null) return err;
+        }
+        return null;
+    }
+
+    private static String validateXargsEchoToken(String innerLeaf, String rawToken, Path workdir,
+                                                 PathValidator paths) {
+        String raw = CommandRiskGuard.stripQuotes(rawToken);
+        for (String part : raw.split("[\\s\\u0000]+")) {
+            if (part.isEmpty()) continue;
+            if (part.indexOf('$') >= 0 || part.indexOf('`') >= 0 || part.startsWith("~")) {
+                return "禁止通过 xargs 向 " + innerLeaf + " 传递动态或工作区外路径：" + part;
+            }
+            if (SensitiveFileGuard.isSensitivePath(part)) {
+                return "禁止通过 xargs 向 " + innerLeaf + " 传递疑似敏感凭据文件：" + part;
+            }
+            try {
+                paths.resolve(workdir.resolve(part).toString());
+            } catch (RuntimeException e) {
+                return "禁止通过 xargs 向 " + innerLeaf + " 传递工作区外路径：" + part;
             }
         }
         return null;

@@ -97,20 +97,20 @@ class CommandTaskSupervisor {
                 "已向进程发送 SIGINT（Ctrl+C）；用 command_status / command_logs 观察响应。");
         }
         synchronized (entry.getInputLock()) {
-            if (entry.isStdinOpen() && entry.getProcess() != null && entry.getProcess().isAlive()) {
-                try {
-                    OutputStream stdin = entry.getProcess().getOutputStream();
-                    stdin.write(0x03);
-                    stdin.flush();
-                    return new CommandTaskManager.InterruptResult(entry.getTask(),
-                        "已向交互标准输入发送 Ctrl+C（0x03）；Windows 管道模式下若目标进程未响应，请使用 stop_command 终止进程树。");
-                } catch (IOException e) {
-                    entry.setStdinOpen(false);
-                    throw new IllegalStateException("发送 Ctrl+C 失败：" + e.getMessage());
-                }
+            if (!entry.isStdinOpen() || entry.getProcess() == null || !entry.getProcess().isAlive()) {
+                throw new IllegalStateException("当前平台/管道模式无法直接投递 SIGINT（未打开交互输入）；请改用 stop_command 终止命令。");
+            }
+            try {
+                OutputStream stdin = entry.getProcess().getOutputStream();
+                stdin.write(0x03);
+                stdin.flush();
+                return new CommandTaskManager.InterruptResult(entry.getTask(),
+                    "已向交互标准输入发送 Ctrl+C（0x03）；Windows 管道模式下若目标进程未响应，请使用 stop_command 终止进程树。");
+            } catch (IOException e) {
+                entry.setStdinOpen(false);
+                throw new IllegalStateException("发送 Ctrl+C 失败：" + e.getMessage());
             }
         }
-        throw new IllegalStateException("当前平台/管道模式无法直接投递 SIGINT（未打开交互输入）；请改用 stop_command 终止命令。");
     }
 
     /**
@@ -120,20 +120,7 @@ class CommandTaskSupervisor {
         BiConsumer<CommandTaskEntry, CommandTaskManager.Task> onTerminal) {
         long started = System.nanoTime();
         try {
-            while (true) {
-                CommandTaskProcessTree.discoverDescendants(entry);
-                if (!entry.getProcess().isAlive() && !CommandTaskProcessTree.hasLiveDescendants(entry)) {
-                    break;
-                }
-                if (timeoutMillis > 0 && entry.getStopStatus() == null
-                    && System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) {
-                    requestStop(entry, CommandTaskStatus.TIMED_OUT, "命令超过运行时限，已终止进程树");
-                }
-                if (entry.getStopStatus() != null) {
-                    CommandTaskProcessTree.terminateStep(entry);
-                }
-                Thread.sleep(SUPERVISE_POLL_MILLIS);
-            }
+            awaitProcessTreeExit(entry, started, timeoutMillis);
             // 先排空读线程再发布终态，避免丢失退出前最后一批输出
             CommandTaskProcessTree.awaitReader(entry);
             int exit = entry.getProcess().exitValue();
@@ -173,6 +160,20 @@ class CommandTaskSupervisor {
                 publish(entry, terminal);
             }
             onTerminal.accept(entry, terminal);
+        }
+    }
+
+    private void awaitProcessTreeExit(CommandTaskEntry entry, long started, long timeoutMillis)
+        throws InterruptedException {
+        while (true) {
+            CommandTaskProcessTree.discoverDescendants(entry);
+            if (!entry.getProcess().isAlive() && !CommandTaskProcessTree.hasLiveDescendants(entry)) break;
+            if (timeoutMillis > 0 && entry.getStopStatus() == null
+                && System.nanoTime() - started >= TimeUnit.MILLISECONDS.toNanos(timeoutMillis)) {
+                requestStop(entry, CommandTaskStatus.TIMED_OUT, "命令超过运行时限，已终止进程树");
+            }
+            if (entry.getStopStatus() != null) CommandTaskProcessTree.terminateStep(entry);
+            Thread.sleep(SUPERVISE_POLL_MILLIS);
         }
     }
 

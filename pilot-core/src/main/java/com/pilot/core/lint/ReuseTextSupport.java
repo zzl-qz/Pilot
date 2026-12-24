@@ -125,34 +125,37 @@ final class ReuseTextSupport {
         int i = 0;
         while (i < len) {
             char c = line.charAt(i);
-            if (c == '"' || c == '\'') {
-                int j = i + 1;
-                boolean closed = false;
-                while (j < len) {
-                    char ch = line.charAt(j);
-                    if (ch == '\\') {
-                        j += (j + 1 < len) ? 2 : 1;
-                    } else if (ch == c) {
-                        j++;
-                        closed = true;
-                        break;
-                    } else {
-                        j++;
-                    }
-                }
-                if (closed) {
-                    out.append("\"\"");
-                    i = j;
-                } else {
-                    out.append(c);
-                    i++;
-                }
+            if (c != '"' && c != '\'') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            int end = findClosingQuoteEnd(line, i, c);
+            if (end >= 0) {
+                out.append("\"\"");
+                i = end;
             } else {
                 out.append(c);
                 i++;
             }
         }
         return out.toString();
+    }
+
+    private static int findClosingQuoteEnd(String line, int openIndex, char quote) {
+        int len = line.length();
+        int j = openIndex + 1;
+        while (j < len) {
+            char ch = line.charAt(j);
+            if (ch == '\\') {
+                j += (j + 1 < len) ? 2 : 1;
+            } else if (ch == quote) {
+                return j + 1;
+            } else {
+                j++;
+            }
+        }
+        return -1;
     }
 
     private static void markLcsDiff(List<String> before, List<String> after, int offset, int m, int n, boolean[] mask) {

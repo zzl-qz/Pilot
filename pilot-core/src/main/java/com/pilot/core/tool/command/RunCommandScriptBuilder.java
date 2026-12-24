@@ -339,13 +339,7 @@ final class RunCommandScriptBuilder {
 
     private static void appendRedirects(StringBuilder out, SegmentCheck check, CommandChain.Segment segment,
         boolean inlineHeredoc) {
-        if (!WINDOWS && !inlineHeredoc) {
-            if (check.getInputRedirect() != null) {
-                out.append(" < ").append(CommandChain.quote(check.getInputRedirect().toString()));
-            } else if (isNullDeviceRedirect(segment.redirectFrom())) {
-                out.append(" < /dev/null");
-            }
-        }
+        appendPosixInputRedirect(out, check, segment, inlineHeredoc);
         if (check.getRedirect() != null) {
             out.append(check.isAppend() ? " >> " : " > ");
             out.append(
@@ -361,6 +355,16 @@ final class RunCommandScriptBuilder {
             out.append(check.isStderrAppend() ? " 2>> " : " 2> ");
             out.append(WINDOWS ? psQuote(check.getStderrRedirect().toString())
                 : CommandChain.quote(check.getStderrRedirect().toString()));
+        }
+    }
+
+    private static void appendPosixInputRedirect(StringBuilder out, SegmentCheck check, CommandChain.Segment segment,
+        boolean inlineHeredoc) {
+        if (WINDOWS || inlineHeredoc) return;
+        if (check.getInputRedirect() != null) {
+            out.append(" < ").append(CommandChain.quote(check.getInputRedirect().toString()));
+        } else if (isNullDeviceRedirect(segment.redirectFrom())) {
+            out.append(" < /dev/null");
         }
     }
 }

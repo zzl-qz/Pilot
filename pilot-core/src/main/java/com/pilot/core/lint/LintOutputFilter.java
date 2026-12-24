@@ -66,19 +66,17 @@ final class LintOutputFilter {
                 break;
             }
             String matched = firstMentionedSource(line, sources);
+            if (matched != null && looksLikeFileHeader(raw, line, matched)) {
+                activeSource = matched;
+                activeHeader = line;
+                headerEmitted = false;
+                continue;
+            }
             if (matched != null) {
-                if (looksLikeFileHeader(raw, line, matched)) {
-                    activeSource = matched;
-                    activeHeader = line;
-                    headerEmitted = false;
-                } else {
-                    activeSource = null;
-                    activeHeader = "";
-                    headerEmitted = false;
-                    if (aboutNewLine(line, sources, addedLines, addedBody)) {
-                        kept.append(line).append('\n');
-                    }
-                }
+                activeSource = null;
+                activeHeader = "";
+                headerEmitted = false;
+                appendIfAboutNewLine(kept, line, sources, addedLines, addedBody);
                 continue;
             }
             if (!Character.isWhitespace(raw.charAt(0))) {
@@ -87,15 +85,20 @@ final class LintOutputFilter {
                 headerEmitted = false;
                 continue;
             }
-            if (activeSource != null && aboutNewLine(line, List.of(activeSource), addedLines, addedBody)) {
-                if (!headerEmitted && !activeHeader.isEmpty()) {
-                    kept.append(activeHeader).append('\n');
-                    headerEmitted = true;
-                }
-                kept.append(line).append('\n');
+            if (activeSource == null || !aboutNewLine(line, List.of(activeSource), addedLines, addedBody)) continue;
+            if (!headerEmitted && !activeHeader.isEmpty()) {
+                kept.append(activeHeader).append('\n');
+                headerEmitted = true;
             }
+            kept.append(line).append('\n');
         }
         return kept.toString().strip();
+    }
+
+    private static void appendIfAboutNewLine(StringBuilder kept, String line, List<String> sources,
+            Map<String, Set<Integer>> addedLines, Map<String, String> addedBody) {
+        if (!aboutNewLine(line, sources, addedLines, addedBody)) return;
+        kept.append(line).append('\n');
     }
 
     /**
@@ -159,32 +162,34 @@ final class LintOutputFilter {
         boolean sawNumber = false;
         for (String source : sources) {
             Set<Integer> fresh = addedLines.get(source);
-            if (fresh == null) {
-                return true;
-            }
-            for (String name : names(source)) {
-                int matchResult = matchNamedLineNumbers(normalized, name, fresh);
-                if (matchResult > 0) {
-                    return true;
-                }
-                if (matchResult < 0) {
-                    sawNumber = true;
-                }
-            }
-            Matcher stylish = STYLISH_LINE_COL.matcher(normalized);
-            if (stylish.find()) {
-                sawNumber = true;
-                Integer lineNo = parsePositiveInt(stylish.group(1));
-                if (lineNo != null && fresh.contains(lineNo)) {
-                    return true;
-                }
-            }
+            if (fresh == null) return true;
+            int namedMatch = matchAnyNamedLineNumbers(normalized, source, fresh);
+            if (namedMatch > 0) return true;
+            if (namedMatch < 0) sawNumber = true;
+            int stylishMatch = matchStylishLineNumber(normalized, fresh);
+            if (stylishMatch > 0) return true;
+            if (stylishMatch < 0) sawNumber = true;
             String body = addedBody.getOrDefault(source, "");
-            if (!sawNumber && quotesNewText(normalized, body)) {
-                return true;
-            }
+            if (!sawNumber && quotesNewText(normalized, body)) return true;
         }
         return false;
+    }
+
+    private static int matchAnyNamedLineNumbers(String normalized, String source, Set<Integer> fresh) {
+        boolean sawNumber = false;
+        for (String name : names(source)) {
+            int matchResult = matchNamedLineNumbers(normalized, name, fresh);
+            if (matchResult > 0) return 1;
+            if (matchResult < 0) sawNumber = true;
+        }
+        return sawNumber ? -1 : 0;
+    }
+
+    private static int matchStylishLineNumber(String normalized, Set<Integer> fresh) {
+        Matcher stylish = STYLISH_LINE_COL.matcher(normalized);
+        if (!stylish.find()) return 0;
+        Integer lineNo = parsePositiveInt(stylish.group(1));
+        return lineNo != null && fresh.contains(lineNo) ? 1 : -1;
     }
 
     /**
@@ -204,16 +209,14 @@ final class LintOutputFilter {
             while (digitsEnd < normalized.length() && isAsciiDigit(normalized.charAt(digitsEnd))) {
                 digitsEnd++;
             }
-            if (digitsEnd > digitsStart) {
-                sawNumber = true;
-                Integer lineNo = parsePositiveInt(normalized.substring(digitsStart, digitsEnd));
-                if (lineNo != null && fresh.contains(lineNo)) {
-                    return 1;
-                }
-                from = digitsEnd;
-            } else {
+            if (digitsEnd == digitsStart) {
                 from = hit + 1;
+                continue;
             }
+            sawNumber = true;
+            Integer lineNo = parsePositiveInt(normalized.substring(digitsStart, digitsEnd));
+            if (lineNo != null && fresh.contains(lineNo)) return 1;
+            from = digitsEnd;
         }
         return sawNumber ? -1 : 0;
     }

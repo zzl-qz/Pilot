@@ -358,15 +358,17 @@ class ServiceReadinessProbe implements AutoCloseable {
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(stopWaitMs);
         while (System.nanoTime() < deadline) {
-            try {
-                CommandTaskManager.Task task = taskManager.get(sessionId, taskId);
-                if (task == null || !CommandToolSupport.running(task) || !sleepBounded(25L)) {
-                    break;
-                }
-            } catch (RuntimeException e) {
-                log.debug("等待服务停止时读取任务 {} 失败：{}", taskId, e.getMessage());
-                break;
-            }
+            if (!isTaskRunning(taskManager, sessionId, taskId) || !sleepBounded(25L)) break;
+        }
+    }
+
+    private static boolean isTaskRunning(CommandTaskManager taskManager, String sessionId, String taskId) {
+        try {
+            CommandTaskManager.Task task = taskManager.get(sessionId, taskId);
+            return task != null && CommandToolSupport.running(task);
+        } catch (RuntimeException e) {
+            log.debug("等待服务停止时读取任务 {} 失败：{}", taskId, e.getMessage());
+            return false;
         }
     }
 

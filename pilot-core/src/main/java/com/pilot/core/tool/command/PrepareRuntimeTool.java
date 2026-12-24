@@ -120,18 +120,21 @@ public class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
             bucket = managedBucket(id);
             return executePrepare(bucket, id, recipe, details);
         } catch (Exception e) {
-            if (bucket != null && !"cleanup".equals(action)) {
-                try {
-                    FileTrees.deleteIfExists(bucket.resolve("venv"));
-                    mark(bucket, STATUS_FAILED_PREFIX + e.getMessage());
-                } catch (Exception cleanup) {
-                    return "ERROR: " + e.getMessage() + "；清理未成功：" + cleanup.getMessage() + "；检查 " + bucket;
-                }
-            }
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
+            String cleanupError = cleanupFailedPrepare(bucket, action, e);
+            if (cleanupError != null) return cleanupError;
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             return "ERROR: 环境准备未完成：" + e.getMessage() + (bucket == null ? "" : "；日志=" + paths.display(bucket));
+        }
+    }
+
+    private static String cleanupFailedPrepare(Path bucket, String action, Exception failure) {
+        if (bucket == null || "cleanup".equals(action)) return null;
+        try {
+            FileTrees.deleteIfExists(bucket.resolve("venv"));
+            mark(bucket, STATUS_FAILED_PREFIX + failure.getMessage());
+            return null;
+        } catch (Exception cleanup) {
+            return "ERROR: " + failure.getMessage() + "；清理未成功：" + cleanup.getMessage() + "；检查 " + bucket;
         }
     }
 

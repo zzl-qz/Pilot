@@ -178,25 +178,17 @@ public final class PublicHttpUrls {
 
     // 拦截单整数 IP（如 2130706433）、十六进制（0x7f000001）与八进制段（0177.0.0.1）
     private static boolean isObfuscatedIpv4(String host) {
-        if (host.matches("[0-9]+") || host.matches("0x[0-9a-f]+")) {
-            return true;
-        }
+        if (host.matches("[0-9]+") || host.matches("0x[0-9a-f]+")) return true;
         String[] parts = host.split("\\.", -1);
-        if (parts.length >= 2 && parts.length <= 4) {
-            boolean allNumericLike = true;
-            boolean hasWeirdSegment = parts.length < 4;
-            for (String part : parts) {
-                if (part.matches("0x[0-9a-f]+")) {
-                    hasWeirdSegment = true;
-                } else if (part.matches("0[0-7]+")) {
-                    hasWeirdSegment = true;
-                } else if (!part.matches("[0-9]+")) {
-                    allNumericLike = false;
-                    break;
-                }
+        if (parts.length < 2 || parts.length > 4) return false;
+        boolean hasWeirdSegment = parts.length < 4;
+        for (String part : parts) {
+            if (part.matches("0x[0-9a-f]+") || part.matches("0[0-7]+")) {
+                hasWeirdSegment = true;
+            } else if (!part.matches("[0-9]+")) {
+                return false;
             }
-            return allNumericLike && hasWeirdSegment;
         }
-        return false;
+        return hasWeirdSegment;
     }
 }

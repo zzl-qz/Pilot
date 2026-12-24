@@ -34,21 +34,28 @@ class BootstrapLock implements AutoCloseable {
         FileChannel channel = FileChannel.open(file, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         long deadline = System.nanoTime() + timeout.toNanos();
         try {
-            while (System.nanoTime() < deadline) {
-                try {
-                    FileLock lock = channel.tryLock();
-                    if (lock != null) {
-                        return new BootstrapLock(channel, lock);
-                    }
-                } catch (OverlappingFileLockException e) {
-                    // 同一 JVM 的另一个窗口拥有此锁，等待其释放后重试
-                }
-                Thread.sleep(POLL_INTERVAL_MS);
-            }
-            throw new IOException("等待另一个环境准备进程超时");
+            return new BootstrapLock(channel, awaitLock(channel, deadline));
         } catch (Exception e) {
             channel.close();
             throw e;
+        }
+    }
+
+    private static FileLock awaitLock(FileChannel channel, long deadline) throws Exception {
+        while (System.nanoTime() < deadline) {
+            FileLock lock = tryLockOnce(channel);
+            if (lock != null) return lock;
+            Thread.sleep(POLL_INTERVAL_MS);
+        }
+        throw new IOException("等待另一个环境准备进程超时");
+    }
+
+    private static FileLock tryLockOnce(FileChannel channel) throws IOException {
+        try {
+            return channel.tryLock();
+        } catch (OverlappingFileLockException e) {
+            // 同一 JVM 的另一个窗口拥有此锁，等待其释放后重试
+            return null;
         }
     }
 

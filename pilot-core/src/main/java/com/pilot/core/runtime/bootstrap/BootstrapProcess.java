@@ -99,14 +99,17 @@ final class BootstrapProcess {
             byte[] bytes = new byte[READER_BUFFER_BYTES];
             int count;
             while ((count = input.read(bytes)) != -1) {
-                synchronized (output) {
-                    if (output.size() + count <= MAX_OUTPUT_BYTES) {
-                        output.write(bytes, 0, count);
-                    }
-                }
+                appendBounded(output, bytes, count);
             }
         } catch (IOException e) {
             // 进程取消或超时会关闭管道，直接结束读取
+        }
+    }
+
+    private static void appendBounded(ByteArrayOutputStream output, byte[] bytes, int count) {
+        synchronized (output) {
+            if (output.size() + count > MAX_OUTPUT_BYTES) return;
+            output.write(bytes, 0, count);
         }
     }
 }

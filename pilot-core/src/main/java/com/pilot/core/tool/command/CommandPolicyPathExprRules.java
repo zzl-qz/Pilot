@@ -206,12 +206,11 @@ final class CommandPolicyPathExprRules {
                 skip--;
                 continue;
             }
-            if ("--".equals(tok)) {
-                if (i + 1 < tokens.size()) {
-                    mask[i + 1] = true;
-                }
+            if ("--".equals(tok) && i + 1 < tokens.size()) {
+                mask[i + 1] = true;
                 return;
             }
+            if ("--".equals(tok)) return;
             if (skipTwo.contains(tok)) {
                 skip = 2;
             } else if (skipOne.contains(tok)) {

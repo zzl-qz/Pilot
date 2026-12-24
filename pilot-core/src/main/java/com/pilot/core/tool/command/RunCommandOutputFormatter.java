@@ -64,24 +64,7 @@ final class RunCommandOutputFormatter {
      */
     static String renderSyncResult(String displayCommand, List<String> actual, int exitCode, long latencyMs,
         String output, boolean unsandboxed, Path workspace) {
-        StringBuilder out = new StringBuilder();
-        if (exitCode != 0) {
-            String sandboxHint = CommandToolSupport.nestedSandboxHint(output, exitCode);
-            if (!sandboxHint.isEmpty()) {
-                out.append(sandboxHint).append('\n');
-            } else if (!unsandboxed) {
-                String escalationHint =
-                    CommandToolSupport.sandboxEscalationHint(displayCommand, output, exitCode, workspace);
-                if (!escalationHint.isEmpty()) {
-                    out.append(escalationHint).append('\n');
-                }
-            } else {
-                String dockerFallback = CommandToolSupport.unsandboxedDockerUnavailableHint(output, exitCode);
-                if (!dockerFallback.isEmpty()) {
-                    out.append(dockerFallback).append('\n');
-                }
-            }
-        }
+        StringBuilder out = new StringBuilder(syncFailurePrefix(displayCommand, output, exitCode, unsandboxed, workspace));
         out.append("命令: ").append(displayCommand).append('\n').append("退出码: ").append(exitCode).append('\n')
             .append("耗时: ").append(latencyMs).append(" ms\n");
         if (!actual.isEmpty() && !displayCommand.equals(String.join(" ", actual))) {
@@ -92,13 +75,21 @@ final class RunCommandOutputFormatter {
         while (!out.isEmpty() && out.charAt(out.length() - 1) == '\n') {
             out.setLength(out.length() - 1);
         }
-        if (exitCode != 0) {
-            String digest = BuildTestFailureDigest.format(displayCommand, exitCode, redacted);
-            if (!digest.isEmpty()) {
-                out.append(digest);
-            }
-        }
+        if (exitCode == 0) return out.toString();
+        String digest = BuildTestFailureDigest.format(displayCommand, exitCode, redacted);
+        if (!digest.isEmpty()) out.append(digest);
         return out.toString();
+    }
+
+    private static String syncFailurePrefix(String displayCommand, String output, int exitCode, boolean unsandboxed,
+        Path workspace) {
+        if (exitCode == 0) return "";
+        String sandboxHint = CommandToolSupport.nestedSandboxHint(output, exitCode);
+        if (!sandboxHint.isEmpty()) return sandboxHint + "\n";
+        String fallback = unsandboxed
+            ? CommandToolSupport.unsandboxedDockerUnavailableHint(output, exitCode)
+            : CommandToolSupport.sandboxEscalationHint(displayCommand, output, exitCode, workspace);
+        return fallback.isEmpty() ? "" : fallback + "\n";
     }
 
     /**
@@ -246,15 +237,11 @@ final class RunCommandOutputFormatter {
         String invocation =
             call == null || call.args() == null ? "" : String.valueOf(call.args().getOrDefault("command", ""));
         String command = CommandToolSupport.summarizeCommand(invocation);
-        Path directory = paths.root();
-        if (call != null && call.args() != null && call.args().get("workdir") instanceof String dir && !dir.isBlank()) {
-            try {
-                directory = paths.resolve(dir);
-                command = VerificationCheck.scopedCommand(paths.root(), directory, command);
-            } catch (RuntimeException invalidDirectory) {
-                return null;
-            }
-        }
+        String customDir = call != null && call.args() != null && call.args().get("workdir") instanceof String dir
+            && !dir.isBlank() ? dir : null;
+        Path directory = customDir == null ? paths.root() : resolveWorkdirOrNull(paths, customDir);
+        if (directory == null) return null;
+        if (customDir != null) command = VerificationCheck.scopedCommand(paths.root(), directory, command);
         if (ToolResults.isChangeTrackingIncomplete(result)) {
             return command + " → CHANGE_TRACKING_INCOMPLETE";
         }
@@ -350,16 +337,28 @@ final class RunCommandOutputFormatter {
                 continue;
             }
             String cleaned = token.replace("'", "").replace("\"", "");
-            try {
-                Path file = paths.resolve(cleaned);
-                if (Files.isRegularFile(file)) {
-                    found.add(file);
-                }
-            } catch (RuntimeException ignored) {
-                // 非工作区路径留给后续命令自身执行处理
-            }
+            Path file = resolveRegularFileOrNull(paths, cleaned);
+            if (file != null) found.add(file);
         }
         return found;
+    }
+
+    private static Path resolveWorkdirOrNull(PathValidator paths, String dir) {
+        try {
+            return paths.resolve(dir);
+        } catch (RuntimeException invalidDirectory) {
+            return null;
+        }
+    }
+
+    private static Path resolveRegularFileOrNull(PathValidator paths, String cleaned) {
+        try {
+            Path file = paths.resolve(cleaned);
+            return Files.isRegularFile(file) ? file : null;
+        } catch (RuntimeException ignored) {
+            // 非工作区路径留给后续命令自身执行处理
+            return null;
+        }
     }
 
     private static String fileToolHint(String executable) {

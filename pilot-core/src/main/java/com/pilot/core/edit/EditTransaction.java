@@ -175,26 +175,25 @@ public class EditTransaction {
 
     private void verifyBaselinesUnchanged() throws IOException {
         for (Path target : stagedBytes.keySet()) {
-            byte[] expected = baselineHashes.get(target);
-            if (expected == null) {
-                continue;
-            }
-            if (expected == EXPECT_ABSENT) {
-                if (Files.exists(target)) {
-                    throw new IllegalStateException(
-                            "Target file \"" + target + "\" already exists on disk since staging: refuse to overwrite");
-                }
-                continue;
-            }
-            if (!Files.isRegularFile(target)) {
-                throw new IllegalStateException(
-                        "Target file \"" + target + "\" changed on disk since staging: no longer a regular file");
-            }
-            byte[] current = sha256(Files.readAllBytes(target));
-            if (!MessageDigest.isEqual(expected, current)) {
-                throw new IllegalStateException(
-                        "Target file \"" + target + "\" changed on disk since staging: re-read before editing");
-            }
+            verifySingleBaseline(target, baselineHashes.get(target));
+        }
+    }
+
+    private void verifySingleBaseline(Path target, byte[] expected) throws IOException {
+        if (expected == null) return;
+        if (expected == EXPECT_ABSENT) {
+            Checks.isTrue(!Files.exists(target), () -> new IllegalStateException(
+                    "Target file \"" + target + "\" already exists on disk since staging: refuse to overwrite"));
+            return;
+        }
+        if (!Files.isRegularFile(target)) {
+            throw new IllegalStateException(
+                    "Target file \"" + target + "\" changed on disk since staging: no longer a regular file");
+        }
+        byte[] current = sha256(Files.readAllBytes(target));
+        if (!MessageDigest.isEqual(expected, current)) {
+            throw new IllegalStateException(
+                    "Target file \"" + target + "\" changed on disk since staging: re-read before editing");
         }
     }
 

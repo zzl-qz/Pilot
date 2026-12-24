@@ -359,21 +359,22 @@ public class MemoryStore {
             if (files.hasSymlinkUnderRoot(indexFile)) {
                 return new IndexView("", false, 0);
             }
-            if (!Files.isRegularFile(indexFile, LinkOption.NOFOLLOW_LINKS)) {
-                List<Entry> entries = readAllEntries(dir, actualScope);
-                if (entries.isEmpty()) {
-                    return new IndexView("", false, 0);
-                }
-                rebuildIndex(dir, actualScope);
-                if (files.hasSymlinkUnderRoot(indexFile)
-                        || !Files.isRegularFile(indexFile, LinkOption.NOFOLLOW_LINKS)) {
-                    return new IndexView("", false, 0);
-                }
+            if (!ensureIndexBuilt(dir, actualScope, indexFile)) {
+                return new IndexView("", false, 0);
             }
             return files.readRegularText(indexFile)
                     .map(MemoryMarkdownCodec::parseIndexView)
                     .orElseGet(() -> new IndexView("", false, 0));
         }
+    }
+
+    private boolean ensureIndexBuilt(Path dir, String actualScope, Path indexFile) {
+        if (Files.isRegularFile(indexFile, LinkOption.NOFOLLOW_LINKS)) return true;
+        List<Entry> entries = readAllEntries(dir, actualScope);
+        if (entries.isEmpty()) return false;
+        rebuildIndex(dir, actualScope);
+        return !files.hasSymlinkUnderRoot(indexFile)
+                && Files.isRegularFile(indexFile, LinkOption.NOFOLLOW_LINKS);
     }
 
     private void rebuildIndex(Path scopeDir, String scope) {

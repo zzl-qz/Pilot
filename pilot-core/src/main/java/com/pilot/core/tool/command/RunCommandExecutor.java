@@ -101,14 +101,7 @@ class RunCommandExecutor {
                 closeQuietly(process.getInputStream());
                 return "ERROR: 命令执行被中断";
             }
-            if (!finished) {
-                ProcessSupport.terminate(process);
-                try {
-                    process.waitFor(2, TimeUnit.SECONDS);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
+            terminateTimedOutSyncProcess(process, finished);
 
             CapturedOutput captured = await(output, process);
             String text = RunCommandOutputFormatter.decode(captured.getBytes());
@@ -152,14 +145,11 @@ class RunCommandExecutor {
 
         boolean longCommand = ForegroundPace.expectsLong(displayCommand);
         boolean devServer = RunCommandOutputFormatter.isDevServerCommand(displayCommand);
-        if (prepared.background() && CommandToolSupport.running(task)) {
-            ManagedRun bgResult =
-                tryReturnBackgroundTask(task, prepared, displayCommand, longCommand, devServer, backgroundTestGraceMs);
-            if (bgResult != null) {
-                return bgResult;
-            }
-            task = commandTasks.get(sessionId, task.taskId());
-        }
+        ManagedRun bgResult = prepared.background() && CommandToolSupport.running(task)
+            ? tryReturnBackgroundTask(task, prepared, displayCommand, longCommand, devServer, backgroundTestGraceMs)
+            : null;
+        if (bgResult != null) return bgResult;
+        if (prepared.background() && CommandToolSupport.running(task)) task = commandTasks.get(sessionId, task.taskId());
 
         ManagedRun handoff = awaitManagedForeground(task, displayCommand, longCommand, silenceLimitMs, holdLimitMs);
         if (handoff != null) {
@@ -185,45 +175,61 @@ class RunCommandExecutor {
 
     private ManagedRun awaitManagedForeground(CommandTaskManager.Task initial, String displayCommand,
         boolean longCommand, long silenceLimitMs, long holdLimitMs) {
+        try {
+            return pollManagedForeground(initial, displayCommand, longCommand, silenceLimitMs, holdLimitMs);
+        } catch (InterruptedException e) {
+            return handleManagedInterrupt(initial.taskId(), commandTasks.get(sessionId, initial.taskId()));
+        }
+    }
+
+    private ManagedRun pollManagedForeground(CommandTaskManager.Task initial, String displayCommand,
+        boolean longCommand, long silenceLimitMs, long holdLimitMs) throws InterruptedException {
         CommandTaskManager.Task task = initial;
         String taskId = initial.taskId();
         long heldFrom = System.nanoTime();
         long lastSandboxProbe = heldFrom;
+        while (CommandToolSupport.running(task)) {
+            Thread.sleep(50);
+            task = commandTasks.get(sessionId, taskId);
+            if (!CommandToolSupport.running(task)) break;
+            long now = System.nanoTime();
+            long quietMs = commandTasks.quietMillis(sessionId, taskId);
+            boolean probeNow = quietMs >= 5_000L && now - lastSandboxProbe >= TimeUnit.SECONDS.toNanos(1);
+            if (probeNow) lastSandboxProbe = now;
+            ManagedRun sandboxHandoff = probeNow ? handoffIfLiveSandboxDenied(taskId, task) : null;
+            if (sandboxHandoff != null) return sandboxHandoff;
+            ForegroundPace.Release release = ForegroundPace.release(longCommand, quietMs,
+                TimeUnit.NANOSECONDS.toMillis(now - heldFrom), silenceLimitMs, holdLimitMs);
+            if (release != ForegroundPace.Release.NONE) return handoffToBackground(taskId, displayCommand, release);
+        }
+        return null;
+    }
+
+    private ManagedRun handoffIfLiveSandboxDenied(String taskId, CommandTaskManager.Task task) {
+        String liveHint = CommandToolSupport.liveNestedSandboxHint(commandTasks, task, null);
+        if (liveHint.isEmpty()) return null;
+        commandTasks.markBackground(sessionId, taskId);
+        CommandTaskManager.Task updated = commandTasks.get(sessionId, taskId);
+        return new ManagedRun(liveHint + "\n" + RunCommandOutputFormatter.handoff(updated, ForegroundPace.Release.SILENT),
+            false);
+    }
+
+    private ManagedRun handoffToBackground(String taskId, String displayCommand, ForegroundPace.Release release) {
+        commandTasks.markBackground(sessionId, taskId);
+        CommandTaskManager.Task updated = commandTasks.get(sessionId, taskId);
+        String liveHint = CommandToolSupport.liveNestedSandboxHint(commandTasks, updated, null);
+        String body = RunCommandOutputFormatter.handoff(updated, release)
+            + RunCommandOutputFormatter.backgroundTailAndDevHint(commandTasks, sessionId, taskId, displayCommand);
+        return new ManagedRun(liveHint.isEmpty() ? body : liveHint + "\n" + body, false);
+    }
+
+    private static void terminateTimedOutSyncProcess(Process process, boolean finished) {
+        if (finished) return;
+        ProcessSupport.terminate(process);
         try {
-            while (CommandToolSupport.running(task)) {
-                Thread.sleep(50);
-                task = commandTasks.get(sessionId, taskId);
-                if (!CommandToolSupport.running(task)) {
-                    break;
-                }
-                long now = System.nanoTime();
-                long quietMs = commandTasks.quietMillis(sessionId, taskId);
-                if (quietMs >= 5_000L && now - lastSandboxProbe >= TimeUnit.SECONDS.toNanos(1)) {
-                    lastSandboxProbe = now;
-                    String liveHint = CommandToolSupport.liveNestedSandboxHint(commandTasks, task, null);
-                    if (!liveHint.isEmpty()) {
-                        commandTasks.markBackground(sessionId, taskId);
-                        task = commandTasks.get(sessionId, taskId);
-                        return new ManagedRun(
-                            liveHint + "\n" + RunCommandOutputFormatter.handoff(task, ForegroundPace.Release.SILENT),
-                            false);
-                    }
-                }
-                ForegroundPace.Release release = ForegroundPace.release(longCommand, quietMs,
-                    TimeUnit.NANOSECONDS.toMillis(now - heldFrom), silenceLimitMs, holdLimitMs);
-                if (release != ForegroundPace.Release.NONE) {
-                    commandTasks.markBackground(sessionId, taskId);
-                    task = commandTasks.get(sessionId, taskId);
-                    String liveHint = CommandToolSupport.liveNestedSandboxHint(commandTasks, task, null);
-                    String body = RunCommandOutputFormatter.handoff(task, release)
-                        + RunCommandOutputFormatter.backgroundTailAndDevHint(commandTasks, sessionId, taskId,
-                            displayCommand);
-                    return new ManagedRun(liveHint.isEmpty() ? body : liveHint + "\n" + body, false);
-                }
-            }
-            return null;
+            process.waitFor(2, TimeUnit.SECONDS);
         } catch (InterruptedException e) {
-            return handleManagedInterrupt(taskId, task);
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -270,12 +276,8 @@ class RunCommandExecutor {
         boolean missingBinaryFailure = (task.reason() != null && task.reason().startsWith("命令启动失败："))
             || Integer.valueOf(127).equals(task.exitCode())
             || (Integer.valueOf(71).equals(task.exitCode()) && completedOutput.contains("No such file"));
-        if (missingBinaryFailure) {
-            String hint = RunCommandOutputFormatter.toolNameCommandHint(prepared.command());
-            if (!hint.isEmpty()) {
-                rendered = hint + "\n" + rendered;
-            }
-        }
+        String toolHint = missingBinaryFailure ? RunCommandOutputFormatter.toolNameCommandHint(prepared.command()) : "";
+        if (!toolHint.isEmpty()) rendered = toolHint + "\n" + rendered;
         return new ManagedRun(omitDisabledSandboxLabel ? rendered : launch.label() + "\n" + rendered, true);
     }
 
@@ -293,10 +295,8 @@ class RunCommandExecutor {
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(graceMs);
         CommandTaskManager.Task current = task;
         try {
-            while (CommandToolSupport.running(current) && System.nanoTime() < deadline) {
-                if (stopOnceOutputSeen && commandTasks.logLength(sessionId, taskId) > 0L) {
-                    break;
-                }
+            while (CommandToolSupport.running(current) && System.nanoTime() < deadline
+                && !(stopOnceOutputSeen && commandTasks.logLength(sessionId, taskId) > 0L)) {
                 Thread.sleep(50);
                 current = commandTasks.get(sessionId, taskId);
             }
@@ -347,21 +347,27 @@ class RunCommandExecutor {
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         boolean truncated = false;
         try (InputStream stream = process.getInputStream()) {
-            byte[] chunk = new byte[8_192];
-            int count;
-            while ((count = stream.read(chunk)) != -1) {
-                int remaining = RunCommandOutputFormatter.MAX_SYNC_OUTPUT_BYTES - output.size();
-                if (remaining <= 0) {
-                    truncated = true;
-                    continue;
-                }
-                output.write(chunk, 0, Math.min(count, remaining));
-                truncated |= count > remaining;
-            }
+            truncated = drainLimitedStream(stream, output);
         } catch (IOException ignored) {
             // 流被超时关闭时仍保留已捕获的前缀输出
         }
         return new CapturedOutput(output.toByteArray(), truncated);
+    }
+
+    private static boolean drainLimitedStream(InputStream stream, ByteArrayOutputStream output) throws IOException {
+        boolean truncated = false;
+        byte[] chunk = new byte[8_192];
+        int count;
+        while ((count = stream.read(chunk)) != -1) {
+            int remaining = RunCommandOutputFormatter.MAX_SYNC_OUTPUT_BYTES - output.size();
+            if (remaining <= 0) {
+                truncated = true;
+                continue;
+            }
+            output.write(chunk, 0, Math.min(count, remaining));
+            truncated |= count > remaining;
+        }
+        return truncated;
     }
 
     private static CapturedOutput await(CompletableFuture<CapturedOutput> future, Process process) {

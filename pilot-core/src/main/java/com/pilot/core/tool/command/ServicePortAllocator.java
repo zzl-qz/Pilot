@@ -74,18 +74,16 @@ final class ServicePortAllocator {
         Map<Long, String> owners = new LinkedHashMap<>();
         Long currentPid = null;
         for (String line : output == null || output.isBlank() ? new String[0] : output.split("\\R")) {
-            if (line.length() < 2) {
+            if (line.length() < 2) continue;
+            char tag = line.charAt(0);
+            String value = line.substring(1).strip();
+            if (tag == 'c' && currentPid != null && !value.isEmpty()) {
+                owners.put(currentPid, value);
                 continue;
             }
-            String value = line.substring(1).strip();
-            if (line.charAt(0) == 'p') {
-                currentPid = parsePositiveLong(value);
-                if (currentPid != null) {
-                    owners.putIfAbsent(currentPid, "");
-                }
-            } else if (line.charAt(0) == 'c' && currentPid != null && !value.isEmpty()) {
-                owners.put(currentPid, value);
-            }
+            if (tag != 'p') continue;
+            currentPid = parsePositiveLong(value);
+            if (currentPid != null) owners.putIfAbsent(currentPid, "");
         }
         return owners;
     }
@@ -106,13 +104,10 @@ final class ServicePortAllocator {
         Map<Long, String> owners = new LinkedHashMap<>();
         for (String line : output == null || output.isBlank() ? new String[0] : output.split("\\R")) {
             Matcher m = NETSTAT_LINE_PATTERN.matcher(line);
-            if (m.matches()) {
-                Long foundPort = parsePositiveLong(m.group(1));
-                Long pid = parsePositiveLong(m.group(2));
-                if (foundPort != null && foundPort.intValue() == port && pid != null) {
-                    owners.putIfAbsent(pid, "");
-                }
-            }
+            if (!m.matches()) continue;
+            Long foundPort = parsePositiveLong(m.group(1));
+            Long pid = parsePositiveLong(m.group(2));
+            if (foundPort != null && foundPort.intValue() == port && pid != null) owners.putIfAbsent(pid, "");
         }
         return owners;
     }
@@ -171,15 +166,18 @@ final class ServicePortAllocator {
         Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
         InetAddress loopback = InetAddress.getByName("127.0.0.1");
         for (int attempt = 0; attempt < MAX_PORT_ALLOC_ATTEMPTS; attempt++) {
-            try (ServerSocket socket = new ServerSocket()) {
-                socket.setReuseAddress(false);
-                socket.bind(new InetSocketAddress(loopback, 0));
-                if (socket.getLocalPort() > 0 && !protectedPorts.contains(socket.getLocalPort())) {
-                    return socket.getLocalPort();
-                }
-            }
+            int port = tryAllocateLoopbackPort(loopback);
+            if (port > 0 && !protectedPorts.contains(port)) return port;
         }
         throw new IOException("无法分配空闲本机回环端口");
+    }
+
+    private static int tryAllocateLoopbackPort(InetAddress loopback) throws IOException {
+        try (ServerSocket socket = new ServerSocket()) {
+            socket.setReuseAddress(false);
+            socket.bind(new InetSocketAddress(loopback, 0));
+            return socket.getLocalPort();
+        }
     }
 
     static boolean tryTcpConnect(String host, int port, int timeoutMs) {

@@ -82,12 +82,9 @@ class MemoryFileSupport {
             if (Files.isDirectory(dotGit, LinkOption.NOFOLLOW_LINKS)) {
                 return realOrNormalized(dir);
             }
-            if (Files.isRegularFile(dotGit, LinkOption.NOFOLLOW_LINKS)) {
-                Path resolved = resolveWorktreeRoot(dir, dotGit);
-                if (resolved != null) {
-                    return resolved;
-                }
-            }
+            if (!Files.isRegularFile(dotGit, LinkOption.NOFOLLOW_LINKS)) continue;
+            Path resolved = resolveWorktreeRoot(dir, dotGit);
+            if (resolved != null) return resolved;
         }
         return realOrNormalized(start);
     }
@@ -252,48 +249,50 @@ class MemoryFileSupport {
 
     private static Path resolveWorktreeRoot(Path worktreeDir, Path dotGit) {
         try {
-            List<String> lines = Files.readAllLines(dotGit, StandardCharsets.UTF_8);
-            if (lines.isEmpty()) {
-                return null;
-            }
-            String first = lines.getFirst().strip();
-            if (!first.startsWith("gitdir:")) {
-                return null;
-            }
-            String rawGitDir = first.substring("gitdir:".length()).strip();
-            if (rawGitDir.isEmpty()) {
-                return null;
-            }
-
-            // 1. 解析 worktree 的 gitdir 路径并优先读取 commondir 回溯主仓
-            Path gitDir = Path.of(rawGitDir);
-            gitDir = (gitDir.isAbsolute() ? gitDir : worktreeDir.resolve(gitDir)).normalize();
-            Path commonDirFile = gitDir.resolve("commondir");
-            if (Files.isRegularFile(commonDirFile, LinkOption.NOFOLLOW_LINKS)) {
-                String common = Files.readString(commonDirFile, StandardCharsets.UTF_8).strip();
-                if (!common.isEmpty()) {
-                    Path commonPath = Path.of(common);
-                    Path resolvedCommon =
-                            (commonPath.isAbsolute() ? commonPath : gitDir.resolve(commonPath)).normalize();
-                    if (".git".equals(fileName(resolvedCommon)) && resolvedCommon.getParent() != null) {
-                        return realOrNormalized(resolvedCommon.getParent());
-                    }
-                    return realOrNormalized(resolvedCommon);
-                }
-            }
-
-            // 2. 兼容未写 commondir 的标准 .git/worktrees/<name> 目录结构
-            Path parent = gitDir.getParent();
-            if (parent != null && "worktrees".equals(fileName(parent)) && parent.getParent() != null) {
-                Path maybeDotGit = parent.getParent();
-                if (".git".equals(fileName(maybeDotGit)) && maybeDotGit.getParent() != null) {
-                    return realOrNormalized(maybeDotGit.getParent());
-                }
-            }
-            return realOrNormalized(worktreeDir);
+            return resolveWorktreeRootOrNull(worktreeDir, dotGit);
         } catch (IOException | RuntimeException e) {
             return null;
         }
+    }
+
+    private static Path resolveWorktreeRootOrNull(Path worktreeDir, Path dotGit) throws IOException {
+        List<String> lines = Files.readAllLines(dotGit, StandardCharsets.UTF_8);
+        if (lines.isEmpty()) return null;
+        String first = lines.getFirst().strip();
+        if (!first.startsWith("gitdir:")) return null;
+        String rawGitDir = first.substring("gitdir:".length()).strip();
+        if (rawGitDir.isEmpty()) return null;
+
+        // 1. 解析 worktree 的 gitdir 路径并优先读取 commondir 回溯主仓
+        Path gitDir = Path.of(rawGitDir);
+        gitDir = (gitDir.isAbsolute() ? gitDir : worktreeDir.resolve(gitDir)).normalize();
+        Path fromCommon = resolveCommonDirRoot(gitDir);
+        if (fromCommon != null) return fromCommon;
+
+        // 2. 兼容未写 commondir 的标准 .git/worktrees/<name> 目录结构
+        Path fromWorktrees = resolveStandardWorktreesRoot(gitDir);
+        return fromWorktrees != null ? fromWorktrees : realOrNormalized(worktreeDir);
+    }
+
+    private static Path resolveCommonDirRoot(Path gitDir) throws IOException {
+        Path commonDirFile = gitDir.resolve("commondir");
+        if (!Files.isRegularFile(commonDirFile, LinkOption.NOFOLLOW_LINKS)) return null;
+        String common = Files.readString(commonDirFile, StandardCharsets.UTF_8).strip();
+        if (common.isEmpty()) return null;
+        Path commonPath = Path.of(common);
+        Path resolvedCommon = (commonPath.isAbsolute() ? commonPath : gitDir.resolve(commonPath)).normalize();
+        if (".git".equals(fileName(resolvedCommon)) && resolvedCommon.getParent() != null) {
+            return realOrNormalized(resolvedCommon.getParent());
+        }
+        return realOrNormalized(resolvedCommon);
+    }
+
+    private static Path resolveStandardWorktreesRoot(Path gitDir) {
+        Path parent = gitDir.getParent();
+        if (parent == null || !"worktrees".equals(fileName(parent)) || parent.getParent() == null) return null;
+        Path maybeDotGit = parent.getParent();
+        if (!".git".equals(fileName(maybeDotGit)) || maybeDotGit.getParent() == null) return null;
+        return realOrNormalized(maybeDotGit.getParent());
     }
 
     private static String fileName(Path path) {

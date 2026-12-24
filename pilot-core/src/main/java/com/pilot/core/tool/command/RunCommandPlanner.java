@@ -143,17 +143,17 @@ class RunCommandPlanner {
 
     boolean readOnly(Map<String, Object> args) {
         Preparation preparation = prepare(args, true);
-        if (preparation.error() != null) {
-            // 仅 Windows 缺 PowerShell 等环境问题回退静态只读判定；策略已明确拒绝的命令放行到执行层直接报错
-            if (preparation.error().contains("Windows 上执行命令需要 PowerShell")) {
-                return !RunCommandArgs.requestedUnsandboxed(args)
-                    && RunCommandArgChecks.staticReadOnly(paths, ToolSupport.stringArg(args, "command"));
-            }
-            return true;
+        if (preparation.error() == null) {
+            // 后台常驻进程与出沙箱命令一律不能视为只读放行
+            return !preparation.prepared().background() && !preparation.prepared().unsandboxed()
+                && preparation.prepared().readOnly();
         }
-        // 后台常驻进程与出沙箱命令一律不能视为只读放行
-        return !preparation.prepared().background() && !preparation.prepared().unsandboxed()
-            && preparation.prepared().readOnly();
+        // 仅 Windows 缺 PowerShell 等环境问题回退静态只读判定；策略已明确拒绝的命令放行到执行层直接报错
+        if (preparation.error().contains("Windows 上执行命令需要 PowerShell")) {
+            return !RunCommandArgs.requestedUnsandboxed(args)
+                && RunCommandArgChecks.staticReadOnly(paths, ToolSupport.stringArg(args, "command"));
+        }
+        return true;
     }
 
     boolean hardBlocked(Map<String, Object> args) {
@@ -184,16 +184,14 @@ class RunCommandPlanner {
         }
         String raw = ToolSupport.stringArg(args, "command");
         String commandText = raw == null || raw.isBlank() ? "" : RunCommandOutputFormatter.redact(raw.strip());
-        if (info.isUnsandboxed()) {
-            StringBuilder out = new StringBuilder("申请临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）\n");
-            out.append("原因：").append(info.getReason());
-            if (!commandText.isEmpty()) {
-                out.append("\n命令：").append(commandText);
-            }
-            out.append("\n说明：点击允许后仅本条命令跳过 OS 沙箱在真机运行，后续命令仍自动恢复沙箱隔离；如不信任请拒绝。");
-            return out.toString();
+        if (!info.isUnsandboxed()) {
+            return commandText.isEmpty() ? info.getReason() : info.getReason() + "（命令：" + commandText + "）";
         }
-        return commandText.isEmpty() ? info.getReason() : info.getReason() + "（命令：" + commandText + "）";
+        StringBuilder out = new StringBuilder("申请临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）\n");
+        out.append("原因：").append(info.getReason());
+        if (!commandText.isEmpty()) out.append("\n命令：").append(commandText);
+        out.append("\n说明：点击允许后仅本条命令跳过 OS 沙箱在真机运行，后续命令仍自动恢复沙箱隔离；如不信任请拒绝。");
+        return out.toString();
     }
 
     Map<String, Object> approvalBinding(Map<String, Object> args) {
@@ -241,12 +239,9 @@ class RunCommandPlanner {
         Preparation computed = RunCommandPlanBuilder.build(paths, supportsTasks, enforceDedicatedTools,
             managedServiceMode, args, raw, effectiveEnforceScope, effectiveSandbox.getMode(),
             effectiveSandbox.getTier());
-        if (computed.error() == null || !computed.error().contains("不是现有目录")) {
-            if (prepareCache.size() >= MAX_PREPARE_CACHE_ENTRIES) {
-                prepareCache.clear();
-            }
-            prepareCache.put(cacheKey, new CachedPreparation(computed, System.nanoTime() + PREPARE_CACHE_TTL_NANOS));
-        }
+        if (computed.error() != null && computed.error().contains("不是现有目录")) return computed;
+        if (prepareCache.size() >= MAX_PREPARE_CACHE_ENTRIES) prepareCache.clear();
+        prepareCache.put(cacheKey, new CachedPreparation(computed, System.nanoTime() + PREPARE_CACHE_TTL_NANOS));
         return computed;
     }
 

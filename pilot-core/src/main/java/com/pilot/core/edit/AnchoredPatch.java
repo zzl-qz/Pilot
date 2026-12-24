@@ -48,15 +48,16 @@ public final class AnchoredPatch {
         int len = content.length();
         for (int i = 0; i < len; i++) {
             char ch = content.charAt(i);
-            if (ch == '\r') {
-                if (i + 1 < len && content.charAt(i + 1) == '\n') {
-                    crlf++;
-                    i++;
-                } else {
-                    cr++;
-                }
-            } else if (ch == '\n') {
+            if (ch == '\n') {
                 lf++;
+                continue;
+            }
+            if (ch != '\r') continue;
+            if (i + 1 < len && content.charAt(i + 1) == '\n') {
+                crlf++;
+                i++;
+            } else {
+                cr++;
             }
         }
         if (crlf > lf && crlf >= cr) {

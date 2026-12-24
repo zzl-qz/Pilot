@@ -197,19 +197,22 @@ public final class ProjectServiceDetector {
     private static void parseConfiguredEntries(Path realRoot, Object servicesObj, String source,
         Map<String, DetectedService> out) {
         if (servicesObj instanceof List<?> list) {
-            int idx = 0;
-            for (Object item : list) {
-                idx++;
-                if (item instanceof Map<?, ?> map) {
-                    putConfigured(realRoot, map, "service-" + idx, source, out);
-                }
-            }
-        } else if (servicesObj instanceof Map<?, ?> map) {
-            for (Map.Entry<?, ?> entry : map.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() instanceof Map<?, ?> cfg) {
-                    putConfigured(realRoot, cfg, String.valueOf(entry.getKey()), source, out);
-                }
-            }
+            parseConfiguredList(realRoot, list, source, out);
+            return;
+        }
+        if (!(servicesObj instanceof Map<?, ?> map)) return;
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+            if (entry.getKey() == null || !(entry.getValue() instanceof Map<?, ?> cfg)) continue;
+            putConfigured(realRoot, cfg, String.valueOf(entry.getKey()), source, out);
+        }
+    }
+
+    private static void parseConfiguredList(Path realRoot, List<?> list, String source,
+        Map<String, DetectedService> out) {
+        int idx = 0;
+        for (Object item : list) {
+            idx++;
+            if (item instanceof Map<?, ?> map) putConfigured(realRoot, map, "service-" + idx, source, out);
         }
     }
 

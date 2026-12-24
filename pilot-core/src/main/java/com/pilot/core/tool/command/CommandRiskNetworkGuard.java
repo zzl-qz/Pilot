@@ -130,12 +130,9 @@ final class CommandRiskNetworkGuard {
             if (readsOrExposesHighConfidenceSecret(tokens)) {
                 touchesHighConfidenceSecret = true;
             }
-            if (canExfiltrateOverNetwork(tokens)) {
-                sendsNetwork = true;
-                if (!isStrictLoopbackCurl(tokens) && !isStrictLoopbackScript(tokens)) {
-                    sendsNonLoopbackNetwork = true;
-                }
-            }
+            if (!canExfiltrateOverNetwork(tokens)) continue;
+            sendsNetwork = true;
+            if (!isStrictLoopbackCurl(tokens) && !isStrictLoopbackScript(tokens)) sendsNonLoopbackNetwork = true;
         }
         if (sendsNetwork && (sendsNonLoopbackNetwork ? touchesSecret : touchesHighConfidenceSecret)) {
             return "高危命令需二次确认：检测到管道或串联命令可能外发敏感凭证或密钥文件";
@@ -221,18 +218,22 @@ final class CommandRiskNetworkGuard {
         boolean foundUrl = false;
         for (int i = 1; i < tokens.size(); i++) {
             String tok = tokens.get(i);
-            if (INLINE_NON_HTTP_REMOTE_TOOL.matcher(tok).find()) {
-                return false;
-            }
-            Matcher matcher = INLINE_URL.matcher(tok);
-            while (matcher.find()) {
-                foundUrl = true;
-                if (!isLoopbackToken(matcher.group())) {
-                    return false;
-                }
-            }
+            if (INLINE_NON_HTTP_REMOTE_TOOL.matcher(tok).find()) return false;
+            int urlCheck = inspectInlineLoopbackUrls(tok);
+            if (urlCheck < 0) return false;
+            if (urlCheck > 0) foundUrl = true;
         }
         return foundUrl;
+    }
+
+    private static int inspectInlineLoopbackUrls(String token) {
+        boolean foundUrl = false;
+        Matcher matcher = INLINE_URL.matcher(token);
+        while (matcher.find()) {
+            foundUrl = true;
+            if (!isLoopbackToken(matcher.group())) return -1;
+        }
+        return foundUrl ? 1 : 0;
     }
 
     private static boolean isNonLoopbackUpload(String executable, List<String> tokens) {

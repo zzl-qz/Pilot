@@ -332,17 +332,12 @@ final class ServiceRecipeSupport {
     }
 
     private static void addIfSafe(Path realRoot, Path dir, String rel, Set<Path> out) {
-        if (rel == null || rel.isBlank()) {
-            return;
-        }
+        if (rel == null || rel.isBlank()) return;
         try {
             Path resolved = dir.resolve(rel.replace('\\', '/')).normalize();
-            if (resolved.startsWith(realRoot) && Files.isRegularFile(resolved)) {
-                Path real = resolved.toRealPath();
-                if (real.startsWith(realRoot)) {
-                    out.add(real);
-                }
-            }
+            if (!resolved.startsWith(realRoot) || !Files.isRegularFile(resolved)) return;
+            Path real = resolved.toRealPath();
+            if (real.startsWith(realRoot)) out.add(real);
         } catch (IOException | InvalidPathException e) {
             log.debug("跳过不可读取的 Node 入口候选 ({}): {}", rel, e.getMessage());
         }
@@ -353,24 +348,19 @@ final class ServiceRecipeSupport {
         while (fallback.find()) {
             String rawEnv = fallback.group(1) != null ? fallback.group(1) : fallback.group(2);
             int port = parsePort(fallback.group(3));
-            if (port > 0 && isPortEnvCandidate(rawEnv)) {
-                return new PortHint(port, safePortEnv(rawEnv));
-            }
-        }
-        String detectedEnv = null;
-        Matcher envRef = PROCESS_ENV_PORT_REF.matcher(code);
-        if (envRef.find()) {
-            String rawEnv = envRef.group(1) != null ? envRef.group(1) : envRef.group(2);
-            if (isPortEnvCandidate(rawEnv)) {
-                detectedEnv = safePortEnv(rawEnv);
-            }
+            if (port > 0 && isPortEnvCandidate(rawEnv)) return new PortHint(port, safePortEnv(rawEnv));
         }
         int literalPort = firstPort(LISTEN_OR_CONST_PORT, code);
-        if (literalPort > 0) {
-            return new PortHint(literalPort,
-                detectedEnv == null ? ServiceReadinessProbe.DEFAULT_PORT_ENV : detectedEnv);
-        }
-        return null;
+        if (literalPort <= 0) return null;
+        String detectedEnv = detectPortEnvRef(code);
+        return new PortHint(literalPort, detectedEnv == null ? ServiceReadinessProbe.DEFAULT_PORT_ENV : detectedEnv);
+    }
+
+    private static String detectPortEnvRef(String code) {
+        Matcher envRef = PROCESS_ENV_PORT_REF.matcher(code);
+        if (!envRef.find()) return null;
+        String rawEnv = envRef.group(1) != null ? envRef.group(1) : envRef.group(2);
+        return isPortEnvCandidate(rawEnv) ? safePortEnv(rawEnv) : null;
     }
 
     private static boolean isPortEnvCandidate(String envName) {

@@ -167,15 +167,12 @@ public class AssistantBlockAssembler {
     public synchronized void onOutputLengthContinuation(String content, String reasoning, Consumer<SessionEvent> emit) {
         settleActiveReasoningIfPresent(reasoning, emit);
         String safe = Copies.text(content);
-        if (!safe.isEmpty() || activeText != null) {
-            if (activeText == null) {
-                activeText = openDraft(AssistantBlockKind.TEXT);
-            }
-            String expected = activeText.getCommittedPrefix() + safe;
-            syncDraftText(activeText, expected, emit);
-            activeText.setCommittedPrefix(expected);
-            continuingLength = true;
-        }
+        if (safe.isEmpty() && activeText == null) return;
+        if (activeText == null) activeText = openDraft(AssistantBlockKind.TEXT);
+        String expected = activeText.getCommittedPrefix() + safe;
+        syncDraftText(activeText, expected, emit);
+        activeText.setCommittedPrefix(expected);
+        continuingLength = true;
     }
 
     /**
@@ -248,18 +245,21 @@ public class AssistantBlockAssembler {
     private void onToolStarted(ToolStarted started, Consumer<SessionEvent> emit) {
         // 1. 工具启动前先收口未定稿的推理与过程说明草稿
         settleActiveReasoningIfPresent(null, emit);
-        if (activeText != null) {
-            String draft = activeText.getText().toString();
-            if (!draft.isBlank()) {
-                settleTextBlock(draft, AssistantBlockPhase.COMMENTARY, emit);
-            } else {
-                dropBlankDraft(activeText);
-                activeText = null;
-            }
-        }
+        settleOrDropActiveTextBeforeTool(emit);
 
         // 2. 更新或新建工具调用预览块
         toolTracker.onToolStarted(started, this::allocateSlot, emit);
+    }
+
+    private void settleOrDropActiveTextBeforeTool(Consumer<SessionEvent> emit) {
+        if (activeText == null) return;
+        String draft = activeText.getText().toString();
+        if (!draft.isBlank()) {
+            settleTextBlock(draft, AssistantBlockPhase.COMMENTARY, emit);
+            return;
+        }
+        dropBlankDraft(activeText);
+        activeText = null;
     }
 
     private void onRunTerminal(SessionEvent event, Consumer<SessionEvent> emit) {
@@ -267,17 +267,20 @@ public class AssistantBlockAssembler {
             abortActiveDrafts(emit, false);
         } else {
             settleActiveReasoningIfPresent(null, emit);
-            if (activeText != null) {
-                if (activeText.getText().toString().isBlank()) {
-                    dropBlankDraft(activeText);
-                } else {
-                    abortDraft(activeText, emit);
-                }
-                activeText = null;
-            }
+            discardActiveTextOnTerminal(emit);
         }
         toolTracker.interruptAll(settledBlocks::add, emit);
         continuingLength = false;
+    }
+
+    private void discardActiveTextOnTerminal(Consumer<SessionEvent> emit) {
+        if (activeText == null) return;
+        if (activeText.getText().toString().isBlank()) {
+            dropBlankDraft(activeText);
+        } else {
+            abortDraft(activeText, emit);
+        }
+        activeText = null;
     }
 
     private void settleActiveReasoningIfPresent(String rawReasoning, Consumer<SessionEvent> emit) {
@@ -366,13 +369,10 @@ public class AssistantBlockAssembler {
         draft.getText().append(targetText);
         emit.accept(AssistantBlockPreview.resetBlock(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
                 draft.nextRevision()));
-        if (!targetText.isEmpty()) {
-            if (markEmittedPreview) {
-                draft.setEmittedPreview(true);
-            }
-            emit.accept(AssistantBlockPreview.textDelta(draft.getBlockId(), draft.getOrdinal(), draft.nextRevision(),
-                    targetText, null));
-        }
+        if (targetText.isEmpty()) return;
+        if (markEmittedPreview) draft.setEmittedPreview(true);
+        emit.accept(AssistantBlockPreview.textDelta(draft.getBlockId(), draft.getOrdinal(), draft.nextRevision(),
+                targetText, null));
     }
 
     private void abortActiveDrafts(Consumer<SessionEvent> emit, boolean bumpAttempt) {
@@ -403,20 +403,18 @@ public class AssistantBlockAssembler {
     }
 
     private boolean abortDraft(DraftText draft, Consumer<SessionEvent> emit) {
-        if (draft == null) {
+        if (draft == null) return false;
+        if (!draft.isEmittedPreview() && draft.getText().isEmpty()) {
+            reclaimTailOrdinal(draft.getOrdinal());
             return false;
         }
-        boolean emitted = false;
-        if (draft.isEmittedPreview() || !draft.getText().isEmpty()) {
-            emit.accept(AssistantBlockPreview.resetBlock(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
-                    draft.nextRevision()));
-            abortedCount++;
-            emit.accept(AssistantBlockEvent.aborted(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
-                    draft.nextRevision()));
-            emitted = true;
-        }
+        emit.accept(AssistantBlockPreview.resetBlock(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
+                draft.nextRevision()));
+        abortedCount++;
+        emit.accept(AssistantBlockEvent.aborted(draft.getBlockId(), draft.getOrdinal(), draft.getKind(),
+                draft.nextRevision()));
         reclaimTailOrdinal(draft.getOrdinal());
-        return emitted;
+        return true;
     }
 
     private void dropBlankDraft(DraftText draft) {

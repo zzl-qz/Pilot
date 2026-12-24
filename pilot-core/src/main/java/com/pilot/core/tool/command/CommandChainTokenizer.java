@@ -42,6 +42,7 @@ final class CommandChainTokenizer {
         private String stderrRedirectTo; // 当前段标准错误重定向目标
         private boolean stderrAppend; // 标准错误重定向是否为追加模式 2>>
         private char quote; // 当前引号状态（0 / '\'' / '"'）
+        private String error; // 扫描过程中遇到的首个语法错误
 
         private void flushTokenIfPresent() {
             if (hasToken) {
@@ -82,79 +83,95 @@ final class CommandChainTokenizer {
 
         for (int i = 0; i < length; i++) {
             char ch = raw.charAt(i);
-            if (state.quote != 0) {
-                if (CommandChain.isDoubleQuoteEscape(state.quote, raw, i)) {
-                    state.current.append(raw.charAt(++i));
-                } else if (ch == state.quote) {
-                    state.quote = 0;
-                } else {
-                    state.current.append(ch);
-                }
+            if (state.quote != 0 && CommandChain.isDoubleQuoteEscape(state.quote, raw, i)) {
+                state.current.append(raw.charAt(++i));
                 continue;
             }
-
-            switch (ch) {
-                case '"', '\'' -> {
-                    state.quote = ch;
-                    state.hasToken = true;
-                }
-                case ' ', '\t' -> state.flushTokenIfPresent();
-                case '\n', '\r' -> {
-                    return Parsed.error("命令不能包含换行；多条命令用 && 连接，或分次调用");
-                }
-                case '`' -> {
-                    return Parsed.error("不支持反引号命令替换");
-                }
-                case '$' -> {
-                    if (i + 1 < length && raw.charAt(i + 1) == '(') {
-                        return Parsed.error("不支持 $( ) 命令替换");
-                    }
-                    if (i + 1 < length && raw.charAt(i + 1) == '\'') {
-                        return Parsed.error("命令包含 ANSI-C 转义字符串（$'...'），可能夹带换行或控制字符，已拒绝执行");
-                    }
-                    state.current.append(ch);
-                    state.hasToken = true;
-                }
-                case '<' -> {
-                    int next = handleInputRedirect(state, raw, i, length);
-                    if (next < 0) {
-                        return Parsed.error(inputRedirectError(state, raw, i, length));
-                    }
-                    i = next;
-                }
-                case '>' -> {
-                    RedirectTarget step = handleOutputRedirect(state, raw, i, length);
-                    if (step.getError() != null) {
-                        return Parsed.error(step.getError());
-                    }
-                    i = step.getNextIndex();
-                }
-                case '&', '|', ';' -> {
-                    String operator;
-                    if (ch == ';') {
-                        operator = ";";
-                    } else if (i + 1 < length && raw.charAt(i + 1) == ch) {
-                        operator = String.valueOf(ch) + ch;
-                        i++;
-                    } else if (ch == '|') {
-                        operator = "|";
-                    } else {
-                        return Parsed.error("不支持单个 &（后台运行）；后台运行请用 background=true");
-                    }
-                    state.flushTokenIfPresent();
-                    if (state.tokens.isEmpty()) {
-                        return Parsed.error("连接符 " + operator + " 前缺少命令");
-                    }
-                    state.pushCurrentSegment();
-                    state.operators.add(operator);
-                }
-                default -> {
-                    state.current.append(ch);
-                    state.hasToken = true;
-                }
+            if (state.quote != 0 && ch == state.quote) {
+                state.quote = 0;
+                continue;
             }
+            if (state.quote != 0) {
+                state.current.append(ch);
+                continue;
+            }
+            i = stepUnquoted(state, raw, i, length, ch);
+            if (state.error != null) return Parsed.error(state.error);
         }
         return finishSingleLine(state, heredocBody);
+    }
+
+    private static int stepUnquoted(LineScanState state, String raw, int i, int length, char ch) {
+        switch (ch) {
+            case '"', '\'' -> {
+                state.quote = ch;
+                state.hasToken = true;
+            }
+            case ' ', '\t' -> state.flushTokenIfPresent();
+            case '\n', '\r' -> state.error = "命令不能包含换行；多条命令用 && 连接，或分次调用";
+            case '`' -> state.error = "不支持反引号命令替换";
+            case '$' -> handleDollar(state, raw, i, length, ch);
+            case '<' -> {
+                int next = handleInputRedirect(state, raw, i, length);
+                if (next < 0) {
+                    state.error = inputRedirectError(state, raw, i, length);
+                    return i;
+                }
+                return next;
+            }
+            case '>' -> {
+                RedirectTarget step = handleOutputRedirect(state, raw, i, length);
+                if (step.getError() != null) {
+                    state.error = step.getError();
+                    return i;
+                }
+                return step.getNextIndex();
+            }
+            case '&', '|', ';' -> {
+                return handleOperator(state, raw, i, length, ch);
+            }
+            default -> {
+                state.current.append(ch);
+                state.hasToken = true;
+            }
+        }
+        return i;
+    }
+
+    private static void handleDollar(LineScanState state, String raw, int i, int length, char ch) {
+        if (i + 1 < length && raw.charAt(i + 1) == '(') {
+            state.error = "不支持 $( ) 命令替换";
+            return;
+        }
+        if (i + 1 < length && raw.charAt(i + 1) == '\'') {
+            state.error = "命令包含 ANSI-C 转义字符串（$'...'），可能夹带换行或控制字符，已拒绝执行";
+            return;
+        }
+        state.current.append(ch);
+        state.hasToken = true;
+    }
+
+    private static int handleOperator(LineScanState state, String raw, int i, int length, char ch) {
+        String operator;
+        if (ch == ';') {
+            operator = ";";
+        } else if (i + 1 < length && raw.charAt(i + 1) == ch) {
+            operator = String.valueOf(ch) + ch;
+            i++;
+        } else if (ch == '|') {
+            operator = "|";
+        } else {
+            state.error = "不支持单个 &（后台运行）；后台运行请用 background=true";
+            return i;
+        }
+        state.flushTokenIfPresent();
+        if (state.tokens.isEmpty()) {
+            state.error = "连接符 " + operator + " 前缺少命令";
+            return i;
+        }
+        state.pushCurrentSegment();
+        state.operators.add(operator);
+        return i;
     }
 
     private static int handleInputRedirect(LineScanState state, String raw, int i, int length) {
@@ -200,24 +217,7 @@ final class CommandChainTokenizer {
 
         // 2> / 2>> 标准错误重定向（/dev/null / NUL / $null 仅标记丢弃标准错误）
         if (state.hasToken && "2".equals(state.current.toString())) {
-            boolean errAppending = i + 1 < length && raw.charAt(i + 1) == '>';
-            RedirectTarget parsedErr = readRedirectTarget(raw, i + (errAppending ? 2 : 1), length, "标准错误重定向缺少目标文件");
-            if (parsedErr.getError() != null) {
-                return parsedErr;
-            }
-            String stderrTarget = parsedErr.getTarget();
-            state.clearCurrentBuffer();
-            if (!errAppending && ("/dev/null".equals(stderrTarget) || "nul".equalsIgnoreCase(stderrTarget)
-                    || "$null".equalsIgnoreCase(stderrTarget))) {
-                state.discardStderr = true;
-            } else {
-                if (state.stderrRedirectTo != null) {
-                    return new RedirectTarget(null, i, "一条命令只支持一个标准错误重定向");
-                }
-                state.stderrRedirectTo = stderrTarget;
-                state.stderrAppend = errAppending;
-            }
-            return new RedirectTarget(null, parsedErr.getNextIndex() - 1, null);
+            return handleStderrRedirect(state, raw, i, length);
         }
 
         // > / >> 标准输出重定向
@@ -233,6 +233,23 @@ final class CommandChainTokenizer {
         state.redirectTo = parsedOut.getTarget();
         state.append = appending;
         return new RedirectTarget(null, parsedOut.getNextIndex() - 1, null);
+    }
+
+    private static RedirectTarget handleStderrRedirect(LineScanState state, String raw, int i, int length) {
+        boolean errAppending = i + 1 < length && raw.charAt(i + 1) == '>';
+        RedirectTarget parsedErr = readRedirectTarget(raw, i + (errAppending ? 2 : 1), length, "标准错误重定向缺少目标文件");
+        if (parsedErr.getError() != null) return parsedErr;
+        String stderrTarget = parsedErr.getTarget();
+        state.clearCurrentBuffer();
+        if (!errAppending && ("/dev/null".equals(stderrTarget) || "nul".equalsIgnoreCase(stderrTarget)
+                || "$null".equalsIgnoreCase(stderrTarget))) {
+            state.discardStderr = true;
+            return new RedirectTarget(null, parsedErr.getNextIndex() - 1, null);
+        }
+        if (state.stderrRedirectTo != null) return new RedirectTarget(null, i, "一条命令只支持一个标准错误重定向");
+        state.stderrRedirectTo = stderrTarget;
+        state.stderrAppend = errAppending;
+        return new RedirectTarget(null, parsedErr.getNextIndex() - 1, null);
     }
 
     private static Parsed finishSingleLine(LineScanState state, String heredocBody) {
@@ -255,18 +272,17 @@ final class CommandChainTokenizer {
         if (state.segments.size() > CommandChain.MAX_SEGMENTS) {
             return Parsed.error("单次最多 " + CommandChain.MAX_SEGMENTS + " 条命令串联，请拆开执行");
         }
-        if (heredocBody != null) {
-            if (state.segments.size() != 1) {
-                return Parsed.error("heredoc 只支持单条命令，不能与管道或串联符混用");
-            }
-            Segment only = state.segments.getFirst();
-            if (only.redirectFrom() != null) {
-                return Parsed.error("heredoc 与输入重定向 < 不能混用");
-            }
-            state.segments.set(0, new Segment(only.tokens(), only.mergeStderr(), only.discardStderr(),
-                    only.redirectTo(), only.append(), null, only.stderrRedirectTo(), only.stderrAppend(),
-                    heredocBody));
+        if (heredocBody == null) {
+            return new Parsed(List.copyOf(state.segments), List.copyOf(state.operators), null);
         }
+        if (state.segments.size() != 1) {
+            return Parsed.error("heredoc 只支持单条命令，不能与管道或串联符混用");
+        }
+        Segment only = state.segments.getFirst();
+        if (only.redirectFrom() != null) return Parsed.error("heredoc 与输入重定向 < 不能混用");
+        state.segments.set(0, new Segment(only.tokens(), only.mergeStderr(), only.discardStderr(),
+                only.redirectTo(), only.append(), null, only.stderrRedirectTo(), only.stderrAppend(),
+                heredocBody));
         return new Parsed(List.copyOf(state.segments), List.copyOf(state.operators), null);
     }
 
@@ -275,42 +291,38 @@ final class CommandChainTokenizer {
         while (cursor < length && (raw.charAt(cursor) == ' ' || raw.charAt(cursor) == '\t')) {
             cursor++;
         }
-        if (cursor >= length) {
-            return new RedirectTarget(null, cursor, missingMessage);
-        }
-
-        String target;
+        if (cursor >= length) return new RedirectTarget(null, cursor, missingMessage);
         if (raw.charAt(cursor) == '"' || raw.charAt(cursor) == '\'') {
-            char mark = raw.charAt(cursor);
-            StringBuilder targetBuf = new StringBuilder();
-            int end = -1;
-            for (int p = cursor + 1; p < length; p++) {
-                char tc = raw.charAt(p);
-                if (CommandChain.isDoubleQuoteEscape(mark, raw, p)) {
-                    targetBuf.append(raw.charAt(++p));
-                } else if (tc == mark) {
-                    end = p;
-                    break;
-                } else {
-                    targetBuf.append(tc);
-                }
-            }
-            if (end < 0) {
-                return new RedirectTarget(null, cursor, "引号没有闭合");
-            }
-            target = targetBuf.toString();
-            cursor = end + 1;
-        } else {
-            int end = cursor;
-            while (end < length && !Character.isWhitespace(raw.charAt(end)) && "&|;<>".indexOf(raw.charAt(end)) < 0) {
-                end++;
-            }
-            target = raw.substring(cursor, end);
-            cursor = end;
+            return readQuotedRedirectTarget(raw, cursor, length, missingMessage);
         }
-        if (target.isBlank()) {
-            return new RedirectTarget(null, cursor, missingMessage);
+        int end = cursor;
+        while (end < length && !Character.isWhitespace(raw.charAt(end)) && "&|;<>".indexOf(raw.charAt(end)) < 0) {
+            end++;
         }
-        return new RedirectTarget(target, cursor, null);
+        String target = raw.substring(cursor, end);
+        if (target.isBlank()) return new RedirectTarget(null, end, missingMessage);
+        return new RedirectTarget(target, end, null);
+    }
+
+    private static RedirectTarget readQuotedRedirectTarget(String raw, int cursor, int length, String missingMessage) {
+        char mark = raw.charAt(cursor);
+        StringBuilder targetBuf = new StringBuilder();
+        int end = -1;
+        for (int p = cursor + 1; p < length; p++) {
+            char tc = raw.charAt(p);
+            if (CommandChain.isDoubleQuoteEscape(mark, raw, p)) {
+                targetBuf.append(raw.charAt(++p));
+            } else if (tc == mark) {
+                end = p;
+                break;
+            } else {
+                targetBuf.append(tc);
+            }
+        }
+        if (end < 0) return new RedirectTarget(null, cursor, "引号没有闭合");
+        String target = targetBuf.toString();
+        int next = end + 1;
+        if (target.isBlank()) return new RedirectTarget(null, next, missingMessage);
+        return new RedirectTarget(target, next, null);
     }
 }

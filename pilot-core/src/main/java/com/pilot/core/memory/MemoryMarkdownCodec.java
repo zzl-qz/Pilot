@@ -310,34 +310,35 @@ final class MemoryMarkdownCodec {
     }
 
     private static IndexView truncateIndex(String raw, int entryCount) {
-        String[] lines = raw.split("\n", -1);
-        boolean truncated = false;
-        String text = raw;
-        if (lines.length > MemoryStore.MAX_INDEX_LINES) {
-            StringBuilder joined = new StringBuilder();
-            for (int i = 0; i < MemoryStore.MAX_INDEX_LINES; i++) {
-                if (i > 0) {
-                    joined.append('\n');
-                }
-                joined.append(lines[i]);
-            }
-            text = joined.toString();
-            truncated = true;
-        }
-        if (text.length() > MemoryStore.MAX_INDEX_CHARS) {
-            int end = MemoryStore.MAX_INDEX_CHARS;
-            int lineBreak = text.lastIndexOf('\n', end);
-            if (lineBreak > MemoryStore.MAX_INDEX_CHARS / 2) {
-                end = lineBreak;
-            } else if (Character.isHighSurrogate(text.charAt(end - 1))) {
-                end--;
-            }
-            text = text.substring(0, end);
-            truncated = true;
-        }
-        if (truncated) {
-            text = text.stripTrailing() + "\n…（记忆索引已截断，可用 read_memory 检索）";
-        }
+        String lineClipped = clipIndexLines(raw);
+        String charClipped = clipIndexChars(lineClipped);
+        boolean truncated = lineClipped != raw || charClipped != lineClipped;
+        String text = truncated
+                ? charClipped.stripTrailing() + "\n…（记忆索引已截断，可用 read_memory 检索）"
+                : charClipped;
         return new IndexView(text, truncated, entryCount);
+    }
+
+    private static String clipIndexLines(String raw) {
+        String[] lines = raw.split("\n", -1);
+        if (lines.length <= MemoryStore.MAX_INDEX_LINES) return raw;
+        StringBuilder joined = new StringBuilder();
+        for (int i = 0; i < MemoryStore.MAX_INDEX_LINES; i++) {
+            if (i > 0) joined.append('\n');
+            joined.append(lines[i]);
+        }
+        return joined.toString();
+    }
+
+    private static String clipIndexChars(String text) {
+        if (text.length() <= MemoryStore.MAX_INDEX_CHARS) return text;
+        int end = MemoryStore.MAX_INDEX_CHARS;
+        int lineBreak = text.lastIndexOf('\n', end);
+        if (lineBreak > MemoryStore.MAX_INDEX_CHARS / 2) {
+            end = lineBreak;
+        } else if (Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return text.substring(0, end);
     }
 }

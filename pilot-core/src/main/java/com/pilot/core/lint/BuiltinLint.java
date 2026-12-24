@@ -43,12 +43,9 @@ final class BuiltinLint {
             }
             String code = ReuseTextSupport.maskStringLiterals(line);
             Matcher numbers = NUMBER.matcher(code);
-            if (numbers.find() && !ALLOWED_NUMBERS.contains(numbers.group())) {
-                out.add(path + ": 裸数字 " + numbers.group() + "。业务阈值建议写成有名字的常量；一次性的值可以保留");
-                if (out.size() >= MAX_FINDINGS) {
-                    return List.copyOf(out);
-                }
-            }
+            if (!numbers.find() || ALLOWED_NUMBERS.contains(numbers.group())) continue;
+            out.add(path + ": 裸数字 " + numbers.group() + "。业务阈值建议写成有名字的常量；一次性的值可以保留");
+            if (out.size() >= MAX_FINDINGS) return List.copyOf(out);
         }
 
         // 2. 统计整份文件内重复出现达到阈值且本次新增行涉及的字符串字面量

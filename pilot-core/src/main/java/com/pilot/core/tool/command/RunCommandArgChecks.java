@@ -79,31 +79,22 @@ final class RunCommandArgChecks {
         boolean chained, boolean redirected, String stdinText) {
         boolean interactive = Boolean.TRUE.equals(args.getInteractive());
         boolean pty = Boolean.TRUE.equals(args.getPty());
-        if (interactive) {
-            if (!supportsTasks) {
-                return "ERROR: 当前运行环境不支持交互式命令";
-            }
-            if (!background) {
-                return "ERROR: interactive 只能配 background=true；前台调用等不到输入";
-            }
-            if (chained || redirected) {
-                return "ERROR: interactive 只支持单条命令，不能串联、管道或重定向";
-            }
-            if (stdinText != null) {
-                return "ERROR: heredoc 与 interactive=true 不能混用";
-            }
-        }
-        if (pty) {
-            if (!supportsTasks) {
-                return "ERROR: 当前运行环境不支持 PTY 伪终端命令";
-            }
-            if (!background || !interactive) {
-                return "ERROR: pty=true 需要同时设置 background=true 与 interactive=true";
-            }
-            if (chained || redirected) {
-                return "ERROR: pty=true 只支持单条命令，不能串联、管道或重定向";
-            }
-        }
+        String interactiveError = interactive
+            ? validateInteractiveOptions(supportsTasks, background, chained, redirected, stdinText) : null;
+        if (interactiveError != null) return interactiveError;
+        if (!pty) return null;
+        if (!supportsTasks) return "ERROR: 当前运行环境不支持 PTY 伪终端命令";
+        if (!background || !interactive) return "ERROR: pty=true 需要同时设置 background=true 与 interactive=true";
+        if (chained || redirected) return "ERROR: pty=true 只支持单条命令，不能串联、管道或重定向";
+        return null;
+    }
+
+    private static String validateInteractiveOptions(boolean supportsTasks, boolean background, boolean chained,
+        boolean redirected, String stdinText) {
+        if (!supportsTasks) return "ERROR: 当前运行环境不支持交互式命令";
+        if (!background) return "ERROR: interactive 只能配 background=true；前台调用等不到输入";
+        if (chained || redirected) return "ERROR: interactive 只支持单条命令，不能串联、管道或重定向";
+        if (stdinText != null) return "ERROR: heredoc 与 interactive=true 不能混用";
         return null;
     }
 
@@ -111,44 +102,37 @@ final class RunCommandArgChecks {
      * 包管理器目录选择参数（--prefix/--dir/--cwd/-C）必须严格落在当前工作区边界内
      */
     static String checkPackageDirectory(List<String> tokens, Path workdir, PathValidator paths) {
-        if (!NODE_PACKAGE_MANAGERS.contains(tokens.getFirst().toLowerCase(Locale.ROOT))) {
-            return null;
-        }
+        if (!NODE_PACKAGE_MANAGERS.contains(tokens.getFirst().toLowerCase(Locale.ROOT))) return null;
         for (int index = 1; index < tokens.size(); index++) {
             String token = tokens.get(index);
-            String selector = null;
-            String value = null;
-            if (DIR_SELECTOR_FLAGS.contains(token)) {
-                selector = token;
-                if (++index >= tokens.size()) {
-                    return selector + " 缺少目录";
-                }
-                value = tokens.get(index);
-            } else {
-                for (String flag : DIR_SELECTOR_PREFIXES) {
-                    if (token.startsWith(flag)) {
-                        selector = flag.substring(0, flag.length() - 1);
-                        value = token.substring(flag.length());
-                        break;
-                    }
-                }
-            }
-            if (selector == null) {
-                continue;
-            }
-            if (value.isBlank() || value.startsWith("-")) {
-                return selector + " 缺少目录";
-            }
-            try {
-                Path selected = paths.resolve(workdir.resolve(value).toString());
-                if (!Files.isDirectory(selected)) {
-                    return selector + " 不是现有工作区目录：" + value;
-                }
-            } catch (RuntimeException e) {
-                return selector + " 必须指向工作区内的目录：" + value;
+            boolean splitFlag = DIR_SELECTOR_FLAGS.contains(token);
+            if (splitFlag && index + 1 >= tokens.size()) return token + " 缺少目录";
+            String[] pair = splitFlag ? new String[] {token, tokens.get(++index)} : extractAttachedDirSelector(token);
+            if (pair == null) continue;
+            String error = validatePackageDirectoryTarget(pair[0], pair[1], workdir, paths);
+            if (error != null) return error;
+        }
+        return null;
+    }
+
+    private static String[] extractAttachedDirSelector(String token) {
+        for (String flag : DIR_SELECTOR_PREFIXES) {
+            if (token.startsWith(flag)) {
+                return new String[] {flag.substring(0, flag.length() - 1), token.substring(flag.length())};
             }
         }
         return null;
+    }
+
+    private static String validatePackageDirectoryTarget(String selector, String value, Path workdir,
+        PathValidator paths) {
+        if (value.isBlank() || value.startsWith("-")) return selector + " 缺少目录";
+        try {
+            Path selected = paths.resolve(workdir.resolve(value).toString());
+            return Files.isDirectory(selected) ? null : selector + " 不是现有工作区目录：" + value;
+        } catch (RuntimeException e) {
+            return selector + " 必须指向工作区内的目录：" + value;
+        }
     }
 
     /**
@@ -174,15 +158,12 @@ final class RunCommandArgChecks {
                 continue;
             }
             boolean absolute = token.startsWith("/") || token.startsWith("\\") || token.matches("^[A-Za-z]:.*");
-            if (absolute || token.contains("..")) {
-                if (workdir == null || paths == null) {
-                    return "git " + sub + " 只允许工作区内的相对路径: " + token;
-                }
-                try {
-                    paths.resolveWritable(workdir.resolve(token).toString());
-                } catch (RuntimeException e) {
-                    return "git " + sub + " 只允许工作区内的相对路径: " + token;
-                }
+            if (!absolute && !token.contains("..")) continue;
+            if (workdir == null || paths == null) return "git " + sub + " 只允许工作区内的相对路径: " + token;
+            try {
+                paths.resolveWritable(workdir.resolve(token).toString());
+            } catch (RuntimeException e) {
+                return "git " + sub + " 只允许工作区内的相对路径: " + token;
             }
         }
         return null;

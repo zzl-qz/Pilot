@@ -49,16 +49,13 @@ final class BuildTestFailureDigest {
             return "";
         }
         int maxSummaryChars = Math.max(0, MAX_DIGEST_CHARS - constraintBlock.length());
+        if (items.isEmpty() || maxSummaryChars <= HEADER.length() + 1) return constraintBlock;
         StringBuilder out = new StringBuilder();
-        if (!items.isEmpty() && maxSummaryChars > HEADER.length() + 1) {
-            out.append('\n').append(HEADER);
-            for (String item : items) {
-                String safe = SecretScrubber.scrub(trimLine(item));
-                if (out.length() + safe.length() + 3 > maxSummaryChars) {
-                    break;
-                }
-                out.append("\n- ").append(safe);
-            }
+        out.append('\n').append(HEADER);
+        for (String item : items) {
+            String safe = SecretScrubber.scrub(trimLine(item));
+            if (out.length() + safe.length() + 3 > maxSummaryChars) break;
+            out.append("\n- ").append(safe);
         }
         return out.append(constraintBlock).toString();
     }
@@ -94,19 +91,23 @@ final class BuildTestFailureDigest {
         for (int i = 0; i < len; i++) {
             char ch = text.charAt(i);
             if (ch == '\u001B' && i + 1 < len && text.charAt(i + 1) == '[') {
-                i += 2;
-                while (i < len) {
-                    char code = text.charAt(i);
-                    if (code >= '@' && code <= '~') {
-                        break;
-                    }
-                    i++;
-                }
+                i = skipAnsiEscape(text, i);
                 continue;
             }
             out.append(ch);
         }
         return out.toString();
+    }
+
+    private static int skipAnsiEscape(String text, int escIndex) {
+        int len = text.length();
+        int i = escIndex + 2;
+        while (i < len) {
+            char code = text.charAt(i);
+            if (code >= '@' && code <= '~') return i;
+            i++;
+        }
+        return len;
     }
 
     static List<String> splitLines(String text) {
@@ -115,13 +116,10 @@ final class BuildTestFailureDigest {
         int start = 0;
         for (int i = 0; i < len; i++) {
             char ch = text.charAt(i);
-            if (ch == '\n' || ch == '\r') {
-                lines.add(text.substring(start, i));
-                if (ch == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') {
-                    i++;
-                }
-                start = i + 1;
-            }
+            if (ch != '\n' && ch != '\r') continue;
+            lines.add(text.substring(start, i));
+            if (ch == '\r' && i + 1 < len && text.charAt(i + 1) == '\n') i++;
+            start = i + 1;
         }
         if (start < len) {
             lines.add(text.substring(start));

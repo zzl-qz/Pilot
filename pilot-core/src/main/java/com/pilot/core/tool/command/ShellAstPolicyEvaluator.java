@@ -136,17 +136,14 @@ final class ShellAstPolicyEvaluator {
 
         // 逐条评估 AST 提取出的命令节点，并同步子 shell 工作目录栈
         for (PilotNativeShell.ExtractedCommand cmd : state.ast.commands()) {
-            if (!cmd.argv().isEmpty()) {
-                state.syncSubshellScope(cmd.subshellScope());
-                String rawLeaf = CommandPolicy.leaf(cmd.argv().getFirst());
-                state.allCommandNames.add(rawLeaf);
-                err = "cd".equals(rawLeaf)
-                        ? ShellAstPolicyChecks.handleCdCommand(state, cmd, state.ast.commands().size() == 1)
-                        : checkSingleCommand(state, cmd);
-                if (err != null) {
-                    return Evaluation.error(err);
-                }
-            }
+            if (cmd.argv().isEmpty()) continue;
+            state.syncSubshellScope(cmd.subshellScope());
+            String rawLeaf = CommandPolicy.leaf(cmd.argv().getFirst());
+            state.allCommandNames.add(rawLeaf);
+            err = "cd".equals(rawLeaf)
+                    ? ShellAstPolicyChecks.handleCdCommand(state, cmd, state.ast.commands().size() == 1)
+                    : checkSingleCommand(state, cmd);
+            if (err != null) return Evaluation.error(err);
         }
 
         if (ast.hasEvalOrSource() && state.verifiedSourceOrExecCount == 0) {
@@ -258,12 +255,8 @@ final class ShellAstPolicyEvaluator {
         state.hostInstallReason = state.hostInstallReason != null ? state.hostInstallReason : hostInstall;
         String confirm = CommandPolicy.confirmReason(effective, cmd.heredocBody());
         state.confirmReason = state.confirmReason != null ? state.confirmReason : confirm;
-        if (confirm == null) {
-            String forbidden = CommandPolicy.forbidden(effective);
-            if (forbidden != null) {
-                return forbidden;
-            }
-        }
+        String forbidden = confirm == null ? CommandPolicy.forbidden(effective) : null;
+        if (forbidden != null) return forbidden;
         if ("curl".equals(leaf)) {
             return checkCurlCommand(state, cmd, effective, cmdWorkdir);
         }
@@ -320,23 +313,26 @@ final class ShellAstPolicyEvaluator {
 
     private static String checkReadOnlyAndGitRules(EvalState state, List<String> effective, String leaf,
                                                    Path cmdWorkdir) {
-        if ("git".equals(leaf)) {
-            int subIdx = CommandRiskGuard.gitSubcommandIndex(effective);
-            String sub = subIdx > 0 ? effective.get(subIdx).toLowerCase(Locale.ROOT) : "";
-            if (!CommandPolicy.GIT_READONLY.contains(sub)) {
-                if (state.readOnlyEnforced) {
-                    return state.scope != null && !state.scope.writable()
-                            ? "只读任务不允许 git " + sub + "，改动请通过沙箱写工具提交"
-                            : "只读沙箱模式不允许 git " + sub;
-                }
-                if (CommandPolicy.GIT_WRITE.contains(sub)) {
-                    return RunCommandTool.checkGitWrite(effective, sub, subIdx, cmdWorkdir, state.ctx.paths());
-                }
-            }
-        }
+        String gitErr = "git".equals(leaf) ? checkGitCommandRules(state, effective, cmdWorkdir) : null;
+        if (gitErr != null) return gitErr;
         if (state.readOnlyEnforced
                 && (CommandPolicy.FILE_MUTATORS.contains(leaf) || DELETE_EXECUTABLES.contains(leaf))) {
             return "只读任务不允许 " + leaf + "，改动请通过沙箱写工具提交";
+        }
+        return null;
+    }
+
+    private static String checkGitCommandRules(EvalState state, List<String> effective, Path cmdWorkdir) {
+        int subIdx = CommandRiskGuard.gitSubcommandIndex(effective);
+        String sub = subIdx > 0 ? effective.get(subIdx).toLowerCase(Locale.ROOT) : "";
+        if (CommandPolicy.GIT_READONLY.contains(sub)) return null;
+        if (state.readOnlyEnforced) {
+            return state.scope != null && !state.scope.writable()
+                    ? "只读任务不允许 git " + sub + "，改动请通过沙箱写工具提交"
+                    : "只读沙箱模式不允许 git " + sub;
+        }
+        if (CommandPolicy.GIT_WRITE.contains(sub)) {
+            return RunCommandTool.checkGitWrite(effective, sub, subIdx, cmdWorkdir, state.ctx.paths());
         }
         return null;
     }

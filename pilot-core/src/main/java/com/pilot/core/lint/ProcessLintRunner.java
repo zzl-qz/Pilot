@@ -5,6 +5,7 @@ import com.pilot.core.util.HostOs;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,17 +114,20 @@ public class ProcessLintRunner implements LintRunner {
      */
     private static void drain(InputStream input, ByteArrayOutputStream output) {
         try {
-            byte[] buf = new byte[4096];
-            int n;
-            // 输出超限时仍必须持续读空子进程管道，防止子进程写满 64KB OS 管道缓冲后永久死锁
-            while ((n = input.read(buf)) >= 0) {
-                int remaining = MAX_OUTPUT_BYTES - output.size();
-                if (remaining > 0) {
-                    output.write(buf, 0, Math.min(n, remaining));
-                }
-            }
+            drainStream(input, output);
         } catch (Exception ignored) {
             // 进程被超时终止时读端会断开，保留已读取的部分输出
+        }
+    }
+
+    private static void drainStream(InputStream input, ByteArrayOutputStream output) throws IOException {
+        byte[] buf = new byte[4096];
+        int n;
+        // 输出超限时仍必须持续读空子进程管道，防止子进程写满 64KB OS 管道缓冲后永久死锁
+        while ((n = input.read(buf)) >= 0) {
+            int remaining = MAX_OUTPUT_BYTES - output.size();
+            if (remaining <= 0) continue;
+            output.write(buf, 0, Math.min(n, remaining));
         }
     }
 

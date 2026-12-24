@@ -67,27 +67,19 @@ final class CommandChain {
     }
 
     private static Parsed parseInternal(String raw, PilotNativeShell.ShellAstAnalysis precomputedAst) {
-        String effective = raw;
-        String heredocBody = null;
-        int heredocSegmentIndex = 0;
-
-        if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
-            CommandHeredoc.Split split = CommandHeredoc.tryExtract(raw);
-            if (split == null) {
-                return parseSafeMultilineReadonly(raw, precomputedAst);
-            }
-            if (split.getError() != null) {
-                return Parsed.error(split.getError());
-            }
-            effective = split.getHeader();
-            heredocBody = split.getBody();
-            heredocSegmentIndex = split.getSegmentIndex();
+        if (raw.indexOf('\n') < 0 && raw.indexOf('\r') < 0) {
+            return parseSingleLineWithAst(raw, precomputedAst, null, 0);
         }
+        CommandHeredoc.Split split = CommandHeredoc.tryExtract(raw);
+        if (split == null) return parseSafeMultilineReadonly(raw, precomputedAst);
+        if (split.getError() != null) return Parsed.error(split.getError());
+        return parseSingleLineWithAst(split.getHeader(), precomputedAst, split.getBody(), split.getSegmentIndex());
+    }
 
+    private static Parsed parseSingleLineWithAst(String effective, PilotNativeShell.ShellAstAnalysis precomputedAst,
+                                                 String heredocBody, int heredocSegmentIndex) {
         String astReject = checkNativeShellAst(effective, precomputedAst);
-        if (astReject != null) {
-            return Parsed.error(astReject);
-        }
+        if (astReject != null) return Parsed.error(astReject);
         Parsed parsed = CommandChainTokenizer.parseSingleLine(effective, null);
         return heredocBody == null || parsed.error() != null
                 ? parsed
@@ -185,15 +177,17 @@ final class CommandChain {
         char quote = 0;
         for (int i = 0; i < normalized.length(); i++) {
             char ch = normalized.charAt(i);
+            if (quote != 0 && isDoubleQuoteEscape(quote, normalized, i)) {
+                out.append(ch).append(normalized.charAt(++i));
+                continue;
+            }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
+                out.append(ch);
+                continue;
+            }
             if (quote != 0) {
-                if (isDoubleQuoteEscape(quote, normalized, i)) {
-                    out.append(ch).append(normalized.charAt(++i));
-                } else {
-                    if (ch == quote) {
-                        quote = 0;
-                    }
-                    out.append(ch);
-                }
+                out.append(ch);
                 continue;
             }
             if (ch == '\'' || ch == '"') {

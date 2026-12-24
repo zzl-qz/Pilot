@@ -141,30 +141,28 @@ final class ProjectLintCommand {
         char quote = 0;
         for (int i = 0; i < command.length(); i++) {
             char ch = command.charAt(i);
-            if (quote != 0) {
-                if (ch == quote) {
-                    quote = 0;
-                }
+            if (quote != 0 && ch == quote) {
+                quote = 0;
                 continue;
             }
+            if (quote != 0) continue;
             if (ch == '\'' || ch == '"') {
                 quote = ch;
                 continue;
             }
-            if (ch == ';' || ch == '\n' || ch == '\r' || ch == '|' || ch == '&') {
-                if (i > start) {
-                    segments.add(command.substring(start, i));
-                }
-                if ((ch == '|' || ch == '&') && i + 1 < command.length() && command.charAt(i + 1) == ch) {
-                    i++;
-                }
-                start = i + 1;
-            }
+            if (!isShellSeparator(ch)) continue;
+            if (i > start) segments.add(command.substring(start, i));
+            if ((ch == '|' || ch == '&') && i + 1 < command.length() && command.charAt(i + 1) == ch) i++;
+            start = i + 1;
         }
         if (start < command.length()) {
             segments.add(command.substring(start));
         }
         return segments;
+    }
+
+    private static boolean isShellSeparator(char ch) {
+        return ch == ';' || ch == '\n' || ch == '\r' || ch == '|' || ch == '&';
     }
 
     private static List<String> stripEnvPrefix(List<String> tokens) {

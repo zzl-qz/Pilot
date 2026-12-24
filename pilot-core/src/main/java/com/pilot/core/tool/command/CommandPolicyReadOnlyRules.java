@@ -113,19 +113,18 @@ final class CommandPolicyReadOnlyRules {
         // 逐个排查子命令前的全局选项，禁止危险 -c 配置、外部 exec-path 与交互分页器
         for (int i = 1; i < subIndex; i++) {
             String globalFlag = tokens.get(i);
+            if ("-c".equals(globalFlag) && (i + 1 >= subIndex || !isSafeReadOnlyGitConfig(tokens.get(i + 1)))) {
+                return false;
+            }
             if ("-c".equals(globalFlag)) {
-                if (i + 1 >= subIndex || !isSafeReadOnlyGitConfig(tokens.get(i + 1))) {
-                    return false;
-                }
                 i++;
                 continue;
             }
-            if (globalFlag.startsWith("-c") && globalFlag.length() > 2) {
-                if (!isSafeReadOnlyGitConfig(globalFlag.substring(2))) {
-                    return false;
-                }
-                continue;
+            if (globalFlag.startsWith("-c") && globalFlag.length() > 2
+                    && !isSafeReadOnlyGitConfig(globalFlag.substring(2))) {
+                return false;
             }
+            if (globalFlag.startsWith("-c") && globalFlag.length() > 2) continue;
             if ("--config-env".equals(globalFlag) || globalFlag.startsWith("--config-env=")
                     || "--exec-path".equals(globalFlag) || globalFlag.startsWith("--exec-path=")
                     || "-p".equals(globalFlag) || "--paginate".equals(globalFlag)) {

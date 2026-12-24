@@ -48,11 +48,12 @@ final class CommandPty {
      * 自动探测当前平台的 PTY 能力并包装目标命令
      */
     static Wrapped wrap(List<String> command) {
-        if (command != null && !command.isEmpty()) {
-            Optional<List<String>> nativeWrapped = PilotExecClient.wrapRawPty(command);
-            if (nativeWrapped.isPresent()) {
-                return new Wrapped(nativeWrapped.get(), true, "终端：已启用原生 PTY/ConPTY 模式（pilot-exec）");
-            }
+        if (command == null || command.isEmpty()) {
+            return wrap(command, HostOs.isWindows(), HostOs.isMac(), System.getenv("PATH"));
+        }
+        Optional<List<String>> nativeWrapped = PilotExecClient.wrapRawPty(command);
+        if (nativeWrapped.isPresent()) {
+            return new Wrapped(nativeWrapped.get(), true, "终端：已启用原生 PTY/ConPTY 模式（pilot-exec）");
         }
         return wrap(command, HostOs.isWindows(), HostOs.isMac(), System.getenv("PATH"));
     }
@@ -81,15 +82,14 @@ final class CommandPty {
 
         // macOS 无 python3 时回退系统自带 BSD script
         Path bsdScript = Path.of("/usr/bin/script");
-        if (mac && Files.isExecutable(bsdScript)) {
-            List<String> wrapped = new ArrayList<>(command.size() + 3);
-            wrapped.add(bsdScript.toString());
-            wrapped.add("-q");
-            wrapped.add("/dev/null");
-            wrapped.addAll(command);
-            return new Wrapped(List.copyOf(wrapped), true, "终端：已启用 PTY 伪终端模式（BSD script）");
+        if (!mac || !Files.isExecutable(bsdScript)) {
+            return new Wrapped(command, false, "提示：当前环境未找到可用的 PTY 包装器（python3 / BSD script），已回退为标准交互管道模式。");
         }
-
-        return new Wrapped(command, false, "提示：当前环境未找到可用的 PTY 包装器（python3 / BSD script），已回退为标准交互管道模式。");
+        List<String> wrapped = new ArrayList<>(command.size() + 3);
+        wrapped.add(bsdScript.toString());
+        wrapped.add("-q");
+        wrapped.add("/dev/null");
+        wrapped.addAll(command);
+        return new Wrapped(List.copyOf(wrapped), true, "终端：已启用 PTY 伪终端模式（BSD script）");
     }
 }

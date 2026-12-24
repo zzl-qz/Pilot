@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.function.IntPredicate;
 import java.util.regex.Pattern;
 
+import lombok.Getter;
+
 /**
  * {@link ShellAstPolicyEvaluator} 的结构与专项安全校验协作者：负责 AST 结构不变量、环境变量赋值、
  * 静态变量绑定收集、重定向边界、cd/source/动态 kill 守卫与参数变量展开
@@ -31,6 +33,18 @@ final class ShellAstPolicyChecks {
     private static final Set<String> PROC_QUERY_COMMANDS = Set.of("ps", "pgrep", "pidof", "jps", "tasklist");
     private static final Set<String> PORT_QUERY_COMMANDS = Set.of("lsof", "fuser", "ss", "netstat");
     private static final Pattern NUMBER_TOKEN = Pattern.compile("\\b(\\d{1,5})\\b");
+
+    @Getter
+    private static class CdResolution {
+
+        private final Path dir; // 校验通过的目标工作目录
+        private final String error; // 失败错误文案（成功时为 null）
+
+        private CdResolution(Path dir, String error) {
+            this.dir = dir;
+            this.error = error;
+        }
+    }
 
     private ShellAstPolicyChecks() {
     }
@@ -65,24 +79,20 @@ final class ShellAstPolicyChecks {
      */
     static String checkAssignments(List<PilotNativeShell.EnvAssignment> assignments, Context ctx) {
         for (PilotNativeShell.EnvAssignment assign : assignments) {
-            String name = assign.name() == null ? "" : assign.name().strip();
-            if (name.isEmpty()) {
-                continue;
-            }
-            if ("PATH".equalsIgnoreCase(name)) {
-                if ("unset".equals(assign.scope())) {
-                    return "禁止取消设置 PATH";
-                }
-                if (ctx.tier() == SandboxTier.UNSANDBOXED
-                        || !CommandPolicy.isSafePathUpdate(assign.value(), ctx.workdir(), ctx.paths())) {
-                    return "禁止将 PATH 修改为非受信任目录：" + assign.value();
-                }
-            } else {
-                String problem = CommandPolicy.unsafeEnv(name);
-                if (problem != null) {
-                    return problem;
-                }
-            }
+            String err = checkSingleAssignment(assign, ctx);
+            if (err != null) return err;
+        }
+        return null;
+    }
+
+    private static String checkSingleAssignment(PilotNativeShell.EnvAssignment assign, Context ctx) {
+        String name = assign.name() == null ? "" : assign.name().strip();
+        if (name.isEmpty()) return null;
+        if (!"PATH".equalsIgnoreCase(name)) return CommandPolicy.unsafeEnv(name);
+        if ("unset".equals(assign.scope())) return "禁止取消设置 PATH";
+        if (ctx.tier() == SandboxTier.UNSANDBOXED
+                || !CommandPolicy.isSafePathUpdate(assign.value(), ctx.workdir(), ctx.paths())) {
+            return "禁止将 PATH 修改为非受信任目录：" + assign.value();
         }
         return null;
     }
@@ -140,18 +150,21 @@ final class ShellAstPolicyChecks {
             List<String> targets = !redir.dynamicTarget() && !CommandPolicy.hasDynamicSyntax(redir.target())
                     ? List.of(redir.target())
                     : CommandPolicy.expandStaticVars(redir.target(), state.bindings);
-            if (targets == null) {
-                if (state.ctx.tier() != SandboxTier.FULL_SANDBOX) {
-                    return (write ? "非完整沙箱下禁止动态路径输出重定向：" : "非完整沙箱下禁止动态路径输入重定向：") + redir.target();
-                }
-                continue;
+            if (targets == null && state.ctx.tier() != SandboxTier.FULL_SANDBOX) {
+                return (write ? "非完整沙箱下禁止动态路径输出重定向：" : "非完整沙箱下禁止动态路径输入重定向：") + redir.target();
             }
-            for (String concrete : targets) {
-                String err = validateConcreteRedirect(state, redir.operator(), concrete, write);
-                if (err != null) {
-                    return err;
-                }
-            }
+            if (targets == null) continue;
+            String err = validateConcreteRedirects(state, redir.operator(), targets, write);
+            if (err != null) return err;
+        }
+        return null;
+    }
+
+    private static String validateConcreteRedirects(EvalState state, String operator, List<String> targets,
+                                                    boolean write) {
+        for (String concrete : targets) {
+            String err = validateConcreteRedirect(state, operator, concrete, write);
+            if (err != null) return err;
         }
         return null;
     }
@@ -202,24 +215,30 @@ final class ShellAstPolicyChecks {
 
         Path nextDir = state.activeWorkdir;
         for (String item : targets) {
-            if (item.isBlank() || "-".equals(item) || item.startsWith("~")) {
-                return "cd 目标无效：目录必须落在工作区内（" + item + "）";
-            }
-            try {
-                Path resolved = state.ctx.paths().resolve(state.activeWorkdir.resolve(item).toString());
-                if (Files.exists(resolved) && !Files.isDirectory(resolved)) {
-                    return "cd 目标不是目录：" + item;
-                }
-                nextDir = resolved;
-            } catch (RuntimeException e) {
-                return "cd 目标无效：" + e.getMessage();
-            }
+            CdResolution step = resolveCdTarget(state, item);
+            if (step.getError() != null) return step.getError();
+            nextDir = step.getDir();
         }
         if (state.scope != null && !state.scope.allowsCommandArgs(cmd.argv())) {
             return state.scope.commandHint(String.join(" ", cmd.argv()));
         }
         state.setCurrentWorkdir(nextDir);
         return null;
+    }
+
+    private static CdResolution resolveCdTarget(EvalState state, String item) {
+        if (item.isBlank() || "-".equals(item) || item.startsWith("~")) {
+            return new CdResolution(null, "cd 目标无效：目录必须落在工作区内（" + item + "）");
+        }
+        try {
+            Path resolved = state.ctx.paths().resolve(state.activeWorkdir.resolve(item).toString());
+            if (Files.exists(resolved) && !Files.isDirectory(resolved)) {
+                return new CdResolution(null, "cd 目标不是目录：" + item);
+            }
+            return new CdResolution(resolved, null);
+        } catch (RuntimeException e) {
+            return new CdResolution(null, "cd 目标无效：" + e.getMessage());
+        }
     }
 
     /**
@@ -286,12 +305,13 @@ final class ShellAstPolicyChecks {
     }
 
     static boolean tokenHasExpansion(PilotNativeShell.ExtractedCommand cmd, List<String> effective, int idx) {
-        if (cmd != null && cmd.argHasExpansion() != null && cmd.argHasExpansion().size() == cmd.argv().size()) {
-            int offset = cmd.argv().size() - effective.size();
-            if (offset >= 0 && offset + idx < cmd.argHasExpansion().size()
-                    && cmd.argv().subList(offset, cmd.argv().size()).equals(effective)) {
-                return Boolean.TRUE.equals(cmd.argHasExpansion().get(offset + idx));
-            }
+        if (cmd == null || cmd.argHasExpansion() == null || cmd.argHasExpansion().size() != cmd.argv().size()) {
+            return idx >= 0 && idx < effective.size() && CommandPolicy.hasDynamicSyntax(effective.get(idx));
+        }
+        int offset = cmd.argv().size() - effective.size();
+        if (offset >= 0 && offset + idx < cmd.argHasExpansion().size()
+                && cmd.argv().subList(offset, cmd.argv().size()).equals(effective)) {
+            return Boolean.TRUE.equals(cmd.argHasExpansion().get(offset + idx));
         }
         return idx >= 0 && idx < effective.size() && CommandPolicy.hasDynamicSyntax(effective.get(idx));
     }
@@ -319,15 +339,19 @@ final class ShellAstPolicyChecks {
     private static List<List<String>> substituteTokenAt(List<List<String>> base, int idx, List<String> values) {
         List<List<String>> next = new ArrayList<>();
         for (List<String> row : base) {
-            for (String value : values) {
-                if (next.size() >= CommandPolicy.MAX_STATIC_EXPANDED) {
-                    return null;
-                }
-                List<String> copy = new ArrayList<>(row);
-                copy.set(idx, value);
-                next.add(copy);
-            }
+            if (!appendSubstitutedValues(next, row, idx, values)) return null;
         }
         return next;
+    }
+
+    private static boolean appendSubstitutedValues(List<List<String>> next, List<String> row, int idx,
+                                                   List<String> values) {
+        for (String value : values) {
+            if (next.size() >= CommandPolicy.MAX_STATIC_EXPANDED) return false;
+            List<String> copy = new ArrayList<>(row);
+            copy.set(idx, value);
+            next.add(copy);
+        }
+        return true;
     }
 }

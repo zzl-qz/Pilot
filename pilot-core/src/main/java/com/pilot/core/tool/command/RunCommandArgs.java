@@ -158,14 +158,13 @@ class RunCommandArgs {
         properties.put("unsandboxed",
             Map.of("type", "boolean", "default", false, "description", "可选：确需脱离 OS 沙箱（如全局安装）时设 true，经用户确认仅本次生效"));
         properties.put("escalation_reason", ToolSchemas.string("可选：unsandboxed=true 时的简明原因"));
-        if (supportsBackground) {
-            properties.put("background", Map.of("type", "boolean", "default", false, "description",
-                "仅常驻服务或 interactive=true 时设 true；普通测试与构建保持 false（默认 false，超时自动转后台）"));
-            properties.put("interactive", Map.of("type", "boolean", "default", false, "description",
-                "保留 stdin 供 command_input 写入（须配 background=true 且单条命令）"));
-            properties.put("pty", Map.of("type", "boolean", "default", false, "description",
-                "可选：启用 PTY（须 background=true 且 interactive=true；Windows 回退管道）"));
-        }
+        if (!supportsBackground) return ToolSchemas.object(properties, List.of("command"));
+        properties.put("background", Map.of("type", "boolean", "default", false, "description",
+            "仅常驻服务或 interactive=true 时设 true；普通测试与构建保持 false（默认 false，超时自动转后台）"));
+        properties.put("interactive", Map.of("type", "boolean", "default", false, "description",
+            "保留 stdin 供 command_input 写入（须配 background=true 且单条命令）"));
+        properties.put("pty", Map.of("type", "boolean", "default", false, "description",
+            "可选：启用 PTY（须 background=true 且 interactive=true；Windows 回退管道）"));
         return ToolSchemas.object(properties, List.of("command"));
     }
 

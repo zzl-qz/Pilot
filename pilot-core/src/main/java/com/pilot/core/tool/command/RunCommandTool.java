@@ -407,11 +407,9 @@ public class RunCommandTool implements Tool, ProducesCheck {
     private String finalizeOutputText(String rawText, boolean terminal, boolean healsClasspath, Prepared prepared,
         String rawCommand, String cacheKey) {
         String text = rawText;
-        if (healsClasspath && terminal && !prepared.background()) {
-            int restored = ClasspathSelfHeal.restoreMissing();
-            if (restored > 0) {
-                text = text + "\n注意：本次构建删掉了 " + restored + " 个运行中的 class 文件，已从启动快照恢复，服务无需重启。";
-            }
+        int restored = healsClasspath && terminal && !prepared.background() ? ClasspathSelfHeal.restoreMissing() : 0;
+        if (restored > 0) {
+            text = text + "\n注意：本次构建删掉了 " + restored + " 个运行中的 class 文件，已从启动快照恢复，服务无需重启。";
         }
         if (terminal && RunCommandOutputFormatter.sandboxRunnerFailed(text)) {
             // fail-closed 语义：沙箱没建立起来时命令根本没执行，明确引导修复权限而非排查业务日志

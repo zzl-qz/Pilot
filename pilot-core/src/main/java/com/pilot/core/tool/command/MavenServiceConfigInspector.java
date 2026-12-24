@@ -92,31 +92,27 @@ final class MavenServiceConfigInspector {
         if (!Files.isDirectory(srcMain)) {
             return null;
         }
+        List<Path> files;
         try (Stream<Path> walk = Files.walk(srcMain, 8)) {
-            List<Path> files =
-                walk.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().endsWith(".java"))
-                    .sorted(Comparator.comparingInt(MavenServiceConfigInspector::javaFileScanPriority))
-                    .limit(MAX_JAVA_SCAN_FILES).toList();
-            for (Path file : files) {
-                String code = ServiceRecipeSupport.readBounded(realRoot, file);
-                if (literalNeedle != null) {
-                    if (code.contains(literalNeedle)) {
-                        return literalNeedle;
-                    }
-                } else {
-                    Matcher m = HEALTH_ROUTE_MAPPING.matcher(code);
-                    if (m.find()) {
-                        return m.group(1);
-                    }
-                    if (MANAGE_HEALTH_LITERAL.matcher(code).find()) {
-                        return "/_manage/health";
-                    }
-                }
-            }
+            files = walk.filter(Files::isRegularFile).filter(p -> p.getFileName().toString().endsWith(".java"))
+                .sorted(Comparator.comparingInt(MavenServiceConfigInspector::javaFileScanPriority))
+                .limit(MAX_JAVA_SCAN_FILES).toList();
         } catch (IOException e) {
             log.debug("扫描 Java 主源码失败 ({}): {}", srcMain, e.getMessage());
+            return null;
+        }
+        for (Path file : files) {
+            String matched = matchJavaFile(ServiceRecipeSupport.readBounded(realRoot, file), literalNeedle);
+            if (matched != null) return matched;
         }
         return null;
+    }
+
+    private static String matchJavaFile(String code, String literalNeedle) {
+        if (literalNeedle != null) return code.contains(literalNeedle) ? literalNeedle : null;
+        Matcher m = HEALTH_ROUTE_MAPPING.matcher(code);
+        if (m.find()) return m.group(1);
+        return MANAGE_HEALTH_LITERAL.matcher(code).find() ? "/_manage/health" : null;
     }
 
     private static int[] parsePropertiesPorts(String text) {
@@ -155,12 +151,10 @@ final class MavenServiceConfigInspector {
                 continue;
             }
             int matchedPort = ServiceRecipeSupport.firstPort(YAML_PORT_VALUE, line);
-            if (matchedPort > 0) {
-                if (inMgmtServer) {
-                    mgmtPort = matchedPort;
-                } else if (!springMode || "server".equals(topSection)) {
-                    serverPort = serverPort == 0 ? matchedPort : serverPort;
-                }
+            if (matchedPort > 0 && inMgmtServer) {
+                mgmtPort = matchedPort;
+            } else if (matchedPort > 0 && (!springMode || "server".equals(topSection)) && serverPort == 0) {
+                serverPort = matchedPort;
             }
             if (!springMode && mgmtPort == 0) {
                 mgmtPort = ServiceRecipeSupport.firstPort(YAML_MANAGE_PORT, line);
@@ -170,63 +164,53 @@ final class MavenServiceConfigInspector {
     }
 
     private static int[] inspectCustomResourcePorts(Path realRoot, Path resDir) {
-        try (Stream<Path> files = Files.list(resDir)) {
-            List<Path> candidates = files.filter(Files::isRegularFile).sorted().toList();
-            for (Path file : candidates) {
-                String fn = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (fn.startsWith("logback") || fn.startsWith("log4j")
-                    || (!fn.endsWith(".yml") && !fn.endsWith(".yaml") && !fn.endsWith(".properties"))) {
-                    continue;
-                }
-                String text = ServiceRecipeSupport.readBounded(realRoot, file);
-                int[] parsed = fn.endsWith(".properties") ? parsePropertiesPorts(text) : parseYamlPorts(text, false);
-                if (parsed[0] > 0) {
-                    return parsed;
-                }
-            }
-        } catch (IOException e) {
-            log.debug("扫描自定义资源端口配置失败 ({}): {}", resDir, e.getMessage());
+        List<Path> candidates = listRegularFilesSorted(resDir, "扫描自定义资源端口配置失败");
+        for (Path file : candidates) {
+            String fn = file.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (fn.startsWith("logback") || fn.startsWith("log4j")
+                || (!fn.endsWith(".yml") && !fn.endsWith(".yaml") && !fn.endsWith(".properties"))) continue;
+            String text = ServiceRecipeSupport.readBounded(realRoot, file);
+            int[] parsed = fn.endsWith(".properties") ? parsePropertiesPorts(text) : parseYamlPorts(text, false);
+            if (parsed[0] > 0) return parsed;
         }
         return new int[] {0, 0};
     }
 
     private static String detectJavaHealthPath(Path realRoot, Path dir, String rawPom, boolean springBoot,
         boolean separateMgmtPort, int managePort) {
-        if (springBoot) {
-            String runtimePom = MavenServiceDetector.stripTestDependencies(MavenServiceDetector.stripXmlComments(rawPom));
-            if (runtimePom.toLowerCase(Locale.ROOT).contains("spring-boot-starter-actuator") && !separateMgmtPort) {
-                return "/actuator/health";
-            }
-        }
+        if (hasSpringBootActuatorOnMainPort(rawPom, springBoot, separateMgmtPort)) return "/actuator/health";
         String found = scanJavaMainFiles(realRoot, dir, null);
-        if (found == null) {
-            found = scanResourceManageHealth(realRoot, dir.resolve("src/main/resources"));
-        }
-        if (found != null) {
-            return found;
-        }
+        if (found == null) found = scanResourceManageHealth(realRoot, dir.resolve("src/main/resources"));
+        if (found != null) return found;
         return !springBoot && managePort > 0 ? "" : "/";
     }
 
+    private static boolean hasSpringBootActuatorOnMainPort(String rawPom, boolean springBoot,
+        boolean separateMgmtPort) {
+        if (!springBoot || separateMgmtPort) return false;
+        String runtimePom = MavenServiceDetector.stripTestDependencies(MavenServiceDetector.stripXmlComments(rawPom));
+        return runtimePom.toLowerCase(Locale.ROOT).contains("spring-boot-starter-actuator");
+    }
+
     private static String scanResourceManageHealth(Path realRoot, Path resDir) {
-        if (!Files.isDirectory(resDir)) {
-            return null;
-        }
-        try (Stream<Path> files = Files.list(resDir)) {
-            List<Path> candidates = files.filter(Files::isRegularFile).sorted().toList();
-            for (Path file : candidates) {
-                String fn = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                if (!fn.endsWith(".yml") && !fn.endsWith(".yaml") && !fn.endsWith(".properties")) {
-                    continue;
-                }
-                if (MANAGE_HEALTH_LITERAL.matcher(ServiceRecipeSupport.readBounded(realRoot, file)).find()) {
-                    return "/_manage/health";
-                }
+        if (!Files.isDirectory(resDir)) return null;
+        for (Path file : listRegularFilesSorted(resDir, "扫描资源文件健康检查路径失败")) {
+            String fn = file.getFileName().toString().toLowerCase(Locale.ROOT);
+            if (!fn.endsWith(".yml") && !fn.endsWith(".yaml") && !fn.endsWith(".properties")) continue;
+            if (MANAGE_HEALTH_LITERAL.matcher(ServiceRecipeSupport.readBounded(realRoot, file)).find()) {
+                return "/_manage/health";
             }
-        } catch (IOException e) {
-            log.debug("扫描资源文件健康检查路径失败 ({}): {}", resDir, e.getMessage());
         }
         return null;
+    }
+
+    private static List<Path> listRegularFilesSorted(Path dir, String failureLabel) {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.filter(Files::isRegularFile).sorted().toList();
+        } catch (IOException e) {
+            log.debug("{} ({}): {}", failureLabel, dir, e.getMessage());
+            return List.of();
+        }
     }
 
     private static int javaFileScanPriority(Path file) {

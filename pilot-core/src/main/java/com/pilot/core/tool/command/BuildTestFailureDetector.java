@@ -29,16 +29,14 @@ final class BuildTestFailureDetector {
             return BuildTestFailureDigest.Kind.NONE;
         }
         CommandChain.Parsed parsed = CommandChain.parse(command.strip());
-        if (parsed.error() == null && !parsed.segments().isEmpty()) {
-            for (CommandChain.Segment segment : parsed.segments()) {
-                BuildTestFailureDigest.Kind kind = detectSegmentKind(segment.tokens());
-                if (kind != BuildTestFailureDigest.Kind.NONE) {
-                    return kind;
-                }
-            }
-            return BuildTestFailureDigest.Kind.NONE;
+        if (parsed.error() != null || parsed.segments().isEmpty()) {
+            return detectSegmentKind(List.of(command.strip().split("\\s+")));
         }
-        return detectSegmentKind(List.of(command.strip().split("\\s+")));
+        for (CommandChain.Segment segment : parsed.segments()) {
+            BuildTestFailureDigest.Kind kind = detectSegmentKind(segment.tokens());
+            if (kind != BuildTestFailureDigest.Kind.NONE) return kind;
+        }
+        return BuildTestFailureDigest.Kind.NONE;
     }
 
     private static BuildTestFailureDigest.Kind detectSegmentKind(List<String> rawTokens) {

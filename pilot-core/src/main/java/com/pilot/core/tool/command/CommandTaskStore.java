@@ -82,26 +82,32 @@ class CommandTaskStore {
         Path target = metadataFile(task);
         IOException failure = null;
         for (int attempt = 0; attempt < PERSIST_MAX_ATTEMPTS; attempt++) {
-            try {
-                FileTrees.writeAtomic(target, mapper.writeValueAsString(task));
-                return;
-            } catch (FileSystemException e) {
-                failure = e;
-                if (attempt < PERSIST_MAX_ATTEMPTS - 1) {
-                    try {
-                        Thread.sleep(PERSIST_RETRY_BASE_MILLIS * (attempt + 1));
-                    } catch (InterruptedException interrupted) {
-                        Thread.currentThread().interrupt();
-                        break;
-                    }
-                }
-            } catch (IOException e) {
-                failure = e;
-                break;
-            }
+            failure = tryWriteMetadata(target, task);
+            if (failure == null) return;
+            if (!(failure instanceof FileSystemException) || !sleepPersistRetry(attempt)) break;
         }
         log.warn("命令状态持久化失败，继续保持进程生命周期：{}（{}）", task.taskId(),
             failure == null ? "interrupted" : failure.toString());
+    }
+
+    private IOException tryWriteMetadata(Path target, CommandTaskManager.Task task) {
+        try {
+            FileTrees.writeAtomic(target, mapper.writeValueAsString(task));
+            return null;
+        } catch (IOException e) {
+            return e;
+        }
+    }
+
+    private static boolean sleepPersistRetry(int attempt) {
+        if (attempt >= PERSIST_MAX_ATTEMPTS - 1) return true;
+        try {
+            Thread.sleep(PERSIST_RETRY_BASE_MILLIS * (attempt + 1));
+            return true;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**
@@ -110,18 +116,24 @@ class CommandTaskStore {
     void recoverAll(Map<String, CommandTaskEntry> entries) {
         try {
             Files.createDirectories(storage);
-            try (DirectoryStream<Path> sessions = Files.newDirectoryStream(storage)) {
-                for (Path directory : sessions) {
-                    if (!Files.isDirectory(directory) || Files.isSymbolicLink(directory)) {
-                        continue;
-                    }
-                    recoverSessionDirectory(directory, entries);
-                }
-            }
+            recoverAllSessions(entries);
             prune(entries, retainedLimit);
         } catch (IOException e) {
             throw new UncheckedIOException("恢复命令任务失败", e);
         }
+    }
+
+    private void recoverAllSessions(Map<String, CommandTaskEntry> entries) throws IOException {
+        try (DirectoryStream<Path> sessions = Files.newDirectoryStream(storage)) {
+            for (Path directory : sessions) {
+                recoverSessionIfDirectory(directory, entries);
+            }
+        }
+    }
+
+    private void recoverSessionIfDirectory(Path directory, Map<String, CommandTaskEntry> entries) {
+        if (!Files.isDirectory(directory) || Files.isSymbolicLink(directory)) return;
+        recoverSessionDirectory(directory, entries);
     }
 
     /**
@@ -163,14 +175,18 @@ class CommandTaskStore {
     private void recoverSessionDirectory(Path directory, Map<String, CommandTaskEntry> entries) {
         try (DirectoryStream<Path> files = Files.newDirectoryStream(directory, "cmd_*.json")) {
             for (Path file : files) {
-                try {
-                    recoverTask(file, entries);
-                } catch (IOException | RuntimeException e) {
-                    log.warn("跳过无法恢复的命令记录 {}（{}）", file, e.getClass().getSimpleName());
-                }
+                recoverTaskSafely(file, entries);
             }
         } catch (IOException e) {
             log.warn("无法读取会话命令目录 {}（{}）", directory, e.getClass().getSimpleName());
+        }
+    }
+
+    private void recoverTaskSafely(Path file, Map<String, CommandTaskEntry> entries) {
+        try {
+            recoverTask(file, entries);
+        } catch (IOException | RuntimeException e) {
+            log.warn("跳过无法恢复的命令记录 {}（{}）", file, e.getClass().getSimpleName());
         }
     }
 
@@ -192,21 +208,23 @@ class CommandTaskStore {
         }
 
         CommandTaskEntry entry = new CommandTaskEntry(task, List.of(), false);
-        Path logPath = logFile(task);
-        if (Files.exists(logPath)) {
-            long logSize = Files.size(logPath);
-            Checks.isTrue(logSize <= outputLimit && !Files.isSymbolicLink(logPath),
-                () -> new IOException("Invalid task log"));
-            entry.setLogBytes(logSize);
-            long points = 0L;
-            try (Reader reader = Files.newBufferedReader(logPath, StandardCharsets.UTF_8)) {
-                while (CommandTaskLogStore.readCodePoint(reader) >= 0) {
-                    points++;
-                }
-            }
-            entry.setLogPoints(points);
-        }
+        restoreLogMetrics(entry, logFile(task));
         persist(task);
         entries.put(task.taskId(), entry);
+    }
+
+    private void restoreLogMetrics(CommandTaskEntry entry, Path logPath) throws IOException {
+        if (!Files.exists(logPath)) return;
+        long logSize = Files.size(logPath);
+        Checks.isTrue(logSize <= outputLimit && !Files.isSymbolicLink(logPath),
+            () -> new IOException("Invalid task log"));
+        entry.setLogBytes(logSize);
+        long points = 0L;
+        try (Reader reader = Files.newBufferedReader(logPath, StandardCharsets.UTF_8)) {
+            while (CommandTaskLogStore.readCodePoint(reader) >= 0) {
+                points++;
+            }
+        }
+        entry.setLogPoints(points);
     }
 }

@@ -150,13 +150,12 @@ final class ProjectServiceStackDetectors {
                 case "nest" -> lower.contains("nest") || deps.contains("@nestjs/core");
                 default -> lower.contains(p.getLabel()) || deps.contains(p.getLabel());
             };
-            if (matched) {
-                boolean preview = "preview".equals(scriptName) || scriptName.startsWith("preview:")
-                    || scriptName.startsWith("preview-") || scriptName.startsWith("preview_");
-                return "vite".equals(p.getLabel()) && preview
-                    ? new NodeProfile(p.getKind(), p.getLabel(), p.getDefaultName(), 4173, true, p.getReadyPattern())
-                    : p;
-            }
+            if (!matched) continue;
+            boolean preview = "preview".equals(scriptName) || scriptName.startsWith("preview:")
+                || scriptName.startsWith("preview-") || scriptName.startsWith("preview_");
+            return "vite".equals(p.getLabel()) && preview
+                ? new NodeProfile(p.getKind(), p.getLabel(), p.getDefaultName(), 4173, true, p.getReadyPattern())
+                : p;
         }
         return GENERIC_NODE_PROFILE;
     }
@@ -317,14 +316,13 @@ final class ProjectServiceStackDetectors {
             return null;
         }
         for (String crate : RUST_WEB_CRATES) {
-            if (Pattern.compile("(?m)^\\s*" + Pattern.quote(crate) + "\\s*=").matcher(lower).find()
-                || lower.contains("\"" + crate + "\"")) {
-                int port = "axum".equals(crate) ? 3000 : ("rocket".equals(crate) ? 8000 : 8080);
-                return new DetectedService(ProjectServiceDetector.deriveServiceName(workdir, "", "api"), "rust-" + crate,
-                    workdir, "cargo run", port, DEFAULT_PORT_ENV,
-                    ProjectServiceDetector.loopbackReadyUrl(DEFAULT_PORT_ENV),
-                    "(?i)listening|rocket has launched|starting", "Cargo.toml (" + crate + ")");
-            }
+            if (!Pattern.compile("(?m)^\\s*" + Pattern.quote(crate) + "\\s*=").matcher(lower).find()
+                && !lower.contains("\"" + crate + "\"")) continue;
+            int port = "axum".equals(crate) ? 3000 : ("rocket".equals(crate) ? 8000 : 8080);
+            return new DetectedService(ProjectServiceDetector.deriveServiceName(workdir, "", "api"), "rust-" + crate,
+                workdir, "cargo run", port, DEFAULT_PORT_ENV,
+                ProjectServiceDetector.loopbackReadyUrl(DEFAULT_PORT_ENV),
+                "(?i)listening|rocket has launched|starting", "Cargo.toml (" + crate + ")");
         }
         return null;
     }

@@ -32,13 +32,11 @@ public final class TerminalCommandPolicy {
         }
 
         PathValidator paths = new PathValidator(workspace);
-        if (args != null && !args.isEmpty()) {
-            List<String> tokens = new ArrayList<>(args.size() + 1);
-            tokens.add(command.strip());
-            tokens.addAll(args);
-            return validateSingleSegment(tokens, null, null, workdir, paths, null);
-        }
-        return validateShellCommand(command.strip(), workdir, paths);
+        if (args == null || args.isEmpty()) return validateShellCommand(command.strip(), workdir, paths);
+        List<String> tokens = new ArrayList<>(args.size() + 1);
+        tokens.add(command.strip());
+        tokens.addAll(args);
+        return validateSingleSegment(tokens, null, null, workdir, paths, null);
     }
 
     private static String validateEnv(Map<String, String> env) {
@@ -136,16 +134,19 @@ public final class TerminalCommandPolicy {
         if (argsProblem != null) {
             return argsProblem;
         }
-        if (redirectTo != null && !"/dev/null".equals(redirectTo) && !"nul".equalsIgnoreCase(redirectTo)) {
-            try {
-                paths.resolveWritable(workdir.resolve(redirectTo).toString());
-            } catch (RuntimeException e) {
-                return "输出重定向必须写在工作区内：" + redirectTo;
-            }
-        }
-        if (effectiveSegments != null) {
-            effectiveSegments.add(effective);
-        }
+        String redirectErr = validateRedirectTarget(paths, workdir, redirectTo);
+        if (redirectErr != null) return redirectErr;
+        if (effectiveSegments != null) effectiveSegments.add(effective);
         return null;
+    }
+
+    private static String validateRedirectTarget(PathValidator paths, Path workdir, String redirectTo) {
+        if (redirectTo == null || "/dev/null".equals(redirectTo) || "nul".equalsIgnoreCase(redirectTo)) return null;
+        try {
+            paths.resolveWritable(workdir.resolve(redirectTo).toString());
+            return null;
+        } catch (RuntimeException e) {
+            return "输出重定向必须写在工作区内：" + redirectTo;
+        }
     }
 }

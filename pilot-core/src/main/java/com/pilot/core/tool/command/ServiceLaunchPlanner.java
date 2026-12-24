@@ -184,23 +184,27 @@ final class ServiceLaunchPlanner {
             v.getRawReadyPattern());
         Map<String, String> injectedEnv = new LinkedHashMap<>(v.getRequest().env());
         String injectedPortEnv = resolvedPort == null ? null : v.getPortEnv();
-        if (resolvedPort != null) {
-            String portStr = String.valueOf(resolvedPort);
-            injectedEnv.put(v.getPortEnv(), portStr);
-            if (v.getRequest().portEnv() == null && inferred != null && inferred.portEnv() != null
-                && !inferred.portEnv().equalsIgnoreCase(v.getPortEnv())
-                && ServiceReadinessProbe.resolvePortEnv(inferred.portEnv()) != null) {
-                injectedEnv.putIfAbsent(inferred.portEnv(), portStr);
-            }
-            if (v.getRequest().portEnv() == null
-                && isSpringBootOrJavaJar(v.getPrepared().command(), v.getPrepared().workdir(), inferred)) {
-                injectedEnv.putIfAbsent("SERVER_PORT", portStr);
-            }
-        }
+        injectResolvedPortEnv(injectedEnv, v, inferred, resolvedPort);
         List<String> effectiveCommand = resolvedPort != null
             ? applyAllocatedPort(v.getPrepared().command(), v.getPrepared().workdir(), resolvedPort)
             : v.getPrepared().command();
         return new LaunchPlan(resolvedPort, injectedPortEnv, spec, effectiveCommand, Map.copyOf(injectedEnv), null);
+    }
+
+    private static void injectResolvedPortEnv(Map<String, String> injectedEnv, ValidatedStart v,
+        ProjectServiceDetector.DetectedService inferred, Integer resolvedPort) {
+        if (resolvedPort == null) return;
+        String portStr = String.valueOf(resolvedPort);
+        injectedEnv.put(v.getPortEnv(), portStr);
+        if (v.getRequest().portEnv() == null && inferred != null && inferred.portEnv() != null
+            && !inferred.portEnv().equalsIgnoreCase(v.getPortEnv())
+            && ServiceReadinessProbe.resolvePortEnv(inferred.portEnv()) != null) {
+            injectedEnv.putIfAbsent(inferred.portEnv(), portStr);
+        }
+        if (v.getRequest().portEnv() == null
+            && isSpringBootOrJavaJar(v.getPrepared().command(), v.getPrepared().workdir(), inferred)) {
+            injectedEnv.putIfAbsent("SERVER_PORT", portStr);
+        }
     }
 
     static ProjectServiceDetector.DetectedService inferServiceForWorkdir(Path workdir, String rawCommand,
@@ -219,14 +223,17 @@ final class ServiceLaunchPlanner {
                 return svc;
             }
         }
-        if (portEnv != null && !portEnv.isBlank()) {
-            List<ProjectServiceDetector.DetectedService> byEnv =
-                local.stream().filter(svc -> portEnv.equalsIgnoreCase(svc.portEnv())).toList();
-            if (byEnv.size() == 1) {
-                return byEnv.getFirst();
-            }
-        }
+        ProjectServiceDetector.DetectedService byEnv = findUniqueByPortEnv(local, portEnv);
+        if (byEnv != null) return byEnv;
         return local.size() == 1 ? local.getFirst() : null;
+    }
+
+    private static ProjectServiceDetector.DetectedService findUniqueByPortEnv(
+        List<ProjectServiceDetector.DetectedService> local, String portEnv) {
+        if (portEnv == null || portEnv.isBlank()) return null;
+        List<ProjectServiceDetector.DetectedService> byEnv =
+            local.stream().filter(svc -> portEnv.equalsIgnoreCase(svc.portEnv())).toList();
+        return byEnv.size() == 1 ? byEnv.getFirst() : null;
     }
 
     static List<String> applyAllocatedPort(List<String> command, Path workdir, int resolvedPort) {
@@ -305,19 +312,28 @@ final class ServiceLaunchPlanner {
         Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
         Set<Integer> ports = new LinkedHashSet<>();
         for (Pattern pattern : ACTUAL_PORT_PATTERNS) {
-            Matcher m = pattern.matcher(logText);
-            while (m.find()) {
-                try {
-                    int port = Integer.parseInt(m.group(1));
-                    if (port >= 1 && port <= 65535 && !protectedPorts.contains(port)) {
-                        ports.add(port);
-                    }
-                } catch (NumberFormatException e) {
-                    log.debug("忽略无法解析的日志端口片段：{}", m.group(1));
-                }
-            }
+            collectPortsForPattern(pattern, logText, protectedPorts, ports);
         }
         return List.copyOf(ports);
+    }
+
+    private static void collectPortsForPattern(Pattern pattern, String logText, Set<Integer> protectedPorts,
+        Set<Integer> ports) {
+        Matcher m = pattern.matcher(logText);
+        while (m.find()) {
+            int port = parseValidPort(m.group(1));
+            if (port > 0 && !protectedPorts.contains(port)) ports.add(port);
+        }
+    }
+
+    private static int parseValidPort(String raw) {
+        try {
+            int port = Integer.parseInt(raw);
+            return port >= 1 && port <= 65535 ? port : 0;
+        } catch (NumberFormatException e) {
+            log.debug("忽略无法解析的日志端口片段：{}", raw);
+            return 0;
+        }
     }
 
     static ServiceReadinessProbe.ValidatedReadyUrl rewriteReadyUrlPort(ServiceReadinessProbe.ValidatedReadyUrl target,

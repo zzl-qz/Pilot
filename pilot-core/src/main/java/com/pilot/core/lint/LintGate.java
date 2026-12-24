@@ -197,18 +197,20 @@ public class LintGate {
         if (frozen != null && !definition.equals(ProjectLint.digest(workspace, frozen))) {
             return LintAssessment.tampered();
         }
-        if (changedFiles != null) {
-            for (String path : changedFiles) {
-                if (ProjectLint.isProtectedConfig(path)) {
-                    return LintAssessment.tampered();
-                }
-            }
-        }
+        if (hasProtectedConfigChange(changedFiles)) return LintAssessment.tampered();
         String added = LintLocalChecks.addedSuppressions(workspace, productionSources(changedFiles), originalText);
         if (!added.isBlank()) {
             return LintAssessment.suppressed(added);
         }
         return null;
+    }
+
+    private static boolean hasProtectedConfigChange(Collection<String> changedFiles) {
+        if (changedFiles == null) return false;
+        for (String path : changedFiles) {
+            if (ProjectLint.isProtectedConfig(path)) return true;
+        }
+        return false;
     }
 
     private LintAssessment retain(LintAssessment assessment) {
@@ -300,16 +302,14 @@ public class LintGate {
             fingerprint = raw.fingerprint();
             sameCount = 1;
         }
-        if (sameCount >= SAME_FAILURE_LIMIT || findingRounds >= TOTAL_FAILURE_LIMIT) {
-            if (policy == FailurePolicy.RETRY) {
-                String prompt = raw.prompt() + "\n同一类问题已经到上限（相同 " + sameCount + " 次，累计 " + findingRounds
-                        + " 次）。测试或构建通过就记下并放行；没通过就不能当完成。不要改 lint 规则，也不要加抑制注释。";
-                return new LintAssessment(
-                        LintAssessment.Kind.FINDINGS, prompt, "规范问题已到次数上限", raw.fingerprint(), true, false);
-            }
+        if (sameCount < SAME_FAILURE_LIMIT && findingRounds < TOTAL_FAILURE_LIMIT) return raw;
+        if (policy != FailurePolicy.RETRY) {
             return LintAssessment.blocked(sameCount, findingRounds, raw.fingerprint());
         }
-        return raw;
+        String prompt = raw.prompt() + "\n同一类问题已经到上限（相同 " + sameCount + " 次，累计 " + findingRounds
+                + " 次）。测试或构建通过就记下并放行；没通过就不能当完成。不要改 lint 规则，也不要加抑制注释。";
+        return new LintAssessment(
+                LintAssessment.Kind.FINDINGS, prompt, "规范问题已到次数上限", raw.fingerprint(), true, false);
     }
 
     private static List<String> productionSources(Collection<String> changedFiles) {

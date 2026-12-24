@@ -183,13 +183,11 @@ final class MavenServiceDetector {
                 break;
             }
             int nextIdx = start + openLen;
-            if (nextIdx < xml.length()) {
-                char next = lower.charAt(nextIdx);
-                if (next != '>' && !Character.isWhitespace(next)) {
-                    out.append(xml, cursor, nextIdx);
-                    cursor = nextIdx;
-                    continue;
-                }
+            char next = nextIdx < xml.length() ? lower.charAt(nextIdx) : '>';
+            if (next != '>' && !Character.isWhitespace(next)) {
+                out.append(xml, cursor, nextIdx);
+                cursor = nextIdx;
+                continue;
             }
             int end = lower.indexOf("</dependency>", nextIdx);
             if (end < 0) {
@@ -312,21 +310,20 @@ final class MavenServiceDetector {
             // pom.xml 已显式声明固定 finalName，对应 jar 尚未生成时绝不回退到历史残留的旧 SNAPSHOT jar
             return "";
         }
+        List<String> jars;
         try (Stream<Path> list = Files.list(targetDir)) {
-            List<String> jars = list.filter(p -> isSafeRegularJar(realRoot, p)).map(p -> p.getFileName().toString())
+            jars = list.filter(p -> isSafeRegularJar(realRoot, p)).map(p -> p.getFileName().toString())
                 .filter(n -> n.endsWith(".jar") && !n.startsWith("original-") && !n.endsWith("-sources.jar")
                     && !n.endsWith("-javadoc.jar") && !n.endsWith("-tests.jar") && !n.endsWith("-plain.jar"))
                 .sorted().toList();
-            for (String jar : jars) {
-                if ("app.jar".equals(jar) || (!artifactId.isBlank() && jar.startsWith(artifactId + "-"))) {
-                    return jar;
-                }
-            }
-            return jars.isEmpty() ? "" : jars.getFirst();
         } catch (IOException e) {
             log.debug("扫描模块 target JAR 失败 ({}): {}", targetDir, e.getMessage());
             return "";
         }
+        for (String jar : jars) {
+            if ("app.jar".equals(jar) || (!artifactId.isBlank() && jar.startsWith(artifactId + "-"))) return jar;
+        }
+        return jars.isEmpty() ? "" : jars.getFirst();
     }
 
     private static boolean isSafeRegularJar(Path realRoot, Path file) {

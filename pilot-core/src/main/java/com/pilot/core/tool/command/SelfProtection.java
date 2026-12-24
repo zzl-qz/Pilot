@@ -161,103 +161,111 @@ final class SelfProtection {
                 continue;
             }
             if (!afterDoubleDash && arg.startsWith("-") && arg.length() > 1) {
-                if ("-f".equals(arg) || "--full".equals(arg)
-                        || (!arg.startsWith("--") && arg.indexOf('f') > 0 && !arg.startsWith("-SIG"))) {
-                    fullMatch = true;
-                }
-                if (PKILL_VALUED_FLAGS.contains(arg)) {
-                    i++;
-                }
+                fullMatch |= isPkillFullMatchFlag(arg);
+                i += PKILL_VALUED_FLAGS.contains(arg) ? 1 : 0;
                 continue;
             }
             targets.add(arg);
         }
         for (String target : targets) {
-            if (targetsPilotProcessName(target, fullMatch)) {
-                return selfKillError(executable);
-            }
+            if (targetsPilotProcessName(target, fullMatch)) return selfKillError(executable);
         }
         return null;
+    }
+
+    private static boolean isPkillFullMatchFlag(String arg) {
+        return "-f".equals(arg) || "--full".equals(arg)
+                || (!arg.startsWith("--") && arg.indexOf('f') > 0 && !arg.startsWith("-SIG"));
     }
 
     private static String checkTaskkill(List<String> args, Set<Long> protectedPids) {
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i).strip();
             String lower = arg.toLowerCase(Locale.ROOT);
-            if ("/pid".equals(lower) || "-pid".equals(lower)) {
-                if (i + 1 < args.size() && isProtectedNumericTarget(args.get(++i), protectedPids)) {
-                    return selfKillError("taskkill");
-                }
-            } else if (lower.startsWith("/pid:") || lower.startsWith("-pid:")) {
-                if (isProtectedNumericTarget(arg.substring(5), protectedPids)) {
-                    return selfKillError("taskkill");
-                }
-            } else if ("/im".equals(lower) || "-im".equals(lower)) {
-                if (i + 1 < args.size() && targetsPilotProcessName(args.get(++i), false)) {
-                    return selfKillError("taskkill");
-                }
-            } else if (lower.startsWith("/im:") || lower.startsWith("-im:")) {
-                if (targetsPilotProcessName(arg.substring(4), false)) {
-                    return selfKillError("taskkill");
-                }
-            } else if ("/fi".equals(lower) || "-fi".equals(lower)) {
-                if (i + 1 < args.size() && targetsPilotFilter(args.get(++i), protectedPids)) {
-                    return selfKillError("taskkill");
-                }
-            }
+            boolean consumesNext = ("/pid".equals(lower) || "-pid".equals(lower) || "/im".equals(lower)
+                    || "-im".equals(lower) || "/fi".equals(lower) || "-fi".equals(lower))
+                    && i + 1 < args.size();
+            String nextVal = consumesNext ? args.get(++i) : null;
+            if (isProtectedTaskkillArg(arg, lower, nextVal, protectedPids)) return selfKillError("taskkill");
         }
         return null;
+    }
+
+    private static boolean isProtectedTaskkillArg(String arg, String lower, String nextVal, Set<Long> protectedPids) {
+        if ("/pid".equals(lower) || "-pid".equals(lower)) {
+            return nextVal != null && isProtectedNumericTarget(nextVal, protectedPids);
+        }
+        if (lower.startsWith("/pid:") || lower.startsWith("-pid:")) {
+            return isProtectedNumericTarget(arg.substring(5), protectedPids);
+        }
+        if ("/im".equals(lower) || "-im".equals(lower)) {
+            return nextVal != null && targetsPilotProcessName(nextVal, false);
+        }
+        if (lower.startsWith("/im:") || lower.startsWith("-im:")) {
+            return targetsPilotProcessName(arg.substring(4), false);
+        }
+        if ("/fi".equals(lower) || "-fi".equals(lower)) {
+            return nextVal != null && targetsPilotFilter(nextVal, protectedPids);
+        }
+        return false;
     }
 
     private static String checkStopProcess(List<String> args, Set<Long> protectedPids) {
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i).strip();
             String lower = arg.toLowerCase(Locale.ROOT);
-            if ("-id".equals(lower) || "-pid".equals(lower)) {
-                if (i + 1 < args.size() && targetsAnyProtectedPid(args.get(++i), protectedPids)) {
-                    return selfKillError("Stop-Process");
-                }
-            } else if (lower.startsWith("-id:") || lower.startsWith("-id=")) {
-                if (targetsAnyProtectedPid(arg.substring(4), protectedPids)) {
-                    return selfKillError("Stop-Process");
-                }
-            } else if ("-name".equals(lower) || "-processname".equals(lower)) {
-                if (i + 1 < args.size() && targetsPilotProcessName(args.get(++i), false)) {
-                    return selfKillError("Stop-Process");
-                }
-            } else if (lower.startsWith("-name:") || lower.startsWith("-name=")) {
-                if (targetsPilotProcessName(arg.substring(6), false)) {
-                    return selfKillError("Stop-Process");
-                }
-            } else if (!arg.startsWith("-") && targetsPilotProcessName(arg, false)) {
-                return selfKillError("Stop-Process");
-            }
+            boolean consumesNext = ("-id".equals(lower) || "-pid".equals(lower) || "-name".equals(lower)
+                    || "-processname".equals(lower)) && i + 1 < args.size();
+            String nextVal = consumesNext ? args.get(++i) : null;
+            if (isProtectedStopProcessArg(arg, lower, nextVal, protectedPids)) return selfKillError("Stop-Process");
         }
         return null;
     }
 
+    private static boolean isProtectedStopProcessArg(String arg, String lower, String nextVal,
+            Set<Long> protectedPids) {
+        if ("-id".equals(lower) || "-pid".equals(lower)) {
+            return nextVal != null && targetsAnyProtectedPid(nextVal, protectedPids);
+        }
+        if (lower.startsWith("-id:") || lower.startsWith("-id=")) {
+            return targetsAnyProtectedPid(arg.substring(4), protectedPids);
+        }
+        if ("-name".equals(lower) || "-processname".equals(lower)) {
+            return nextVal != null && targetsPilotProcessName(nextVal, false);
+        }
+        if (lower.startsWith("-name:") || lower.startsWith("-name=")) {
+            return targetsPilotProcessName(arg.substring(6), false);
+        }
+        return !arg.startsWith("-") && targetsPilotProcessName(arg, false);
+    }
+
     private static String checkShellPayloads(List<String> payloads, Set<Long> protectedPids) {
         for (String payload : payloads) {
-            Matcher matcher = SHELL_KILL_INVOCATION.matcher(payload);
-            while (matcher.find()) {
-                String snippet = matcher.group().strip();
-                while (!snippet.isEmpty() && ";|&`$(\n\r ".indexOf(snippet.charAt(0)) >= 0) {
-                    snippet = snippet.substring(1).strip();
-                }
-                List<String> subTokens = Texts.splitQuotedWords(snippet);
-                if (subTokens.isEmpty()) {
-                    continue;
-                }
-                String subExec = bare(subTokens.getFirst());
-                if (DIRECT_KILL_BINARIES.contains(subExec)) {
-                    String err = checkDirectKill(subExec, subTokens.subList(1, subTokens.size()), protectedPids);
-                    if (err != null) {
-                        return err;
-                    }
-                }
-            }
+            String err = checkSingleShellPayload(payload, protectedPids);
+            if (err != null) return err;
         }
         return null;
+    }
+
+    private static String checkSingleShellPayload(String payload, Set<Long> protectedPids) {
+        Matcher matcher = SHELL_KILL_INVOCATION.matcher(payload);
+        while (matcher.find()) {
+            List<String> subTokens = Texts.splitQuotedWords(stripLeadingShellDelimiters(matcher.group().strip()));
+            if (subTokens.isEmpty()) continue;
+            String subExec = bare(subTokens.getFirst());
+            if (!DIRECT_KILL_BINARIES.contains(subExec)) continue;
+            String err = checkDirectKill(subExec, subTokens.subList(1, subTokens.size()), protectedPids);
+            if (err != null) return err;
+        }
+        return null;
+    }
+
+    private static String stripLeadingShellDelimiters(String snippet) {
+        String result = snippet;
+        while (!result.isEmpty() && ";|&`$(\n\r ".indexOf(result.charAt(0)) >= 0) {
+            result = result.substring(1).strip();
+        }
+        return result;
     }
 
     private static String checkScriptPayloads(String runtime, List<String> payloads, Set<Long> protectedPids) {

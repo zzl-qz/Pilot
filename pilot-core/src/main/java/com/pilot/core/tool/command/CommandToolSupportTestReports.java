@@ -43,18 +43,22 @@ final class CommandToolSupportTestReports {
         long minMtime = startedAt == null ? 0L : Math.max(0L, startedAt.toEpochMilli() - REPORT_MTIME_SKEW_MILLIS);
         int failingReports = 0;
         for (Path dir : findTestReportDirs(workdir)) {
-            for (Path xml : recentXmlReports(dir, minMtime)) {
-                String text = readBounded(xml);
-                if (!TEST_REPORT_FAIL_ATTR.matcher(text).find()) {
-                    continue;
-                }
-                failingReports++;
-                if (CommandToolSupportSandbox.nestedSandboxHint(text, null).isEmpty()) {
-                    return Boolean.FALSE;
-                }
-            }
+            int blockedCount = countSandboxBlockedFailures(dir, minMtime);
+            if (blockedCount < 0) return Boolean.FALSE;
+            failingReports += blockedCount;
         }
         return failingReports > 0 ? Boolean.TRUE : null;
+    }
+
+    private static int countSandboxBlockedFailures(Path dir, long minMtime) {
+        int failingReports = 0;
+        for (Path xml : recentXmlReports(dir, minMtime)) {
+            String text = readBounded(xml);
+            if (!TEST_REPORT_FAIL_ATTR.matcher(text).find()) continue;
+            failingReports++;
+            if (CommandToolSupportSandbox.nestedSandboxHint(text, null).isEmpty()) return -1;
+        }
+        return failingReports;
     }
 
     private static List<Path> findTestReportDirs(Path workdir) {

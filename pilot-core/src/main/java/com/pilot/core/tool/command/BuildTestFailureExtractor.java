@@ -46,9 +46,7 @@ final class BuildTestFailureExtractor {
             if (trimmed.isEmpty() || trimmed.startsWith("[INFO]")) {
                 summaryKind = 0;
                 followDetails = 0;
-                if (isMavenReactorFailureLine(trimmed)) {
-                    critical.add(trimmed.substring("[INFO]".length()).strip());
-                }
+                addIfMavenReactorFailure(trimmed, critical);
                 continue;
             }
             if ("[ERROR] Failures:".equals(trimmed)) {
@@ -82,18 +80,22 @@ final class BuildTestFailureExtractor {
                 followDetails = 2;
                 continue;
             }
-            if (followDetails > 0) {
-                if (isJavaDetailLine(body)) {
-                    (summaryKind == 0 && !critical.isEmpty() && isJavaSymbolDetail(body) ? critical : inline).add(body);
-                    followDetails--;
-                } else {
-                    followDetails = 0;
-                }
+            if (followDetails <= 0) continue;
+            if (!isJavaDetailLine(body)) {
+                followDetails = 0;
+                continue;
             }
+            (summaryKind == 0 && !critical.isEmpty() && isJavaSymbolDetail(body) ? critical : inline).add(body);
+            followDetails--;
         }
         appendBounded(items, critical);
         appendPerClassCapped(items, errors);
         appendBounded(items, inline);
+    }
+
+    private static void addIfMavenReactorFailure(String trimmed, Set<String> critical) {
+        if (!isMavenReactorFailureLine(trimmed)) return;
+        critical.add(trimmed.substring("[INFO]".length()).strip());
     }
 
     private static void appendBounded(Set<String> target, Iterable<String> source) {
@@ -114,13 +116,11 @@ final class BuildTestFailureExtractor {
         for (String entry : errors) {
             String key = mavenErrorClassKey(entry);
             int seen = counts.merge(key, 1, Integer::sum);
-            if (seen <= MAX_ERRORS_PER_CLASS) {
-                if (target.size() < MAX_ITEMS) {
-                    target.add(entry);
-                }
-            } else {
+            if (seen > MAX_ERRORS_PER_CLASS) {
                 omitted.merge(key, 1, Integer::sum);
+                continue;
             }
+            if (target.size() < MAX_ITEMS) target.add(entry);
         }
         for (Map.Entry<String, Integer> pair : omitted.entrySet()) {
             if (target.size() >= MAX_ITEMS) {
@@ -230,13 +230,12 @@ final class BuildTestFailureExtractor {
                 continue;
             }
             boolean indented = !raw.isEmpty() && Character.isWhitespace(raw.charAt(0));
-            if (isGoCompilerOrTestLine(trimmed)) {
-                if (!indented) {
-                    items.add(trimmed);
-                } else if (inFailedTest && testDetailRemaining > 0) {
-                    items.add(trimmed);
-                    testDetailRemaining--;
-                }
+            if (!isGoCompilerOrTestLine(trimmed)) continue;
+            if (!indented) {
+                items.add(trimmed);
+            } else if (inFailedTest && testDetailRemaining > 0) {
+                items.add(trimmed);
+                testDetailRemaining--;
             }
         }
     }

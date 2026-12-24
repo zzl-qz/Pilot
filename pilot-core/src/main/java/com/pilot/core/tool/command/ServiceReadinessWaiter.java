@@ -107,14 +107,15 @@ class ServiceReadinessWaiter {
         String detail = service.getDetail();
         Long pid = task == null ? null : task.pid();
         Integer exitCode = task == null ? null : task.exitCode();
-        if (task != null && !CommandToolSupport.running(task) && ServiceHarness.isActiveStatus(currentStatus)) {
-            currentStatus =
-                CommandTaskStatus.CANCELLED.is(task.status()) || CommandTaskStatus.INTERRUPTED.is(task.status())
-                    ? ServiceStatus.STOPPED : ServiceStatus.FAILED;
-            detail = task.reason().isBlank() ? "进程已退出（退出码: " + task.exitCode() + "）" : task.reason();
-            service.setStatus(currentStatus);
-            service.setDetail(detail);
+        if (task == null || CommandToolSupport.running(task) || !ServiceHarness.isActiveStatus(currentStatus)) {
+            return service.getBase().withRuntime(currentStatus, pid, exitCode, detail);
         }
+        currentStatus =
+            CommandTaskStatus.CANCELLED.is(task.status()) || CommandTaskStatus.INTERRUPTED.is(task.status())
+                ? ServiceStatus.STOPPED : ServiceStatus.FAILED;
+        detail = task.reason().isBlank() ? "进程已退出（退出码: " + task.exitCode() + "）" : task.reason();
+        service.setStatus(currentStatus);
+        service.setDetail(detail);
         return service.getBase().withRuntime(currentStatus, pid, exitCode, detail);
     }
 
