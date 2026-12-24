@@ -296,14 +296,11 @@ class AgentRunServiceExecutionBuilder {
             return provider.clientFor(modelProfileOverride);
         }
         ModelSettings settings = state.getModelSettings();
-        if (settings != null) {
-            ModelSettings.Snapshot snap = settings.snapshot();
-            if (planMode && !snap.planningModel().isBlank()) {
-                return provider.clientFor(snap.planningModel());
-            }
-            if (!reviewActive && !planMode && snap.hasDualModelRouting()) {
-                return provider.clientFor(snap.effectiveExecutionModel());
-            }
+        if (settings == null) return base;
+        ModelSettings.Snapshot snap = settings.snapshot();
+        if (planMode && !snap.planningModel().isBlank()) return provider.clientFor(snap.planningModel());
+        if (!reviewActive && !planMode && snap.hasDualModelRouting()) {
+            return provider.clientFor(snap.effectiveExecutionModel());
         }
         return base;
     }
@@ -394,13 +391,14 @@ class AgentRunServiceExecutionBuilder {
         WorkflowGuard guard =
             WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler, planPublisher);
         TaskControlService.TaskContract task = runContext.executionTask();
-        if (task != null && task.constraints().isEmpty() && task.corrections().isEmpty() && task.acceptance().isEmpty()
-            && !prepared.browserMode() && !prepared.teamworkMode() && !prepared.swarmMode()) {
-            guard.withSingleFileEdits(() -> {
-                PermissionMode mode = state.getPreparation().effectivePermissionMode(sessionId);
-                return mode == PermissionMode.AUTO || mode == PermissionMode.AUTO_EDIT;
-            });
-        }
+        boolean allowSingleFile = task != null && task.constraints().isEmpty() && task.corrections().isEmpty()
+            && task.acceptance().isEmpty() && !prepared.browserMode() && !prepared.teamworkMode()
+            && !prepared.swarmMode();
+        if (!allowSingleFile) return guard;
+        guard.withSingleFileEdits(() -> {
+            PermissionMode mode = state.getPreparation().effectivePermissionMode(sessionId);
+            return mode == PermissionMode.AUTO || mode == PermissionMode.AUTO_EDIT;
+        });
         return guard;
     }
 }

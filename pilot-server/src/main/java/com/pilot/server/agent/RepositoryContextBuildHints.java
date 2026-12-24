@@ -13,6 +13,7 @@ import com.pilot.core.exec.ProjectToolchainResolver;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
 
+import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -81,19 +82,24 @@ final class RepositoryContextBuildHints {
         String augmented = ExecutablePath.augmentDeveloperPath(pathEnv, homeDir, windows);
         List<Path> dirs = new ArrayList<>();
         for (String entry : augmented.split(Pattern.quote(windows ? ";" : ":"))) {
-            String clean = entry.strip();
-            if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
-                clean = clean.substring(1, clean.length() - 1);
-            }
-            if (!clean.isEmpty()) {
-                try {
-                    dirs.add(Path.of(clean));
-                } catch (RuntimeException e) {
-                    log.debug("忽略非法 PATH 条目 ({}): {}", clean, e.getMessage());
-                }
-            }
+            Path parsed = parsePathEntry(entry);
+            if (parsed != null) dirs.add(parsed);
         }
         return ExecutablePath.executableCandidates(dirs.stream(), command, windows).anyMatch(Files::isRegularFile);
+    }
+
+    private static Path parsePathEntry(String entry) {
+        String clean = entry.strip();
+        if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
+            clean = clean.substring(1, clean.length() - 1);
+        }
+        if (clean.isEmpty()) return null;
+        try {
+            return Path.of(clean);
+        } catch (RuntimeException e) {
+            log.debug("忽略非法 PATH 条目 ({}): {}", clean, e.getMessage());
+            return null;
+        }
     }
 
     private static void appendSecondaryEcosystemHints(Path root, List<String> rootHints) {
@@ -128,65 +134,70 @@ final class RepositoryContextBuildHints {
                 || s.contains("check-types") || s.contains("biome"));
         String safetyNote = hasTsOrBiome ? "；`tsc` 勿传文件路径参数以免忽略 tsconfig.json，勿对未改文件跑 `--write` 格式化" : "";
         String slowNote = summary.isSlowFullTest() ? "；全量 `test` 含慢速套件（如 `jest --runInBand`），优先跑定向脚本或单文件过滤" : "";
-        if (!scripts.isEmpty() || !standalone.isEmpty()) {
-            List<String> sections = new ArrayList<>();
-            if (!summary.getTargetedScripts().isEmpty() || !standalone.isEmpty()) {
-                List<String> fastItems = new ArrayList<>();
-                summary.getTargetedScripts().forEach(s -> fastItems.add("`" + s + "`"));
-                standalone.stream().limit(MAX_ROOT_STANDALONE_SCRIPTS).forEach(s -> fastItems.add("`" + s + "`"));
-                sections.add("快定向脚本优先（" + String.join("、", fastItems) + "）");
-            }
-            if (!summary.getBaseScripts().isEmpty()) {
-                String baseList =
-                    summary.getBaseScripts().stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-                sections.add("基础门禁（" + baseList + "）");
-            }
-            String omittedNote =
-                summary.getOmittedCount() > 0 ? "（+" + summary.getOmittedCount() + " 条见 package.json）" : "";
-            return "Node 项目（" + pm + "）：" + String.join("；", sections) + omittedNote + "，优先用 `" + pm
-                + " run <script>`（避免盲跑 `" + pm + " exec`" + slowNote + safetyNote + "）";
+        if (scripts.isEmpty() && standalone.isEmpty()) {
+            return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
+                + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");
         }
-        return "Node 项目（" + pm + "）：先看 package.json 的 scripts，再跑 `" + pm + " test` / `" + pm + " run build`"
-            + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");
+        List<String> sections = new ArrayList<>();
+        if (!summary.getTargetedScripts().isEmpty() || !standalone.isEmpty()) {
+            List<String> fastItems = new ArrayList<>();
+            summary.getTargetedScripts().forEach(s -> fastItems.add("`" + s + "`"));
+            standalone.stream().limit(MAX_ROOT_STANDALONE_SCRIPTS).forEach(s -> fastItems.add("`" + s + "`"));
+            sections.add("快定向脚本优先（" + String.join("、", fastItems) + "）");
+        }
+        if (!summary.getBaseScripts().isEmpty()) {
+            String baseList =
+                summary.getBaseScripts().stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+            sections.add("基础门禁（" + baseList + "）");
+        }
+        String omittedNote =
+            summary.getOmittedCount() > 0 ? "（+" + summary.getOmittedCount() + " 条见 package.json）" : "";
+        return "Node 项目（" + pm + "）：" + String.join("；", sections) + omittedNote + "，优先用 `" + pm
+            + " run <script>`（避免盲跑 `" + pm + " exec`" + slowNote + safetyNote + "）";
     }
 
     private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists) {
         boolean hasUvLock = Files.isRegularFile(root.resolve("uv.lock"));
         boolean uvInstalled = hasUvLock && commandExists.test("uv");
         boolean poetryInstalled = Files.isRegularFile(root.resolve("poetry.lock")) && commandExists.test("poetry");
-        Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(root, windows);
-        String venvPytest = null;
-        String venvPython = null;
-        List<String> venvBins = new ArrayList<>();
-        if (venv.isPresent()) {
-            String sep = windows ? "\\" : "/";
-            String binName = windows ? "Scripts" : "bin";
-            String venvRel =
-                root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/', windows ? '\\' : '/');
-            Path binDir = venv.get().resolve(binName);
-            String pytestExe = windows ? "pytest.exe" : "pytest";
-            if (Files.isRegularFile(binDir.resolve(pytestExe))) {
-                venvPytest = venvRel + sep + binName + sep + pytestExe;
-                venvBins.add("`" + venvPytest + "`");
-            }
-            String pyExe =
-                windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
-            if (Files.isRegularFile(binDir.resolve(pyExe))) {
-                venvPython = venvRel + sep + binName + sep + pyExe;
-                venvBins.add("`" + venvPython + "`");
-            }
-        }
-        String primary = uvInstalled ? "uv run pytest" : venvPytest != null ? venvPytest
-            : venvPython != null ? venvPython + " -m pytest" : poetryInstalled ? "poetry run pytest" : "pytest";
+        PythonVenvInfo venvInfo = detectPythonVenvInfo(root, windows);
+        String primary = uvInstalled ? "uv run pytest" : venvInfo.getPytest() != null ? venvInfo.getPytest()
+            : venvInfo.getPython() != null ? venvInfo.getPython() + " -m pytest"
+                : poetryInstalled ? "poetry run pytest" : "pytest";
         List<String> notes = new ArrayList<>();
         if (hasUvLock && !uvInstalled) {
             notes.add("检测到 uv.lock 但本机未安装 uv，勿执行 uv run");
         }
-        if (!venvBins.isEmpty()) {
-            notes.add("已检测到虚拟环境：" + String.join("、", venvBins));
+        if (!venvInfo.getBins().isEmpty()) {
+            notes.add("已检测到虚拟环境：" + String.join("、", venvInfo.getBins()));
         }
         String noteText = notes.isEmpty() ? "" : "（" + String.join("；", notes) + "）";
         return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText;
+    }
+
+    private static PythonVenvInfo detectPythonVenvInfo(Path root, boolean windows) {
+        Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(root, windows);
+        if (venv.isEmpty()) return PythonVenvInfo.EMPTY;
+        String sep = windows ? "\\" : "/";
+        String binName = windows ? "Scripts" : "bin";
+        String venvRel =
+            root.toAbsolutePath().normalize().relativize(venv.get()).toString().replace('/', windows ? '\\' : '/');
+        Path binDir = venv.get().resolve(binName);
+        String venvPytest = null;
+        String venvPython = null;
+        List<String> venvBins = new ArrayList<>();
+        String pytestExe = windows ? "pytest.exe" : "pytest";
+        if (Files.isRegularFile(binDir.resolve(pytestExe))) {
+            venvPytest = venvRel + sep + binName + sep + pytestExe;
+            venvBins.add("`" + venvPytest + "`");
+        }
+        String pyExe =
+            windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
+        if (Files.isRegularFile(binDir.resolve(pyExe))) {
+            venvPython = venvRel + sep + binName + sep + pyExe;
+            venvBins.add("`" + venvPython + "`");
+        }
+        return new PythonVenvInfo(venvPytest, venvPython, List.copyOf(venvBins));
     }
 
     private static boolean isCommandInstalled(String command) {
@@ -204,5 +215,21 @@ final class RepositoryContextBuildHints {
             sb.append("；静态约束：").append(constraints);
         }
         return sb.toString();
+    }
+
+    @Getter
+    private static class PythonVenvInfo {
+
+        static final PythonVenvInfo EMPTY = new PythonVenvInfo(null, null, List.of());
+
+        private final String pytest; // 虚拟环境内 pytest 相对路径
+        private final String python; // 虚拟环境内 python 相对路径
+        private final List<String> bins; // 探测到的可用可执行文件展示列表
+
+        private PythonVenvInfo(String pytest, String python, List<String> bins) {
+            this.pytest = pytest;
+            this.python = python;
+            this.bins = bins;
+        }
     }
 }

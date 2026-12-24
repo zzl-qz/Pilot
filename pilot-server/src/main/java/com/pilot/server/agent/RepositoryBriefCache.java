@@ -67,13 +67,16 @@ class RepositoryBriefCache {
             // 缓存写失败不影响本轮注入，下一轮会重新生成
             log.debug("仓库快照缓存写入失败", e);
         } finally {
-            if (staging != null) {
-                try {
-                    Files.deleteIfExists(staging);
-                } catch (IOException ignored) {
-                    // 临时文件清理失败不阻断主流程
-                }
-            }
+            deleteQuietly(staging);
+        }
+    }
+
+    private static void deleteQuietly(Path file) {
+        if (file == null) return;
+        try {
+            Files.deleteIfExists(file);
+        } catch (IOException ignored) {
+            // 临时文件清理失败不阻断主流程
         }
     }
 

@@ -103,21 +103,25 @@ class AgentRunServiceEvents {
     void publish(String sessionId, String runId, SessionEvent event) {
         int maxAttempts = isTerminalEvent(event) ? TERMINAL_RETRY_BACKOFF_MS.length + 1 : 1;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
-            try {
-                state.getSessions().publish(sessionId, runId, event);
-                break;
-            } catch (RuntimeException e) {
-                if (attempt + 1 < maxAttempts && isSqliteBusy(e)) {
-                    sleepRetryBackoff(TERMINAL_RETRY_BACKOFF_MS[attempt]);
-                    continue;
-                }
-                log.warn("Dropped event {} for session {}", event.type().wireName(), sessionId, e);
-                break;
-            }
+            if (tryPublishOnce(sessionId, runId, event, attempt, maxAttempts)) break;
         }
         state.getExtensions().relayCoordinationEvent(sessionId, runId, event);
         if (event instanceof ApprovalRequired) {
             notifications.notifyDelegationSettledAsync(sessionId);
+        }
+    }
+
+    private boolean tryPublishOnce(String sessionId, String runId, SessionEvent event, int attempt, int maxAttempts) {
+        try {
+            state.getSessions().publish(sessionId, runId, event);
+            return true;
+        } catch (RuntimeException e) {
+            if (attempt + 1 < maxAttempts && isSqliteBusy(e)) {
+                sleepRetryBackoff(TERMINAL_RETRY_BACKOFF_MS[attempt]);
+                return false;
+            }
+            log.warn("Dropped event {} for session {}", event.type().wireName(), sessionId, e);
+            return true;
         }
     }
 
@@ -305,30 +309,28 @@ class AgentRunServiceEvents {
 
     private RunCompleted completedEvent(String sessionId, PlanSink planSink, RunCompleted completed) {
         TaskControlService taskControls = state.getTaskControls();
-        TaskControlService.TaskContract verified = taskControls.load(sessionId);
-        boolean goalVerified =
-            verified != null && verified.execution() != null && ExecutionMode.GOAL.is(verified.execution().mode())
-                && ExecutionPhase.VERIFIED.is(verified.execution().phase());
-        RunCompleted effective = completed;
-        if (goalVerified) {
-            planSink.update(List.of(), "目标已核验完成，清理执行计划");
-            if (!completed.openSteps().isEmpty()) {
-                effective = new RunCompleted(completed.summary(), completed.changedFiles(), completed.checks(),
-                    completed.planTotal(), completed.planTotal(), List.of());
-            }
-        }
+        RunCompleted effective = clearPlanIfGoalVerified(sessionId, planSink, completed);
         // 显式未完成的计划保留为待复核；当完成门已判定只读或已验证交付时，RunCompleted.openSteps() 已清空，这里以它为单一真源
         TaskControlService.TaskContract task = effective.openSteps().isEmpty() ? taskControls.finish(sessionId)
             : taskControls.status(sessionId, TaskControlStatus.AWAITING_REVIEW);
-        RunCompleted delivered = effective;
-        if (task != null && TaskControlStatus.AWAITING_REVIEW.is(task.status())) {
-            ArrayList<String> open = new ArrayList<>(effective.openSteps());
-            task.acceptance().stream().filter(item -> !item.checked()).forEach(item -> open.add("待验收：" + item.text()));
-            delivered = new RunCompleted(effective.summary(), effective.changedFiles(), effective.checks(),
-                effective.planDone() + (int)task.acceptance().stream().filter(item -> item.checked()).count(),
-                effective.planTotal() + task.acceptance().size(), open);
-        }
-        return delivered;
+        if (task == null || !TaskControlStatus.AWAITING_REVIEW.is(task.status())) return effective;
+        ArrayList<String> open = new ArrayList<>(effective.openSteps());
+        task.acceptance().stream().filter(item -> !item.checked()).forEach(item -> open.add("待验收：" + item.text()));
+        return new RunCompleted(effective.summary(), effective.changedFiles(), effective.checks(),
+            effective.planDone() + (int)task.acceptance().stream().filter(item -> item.checked()).count(),
+            effective.planTotal() + task.acceptance().size(), open);
+    }
+
+    private RunCompleted clearPlanIfGoalVerified(String sessionId, PlanSink planSink, RunCompleted completed) {
+        TaskControlService.TaskContract verified = state.getTaskControls().load(sessionId);
+        boolean goalVerified =
+            verified != null && verified.execution() != null && ExecutionMode.GOAL.is(verified.execution().mode())
+                && ExecutionPhase.VERIFIED.is(verified.execution().phase());
+        if (!goalVerified) return completed;
+        planSink.update(List.of(), "目标已核验完成，清理执行计划");
+        if (completed.openSteps().isEmpty()) return completed;
+        return new RunCompleted(completed.summary(), completed.changedFiles(), completed.checks(),
+            completed.planTotal(), completed.planTotal(), List.of());
     }
 
     private static boolean isTerminalEvent(SessionEvent event) {

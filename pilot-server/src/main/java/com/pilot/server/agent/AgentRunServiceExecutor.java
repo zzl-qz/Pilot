@@ -98,24 +98,33 @@ class AgentRunServiceExecutor {
             return TaskControlStatus.FAILED.name();
         } finally {
             closeQuietly(commandCompletionHook);
-            try {
-                if (!review.active()) {
-                    List<String> enabledDeferred = tools.enabledDeferredTools();
-                    state.getDeferredTools().remember(sessionId, enabledDeferred);
-                    if (state.getRunStates() != null) {
-                        state.getRunStates().updateDeferredTools(runId, enabledDeferred);
-                    }
-                    contextMaintenance.refreshPrefixTools(sessionId, tools.definitions());
-                }
-            } finally {
-                try {
-                    state.finishSnapshots(runId);
-                } finally {
-                    if (state.getSnapshots() != null) {
-                        state.getSnapshots().clear();
-                    }
-                }
-            }
+            finalizeAfterExecution(sessionId, runId, review, tools);
+        }
+    }
+
+    private void finalizeAfterExecution(String sessionId, String runId, ReviewMode review, ToolRegistry tools) {
+        try {
+            refreshDeferredToolsAfterRun(sessionId, runId, review, tools);
+        } finally {
+            finishAndClearSnapshots(runId);
+        }
+    }
+
+    private void refreshDeferredToolsAfterRun(String sessionId, String runId, ReviewMode review, ToolRegistry tools) {
+        if (review.active()) return;
+        List<String> enabledDeferred = tools.enabledDeferredTools();
+        state.getDeferredTools().remember(sessionId, enabledDeferred);
+        if (state.getRunStates() != null) {
+            state.getRunStates().updateDeferredTools(runId, enabledDeferred);
+        }
+        contextMaintenance.refreshPrefixTools(sessionId, tools.definitions());
+    }
+
+    private void finishAndClearSnapshots(String runId) {
+        try {
+            state.finishSnapshots(runId);
+        } finally {
+            if (state.getSnapshots() != null) state.getSnapshots().clear();
         }
     }
 
@@ -183,14 +192,7 @@ class AgentRunServiceExecutor {
         if (retryOverride != null) {
             loop.withRetryBudget(new RetryBudget(retryOverride));
         }
-        ReadGuard readGuard = runContext.readGuard();
-        if (readGuard != null) {
-            loop.withContextShrinkListener(readGuard::invalidateDeliveredViews);
-            if (continuation) {
-                state.getPreparation().warmReadGuardFromHistory(readGuard, prepared.workspaceValidator(),
-                    runContext.history(), handle.previousCheckpointAt);
-            }
-        }
+        attachReadGuard(loop, runContext, handle, continuation);
         runContext.configurePreflight().accept(loop);
         runContext.activeLoopRef().set(loop);
 
@@ -275,27 +277,41 @@ class AgentRunServiceExecutor {
 
         boolean cleanWritableSuccess =
             result.failureCode() == null && !prepared.review().active() && !prepared.planMode();
-        WalkthroughService walkthroughs = state.getWalkthroughs();
-        if (cleanWritableSuccess && !result.changedFiles().isEmpty() && walkthroughs != null) {
-            try {
-                walkthroughs.autoPublishIfChanged(sessionId, runId);
-            } catch (RuntimeException e) {
-                log.debug("自动生成走查文档跳过：{}", e.getMessage());
-            }
-        }
+        if (!cleanWritableSuccess) return;
+        publishWalkthroughIfChanged(sessionId, runId, result);
         SessionMemoryDistiller memoryDistiller = state.getMemoryDistiller();
-        if (cleanWritableSuccess && state.getPreparation().effectivePermissionMode(sessionId) != PermissionMode.READ_ONLY
-            && memoryDistiller != null) {
-            try {
-                String effectiveGoal = (completionGoal != null && !completionGoal.isBlank()) ? completionGoal : input;
-                List<Message> conv = result.conversation();
-                int from = Math.min(turnHistoryStart, conv.size());
-                List<Message> turnSlice = from < conv.size() ? conv.subList(from, conv.size()) : conv;
-                memoryDistiller.distill(prepared.resolvedWorkspace(), sessionId, effectiveGoal, turnSlice,
-                    result.changedFiles(), checks);
-            } catch (RuntimeException e) {
-                log.debug("自动提炼持久记忆跳过：{}", e.getMessage());
-            }
+        if (state.getPreparation().effectivePermissionMode(sessionId) == PermissionMode.READ_ONLY
+            || memoryDistiller == null) {
+            return;
+        }
+        try {
+            String effectiveGoal = (completionGoal != null && !completionGoal.isBlank()) ? completionGoal : input;
+            List<Message> conv = result.conversation();
+            int from = Math.min(turnHistoryStart, conv.size());
+            List<Message> turnSlice = from < conv.size() ? conv.subList(from, conv.size()) : conv;
+            memoryDistiller.distill(prepared.resolvedWorkspace(), sessionId, effectiveGoal, turnSlice,
+                result.changedFiles(), checks);
+        } catch (RuntimeException e) {
+            log.debug("自动提炼持久记忆跳过：{}", e.getMessage());
+        }
+    }
+
+    private void attachReadGuard(AgentLoop loop, PreparedRunContext runContext, RunHandle handle, boolean continuation) {
+        ReadGuard readGuard = runContext.readGuard();
+        if (readGuard == null) return;
+        loop.withContextShrinkListener(readGuard::invalidateDeliveredViews);
+        if (!continuation) return;
+        state.getPreparation().warmReadGuardFromHistory(readGuard, runContext.prepared().workspaceValidator(),
+            runContext.history(), handle.previousCheckpointAt);
+    }
+
+    private void publishWalkthroughIfChanged(String sessionId, String runId, AgentLoop.Result result) {
+        WalkthroughService walkthroughs = state.getWalkthroughs();
+        if (result.changedFiles().isEmpty() || walkthroughs == null) return;
+        try {
+            walkthroughs.autoPublishIfChanged(sessionId, runId);
+        } catch (RuntimeException e) {
+            log.debug("自动生成走查文档跳过：{}", e.getMessage());
         }
     }
 

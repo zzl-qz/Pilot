@@ -211,13 +211,12 @@ class AgentRunPrepCoordination {
                     coordination.requireUnclaimed(sessionId, resolved.toString());
                 }
             } catch (CoordinationRefusedException e) {
-                if (CoordinationRefusedException.CLAIMED.equals(e.code())) {
-                    String owner = sessionTitleOf(e.ownerSessionId());
-                    throw new WorkspaceViolationException("路径 " + relativeDisplay(resolvedRoot, resolved.toString())
-                        + " 正被并发会话「" + owner + "」(" + e.ownerSessionId()
-                        + ") 占用。请先处理其他无关文件，或调用 coordinate_session(action=\"notify\", target_session_id=\""
-                        + e.ownerSessionId() + "\", message=\"...\") 与对方协商后再修改。");
-                }
+                if (!CoordinationRefusedException.CLAIMED.equals(e.code())) return;
+                String owner = sessionTitleOf(e.ownerSessionId());
+                throw new WorkspaceViolationException("路径 " + relativeDisplay(resolvedRoot, resolved.toString())
+                    + " 正被并发会话「" + owner + "」(" + e.ownerSessionId()
+                    + ") 占用。请先处理其他无关文件，或调用 coordinate_session(action=\"notify\", target_session_id=\""
+                    + e.ownerSessionId() + "\", message=\"...\") 与对方协商后再修改。");
             }
         };
     }
@@ -266,12 +265,11 @@ class AgentRunPrepCoordination {
                     .map(wt -> wt.worktreeBranch() + "（" + wt.changedFiles() + "）").collect(Collectors.joining("；")))
                 .append('\n');
         }
-        if (!incomingRequests.isEmpty()) {
-            brief.append("- 发给本会话的待处理协作请求（请尽快评估并用 coordinate_session respond 回应）：\n");
-            for (CoordinationRequest req : incomingRequests) {
-                brief.append("  - [").append(req.id()).append("] 来自「").append(sessionTitleOf(req.fromSessionId()))
-                    .append("」：").append(req.reason()).append('\n');
-            }
+        if (incomingRequests.isEmpty()) return brief.toString().strip();
+        brief.append("- 发给本会话的待处理协作请求（请尽快评估并用 coordinate_session respond 回应）：\n");
+        for (CoordinationRequest req : incomingRequests) {
+            brief.append("  - [").append(req.id()).append("] 来自「").append(sessionTitleOf(req.fromSessionId()))
+                .append("」：").append(req.reason()).append('\n');
         }
         return brief.toString().strip();
     }

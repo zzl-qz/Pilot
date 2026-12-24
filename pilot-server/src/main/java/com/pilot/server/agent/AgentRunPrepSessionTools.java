@@ -398,14 +398,7 @@ class AgentRunPrepSessionTools {
     private Set<String> advertisedSessionTools(ToolRegistry base, boolean planMode, boolean browserMode) {
         Set<String> names = new LinkedHashSet<>(base.names());
         names.add(ToolNames.SPAWN_AGENT);
-        if (subagents != null) {
-            names.add(ToolNames.SEND_AGENT_MESSAGE);
-            names.add(ToolNames.WAIT_AGENTS);
-            names.add(ToolNames.CLOSE_AGENT);
-            if (!planMode) {
-                names.add(ToolNames.MERGE_AGENT_WORKTREE);
-            }
-        }
+        addSubagentAdvertisedTools(names, planMode);
         if (coordination.swarmBoard() != null) {
             names.add(ToolNames.SWARM_BOARD);
         }
@@ -422,6 +415,14 @@ class AgentRunPrepSessionTools {
             names.add(ToolNames.BROWSER_AGENT);
         }
         return Set.copyOf(names);
+    }
+
+    private void addSubagentAdvertisedTools(Set<String> names, boolean planMode) {
+        if (subagents == null) return;
+        names.add(ToolNames.SEND_AGENT_MESSAGE);
+        names.add(ToolNames.WAIT_AGENTS);
+        names.add(ToolNames.CLOSE_AGENT);
+        if (!planMode) names.add(ToolNames.MERGE_AGENT_WORKTREE);
     }
 
     private void bindSessionAttachmentRoot(ToolRegistry tools, String sessionId) {

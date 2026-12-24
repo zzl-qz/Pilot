@@ -260,12 +260,11 @@ class AgentRunServiceLifecycle {
         state.getLastRunWasPlanMode().remove(sessionId);
         state.getLastSessionSelections().remove(sessionId);
         state.getSessionObservations().remove(sessionId);
-        if (state.getRunStates() != null) {
-            try {
-                state.getRunStates().forget(sessionId);
-            } catch (RuntimeException e) {
-                log.warn("清理会话 {} 的可恢复运行状态失败", sessionId, e);
-            }
+        if (state.getRunStates() == null) return;
+        try {
+            state.getRunStates().forget(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("清理会话 {} 的可恢复运行状态失败", sessionId, e);
         }
     }
 

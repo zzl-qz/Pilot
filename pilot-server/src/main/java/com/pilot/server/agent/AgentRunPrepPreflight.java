@@ -76,16 +76,13 @@ class AgentRunPrepPreflight {
                 preflight != null && preflight.hasCandidates() ? preflight.candidatePaths() : Set.of();
             loop.withInitialPhaseHint(combinedHint, candidates);
         }
-        if (!continuation && preflightEnabled) {
-            loop.withSteeringHintProvider(text -> {
-                if (text == null || text.isBlank()) {
-                    return "";
-                }
-                PreFlightLocator.Result steering = preFlightLocator.locate(prepared.resolvedWorkspace(),
-                    prepared.workspaceValidator(), text, loop.observedPathsSnapshot());
-                return steering.hasCandidates() ? steering.renderBlock() : "";
-            });
-        }
+        if (continuation || !preflightEnabled) return preflight;
+        loop.withSteeringHintProvider(text -> {
+            if (text == null || text.isBlank()) return "";
+            PreFlightLocator.Result steering = preFlightLocator.locate(prepared.resolvedWorkspace(),
+                prepared.workspaceValidator(), text, loop.observedPathsSnapshot());
+            return steering.hasCandidates() ? steering.renderBlock() : "";
+        });
         return preflight;
     }
 

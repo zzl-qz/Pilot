@@ -276,23 +276,22 @@ final class ChineseDomainAnchors {
         int clauseIndex = 0;
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
-            boolean han = isHan(ch);
-            if (han && start < 0) {
-                start = i;
-            } else if (!han && start >= 0) {
-                if (i - start >= MIN_TERM_LEN) {
-                    spans.add(new HanSpan(text.substring(start, i), start >= bodyStart, clauseIndex));
-                }
-                start = -1;
+            if (isHan(ch)) {
+                start = start < 0 ? i : start;
+                continue;
             }
-            if (!han && CLAUSE_DELIMITERS.indexOf(ch) >= 0) {
-                clauseIndex++;
-            }
+            addSpanIfLongEnough(spans, text, start, i, bodyStart, clauseIndex);
+            start = -1;
+            if (CLAUSE_DELIMITERS.indexOf(ch) >= 0) clauseIndex++;
         }
-        if (start >= 0 && text.length() - start >= MIN_TERM_LEN) {
-            spans.add(new HanSpan(text.substring(start), start >= bodyStart, clauseIndex));
-        }
+        addSpanIfLongEnough(spans, text, start, text.length(), bodyStart, clauseIndex);
         return spans;
+    }
+
+    private static void addSpanIfLongEnough(List<HanSpan> spans, String text, int start, int end, int bodyStart,
+        int clauseIndex) {
+        if (start < 0 || end - start < MIN_TERM_LEN) return;
+        spans.add(new HanSpan(text.substring(start, end), start >= bodyStart, clauseIndex));
     }
 
     private static void collectTermsFromFragment(String raw, TermSink sink) {
@@ -352,13 +351,7 @@ final class ChineseDomainAnchors {
             sink.accept(head4, head4, true, false);
             addAbbreviationExpansion(head4, head4, sink);
         }
-        if (len >= 10) {
-            String mid4 = phrase.substring(4, 8);
-            if (!isStopTerm(mid4) && !startsWithScopeChar(mid4) && !startsWithGenericSubterm(mid4)) {
-                sink.accept(mid4, mid4, true, false);
-                addAbbreviationExpansion(mid4, mid4, sink);
-            }
-        }
+        emitMidPhraseCompound(phrase, sink);
         String tail4 = phrase.substring(len - 4);
         if (!isStopTerm(tail4) && !startsWithGenericSubterm(tail4)) {
             sink.accept(tail4, tail4, true, false);
@@ -367,19 +360,22 @@ final class ChineseDomainAnchors {
         addInformativeTail(phrase.substring(len - 2), tail4, false, sink);
     }
 
+    private static void emitMidPhraseCompound(String phrase, TermSink sink) {
+        if (phrase.length() < 10) return;
+        String mid4 = phrase.substring(4, 8);
+        if (isStopTerm(mid4) || startsWithScopeChar(mid4) || startsWithGenericSubterm(mid4)) return;
+        sink.accept(mid4, mid4, true, false);
+        addAbbreviationExpansion(mid4, mid4, sink);
+    }
+
     private static void addAbbreviationExpansion(String compound, String group, TermSink sink) {
-        if (compound.length() < 4) {
-            return;
-        }
+        if (compound.length() < 4) return;
         for (Map.Entry<String, String> entry : ABBREVIATION_PREFIXES.entrySet()) {
             String abbr = entry.getKey();
-            if (compound.startsWith(abbr)) {
-                String expanded = entry.getValue() + compound.substring(abbr.length());
-                if (expanded.length() <= MAX_COMPOUND_LEN) {
-                    sink.accept(expanded, group, true, true);
-                }
-                return;
-            }
+            if (!compound.startsWith(abbr)) continue;
+            String expanded = entry.getValue() + compound.substring(abbr.length());
+            if (expanded.length() <= MAX_COMPOUND_LEN) sink.accept(expanded, group, true, true);
+            return;
         }
     }
 

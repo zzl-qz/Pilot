@@ -150,7 +150,6 @@ class AgentRunPrepExecutionTools {
 
     void configureExecutionTools(ExecutionToolsContext ctx) {
         PreparedRun prepared = ctx.prepared();
-        GoalExecutionPolicy goalPolicy = ctx.goalPolicy();
         String sessionId = ctx.sessionId();
         String workspace = ctx.workspace();
         ToolRegistry tools = prepared.tools();
@@ -161,17 +160,7 @@ class AgentRunPrepExecutionTools {
         // 子 Agent 与父会话共用同一组项目目录；worktree 会话保持严格隔离，不回连基础目录或其他共享文件夹
         GitWorktrees activeWorktrees = ctx.worktrees() != null ? ctx.worktrees() : coordination.worktrees();
         List<Path> extraRoots = coordination.projectFolders(sessionId, toolFactory.resolve(workspace), activeWorktrees);
-        if (goalPolicy != null) {
-            boolean readOnlySession = permissions.executionPermissionMode(ctx) == PermissionMode.READ_ONLY
-                || tools.availableTools().stream().noneMatch(t -> t instanceof WritesFiles);
-            goalPolicy.withCommandLookup(id -> commandTasks.get(sessionId, id)).withReadOnlySession(readOnlySession);
-            goalPolicy.withAvailableTools(availableTools).withUpdates(state -> ctx.sink().accept(
-                new ExecutionUpdated(state.mode(), state.phase(), state.requests(), state.reason(), state.gap())));
-            tools.register(goalPolicy.promotionTool());
-            if (taskControls.load(sessionId).automation() != null && !planMode) {
-                tools.register(goalPolicy.researchTool());
-            }
-        }
+        configureGoalPolicy(ctx, tools, availableTools, planMode);
         if (!reviewActive) {
             registerSubagentAndRuntimeTools(ctx, tools, extraRoots);
         }
@@ -223,7 +212,6 @@ class AgentRunPrepExecutionTools {
 
     private void registerSubagentAndRuntimeTools(ExecutionToolsContext ctx, ToolRegistry tools, List<Path> extraRoots) {
         String sessionId = ctx.sessionId();
-        String runId = ctx.runId();
         String workspace = ctx.workspace();
         boolean planMode = ctx.prepared().planMode();
         BooleanSupplier sandboxSupplier = permissions.sandboxEnabledSupplier(sessionId);
@@ -297,24 +285,12 @@ class AgentRunPrepExecutionTools {
     private void registerOrchestrationTools(ExecutionToolsContext ctx, ToolRegistry tools,
         SubagentService.RunContext pipelineSubagentCtx, SpawnAgentTool spawnAgent) {
         String sessionId = ctx.sessionId();
-        String runId = ctx.runId();
         String workspace = ctx.workspace();
         boolean planMode = ctx.prepared().planMode();
         if (coordination.swarmBoard() != null) {
             tools.register(new SwarmBoardTool(coordination.swarmBoard(), sessionId, "coordinator"));
         }
-        if (!planMode && pipelineStore != null && pipelineRunner != null) {
-            PipelineRunner.SubagentDispatcher pipelineDispatcher = pipelineSubagentCtx != null
-                ? (role, name, task,
-                    writeMode) -> subagents.spawn(pipelineSubagentCtx,
-                        new SubagentService.SpawnRequest(task, role, name, writeMode ? "write" : "read", "none", false,
-                            "none", "", ""))
-                        .text()
-                : (role, name, task, writeMode) -> spawnAgent.execute(new SpawnAgentTool.Args(task, role, name,
-                    writeMode ? "write" : "read", "none", List.of(), false, "none", null, null));
-            tools.register(new RunPipelineTool(pipelineStore, pipelineRunner, sessionId, runId,
-                toolFactory.resolve(workspace), pipelineDispatcher).withRuntime(ctx.approvals(), ctx.sink()));
-        }
+        registerPipelineTool(ctx, tools, pipelineSubagentCtx, spawnAgent);
         if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
             tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
                 toolFactory.resolve(workspace), ctx.measuredChild(), ctx.cancelled()).withUsageSink(ctx.childUsage()));
@@ -341,33 +317,69 @@ class AgentRunPrepExecutionTools {
         BrowserBackend runBrowserBackend = browserRuntime == null ? null
             : (ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime);
         Consumer<BrowserTool.BrowserRuntimeHealth> healthListener = health -> forwardBrowserHealth(ctx, health);
-        if (tools.find(ToolNames.RUN_E2E_SPEC).isEmpty()) {
-            E2eSpecRunner e2eRunner = new E2eSpecRunner(
-                E2eRuntimeAdapters.commandExecutor(commandTasks, sessionId, e2ePaths,
-                    permissions.sandboxEnabledSupplier(sessionId), permissions.sandboxModeSupplier(sessionId)),
-                E2eRuntimeAdapters.browserAssertionExecutor(runBrowserBackend, sessionId, runId, e2ePaths,
-                    browserEvidence, healthListener));
-            tools.register(new RunE2eSpecTool(resolvedWorkspace, sessionId, e2eRunner));
+        registerE2eSpecTool(ctx, tools, resolvedWorkspace, e2ePaths, runBrowserBackend, healthListener);
+        if (runBrowserBackend == null) return;
+        Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
+        BrowserSubagentTool browserTool =
+            new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(runBrowserBackend, sessionId, runId, e2ePaths,
+                ctx.measuredChild(), ctx.sessionGate(), ctx.approvals(), ctx.config(), ctx.sink(), ctx.cancelled(),
+                ctx.childUsage(), browserHandoffs, browserEvidence))
+                .withAutoApprove(() -> permissions.executionPermissionMode(ctx) == PermissionMode.AUTO)
+                .withAutonomousLocalFence(() -> permissions.autonomousLocalBrowserFenceEnabled(ctx))
+                .withRuntimeHealthListener(healthListener)
+                .withSiteTrust((action, args) -> workspaceRules.get().allowsBrowserAction(action, args))
+                .withDomainAllowlist(host -> permissions.isBrowserDomainAllowed(sessionId, workspaceRules, host));
+        if (ctx.routedChild() != null) {
+            browserTool.withChildRoute(() -> browserModelName(ctx.modelSettings()), ctx.routedChild());
         }
-        if (runBrowserBackend != null) {
-            Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
-            BrowserSubagentTool browserTool =
-                new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(runBrowserBackend, sessionId, runId,
-                    e2ePaths, ctx.measuredChild(), ctx.sessionGate(), ctx.approvals(), ctx.config(), ctx.sink(),
-                    ctx.cancelled(), ctx.childUsage(), browserHandoffs, browserEvidence))
-                    .withAutoApprove(() -> permissions.executionPermissionMode(ctx) == PermissionMode.AUTO)
-                    .withAutonomousLocalFence(() -> permissions.autonomousLocalBrowserFenceEnabled(ctx))
-                    .withRuntimeHealthListener(healthListener)
-                    .withSiteTrust((action, args) -> workspaceRules.get().allowsBrowserAction(action, args))
-                    .withDomainAllowlist(host -> permissions.isBrowserDomainAllowed(sessionId, workspaceRules, host));
-            if (ctx.routedChild() != null) {
-                browserTool.withChildRoute(() -> browserModelName(ctx.modelSettings()), ctx.routedChild());
-            }
-            if (ctx.goalPolicy() != null) {
-                browserTool.withHostObservations(ctx.goalPolicy()::captureBrowserEvidence);
-            }
-            tools.register(browserTool);
+        if (ctx.goalPolicy() != null) {
+            browserTool.withHostObservations(ctx.goalPolicy()::captureBrowserEvidence);
         }
+        tools.register(browserTool);
+    }
+
+    private void configureGoalPolicy(ExecutionToolsContext ctx, ToolRegistry tools, Set<String> availableTools,
+        boolean planMode) {
+        GoalExecutionPolicy goalPolicy = ctx.goalPolicy();
+        if (goalPolicy == null) return;
+        String sessionId = ctx.sessionId();
+        boolean readOnlySession = permissions.executionPermissionMode(ctx) == PermissionMode.READ_ONLY
+            || tools.availableTools().stream().noneMatch(t -> t instanceof WritesFiles);
+        goalPolicy.withCommandLookup(id -> commandTasks.get(sessionId, id)).withReadOnlySession(readOnlySession);
+        goalPolicy.withAvailableTools(availableTools).withUpdates(state -> ctx.sink().accept(
+            new ExecutionUpdated(state.mode(), state.phase(), state.requests(), state.reason(), state.gap())));
+        tools.register(goalPolicy.promotionTool());
+        if (taskControls.load(sessionId).automation() != null && !planMode) {
+            tools.register(goalPolicy.researchTool());
+        }
+    }
+
+    private void registerPipelineTool(ExecutionToolsContext ctx, ToolRegistry tools,
+        SubagentService.RunContext pipelineSubagentCtx, SpawnAgentTool spawnAgent) {
+        if (ctx.prepared().planMode() || pipelineStore == null || pipelineRunner == null) return;
+        PipelineRunner.SubagentDispatcher pipelineDispatcher = pipelineSubagentCtx != null
+            ? (role, name, task,
+                writeMode) -> subagents.spawn(pipelineSubagentCtx,
+                    new SubagentService.SpawnRequest(task, role, name, writeMode ? "write" : "read", "none", false,
+                        "none", "", ""))
+                    .text()
+            : (role, name, task, writeMode) -> spawnAgent.execute(new SpawnAgentTool.Args(task, role, name,
+                writeMode ? "write" : "read", "none", List.of(), false, "none", null, null));
+        tools.register(new RunPipelineTool(pipelineStore, pipelineRunner, ctx.sessionId(), ctx.runId(),
+            toolFactory.resolve(ctx.workspace()), pipelineDispatcher).withRuntime(ctx.approvals(), ctx.sink()));
+    }
+
+    private void registerE2eSpecTool(ExecutionToolsContext ctx, ToolRegistry tools, Path resolvedWorkspace,
+        PathValidator e2ePaths, BrowserBackend runBrowserBackend,
+        Consumer<BrowserTool.BrowserRuntimeHealth> healthListener) {
+        if (tools.find(ToolNames.RUN_E2E_SPEC).isPresent()) return;
+        String sessionId = ctx.sessionId();
+        E2eSpecRunner e2eRunner = new E2eSpecRunner(
+            E2eRuntimeAdapters.commandExecutor(commandTasks, sessionId, e2ePaths,
+                permissions.sandboxEnabledSupplier(sessionId), permissions.sandboxModeSupplier(sessionId)),
+            E2eRuntimeAdapters.browserAssertionExecutor(runBrowserBackend, sessionId, ctx.runId(), e2ePaths,
+                browserEvidence, healthListener));
+        tools.register(new RunE2eSpecTool(resolvedWorkspace, sessionId, e2eRunner));
     }
 
     private SubagentE2eSupport subagentE2eSupport(ExecutionToolsContext ctx) {

@@ -69,12 +69,11 @@ final class PreFlightScorer {
                 total += (groups.size() - 1) * COOCCURRENCE_FILE_BONUS;
             }
             base.getState().getScores().merge(path, total, Integer::sum);
-            if (!PreFlightModels.isTestOrDocPath(path)) {
-                fileGroups.put(path, groups.keySet());
-                String dir = PreFlightModels.parentDirOf(path);
-                if (!dir.isEmpty()) {
-                    dirGroups.computeIfAbsent(dir, ignored -> new LinkedHashSet<>()).addAll(groups.keySet());
-                }
+            if (PreFlightModels.isTestOrDocPath(path)) continue;
+            fileGroups.put(path, groups.keySet());
+            String dir = PreFlightModels.parentDirOf(path);
+            if (!dir.isEmpty()) {
+                dirGroups.computeIfAbsent(dir, ignored -> new LinkedHashSet<>()).addAll(groups.keySet());
             }
         }
 
@@ -140,25 +139,28 @@ final class PreFlightScorer {
                 || anchorHits.getDocumentFrequency() > PreFlightModels.maxFilesForAnchor(anchor)) {
                 continue;
             }
-            for (Map.Entry<String, ContentHit> fileHit : anchorHits.getFiles().entrySet()) {
-                String path = fileHit.getKey();
-                if (base.getExcluded().contains(path)) {
-                    continue;
-                }
-                ContentHit hit = fileHit.getValue();
-                if (!hit.getTranslationKey().isEmpty()) {
-                    PreFlightAnchorExtractor.addAnchor(keys, hit.getTranslationKey(), AnchorKind.IDENTIFIER,
-                        PreFlightModels.TIER_IDENTIFIER, null);
-                }
-                if (!base.getScope().isSiblingApp(path) && (anchor.getKind() == AnchorKind.IDENTIFIER
-                    || isRareCodeLiteral(anchor, path, anchorHits.getDocumentFrequency()))) {
-                    base.getState().markStrongAnchorMatched();
-                }
-                matchesByFile.computeIfAbsent(path, ignored -> new ArrayList<>())
-                    .add(new MatchedAnchor(anchor, hit, anchorHits.getDocumentFrequency()));
-            }
+            collectAnchorFileHits(base, anchor, anchorHits, keys, matchesByFile);
         }
         return matchesByFile;
+    }
+
+    private static void collectAnchorFileHits(ScanContext base, Anchor anchor, AnchorHits anchorHits,
+        Map<String, Anchor> keys, Map<String, List<MatchedAnchor>> matchesByFile) {
+        for (Map.Entry<String, ContentHit> fileHit : anchorHits.getFiles().entrySet()) {
+            String path = fileHit.getKey();
+            if (base.getExcluded().contains(path)) continue;
+            ContentHit hit = fileHit.getValue();
+            if (!hit.getTranslationKey().isEmpty()) {
+                PreFlightAnchorExtractor.addAnchor(keys, hit.getTranslationKey(), AnchorKind.IDENTIFIER,
+                    PreFlightModels.TIER_IDENTIFIER, null);
+            }
+            if (!base.getScope().isSiblingApp(path) && (anchor.getKind() == AnchorKind.IDENTIFIER
+                || isRareCodeLiteral(anchor, path, anchorHits.getDocumentFrequency()))) {
+                base.getState().markStrongAnchorMatched();
+            }
+            matchesByFile.computeIfAbsent(path, ignored -> new ArrayList<>())
+                .add(new MatchedAnchor(anchor, hit, anchorHits.getDocumentFrequency()));
+        }
     }
 
     private static Map<String, GroupHit> collapseSemanticGroups(String path, List<MatchedAnchor> matches,
@@ -183,12 +185,9 @@ final class PreFlightScorer {
         }
         String best = key;
         for (MatchedAnchor other : allMatches) {
-            if (other.getAnchor().getKind() == AnchorKind.DOMAIN_TERM) {
-                String otherKey = other.getAnchor().getGroupKey();
-                if (otherKey.length() > best.length() && otherKey.contains(best)) {
-                    best = otherKey;
-                }
-            }
+            if (other.getAnchor().getKind() != AnchorKind.DOMAIN_TERM) continue;
+            String otherKey = other.getAnchor().getGroupKey();
+            if (otherKey.length() > best.length() && otherKey.contains(best)) best = otherKey;
         }
         return best;
     }
@@ -226,16 +225,19 @@ final class PreFlightScorer {
             if (allInDir == null || allInDir.size() <= entry.getValue().size()) {
                 continue;
             }
-            int extra = 0;
-            for (String candidateGroup : allInDir) {
-                if (!groupOverlaps(candidateGroup, entry.getValue())) {
-                    extra++;
-                }
-            }
+            int extra = countNonOverlappingGroups(allInDir, entry.getValue());
             if (extra > 0) {
                 scores.merge(path, Math.min(MAX_DIR_COOCCURRENCE_BONUS, extra * COOCCURRENCE_DIR_BONUS), Integer::sum);
             }
         }
+    }
+
+    private static int countNonOverlappingGroups(Set<String> allInDir, Set<String> ownGroups) {
+        int extra = 0;
+        for (String candidateGroup : allInDir) {
+            if (!groupOverlaps(candidateGroup, ownGroups)) extra++;
+        }
+        return extra;
     }
 
     private static boolean groupOverlaps(String candidate, Set<String> ownGroups) {

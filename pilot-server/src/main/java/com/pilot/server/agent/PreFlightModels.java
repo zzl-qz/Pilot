@@ -164,14 +164,15 @@ final class PreFlightModels {
 
         static ContentHit from(Anchor anchor, String path, int line, String content, boolean inDocComment) {
             boolean structural = ChineseDomainAnchors.isStructuralHit(path, content, inDocComment);
-            if ((anchor.getKind() == AnchorKind.LITERAL || anchor.getKind() == AnchorKind.DOMAIN_TERM)
-                && isTranslationFile(path)) {
-                Matcher entry = TRANSLATION_ENTRY.matcher(content);
-                while (entry.find()) {
-                    if (entry.group(2).strip().equals(anchor.getText())
-                        && !PreFlightAnchorExtractor.isStopWord(entry.group(1))) {
-                        return new ContentHit(line, entry.group(1), true);
-                    }
+            boolean checkTranslation =
+                (anchor.getKind() == AnchorKind.LITERAL || anchor.getKind() == AnchorKind.DOMAIN_TERM)
+                    && isTranslationFile(path);
+            if (!checkTranslation) return new ContentHit(line, "", structural);
+            Matcher entry = TRANSLATION_ENTRY.matcher(content);
+            while (entry.find()) {
+                if (entry.group(2).strip().equals(anchor.getText())
+                    && !PreFlightAnchorExtractor.isStopWord(entry.group(1))) {
+                    return new ContentHit(line, entry.group(1), true);
                 }
             }
             return new ContentHit(line, "", structural);
@@ -206,19 +207,18 @@ final class PreFlightModels {
     }
 
     static int effectiveDocumentFrequency(Set<String> matchedPaths, WorkspaceScope scope) {
-        if (scope != null && scope.isScoped()) {
-            long nonSiblingCode =
-                matchedPaths.stream().filter(path -> !scope.isSiblingApp(path) && !isDocOrReportPath(path)).count();
-            if (nonSiblingCode > 0) {
-                return (int)nonSiblingCode;
-            }
-            long nonSiblingAny = matchedPaths.stream().filter(path -> !scope.isSiblingApp(path)).count();
-            if (nonSiblingAny > 0) {
-                return (int)nonSiblingAny;
-            }
-        }
+        int scopedDf = scopedDocumentFrequency(matchedPaths, scope);
+        if (scopedDf > 0) return scopedDf;
         long codeHits = matchedPaths.stream().filter(path -> !isDocOrReportPath(path)).count();
         return (int)(codeHits > 0 ? codeHits : matchedPaths.size());
+    }
+
+    private static int scopedDocumentFrequency(Set<String> matchedPaths, WorkspaceScope scope) {
+        if (scope == null || !scope.isScoped()) return 0;
+        long nonSiblingCode =
+            matchedPaths.stream().filter(path -> !scope.isSiblingApp(path) && !isDocOrReportPath(path)).count();
+        if (nonSiblingCode > 0) return (int)nonSiblingCode;
+        return (int)matchedPaths.stream().filter(path -> !scope.isSiblingApp(path)).count();
     }
 
     static void scanFileLinesForAnchors(String display, String content, List<Anchor> anchors,
@@ -234,22 +234,22 @@ final class PreFlightModels {
             String line = content.substring(pos, end);
             lineNo++;
             boolean structuralBlock = inDocComment || inXmlComment || line.contains("/**") || line.contains("<!--");
-            for (Anchor anchor : anchors) {
-                if (line.contains(anchor.getText())) {
-                    ContentHit hit = ContentHit.from(anchor, display, lineNo, line, structuralBlock);
-                    Map<String, ContentHit> fileMap =
-                        hitsByAnchor.computeIfAbsent(anchor.getText(), ignored -> new LinkedHashMap<>());
-                    if (hit.betterThan(fileMap.get(display))) {
-                        fileMap.put(display, hit);
-                    }
-                }
-            }
+            recordAnchorLineHits(display, lineNo, line, structuralBlock, anchors, hitsByAnchor);
             inDocComment = nextBlockCommentState(inDocComment, line, "/**", "*/");
             inXmlComment = nextBlockCommentState(inXmlComment, line, "<!--", "-->");
-            if (nextNl < 0) {
-                break;
-            }
+            if (nextNl < 0) break;
             pos = nextNl + 1;
+        }
+    }
+
+    private static void recordAnchorLineHits(String display, int lineNo, String line, boolean structuralBlock,
+        List<Anchor> anchors, Map<String, Map<String, ContentHit>> hitsByAnchor) {
+        for (Anchor anchor : anchors) {
+            if (!line.contains(anchor.getText())) continue;
+            ContentHit hit = ContentHit.from(anchor, display, lineNo, line, structuralBlock);
+            Map<String, ContentHit> fileMap =
+                hitsByAnchor.computeIfAbsent(anchor.getText(), ignored -> new LinkedHashMap<>());
+            if (hit.betterThan(fileMap.get(display))) fileMap.put(display, hit);
         }
     }
 

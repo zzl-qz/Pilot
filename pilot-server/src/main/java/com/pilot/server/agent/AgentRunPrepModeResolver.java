@@ -136,14 +136,18 @@ final class AgentRunPrepModeResolver {
         List<String> called = new ArrayList<>();
         for (Message message : history) {
             for (ToolCall call : message.toolCalls()) {
-                if (EnableToolsTool.NAME.equals(call.name())) {
-                    openedNames(call).forEach(name -> addIfAbsent(called, name));
-                } else {
-                    addIfAbsent(called, call.name());
-                }
+                recordInheritedToolCall(called, call);
             }
         }
         return List.copyOf(called);
+    }
+
+    private static void recordInheritedToolCall(List<String> called, ToolCall call) {
+        if (!EnableToolsTool.NAME.equals(call.name())) {
+            addIfAbsent(called, call.name());
+            return;
+        }
+        openedNames(call).forEach(name -> addIfAbsent(called, name));
     }
 
     private static List<String> openedNames(ToolCall call) {

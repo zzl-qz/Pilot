@@ -37,23 +37,20 @@ class AgentRunPrepModelRouter {
         ModelSettings modelSettings = effective.modelSettings();
         String modelProfileOverride = effective.modelProfileOverride();
         Consumer<ModelPhaseChanged> phaseListener = effective.phaseListener();
-        if (delegate instanceof ModelClientProvider provider) {
-            if (modelProfileOverride != null && !modelProfileOverride.isBlank()) {
-                return new MeteredModelClient(provider.forRunModel(modelProfileOverride),
-                    sessionId + ":profile:" + modelProfileOverride.strip(), "main", prepared.promptSources(), reports)
-                    .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
-            }
-            if (modelSettings != null) {
-                ModelClient routed = resolveSettingsRoutedClient(prepared, provider, modelSettings, sessionId, runId,
-                    reports, phaseListener, effective.routerSink(), nativePolicy);
-                if (routed != null) {
-                    return routed;
-                }
-            }
-            return new MeteredModelClient(provider.forRun(), sessionId, "main", prepared.promptSources(), reports)
+        if (!(delegate instanceof ModelClientProvider provider)) {
+            return new MeteredModelClient(delegate, sessionId, "main", prepared.promptSources(), reports)
                 .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
         }
-        return new MeteredModelClient(delegate, sessionId, "main", prepared.promptSources(), reports)
+        if (modelProfileOverride != null && !modelProfileOverride.isBlank()) {
+            return new MeteredModelClient(provider.forRunModel(modelProfileOverride),
+                sessionId + ":profile:" + modelProfileOverride.strip(), "main", prepared.promptSources(), reports)
+                .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
+        }
+        ModelClient routed = modelSettings == null ? null
+            : resolveSettingsRoutedClient(prepared, provider, modelSettings, sessionId, runId, reports, phaseListener,
+                effective.routerSink(), nativePolicy);
+        if (routed != null) return routed;
+        return new MeteredModelClient(provider.forRun(), sessionId, "main", prepared.promptSources(), reports)
             .withRunContext(sessionId, runId).withNativeToolPolicy(nativePolicy);
     }
 
@@ -99,23 +96,28 @@ class AgentRunPrepModelRouter {
                 sessionId + ":code-review:" + configuredReview, "code-review", List.of(), reports)
                 .withRunContext(sessionId, runId);
         }
+        ModelClient phaseReview = resolvePhaseReviewClient(executionClient, sessionId, runId, reports);
+        if (phaseReview != null) return phaseReview;
+        if (!(configuredDelegate instanceof ModelClientProvider provider) || executionClient == null) {
+            return executionClient;
+        }
+        var crossProvider = provider.heterogeneousFallbackFor(executionClient.profile());
+        if (crossProvider.isEmpty()) return executionClient;
+        return new MeteredModelClient(crossProvider.get(), sessionId + ":code-review:fallback", "code-review",
+            List.of(), reports).withRunContext(sessionId, runId);
+    }
+
+    private ModelClient resolvePhaseReviewClient(ModelClient executionClient, String sessionId, String runId,
+        Consumer<RequestReport> reports) {
         PhaseRoutingModelClient router = PhaseRoutingModelClient.unwrap(executionClient);
-        if (router != null) {
-            ModelClient selected = router.selectReviewClient(executionClient);
-            if (selected != null && (router.reviewClient() == selected
-                || PhaseRoutingModelClient.isHeterogeneous(executionClient.profile(), selected.profile()))) {
-                return new MeteredModelClient(selected, sessionId + ":code-review:phase", "code-review", List.of(),
-                    reports).withRunContext(sessionId, runId);
-            }
-        }
-        if (configuredDelegate instanceof ModelClientProvider provider && executionClient != null) {
-            var crossProvider = provider.heterogeneousFallbackFor(executionClient.profile());
-            if (crossProvider.isPresent()) {
-                return new MeteredModelClient(crossProvider.get(), sessionId + ":code-review:fallback", "code-review",
-                    List.of(), reports).withRunContext(sessionId, runId);
-            }
-        }
-        return executionClient;
+        if (router == null) return null;
+        ModelClient selected = router.selectReviewClient(executionClient);
+        if (selected == null) return null;
+        boolean eligible = router.reviewClient() == selected
+            || PhaseRoutingModelClient.isHeterogeneous(executionClient.profile(), selected.profile());
+        if (!eligible) return null;
+        return new MeteredModelClient(selected, sessionId + ":code-review:phase", "code-review", List.of(), reports)
+            .withRunContext(sessionId, runId);
     }
 
     static Function<String, ModelClient> meteredChildRoute(ModelClient configured, String sessionId, String runId,
@@ -130,12 +132,8 @@ class AgentRunPrepModelRouter {
     }
 
     private String resolveConfiguredReviewModel(ModelSettings modelSettings) {
-        if (modelSettings != null) {
-            String configured = modelSettings.reviewModel();
-            if (configured != null && !configured.isBlank()) {
-                return configured.strip();
-            }
-        }
+        String configured = modelSettings == null ? null : modelSettings.reviewModel();
+        if (configured != null && !configured.isBlank()) return configured.strip();
         return properties == null ? "" : properties.reviewModel();
     }
 }

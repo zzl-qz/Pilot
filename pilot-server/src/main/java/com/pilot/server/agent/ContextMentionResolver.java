@@ -156,17 +156,11 @@ public class ContextMentionResolver {
         if (token.endsWith("/") || token.endsWith("\\")) {
             return resolveFolder(token.substring(0, token.length() - 1), validator);
         }
-        if (validator != null && workspace != null) {
-            Path candidate = safeResolve(validator, token);
-            if (candidate != null) {
-                if (Files.isDirectory(candidate)) {
-                    return resolveFolder(token, validator);
-                }
-                if (Files.isRegularFile(candidate)) {
-                    return resolveFile(token, validator);
-                }
-            }
-        }
+        if (validator == null || workspace == null) return null;
+        Path candidate = safeResolve(validator, token);
+        if (candidate == null) return null;
+        if (Files.isDirectory(candidate)) return resolveFolder(token, validator);
+        if (Files.isRegularFile(candidate)) return resolveFile(token, validator);
         return null;
     }
 
@@ -235,31 +229,25 @@ public class ContextMentionResolver {
     }
 
     private void collectTree(Path root, Path current, PathValidator validator, int depth, List<String> out) {
-        if (depth > MAX_TREE_DEPTH || out.size() >= MAX_FOLDER_ENTRIES) {
-            return;
+        if (depth > MAX_TREE_DEPTH || out.size() >= MAX_FOLDER_ENTRIES) return;
+        for (Path child : listSortedChildren(current)) {
+            if (out.size() >= MAX_FOLDER_ENTRIES) return;
+            String name = child.getFileName().toString();
+            if (SKIPPED_DIRS.contains(name) || Files.isSymbolicLink(child)) continue;
+            if (safeResolve(validator, child.toString()) == null) continue;
+            String rel = root.relativize(child).toString().replace('\\', '/');
+            boolean isDir = Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS);
+            out.add(isDir ? rel + "/" : rel);
+            if (isDir && depth < MAX_TREE_DEPTH - 1) collectTree(root, child, validator, depth + 1, out);
         }
+    }
+
+    private List<Path> listSortedChildren(Path current) {
         try (Stream<Path> stream = Files.list(current)) {
-            List<Path> children = stream.sorted().toList();
-            for (Path child : children) {
-                if (out.size() >= MAX_FOLDER_ENTRIES) {
-                    return;
-                }
-                String name = child.getFileName().toString();
-                if (SKIPPED_DIRS.contains(name) || Files.isSymbolicLink(child)) {
-                    continue;
-                }
-                if (safeResolve(validator, child.toString()) == null) {
-                    continue;
-                }
-                String rel = root.relativize(child).toString().replace('\\', '/');
-                boolean isDir = Files.isDirectory(child, LinkOption.NOFOLLOW_LINKS);
-                out.add(isDir ? rel + "/" : rel);
-                if (isDir && depth < MAX_TREE_DEPTH - 1) {
-                    collectTree(root, child, validator, depth + 1, out);
-                }
-            }
+            return stream.sorted().toList();
         } catch (IOException e) {
             log.debug("跳过不可读目录 {}: {}", current, e.getMessage());
+            return List.of();
         }
     }
 
@@ -274,14 +262,7 @@ public class ContextMentionResolver {
                 ruleFiles.add(candidate);
             }
         }
-        Path rulesDir = workspace.resolve(".pilot").resolve("rules");
-        if (Files.isDirectory(rulesDir)) {
-            try (Stream<Path> stream = Files.list(rulesDir)) {
-                stream.filter(Files::isRegularFile).sorted().forEach(ruleFiles::add);
-            } catch (IOException e) {
-                log.debug("读取规则目录 {} 失败: {}", rulesDir, e.getMessage());
-            }
-        }
+        collectRuleDirectoryFiles(workspace.resolve(".pilot").resolve("rules"), ruleFiles);
         if (ruleFiles.isEmpty()) {
             return "### @rules\n（当前工作区未配置 AGENTS.md / CLAUDE.md / .pilot/rules）";
         }
@@ -298,16 +279,19 @@ public class ContextMentionResolver {
         return out.toString().strip();
     }
 
+    private void collectRuleDirectoryFiles(Path rulesDir, List<Path> target) {
+        if (!Files.isDirectory(rulesDir)) return;
+        try (Stream<Path> stream = Files.list(rulesDir)) {
+            stream.filter(Files::isRegularFile).sorted().forEach(target::add);
+        } catch (IOException e) {
+            log.debug("读取规则目录 {} 失败: {}", rulesDir, e.getMessage());
+        }
+    }
+
     private String resolveRecentHistory(String currentSessionId, String queryOrId) {
-        if (sessions == null) {
-            return null;
-        }
-        if (queryOrId != null && !queryOrId.isBlank()) {
-            Session exact = sessions.find(queryOrId).orElse(null);
-            if (exact != null) {
-                return formatSessionSummary(exact);
-            }
-        }
+        if (sessions == null) return null;
+        Session exact = (queryOrId != null && !queryOrId.isBlank()) ? sessions.find(queryOrId).orElse(null) : null;
+        if (exact != null) return formatSessionSummary(exact);
         List<Session> matches = library != null && queryOrId != null && !queryOrId.isBlank()
             ? library.searchSessions(queryOrId, null, MAX_HISTORY_MATCHES)
             : sessions.list().stream().filter(s -> !s.isSide() && !s.id().equals(currentSessionId))

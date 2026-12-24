@@ -196,15 +196,13 @@ final class ChineseDomainLexicon {
         int i = 0;
         while (i < span.length()) {
             int stopLen = matchStopLengthAt(span, i);
-            if (stopLen > 0) {
-                if (i - start >= MIN_TERM_LEN) {
-                    fragments.add(span.substring(start, i));
-                }
-                i += stopLen;
-                start = i;
-            } else {
+            if (stopLen <= 0) {
                 i++;
+                continue;
             }
+            if (i - start >= MIN_TERM_LEN) fragments.add(span.substring(start, i));
+            i += stopLen;
+            start = i;
         }
         if (span.length() - start >= MIN_TERM_LEN) {
             fragments.add(span.substring(start));
@@ -217,12 +215,7 @@ final class ChineseDomainLexicon {
         if (ch == '①' || ch == '②' || ch == '③') {
             return true;
         }
-        if (index > 0) {
-            char prev = text.charAt(index - 1);
-            if (!Character.isWhitespace(prev) && CLAUSE_DELIMITERS.indexOf(prev) < 0) {
-                return false;
-            }
-        }
+        if (index > 0 && !isEnumerationBoundary(text.charAt(index - 1))) return false;
         if ((ch == '(' || ch == '（') && index + 2 < text.length() && text.charAt(index + 1) == '1'
             && (text.charAt(index + 2) == ')' || text.charAt(index + 2) == '）')) {
             return true;
@@ -232,6 +225,10 @@ final class ChineseDomainLexicon {
             return next == '.' || next == '、' || next == ')' || next == '）';
         }
         return false;
+    }
+
+    private static boolean isEnumerationBoundary(char ch) {
+        return Character.isWhitespace(ch) || CLAUSE_DELIMITERS.indexOf(ch) >= 0;
     }
 
     static boolean isStopTerm(String term) {

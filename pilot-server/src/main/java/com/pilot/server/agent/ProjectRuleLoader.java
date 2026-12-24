@@ -75,24 +75,24 @@ final class ProjectRuleLoader {
             appendBoundedMemory(rendered, store.projectDir(workspace).resolve(MemoryStore.INDEX_FILE),
                 projectIndex.text(), prompts, budget);
         }
-        if (budget.hasCapacity()) {
-            for (Rule rule : collectAncestors(workspace, MEMORY_NAMES, budget.remainingChars(),
-                MEMORY_TRUNCATED_NOTICE)) {
-                appendBoundedMemory(rendered, rule.getPath(), rule.getContent(), prompts, budget);
-            }
-        }
+        appendAncestorMemories(workspace, rendered, prompts, budget);
         if (store != null) {
             MemoryStore.IndexView userIndex = store.loadIndex(workspace, MemoryStore.SCOPE_USER);
             appendBoundedMemory(rendered, store.userDir().resolve(MemoryStore.INDEX_FILE), userIndex.text(), prompts,
                 budget);
         }
-        if (budget.hasCapacity()) {
-            Rule user = firstRule(userHome(), MEMORY_NAMES, budget.remainingChars(), MEMORY_TRUNCATED_NOTICE);
-            if (user != null) {
-                appendBoundedMemory(rendered, user.getPath(), user.getContent(), prompts, budget);
-            }
-        }
+        if (!budget.hasCapacity()) return String.join("\n\n", rendered);
+        Rule user = firstRule(userHome(), MEMORY_NAMES, budget.remainingChars(), MEMORY_TRUNCATED_NOTICE);
+        if (user != null) appendBoundedMemory(rendered, user.getPath(), user.getContent(), prompts, budget);
         return String.join("\n\n", rendered);
+    }
+
+    private static void appendAncestorMemories(Path workspace, List<String> rendered, PromptLibrary prompts,
+        MemoryBudget budget) {
+        if (!budget.hasCapacity()) return;
+        for (Rule rule : collectAncestors(workspace, MEMORY_NAMES, budget.remainingChars(), MEMORY_TRUNCATED_NOTICE)) {
+            appendBoundedMemory(rendered, rule.getPath(), rule.getContent(), prompts, budget);
+        }
     }
 
     private static void appendBoundedMemory(List<String> rendered, Path source, String rawText, PromptLibrary prompts,
@@ -127,35 +127,33 @@ final class ProjectRuleLoader {
     }
 
     private static String fitMemoryBudget(String raw, int maxChars, int maxLines) {
-        if (raw == null || raw.isBlank() || maxChars <= 0 || maxLines <= 0) {
-            return "";
-        }
+        if (raw == null || raw.isBlank() || maxChars <= 0 || maxLines <= 0) return "";
         String text = raw.replace("\r\n", "\n").replace('\r', '\n').strip();
-        boolean truncated = false;
-        String[] lines = text.split("\n", -1);
-        if (lines.length > maxLines) {
-            StringBuilder out = new StringBuilder();
-            for (int i = 0; i < maxLines; i++) {
-                if (i > 0) {
-                    out.append('\n');
-                }
-                out.append(lines[i]);
-            }
-            text = out.toString();
-            truncated = true;
-        }
-        if (text.length() > maxChars && !text.endsWith(TRUNCATED_SUFFIX)) {
-            int end = maxChars;
-            if (Character.isHighSurrogate(text.charAt(end - 1))) {
-                end--;
-            }
-            text = text.substring(0, end);
+        String lineTrimmed = truncateByLines(text, maxLines);
+        boolean truncated = lineTrimmed.length() != text.length();
+        text = lineTrimmed;
+        String charTrimmed = truncateByChars(text, maxChars);
+        if (charTrimmed.length() != text.length()) {
+            text = charTrimmed;
             truncated = true;
         }
         if (truncated && !text.endsWith(TRUNCATED_SUFFIX)) {
             text = text.stripTrailing() + "\n…（" + MEMORY_TRUNCATED_NOTICE + "）";
         }
         return text;
+    }
+
+    private static String truncateByLines(String text, int maxLines) {
+        String[] lines = text.split("\n", -1);
+        if (lines.length <= maxLines) return text;
+        return String.join("\n", List.of(lines).subList(0, maxLines));
+    }
+
+    private static String truncateByChars(String text, int maxChars) {
+        if (text.length() <= maxChars || text.endsWith(TRUNCATED_SUFFIX)) return text;
+        int end = maxChars;
+        if (Character.isHighSurrogate(text.charAt(end - 1))) end--;
+        return text.substring(0, end);
     }
 
     private static int countLines(String text) {

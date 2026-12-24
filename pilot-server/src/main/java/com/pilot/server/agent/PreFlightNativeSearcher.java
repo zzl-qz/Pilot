@@ -122,40 +122,54 @@ class PreFlightNativeSearcher {
         CountDownLatch workersDone = new CountDownLatch(concurrency);
         List<Thread> workers = new ArrayList<>(concurrency);
         for (int w = 0; w < concurrency; w++) {
-            Thread worker = Thread.ofVirtual().name("preflight-stage1-", w).start(() -> {
-                try {
-                    while (!cancelled.get() && System.nanoTime() < softDeadline) {
-                        int idx = nextIndex.getAndIncrement();
-                        if (idx >= count) {
-                            break;
-                        }
-                        outcomes.set(idx, executeStage1Anchor(base, stage1Anchors.get(idx)));
-                        completed.incrementAndGet();
-                    }
-                } finally {
-                    workersDone.countDown();
-                }
-            });
+            Thread worker = Thread.ofVirtual().name("preflight-stage1-", w).start(() -> runStage1Worker(base,
+                stage1Anchors, softDeadline, nextIndex, completed, cancelled, outcomes, workersDone));
             workers.add(worker);
         }
-        long remainingNs = softDeadline - System.nanoTime();
-        boolean finished = false;
-        if (remainingNs > 0L) {
-            try {
-                finished = workersDone.await(remainingNs, TimeUnit.NANOSECONDS);
-            } catch (InterruptedException e) {
-                cancelled.set(true);
-                interruptWorkers(workers);
-                Thread.currentThread().interrupt();
-                return null;
-            }
-        }
+        Boolean finished = awaitStage1Workers(workersDone, softDeadline, cancelled, workers);
+        if (finished == null) return null;
         if (!finished || completed.get() < count) {
             cancelled.set(true);
             interruptWorkers(workers);
             base.getState().markTimedOut();
         }
         return outcomes;
+    }
+
+    private void runStage1Worker(ScanContext base, List<Anchor> stage1Anchors, long softDeadline,
+        AtomicInteger nextIndex, AtomicInteger completed, AtomicBoolean cancelled,
+        AtomicReferenceArray<Stage1Outcome> outcomes, CountDownLatch workersDone) {
+        try {
+            drainStage1Anchors(base, stage1Anchors, softDeadline, nextIndex, completed, cancelled, outcomes);
+        } finally {
+            workersDone.countDown();
+        }
+    }
+
+    private void drainStage1Anchors(ScanContext base, List<Anchor> stage1Anchors, long softDeadline,
+        AtomicInteger nextIndex, AtomicInteger completed, AtomicBoolean cancelled,
+        AtomicReferenceArray<Stage1Outcome> outcomes) {
+        int count = stage1Anchors.size();
+        while (!cancelled.get() && System.nanoTime() < softDeadline) {
+            int idx = nextIndex.getAndIncrement();
+            if (idx >= count) break;
+            outcomes.set(idx, executeStage1Anchor(base, stage1Anchors.get(idx)));
+            completed.incrementAndGet();
+        }
+    }
+
+    private static Boolean awaitStage1Workers(CountDownLatch workersDone, long softDeadline, AtomicBoolean cancelled,
+        List<Thread> workers) {
+        long remainingNs = softDeadline - System.nanoTime();
+        if (remainingNs <= 0L) return Boolean.FALSE;
+        try {
+            return workersDone.await(remainingNs, TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            cancelled.set(true);
+            interruptWorkers(workers);
+            Thread.currentThread().interrupt();
+            return null;
+        }
     }
 
     private Stage1Outcome executeStage1Anchor(ScanContext base, Anchor anchor) {
@@ -180,12 +194,9 @@ class PreFlightNativeSearcher {
     }
 
     private static Path resolveStage1SearchRoot(ScanContext base) {
-        if (base.getScope().getTargetDirs().size() == 1) {
-            Path candidate = base.getRoot().resolve(base.getScope().getTargetDirs().getFirst()).normalize();
-            if (candidate.startsWith(base.getRoot()) && Files.isDirectory(candidate)) {
-                return candidate;
-            }
-        }
+        if (base.getScope().getTargetDirs().size() != 1) return base.getRoot();
+        Path candidate = base.getRoot().resolve(base.getScope().getTargetDirs().getFirst()).normalize();
+        if (candidate.startsWith(base.getRoot()) && Files.isDirectory(candidate)) return candidate;
         return base.getRoot();
     }
 
@@ -201,38 +212,32 @@ class PreFlightNativeSearcher {
         boolean scopedRoot = !searchRoot.equals(validator.root());
         for (PilotNativeSearch.FileCount entry : rawFiles) {
             String rawFile = PreFlightModels.stripLeadingDotSlash(entry.path().replace('\\', '/'));
-            if (rawFile.isEmpty() || hasSkippedDirectorySegment(rawFile)) {
-                continue;
-            }
-            try {
-                Path resolved = scopedRoot ? searchRoot.resolve(rawFile).normalize() : validator.resolve(rawFile);
-                if (scopedRoot && !Files.isRegularFile(resolved)) {
-                    resolved = validator.resolve(rawFile);
-                }
-                if (!validator.allows(resolved) || Files.isSymbolicLink(resolved)) {
-                    continue;
-                }
-                String display = validator.display(resolved);
-                if (!PreFlightModels.isSensitivePath(display)) {
-                    matched.add(display);
-                }
-            } catch (RuntimeException e) {
-                log.debug("跳过非法原生候选路径 {}: {}", rawFile, e.getMessage());
-            }
+            if (rawFile.isEmpty() || hasSkippedDirectorySegment(rawFile)) continue;
+            String display = resolveValidNativeDisplay(validator, searchRoot, scopedRoot, rawFile);
+            if (display != null) matched.add(display);
         }
         return matched;
+    }
+
+    private static String resolveValidNativeDisplay(PathValidator validator, Path searchRoot, boolean scopedRoot,
+        String rawFile) {
+        try {
+            Path resolved = scopedRoot ? searchRoot.resolve(rawFile).normalize() : validator.resolve(rawFile);
+            if (scopedRoot && !Files.isRegularFile(resolved)) resolved = validator.resolve(rawFile);
+            if (!validator.allows(resolved) || Files.isSymbolicLink(resolved)) return null;
+            String display = validator.display(resolved);
+            return PreFlightModels.isSensitivePath(display) ? null : display;
+        } catch (RuntimeException e) {
+            log.debug("跳过非法原生候选路径 {}: {}", rawFile, e.getMessage());
+            return null;
+        }
     }
 
     private static Map<String, AnchorHits> scanStage2Candidates(ScanContext base,
         Map<Anchor, Set<String>> filesByAnchor, Map<Anchor, Integer> dfByAnchor, long hardDeadline) {
         Map<String, List<Anchor>> anchorsByFile = new LinkedHashMap<>();
         for (Map.Entry<Anchor, Set<String>> entry : filesByAnchor.entrySet()) {
-            Anchor anchor = entry.getKey();
-            for (String path : entry.getValue()) {
-                if (!base.getExcluded().contains(path)) {
-                    anchorsByFile.computeIfAbsent(path, ignored -> new ArrayList<>()).add(anchor);
-                }
-            }
+            addAnchorFiles(anchorsByFile, base.getExcluded(), entry.getKey(), entry.getValue());
         }
         List<String> topFiles = selectTopStage2Files(anchorsByFile, base.getScope());
         Map<String, Map<String, ContentHit>> lineHits = new LinkedHashMap<>();
@@ -252,6 +257,14 @@ class PreFlightNativeSearcher {
             }
         }
         return result;
+    }
+
+    private static void addAnchorFiles(Map<String, List<Anchor>> anchorsByFile, Set<String> excluded, Anchor anchor,
+        Set<String> paths) {
+        for (String path : paths) {
+            if (excluded.contains(path)) continue;
+            anchorsByFile.computeIfAbsent(path, ignored -> new ArrayList<>()).add(anchor);
+        }
     }
 
     private static List<String> selectTopStage2Files(Map<String, List<Anchor>> anchorsByFile, WorkspaceScope scope) {

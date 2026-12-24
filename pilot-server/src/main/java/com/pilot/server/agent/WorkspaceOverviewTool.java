@@ -57,11 +57,10 @@ public class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArg
                     .map(command -> command.taskId() + " → " + command.command()).collect(Collectors.joining("、")))
                 .append('\n');
         }
-        if (!overview.worktrees().isEmpty()) {
-            text.append("\n## 独立 Worktree\n");
-            for (WorkspaceOverviewService.WorktreeView wt : overview.worktrees()) {
-                text.append("- ").append(wt.worktreeBranch()).append("（").append(wt.path()).append("）\n");
-            }
+        if (overview.worktrees().isEmpty()) return text.toString().stripTrailing();
+        text.append("\n## 独立 Worktree\n");
+        for (WorkspaceOverviewService.WorktreeView wt : overview.worktrees()) {
+            text.append("- ").append(wt.worktreeBranch()).append("（").append(wt.path()).append("）\n");
         }
         return text.toString().stripTrailing();
     }

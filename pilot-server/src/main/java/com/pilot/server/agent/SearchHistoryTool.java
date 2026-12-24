@@ -71,24 +71,26 @@ public class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHistoryT
 
     private String renderSearchResult(List<Session> matched, List<MessageLibrary.Hit> hitItems, int max) {
         StringBuilder out = new StringBuilder("## 历史对话搜索结果\n");
-        if (!matched.isEmpty()) {
-            out.append("\n### 匹配会话（").append(matched.size()).append(" 条）\n");
-            for (Session item : matched) {
-                out.append("- `").append(item.id()).append("` 《").append(item.title()).append("》");
-                if (item.projectId() != null && !item.projectId().isBlank()) {
-                    out.append(" [project=").append(item.projectId()).append(']');
-                }
-                out.append('\n');
-            }
-        }
-        if (!hitItems.isEmpty()) {
-            out.append("\n### 匹配内容片段（前 ").append(Math.min(max, hitItems.size())).append(" 条）\n");
-            for (MessageLibrary.Hit hit : hitItems.stream().limit(max).toList()) {
-                out.append("- `").append(hit.sessionId()).append("`《").append(hit.title()).append("》[")
-                    .append(hit.role()).append("]：").append(hit.text().replace('\n', ' ')).append('\n');
-            }
+        appendMatchedSessions(out, matched);
+        if (hitItems.isEmpty()) return out.toString().strip();
+        out.append("\n### 匹配内容片段（前 ").append(Math.min(max, hitItems.size())).append(" 条）\n");
+        for (MessageLibrary.Hit hit : hitItems.stream().limit(max).toList()) {
+            out.append("- `").append(hit.sessionId()).append("`《").append(hit.title()).append("》[")
+                .append(hit.role()).append("]：").append(hit.text().replace('\n', ' ')).append('\n');
         }
         return out.toString().strip();
+    }
+
+    private static void appendMatchedSessions(StringBuilder out, List<Session> matched) {
+        if (matched.isEmpty()) return;
+        out.append("\n### 匹配会话（").append(matched.size()).append(" 条）\n");
+        for (Session item : matched) {
+            out.append("- `").append(item.id()).append("` 《").append(item.title()).append("》");
+            if (item.projectId() != null && !item.projectId().isBlank()) {
+                out.append(" [project=").append(item.projectId()).append(']');
+            }
+            out.append('\n');
+        }
     }
 
     /** 复用单次 FTS5 命中与会话标题匹配，避免重复执行两次全文检索。 */

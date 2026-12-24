@@ -48,16 +48,14 @@ class AgentRunServiceRecovery {
             return startContinuationRun(sessionId, "run_" + UUID.randomUUID(), handle,
                 new RunContinued(cont.attempt(), cont.cap(), cont.reason()), "自动续跑启动失败：", null);
         }
-        if (decision instanceof AutoContinuePolicy.Reconnect reconnect) {
-            if (!waitReconnectCooldown(handle)) {
-                policy.abandonReconnect(sessionId);
-                return false;
-            }
-            return startContinuationRun(sessionId, "run_" + UUID.randomUUID(), handle,
-                new RunContinued(reconnect.attempt(), reconnect.cap(), reconnect.reason()), "网络自动续跑启动失败：",
-                () -> policy.abandonReconnect(sessionId));
+        if (!(decision instanceof AutoContinuePolicy.Reconnect reconnect)) return false;
+        if (!waitReconnectCooldown(handle)) {
+            policy.abandonReconnect(sessionId);
+            return false;
         }
-        return false;
+        return startContinuationRun(sessionId, "run_" + UUID.randomUUID(), handle,
+            new RunContinued(reconnect.attempt(), reconnect.cap(), reconnect.reason()), "网络自动续跑启动失败：",
+            () -> policy.abandonReconnect(sessionId));
     }
 
     /** 框架层意外异常（非模型/网络错误）后的自动接手：首轮准备阶段可按原输入重放，其余阶段按落盘记忆续跑。 */

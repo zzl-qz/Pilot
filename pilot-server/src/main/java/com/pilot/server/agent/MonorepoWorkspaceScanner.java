@@ -140,24 +140,14 @@ final class MonorepoWorkspaceScanner {
         boolean hasRootPython, boolean hasRootRust, boolean hasRootGo) {
         Map<String, String> found = new LinkedHashMap<>();
         for (Path child : listCleanSubdirs(root)) {
-            if (found.size() >= MAX_OTHER_SUBPROJECTS) {
-                break;
-            }
+            if (found.size() >= MAX_OTHER_SUBPROJECTS) break;
             String name = child.getFileName().toString();
             String stack = detectOtherStack(child, hasRootMaven, hasRootGradle, hasRootPython, hasRootRust, hasRootGo);
             if (stack != null) {
                 found.put(name, stack);
-            } else if (MONOREPO_CONTAINER_DIRS.contains(name.toLowerCase(Locale.ROOT))) {
-                for (Path sub : listCleanSubdirs(child)) {
-                    if (found.size() >= MAX_OTHER_SUBPROJECTS) {
-                        break;
-                    }
-                    String subStack = detectOtherStack(sub, false, false, false, false, false);
-                    if (subStack != null) {
-                        found.put(name + "/" + sub.getFileName(), subStack);
-                    }
-                }
+                continue;
             }
+            collectContainerSubprojects(child, name, found);
         }
         if (found.isEmpty()) {
             return "";
@@ -200,11 +190,7 @@ final class MonorepoWorkspaceScanner {
         for (Path child : listCleanSubdirs(normalized)) {
             String name = child.getFileName().toString();
             appendChildManifestStats(sb, name, child);
-            if (MONOREPO_CONTAINER_DIRS.contains(name.toLowerCase(Locale.ROOT))) {
-                for (Path sub : listCleanSubdirs(child)) {
-                    appendChildManifestStats(sb, name + "/" + sub.getFileName(), sub);
-                }
-            }
+            appendContainerManifestStats(sb, name, child);
         }
         return sb.toString();
     }
@@ -220,26 +206,46 @@ final class MonorepoWorkspaceScanner {
     private static String formatSingleNodeSubproject(String rel, Path sub) {
         PackageScriptsSummary summary = inspectPackageScripts(sub.resolve("package.json"));
         List<String> standalone = discoverStandaloneCheckScripts(sub);
-        if (summary.isEmpty() && standalone.isEmpty()) {
-            return rel;
-        }
+        if (summary.isEmpty() && standalone.isEmpty()) return rel;
         List<String> parts = new ArrayList<>();
-        List<String> scripts = summary.allScripts();
-        if (!scripts.isEmpty()) {
-            String joined = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-            if (summary.getOmittedCount() > 0) {
-                joined = joined + "、+" + summary.getOmittedCount() + " 条见 " + rel + "/package.json";
-            }
-            parts.add(joined);
-        }
-        if (!standalone.isEmpty()) {
-            int show = Math.min(standalone.size(), MAX_STANDALONE_CHECK_SCRIPTS);
-            String joinedFiles =
-                standalone.subList(0, show).stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
-            String extra = standalone.size() > show ? "、+" + (standalone.size() - show) : "";
-            parts.add("独立脚本 " + joinedFiles + extra);
-        }
+        appendPackageScriptsPart(rel, summary, parts);
+        appendStandaloneScriptsPart(standalone, parts);
         return rel + "（" + String.join("；", parts) + "）";
+    }
+
+    private static void appendPackageScriptsPart(String rel, PackageScriptsSummary summary, List<String> parts) {
+        List<String> scripts = summary.allScripts();
+        if (scripts.isEmpty()) return;
+        String joined = scripts.stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+        if (summary.getOmittedCount() > 0) {
+            joined = joined + "、+" + summary.getOmittedCount() + " 条见 " + rel + "/package.json";
+        }
+        parts.add(joined);
+    }
+
+    private static void appendStandaloneScriptsPart(List<String> standalone, List<String> parts) {
+        if (standalone.isEmpty()) return;
+        int show = Math.min(standalone.size(), MAX_STANDALONE_CHECK_SCRIPTS);
+        String joinedFiles =
+            standalone.subList(0, show).stream().map(s -> "`" + s + "`").collect(Collectors.joining("、"));
+        String extra = standalone.size() > show ? "、+" + (standalone.size() - show) : "";
+        parts.add("独立脚本 " + joinedFiles + extra);
+    }
+
+    private static void collectContainerSubprojects(Path container, String containerName, Map<String, String> found) {
+        if (!MONOREPO_CONTAINER_DIRS.contains(containerName.toLowerCase(Locale.ROOT))) return;
+        for (Path sub : listCleanSubdirs(container)) {
+            if (found.size() >= MAX_OTHER_SUBPROJECTS) return;
+            String subStack = detectOtherStack(sub, false, false, false, false, false);
+            if (subStack != null) found.put(containerName + "/" + sub.getFileName(), subStack);
+        }
+    }
+
+    private static void appendContainerManifestStats(StringBuilder sb, String name, Path child) {
+        if (!MONOREPO_CONTAINER_DIRS.contains(name.toLowerCase(Locale.ROOT))) return;
+        for (Path sub : listCleanSubdirs(child)) {
+            appendChildManifestStats(sb, name + "/" + sub.getFileName(), sub);
+        }
     }
 
     private static String detectOtherStack(Path dir, boolean skipMaven, boolean skipGradle, boolean skipPython,
@@ -322,12 +328,11 @@ final class MonorepoWorkspaceScanner {
             return;
         }
         int starIdx = pattern.indexOf("/*/");
-        if (starIdx >= 0) {
-            String prefix = pattern.substring(0, starIdx);
-            String suffix = pattern.substring(starIdx + 3);
-            listCleanSubdirs(prefix.isEmpty() ? root : root.resolve(prefix))
-                .forEach(child -> addIfNodePackage(root, child.resolve(suffix), out));
-        }
+        if (starIdx < 0) return;
+        String prefix = pattern.substring(0, starIdx);
+        String suffix = pattern.substring(starIdx + 3);
+        listCleanSubdirs(prefix.isEmpty() ? root : root.resolve(prefix))
+            .forEach(child -> addIfNodePackage(root, child.resolve(suffix), out));
     }
 
     private static void scanBoundedNodeSubdirs(Path root, Set<String> out) {
@@ -357,17 +362,13 @@ final class MonorepoWorkspaceScanner {
     private static void splitPatterns(List<String> rawPatterns, List<String> includes, List<String> excludes) {
         for (String raw : rawPatterns) {
             String trimmed = raw == null ? "" : raw.strip();
-            if (trimmed.isEmpty()) {
+            if (trimmed.isEmpty()) continue;
+            if (!trimmed.startsWith("!")) {
+                includes.add(trimmed);
                 continue;
             }
-            if (trimmed.startsWith("!")) {
-                String negated = normalizePattern(trimmed.substring(1));
-                if (!negated.isEmpty()) {
-                    excludes.add(negated);
-                }
-            } else {
-                includes.add(trimmed);
-            }
+            String negated = normalizePattern(trimmed.substring(1));
+            if (!negated.isEmpty()) excludes.add(negated);
         }
     }
 

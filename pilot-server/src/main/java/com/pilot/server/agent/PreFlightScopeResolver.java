@@ -132,19 +132,8 @@ final class PreFlightScopeResolver {
 
     /** 基于作用域或 Top 候选所属子应用，匹配与任务关键词/候选路径相关的定向 check:* 脚本。 */
     static List<String> matchTargetedChecks(Path root, String query, List<Candidate> ranked, WorkspaceScope scope) {
-        LinkedHashSet<String> appDirs = new LinkedHashSet<>(scope.getTargetDirs());
-        if (appDirs.isEmpty() && !scope.getAllSubprojects().isEmpty()) {
-            for (Candidate candidate : ranked) {
-                for (String sub : scope.getAllSubprojects()) {
-                    if (candidate.displayPath().startsWith(sub + "/")) {
-                        appDirs.add(sub);
-                    }
-                }
-            }
-        }
-        if (appDirs.isEmpty()) {
-            return List.of();
-        }
+        LinkedHashSet<String> appDirs = resolveCandidateAppDirs(ranked, scope);
+        if (appDirs.isEmpty()) return List.of();
         StringBuilder context = new StringBuilder(query.toLowerCase(Locale.ROOT));
         for (Candidate candidate : ranked) {
             context.append(' ').append(candidate.displayPath().toLowerCase(Locale.ROOT));
@@ -152,18 +141,37 @@ final class PreFlightScopeResolver {
         String haystack = context.toString();
         LinkedHashSet<String> matched = new LinkedHashSet<>();
         for (String appRel : appDirs) {
-            Path appDir = root.resolve(appRel);
-            var summary = MonorepoWorkspaceScanner.inspectPackageScripts(appDir.resolve("package.json"));
-            for (String script : summary.getTargetedScripts()) {
-                if (scriptMatchesContext(script, haystack)) {
-                    matched.add(appRel + ": `" + script + "`");
-                    if (matched.size() >= MAX_TARGETED_CHECKS) {
-                        return List.copyOf(matched);
-                    }
-                }
-            }
+            collectAppTargetedChecks(root, appRel, haystack, matched);
+            if (matched.size() >= MAX_TARGETED_CHECKS) break;
         }
         return List.copyOf(matched);
+    }
+
+    private static LinkedHashSet<String> resolveCandidateAppDirs(List<Candidate> ranked, WorkspaceScope scope) {
+        LinkedHashSet<String> appDirs = new LinkedHashSet<>(scope.getTargetDirs());
+        if (!appDirs.isEmpty() || scope.getAllSubprojects().isEmpty()) return appDirs;
+        for (Candidate candidate : ranked) {
+            collectMatchingSubprojects(candidate.displayPath(), scope.getAllSubprojects(), appDirs);
+        }
+        return appDirs;
+    }
+
+    private static void collectMatchingSubprojects(String displayPath, List<String> subprojects,
+        LinkedHashSet<String> target) {
+        for (String sub : subprojects) {
+            if (displayPath.startsWith(sub + "/")) target.add(sub);
+        }
+    }
+
+    private static void collectAppTargetedChecks(Path root, String appRel, String haystack,
+        LinkedHashSet<String> matched) {
+        Path appDir = root.resolve(appRel);
+        var summary = MonorepoWorkspaceScanner.inspectPackageScripts(appDir.resolve("package.json"));
+        for (String script : summary.getTargetedScripts()) {
+            if (!scriptMatchesContext(script, haystack)) continue;
+            matched.add(appRel + ": `" + script + "`");
+            if (matched.size() >= MAX_TARGETED_CHECKS) return;
+        }
     }
 
     private static List<String> cachedSubprojects(Path root) {
@@ -219,31 +227,30 @@ final class PreFlightScopeResolver {
             if (!Files.isRegularFile(sourceFile) || Files.size(sourceFile) > PreFlightModels.MAX_SCAN_FILE_BYTES) {
                 return;
             }
-            String content = Files.readString(sourceFile, StandardCharsets.UTF_8);
             Path parent = sourceFile.getParent();
-            if (parent == null) {
-                return;
-            }
-            String sourceName = sourceFile.getFileName().toString();
-            Matcher matcher = RELATIVE_IMPORT_PATTERN.matcher(content);
-            int added = 0;
-            while (matcher.find() && added < MAX_ONE_HOP_PER_SOURCE) {
-                Path target = resolveRelativeJsTarget(parent, matcher.group(1), base.getValidator());
-                if (target == null) {
-                    continue;
-                }
-                String display = base.getValidator().display(target);
-                if (PreFlightModels.isSensitivePath(display) || base.getExcluded().contains(display)
-                    || base.getState().getScores().containsKey(display)) {
-                    continue;
-                }
-                base.getState().getScores().put(display, PreFlightLocator.MIN_SCORE + 5);
-                base.getState().getReasons().computeIfAbsent(display, ignored -> new LinkedHashSet<>())
-                    .add("被 " + sourceName + " 直接引用");
-                added++;
-            }
+            if (parent == null) return;
+            String content = Files.readString(sourceFile, StandardCharsets.UTF_8);
+            addMatchedRelativeImports(base, parent, sourceFile.getFileName().toString(), content);
         } catch (IOException | RuntimeException e) {
             log.debug("1-hop 相对引用扩散跳过 ({}): {}", sourceDisplay, e.getMessage());
+        }
+    }
+
+    private static void addMatchedRelativeImports(ScanContext base, Path parent, String sourceName, String content) {
+        Matcher matcher = RELATIVE_IMPORT_PATTERN.matcher(content);
+        int added = 0;
+        while (matcher.find() && added < MAX_ONE_HOP_PER_SOURCE) {
+            Path target = resolveRelativeJsTarget(parent, matcher.group(1), base.getValidator());
+            if (target == null) continue;
+            String display = base.getValidator().display(target);
+            if (PreFlightModels.isSensitivePath(display) || base.getExcluded().contains(display)
+                || base.getState().getScores().containsKey(display)) {
+                continue;
+            }
+            base.getState().getScores().put(display, PreFlightLocator.MIN_SCORE + 5);
+            base.getState().getReasons().computeIfAbsent(display, ignored -> new LinkedHashSet<>())
+                .add("被 " + sourceName + " 直接引用");
+            added++;
         }
     }
 

@@ -107,19 +107,17 @@ class AgentRunServiceNotifications {
             payload.put("retryable", failed.retryable());
             return new NotificationSpec("task_failed", payload);
         }
-        if (event instanceof RunEnded ended) {
-            boolean done = ended.outcome() == RunOutcome.COMPLETED;
-            String type = done ? "task_completed" : "task_attention";
-            String title = done ? "任务完成" : "任务需要关注";
-            Map<String, Object> payload =
-                baseNotificationPayload(type, title, Texts.oneLine(ended.summary(), 500), sessionId, runId);
-            payload.put("outcome", ended.outcome().name());
-            payload.put("failure_code", Copies.text(ended.code()));
-            payload.put("changed_files", List.copyOf(ended.changedFiles()));
-            payload.put("checks", List.copyOf(ended.checks()));
-            return new NotificationSpec(type, payload);
-        }
-        return null;
+        if (!(event instanceof RunEnded ended)) return null;
+        boolean done = ended.outcome() == RunOutcome.COMPLETED;
+        String type = done ? "task_completed" : "task_attention";
+        String title = done ? "任务完成" : "任务需要关注";
+        Map<String, Object> payload =
+            baseNotificationPayload(type, title, Texts.oneLine(ended.summary(), 500), sessionId, runId);
+        payload.put("outcome", ended.outcome().name());
+        payload.put("failure_code", Copies.text(ended.code()));
+        payload.put("changed_files", List.copyOf(ended.changedFiles()));
+        payload.put("checks", List.copyOf(ended.checks()));
+        return new NotificationSpec(type, payload);
     }
 
     private static Map<String, Object> baseNotificationPayload(String type, String title, String message,

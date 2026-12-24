@@ -89,17 +89,16 @@ class PreFlightLocator {
                 out.append(line);
                 added++;
             }
-            if (added == 0) {
-                return "";
-            }
-            if (recommendedChecks != null && !recommendedChecks.isEmpty()) {
-                String checkLine = "- 推荐定向检查：" + String.join("、", recommendedChecks) + "\n";
-                if (out.length() + checkLine.length() + footer.length() <= MAX_RENDER_CHARS) {
-                    out.append(checkLine);
-                }
-            }
+            if (added == 0) return "";
+            appendRecommendedChecks(out, footer);
             out.append(footer);
             return out.toString();
+        }
+
+        private void appendRecommendedChecks(StringBuilder out, String footer) {
+            if (recommendedChecks == null || recommendedChecks.isEmpty()) return;
+            String checkLine = "- 推荐定向检查：" + String.join("、", recommendedChecks) + "\n";
+            if (out.length() + checkLine.length() + footer.length() <= MAX_RENDER_CHARS) out.append(checkLine);
         }
     }
 

@@ -218,12 +218,11 @@ class AgentRunServiceQueueCoordinator {
             state.getSessionQueue().persist(sessionId, queue);
             state.getWorkspaceWaiters().add(sessionId);
             // 双重检查：若入队瞬间对方刚好释放锁，立刻拉起避免漏唤醒
-            if (state.getRegistry().writeOccupier(state.sessionWorkspaces(sessionId), sessionId).isEmpty()) {
-                drainQueue(sessionId, queue);
-                if (queue.isEmpty()) {
-                    state.getWorkspaceWaiters().remove(sessionId);
-                }
+            if (state.getRegistry().writeOccupier(state.sessionWorkspaces(sessionId), sessionId).isPresent()) {
+                return true;
             }
+            drainQueue(sessionId, queue);
+            if (queue.isEmpty()) state.getWorkspaceWaiters().remove(sessionId);
             return true;
         });
     }
@@ -241,24 +240,26 @@ class AgentRunServiceQueueCoordinator {
                 && !RunRegistry.pathsOverlap(releasedWorkspaces, waiterWorkspaces)) {
                 continue;
             }
-            state.getSessionQueue().runWithQueue(waiterId, waiterQueue -> {
-                if (waiterQueue.isEmpty()) {
-                    state.getWorkspaceWaiters().remove(waiterId);
-                    return;
-                }
-                if (state.getRegistry().activeRun(waiterId).isPresent() || state.getSessionQueue().held(waiterId)) {
-                    return;
-                }
-                try {
-                    drainQueue(waiterId, waiterQueue);
-                    if (waiterQueue.isEmpty()) {
-                        state.getWorkspaceWaiters().remove(waiterId);
-                    }
-                } catch (RuntimeException e) {
-                    log.error("唤醒等待工作区的会话 {} 失败，队列已保留", waiterId, e);
-                }
-            });
+            wakeWaiterSession(waiterId);
         }
+    }
+
+    private void wakeWaiterSession(String waiterId) {
+        state.getSessionQueue().runWithQueue(waiterId, waiterQueue -> {
+            if (waiterQueue.isEmpty()) {
+                state.getWorkspaceWaiters().remove(waiterId);
+                return;
+            }
+            if (state.getRegistry().activeRun(waiterId).isPresent() || state.getSessionQueue().held(waiterId)) {
+                return;
+            }
+            try {
+                drainQueue(waiterId, waiterQueue);
+                if (waiterQueue.isEmpty()) state.getWorkspaceWaiters().remove(waiterId);
+            } catch (RuntimeException e) {
+                log.error("唤醒等待工作区的会话 {} 失败，队列已保留", waiterId, e);
+            }
+        });
     }
 
     boolean lockWorkspace(String operationId, Path workspace) {

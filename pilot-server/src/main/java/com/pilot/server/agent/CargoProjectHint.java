@@ -70,27 +70,29 @@ final class CargoProjectHint {
 
     /** 只解析 [workspace] 表内的 members 数组（支持单行与多行写法），遇到下一个表头即停止。 */
     private static List<String> parseMembers(List<String> lines, int start) {
+        int memberLine = findMembersLine(lines, start);
+        if (memberLine < 0) return List.of();
         List<String> members = new ArrayList<>();
-        boolean inMembers = false;
-        for (int i = start; i < lines.size(); i++) {
+        String firstLine = stripComment(lines.get(memberLine));
+        String firstValue = firstLine.substring(firstLine.indexOf('=') + 1);
+        collectQuoted(firstValue, members);
+        if (firstValue.indexOf(']') >= 0) return List.copyOf(members);
+        for (int i = memberLine + 1; i < lines.size(); i++) {
             String line = stripComment(lines.get(i));
-            if (!inMembers && line.startsWith("[")) {
-                break;
-            }
-            if (!inMembers) {
-                int equals = line.indexOf('=');
-                if (equals < 0 || !MEMBERS_KEY.equals(line.substring(0, equals).strip())) {
-                    continue;
-                }
-                inMembers = true;
-                line = line.substring(equals + 1);
-            }
             collectQuoted(line, members);
-            if (line.indexOf(']') >= 0) {
-                break;
-            }
+            if (line.indexOf(']') >= 0) break;
         }
         return List.copyOf(members);
+    }
+
+    private static int findMembersLine(List<String> lines, int start) {
+        for (int i = start; i < lines.size(); i++) {
+            String line = stripComment(lines.get(i));
+            if (line.startsWith("[")) return -1;
+            int equals = line.indexOf('=');
+            if (equals >= 0 && MEMBERS_KEY.equals(line.substring(0, equals).strip())) return i;
+        }
+        return -1;
     }
 
     private static void collectQuoted(String line, List<String> target) {

@@ -122,13 +122,7 @@ class AgentRunServiceWorker {
         }
         state.getRuns().remove(runId, handle);
         state.releaseWaiters(handle, null);
-        if (!continued && state.getPreparation() != null) {
-            try {
-                state.getPreparation().releaseBrowserControl(sessionId);
-            } catch (RuntimeException e) {
-                log.warn("清理会话 {} 浏览器控制态失败", sessionId, e);
-            }
-        }
+        releaseBrowserControlQuietly(sessionId, continued);
         // 部分交付不是失败：runs 表记为 INTERRUPTED，与检查点可恢复语义一致
         String recordedStatus = RunFailureCode.TASK_INCOMPLETE.is(status) ? "INTERRUPTED" : status;
         try {
@@ -166,6 +160,15 @@ class AgentRunServiceWorker {
         }
         if (outcome.getRecoveryOrigin() != null && !continued) {
             recovery.continueAfterInfrastructureFailure(sessionId, runId, status, handle, outcome.getRecoveryOrigin());
+        }
+    }
+
+    private void releaseBrowserControlQuietly(String sessionId, boolean continued) {
+        if (continued || state.getPreparation() == null) return;
+        try {
+            state.getPreparation().releaseBrowserControl(sessionId);
+        } catch (RuntimeException e) {
+            log.warn("清理会话 {} 浏览器控制态失败", sessionId, e);
         }
     }
 

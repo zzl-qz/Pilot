@@ -44,11 +44,11 @@ class PreFlightPathScanner {
         List<Anchor> unresolvedFileNames = new ArrayList<>();
         List<Anchor> stemAnchors = new ArrayList<>();
         for (Anchor anchor : anchors) {
-            if (anchor.getKind() == AnchorKind.PATH) {
-                if (!tryResolveDirectPath(base, anchor)) {
-                    unresolvedFileNames.add(anchor);
-                }
-            } else if (anchor.getKind() == AnchorKind.IDENTIFIER
+            if (anchor.getKind() == AnchorKind.PATH && !tryResolveDirectPath(base, anchor)) {
+                unresolvedFileNames.add(anchor);
+                continue;
+            }
+            if (anchor.getKind() == AnchorKind.IDENTIFIER
                 && PreFlightAnchorExtractor.looksLikeTypeStem(anchor.getText())) {
                 stemAnchors.add(anchor);
             }
@@ -121,13 +121,12 @@ class PreFlightPathScanner {
                         return FileVisitResult.CONTINUE;
                     }
                     String display = scan.getValidator().display(file);
-                    if (!PreFlightModels.isSensitivePath(display) && !scan.getExcluded().contains(display)) {
-                        FileMatch match =
-                            matchFileAnchors(display, file.getFileName().toString(), preparedFiles, preparedStems);
-                        if (match != null) {
-                            recordFileMatch(display, match, scan.getState());
-                        }
+                    if (PreFlightModels.isSensitivePath(display) || scan.getExcluded().contains(display)) {
+                        return FileVisitResult.CONTINUE;
                     }
+                    FileMatch match =
+                        matchFileAnchors(display, file.getFileName().toString(), preparedFiles, preparedStems);
+                    if (match != null) recordFileMatch(display, match, scan.getState());
                     return FileVisitResult.CONTINUE;
                 }
 
@@ -202,29 +201,21 @@ class PreFlightPathScanner {
         String lowerName = fileName.toLowerCase(Locale.ROOT);
         String lowerStem = fileStem(lowerName);
         int score = 0;
-        List<String> matchedReasons = null;
+        List<String> matchedReasons = new ArrayList<>();
         for (PreparedAnchor candidate : fileAnchors) {
             boolean matched = candidate.isHasSlash()
                 ? lowerDisplay.equals(candidate.getLower()) || lowerDisplay.endsWith("/" + candidate.getLower())
                 : lowerName.equals(candidate.getLower());
-            if (matched) {
-                score += candidate.getAnchor().getWeight();
-                if (matchedReasons == null) {
-                    matchedReasons = new ArrayList<>(2);
-                }
-                matchedReasons.add("文件名匹配 " + candidate.getAnchor().getText() + candidate.getAnchor().location());
-            }
+            if (!matched) continue;
+            score += candidate.getAnchor().getWeight();
+            matchedReasons.add("文件名匹配 " + candidate.getAnchor().getText() + candidate.getAnchor().location());
         }
         for (PreparedAnchor candidate : stemAnchors) {
-            if (lowerStem.equals(candidate.getLower())) {
-                score += TYPE_STEM_SCORE;
-                if (matchedReasons == null) {
-                    matchedReasons = new ArrayList<>(2);
-                }
-                matchedReasons.add("定义文件匹配 " + candidate.getAnchor().getText());
-            }
+            if (!lowerStem.equals(candidate.getLower())) continue;
+            score += TYPE_STEM_SCORE;
+            matchedReasons.add("定义文件匹配 " + candidate.getAnchor().getText());
         }
-        return matchedReasons == null ? null : new FileMatch(score, matchedReasons);
+        return matchedReasons.isEmpty() ? null : new FileMatch(score, matchedReasons);
     }
 
     private static void recordFileMatch(String display, FileMatch match, ScanState state) {

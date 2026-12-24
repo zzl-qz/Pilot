@@ -231,15 +231,9 @@ class RepositoryContext {
         while (pos < map.length()) {
             int nl = map.indexOf('\n', pos);
             int end = nl < 0 ? map.length() : nl;
-            if (end > pos && !map.substring(pos, end).isBlank()) {
-                lines++;
-                if (lines >= 2) {
-                    return true;
-                }
-            }
-            if (nl < 0) {
-                break;
-            }
+            if (end > pos && !map.substring(pos, end).isBlank()) lines++;
+            if (lines >= 2) return true;
+            if (nl < 0) break;
             pos = nl + 1;
         }
         return false;
@@ -261,17 +255,10 @@ class RepositoryContext {
     }
 
     private static String formatNativeBranch(PilotNativeGit.RepoInfo info) {
-        if (!info.detached() && info.branch() != null && !info.branch().isBlank()) {
-            return info.branch().strip();
-        }
-        if (info.detached()) {
-            String sha = info.headSha() == null ? "" : info.headSha().strip();
-            if (!sha.isEmpty()) {
-                return "detached@" + sha.substring(0, Math.min(7, sha.length()));
-            }
-            return "detached";
-        }
-        return "unknown";
+        if (!info.detached() && info.branch() != null && !info.branch().isBlank()) return info.branch().strip();
+        if (!info.detached()) return "unknown";
+        String sha = info.headSha() == null ? "" : info.headSha().strip();
+        return sha.isEmpty() ? "detached" : "detached@" + sha.substring(0, Math.min(7, sha.length()));
     }
 
     private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {
@@ -284,20 +271,7 @@ class RepositoryContext {
     }
 
     private String lintNote(Path root, boolean lintEnabled) {
-        if (!lintEnabled) {
-            try {
-                ProjectLint lint = ProjectLint.discover(root);
-                if (lint.ready()) {
-                    if (lint.isMutating()) {
-                        return lint.source() + "：`" + lint.command() + "`（含自动写入参数，勿对未改文件全仓执行，仅按需做只读检查）";
-                    }
-                    return lint.source() + "：`" + lint.command() + "`（自动收尾门禁默认关闭，改代码后按需自跑）";
-                }
-            } catch (RuntimeException ignored) {
-                // 探测失败时简明降级，不影响主流程
-            }
-            return "未开启自动收尾门禁";
-        }
+        if (!lintEnabled) return disabledLintNote(root);
         try {
             ProjectLint lint = ProjectLint.discover(root);
             if (!lint.ready()) {
@@ -310,6 +284,20 @@ class RepositoryContext {
             return lint.source() + "：`" + lint.command() + "`。运行开始后命令和规则文件会被锁定，模型不能关闭或改掉。";
         } catch (RuntimeException e) {
             return "lint 发现失败，收尾时会再试一次";
+        }
+    }
+
+    private static String disabledLintNote(Path root) {
+        try {
+            ProjectLint lint = ProjectLint.discover(root);
+            if (!lint.ready()) return "未开启自动收尾门禁";
+            if (lint.isMutating()) {
+                return lint.source() + "：`" + lint.command() + "`（含自动写入参数，勿对未改文件全仓执行，仅按需做只读检查）";
+            }
+            return lint.source() + "：`" + lint.command() + "`（自动收尾门禁默认关闭，改代码后按需自跑）";
+        } catch (RuntimeException ignored) {
+            // 探测失败时简明降级，不影响主流程
+            return "未开启自动收尾门禁";
         }
     }
 
@@ -358,29 +346,29 @@ class RepositoryContext {
     }
 
     private static String branchName(Path root) {
-        Path gitDir = resolveGitDir(root.resolve(".git"));
-        if (gitDir != null) {
-            try {
-                String head = Files.readString(gitDir.resolve("HEAD"), StandardCharsets.UTF_8).strip();
-                String prefix = "ref: refs/heads/";
-                if (head.startsWith(prefix)) {
-                    return head.substring(prefix.length());
-                }
-                return head.isEmpty() ? "unknown" : "detached@" + head.substring(0, Math.min(7, head.length()));
-            } catch (IOException ignored) {
-                // 回退到 git rev-parse
-            }
-        }
+        String direct = readBranchFromHead(resolveGitDir(root.resolve(".git")));
+        if (direct != null) return direct;
         String ref = runGit(root, "rev-parse", "--abbrev-ref", "HEAD");
-        if (ref == null || ref.isBlank()) {
-            return "unknown";
-        }
+        if (ref == null || ref.isBlank()) return "unknown";
         String trimmed = ref.strip();
         if ("HEAD".equals(trimmed)) {
             String sha = runGit(root, "rev-parse", "--short=7", "HEAD");
             return sha == null || sha.isBlank() ? "detached" : "detached@" + sha.strip();
         }
         return trimmed;
+    }
+
+    private static String readBranchFromHead(Path gitDir) {
+        if (gitDir == null) return null;
+        try {
+            String head = Files.readString(gitDir.resolve("HEAD"), StandardCharsets.UTF_8).strip();
+            String prefix = "ref: refs/heads/";
+            if (head.startsWith(prefix)) return head.substring(prefix.length());
+            return head.isEmpty() ? "unknown" : "detached@" + head.substring(0, Math.min(7, head.length()));
+        } catch (IOException ignored) {
+            // 回退到 git rev-parse
+            return null;
+        }
     }
 
     private static Path resolveGitDir(Path dotGit) {

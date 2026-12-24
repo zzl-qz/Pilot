@@ -150,14 +150,11 @@ final class PreFlightFallbackSearcher {
             return;
         }
         for (Anchor anchor : anchors) {
-            if (content.contains(anchor.getText())) {
-                ContentHit hit = ContentHit.from(anchor, display, lineNo, content, false);
-                Map<String, ContentHit> fileMap =
-                    hitsByAnchor.computeIfAbsent(anchor.getText(), ignored -> new LinkedHashMap<>());
-                if (hit.betterThan(fileMap.get(display))) {
-                    fileMap.put(display, hit);
-                }
-            }
+            if (!content.contains(anchor.getText())) continue;
+            ContentHit hit = ContentHit.from(anchor, display, lineNo, content, false);
+            Map<String, ContentHit> fileMap =
+                hitsByAnchor.computeIfAbsent(anchor.getText(), ignored -> new LinkedHashMap<>());
+            if (hit.betterThan(fileMap.get(display))) fileMap.put(display, hit);
         }
     }
 
@@ -236,30 +233,25 @@ final class PreFlightFallbackSearcher {
 
     private static void scanFallbackFile(Path file, String display, List<Anchor> anchors,
         Map<String, Map<String, ContentHit>> hitsByAnchor) {
+        String content = readFallbackText(file, display);
+        if (content == null) return;
+        List<Anchor> matched = new ArrayList<>();
+        for (Anchor anchor : anchors) {
+            Map<String, ContentHit> existing = hitsByAnchor.get(anchor.getText());
+            if (existing != null && existing.size() > PreFlightModels.maxFilesForAnchor(anchor)) continue;
+            if (!content.contains(anchor.getText())) continue;
+            matched.add(anchor);
+        }
+        if (!matched.isEmpty()) PreFlightModels.scanFileLinesForAnchors(display, content, matched, hitsByAnchor);
+    }
+
+    private static String readFallbackText(Path file, String display) {
         try {
             byte[] bytes = Files.readAllBytes(file);
-            if (Texts.isBinary(bytes)) {
-                return;
-            }
-            String content = new String(bytes, StandardCharsets.UTF_8);
-            List<Anchor> matched = null;
-            for (Anchor anchor : anchors) {
-                Map<String, ContentHit> existing = hitsByAnchor.get(anchor.getText());
-                if (existing != null && existing.size() > PreFlightModels.maxFilesForAnchor(anchor)) {
-                    continue;
-                }
-                if (content.contains(anchor.getText())) {
-                    if (matched == null) {
-                        matched = new ArrayList<>(anchors.size());
-                    }
-                    matched.add(anchor);
-                }
-            }
-            if (matched != null) {
-                PreFlightModels.scanFileLinesForAnchors(display, content, matched, hitsByAnchor);
-            }
+            return Texts.isBinary(bytes) ? null : new String(bytes, StandardCharsets.UTF_8);
         } catch (IOException e) {
             log.debug("跳过不可读文件 {}: {}", display, e.getMessage());
+            return null;
         }
     }
 }

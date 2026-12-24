@@ -71,35 +71,25 @@ final class MonorepoWorkspaceScripts {
 
     /** 双配额抽取关键 scripts：基础门禁 <= 8 条 + 定向检查 check:* / verify:* / test:* <= 20 条。 */
     static PackageScriptsSummary inspectPackageScripts(Path packageJson) {
-        String raw = readSmallUtf8(packageJson);
-        if (raw.isEmpty()) {
-            return PackageScriptsSummary.EMPTY;
+        JsonNode root = readJsonTreeQuietly(packageJson, "解析 package.json scripts 失败");
+        if (root == null) return PackageScriptsSummary.EMPTY;
+        JsonNode scripts = root.path("scripts");
+        if (!scripts.isObject()) return PackageScriptsSummary.EMPTY;
+        String testBody = scripts.path("test").asString("").toLowerCase(Locale.ROOT);
+        boolean slowFullTest = testBody.contains("--runinband") || testBody.contains("playwright")
+            || testBody.contains("cypress") || testBody.contains("jest");
+        List<String> base = new ArrayList<>();
+        List<String> targeted = new ArrayList<>();
+        for (String name : scripts.propertyNames()) {
+            if (!isKeyNodeScript(name)) continue;
+            (isTargetedCheckScript(name) ? targeted : base).add(name);
         }
-        try {
-            JsonNode scripts = JSON.readTree(raw).path("scripts");
-            if (!scripts.isObject()) {
-                return PackageScriptsSummary.EMPTY;
-            }
-            String testBody = scripts.path("test").asString("").toLowerCase(Locale.ROOT);
-            boolean slowFullTest = testBody.contains("--runinband") || testBody.contains("playwright")
-                || testBody.contains("cypress") || testBody.contains("jest");
-            List<String> base = new ArrayList<>();
-            List<String> targeted = new ArrayList<>();
-            for (String name : scripts.propertyNames()) {
-                if (isKeyNodeScript(name)) {
-                    (isTargetedCheckScript(name) ? targeted : base).add(name);
-                }
-            }
-            Comparator<String> order =
-                Comparator.comparingInt(MonorepoWorkspaceScripts::scriptPriority).thenComparing(String::compareTo);
-            List<String> keptBase = base.stream().sorted(order).limit(MAX_BASE_SCRIPTS).toList();
-            List<String> keptTargeted = targeted.stream().sorted(order).limit(MAX_TARGETED_SCRIPTS).toList();
-            int omitted = (base.size() - keptBase.size()) + (targeted.size() - keptTargeted.size());
-            return new PackageScriptsSummary(keptBase, keptTargeted, omitted, slowFullTest);
-        } catch (RuntimeException e) {
-            log.debug("解析 package.json scripts 失败 ({}): {}", packageJson, e.getMessage());
-            return PackageScriptsSummary.EMPTY;
-        }
+        Comparator<String> order =
+            Comparator.comparingInt(MonorepoWorkspaceScripts::scriptPriority).thenComparing(String::compareTo);
+        List<String> keptBase = base.stream().sorted(order).limit(MAX_BASE_SCRIPTS).toList();
+        List<String> keptTargeted = targeted.stream().sorted(order).limit(MAX_TARGETED_SCRIPTS).toList();
+        int omitted = (base.size() - keptBase.size()) + (targeted.size() - keptTargeted.size());
+        return new PackageScriptsSummary(keptBase, keptTargeted, omitted, slowFullTest);
     }
 
     /** 轻探测项目 scripts/check-*.{cjs,mjs,js,sh} 独立定向检查脚本。 */
@@ -135,38 +125,36 @@ final class MonorepoWorkspaceScripts {
                 inPackages = stripped.startsWith("packages:");
                 continue;
             }
-            if (inPackages && stripped.startsWith("-")) {
-                String item = stripYamlValue(stripped.substring(1));
-                if (!item.isEmpty()) {
-                    patterns.add(item);
-                }
-            }
+            if (!inPackages || !stripped.startsWith("-")) continue;
+            String item = stripYamlValue(stripped.substring(1));
+            if (!item.isEmpty()) patterns.add(item);
         }
         return patterns;
     }
 
     static List<String> readPackageJsonWorkspaces(Path root) {
-        String raw = readSmallUtf8(root.resolve("package.json"));
-        if (raw.isEmpty()) {
-            return List.of();
+        JsonNode tree = readJsonTreeQuietly(root.resolve("package.json"), null);
+        if (tree == null) return List.of();
+        JsonNode workspaces = tree.path("workspaces");
+        JsonNode array =
+            workspaces.isArray() ? workspaces : (workspaces.isObject() ? workspaces.path("packages") : null);
+        if (array == null || !array.isArray()) return List.of();
+        List<String> patterns = new ArrayList<>();
+        for (JsonNode item : array) {
+            String val = item.asString("").strip();
+            if (!val.isEmpty()) patterns.add(val);
         }
+        return patterns;
+    }
+
+    private static JsonNode readJsonTreeQuietly(Path file, String logLabel) {
+        String raw = readSmallUtf8(file);
+        if (raw.isEmpty()) return null;
         try {
-            JsonNode workspaces = JSON.readTree(raw).path("workspaces");
-            JsonNode array =
-                workspaces.isArray() ? workspaces : (workspaces.isObject() ? workspaces.path("packages") : null);
-            if (array == null || !array.isArray()) {
-                return List.of();
-            }
-            List<String> patterns = new ArrayList<>();
-            for (JsonNode item : array) {
-                String val = item.asString("").strip();
-                if (!val.isEmpty()) {
-                    patterns.add(val);
-                }
-            }
-            return patterns;
-        } catch (RuntimeException ignored) {
-            return List.of();
+            return JSON.readTree(raw);
+        } catch (RuntimeException e) {
+            if (logLabel != null) log.debug("{} ({}): {}", logLabel, file, e.getMessage());
+            return null;
         }
     }
 

@@ -46,18 +46,12 @@ class CompactionStateCollector {
         if (sessionId == null || sessionId.isBlank()) {
             return CompactionStateSnapshot.empty();
         }
-        String objective = "";
-        List<String> constraints = List.of();
         Set<String> modifiedFiles = new LinkedHashSet<>();
 
         TaskControlService.TaskContract task = loadTaskQuietly(sessionId);
-        if (task != null) {
-            objective = task.originalGoal();
-            constraints = task.constraints();
-            if (task.execution() != null && task.execution().changedPaths() != null) {
-                modifiedFiles.addAll(task.execution().changedPaths());
-            }
-        }
+        String objective = task == null ? "" : task.originalGoal();
+        List<String> constraints = task == null ? List.of() : task.constraints();
+        collectTaskModifiedPaths(task, modifiedFiles);
         collectRunSnapshotPaths(runId, modifiedFiles);
         List<PlanItem> planItems = loadPlanQuietly(sessionId);
         List<String> openSteps = extractOpenPlanSteps(planItems);
@@ -129,21 +123,27 @@ class CompactionStateCollector {
         }
     }
 
+    private static void collectTaskModifiedPaths(TaskControlService.TaskContract task, Set<String> target) {
+        if (task == null || task.execution() == null || task.execution().changedPaths() == null) return;
+        target.addAll(task.execution().changedPaths());
+    }
+
     private void collectRunSnapshotPaths(String runId, Set<String> target) {
-        if (snapshots == null || runId == null || runId.isBlank()) {
-            return;
+        if (snapshots == null || runId == null || runId.isBlank()) return;
+        RunSnapshotService.SnapshotMeta meta = loadSnapshotMetaQuietly(runId);
+        if (meta == null || meta.files() == null) return;
+        for (RunSnapshotService.SnapshotEntry entry : meta.files()) {
+            if (entry == null || entry.path() == null || entry.path().isBlank()) continue;
+            target.add(entry.path());
         }
+    }
+
+    private RunSnapshotService.SnapshotMeta loadSnapshotMetaQuietly(String runId) {
         try {
-            RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
-            if (meta != null && meta.files() != null) {
-                for (RunSnapshotService.SnapshotEntry entry : meta.files()) {
-                    if (entry != null && entry.path() != null && !entry.path().isBlank()) {
-                        target.add(entry.path());
-                    }
-                }
-            }
+            return snapshots.meta(runId);
         } catch (RuntimeException failure) {
             log.debug("读取运行快照修改文件失败 runId={}: {}", runId, failure.getMessage());
+            return null;
         }
     }
 
@@ -175,12 +175,9 @@ class CompactionStateCollector {
             return "";
         }
         for (PlanItem item : items) {
-            if (item != null && item.step() != null) {
-                String fromStep = extractPlanPath(item.step());
-                if (!fromStep.isEmpty()) {
-                    return fromStep;
-                }
-            }
+            if (item == null || item.step() == null) continue;
+            String fromStep = extractPlanPath(item.step());
+            if (!fromStep.isEmpty()) return fromStep;
         }
         long completed = items.stream().filter(i -> i != null && PlanItem.COMPLETED.equals(i.status())).count();
         String base = "session-plan (" + completed + "/" + items.size() + " completed)";

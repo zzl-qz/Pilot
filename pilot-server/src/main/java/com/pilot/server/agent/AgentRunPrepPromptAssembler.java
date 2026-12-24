@@ -101,15 +101,14 @@ class AgentRunPrepPromptAssembler {
         if (!memory.isEmpty()) {
             dynamicParts.add(new ContextComposition.Source("rules", memory));
         }
+        if (dynamicParts.isEmpty()) return List.copyOf(staticParts);
         List<ContextComposition.Source> parts = new ArrayList<>(staticParts);
-        if (!dynamicParts.isEmpty()) {
-            // 在静态前缀与动态会话段之间插入明确缓存边界，确保记忆或技能变更不击穿静态系统提示缓存
-            ContextComposition.Source first = dynamicParts.getFirst();
-            parts.add(new ContextComposition.Source(first.category(),
-                ContextComposition.DYNAMIC_SYSTEM_BOUNDARY + "\n" + first.text()));
-            for (int i = 1; i < dynamicParts.size(); i++) {
-                parts.add(dynamicParts.get(i));
-            }
+        // 在静态前缀与动态会话段之间插入明确缓存边界，确保记忆或技能变更不击穿静态系统提示缓存
+        ContextComposition.Source first = dynamicParts.getFirst();
+        parts.add(new ContextComposition.Source(first.category(),
+            ContextComposition.DYNAMIC_SYSTEM_BOUNDARY + "\n" + first.text()));
+        for (int i = 1; i < dynamicParts.size(); i++) {
+            parts.add(dynamicParts.get(i));
         }
         return List.copyOf(parts);
     }
@@ -201,27 +200,27 @@ class AgentRunPrepPromptAssembler {
             staticParts
                 .add(new ContextComposition.Source("system", PROMPTS.render("swarm/protocol", Map.of()).strip()));
         }
-        if (modes.isGoalMode()) {
-            staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
-            if (availableTools.contains(ToolNames.SPAWN_AGENT)) {
-                staticParts.add(new ContextComposition.Source("system", GOAL_ORCHESTRATION_GUIDANCE));
-            }
-        }
+        appendGoalProtocol(staticParts, modes, availableTools);
         if (modes.isBoostMode()) {
             staticParts
                 .add(new ContextComposition.Source("system", PROMPTS.render("boost/protocol", Map.of()).strip()));
         }
-        if (modes.getPipelineMode() != null && modes.getPipelineMode().active()) {
-            String target = modes.getPipelineMode().pipelineName();
-            String arg = modes.getPipelineMode().argument();
-            StringBuilder hint = new StringBuilder("当前通过 /pipeline 显式启用流水线编排模式，请使用 run_pipeline 工具执行并汇报真实结果。");
-            if (!target.isBlank()) {
-                hint.append(" 目标流水线：").append(target).append("。");
-            }
-            if (!arg.isBlank()) {
-                hint.append(" 附加参数/命令：").append(arg).append("。");
-            }
-            staticParts.add(new ContextComposition.Source("system", hint.toString()));
+        PipelineMode pipelineMode = modes.getPipelineMode();
+        if (pipelineMode == null || !pipelineMode.active()) return;
+        String target = pipelineMode.pipelineName();
+        String arg = pipelineMode.argument();
+        StringBuilder hint = new StringBuilder("当前通过 /pipeline 显式启用流水线编排模式，请使用 run_pipeline 工具执行并汇报真实结果。");
+        if (!target.isBlank()) hint.append(" 目标流水线：").append(target).append("。");
+        if (!arg.isBlank()) hint.append(" 附加参数/命令：").append(arg).append("。");
+        staticParts.add(new ContextComposition.Source("system", hint.toString()));
+    }
+
+    private void appendGoalProtocol(List<ContextComposition.Source> staticParts, PromptModes modes,
+        Set<String> availableTools) {
+        if (!modes.isGoalMode()) return;
+        staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+        if (availableTools.contains(ToolNames.SPAWN_AGENT)) {
+            staticParts.add(new ContextComposition.Source("system", GOAL_ORCHESTRATION_GUIDANCE));
         }
     }
 
