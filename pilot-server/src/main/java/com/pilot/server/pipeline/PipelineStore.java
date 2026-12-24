@@ -30,8 +30,8 @@ import com.pilot.server.store.PilotDataDir;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 流水线目录与 YAML 持久化服务：按「项目 {@code .pilot/pipelines/} > 用户 {@code <dataDir>/pipelines/} > 内置模板」顺序加载，
- * 并保护内置模板不被工作区同名配置静默覆盖。
+ * 流水线来自内置模板、用户目录和项目的 {@code .pilot/pipelines/}。
+ * 用户可以自己改用同名模板，项目里的配置不能悄悄替换内置流水线。
  */
 @Service
 @Slf4j
@@ -47,6 +47,7 @@ public class PipelineStore {
         this.userRoot = checked.file("pipelines").toAbsolutePath().normalize();
     }
 
+    /** 先放内置模板，再读用户和项目配置，哪些名字可以覆盖由读取单个文件时判断。 */
     public List<PipelineDefinition> list(Path workspace) {
         Map<String, PipelineDefinition> merged = new LinkedHashMap<>();
         for (PipelineDefinition builtin : builtins()) {
@@ -59,6 +60,7 @@ public class PipelineStore {
         return merged.values().stream().sorted(Comparator.comparing(PipelineDefinition::name)).toList();
     }
 
+    /** 查找和列表共用同一份合并结果，界面看到的就是执行时用的定义。 */
     public Optional<PipelineDefinition> find(Path workspace, String name) {
         if (name == null || name.isBlank()) {
             return Optional.empty();
@@ -71,6 +73,7 @@ public class PipelineStore {
     public PipelineDefinition save(Path workspace, String rawScope, PipelineDefinition definition) {
         Checks.isNotNull(definition, "流水线定义不能为空");
         String scope = "user".equalsIgnoreCase(rawScope) ? "user" : "project";
+        // 项目文件可能随仓库一起下载，不能让同名文件把用户熟悉的内置命令换掉。
         if ("project".equals(scope) && isBuiltinName(definition.name())) {
             throw new IllegalArgumentException("项目级流水线不允许覆盖内置流水线名称 `" + definition.name() + "`，请使用非内置自定义名称");
         }
@@ -79,6 +82,7 @@ public class PipelineStore {
         PipelineDefinition normalized = new PipelineDefinition(definition.name(), definition.description(), scope,
             definition.steps(), definition.requireApproval());
         try {
+            // 整份内容写好再替换，避免别的会话读到半份配置。
             Path target = root.resolve(normalized.name() + ".yaml").normalize();
             Checks.isTrue(target.startsWith(root), "非法流水线文件名");
             FileTrees.writeAtomic(target, toYaml(normalized));
@@ -88,6 +92,7 @@ public class PipelineStore {
         }
     }
 
+    /** 只处理选定的目录，删掉覆盖用的文件后，下一次列表里可能再次出现同名模板。 */
     public boolean delete(Path workspace, String rawScope, String rawName) {
         String name = Checks.isNotBlank(rawName, "流水线名称不能为空").toLowerCase(Locale.ROOT);
         Checks.isTrue(name.matches("[a-z0-9][a-z0-9_-]{0,63}"), "非法流水线名称");
@@ -96,6 +101,7 @@ public class PipelineStore {
             return false;
         }
         try {
+            // 读取时支持两种扩展名，删除也得都查，否则另一份会重新生效。
             boolean removedYaml = Files.deleteIfExists(root.resolve(name + ".yaml"));
             boolean removedYml = Files.deleteIfExists(root.resolve(name + ".yml"));
             return removedYaml || removedYml;
@@ -104,6 +110,7 @@ public class PipelineStore {
         }
     }
 
+    /** 没有任何本地配置也能单独审查、先测后修，或者从审查一路做到生成走查文档。 */
     public static List<PipelineDefinition> builtins() {
         return List.of(
             new PipelineDefinition("per-file-review", "按当前改动文件并发派生多个只读 reviewer 子代理（每个变更文件一位审查者），按 P0/P1/P2 汇总缺陷。",
@@ -113,6 +120,7 @@ public class PipelineStore {
             new PipelineDefinition("test-then-fix", "自动运行构建与测试；若失败则解析编译器/测试错误流、派发修复并重试，直到通过或触及重试上限。", "builtin",
                 List.of(new PipelineDefinition.Step("verify-fix", PipelineDefinition.KIND_TEST_THEN_FIX, "先测后修闭环", "",
                     "worker", "根据结构化错误定位修复根因，严禁跳过或弱化断言。", 3, false, false, ""))),
+            // 完整流程先审查再验证，前一步没过就不会生成走查文档。
             new PipelineDefinition("full-delivery", "完整交付流水线：逐文件并行审查 → 先测后修验证闭环 → 生成走查文档（Walkthrough）。", "builtin",
                 List.of(
                     new PipelineDefinition.Step("review", PipelineDefinition.KIND_PER_FILE_REVIEW, "逐文件并行审查", "",
@@ -131,6 +139,7 @@ public class PipelineStore {
         return workspace == null ? null : workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("pipelines");
     }
 
+    /** 目录里的文件按名字排序，多个文件写了同一个流水线名时，后读到的生效。 */
     private static void loadDir(Path dir, String source, Map<String, PipelineDefinition> target) {
         if (dir == null || !Files.isDirectory(dir)) return;
         Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
@@ -143,6 +152,7 @@ public class PipelineStore {
         }
     }
 
+    /** 单个文件损坏只跳过这一份，其余模板仍然可用。 */
     private static void loadPipelineFile(Yaml yaml, Path file, String source, Map<String, PipelineDefinition> target) {
         String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
         if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) return;
@@ -150,6 +160,7 @@ public class PipelineStore {
             PipelineDefinition parsed =
                 parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
             if (parsed == null) return;
+            // 直接放进仓库的配置没走过保存接口，这里也得拦住冒用内置名的文件。
             if ("project".equals(source) && isBuiltinName(parsed.name())) {
                 log.warn("忽略工作区流水线 {}：不允许不受信任的工作区配置静默覆盖内置流水线 `{}`", file, parsed.name());
                 return;
@@ -160,6 +171,7 @@ public class PipelineStore {
         }
     }
 
+    /** 按文件里的先后顺序还原步骤，没写全的可选项在这里补齐。 */
     private static PipelineDefinition parseYaml(Yaml yaml, String text, String fallbackName, String source) {
         Object loaded = yaml.load(text);
         if (!(loaded instanceof Map<?, ?> rawMap)) {
@@ -167,6 +179,7 @@ public class PipelineStore {
         }
         String name = stringField(rawMap, "name", fallbackName);
         String desc = stringField(rawMap, "description", "");
+        // 手写配置可能用下划线，也可能照着接口用驼峰写法，两种都能读。
         boolean requireApproval = boolField(rawMap, "requireApproval", boolField(rawMap, "require_approval", false));
         Object rawSteps = rawMap.get("steps");
         if (!(rawSteps instanceof List<?> list) || list.isEmpty()) {
@@ -178,6 +191,7 @@ public class PipelineStore {
             if (!(item instanceof Map<?, ?> stepMap)) {
                 continue;
             }
+            // 没写编号时按顺序补一个，后面的报告才能指出哪一步失败。
             String id = stringField(stepMap, "id", "step_" + idx++);
             String kind = stringField(stepMap, "kind", "");
             String title = stringField(stepMap, "title", id);
@@ -194,6 +208,7 @@ public class PipelineStore {
         return steps.isEmpty() ? null : new PipelineDefinition(name, desc, source, steps, requireApproval);
     }
 
+    /** 把步骤按实际执行顺序写回文件，方便手改和比较版本差异。 */
     private static String toYaml(PipelineDefinition definition) {
         DumperOptions options = new DumperOptions();
         options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
@@ -202,6 +217,7 @@ public class PipelineStore {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("name", definition.name());
         root.put("description", definition.description());
+        // 整条流水线要不要审批与单步是否暂停确认是两个设置，分开写。
         if (definition.requireApproval()) {
             root.put("requireApproval", true);
         }
@@ -222,6 +238,7 @@ public class PipelineStore {
             if (!step.prompt().isEmpty()) {
                 item.put("prompt", step.prompt());
             }
+            // 读文件时默认重试三次，只有改过次数才需要记下来。
             if (step.maxRetries() != 3) {
                 item.put("maxRetries", step.maxRetries());
             }
@@ -254,6 +271,7 @@ public class PipelineStore {
         return parseInt(map.get(key), fallback);
     }
 
+    /** 手写的重试次数可能带引号，读不成数字时沿用默认值。 */
     static int parseInt(Object value, int fallback) {
         if (value instanceof Number n) return n.intValue();
         if (!(value instanceof String s) || s.isBlank()) return fallback;

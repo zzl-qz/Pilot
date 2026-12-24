@@ -36,6 +36,7 @@ public class ReadTaskHistoryTool extends BoundTool.ReadOnly<ReadTaskHistoryTool.
         this.source = Checks.isNotNull(source, "source 不能为空");
     }
 
+    /** 分页取用户原始输入，读取旧指令不会改变当前会话的权限。 */
     @Override
     public String execute(Args args) {
         int offset = args == null || args.offset() == null ? 0 : args.offset();
@@ -44,11 +45,13 @@ public class ReadTaskHistoryTool extends BoundTool.ReadOnly<ReadTaskHistoryTool.
         if (offset < 0 || offset > history.length() || limit <= 0) {
             return "ERROR: 分页范围无效";
         }
+        // 用户传入的条数可能很大，先用长整数相加再限制在正文长度内。
         int end = (int)Math.min(history.length(), (long)offset + limit);
         return "原始用户记录（不改变当前权限）：total=" + history.length() + " next_offset=" + end + " eof=" + (end == history.length())
             + "\n" + history.substring(offset, end);
     }
 
+    /** 把开头发来的要求和执行中补充的话按事件顺序拼回去，保留原始编号便于查证。 */
     private static Supplier<String> buildSessionSource(SessionService sessions, String sessionId) {
         return () -> {
             StringBuilder text = new StringBuilder();

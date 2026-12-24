@@ -28,8 +28,8 @@ import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.JsonNode;
 
 /**
- * {@code run_e2e_spec} 的真实浏览器断言运行适配器：在隔离会话中执行导航、
- * {@code snapshot}/{@code inspect(layout=true)} 采样与刷新持久化复核，交互动作序列委托给 {@link E2eRuntimeBrowserActions}。
+ * 每个浏览器测试在单独的会话里打开页面、执行操作、核对文字和布局。
+ * 需要验证保存结果时，还会刷新一次，看看刚才的状态是否仍在。
  */
 @Slf4j
 final class E2eRuntimeBrowserAdapter {
@@ -94,12 +94,14 @@ final class E2eRuntimeBrowserAdapter {
         return (check, timeout) -> executeBrowserAssertion(ctx, check);
     }
 
+    /** 每条验收场景单开浏览器会话，执行完关掉，不动用户正在用的页面。 */
     private static E2eSpecRunner.BrowserAssertionResult executeBrowserAssertion(BrowserContext ctx,
         E2eAcceptanceSpec.BrowserAssertionCheck check) {
         String unavailableReason = checkBackendAvailability(ctx.getBackend());
         if (unavailableReason != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(unavailableReason);
         }
+        // 操作会话单独编号，留下的证据仍要能查回原任务。
         String browserSessionId = ctx.getSessionId() + "::e2e::" + UUID.randomUUID().toString().substring(0, 8);
         BrowserTool browser = new BrowserTool(ctx.getBackend(), browserSessionId, ctx.getPaths())
             .withRunContext(ctx.getSessionId(), ctx.getRunId(), "e2e").withAllowEvaluate(false)
@@ -110,6 +112,7 @@ final class E2eRuntimeBrowserAdapter {
         } catch (RuntimeException e) {
             log.debug("执行 E2E 浏览器断言异常 url={}: {}", check.url(), e.getMessage());
             String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            // 运行中浏览器也可能掉线，需要和页面断言没通过分开报告。
             return GoalE2eEvidence.isBrowserUnavailableText(msg) ? E2eSpecRunner.BrowserAssertionResult.unavailable(msg)
                 : failedResult(RuntimeCounts.ZERO, msg);
         } finally {
@@ -117,6 +120,7 @@ final class E2eRuntimeBrowserAdapter {
         }
     }
 
+    /** 探测浏览器能否使用，失败时带回具体原因供报告展示。 */
     private static String checkBackendAvailability(BrowserBackend backend) {
         if (backend == null) {
             return "浏览器运行时未启用";
@@ -132,6 +136,7 @@ final class E2eRuntimeBrowserAdapter {
         }
     }
 
+    /** 打开本机页面，按步骤操作，再从操作后的页面取证。 */
     private static E2eSpecRunner.BrowserAssertionResult runBrowserScenario(BrowserTool browser,
         E2eAcceptanceSpec.BrowserAssertionCheck check) {
         String mainUrlError = validateLoopbackUrl(check.url());
@@ -144,6 +149,7 @@ final class E2eRuntimeBrowserAdapter {
                 ? E2eSpecRunner.BrowserAssertionResult.unavailable(nav.text())
                 : failedResult(RuntimeCounts.ZERO, nav.text());
         }
+        // 打开页面本身就可能出错，第一步操作前的错误也得算。
         BrowserTool.BrowserRuntimeHealth navHealth = browser.lastRuntimeHealth().orElse(null);
         RuntimeCounts accumulated = RuntimeCounts.of(navHealth);
         if (isBlockedOrErrorHealth(navHealth)) {
@@ -154,6 +160,7 @@ final class E2eRuntimeBrowserAdapter {
         if (actionOutcome.getFailure() != null) {
             return actionOutcome.getFailure();
         }
+        // 先确认操作后的状态能读到，只有场景要求保留状态时才刷新。
         PageSnapshot first = capturePageSnapshot(browser, actionOutcome.getCounts());
         if (first.getUnavailableReason() != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(first.getUnavailableReason());
@@ -168,6 +175,7 @@ final class E2eRuntimeBrowserAdapter {
         return verifyReloadPersistence(browser, check, first);
     }
 
+    /** 刷新后重查一次预期内容，结果里保留第一次看到的页面，方便对照。 */
     private static E2eSpecRunner.BrowserAssertionResult verifyReloadPersistence(BrowserTool browser,
         E2eAcceptanceSpec.BrowserAssertionCheck check, PageSnapshot first) {
         ToolResult reload = browser.executeResult(Map.of("action", "reload"));
@@ -178,6 +186,7 @@ final class E2eRuntimeBrowserAdapter {
                 appendDetail(first.getDetail(),
                     "刷新页面失败: " + nonBlankOr(reload == null ? "" : reload.text(), "刷新被拦截或出错")));
         }
+        // 第二次采样单独统计，避免把刷新之前的报错认作刷新后新出现的。
         PageSnapshot after = capturePageSnapshot(browser, RuntimeCounts.ZERO);
         if (after.getUnavailableReason() != null) {
             return E2eSpecRunner.BrowserAssertionResult.unavailable(after.getUnavailableReason());
@@ -187,12 +196,14 @@ final class E2eRuntimeBrowserAdapter {
             return reachableResult(first.getPageText(), merged, false, false,
                 appendDetail(first.getDetail(), "刷新后页面采样失败: " + after.getDetail()));
         }
+        // 布局要前后都通过，内容是否保留则看刷新后的页面。
         boolean layoutPassed = first.isLayoutPassed() && after.isLayoutPassed();
         boolean persisted = reloadSatisfiesCheck(after, check);
         String detail = persisted ? first.getDetail() : appendDetail(first.getDetail(), "刷新后页面状态/文本未满足持久化断言");
         return reachableResult(first.getPageText(), merged, layoutPassed, persisted, detail);
     }
 
+    /** 逐项重查场景明确要求的文字、运行错误和布局条件。 */
     private static boolean reloadSatisfiesCheck(PageSnapshot after, E2eAcceptanceSpec.BrowserAssertionCheck check) {
         RuntimeCounts c = after.getCounts();
         return after.isReachable()
@@ -203,6 +214,7 @@ final class E2eRuntimeBrowserAdapter {
             && (!check.checkLayoutPassed() || after.isLayoutPassed());
     }
 
+    /** 页面快照用来核对文字，布局检查补充快照里看不出的错误。 */
     private static PageSnapshot capturePageSnapshot(BrowserTool browser, RuntimeCounts priorCounts) {
         RuntimeCounts baseCounts = priorCounts == null ? RuntimeCounts.ZERO : priorCounts;
         ToolResult snapshot = browser.executeResult(Map.of("action", "snapshot"));
@@ -216,11 +228,13 @@ final class E2eRuntimeBrowserAdapter {
             return PageSnapshot.unreachable(snapCounts,
                 nonBlankOr(snapshot.text(), "页面快照被拦截或异常: " + snapHealth.status()));
         }
+        // 能读到页面不等于布局正常，第二次检查失败时也要留下第一次的文字。
         ToolResult inspect = browser.executeResult(Map.of("action", "inspect", "layout", true));
         if (isToolError(inspect) && GoalE2eEvidence.isBrowserUnavailableText(inspect.text())) {
             return PageSnapshot.unavailable(inspect.text());
         }
         BrowserTool.BrowserRuntimeHealth inspHealth = browser.lastRuntimeHealth().orElse(null);
+        // 同一处报错可能同时出现在浏览器状态和检查结果里，每项只取较大值。
         RuntimeCounts inspectJsonCounts = parseInspectRuntimeCounts(inspect == null ? null : inspect.text());
         RuntimeCounts counts = snapCounts.maxWith(RuntimeCounts.of(inspHealth)).maxWith(inspectJsonCounts);
         boolean inspectHealthy = !isToolError(inspect) && !isBlockedOrErrorHealth(inspHealth);
@@ -234,10 +248,12 @@ final class E2eRuntimeBrowserAdapter {
         return new PageSnapshot(true, pageText, counts, layoutPassed, detail, null);
     }
 
+    /** 从布局检查结果里补充错误数，缺失的字段不额外计错。 */
     private static RuntimeCounts parseInspectRuntimeCounts(String text) {
         if (text == null || text.isBlank()) {
             return RuntimeCounts.ZERO;
         }
+        // 后面可能跟着给人看的说明，只把第一行当 JSON 读。
         String firstLine = text.strip().lines().findFirst().orElse("").strip();
         if (!firstLine.startsWith("{")) {
             return RuntimeCounts.ZERO;
@@ -261,6 +277,7 @@ final class E2eRuntimeBrowserAdapter {
             counts.getPageErrors(), counts.getFailedRequests(), layoutPassed, persisted, detail);
     }
 
+    /** 要看的文字必须全都出现，要求消失的文字只要还剩一处就失败。 */
     private static boolean matchesTextExpectations(String text, List<String> expected, List<String> absent) {
         String content = text == null ? "" : text;
         for (String needle : expected) {

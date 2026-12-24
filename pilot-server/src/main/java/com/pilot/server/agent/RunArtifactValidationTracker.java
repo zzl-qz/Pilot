@@ -65,6 +65,7 @@ class RunArtifactValidationTracker {
         this.commandTasks = commandTasks;
     }
 
+    /** 先记文件改动，再看检查结果。一次调用里边改边查的文件需要另外确认。 */
     synchronized void onToolOutcome(ToolCall call, ToolExecutor.Outcome outcome) {
         if (call == null || outcome == null || ToolResults.isSkipped(outcome.result()) || workspace == null) return;
         Set<String> modifiedNow = normalizeAll(outcome.changedPaths());
@@ -76,6 +77,7 @@ class RunArtifactValidationTracker {
         }
     }
 
+    /** 同一次写入只取一个序号，后面拿它和每个文件最后检查的序号比较。 */
     private void recordWrites(Set<String> modifiedNow) {
         if (modifiedNow.isEmpty()) return;
         long seq = ++sequence;
@@ -89,6 +91,7 @@ class RunArtifactValidationTracker {
         return lastPassingCodeCheckSeq > 0 && lastCodeWriteSeq > lastPassingCodeCheckSeq;
     }
 
+    /** 找出检查过后又改动的文件，避免继续拿旧结果当作通过。 */
     synchronized boolean hasDirtySinceCheck(Collection<String> files) {
         if (files == null || files.isEmpty()) {
             return false;
@@ -98,6 +101,7 @@ class RunArtifactValidationTracker {
             if (rel.isEmpty()) {
                 continue;
             }
+            // 没做过检查和做完检查后又改过是两回事，这里只认后一种。
             long checkedAt = checkSeq.getOrDefault(rel, 0L);
             if (checkedAt > 0 && writeSeq.getOrDefault(rel, 0L) > checkedAt) {
                 return true;
@@ -106,12 +110,14 @@ class RunArtifactValidationTracker {
         return false;
     }
 
+    /** 文件得真正通过过检查，而且通过以后没再写入。 */
     synchronized boolean isArtifactCleanlyVerified(String rawPath) {
         String rel = normalize(rawPath);
         return !rel.isEmpty() && verifiedArtifacts.contains(rel)
             && checkSeq.getOrDefault(rel, 0L) >= writeSeq.getOrDefault(rel, 0L);
     }
 
+    /** 所有产物都已经按最后一次修改验过，才可以省去整批重复记录。 */
     synchronized boolean recordedAllCleanly(Collection<String> files) {
         if (files == null || files.isEmpty()) {
             return false;
@@ -124,10 +130,12 @@ class RunArtifactValidationTracker {
         return true;
     }
 
+    /** 从命令结果里分清代码检查和单个交付文件的检查，各自更新最后验证时间。 */
     private void processCheck(String checkSummary, ResolvedCommand resolved, Set<String> modifiedNow) {
         if (checkSummary == null || checkSummary.isBlank() || checkSummary.endsWith("→ RUNNING")) {
             return;
         }
+        // 能拿到退出码就用实际值，只有结束标记却没明确退出码时不能当成成功。
         Matcher matcher = SUMMARY_EXIT.matcher(checkSummary.strip());
         String summaryCmd;
         int exitCode;
@@ -147,6 +155,7 @@ class RunArtifactValidationTracker {
             exitCode = 1;
         }
 
+        // 摘要里的命令可能被截短，优先拿任务里保存的完整命令来判断。
         String effectiveCmd = !resolved.getCommand().isBlank() ? resolved.getCommand() : summaryCmd;
         String effectiveSummary = effectiveCmd + " → exit " + exitCode;
         boolean codeTouchedNow = VerificationCheck.touchesVerifiableCode(modifiedNow);
@@ -160,14 +169,17 @@ class RunArtifactValidationTracker {
         }
         long seq = ++sequence;
         for (String rel : candidates) {
+            // 这次调用同时改了文件，无法证明检查发生在写完之后。
             if (modifiedNow.contains(rel)) continue;
             evaluateArtifactCandidate(rel, effectiveCmd, effectiveSummary, exitCode, checkSummary, seq);
         }
     }
 
+    /** 按产物当时的内容记录通过或失败，后续修改过的版本不能借用这份结论。 */
     private void evaluateArtifactCandidate(String rel, String effectiveCmd, String effectiveSummary, int exitCode,
         String checkSummary, long seq) {
         if (exitCode == 0 && VerificationCheck.isPassingArtifactCheck(effectiveSummary, rel)) {
+            // 拿不到文件指纹时，无法把这次通过和具体内容对应起来。
             String hash = WorkspaceFingerprint.of(workspace, List.of(rel));
             if (hash.isBlank()) return;
             recordEvidence(rel, hash, checkSummary, ValidationEvidence.PASSED);
@@ -175,6 +187,7 @@ class RunArtifactValidationTracker {
             verifiedArtifacts.add(rel);
             return;
         }
+        // 命令成功但没有验证这个文件，不能顺手给它记一条通过或失败。
         if (exitCode == 0) return;
         if (!VerificationCheck.isFailingArtifactCheck(effectiveCmd, exitCode, rel)
             && !VerificationCheck.isFailing(effectiveSummary)) {
@@ -187,6 +200,7 @@ class RunArtifactValidationTracker {
         verifiedArtifacts.remove(rel);
     }
 
+    /** 验证记录同时带上文件内容和运行环境，便于判断以后还能不能复用。 */
     private void recordEvidence(String relativePath, String hash, String checkSummary, String status) {
         if (validations == null) {
             return;
@@ -197,6 +211,7 @@ class RunArtifactValidationTracker {
                 Instant.now()));
     }
 
+    /** 从已写文件、快照和命令参数三处找出这条检查可能涉及的产物。 */
     private Set<String> collectArtifactCandidates(String command, String workdirPrefix) {
         Set<String> candidates = new LinkedHashSet<>();
         for (String path : writeSeq.keySet()) {
@@ -232,6 +247,7 @@ class RunArtifactValidationTracker {
         return inWorkdir.isEmpty() ? candidates : inWorkdir;
     }
 
+    /** 命令提到的路径可能只是示例，只把工作区里实际存在的交付文件算进来。 */
     private void addExistingDeliverable(Set<String> target, String rel) {
         if (rel == null || rel.isBlank() || !VerificationCheck.isArtifactDeliverable(rel)) {
             return;
@@ -266,6 +282,7 @@ class RunArtifactValidationTracker {
         }
     }
 
+    /** 直接执行时从参数拿命令，查后台状态时则得回到原任务里取。 */
     private ResolvedCommand resolveCommand(ToolCall call, String result) {
         Map<String, Object> args = call.args();
         if (ToolNames.RUN_COMMAND.equals(call.name()) && args != null) {
@@ -277,6 +294,7 @@ class RunArtifactValidationTracker {
         return resolveCommandStatus(args, result);
     }
 
+    /** 状态查询有时只在返回文字里带了任务号，也要能找回原来的命令。 */
     private ResolvedCommand resolveCommandStatus(Map<String, Object> args, String result) {
         String taskId = args == null ? "" : Objects.toString(args.get("taskId"), "").strip();
         if (taskId.isEmpty() && result != null) {
@@ -289,6 +307,7 @@ class RunArtifactValidationTracker {
         return new ResolvedCommand(Objects.toString(task.command(), "").strip(), resolveTaskWorkdirPrefix(task));
     }
 
+    /** 子目录里执行的相对路径，要先补上它相对工作区根目录的那一段。 */
     private String resolveTaskWorkdirPrefix(CommandTaskManager.Task task) {
         if (task.workdir() == null || task.workdir().isBlank()) return "";
         try {
@@ -323,6 +342,7 @@ class RunArtifactValidationTracker {
         return normalized;
     }
 
+    /** 统一路径的斜杠和开头写法，保证写入和检查能对上同一份文件。 */
     private static String normalize(String raw) {
         if (raw == null) {
             return "";

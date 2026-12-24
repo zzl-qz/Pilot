@@ -20,11 +20,8 @@ import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 重启自动续跑的持久化崩溃环熔断器（Crash-Loop Circuit Breaker）。
- *
- * <p>通过单会话总次数硬上限（默认 {@value #DEFAULT_MAX_AUTO_RESUMES}，硬上限 {@value #HARD_MAX_AUTO_RESUMES}）、
- * 快速崩溃窗口阈值（默认 {@value #DEFAULT_RAPID_CRASH_WINDOW_SECONDS}s 内达 {@value #DEFAULT_RAPID_CRASH_THRESHOLD} 次）
- * 以及放行前原子写盘与失败封闭（fail-closed）策略，阻断无限重启循环。
+ * 防止同一个会话一恢复就出错，服务重启后又接着恢复。
+ * 默认最多自动续跑 {@value #DEFAULT_MAX_AUTO_RESUMES} 次，累计 {@value #DEFAULT_RAPID_CRASH_THRESHOLD} 次在续跑后不到 {@value #DEFAULT_RAPID_CRASH_WINDOW_SECONDS} 秒又中断也会提前停下。
  */
 @Slf4j
 public class GoalResumeCircuitBreaker {
@@ -41,6 +38,7 @@ public class GoalResumeCircuitBreaker {
 
     public record SessionResumeState(int resumeAttempts, long lastResumeAtEpochMillis, int rapidCrashCount,
         boolean tripped, String trippedReason, long updatedAtEpochMillis) {
+        /** 从旧记录读到负次数或负时间时按零处理，避免凭空多出续跑机会。 */
         public SessionResumeState {
             resumeAttempts = Math.max(0, resumeAttempts);
             lastResumeAtEpochMillis = Math.max(0L, lastResumeAtEpochMillis);
@@ -78,10 +76,10 @@ public class GoalResumeCircuitBreaker {
 
     private final Path stateFile; // 持久化状态文件路径（为空时退化为内存模式）
     private final ObjectMapper mapper; // JSON 序列化器
-    private final int maxAutoResumes; // 钳制后的最大自动续跑次数
-    private final long rapidCrashWindowSeconds; // 钳制后的快速崩溃判定窗口（秒）
+    private final int maxAutoResumes; // 同一会话最多自动续跑几次
+    private final long rapidCrashWindowSeconds; // 续跑后多久内再次中断算快速崩溃（秒）
     private final long rapidCrashWindowMillis; // 快速崩溃判定窗口（毫秒）
-    private final int rapidCrashThreshold; // 钳制后的快速崩溃熔断阈值
+    private final int rapidCrashThreshold; // 累计几次快速崩溃就停止自动续跑
     private final Map<String, SessionResumeState> inMemoryStates = new LinkedHashMap<>(); // 无落盘文件时的内存状态表
 
     public GoalResumeCircuitBreaker(PilotDataDir dataDir, ObjectMapper mapper) {
@@ -89,6 +87,7 @@ public class GoalResumeCircuitBreaker {
             DEFAULT_MAX_AUTO_RESUMES, DEFAULT_RAPID_CRASH_WINDOW_SECONDS, DEFAULT_RAPID_CRASH_THRESHOLD);
     }
 
+    /** 即使配置的次数很大也保留一个硬上限，防止出错的任务一重启就再跑。 */
     public GoalResumeCircuitBreaker(Path stateFile, ObjectMapper mapper, int maxAutoResumes,
         long rapidCrashWindowSeconds, int rapidCrashThreshold) {
         this.stateFile = stateFile == null ? null : stateFile.toAbsolutePath().normalize();
@@ -100,7 +99,7 @@ public class GoalResumeCircuitBreaker {
         this.rapidCrashThreshold = Math.clamp(rapidCrashThreshold, 1, HARD_MAX_RAPID_CRASH_THRESHOLD);
     }
 
-    /** 评估指定会话在本次重启收敛后是否允许自动续跑，并在放行前持久化计数与时间戳。 */
+    /** 检查这个会话还能否自动继续，允许时先记好本次时间和次数。 */
     public synchronized Decision evaluateAndRecord(String sessionId, Instant now) {
         String id = Copies.trimmed(sessionId);
         if (id.isEmpty()) {
@@ -121,7 +120,7 @@ public class GoalResumeCircuitBreaker {
                 "会话已触发崩溃环熔断，保持 INTERRUPTED 等待人工介入：" + prev.trippedReason());
         }
 
-        // 统计窗口内快速崩溃次数并在达到阈值或总次数上限时永久熔断
+        // 对照上次续跑时间，刚恢复不久又中断就额外记一次。间隔长了也不清零之前的计数。
         int rapidCrashes = prev.rapidCrashCount();
         if (prev.lastResumeAtEpochMillis() > 0L && nowMs - prev.lastResumeAtEpochMillis() < rapidCrashWindowMillis) {
             rapidCrashes++;
@@ -137,7 +136,7 @@ public class GoalResumeCircuitBreaker {
             return tripAndPersist(states, id, prev, rapidCrashes, nowMs, reason);
         }
 
-        // 放行前先原子落盘新计数，确保落盘失败时按 fail-closed 拒绝
+        // 先写再跑，写不了就停下，防止下次重启时漏算这次机会。
         int nextAttempt = prev.resumeAttempts() + 1;
         states.put(id, new SessionResumeState(nextAttempt, nowMs, rapidCrashes, false, "", nowMs));
         try {
@@ -193,6 +192,7 @@ public class GoalResumeCircuitBreaker {
         return rapidCrashThreshold;
     }
 
+    /** 把停止自动续跑的原因一起保存，下次启动仍要等人处理。 */
     private Decision tripAndPersist(Map<String, SessionResumeState> states, String id, SessionResumeState prev,
         int rapidCrashes, long nowMs, String reason) {
         SessionResumeState trippedState = new SessionResumeState(prev.resumeAttempts(),
@@ -202,10 +202,12 @@ public class GoalResumeCircuitBreaker {
         return new Decision(false, prev.resumeAttempts(), maxAutoResumes, rapidCrashes, true, reason);
     }
 
+    /** 读回各会话上次续跑的时间和累计次数，直接复制到本轮可改的表里。 */
     private Map<String, SessionResumeState> loadAll() throws IOException {
         if (stateFile == null) {
             return new LinkedHashMap<>(inMemoryStates);
         }
+        // 第一次启动可能还没有文件，读文件出错则交给调用方决定能否继续。
         if (!Files.exists(stateFile)) {
             return new LinkedHashMap<>();
         }
@@ -216,6 +218,7 @@ public class GoalResumeCircuitBreaker {
         PersistedState parsed = mapper.readValue(raw, PersistedState.class);
         if (parsed == null || parsed.getSessions() == null) return new LinkedHashMap<>();
         Map<String, SessionResumeState> copy = new LinkedHashMap<>();
+        // 缺少会话编号的记录没法对应到任务，其他会话的计数仍然有效。
         for (Map.Entry<String, SessionResumeState> entry : parsed.getSessions().entrySet()) {
             String key = entry.getKey();
             SessionResumeState value = entry.getValue();
@@ -225,6 +228,7 @@ public class GoalResumeCircuitBreaker {
         return copy;
     }
 
+    /** 一次保存所有会话的计数，未提供文件路径时只在进程内记录。 */
     private void persist(Map<String, SessionResumeState> states) throws IOException {
         if (stateFile == null) {
             inMemoryStates.clear();
@@ -235,6 +239,7 @@ public class GoalResumeCircuitBreaker {
         FileTrees.writeAtomic(stateFile, Checks.isNotNull(json, "熔断状态序列化结果不能为空"));
     }
 
+    /** 已经决定停止自动续跑，写失败只记日志，这次仍然拒绝。 */
     private void persistQuietly(Map<String, SessionResumeState> states, String sessionId) {
         try {
             persist(states);

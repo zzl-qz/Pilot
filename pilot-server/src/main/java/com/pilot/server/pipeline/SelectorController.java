@@ -16,7 +16,7 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
 /**
- * 版本化确定性选择器管理与预览接口，支撑大规模 MapReduce 扫描/迁移复查与 Git 版本化管理。
+ * 页面在这里管理找代码的规则，也可以在检查前先预览命中范围。
  */
 @RestController
 @RequestMapping("/api/selectors")
@@ -38,12 +38,14 @@ public class SelectorController {
         Integer maxCandidates, String scope, String workspace) {
     }
 
+    /** 给了工作区时一起列出项目里的选择器，否则只看用户配置和内置规则。 */
     @GetMapping
     public List<SelectorDefinition> list(@RequestParam(required = false) String workspace) {
         Path root = workspace == null || workspace.isBlank() ? null : toolFactory.resolve(workspace);
         return store.list(root);
     }
 
+    /** 保存时为没指定的上下文行数和候选总数补上默认值。 */
     @PostMapping
     public SelectorDefinition save(@RequestBody SaveRequest req) {
         Checks.isNotNull(req, "请求体不能为空");
@@ -55,6 +57,7 @@ public class SelectorController {
         return store.save(root, req.scope(), def);
     }
 
+    /** 让用户核对已经保存的规则能选中哪些代码，这一步不请求模型。 */
     @PostMapping("/{name}/preview")
     public DeterministicSelectorEngine.SelectionResult preview(@PathVariable String name,
         @RequestParam String workspace) {
@@ -64,6 +67,7 @@ public class SelectorController {
         return engine.select(root, def);
     }
 
+    /** 只删除指定目录里的规则，其他项目仍能使用自己的同名版本。 */
     @DeleteMapping("/{name}")
     public void delete(@PathVariable String name, @RequestParam(defaultValue = "project") String scope,
         @RequestParam(required = false) String workspace) {

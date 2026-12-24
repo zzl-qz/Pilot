@@ -20,6 +20,7 @@ class SessionPrefixSnapshot {
     private final List<ToolDefinition> tools; // 冻结的工具定义列表
     private final boolean cacheWarm; // 是否已观测到前缀缓存命中或写入
 
+    /** 把提示分段和工具列表各复制一份，后续注册工具不应改掉上次请求的记录。 */
     SessionPrefixSnapshot(String workspace, String systemPrompt, List<ContextComposition.Source> promptSources,
         List<ToolDefinition> tools, boolean cacheWarm) {
         this.workspace = workspace;

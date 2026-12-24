@@ -21,9 +21,7 @@ import com.pilot.kit.util.Checks;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话生命周期与会话内事件到工作区协调事件的单向映射中继。
- *
- * <p>只做轻量投影，不读文件内容、不回写会话历史；发布异常仅记日志，不影响主流程。
+ * 把会话开关、任务开始和结束转告给工作区。这里只发简短摘要，不读取文件内容，也不往对话里添消息。
  */
 @Slf4j
 public class CoordinationEventRelay implements SessionActivityListener {
@@ -47,9 +45,10 @@ public class CoordinationEventRelay implements SessionActivityListener {
     }
 
     /**
-     * 将会话内的运行生命周期事件投影为工作区协调事件，其余事件直接忽略。
+     * 工作区只需要知道任务何时开始和结束，不用跟着接收模型逐字输出。
      */
     public void sessionEvent(String sessionId, String runId, SessionEvent event) {
+        // 对工作区而言，成功、失败和主动停止都意味着这一轮结束，具体原因另带。
         WorkspaceEventType type = switch (event) {
             case RunStarted started -> WorkspaceEventType.RUN_STARTED;
             case RunCompleted completed -> WorkspaceEventType.RUN_FINISHED;
@@ -61,6 +60,7 @@ public class CoordinationEventRelay implements SessionActivityListener {
         if (type == null) {
             return;
         }
+        // 只有需要转发时才查会话归属，已删除的会话不再往工作区发消息。
         Optional<Session> session = sessions.find(sessionId);
         if (session.isEmpty()) {
             return;
@@ -74,6 +74,7 @@ public class CoordinationEventRelay implements SessionActivityListener {
         emit(type, session, subject, Map.of());
     }
 
+    /** 工作区通知发不出去只记日志，不能影响原会话继续执行。 */
     private void emit(WorkspaceEventType type, Session session, String subject, Map<String, String> details) {
         try {
             publisher.publish(new WorkspaceEventDraft(type, session.projectId(), session.id(), session.workspace(),
@@ -91,6 +92,7 @@ public class CoordinationEventRelay implements SessionActivityListener {
         return merged;
     }
 
+    /** 列表标题要能看出这次是正常完成、失败还是用户叫停。 */
     private static String subjectOf(SessionEvent event) {
         return switch (event) {
             case RunStarted ignored -> "开始新一轮运行";
@@ -102,6 +104,7 @@ public class CoordinationEventRelay implements SessionActivityListener {
         };
     }
 
+    /** 完成只报变更文件数，失败或取消则带回原因，不把对话和文件内容也发出去。 */
     private static Map<String, String> detailsOf(SessionEvent event) {
         return switch (event) {
             case RunFailed failed -> Map.of("code", failed.code());

@@ -19,7 +19,7 @@ import com.pilot.server.pipeline.PipelineRunner.StepSnapshot;
 import lombok.Getter;
 
 /**
- * 流水线实时运行态快照账本与事件发射辅助：维护活动及近期快照并限制内存缓存规模。
+ * 页面连着时靠事件追踪进度，重新连接时靠这里保留的步骤列表补上错过的变化。
  */
 class PipelineLiveState {
 
@@ -39,6 +39,7 @@ class PipelineLiveState {
         private final long startedAtMs; // 启动时间戳（毫秒）
         private final List<StepSnapshot> steps; // 各步骤实时快照列表
 
+        /** 建立这一次执行独有的步骤列表，避免重跑同一模板时沿用上次的进度。 */
         RunContext(String pipelineId, ExecutionRequest req, ApprovalBroker approvals, Consumer<SessionEvent> events) {
             this.pipelineId = Checks.isNotBlank(pipelineId, "pipelineId 不能为空");
             ExecutionRequest checkedReq = Checks.isNotNull(req, "ExecutionRequest 不能为空");
@@ -50,6 +51,7 @@ class PipelineLiveState {
             this.events = Checks.isNotNull(events, "events 不能为空");
             this.startedAtMs = System.currentTimeMillis();
             this.steps = new ArrayList<>(definition.steps().size());
+            // 提前填满待执行的步骤，页面从第一条进度消息开始就能画出完整顺序。
             for (int i = 0; i < definition.steps().size(); i++) {
                 PipelineDefinition.Step step = definition.steps().get(i);
                 this.steps.add(new StepSnapshot(i + 1, step.id(), step.displayName(), step.kind(),
@@ -70,6 +72,7 @@ class PipelineLiveState {
         }
     }
 
+    /** 先列仍在执行或等待批准的流水线，同一组里最近更新的排在前面。 */
     List<RunSnapshot> filterRuns(String sessionId, boolean activeOnly) {
         String cleanSession = sessionId == null ? "" : sessionId.strip();
         return recentRuns.values().stream()
@@ -80,10 +83,12 @@ class PipelineLiveState {
             .toList();
     }
 
+    /** 更新可查询的进度，再通知订阅方，收到消息后立即重查也能看到这次变化。 */
     void publishUpdate(RunContext ctx, PipelineUpdated event, boolean updateStep) {
         List<StepSnapshot> stepsCopy;
         List<StepSnapshot> stepList = ctx.getSteps();
         synchronized (stepList) {
+            // 整体开始或结束时只更新流水线状态，不能把具体步骤的结论覆盖掉。
             if (updateStep && event.stepIndex() >= 1 && event.stepIndex() <= stepList.size()) {
                 StepSnapshot prev = stepList.get(event.stepIndex() - 1);
                 stepList.set(event.stepIndex() - 1,
@@ -91,6 +96,7 @@ class PipelineLiveState {
                         event.stepStatus(), event.attempt(), event.durationMs(), event.summary(),
                         event.waitingApprovalCallId()));
             }
+            // 更新和复制放在同一把锁里，避免下一次进度写进这份快照。
             stepsCopy = List.copyOf(stepList);
         }
         long now = System.currentTimeMillis();
@@ -102,6 +108,7 @@ class PipelineLiveState {
         ctx.getEvents().accept(event);
     }
 
+    /** 只从已结束的记录里淘汰最旧的，仍在执行的即使超出上限也保留。 */
     private void evictOldRuns() {
         if (recentRuns.size() <= MAX_RECENT_RUNS) {
             return;

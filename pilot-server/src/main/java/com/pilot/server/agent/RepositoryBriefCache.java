@@ -40,6 +40,7 @@ class RepositoryBriefCache {
         Path file = file(key);
         try {
             String content = Files.readString(file, StandardCharsets.UTF_8);
+            // 第一行记录生成摘要时的仓库状态。当前状态不同就不能复用后面的正文。
             int firstLineEnd = content.indexOf('\n');
             if (firstLineEnd < 0 || !content.substring(0, firstLineEnd).equals(fingerprint)) {
                 return null;
@@ -51,6 +52,7 @@ class RepositoryBriefCache {
         }
     }
 
+    /** 先在同目录把新内容写完整，再替换旧缓存，写失败也别留下临时文件。 */
     void store(String key, String fingerprint, String text) {
         if (dir == null || key == null || fingerprint == null || text == null) {
             return;

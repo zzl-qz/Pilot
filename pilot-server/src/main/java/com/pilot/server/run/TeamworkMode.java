@@ -1,6 +1,8 @@
 package com.pilot.server.run;
 
-/** `/teamwork` 多子代理分工协作模式解析器，按词边界与组合前缀识别并提取任务正文。 */
+/**
+ * {@code /teamwork} 让多个子代理分工，命令可以和 {@code /goal} 等模式连写。
+ */
 public record TeamworkMode(boolean active, String prompt) {
 
     private static final String PREFIX = "/teamwork"; // 团队分工命令前缀

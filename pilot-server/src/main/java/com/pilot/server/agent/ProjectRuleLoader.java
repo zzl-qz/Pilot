@@ -70,6 +70,7 @@ final class ProjectRuleLoader {
         List<String> rendered = new ArrayList<>();
         MemoryStore store = dataMemoryRoot == null ? null : new MemoryStore(dataMemoryRoot);
 
+        // 同一份空间先留给项目记忆，再沿目录往上找，最后再放用户的通用记忆。
         if (store != null) {
             MemoryStore.IndexView projectIndex = store.loadIndex(workspace, MemoryStore.SCOPE_PROJECT);
             appendBoundedMemory(rendered, store.projectDir(workspace).resolve(MemoryStore.INDEX_FILE),
@@ -81,6 +82,7 @@ final class ProjectRuleLoader {
             appendBoundedMemory(rendered, store.userDir().resolve(MemoryStore.INDEX_FILE), userIndex.text(), prompts,
                 budget);
         }
+        // 剩余空间足够才去用户目录找旧格式的记忆文件。
         if (!budget.hasCapacity()) return String.join("\n\n", rendered);
         Rule user = firstRule(userHome(), MEMORY_NAMES, budget.remainingChars(), MEMORY_TRUNCATED_NOTICE);
         if (user != null) appendBoundedMemory(rendered, user.getPath(), user.getContent(), prompts, budget);
@@ -95,6 +97,7 @@ final class ProjectRuleLoader {
         }
     }
 
+    /** 每加一份记忆就扣掉实际用掉的行数和字符数，下一份共用这两个上限。 */
     private static void appendBoundedMemory(List<String> rendered, Path source, String rawText, PromptLibrary prompts,
         MemoryBudget budget) {
         if (!budget.hasCapacity() || rawText == null || rawText.isBlank()) {
@@ -108,6 +111,7 @@ final class ProjectRuleLoader {
         budget.consume(bounded.length(), countLines(bounded));
     }
 
+    /** 从最近的目录往上找，优先保住本项目的规则。交给模型时再按从外到内的顺序排列。 */
     private static List<Rule> collectAncestors(Path workspace, List<String> names, int totalLimit, String truncated) {
         List<Rule> nearestFirst = new ArrayList<>();
         int remaining = totalLimit;
@@ -126,8 +130,10 @@ final class ProjectRuleLoader {
         return prompts.render("system/memory", Map.of("source", source, "memory", content)).strip();
     }
 
+    /** 同时限制行数和文字长度，哪一项先装不下都要提醒还有内容没显示。 */
     private static String fitMemoryBudget(String raw, int maxChars, int maxLines) {
         if (raw == null || raw.isBlank() || maxChars <= 0 || maxLines <= 0) return "";
+        // 先统一不同系统的换行，再按整行截取。
         String text = raw.replace("\r\n", "\n").replace('\r', '\n').strip();
         String lineTrimmed = truncateByLines(text, maxLines);
         boolean truncated = lineTrimmed.length() != text.length();
@@ -137,6 +143,7 @@ final class ProjectRuleLoader {
             text = charTrimmed;
             truncated = true;
         }
+        // 前面读到的内容可能本来就带着截断提示，不用重复加。
         if (truncated && !text.endsWith(TRUNCATED_SUFFIX)) {
             text = text.stripTrailing() + "\n…（" + MEMORY_TRUNCATED_NOTICE + "）";
         }
@@ -149,6 +156,7 @@ final class ProjectRuleLoader {
         return String.join("\n", List.of(lines).subList(0, maxLines));
     }
 
+    /** 截断位置如果落在一个字符的两个编码单元中间，就往前退一位。 */
     private static String truncateByChars(String text, int maxChars) {
         if (text.length() <= maxChars || text.endsWith(TRUNCATED_SUFFIX)) return text;
         int end = maxChars;
@@ -167,6 +175,7 @@ final class ProjectRuleLoader {
         return Path.of(System.getProperty("user.home", "."), ".pilot");
     }
 
+    /** 每个目录只用第一份可读且有内容的规则，按候选文件名顺序选择。 */
     private static Rule firstRule(Path dir, List<String> names, int limit, String truncated) {
         for (String name : names) {
             Path file = dir.resolve(name);

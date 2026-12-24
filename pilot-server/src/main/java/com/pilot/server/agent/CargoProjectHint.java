@@ -49,6 +49,7 @@ final class CargoProjectHint {
         return "Rust 项目：`cargo test` / `cargo build`";
     }
 
+    /** 看根目录有没有集成测试，再查清单里是否还声明了其他成员项目。 */
     static Layout detect(Path root) {
         Path checkedRoot = Checks.isNotNull(root, "root 不能为空");
         boolean rootTests = Files.isDirectory(checkedRoot.resolve(INTEGRATION_TESTS_DIR));
@@ -73,10 +74,12 @@ final class CargoProjectHint {
         int memberLine = findMembersLine(lines, start);
         if (memberLine < 0) return List.of();
         List<String> members = new ArrayList<>();
+        // 等号后面可能已经列完所有成员，也可能只有一个左括号。
         String firstLine = stripComment(lines.get(memberLine));
         String firstValue = firstLine.substring(firstLine.indexOf('=') + 1);
         collectQuoted(firstValue, members);
         if (firstValue.indexOf(']') >= 0) return List.copyOf(members);
+        // 跨行时一直读到右括号，不能把后面的依赖名也当成成员。
         for (int i = memberLine + 1; i < lines.size(); i++) {
             String line = stripComment(lines.get(i));
             collectQuoted(line, members);
@@ -85,6 +88,7 @@ final class CargoProjectHint {
         return List.copyOf(members);
     }
 
+    /** 只在当前表里找 members，碰到下个表头就停。 */
     private static int findMembersLine(List<String> lines, int start) {
         for (int i = start; i < lines.size(); i++) {
             String line = stripComment(lines.get(i));
@@ -95,6 +99,7 @@ final class CargoProjectHint {
         return -1;
     }
 
+    /** 一行可能列了好几个成员，逐对取出引号里的路径。 */
     private static void collectQuoted(String line, List<String> target) {
         int position = 0;
         while (position < line.length()) {
@@ -103,6 +108,7 @@ final class CargoProjectHint {
                 position++;
                 continue;
             }
+            // 开头用哪种引号就找哪种结尾，没配对的半截路径不要用。
             int close = line.indexOf(quote, position + 1);
             if (close < 0) {
                 return;
@@ -121,6 +127,7 @@ final class CargoProjectHint {
         return (hash >= 0 ? line.substring(0, hash) : line).strip();
     }
 
+    /** 成员太多时只举前几个，另外告诉模型一共有多少个。 */
     private static String memberSummary(List<String> members) {
         if (members.isEmpty()) {
             return "";
@@ -130,6 +137,7 @@ final class CargoProjectHint {
         return "（成员：" + listed + more + "）";
     }
 
+    /** 只读清单开头来生成项目提示，读不到也不影响后面正常执行。 */
     private static List<String> readManifestLines(Path manifest) {
         try (InputStream in = Files.newInputStream(manifest)) {
             byte[] head = in.readNBytes(MAX_MANIFEST_BYTES);

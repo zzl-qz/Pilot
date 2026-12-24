@@ -43,9 +43,7 @@ import com.pilot.core.util.Sha256;
 import lombok.Getter;
 
 /**
- * 基于边际信息增益的调查有效度追踪器（无持久化、单次运行生命周期）。
- *
- * <p>不阻断只读工具，也不误伤跨多文件的正常探索；仅在滑动窗口内边际新信息枯竭时发出带统计数据的温和提醒。
+ * 记录这一轮查到了多少新信息。读不同文件很正常，反复读同一段或搜不到东西时才提醒模型换个办法。
  */
 class InvestigationTracker {
 
@@ -103,6 +101,7 @@ class InvestigationTracker {
     private boolean sawServiceLifecycle; // 是否观察过服务启停生命周期操作
     private boolean sawSubstantiveWrite; // 是否观察过实质性代码/文件修改
 
+    /** 开始新的调查阶段，上一阶段读过的内容可以重新成为线索。 */
     synchronized void reset() {
         window.clear();
         seenFiles.clear();
@@ -117,10 +116,12 @@ class InvestigationTracker {
         lastLowGainNudgeAt = -LOW_GAIN_COOLDOWN;
     }
 
+    /** 分清已经动手、得到新的检查结果和单纯继续查资料三种情况。 */
     synchronized void observe(ToolCall call, ToolExecutor.Outcome outcome) {
         if (call == null || outcome == null) {
             return;
         }
+        // 代码变了，之前的检查结果和读取范围就不能再用来判断是否重复。
         if (isSubstantiveWrite(call, outcome)) {
             sawSubstantiveWrite = true;
             verificationHashes.clear();
@@ -139,6 +140,7 @@ class InvestigationTracker {
         boolean readOnlyCommand = isReadOnlyCommand(call, outcome);
         if (!PURE_OBSERVATION_TOOLS.contains(call.name()) && !readOnlyCommand) return;
 
+        // 只用最近一段查询判断有没有陷入重复，同时记住连续多少次没看到新东西。
         Entry entry = classifyObservation(call, outcome, readOnlyCommand);
         recordFileObservation(call);
         phaseObservations++;
@@ -147,6 +149,7 @@ class InvestigationTracker {
         zeroGainStreak = entry.isGained() ? 0 : zeroGainStreak + 1;
     }
 
+    /** 写临时文件和修改项目代码要分开看，不能靠反复写草稿算进度。 */
     private boolean isSubstantiveWrite(ToolCall call, ToolExecutor.Outcome outcome) {
         if (outcome.changedPaths().stream().anyMatch(path -> !isTemporaryPath(path))) return true;
         if (!ToolNames.FILE_EDITS.contains(call.name()) || outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS) {
@@ -156,6 +159,7 @@ class InvestigationTracker {
         return !target.isEmpty() && !isTemporaryPath(target);
     }
 
+    /** 启停服务成功算实际进展，反复查同一个服务的状态不算。 */
     private void observeServiceLifecycle(ToolCall call, ToolExecutor.Outcome outcome) {
         sawServiceLifecycle = true;
         String action = arg(call, "action").toLowerCase(Locale.ROOT);
@@ -167,6 +171,7 @@ class InvestigationTracker {
         return nextNudge(explicitReadOnly, false);
     }
 
+    /** 连续几次或最近一批查询都没什么收获时才提醒，两次提醒还要隔开。 */
     synchronized Nudge nextNudge(boolean explicitReadOnly, boolean serviceOpsTask) {
         boolean opsMode = !explicitReadOnly && (serviceOpsTask || (sawServiceLifecycle && !sawSubstantiveWrite));
         long windowZero = window.stream().filter(entry -> !entry.isGained()).count();
@@ -192,6 +197,7 @@ class InvestigationTracker {
         return consecutiveLowGainNudges;
     }
 
+    /** 先列明反复查了哪些东西，再按任务允许的操作建议下一步。 */
     private Nudge lowGainNudge(boolean explicitReadOnly, boolean opsMode, long windowZero) {
         lastLowGainNudgeAt = phaseObservations;
         consecutiveLowGainNudges++;
@@ -199,10 +205,12 @@ class InvestigationTracker {
         String hotspots = formatHotspots();
         String readList = formatReadFiles();
         String summary = lowGainSummary(windowZero, breakdown, readList, hotspots);
+        // 明确只读的任务不能拿改文件当作走出困境的办法。
         if (explicitReadOnly) {
             String action = "当前处于只读模式：请基于已有证据收束结论，或明确指出代码库中缺失的信息与核验缺口，避免继续重复同方向空搜。";
             return new Nudge(summary, action, true, breakdown);
         }
+        // 管服务的任务可以通过检查运行状态推进，不必强行转成编码任务。
         if (opsMode) {
             String action = "最近多次查询未获取新线索：若属于本地构建、启动或运行态操作，可直接执行构建命令或调用 manage_service 启动并验证服务，避免继续重复空搜。";
             return new Nudge(summary, action, true, breakdown);
@@ -212,6 +220,7 @@ class InvestigationTracker {
         return new Nudge(summary, action, true, breakdown);
     }
 
+    /** 说明哪些文件已经看过、哪些查询没有新结果，方便模型换个方向。 */
     private String lowGainSummary(long windowZero, String breakdown, String readList, String hotspots) {
         StringBuilder out = new StringBuilder("本阶段最近 ");
         out.append(window.size()).append(" 次查询中有 ").append(windowZero).append(" 次未获取新信息");
@@ -227,12 +236,14 @@ class InvestigationTracker {
         return out.append("。").toString();
     }
 
+    /** 通过检查总算进展，失败也可能带回新的诊断线索。 */
     private boolean isResettingVerification(ToolExecutor.Outcome outcome) {
         if (outcome.checks().isEmpty()) {
             return false;
         }
         boolean anyVerification = false;
         for (String check : outcome.checks()) {
+            // 先识别检查本身，普通查询不能因为退出码为零就重置计数。
             if (VerificationCheck.passingKind(check).qualifies()) {
                 return true;
             }
@@ -243,13 +254,16 @@ class InvestigationTracker {
         if (!anyVerification) {
             return false;
         }
+        // 相同检查反复得到相同错误，只在第一次出现时算新线索。
         String normalizedResult = normalizeCommandOutput(Objects.toString(outcome.result(), "").strip());
         String signature = Sha256.hex(String.join("\n", outcome.checks()) + "\n" + normalizedResult);
         return verificationHashes.add(signature);
     }
 
+    /** 先认出明确没拿到内容的情形，再按工具类型判断内容是不是新的。 */
     private Entry classifyObservation(ToolCall call, ToolExecutor.Outcome outcome, boolean readOnlyCommand) {
         String result = Objects.toString(outcome.result(), "").strip();
+        // 工具明确说结果没变，就不用再去解析后面的提示。
         if (result.startsWith("文件未变化") || result.startsWith("与上次相同，未再执行")) {
             return new Entry(false, ZeroKind.DEDUP);
         }
@@ -259,6 +273,7 @@ class InvestigationTracker {
         if (result.isBlank() || outcome.status() == ToolExecutor.OutcomeStatus.EMPTY) {
             return new Entry(false, ZeroKind.EMPTY_SEARCH);
         }
+        // 读文件比较行号，搜索比较命中的路径，命令则比较实际输出。
         return switch (call.name()) {
             case ToolNames.READ_FILE -> classifyRead(call, result);
             case ToolNames.SEARCH_TEXT -> classifySearch(result);
@@ -271,6 +286,7 @@ class InvestigationTracker {
         };
     }
 
+    /** 同一目录的列表和符号查询提供的信息不同，要按工具分别记。 */
     private Entry classifyTargetInspection(ToolCall call) {
         String target = normalizePath(arg(call, "path"));
         if (CodeSymbolTool.NAME.equals(call.name()) && !target.isEmpty()) {
@@ -280,11 +296,13 @@ class InvestigationTracker {
             : new Entry(false, ZeroKind.REDUNDANT_HIT);
     }
 
+    /** 长输出可以分段读，只有读同一次调用的同一段才算重复。 */
     private Entry classifyToolOutputRead(ToolCall call) {
         String key = call.name() + ":" + arg(call, "run_id") + ":" + arg(call, "call_id") + ":" + arg(call, "offset");
         return inspectedTargets.add(key) ? new Entry(true, null) : new Entry(false, ZeroKind.REDUNDANT_HIT);
     }
 
+    /** 文件名没变但差异或诊断内容变了，也算有新信息。 */
     private Entry classifyContentObservation(ToolCall call, String result) {
         String target = normalizePath(arg(call, "path"));
         if (!target.isEmpty()) {
@@ -299,6 +317,7 @@ class InvestigationTracker {
             : new Entry(false, ZeroKind.REDUNDANT_HIT);
     }
 
+    /** 判断这次读到了多少以前没看过的行，不能只看文件名。 */
     private Entry classifyRead(ToolCall call, String result) {
         if (result.contains("无内容返回") || result.startsWith("(空文件")) {
             return new Entry(false, ZeroKind.OVERLAP_READ);
@@ -309,6 +328,7 @@ class InvestigationTracker {
         }
         seenFiles.add(path);
         Matcher footer = READ_FOOTER.matcher(result);
+        // 旧输出不带行号范围时，只好看之前有没有读过整个文件。
         if (!footer.find()) {
             boolean freshFile = readFiles.add(path);
             return freshFile ? new Entry(true, null) : new Entry(false, ZeroKind.OVERLAP_READ);
@@ -318,6 +338,7 @@ class InvestigationTracker {
         if (start < 1 || end < start) {
             return new Entry(false, ZeroKind.OVERLAP_READ);
         }
+        // 先算与旧范围的重合程度，再把这次读到的范围合进去。
         List<ReadGuard.LineRange> existing = readRangesByFile.getOrDefault(path, List.of());
         double overlap = ReadGuard.LineRange.overlapRatio(existing, start, end);
         readFiles.add(path);
@@ -325,6 +346,7 @@ class InvestigationTracker {
         return overlap < OVERLAP_ZERO_GAIN_RATIO ? new Entry(true, null) : new Entry(false, ZeroKind.OVERLAP_READ);
     }
 
+    /** 搜索词换了但只找到老文件，说明还没发现新位置。 */
     private Entry classifySearch(String result) {
         if (result.startsWith("未找到匹配项:")) {
             return new Entry(false, ZeroKind.EMPTY_SEARCH);
@@ -333,18 +355,21 @@ class InvestigationTracker {
         boolean parsedAny = false;
         for (String line : result.lines().toList()) {
             String trimmed = line.strip();
+            // 分隔符和截断提示不算命中的文件。
             if (trimmed.isEmpty() || "--".equals(trimmed) || trimmed.startsWith("…")) continue;
             String extracted = extractSearchPath(trimmed);
             if (extracted == null) continue;
             parsedAny = true;
             if (seenFiles.add(normalizePath(extracted))) foundNew = true;
         }
+        // 解析不出路径时先不判重复，免得误伤换了格式的结果。
         if (!parsedAny) {
             return new Entry(true, null);
         }
         return foundNew ? new Entry(true, null) : new Entry(false, ZeroKind.REDUNDANT_HIT);
     }
 
+    /** 按文件名判断这次匹配有没有发现之前没见过的路径。 */
     private Entry classifyGlob(String result) {
         if (result.startsWith("没有匹配的文件:")) {
             return new Entry(false, ZeroKind.EMPTY_SEARCH);
@@ -353,6 +378,7 @@ class InvestigationTracker {
         boolean parsedAny = false;
         for (String line : result.lines().toList()) {
             String trimmed = line.strip();
+            // 略过结果条数等说明，不能把说明文字也记成一个文件。
             if (trimmed.isEmpty() || trimmed.startsWith("…") || trimmed.startsWith("（")) {
                 continue;
             }
@@ -361,12 +387,14 @@ class InvestigationTracker {
                 foundNew = true;
             }
         }
+        // 只在真正认出了路径时才判断是否全部重复。
         if (!parsedAny) {
             return new Entry(true, null);
         }
         return foundNew ? new Entry(true, null) : new Entry(false, ZeroKind.REDUNDANT_HIT);
     }
 
+    /** 告诉模型重复调查的具体原因，方便区分该换关键词还是换文件。 */
     private String formatBreakdown() {
         EnumMap<ZeroKind, Integer> counts = new EnumMap<>(ZeroKind.class);
         for (Entry entry : window) {
@@ -374,6 +402,7 @@ class InvestigationTracker {
                 counts.merge(entry.getZeroKind(), 1, Integer::sum);
             }
         }
+        // 工具直接跳过的读取和自己又读了一遍的情况放在一起报。
         List<String> parts = new ArrayList<>();
         appendPart(parts, "空搜索", counts.getOrDefault(ZeroKind.EMPTY_SEARCH, 0));
         appendPart(parts, "重复/重叠读取",
@@ -383,6 +412,7 @@ class InvestigationTracker {
         return String.join("、", parts);
     }
 
+    /** 只按明确的文件路径计数，搜索整个目录不算把目录下所有文件都看过。 */
     private void recordFileObservation(ToolCall call) {
         String name = call.name();
         if (!ToolNames.READ_FILE.equals(name) && !CodeSymbolTool.NAME.equals(name)
@@ -397,6 +427,7 @@ class InvestigationTracker {
         fileObservationCounts.merge(path, 1, Integer::sum);
     }
 
+    /** 高频访问的文件按查看次数列出，提示模型别再反复读同一处。 */
     private String formatHotspots() {
         return fileObservationCounts.entrySet().stream().filter(e -> e.getValue() >= DISPLAY_HOTSPOT_MIN_OBS)
             .sorted(Map.Entry.<String, Integer>comparingByValue(Comparator.reverseOrder())).limit(MAX_DISPLAY_HOTSPOTS)

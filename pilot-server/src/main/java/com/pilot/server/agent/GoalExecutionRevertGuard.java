@@ -17,7 +17,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 工作区“修改后又撤销回退”防空转守卫：识别全量/局部撤销震荡并在连续达到上限时触发熔断。
+ * 识别反复修改又撤回的情况。偶尔撤掉一部分先提醒，一直回到原点就停下来。
  */
 @Slf4j
 class GoalExecutionRevertGuard {
@@ -48,6 +48,7 @@ class GoalExecutionRevertGuard {
         }
     }
 
+    /** 只记第一次看到的版本，后面才能认出所有改动又被撤掉的情况。 */
     synchronized void ensureBaseline(String currentVersion) {
         if (initialSourceVersion == null) {
             initialSourceVersion = currentVersion;
@@ -59,11 +60,13 @@ class GoalExecutionRevertGuard {
         resetCycleTracking();
     }
 
+    /** 系统主动恢复检查点后，后续判断以恢复后的实际文件为准。 */
     synchronized void onRollbackApplied(String currentVersion) {
         observedSourceVersions.add(currentVersion);
         sawCodeEditSinceBaseline = !Objects.equals(currentVersion, initialSourceVersion);
     }
 
+    /** 每次操作后比较版本，判断是否又回到了先前改过的状态。 */
     synchronized void track(String session, ToolCall call, ToolExecutor.Outcome outcome, String path,
         String actualCommand, String startVersion, String endVersion, List<TaskControlService.Evidence> deltaEntries,
         boolean skipTracking) {
@@ -71,6 +74,7 @@ class GoalExecutionRevertGuard {
             initialSourceVersion = startVersion;
             observedSourceVersions.add(initialSourceVersion);
         }
+        // 新改动真正验证通过，之前那轮反复尝试就算告一段落。
         boolean returnedToBaseline = Objects.equals(endVersion, initialSourceVersion);
         if (!returnedToBaseline && deltaEntries.stream().anyMatch(GoalEvidence::isQualifyingVerification)) {
             resetCycleTracking();
@@ -91,6 +95,7 @@ class GoalExecutionRevertGuard {
         updateCycleState(session, call.name(), gitRevert, endVersion, returnedToBaseline, versionChanged, modifiedCode);
     }
 
+    /** 同一次回退只提醒一次，连续反复撤销到上限再停止。 */
     synchronized GuidanceResult consumeGuidance() {
         if (!pendingAntiRevertGuidance) return GuidanceResult.NONE;
         pendingAntiRevertGuidance = false;
@@ -105,6 +110,7 @@ class GoalExecutionRevertGuard {
         return new GuidanceResult(warning, null);
     }
 
+    /** 给续跑补一次防止重复撤销的提醒，已经退回起点时仍要强调。 */
     synchronized boolean consumeContinuationAntiRevert(String currentVersion) {
         boolean include =
             revertedSinceLastReview || (revertCycleCount > 0 && Objects.equals(currentVersion, initialSourceVersion));
@@ -120,6 +126,7 @@ class GoalExecutionRevertGuard {
         revertedSinceLastReview = false;
     }
 
+    /** 即使工具名叫编辑文件，也得有实际变化才记成改过代码。 */
     private boolean didModifyCode(ToolCall call, ToolExecutor.Outcome outcome, String path, boolean versionChanged) {
         if (!versionChanged && outcome.changedPaths().isEmpty()) {
             return false;
@@ -129,16 +136,19 @@ class GoalExecutionRevertGuard {
                 && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS);
     }
 
+    /** 区分只撤回局部修改和把整轮改动清空，后者才累计重来的次数。 */
     private void updateCycleState(String session, String toolName, GoalExecutionPolicy.GitRevertKind gitRevert,
         String endVersion, boolean returnedToBaseline, boolean versionChanged, boolean modifiedCode) {
         if (sawCodeEditSinceBaseline
             && (returnedToBaseline || (gitRevert != GoalExecutionPolicy.GitRevertKind.NONE && versionChanged))) {
+            // 回到起点、批量撤销或再次退回同一版本，都说明在走回头路。
             boolean fullOrOscillating = returnedToBaseline || gitRevert == GoalExecutionPolicy.GitRevertKind.BULK
                 || Objects.equals(endVersion, lastRevertedVersion);
             if (fullOrOscillating) {
                 revertCycleCount++;
                 partialRevertPendingBaseline = false;
             } else {
+                // 先记下局部撤销，后面又退回起点才算完整的一次。
                 partialRevertPendingBaseline = true;
             }
             lastRevertedVersion = endVersion;
@@ -151,6 +161,7 @@ class GoalExecutionRevertGuard {
             revertCycleCount++;
             partialRevertPendingBaseline = false;
         } else if (modifiedCode && !returnedToBaseline) {
+            // 已经转去改新代码，上次的局部撤销就不再累加。
             sawCodeEditSinceBaseline = true;
             partialRevertPendingBaseline = false;
         }

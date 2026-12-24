@@ -53,8 +53,8 @@ import tools.jackson.databind.ObjectMapper;
 import lombok.EqualsAndHashCode;
 
 /**
- * 运行调度与生命周期门面：承接 {@link RunStarter} 全部入口，并将状态、事件、队列、上下文装配、循环执行与自动恢复委托给
- * {@code AgentRunService*} 协作者。
+ * 会话发起运行的入口。外部通过 {@link RunStarter} 提交请求，{@link AgentRunServiceLifecycle} 负责登记和启动。
+ * 想跟一次请求从准备到结束的过程，看 {@link AgentRunServiceWorker}，实际调用模型的循环在 {@link AgentRunServiceExecutor}。
  */
 @Component
 @DependsOn("historyEditCoordinator")
@@ -63,10 +63,10 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
     private static final long DEFAULT_NETWORK_RECONNECT_DELAY_MS = 3_000L; // 默认网络重连冷却时长
     private static final long DEFAULT_INFRASTRUCTURE_RECOVERY_DELAY_MS = 5_000L; // 默认框架故障接手冷却时长
 
-    private final AgentRunServiceState state; // 共享运行态与依赖容器
-    private final SessionContextMaintenance contextMaintenance; // 会话上下文维护与压缩服务
-    private final AgentRunServiceQueueCoordinator queueCoordinator; // 队列与工作区占用协调器
-    private final AgentRunServiceLifecycle lifecycle; // 运行生命周期编排器
+    private final AgentRunServiceState state; // 启动、执行和收尾时共用的任务记录与服务
+    private final SessionContextMaintenance contextMaintenance; // 查上下文用量、压缩历史和生成输入建议
+    private final AgentRunServiceQueueCoordinator queueCoordinator; // 管理待发消息和等目录空闲的会话
+    private final AgentRunServiceLifecycle lifecycle; // 开始、暂停、继续或重做一轮任务
 
     long networkReconnectDelayMs =
         Long.getLong("pilot.retry.network-reconnect-delay-ms", DEFAULT_NETWORK_RECONNECT_DELAY_MS); // 测试接缝：网络重连冷却
@@ -84,6 +84,7 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
         QueuedMessageRepository queuedMessages, RunMetrics metrics, TaskControlService taskControls,
         CommandTaskManager commandTasks, AgentRunPreparation preparation, DeferredToolRegistry deferredTools,
         RunStateTracker runStates, ToolCallJournalFactory journals, ValidationLedger validations) {
+        // 重试间隔等到真正用时再取，这样测试可以在服务创建后换掉它们。
         AgentRunServiceState.TestSeams seams = new AgentRunServiceState.TestSeams(() -> this.networkReconnectDelayMs,
             () -> this.infrastructureRecoveryDelayMs, () -> this.retryBudgetSettings, () -> this.hooksLoader,
             () -> this.hookExecutionOverride, this::prepareHook);
@@ -91,6 +92,7 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
             modelSettings, snapshots, registry, runRepository, conversations, plans, objectMapper, dataDir,
             queuedMessages, metrics, taskControls, commandTasks, preparation, deferredTools, runStates, journals,
             validations, seams);
+        // 发事件、做压缩和恢复任务都从同一处按会话查找当前运行。
         AgentRunServiceNotifications notifications = new AgentRunServiceNotifications(this.state);
         AgentRunServiceEvents events = new AgentRunServiceEvents(this.state, notifications);
         this.contextMaintenance = new SessionContextMaintenance(
@@ -107,6 +109,7 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
             recovery, this.queueCoordinator);
         this.lifecycle =
             new AgentRunServiceLifecycle(this.state, worker, this.queueCoordinator, this.contextMaintenance);
+        // 队列里的下一条消息和中断后的重试都走同一个启动入口。
         this.queueCoordinator.bindLauncher(this.lifecycle::launch);
         recovery.bindLauncher(this.lifecycle::launch);
     }
@@ -206,6 +209,7 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
         start(sessionId, runId, input, new StartOptions(attachments, imagePositions, task, skill, null));
     }
 
+    /** 用户发起新一轮任务，先清掉上一轮的协商记录，再应用这次的选择。 */
     @Override
     public void start(String sessionId, String runId, String input, StartOptions options) {
         StartOptions opts = options == null ? new StartOptions(List.of(), List.of(), null, null, null, false) : options;
@@ -347,12 +351,14 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
             return new LaunchOptions(false, false, null, false, false, null, null, null, null, false);
         }
 
+        /** 从检查点恢复时沿用之前的工具调用记录，避免已经写过的操作再做一次。 */
         static LaunchOptions resume(String skill, boolean planMode, String journalGroupId,
             Instant previousCheckpointAt) {
             return new LaunchOptions(true, false, skill, planMode, false, journalGroupId, previousCheckpointAt, null,
                 null, false);
         }
 
+        /** 自动分段还是同一个任务，模型、推理强度和协作方式都跟着上一段走。 */
         static LaunchOptions continuation(RunHandle handle) {
             return new LaunchOptions(true, false, handle.skill, handle.planMode, handle.collaborative,
                 handle.journalGroupId, Instant.now(), handle.reasoningEffort, handle.modelProfileId, handle.boostMode);
@@ -373,6 +379,7 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
             return restoreSelectionDirect(sessionId, checkpoint == null ? null : checkpoint.selection());
         }
 
+        /** 只还原本会话的模型选择，别把别的会话的设置带过来。 */
         LaunchOptions restoreSelectionDirect(String sessionId, RunSnapshotService.RunSelection selection) {
             if (selection == null || !sessionId.equals(selection.sessionId())) {
                 return this;
@@ -411,6 +418,7 @@ public class AgentRunService extends AgentRunServiceQueueSupport implements RunS
                 previousCheckpointAt, reasoningEffort, modelProfileId, value);
         }
 
+        /** 重新生成会重做上一轮回复，不能按中断续跑处理。 */
         LaunchOptions regeneration() {
             return new LaunchOptions(false, true, skill, planMode, collaborative, journalGroupId, previousCheckpointAt,
                 reasoningEffort, modelProfileId, boost);

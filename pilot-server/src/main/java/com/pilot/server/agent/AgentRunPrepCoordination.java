@@ -33,7 +33,8 @@ import com.pilot.server.tool.WorkspaceToolFactory;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 运行前多会话协作与工作区边界协作者：负责项目多目录解析、并发会话态势摘要、非阻塞写前路径认领守卫与蜂群/委派依赖解析。
+ * 会话能改哪些目录、其他人正在改哪些文件，都从这里查。
+ * 提示里的占用情况只供参考，真正写文件时还要再查一次，避免两边同时动手。
  */
 @Slf4j
 class AgentRunPrepCoordination {
@@ -52,10 +53,10 @@ class AgentRunPrepCoordination {
     private SessionCoordinationService coordination; // 可选多会话并发协调服务
     private SwarmBoardService swarmBoard; // 可选蜂群任务板服务
     private RunRegistry runRegistry; // 可选在途运行注册表
-    private ObjectProvider<SessionDelegationOrchestrator> delegationOrchestratorProvider; // 委派编排器延迟容器提供者
-    private ObjectProvider<CoordinationWatchdog> coordinationWatchdogProvider; // 协调看门狗延迟容器提供者
-    private SessionDelegationOrchestrator directDelegationOrchestrator; // 测试直注委派编排器
-    private CoordinationWatchdog directCoordinationWatchdog; // 测试直注协调看门狗
+    private ObjectProvider<SessionDelegationOrchestrator> delegationOrchestratorProvider; // 等真正要派任务时再取委派服务
+    private ObjectProvider<CoordinationWatchdog> coordinationWatchdogProvider; // 按需取得巡查任务进度的服务
+    private SessionDelegationOrchestrator directDelegationOrchestrator; // 测试可以直接指定谁来接收委派
+    private CoordinationWatchdog directCoordinationWatchdog; // 测试替换巡查服务时优先用这一份
 
     AgentRunPrepCoordination(SessionService sessions, WorkspaceToolFactory toolFactory) {
         this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
@@ -102,6 +103,7 @@ class AgentRunPrepCoordination {
         this.runRegistry = runRegistry;
     }
 
+    /** 先留着查找服务的入口，等会话真正需要委派时再取实例。 */
     void setDelegation(ObjectProvider<SessionDelegationOrchestrator> orchestrator,
         ObjectProvider<CoordinationWatchdog> watchdog) {
         this.delegationOrchestratorProvider = orchestrator;
@@ -154,12 +156,14 @@ class AgentRunPrepCoordination {
             .orElse(List.of()).stream().map(Path::of).toList();
     }
 
+    /** 主目录始终放在第一位，后面的才是这个会话额外能用的目录。 */
     List<Path> sessionWorkspaces(String sessionId, GitWorktrees activeWorktrees) {
         String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
         Path primary = toolFactory.resolve(workspace);
         if (primary == null) {
             return List.of();
         }
+        // 有本次运行指定的工作树就按它查，避免把原项目的其他目录带进来。
         List<Path> extras =
             projectFolders(sessionId, primary, activeWorktrees != null ? activeWorktrees : this.worktrees);
         if (extras.isEmpty()) {
@@ -171,6 +175,7 @@ class AgentRunPrepCoordination {
         return List.copyOf(all);
     }
 
+    /** 让模型知道还有谁在改同一个项目、哪些文件暂时别碰。 */
     String peerCoordinationBrief(String sessionId) {
         if (coordination == null || sessionId == null || sessionId.isBlank()) {
             return "";
@@ -179,12 +184,14 @@ class AgentRunPrepCoordination {
             CoordinationSnapshot snap = coordination.snapshot(sessionId);
             Session self = sessions.find(sessionId).orElse(null);
             Path selfRoot = self == null ? null : toolFactory.resolve(self.workspace());
+            // 排除自己占用的路径和已处理的请求，免得模型找自己协商。
             List<CoordinationSessionView> activePeers = snap.sessions().stream()
                 .filter(peer -> !sessionId.equals(peer.sessionId()) && isPeerActive(peer)).toList();
             List<CoordinationClaim> peerClaims =
                 snap.claims().stream().filter(claim -> !claim.ownedBy(sessionId)).toList();
             List<CoordinationRequest> incomingRequests = snap.requests().stream()
                 .filter(req -> req.status().open() && sessionId.equals(req.toSessionId())).toList();
+            // 其他工作树里没合进来的改动也要提醒，即便对应会话已不在线。
             List<WorkspaceOverviewService.WorktreeView> peerWorktrees = peerWorktreesFor(sessionId, selfRoot);
             if (activePeers.isEmpty() && peerClaims.isEmpty() && incomingRequests.isEmpty()
                 && peerWorktrees.isEmpty()) {
@@ -203,14 +210,17 @@ class AgentRunPrepCoordination {
             return null;
         }
         return resolved -> {
+            // 每次落笔前重新看一遍，运行中途也可能有别的会话开始改文件。
             boolean concurrent = runRegistry != null && runRegistry.hasConcurrentWriters(resolvedRoot);
             try {
+                // 多人写时先占住文件。只有自己写时，也不能覆盖别人还没释放的路径。
                 if (concurrent) {
                     coordination.claimOrRenew(sessionId, resolved.toString(), CoordinationClaimKind.FILE, null);
                 } else {
                     coordination.requireUnclaimed(sessionId, resolved.toString());
                 }
             } catch (CoordinationRefusedException e) {
+                // 文件已经有人占用时，把对方的会话号带回去，方便直接协商。
                 if (!CoordinationRefusedException.CLAIMED.equals(e.code())) return;
                 String owner = sessionTitleOf(e.ownerSessionId());
                 throw new WorkspaceViolationException("路径 " + relativeDisplay(resolvedRoot, resolved.toString())
@@ -221,11 +231,13 @@ class AgentRunPrepCoordination {
         };
     }
 
+    /** 等用户审批的会话随时可能继续改文件，也算在忙。 */
     private static boolean isPeerActive(CoordinationSessionView peer) {
         return peer.online() || STATUS_RUNNING.equalsIgnoreCase(peer.status())
             || STATUS_WAITING_APPROVAL.equalsIgnoreCase(peer.status());
     }
 
+    /** 这里只关心别的工作树里还没合进来的修改。 */
     private List<WorkspaceOverviewService.WorktreeView> peerWorktreesFor(String sessionId, Path selfRoot) {
         if (workspaceOverview == null || selfRoot == null) {
             return List.of();
@@ -239,6 +251,7 @@ class AgentRunPrepCoordination {
         }
     }
 
+    /** 把需要避开的文件和需要回复的请求分开列给模型看。 */
     private String formatPeerCoordinationBrief(Path selfRoot, List<CoordinationSessionView> activePeers,
         List<CoordinationClaim> peerClaims, List<WorkspaceOverviewService.WorktreeView> peerWorktrees,
         List<CoordinationRequest> incomingRequests) {
@@ -252,6 +265,7 @@ class AgentRunPrepCoordination {
                     .collect(Collectors.joining("；")))
                 .append('\n');
         }
+        // 占用记录要能对应到人，工作树的改动则按分支分组。
         if (!peerClaims.isEmpty()) {
             brief.append("- 其他会话已占用的路径（禁止直接覆盖，需改请先 coordinate_session 协商）：")
                 .append(peerClaims.stream()
@@ -265,6 +279,7 @@ class AgentRunPrepCoordination {
                     .map(wt -> wt.worktreeBranch() + "（" + wt.changedFiles() + "）").collect(Collectors.joining("；")))
                 .append('\n');
         }
+        // 回应时要用请求编号，不能只告诉模型是谁发的。
         if (incomingRequests.isEmpty()) return brief.toString().strip();
         brief.append("- 发给本会话的待处理协作请求（请尽快评估并用 coordinate_session respond 回应）：\n");
         for (CoordinationRequest req : incomingRequests) {
@@ -281,6 +296,7 @@ class AgentRunPrepCoordination {
         return sessions.find(sessionId).map(Session::title).filter(t -> !t.isBlank()).orElse(sessionId);
     }
 
+    /** 项目内的路径尽量写短些，其他目录保留完整路径以免重名。 */
     private static String relativeDisplay(Path root, String absPath) {
         if (root == null || absPath == null) {
             return absPath == null ? "" : absPath;

@@ -31,6 +31,7 @@ final class RepositoryContextBuildHints {
         return buildHint(root, HostOs.isWindows(), RepositoryContextBuildHints::isCommandInstalled);
     }
 
+    /** 按仓库实际存在的构建文件推荐命令，一个仓库可以同时有多套构建方式。 */
     static String buildHint(Path root, boolean windows, Predicate<String> commandExists) {
         List<String> rootHints = new ArrayList<>();
 
@@ -75,6 +76,7 @@ final class RepositoryContextBuildHints {
         return primary + toolchainSuffix + nodeHint + otherSubHint;
     }
 
+    /** 按目标系统的 PATH 写法和可执行文件名查找命令。 */
     static boolean isCommandOnPath(String command, String pathEnv, String homeDir, boolean windows) {
         if (command == null || command.isBlank()) {
             return false;
@@ -88,6 +90,7 @@ final class RepositoryContextBuildHints {
         return ExecutablePath.executableCandidates(dirs.stream(), command, windows).anyMatch(Files::isRegularFile);
     }
 
+    /** 路径可能带引号，单个无效目录也不应影响后面其他位置的探测。 */
     private static Path parsePathEntry(String entry) {
         String clean = entry.strip();
         if (clean.length() >= 2 && clean.startsWith("\"") && clean.endsWith("\"")) {
@@ -102,6 +105,7 @@ final class RepositoryContextBuildHints {
         }
     }
 
+    /** 补查移动端和其他构建方式，已有明确入口时不要再用通用命令干扰。 */
     private static void appendSecondaryEcosystemHints(Path root, List<String> rootHints) {
         if (Files.isRegularFile(root.resolve("pubspec.yaml"))) {
             rootHints.add("Flutter/Dart 项目：`flutter test` / `dart test`");
@@ -113,12 +117,14 @@ final class RepositoryContextBuildHints {
             || Files.isRegularFile(root.resolve("MODULE.bazel"))) {
             rootHints.add("Bazel 项目：`bazel test //...` / `bazel build //...`");
         }
+        // 只有没认出其他构建入口时，才把常见的本机编译文件作为主要线索。
         if (rootHints.isEmpty()
             && (Files.isRegularFile(root.resolve("CMakeLists.txt")) || Files.isRegularFile(root.resolve("Makefile")))) {
             rootHints.add("C/C++ / Make 项目：先检查 Makefile / CMakeLists.txt 目标后构建测试");
         }
     }
 
+    /** 从锁文件看项目惯用的包管理器，再列出项目实际声明的检查脚本。 */
     private static String buildNodeHint(Path root) {
         String pm = Files.isRegularFile(root.resolve("pnpm-lock.yaml")) ? "pnpm"
             : Files.isRegularFile(root.resolve("yarn.lock")) ? "yarn"
@@ -128,6 +134,7 @@ final class RepositoryContextBuildHints {
             MonorepoWorkspaceScanner.inspectPackageScripts(root.resolve("package.json"));
         List<String> scripts = summary.allScripts();
         List<String> standalone = MonorepoWorkspaceScanner.discoverStandaloneCheckScripts(root);
+        // 查类型检查和格式化工具时也要看脚本，配置文件未必就在根目录。
         boolean hasTsOrBiome = Files.isRegularFile(root.resolve("tsconfig.json"))
             || Files.isRegularFile(root.resolve("biome.json")) || Files.isRegularFile(root.resolve("biome.jsonc"))
             || scripts.stream().anyMatch(s -> s.contains("tsc") || s.contains("typecheck") || s.contains("type-check")
@@ -139,6 +146,7 @@ final class RepositoryContextBuildHints {
                 + (safetyNote.isEmpty() ? "" : "（" + safetyNote.substring(1) + "）");
         }
         List<String> sections = new ArrayList<>();
+        // 优先列出能单独检查某一部分的脚本，再附上整套测试或构建命令。
         if (!summary.getTargetedScripts().isEmpty() || !standalone.isEmpty()) {
             List<String> fastItems = new ArrayList<>();
             summary.getTargetedScripts().forEach(s -> fastItems.add("`" + s + "`"));
@@ -156,15 +164,18 @@ final class RepositoryContextBuildHints {
             + " run <script>`（避免盲跑 `" + pm + " exec`" + slowNote + safetyNote + "）";
     }
 
+    /** 按本机能找到的工具推荐 Python 测试命令，避免只凭一个锁文件就假定命令可用。 */
     private static String buildPythonHint(Path root, boolean windows, Predicate<String> commandExists) {
         boolean hasUvLock = Files.isRegularFile(root.resolve("uv.lock"));
         boolean uvInstalled = hasUvLock && commandExists.test("uv");
         boolean poetryInstalled = Files.isRegularFile(root.resolve("poetry.lock")) && commandExists.test("poetry");
         PythonVenvInfo venvInfo = detectPythonVenvInfo(root, windows);
+        // 有项目自己的解释器就尽量用它跑测试，免得跑到系统环境里。
         String primary = uvInstalled ? "uv run pytest" : venvInfo.getPytest() != null ? venvInfo.getPytest()
             : venvInfo.getPython() != null ? venvInfo.getPython() + " -m pytest"
                 : poetryInstalled ? "poetry run pytest" : "pytest";
         List<String> notes = new ArrayList<>();
+        // 仓库用了 uv 但本机找不到它时，明确说明为什么换了命令。
         if (hasUvLock && !uvInstalled) {
             notes.add("检测到 uv.lock 但本机未安装 uv，勿执行 uv run");
         }
@@ -175,9 +186,11 @@ final class RepositoryContextBuildHints {
         return "Python 项目：优先用 `" + primary + "` 或项目声明的测试命令" + noteText;
     }
 
+    /** 找出项目虚拟环境中实际存在的测试入口和解释器。 */
     private static PythonVenvInfo detectPythonVenvInfo(Path root, boolean windows) {
         Optional<Path> venv = ProjectToolchainResolver.detectLocalPythonVenv(root, windows);
         if (venv.isEmpty()) return PythonVenvInfo.EMPTY;
+        // Windows 通常放在 Scripts 下，其他系统则放在 bin 下。
         String sep = windows ? "\\" : "/";
         String binName = windows ? "Scripts" : "bin";
         String venvRel =
@@ -191,6 +204,7 @@ final class RepositoryContextBuildHints {
             venvPytest = venvRel + sep + binName + sep + pytestExe;
             venvBins.add("`" + venvPytest + "`");
         }
+        // 没有单独的 pytest 命令时，还可以用找到的解释器运行模块。
         String pyExe =
             windows ? "python.exe" : (Files.isRegularFile(binDir.resolve("python")) ? "python" : "python3");
         if (Files.isRegularFile(binDir.resolve(pyExe))) {
@@ -204,6 +218,7 @@ final class RepositoryContextBuildHints {
         return isCommandOnPath(command, System.getenv("PATH"), System.getProperty("user.home", ""), HostOs.isWindows());
     }
 
+    /** 把仓库声明的 Java 版本和检查规则也带给模型，方便选择本机工具。 */
     private static String detectToolchainAndRuleHint(Path root) {
         StringBuilder sb = new StringBuilder();
         var requiredJava = ProjectToolchainResolver.detectRequiredJavaMajor(root);

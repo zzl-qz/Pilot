@@ -41,16 +41,17 @@ import com.pilot.server.work.products.WalkthroughService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 代理循环执行引擎：组装 {@link AgentLoop}、绑定快照与后台命令监听、执行主循环并在收尾阶段记录证据、走查文档与持久记忆。
+ * 真正调用 {@link AgentLoop} 的地方。新输入和中断续跑在这里分开，结束后再保存对话、核对检查结果。
+ * 要看一次运行如何处理后台命令和文件快照，从 {@code execute} 的准备和清理步骤读起。
  */
 @Slf4j
 class AgentRunServiceExecutor {
 
-    private final AgentRunServiceState state; // 共享运行态与依赖容器
-    private final AgentRunServiceEvents events; // 运行事件发布与通知协作者
-    private final AgentRunServiceExecutionBuilder executionBuilder; // 运行上下文与工作流装配器
-    private final AgentRunServiceQueueCoordinator queueCoordinator; // 实时纠偏与完成占位协调器
-    private final SessionContextMaintenance contextMaintenance; // 前缀工具快照维护器
+    private final AgentRunServiceState state; // 执行时记录文件快照、工具调用和检查结果
+    private final AgentRunServiceEvents events; // 把工具进度和最终结果发回会话
+    private final AgentRunServiceExecutionBuilder executionBuilder; // 把审批、阶段切换和写权限接到循环上
+    private final AgentRunServiceQueueCoordinator queueCoordinator; // 结束前确认有没有刚到的补充要求
+    private final SessionContextMaintenance contextMaintenance; // 记住这轮模型实际看到的工具列表
 
     AgentRunServiceExecutor(AgentRunServiceState state, AgentRunServiceEvents events,
         AgentRunServiceExecutionBuilder executionBuilder, AgentRunServiceQueueCoordinator queueCoordinator,
@@ -62,6 +63,7 @@ class AgentRunServiceExecutor {
         this.contextMaintenance = Checks.isNotNull(contextMaintenance, "contextMaintenance 不能为空");
     }
 
+    /** 跑完这一轮并返回任务状态。工具产生的证据、后台命令和快照都跟这次运行绑定。 */
     String execute(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, RunHandle handle, boolean continuation, ExecutionRunContext execution) {
         PreparedRunContext runContext = execution.getPrepared();
@@ -74,6 +76,7 @@ class AgentRunServiceExecutor {
             prepared.workspaceValidator() == null || prepared.workspaceValidator().roots().size() <= 1 ? List.of()
                 : prepared.workspaceValidator().roots().subList(1, prepared.workspaceValidator().roots().size());
 
+        // 第一条工具调用就可能改文件，开始执行前先装好结果监听。
         AgentLoop loop = buildAgentLoop(sessionId, runId, input, handle, continuation, execution, extraRoots);
         RunArtifactValidationTracker artifactTracker = state.getValidations() == null ? null
             : new RunArtifactValidationTracker(sessionId, runId, resolvedWorkspace, state.getValidations(),
@@ -82,6 +85,7 @@ class AgentRunServiceExecutor {
             loop.withOutcomeListener(artifactTracker::onToolOutcome);
         }
 
+        // 快照要覆盖所有允许修改的目录，不能只记主项目。
         state.getSnapshots().bind(runId, state.getToolFactory().resolve(workspace), extraRoots);
         AutoCloseable commandCompletionHook = attachCommandCompletionObserver(sessionId);
         try {
@@ -97,11 +101,13 @@ class AgentRunServiceExecutor {
             events.fireNotificationHook(sessionId, runId, loop, failed);
             return TaskControlStatus.FAILED.name();
         } finally {
+            // 任务失败也得撤掉监听，否则下一轮会收到重复的命令结果。
             closeQuietly(commandCompletionHook);
             finalizeAfterExecution(sessionId, runId, review, tools);
         }
     }
 
+    /** 更新工具列表失败也得把这轮的文件快照收好。 */
     private void finalizeAfterExecution(String sessionId, String runId, ReviewMode review, ToolRegistry tools) {
         try {
             refreshDeferredToolsAfterRun(sessionId, runId, review, tools);
@@ -110,6 +116,7 @@ class AgentRunServiceExecutor {
         }
     }
 
+    /** 审查用的是单独的只读工具列表，不要覆盖正常对话之前启用的工具。 */
     private void refreshDeferredToolsAfterRun(String sessionId, String runId, ReviewMode review, ToolRegistry tools) {
         if (review.active()) return;
         List<String> enabledDeferred = tools.enabledDeferredTools();
@@ -120,6 +127,7 @@ class AgentRunServiceExecutor {
         contextMaintenance.refreshPrefixTools(sessionId, tools.definitions());
     }
 
+    /** 快照保存失败也要解除绑定，免得下个任务把文件记到这轮名下。 */
     private void finishAndClearSnapshots(String runId) {
         try {
             state.finishSnapshots(runId);
@@ -128,6 +136,7 @@ class AgentRunServiceExecutor {
         }
     }
 
+    /** 主循环除了接收用户输入，还要能响应取消、临时补充和其他任务发来的消息。 */
     private AgentLoop buildAgentLoop(String sessionId, String runId, String input, RunHandle handle,
         boolean continuation, ExecutionRunContext execution, List<Path> extraRoots) {
         PreparedRunContext runContext = execution.getPrepared();
@@ -147,6 +156,7 @@ class AgentRunServiceExecutor {
             ApprovalBroker.forSession(state.getApprovals(), sessionId), tools, runContext::activatedHistory, sink);
 
         ExecutionBackends.Selection hookSelection = state.getTestSeams().getHookExecutionOverride().get();
+        // 运行权被其他进程接走时，当前循环也得和用户点了停止一样尽快退出。
         AgentLoop loop = new AgentLoop(executionClient, tools, runContext.sessionGate(), sessionApprovals,
             execution.getConfig(),
             () -> handle.cancelled.get() || state.getRunStates() != null && state.getRunStates().leaseLost(runId),
@@ -196,6 +206,7 @@ class AgentRunServiceExecutor {
         runContext.configurePreflight().accept(loop);
         runContext.activeLoopRef().set(loop);
 
+        // 模型外面可能还包着费用统计，找到负责切换模型的那一层再交给循环。
         PhaseRoutingModelClient phaseRouter = PhaseRoutingModelClient.unwrap(execution.getMeasuredMain());
         if (phaseRouter != null) {
             loop.withPhaseRouter(phaseRouter);
@@ -214,6 +225,7 @@ class AgentRunServiceExecutor {
         return loop;
     }
 
+    /** 用户发新消息走 run，点继续走 resume。后者不能给历史再添一条用户输入。 */
     private String runConfiguredLoop(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, RunHandle handle, boolean continuation, ExecutionRunContext execution,
         AgentLoop loop, RunArtifactValidationTracker artifactTracker) {
@@ -221,6 +233,7 @@ class AgentRunServiceExecutor {
         AgentRunPreparation.PreparedRun prepared = runContext.prepared();
         ReviewMode review = prepared.review();
         ToolRegistry tools = prepared.tools();
+        // 保存对话时顺手记下刚启用的工具，重启后才能从同一处接着跑。
         Consumer<List<Message>> checkpoint = messages -> {
             state.getConversations().save(sessionId, messages);
             if (!review.active() && state.getRunStates() != null) {
@@ -233,6 +246,7 @@ class AgentRunServiceExecutor {
         ContextMentionResolver mentions = state.getContextMentions();
         String modelInput = (!continuation && mentions != null)
             ? mentions.resolve(sessionId, prepared.resolvedWorkspace(), prepared.workspaceValidator(), input) : input;
+        // 如果今天已经花完预算，第一条请求也不用发。
         if (handle.budgetCaps != null && handle.budgetCaps.dailyCostCapUsd() > 0.0
             && handle.todayPriorUsd >= handle.budgetCaps.dailyCostCapUsd()) {
             handle.budgetExceededReason = String.format(Locale.ROOT, "今日累计费用 $%.4f 已达到每日上限 $%.4f，本次运行未发起模型请求。",
@@ -241,6 +255,7 @@ class AgentRunServiceExecutor {
             return TaskControlStatus.BUDGET_LIMITED.name();
         }
 
+        // 记下这轮开始的位置，结束后只从新对话里提炼项目记忆。
         int turnHistoryStart = runContext.activatedHistory().size();
         String effectiveEffort =
             handle.reasoningEffort != null ? handle.reasoningEffort : (prepared.boostMode() ? "high" : null);
@@ -263,6 +278,7 @@ class AgentRunServiceExecutor {
         return resolveExecutionStatus(sessionId, handle, result);
     }
 
+    /** 检查结果、走查文档和长期记忆各有自己的保存条件。 */
     private void recordPostRunArtifacts(String sessionId, String runId, String input, String completionGoal,
         int turnHistoryStart, AgentRunPreparation.PreparedRun prepared, AtomicReference<RunCompleted> lastCompleted,
         AgentLoop.Result result, RunArtifactValidationTracker artifactTracker) {
@@ -275,6 +291,7 @@ class AgentRunServiceExecutor {
         state.getValidationRecorder().record(sessionId, runId, prepared.workspace(), checks,
             result.failureCode() == null, artifactTracker);
 
+        // 只有正常完成的非审查、非计划任务才继续处理走查和记忆。
         boolean cleanWritableSuccess =
             result.failureCode() == null && !prepared.review().active() && !prepared.planMode();
         if (!cleanWritableSuccess) return;
@@ -296,6 +313,7 @@ class AgentRunServiceExecutor {
         }
     }
 
+    /** 压缩可能把读过的内容挤掉。续跑时只恢复还能从历史确认的读文件记录。 */
     private void attachReadGuard(AgentLoop loop, PreparedRunContext runContext, RunHandle handle, boolean continuation) {
         ReadGuard readGuard = runContext.readGuard();
         if (readGuard == null) return;
@@ -315,6 +333,7 @@ class AgentRunServiceExecutor {
         }
     }
 
+    /** 底层循环结束后，任务可能还在等验收，也可能因为预算或暂停停下来。 */
     private String resolveExecutionStatus(String sessionId, RunHandle handle, AgentLoop.Result result) {
         if (result.failureCode() == null) {
             TaskControlService.TaskContract task = state.getTaskControls().load(sessionId);
@@ -338,6 +357,7 @@ class AgentRunServiceExecutor {
         return TaskControlStatus.FAILED.name();
     }
 
+    /** 后台命令结束时只提醒所属会话，其他会话不应该收到它的输出。 */
     private AutoCloseable attachCommandCompletionObserver(String sessionId) {
         CommandTaskManager commandTasks = state.getCommandTasks();
         if (commandTasks == null) {
@@ -351,6 +371,7 @@ class AgentRunServiceExecutor {
         });
     }
 
+    /** 用任务号和末尾输出提醒模型，完整日志留到需要时再查。 */
     private static String formatBackgroundCommandCompletion(CommandTaskManager.CompletionEvent event) {
         CommandTaskManager.Task task = event.task();
         StringBuilder notice =

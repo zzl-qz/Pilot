@@ -6,7 +6,7 @@ import java.util.Map;
 import com.pilot.server.api.StructuredConflict;
 
 /**
- * 工作区写锁冲突异常：另一会话或独占操作占用重叠物理目录时抛出，映射为结构化 HTTP 409 响应。
+ * 工作区正被占用时，随 HTTP 409 一起返回冲突信息，方便用户找到占用者。
  */
 public class WorkspaceBusyException extends IllegalStateException implements StructuredConflict {
 
@@ -26,6 +26,7 @@ public class WorkspaceBusyException extends IllegalStateException implements Str
         return conflict == null ? RunStarter.WorkspaceConflict.CODE : conflict.code();
     }
 
+    /** 把占用方和工作区单独交给界面，用户可以直接去找冲突的会话。 */
     @Override
     public Map<String, Object> fields() {
         if (conflict == null) {

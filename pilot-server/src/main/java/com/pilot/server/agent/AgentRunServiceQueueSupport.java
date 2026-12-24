@@ -8,7 +8,8 @@ import com.pilot.core.message.Attachment;
 import com.pilot.server.run.RunStarter;
 
 /**
- * {@link AgentRunService} 的队列与工作区锁入口适配基类，集中转发 {@link RunStarter} 的排队、纠偏与工作区占用接口。
+ * {@link RunStarter} 收到的队列和工作区请求从这里转给 {@link AgentRunServiceQueueCoordinator}。
+ * 想看消息何时开始执行，直接看后者的 {@code drainQueue}。
  */
 abstract class AgentRunServiceQueueSupport implements RunStarter {
 

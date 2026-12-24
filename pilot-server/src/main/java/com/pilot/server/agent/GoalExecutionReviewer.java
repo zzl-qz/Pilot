@@ -41,8 +41,8 @@ import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Goal 模式独立完成核验器与续跑契约编排器：负责调用独立核验模型、执行门禁补检、
- * 识别核验乒乓震荡并协调 Green Checkpoint 自动回滚与下轮续跑提示词构造。
+ * 模型说任务做完时，再请核验模型对照要求和证据检查一遍。
+ * 没通过就给出下一步。反复卡在同一个问题时，可以尝试恢复到最近一次检查通过的版本。
  */
 @Slf4j
 class GoalExecutionReviewer {
@@ -50,12 +50,12 @@ class GoalExecutionReviewer {
     private static final int MAX_REVIEW_TRANSIENT_RETRIES = 2; // 核验器瞬态失败最大重试次数
     private static final int MAX_REVIEW_HISTORY = 12; // 核验历史窗口长度（用于震荡检测）
 
-    private final GoalExecutionStateStore store; // 执行状态存储协作者
-    private final GoalExecutionWorkspaceTracker workspace; // 工作区路径与源码版本追踪器
-    private final GoalExecutionBudget budget; // 预算协作者
+    private final GoalExecutionStateStore store; // 对照当前要求，保存核验结论和剩余工作
+    private final GoalExecutionWorkspaceTracker workspace; // 判断取证后文件是否又变了
+    private final GoalExecutionBudget budget; // 给核验请求预留的额度也记在这里
     private final GoalExecutionRevertGuard revertGuard; // 防撤销守卫
     private final GoalExecutionVerifierTracker verifierTracker; // 独立审计追踪器
-    private final Supplier<GreenCheckpointManager> greenCheckpointsSupplier; // 全绿检查点管理器获取器
+    private final Supplier<GreenCheckpointManager> greenCheckpointsSupplier; // 需要时取回验证通过的版本
     private final Supplier<Set<String>> availableToolsSupplier; // 本轮可用工具集获取器
     private final BooleanSupplier researchOnlyGoal; // 当前是否为只读调研目标
     private final BooleanSupplier cancelled; // 外部取消信号
@@ -97,6 +97,7 @@ class GoalExecutionReviewer {
         this.prompts = Checks.isNotNull(prompts, "prompts 不能为空");
     }
 
+    /** 同一轮、同一个缺项只提醒一次，避免每次请求都把原话塞进去。 */
     String nextContinuationGuidance(TaskControlService.Execution state) {
         if (!ExecutionMode.GOAL.is(state.mode()) || state.nextAction().isBlank()
             || state.expectedObservation().isBlank()) {
@@ -108,6 +109,7 @@ class GoalExecutionReviewer {
         return continuationPrompt(state);
     }
 
+    /** 一项项核对还有什么没做完。只有要求和证据能对上才允许结束。 */
     String reviewGoal(List<Message> history, TaskControlService.Execution beforeReview, List<Attachment> attachments) {
         activeRollbackNotice = null;
         store.updatePhase(beforeReview, ExecutionPhase.VERIFYING, beforeReview.gap());
@@ -118,9 +120,10 @@ class GoalExecutionReviewer {
             return requestVerifierAudit(requirements, state, beforeVersion);
         }
 
-        // 1. 调用独立核验模型并允许对引用格式失误做一次原地纠偏
+        // 请模型核对本轮的证据。已有证据但引错编号时，可以给它一次更正机会。
         String reviewCtx = reviewContext(history, state);
         Map<String, Object> answer = reviewDecision(reviewCtx, attachments);
+        // 核验期间用户可能又发来新要求，不能用上一份答案替新要求签字。
         if (!sameRequirements(requirements, store.task())) return "用户要求已变更，请重新核对目标。";
         answer = resolveCorrectedAnswer(reviewCtx, answer, attachments);
         if (!sameRequirements(requirements, store.task())) return "用户要求已变更，请重新核对目标。";
@@ -129,12 +132,12 @@ class GoalExecutionReviewer {
         String currentVersion = workspace.sourceVersion();
         String coverageIssue = resolveCoverageIssue(decision, answer, state, currentVersion);
 
-        // 2. 依次过代码验证、Maven Reactor 上下游覆盖与 UI/Web/API 运行时验证门禁
+        // 模型说完成了，还得对照当前代码，看受影响的模块、页面或接口有没有实际测过。
         String progress = meaningfulProgress(state.evidence(), currentVersion);
         int idle = progress.equals(state.progress()) ? state.idleReviews() + 1 : 0;
         GateOutcome gated = applyCompletionGates(decision, answer, state, currentVersion, coverageIssue);
 
-        // 3. 震荡与空转检测，必要时触发 Green Checkpoint 安全回滚与换路
+        // 几轮都没拿到新证据，或总在同两个问题之间打转时，看看能否退回上次验证通过的版本。
         RollbackCheck rollbackCheck = evaluateRollbackAndOscillation(gated, state, currentVersion, progress, idle);
         currentVersion = rollbackCheck.currentVersion;
         progress = rollbackCheck.progress;
@@ -147,7 +150,7 @@ class GoalExecutionReviewer {
                 GoalExecutionEvidenceGate.buildFailedSummary(gated.gap, gated.nextAction, currentVersion));
         }
 
-        // 4. 持久化核验结果并根据结论收尾、熔断或返回续跑指令
+        // 核验结论都要保存，但决定停下时就别再多算一轮。
         TaskControlService.Usage usage =
             ReviewDecision.CONTINUE.is(gated.decision) && !stopForOscillation && !stopForIdle
                 ? nextContinuationUsage(state.usage()) : state.usage();
@@ -166,14 +169,17 @@ class GoalExecutionReviewer {
         return finishNonCompleteReview(gated, stopForOscillation, stopForIdle, reviewed);
     }
 
+    /** 还没通过时，分清该等人、该停下，还是已经有明确的下一步。 */
     private String finishNonCompleteReview(GateOutcome gated, boolean stopForOscillation, boolean stopForIdle,
         TaskControlService.Execution reviewed) {
+        // 等待唤醒和等用户补充是两种情况，恢复入口也不同。
         Checks.isTrue(!ReviewDecision.WAIT.is(gated.decision),
             () -> new Stop(RunFailureCode.WAITING, detail(gated.gap, gated.expected)));
         Checks.isTrue(!ReviewDecision.NEED_INPUT.is(gated.decision),
             () -> new Stop(RunFailureCode.NEED_INPUT, detail(gated.gap, gated.expected)));
         Checks.isTrue(!WireEnum.in(gated.decision, ReviewDecision.BLOCKED, ReviewDecision.IMPOSSIBLE),
             () -> new Stop(RunFailureCode.BLOCKED, detail(gated.gap, gated.expected)));
+        // 能继续就得说清要做的动作及预期结果，还要排除已经反复试过的路线。
         Checks.isTrue(gated.continueExecutable,
             () -> new Stop(RunFailureCode.REVIEW_UNAVAILABLE, "核验器没有返回可执行的下一步，现有结果保持为未核验状态。"));
         Checks.isTrue(!stopForOscillation, () -> new Stop(RunFailureCode.NO_PROGRESS,
@@ -219,6 +225,7 @@ class GoalExecutionReviewer {
             ? GoalExecutionEvidenceGate.coverageIssue(answer, state, currentVersion) : null;
     }
 
+    /** 有合格证据却引用错编号时给一次改正机会，真的缺检查就回去补做。 */
     private Map<String, Object> resolveCorrectedAnswer(String reviewCtx, Map<String, Object> initialAnswer,
         List<Attachment> attachments) {
         TaskControlService.Execution state = store.state();
@@ -234,12 +241,14 @@ class GoalExecutionReviewer {
         return reviewDecision(correctionPrompt, attachments);
     }
 
+    /** 即便核验模型给了通过，也要复查证据、代码版本和实际测试范围。 */
     private GateOutcome applyCompletionGates(String decision, Map<String, Object> answer,
         TaskControlService.Execution state, String currentVersion, String coverageIssue) {
         String gap = string(answer, "gap");
         String nextAction = string(answer, "next_action");
         String expected = string(answer, "expected_observation");
         if (!ReviewDecision.COMPLETE.is(decision)) return new GateOutcome(decision, gap, nextAction, expected, false);
+        // 先看每条必需条件能不能找到它引用的证据。
         if (coverageIssue != null) {
             return new GateOutcome(ReviewDecision.CONTINUE.name(), "核验结论缺少可追溯的必需条件证据：" + coverageIssue,
                 "补充与未覆盖条件直接相关的验证证据", "每个必需条件都能引用实际成功证据", false);
@@ -249,6 +258,7 @@ class GoalExecutionReviewer {
             return new GateOutcome(ReviewDecision.CONTINUE.name(), "代码改动缺少当前版本的成功验证", "运行最贴近改动的测试或构建",
                 "当前源码版本对应的验证命令成功退出", false);
         }
+        // 只测了下游模块时，实际用的可能还是没改过的上游依赖。
         String reactorGap = codeChanged ? GoalExecutionEvidenceGate.mavenReactorCoverageGap(workspace.root(), state,
             workspace.effectiveChangedPaths(state), currentVersion) : null;
         if (reactorGap != null) {
@@ -258,6 +268,7 @@ class GoalExecutionReviewer {
         if (!requiresUiWebApiRuntimeVerification(state)) {
             return new GateOutcome(decision, gap, nextAction, expected, true);
         }
+        // 涉及网页或接口时，光构建通过还说明不了运行时的表现。
         String e2eGap = GoalExecutionEvidenceGate.uiWebApiVerificationGap(mapper, state,
             workspace.effectiveChangedPaths(state), currentVersion);
         if (e2eGap == null) return new GateOutcome(decision, gap, nextAction, expected, true);
@@ -268,16 +279,19 @@ class GoalExecutionReviewer {
             "当前版本获得无布局/控制台/网络失败的浏览器运行时验证证据，或 E2E 测试通过", false);
     }
 
+    /** 看是否在几个失败状态间来回切换，有能恢复的通过版本时先尝试退回去。 */
     private RollbackCheck evaluateRollbackAndOscillation(GateOutcome gated, TaskControlService.Execution state,
         String currentVersion, String progress, int idle) {
         if (!gated.continueExecutable) return new RollbackCheck(currentVersion, progress, idle, false, false);
         ReviewPoint reviewPoint =
             new ReviewPoint(currentVersion, progress, normalizeReviewKey(gated.gap), normalizeReviewKey(gated.nextAction));
+        // 先和之前的记录比较，别把刚添加的这条拿来和自己比。
         boolean oscillating = isReviewOscillating(reviewPoint);
         recordReviewPoint(reviewPoint);
         boolean hasFailingChecks = GoalExecutionEvidenceGate.hasFailingCurrentChecks(mapper, state, currentVersion);
         boolean rollbackCandidate = (idle == 1 && (hasFailingChecks || oscillating)) || (oscillating && idle < 2);
         if (!rollbackCandidate) return new RollbackCheck(currentVersion, progress, idle, oscillating, hasFailingChecks);
+        // 回退前记住失败的做法，下一轮才知道哪条路刚刚走不通。
         String errorSignature = GoalExecutionEvidenceGate.buildFailureSignature(state, currentVersion, gated.gap);
         String failedSummary = GoalExecutionEvidenceGate.buildFailedSummary(gated.gap, gated.nextAction, currentVersion);
         GreenCheckpointManager.RollbackOutcome rollback =
@@ -285,6 +299,7 @@ class GoalExecutionReviewer {
         if (!rollback.rolledBack()) {
             return new RollbackCheck(currentVersion, progress, idle, oscillating, hasFailingChecks);
         }
+        // 回退已经改变工作区，要重新取版本和有效进度。
         activeRollbackNotice = rollback;
         String nextVersion = workspace.sourceVersion();
         String nextProgress = meaningfulProgress(state.evidence(), nextVersion);
@@ -293,6 +308,7 @@ class GoalExecutionReviewer {
         return new RollbackCheck(nextVersion, nextProgress, Math.max(idle, 1), false, hasFailingChecks);
     }
 
+    /** 改动范围、当前检查和剩余额度都合适时，再另请一个子任务独立复核。 */
     private boolean shouldRequestIndependentVerifier(TaskControlService.Execution state, String currentVersion) {
         Set<String> tools = availableToolsSupplier.get();
         boolean spawnAvailable = tools != null && tools.contains(ToolNames.SPAWN_AGENT);
@@ -304,6 +320,7 @@ class GoalExecutionReviewer {
             reactorGap);
     }
 
+    /** 结合实际改动和浏览器可用情况判断是否需要页面运行证据。 */
     private boolean requiresUiWebApiRuntimeVerification(TaskControlService.Execution state) {
         return GoalExecutionReviewPrompts.browserToolAvailable(availableToolsSupplier.get())
             && !GoalEvidence.isBrowserToolUnavailable(state.evidence())
@@ -314,6 +331,7 @@ class GoalExecutionReviewer {
         return GoalExecutionReviewPrompts.usesBrowserAgentOnly(availableToolsSupplier.get());
     }
 
+    /** 把尚待独立核验的文件和期望结果留到下一轮，不能直接宣告完成。 */
     private String requestVerifierAudit(TaskControlService.TaskContract requirements,
         TaskControlService.Execution state, String currentVersion) {
         verifierTracker.markRequested();
@@ -330,6 +348,7 @@ class GoalExecutionReviewer {
         return continuationPrompt(reviewed);
     }
 
+    /** 核验回复格式错误和网络请求失败分别重试，免得一次断网就浪费一次纠正格式的机会。 */
     private Map<String, Object> reviewDecision(String context, List<Attachment> attachments) {
         String toolName = "submit_decision";
         RuntimeException lastFailure = null;
@@ -338,6 +357,7 @@ class GoalExecutionReviewer {
         while (malformedAttempts < 2) {
             ReviewAttempt attempt = tryInvokeReviewOnce(context, attachments, toolName);
             if (attempt.args != null) return attempt.args;
+            // 请求发成了但没拿到规范的答复，才算一次格式错误。
             if (attempt.failure == null) {
                 malformedAttempts++;
                 continue;
@@ -345,6 +365,7 @@ class GoalExecutionReviewer {
             lastFailure = handleTransientReviewFailure(attempt.failure, ++transientRetries);
             if (lastFailure != null) break;
         }
+        // 两类重试都没拿到结论时，留下失败原因供下次恢复。
         String reason = lastFailure == null ? "核验器重试后仍未返回有效结构" : Objects.toString(lastFailure.getMessage(), "未知错误");
         store.updatePhase(store.state(), ExecutionPhase.VERIFICATION_FAILED, reason);
         throw new Stop(RunFailureCode.VERIFICATION_FAILED, "收尾核验暂时不可用，现有结果保持为未核验状态：" + Texts.oneLine(reason, 180));
@@ -359,6 +380,7 @@ class GoalExecutionReviewer {
         }
     }
 
+    /** 主动停止的信号直接交回主循环，不能当成调用失败又重试一遍。 */
     private ReviewAttempt tryInvokeReviewOnce(String context, List<Attachment> attachments, String toolName) {
         try {
             return new ReviewAttempt(invokeReviewOnce(context, attachments, toolName), null);
@@ -379,9 +401,11 @@ class GoalExecutionReviewer {
             : new RuntimeException("核验器重试等待被中断", new InterruptedException());
     }
 
+    /** 核验模型只能通过约定的工具给一次结论，普通文字不能用来决定任务完成。 */
     private Map<String, Object> invokeReviewOnce(String context, List<Attachment> attachments, String toolName) {
         List<Message> messages =
             List.of(Message.system(prompts.render("goal/review", Map.of())), Message.user(context, attachments));
+        // 只有这次请求能用核验预留的额度，调用失败也要切回普通模式。
         budget.setReviewing(true);
         ModelResponse response;
         try {
@@ -390,6 +414,7 @@ class GoalExecutionReviewer {
         } finally {
             budget.setReviewing(false);
         }
+        // 不能从好几份可能相互冲突的决定里挑一个来用。
         if (response.toolCalls() == null || response.toolCalls().size() != 1
             || !toolName.equals(response.toolCalls().getFirst().name())) {
             return null;
@@ -419,6 +444,7 @@ class GoalExecutionReviewer {
             reviewed);
     }
 
+    /** 连续不变交给停滞计数处理，这里只找离开一个状态又回来的情况。 */
     private boolean isReviewOscillating(ReviewPoint next) {
         int size = reviewHistory.size();
         if (size < 2) return false;
@@ -441,6 +467,7 @@ class GoalExecutionReviewer {
             usage.inputAllowance(), usage.outputAllowance(), usage.continuationRounds() + 1, usage.cache());
     }
 
+    /** 连续几轮可能缺同一项，把轮次也算进去，下一轮仍能收到提醒。 */
     private static String continuationSignature(TaskControlService.Execution state) {
         return state.gap() + "\n" + state.nextAction() + "\n" + state.expectedObservation() + "\n"
             + state.usage().continuationRounds();

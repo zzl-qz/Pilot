@@ -41,6 +41,7 @@ public class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArg
         return render(overview);
     }
 
+    /** 按会话列出还在运行的命令，再把独立工作树的分支和目录列出来。 */
     private String render(WorkspaceOverviewService.Overview overview) {
         StringBuilder text = new StringBuilder();
         text.append("工作区：").append(overview.workspace()).append('\n');
@@ -52,11 +53,13 @@ public class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArg
         for (WorkspaceOverviewService.SessionView session : overview.sessions()) {
             text.append("\n### ").append(session.title()).append("（").append(session.sessionId()).append("）\n");
             text.append("- 运行中：").append(session.running() ? "是" : "否").append('\n');
+            // 会话即便没在运行，之前启动的后台命令也可能还在占用工作区。
             text.append("- 后台命令：")
                 .append(session.runningCommands().isEmpty() ? "无" : session.runningCommands().stream()
                     .map(command -> command.taskId() + " → " + command.command()).collect(Collectors.joining("、")))
                 .append('\n');
         }
+        // 没有单独检出的目录时，给出会话信息就够了。
         if (overview.worktrees().isEmpty()) return text.toString().stripTrailing();
         text.append("\n## 独立 Worktree\n");
         for (WorkspaceOverviewService.WorktreeView wt : overview.worktrees()) {

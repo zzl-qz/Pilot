@@ -36,8 +36,8 @@ import lombok.extern.slf4j.Slf4j;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 自适应任务执行策略门面：普通请求直接执行，主 Agent 显式升级 Goal 后跨轮核验；
- * 状态落盘、预算、工作区追踪、工具观察、防撤销、独立审计与核验路由分别委托给 {@code GoalExecution*} 协作者。
+ * 主循环在请求前、工具返回后和准备交付时都会到这里。
+ * 普通任务按实际检查情况收尾。持续目标还要逐项核对用户要求，没做完就给出下一步。
  */
 @Slf4j
 class GoalExecutionPolicy implements ExecutionPolicy {
@@ -61,12 +61,12 @@ class GoalExecutionPolicy implements ExecutionPolicy {
     private final PromptLibrary prompts = PromptLibrary.standard(); // 提示词模板库
     private final InvestigationTracker investigation = new InvestigationTracker(); // 边际收益调查追踪器
     private final GoalExecutionWorkspaceTracker workspace; // 工作区路径与源码版本指纹追踪器
-    private final GoalExecutionStateStore store; // 任务契约状态存储协作者
-    private final GoalExecutionBudget budget; // 预算与用量统计协作者
+    private final GoalExecutionStateStore store; // 保存进度时核对用户要求有没有变
+    private final GoalExecutionBudget budget; // 计算主任务和子任务剩下多少额度
     private final GoalExecutionRevertGuard revertGuard = new GoalExecutionRevertGuard(); // 改后撤销防空转守卫
     private final GoalExecutionVerifierTracker verifierTracker = new GoalExecutionVerifierTracker(); // 独立审计追踪器
-    private final GoalExecutionObserver observer; // 工具调用观察与证据入账协作者
-    private final GoalExecutionReviewer reviewer; // Goal 独立核验编排器
+    private final GoalExecutionObserver observer; // 配对工具调用前后的文件版本和结果
+    private final GoalExecutionReviewer reviewer; // 决定是否能交付，缺什么就要求补什么
     private boolean readOnlySession; // 是否结构性只读会话
     private BooleanSupplier allowEditNudge = () -> true; // 是否允许发出防停滞调查提醒
     private Set<String> availableTools; // 本轮实际注册的工具名集合（单测场景可为 null）
@@ -101,6 +101,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         TaskControlService checkedTasks = Checks.isNotNull(tasks, "tasks 不能为空");
         this.session = Checks.isNotNull(session, "session 不能为空");
         this.cancelled = Checks.isNotNull(cancelled, "cancelled 不能为空");
+        // 从当前会话恢复之前改过的文件，后面记用量和检查结果都用这份任务状态。
         this.workspace = new GoalExecutionWorkspaceTracker(Checks.isNotNull(root, "root 不能为空"),
             checkedTasks.load(this.session));
         this.store = new GoalExecutionStateStore(checkedTasks, this.session, this.workspace);
@@ -108,6 +109,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
             updater -> store.commitExecution(current -> store.stamp(updater.apply(current))), store::notifyCurrentState,
             requestBudget, directMaxRequests, directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis,
             maxInputTokens, maxOutputTokens, maxActiveMillis);
+        // 工具每跑完一次就记下证据，最后审查时再核对，二者得看同一份文件版本。
         this.observer = new GoalExecutionObserver(store, this.mapper, workspace, investigation, revertGuard,
             verifierTracker, this::greenCheckpointManager, () -> researchOnlyGoal() || serviceOpsGoal());
         this.reviewer = new GoalExecutionReviewer(store, workspace, budget, revertGuard, verifierTracker,
@@ -206,6 +208,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         observer.captureBrowserEvidence(callId, records);
     }
 
+    /** 每次请求前重新看任务有没有被叫停、转为等待，预算还够不够。 */
     @Override
     public void beforeRequest(List<Message> history) {
         attachments = history.stream().filter(Message::hasAttachments).reduce((a, b) -> b).map(Message::attachments)
@@ -222,6 +225,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         }
     }
 
+    /** 快到上限时先提醒剩余预算，后面仍带上这一轮具体要做的事。 */
     @Override
     public String requestGuidance() {
         TaskControlService.Execution state = store.state();
@@ -240,6 +244,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         return store.goalActive();
     }
 
+    /** 先把主循环看到的改动补齐，再判断这次是否需要单独核验。 */
     @Override
     public boolean independentCompletionReview(Set<String> changedFiles) {
         workspace.addChangedPaths(changedFiles);
@@ -263,6 +268,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         observer.beforeTool(call);
     }
 
+    /** 预约唤醒后先停手，需要调研的任务先只开放能拿到资料的工具。 */
     @Override
     public boolean permits(ToolCall call) {
         TaskControlService.TaskContract currentTask = store.task();
@@ -275,6 +281,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         return !RESEARCH_TOOLS.contains(call.name()) || !observer.isResearchRouteUnavailable();
     }
 
+    /** 告诉模型什么条件还没满足，避免它反复重试同一个工具。 */
     @Override
     public String denialReason(ToolCall call) {
         TaskControlService.TaskContract currentTask = store.task();
@@ -300,18 +307,21 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         observer.observed(call, outcome);
     }
 
+    /** 模型准备交付时，判断能否结束，或告诉它还需要做什么。 */
     @Override
     public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
         Checks.isTrue(!cancelled.getAsBoolean(), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停"));
         TaskControlService.TaskContract requirements = store.task();
         Checks.isTrue(requirements == null || !TaskControlStatus.WAITING.is(requirements.status()),
             () -> new Stop(RunFailureCode.WAITING, "已预约后续唤醒"));
+        // 用户要求先调研的任务，不能在没有调研记录时交付。
         if (store.needsResearch()) {
             return "尚未完成开源调研；请阅读开源仓库并调用 record_research。不能将任务标记完成。";
         }
         workspace.addChangedPaths(changedFiles);
         TaskControlService.Execution state =
             requirements == null || requirements.execution() == null ? store.state() : requirements.execution();
+        // 普通任务按实际检查结果收尾，持续目标还要逐条核对验收要求。
         if (!ExecutionMode.GOAL.is(state.mode())) {
             TaskControlService.Execution finished = store.stamp(GoalExecutionEvidenceGate.computeDirectFinishPhase(
                 state, workspace.sourceVersion(), workspace.hasVerifiableCodeChanges(state)));
@@ -325,6 +335,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         return null;
     }
 
+    /** 用户最新的补充可能把只读调研改成动手实现，仍要先看会话是否允许写。 */
     boolean researchOnlyGoal() {
         if (isStructuralReadOnly()) return true;
         TaskControlService.TaskContract current = store.task();
@@ -336,6 +347,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         return GoalIntent.isResearchOnly(current.originalGoal());
     }
 
+    /** 只要求启停服务时，不应因为一直没改代码就催模型编辑文件。 */
     boolean serviceOpsGoal() {
         if (researchOnlyGoal()) return false;
         TaskControlService.TaskContract current = store.task();
@@ -347,11 +359,13 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         return GoalIntent.isServiceOpsGoal(current.originalGoal());
     }
 
+    /** 一次只给最紧要的提醒，先补调研，再处理反复撤销和无效调查。 */
     private String taskGuidance(TaskControlService.Execution state) {
         if (store.needsResearch()) {
             return "本任务必须先参考开源产品。先用 web_search 查找相关仓库，再用 web_fetch 阅读源码或文档，"
                 + "然后调用 record_research 记录实际阅读的仓库链接、复用决定、许可证与不复用的原因。调研完成前不能修改文件、运行命令或派发子代理。";
         }
+        // 已经多次改完又撤时，先停下来说明原因，不能继续催它重做。
         GoalExecutionRevertGuard.GuidanceResult revertGuidance = revertGuard.consumeGuidance();
         if (revertGuidance.getStopReason() != null) {
             store.updatePhase(state, ExecutionPhase.NO_PROGRESS, revertGuidance.getStopReason());
@@ -360,11 +374,14 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         if (revertGuidance.getGuidance() != null) {
             return revertGuidance.getGuidance();
         }
+        // 没有更急的提醒时，再接着上次验收缺的那一步走。
         String investigationNudge = investigationGuidance(state);
         return investigationNudge != null ? investigationNudge : reviewer.nextContinuationGuidance(state);
     }
 
+    /** 反复调查却没有进展时先提醒，提醒多次仍没进展才结束。 */
     private String investigationGuidance(TaskControlService.Execution state) {
+        // 当前阶段还不允许动手时，别给模型互相矛盾的指令。
         if (!allowEditNudge.getAsBoolean()) {
             return null;
         }
@@ -372,6 +389,7 @@ class GoalExecutionPolicy implements ExecutionPolicy {
         if (nudge == null) {
             return null;
         }
+        // 调查次数多不一定是空转，还得看连续几次提醒后有没有新收获。
         Checks.isTrue(
             !(nudge.lowGain()
                 && investigation.consecutiveLowGainNudges() >= InvestigationTracker.NO_PROGRESS_STOP_AFTER_NUDGES),

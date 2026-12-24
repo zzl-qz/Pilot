@@ -1,6 +1,8 @@
 package com.pilot.server.run;
 
-/** `/boost` 深度推理模式解析器，支持词边界、冒号分隔及与其他可组合模式联合使用。 */
+/**
+ * 消息开头的 {@code /boost} 开启深度推理，可以和其他模式连用，例如 {@code /goal /boost}。
+ */
 public record BoostMode(boolean active, String goal) {
 
     private static final String PREFIX = "/boost"; // 深度推理命令前缀

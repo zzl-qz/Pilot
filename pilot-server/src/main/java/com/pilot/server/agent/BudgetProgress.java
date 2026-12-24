@@ -30,6 +30,7 @@ class BudgetProgress {
         this.checks = checks == null ? Set.of() : Set.copyOf(checks);
     }
 
+    /** 记下做完的步骤、改过的文件和各项检查的最后结果，给下一段做对照。 */
     static BudgetProgress from(List<PlanItem> plan, TaskControlService.TaskContract task) {
         List<PlanItem> items = plan == null ? List.of() : plan;
         Set<String> done = items.stream().filter(PlanItem::done).map(PlanItem::step).collect(Collectors.toSet());
@@ -46,6 +47,7 @@ class BudgetProgress {
         return new BudgetProgress(done, Set.copyOf(execution.changedPaths()), checks);
     }
 
+    /** 任一项有新增才算前进，删掉一项或调整顺序都不算。 */
     boolean advancedFrom(BudgetProgress before) {
         BudgetProgress previous = Checks.isNotNull(before, "before 不能为空");
         return !previous.completedSteps.containsAll(completedSteps) || !previous.changedPaths.containsAll(changedPaths)

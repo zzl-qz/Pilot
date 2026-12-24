@@ -17,7 +17,7 @@ import com.pilot.server.run.TaskControlService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 任务契约执行状态的读取、初始化、CAS 落盘与变更通知协作者。
+ * 把执行进度写回当前任务。工具结果、用量和用户补充可能同时到达，保存时得防止覆盖更新的要求。
  */
 @Slf4j
 class GoalExecutionStateStore {
@@ -64,6 +64,7 @@ class GoalExecutionStateStore {
         return tasks.load(session);
     }
 
+    /** 老任务没有单独保存执行记录时，按这次的任务要求补出初始状态。 */
     TaskControlService.Execution state() {
         TaskControlService.TaskContract task = task();
         return task == null || task.execution() == null ? initial() : task.execution();
@@ -77,12 +78,14 @@ class GoalExecutionStateStore {
         return ExecutionMode.GOAL.is(state().mode());
     }
 
+    /** 自动任务要求调研时，必须有一次成功提交的调研记录。 */
     boolean needsResearch() {
         TaskControlService.TaskContract t = task();
         return t != null && t.automation() != null && t.automation().requireResearch() && state().evidence().stream()
             .noneMatch(e -> ToolNames.RECORD_RESEARCH.equals(e.tool()) && EvidenceStatus.SUCCESS.is(e.status()));
     }
 
+    /** 新任务补初始记录，已有任务切到持续目标模式时尽量沿用原先的进度。 */
     void ensureInitialized() {
         TaskControlService.TaskContract task = task();
         if (task == null) return;
@@ -91,6 +94,7 @@ class GoalExecutionStateStore {
             if (tasks.execution(session, task, initial())) updates.accept(state());
             return;
         }
+        // 已经进入目标模式就不要重新初始化，否则会丢掉之前的核验进度。
         if ((task.automation() == null && !explicitGoal) || ExecutionMode.GOAL.is(old.mode())) return;
         TaskControlService.Execution fresh = initial();
         TaskControlService.Execution upgraded =
@@ -100,6 +104,7 @@ class GoalExecutionStateStore {
         if (tasks.execution(session, task, upgraded)) updates.accept(state());
     }
 
+    /** 其他工具可能刚写入新的证据，保存冲突后重读任务再把这次改动叠上去。 */
     void commitExecution(UnaryOperator<TaskControlService.Execution> updater) {
         for (int attempt = 0; attempt < 4; attempt++) {
             TaskControlService.TaskContract currentTask = task();
@@ -115,6 +120,7 @@ class GoalExecutionStateStore {
         log.warn("Task execution CAS update conflicted after retries for session {}", session);
     }
 
+    /** 核验结论只对当时的要求有效，用户中途改口就不能写回。 */
     boolean commitForRequirements(TaskControlService.TaskContract requirements, TaskControlService.Execution next) {
         if (!tasks.executionForRequirements(session, requirements, next)) {
             return false;
@@ -131,10 +137,12 @@ class GoalExecutionStateStore {
         }
     }
 
+    /** 自动任务和用户点名的目标从一开始就要验收，普通任务先直接执行。 */
     private TaskControlService.Execution initial() {
         TaskControlService.TaskContract current = task();
         boolean automated = current != null && current.automation() != null;
         boolean goalMode = automated || explicitGoal;
+        // 自动任务要逐条核对原始目标、验收项和约束，免得做完目标却漏掉用户的限制。
         List<TaskControlService.Criterion> criteria = automated
             ? Stream.concat(Stream.of(current.originalGoal()),
                 Stream.concat(current.acceptance().stream().map(TaskControlService.Acceptance::text),

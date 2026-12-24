@@ -17,7 +17,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 流水线代码审查与子代理步骤执行器：负责逐文件并行只读审查、子代理派发以及阻断级缺陷判定。
+ * 流水线可以逐个文件审查，也可以把整个步骤交给一个角色。
+ * 要查为什么一句审查结论让流水线停了，先看 {@link #lineHasBlockingFinding}。
  */
 @Slf4j
 class PipelineReviewExecutor {
@@ -53,12 +54,14 @@ class PipelineReviewExecutor {
         this.changes = changes;
     }
 
+    /** 每个文件单独交给一位只读审查者，遇到严重缺陷或审查异常都不能算通过。 */
     StepOutcome runPerFileReview(PipelineDefinition.Step step, Path workspace, List<String> explicitFiles,
         SubagentDispatcher dispatcher) {
         List<String> files = resolveTargetFiles(workspace, explicitFiles);
         if (files.isEmpty()) {
             return new StepOutcome(step.id(), step.kind(), true, 1, "未发现待审查的改动文件，跳过逐文件审查。");
         }
+        // 本轮看多少个文件和同时派出多少人是两项限制。
         List<String> bounded = files.size() > MAX_FILES_PER_REVIEW ? files.subList(0, MAX_FILES_PER_REVIEW) : files;
         String role = step.role().isEmpty() ? "reviewer" : step.role();
         Semaphore slots = new Semaphore(MAX_PARALLEL_REVIEWERS);
@@ -70,6 +73,7 @@ class PipelineReviewExecutor {
                 .toList();
             results = futures.stream().map(CompletableFuture::join).toList();
         }
+        // 分开统计确实查出的问题和根本没查完的文件。
         long blockingCount = results.stream().filter(FileReviewResult::isBlocking).count();
         long errorCount = results.stream().filter(FileReviewResult::isError).count();
         boolean passed = blockingCount == 0 && errorCount == 0;
@@ -81,6 +85,7 @@ class PipelineReviewExecutor {
                 + String.join("\n\n", results.stream().map(FileReviewResult::getRendered).toList()));
     }
 
+    /** 普通子任务只有 worker 可写，审查角色还要判断结论有没有严重缺陷。 */
     StepOutcome runSubagentStep(PipelineDefinition.Step step, SubagentDispatcher dispatcher) {
         String role = step.role().isEmpty() ? "explorer" : step.role();
         try {
@@ -94,6 +99,7 @@ class PipelineReviewExecutor {
         }
     }
 
+    /** 把回复连同文件名一起带回来，汇总时能看出是哪一处出了问题。 */
     private FileReviewResult reviewSingleFile(PipelineDefinition.Step step, String role, String file, Semaphore slots,
         SubagentDispatcher dispatcher) {
         boolean acquired = false;
@@ -103,11 +109,13 @@ class PipelineReviewExecutor {
             String task = "请仅对变更文件 `" + file + "` 进行独立代码审查。\n要求："
                 + (step.prompt().isEmpty() ? "指出 P0/P1/P2 缺陷与边界风险，无问题直接回复 PASS。" : step.prompt())
                 + "\n只返回精炼结论（不超过 15 行），不要贴整文件源码。";
+            // 逐文件审查始终只读，即便模板给了其他角色也不允许它顺手改代码。
             String reply = dispatcher.dispatch(role, "review:" + PipelineCommandExecutor.shortName(file), task, false);
             if (isErrorReply(reply)) {
                 String msg = reply == null || reply.isBlank() ? "ERROR: 审查子代理返回空响应" : trimReply(reply);
                 return new FileReviewResult("### `" + file + "`\n" + msg, false, true);
             }
+            // 展示文字可以截短，判断有没有阻断问题时仍要看完整回复。
             return new FileReviewResult("### `" + file + "`\n" + trimReply(reply), hasBlockingReviewFinding(reply),
                 false);
         } catch (InterruptedException e) {
@@ -123,6 +131,7 @@ class PipelineReviewExecutor {
         }
     }
 
+    /** 先用用户指定的文件，没指定时才从工作区变更里挑出尚未删除的文件。 */
     private List<String> resolveTargetFiles(Path workspace, List<String> explicitFiles) {
         if (explicitFiles != null && !explicitFiles.isEmpty()) {
             return explicitFiles.stream().filter(f -> f != null && !f.isBlank()).map(String::strip).distinct().toList();
@@ -138,6 +147,7 @@ class PipelineReviewExecutor {
         return reply == null || reply.isBlank() || reply.strip().regionMatches(true, 0, "ERROR:", 0, 6);
     }
 
+    /** 逐行判断，避免上一行的否定词盖住下一行真正的问题。 */
     static boolean hasBlockingReviewFinding(String reply) {
         if (reply == null || reply.isBlank()) return false;
         for (String rawLine : reply.split("\\R")) {
@@ -146,6 +156,7 @@ class PipelineReviewExecutor {
         return false;
     }
 
+    /** 回复里提到 P0 不一定有问题，还要排除“未发现 P0”和“P0 数量：0”这类结论。 */
     private static boolean lineHasBlockingFinding(String line) {
         Matcher matcher = BLOCKING_SEVERITY.matcher(line);
         while (matcher.find()) {

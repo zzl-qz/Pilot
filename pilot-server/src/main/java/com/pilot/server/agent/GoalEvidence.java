@@ -100,6 +100,7 @@ final class GoalEvidence {
         return EvidenceStatus.RUNNING.is(evidence.status()) && !taskId(evidence).isBlank();
     }
 
+    /** 找出已经拿到最终状态的后台命令，免得旧的启动记录一直显示运行中。 */
     private static Set<String> completedTasks(List<TaskControlService.Evidence> evidenceList) {
         return evidenceList.stream().filter(e -> ToolNames.COMMAND_STATUS.equals(e.tool()))
             .filter(e -> !WireEnum.in(e.status(), EvidenceStatus.RUNNING, EvidenceStatus.STOPPING))
@@ -118,16 +119,19 @@ final class GoalEvidence {
     /** 每个命令和工作目录只保留最近结果；不同测试不能相互掩盖失败。 */
     static Map<String, TaskControlService.Evidence> latestChecks(List<TaskControlService.Evidence> evidenceList) {
         Map<String, TaskControlService.Evidence> latest = new LinkedHashMap<>();
+        // 同一任务可能既有启动记录又有结束记录，后者到了就不用再等前者。
         Set<String> completedTasks = completedTasks(evidenceList);
         for (TaskControlService.Evidence evidence : evidenceList) {
             if (!isVerificationAttempt(evidence)) continue;
             if (EvidenceStatus.RUNNING.is(evidence.status()) && completedTasks.contains(taskId(evidence))) continue;
             String command = commandFromCheck(evidence);
             String operation = evidence.operationKey();
+            // 去掉单次检查的序号，同一目录下重复跑的同一条命令只保留一份结果。
             String identity =
                 operation.startsWith("command:") ? CHECK_OPERATION_SUFFIX.matcher(operation).replaceFirst("")
                     : "command:" + hash(Objects.toString(evidence.target(), "") + "\n" + command);
             var previous = latest.get(identity);
+            // 这次一个测试都没跑，不能把同一版本上真实发生过的失败冲掉。
             if (emptyTestRun(evidence) && previous != null
                 && Objects.equals(previous.endVersion(), evidence.endVersion())
                 && EvidenceStatus.PERMANENT_FAILURE.is(previous.status()) && !emptyTestRun(previous)) {
@@ -216,10 +220,12 @@ final class GoalEvidence {
         return observations;
     }
 
+    /** 验收要求先点击再看结果时，两步得发生在同一个标签页，顺序也不能反。 */
     private static String browserObservationGap(String criterion, String text,
         List<TaskControlService.Evidence> observations) {
         boolean click = text.contains("点击") || text.contains("click ");
         BrowserText expected = expectedBrowserText(criterion);
+        // 先排除用户要求核对的文字，避免把按钮名称里的“布局检查”当成另一条要求。
         boolean audit = LAYOUT_AUDIT.matcher(text.replace(expected.getLiteral().toLowerCase(Locale.ROOT), "")).find();
         boolean visible = audit || BROWSER_VISIBLE.matcher(text).matches();
         if (!visible && !click) {
@@ -234,6 +240,7 @@ final class GoalEvidence {
             String scope = observation.operationKey().startsWith("browser-tab:") ? observation.operationKey() : "";
             String action = observation.target();
             String result = Objects.toString(observation.result(), "");
+            // 中间被拦截或转交用户，前后的观察不能再拼成一次完整操作。
             if (isBlockedBrowserAction(action, result)) {
                 clickedTab = null;
                 byTab.clear();
@@ -244,6 +251,7 @@ final class GoalEvidence {
                 clickedTab = scope;
                 continue;
             }
+            // 要求点击后再看的，只收点击所在标签页的后续观察。
             if (!click || scope.equals(clickedTab)) {
                 byTab.computeIfAbsent(scope, ignored -> new ArrayList<>()).add(observation);
             }
@@ -274,6 +282,7 @@ final class GoalEvidence {
             this.hidden = hidden;
         }
 
+        /** 已经点过就只让模型核对结果，别为了补证据再提交一遍。 */
         String gap(boolean click, boolean audit) {
             String message = "需引用浏览器" + (click ? "操作后同一标签的" : "的") + "页面观察";
             if (audit) {
@@ -286,6 +295,7 @@ final class GoalEvidence {
         }
     }
 
+    /** 优先按引号取完整原文，同时区分要看到它还是等它消失。 */
     private static BrowserText expectedBrowserText(String criterion) {
         Matcher quoted = QUOTED_BROWSER_TEXT.matcher(criterion);
         if (quoted.find()) {
@@ -300,6 +310,7 @@ final class GoalEvidence {
         return new BrowserText(matched.strip(), plain.group(1) != null);
     }
 
+    /** 布局和指定文字要在同一个标签页核对，缺了哪项都不能算通过。 */
     private static boolean matchesObservation(List<TaskControlService.Evidence> tab, BrowserText expected,
         boolean layout, boolean audit) {
         // 明确点名的布局检查与文案要求须在同一标签分别取得证据
@@ -314,8 +325,10 @@ final class GoalEvidence {
         return tab.stream().anyMatch(e -> observesBrowserText(e.target(), e.result(), expected));
     }
 
+    /** 可见性要看浏览器实际返回的内容，光有调用记录还不够。 */
     private static boolean observesBrowserText(String action, String result, BrowserText expected) {
         String literal = expected.getLiteral();
+        // 快照里没搜到不等于已经隐藏，得等浏览器确认这个状态。
         if (expected.isHidden()) {
             return "wait".equals(action) && result.equals("文本状态已达成（hidden）：" + literal);
         }
@@ -324,6 +337,7 @@ final class GoalEvidence {
             return result.startsWith(prefix) && !result.substring(prefix.length()).isBlank()
                 && result.substring(prefix.length()).contains(literal);
         }
+        // 脚本执行成功却没返回有效内容，也不能当成页面观察。
         if ("evaluate".equals(action) && Set.of("undefined", "false", "null", "[]", "{}").contains(result.strip())) {
             return false;
         }
@@ -364,9 +378,11 @@ final class GoalEvidence {
         String subject = verificationSubject(failure);
         String failureCmd = commandFromCheck(failure);
         String failureTarget = verificationTarget(failure);
+        // 命令被截断时无法可靠判断检查范围，不能拿省略号前面的部分去猜。
         boolean failureTruncated = failureCmd.isEmpty() || failureCmd.contains("…") || failureCmd.contains("...");
         String failureKey = failureTruncated ? "" : VerificationCheck.commandKey(failureCmd);
         for (TaskControlService.Evidence candidate : latest) {
+            // 通过记录必须晚于这次失败，之前通过过没有用。
             if (!isQualifyingVerification(candidate)
                 || candidate.observedAtEpochMillis() <= failure.observedAtEpochMillis()) {
                 continue;
@@ -378,6 +394,7 @@ final class GoalEvidence {
         return false;
     }
 
+    /** 只有拿到完整命令，才能判断后面的检查是否包含之前失败的范围。 */
     private static boolean supersedesCommand(String candCmd, String failureKey) {
         if (candCmd.isEmpty() || candCmd.contains("…") || candCmd.contains("...")) return false;
         return VerificationCheck.supersedes(VerificationCheck.commandKey(candCmd), failureKey);

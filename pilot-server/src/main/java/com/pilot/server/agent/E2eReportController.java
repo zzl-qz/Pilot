@@ -73,11 +73,13 @@ public class E2eReportController {
         this.sessions = Checks.isNotNull(sessions, "sessions 不能为空");
     }
 
+    /** 从会话自己的工作区读验收报告，把正文和通过情况一起交给界面。 */
     @GetMapping("/api/sessions/{sessionId}/e2e-report")
     public E2eReportPayload readE2eReport(@PathVariable String sessionId) {
         String cleanId = validateSessionId(sessionId);
         Session session = sessions.find(cleanId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有这个会话：" + cleanId));
+        // 会话存在也可能还没生成报告，和找不到会话分开处理。
         if (session.workspace() == null || session.workspace().isBlank()) {
             return E2eReportPayload.unavailable(session.id());
         }
@@ -90,6 +92,7 @@ public class E2eReportController {
             if (reportFile == null) {
                 return E2eReportPayload.unavailable(session.id());
             }
+            // 先限制正文大小，再从实际返回的内容里提取汇总。
             String markdown = readMarkdownWithLimit(reportFile);
             String updatedAt = Files.getLastModifiedTime(reportFile).toInstant().toString();
             ParsedSummary summary = parseReportSummary(markdown);
@@ -103,6 +106,7 @@ public class E2eReportController {
         }
     }
 
+    /** 会话号要拿来拼目录，不能接受路径分隔符或上级目录写法。 */
     private static String validateSessionId(String raw) {
         String trimmed = raw == null ? "" : raw.strip();
         boolean valid = !trimmed.isEmpty() && !".".equals(trimmed) && !"..".equals(trimmed) && !trimmed.contains("..")
@@ -112,6 +116,7 @@ public class E2eReportController {
         return trimmed;
     }
 
+    /** 从工作区逐层找到报告，任何一层都不能借链接跳到目录外面。 */
     private static Path resolveSafeReportFile(Path rawWorkspace, String sessionId) throws IOException {
         Path realWorkspace = rawWorkspace.toRealPath();
         Path pilotDir = realWorkspace.resolve(".pilot");
@@ -122,6 +127,7 @@ public class E2eReportController {
         if (!verifyOptionalDirectory(realWorkspace, workflowsDir)) {
             return null;
         }
+        // 会话目录必须落在刚刚核对过的 workflows 目录里。
         Path realWorkflowsDir = workflowsDir.toRealPath();
         Path sessionDir = WorkflowRecordStore.workflowDir(realWorkspace, sessionId).normalize();
         Checks.isTrue(sessionDir.startsWith(realWorkflowsDir),
@@ -136,6 +142,7 @@ public class E2eReportController {
         if (!Files.exists(reportFile, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
+        // 文件本身也可能是链接，不能只检查它的父目录。
         Checks.isTrue(!Files.isSymbolicLink(reportFile) && Files.isRegularFile(reportFile, LinkOption.NOFOLLOW_LINKS),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "拒绝读取非普通文件或符号链接 E2E 报告"));
         Path realReport = reportFile.toRealPath();
@@ -144,6 +151,7 @@ public class E2eReportController {
         return realReport;
     }
 
+    /** 目录还没创建可以等下次再查，目录存在但指向了别处就拒绝读取。 */
     private static boolean verifyOptionalDirectory(Path allowedRoot, Path dir) throws IOException {
         if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
             return false;
@@ -155,6 +163,7 @@ public class E2eReportController {
         return true;
     }
 
+    /** 多读一个字节区分刚好读完和需要截断，截断时别留下半个汉字。 */
     private static String readMarkdownWithLimit(Path reportFile) throws IOException {
         try (InputStream in = Files.newInputStream(reportFile)) {
             byte[] buf = in.readNBytes(MAX_MARKDOWN_BYTES + 1);
@@ -181,6 +190,7 @@ public class E2eReportController {
         return (len - (pos - 1)) < expectedBytes ? pos - 1 : len;
     }
 
+    /** 先读报告里的统计行，旧报告没有统计行再从表格逐项数。 */
     static ParsedSummary parseReportSummary(String markdown) {
         if (markdown == null || markdown.isBlank()) return new ParsedSummary(false, 0, 0, 0);
         Matcher verdictMatcher = VERDICT_LINE.matcher(markdown);
@@ -190,6 +200,7 @@ public class E2eReportController {
         return parseTableSummary(markdown, verdict);
     }
 
+    /** 有场景未能执行时，即使失败数是零也不能报全部通过。 */
     private static ParsedSummary parseStatsSummary(Matcher statsMatcher, String verdict) {
         int passedCount = parseNonNegativeInt(statsMatcher.group(1));
         int failedCount = parseNonNegativeInt(statsMatcher.group(2));
@@ -200,6 +211,7 @@ public class E2eReportController {
         return new ParsedSummary(passed, passedCount, failedCount, totalCount);
     }
 
+    /** 旧版报告按场景的状态列统计，避免把正文里提到的 PASS 也算进去。 */
     private static ParsedSummary parseTableSummary(String markdown, String verdict) {
         int passedCount = 0;
         int failedCount = 0;
@@ -212,6 +224,7 @@ public class E2eReportController {
                 default -> unavailableCount++;
             }
         }
+        // 还要尊重报告写出的最终结论，不能仅凭表里没有失败就改判通过。
         int totalCount = passedCount + failedCount + unavailableCount;
         boolean verdictAllowsPass = verdict.isEmpty() || "PASS".equalsIgnoreCase(verdict);
         boolean passed = verdictAllowsPass && totalCount > 0 && failedCount == 0 && unavailableCount == 0;

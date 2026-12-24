@@ -24,7 +24,7 @@ import com.pilot.server.agent.PreFlightModels.ScanState;
 import lombok.Getter;
 
 /**
- * Pre-flight 路径与类型定义文件名扫描器：优先直连解析显式路径，未解析项回退 git ls-files 或有界目录遍历。
+ * 用户给了完整路径就直接找，只写了文件名或类名时再查 Git 清单或遍历目录。
  */
 class PreFlightPathScanner {
 
@@ -39,8 +39,9 @@ class PreFlightPathScanner {
         this.softBudgetMs = softBudgetMs;
     }
 
+    /** 用户给了路径就先直接试，找不到时再用文件名或类名搜索。 */
     void locatePathAndStemAnchors(ScanContext base, List<Anchor> anchors, long startedNs) {
-        // 1. 优先尝试直接解析显式路径，同时收集待按文件名匹配的未解析路径与类型 stem 锚点
+        // 能直接打开的路径在这里就处理完，剩下的分成文件名和类名两组。
         List<Anchor> unresolvedFileNames = new ArrayList<>();
         List<Anchor> stemAnchors = new ArrayList<>();
         for (Anchor anchor : anchors) {
@@ -57,12 +58,13 @@ class PreFlightPathScanner {
             return;
         }
 
-        // 2. 在受限路径预算内扫描文件名索引（git ls-files 优先，失败则回退有界 walkFileTree）
+        // 找文件名只用一部分时间，还要留时间查文件内容。
         long pathCapMs = Math.min(200L, Math.max(40L, softBudgetMs / 2));
         long pathDeadline = Math.min(base.getDeadline(), startedNs + TimeUnit.MILLISECONDS.toNanos(pathCapMs));
         scanFileNames(base.withDeadline(pathDeadline), unresolvedFileNames, stemAnchors);
     }
 
+    /** 返回真表示这条路径已经处理过，不需要再按同名文件去猜。 */
     private boolean tryResolveDirectPath(ScanContext base, Anchor anchor) {
         try {
             PathValidator validator = base.getValidator();
@@ -71,6 +73,7 @@ class PreFlightPathScanner {
                 return false;
             }
             String display = validator.display(resolved);
+            // 敏感文件和看过的文件同样算处理完，但不能加入推荐结果。
             if (PreFlightModels.isSensitivePath(display) || base.getExcluded().contains(display)) {
                 return true;
             }
@@ -84,6 +87,7 @@ class PreFlightPathScanner {
         }
     }
 
+    /** 优先从 Git 的文件清单里找，拿不到清单时才逐层走目录。 */
     private void scanFileNames(ScanContext scan, List<Anchor> fileAnchors, List<Anchor> stemAnchors) {
         List<PreparedAnchor> preparedFiles = PreparedAnchor.prepare(fileAnchors);
         List<PreparedAnchor> preparedStems = PreparedAnchor.prepare(stemAnchors);
@@ -91,6 +95,7 @@ class PreFlightPathScanner {
             && scanGitFileNames(scan, preparedFiles, preparedStems)) {
             return;
         }
+        // 没有 Git 清单，遍历时同时限制耗时和文件数，避免扫完整个大仓库。
         int[] visited = {0};
         try {
             Files.walkFileTree(scan.getRoot(), new SimpleFileVisitor<>() {
@@ -110,6 +115,7 @@ class PreFlightPathScanner {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    // 按走访过的文件计数，哪怕一个也匹配不上，到上限也得停。
                     if (System.nanoTime() > scan.getDeadline()) {
                         scan.getState().markTimedOut();
                         return FileVisitResult.TERMINATE;
@@ -117,6 +123,7 @@ class PreFlightPathScanner {
                     if (++visited[0] > PATH_WALK_LIMIT) {
                         return FileVisitResult.TERMINATE;
                     }
+                    // 链接、越界路径、敏感文件都只跳过当前这一项，继续找下一个。
                     if (attrs.isSymbolicLink() || !scan.getValidator().allows(file)) {
                         return FileVisitResult.CONTINUE;
                     }
@@ -140,11 +147,13 @@ class PreFlightPathScanner {
         }
     }
 
+    /** 让 Git 同时列出已跟踪和刚新增的文件，忽略规则仍然生效。 */
     private boolean scanGitFileNames(ScanContext scan, List<PreparedAnchor> fileAnchors,
         List<PreparedAnchor> stemAnchors) {
         long remainingMs = Math.max(15L, TimeUnit.NANOSECONDS.toMillis(scan.getDeadline() - System.nanoTime()));
         ProcessBuilder builder = new ProcessBuilder("git", "-c", "core.quotepath=false", "ls-files", "--cached",
             "--others", "--exclude-standard").directory(scan.getRoot().toFile());
+        // 只读清单，不为了找文件顺带更新 Git 索引。
         builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
         try {
             ProcessSupport.CapturedOutput captured = ProcessSupport.captureStdoutUtf8(builder,
@@ -152,6 +161,7 @@ class PreFlightPathScanner {
             if (captured.exitCode() != 0) {
                 return false;
             }
+            // Git 列出的路径可能已在工作区删除，交给下面再确认。
             for (String rawLine : captured.output().lines().toList()) {
                 recordCandidateRelativePath(scan, rawLine, fileAnchors, stemAnchors);
             }
@@ -167,18 +177,21 @@ class PreFlightPathScanner {
         }
     }
 
+    /** 先比对文件名，再检查命中路径是否真的可读。 */
     private void recordCandidateRelativePath(ScanContext scan, String rawRelative, List<PreparedAnchor> fileAnchors,
         List<PreparedAnchor> stemAnchors) {
         String relative = PreFlightModels.stripLeadingDotSlash(rawRelative.strip().replace('\\', '/'));
         if (relative.isEmpty()) {
             return;
         }
+        // 有些线索带目录，有些只写文件名，两种都要准备。
         int slash = relative.lastIndexOf('/');
         String fileName = slash >= 0 ? relative.substring(slash + 1) : relative;
         FileMatch match = matchFileAnchors(relative, fileName, fileAnchors, stemAnchors);
         if (match == null) {
             return;
         }
+        // 名字对得上也可能是链接、越界路径或已经删掉的文件。
         Path resolved;
         try {
             resolved = scan.getValidator().resolve(relative);
@@ -195,6 +208,7 @@ class PreFlightPathScanner {
         }
     }
 
+    /** 完整路径、文件名和类名分别匹配，保留推荐这个文件的具体原因。 */
     private static FileMatch matchFileAnchors(String display, String fileName, List<PreparedAnchor> fileAnchors,
         List<PreparedAnchor> stemAnchors) {
         String lowerDisplay = display.toLowerCase(Locale.ROOT);
@@ -203,6 +217,7 @@ class PreFlightPathScanner {
         int score = 0;
         List<String> matchedReasons = new ArrayList<>();
         for (PreparedAnchor candidate : fileAnchors) {
+            // 带目录的线索也可能是堆栈里截出的相对路径，允许只匹配路径末尾。
             boolean matched = candidate.isHasSlash()
                 ? lowerDisplay.equals(candidate.getLower()) || lowerDisplay.endsWith("/" + candidate.getLower())
                 : lowerName.equals(candidate.getLower());
@@ -210,6 +225,7 @@ class PreFlightPathScanner {
             score += candidate.getAnchor().getWeight();
             matchedReasons.add("文件名匹配 " + candidate.getAnchor().getText() + candidate.getAnchor().location());
         }
+        // 用户只给了类名时，去掉扩展名再比较定义文件。
         for (PreparedAnchor candidate : stemAnchors) {
             if (!lowerStem.equals(candidate.getLower())) continue;
             score += TYPE_STEM_SCORE;
@@ -242,6 +258,7 @@ class PreFlightPathScanner {
             this.hasSlash = hasSlash;
         }
 
+        /** 同一组线索会和很多文件逐个比较，大小写和路径形式只需提前整理一次。 */
         static List<PreparedAnchor> prepare(List<Anchor> anchors) {
             return anchors.stream().map(a -> {
                 String lower = a.getText().toLowerCase(Locale.ROOT);

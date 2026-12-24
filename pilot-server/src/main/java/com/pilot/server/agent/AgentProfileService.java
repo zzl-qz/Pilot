@@ -14,7 +14,7 @@ import com.pilot.server.plugin.PluginBundleService;
 import com.pilot.server.store.PilotDataDir;
 
 /**
- * 自定义子代理目录装配服务：合并项目级、用户级、已启用插件包与随包内置角色（项目级 > 用户级 > 插件包 > 内置级）。
+ * 从项目、用户目录、已启用的插件和内置角色里找子代理。同名时，排在前面的定义优先。
  */
 @Component
 public class AgentProfileService {
@@ -38,6 +38,7 @@ public class AgentProfileService {
         this.pluginBundles = pluginBundles;
     }
 
+    /** 先找项目和用户自己写的代理，再把启用的插件目录也带上。 */
     public AgentProfileCatalog catalogFor(String workspace) {
         List<Path> roots = new ArrayList<>();
         roots.add(projectRootFor(workspace));
@@ -52,6 +53,7 @@ public class AgentProfileService {
         return resolve(workspace).resolve(PROJECT_CONFIG_DIR).resolve(AGENTS_DIR);
     }
 
+    /** 用户单独指定了代理目录就直接用，否则跟着数据目录走。 */
     public Path userRoot() {
         String fromEnv = System.getenv(AGENTS_DIR_ENV);
         if (fromEnv != null && !fromEnv.isBlank()) {

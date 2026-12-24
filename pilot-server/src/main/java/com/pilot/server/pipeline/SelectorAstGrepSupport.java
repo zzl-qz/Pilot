@@ -29,7 +29,7 @@ import tools.jackson.databind.JsonNode;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 外部 ast-grep（Tree-sitter）CLI 探测、JSON 结果解析与元变量回退正则转换工具。
+ * 本机有 ast-grep 时优先按语法结构找代码。用不了时，把占位符改成近似的正则交给内置选择器。
  */
 @Slf4j
 final class SelectorAstGrepSupport {
@@ -50,6 +50,7 @@ final class SelectorAstGrepSupport {
      * （避免误撞 Linux shadow-utils 的 {@code /usr/bin/sg}），可用时直接执行 Tree-sitter 匹配。
      */
     static SelectionResult tryAstGrepCli(Path root, SelectorDefinition selector) {
+        // 系统里可能有同名程序，先确认版本信息确实来自 ast-grep。
         String binary = resolveAstGrepBinary(astGrepBinaryCandidates(HostOs.isWindows()),
             SelectorAstGrepSupport::probeVersion);
         if (binary == null) {
@@ -67,11 +68,13 @@ final class SelectorAstGrepSupport {
         cmd.add("--json");
         cmd.add(".");
         try {
+            // 让工具从项目根目录开始查找，返回的相对路径就能和内置规则对上。
             ProcessBuilder pb = new ProcessBuilder(cmd).directory(root.toFile());
             sanitizeProcessEnv(pb);
             ProcessSupport.CapturedOutput captured =
                 ProcessSupport.captureStdoutUtf8(pb, AST_GREP_TIMEOUT, MAX_AST_GREP_OUTPUT_BYTES);
             String stdout = captured.output();
+            // 命令返回非零值但仍然给了结果时，先尝试解析再决定要不要改用内置规则。
             if (captured.exitCode() != 0 && stdout.isBlank()) {
                 return null;
             }
@@ -90,6 +93,7 @@ final class SelectorAstGrepSupport {
         return windows ? List.of("ast-grep.exe", "ast-grep", "sg.exe", "sg") : List.of("ast-grep", "sg");
     }
 
+    /** 依次试本机可能的命令名，不能看到有个 sg 就认定是 ast-grep。 */
     static String resolveAstGrepBinary(List<String> candidates,
         Function<String, ProcessSupport.CapturedOutput> versionProber) {
         for (String candidate : candidates) {
@@ -105,6 +109,7 @@ final class SelectorAstGrepSupport {
         return exitCode == 0 && output != null && output.toLowerCase(Locale.ROOT).contains("ast-grep");
     }
 
+    /** 把外部程序的匹配结果整理成与内置选择器相同的文件、行号和片段。 */
     static SelectionResult parseAstGrepJson(Path root, String stdout, SelectorDefinition selector) {
         JsonNode array = Jsons.readTree(stdout == null || stdout.isBlank() ? "[]" : stdout);
         if (array == null || !array.isArray()) {
@@ -116,6 +121,7 @@ final class SelectorAstGrepSupport {
         Set<String> matchedFiles = new LinkedHashSet<>();
         boolean truncated = false;
         for (JsonNode item : array) {
+            // 外部工具列出的文件也要经过项目范围、语言和排除规则检查。
             String file = SelectorFileFilter.normalizeRelativePath(root, item.path("file").asString(""));
             if (file == null || !SelectorFileFilter.matchesFileFilters(file, includes, excludes, selector.language())) {
                 continue;
@@ -124,6 +130,7 @@ final class SelectorAstGrepSupport {
                 truncated = true;
                 break;
             }
+            // ast-grep 从第零行算起，给人看的位置从第一行开始。
             int start = item.path("range").path("start").path("line").asInt(0) + 1;
             int end = Math.max(start, item.path("range").path("end").path("line").asInt(start - 1) + 1);
             String text = SelectorFileFilter.clip(item.path("text").asString(""));
@@ -131,6 +138,7 @@ final class SelectorAstGrepSupport {
             matchedFiles.add(file);
             out.add(new Candidate("cand_" + hash, file, start, end, "", "ast_grep", text, hash));
         }
+        // 同一个文件可能出现多次，最后按行号排好，文件数只算一次。
         out.sort(Comparator.comparing(Candidate::file).thenComparingInt(Candidate::startLine)
             .thenComparingInt(Candidate::endLine));
         return new SelectionResult(selector.name(), selector.version(), "ast_grep", "使用本机 ast-grep（Tree-sitter）引擎",
@@ -147,10 +155,12 @@ final class SelectorAstGrepSupport {
         Matcher matcher = AST_GREP_TOKEN.matcher(input);
         int cursor = 0;
         while (matcher.find()) {
+            // 模式里的点号、括号等普通代码要按原样匹配，不能当正则符号解释。
             if (matcher.start() > cursor) {
                 regex.append(Pattern.quote(input.substring(cursor, matcher.start())));
             }
             String stripped = matcher.group().strip();
+            // 可变参数为空时连前面的逗号也没有，匹配时把它们一起设成可选。
             if (stripped.startsWith(",")) {
                 regex.append("(?:\\s*,\\s*[\\s\\S]{0,200}?)?\\s*");
             } else if (stripped.startsWith("$$$")) {
@@ -162,12 +172,14 @@ final class SelectorAstGrepSupport {
             }
             cursor = matcher.end();
         }
+        // 最后一个占位符后面可能还有右括号等代码，别漏掉。
         if (cursor < input.length()) {
             regex.append(Pattern.quote(input.substring(cursor)));
         }
         return regex.toString();
     }
 
+    /** 只给版本检查很短的时间，某个命令没响应时还可以试下一个。 */
     private static ProcessSupport.CapturedOutput probeVersion(String binary) {
         try {
             ProcessBuilder pb = new ProcessBuilder(binary, "--version");
@@ -189,6 +201,7 @@ final class SelectorAstGrepSupport {
         env.putAll(clean);
     }
 
+    /** 单词间的空格不能随便省，紧靠标点的空格则允许随代码格式变化。 */
     private static String whitespaceReplacement(String input, int start, int end) {
         char prev = start > 0 ? input.charAt(start - 1) : 0;
         char next = end < input.length() ? input.charAt(end) : 0;

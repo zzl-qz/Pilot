@@ -39,7 +39,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话上下文维护协作者：统一管理前缀缓存快照、上下文用量统计、手动压缩、节点摘要与空输入框下一步建议。
+ * 在主循环之外查看上下文用量、手动压缩历史和生成下一步建议。
+ * 手动压缩和正常对话共用同一个会话，保存摘要前要确认用户没在这段时间发来新消息。
  */
 @Slf4j
 class SessionContextMaintenance {
@@ -64,7 +65,7 @@ class SessionContextMaintenance {
     private final ModelSettings modelSettings; // 模型运行时配置
     private final RunRegistry registry; // 在途运行注册表
     private final SessionQueue sessionQueue; // 会话分段锁队列
-    private final AgentRunPreparation preparation; // 运行前准备门面
+    private final AgentRunPreparation preparation; // 重建压缩所需的提示和工具
     private final DeferredToolRegistry deferredTools; // 会话延迟工具快照注册表
     private final EventPublisher publisher; // 会话事件发布器
     private final CompactionStateCollector stateCollector; // 可选压缩运行态采集器
@@ -88,6 +89,7 @@ class SessionContextMaintenance {
         ModelDeps checkedModel = Checks.isNotNull(model, "model 不能为空");
         this.sessions = checkedContext.sessions();
         this.conversations = checkedContext.conversations();
+        // 压缩和启动任务都要用同一把会话锁，避免各自写回不同版本的历史。
         this.registry = checkedContext.registry();
         this.sessionQueue = checkedContext.sessionQueue();
         this.modelClient = checkedModel.modelClient();
@@ -99,15 +101,18 @@ class SessionContextMaintenance {
         this.stateCollector = stateCollector;
     }
 
+    /** 估算下一次请求会占多少上下文，并判断现在能不能手动压缩。 */
     ContextStatus contextStatus(String sessionId) {
         List<Message> history = conversations.load(sessionId);
         int historyTokens = ContextCompactor.estimateTokens(history);
+        // 真正发给模型的还有系统提示和工具列表，不能只算用户看到的聊天内容。
         SessionPrefixSnapshot prefix = history.isEmpty() ? null : sessionPrefixes.get(sessionId);
         int fixedTokens = prefix == null ? 0
             : (int)Math.min(Integer.MAX_VALUE,
                 ContextComposition.estimate(List.of(Message.system(prefix.getSystemPrompt())), prefix.getTools(),
                     prefix.getPromptSources()).totalTokens());
         int used = historyTokens + fixedTokens;
+        // 本地上限和模型能接收的上限，哪个更小就按哪个算。
         long wire = activeInputBudget();
         long local = (long)(properties.contextMaxChars() * LOCAL_BUDGET_RATIO);
         int limit = (int)Math.max(1, Math.min(local, wire));
@@ -118,11 +123,13 @@ class SessionContextMaintenance {
             Math.min(100, Math.round(used * 100f / limit)), segments(history, fixedChars));
     }
 
+    /** 给手动压缩留出下一轮继续对话的空间，太短的历史就不再压一遍。 */
     CompactionResult compactContext(String sessionId, String focus) {
         return runManualCompaction(sessionId, COMPACT_COPY,
             (history, tokensBefore) -> history.size() <= MIN_COMPACT_MESSAGES || tokensBefore < MIN_COMPACT_TOKENS
                 ? new CompactionResult(false, 0, tokensBefore, tokensBefore, "当前上下文还很轻，不需要压缩") : null,
             (compactor, working, history, tokensBefore) -> {
+                // 文本长度和模型实际用量都要收紧，避免字符少了却仍然放不进模型。
                 int historyChars = ContextCompactor.totalChars(history);
                 int targetChars = Math.max(MIN_COMPACT_TOKENS,
                     Math.min(properties.contextMaxChars() / 2, Math.max(MIN_COMPACT_TOKENS, historyChars * 2 / 3)));
@@ -134,6 +141,7 @@ class SessionContextMaintenance {
             }, true);
     }
 
+    /** 压缩用的列表最前面多了一条系统提示，所以用户选的消息位置要向后移一位。 */
     CompactionResult summarizeFrom(String sessionId, int fromIndex, String focus) {
         return runManualCompaction(sessionId, SUMMARIZE_COPY,
             (history, tokensBefore) -> fromIndex < 0 || fromIndex >= history.size()
@@ -142,6 +150,7 @@ class SessionContextMaintenance {
             false);
     }
 
+    /** 根据最近几轮生成一句输入建议，失败时不打断正常聊天。 */
     NextStepSuggestionResponse suggestNextStep(String sessionId, boolean force) {
         NextStepSuggestionResponse skipped = checkSuggestionPreconditions(sessionId, force);
         if (skipped != null) {
@@ -151,6 +160,7 @@ class SessionContextMaintenance {
         if (recentContext.isEmpty()) {
             return new NextStepSuggestionResponse("", true, "empty_history");
         }
+        // 这次只要一句建议，不给模型调用工具执行任务的机会。
         List<Message> request = List.of(
             Message.system(
                 "你是编码助手，请基于最近对话提出一句不超过 28 个字的具体下一步输入建议（供空输入框 Tab 采纳）。仅输出这句建议本身，不要引号、序号或解释；若当前无需后续操作请只回复 NONE。"),
@@ -158,6 +168,7 @@ class SessionContextMaintenance {
         try {
             var response =
                 ModelRequestScope.within("suggestion", null, true, () -> modelClient.chat(request, List.of()));
+            // 如果模型仍然要求调工具，就不要把这次响应当成建议展示。
             if (response == null || !response.toolCalls().isEmpty()) {
                 return new NextStepSuggestionResponse("", true, "none");
             }
@@ -168,6 +179,7 @@ class SessionContextMaintenance {
         }
     }
 
+    /** 同一工作区的系统提示没变时，保留之前已经观察到的缓存命中情况。 */
     void recordPrefixSnapshot(String sessionId, AgentRunPreparation.PreparedRun prepared) {
         sessionPrefixes.compute(sessionId, (ignored, prev) -> {
             boolean warm = prev != null && Objects.equals(prev.getWorkspace(), prepared.workspace())
@@ -182,6 +194,7 @@ class SessionContextMaintenance {
             current.getWorkspace(), current.getSystemPrompt(), current.getPromptSources(), current.getTools(), true));
     }
 
+    /** 运行中启用了新工具，下一次压缩也得带上更新后的工具说明。 */
     void refreshPrefixTools(String sessionId, List<ToolDefinition> definitions) {
         sessionPrefixes.computeIfPresent(sessionId,
             (ignored, current) -> new SessionPrefixSnapshot(current.getWorkspace(), current.getSystemPrompt(),
@@ -192,6 +205,7 @@ class SessionContextMaintenance {
         sessionPrefixes.remove(sessionId);
     }
 
+    /** 只看主模型实际报告的缓存读写，其他请求命中不能说明当前前缀也已缓存。 */
     static boolean isWarmCacheReport(RequestReport report) {
         if (report == null || !"main".equals(report.purpose()) || report.usage() == null) {
             return false;
@@ -201,6 +215,7 @@ class SessionContextMaintenance {
             || (usage.cacheWriteObserved() && usage.cacheWriteTokens() > 0);
     }
 
+    /** 即使用户主动要建议，也别在本轮还没结束时发起另一个请求。 */
     private NextStepSuggestionResponse checkSuggestionPreconditions(String sessionId, boolean force) {
         if (registry.activeRun(sessionId).isPresent()) {
             return new NextStepSuggestionResponse("", true, "running");
@@ -215,6 +230,7 @@ class SessionContextMaintenance {
         return null;
     }
 
+    /** 只取最近几条有文字的消息，供模型猜测用户可能想接着做什么。 */
     private static String buildRecentContext(List<Message> history) {
         if (history == null || history.isEmpty()) {
             return "";
@@ -223,6 +239,7 @@ class SessionContextMaintenance {
         StringBuilder context = new StringBuilder();
         for (int i = from; i < history.size(); i++) {
             Message msg = history.get(i);
+            // 图片和空消息没有可用的文字内容，跳过后保留其他消息的说话人。
             if (msg.isToolImages() || msg.content() == null || msg.content().isBlank()) {
                 continue;
             }
@@ -231,6 +248,7 @@ class SessionContextMaintenance {
         return context.toString();
     }
 
+    /** 建议只占一行，模型明确回答没有建议时就让输入框留空。 */
     private static NextStepSuggestionResponse parseSuggestionText(String raw) {
         if (raw == null) {
             return new NextStepSuggestionResponse("", true, "none");
@@ -246,6 +264,7 @@ class SessionContextMaintenance {
         return new NextStepSuggestionResponse(text, false, "");
     }
 
+    /** 锁内取一份历史，锁外等模型做摘要，写回前再确认原对话没有被人改过。 */
     private CompactionResult runManualCompaction(String sessionId, CompactionCopy copy,
         ShortCircuitCheck shortCircuitCheck, CompactionRunner runner, boolean passCacheWarm) {
         // 只在读取快照与最终落盘时持有分段锁，绝不持锁发起远程 LLM 压缩调用，避免冻结同桶其它会话
@@ -266,6 +285,7 @@ class SessionContextMaintenance {
             return snapshot.getShortCircuit();
         }
         SessionPrefixSnapshot prefix = snapshot.getPrefix();
+        // 临时补上和主循环一样的系统提示和工具，压缩后的历史里不存这条提示。
         ArrayList<Message> working = new ArrayList<>(snapshot.getHistory().size() + 1);
         working.add(Message.system(prefix.getSystemPrompt()));
         working.addAll(snapshot.getHistory());
@@ -290,6 +310,7 @@ class SessionContextMaintenance {
             return new CompactionResult(false, 0, snapshot.getTokensBefore(), snapshot.getTokensBefore(),
                 copy.getUnchangedMessage());
         }
+        // 等模型回复时用户可能已经开了新任务，不能把刚收到的新消息覆盖掉。
         List<Message> compacted = List.copyOf(working.subList(1, working.size()));
         return sessionQueue.withLock(sessionId, () -> {
             Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
@@ -306,12 +327,15 @@ class SessionContextMaintenance {
         });
     }
 
+    /** 手动压缩尽量沿用上次运行的系统提示，服务重启后按当前工作区重建。 */
     private SessionPrefixSnapshot resolveCompactionPrefix(String sessionId, String currentWorkspace,
         List<Message> history) {
         SessionPrefixSnapshot cached = sessionPrefixes.get(sessionId);
+        // 用户切过工作区时，之前的项目规则和工具不能直接拿来用。
         if (cached != null && Objects.equals(cached.getWorkspace(), currentWorkspace)) {
             return cached;
         }
+        // 重建时按续跑处理，避免把压缩当成用户新发来的一轮任务。
         AgentRunPreparation.PreparedRun prepared =
             preparation.prepare(
                 new AgentRunPreparation.PreparationInput(sessionId, "compact", "", null, true, history, false, null,
@@ -329,6 +353,7 @@ class SessionContextMaintenance {
         return cap != null ? cap.inputBudget() : ModelCapacity.active().inputBudget();
     }
 
+    /** 真正发起压缩也要同时受本地配置和当前模型输入上限约束。 */
     private int manualCompactionAdmissionLimit() {
         long wire = activeInputBudget();
         long local = (long)(properties.contextMaxChars() * LOCAL_BUDGET_RATIO);

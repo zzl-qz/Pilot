@@ -39,7 +39,7 @@ import com.pilot.server.validation.VerificationPolicyService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 聚合 {@link AgentRunService} 的可选外围扩展协作者，通过懒解析避免与反向依赖 {@code RunStarter} 的组件形成循环依赖。
+ * 有些扩展本身也要通过 {@link RunStarter} 启动任务，等用到时再取，避免两边在启动时互相等待。
  */
 @Component
 @Slf4j
@@ -55,7 +55,7 @@ public class RunExtensions {
     private final ObjectProvider<ScheduleService> scheduleService; // 定时唤醒服务
     private final ObjectProvider<SubagentService> subagents; // 子代理服务
     private final ObjectProvider<SessionCoordinationService> coordination; // 跨会话路径协同服务
-    private final ObjectProvider<SessionDelegationOrchestrator> delegationOrchestrator; // 会话委派编排器
+    private final ObjectProvider<SessionDelegationOrchestrator> delegationOrchestrator; // 通知发起委派的会话检查进度
 
     private volatile CompletionGateSettings completionGateOverride; // 运行期/测试覆盖的完成门配置
 
@@ -124,6 +124,7 @@ public class RunExtensions {
         }
     }
 
+    /** 普通补充消息也会唤醒等待者，只有明确传了取消原因才中止浏览器接管。 */
     public void cancelBrowserHandoffs(String sessionId, String reason) {
         if (reason == null) {
             return;
@@ -141,6 +142,7 @@ public class RunExtensions {
         }
     }
 
+    /** 会话删除时尝试释放占用，协作服务不可用也不能挡住其余清理。 */
     public void releaseCoordinationQuietly(String sessionId) {
         SessionCoordinationService coord = resolve(coordination);
         if (coord == null) {
@@ -161,6 +163,7 @@ public class RunExtensions {
             return;
         }
         try {
+            // 先真正释放占用，再发通知，收到消息的会话可能马上要改同一份文件。
             List<String> released = coord.releaseBySession(sessionId);
             if (released.isEmpty()) {
                 return;
@@ -169,6 +172,7 @@ public class RunExtensions {
             String title = sessionTitle.filter(t -> !t.isBlank()).orElse(sessionId);
             String notice = "[跨会话协作通知] 并发会话「" + title + "」(" + sessionId + ") 已结束本轮并释放了 " + released.size()
                 + " 处路径占用；若你的任务与其存在联动，请在收尾前运行完整联调测试验证。";
+            // 只提醒还有请求在等本会话的发起方，同一会话有多条请求也只通知一次。
             snap.requests().stream().filter(req -> req.status().open() && sessionId.equals(req.toSessionId()))
                 .map(CoordinationRequest::fromSessionId).distinct()
                 .forEach(peerId -> notifier.accept(new PeerNotice(peerId, notice)));
@@ -197,11 +201,13 @@ public class RunExtensions {
         }
     }
 
+    /** 把需要用户处理的变化同步给其他设备，结束时再按实际结果决定是否提醒。 */
     public void notifyInteractionHub(String sessionId, String runId, SessionEvent delivered) {
         InteractionHub hub = resolve(interactionHub);
         if (hub == null) {
             return;
         }
+        // 审批和提问会改变待办列表，及时刷新才能让其他设备也看到。
         if (delivered instanceof ApprovalRequired || delivered instanceof ApprovalResolved
             || (delivered instanceof ToolStarted started && AskUserTool.NAME.equals(started.name()))
             || delivered instanceof ToolCompleted) {
@@ -216,6 +222,7 @@ public class RunExtensions {
             hub.publishRunAttention(sessionId, runId, kind, ended.outcome().name(), null, ended.summary());
         } else if (delivered instanceof RunFailed failed) {
             hub.broadcastSnapshot();
+            // 暂停和取消是用户主动操作，刷新状态就好，不要再报一次错误。
             if (!RunFailureCode.PAUSED.is(failed.code()) && !RunFailureCode.CANCELLED.is(failed.code())) {
                 hub.publishRunAttention(sessionId, runId, "error", failed.code(), null, failed.message());
             }

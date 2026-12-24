@@ -22,6 +22,7 @@ final class QueuedMessageCodec {
         return MAPPER.writeValueAsString(Checks.isNotNull(item, "排队消息不能为空"));
     }
 
+    /** 旧消息损坏时保留队列中的位置，请用户重发，后面的消息还能照常读。 */
     static QueuedMessage decode(String raw) {
         if (raw == null || raw.isBlank()) {
             return new QueuedMessage("", List.of(), List.of());

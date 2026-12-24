@@ -28,8 +28,8 @@ import com.pilot.kit.util.Checks;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 确定性代码选择器执行引擎：在工作区上按版本化 {@link SelectorDefinition} 产出有限、有序、带行号与内容指纹的候选集。
- * 外部 ast-grep 探测与解析委托给 {@link SelectorAstGrepSupport}，文件遍历与过滤委托给 {@link SelectorFileFilter}。
+ * 按指定规则找出值得复查的代码，把文件、行号和片段一起交给预览页或分批检查任务。
+ * 想知道哪些文件会被跳过，先看 {@link SelectorFileFilter}。
  */
 @Service
 @Slf4j
@@ -49,6 +49,7 @@ public class DeterministicSelectorEngine {
         int scannedFiles, List<Candidate> candidates, boolean truncated) {
     }
 
+    /** 用户指定 ast-grep 却用不了时改查符号，并在结果里说明这次用了什么规则。 */
     public SelectionResult select(Path workspace, SelectorDefinition selector) {
         Checks.isTrue(workspace != null && Files.isDirectory(workspace), "工作区目录不存在：" + workspace);
         Checks.isNotNull(selector, "selector 不能为空");
@@ -62,6 +63,7 @@ public class DeterministicSelectorEngine {
             "未检测到本机 ast-grep（Tree-sitter）CLI，已显式回退至内置结构化符号/正则确定性选择器。", true);
     }
 
+    /** 先按范围找文件，再从文件中截出真正需要复核的代码。 */
     private SelectionResult runBuiltIn(Path root, SelectorDefinition selector, String effectiveKind, String note,
         boolean astGrepFallback) {
         Pattern pattern = compilePattern(selector.pattern(), astGrepFallback);
@@ -71,6 +73,7 @@ public class DeterministicSelectorEngine {
         List<Candidate> candidates = new ArrayList<>();
         boolean truncated = false;
         int scanned = 0;
+        // 逐个文件读，单个文件打不开或是二进制，就接着看下一个。
         for (Path file : files) {
             scanned++;
             String rel = root.relativize(file).toString().replace('\\', '/');
@@ -85,12 +88,14 @@ public class DeterministicSelectorEngine {
                 break;
             }
         }
+        // 按文件名和行号固定顺序，下一步按这个顺序分批。
         candidates.sort(Comparator.comparing(Candidate::file).thenComparingInt(Candidate::startLine)
             .thenComparingInt(Candidate::endLine));
         return new SelectionResult(selector.name(), selector.version(), effectiveKind, note, scanned,
             List.copyOf(candidates), truncated);
     }
 
+    /** 只有确实还有一条装不下时才算截断，恰好装满不算。 */
     private static boolean appendUpToLimit(List<Candidate> target, List<Candidate> found, int maxCandidates) {
         for (Candidate item : found) {
             if (target.size() >= maxCandidates) return true;
@@ -99,6 +104,7 @@ public class DeterministicSelectorEngine {
         return false;
     }
 
+    /** 从 ast-grep 退回查符号时，若没限定符号类型，还可以直接查正文。 */
     private List<Candidate> selectCandidatesInFile(Path file, String rel, List<String> lines, Pattern pattern,
         SelectorDefinition selector, String effectiveKind, boolean astGrepFallback) {
         if (!SelectorDefinition.KIND_SYMBOL.equals(effectiveKind)) {
@@ -111,10 +117,12 @@ public class DeterministicSelectorEngine {
         return symbols;
     }
 
+    /** 命中方法名、签名或方法体任意一处，就把整段定义作为候选。 */
     private List<Candidate> matchSymbols(Path file, String rel, List<String> lines, Pattern pattern,
         SelectorDefinition selector) {
         LanguageSymbolExtractor extractor =
             symbolExtractors.stream().filter(ex -> ex.canExtractFile(file)).findFirst().orElse(null);
+        // 暂时不认识这种语言时，仍能按正则查找。
         if (extractor == null) {
             return matchRegex(rel, lines, pattern, selector);
         }
@@ -130,6 +138,7 @@ public class DeterministicSelectorEngine {
             if (!matched) {
                 continue;
             }
+            // 先用原片段算标识再缩短展示内容，末尾改动也能区分出来。
             String hash =
                 Sha256.hex(rel + ":" + sym.startLine() + ":" + sym.endLine() + ":" + snippet).substring(0, 12);
             out.add(new Candidate("cand_" + hash, rel, sym.startLine(), sym.endLine(), sym.name(),
@@ -138,6 +147,7 @@ public class DeterministicSelectorEngine {
         return out;
     }
 
+    /** 按匹配起点所在行取上下文，保留原文件行号。 */
     private static List<Candidate> matchRegex(String rel, List<String> lines, Pattern pattern,
         SelectorDefinition selector) {
         String joined = String.join("\n", lines);
@@ -146,10 +156,12 @@ public class DeterministicSelectorEngine {
         int lastMatchedLine = -1;
         while (matcher.find()) {
             int matchLine = Texts.lineNumberAt(joined, matcher.start());
+            // 同一行重复出现多次也只取一段，避免模型反复读相同的代码。
             if (matchLine == lastMatchedLine) {
                 continue;
             }
             lastMatchedLine = matchLine;
+            // 第一行和最后一行附近的命中只能向文件内取上下文。
             int start = Math.max(1, matchLine - selector.contextLines());
             int end = Math.min(lines.size(), matchLine + selector.contextLines());
             String snippet = sliceLines(lines, start, end);
@@ -165,6 +177,7 @@ public class DeterministicSelectorEngine {
         return Pattern.compile(regex, Pattern.MULTILINE);
     }
 
+    /** 保留末尾空行，减少截取上下文时与原文件的差异。 */
     private static List<String> readLinesSafely(Path file) {
         try {
             byte[] bytes = Files.readAllBytes(file);
@@ -178,6 +191,7 @@ public class DeterministicSelectorEngine {
         }
     }
 
+    /** 传给模型的片段从原文件行号开始编号，方便直接定位。 */
     private static String sliceLines(List<String> lines, int startLine, int endLine) {
         StringBuilder out = new StringBuilder();
         int from = Math.max(1, startLine);

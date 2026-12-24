@@ -22,8 +22,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 将单轮运行产物绑定到工作区指纹与真实检查记录，并在证据过期时撤销人工验收勾选、
- * 在成功终态按策略文件执行 fail-closed 验证门禁。
+ * 任务收尾时核对这版文件做过哪些检查。旧证据过期就撤掉对应的验收勾选，项目要求的检查没完成也不能报通过。
  */
 @Slf4j
 class RunValidationRecorder {
@@ -96,6 +95,7 @@ class RunValidationRecorder {
         }
     }
 
+    /** 产物已经单独验过，或验完后又被修改时，不能再按整批结果补一条通过。 */
     private static boolean shouldSkipEvidenceWrite(List<String> files, List<String> checks,
         RunArtifactValidationTracker artifactTracker) {
         boolean hasQualifying = checks.stream().anyMatch(c -> VerificationCheck.passingKind(c).qualifies());
@@ -111,6 +111,7 @@ class RunValidationRecorder {
             && (artifactTracker.recordedAllCleanly(files) || artifactTracker.hasDirtySinceCheck(files));
     }
 
+    /** 综合最后的验收阶段和检查后的文件变化，区分失败、通过和没有足够证据。 */
     private String resolveValidationStatus(String sessionId, List<String> effectiveChecks, boolean enforcePolicy,
         RunArtifactValidationTracker artifactTracker) {
         boolean hasQualifying = effectiveChecks.stream().anyMatch(c -> VerificationCheck.passingKind(c).qualifies());
@@ -118,9 +119,11 @@ class RunValidationRecorder {
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         String phase =
             task == null || task.execution() == null ? ExecutionPhase.UNVERIFIED.name() : task.execution().phase();
+        // 任务可能在核验时已经明确失败，不能拿其中一次成功的检查盖过去。
         boolean failed = ExecutionPhase.CHECKS_FAILED.is(phase) || ExecutionPhase.VERIFICATION_FAILED.is(phase)
             || (task != null && TaskControlStatus.VERIFICATION_FAILED.is(task.status()))
             || (!enforcePolicy && hasFailing);
+        // 检查过期只说明现在还无法确定通过，和实际检查失败分开记。
         boolean dirtyCode = artifactTracker != null && artifactTracker.isCodeDirtySincePassingCheck();
         boolean staleOrIncomplete = ExecutionPhase.CHECKS_STALE.is(phase) || dirtyCode
             || (!enforcePolicy && (ExecutionPhase.UNVERIFIED.is(phase) || ExecutionPhase.BLOCKED.is(phase)));
@@ -130,6 +133,7 @@ class RunValidationRecorder {
         return hasQualifying && !staleOrIncomplete ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
     }
 
+    /** 如果实际记录的文件变少了，文件指纹也要跟着重新计算。 */
     private void writeEvidenceIfNeeded(EvidenceContext ctx, String status,
         RunArtifactValidationTracker artifactTracker) {
         if (!ValidationEvidence.FAILED.equals(status)
@@ -145,6 +149,7 @@ class RunValidationRecorder {
             WorkspaceFingerprint.environmentFingerprint(ctx.getWorkspace()), "run", Instant.now()));
     }
 
+    /** 整批检查没通过时，尽量不要把单独验证成功的文件也标成失败。 */
     private static List<String> resolveRecordedFiles(EvidenceContext ctx, String status,
         RunArtifactValidationTracker artifactTracker) {
         if (ValidationEvidence.PASSED.equals(status) || artifactTracker == null) return ctx.getFiles();
@@ -154,6 +159,7 @@ class RunValidationRecorder {
             : ctx.getFiles();
     }
 
+    /** 文件变化让原证据失效时，之前依赖这份证据的验收勾选也要撤掉。 */
     private void revokeAcceptanceIfEvidenceStale(String sessionId, Path workspace) {
         if (validationStatus == null || taskControls == null) {
             return;
@@ -168,10 +174,12 @@ class RunValidationRecorder {
         }
     }
 
+    /** 收尾时按项目要求核对还有哪些验证没做。 */
     private boolean enforceVerificationPolicy(String sessionId, Path workspace, List<String> files,
         List<String> checks) {
         try {
             VerificationPolicyService policies = policiesSupplier == null ? null : policiesSupplier.get();
+            // 没配置检查策略可以继续，配置了但检查过程报错则不能当成通过。
             if (policies == null) {
                 return true;
             }
@@ -183,6 +191,7 @@ class RunValidationRecorder {
         } catch (RuntimeException e) {
             log.warn("验证策略评估失败，任务标记为验证失败：session={}", sessionId, e);
         }
+        // 缺必要检查和策略执行报错都会影响任务状态，避免界面仍显示已完成。
         taskControls.status(sessionId, TaskControlStatus.VERIFICATION_FAILED);
         return false;
     }

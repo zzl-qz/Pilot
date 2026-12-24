@@ -1,6 +1,8 @@
 package com.pilot.server.run;
 
-/** `/plan` 只读规划模式解析器，按词边界识别并提取规划任务描述。 */
+/**
+ * {@code /plan} 后面是要规划的任务，命令和正文之间可以用空格或中英文冒号分开。
+ */
 public record PlanSlashMode(boolean active, String prompt) {
 
     private static final String PREFIX = "/plan"; // 只读规划命令前缀

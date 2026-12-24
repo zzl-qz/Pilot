@@ -21,8 +21,7 @@ import tools.jackson.databind.json.JsonMapper;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Node 子项目清单与脚本解析协作者：解析 pnpm-workspace.yaml / package.json#workspaces、
- * 双配额抽取关键验证脚本并轻探测独立 check-* 脚本。
+ * 从 Node 的工作区声明里找子项目，再看哪些脚本能跑测试、构建或只检查某个功能。
  */
 @Slf4j
 final class MonorepoWorkspaceScripts {
@@ -75,6 +74,7 @@ final class MonorepoWorkspaceScripts {
         if (root == null) return PackageScriptsSummary.EMPTY;
         JsonNode scripts = root.path("scripts");
         if (!scripts.isObject()) return PackageScriptsSummary.EMPTY;
+        // 先看默认测试是不是整套串行测试或浏览器测试，方便后面提醒耗时。
         String testBody = scripts.path("test").asString("").toLowerCase(Locale.ROOT);
         boolean slowFullTest = testBody.contains("--runinband") || testBody.contains("playwright")
             || testBody.contains("cypress") || testBody.contains("jest");
@@ -84,6 +84,7 @@ final class MonorepoWorkspaceScripts {
             if (!isKeyNodeScript(name)) continue;
             (isTargetedCheckScript(name) ? targeted : base).add(name);
         }
+        // 通用脚本和针对某个功能的检查分开留名额，避免其中一类全被挤掉。
         Comparator<String> order =
             Comparator.comparingInt(MonorepoWorkspaceScripts::scriptPriority).thenComparing(String::compareTo);
         List<String> keptBase = base.stream().sorted(order).limit(MAX_BASE_SCRIPTS).toList();
@@ -98,6 +99,7 @@ final class MonorepoWorkspaceScripts {
         if (scriptsDir == null || !Files.isDirectory(scriptsDir) || Files.isSymbolicLink(scriptsDir)) {
             return List.of();
         }
+        // 只查脚本目录下一层的普通文件，不能顺着链接到别处找。
         try (Stream<Path> files = Files.list(scriptsDir)) {
             return files.filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p))
                 .map(p -> p.getFileName().toString())
@@ -109,6 +111,7 @@ final class MonorepoWorkspaceScripts {
         }
     }
 
+    /** 从 pnpm 清单里只提取 packages 下面列出的路径。 */
     static List<String> readPnpmWorkspacePatterns(Path root) {
         String text = readSmallUtf8(root.resolve("pnpm-workspace.yaml"));
         if (text.isEmpty()) {
@@ -121,6 +124,7 @@ final class MonorepoWorkspaceScripts {
             if (stripped.isEmpty() || stripped.startsWith("#")) {
                 continue;
             }
+            // 遇到没有缩进的新配置项时，上一段列表就结束了。
             if (!Character.isWhitespace(rawLine.charAt(0))) {
                 inPackages = stripped.startsWith("packages:");
                 continue;
@@ -132,6 +136,7 @@ final class MonorepoWorkspaceScripts {
         return patterns;
     }
 
+    /** 有的项目直接给 workspaces 数组，有的把它放在 workspaces.packages 里。 */
     static List<String> readPackageJsonWorkspaces(Path root) {
         JsonNode tree = readJsonTreeQuietly(root.resolve("package.json"), null);
         if (tree == null) return List.of();
@@ -158,6 +163,7 @@ final class MonorepoWorkspaceScripts {
         }
     }
 
+    /** 只把清单开头的一段交给解析器，读不到就少给一条提示。 */
     static String readSmallUtf8(Path file) {
         if (file == null || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return "";
@@ -171,6 +177,7 @@ final class MonorepoWorkspaceScripts {
         }
     }
 
+    /** 引号里的井号可能属于路径，没加引号时再找行尾注释。 */
     private static String stripYamlValue(String raw) {
         String s = raw.strip();
         if (s.isEmpty()) {
@@ -185,6 +192,7 @@ final class MonorepoWorkspaceScripts {
         return (comment >= 0 ? s.substring(0, comment) : s).strip();
     }
 
+    /** 单独挑出能针对某一部分跑的检查，别把通用类型检查也算进来。 */
     private static boolean isTargetedCheckScript(String name) {
         String lower = name.strip().toLowerCase(Locale.ROOT);
         return !TYPECHECK_SCRIPTS.contains(lower)
@@ -195,11 +203,13 @@ final class MonorepoWorkspaceScripts {
         return lower.startsWith(prefix + ":") || lower.startsWith(prefix + "-") || lower.startsWith(prefix + "_");
     }
 
+    /** 脚本放不下时按用途决定先展示哪些，同类脚本再按名字排。 */
     private static int scriptPriority(String name) {
         String lower = name.strip().toLowerCase(Locale.ROOT);
         if (TYPECHECK_SCRIPTS.contains(lower)) {
             return PRIORITY_TYPECHECK;
         }
+        // 区分项目默认命令和带后缀的变体，方便优先展示通用入口。
         if (TYPECHECK_PREFIXES.stream().anyMatch(p -> hasPrefixDelim(lower, p))) {
             return PRIORITY_TYPECHECK_VARIANT;
         }
@@ -218,6 +228,7 @@ final class MonorepoWorkspaceScripts {
         if (hasPrefixDelim(lower, "build")) {
             return PRIORITY_BUILD_VARIANT;
         }
+        // 按功能拆开的 check、verify 和 test 各自归到对应组。
         if (hasPrefixDelim(lower, "check")) {
             return PRIORITY_DOMAIN_CHECK;
         }

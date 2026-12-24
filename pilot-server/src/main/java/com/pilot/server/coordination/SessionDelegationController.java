@@ -24,10 +24,7 @@ import com.pilot.server.coordination.SessionDelegationOrchestrator.MergeResult;
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
 
 /**
- * 多会话主从委派与主动看门狗 REST 控制器。
- *
- * <p>严格对齐前端委派与看门狗字段契约，并将 {@link CoordinationRefusedException}
- * 统一映射为 403/404/409 结构化拒绝响应。
+ * 页面从这里派出任务、调整要求或收回改动，也可以查看巡检情况和立即发起一次检查。
  */
 @RestController
 public class SessionDelegationController {
@@ -63,6 +60,7 @@ public class SessionDelegationController {
     public record CancelCommand(String reason) {
     }
 
+    /** 一个会话既能把任务交出去，也能接别人的任务，界面分两组展示。 */
     @GetMapping("/api/sessions/{sessionId}/delegations")
     public SessionDelegationsPayload listDelegations(@PathVariable String sessionId) {
         requireSessionExists(sessionId);
@@ -71,6 +69,7 @@ public class SessionDelegationController {
             orchestrator.listWorkerViews(sessionId));
     }
 
+    /** 由路径里的会话发起委派，默认允许自动重试，独立工作树要明确开启。 */
     @PostMapping("/api/sessions/{sessionId}/delegations")
     public DelegationView dispatch(@PathVariable String sessionId, @RequestBody DispatchCommand body) {
         Checks.isNotNull(body, "请求体不能为空");
@@ -81,6 +80,7 @@ public class SessionDelegationController {
         return orchestrator.dispatch(request);
     }
 
+    /** 向已派出的任务补充要求，能否立即送入当前运行由执行会话的状态决定。 */
     @PostMapping("/api/sessions/{sessionId}/delegations/{delegationId}/steer")
     public SteerResult steer(@PathVariable String sessionId, @PathVariable String delegationId,
         @RequestBody SteerCommand body) {
@@ -89,6 +89,7 @@ public class SessionDelegationController {
         return orchestrator.steer(sessionId, delegationId, body.message());
     }
 
+    /** 取消可以不写原因，已有委派编号就能确定要停止哪一项。 */
     @PostMapping("/api/sessions/{sessionId}/delegations/{delegationId}/cancel")
     public DelegationView cancel(@PathVariable String sessionId, @PathVariable String delegationId,
         @RequestBody(required = false) CancelCommand body) {
@@ -97,6 +98,7 @@ public class SessionDelegationController {
         return orchestrator.cancel(sessionId, delegationId, reason);
     }
 
+    /** 请求把这项委派的改动合回发起方，是否允许合并还得检查分支和执行状态。 */
     @PostMapping("/api/sessions/{sessionId}/delegations/{delegationId}/merge")
     public MergeResult merge(@PathVariable String sessionId, @PathVariable String delegationId) {
         touchPresence(sessionId);
@@ -136,12 +138,14 @@ public class SessionDelegationController {
                 "没有这个会话：" + sessionId));
     }
 
+    /** 访问委派页面也算一次会话活动，刷新在线时间。 */
     private void touchPresence(String sessionId) {
         if (presence != null) {
             presence.markOnline(sessionId);
         }
     }
 
+    /** 让界面分清委派找不到、状态已经变化和当前会话无权操作。 */
     private static HttpStatus statusOf(CoordinationRefusedException refused) {
         return switch (refused.code()) {
             case CoordinationRefusedException.NOT_FOUND -> HttpStatus.NOT_FOUND;

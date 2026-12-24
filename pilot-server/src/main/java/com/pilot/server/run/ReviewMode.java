@@ -2,7 +2,9 @@ package com.pilot.server.run;
 
 import com.pilot.kit.util.Copies;
 
-/** `/review` 独立只读审查模式解析器，在服务端按词边界识别并提取审查范围。 */
+/**
+ * {@code /review} 让模型只读审查指定范围，省略范围时默认看当前工作区的未提交改动。
+ */
 public record ReviewMode(boolean active, String scope) {
 
     private static final String PREFIX = "/review"; // 审查模式命令前缀

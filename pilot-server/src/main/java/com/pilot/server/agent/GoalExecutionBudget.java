@@ -27,8 +27,8 @@ import com.pilot.server.run.ExecutionPhase;
 import com.pilot.server.run.TaskControlService;
 
 /**
- * Goal / 普通执行的请求数、活跃时长与 Token 预算控制协作者：负责预算扣减、用量累计、
- * 收尾/核验预留额度管理、带预算统计的模型客户端包装与子代理用量回流。
+ * 统计主任务和子任务一共用了多少请求、时间和输入输出额度。
+ * 普通执行、核验和最后一次总结各有自己的限额，避免任务做完却没法告诉用户结果。
  */
 class GoalExecutionBudget {
 
@@ -72,18 +72,21 @@ class GoalExecutionBudget {
         this.stateSupplier = Checks.isNotNull(stateSupplier, "stateSupplier 不能为空");
         this.stateCommitter = Checks.isNotNull(stateCommitter, "stateCommitter 不能为空");
         this.updateNotifier = Checks.isNotNull(updateNotifier, "updateNotifier 不能为空");
+        // 普通任务和目标任务各有一组限额，过小的配置留出最低执行空间。
         this.requestBudget = requestBudget <= 0 ? GoalExecutionPolicy.DEFAULT_GOAL_MAX_REQUESTS : requestBudget;
         this.directMaxRequests = Math.max(4, Math.min(this.requestBudget, directMaxRequests));
         this.directMaxInputTokens = Math.max(50_000L, directMaxInputTokens);
         this.directMaxOutputTokens = Math.max(5_000L, directMaxOutputTokens);
         this.directMaxActiveMillis = Math.max(60_000L, directMaxActiveMillis);
         this.maxInputTokens = Math.max(10_000L, maxInputTokens);
+        // 目标任务还限制折算后的输入，这个上限不能高于原始输入总额。
         this.maxEffectiveInputTokens =
             Math.min(this.maxInputTokens, GoalExecutionPolicy.DEFAULT_MAX_EFFECTIVE_INPUT_TOKENS);
         this.maxOutputTokens = Math.max(1_000L, maxOutputTokens);
         this.maxActiveMillis = Math.max(60_000L, maxActiveMillis);
     }
 
+    /** 缓存命中的部分按较低权重计入，最多只能抵扣这次实际输入的量。 */
     static long effectiveInputTokens(long inputTokens, long cachedInputTokens) {
         long total = Math.max(0L, inputTokens);
         long cached = Math.clamp(cachedInputTokens, 0L, total);
@@ -114,11 +117,13 @@ class GoalExecutionBudget {
         return (state.requests() - state.requestAllowance()) < requestBudget;
     }
 
+    /** 审查能否再试一次取决于本段剩余请求数，也要尊重用户取消。 */
     boolean canRetryReviewer(TaskControlService.Execution state) {
         long used = state.requests() - state.requestAllowance();
         return !cancelled.getAsBoolean() && used < requestBudget;
     }
 
+    /** 还剩最后几次请求时提醒模型先做验证，已经在收尾就不用再提醒。 */
     String approachingBudgetReminder(TaskControlService.Execution state) {
         long limit = ExecutionMode.GOAL.is(state.mode()) ? requestBudget : directMaxRequests;
         long remaining = limit - (state.requests() - state.requestAllowance());
@@ -128,11 +133,13 @@ class GoalExecutionBudget {
         return null;
     }
 
+    /** 按本段实际消耗逐项检查，任意一项用完都先保存进度再等继续。 */
     synchronized void checkBudget() {
         Checks.isTrue(!cancelled.getAsBoolean(), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停或取消"));
         TaskControlService.Execution state = stateSupplier.get();
         TaskControlService.Usage usage = state.usage();
         boolean goal = ExecutionMode.GOAL.is(state.mode());
+        // 开新一段不会清掉历史累计值，算本段用量要减去开段时已有的部分。
         long requests = state.requests() - state.requestAllowance();
         long active = state.activeMillis() - state.timeAllowanceMillis();
         long input = Math.max(0L, usage.inputTokens() - usage.inputAllowance());
@@ -140,6 +147,7 @@ class GoalExecutionBudget {
             Math.clamp(usage.cache().cachedInputTokens() - usage.cache().cachedInputAllowance(), 0L, input);
         long effectiveInput = effectiveInputTokens(input, cachedInput);
         long output = Math.max(0L, usage.outputTokens() - usage.outputAllowance());
+        // 普通执行和目标模式共用计数，但停下来的门槛不同。
         long requestLimit = goal ? requestBudget : directMaxRequests;
         long activeLimit = goal ? maxActiveMillis : directMaxActiveMillis;
         long inputLimit = goal ? maxInputTokens : directMaxInputTokens;
@@ -151,6 +159,7 @@ class GoalExecutionBudget {
         if (active >= activeLimit) {
             throw budgetStop(mode, "模型活跃时间(ms)", active, activeLimit);
         }
+        // 命中缓存能减少折算后的输入，原始总量依然有上限。
         if (goal && effectiveInput >= maxEffectiveInputTokens && maxEffectiveInputTokens < inputLimit) {
             throw budgetStop(mode, "累计有效输入 token", effectiveInput, maxEffectiveInputTokens);
         }
@@ -162,12 +171,15 @@ class GoalExecutionBudget {
         }
     }
 
+    /** 普通请求、核验和最后总结各有额度限制，检查通过再记一次请求。 */
     synchronized void chargeRequest(boolean child) {
         if (finalizing) {
+            // 最后一次请求只留给主任务写总结，不能再派给子任务。
             Checks.isTrue(!child, () -> new Stop(RunFailureCode.BUDGET_LIMITED, "主任务已进入收尾，停止派生请求"));
             Checks.isTrue(!finalizationUsed, () -> new Stop(RunFailureCode.BUDGET_LIMITED, "收尾请求已使用"));
             finalizationUsed = true;
         } else if (reviewing && !child) {
+            // 主任务核验可以用预留次数，普通子任务仍按原来的预算算。
             TaskControlService.Execution state = stateSupplier.get();
             long used = state.requests() - state.requestAllowance();
             long normalLimit = ExecutionMode.GOAL.is(state.mode()) ? requestBudget : directMaxRequests;
@@ -179,6 +191,7 @@ class GoalExecutionBudget {
         stateCommitter.accept(current -> current.withRequests(current.requests() + 1));
     }
 
+    /** 只有提供方明确报告了缓存命中量才把它记进累计值。 */
     synchronized void addUsage(long elapsedMillis, ModelUsage delta) {
         ModelUsage usage = delta == null ? ModelUsage.unknown() : delta;
         long cachedDelta = usage.cacheReadObserved() ? usage.cachedInputTokens() : 0L;
@@ -193,6 +206,7 @@ class GoalExecutionBudget {
         });
     }
 
+    /** 所有对话入口都在真正发请求前扣次数，失败了也要算已经花掉的时间。 */
     ModelClient budgetedClient() {
         // 能力与降级由 DelegatingModelClient 统一转发，预算拦截由本包装的 chat/chargeRequest 负责
         return new DelegatingModelClient(model) {
@@ -220,6 +234,7 @@ class GoalExecutionBudget {
                         () -> model.chat(messages, tools, delta, reasoning));
                     return response;
                 } finally {
+                    // 请求抛错时拿不到用量，计时仍然有效。
                     long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
                     addUsage(elapsed, response == null ? ModelUsage.unknown() : response.usage());
                 }
@@ -243,17 +258,21 @@ class GoalExecutionBudget {
         };
     }
 
+    /** 告诉用户具体是哪一项用完了，以及继续后怎么算额度。 */
     private Stop budgetStop(String mode, String metric, long actual, long limit) {
         String reason = mode + "本段" + metric + "已达到 " + actual + "/" + limit + "；已有进度和证据已保存。继续执行会开启新一段额度。";
         return new Stop(RunFailureCode.BUDGET_LIMITED, reason + "\n\n" + budgetWindDown(stateSupplier.get(), reason));
     }
 
+    /** 预算用完时交代做到哪一步、还缺什么，方便下一段接手。 */
     private String budgetWindDown(TaskControlService.Execution state, String reason) {
         TaskControlService.TaskContract task = taskSupplier.get();
+        // 把实际跑过的检查单列出来，不把一份计划当成已完成的工作。
         String verification = state.evidence().stream().filter(GoalEvidence::isVerificationAttempt)
             .map(e -> "- " + Objects.toString(e.check(), e.tool()) + " [" + e.status() + "]")
             .reduce((left, right) -> left + "\n" + right).orElse("- 暂无可确认的验证记录");
         String completed = ExecutionPhase.VERIFIED.is(state.phase()) ? "- 当前执行状态已通过核验" : "- 尚无可以宣称完成的必需条件";
+        // 有明确缺项就优先交代缺项，避免只留下“预算用完了”。
         String remaining = state.gap().isBlank() ? reason : state.gap();
         String next = state.nextAction().isBlank() ? "继续后先对照缺口执行一个能产生新证据的动作" : state.nextAction();
         return prompts.render("loop/budget-wind-down",

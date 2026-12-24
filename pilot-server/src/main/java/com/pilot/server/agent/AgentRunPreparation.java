@@ -54,7 +54,8 @@ import com.pilot.server.workspace.RunSnapshotService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 单次 Agent 运行前准备门面：统一协调上下文与提示词、权限与沙箱、模型路由、预定位与执行工具装配，实例不保存运行间状态。
+ * 要看模型开跑前拿到了什么，先看 {@code prepare} 返回的 {@link PreparedRun}。
+ * 等本轮权限、预算和审批方式确定后，{@code configureExecutionTools} 再补齐子任务和浏览器等工具。
  */
 @Component
 public class AgentRunPreparation extends AgentRunPrepWiring {
@@ -85,6 +86,7 @@ public class AgentRunPreparation extends AgentRunPrepWiring {
         executionTools.releaseBrowserControl(sessionId);
     }
 
+    /** 是否检查任务完成情况按这次的设置决定，计划内容则等用到时再读。 */
     @Override
     public AgentLoop.Config loopConfig(PreparedRun prepared, String sessionId) {
         CompletionGateSettings gateSettings = this.completionGateSettings;
@@ -104,6 +106,7 @@ public class AgentRunPreparation extends AgentRunPrepWiring {
             new MainModelRouting(modelSettings, null, null));
     }
 
+    /** 选好主模型时也要告诉它，哪些工具必须留在本地检查权限。 */
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
         Consumer<RequestReport> reports, MainModelRouting routing) {
         return modelRouter.meteredMainClient(prepared, delegate, sessionId, runId, reports, routing,
@@ -288,6 +291,7 @@ public class AgentRunPreparation extends AgentRunPrepWiring {
         Consumer<SessionEvent> sink, ApprovalBroker approvals, ConversationRepository conversations,
         ModelSettings modelSettings, GitWorktrees worktrees, CoordinateSessionTool.PeerNotifier peerNotifier,
         BooleanSupplier writesAllowed, Supplier<AgentLoop> activeLoop) {
+        /** 允许调用方省略回调，子任务发起请求时就不用逐个判断有没有接收方。 */
         ExecutionToolsContext {
             writesAllowed = writesAllowed == null ? () -> true : writesAllowed;
             childUsage = childUsage == null ? SpawnAgentTool.UsageSink.none() : childUsage;
@@ -334,6 +338,7 @@ public class AgentRunPreparation extends AgentRunPrepWiring {
         boolean continuation, List<Message> history, boolean unattended, String automationGoal, boolean fullAccess,
         Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot, boolean hasCurrentAttachments,
         ModelProfile modelProfile) {
+        /** 没有工具快照和存过一份空快照含义不同，前者还要从历史里推断。 */
         public PreparationInput {
             history = List.copyOf(history);
             nativeCapabilities = Set.copyOf(nativeCapabilities);
@@ -361,6 +366,7 @@ public class AgentRunPreparation extends AgentRunPrepWiring {
         List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
         boolean planMode, boolean browserMode, boolean egoBrowserMode, GoalMode goalMode, boolean teamworkMode,
         boolean swarmMode, boolean boostMode, boolean grillMode) {
+        /** 记住开跑时的工具和提示，后续启用新工具不应改掉起点。 */
         public PreparedRun {
             availableTools = Set.copyOf(availableTools);
             promptSources = List.copyOf(promptSources);

@@ -18,7 +18,7 @@ import com.pilot.server.workspace.ChangeService;
 import com.pilot.server.workspace.RunSnapshotService;
 
 /**
- * 运行控制接口：取消执行、暂停任务、查看本轮文件改动与按快照回滚。
+ * 按运行编号暂停或取消任务，也能查看它改过的文件并恢复到执行前。
  */
 @RestController
 @RequestMapping("/api/runs")
@@ -34,6 +34,7 @@ public class RunController {
         this.changes = Checks.isNotNull(changes, "ChangeService 不能为空");
     }
 
+    /** 只接受仍在执行的运行编号，已经结束的任务按找不到处理。 */
     @PostMapping("/{runId}/cancel")
     public CancelResponse cancel(@PathVariable String runId) {
         boolean cancelled = runStarter.cancel(runId);
@@ -42,6 +43,7 @@ public class RunController {
         return new CancelResponse(runId, true);
     }
 
+    /** 暂停不是立即结束，已经在暂停时再次请求会返回冲突。 */
     @PostMapping("/{runId}/pause")
     public CancelResponse pause(@PathVariable String runId) {
         Checks.isTrue(runStarter.pause(runId), () -> new ResponseStatusException(HttpStatus.CONFLICT, "任务已结束或正在暂停"));
@@ -71,6 +73,7 @@ public class RunController {
     public RunSnapshotService.RollbackReport rollback(@PathVariable String runId) {
         RunSnapshotService.SnapshotMeta meta = Checks.isNotNull(snapshots.meta(runId),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有该运行的回滚快照: " + runId));
+        // 回滚会覆盖工作区文件，先为这次还原单独占用目录，避免与正在执行的任务互相覆盖。
         String operationId = "restore_" + UUID.randomUUID();
         Path workspace = Path.of(meta.workspace());
         Checks.isTrue(runStarter.lockWorkspace(operationId, workspace),
@@ -83,10 +86,12 @@ public class RunController {
         } catch (RuntimeException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage());
         } finally {
+            // 即使恢复中途失败，也要释放这次回滚占用的目录。
             runStarter.abandon(operationId);
         }
     }
 
+    /** 还没有最终差异时，只检查快照记下的文件，免得把其他改动也算到本轮。 */
     private ChangeService.RunChangeReport resolveRunChangeReport(String runId) {
         ChangeService.RunChangeReport report = snapshots.changes(runId);
         if (report != null) return report;

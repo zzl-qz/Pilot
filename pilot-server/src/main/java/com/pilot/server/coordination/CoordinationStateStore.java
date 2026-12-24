@@ -26,9 +26,8 @@ import lombok.Setter;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 协调状态的原子落盘实现：整份快照写入 {@code coordination/state.json}。
- *
- * <p>仅持久化协作请求、文件占用与交接记录，运行时在线状态不落盘，避免重启后残留假在线。
+ * 把文件占用、协作请求和交接记录一起存到 {@code coordination/state.json}。
+ * 在线状态只跟本次连接有关，不能重启后还把旧会话当作在线。
  */
 @Component
 public class CoordinationStateStore implements CoordinationSnapshotStore {
@@ -41,6 +40,7 @@ public class CoordinationStateStore implements CoordinationSnapshotStore {
         this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
     }
 
+    /** 初次使用没有文件就从空记录开始，已有文件损坏时停下来，避免误放开别人的占用。 */
     @Override
     public CoordinationSnapshot load() {
         Path file = stateFile();
@@ -55,6 +55,7 @@ public class CoordinationStateStore implements CoordinationSnapshotStore {
         }
     }
 
+    /** 占用、请求和交接一起替换，防止服务突然退出时只留下其中一部分。 */
     @Override
     public void save(CoordinationSnapshot snapshot) {
         Checks.isNotNull(snapshot, "snapshot 不能为空");
@@ -84,6 +85,7 @@ public class CoordinationStateStore implements CoordinationSnapshotStore {
         ClaimPayload() {
         }
 
+        /** 记下原来的领取和到期时间，重启不能让文件从头再占一轮。 */
         static ClaimPayload of(CoordinationClaim claim) {
             ClaimPayload payload = new ClaimPayload();
             payload.id = claim.id();
@@ -134,6 +136,7 @@ public class CoordinationStateStore implements CoordinationSnapshotStore {
             return payload;
         }
 
+        /** 旧请求可能没写到期时间，空值保持原样。 */
         CoordinationRequest toRequest() {
             return new CoordinationRequest(id, projectId, fromSessionId, toSessionId, reason, taskId,
                 CoordinationRequestStatus.valueOf(status), Instant.parse(createdAt), Instant.parse(updatedAt),
@@ -158,6 +161,7 @@ public class CoordinationStateStore implements CoordinationSnapshotStore {
         HandoffPayload() {
         }
 
+        /** 连同交给谁、交接说明和截止时间一起保存，重启后接收方才能接着处理。 */
         static HandoffPayload of(CoordinationHandoff handoff) {
             HandoffPayload payload = new HandoffPayload();
             payload.id = handoff.id();
@@ -198,6 +202,7 @@ public class CoordinationStateStore implements CoordinationSnapshotStore {
             return payload;
         }
 
+        /** 恢复文件里的协作记录，谁在线要等本次连接重新登记。 */
         CoordinationSnapshot toSnapshot() {
             return new CoordinationSnapshot(null, List.of(),
                 claims == null ? List.of() : claims.stream().map(ClaimPayload::toClaim).toList(),

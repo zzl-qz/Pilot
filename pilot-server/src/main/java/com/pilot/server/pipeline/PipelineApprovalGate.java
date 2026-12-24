@@ -21,7 +21,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 流水线审批门禁协作者：处理运行前审批、步骤卡点审批与高危命令人工放行。
+ * 整条流水线、特定步骤和高危命令可以分别要求确认。
+ * 一次同意只对应当前的审批编号，后面的高危命令仍要另问。
  */
 @Slf4j
 class PipelineApprovalGate {
@@ -62,6 +63,7 @@ class PipelineApprovalGate {
         this.liveState = Checks.isNotNull(liveState, "liveState 不能为空");
     }
 
+    /** 发起一次确认，等用户作出选择后用同一个编号通知界面。 */
     ApprovalOutcome requestApproval(RunContext ctx, int stepIndex, String stepName, String stepType, int attempt,
         ApprovalSpec spec) {
         if (ctx.getApprovals() == null) {
@@ -77,6 +79,7 @@ class PipelineApprovalGate {
         args.putAll(spec.getExtraArgs());
         Map<String, Object> immutableArgs = Map.copyOf(args);
 
+        // 先登记等待结果的位置再弹出审批，用户立即点确认也能收到。
         CompletableFuture<Boolean> decision = ctx.getApprovals().register(ctx.getSessionId(), callId,
             ToolNames.RUN_PIPELINE, spec.getPrompt(), immutableArgs);
         ctx.getEvents().accept(new ApprovalRequired(callId, ToolNames.RUN_PIPELINE, spec.getPrompt(), immutableArgs,
@@ -88,6 +91,7 @@ class PipelineApprovalGate {
                 callId),
             stepIndex >= 1);
 
+        // 等待异常按拒绝处理，只有明确同意才允许往下走。
         boolean approved;
         try {
             approved = Boolean.TRUE.equals(decision.join());
@@ -95,6 +99,7 @@ class PipelineApprovalGate {
             log.debug("流水线审批 {} 等待异常: {}", callId, e.getMessage());
             approved = false;
         }
+        // 拒绝原因只取一次，界面和执行结果都用这份。
         String reason = ctx.getApprovals().takeRejectionReason(callId);
         String cleanReason = reason == null ? "" : reason.strip();
         ctx.getEvents().accept(new ApprovalResolved(callId,
@@ -102,8 +107,10 @@ class PipelineApprovalGate {
         return new ApprovalOutcome(approved, cleanReason);
     }
 
+    /** 流水线已经获批，遇到高危命令仍要单独征求同意。 */
     CommandOutcome executeCommandWithGate(RunContext ctx, PipelineDefinition.Step step, int stepIndex, int attempt,
         String command, CommandExecutor commandExecutor, boolean defaultExecutor) {
+        // 空命令、换行和空字符一律拒绝，不给手动放行的入口。
         if (command == null || command.isBlank() || command.indexOf('\0') >= 0 || command.indexOf('\n') >= 0
             || command.indexOf('\r') >= 0) {
             return new CommandOutcome(126,
@@ -113,6 +120,7 @@ class PipelineApprovalGate {
         if (hazard == null) {
             return commandExecutor.run(ctx.getWorkspace(), command);
         }
+        // 命令有风险却无法询问用户时，停在这里。
         if (ctx.getApprovals() == null) {
             return new CommandOutcome(126, "命令被安全策略拒绝：" + hazard);
         }
@@ -124,6 +132,7 @@ class PipelineApprovalGate {
         if (!gate.isApproved()) {
             return new CommandOutcome(126, gate.message("用户拒绝执行高危命令（" + hazard + "）"));
         }
+        // 先让界面退出等待状态，再执行用户刚刚确认的这条命令。
         liveState.publishUpdate(ctx, ctx.stepEvent(PipelineRunner.STATUS_RUNNING, stepIndex, step,
             PipelineRunner.STATUS_RUNNING, attempt, elapsed(ctx.getStartedAtMs()), "高危命令已批准，正在执行：" + command), true);
         return defaultExecutor
@@ -132,6 +141,7 @@ class PipelineApprovalGate {
             : commandExecutor.run(ctx.getWorkspace(), command);
     }
 
+    /** 整条流水线开始前先列出执行顺序，让用户知道这次会跑哪些步骤。 */
     static ApprovalSpec preRunApprovalSpec(PipelineDefinition definition) {
         String stepList = definition.steps().stream().map(PipelineDefinition.Step::displayName)
             .reduce((a, b) -> a + " → " + b).orElse("");
@@ -141,6 +151,7 @@ class PipelineApprovalGate {
             Map.of("stage", "pre_run", "totalSteps", definition.steps().size()));
     }
 
+    /** 优先显示该步骤自己写的确认内容，否则补上它在流水线里的位置。 */
     static ApprovalSpec stepApprovalSpec(PipelineDefinition def, PipelineDefinition.Step step, int stepIndex) {
         String prompt = step.approvalPrompt().isEmpty() ? "确认执行流水线 `" + def.name() + "` 第 " + stepIndex + "/"
             + def.steps().size() + " 步 `" + step.displayName() + "`（" + step.kind() + "）" : step.approvalPrompt();

@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.coordination.SessionPresence;
 
 /**
- * 会话运行时在线登记表：仅存于内存，连接关闭或超过 TTL 后自动失效。
+ * 谁在线只看本次服务收到的活动记录。正常断开时移除，意外失联也会在超时后失效。
  */
 @Component
 public class SessionPresenceRegistry implements SessionPresence {
@@ -39,6 +39,7 @@ public class SessionPresenceRegistry implements SessionPresence {
         onlineAt.remove(sessionId);
     }
 
+    /** 用最后一次活动时间判断，断线时来不及注销的会话也会过期。 */
     @Override
     public boolean isOnline(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
@@ -49,6 +50,7 @@ public class SessionPresenceRegistry implements SessionPresence {
             return false;
         }
         if (System.currentTimeMillis() - seen > ttlMillis) {
+            // 只删除刚才读到的旧时间，避免把这期间收到的新心跳也清掉。
             onlineAt.remove(sessionId, seen);
             return false;
         }

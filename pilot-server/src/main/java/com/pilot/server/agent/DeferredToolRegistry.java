@@ -7,7 +7,7 @@ import java.util.concurrent.ConcurrentMap;
 import org.springframework.stereotype.Component;
 
 /**
- * 会话级延迟工具快照注册表，由运行服务在激活延迟工具后显式更新。
+ * 记下每个会话额外打开过哪些工具，让后续请求能继续使用。
  */
 @Component
 public class DeferredToolRegistry {

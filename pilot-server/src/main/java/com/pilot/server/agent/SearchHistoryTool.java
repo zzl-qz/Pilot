@@ -40,6 +40,7 @@ public class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHistoryT
         this.resolver = Checks.isNotNull(resolver, "resolver 不能为空");
     }
 
+    /** 传了会话编号就直接看指定对话，按关键词搜时同时展示会话和命中原文。 */
     @Override
     public String execute(Args args) {
         if (args == null) {
@@ -69,6 +70,7 @@ public class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHistoryT
         return renderSearchResult(matched, hits.items(), max);
     }
 
+    /** 会话列表帮用户定位对话，片段再说明具体是哪句话匹配上了。 */
     private String renderSearchResult(List<Session> matched, List<MessageLibrary.Hit> hitItems, int max) {
         StringBuilder out = new StringBuilder("## 历史对话搜索结果\n");
         appendMatchedSessions(out, matched);
@@ -98,6 +100,7 @@ public class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHistoryT
         int max) {
         Map<String, Session> byId = new LinkedHashMap<>();
         String needle = query.toLowerCase(Locale.ROOT);
+        // 优先展示标题或工作区直接匹配的会话，仍需遵守用户选的项目范围。
         for (Session item : sessions.list()) {
             if (projectId != null && !projectId.isBlank() && !projectId.equals(item.projectId())) {
                 continue;
@@ -108,6 +111,7 @@ public class SearchHistoryTool extends BoundTool.ParallelReadOnly<SearchHistoryT
                 byId.putIfAbsent(item.id(), item);
             }
         }
+        // 再从正文命中的消息补足名额，哪怕命中多条也只列一次该会话。
         for (MessageLibrary.Hit hit : hits) {
             if (byId.size() >= max) {
                 break;

@@ -33,7 +33,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 运行前提示词、任务上下文与记忆装配协作者：负责稳定前缀/动态分段系统提示词、任务计划摘要、技能激活与本轮记忆召回。
+ * 拼出模型每次请求前看到的说明。稳定的项目规则放在前面，容易变化的技能和记忆放在后面。
  */
 @Slf4j
 class AgentRunPrepPromptAssembler {
@@ -78,12 +78,14 @@ class AgentRunPrepPromptAssembler {
         this.workProducts = workProducts;
     }
 
+    /** 项目规则和模式说明放前面，容易变化的技能列表、记忆放最后。 */
     List<ContextComposition.Source> systemPromptParts(String workspace, Set<String> availableTools,
         SkillCatalog catalog, PromptModes modes) {
         Map<String, String> variables = new LinkedHashMap<>(PromptLibrary.environment(workspace));
         variables.put("skills", skills.catalogText(catalog));
         List<ContextComposition.Source> staticParts = new ArrayList<>();
         List<ContextComposition.Source> dynamicParts = new ArrayList<>();
+        // 技能目录会随安装情况变化，单独留到后面拼。
         for (ContextComposition.Source source : PROMPTS.systemParts(variables, availableTools)) {
             if ("skills".equals(source.category())) {
                 dynamicParts.add(source);
@@ -124,6 +126,7 @@ class AgentRunPrepPromptAssembler {
         return () -> currentTaskContext(sessionId, initialPlan, runDate);
     }
 
+    /** 把用户点名的技能补入本次对话。找不到时也明确告诉模型，免得它照猜的执行。 */
     List<Message> activateSkill(List<Message> history, String workspace, String requestedSkill) {
         if (requestedSkill == null) {
             return history;
@@ -163,8 +166,10 @@ class AgentRunPrepPromptAssembler {
         }
     }
 
+    /** 只读场景只选一套说明，避免一边要求审查、一边又让模型执行修改。 */
     private void appendModeSection(List<ContextComposition.Source> staticParts, PromptModes modes,
         Set<String> availableTools) {
+        // 审查有自己的范围，优先于旁路问答和计划模式。
         if (modes.getReview().active()) {
             staticParts.add(new ContextComposition.Source("system",
                 PROMPTS.render("review/protocol", Map.of("scope", modes.getReview().scopeText())).strip()));
@@ -182,12 +187,14 @@ class AgentRunPrepPromptAssembler {
         }
     }
 
+    /** 真正执行时可以同时指定多个模式，各自的要求都要保留。 */
     private void appendActiveModeProtocols(List<ContextComposition.Source> staticParts, PromptModes modes,
         Set<String> availableTools) {
         if (modes.isBrowserMode()) {
             staticParts
                 .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
         }
+        // 用户点名了 Ego 时还要说清楚用哪个入口，免得模型改走命令行。
         if (modes.isEgoBrowserMode()) {
             staticParts.add(new ContextComposition.Source("system",
                 "当前已通过 /ego-browser 将本轮 browser_agent 浏览器子代理定向路由至本机 Ego Lite 引擎（保留 Pilot 审批、敏感页拦截与事实证据链，且不受命令沙箱限制）。请直接调用 browser_agent 执行网页操作，不要通过 run_command 调用 ego-browser CLI；若本机 Ego Lite 未就绪，请如实反馈探测原因，不得伪造页面结果。"));
@@ -205,6 +212,7 @@ class AgentRunPrepPromptAssembler {
             staticParts
                 .add(new ContextComposition.Source("system", PROMPTS.render("boost/protocol", Map.of()).strip()));
         }
+        // 流水线除了模式名，还可能带着用户指定的任务名和参数。
         PipelineMode pipelineMode = modes.getPipelineMode();
         if (pipelineMode == null || !pipelineMode.active()) return;
         String target = pipelineMode.pipelineName();
@@ -215,6 +223,7 @@ class AgentRunPrepPromptAssembler {
         staticParts.add(new ContextComposition.Source("system", hint.toString()));
     }
 
+    /** 当前确实能派子任务，才提示模型怎么分工。 */
     private void appendGoalProtocol(List<ContextComposition.Source> staticParts, PromptModes modes,
         Set<String> availableTools) {
         if (!modes.isGoalMode()) return;
@@ -224,6 +233,7 @@ class AgentRunPrepPromptAssembler {
         }
     }
 
+    /** 把原始任务和当前计划放在一起，防止模型只盯着最后一轮的要求。 */
     private String currentTaskContext(String sessionId, String planSummary, String todayDate) {
         String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
         String workspaceName = PromptLibrary.environment(workspace).get("workspace");
@@ -248,6 +258,7 @@ class AgentRunPrepPromptAssembler {
         return ProjectRuleLoader.load(root, PROMPTS);
     }
 
+    /** 只列没完成的步骤，区分从未列过计划和已全部做完。 */
     private String planBrief(String sessionId) {
         List<PlanItem> items = plans.load(sessionId);
         if (items.isEmpty()) {

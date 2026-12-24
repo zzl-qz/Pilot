@@ -6,7 +6,9 @@ import com.pilot.core.message.Attachment;
 import com.pilot.server.run.RunStarter.QueueRequirements;
 import com.pilot.server.run.RunStarter.QueuedMessage;
 
-/** 运行排队、追加消息、中途纠正与队列编辑操作接口，由 {@link RunStarter} 继承组合。 */
+/**
+ * 会话忙时，新消息可以留到下一轮，也可以立即送去纠正方向。排队中的消息还允许编辑和换位置。
+ */
 public interface RunStarterQueue {
 
     /** 带附件与模式信息的排队清单，顺序与 {@link #queued(String)} 一致。 */
@@ -123,6 +125,7 @@ public interface RunStarterQueue {
         return false;
     }
 
+    /** 拖动期间队列可能已经往前走了一项，版本对不上就不能再按原下标移动。 */
     default boolean moveQueued(String sessionId, int from, int to, String revision) {
         return (revision == null || RunStarter.queueRevision(queuedMessages(sessionId)).equals(revision))
             && moveQueued(sessionId, from, to);
@@ -133,6 +136,7 @@ public interface RunStarterQueue {
         return false;
     }
 
+    /** 带版本号的删除请求只对当时看到的队列有效，免得误删补到同一位置的下一条。 */
     default boolean removeQueued(String sessionId, int index, String revision) {
         return (revision == null || RunStarter.queueRevision(queuedMessages(sessionId)).equals(revision))
             && removeQueued(sessionId, index);

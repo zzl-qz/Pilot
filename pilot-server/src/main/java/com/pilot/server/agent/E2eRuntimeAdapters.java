@@ -24,7 +24,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * {@code run_e2e_spec} 的生产运行适配器入口：提供受限命令执行器，并将真实浏览器断言委托给 {@link E2eRuntimeBrowserAdapter}。
+ * {@code run_e2e_spec} 跑命令时沿用会话的目录和沙箱限制。需要操作页面时交给 {@link E2eRuntimeBrowserAdapter}。
  */
 @Slf4j
 final class E2eRuntimeAdapters {
@@ -68,8 +68,10 @@ final class E2eRuntimeAdapters {
             healthListener);
     }
 
+    /** 让验收命令和普通命令共用目录限制、沙箱和任务记录。 */
     private static E2eSpecRunner.CommandExecutionResult executeCommand(CommandContext ctx, Path workingDir,
         List<String> argv, Duration timeout) {
+        // 直接按参数列表启动，不把测试配置里的参数拼成一条脚本。
         RunCommandTool.DirectArgvLaunch launch = RunCommandTool.prepareDirectArgv(ctx.getPaths(), workingDir, argv,
             ctx.getSandboxEnabled(), ctx.getSandboxMode());
         if (launch.error() != null) {
@@ -82,6 +84,7 @@ final class E2eRuntimeAdapters {
             Math.max(100L, timeout == null ? E2eAcceptanceSpec.DEFAULT_STEP_TIMEOUT_MS : timeout.toMillis());
         CommandTaskManager.Task started;
         try {
+            // 启动失败的原因会写进报告，先把可能含密钥的部分遮掉。
             started = ctx.getTaskManager().start(ctx.getSessionId(), launch.displayCommand(), launch.builder(), false,
                 timeoutMs, null, false, null);
         } catch (RuntimeException e) {
@@ -91,6 +94,7 @@ final class E2eRuntimeAdapters {
         return awaitCommand(ctx.getTaskManager(), ctx.getSessionId(), started, timeoutMs);
     }
 
+    /** 等命令结束并带回日志，区分用户中断、等待超时和命令本身失败。 */
     private static E2eSpecRunner.CommandExecutionResult awaitCommand(CommandTaskManager taskManager, String sessionId,
         CommandTaskManager.Task started, long timeoutMs) {
         String taskId = started.taskId();
@@ -98,6 +102,7 @@ final class E2eRuntimeAdapters {
         CommandTaskManager.Task current = started;
         while (isActive(current)) {
             if (Thread.currentThread().isInterrupted()) return interruptedResult(taskManager, sessionId, taskId);
+            // 这边先等超时时要主动停掉任务，别让命令继续在后台跑。
             if (System.nanoTime() >= deadlineNanos) {
                 stopQuietly(taskManager, sessionId, taskId);
                 return new E2eSpecRunner.CommandExecutionResult(-1, readAllLogs(taskManager, sessionId, taskId), "",
@@ -108,6 +113,7 @@ final class E2eRuntimeAdapters {
             if (next == null) break;
             current = next;
         }
+        // 也可能是任务管理器先判了超时，这时照样保留输出。
         String output = readAllLogs(taskManager, sessionId, taskId);
         if (current != null && CommandTaskStatus.TIMED_OUT.is(current.status())) {
             return new E2eSpecRunner.CommandExecutionResult(-1, output, "", true, "");
@@ -128,6 +134,7 @@ final class E2eRuntimeAdapters {
         }
     }
 
+    /** 先停子进程，再把线程的中断标志留给上层。 */
     private static E2eSpecRunner.CommandExecutionResult interruptedResult(CommandTaskManager taskManager,
         String sessionId, String taskId) {
         stopQuietly(taskManager, sessionId, taskId);
@@ -149,6 +156,7 @@ final class E2eRuntimeAdapters {
         }
     }
 
+    /** 分段读命令输出，位置按日志服务返回的下一段起点算。 */
     private static String readAllLogs(CommandTaskManager taskManager, String sessionId, String taskId) {
         StringBuilder out = new StringBuilder();
         long offset = 0L;
@@ -160,6 +168,7 @@ final class E2eRuntimeAdapters {
             if (chunk.text() != null && !chunk.text().isEmpty()) {
                 out.append(chunk.text());
             }
+            // 即使没标记结束，位置不再前进也得停，否则会反复读同一段。
             if (chunk.eof() || chunk.nextOffset() <= offset) {
                 break;
             }

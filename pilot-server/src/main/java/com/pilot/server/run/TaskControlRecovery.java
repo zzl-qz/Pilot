@@ -11,7 +11,7 @@ import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 
 /**
- * 重启后任务契约状态收敛：仅把仍处于执行中的任务标为中断，用户暂停的任务保持暂停态。
+ * 服务重启时检查任务文件，避免用户主动暂停的任务被当成意外中断。
  */
 @Component
 public class TaskControlRecovery implements SmartInitializingSingleton {
@@ -39,6 +39,7 @@ public class TaskControlRecovery implements SmartInitializingSingleton {
         }
     }
 
+    /** 上次退出时仍在执行的任务才算中断，已经由用户暂停的保持原样。 */
     private void recover() {
         for (Session session : sessions.list()) {
             TaskControlService.TaskContract task = tasks.load(session.id());

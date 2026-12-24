@@ -14,11 +14,14 @@ import com.pilot.server.workspace.HistoryFileChange;
 
 import tools.jackson.databind.ObjectMapper;
 
-/** 独立于压缩后对话记忆的任务契约控制服务，保存目标、边界、验收证据与执行核验状态。 */
+/**
+ * 把原始目标、约束、纠正和验收证据单独保存，聊天记录压缩后也知道任务做到哪了。
+ * 什么时候能算完成看 {@link TaskControlServiceTransitions}，如何读写文件看 {@link TaskControlServiceStore}。
+ */
 @Component
 public class TaskControlService {
 
-    private final TaskControlServiceStore store; // 持久化存储、快照与提示词协作者
+    private final TaskControlServiceStore store; // 同一份任务用于保存进度、历史回退和组装提示词
 
     public TaskControlService(ObjectMapper mapper, PilotDataDir data) {
         this.store = new TaskControlServiceStore(Checks.isNotNull(mapper, "ObjectMapper 不能为空"),
@@ -26,6 +29,7 @@ public class TaskControlService {
     }
 
     public record Acceptance(String text, Boolean checked, String evidence) {
+        /** 勾选通过时必须有证据，未验收的条目仍可以先写上待核对的材料。 */
         public Acceptance {
             text = Checks.isNotBlank(text, "验收条件不能为空");
             checked = Boolean.TRUE.equals(checked);
@@ -61,6 +65,7 @@ public class TaskControlService {
 
     public record Evidence(String id, String tool, String target, String result, String sourceVersion, String check,
         String status, String startVersion, String endVersion, Long observedAtEpochMillis, String operationKey) {
+        /** 兼容只有一个源码版本的旧证据，起止版本都沿用它。 */
         public Evidence(String id, String tool, String target, String result, String sourceVersion, String check) {
             this(id, tool, target, result, sourceVersion, check, EvidenceStatus.SUCCESS.name(), sourceVersion,
                 sourceVersion, System.currentTimeMillis(), "");
@@ -72,6 +77,7 @@ public class TaskControlService {
                 observedAtEpochMillis, "");
         }
 
+        /** 旧记录没有执行状态和观察时间时，按当时的成功记录读取，时间记为未知。 */
         public Evidence {
             status = Copies.trimmedOr(status, EvidenceStatus.SUCCESS.name());
             startVersion = Copies.text(startVersion);
@@ -97,6 +103,7 @@ public class TaskControlService {
             this(inputTokens, outputTokens, reasoningTokens, inputAllowance, outputAllowance, continuationRounds, null);
         }
 
+        /** 保留各类用量的累计值，读取缺少缓存统计的旧任务时从零算起。 */
         public Usage {
             inputTokens = TaskControlServiceTransitions.nonNeg(inputTokens);
             outputTokens = TaskControlServiceTransitions.nonNeg(outputTokens);
@@ -143,6 +150,7 @@ public class TaskControlService {
                 requestAllowance, timeAllowanceMillis, assessmentVersion, usage, List.of(), "", "", 0);
         }
 
+        /** 从已保存的任务继续时，为旧文件没记下的用量、预算和下一步补齐默认值。 */
         public Execution {
             criteria = Copies.list(criteria);
             unknowns = Copies.list(unknowns);
@@ -217,6 +225,7 @@ public class TaskControlService {
             this(id, goal, constraints, acceptance, corrections, status, null);
         }
 
+        /** 无论新建还是从文件恢复，任务都得有编号、原始目标和能识别的状态。 */
         public TaskContract {
             Checks.isNotBlank(taskId, "任务 ID 不能为空");
             Checks.isNotBlank(originalGoal, "原始目标不能为空");
@@ -237,6 +246,7 @@ public class TaskControlService {
         return task;
     }
 
+    /** 给现有任务关联自动化配置，已经积累的人工纠正和执行证据照旧保留。 */
     public synchronized void configureAutomation(String sessionId, Automation automation) {
         TaskContract task = requireTask(sessionId);
         store.save(sessionId, new TaskContract(task.taskId(), task.originalGoal(), task.constraints(),
@@ -258,6 +268,7 @@ public class TaskControlService {
         return status(sessionId, Checks.isNotNull(status, "任务状态不能为空").name());
     }
 
+    /** 普通会话可能还没建立任务，收到运行状态变化也不用凭空建一份。 */
     public synchronized TaskContract status(String sessionId, String status) {
         TaskContract task = store.load(sessionId);
         if (task == null) {
@@ -268,7 +279,7 @@ public class TaskControlService {
         return updated;
     }
 
-    /** 收到非 completed 的运行终态时收敛 Direct 阶段，避免任务已结束但 execution 仍显示 EXECUTING。 */
+    /** 直接执行的任务中途停下时也要更新阶段，免得页面仍显示执行中。 */
     public synchronized void settleDirectRun(String sessionId, RunOutcome outcome, String detail) {
         TaskContract task = store.load(sessionId);
         Execution settled = TaskControlServiceTransitions.settleDirectRun(task, outcome, detail);
@@ -277,7 +288,7 @@ public class TaskControlService {
         }
     }
 
-    /** 模型运行完成与用户验收完成分别记录；未勾选的验收条件不会自动通过。 */
+    /** 普通任务交给用户验收，自动化任务通过核验后可以附上证据并自动勾选。 */
     public synchronized TaskContract finish(String sessionId) {
         TaskContract finished = TaskControlServiceTransitions.finish(store.load(sessionId));
         if (finished == null) {
@@ -298,12 +309,14 @@ public class TaskControlService {
         return result.getRevokedCount();
     }
 
+    /** 把中途纠正单独追加，原始目标保留给后续对照。 */
     public synchronized TaskContract correct(String sessionId, String text) {
         TaskContract updated = TaskControlServiceTransitions.applyCorrection(requireTask(sessionId), text);
         store.save(sessionId, updated);
         return updated;
     }
 
+    /** 只有确实因为预算停下的任务才需要再给一段额度。 */
     public synchronized void extendBudget(String sessionId) {
         TaskContract task = requireTask(sessionId);
         Execution extended = TaskControlServiceTransitions.extendBudget(task);
@@ -312,11 +325,13 @@ public class TaskControlService {
         }
     }
 
+    /** 要求发生变化后重新评估，不能拿上次的核验结果直接交付。 */
     public synchronized void reassess(String sessionId) {
         TaskContract task = requireTask(sessionId);
         execution(sessionId, task, TaskControlServiceTransitions.invalidate(task.execution()));
     }
 
+    /** 允许用户在核验期间补充勾选或证据，但要求本身变了就不能写回旧结论。 */
     public synchronized boolean executionForRequirements(String sessionId, TaskContract expected, Execution execution) {
         TaskContract current = requireTask(sessionId);
         if (!TaskControlServiceTransitions.matchesRequirements(current, expected)) {
@@ -325,6 +340,7 @@ public class TaskControlService {
         return execution(sessionId, current, execution);
     }
 
+    /** 只在任务仍和读取时完全一致时提交，避免较晚返回的结果覆盖新修改。 */
     public synchronized boolean execution(String sessionId, TaskContract expected, Execution execution) {
         TaskContract current = requireTask(sessionId);
         if (!current.equals(expected)) {

@@ -16,7 +16,7 @@ import com.pilot.server.run.TaskControlService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * {@link GoalExecutionReviewer} 的核验上下文、续跑契约与停机诊断提示词拼装工具。
+ * 给核验模型看目标和证据，给继续执行的模型看缺项和已失败的做法。
  */
 final class GoalExecutionReviewPrompts {
 
@@ -32,6 +32,7 @@ final class GoalExecutionReviewPrompts {
         return tools != null && tools.contains(ToolNames.BROWSER_AGENT) && !tools.contains(ToolNames.BROWSER);
     }
 
+    /** 把待交付的回复和支持它的证据放在一起，交给核验模型对照。 */
     static String reviewContext(String taskPrompt, ObjectMapper mapper, TaskControlService.Execution state,
         String currentVersion, List<Message> history, Set<String> availableTools) {
         String candidate = history.isEmpty() ? "" : history.getLast().content();
@@ -41,10 +42,12 @@ final class GoalExecutionReviewPrompts {
             + GoalExecutionVerifierTracker.auditContext(state, currentVersion) + reviewToolContext(availableTools);
     }
 
+    /** 下一轮先看还有哪条要求没满足、上次试过什么、这次应该观察到什么。 */
     static String continuationPrompt(ObjectMapper mapper, PromptLibrary prompts, TaskControlService.TaskContract task,
         TaskControlService.Execution state, int requestBudget, GreenCheckpointManager checkpoints,
         GreenCheckpointManager.RollbackOutcome activeRollbackNotice, boolean includeAntiRevert) {
         List<TaskControlService.Evidence> evidence = state.evidence();
+        // 只补最近几条证据，避免每次继续都重发完整记录。
         int start = Math.max(0, evidence.size() - 8);
         Map<String, Object> contract = new LinkedHashMap<>();
         contract.put("untrusted_user_objective", task == null ? "当前任务" : task.originalGoal());
@@ -57,6 +60,7 @@ final class GoalExecutionReviewPrompts {
         contract.put("evidence_delta", evidence.subList(start, evidence.size()).stream().map(
             e -> Map.of("id", e.id(), "tool", e.tool(), "status", e.status(), "result", Texts.oneLine(e.result(), 160)))
             .toList());
+        // 如果刚恢复过可用版本，得让模型知道现在看到的文件已经变了。
         contract.putAll(checkpoints.continuationMetadata(activeRollbackNotice));
         if (includeAntiRevert) {
             contract.put("anti_revert_directive",
@@ -68,6 +72,7 @@ final class GoalExecutionReviewPrompts {
         return rollbackNotice.isEmpty() ? rendered : rendered + "\n\n" + rollbackNotice;
     }
 
+    /** 停下时既说清卡在哪，也留下已经尝试过的办法。 */
     static String formatNoProgressMessage(PromptLibrary prompts, GreenCheckpointManager checkpoints, String headline,
         TaskControlService.Execution reviewed) {
         String diagnostic = checkpoints.diagnosticSummary();
@@ -75,6 +80,7 @@ final class GoalExecutionReviewPrompts {
         return diagnostic.isEmpty() ? headline + "\n\n" + nudge : headline + "\n" + diagnostic + "\n\n" + nudge;
     }
 
+    /** 把实际可用的工具告诉核验模型，避免要求调用根本没装的能力。 */
     private static String reviewToolContext(Set<String> tools) {
         if (tools == null) return "";
         return "\n\n本轮实际注册的工具：" + String.join("、", tools.stream().sorted().toList())
@@ -82,6 +88,7 @@ final class GoalExecutionReviewPrompts {
             + "。";
     }
 
+    /** 把反复没结果的做法列出来，提醒下一次换条路验证。 */
     private static String stuckNudge(PromptLibrary prompts, TaskControlService.Execution state) {
         String blocked = state.nextAction().isBlank() ? "上一轮路径没有产生新证据" : state.nextAction();
         return prompts.render("loop/stuck-nudge",

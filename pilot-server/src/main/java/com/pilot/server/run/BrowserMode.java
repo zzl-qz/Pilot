@@ -2,7 +2,9 @@ package com.pilot.server.run;
 
 import com.pilot.kit.util.Copies;
 
-/** `/browser` 与 `/ego-browser` 浏览器任务模式解析器；命中 `/ego-browser` 或 `ego-browser` 技能时本轮定向使用本机 Ego 引擎。 */
+/**
+ * {@code /browser} 只表示要操作浏览器，{@code /ego-browser} 还指定使用本机 Ego 引擎。
+ */
 public record BrowserMode(boolean active, String prompt, boolean preferEgo) {
 
     private static final String PREFIX = "/browser"; // 通用浏览器模式前缀
@@ -17,6 +19,7 @@ public record BrowserMode(boolean active, String prompt, boolean preferEgo) {
         return parse(input, null);
     }
 
+    /** 用户点名 Ego 技能或命令时直接使用本机引擎，普通浏览器命令则不指定引擎。 */
     public static BrowserMode parse(String input, String requestedSkill) {
         if (EGO_SKILL.equalsIgnoreCase(Copies.trimmed(requestedSkill))) {
             return new BrowserMode(true, Copies.trimmed(input), true);

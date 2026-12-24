@@ -61,7 +61,7 @@ import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 聚合 {@link AgentRunService} 各协作者共享的核心依赖、在途运行态、可选扩展与基础辅助方法。
+ * {@link AgentRunService} 和工作线程共用的运行记录。按运行编号找正在做的事，按会话编号找队列和待处理通知。
  */
 @Getter
 @Slf4j
@@ -86,7 +86,7 @@ class AgentRunServiceState {
     private final RunMetrics metrics; // 运行指标统计器
     private final TaskControlService taskControls; // 任务契约控制服务
     private final CommandTaskManager commandTasks; // 可选后台命令任务管理器
-    private final AgentRunPreparation preparation; // 可选运行准备协作者
+    private final AgentRunPreparation preparation; // 从会话设置中取工作区和工具
     private final DeferredToolRegistry deferredTools; // 会话级延迟工具注册表
     private final RunStateTracker runStates; // 可选可恢复运行检查点跟踪器
     private final ToolCallJournalFactory journals; // 可选工具调用幂等账本工厂
@@ -116,7 +116,7 @@ class AgentRunServiceState {
 
     @Setter
     private volatile ServiceHarness serviceHarness; // 可选受管本地服务管理器
-    private volatile RunExtensions extensions = RunExtensions.empty(); // 可选外围扩展聚合门面
+    private volatile RunExtensions extensions = RunExtensions.empty(); // 按需取得已启用的扩展服务
     @Setter
     private volatile WalkthroughService walkthroughs; // 可选走查文档服务
     @Setter
@@ -164,6 +164,7 @@ class AgentRunServiceState {
         this.journals = journals;
         this.validations = validations;
         this.testSeams = Checks.isNotNull(testSeams, "testSeams 不能为空");
+        // 每个会话的排队消息都要能在服务重启后找回来。
         QueuedMessageRepository checkedQueued = Checks.isNotNull(queuedMessages, "queuedMessages 不能为空");
         this.validationRecorder = new RunValidationRecorder(validations, snapshots, toolFactory, taskControls,
             () -> this.extensions.verificationPolicies());
@@ -184,6 +185,7 @@ class AgentRunServiceState {
         this.extensions.setCompletionGateSettings(settings);
     }
 
+    /** 没有单独配置时，在同一个数据目录下找用户信任过的脚本。 */
     HookTrustStore resolveHookTrustStore() {
         HookTrustStore configured = hookTrustStore;
         if (configured != null) {
@@ -206,6 +208,7 @@ class AgentRunServiceState {
         return toolFactory.resolve(sessions.find(sessionId).map(Session::workspace).orElse(null));
     }
 
+    /** 工作区冲突检查要覆盖额外打开的目录，不能只看主目录。 */
     List<Path> sessionWorkspaces(String sessionId) {
         if (preparation != null) {
             return preparation.sessionWorkspaces(sessionId, extensions.worktrees());
@@ -213,6 +216,7 @@ class AgentRunServiceState {
         return List.of(sessionWorkspace(sessionId));
     }
 
+    /** 从子目录向上找，工作树里的 .git 可能是个文件。 */
     static boolean hasGitMetadata(Path dir) {
         if (dir == null) {
             return false;
@@ -244,6 +248,7 @@ class AgentRunServiceState {
         }
     }
 
+    /** 后台通知先放到目标会话自己的队列里，不当成用户的新指令。 */
     boolean enqueueObservation(String targetSessionId, String notice) {
         if (targetSessionId == null || targetSessionId.isBlank() || notice == null || notice.isBlank()) {
             return false;
@@ -253,6 +258,7 @@ class AgentRunServiceState {
         return true;
     }
 
+    /** 把这段时间积攒的通知一次交给模型，同一条只取一次。 */
     String pollObservation(String sessionId) {
         Queue<String> queue = sessionObservations.get(sessionId);
         if (queue == null || queue.isEmpty()) {
@@ -260,6 +266,7 @@ class AgentRunServiceState {
         }
         StringBuilder merged = new StringBuilder();
         String item;
+        // 取一条就从队列删一条，避免整体清空时误删刚到的消息。
         while ((item = queue.poll()) != null) {
             if (!merged.isEmpty()) {
                 merged.append("\n\n");
@@ -269,6 +276,7 @@ class AgentRunServiceState {
         return merged.toString();
     }
 
+    /** 停止或改口时，等审批、等回答和等浏览器接管的地方都要醒过来。 */
     void releaseWaiters(RunHandle handle, String browserCancelReason) {
         handle.pendingApprovals.forEach(callId -> approvals.resolve(callId, false));
         handle.pendingQuestions.forEach(this::cancelQuestion);
@@ -298,7 +306,7 @@ class AgentRunServiceState {
         }
     }
 
-    /** 统一运行启动回调接口，解耦队列交接/异常恢复与生命周期编排器。 */
+    /** 队列启动下一条、异常后重试，都从同一个入口发起运行。 */
     @FunctionalInterface
     interface RunLauncher {
         void launch(String sessionId, String runId, String input, List<Attachment> attachments,

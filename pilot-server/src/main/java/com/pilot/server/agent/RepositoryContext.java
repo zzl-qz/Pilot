@@ -85,6 +85,7 @@ class RepositoryContext {
             compactRepoMapProvider == null ? RepositoryContext::compactRepoMap : compactRepoMapProvider;
     }
 
+    /** 仓库结构有变化才给当前会话补一份简介，免得每轮都重复发。 */
     List<Message> withRepositoryBrief(List<Message> history, String workspace, String sessionId) {
         if (!properties.repositoryBriefEnabled()) {
             return history;
@@ -145,6 +146,7 @@ class RepositoryContext {
         return RepositoryContextBuildHints.isCommandOnPath(command, pathEnv, homeDir, windows);
     }
 
+    /** 旧会话里可能已有好几份简介，只和最新那份比较。 */
     private static String latestBriefInHistory(List<Message> history) {
         if (history == null || history.isEmpty()) {
             return null;
@@ -168,6 +170,7 @@ class RepositoryContext {
             .equals(normalizeVolatileGitCount(stripCompactRepoMap(candidate)));
     }
 
+    /** 只比较项目结构时，先去掉后面容易随代码改动变化的符号列表。 */
     private static String stripCompactRepoMap(String brief) {
         int idx = brief.indexOf("\n\n" + REPO_MAP_HEADER_PREFIX);
         return idx < 0 ? brief : brief.substring(0, idx);
@@ -181,6 +184,7 @@ class RepositoryContext {
     private String repositoryBrief(Path root, RepoState state, boolean lintEnabled) {
         boolean detailed = properties.repositoryBriefDetailed();
         String key = RepositoryBriefCache.key(root);
+        // 分支、工作区改动、构建清单和检查设置都会影响简介内容。
         String manifestSig = MonorepoWorkspaceScanner.manifestMtimeSignature(root, detailed);
         String fingerprint = Sha256.hex(state.getBranch() + "\u0000" + state.getHead() + "\u0000" + state.getStatus()
             + "\u0000" + detailed + "\u0000" + lintEnabled + "\u0000" + manifestSig);
@@ -188,6 +192,7 @@ class RepositoryContext {
         if (cached != null) {
             return cached;
         }
+        // 没有能直接复用的简介，再查目录、构建方式和代码入口。
         String tree = detailed ? workspaceTree(root) : "";
         String build = RepositoryContextBuildHints.buildHint(root);
         String repoMap = compactRepoMapProvider.apply(root);
@@ -203,6 +208,7 @@ class RepositoryContext {
         }
     }
 
+    /** 代码地图只是给模型指路，生成失败或没找到有效入口时直接省略。 */
     private static String compactRepoMap(Path root) {
         try {
             String map = new RepoMapBuilder(new PathValidator(root)).buildCompactMap(COMPACT_REPO_MAP_CHARS);
@@ -218,6 +224,7 @@ class RepositoryContext {
 
     /** 单文件/空仓库保持极简，仅在具备多模块/入口/路由/前端信号或至少 2 个核心符号文件时附带 Repo Map。 */
     private static boolean hasSubstantialRepoMap(String map) {
+        // 已经找到了模块、入口或路由，单看这些就有参考价值。
         if (map.contains("\nModules:") || map.contains("\nEntrypoints:") || map.contains("\nRoutes:")
             || map.contains("\nFrontend:")) {
             return true;
@@ -226,6 +233,7 @@ class RepositoryContext {
         if (coreIdx < 0) {
             return false;
         }
+        // 如果只剩符号列表，至少要有两行实际内容。
         int lines = 0;
         int pos = coreIdx + "\nCore Symbols:".length();
         while (pos < map.length()) {
@@ -239,6 +247,7 @@ class RepositoryContext {
         return false;
     }
 
+    /** 读取分支和提交位置，原生库取不到信息时再调用 Git。 */
     private static RepoState repoState(Path root) {
         if (!Files.exists(root.resolve(".git"), LinkOption.NOFOLLOW_LINKS)) {
             return new RepoState(false, NON_GIT, null, "");
@@ -254,6 +263,7 @@ class RepositoryContext {
         return new RepoState(true, branchName(root), status, head == null ? "" : head.strip());
     }
 
+    /** 检出某次提交而没有分支名时，用短提交号告诉模型当前在哪个版本。 */
     private static String formatNativeBranch(PilotNativeGit.RepoInfo info) {
         if (!info.detached() && info.branch() != null && !info.branch().isBlank()) return info.branch().strip();
         if (!info.detached()) return "unknown";
@@ -261,6 +271,7 @@ class RepositoryContext {
         return sha.isEmpty() ? "detached" : "detached@" + sha.substring(0, Math.min(7, sha.length()));
     }
 
+    /** 同一会话里不因工作区每次写文件就重发简介，主要看分支、提交和清单变化。 */
     private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {
         String manifestSig = MonorepoWorkspaceScanner.manifestMtimeSignature(root, false);
         if (!state.isGit()) {
@@ -270,14 +281,17 @@ class RepositoryContext {
         return state.getBranch() + "\u0000" + state.getHead() + "\u0000" + manifestSig + "\u0000" + lintEnabled;
     }
 
+    /** 说明项目现有的检查命令，以及其中哪些可以自动执行。 */
     private String lintNote(Path root, boolean lintEnabled) {
         if (!lintEnabled) return disabledLintNote(root);
         try {
             ProjectLint lint = ProjectLint.discover(root);
+            // 没找到项目自己的命令时，按配置说明还有哪些检查会跑。
             if (!lint.ready()) {
                 return properties.shallowLintEnabledValue() ? "未发现仓库自己的 lint。将使用内置通用检查，只看裸数字和重复字符串"
                     : "未发现仓库自己的 lint（已开启严格收尾门禁，改代码后请跑测试或构建验证）";
             }
+            // 有些 lint 命令会直接修文件，不能在收尾时悄悄改掉其他代码。
             if (lint.isMutating()) {
                 return lint.source() + "：`" + lint.command() + "`（含自动写入参数，自动门禁不执行改写，请仅做只读 lint/类型检查）";
             }
@@ -287,6 +301,7 @@ class RepositoryContext {
         }
     }
 
+    /** 关掉自动检查后，仍可把项目已有的命令留给模型按需执行。 */
     private static String disabledLintNote(Path root) {
         try {
             ProjectLint lint = ProjectLint.discover(root);
@@ -301,6 +316,7 @@ class RepositoryContext {
         }
     }
 
+    /** 详细简介里只展示根目录的一部分，区分目录为空和读取失败。 */
     private static String workspaceTree(Path root) {
         List<String> names;
         try {
@@ -311,12 +327,14 @@ class RepositoryContext {
         if (names.isEmpty()) {
             return "（空目录）";
         }
+        // 展示上限之外还有内容时要明确告诉模型，避免它误判文件不存在。
         boolean truncated = names.size() > MAX_TREE_ENTRIES;
         String listed =
             names.stream().limit(MAX_TREE_ENTRIES).map(name -> "- " + name).collect(Collectors.joining("\n"));
         return truncated ? listed + "\n- …（其余条目省略）" : listed;
     }
 
+    /** 目录名后加斜杠方便区分文件，匹配忽略名单时仍用原名。 */
     private static List<String> topEntries(Path root) throws IOException {
         try (Stream<Path> entries = Files.list(root)) {
             return entries.map(path -> {
@@ -328,7 +346,9 @@ class RepositoryContext {
         }
     }
 
+    /** 简版只报改动数量，详细模式再列出具体文件。 */
     private static String gitState(RepoState state, boolean detailed) {
+        // 读不到状态不能说工作区干净，只有成功读到空列表才行。
         if (state.getStatus() == null) {
             return state.isGit() ? "分支 `" + state.getBranch() + "`（无法读取未提交改动）" : "不是 git 仓库";
         }
@@ -339,12 +359,14 @@ class RepositoryContext {
         if (!detailed) {
             return "分支 `" + state.getBranch() + "`，" + lines.size() + " 个文件未提交";
         }
+        // 变动太多时保留未展示的数量，避免整份简介被文件名占满。
         String listed =
             lines.stream().limit(MAX_GIT_CHANGES).map(line -> "- " + line.strip()).collect(Collectors.joining("\n"));
         String more = lines.size() > MAX_GIT_CHANGES ? "\n- …（还有 " + (lines.size() - MAX_GIT_CHANGES) + " 个）" : "";
         return "分支 `" + state.getBranch() + "`，有 " + lines.size() + " 个文件未提交：\n" + listed + more;
     }
 
+    /** 先从 HEAD 文件找分支，无法直接判断时再交给 Git。 */
     private static String branchName(Path root) {
         String direct = readBranchFromHead(resolveGitDir(root.resolve(".git")));
         if (direct != null) return direct;
@@ -358,6 +380,7 @@ class RepositoryContext {
         return trimmed;
     }
 
+    /** HEAD 里可能是分支引用，也可能直接写着当前提交号。 */
     private static String readBranchFromHead(Path gitDir) {
         if (gitDir == null) return null;
         try {
@@ -371,6 +394,7 @@ class RepositoryContext {
         }
     }
 
+    /** 普通仓库的 .git 是目录，独立工作树里的 .git 常是指向另一处的文件。 */
     private static Path resolveGitDir(Path dotGit) {
         if (Files.isDirectory(dotGit, LinkOption.NOFOLLOW_LINKS)) {
             return dotGit;
@@ -387,6 +411,7 @@ class RepositoryContext {
             if (raw.isEmpty()) {
                 return null;
             }
+            // 相对地址从 .git 文件所在的目录算，不能跟着服务启动目录走。
             Path target = Path.of(raw);
             return (target.isAbsolute() ? target : dotGit.getParent().resolve(target)).normalize();
         } catch (IOException | RuntimeException ignored) {
@@ -394,15 +419,18 @@ class RepositoryContext {
         }
     }
 
+    /** 为仓库简介读取有限的 Git 输出，超时或失败时让上层少展示这部分。 */
     private static String runGit(Path root, String... args) {
         List<String> command = new ArrayList<>();
         command.add("git");
+        // 避免中文文件名被转义，也不要等待交互式分页。
         command.add("-c");
         command.add("core.quotepath=false");
         command.add("--no-pager");
         command.addAll(List.of(args));
         ProcessBuilder builder = new ProcessBuilder(command);
         builder.directory(root.toFile());
+        // 读取状态不需要顺带持有 Git 的可选锁。
         builder.environment().put("GIT_OPTIONAL_LOCKS", "0");
         try {
             var captured = ProcessSupport.captureUtf8(builder, Duration.ofMillis(GIT_TIMEOUT_MS), MAX_GIT_OUTPUT_BYTES);

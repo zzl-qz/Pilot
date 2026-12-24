@@ -9,7 +9,9 @@ import com.pilot.kit.util.Copies;
 
 import lombok.Getter;
 
-/** 斜杠命令前缀解析工具：忽略大小写且要求词边界，不匹配返回 null，并支持开头连续组合模式前缀。 */
+/**
+ * 只认消息开头的命令。多个模式连写时，先把命令逐个取走，留下的正文交给各模式共用。
+ */
 final class SlashPrefix {
 
     private static final List<String> COMPOSABLE_MODES =
@@ -24,10 +26,12 @@ final class SlashPrefix {
         if (text.length() < prefix.length() || !text.regionMatches(true, 0, prefix, 0, prefix.length())) {
             return null;
         }
+        // 单独写命令也算开启了模式，用空串表示还没给任务正文，null 才表示没命中。
         String tail = text.substring(prefix.length());
         if (tail.isEmpty()) {
             return "";
         }
+        // 看清命令后面是什么字符，避免把名字更长的另一条命令截成两半。
         char next = tail.charAt(0);
         if (Character.isWhitespace(next)) {
             return tail.strip();
@@ -46,8 +50,10 @@ final class SlashPrefix {
         }
         String target = prefix.toLowerCase(Locale.ROOT);
         Set<String> matched = new LinkedHashSet<>();
+        // 例如 /goal /boost 修测试，两种模式拿到的正文都应是“修测试”。
         while (!remaining.isEmpty() && remaining.charAt(0) == '/') {
             MatchedPrefix hit = matchComposablePrefix(remaining);
+            // 遇到不认识的斜杠开头内容就停下，它可能是正文里的文件路径。
             if (hit == null) break;
             matched.add(hit.getMode());
             remaining = hit.getRest();

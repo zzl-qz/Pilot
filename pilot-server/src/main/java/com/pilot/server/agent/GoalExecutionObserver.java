@@ -31,8 +31,8 @@ import com.pilot.server.run.TaskControlService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 工具调用观察与证据入账协作者：捕获浏览器子代理动作、解析后台命令与源码版本归属、
- * 将工具结果与验证 check 落盘，并联动防撤销守卫与全绿检查点记录。
+ * 工具调用前记下用户要求和文件版本，调用结束后再把结果附上。
+ * 后台命令和浏览器子任务会晚些返回，尤其要分清它们验证的是哪一版。
  */
 class GoalExecutionObserver {
 
@@ -41,13 +41,13 @@ class GoalExecutionObserver {
     private static final Set<String> COMMAND_TOOLS = Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS);
     private static final Pattern CHECK_EXIT_ZERO = Pattern.compile("(?s).+ → exit 0");
 
-    private final GoalExecutionStateStore store; // 执行状态存储协作者
+    private final GoalExecutionStateStore store; // 对照调用工具时的要求，确认哪些结果还能作为证据
     private final ObjectMapper mapper; // JSON 编解码器
-    private final GoalExecutionWorkspaceTracker workspace; // 工作区路径与源码版本追踪器
+    private final GoalExecutionWorkspaceTracker workspace; // 判断取证后文件是否又变了
     private final InvestigationTracker investigation; // 调查边际收益追踪器
     private final GoalExecutionRevertGuard revertGuard; // 改后撤销防空转守卫
     private final GoalExecutionVerifierTracker verifierTracker; // 独立审计追踪器
-    private final Supplier<GreenCheckpointManager> greenCheckpointsSupplier; // 全绿检查点管理器获取器
+    private final Supplier<GreenCheckpointManager> greenCheckpointsSupplier; // 检查通过时记住这一版，便于后续改坏了还能回退
     private final BooleanSupplier skipRevertTrackingSupplier; // 是否跳过防撤销追踪（只读/运维目标）
     private final Map<String, List<BrowserEvidenceRecord>> browserEvidence = new LinkedHashMap<>(); // 浏览器子代理证据暂存
     private final Map<String, String> toolStartVersions = new LinkedHashMap<>(); // 工具发起时源码版本
@@ -79,6 +79,7 @@ class GoalExecutionObserver {
         return researchRouteUnavailable;
     }
 
+    /** 调用前记下文件版本和用户要求，两者在工具返回前都有可能变。 */
     synchronized void beforeTool(ToolCall call) {
         if (ToolNames.BROWSER_AGENT.equals(call.name())) {
             browserEvidence.put(call.callId(), List.of());
@@ -91,12 +92,14 @@ class GoalExecutionObserver {
         browserEvidence.replace(callId, records);
     }
 
+    /** 用户中途改口后，按新要求重新判断调查进度和验收情况。 */
     synchronized void onSteering() {
         investigation.reset();
         revertGuard.onSteering();
         verifierTracker.onSteering();
     }
 
+    /** 把一次工具调用和它实际检查的版本、产生的结果关联起来。 */
     synchronized void observed(ToolCall call, ToolExecutor.Outcome outcome) {
         List<BrowserEvidenceRecord> captured = browserEvidence.remove(call.callId());
         if (outcome == null) {
@@ -114,6 +117,7 @@ class GoalExecutionObserver {
             startVersion = workspace.sourceVersion();
         }
         String endVersion = workspace.sourceVersion();
+        // 子任务可能在更早的时候就开始核验，要用它开始时的版本。
         GoalExecutionVerifierTracker.Observation verifierObs =
             verifierTracker.observe(call, outcome, startVersion, endVersion);
         if (verifierObs.getTargetOverride() != null && path.isBlank()) {
@@ -131,6 +135,7 @@ class GoalExecutionObserver {
 
         TaskControlService.TaskContract task = store.task();
         if (task == null) return;
+        // 检查期间用户改了要求，即便结果成功也只能当历史记录。
         TaskControlService.TaskContract startedFor = toolStartRequirements.remove(call.callId());
         boolean currentRequirements = knownCommandLaunch && (startedFor == null || sameRequirements(startedFor, task));
         if (verifierObs.isVerified() && currentRequirements && Objects.equals(startVersion, endVersion)) {
@@ -148,6 +153,7 @@ class GoalExecutionObserver {
             ToolNames.RECORD_RESEARCH.equals(call.name()) ? normalized[0]
                 : GoalEvidence.clipStoredResult(call.name(), normalized[0], 3_000),
             endVersion, null, normalized[1], startVersion, endVersion, System.currentTimeMillis(), operation));
+        // 浏览器子任务只有实际成功、且要求没变时，才附上宿主采集的页面证据。
         if (captured != null && ToolNames.BROWSER_AGENT.equals(call.name()) && currentRequirements
             && outcome.status() == ToolExecutor.OutcomeStatus.SUCCESS && startVersion.equals(endVersion)) {
             appended.addAll(GoalEvidence.browserObservations(store.session(), appended.getFirst(), captured));
@@ -172,6 +178,7 @@ class GoalExecutionObserver {
         }
     }
 
+    /** 一次工具调用可以跑多项检查，逐项保存状态，方便后面分别验收。 */
     private static List<TaskControlService.Evidence> buildCheckEvidenceEntries(ToolCall call,
         ToolExecutor.Outcome outcome, String path, String actualCommand, String operation, String startVersion,
         String endVersion, boolean currentRequirements) {
@@ -180,6 +187,7 @@ class GoalExecutionObserver {
         String verifySummary = GoalEvidence.verificationSummaryLine(outcome.result());
         for (int index = 0; index < outcome.checks().size(); index++) {
             String check = outcome.checks().get(index);
+            // 先看要求还算不算数，再区分正在跑、成功和失败。
             EvidenceStatus status = !currentRequirements ? EvidenceStatus.STALE
                 : outcome.status() == ToolExecutor.OutcomeStatus.RUNNING ? EvidenceStatus.RUNNING
                     : CHECK_EXIT_ZERO.matcher(check).matches() ? EvidenceStatus.SUCCESS
@@ -189,6 +197,7 @@ class GoalExecutionObserver {
             if (!verifySummary.isEmpty() && status != EvidenceStatus.RUNNING) {
                 checkResult = checkResult + "\n" + verifySummary;
             }
+            // 把环境限制和实际测试失败区分开，后面才知道该补跑还是该改代码。
             if (nestedSandboxBlocked && status == EvidenceStatus.PERMANENT_FAILURE) {
                 checkResult = ToolResults.NESTED_SANDBOX_HINT_PREFIX + "\n" + checkResult;
             }
@@ -208,6 +217,7 @@ class GoalExecutionObserver {
             || !VerificationCheck.classifyCommand(actualCommand).qualifies()) {
             return entries;
         }
+        // 后台命令刚启动还没有退出码，先留下待确认的检查，不能算通过。
         entries.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path, outcome.result(),
             startVersion, actualCommand,
             (currentRequirements ? EvidenceStatus.RUNNING : EvidenceStatus.STALE).name(), startVersion, startVersion,
@@ -233,12 +243,14 @@ class GoalExecutionObserver {
         }
     }
 
+    /** 查询后台命令时要追溯到启动时的目录和版本，不能以查询时刻为准。 */
     private CommandLaunchInfo resolveCommandStatusInfo(ToolCall call, ToolExecutor.Outcome outcome,
         CommandTaskManager.Task command, String path, String startVersion, String endVersion) {
         if (!ToolNames.COMMAND_STATUS.equals(call.name())) {
             return new CommandLaunchInfo(path, startVersion, endVersion, true, Optional.empty());
         }
         String taskId = Objects.toString(call.args() == null ? null : call.args().get("taskId"), "");
+        // 找不到有效启动记录时，无法证明这条命令验证的是当前代码。
         Optional<TaskControlService.Evidence> launchedCommand = findLaunchedCommand(taskId);
         String launched = launchedCommand.filter(e -> !EvidenceStatus.STALE.is(e.status()))
             .map(TaskControlService.Evidence::startVersion).orElse("");
@@ -247,10 +259,12 @@ class GoalExecutionObserver {
         if (launched.isBlank()) {
             return new CommandLaunchInfo(resolvedPath, startVersion, endVersion, false, launchedCommand);
         }
+        // 命令没有改文件就仍按启动版本记，避免把期间别人的修改也算作已检查。
         String resolvedEnd = outcome.changedPaths().isEmpty() ? launched : endVersion;
         return new CommandLaunchInfo(resolvedPath, launched, resolvedEnd, true, launchedCommand);
     }
 
+    /** 布局检查要看报告里的结论，拿到一份报告不代表它一定通过。 */
     private String[] normalizePrimaryResult(ToolCall call, String path, String result, String status) {
         if (!ToolNames.BROWSER.equals(call.name()) || !"inspect".equals(path)
             || !Boolean.TRUE.equals(call.args().get("layout")) || !EvidenceStatus.SUCCESS.is(status)) {
@@ -262,6 +276,7 @@ class GoalExecutionObserver {
         return new String[] {"浏览器布局检查未通过或未完成，请重新观察页面。\n" + result, EvidenceStatus.PERMANENT_FAILURE.name()};
     }
 
+    /** 当前检查都通过且没有尚未解决的浏览器错误，才保存可回退的版本。 */
     private void maybeRecordGreenCheckpoint(TaskControlService.Execution state) {
         String version = workspace.sourceVersion();
         Map<String, TaskControlService.Evidence> latest = GoalExecutionEvidenceGate.latestCurrentChecks(state, version);
@@ -276,6 +291,7 @@ class GoalExecutionObserver {
         }
     }
 
+    /** 连续查不到资料时记下来，成功拿到一次结果就重新计数。 */
     private void recordResearchToolStatus(ToolCall call, ToolExecutor.Outcome outcome) {
         if (!RESEARCH_TOOLS.contains(call.name())) {
             return;
@@ -289,6 +305,7 @@ class GoalExecutionObserver {
         }
     }
 
+    /** 证据里记录真正操作的对象，可能是网页、浏览器动作，也可能是命令工作目录。 */
     private String resolveObservedTarget(ToolCall call, CommandTaskManager.Task command) {
         String path = Objects.toString(
             call.args() == null ? null : call.args().get(ToolNames.WEB_FETCH.equals(call.name()) ? "url" : "path"), "")
@@ -303,6 +320,7 @@ class GoalExecutionObserver {
         return path;
     }
 
+    /** 让启动命令和查询结果归到同一个操作，目录不同的同名命令仍要分开。 */
     private String resolveOperationKey(ToolCall call, String path, String actualCommand,
         Optional<TaskControlService.Evidence> launchedCommand) {
         String operation = operationKey(call);
@@ -314,6 +332,7 @@ class GoalExecutionObserver {
         return launchedOperation.isBlank() ? operation : launchedOperation;
     }
 
+    /** 用后台任务号把这次查询和先前启动命令的记录配对。 */
     private Optional<TaskControlService.Evidence> findLaunchedCommand(String taskId) {
         if (taskId == null || taskId.isBlank()) {
             return Optional.empty();
@@ -322,10 +341,12 @@ class GoalExecutionObserver {
             .filter(e -> ToolNames.RUN_COMMAND.equals(e.tool()) && taskId.equals(GoalEvidence.taskId(e))).findFirst();
     }
 
+    /** 从命令任务管理器补回实际执行信息，查不到时仍可保留工具输出。 */
     private CommandTaskManager.Task commandMetadata(ToolCall call, String result) {
         if (!COMMAND_TOOLS.contains(call.name())) {
             return null;
         }
+        // 查状态时编号在参数中，刚启动时则要从返回文字中取。
         String taskId = ToolNames.COMMAND_STATUS.equals(call.name()) ? Objects.toString(call.args().get("taskId"), "")
             : GoalEvidence.taskId(result);
         if (taskId.isBlank()) {

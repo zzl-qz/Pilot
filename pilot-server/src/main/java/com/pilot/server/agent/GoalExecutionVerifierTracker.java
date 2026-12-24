@@ -21,8 +21,8 @@ import com.pilot.server.run.TaskControlService;
 import lombok.Getter;
 
 /**
- * 独立只读 verifier 审计追踪器：负责判断复杂改动是否需要派生新鲜上下文的只读 verifier、
- * 跟踪前后台 verifier 结算结果并拼装核验提示上下文。
+ * 复杂改动有时需要另请一个没看过主对话的只读子任务来复核。
+ * 这里跟踪它从哪版代码开始看、是否已经完成，以及现在还能不能用这个结论。
  */
 class GoalExecutionVerifierTracker {
 
@@ -51,6 +51,7 @@ class GoalExecutionVerifierTracker {
         }
     }
 
+    /** 用户补充了新要求，旧的后台核验不能直接给新任务作证。 */
     void onSteering() {
         verifierRequested = false;
         pendingBackgroundVerifiers.clear();
@@ -64,6 +65,7 @@ class GoalExecutionVerifierTracker {
         verifierRequested = true;
     }
 
+    /** 当前检查过关、预算足够才安排独立复核，已经派过的不要重复派。 */
     boolean shouldRequest(TaskControlService.Execution state, String currentVersion, boolean spawnAgentAvailable,
         Set<String> codeFiles, boolean hasRemainingBudget, boolean checksPass, String reactorGap) {
         if (verifierRequested || state.gap().startsWith(VERIFIER_GAP_PREFIX)) {
@@ -78,6 +80,7 @@ class GoalExecutionVerifierTracker {
         return !hasVerifierForVersion(state, currentVersion);
     }
 
+    /** 给独立核验者列出实际改动范围，提醒它也查容易漏掉的同类入口。 */
     String buildNextAction(Set<String> codeFiles) {
         String files = codeFiles.stream().sorted().limit(12).collect(Collectors.joining(", "));
         return "调用 spawn_agent(agent=\"verifier\", mode=\"read\", fork_turns=\"none\", task=\"独立只读审计当前改动[" + files
@@ -86,6 +89,7 @@ class GoalExecutionVerifierTracker {
             + "4) 仅当当前版本尚缺对应验证或需复现可疑 Bug 时再跑定向测试，汇报通过项与任何遗漏缺口\")";
     }
 
+    /** 同步核验在启动时就能拿到结论，后台任务还要等后续的等待结果。 */
     Observation observe(ToolCall call, ToolExecutor.Outcome outcome, String startVersion, String endVersion) {
         if (call == null || outcome == null) {
             return Observation.NONE;
@@ -99,6 +103,7 @@ class GoalExecutionVerifierTracker {
         return Observation.NONE;
     }
 
+    /** 核验开始、结束和眼下的源码版本都要一致，期间改过文件就得重新看。 */
     static boolean isCurrentVerifierEvidence(TaskControlService.Evidence evidence, String currentVersion) {
         boolean verifierTool = evidence != null
             && (ToolNames.SPAWN_AGENT.equals(evidence.tool()) || ToolNames.WAIT_AGENTS.equals(evidence.tool()));
@@ -108,6 +113,7 @@ class GoalExecutionVerifierTracker {
             && Objects.equals(evidence.startVersion(), evidence.endVersion());
     }
 
+    /** 只把仍适用于当前版本的独立核验记录交给最终审查。 */
     static String auditContext(TaskControlService.Execution state, String currentVersion) {
         List<String> ids = state.evidence().stream().filter(e -> isCurrentVerifierEvidence(e, currentVersion))
             .map(TaskControlService.Evidence::id).toList();
@@ -117,6 +123,7 @@ class GoalExecutionVerifierTracker {
         return "\n\n当前版本独立只读 verifier 审计证据 id：" + String.join("、", ids) + "（请将其中关于需求逐条覆盖、同级兄弟入口与实测结果的结论纳入最终判断）。";
     }
 
+    /** 看动了多少代码文件、涉及多少条要求，避免小改动也得额外派人。 */
     private boolean requiresIndependentVerifier(TaskControlService.Execution state, boolean spawnAgentAvailable,
         Set<String> codeFiles) {
         if (!spawnAgentAvailable || codeFiles.isEmpty()) {
@@ -136,6 +143,7 @@ class GoalExecutionVerifierTracker {
         return !state.evidence().isEmpty() && verifiedSourceVersions.contains(currentVersion);
     }
 
+    /** 后台启动成功只说明有人接手，要先记下它看到的源码版本。 */
     private Observation observeSpawnVerifier(ToolCall call, ToolExecutor.Outcome outcome, String startVersion) {
         if (outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS || !isIndependentVerifierRequest(call)) {
             return new Observation(false, null, spawnAgentTarget(call));
@@ -146,6 +154,7 @@ class GoalExecutionVerifierTracker {
         return new Observation(false, null, spawnAgentTarget(call));
     }
 
+    /** 一次等待可能收到多个子任务的结果，只认之前派出去核验的那几个。 */
     private Observation observeWaitVerifier(ToolExecutor.Outcome outcome, String endVersion) {
         if (outcome.status() != ToolExecutor.OutcomeStatus.SUCCESS || pendingBackgroundVerifiers.isEmpty()) {
             return Observation.NONE;
@@ -154,10 +163,12 @@ class GoalExecutionVerifierTracker {
         String matchedVersion = null;
         List<String> settled = new ArrayList<>();
         for (Map.Entry<String, String> entry : pendingBackgroundVerifiers.entrySet()) {
+            // 按任务标题匹配，仍在运行的留下次继续等。
             String heading = "### " + entry.getKey() + "（";
             if (!text.contains(heading) || text.contains(heading + "仍在运行）")) {
                 continue;
             }
+            // 结束了就移出等待名单，只有成功完成的才带回起始版本。
             settled.add(entry.getKey());
             if (text.contains(heading + "done）")
                 && (matchedVersion == null || Objects.equals(endVersion, entry.getValue()))) {
@@ -169,6 +180,7 @@ class GoalExecutionVerifierTracker {
             : new Observation(true, matchedVersion, VERIFIER_EVIDENCE_TARGET);
     }
 
+    /** 既看发起时有没有要求后台执行，也看实际返回的是结果还是启动通知。 */
     private static boolean isBackgroundSubagentLaunch(ToolCall call, ToolExecutor.Outcome outcome) {
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
         if (Boolean.TRUE.equals(args.get("background")) || "true".equalsIgnoreCase(string(args, "background"))) {
@@ -191,9 +203,11 @@ class GoalExecutionVerifierTracker {
         return "";
     }
 
+    /** 核验者得有独立的判断依据，不能一边改同一份代码一边给自己验收。 */
     private static boolean isIndependentVerifierRequest(ToolCall call) {
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
         String mode = string(args, "mode").toLowerCase(Locale.ROOT);
+        // 有写权限或完整继承了主任务的对话都不算独立复核。
         if ("write".equals(mode) || "all".equalsIgnoreCase(string(args, "fork_turns"))) {
             return false;
         }
@@ -201,6 +215,7 @@ class GoalExecutionVerifierTracker {
         if ("verifier".equals(agent)) {
             return true;
         }
+        // 没有明确指定核验角色时，还要看是不是只读任务以及具体让它做什么。
         if (!"read".equals(mode)) {
             return false;
         }

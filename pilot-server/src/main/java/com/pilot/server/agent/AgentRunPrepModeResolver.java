@@ -27,7 +27,7 @@ import com.pilot.server.run.TeamworkMode;
 import lombok.Getter;
 
 /**
- * 运行前模式与延迟工具解析工具：解析斜杠指令优先级、推导本轮应预激活的延迟工具集合与前缀稳定提示工具集合。
+ * 把输入框里的斜杠指令和界面开关一起看，决定这次做什么，以及哪些工具要提前打开。
  */
 final class AgentRunPrepModeResolver {
 
@@ -38,9 +38,11 @@ final class AgentRunPrepModeResolver {
     private AgentRunPrepModeResolver() {
     }
 
+    /** 先看用户点了什么、输入了什么，再排除不能一起用的模式。 */
     static ResolvedModes resolveModes(PreparationInput input, boolean sideSession, boolean requestedPlanMode,
         boolean requestedBoost) {
         String rawInput = input.unattended() ? input.automationGoal() : input.input();
+        // 点继续时可能没有新输入，部分模式要从原来的目标中找回来。
         String modeSource = (rawInput != null && !rawInput.isBlank()) ? rawInput
             : (input.continuation() ? input.automationGoal() : null);
         ReviewMode review = ReviewMode.parse(rawInput);
@@ -69,9 +71,11 @@ final class AgentRunPrepModeResolver {
             goalModeActive, goalMode, grillMode.active());
     }
 
+    /** 按本轮模式提前打开要用的工具，省得模型再挨个申请。 */
     static List<String> resolveModeDeferredTools(PreparationInput input, ResolvedModes modes) {
         boolean reviewActive = modes.getReview().active();
         boolean swarmOrTeamworkActive = modes.isTeamworkModeActive() || modes.isSwarmModeActive();
+        // 审查时从空列表开始，不把普通任务打开的工具带进来。
         List<String> base =
             reviewActive ? List.of() : inheritedDeferredTools(input.deferredToolSnapshot(), input.history());
         ArrayList<String> combined = new ArrayList<>(base);
@@ -83,6 +87,7 @@ final class AgentRunPrepModeResolver {
             addIfAbsent(combined, ToolNames.WAIT_AGENTS);
             addIfAbsent(combined, ToolNames.CLOSE_AGENT);
         }
+        // 加强模式也能派任务，但收发消息和合并工作树有各自的开启条件。
         if (swarmOrTeamworkActive || modes.isGoalModeActive()) {
             addIfAbsent(combined, ToolNames.SEND_AGENT_MESSAGE);
             addIfAbsent(combined, ToolNames.MERGE_AGENT_WORKTREE);
@@ -96,6 +101,7 @@ final class AgentRunPrepModeResolver {
         if (modes.isPipelineModeActive()) {
             addIfAbsent(combined, ToolNames.RUN_PIPELINE);
         }
+        // 附件可能在上一轮发过，这次只是点名让模型接着读。
         if (hasAttachmentContext(input, modes.getRawInput())) {
             addIfAbsent(combined, READ_ATTACHMENT_TOOL);
         }
@@ -106,6 +112,7 @@ final class AgentRunPrepModeResolver {
     static Set<String> stablePromptTools(ToolRegistry base, boolean planMode, boolean browserMode,
         boolean spawnPromptActive) {
         Set<String> names = new LinkedHashSet<>();
+        // 暂时没启用的工具不写入固定提示，避免每次开关都改动前缀。
         for (Tool tool : base.availableTools()) {
             if (!base.isDeferred(tool.name())) {
                 names.add(tool.name());
@@ -129,6 +136,7 @@ final class AgentRunPrepModeResolver {
         }
     }
 
+    /** 有快照就直接用。只有旧会话没存快照时，才从对话里反推。 */
     private static List<String> inheritedDeferredTools(List<String> remembered, List<Message> history) {
         if (remembered != null) {
             return remembered;
@@ -142,6 +150,7 @@ final class AgentRunPrepModeResolver {
         return List.copyOf(called);
     }
 
+    /** 普通调用记工具名，打开工具的调用要记它参数里真正打开了哪些工具。 */
     private static void recordInheritedToolCall(List<String> called, ToolCall call) {
         if (!EnableToolsTool.NAME.equals(call.name())) {
             addIfAbsent(called, call.name());
@@ -150,6 +159,7 @@ final class AgentRunPrepModeResolver {
         openedNames(call).forEach(name -> addIfAbsent(called, name));
     }
 
+    /** 兼容历史里只给一个名字和一次给一组名字的写法。 */
     private static List<String> openedNames(ToolCall call) {
         Object raw = call.args() == null ? null : call.args().get("names");
         if (raw instanceof List<?> values) {
@@ -159,6 +169,7 @@ final class AgentRunPrepModeResolver {
         return raw == null || raw.toString().isBlank() ? List.of() : List.of(raw.toString().strip());
     }
 
+    /** 用户只提到以前保存的附件，也需要有读附件的入口。 */
     private static boolean hasAttachmentContext(PreparationInput input, String rawInput) {
         return input.hasCurrentAttachments() || mentionsSavedAttachment(rawInput)
             || input.history().stream().anyMatch(m -> m.hasAttachments() || mentionsSavedAttachment(m.content()));
@@ -197,6 +208,7 @@ final class AgentRunPrepModeResolver {
             this.egoBrowserModeActive = egoBrowserModeActive;
             this.teamworkModeActive = teamworkModeActive;
             this.swarmModeActive = swarmModeActive;
+            // 除了是否开启，还要保留流水线和目标的具体参数，后面组装提示时要用。
             this.pipelineModeActive = pipelineModeActive;
             this.pipelineMode = pipelineMode;
             this.goalModeActive = goalModeActive;

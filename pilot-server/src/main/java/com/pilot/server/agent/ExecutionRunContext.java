@@ -12,7 +12,7 @@ import com.pilot.kit.util.Checks;
 import lombok.Getter;
 
 /**
- * 运行执行期上下文：在准备结果之上汇总计量模型客户端、循环配置、目标执行策略与用量累计器。
+ * 主循环开始前最后确定的一组参数。带用量统计的主模型和真正执行请求的模型可能隔着一层目标预算检查。
  */
 @Getter
 class ExecutionRunContext {

@@ -58,12 +58,13 @@ import com.pilot.server.usage.BudgetSettings;
 import com.pilot.server.usage.UsageService;
 
 /**
- * 运行上下文装配器：负责解析本轮有效模型、装配工具/提示词/目标执行策略，以及接入工作流守卫与计划审批处理器。
+ * 模型开跑前先取回对话和计划，再选模型、算预算、准备工具。
+ * 计划获批后能不能写文件、该不该切换执行模型，也在这里接到主循环上。
  */
 class AgentRunServiceExecutionBuilder {
 
-    private final AgentRunServiceState state; // 共享运行态与依赖容器
-    private final AgentRunServiceEvents events; // 事件发布与预算硬停协作者
+    private final AgentRunServiceState state; // 为当前会话取出模型配置、任务要求和计划
+    private final AgentRunServiceEvents events; // 通知界面费用变化，超出限额就停止
     private final SessionContextMaintenance contextMaintenance; // 会话前缀快照与压缩维护器
 
     AgentRunServiceExecutionBuilder(AgentRunServiceState state, AgentRunServiceEvents events,
@@ -73,11 +74,13 @@ class AgentRunServiceExecutionBuilder {
         this.contextMaintenance = Checks.isNotNull(contextMaintenance, "contextMaintenance 不能为空");
     }
 
+    /** 准备好这一轮要用的历史、工具和权限，主循环创建后再把它接到这些回调上。 */
     PreparedRunContext prepareExecutionContext(String sessionId, String runId, String input,
         boolean hasCurrentAttachments, RunHandle handle, boolean continuation) {
         List<Message> history = state.getConversations().load(sessionId);
         TaskControlService.TaskContract executionTask = state.getTaskControls().load(sessionId);
         boolean unattended = executionTask != null && executionTask.automation() != null;
+        // 自动任务可能没有这次输入，要按最初的目标识别模式。
         String rawInput = unattended && executionTask != null ? executionTask.originalGoal() : input;
         boolean reviewActive = ReviewMode.parse(rawInput).active();
         boolean effectivePlanMode = (handle.planMode || PlanSlashMode.parse(rawInput).active()) && !reviewActive;
@@ -90,6 +93,7 @@ class AgentRunServiceExecutionBuilder {
         AtomicReference<List<PlanItem>> previousPlanRef = new AtomicReference<>(state.getPlans().load(sessionId));
         AgentRunPreparation preparation = state.getPreparation();
 
+        // 留一份改动前的计划，才能区分用户改了描述和任务真的进到了下一步。
         PlanSink planSink = (items, explanation) -> {
             List<PlanItem> beforePlan = previousPlanRef.getAndSet(items);
             state.getPlans().save(sessionId, items);
@@ -111,6 +115,7 @@ class AgentRunServiceExecutionBuilder {
                 state.getExtensions().registerWakeTool(sessionId, tools);
             }
         }, handle.planMode, handle.boostMode);
+        // 工具准备好以后才能确定允许访问的目录，前面的计划回调也要用它。
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
         workspaceValidatorRef.set(prepared.workspaceValidator());
 
@@ -118,6 +123,7 @@ class AgentRunServiceExecutionBuilder {
         boolean unattendedFullAccess = unattended && executionTask.automation().fullAccess();
         PermissionGate sessionGate = preparation.sessionPermissionGate(sessionId, prepared.planMode(),
             unattendedFullAccess, state.getPermissionGate(), resolvedWorkspace);
+        // 续跑直接接着原对话，别再把仓库简介和技能说明塞一遍。
         List<Message> activatedHistory = continuation ? history
             : preparation.activateSkill(
                 state.getRepositoryContext().withRepositoryBrief(history, prepared.workspace(), sessionId),
@@ -126,6 +132,7 @@ class AgentRunServiceExecutionBuilder {
         AtomicReference<PreFlightLocator.Result> preflight = new AtomicReference<>();
         String recalledMemory = (!continuation && !prepared.review().active())
             ? preparation.recallMemoryForTurn(resolvedWorkspace, input) : "";
+        // 开跑前推荐文件，结束时再拿实际读写的路径对照。
         Consumer<AgentLoop> configurePreflight =
             loop -> preflight.set(preparation.configurePreflight(loop, prepared, input, continuation, recalledMemory));
         Consumer<AgentLoop.Result> logPreflightTelemetry = result -> {
@@ -134,6 +141,7 @@ class AgentRunServiceExecutionBuilder {
                 active == null ? Set.of() : active.observedPathsSnapshot(), result.changedFiles());
         };
 
+        // 整轮共用一份用量和完成记录，最后验收时还要用到。
         RunUsageAccumulator runUsage = new RunUsageAccumulator();
         AtomicReference<RunCompleted> lastCompleted = new AtomicReference<>();
         Consumer<SessionEvent> sink =
@@ -143,6 +151,7 @@ class AgentRunServiceExecutionBuilder {
             logPreflightTelemetry, preparation.taskContextSource(sessionId), runUsage, lastCompleted, sink);
     }
 
+    /** 把模型、子任务和审批都接到本轮运行上，费用按同一份限额算。 */
     ExecutionRunContext configureExecutionContext(String sessionId, String runId, PreparedRunContext runContext,
         RunHandle handle) {
         BooleanSupplier cancelled = handle.cancelled::get;
@@ -155,6 +164,7 @@ class AgentRunServiceExecutionBuilder {
         AtomicReference<RunCompleted> lastCompleted = runContext.lastCompleted();
         Consumer<SessionEvent> sink = runContext.sink();
 
+        // 今天已经花了多少钱只在开跑时查一次，后面再加这轮的消耗。
         BudgetSettings budgetSettings = state.getBudgetSettings();
         BudgetSettings.Snapshot caps =
             budgetSettings == null ? BudgetSettings.Snapshot.DISABLED : budgetSettings.snapshot();
@@ -168,6 +178,7 @@ class AgentRunServiceExecutionBuilder {
             if (SessionContextMaintenance.isWarmCacheReport(report)) {
                 contextMaintenance.markPrefixWarm(sessionId);
             }
+            // 子任务也在报用量，累加、通知和判断是否超支要按同一个顺序来。
             synchronized (runUsage) {
                 events.publish(sessionId, runId, new ModelRequestCompleted(report));
                 RunUsageUpdated updated = runUsage.request(report);
@@ -201,6 +212,7 @@ class AgentRunServiceExecutionBuilder {
         Function<String, ModelClient> routedChild =
             AgentRunPreparation.meteredChildRoute(modelClient, sessionId, runId, reports, nativePolicy);
 
+        // 启用目标模式时，主模型和子任务都要从这份任务预算里扣。
         AgentLoop.Config config = preparation.loopConfig(prepared, sessionId);
         Path goalWorkspace = state.getToolFactory().resolve(workspace);
         GoalExecutionPolicy goalPolicy = buildGoalPolicy(sessionId, goalWorkspace, unattended, reviewActive, prepared,
@@ -224,6 +236,7 @@ class AgentRunServiceExecutionBuilder {
             executionClient);
     }
 
+    /** 按任务当前进度决定是否能写文件，已经批准的计划续跑时不必重走一遍。 */
     void wireWorkflow(String sessionId, String runId, String input, RunHandle handle, ExecutionRunContext execution,
         ApprovalBroker sessionApprovals, AgentLoop loop) {
         WorkflowSettings workflowSettings = state.getWorkflowSettings();
@@ -235,6 +248,7 @@ class AgentRunServiceExecutionBuilder {
         if (prepared.review().active()) {
             return;
         }
+        // 续跑时输入可能只是“继续”，判断要不要先做计划得看最初的目标。
         TaskControlService.TaskContract activeTask = state.getTaskControls().load(sessionId);
         String goal = activeTask != null && activeTask.originalGoal() != null && !activeTask.originalGoal().isBlank()
             ? activeTask.originalGoal() : input;
@@ -245,6 +259,7 @@ class AgentRunServiceExecutionBuilder {
         WorkflowGuard guard = resolveWorkflowGuard(sessionId, goal, handle, runContext, workflowSettings,
             approvalHandler, planPublisher).withAllowBrowserAgent(prepared.browserMode())
             .withFastTrackSimpleEdit(workflowSettings::fastTrackSimpleEdit);
+        // 把权限判断留到真正写入时，用户批准计划后子任务也能看到变化。
         handle.writesAllowed.set(guard::allowsWrites);
         state.getPreparation().registerWorkflowTools(prepared.tools(), guard, runContext.planSink(),
             () -> state.getPlans().load(sessionId));
@@ -269,6 +284,7 @@ class AgentRunServiceExecutionBuilder {
         return guardian.wrap(base, new GuardianApprovalService.WrapContext(sessionId, tools, historySupplier, sink));
     }
 
+    /** 审查模型不可用时可以退回执行模型。两者本来就相同则不再试一次。 */
     IndependentCodeReviewer buildIndependentCodeReviewer(ModelClient executionClient, Path resolvedWorkspace,
         RunHandle handle, String sessionId, String runId, Consumer<RequestReport> reports) {
         ModelClient reviewClient = state.getPreparation().meteredReviewClient(state.getModelClient(), executionClient,
@@ -292,6 +308,7 @@ class AgentRunServiceExecutionBuilder {
         if (!(base instanceof ModelClientProvider provider)) {
             return base;
         }
+        // 用户明确选的模型优先，它支持的原生工具可能和默认模型不同。
         if (modelProfileOverride != null && !modelProfileOverride.isBlank()) {
             return provider.clientFor(modelProfileOverride);
         }
@@ -305,10 +322,12 @@ class AgentRunServiceExecutionBuilder {
         return base;
     }
 
+    /** 需要按目标验收时，把预算和恢复上一次检查通过的能力一起交给主循环。 */
     private GoalExecutionPolicy buildGoalPolicy(String sessionId, Path goalWorkspace, boolean unattended,
         boolean reviewActive, AgentRunPreparation.PreparedRun prepared, ModelClient measuredMain,
         BooleanSupplier cancelled) {
         var properties = state.getProperties();
+        // 无人值守或本次明确指定 /goal 时，即使全局开关关闭也要检查目标。
         if (!unattended && !prepared.goalMode().active() && (reviewActive || !properties.goalModeEnabledValue())) {
             return null;
         }
@@ -326,6 +345,7 @@ class AgentRunServiceExecutionBuilder {
                     && snapshots.restoreCheckpoint(goalWorkspace, checkpoint.snapshotHandle()));
     }
 
+    /** 发出计划确认请求，等用户做出选择，把拒绝原因带回当前任务。 */
     private WorkflowGuard.PlanApprovalHandler buildPlanApprovalHandler(String sessionId, RunHandle handle,
         ExecutionRunContext execution, ApprovalBroker sessionApprovals) {
         return (summary, planMarkdown, items) -> {
@@ -334,6 +354,7 @@ class AgentRunServiceExecutionBuilder {
                 activeCallId != null && !activeCallId.isBlank() ? activeCallId : "plan_" + UUID.randomUUID();
             String label = summary == null || summary.isBlank() ? "编码前实施计划确认" : summary;
             Map<String, Object> args = Map.of("kind", "implementation_plan", "planMarkdown", planMarkdown);
+            // 先登记再发消息，避免用户点得太快，结果回来时还没人等。
             CompletableFuture<Boolean> pending =
                 sessionApprovals.register(sessionId, callId, ToolNames.REQUEST_PLAN_APPROVAL, label, args);
             execution.getSink().accept(new ApprovalRequired(callId, ToolNames.REQUEST_PLAN_APPROVAL, label, args));
@@ -347,6 +368,7 @@ class AgentRunServiceExecutionBuilder {
             execution.getSink().accept(new ApprovalResolved(callId,
                 approved ? ApprovalDecision.APPROVED : ApprovalDecision.DENIED,
                 reason == null || reason.isBlank() ? null : reason));
+            // 用户结束整轮任务也会让审批返回否，不能当成要模型重写计划。
             if (approved) {
                 return WorkflowGuard.PlanApprovalDecision.approve();
             }
@@ -357,11 +379,13 @@ class AgentRunServiceExecutionBuilder {
         };
     }
 
+    /** 从用户这次允许的操作开始，决定只读、等计划批准还是直接动手。 */
     private WorkflowGuard resolveWorkflowGuard(String sessionId, String goal, RunHandle handle,
         PreparedRunContext runContext, WorkflowSettings workflowSettings,
         WorkflowGuard.PlanApprovalHandler approvalHandler, BiConsumer<String, String> planPublisher) {
         AgentRunPreparation.PreparedRun prepared = runContext.prepared();
         Path resolvedWorkspace = prepared.resolvedWorkspace();
+        // 先检查只读限制，不能因为上轮批准过计划就跳过本轮的约束。
         if (prepared.planMode()) {
             return WorkflowGuard.startAt(WorkflowGuard.Phase.PLAN_ONLY, WorkflowGuard.RequestCategory.COMPLEX_CODING,
                 resolvedWorkspace, sessionId, goal, approvalHandler, planPublisher);
@@ -377,6 +401,7 @@ class AgentRunServiceExecutionBuilder {
         }
         boolean strictPlan =
             workflowSettings.planApprovalBeforeEdit() || WorkflowGuard.requiresExplicitPlanApproval(goal);
+        // 续跑要恢复中断时的进度，不能一律当成已经可以改文件。
         if (handle.continuation) {
             return WorkflowGuard.restoreForContinuation(resolvedWorkspace, sessionId, goal, approvalHandler,
                 planPublisher, strictPlan);
@@ -390,6 +415,7 @@ class AgentRunServiceExecutionBuilder {
         }
         WorkflowGuard guard =
             WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler, planPublisher);
+        // 有额外约束、纠正或验收项时，即便只改一个文件也别跳过计划。
         TaskControlService.TaskContract task = runContext.executionTask();
         boolean allowSingleFile = task != null && task.constraints().isEmpty() && task.corrections().isEmpty()
             && task.acceptance().isEmpty() && !prepared.browserMode() && !prepared.teamworkMode()

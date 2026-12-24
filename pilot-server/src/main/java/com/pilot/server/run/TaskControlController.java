@@ -16,7 +16,7 @@ import com.pilot.server.session.lookup.SessionLookup;
 import tools.jackson.databind.node.NullNode;
 
 /**
- * 任务契约读写接口：随时查看当前任务依据，空闲时允许编辑约束与验收证据。
+ * 随时可以查当前任务的要求，想手动修改约束或验收条件时要先等会话空闲。
  */
 @RestController
 @RequestMapping("/api/sessions/{id}/task")
@@ -32,6 +32,7 @@ public class TaskControlController {
         this.tasks = Checks.isNotNull(tasks, "TaskControlService 不能为空");
     }
 
+    /** 会话存在但还没建立任务时返回空值，和会话本身不存在分开处理。 */
     @GetMapping
     public Object get(@PathVariable String id) {
         requireSession(id);
@@ -39,6 +40,7 @@ public class TaskControlController {
         return task == null ? NullNode.getInstance() : task;
     }
 
+    /** 编辑要求期间暂时占住会话，防止模型在写到一半时按旧条件开始执行。 */
     @PutMapping
     public TaskControlService.TaskContract update(@PathVariable String id,
         @RequestBody TaskControlService.Requirements request) {
@@ -50,6 +52,7 @@ public class TaskControlController {
         try {
             TaskControlService.TaskContract before = tasks.load(id);
             TaskControlService.TaskContract updated = tasks.update(id, request.constraints(), request.acceptance());
+            // 只有这次编辑把任务从未完成改成已完成，才需要通知下一条排队的消息。
             completedTransition = TaskControlStatus.COMPLETED.is(updated.status())
                 && (before == null || !TaskControlStatus.COMPLETED.is(before.status()));
         } catch (IllegalArgumentException e) {

@@ -23,8 +23,8 @@ import com.pilot.server.agent.PreFlightModels.WorkspaceScope;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 零模型调用、跨平台限时的 Pre-flight 候选目标预定位器。
- * 遵循「宁缺毋滥 + Fail-open」原则，协调作用域解析、锚点抽取、路径/内容多后端检索与置信门禁。
+ * 模型第一次开始找文件前，先用用户给出的路径、报错和业务词在本地试着找一遍。
+ * 这里只给出待确认的位置。没找到可靠线索或用完时间，主任务仍可按原来的方式继续。
  */
 @Slf4j
 class PreFlightLocator {
@@ -81,6 +81,7 @@ class PreFlightLocator {
             String footer = "</candidate-targets>";
             StringBuilder out = new StringBuilder(header);
             int added = 0;
+            // 每次多放一条都要给结尾留出位置，不能把最后一条路径截成两半。
             for (Candidate candidate : candidates) {
                 String line = "- " + candidate.displayPath() + "（" + candidate.reason() + "）\n";
                 if (out.length() + line.length() + footer.length() > MAX_RENDER_CHARS) {
@@ -89,12 +90,14 @@ class PreFlightLocator {
                 out.append(line);
                 added++;
             }
+            // 连一个候选都放不下时，不发只有标题和建议命令的空提示。
             if (added == 0) return "";
             appendRecommendedChecks(out, footer);
             out.append(footer);
             return out.toString();
         }
 
+        /** 推荐检查放在候选文件之后，有余量才附上。 */
         private void appendRecommendedChecks(StringBuilder out, String footer) {
             if (recommendedChecks == null || recommendedChecks.isEmpty()) return;
             String checkLine = "- 推荐定向检查：" + String.join("、", recommendedChecks) + "\n";
@@ -129,6 +132,7 @@ class PreFlightLocator {
         this.nativeSearcher = new PreFlightNativeSearcher(nativeFileSearcher);
     }
 
+    /** 先按用户描述缩小项目范围，再找可能相关的文件，证据太弱时宁可不给建议。 */
     Result locate(Path workspaceRoot, PathValidator validator, String queryText, Set<String> excludePaths) {
         long startedNs = System.nanoTime();
         if (workspaceRoot == null || validator == null || !Files.isDirectory(validator.root())) {
@@ -139,7 +143,7 @@ class PreFlightLocator {
             return Result.empty(elapsedMs(startedNs), 0, false, SKIP_TRIVIAL_INPUT);
         }
 
-        // 1. 解析 Monorepo 子应用作用域并抽取分层锚点
+        // 先看用户点名了哪个子项目。只知道目录却没有可查的词，还没法推荐具体文件。
         Path root = validator.root();
         WorkspaceScope scope = PreFlightScopeResolver.resolveWorkspaceScope(root, query);
         List<Anchor> anchors = PreFlightAnchorExtractor.extractAnchors(query, scope);
@@ -148,7 +152,7 @@ class PreFlightLocator {
             return Result.empty(elapsedMs(startedNs), anchors.size(), false, SKIP_NO_ANCHORS);
         }
 
-        // 2. 在软/硬时间预算内依次执行路径匹配与多后端内容检索（含 1 跳 i18n 文案键引用追踪）
+        // 先找文件名，再查内容。碰到翻译文案时，还可以沿着翻译键找到引用它的代码。
         Set<String> excluded = PreFlightAnchorExtractor.normalizeExcluded(excludePaths);
         long softDeadline = startedNs + TimeUnit.MILLISECONDS.toNanos(softBudgetMs);
         long hardDeadline = startedNs + TimeUnit.MILLISECONDS.toNanos(hardBudgetMs);
@@ -158,7 +162,7 @@ class PreFlightLocator {
         int linked = locateContentAnchors(base, anchors, hardDeadline);
         int totalAnchors = anchors.size() + linked;
 
-        // 3. 纯语义模式下过低置信/弥散门禁，通过后执行 1-hop 相对引用扩散、排序与定向脚本匹配
+        // 只靠业务词猜测时，命中太分散就停下。有把握了再沿引用多查一层，选出相关检查脚本。
         if (!state.isStrongAnchorMatched() && !PreFlightScorer.passesPureSemanticGate(state.getScores(), excluded)) {
             return Result.empty(elapsedMs(startedNs), totalAnchors, state.isTimedOut(),
                 state.isTimedOut() ? SKIP_TIMEOUT : SKIP_LOW_CONFIDENCE);
@@ -180,6 +184,7 @@ class PreFlightLocator {
         return PreFlightAnchorExtractor.extractAnchors(query, WorkspaceScope.NONE);
     }
 
+    /** 第一轮搜原文，时间和名额有余时再追一轮翻译键等关联线索。 */
     private int locateContentAnchors(ScanContext base, List<Anchor> anchors, long hardDeadline) {
         List<Anchor> content = anchors.stream()
             .filter(a -> a.getKind() != AnchorKind.PATH && a.getKind() != AnchorKind.SCOPE_DIR).toList();
@@ -201,10 +206,12 @@ class PreFlightLocator {
         return linked.size();
     }
 
+    /** 依次尝试本机搜索、命令行工具和直接读文件。 */
     private Map<String, AnchorHits> findContent(ScanContext base, List<Anchor> contentAnchors, long hardDeadline) {
         Map<String, AnchorHits> hitsByAnchor =
             allowRipgrep && nativeSearcher.isNativeSearchAvailable() && System.nanoTime() < hardDeadline
                 ? nativeSearcher.search(base, contentAnchors, hardDeadline) : null;
+        // 返回空集合表示认真查过但没有命中，只有没能执行搜索才换下一种。
         if (hitsByAnchor == null && allowRipgrep && System.nanoTime() < hardDeadline) {
             hitsByAnchor = PreFlightFallbackSearcher.runRipgrepBatch(base, contentAnchors, hardDeadline);
         }
@@ -212,6 +219,7 @@ class PreFlightLocator {
             && System.nanoTime() < hardDeadline) {
             hitsByAnchor = PreFlightFallbackSearcher.runGitGrepBatch(base, contentAnchors, hardDeadline);
         }
+        // 前面几次共用一个截止时间，不能每换一种方式都从头计时。
         if (hitsByAnchor == null && System.nanoTime() < hardDeadline) {
             hitsByAnchor = PreFlightFallbackSearcher.fallbackContentScan(base, contentAnchors, hardDeadline);
         }

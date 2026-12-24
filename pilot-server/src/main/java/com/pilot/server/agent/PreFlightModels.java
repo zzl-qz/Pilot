@@ -18,7 +18,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 
 /**
- * Pre-flight 预定位内部数据模型、路径分类与共享行级内容扫描辅助。
+ * 记录每个搜索词命中了哪些文件和行号，让不同的搜索方式能按同一套规则比较结果。
  */
 final class PreFlightModels {
 
@@ -85,6 +85,7 @@ final class PreFlightModels {
             return !targetDirs.isEmpty();
         }
 
+        /** 按目录边界匹配，避免 app 也选中 app-old。 */
         boolean isInTarget(String displayPath) {
             for (String dir : targetDirs) {
                 if (displayPath.equals(dir) || displayPath.startsWith(dir + "/")) {
@@ -94,6 +95,7 @@ final class PreFlightModels {
             return false;
         }
 
+        /** 区分同仓库里的其他应用和共享目录，避免名字相似的组件抢在目标应用前面。 */
         boolean isSiblingApp(String displayPath) {
             if (!isScoped() || isInTarget(displayPath)) {
                 return false;
@@ -162,12 +164,14 @@ final class PreFlightModels {
             this.structural = structural;
         }
 
+        /** 命中翻译文字时，顺手记下代码里可能真正使用的翻译键。 */
         static ContentHit from(Anchor anchor, String path, int line, String content, boolean inDocComment) {
             boolean structural = ChineseDomainAnchors.isStructuralHit(path, content, inDocComment);
             boolean checkTranslation =
                 (anchor.getKind() == AnchorKind.LITERAL || anchor.getKind() == AnchorKind.DOMAIN_TERM)
                     && isTranslationFile(path);
             if (!checkTranslation) return new ContentHit(line, "", structural);
+            // 只有翻译值和搜索词完全一样才继续追这个键，部分相同容易串到别的文案。
             Matcher entry = TRANSLATION_ENTRY.matcher(content);
             while (entry.find()) {
                 if (entry.group(2).strip().equals(anchor.getText())
@@ -178,6 +182,7 @@ final class PreFlightModels {
             return new ContentHit(line, "", structural);
         }
 
+        /** 同一文件里命中多行时，优先保留带翻译键或能说明用途的位置。 */
         boolean betterThan(ContentHit other) {
             if (other == null) {
                 return true;
@@ -206,6 +211,7 @@ final class PreFlightModels {
             : PreFlightLocator.MAX_FILES_PER_ANCHOR;
     }
 
+    /** 衡量一个词有多常见时优先统计代码文件，避免被大量说明文档带偏。 */
     static int effectiveDocumentFrequency(Set<String> matchedPaths, WorkspaceScope scope) {
         int scopedDf = scopedDocumentFrequency(matchedPaths, scope);
         if (scopedDf > 0) return scopedDf;
@@ -213,6 +219,7 @@ final class PreFlightModels {
         return (int)(codeHits > 0 ? codeHits : matchedPaths.size());
     }
 
+    /** 已圈定应用时，其他应用里同名的文件不该降低目标内线索的分量。 */
     private static int scopedDocumentFrequency(Set<String> matchedPaths, WorkspaceScope scope) {
         if (scope == null || !scope.isScoped()) return 0;
         long nonSiblingCode =
@@ -221,6 +228,7 @@ final class PreFlightModels {
         return (int)matchedPaths.stream().filter(path -> !scope.isSiblingApp(path)).count();
     }
 
+    /** 逐行定位关键词，并记住这一行是不是处在跨行注释里。 */
     static void scanFileLinesForAnchors(String display, String content, List<Anchor> anchors,
         Map<String, Map<String, ContentHit>> hitsByAnchor) {
         boolean inDocComment = false;
@@ -233,6 +241,7 @@ final class PreFlightModels {
             int end = nextNl < 0 ? length : nextNl;
             String line = content.substring(pos, end);
             lineNo++;
+            // 结束标记所在的行仍属于原注释，先记命中再更新下一行的状态。
             boolean structuralBlock = inDocComment || inXmlComment || line.contains("/**") || line.contains("<!--");
             recordAnchorLineHits(display, lineNo, line, structuralBlock, anchors, hitsByAnchor);
             inDocComment = nextBlockCommentState(inDocComment, line, "/**", "*/");
@@ -242,6 +251,7 @@ final class PreFlightModels {
         }
     }
 
+    /** 每个搜索词在同一个文件里只保留一处最能说明问题的位置。 */
     private static void recordAnchorLineHits(String display, int lineNo, String line, boolean structuralBlock,
         List<Anchor> anchors, Map<String, Map<String, ContentHit>> hitsByAnchor) {
         for (Anchor anchor : anchors) {
@@ -263,6 +273,7 @@ final class PreFlightModels {
         return slash > 0 ? displayPath.substring(0, slash) : "";
     }
 
+    /** 搜索结果要放进模型提示，除了常见敏感路径也排除密钥和凭据文件。 */
     static boolean isSensitivePath(String displayPath) {
         String lower = displayPath.toLowerCase(Locale.ROOT);
         int slash = lower.lastIndexOf('/');
@@ -301,6 +312,7 @@ final class PreFlightModels {
         return isDocOrReportPath(displayPath) || isTestPath(displayPath);
     }
 
+    /** 同一行可能既结束又开启注释，最后出现的标记决定下一行是否仍在注释里。 */
     private static boolean nextBlockCommentState(boolean current, String line, String open, String close) {
         int openIdx = line.lastIndexOf(open);
         int closeIdx = line.lastIndexOf(close);

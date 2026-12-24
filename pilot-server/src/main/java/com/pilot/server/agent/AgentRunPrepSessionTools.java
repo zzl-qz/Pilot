@@ -69,7 +69,8 @@ import com.pilot.server.workspace.RunSnapshotService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 运行前会话工具装配协作者：负责基础工具注册表构建、只读 plan 裁剪、附件目录绑定、工作流工具注册与受管服务兜底实例。
+ * 会话开始时先按模式决定能用哪些工具，再把命令、附件和历史查询绑定到这个会话。
+ * 如果要查某个工具为什么在审查或计划模式下看不到，从这里的 prepare 开始看。
  */
 class AgentRunPrepSessionTools {
 
@@ -88,9 +89,9 @@ class AgentRunPrepSessionTools {
     private final PlanRepository plans; // 会话计划仓储
     private final ObjectMapper objectMapper; // JSON 序列化器
     private final SkillService skills; // 技能目录服务
-    private final AgentRunPrepPermissions permissions; // 权限与沙箱策略协作者
-    private final AgentRunPrepCoordination coordination; // 多会话协调与工作区边界协作者
-    private final AgentRunPrepPromptAssembler promptAssembler; // 系统提示词装配协作者
+    private final AgentRunPrepPermissions permissions; // 执行时查当前权限和沙箱设置
+    private final AgentRunPrepCoordination coordination; // 写文件前确认是否已被其他会话占用
+    private final AgentRunPrepPromptAssembler promptAssembler; // 只向模型介绍当前能用的工具
 
     private volatile ServiceHarness serviceHarness; // Spring 注入的共享受管服务引擎
     private volatile ServiceHarness fallbackServiceHarness; // 单测未注入时的懒创建兜底服务引擎
@@ -169,10 +170,12 @@ class AgentRunPrepSessionTools {
         if (commandTasks == null) {
             return null;
         }
+        // 没注入现成的服务管理器时也要复用同一个实例，否则下次就找不到之前启动的服务。
         ServiceHarness fallback = this.fallbackServiceHarness;
         if (fallback != null) {
             return fallback;
         }
+        // 可能有两个会话同时第一次启动服务，拿到锁后再确认一次。
         synchronized (this) {
             if (this.fallbackServiceHarness == null) {
                 this.fallbackServiceHarness = new ServiceHarness(commandTasks);
@@ -193,6 +196,7 @@ class AgentRunPrepSessionTools {
         }
     }
 
+    /** 为这次会话备好可访问的目录、能调用的工具和模型开头看到的说明。 */
     PreparedRun prepare(PreparationInput input, PlanSink planSink, Consumer<ToolRegistry> toolConfigurer,
         boolean requestedPlanMode, boolean requestedBoost) {
         Session currentSession = sessions.find(input.sessionId()).orElse(null);
@@ -226,6 +230,7 @@ class AgentRunPrepSessionTools {
         if (!reviewActive && (!catalog.list().isEmpty() || (skills.enabled() && skillInstaller != null))) {
             tools.register(new UseSkillTool(() -> skills.catalogFor(workspace), tools));
         }
+        // 等额外工具也注册完再去掉写入能力，避免计划模式漏掉后加的工具。
         toolConfigurer.accept(tools);
         if (planMode) {
             stripWriteToolsForPlanMode(tools);
@@ -243,6 +248,7 @@ class AgentRunPrepSessionTools {
             .forEach(availableTools::add);
         availableTools.removeIf(denied);
 
+        // 真正能用的工具可能随时增加，固定提示只写相对稳定的那一部分。
         Set<String> promptTools = reviewActive ? availableTools
             : new LinkedHashSet<>(AgentRunPrepModeResolver.stablePromptTools(tools, planMode,
                 modes.isBrowserModeActive(), modes.spawnPromptActive()));
@@ -273,6 +279,7 @@ class AgentRunPrepSessionTools {
         }
     }
 
+    /** 取读文件工具自己记录的已读范围，其他入口要跟它看同一份记录。 */
     ReadGuard readGuardOf(ToolRegistry tools) {
         for (Tool tool : tools.tools()) {
             if (tool instanceof ReadFileTool read) {
@@ -282,6 +289,7 @@ class AgentRunPrepSessionTools {
         return null;
     }
 
+    /** 既移除现有写工具，也关掉稍后动态注册工具的入口。 */
     private static void stripWriteToolsForPlanMode(ToolRegistry tools) {
         // mode="plan" 从源头剥离全部写文件与外部副作用工具，确保模型与 enable_tools 都无法触及写能力
         tools.removeIf(tool -> tool instanceof WritesFiles || tool instanceof McpNativeToolAdapter
@@ -293,6 +301,7 @@ class AgentRunPrepSessionTools {
         });
     }
 
+    /** 审查从只读范围里挑工具，不把普通会话的整套工具直接拿过来。 */
     ToolRegistry reviewTools(String workspace, List<Path> extraRoots) {
         AgentScope scope =
             AgentScope.readOnly(List.of(), List.of()).withTools(List.of("read_*", "list_*", "glob_*", "search_*",
@@ -300,6 +309,7 @@ class AgentRunPrepSessionTools {
         return toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots, true);
     }
 
+    /** 先按会话创建项目工具，再补上命令、历史查询和插件等入口。 */
     ToolRegistry buildSessionTools(String sessionId, String runId, String workspace, PlanSink planSink,
         List<Path> extraRoots, CoreToolExposure.EditMode editMode) {
         ToolRegistry tools = new ToolRegistry();
@@ -314,6 +324,7 @@ class AgentRunPrepSessionTools {
         }
         try {
             ToolRegistry source = toolFactory.registryFor(workspace, extraRoots, planSink);
+            // 命令和启用工具两个入口要绑定本次会话，不能直接复用原来的对象。
             source.tools().stream()
                 .filter(tool -> !ToolNames.RUN_COMMAND.equals(tool.name()) && !EnableToolsTool.NAME.equals(tool.name()))
                 .forEach(tool -> {
@@ -324,6 +335,7 @@ class AgentRunPrepSessionTools {
                     }
                 });
         } finally {
+            // 工厂还会服务其他会话，注册失败也要撤掉这次临时放进去的信息。
             toolFactory.useCommandRegistration(null, null);
             toolFactory.useWriteGuard(null);
             toolFactory.useSession(null);
@@ -335,12 +347,14 @@ class AgentRunPrepSessionTools {
         return tools;
     }
 
+    /** 命令、服务和历史查询都要能找到这次任务所属的会话。 */
     private void registerCommandAndSessionTools(ToolRegistry tools, String sessionId, String runId, String workspace,
         Path resolvedWorkspace, List<Path> extraRoots) {
         RunCommandTool commands = new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots),
             commandTasks, sessionId, snapshots).withDedicatedToolEnforcement(true)
             .withSandboxEnabled(permissions.sandboxEnabledSupplier(sessionId))
             .withSandboxMode(permissions.sandboxModeSupplier(sessionId));
+        // 命令读过的内容和读文件工具共用记录，避免两边各算各的。
         for (Tool tool : tools.tools()) {
             if (tool instanceof ReadFileTool read) {
                 commands.withReads(read.guard());
@@ -352,12 +366,14 @@ class AgentRunPrepSessionTools {
         tools.register(new CommandLogsTool(commandTasks, sessionId));
         tools.register(new CommandInputTool(commandTasks, sessionId));
         tools.register(new StopCommandTool(commandTasks, sessionId));
+        // 管理长期运行的服务时也沿用本会话的沙箱设置。
         ServiceHarness harness = serviceHarness();
         if (harness != null) {
             tools.register(new ManageServiceTool(harness, new PathValidator(resolvedWorkspace, extraRoots), sessionId)
                 .withRunId(runId).withSandboxEnabled(permissions.sandboxEnabledSupplier(sessionId))
                 .withSandboxMode(permissions.sandboxModeSupplier(sessionId)));
         }
+        // 读取当前任务原文不依赖搜索服务，跨历史检索则需要额外索引。
         tools.register(new ReadTaskHistoryTool(sessions, sessionId));
         if (messageLibrary != null && contextMentions != null) {
             tools.register(new SearchHistoryTool(sessions, messageLibrary, contextMentions));
@@ -368,6 +384,7 @@ class AgentRunPrepSessionTools {
         if (coordination.workspaceOverview() != null) {
             tools.register(new WorkspaceOverviewTool(coordination.workspaceOverview(), toolFactory.resolve(workspace)));
         }
+        // 只有装好了发布或安装服务，才把这些操作提供给模型。
         if (workProducts != null) {
             tools.register(new PublishArtifactTool(workProducts, objectMapper, sessionId, runId));
         }
@@ -379,13 +396,16 @@ class AgentRunPrepSessionTools {
         }
     }
 
+    /** 插件工具先按名字登记，需要时再把完整说明发给模型。 */
     private void registerSessionExtras(ToolRegistry tools, String sessionId, String workspace) {
         toolFactory.sessionExtras(sessionId, workspace).forEach(extra -> {
+            // 外部工具和已有工具同名时，保留原来的实现。
             if (extra instanceof McpNativeToolAdapter || extra instanceof ExternalPluginTool) {
                 if (tools.find(extra.name()).isEmpty()) {
                     tools.registerDeferred(extra);
                 }
             } else {
+                // 运行中刚发现的工具也要登记到本会话的列表里。
                 if (extra instanceof McpToolsTool mcpTools) {
                     mcpTools
                         .withNativeToolRegistrar(adapters -> McpToolsTool.registerDeferredAdapters(tools, adapters));
@@ -395,6 +415,7 @@ class AgentRunPrepSessionTools {
         });
     }
 
+    /** 有些工具要等主循环创建后才能注册，这里先算出模型可以预期有哪些能力。 */
     private Set<String> advertisedSessionTools(ToolRegistry base, boolean planMode, boolean browserMode) {
         Set<String> names = new LinkedHashSet<>(base.names());
         names.add(ToolNames.SPAWN_AGENT);
@@ -405,12 +426,14 @@ class AgentRunPrepSessionTools {
         if (coordination.coordination() != null) {
             names.add(ToolNames.COORDINATE_SESSION);
         }
+        // 委派和端到端执行可能改动项目，做计划时不要提示模型使用。
         if (!planMode && coordination.resolveDelegationOrchestrator() != null) {
             names.add(ToolNames.DELEGATE_SESSION);
         }
         if (!planMode) {
             names.add(ToolNames.RUN_E2E_SPEC);
         }
+        // 用户明确要求浏览器时也留着入口，运行时才能反馈具体的不可用原因。
         if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
             names.add(ToolNames.BROWSER_AGENT);
         }
@@ -425,6 +448,7 @@ class AgentRunPrepSessionTools {
         if (!planMode) names.add(ToolNames.MERGE_AGENT_WORKTREE);
     }
 
+    /** 附件可以在工作区之外，只给读文件工具额外开放本会话的目录。 */
     private void bindSessionAttachmentRoot(ToolRegistry tools, String sessionId) {
         Path attachmentDir = sessionAttachmentDir(sessionId);
         if (tools == null || attachmentDir == null) {
@@ -437,6 +461,7 @@ class AgentRunPrepSessionTools {
         }
     }
 
+    /** 优先从附件服务拿真实路径，没接服务时按同一套目录命名规则找。 */
     private Path sessionAttachmentDir(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return null;

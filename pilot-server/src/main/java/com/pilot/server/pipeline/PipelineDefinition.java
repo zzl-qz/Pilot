@@ -8,7 +8,7 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 可保存、可复用的多 Agent 审查与先测后修流水线定义（来自内置模板、项目 {@code .pilot/pipelines/*.yaml} 或用户级目录）。
+ * 一条流水线把要做的事按执行顺序列出来，每一步都可以单独要求人工确认。
  */
 public record PipelineDefinition(String name, String description, String source, List<Step> steps,
     boolean requireApproval) {
@@ -29,6 +29,7 @@ public record PipelineDefinition(String name, String description, String source,
     public record Step(String id, String kind, String title, String command, String role, String prompt, int maxRetries,
         boolean parallel, boolean requireApproval, String approvalPrompt) {
 
+        /** 不同写法的步骤名统一后再校验，并给自动修正次数设上限。 */
         public Step {
             id = Copies.trimmed(id);
             String cleanKind = kind == null ? "" : kind.strip().toLowerCase(Locale.ROOT).replace('-', '_');
@@ -48,6 +49,7 @@ public record PipelineDefinition(String name, String description, String source,
         }
     }
 
+    /** 名字会用作文件名，保存或读取配置时都在这里检查，空流水线也不接受。 */
     public PipelineDefinition {
         String rawName = name;
         String cleanName = rawName == null ? "" : rawName.strip().toLowerCase(Locale.ROOT);

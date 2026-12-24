@@ -19,7 +19,7 @@ import com.pilot.server.workspace.RunSnapshotService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 服务端上下文压缩运行态状态采集器：汇总当前会话的实时受管服务、任务契约目标与非目标、未完成计划步骤原文与已改文件。
+ * 对话被压短以后，模型还得知道用户的目标、做到哪一步、改了哪些文件和已经启动了哪些服务。
  */
 @Slf4j
 class CompactionStateCollector {
@@ -42,6 +42,7 @@ class CompactionStateCollector {
         this.snapshots = snapshots;
     }
 
+    /** 压缩对话前把目标、未完成步骤、修改范围和仍在运行的服务单独留一份。 */
     CompactionStateSnapshot collect(String sessionId, String runId) {
         if (sessionId == null || sessionId.isBlank()) {
             return CompactionStateSnapshot.empty();
@@ -51,12 +52,14 @@ class CompactionStateCollector {
         TaskControlService.TaskContract task = loadTaskQuietly(sessionId);
         String objective = task == null ? "" : task.originalGoal();
         List<String> constraints = task == null ? List.of() : task.constraints();
+        // 任务记录和本轮文件快照可能各有遗漏，两边的路径合起来去重。
         collectTaskModifiedPaths(task, modifiedFiles);
         collectRunSnapshotPaths(runId, modifiedFiles);
         List<PlanItem> planItems = loadPlanQuietly(sessionId);
         List<String> openSteps = extractOpenPlanSteps(planItems);
         String planPath = resolvePlanReference(planItems, objective, modifiedFiles, openSteps);
         List<String> nonGoalsAndOpenSteps = mergeConstraintsAndOpenSteps(constraints, openSteps);
+        // 留下已启动的服务，免得压缩后模型又去启动一遍。
         List<CompactionStateSnapshot.ActiveService> activeServices = collectActiveServices(sessionId);
         return new CompactionStateSnapshot(objective, planPath, nonGoalsAndOpenSteps, List.copyOf(modifiedFiles),
             activeServices, null);
@@ -67,6 +70,7 @@ class CompactionStateCollector {
         if (items == null || items.isEmpty()) {
             return List.of();
         }
+        // 先分两组，正在做的步骤要比还没开始的更靠前。
         List<String> inProgress = new ArrayList<>();
         List<String> pending = new ArrayList<>();
         for (PlanItem item : items) {
@@ -80,6 +84,7 @@ class CompactionStateCollector {
                 pending.add("[plan/pending] " + step);
             }
         }
+        // 合并后再截短，这样就算名额不够也优先保住当前步骤。
         List<String> combined = new ArrayList<>(inProgress.size() + pending.size());
         combined.addAll(inProgress);
         combined.addAll(pending);
@@ -87,6 +92,7 @@ class CompactionStateCollector {
             : List.copyOf(combined.subList(0, MAX_OPEN_PLAN_STEPS));
     }
 
+    /** 约束放前面，未完成步骤跟在后面，重复的只保留第一条。 */
     private static List<String> mergeConstraintsAndOpenSteps(List<String> constraints, List<String> openSteps) {
         if (openSteps.isEmpty()) {
             return constraints == null ? List.of() : constraints;
@@ -128,6 +134,7 @@ class CompactionStateCollector {
         target.addAll(task.execution().changedPaths());
     }
 
+    /** 即使任务还没记下这次修改，也能从本轮快照补回文件名。 */
     private void collectRunSnapshotPaths(String runId, Set<String> target) {
         if (snapshots == null || runId == null || runId.isBlank()) return;
         RunSnapshotService.SnapshotMeta meta = loadSnapshotMetaQuietly(runId);
@@ -147,6 +154,7 @@ class CompactionStateCollector {
         }
     }
 
+    /** 这里只保留本会话管理的服务，查询失败也不影响压缩其他内容。 */
     private List<CompactionStateSnapshot.ActiveService> collectActiveServices(String sessionId) {
         ServiceHarness harness = serviceHarnessSupplier.get();
         if (harness == null) {
@@ -160,8 +168,10 @@ class CompactionStateCollector {
         }
     }
 
+    /** 优先给出计划文档的位置，找不到文档就用会话中的步骤说明进度。 */
     private String resolvePlanReference(List<PlanItem> items, String objective, Set<String> modifiedFiles,
         List<String> openSteps) {
+        // 先找真正改过的计划文件，再查原始目标和步骤里提到的路径。
         for (String path : modifiedFiles) {
             if (isPlanDocument(path)) {
                 return path;
@@ -179,6 +189,7 @@ class CompactionStateCollector {
             String fromStep = extractPlanPath(item.step());
             if (!fromStep.isEmpty()) return fromStep;
         }
+        // 没有文件也可以继续，至少告诉模型做到了哪一步、接下来做什么。
         long completed = items.stream().filter(i -> i != null && PlanItem.COMPLETED.equals(i.status())).count();
         String base = "session-plan (" + completed + "/" + items.size() + " completed)";
         if (openSteps.isEmpty()) {
@@ -187,6 +198,7 @@ class CompactionStateCollector {
         return base + " | next: " + openSteps.getFirst();
     }
 
+    /** 统一路径分隔符后再从 Markdown 文件名和目录名里找计划线索。 */
     private static boolean isPlanDocument(String path) {
         if (path == null || path.isBlank()) {
             return false;

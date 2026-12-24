@@ -15,9 +15,8 @@ import com.pilot.server.store.PilotDataDir;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 多会话委派状态的原子落盘实现：整份快照写入 {@code coordination/delegations.json}。
- *
- * <p>采用临时文件加原子替换，确保服务重启后完整恢复委派关系、催办/重试计数与主会话已通知指纹。
+ * 委派关系、已催办和重试的次数、主会话已收到的通知都记在 {@code coordination/delegations.json}。
+ * 这样服务重启后能继续跟进，避免重复通知或从头计算重试次数。
  */
 @Component
 public class DelegationStateStore implements DelegationSnapshotStore {
@@ -30,6 +29,7 @@ public class DelegationStateStore implements DelegationSnapshotStore {
         this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
     }
 
+    /** 还没有文件时可以从空记录开始，读坏的文件却不能当作从未派过任务。 */
     @Override
     public Snapshot load() {
         Path file = stateFile();
@@ -44,6 +44,7 @@ public class DelegationStateStore implements DelegationSnapshotStore {
         }
     }
 
+    /** 先写好新快照再替换，避免关系和重试次数只保存了一半。 */
     @Override
     public void save(Snapshot snapshot) {
         Path file = stateFile();

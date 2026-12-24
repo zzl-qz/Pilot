@@ -17,7 +17,7 @@ import com.pilot.kit.util.Checks;
 import com.pilot.server.tool.WorkspaceToolFactory;
 
 /**
- * 可复用多 Agent 审查与先测后修流水线管理接口（项目 {@code .pilot/pipelines/} + 用户目录 + 内置模板）。
+ * 管理保存好的流水线，页面断线重连时也从这里查当前跑到哪一步。
  */
 @RestController
 @RequestMapping("/api/pipelines")
@@ -41,6 +41,7 @@ public class PipelineController {
         }
     }
 
+    /** 传了工作区才会把这份项目里的流水线一起列出来。 */
     @GetMapping
     public List<PipelineDefinition> list(@RequestParam(value = "workspace", required = false) String workspace) {
         Path root = workspace == null || workspace.isBlank() ? null : workspaces.resolve(workspace);
@@ -65,6 +66,7 @@ public class PipelineController {
         return activeOnly ? runner.activeRuns(sessionId) : runner.recentRuns(sessionId);
     }
 
+    /** 保存定义时，旧客户端没传整条流水线的审批开关就沿用默认值。 */
     @PostMapping
     public PipelineDefinition save(@RequestBody SaveRequest request) {
         Checks.isNotNull(request, "请求体不能为空");
@@ -74,6 +76,7 @@ public class PipelineController {
             request.scope(), request.steps(), Boolean.TRUE.equals(request.requireApproval())));
     }
 
+    /** 只删除指定范围里的同名配置，没有这份配置时返回 404。 */
     @DeleteMapping("/{name}")
     public ResponseEntity<Void> delete(@PathVariable String name,
         @RequestParam(value = "scope", defaultValue = "project") String scope,

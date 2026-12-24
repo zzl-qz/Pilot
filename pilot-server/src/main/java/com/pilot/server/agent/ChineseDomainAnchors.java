@@ -30,9 +30,8 @@ import java.util.Set;
 import lombok.Getter;
 
 /**
- * 面向中文模糊需求描述的领域词提取与结构化命中上下文识别器。
- * 采用纯线性字符扫描（零回溯正则），剥离指令动词、虚词与泛化工程词，按 TF、跨子句分布、
- * 复合词特异度与正文权重排序去重，产出 2–6 字高辨识度业务领域词。
+ * 用户只说了业务现象，没给文件名时，从中文描述里挑出适合在项目中查找的词。
+ * 同一主题的长短写法归在一起，反复出现或在多个分句中提到的词优先。
  */
 final class ChineseDomainAnchors {
 
@@ -106,6 +105,7 @@ final class ChineseDomainAnchors {
             }
         }
 
+        /** 不光看词长，同一个词在不同分句重复出现、出现在正文里也要加分。 */
         int score() {
             int base = isMixedTechPhrase(text) ? SCORE_LEN_4_PRIMARY : baseSpecificityScore(text.length(), primary);
             int tfBonus = Math.min(Math.max(0, occurrences - 1), MAX_TF_BONUS_STEPS) * TF_REPEAT_BONUS;
@@ -161,6 +161,7 @@ final class ChineseDomainAnchors {
         return ChineseDomainLexicon.isI18nOrUiPath(lowerPath);
     }
 
+    /** 同一词只记一份，保留第一次出现的顺序，后面再遇到就补次数和位置。 */
     private static void recordCandidate(Map<String, TermCandidate> candidates, int[] order, String text,
         String groupKey, boolean primary, boolean abbreviationExpansion, HanSpan span) {
         TermCandidate existing = candidates.get(text);
@@ -176,22 +177,26 @@ final class ChineseDomainAnchors {
         }
     }
 
+    /** 先让不同主题都有机会被搜到，避免一个词的各种写法占满名额。 */
     private static List<DomainTerm> selectTopByGroup(List<TermCandidate> ranked, int maxTerms) {
         List<DomainTerm> selected = new ArrayList<>(Math.min(ranked.size(), maxTerms));
         Set<String> selectedTexts = new LinkedHashSet<>();
         Set<String> selectedGroups = new LinkedHashSet<>();
+        // 每组先选一个排在前面的原词。
         for (TermCandidate c : ranked) {
             if (selected.size() < maxTerms && !c.isAbbreviationExpansion() && selectedGroups.add(c.getGroupKey())) {
                 selected.add(c.toDomainTerm());
                 selectedTexts.add(c.getText());
             }
         }
+        // 原词入选了，再考虑把它的缩写展开一起搜。
         for (TermCandidate c : ranked) {
             if (selected.size() < maxTerms && c.isAbbreviationExpansion() && selectedGroups.contains(c.getGroupKey())
                 && selectedTexts.add(c.getText())) {
                 selected.add(c.toDomainTerm());
             }
         }
+        // 如果还有空位就按总排名填满，同一个词不重复放。
         for (TermCandidate c : ranked) {
             if (selected.size() < maxTerms && selectedTexts.add(c.getText())) {
                 selected.add(c.toDomainTerm());
@@ -200,6 +205,7 @@ final class ChineseDomainAnchors {
         return List.copyOf(selected);
     }
 
+    /** 从长词里截出的短词单独计分，不能和用户直接写出的词同等看待。 */
     private static int baseSpecificityScore(int length, boolean primary) {
         if (!primary) {
             return SCORE_DERIVED_SUBTERM;
@@ -213,6 +219,7 @@ final class ChineseDomainAnchors {
         };
     }
 
+    /** 把“API接口”这类紧挨着的英文和中文一起提出来搜。 */
     private static void extractMixedTechHanPhrases(String text, Map<String, TermCandidate> candidates, int[] order) {
         int bodyStart = findBodyClauseStart(text);
         int clauseIndex = 0;
@@ -225,6 +232,7 @@ final class ChineseDomainAnchors {
                 i++;
                 continue;
             }
+            // 从完整英文词的开头试，避免把标识符的后半段当成独立缩写。
             if (!isAsciiLetter(ch) || (i > 0 && isMixedBoundaryBlockChar(text.charAt(i - 1)))) {
                 i++;
                 continue;
@@ -235,6 +243,7 @@ final class ChineseDomainAnchors {
                 asciiEnd++;
             }
             int asciiLen = asciiEnd - i;
+            // 英文部分后面要紧跟汉字，中间有空格就分开处理。
             if (asciiLen < 2 || asciiLen > 10 || asciiEnd >= len || !isHan(text.charAt(asciiEnd))) {
                 i = asciiEnd;
                 continue;
@@ -252,8 +261,10 @@ final class ChineseDomainAnchors {
         }
     }
 
+    /** 同一个英文前缀可以带长短两种中文写法，选词时算在同一组。 */
     private static void recordMixedCandidates(String ascii, String rawHan, boolean inBody, int clauseIndex,
         Map<String, TermCandidate> candidates, int[] order) {
+        // 只取紧跟在英文后面的第一段，遇到连接词就停。
         List<String> frags = splitSpanByStopWords(rawHan);
         String han = frags.isEmpty() ? "" : trimGlueChars(frags.getFirst());
         if (han.length() < MIN_TERM_LEN || isStopTerm(han)) {
@@ -264,11 +275,13 @@ final class ChineseDomainAnchors {
         String group = phrase.toLowerCase(Locale.ROOT);
         HanSpan span = new HanSpan(phrase, inBody, clauseIndex);
         recordCandidate(candidates, order, phrase, group, true, false, span);
+        // 留一个较短的写法，避免完整短语在代码里找不到。
         if (primaryHan.length() > 2 && !isStopTerm(primaryHan.substring(0, 2))) {
             recordCandidate(candidates, order, ascii + primaryHan.substring(0, 2), group, true, false, span);
         }
     }
 
+    /** 找出连续的汉字，同时记住它们在哪个分句、是不是正文。 */
     private static List<HanSpan> extractHanSpans(String text) {
         List<HanSpan> spans = new ArrayList<>();
         int bodyStart = findBodyClauseStart(text);
@@ -280,10 +293,12 @@ final class ChineseDomainAnchors {
                 start = start < 0 ? i : start;
                 continue;
             }
+            // 碰到非汉字就收下前面那一段，只有分句符号才会改变分句号。
             addSpanIfLongEnough(spans, text, start, i, bodyStart, clauseIndex);
             start = -1;
             if (CLAUSE_DELIMITERS.indexOf(ch) >= 0) clauseIndex++;
         }
+        // 结尾如果刚好是汉字，还剩最后一段没收。
         addSpanIfLongEnough(spans, text, start, text.length(), bodyStart, clauseIndex);
         return spans;
     }
@@ -294,18 +309,21 @@ final class ChineseDomainAnchors {
         spans.add(new HanSpan(text.substring(start, end), start >= bodyStart, clauseIndex));
     }
 
+    /** 先去掉范围词和连接字，再按剩下的长度决定怎么拆。 */
     private static void collectTermsFromFragment(String raw, TermSink sink) {
         String frag = trimGlueChars(stripScopePrefix(raw));
         if (frag.length() < MIN_TERM_LEN || isStopTerm(frag)) {
             return;
         }
         int len = frag.length();
+        // 已经短到不能再拆时，过滤掉到处都能见到的泛词。
         if (len == MIN_TERM_LEN) {
             if (!GENERIC_SUBTERMS.contains(frag)) {
                 sink.accept(frag, frag, true, false);
             }
             return;
         }
+        // 短词可以整段查，长句要挑其中几段查。
         if (len <= MAX_COMPOUND_LEN) {
             emitBoundedCompound(frag, sink);
             return;
@@ -313,11 +331,13 @@ final class ChineseDomainAnchors {
         emitLongPhraseCompounds(frag, sink);
     }
 
+    /** 完整词和缩写展开后的写法共用一组，再从词尾挑有用的部分。 */
     private static void emitBoundedCompound(String compound, TermSink sink) {
         String group = compound;
         sink.accept(compound, group, true, false);
         addAbbreviationExpansion(compound, group, sink);
         int len = compound.length();
+        // 四字词尝试取后两字，五字词尝试取后三字。
         if (len == 4) {
             addInformativeTail(compound.substring(2), group, false, sink);
         } else if (len == 5) {
@@ -330,6 +350,7 @@ final class ChineseDomainAnchors {
         }
     }
 
+    /** 六字词兼顾前四字、后四字和较有区分度的词尾。 */
     private static void emitSixCharParts(String compound, String group, TermSink sink) {
         String head4 = compound.substring(0, 4);
         if (!isStopTerm(head4) && !startsWithScopeChar(head4)) {
@@ -344,6 +365,7 @@ final class ChineseDomainAnchors {
         addInformativeTail(tail2, tail2, true, sink);
     }
 
+    /** 长句只挑开头、中间和结尾几处，避免把每个相邻片段都拿去搜。 */
     private static void emitLongPhraseCompounds(String phrase, TermSink sink) {
         int len = phrase.length();
         String head4 = phrase.substring(0, 4);
@@ -351,6 +373,7 @@ final class ChineseDomainAnchors {
             sink.accept(head4, head4, true, false);
             addAbbreviationExpansion(head4, head4, sink);
         }
+        // 中间和结尾可能各有一个独立的业务名词。
         emitMidPhraseCompound(phrase, sink);
         String tail4 = phrase.substring(len - 4);
         if (!isStopTerm(tail4) && !startsWithGenericSubterm(tail4)) {
@@ -360,6 +383,7 @@ final class ChineseDomainAnchors {
         addInformativeTail(phrase.substring(len - 2), tail4, false, sink);
     }
 
+    /** 句子足够长再取中间四个字，避免和两端重复太多。 */
     private static void emitMidPhraseCompound(String phrase, TermSink sink) {
         if (phrase.length() < 10) return;
         String mid4 = phrase.substring(4, 8);
@@ -368,6 +392,7 @@ final class ChineseDomainAnchors {
         addAbbreviationExpansion(mid4, mid4, sink);
     }
 
+    /** 只展开开头的缩写，后面的业务词原样带过去。 */
     private static void addAbbreviationExpansion(String compound, String group, TermSink sink) {
         if (compound.length() < 4) return;
         for (Map.Entry<String, String> entry : ABBREVIATION_PREFIXES.entrySet()) {

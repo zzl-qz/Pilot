@@ -79,6 +79,7 @@ public class ContextMentionResolver {
         this.changes = changes;
     }
 
+    /** 在用户原话后面补上能找到的引用内容，找不到时保留原话。 */
     public String resolve(String currentSessionId, Path workspace, PathValidator validator, String rawInput) {
         if (rawInput == null || rawInput.isBlank() || !rawInput.contains("@")) {
             return rawInput;
@@ -87,6 +88,7 @@ public class ContextMentionResolver {
         if (tokens.isEmpty()) {
             return rawInput;
         }
+        // 前端可能已经附上部分上下文，同一份改动不要再拼一次。
         boolean hasFrontendContext = rawInput.contains(FRONTEND_CONTEXT_MARKER);
         List<String> blocks = new ArrayList<>();
         int totalChars = 0;
@@ -98,6 +100,7 @@ public class ContextMentionResolver {
             if (resolved == null || resolved.isBlank()) {
                 continue;
             }
+            // 单个引用和整条消息都有长度上限，剩下多少就最多补多少。
             String clipped = clip(resolved, Math.min(MAX_SECTION_CHARS, MAX_TOTAL_CHARS - totalChars));
             blocks.add(clipped);
             totalChars += clipped.length();
@@ -108,6 +111,7 @@ public class ContextMentionResolver {
         return rawInput + "\n\n[已解析 @ 引用上下文]\n" + String.join("\n\n", blocks);
     }
 
+    /** 引用另一个会话时，只带它的基本信息和最近几条对话。 */
     public String formatSessionSummary(Session session) {
         StringBuilder out = new StringBuilder();
         out.append("- 会话 `").append(session.id()).append("`《").append(session.title()).append("》");
@@ -119,6 +123,7 @@ public class ContextMentionResolver {
             return out.toString().strip();
         }
         List<Message> msgs = conversations.load(session.id());
+        // 先去掉工具输出等消息，再取最后几轮，免得挤掉用户的问题。
         List<Message> dialog = msgs.stream().filter(m -> ("user".equals(m.role()) || "assistant".equals(m.role()))
             && m.content() != null && !m.content().isBlank()).toList();
         int from = Math.max(0, dialog.size() - MAX_DIALOG_TURNS);
@@ -131,6 +136,7 @@ public class ContextMentionResolver {
         return out.toString().strip();
     }
 
+    /** 先认 @rules 等约定写法，剩下的再试着当成项目路径。 */
     private String resolveToken(String token, String currentSessionId, Path workspace, PathValidator validator,
         boolean hasFrontendContext) {
         String lower = token.toLowerCase(Locale.ROOT);
@@ -144,6 +150,7 @@ public class ContextMentionResolver {
             String target = token.substring(token.indexOf(':') + 1).strip();
             return resolveRecentHistory(currentSessionId, target);
         }
+        // 前端已附上改动时跳过这份，避免同一段差异出现两次。
         if ("diff".equals(lower)) {
             return hasFrontendContext ? null : resolveDiff(workspace);
         }
@@ -153,6 +160,7 @@ public class ContextMentionResolver {
         if (lower.startsWith("file:")) {
             return resolveFile(token.substring("file:".length()), validator);
         }
+        // 目录结尾两种斜杠都认，没写结尾斜杠就查实际文件类型。
         if (token.endsWith("/") || token.endsWith("\\")) {
             return resolveFolder(token.substring(0, token.length() - 1), validator);
         }
@@ -164,6 +172,7 @@ public class ContextMentionResolver {
         return null;
     }
 
+    /** 把文本文件前几行连同行号放进对话，敏感文件只给提示。 */
     private String resolveFile(String relPath, PathValidator validator) {
         if (validator == null || relPath == null || relPath.isBlank()) {
             return null;
@@ -176,6 +185,7 @@ public class ContextMentionResolver {
         if (file == null || !Files.isRegularFile(file)) {
             return null;
         }
+        // 用户输入的路径和实际解析后的路径都要检查。
         String display = validator.display(file);
         if (SensitiveFileGuard.isSensitivePath(display)) {
             return "### @file:" + display + "\n" + SENSITIVE_FILE_NOTICE;
@@ -204,6 +214,7 @@ public class ContextMentionResolver {
         }
     }
 
+    /** 引用目录只展开有限层级的文件名，避免把整个仓库塞进对话。 */
     private String resolveFolder(String relPath, PathValidator validator) {
         if (validator == null || relPath == null || relPath.isBlank()) {
             return null;
@@ -215,6 +226,7 @@ public class ContextMentionResolver {
         List<String> entries = new ArrayList<>();
         collectTree(dir, dir, validator, 0, entries);
         StringBuilder out = new StringBuilder("### @folder:").append(validator.display(dir)).append('\n');
+        // 空目录和只展示了部分内容要分开提示。
         if (entries.isEmpty()) {
             out.append("（空目录）");
         } else {
@@ -228,6 +240,7 @@ public class ContextMentionResolver {
         return out.toString().strip();
     }
 
+    /** 递归时共用一个总条数限制，跳过链接和超出工作区的路径。 */
     private void collectTree(Path root, Path current, PathValidator validator, int depth, List<String> out) {
         if (depth > MAX_TREE_DEPTH || out.size() >= MAX_FOLDER_ENTRIES) return;
         for (Path child : listSortedChildren(current)) {
@@ -251,6 +264,7 @@ public class ContextMentionResolver {
         }
     }
 
+    /** 把工作区入口处和规则目录里的说明按文件分开列出来。 */
     private String resolveRules(Path workspace) {
         if (workspace == null) {
             return null;
@@ -262,11 +276,13 @@ public class ContextMentionResolver {
                 ruleFiles.add(candidate);
             }
         }
+        // 除了项目根目录的约定文件，还要看用户另存的规则。
         collectRuleDirectoryFiles(workspace.resolve(".pilot").resolve("rules"), ruleFiles);
         if (ruleFiles.isEmpty()) {
             return "### @rules\n（当前工作区未配置 AGENTS.md / CLAUDE.md / .pilot/rules）";
         }
         StringBuilder out = new StringBuilder("### @rules（工作区规则文件）\n");
+        // 按文件单独读，某一份打不开也不妨碍引用其他规则。
         for (Path file : ruleFiles) {
             try {
                 String text = Files.readString(file, StandardCharsets.UTF_8).strip();
@@ -288,10 +304,12 @@ public class ContextMentionResolver {
         }
     }
 
+    /** 先按会话编号精确找，找不到再搜索或列出其他最近的会话。 */
     private String resolveRecentHistory(String currentSessionId, String queryOrId) {
         if (sessions == null) return null;
         Session exact = (queryOrId != null && !queryOrId.isBlank()) ? sessions.find(queryOrId).orElse(null) : null;
         if (exact != null) return formatSessionSummary(exact);
+        // 没给搜索词时排除当前会话和旁路问答，避免把眼前的对话又引回来。
         List<Session> matches = library != null && queryOrId != null && !queryOrId.isBlank()
             ? library.searchSessions(queryOrId, null, MAX_HISTORY_MATCHES)
             : sessions.list().stream().filter(s -> !s.isSide() && !s.id().equals(currentSessionId))
@@ -306,6 +324,7 @@ public class ContextMentionResolver {
         return out.toString().strip();
     }
 
+    /** 给 @diff 提供按文件汇总的未提交改动，方便模型按需再看具体内容。 */
     private String resolveDiff(Path workspace) {
         if (changes == null || workspace == null) {
             return null;
@@ -315,6 +334,7 @@ public class ContextMentionResolver {
             return "### @diff\n（当前工作区暂无未提交改动）";
         }
         StringBuilder out = new StringBuilder("### @diff（当前未提交改动）\n");
+        // 大批修改只取前面一部分，保留每个文件增删了多少行。
         for (ChangeService.FileChange file : report.files().stream().limit(MAX_DIFF_FILES).toList()) {
             out.append("- ").append(file.status()).append(' ').append(file.path()).append(" (+").append(file.added())
                 .append(" -").append(file.removed()).append(")\n");
@@ -322,6 +342,7 @@ public class ContextMentionResolver {
         return out.toString().strip();
     }
 
+    /** 按出现顺序去重，句末标点不算在引用名里。 */
     private static Set<String> extractTokens(String raw) {
         Set<String> tokens = new LinkedHashSet<>();
         Matcher matcher = MENTION_PATTERN.matcher(raw);
@@ -342,6 +363,7 @@ public class ContextMentionResolver {
         }
     }
 
+    /** 只检查文件开头有没有零字节，尽早跳过疑似二进制内容。 */
     private static boolean looksBinary(byte[] bytes) {
         int limit = Math.min(bytes.length, BINARY_PROBE_BYTES);
         for (int i = 0; i < limit; i++) {

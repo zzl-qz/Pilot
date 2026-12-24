@@ -27,7 +27,7 @@ import com.pilot.server.run.RunStateTracker;
 import lombok.Getter;
 
 /**
- * 多会话委派的提示词拼装与执行会话产出摘要提取工具。
+ * 主会话和执行会话之间传递哪些要求、何时提醒对方、交回哪些结果，都在这里整理成文字。
  */
 final class DelegationPromptSupport {
 
@@ -58,6 +58,7 @@ final class DelegationPromptSupport {
         }
     }
 
+    /** 把目标、验收要求和工作范围写进执行会话收到的第一条消息。 */
     static String buildDispatchPrompt(Session master, SessionDelegation delegation) {
         StringBuilder sb = new StringBuilder();
         sb.append("[主从会话委派任务]\n");
@@ -66,6 +67,7 @@ final class DelegationPromptSupport {
         if (!delegation.title().isBlank()) {
             sb.append("- 任务标题：").append(delegation.title()).append('\n');
         }
+        // 标明是共用目录还是独立工作树，避免执行会话找错地方。
         if (!delegation.workspace().isBlank()) {
             sb.append("- 执行工作区：").append(delegation.workspace())
                 .append(delegation.worktreeIsolated() ? "（独立隔离 worktree）" : "").append('\n');
@@ -74,6 +76,7 @@ final class DelegationPromptSupport {
         if (!delegation.acceptanceCriteria().isBlank()) {
             sb.append("\n### 验收标准\n").append(delegation.acceptanceCriteria()).append('\n');
         }
+        // 告诉执行会话不能把工作再派回上游，以及完成后需要交回哪些材料。
         sb.append("\n### 协同约束\n");
         sb.append("- 严禁通过 delegate_session 反向派发回主会话（").append(master.id()).append("）或其上游会话，防止形成循环委派。\n");
         sb.append("- 完成后请给出清晰的结果摘要、改动文件清单与验证结论，看门狗将自动同步并唤醒主会话验收。");
@@ -84,6 +87,7 @@ final class DelegationPromptSupport {
         return "[主会话纠偏指令] 来自主会话「" + master.title() + "」(" + master.id() + ")：\n" + message.strip();
     }
 
+    /** 说明已经等了多久，提醒对方讲清是做完了还是需要主会话帮忙。 */
     static String buildNudgeMessage(SessionDelegation delegation, Duration stallTimeout) {
         long seconds = Math.max(1L, stallTimeout.toSeconds());
         return "[看门狗巡检催办 " + delegation.nudgeCount() + "/" + delegation.maxNudges() + "] " + "委派任务「"
@@ -91,6 +95,7 @@ final class DelegationPromptSupport {
             + "请立即汇报当前执行状态；若已完成请直接输出最终结果摘要并结束本轮，若遇阻塞请明确说明原因与需要主会话协助的事项。";
     }
 
+    /** 把当前委派状态合成一条通知，让主会话决定先处理哪一项。 */
     static String buildMasterWakeupMessage(Session master, List<SessionDelegation> items, SessionService sessions) {
         StringBuilder sb = new StringBuilder();
         sb.append("[巡检看门狗汇总通知] 主会话「").append(master.title()).append("」下委派任务有新状态变化：\n");
@@ -101,6 +106,7 @@ final class DelegationPromptSupport {
                 .append("」(").append(item.workerSessionId()).append(") | 状态=").append(item.status().name())
                 .append(" | 重试=").append(item.retryCount()).append('/').append(item.maxRetries()).append(" | 催办=")
                 .append(item.nudgeCount()).append('/').append(item.maxNudges());
+            // 唤醒消息只放简短预览，完整结果和文件列表由主会话按需收集。
             if (!item.resultSummary().isBlank()) {
                 sb.append("\n  摘要：").append(abbreviate(item.resultSummary(), SUMMARY_PREVIEW_LIMIT));
             }
@@ -109,17 +115,20 @@ final class DelegationPromptSupport {
             }
             sb.append('\n');
         }
+        // 附上可以直接采取的下一步，避免收到提醒后继续空等。
         sb.append("建议动作：调用 delegate_session(action=\"collect\") 拉取完整结果与变更文件清单；")
             .append("对停滞或需纠偏子会话可使用 steer，确认无须继续时可使用 cancel，全部达标后向用户汇总交付。");
         return sb.toString();
     }
 
+    /** 从最近事件往前查，既找结果也找最后还有进展的时间。 */
     static WorkerSnapshot extractWorkerSnapshot(Session worker, SessionDelegation delegation, SessionService sessions,
         ConversationRepository conversations, RunStateTracker runStates) {
         EventAccumulator acc = new EventAccumulator(resolveLastActivity(worker, runStates));
         List<EventEnvelope> recent = sessions.eventsPage(worker.id(), null, EVENT_SCAN_LIMIT);
         for (int i = recent.size() - 1; i >= 0; i--) {
             EventEnvelope envelope = recent.get(i);
+            // 执行会话可能以前就用过，更早的事件不属于这次委派。
             if (delegation != null && envelope.timestamp().isBefore(delegation.createdAt())) {
                 break;
             }
@@ -128,6 +137,7 @@ final class DelegationPromptSupport {
         return acc.toSnapshot(worker, conversations);
     }
 
+    /** 优先采用指定标题，没写时用任务目标第一行给执行会话命名。 */
     static String deriveSessionTitle(String title, String objective) {
         String clean = Copies.trimmed(title);
         if (!clean.isEmpty()) {
@@ -139,6 +149,7 @@ final class DelegationPromptSupport {
         return abbreviate(firstLine.isEmpty() ? "委派执行会话" : firstLine, 60);
     }
 
+    /** 完成需要验收，异常、停滞或在等批准也需要主会话及时介入。 */
     static boolean requiresMasterAttention(SessionDelegationStatus status) {
         return status == SessionDelegationStatus.COMPLETED || status == SessionDelegationStatus.FAILED
             || status == SessionDelegationStatus.CANCELLED || status == SessionDelegationStatus.STALLED
@@ -150,6 +161,7 @@ final class DelegationPromptSupport {
             : error.getMessage();
     }
 
+    /** 工具可能还在工作而会话没有新消息，检查点更新也算一次活动。 */
     private static Instant resolveLastActivity(Session worker, RunStateTracker runStates) {
         Instant activity = worker.updatedAt();
         if (runStates == null) return activity;
@@ -159,6 +171,7 @@ final class DelegationPromptSupport {
         return activity == null || updatedAt.isAfter(activity) ? updatedAt : activity;
     }
 
+    /** 事件里没有可交回的正文时，从对话末尾往前找最近一条助手回复。 */
     private static String latestAssistantReplyFromConversation(ConversationRepository conversations, String sessionId) {
         List<Message> history = conversations.load(sessionId);
         for (int i = history.size() - 1; i >= 0; i--) {
@@ -170,6 +183,7 @@ final class DelegationPromptSupport {
         return "";
     }
 
+    /** 这里按有没有校验记录标记验证情况，执行结束本身不能证明已经验证。 */
     private static String resolveVerificationStatus(SessionStatus status, List<String> checks) {
         if (!checks.isEmpty()) {
             return "verified";
@@ -202,7 +216,9 @@ final class DelegationPromptSupport {
             this.activityAt = initialActivityAt;
         }
 
+        /** 倒着读事件，把结果、出错原因和最近一次活动分别记下来。 */
         void accept(EventEnvelope envelope) {
+            // 每类事件都算活动，即便它没有可以展示的文字。
             if (activityAt == null || envelope.timestamp().isAfter(activityAt)) {
                 activityAt = envelope.timestamp();
             }
@@ -211,6 +227,7 @@ final class DelegationPromptSupport {
                 acceptCompletion(completed.summary(), completed.changedFiles(), completed.checks());
             } else if (payload instanceof RunEnded ended) {
                 acceptCompletion(ended.summary(), ended.changedFiles(), ended.checks());
+                // 结束事件可能同时带有已完成的部分和中止原因，两份信息都要留。
                 acceptError(ended.code(), ended.summary());
             } else if (payload instanceof RunFailed failed) {
                 acceptError(failed.code(), failed.message());
@@ -223,6 +240,7 @@ final class DelegationPromptSupport {
             }
         }
 
+        /** 新事件里缺哪一项才从更早的事件中补，已经取得的新结果不再覆盖。 */
         private void acceptCompletion(String nextSummary, List<String> files, List<String> nextChecks) {
             if (summary.isEmpty()) {
                 summary = Copies.trimmed(nextSummary);
@@ -235,6 +253,7 @@ final class DelegationPromptSupport {
             }
         }
 
+        /** 只留最近一次错误，只有原因码没有说明时也能看出哪里停了。 */
         private void acceptError(String code, String detail) {
             if (!error.isEmpty()) {
                 return;
@@ -248,6 +267,7 @@ final class DelegationPromptSupport {
             }
         }
 
+        /** 回复还没写完或已被中止时不能拿来当交付摘要。 */
         private void acceptAssistantBlock(AssistantBlockEvent block) {
             if (latestAssistantText.isEmpty() && block.kind() == AssistantBlockKind.TEXT && block.settled()
                 && !block.isAborted()) {
@@ -255,6 +275,7 @@ final class DelegationPromptSupport {
             }
         }
 
+        /** 先用正式摘要，再看已经写完的回复片段，最后才查对话历史。 */
         WorkerSnapshot toSnapshot(Session worker, ConversationRepository conversations) {
             String resolvedSummary = summary.isEmpty() ? latestAssistantText : summary;
             if (resolvedSummary.isEmpty() && conversations != null) {

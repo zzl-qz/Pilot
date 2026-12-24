@@ -33,7 +33,8 @@ import com.pilot.server.multi.WorkspaceOverviewService;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 会话间显式协调的 HTTP 入口：路径中的会话标识作为发起方，协议规则与权限判断统一由 {@link SessionCoordinationService} 执行。
+ * 发起方由路径里的会话编号确定。在这里可以请求别的会话协助、认领文件或交接任务。
+ * 谁有权接收、撤销或释放，统一由 {@link SessionCoordinationService} 判断。
  */
 @Slf4j
 @RestController
@@ -82,6 +83,7 @@ public class SessionCoordinationController {
         presence.markOnline(sessionId);
     }
 
+    /** 看板把会话间的请求和文件占用放在一起，能读到工作区时再附上概览。 */
     @GetMapping
     public CoordinationBoard board(@PathVariable String sessionId) {
         CoordinationSnapshot snapshot = coordination.snapshot(sessionId);
@@ -115,6 +117,7 @@ public class SessionCoordinationController {
         return coordination.release(sessionId, claimId);
     }
 
+    /** 这里只检查是否有别的会话占用路径，检查通过也没有替当前会话锁住它。 */
     @PostMapping("/unclaimed-check")
     public Map<String, Object> requireUnclaimed(@PathVariable String sessionId, @RequestBody PathCheck body) {
         coordination.requireUnclaimed(sessionId, body.path());
@@ -126,6 +129,7 @@ public class SessionCoordinationController {
         return coordination.handoff(sessionId, body.toSessionId(), body.taskId(), body.summary());
     }
 
+    /** 接收方只能接受或拒绝这次交接，其他动作不属于这个入口。 */
     @PostMapping("/handoffs/{handoffId}/{action}")
     public CoordinationHandoff resolveHandoff(@PathVariable String sessionId, @PathVariable String handoffId,
         @PathVariable String action) {
@@ -147,6 +151,7 @@ public class SessionCoordinationController {
         return ResponseEntity.status(statusOf(refused)).body(Refusal.of(refused));
     }
 
+    /** 路径已占用或请求已结束都属于状态冲突，方便页面提示刷新或联系占用方。 */
     private static HttpStatus statusOf(CoordinationRefusedException refused) {
         return switch (refused.code()) {
             case CoordinationRefusedException.NOT_FOUND -> HttpStatus.NOT_FOUND;
@@ -155,6 +160,7 @@ public class SessionCoordinationController {
         };
     }
 
+    /** 没有关联目录或目录暂时不可读时，仍然允许查看会话之间的协作记录。 */
     private WorkspaceOverviewService.Overview overviewOf(String sessionId) {
         Session session = sessions.find(sessionId).orElse(null);
         if (session == null || session.workspace() == null || session.workspace().isBlank()) {
@@ -169,6 +175,7 @@ public class SessionCoordinationController {
         }
     }
 
+    /** 没写占用类型就按普通文件处理，显式写错则告诉调用方。 */
     private static CoordinationClaimKind kind(String kind) {
         if (kind == null || kind.isBlank()) {
             return CoordinationClaimKind.FILE;

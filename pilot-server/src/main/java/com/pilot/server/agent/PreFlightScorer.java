@@ -21,7 +21,7 @@ import com.pilot.server.agent.PreFlightModels.WorkspaceScope;
 import lombok.Getter;
 
 /**
- * Pre-flight 候选评分、语义组合并、目录共现加权、纯语义置信门禁与最终排序器。
+ * 给候选文件排顺序。同一个词的长短写法只算一次，不同线索指向同一个文件时才加分。
  */
 final class PreFlightScorer {
 
@@ -44,6 +44,7 @@ final class PreFlightScorer {
     private PreFlightScorer() {
     }
 
+    /** 把各个关键词的搜索结果按文件汇总，来自不同线索的命中可以互相印证。 */
     static void scoreContentHits(ScanContext base, List<Anchor> contentAnchors, Map<String, AnchorHits> hitsByAnchor,
         Map<String, Anchor> keys) {
         Map<String, Anchor> byText = new HashMap<>();
@@ -85,6 +86,7 @@ final class PreFlightScorer {
     static boolean passesPureSemanticGate(Map<String, Integer> scores, Set<String> excluded) {
         List<Integer> values = new ArrayList<>();
         for (Map.Entry<String, Integer> entry : scores.entrySet()) {
+            // 已经看过的文件不会再推荐，也不能用它们的高分决定是否值得推荐。
             if (entry.getValue() > 0 && !excluded.contains(entry.getKey())) {
                 values.add(entry.getValue());
             }
@@ -101,11 +103,13 @@ final class PreFlightScorer {
         if (count <= CONCENTRATION_MAX_FILES) {
             return true;
         }
+        // 太多文件都命中时，第一名需要明显高于中间水平，免得随便挑一个。
         double median =
             count % 2 == 1 ? values.get(count / 2) : (values.get(count / 2 - 1) + values.get(count / 2)) / 2.0;
         return topScore >= median * CONCENTRATION_MARGIN;
     }
 
+    /** 同分时再看用户给出的路径和项目范围，最后按路径排，保证顺序稳定。 */
     static List<Candidate> rankCandidates(Map<String, Integer> scores, Map<String, LinkedHashSet<String>> reasons,
         Set<String> excluded, List<Anchor> anchors, WorkspaceScope scope, int maxCandidates) {
         // 生产源码在已达标候选中略优于测试/文档，避免多个单测文件挤掉核心实现文件
@@ -129,6 +133,7 @@ final class PreFlightScorer {
             .toList();
     }
 
+    /** 先去掉散布在太多文件里的词，再看剩下的词能指向哪些文件。 */
     private static Map<String, List<MatchedAnchor>> collectFileMatches(ScanContext base, Map<String, Anchor> byText,
         Map<String, AnchorHits> hitsByAnchor, Map<String, Anchor> keys) {
         Map<String, List<MatchedAnchor>> matchesByFile = new LinkedHashMap<>();
@@ -144,16 +149,19 @@ final class PreFlightScorer {
         return matchesByFile;
     }
 
+    /** 收集一个词在各文件中的命中位置，同时挑出可以继续搜索的翻译键。 */
     private static void collectAnchorFileHits(ScanContext base, Anchor anchor, AnchorHits anchorHits,
         Map<String, Anchor> keys, Map<String, List<MatchedAnchor>> matchesByFile) {
         for (Map.Entry<String, ContentHit> fileHit : anchorHits.getFiles().entrySet()) {
             String path = fileHit.getKey();
             if (base.getExcluded().contains(path)) continue;
             ContentHit hit = fileHit.getValue();
+            // 找到页面文案后，代码里可能只引用了对应的翻译键。
             if (!hit.getTranslationKey().isEmpty()) {
                 PreFlightAnchorExtractor.addAnchor(keys, hit.getTranslationKey(), AnchorKind.IDENTIFIER,
                     PreFlightModels.TIER_IDENTIFIER, null);
             }
+            // 其他应用恰好有同名标识符，不足以说明这次已经找对方向。
             if (!base.getScope().isSiblingApp(path) && (anchor.getKind() == AnchorKind.IDENTIFIER
                 || isRareCodeLiteral(anchor, path, anchorHits.getDocumentFrequency()))) {
                 base.getState().markStrongAnchorMatched();
@@ -163,6 +171,7 @@ final class PreFlightScorer {
         }
     }
 
+    /** 同一业务词的不同写法合起来只计一次分，留下最有说服力的一条原因。 */
     private static Map<String, GroupHit> collapseSemanticGroups(String path, List<MatchedAnchor> matches,
         WorkspaceScope scope) {
         Map<String, GroupHit> grouped = new LinkedHashMap<>();
@@ -178,6 +187,7 @@ final class PreFlightScorer {
         return grouped;
     }
 
+    /** 同时搜到长词和包含在其中的短词时，归到较长的那一组。 */
     private static String resolveSubsumedGroupKey(MatchedAnchor current, List<MatchedAnchor> allMatches) {
         String key = current.getAnchor().getGroupKey();
         if (current.getAnchor().getKind() != AnchorKind.DOMAIN_TERM) {
@@ -192,12 +202,14 @@ final class PreFlightScorer {
         return best;
     }
 
+    /** 同一个词出现在源码、测试和说明文档里，对定位实现的帮助不同。 */
     private static int singleHitScore(String path, MatchedAnchor match, WorkspaceScope scope) {
         boolean isDoc = PreFlightModels.isDocOrReportPath(path);
         boolean isTest = PreFlightModels.isTestPath(path);
         int baseWeight = isDoc ? Math.max(10, match.getAnchor().getWeight() / 3) : match.getAnchor().getWeight();
         boolean structuralBoost = match.getHit().isStructural() && !isTest;
         int score = structuralBoost ? (int)Math.round(baseWeight * STRUCTURAL_MULTIPLIER) : baseWeight;
+        // 很少出现的业务词刚好落在接口说明等位置时，比普通文字命中更有用。
         if (!isDoc && !isTest && match.getAnchor().getKind() == AnchorKind.DOMAIN_TERM && structuralBoost
             && match.getDf() <= RARE_DF_THRESHOLD) {
             score += RARE_DOMAIN_STRUCTURAL_BONUS;
@@ -205,6 +217,7 @@ final class PreFlightScorer {
         if (!isTest && isRareCodeLiteral(match.getAnchor(), path, match.getDf())) {
             score += RARE_LITERAL_BONUS;
         }
+        // 其他应用的同名内容也可以参考，但不能抢在目标应用前面。
         if (scope.isSiblingApp(path)) {
             score = Math.max(10, score / SIBLING_SCORE_DIVISOR);
         }
@@ -216,6 +229,7 @@ final class PreFlightScorer {
             && df <= RARE_DF_THRESHOLD && !PreFlightModels.isDocOrReportPath(path);
     }
 
+    /** 相邻文件各自命中了不同线索时，给整个目录里的相关实现适当加分。 */
     private static void applyDirectoryCooccurrenceBonus(Map<String, Integer> scores,
         Map<String, Set<String>> fileGroups, Map<String, Set<String>> dirGroups) {
         for (Map.Entry<String, Set<String>> entry : fileGroups.entrySet()) {
@@ -240,6 +254,7 @@ final class PreFlightScorer {
         return extra;
     }
 
+    /** 两个词相同或互相包含时，不能算另一条独立线索。 */
     private static boolean groupOverlaps(String candidate, Set<String> ownGroups) {
         for (String own : ownGroups) {
             if (own.equals(candidate) || own.contains(candidate) || candidate.contains(own)) {
@@ -259,6 +274,7 @@ final class PreFlightScorer {
         return scope.isSiblingApp(display) ? 0 : 1;
     }
 
+    /** 用户写出的完整路径优先，其次才是能和报错行号对应上的路径末尾。 */
     private static int pathPriority(String display, List<Anchor> paths) {
         int priority = 0;
         for (Anchor path : paths) {
@@ -272,6 +288,7 @@ final class PreFlightScorer {
         return priority;
     }
 
+    /** 提示里只举两条理由，把余下的位置留给别的候选文件。 */
     private static String formatReasons(LinkedHashSet<String> items) {
         if (items == null || items.isEmpty()) {
             return "相关候选";

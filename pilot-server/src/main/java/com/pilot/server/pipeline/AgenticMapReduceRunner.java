@@ -29,8 +29,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Agentic MapReduce 编排引擎：通过 {@link DeterministicSelectorEngine} 产出有限候选集，
- * 按分片并发派发独立子 Agent 分析，再委托 {@link MapReduceFindingParser} 去重与 {@link MapReduceReducer} 汇总报告。
+ * 扫描规则命中的代码太多时，分几批交给模型并行检查。
+ * 要判断报告能不能代表全部结果，除了问题清单还得看失败批次和没排上的候选数。
  */
 @Service
 @Slf4j
@@ -125,12 +125,13 @@ public class AgenticMapReduceRunner {
         this.selectorEngine = Checks.isNotNull(selectorEngine, "selectorEngine 不能为空");
     }
 
+    /** 先按规则找出要看的代码，分批交给模型，最后把重复的问题合成一条。 */
     public MapReduceReport execute(MapReduceRequest request) {
         Checks.isNotNull(request, "MapReduceRequest 不能为空");
         Checks.isNotNull(request.workerModel(), "workerModel 不能为空");
         BooleanSupplier cancelled = request.cancelled() == null ? () -> false : request.cancelled();
 
-        // 1. 确定性选出候选目标集
+        // 先用规则找代码，一处也没找到就不用请求模型。
         SelectionResult selection = selectorEngine.select(request.workspace(), request.selector());
         if (selection.candidates().isEmpty()) {
             String emptySummary = MapReduceReducer.formatEmptySelectionReport(selection);
@@ -138,14 +139,14 @@ public class AgenticMapReduceRunner {
                 selection.engineNote(), 0, 0, 0, List.of(), emptySummary, 0, 0);
         }
 
-        // 2. 分片并受控并发执行 Map 阶段
+        // 批次有限，算清楚有多少处代码没排上，留给最后的报告说明。
         int shardSize = request.shardSize() <= 0 ? DEFAULT_SHARD_SIZE : Math.min(request.shardSize(), 20);
         List<List<Candidate>> shards = partition(selection.candidates(), shardSize);
         int shardedCandidates = shards.stream().mapToInt(List::size).sum();
         int droppedCandidates = Math.max(0, selection.candidates().size() - shardedCandidates);
         MapExecution mapped = runParallelMap(shards, request.mapPrompt(), request.workerModel(), cancelled);
 
-        // 3. 主键去重后交由 Reducer 汇总报告
+        // 相邻片段可能查到同一个问题，先去重再写总结。
         List<Finding> deduplicated = MapReduceFindingParser.deduplicate(mapped.getFindings());
         ReduceContext reduceCtx =
             new ReduceContext(selection, shards.size(), mapped.getFailedShards(), droppedCandidates, deduplicated);
@@ -155,6 +156,7 @@ public class AgenticMapReduceRunner {
             deduplicated, reduced, mapped.getFailedShards(), droppedCandidates);
     }
 
+    /** 每批都可先提交，真正同时请求模型的数量由信号量限制。 */
     private MapExecution runParallelMap(List<List<Candidate>> shards, String mapPrompt, ModelClient model,
         BooleanSupplier cancelled) {
         Semaphore slots = new Semaphore(MAX_PARALLEL_MAPPERS);
@@ -177,10 +179,12 @@ public class AgenticMapReduceRunner {
         return futures;
     }
 
+    /** 结果按提交顺序收，避免哪一批先返回就决定了重复问题保留哪一条。 */
     private MapExecution collectShardOutcomes(List<Future<ShardOutcome>> futures, BooleanSupplier cancelled) {
         List<Finding> collected = new ArrayList<>();
         int failedShards = 0;
         for (int i = 0; i < futures.size(); i++) {
+            // 取消时保留已收齐的结果，剩下的都算没做完。
             if (cancelled.getAsBoolean()) {
                 cancelRemaining(futures, i);
                 return new MapExecution(collected, failedShards + futures.size() - i);
@@ -190,6 +194,7 @@ public class AgenticMapReduceRunner {
                 cancelRemaining(futures, i);
                 return new MapExecution(collected, failedShards + futures.size() - i);
             }
+            // 单独一批失败不影响其他批次，报告里会标出缺了几批。
             if (outcome.isFailed()) {
                 failedShards++;
                 continue;
@@ -199,6 +204,7 @@ public class AgenticMapReduceRunner {
         return new MapExecution(collected, failedShards);
     }
 
+    /** 等待线程被打断时返回 null，让收集方停止等待后续批次。 */
     private ShardOutcome resolveShardOutcome(Future<ShardOutcome> future, BooleanSupplier cancelled) {
         try {
             return awaitShard(future, cancelled);
@@ -214,6 +220,7 @@ public class AgenticMapReduceRunner {
         }
     }
 
+    /** 排队或调用模型期间都可能被取消。 */
     private ShardOutcome executeShard(int shardIndex, List<Candidate> shard, MapContext ctx) {
         if (ctx.getCancelled().getAsBoolean()) {
             return ShardOutcome.failedOutcome();
@@ -222,6 +229,7 @@ public class AgenticMapReduceRunner {
         try {
             ctx.getSlots().acquire();
             acquired = true;
+            // 排队等名额时用户可能已经点了停止，发请求前再看一眼。
             if (ctx.getCancelled().getAsBoolean()) {
                 return ShardOutcome.failedOutcome();
             }
@@ -230,17 +238,20 @@ public class AgenticMapReduceRunner {
             Thread.currentThread().interrupt();
             return ShardOutcome.failedOutcome();
         } finally {
+            // 还没排到就被打断的任务不能归还名额，否则并发数会越放越多。
             if (acquired) {
                 ctx.getSlots().release();
             }
         }
     }
 
+    /** 将每段代码和它在原文件里的位置一起交给模型。 */
     private ShardOutcome analyzeShard(int shardIndex, int totalShards, List<Candidate> shard, String mapPrompt,
         ModelClient model) {
         StringBuilder user = new StringBuilder();
         user.append("分析目标：").append(mapPrompt == null || mapPrompt.isBlank() ? "审查候选代码中的风险或待迁移点" : mapPrompt.strip())
             .append("\n分片：").append(shardIndex).append('/').append(totalShards).append("\n\n");
+        // 同一批可能跨文件，逐段标位置，方便把问题指回原处。
         for (Candidate cand : shard) {
             user.append("### ").append(cand.location());
             if (!cand.symbol().isEmpty()) {
@@ -250,6 +261,7 @@ public class AgenticMapReduceRunner {
         }
         ModelResponse response =
             model.chat(List.of(Message.system(MAPPER_SYSTEM_PROMPT), Message.user(user.toString())), List.of());
+        // 没拿到响应要算失败，不能和模型明确说没问题混为一谈。
         if (response == null) {
             return ShardOutcome.failedOutcome();
         }
@@ -260,6 +272,7 @@ public class AgenticMapReduceRunner {
         return MapReduceFindingParser.parseFindings(raw, shard);
     }
 
+    /** 每次只等一小会儿，及时发现用户取消，单次超时不算模型失败。 */
     private static ShardOutcome awaitShard(Future<ShardOutcome> future, BooleanSupplier cancelled)
         throws InterruptedException, ExecutionException {
         while (true) {
@@ -280,6 +293,7 @@ public class AgenticMapReduceRunner {
         }
     }
 
+    /** 批数有上限，超出的候选由调用方统计并写进报告。 */
     private static List<List<Candidate>> partition(List<Candidate> candidates, int shardSize) {
         List<List<Candidate>> shards = new ArrayList<>();
         for (int i = 0; i < candidates.size() && shards.size() < MAX_SHARDS; i += shardSize) {

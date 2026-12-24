@@ -18,7 +18,9 @@ import com.pilot.server.run.TaskControlService.Usage;
 
 import lombok.Getter;
 
-/** 任务契约的状态流转、要求比对与字段归一化纯计算工具。 */
+/**
+ * 任务要求变了、模型跑完了或用户撤回验收时，在这里算出新的状态，由调用方决定何时保存。
+ */
 final class TaskControlServiceTransitions {
 
     private TaskControlServiceTransitions() {
@@ -28,9 +30,11 @@ final class TaskControlServiceTransitions {
     static TaskContract applyUpdate(TaskContract task, List<String> constraints, List<Acceptance> acceptance) {
         Requirements requirements = new Requirements(constraints, acceptance);
         String status = task.status();
+        // 已交给用户验收的任务，勾选或撤销一项都可能改变完成状态。
         if (WireEnum.in(status, TaskControlStatus.AWAITING_REVIEW, TaskControlStatus.COMPLETED)) {
             status = reviewedStatus(requirements.acceptance()).name();
         }
+        // 只补证据不算改需求，改了约束或验收文字才要重新做核验。
         boolean changed = !task.constraints().equals(requirements.constraints())
             || !acceptanceTexts(task.acceptance()).equals(acceptanceTexts(requirements.acceptance()));
         if (changed && task.execution() != null) {
@@ -41,13 +45,14 @@ final class TaskControlServiceTransitions {
             changed ? invalidate(task.execution()) : task.execution(), task.automation());
     }
 
-    /** 根据非正常终态收敛 Direct 模式执行阶段；无需变更时返回 null。 */
+    /** 直接执行被打断后，记下停下来的原因，已有结论就不再覆盖。 */
     static Execution settleDirectRun(TaskContract task, RunOutcome outcome, String detail) {
         if (task == null || task.execution() == null || !ExecutionMode.DIRECT.is(task.execution().mode())
             || !WireEnum.in(task.execution().phase(), ExecutionPhase.EXECUTING, ExecutionPhase.VERIFYING)
             || outcome == null || outcome == RunOutcome.COMPLETED) {
             return null;
         }
+        // 当前停在哪儿要保留下来，等用户输入和自动核验失败的处理方式不同。
         ExecutionPhase phase = switch (outcome) {
             case BLOCKED -> ExecutionPhase.BLOCKED;
             case NEED_INPUT -> ExecutionPhase.NEED_INPUT;
@@ -56,20 +61,23 @@ final class TaskControlServiceTransitions {
             case VERIFICATION_FAILED, REVIEW_UNAVAILABLE -> ExecutionPhase.VERIFICATION_FAILED;
             default -> ExecutionPhase.UNVERIFIED;
         };
+        // 有具体原因就记下具体原因，没写时至少留下退出类型。
         String gap = detail == null || detail.isBlank() ? outcome.name() : detail.strip();
         return task.execution().withPhase(phase.name(), gap);
     }
 
-    /** 结算任务收尾状态；自动化已核验任务会自动勾选验收项并附上证据摘要。 */
+    /** 任务准备结束时，先看工作是否已经做完，再判断还要不要用户验收。 */
     static TaskContract finish(TaskContract task) {
         if (task == null) return null;
         Execution execution = task.execution();
+        // 只是这一轮停止了，任务还没达到结束条件时仍要允许继续。
         if (execution != null && !ExecutionPhase.VERIFIED.is(execution.phase()) && !execution.directFinished()) {
             return withStatus(task, TaskControlStatus.INTERRUPTED.name());
         }
         if (task.automation() == null || execution == null || !ExecutionPhase.VERIFIED.is(execution.phase())) {
             return withStatus(task, reviewedStatus(task.acceptance()).name());
         }
+        // 只有自动化任务确实通过核验才能代为勾选，附上的编号也只取成功的证据。
         String evidence = "自动核验通过；证据：" + execution.evidence().stream()
             .filter(e -> EvidenceStatus.SUCCESS.is(e.status())).map(Evidence::id).collect(Collectors.joining(", "));
         List<Acceptance> checked =
@@ -108,16 +116,18 @@ final class TaskControlServiceTransitions {
             TaskControlStatus.ACTIVE.name(), invalidate(task.execution()), task.automation());
     }
 
-    /** 为预算受限任务扩展下一段预算基线；非预算受限状态返回 null。 */
+    /** 只有因为预算用完才停下的任务，可以从当前进度再给一段预算。 */
     static Execution extendBudget(TaskContract task) {
         Execution current = task.execution();
         if (current == null || !TaskControlStatus.BUDGET_LIMITED.is(task.status())) {
             return null;
         }
+        // 在已有累计用量上划出新起点，历史消耗还要显示，不能直接清零。
         Usage usage = current.usage();
         Usage nextUsage = new Usage(usage.inputTokens(), usage.outputTokens(), usage.reasoningTokens(),
             usage.inputTokens(), usage.outputTokens(), usage.continuationRounds(),
             new CacheUsage(usage.cache().cachedInputTokens(), usage.cache().cachedInputTokens()));
+        // 请求次数和运行时长也从当前累计值重新起算，之前的进度与证据照旧。
         return new Execution(current.mode(), current.reason(), current.criteria(), current.unknowns(),
             current.requests(), current.activeMillis(), current.evidence(), ExecutionPhase.EXECUTING.name(),
             current.gap(), current.idleReviews(), current.progress(), current.requests(), current.activeMillis(),
@@ -130,6 +140,7 @@ final class TaskControlServiceTransitions {
             task.corrections(), status, task.execution(), task.automation());
     }
 
+    /** 用户改了方向，清掉旧的完成条件、核验记录和证据，从新要求重新开始。 */
     static Execution invalidate(Execution old) {
         if (old == null) {
             return null;
@@ -138,6 +149,7 @@ final class TaskControlServiceTransitions {
             .withEvidence(List.of()).withPhase(ExecutionPhase.EXECUTING.name(), "").withReview(0, "", "", "");
     }
 
+    /** 只比对任务身份和用户要求，验收勾选与证据变化不影响这次比较。 */
     static boolean matchesRequirements(TaskContract current, TaskContract expected) {
         return current.taskId().equals(expected.taskId()) && current.constraints().equals(expected.constraints())
             && current.corrections().equals(expected.corrections())
@@ -150,6 +162,7 @@ final class TaskControlServiceTransitions {
         return allChecked ? TaskControlStatus.COMPLETED : TaskControlStatus.AWAITING_REVIEW;
     }
 
+    /** 可以不设约束，填了就不能只留空白。 */
     static List<String> normalizeConstraints(List<String> constraints) {
         if (constraints == null) {
             return List.of();
@@ -157,6 +170,7 @@ final class TaskControlServiceTransitions {
         return constraints.stream().map(value -> Checks.isNotBlank(value, "约束内容不能为空")).toList();
     }
 
+    /** 同一个文件多次改动只记一次，固定顺序后也方便比较前后两份记录。 */
     static List<String> normalizePaths(List<String> changedPaths) {
         if (changedPaths == null) {
             return List.of();

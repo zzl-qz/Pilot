@@ -49,19 +49,20 @@ import com.pilot.server.workspace.RunSnapshotService;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * {@link AgentRunPreparation} 的 Spring 可选依赖装配基类：集中承接扩展点 setter 注入并组装内部协作图，保持门面类精炼聚焦。
+ * 为 {@link AgentRunPreparation} 接好各项服务。一个可选服务有时既影响提示内容，又决定工具能不能调用，
+ * 这里把同一个实例传给两边，避免提示里写着能用，真正调用时却找不到。
  */
 public abstract class AgentRunPrepWiring {
 
     protected final AgentProperties properties; // 全局代理运行配置
     protected final PlanRepository plans; // 会话执行计划仓储
-    final AgentRunPrepModelRouter modelRouter; // 模型路由与计量协作者
-    final AgentRunPrepPermissions permissions; // 权限、沙箱与安全规则协作者
-    final AgentRunPrepCoordination coordination; // 多会话协作与工作区边界协作者
-    final AgentRunPrepPromptAssembler promptAssembler; // 系统提示词、任务上下文与记忆协作者
-    final AgentRunPrepSessionTools sessionTools; // 会话工具装配与模式解析协作者
-    final AgentRunPrepPreflight preflight; // 预定位与历史读守卫预热协作者
-    final AgentRunPrepExecutionTools executionTools; // 运行期子代理/E2E/浏览器工具装配协作者
+    final AgentRunPrepModelRouter modelRouter; // 给主任务、审查和子任务选择模型
+    final AgentRunPrepPermissions permissions; // 看当前会话能做什么、哪些操作要先问用户
+    final AgentRunPrepCoordination coordination; // 查当前会话可用的目录和其他会话占用的路径
+    final AgentRunPrepPromptAssembler promptAssembler; // 把规则、技能和记忆放到对话里
+    final AgentRunPrepSessionTools sessionTools; // 按入口和模式决定先开放哪些工具
+    final AgentRunPrepPreflight preflight; // 推荐相关文件，恢复上次读过的范围
+    final AgentRunPrepExecutionTools executionTools; // 为子任务、测试和浏览器接入本轮权限与预算
 
     protected AgentProfileService agentProfiles; // 可选自定义子代理角色目录服务
     protected volatile CompletionGateSettings completionGateSettings; // 可选完工校验在线开关
@@ -75,6 +76,7 @@ public abstract class AgentRunPrepWiring {
         PlanRepository checkedPlans = Checks.isNotNull(plans, "plans 不能为空");
         this.properties = properties;
         this.plans = checkedPlans;
+        // 会话开始时和真正执行时都要检查权限、文件占用，两处共用同一份设置。
         this.modelRouter = new AgentRunPrepModelRouter(properties);
         this.permissions = new AgentRunPrepPermissions(checkedToolFactory, properties);
         this.coordination = new AgentRunPrepCoordination(checkedSessions, checkedToolFactory);
@@ -83,6 +85,7 @@ public abstract class AgentRunPrepWiring {
         this.sessionTools = new AgentRunPrepSessionTools(checkedSessions, checkedToolFactory, properties, commandTasks,
             snapshots, checkedPlans, objectMapper, skills, this.permissions, this.coordination, this.promptAssembler);
         this.preflight = new AgentRunPrepPreflight(properties);
+        // 执行工具依赖前面准备好的会话工具，具体配置等知道是哪次运行再取。
         this.executionTools = new AgentRunPrepExecutionTools(this::loopConfig, this::profilesFor, checkedSessions,
             checkedToolFactory, properties, checkedTaskControls, commandTasks, objectMapper, this.permissions,
             this.coordination, this.sessionTools);
@@ -202,6 +205,7 @@ public abstract class AgentRunPrepWiring {
         this.completionGateSettings = completionGateSettings;
     }
 
+    /** 准备阶段检查可用性，实际操作和采集证据时也要指向同一个浏览器。 */
     @Autowired(required = false)
     public void setBrowserServices(BrowserRuntime browserRuntime, BrowserEvidenceService browserEvidence,
         BrowserHandoffBroker browserHandoffs) {

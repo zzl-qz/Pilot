@@ -10,7 +10,9 @@ import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.workspace.WorkspaceLockPort;
 
-/** 一次运行的启动与控制端口；控制器只依赖此接口，真实模型执行由 {@code AgentRunService} 实现。 */
+/**
+ * 控制器通过这里启动、暂停或继续一轮任务。真正调模型的代码在 AgentRunService。
+ */
 public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
 
     void start(String sessionId, String runId, String input);
@@ -177,6 +179,7 @@ public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
     record StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
         TaskControlService.Requirements task, String skill, String mode, boolean collaborative, String reasoningEffort,
         String modelProfileId, boolean boost) {
+        /** 没指定模型或推理强度时保留空值，交给本轮的默认设置决定。 */
         public StartOptions {
             attachments = Copies.list(attachments);
             imagePositions = Copies.list(imagePositions);
@@ -207,6 +210,7 @@ public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
 
     /** 排队消息附带的独立约束与验收条件；为空表示沿用默认空要求。 */
     record QueueRequirements(List<String> constraints, List<String> acceptance) {
+        /** 排队时只保留有内容的约束和验收项，去掉表单里尚未填写的空行。 */
         public QueueRequirements {
             constraints = constraints == null ? List.of()
                 : constraints.stream().filter(item -> item != null && !item.isBlank()).map(String::strip).toList();
@@ -218,6 +222,7 @@ public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
             return constraints.isEmpty() && acceptance.isEmpty();
         }
 
+        /** 队列里的验收项只是要求，真正开工时都还没通过，也没有证据。 */
         public TaskControlService.Requirements toRequirements() {
             return new TaskControlService.Requirements(constraints,
                 acceptance.stream().map(text -> new TaskControlService.Acceptance(text, false, "")).toList());
@@ -233,6 +238,7 @@ public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
             this(content, attachments, imagePositions, requirements, mode, skill, null, null, false);
         }
 
+        /** 一条消息排队时要一起保存附件和图片位置，执行模式只单独记住只读规划。 */
         public QueuedMessage {
             content = Copies.text(content);
             boost = Boolean.TRUE.equals(boost);
@@ -282,6 +288,7 @@ public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
 
     record ContextStatus(int messages, int usedTokens, int limitTokens, boolean estimated, boolean canCompact,
         int percent, List<Segment> segments) {
+        /** 旧调用方只提供用量和上限时，补算进度百分比，避免上限为零时除零。 */
         public ContextStatus(int messages, int usedTokens, int limitTokens, boolean estimated, boolean canCompact) {
             this(messages, usedTokens, limitTokens, estimated, canCompact,
                 Math.min(100, (int)Math.round(Math.max(0, usedTokens) * 100.0 / Math.max(1, limitTokens))), List.of());
@@ -302,6 +309,7 @@ public interface RunStarter extends WorkspaceLockPort, RunStarterQueue {
             }
         }
 
+        /** 界面用这份数据画进度，超出预算时显示满格，实际用量另行保留。 */
         public ContextStatus {
             messages = Math.max(0, messages);
             usedTokens = Math.max(0, usedTokens);

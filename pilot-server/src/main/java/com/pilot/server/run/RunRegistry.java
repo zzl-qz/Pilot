@@ -19,10 +19,8 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 进程内活跃运行索引：用于断线重连后校准界面状态，并强制同一物理工作区的写互斥。
- *
- * <p>{@link #claim} 为抢占式入口，只读 {@code plan} 运行可与其他会话并行，但仍与工作区独占操作互斥；
- * {@link #register} 保留同会话覆盖语义，供内部自动续跑在旧 run 尚未注销时接管槽位。
+ * 想查一个任务为什么没能开始，先看 {@link #claim} 对会话和工作区的检查。
+ * 内部续跑用 {@link #register} 接替旧任务，回滚和切分支则要单独占住整个目录。
  */
 @Component
 public class RunRegistry {
@@ -79,17 +77,19 @@ public class RunRegistry {
     }
 
     /**
-     * 抢占运行槽位；{@code collaborative = true} 时允许同目录多会话协同写并行，
-     * 并把重叠活跃写锁统一升级为协同态以激活文件级原子认领。
+     * 普通写任务要独占写入的目录。开启协作后，多个会话可以同时写这个目录，
+     * 原先在写的会话也要按文件分别认领，避免两边一起修改同一个文件。
      */
     public synchronized boolean claim(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
         boolean collaborative) {
         Checks.isNotNull(runId, "runId 不能为空");
         Checks.isNotNull(sessionId, "sessionId 不能为空");
         List<String> keys = workspaceKeys(workspaces);
+        // 回滚和切换分支会改变目录内容，即使这次只读也要等它们结束。
         if (hasConflictingOperation(runId, keys)) {
             return false;
         }
+        // 同一个会话只能跑一轮，其他会话才按目录和读写方式判断能否同时运行。
         String existing = sessionToRun.get(sessionId);
         if (existing != null && !existing.equals(runId)) {
             return false;
@@ -100,6 +100,7 @@ public class RunRegistry {
         if (!readOnly && collaborative) {
             promoteOverlappingWriteLocks(keys);
         }
+        // 检查全部通过后再记下归属，失败的申请不应留下半份占用记录。
         sessionToRun.put(sessionId, runId);
         runToSession.put(runId, sessionId);
         if (!keys.isEmpty()) {
@@ -126,6 +127,7 @@ public class RunRegistry {
         register(runId, sessionId, workspaces, readOnly, false);
     }
 
+    /** 内部续跑允许接替同一会话的旧任务，其他会话对目录的占用仍要检查。 */
     public synchronized void register(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
         boolean collaborative) {
         Checks.isNotNull(runId, "runId 不能为空");
@@ -135,17 +137,20 @@ public class RunRegistry {
             () -> new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作"));
         Checks.isTrue(readOnly || collaborative || !hasConflictingWriteRun(runId, sessionId, keys),
             () -> new IllegalStateException("工作区正被其他会话写入，不能并发修改同一目录"));
+        // 新任务要求协作时，已经在写相同目录的任务也要一起改成协作模式。
         if (!readOnly && collaborative) {
             promoteOverlappingWriteLocks(keys);
         }
         if (!keys.isEmpty()) {
             runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly, collaborative));
         }
+        // 保留旧运行号到会话的对应关系供收尾，按会话查则指向新一轮。
         runToSession.put(runId, sessionId);
         sessionToRun.put(sessionId, runId);
         syncAwakeGuard();
     }
 
+    /** 按运行号清理，旧任务晚一步退出时不能把刚接手的新任务一起删掉。 */
     public synchronized void unregister(String runId) {
         runLocks.remove(runId);
         workspaceOperations.remove(runId);
@@ -173,12 +178,14 @@ public class RunRegistry {
         return lockWorkspace(operationId, workspace == null ? List.of() : List.of(workspace), allowedRunId);
     }
 
+    /** 回滚、切分支等操作必须同时拿到所有相关目录，任何一个有冲突都不能开始。 */
     public synchronized boolean lockWorkspace(String operationId, List<Path> workspaces, String allowedRunId) {
         Checks.isNotNull(operationId, "operationId 不能为空");
         List<String> keys = workspaceKeys(workspaces);
         if (keys.isEmpty() || hasConflictingOperation(operationId, keys)) {
             return false;
         }
+        // 同步交回改动时可以放过发起操作的父任务，其余任务即使只读也不能重叠。
         for (RunLock lock : runLocks.values()) {
             if (!operationId.equals(lock.runId()) && (allowedRunId == null || !allowedRunId.equals(lock.runId()))
                 && overlapsAny(keys, lock.workspaces())) {
@@ -200,6 +207,7 @@ public class RunRegistry {
                 return Optional.of(new Occupant(lock.runId(), lock.sessionId(), lock.readOnly(), false));
             }
         }
+        // 切换分支等操作未必属于某个会话，查不到运行时还得查操作记录。
         for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
             if (overlapsAny(keys, entry.getValue())) {
                 return Optional
@@ -215,12 +223,14 @@ public class RunRegistry {
         if (keys.isEmpty()) {
             return Optional.empty();
         }
+        // 问的是谁正在写，别把只读任务或发起查询的会话自己报成冲突。
         for (RunLock lock : runLocks.values()) {
             if (!lock.readOnly() && (excludeSessionId == null || !excludeSessionId.equals(lock.sessionId()))
                 && overlapsAny(keys, lock.workspaces())) {
                 return Optional.of(new Occupant(lock.runId(), lock.sessionId(), false, false));
             }
         }
+        // 即便没有任务在写，正在回滚的目录也不能交给新任务修改。
         for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
             if (!overlapsAny(keys, entry.getValue())) continue;
             String owner = runToSession.getOrDefault(entry.getKey(), "");
@@ -248,7 +258,7 @@ public class RunRegistry {
         return overlapsAny(workspaceKeys(first), workspaceKeys(second));
     }
 
-    /** 判断物理工作区当前是否存在 2 个及以上并发写会话，用于按需激活文件级原子认领守卫。 */
+    /** 同一个实际目录有两个不同会话在写时，才需要按文件认领。 */
     public synchronized boolean hasConcurrentWriters(Path workspace) {
         if (workspace == null) {
             return false;
@@ -275,6 +285,7 @@ public class RunRegistry {
         awakeGuard.onActiveRunsChanged(runToSession.size());
     }
 
+    /** 有新会话加入协同修改时，把原先独自写的会话也标成协作模式。 */
     private void promoteOverlappingWriteLocks(List<String> keys) {
         if (keys.isEmpty()) {
             return;
@@ -288,6 +299,7 @@ public class RunRegistry {
         }
     }
 
+    /** 申请的目录只要有一处正在执行别的独占操作，就不能开始。 */
     private boolean hasConflictingOperation(String selfId, List<String> keys) {
         if (keys.isEmpty()) {
             return false;
@@ -300,6 +312,7 @@ public class RunRegistry {
         return false;
     }
 
+    /** 检查其他会话是否正在写相同或有包含关系的目录。 */
     private boolean hasConflictingWriteRun(String selfRunId, String selfSessionId, List<String> keys) {
         if (keys.isEmpty()) {
             return false;
@@ -313,6 +326,7 @@ public class RunRegistry {
         return false;
     }
 
+    /** 同一个目录可能从不同入口传入，先换成实际路径再去重。 */
     private static List<String> workspaceKeys(List<Path> workspaces) {
         if (workspaces == null || workspaces.isEmpty()) {
             return List.of();
@@ -326,6 +340,7 @@ public class RunRegistry {
         return new ArrayList<>(unique);
     }
 
+    /** 让符号链接和原目录参与同一次占用检查，暂时读不到时再用绝对路径。 */
     private static String workspaceKey(Path workspace) {
         try {
             return workspace.toRealPath().toString();
@@ -349,7 +364,7 @@ public class RunRegistry {
         return false;
     }
 
-    /** 父目录与子目录共享文件，并发写与恢复期间统一使用前缀包含作为互斥边界。 */
+    /** 一个会话打开了整个项目，另一个只打开子目录，也可能写到同一份文件。 */
     private static boolean overlaps(String first, String second) {
         Path left = Path.of(first);
         Path right = Path.of(second);

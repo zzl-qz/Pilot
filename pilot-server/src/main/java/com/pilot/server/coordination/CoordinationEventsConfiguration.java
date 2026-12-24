@@ -12,11 +12,12 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.SessionRepository;
 
 /**
- * 工作区协调事件总线、范围解析器与事件中继的 Spring 装配。
+ * 将会话里的变化转给工作区订阅者，能回放多少条、慢连接允许攒多少条都在这里配置。
  */
 @Configuration
 public class CoordinationEventsConfiguration {
 
+    /** 为整个事件列表和每个订阅者分别设上限，避免慢连接积压太多消息。 */
     @Bean(destroyMethod = "close")
     public WorkspaceCoordinationEventBus workspaceCoordinationEvents(
         @Value("${pilot.workspace-events.max-events:2000}") int maxEvents,

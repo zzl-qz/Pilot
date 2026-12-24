@@ -40,7 +40,8 @@ import com.pilot.server.usage.BudgetSettings;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 运行事件发布与状态结算协作者：负责事件持久落库与重试、任务契约状态转换、子代理用量合并与成本预算硬停。
+ * 把主循环发来的事件记到会话里，再通知界面和其他会话。
+ * 暂停、取消和超支都可能打断同一个请求，这里还要根据停止原因把任务状态写对。
  */
 @Slf4j
 class AgentRunServiceEvents {
@@ -51,7 +52,7 @@ class AgentRunServiceEvents {
             TaskControlStatus.NEED_INPUT, TaskControlStatus.UNVERIFIED, TaskControlStatus.NO_PROGRESS,
             TaskControlStatus.REVIEW_UNAVAILABLE, TaskControlStatus.VERIFICATION_FAILED); // 保留同名任务状态的失败码集合
 
-    private final AgentRunServiceState state; // 共享运行态与依赖容器
+    private final AgentRunServiceState state; // 发布事件时同步任务状态和检查点
     private final AgentRunServiceNotifications notifications; // 旁路通知与委派收尾派发器
 
     AgentRunServiceEvents(AgentRunServiceState state, AgentRunServiceNotifications notifications) {
@@ -85,6 +86,7 @@ class AgentRunServiceEvents {
         };
     }
 
+    /** 先把运行状态记好再通知外面，收到事件的人可能马上来查最新进度。 */
     void deliverRunEvent(String sessionId, String runId, SessionEvent delivered, AgentLoop activeLoop) {
         state.getMetrics().count("event." + delivered.type().wireName());
         if (isTerminalEvent(delivered)) {
@@ -100,6 +102,7 @@ class AgentRunServiceEvents {
         notifications.fireNotificationHook(sessionId, runId, activeLoop, delivered);
     }
 
+    /** 最后一条消息丢了，界面可能一直显示运行中，所以只对结束事件额外重试。 */
     void publish(String sessionId, String runId, SessionEvent event) {
         int maxAttempts = isTerminalEvent(event) ? TERMINAL_RETRY_BACKOFF_MS.length + 1 : 1;
         for (int attempt = 0; attempt < maxAttempts; attempt++) {
@@ -111,6 +114,7 @@ class AgentRunServiceEvents {
         }
     }
 
+    /** 返回 false 才需要下一次尝试。非锁冲突的异常反复重试也没用。 */
     private boolean tryPublishOnce(String sessionId, String runId, SessionEvent event, int attempt, int maxAttempts) {
         try {
             state.getSessions().publish(sessionId, runId, event);
@@ -133,6 +137,7 @@ class AgentRunServiceEvents {
         notifications.fireNotificationHook(sessionId, runId, loop, event);
     }
 
+    /** 子任务用掉的额度既要从目标预算里扣，也要计入界面显示的总用量。 */
     SpawnAgentTool.UsageSink childUsageSink(GoalExecutionPolicy goalPolicy, RunUsageAccumulator runUsage,
         String sessionId, String runId) {
         SpawnAgentTool.UsageSink taskChildUsage =
@@ -148,6 +153,7 @@ class AgentRunServiceEvents {
                 try {
                     taskChildUsage.afterRequest(activeMillis, usage);
                 } finally {
+                    // 即使预算检查抛错，请求已经发生。多个子任务也可能同时回来记账。
                     synchronized (runUsage) {
                         RunUsageUpdated merged = runUsage.child(usage);
                         if (runUsage.shouldPublish(merged)) {
@@ -160,12 +166,14 @@ class AgentRunServiceEvents {
         };
     }
 
+    /** 同时检查本轮和当天的费用，超出任意一项就停下本轮。 */
     void enforceBudgetCap(String runId, RunHandle handle, RunUsageAccumulator runUsage, BudgetSettings.Snapshot caps,
         double todayPriorUsd) {
         if (handle.budgetExceededReason != null || caps == null
             || (caps.runCostCapUsd() <= 0.0 && caps.dailyCostCapUsd() <= 0.0)) {
             return;
         }
+        // 今日总额要加上开跑之前的费用，单次限额则只看这轮。
         double runUsd = runUsage.usdCost();
         String reason = null;
         if (caps.runCostCapUsd() > 0.0 && runUsd > caps.runCostCapUsd()) {
@@ -177,6 +185,7 @@ class AgentRunServiceEvents {
         if (reason == null) {
             return;
         }
+        // 先记下停下来的原因，收到取消事件时才能区分超支和用户主动停止。
         handle.budgetExceededReason = reason;
         log.warn("Run {} triggered cost budget cap: {}", runId, reason);
         boolean firstCancel;
@@ -186,6 +195,7 @@ class AgentRunServiceEvents {
             firstCancel = !handle.cancelled.getAndSet(true);
             worker = handle.workerThread;
         }
+        // 请求可能还卡在网络读取上。只打断其他线程，留当前线程做完收尾。
         if (worker != null && worker != Thread.currentThread()) {
             worker.interrupt();
             BoundedHttp.abortThread(worker);
@@ -206,6 +216,7 @@ class AgentRunServiceEvents {
         return WireEnum.parse(TaskControlStatus.class, code).filter(PRESERVED_FAILURE_STATUSES::contains).isPresent();
     }
 
+    /** 记下重试、审批和提问情况，取消时才知道还要唤醒谁。 */
     private void recordRunSignals(String sessionId, RunHandle handle, AtomicReference<RunCompleted> lastCompleted,
         SessionEvent event) {
         if (event instanceof RunRetrying) {
@@ -216,6 +227,7 @@ class AgentRunServiceEvents {
         if (event instanceof RunCompleted completed) {
             lastCompleted.set(completed);
         }
+        // 先登记再看取消标记，避免刚好在取消之后又挂上一条没人处理的审批。
         if (event instanceof ApprovalRequired approval) {
             handle.pendingApprovals.add(approval.callId());
             if (handle.cancelled.get() || state.getSessionQueue().hasSteering(sessionId)) {
@@ -233,6 +245,7 @@ class AgentRunServiceEvents {
         }
     }
 
+    /** 同一个取消事件可能来自用户、暂停按钮或费用上限，要向界面说明真实原因。 */
     private SessionEvent settleTaskControlEvent(String sessionId, RunHandle handle, PlanSink planSink,
         SessionEvent event) {
         TaskControlService taskControls = state.getTaskControls();
@@ -249,6 +262,7 @@ class AgentRunServiceEvents {
                     : (handle.paused ? RunOutcome.PAUSED : RunOutcome.CANCELLED),
                 budgetLimited ? handle.budgetExceededReason
                     : (handle.interruptedReason == null ? "运行已停止" : handle.interruptedReason));
+            // 任务状态写好以后，再把底层的取消转换成用户能区分的结果。
             if (budgetLimited) {
                 return new RunFailed(RunFailureCode.BUDGET_LIMITED, handle.budgetExceededReason, true);
             }
@@ -260,6 +274,7 @@ class AgentRunServiceEvents {
             }
             return event;
         }
+        // 模型报错要记下是否有机会恢复，外层会据此决定能否续跑。
         if (event instanceof RunFailed failed) {
             if (isSettledModelFailure(failed.code())) {
                 handle.settledModelFailure = true;
@@ -285,6 +300,7 @@ class AgentRunServiceEvents {
         return event;
     }
 
+    /** 达到步数上限和还没通过验收都能继续处理，给它们保留各自的状态。 */
     private String failureTaskStatus(String sessionId, String code) {
         if (RunFailureCode.MAX_STEPS.is(code) && isGoalBudgetManaged(sessionId)) {
             return TaskControlStatus.BUDGET_LIMITED.name();
@@ -295,6 +311,7 @@ class AgentRunServiceEvents {
         return preservedAsTaskStatus(code) ? code : TaskControlStatus.INTERRUPTED.name();
     }
 
+    /** 重启后即使看不到 /goal 指令，也能从已保存的执行模式判断预算怎么算。 */
     private boolean isGoalBudgetManaged(String sessionId) {
         if (state.getProperties().goalModeEnabledValue()) {
             return true;
@@ -307,6 +324,7 @@ class AgentRunServiceEvents {
             || (task.execution() != null && ExecutionMode.GOAL.is(task.execution().mode()));
     }
 
+    /** 模型说做完了，还要把用户没验收的项目列出来。 */
     private RunCompleted completedEvent(String sessionId, PlanSink planSink, RunCompleted completed) {
         TaskControlService taskControls = state.getTaskControls();
         RunCompleted effective = clearPlanIfGoalVerified(sessionId, planSink, completed);
@@ -321,6 +339,7 @@ class AgentRunServiceEvents {
             effective.planTotal() + task.acceptance().size(), open);
     }
 
+    /** 目标已经核验通过，旧计划就不该再让界面显示还有未完成的步骤。 */
     private RunCompleted clearPlanIfGoalVerified(String sessionId, PlanSink planSink, RunCompleted completed) {
         TaskControlService.TaskContract verified = state.getTaskControls().load(sessionId);
         boolean goalVerified =
@@ -338,6 +357,7 @@ class AgentRunServiceEvents {
             || event instanceof RunEnded;
     }
 
+    /** 数据库的锁异常可能包了好几层，要一直找到原始原因。 */
     private static boolean isSqliteBusy(Throwable error) {
         for (Throwable cursor = error; cursor != null; cursor = cursor.getCause()) {
             String message = cursor.getMessage();

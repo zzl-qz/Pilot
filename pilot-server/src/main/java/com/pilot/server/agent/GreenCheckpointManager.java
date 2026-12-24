@@ -119,6 +119,7 @@ class GreenCheckpointManager {
         return Optional.of(created);
     }
 
+    /** 同一个源码版本后来又通过几项检查，补到原来的记录上，不另占一个位置。 */
     private GreenCheckpoint mergeExistingGreen(int existingIndex, String version, List<String> checks) {
         GreenCheckpoint existing = checkpoints.get(existingIndex);
         if (existing.passedChecks().containsAll(checks)) return existing;
@@ -140,6 +141,7 @@ class GreenCheckpointManager {
         String signature = Copies.trimmed(errorSignature);
         String cleanSummary = Texts.oneLine(Copies.trimmed(summary), 240);
         FailedApproach entry = new FailedApproach(version, signature, cleanSummary, clock.millis());
+        // 同一版本的同一种失败只更新说明，免得清单里全是重复尝试。
         for (int i = 0; i < failedApproaches.size(); i++) {
             FailedApproach existing = failedApproaches.get(i);
             if (existing.sourceVersion().equals(version) && existing.errorSignature().equals(signature)) {
@@ -148,6 +150,7 @@ class GreenCheckpointManager {
             }
         }
         failedApproaches.add(entry);
+        // 只留最近几次失败，供下一轮换办法时参考。
         if (failedApproaches.size() > MAX_FAILED_APPROACHES) {
             failedApproaches.removeFirst();
         }
@@ -160,11 +163,13 @@ class GreenCheckpointManager {
             return Optional.empty();
         }
         String current = Copies.trimmed(currentSourceVersion);
+        // 从最近通过检查的版本往前找，跳过当前正用着的那一份。
         for (int i = checkpoints.size() - 1; i >= 0; i--) {
             GreenCheckpoint candidate = checkpoints.get(i);
             if (candidate.sourceVersion().equals(current)) {
                 continue;
             }
+            // 即使同一版本有不同的记录号，也不能反复退回同一份代码。
             if (rollbackCountByCheckpoint.getOrDefault(candidate.id(), 0) >= MAX_ROLLBACKS_PER_CHECKPOINT) {
                 continue;
             }
@@ -179,6 +184,7 @@ class GreenCheckpointManager {
     /** 尝试安全回滚到最近可用的全绿检查点；无论是否回滚成功都会记录失败路径。 */
     synchronized RollbackOutcome tryRollback(String currentSourceVersion, String errorSignature, String failedSummary) {
         FailedApproach recorded = null;
+        // 先记录这次为什么失败，就算没有合适的快照也能提醒下一轮避开。
         if (!Copies.trimmed(errorSignature).isEmpty() || !Copies.trimmed(failedSummary).isEmpty()) {
             recorded = recordFailedApproach(currentSourceVersion, errorSignature, failedSummary);
         }
@@ -192,6 +198,7 @@ class GreenCheckpointManager {
         }
         GreenCheckpoint target = targetOpt.get();
         boolean restored;
+        // 真正恢复文件交给快照服务，光找到记录不代表一定能恢复。
         try {
             restored = rollbackHandler.rollback(target);
         } catch (RuntimeException failure) {
@@ -202,6 +209,7 @@ class GreenCheckpointManager {
         if (!restored) {
             return new RollbackOutcome(false, target, recorded, "未配置或回滚处理器拒绝执行回滚");
         }
+        // 确认文件已经恢复成功后才扣掉一次回退机会。
         totalRollbacks++;
         rollbackCountByCheckpoint.merge(target.id(), 1, Integer::sum);
         rolledBackSourceVersions.add(target.sourceVersion());
@@ -275,6 +283,7 @@ class GreenCheckpointManager {
         return sb.toString();
     }
 
+    /** 只有这次确实退回去了，才把恢复后的版本和通过项写进续跑提示。 */
     private void putRollbackMetadata(Map<String, Object> metadata, RollbackOutcome currentRollback) {
         if (currentRollback == null || !currentRollback.rolledBack() || currentRollback.target() == null) return;
         GreenCheckpoint cp = currentRollback.target();
@@ -289,6 +298,7 @@ class GreenCheckpointManager {
         metadata.put("green_checkpoint_rollback", rollbackInfo);
     }
 
+    /** 把之前试过的版本、错误和办法放在一起，免得模型重复同一份失败补丁。 */
     private void putFailedApproachesMetadata(Map<String, Object> metadata) {
         if (failedApproaches.isEmpty()) return;
         metadata.put("failed_approaches", failedApproaches.stream().map(approach -> {
@@ -320,6 +330,7 @@ class GreenCheckpointManager {
         return -1;
     }
 
+    /** 没拿到快照也要保留通过记录，只是不能凭它恢复文件。 */
     private String captureHandleSafely(String version, List<String> checks) {
         try {
             return snapshotter.capture(version, checks).map(Copies::trimmed).orElse("");
@@ -329,6 +340,7 @@ class GreenCheckpointManager {
         }
     }
 
+    /** 去重后排序，同一批检查换个执行顺序仍算同一组。 */
     private static List<String> normalizeChecks(List<String> passedChecks) {
         if (passedChecks == null || passedChecks.isEmpty()) {
             return List.of();

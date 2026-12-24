@@ -26,7 +26,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 流水线本地命令静态校验、跨平台默认验证命令探测与受限沙箱执行器。
+ * 流水线里“跑一下测试”最后会走到这里。
+ * 没有指定命令时从项目文件推断，执行中既要读日志，也要能响应取消和超时。
  */
 @Slf4j
 final class PipelineCommandExecutor {
@@ -93,6 +94,7 @@ final class PipelineCommandExecutor {
             return "";
         }
         boolean win = HostOs.isWindows();
+        // 多种工程共用一个根目录时按下面的顺序选一种，Maven 优先用项目自带的脚本。
         if (Files.isRegularFile(workspace.resolve("pom.xml"))) {
             return Files.isRegularFile(workspace.resolve(win ? "mvnw.cmd" : "mvnw"))
                 ? (win ? "mvnw.cmd test" : "./mvnw test") : "mvn test";
@@ -103,6 +105,7 @@ final class PipelineCommandExecutor {
         if (Files.isRegularFile(workspace.resolve("go.mod"))) {
             return "go test ./...";
         }
+        // 没找到支持的项目标记就交给用户指定命令，避免盲猜。
         return Files.isRegularFile(workspace.resolve("pyproject.toml"))
             || Files.isRegularFile(workspace.resolve("pytest.ini")) ? "pytest -q" : "";
     }
@@ -116,10 +119,12 @@ final class PipelineCommandExecutor {
             return "命令不能包含换行或空字符";
         }
         String trimmed = command.strip();
+        // 先查命令本身的风险，这一步即使没有工作区也能做。
         String staticReason = checkStaticCommandHazard(trimmed);
         if (staticReason != null) {
             return staticReason;
         }
+        // 有项目目录时，再按普通命令工具的规则检查一次。
         if (workspace == null || !Files.isDirectory(workspace)) return null;
         try {
             String confirm =
@@ -131,6 +136,7 @@ final class PipelineCommandExecutor {
         }
     }
 
+    /** 本地执行单条命令，把拒绝、取消和超时也当作执行结果返回。 */
     static CommandOutcome runLocalCommand(Path workspace, String command, BooleanSupplier cancelled,
         long timeoutSeconds, boolean skipPolicyCheck) {
         String rejection = skipPolicyCheck ? null : validateCommand(workspace, command);
@@ -139,6 +145,7 @@ final class PipelineCommandExecutor {
         if (isCancelled.getAsBoolean()) return new CommandOutcome(130, "命令执行已取消");
         List<String> argv = ProcessSupport.shell(command);
         boolean validDir = workspace != null && Files.isDirectory(workspace);
+        // 已获人工批准的命令仍然要遵守系统沙箱的限制。
         OsSandbox.Launch launch =
             validDir ? OsSandbox.wrap(argv, workspace, List.of(), OsSandbox.currentMode()) : null;
         if (launch != null && launch.command().isEmpty()) {
@@ -151,8 +158,10 @@ final class PipelineCommandExecutor {
             if (validDir) {
                 pb.directory(workspace.toFile());
             }
+            // 只继承筛过的环境变量，让构建工具按非交互方式输出。
             Map<String, String> sanitized = EnvironmentSanitizer.defaults().inherit(System.getenv());
             sanitized.putAll(Map.of("CI", "true", "TERM", "dumb", "FORCE_COLOR", "0"));
+            // 工具对临时目录的变量名约定不同，统一指到本次的隔离目录。
             if (launch != null && launch.tempDir() != null) {
                 String isolatedTemp = launch.tempDir().toString();
                 sanitized.put("TMPDIR", isolatedTemp);
@@ -164,18 +173,21 @@ final class PipelineCommandExecutor {
             return executeBoundedProcess(pb, command, isCancelled,
                 timeoutSeconds > 0 ? timeoutSeconds : COMMAND_TIMEOUT_SECONDS);
         } finally {
+            // 启动失败和运行中断也要清掉沙箱创建的临时资源。
             if (launch != null) {
                 launch.cleanup();
             }
         }
     }
 
+    /** 找出需要进一步确认的命令，返回第一条命中的理由。 */
     private static String checkStaticCommandHazard(String command) {
         for (HazardRule rule : COMMAND_HAZARDS) {
             if (rule.getPattern().matcher(command).find()) {
                 return rule.getReason();
             }
         }
+        // 即使命令本身没有命中规则，参数也可能指向密钥文件。
         String[] parts = command.split("\\s+");
         if (parts.length < 2 || SAFE_INSPECTION_HEADS
             .contains(shortName(parts[0]).toLowerCase(Locale.ROOT).replaceFirst("\\.(exe|cmd|bat)$", ""))) {
@@ -190,6 +202,7 @@ final class PipelineCommandExecutor {
         return null;
     }
 
+    /** 启动后同时读输出和等退出，命令写大量日志时才不会堵住管道。 */
     private static CommandOutcome executeBoundedProcess(ProcessBuilder pb, String command, BooleanSupplier isCancelled,
         long timeoutSeconds) {
         Process proc = null;
@@ -197,6 +210,7 @@ final class PipelineCommandExecutor {
         Thread drainer = null;
         try {
             proc = pb.start();
+            // 流水线不会回答交互提示，先关闭输入，让等待读取的程序收到结束信号。
             closeQuietly(proc.getOutputStream(), "stdin");
             InputStream stream = proc.getInputStream();
             drainer = Thread.ofVirtual().name("pilot-pipeline-cmd-drain").start(() -> drainStream(stream, output));
@@ -204,12 +218,14 @@ final class PipelineCommandExecutor {
         } catch (IOException e) {
             return new CommandOutcome(1, "启动命令失败：" + e.getMessage());
         } catch (InterruptedException e) {
+            // 趁当前还能等待，先停掉进程并收好日志，再恢复中断标记。
             CommandOutcome aborted = abortProcess(proc, drainer, output, 130, "命令执行被中断");
             Thread.currentThread().interrupt();
             return aborted;
         }
     }
 
+    /** 只等到下次查取消状态或命令超时，以更早的为准。 */
     private static CommandOutcome awaitBoundedProcess(Process proc, Thread drainer, PipelineOutputCapture output,
         String command, BooleanSupplier isCancelled, long timeoutSeconds) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
@@ -237,6 +253,7 @@ final class PipelineCommandExecutor {
         }
     }
 
+    /** 先终止命令，再把中止原因附在已收到的输出后面。 */
     private static CommandOutcome abortProcess(Process proc, Thread drainer, PipelineOutputCapture output, int code,
         String note) {
         ProcessSupport.terminate(proc);
@@ -245,6 +262,7 @@ final class PipelineCommandExecutor {
         return new CommandOutcome(code, captured.isBlank() ? note : captured.stripTrailing() + "\n" + note);
     }
 
+    /** 子进程可能还持有输出管道，等一段时间仍未读完就主动关闭。 */
     private static void awaitDrainer(Thread drainer, Process proc, long millis) {
         if (drainer == null) {
             return;

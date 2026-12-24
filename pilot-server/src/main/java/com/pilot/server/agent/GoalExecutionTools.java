@@ -34,6 +34,7 @@ final class GoalExecutionTools {
     private GoalExecutionTools() {
     }
 
+    /** 普通任务需要跨多轮继续时，在原有进度上补齐目标和验收条件。 */
     static Tool promotionTool(GoalExecutionStateStore store, GoalExecutionWorkspaceTracker workspace,
         BooleanSupplier researchOnlyGoal, ObjectMapper mapper, PromptLibrary prompts) {
         return new Tool() {
@@ -59,6 +60,7 @@ final class GoalExecutionTools {
 
             @Override
             public String execute(Map<String, Object> args) {
+                // 先说明为什么要继续，不能只申请更多轮次。
                 String reason = string(args, "reason");
                 if (reason.isBlank()) {
                     return "ERROR: 请说明为什么需要跨轮持续推进";
@@ -70,6 +72,7 @@ final class GoalExecutionTools {
                 List<TaskControlService.Criterion> criteria = conditions.stream()
                     .map(value -> new TaskControlService.Criterion(value, "用与该结果直接相关的工具输出、当前版本验证或可观察结果核验", true))
                     .toList();
+                // 自动任务沿用用户原先定好的要求，模型不能在这里换一套验收条件。
                 if (task.automation() != null) {
                     criteria = state.criteria();
                 }
@@ -77,10 +80,12 @@ final class GoalExecutionTools {
                     criteria = task.acceptance().stream()
                         .map(a -> new TaskControlService.Criterion(a.text(), "用用户验收条件要求的实际结果核验", true)).toList();
                 }
+                // 实在没有逐项要求时，也至少要验证最初的目标。
                 if (criteria.isEmpty()) {
                     criteria =
                         List.of(new TaskControlService.Criterion(task.originalGoal(), "用与原始目标直接相关的实际证据核验", true));
                 }
+                // 记下切换前已有的证据，下一轮要能看出新增了什么。
                 String progress = GoalExecutionEvidenceGate.meaningfulProgress(mapper, state.evidence(),
                     workspace.sourceVersion(), researchOnlyGoal.getAsBoolean());
                 TaskControlService.Execution promoted =
@@ -94,6 +99,7 @@ final class GoalExecutionTools {
         };
     }
 
+    /** 保存调研结论之前，逐个核实引用的仓库和本次实际读取的来源。 */
     static Tool researchTool(GoalExecutionStateStore store, ObjectMapper mapper) {
         return new Tool() {
             @Override
@@ -122,6 +128,7 @@ final class GoalExecutionTools {
                 List<String> sources = strings(args.get("sources"));
                 String decision = string(args, "decision");
                 String license = string(args, "license");
+                // 限制来源数量和文字长度，避免整份网页被当成调研结论保存。
                 if (sources.size() > 8 || sources.stream().anyMatch(url -> url.length() > 1000)
                     || decision.length() > 6000 || license.length() > 1000) {
                     return "ERROR: 最多 8 个来源，复用分析最多 6000 字，许可证说明最多 1000 字";
@@ -137,15 +144,18 @@ final class GoalExecutionTools {
                     } catch (IllegalArgumentException e) {
                         return "ERROR: 无效链接";
                     }
+                    // 链接要具体到仓库或源码，只有托管站点的首页不够。
                     if (!"https".equals(uri.getScheme())
                         || !ALLOWED_RESEARCH_HOSTS.contains(Objects.toString(uri.getHost(), ""))
                         || uri.getPath() == null || uri.getPath().split("/").length < 3) {
                         return "ERROR: 请提供具体的开源仓库或源码链接";
                     }
+                    // 能拼出合法网址也不够，还要能在工具记录里找到读取成功的证据。
                     if (state.evidence().stream().noneMatch(e -> matchesFetchedSource(e, source))) {
                         return "ERROR: 链接还没有成功读取，请先用 web_fetch 阅读：" + source;
                     }
                 }
+                // 把对应的证据编号一起保存，回头核对时不用再猜是哪一次读取。
                 return mapper.writeValueAsString(
                     Map.of("sources", sources, "decision", decision, "license", license, "sourceEvidence",
                         state.evidence().stream()

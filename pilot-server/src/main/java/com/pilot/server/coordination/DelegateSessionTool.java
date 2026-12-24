@@ -24,10 +24,8 @@ import com.pilot.server.coordination.SessionDelegationOrchestrator.PatrolSummary
 import com.pilot.server.coordination.SessionDelegationOrchestrator.SteerResult;
 
 /**
- * {@code delegate_session}：主会话专属的多会话主从派发、巡检、纠偏、收集、合并与取消工具。
- *
- * <p>权限边界：{@code status} / {@code collect} / {@code patrol} 为只读动作；
- * {@code dispatch} / {@code steer} / {@code cancel} / {@code merge} 为写动作。
+ * 主会话用 {@code delegate_session} 把工作交给另一个会话。
+ * 派出后用委派编号追踪进度、调整要求、收回结果，隔离分支的改动需要另行合并。
  */
 @ToolMeta(name = ToolNames.DELEGATE_SESSION, readOnly = false)
 public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
@@ -56,9 +54,9 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         @Param(desc = "cancel 时的取消原因说明", required = false) String reason){
     }
 
-    private final SessionDelegationOrchestrator orchestrator; // 多会话委派编排器
+    private final SessionDelegationOrchestrator orchestrator; // 和页面共用同一套委派规则
     private final CoordinationWatchdog watchdog; // 可选主动看门狗实例
-    private final String masterSessionId; // 绑定当前工具的主会话主键
+    private final String masterSessionId; // 由当前对话确定，模型不能另选发起方
 
     public DelegateSessionTool(SessionDelegationOrchestrator orchestrator, CoordinationWatchdog watchdog,
         String masterSessionId) {
@@ -73,6 +71,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         return PROMPTS.render("tools/delegate_session", Map.of()).strip();
     }
 
+    /** 只有明确列入只读列表的动作才能按只读处理，没传动作时不能默认放行。 */
     @Override
     public boolean readOnly(Map<String, Object> rawArgs) {
         if (rawArgs == null) {
@@ -90,6 +89,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         return executeResult(args).text();
     }
 
+    /** 把主会话这次要求的操作交给对应入口，返回模型能够接着处理的结果。 */
     @Override
     public ToolResult executeResult(Args args) {
         String action = args == null || args.action() == null ? "" : args.action().trim().toLowerCase(Locale.ROOT);
@@ -98,6 +98,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
                 .text("ERROR: action 不能为空（可选：dispatch / status / collect / steer / cancel / merge / patrol）");
         }
         try {
+            // 查询、纠正和合并针对的都是绑定当前工具的主会话名下的委派。
             return switch (action) {
                 case "dispatch" -> ToolResult.text(handleDispatch(args));
                 case "status" -> ToolResult.text(handleStatus());
@@ -109,6 +110,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
                 default -> ToolResult.text("ERROR: 不支持的 action=" + action);
             };
         } catch (CoordinationRefusedException e) {
+            // 被规则拒绝时留下原因码，方便主会话判断该换做法还是先等条件满足。
             return ToolResult.text("REFUSED[" + e.code() + "]: " + e.getMessage());
         } catch (RuntimeException e) {
             String msg =
@@ -117,17 +119,20 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         }
     }
 
+    /** 任务目标是必填项，执行会话可以指定现有的，也可以让服务新建。 */
     private String handleDispatch(Args args) {
         String objective = args.objective() == null ? "" : args.objective().strip();
         if (objective.isEmpty()) {
             return "ERROR: dispatch 必须提供 objective";
         }
+        // 没特别说明就允许中断后重试，只有明确要求才单独建工作目录。
         DispatchRequest request = DispatchRequest.of(masterSessionId, args.worker_session_id(), args.title(), objective)
             .withCriteria(args.acceptance_criteria()).withOptions(Boolean.TRUE.equals(args.isolated_worktree()),
                 args.auto_retry() == null || args.auto_retry(), args.skill(), args.model_profile_id());
         DelegationView view = orchestrator.dispatch(request);
         StringBuilder sb = new StringBuilder();
         sb.append("已派发多会话委派任务：\n");
+        // 委派编号用于后续纠正和收集，执行会话编号用于找到实际对话。
         sb.append("- delegation_id: ").append(view.id()).append('\n');
         sb.append("- worker_session_id: ").append(view.workerSessionId());
         if (view.workerTitle() != null) {
@@ -145,6 +150,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         return sb.toString();
     }
 
+    /** 先列本会话派出去的任务，再补上整个巡检服务的运行情况。 */
     private String handleStatus() {
         List<DelegationView> views = orchestrator.listMasterViews(masterSessionId);
         StringBuilder sb = new StringBuilder("主会话委派态势（master=").append(masterSessionId).append("）：\n");
@@ -160,6 +166,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         return sb.toString().strip();
     }
 
+    /** 逐条列出已用和允许的重试、催办次数，方便判断还会不会自动跟进。 */
     private static void appendDelegationViews(StringBuilder sb, List<DelegationView> views) {
         if (views.isEmpty()) {
             sb.append("- 当前无委派记录。\n");
@@ -175,6 +182,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         }
     }
 
+    /** 收回执行会话的最新产出，连同实际改了什么、做过什么验证一起报告。 */
     private String handleCollect(Args args) {
         CollectResult result = orchestrator.collect(masterSessionId, args.delegation_id());
         if (result.items().isEmpty()) {
@@ -185,6 +193,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
             DelegationView v = report.delegation();
             sb.append("### [").append(v.id()).append("] ").append(v.title()).append(" (worker=")
                 .append(v.workerSessionId()).append(")\n");
+            // 委派进度、会话是否还在跑、验证是否通过是三件不同的事。
             sb.append("- 委派状态: ").append(v.status().name()).append(" | 会话状态: ").append(report.workerStatus())
                 .append(" | 验证: ").append(report.verificationStatus()).append(" | 重试: ").append(v.retryCount())
                 .append('/').append(v.maxRetries()).append(" | 催办: ").append(v.nudgeCount()).append('/')
@@ -192,6 +201,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
             if (!report.latestReplySummary().isEmpty()) {
                 sb.append("- 最新产出摘要: ").append(report.latestReplySummary()).append('\n');
             }
+            // 变更文件和执行过的检查单独列出，便于逐项对照验收条件。
             if (report.changedFileCount() > 0) {
                 sb.append("- 变更文件（").append(report.changedFileCount()).append("）: ")
                     .append(String.join(", ", report.changedFiles())).append('\n');
@@ -206,6 +216,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         return sb.toString().strip();
     }
 
+    /** 把纠正内容发给指定委派，返回是否送达，不能只凭发过消息就算对方收到。 */
     private String handleSteer(Args args) {
         String id = args.delegation_id() == null ? "" : args.delegation_id().strip();
         String message = args.message() == null ? "" : args.message().strip();
@@ -217,6 +228,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
             + res.delivered() + "，当前状态=" + res.delegation().status().name() + "）。";
     }
 
+    /** 用委派编号请求取消，交给服务查出应该停止的会话。 */
     private String handleCancel(Args args) {
         String id = args.delegation_id() == null ? "" : args.delegation_id().strip();
         if (id.isEmpty()) {
@@ -227,6 +239,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
             + cancelled.status().name() + "）。";
     }
 
+    /** 请求合并指定委派的独立分支，把成功或冲突详情带回主会话。 */
     private String handleMerge(Args args) {
         String id = args.delegation_id() == null ? "" : args.delegation_id().strip();
         if (id.isEmpty()) {
@@ -234,6 +247,7 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         }
         MergeResult res = orchestrator.merge(masterSessionId, id);
         StringBuilder sb = new StringBuilder();
+        // 成功时保留分支方向，方便核对是哪份改动合进了哪里。
         if (res.merged()) {
             sb.append("已安全合并子会话 worktree 分支：\n");
             sb.append("- 分支: ").append(res.branch()).append(" → ").append(res.targetBranch()).append('\n');
@@ -241,12 +255,14 @@ public class DelegateSessionTool extends BoundTool<DelegateSessionTool.Args> {
         } else {
             sb.append("CONFLICT: 合并子会话 worktree 分支存在冲突，已自动执行 git merge --abort 恢复主工作区干净状态：\n");
             sb.append("- 分支: ").append(res.branch()).append(" → ").append(res.targetBranch()).append('\n');
+            // 冲突时列出具体文件，让主会话能针对这些位置继续处理。
             sb.append("- 冲突文件: ").append(String.join(", ", res.conflictFiles())).append('\n');
             sb.append("- 说明: ").append(res.summary());
         }
         return sb.toString();
     }
 
+    /** 没有定时巡检服务时仍可手动检查委派，完整巡检还会清理过期的协调记录。 */
     private String handlePatrol() {
         if (watchdog == null) {
             PatrolSummary summary =

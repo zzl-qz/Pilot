@@ -12,7 +12,7 @@ import com.pilot.core.verify.E2eSpecRunner;
 import lombok.Getter;
 
 /**
- * {@link E2eRuntimeBrowserAdapter} 的浏览器交互动作校验、参数构造与步骤序列执行工具。
+ * 按测试定义的顺序执行浏览器操作。哪一步不允许做或执行出错，就在那里停下并说明原因。
  */
 final class E2eRuntimeBrowserActions {
 
@@ -39,6 +39,7 @@ final class E2eRuntimeBrowserActions {
                 : new RuntimeCounts(health.consoleErrors(), health.pageErrors(), health.failedRequests());
         }
 
+        /** 各次观察可能包含前面的同一批错误，取较大值以免重复计数。 */
         RuntimeCounts maxWith(RuntimeCounts other) {
             return new RuntimeCounts(Math.max(consoleErrors, other.consoleErrors),
                 Math.max(pageErrors, other.pageErrors), Math.max(failedRequests, other.failedRequests));
@@ -57,12 +58,14 @@ final class E2eRuntimeBrowserActions {
         }
     }
 
+    /** 按测试写的顺序操作页面，失败时带回出错步骤和此前看到的错误数。 */
     static ActionSequenceResult executeActions(BrowserTool browser, List<E2eAcceptanceSpec.BrowserAction> actions,
         RuntimeCounts initialCounts) {
         RuntimeCounts accumulated = initialCounts == null ? RuntimeCounts.ZERO : initialCounts;
         if (actions == null || actions.isEmpty()) {
             return new ActionSequenceResult(accumulated, null);
         }
+        // 整组动作过长就先拦下，避免跑到一半才发现做不完。
         if (actions.size() > E2eAcceptanceSpec.MAX_BROWSER_ACTIONS) {
             String msg = "浏览器交互步数超过硬上限（" + actions.size() + " > " + E2eAcceptanceSpec.MAX_BROWSER_ACTIONS + "）";
             return new ActionSequenceResult(accumulated, failedResult(accumulated, msg));
@@ -76,6 +79,7 @@ final class E2eRuntimeBrowserActions {
                 return new ActionSequenceResult(accumulated,
                     actionFailure(accumulated, stepNo, actionName, validationError));
             }
+            // 动作执行完还要看浏览器有没有拦截，不能只看工具返回值。
             ToolResult result = browser.executeResult(buildBrowserActionArgs(action));
             BrowserTool.BrowserRuntimeHealth health = browser.lastRuntimeHealth().orElse(null);
             accumulated = accumulated.maxWith(RuntimeCounts.of(health));
@@ -85,6 +89,7 @@ final class E2eRuntimeBrowserActions {
         return new ActionSequenceResult(accumulated, null);
     }
 
+    /** 工具调用成功也可能碰上页面拦截，检查完两边才能做下一步。 */
     private static E2eSpecRunner.BrowserAssertionResult checkStepFailure(ToolResult result,
         BrowserTool.BrowserRuntimeHealth health, RuntimeCounts accumulated, int stepNo,
         E2eAcceptanceSpec.BrowserAction action) {
@@ -98,6 +103,7 @@ final class E2eRuntimeBrowserActions {
         return null;
     }
 
+    /** 浏览器没法启动要记为不可用，跟页面操作失败分开显示。 */
     private static E2eSpecRunner.BrowserAssertionResult toolErrorFailure(ToolResult result, RuntimeCounts accumulated,
         int stepNo, String actionName) {
         String errText = result == null || result.text() == null ? "动作执行返回空结果" : result.text();
@@ -134,6 +140,7 @@ final class E2eRuntimeBrowserActions {
         return text == null || text.isBlank() ? fallback : text.strip();
     }
 
+    /** 限定验收允许的动作，每次跳转都要重新检查目标是不是本机地址。 */
     private static String validateActionBeforeRun(E2eAcceptanceSpec.BrowserAction action) {
         if (action == null) {
             return "交互动作不能为空";
@@ -144,6 +151,7 @@ final class E2eRuntimeBrowserActions {
         return "navigate".equals(action.action()) ? validateLoopbackUrl(action.url()) : null;
     }
 
+    /** 按动作挑出浏览器真正需要的参数，避免把其他步骤的选项一起传过去。 */
     private static Map<String, Object> buildBrowserActionArgs(E2eAcceptanceSpec.BrowserAction action) {
         Map<String, Object> args = new LinkedHashMap<>();
         String type = action.action();
@@ -151,6 +159,7 @@ final class E2eRuntimeBrowserActions {
         switch (type) {
             case "fill" -> {
                 putLocatorArgs(args, action);
+                // 空字符串表示要清空输入框，只有没传值才省略。
                 if (action.text() != null) {
                     args.put("text", action.text());
                 }
@@ -179,8 +188,10 @@ final class E2eRuntimeBrowserActions {
         }
     }
 
+    /** 有等待条件就交给浏览器判断，没写条件也没给时长时才补默认时长。 */
     private static void putWaitArgs(Map<String, Object> args, E2eAcceptanceSpec.BrowserAction action) {
         boolean hasCondition = false;
+        // 两种文字字段都能用，实际发给浏览器时统一用 text。
         if (action.text() != null && !action.text().isBlank()) {
             args.put("text", action.text());
             hasCondition = true;
@@ -197,6 +208,7 @@ final class E2eRuntimeBrowserActions {
             hasCondition = true;
         }
         putIfNotBlank(args, "state", action.state());
+        // 用户明确给出的时长优先，不能被默认值覆盖。
         if (action.ms() != null) {
             args.put("ms", action.ms());
         } else if (!hasCondition) {

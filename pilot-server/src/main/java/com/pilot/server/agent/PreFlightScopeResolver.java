@@ -25,7 +25,7 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Pre-flight 工作区作用域解析、前端 1-hop 相对引用扩散与定向 check:* 脚本匹配器。
+ * 从任务描述里判断用户说的是仓库里的哪个应用，顺着相对导入再找一层，并推荐对应的检查脚本。
  */
 @Slf4j
 final class PreFlightScopeResolver {
@@ -116,12 +116,14 @@ final class PreFlightScopeResolver {
         if (hardDeadline - System.nanoTime() < TimeUnit.MILLISECONDS.toNanos(ONE_HOP_MIN_REMAINING_MS)) {
             return;
         }
+        // 只从已经比较靠谱的源码文件出发，测试和说明文档不再往外扩。
         List<String> topSources = base.getState().getScores().entrySet().stream()
             .filter(e -> e.getValue() >= PreFlightLocator.MIN_SCORE && !base.getExcluded().contains(e.getKey())
                 && !PreFlightModels.isTestOrDocPath(e.getKey()) && isJsOrVueSource(e.getKey()))
             .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue).reversed()
                 .thenComparing(Map.Entry::getKey))
             .limit(MAX_ONE_HOP_SOURCES).map(Map.Entry::getKey).toList();
+        // 每读一个来源前再看剩余时间，前面找到的候选始终可以保留。
         for (String sourceDisplay : topSources) {
             if (System.nanoTime() >= hardDeadline) {
                 return;
@@ -134,6 +136,7 @@ final class PreFlightScopeResolver {
     static List<String> matchTargetedChecks(Path root, String query, List<Candidate> ranked, WorkspaceScope scope) {
         LinkedHashSet<String> appDirs = resolveCandidateAppDirs(ranked, scope);
         if (appDirs.isEmpty()) return List.of();
+        // 脚本名中的业务词既可能出现在用户问题中，也可能只出现在候选路径里。
         StringBuilder context = new StringBuilder(query.toLowerCase(Locale.ROOT));
         for (Candidate candidate : ranked) {
             context.append(' ').append(candidate.displayPath().toLowerCase(Locale.ROOT));
@@ -147,6 +150,7 @@ final class PreFlightScopeResolver {
         return List.copyOf(matched);
     }
 
+    /** 有明确指定的应用就用它，否则从排在前面的文件路径反推。 */
     private static LinkedHashSet<String> resolveCandidateAppDirs(List<Candidate> ranked, WorkspaceScope scope) {
         LinkedHashSet<String> appDirs = new LinkedHashSet<>(scope.getTargetDirs());
         if (!appDirs.isEmpty() || scope.getAllSubprojects().isEmpty()) return appDirs;
@@ -163,6 +167,7 @@ final class PreFlightScopeResolver {
         }
     }
 
+    /** 从子项目现有的检查命令里挑出跟这次修改相关的几条。 */
     private static void collectAppTargetedChecks(Path root, String appRel, String haystack,
         LinkedHashSet<String> matched) {
         Path appDir = root.resolve(appRel);
@@ -174,6 +179,7 @@ final class PreFlightScopeResolver {
         }
     }
 
+    /** 根目录的工作区声明没变时，沿用之前找到的子项目清单。 */
     private static List<String> cachedSubprojects(Path root) {
         Path normalized = root.toAbsolutePath().normalize();
         String sig = MonorepoWorkspaceScanner.quickWorkspaceManifestSig(normalized);
@@ -189,6 +195,7 @@ final class PreFlightScopeResolver {
         return relPaths;
     }
 
+    /** 左右都要是词的边界，避免用户提到一个长名字就选中同名短目录。 */
     private static boolean containsBoundedToken(String lowerQuery, String lowerToken) {
         int from = 0;
         while ((from = lowerQuery.indexOf(lowerToken, from)) >= 0) {
@@ -212,6 +219,7 @@ final class PreFlightScopeResolver {
         return slash >= 0 ? rel.substring(slash + 1) : rel;
     }
 
+    /** 整条路径只有通用目录名时，很难据此判断用户点名了哪个应用。 */
     private static boolean isGenericDirPath(String dirRel) {
         for (String seg : dirRel.toLowerCase(Locale.ROOT).split("/")) {
             if (!GENERIC_DIR_SEGMENTS.contains(seg)) {
@@ -221,6 +229,7 @@ final class PreFlightScopeResolver {
         return true;
     }
 
+    /** 相对导入按源文件所在目录解析，不能从整个仓库的根目录起算。 */
     private static void resolveAndAddRelativeImports(ScanContext base, String sourceDisplay) {
         try {
             Path sourceFile = base.getValidator().resolve(sourceDisplay);
@@ -236,6 +245,7 @@ final class PreFlightScopeResolver {
         }
     }
 
+    /** 只补充这些源码直接引用、之前还没找出来的文件。 */
     private static void addMatchedRelativeImports(ScanContext base, Path parent, String sourceName, String content) {
         Matcher matcher = RELATIVE_IMPORT_PATTERN.matcher(content);
         int added = 0;
@@ -243,6 +253,7 @@ final class PreFlightScopeResolver {
             Path target = resolveRelativeJsTarget(parent, matcher.group(1), base.getValidator());
             if (target == null) continue;
             String display = base.getValidator().display(target);
+            // 已经有搜索得分的文件保留原分数和命中原因。
             if (PreFlightModels.isSensitivePath(display) || base.getExcluded().contains(display)
                 || base.getState().getScores().containsKey(display)) {
                 continue;
@@ -254,6 +265,7 @@ final class PreFlightScopeResolver {
         }
     }
 
+    /** 导入时可以省略扩展名，依次试项目里常见的脚本文件写法。 */
     private static Path resolveRelativeJsTarget(Path parent, String spec, PathValidator validator) {
         for (String suffix : JS_IMPORT_EXTENSIONS) {
             Path candidate = parent.resolve(spec + suffix).normalize();
@@ -271,6 +283,7 @@ final class PreFlightScopeResolver {
             || lower.endsWith(".vue");
     }
 
+    /** 脚本名去掉通用前缀后，看剩下的业务词是否出现在这次任务里。 */
     private static boolean scriptMatchesContext(String scriptName, String lowerContext) {
         int sep = Math.max(scriptName.indexOf(':'), Math.max(scriptName.indexOf('-'), scriptName.indexOf('_')));
         if (sep < 0 || sep + 1 >= scriptName.length()) {
@@ -280,6 +293,7 @@ final class PreFlightScopeResolver {
         if (domain.length() < 3) {
             return false;
         }
+        // 先匹配完整名称，找不到再试里面较长、区分度较好的部分。
         if (lowerContext.contains(domain)) {
             return true;
         }

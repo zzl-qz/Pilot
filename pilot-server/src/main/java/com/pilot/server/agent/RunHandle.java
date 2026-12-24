@@ -14,7 +14,7 @@ import lombok.EqualsAndHashCode;
 import lombok.Getter;
 
 /**
- * 一次运行的会话内状态：维护取消/暂停标记、挂起的审批与提问集合、执行模式与账本归属，仅供运行编排协作者读写。
+ * 工作线程和暂停、停止按钮共用这一份记录。除了取消标记，还要记下有哪些审批和提问正在等用户。
  */
 class RunHandle {
 
@@ -22,7 +22,7 @@ class RunHandle {
     final Set<String> pendingApprovals = ConcurrentHashMap.newKeySet(); // 挂起中的审批调用 ID
     final Set<String> pendingQuestions = ConcurrentHashMap.newKeySet(); // 挂起中的提问调用 ID
     final String sessionId; // 所属会话 ID
-    final String skill; // 本轮显式点名的技能（续跑/排队不继承）
+    final String skill; // 本轮使用的技能，续跑时可从先前的运行记录恢复
     final boolean planMode; // 是否处于只读规划模式
     final boolean collaborative; // 是否处于同目录协同并行模式
     final String journalGroupId; // 跨重启与分段续跑共享的幂等账本组 ID
@@ -68,6 +68,7 @@ class RunHandle {
         this(sessionId, skill, planMode, collaborative, journalGroupId, previousCheckpointAt, ExecutionTuning.DEFAULT);
     }
 
+    /** 空白技能名、模型名和推理强度都按没指定处理，避免覆盖会话默认选择。 */
     RunHandle(String sessionId, String skill, boolean planMode, boolean collaborative, String journalGroupId,
         Instant previousCheckpointAt, ExecutionTuning tuning) {
         ExecutionTuning effective = tuning == null ? ExecutionTuning.DEFAULT : tuning;

@@ -12,7 +12,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.quality.VerificationCheck;
 
 /**
- * 调查追踪器的无状态工具分类与路径/命令输出归一化工具。
+ * 区分查询、修改和验证，去掉每次都会变的进程号等文字，再判断这次查询有没有新内容。
  */
 final class InvestigationTrackerClassifier {
 
@@ -23,6 +23,7 @@ final class InvestigationTrackerClassifier {
     private InvestigationTrackerClassifier() {
     }
 
+    /** 暂存文件和本地运行配置不代表项目功能向前推进了。 */
     static boolean isTemporaryPath(String raw) {
         if (VerificationCheck.scratchToken(raw) != null || VerificationCheck.isLocalRuntimeConfigPath(raw)) {
             return true;
@@ -37,6 +38,7 @@ final class InvestigationTrackerClassifier {
         return false;
     }
 
+    /** 这里只挑纯查询命令，测试、格式检查和产物验证另算。 */
     static boolean isReadOnlyCommand(ToolCall call, ToolExecutor.Outcome outcome) {
         if (!ToolNames.RUN_COMMAND.equals(call.name()) || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING
             || !outcome.changedPaths().isEmpty()) {
@@ -62,6 +64,7 @@ final class InvestigationTrackerClassifier {
         if (result.isEmpty()) return "";
         String body = extractCommandBody(result);
         if (!body.isEmpty()) return body;
+        // 找不到单独的输出段时，去掉每次执行都会变化的进程号、耗时等信息。
         StringBuilder stable = new StringBuilder();
         for (String line : result.lines().toList()) {
             String trimmed = line.strip();
@@ -75,6 +78,7 @@ final class InvestigationTrackerClassifier {
         return stable.toString();
     }
 
+    /** 兼容完整输出和只保留部分日志的命令结果。 */
     private static String extractCommandBody(String result) {
         int outputMarker = result.indexOf("\n输出:\n");
         if (outputMarker >= 0) return result.substring(outputMarker + "\n输出:\n".length()).strip();
@@ -83,6 +87,7 @@ final class InvestigationTrackerClassifier {
         return truncatedHeader.find() ? result.substring(truncatedHeader.end()).strip() : "";
     }
 
+    /** 搜索可能只列文件名，也可能带行号和命中内容，两种格式都要取到路径。 */
     static String extractSearchPath(String line) {
         Matcher filesOnly = SEARCH_FILES_ONLY.matcher(line);
         if (filesOnly.matches()) {
@@ -95,6 +100,7 @@ final class InvestigationTrackerClassifier {
         return null;
     }
 
+    /** 只看最后一段有没有扩展名，避免把带点的目录名也当成文件。 */
     static boolean looksLikeFile(String path) {
         int slash = path.lastIndexOf('/');
         String base = slash >= 0 ? path.substring(slash + 1) : path;
@@ -114,6 +120,7 @@ final class InvestigationTrackerClassifier {
         return Objects.toString(call.args().get(key), "").strip();
     }
 
+    /** 用同一种斜杠记录相对路径，开头多写的 ./ 不算另一个文件。 */
     static String normalizePath(String raw) {
         String normalized = raw == null ? "" : raw.strip().replace('\\', '/');
         while (normalized.startsWith("./")) {
@@ -122,6 +129,7 @@ final class InvestigationTrackerClassifier {
         return normalized;
     }
 
+    /** 除了常规测试，检查产物是否符合要求也算验证，不能当成普通搜索。 */
     private static boolean hasVerificationOrArtifactCheck(List<String> checks) {
         for (String check : checks) {
             VerificationCheck.Kind kind = VerificationCheck.classifySummary(check);

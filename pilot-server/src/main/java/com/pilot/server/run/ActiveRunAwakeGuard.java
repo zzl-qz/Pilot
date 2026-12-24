@@ -17,11 +17,8 @@ import com.pilot.core.util.HostOs;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 服务端活跃运行防休眠守卫（跨平台支持 macOS / Linux / Windows）。
- *
- * <p>活跃运行数从 0 变为正数时优先通过 JDK 25 FFM 原生调用或平台命令（macOS {@code caffeinate}、
- * Linux {@code systemd-inhibit}、Windows {@code SetThreadExecutionState}）阻止系统空闲休眠；
- * 最后一个运行结束或服务关闭时立即释放，缺少工具或权限时静默降级不阻塞任务。
+ * 多个任务共用一次防休眠请求，直到最后一个任务结束才释放。
+ * 先用系统原生接口，失败再试 macOS、Linux 或 Windows 的命令，实在用不了也让任务照常执行。
  */
 @Component
 @Slf4j
@@ -88,26 +85,29 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         });
     }
 
-    /** 按目标操作系统生成防休眠命令；不支持的系统返回 empty 以优雅降级。 */
+    /** 按操作系统选防休眠命令，没有合适命令就跳过。 */
     static Optional<List<String>> resolveCommand(String osName, long pid) {
         if (HostOs.isMac(osName)) {
+            // 拿得到服务进程号就让 caffeinate 跟着它退出，服务意外停止也不会一直阻止休眠。
             if (pid <= 0) {
                 return Optional.of(List.of(MAC_CAFFEINATE, "-i"));
             }
             return Optional.of(List.of(MAC_CAFFEINATE, "-i", "-w", Long.toString(pid)));
         }
         if (HostOs.isLinux(osName)) {
+            // 用等待读取输入的 cat 撑住这段时间，服务关闭管道后它就会退出。
             return Optional.of(List.of(LINUX_SYSTEMD_INHIBIT, "--what=idle", "--mode=block", "--who=" + INHIBIT_WHO,
                 "--why=" + INHIBIT_WHY, LINUX_HOLD_COMMAND));
         }
         if (HostOs.isWindows(osName)) {
+            // 脚本要等到输入结束才能撤掉防休眠请求，运行期间不需要弹出窗口。
             return Optional.of(List.of(WINDOWS_POWERSHELL, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden",
                 "-Command", WINDOWS_KEEP_AWAKE_SCRIPT));
         }
         return Optional.empty();
     }
 
-    /** 活跃运行数变化时同步防休眠状态：0 -> >0 获取，>0 -> 0 释放。 */
+    /** 有任务在跑就保留现有请求，发现进程提前退出则尝试补上。 */
     public synchronized void onActiveRunsChanged(int activeRuns) {
         if (closed || !enabled) {
             return;
@@ -120,7 +120,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         if (active != null) releaseActive("防休眠子进程已意外退出，准备重新获取");
         if (unavailable) return;
 
-        // 优先走原生 FFM 断言，避免额外拉起子进程
+        // 系统原生接口能用就不用再启动一个进程。
         if (tryAcquireNativeFfm()) return;
 
         Optional<List<String>> command = resolveCommand(osName, pid);
@@ -143,6 +143,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         return active != null && active.isAlive();
     }
 
+    /** 先标记服务已关闭，后续即便收到运行数变化也不要重新阻止休眠。 */
     @PreDestroy
     @Override
     public synchronized void close() {
@@ -150,6 +151,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         releaseActive("服务端关闭");
     }
 
+    /** 系统原生接口确实生效了才算成功，否则还可以试平台命令。 */
     private boolean tryAcquireNativeFfm() {
         if (!allowNativeFfm) return false;
         Optional<PilotNativeSystem.AwakeResult> nativeAwake = PilotNativeSystem.acquireAwake();
@@ -159,6 +161,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         return true;
     }
 
+    /** 先摘掉当前记录，再尝试释放，避免下一次又去释放同一个。 */
     private void releaseActive(String reason) {
         if (active == null) {
             return;
@@ -173,6 +176,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
         }
     }
 
+    /** 防休眠进程可能一直跟着任务运行，丢弃输出避免管道塞满。 */
     private static InhibitorHandle startSystemProcess(List<String> command, boolean gracefulStdinEof)
         throws IOException {
         ProcessBuilder builder = new ProcessBuilder(command);
@@ -196,6 +200,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
             return process.isAlive();
         }
 
+        /** 先关输入，让等输入的程序自行清理，超时才终止进程。 */
         @Override
         public void release() {
             try {
@@ -222,6 +227,7 @@ public class ActiveRunAwakeGuard implements AutoCloseable {
     private static class NativeFfmAwakeHandle implements InhibitorHandle {
         private volatile boolean held = true; // 本句柄是否仍逻辑持有原生断言
 
+        /** 本地还留着记录时，也得向系统确认防休眠请求仍然有效。 */
         @Override
         public boolean isAlive() {
             if (!held) {

@@ -21,7 +21,7 @@ import com.pilot.server.pipeline.DeterministicSelectorEngine.Candidate;
 import com.pilot.server.pipeline.DeterministicSelectorEngine.SelectionResult;
 
 /**
- * {@code map_reduce}：确定性选择器持久化（{@code .pilot/selectors/*.yaml}）+ 分片并行 Map + Reducer 去重汇总工具。
+ * 模型用 {@code map_reduce} 保存一套找代码的规则，先预览范围，再分批检查。
  */
 @ToolMeta(name = ToolNames.MAP_REDUCE, readOnly = true)
 public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
@@ -76,6 +76,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         return this;
     }
 
+    /** 只有保存规则会写文件，预览和运行都只读现有代码。 */
     @Override
     public boolean readOnly(Map<String, Object> args) {
         if (args == null) {
@@ -91,6 +92,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         return PromptLibrary.standard().get("tools/map_reduce").strip();
     }
 
+    /** 根据模型要求管理选择器、预览范围或正式分析。 */
     @Override
     public String execute(Args args) {
         if (args == null || args.action() == null || args.action().isBlank()) {
@@ -98,6 +100,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         }
         String action = args.action().strip().toLowerCase(Locale.ROOT);
         try {
+            // 预览只跑筛选，正式运行才把命中的代码交给模型。
             return switch (action) {
                 case "list_selectors" -> formatList(store.list(workspace));
                 case "save_selector" -> saveSelector(args);
@@ -110,6 +113,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         }
     }
 
+    /** 将规则保存到指定范围，返回实际保存的版本供后续引用。 */
     private String saveSelector(Args args) {
         SelectorDefinition def =
             new SelectorDefinition(args.selector_name(), args.version(), args.description(), args.kind(),
@@ -120,6 +124,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
             + saved.source() + "）。可直接用于 preview 或 run，并支持 Git 版本控制。";
     }
 
+    /** 正式分析前先看看命中了哪些代码，方便调整筛选规则。 */
     private String previewSelector(Args args) {
         SelectorDefinition def = resolveSelector(args);
         SelectionResult res = selectorEngine.select(workspace, def);
@@ -130,6 +135,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         if (!res.engineNote().isBlank()) {
             out.append("> ").append(res.engineNote()).append('\n');
         }
+        // 命中总数照常显示，明细只取前二十处，避免挤满对话。
         int shown = Math.min(20, res.candidates().size());
         for (int i = 0; i < shown; i++) {
             Candidate candidate = res.candidates().get(i);
@@ -145,6 +151,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         return out.toString().strip();
     }
 
+    /** 分批分析与最后的汇总都用同一个计量入口，计入本轮用量。 */
     private String runMapReduce(Args args) {
         SelectorDefinition def = resolveSelector(args);
         int shardSize = args.shard_size() == null ? 6 : args.shard_size();
@@ -156,6 +163,7 @@ public class MapReduceTool extends BoundTool<MapReduceTool.Args> {
         return report.reducedReport();
     }
 
+    /** 预览和正式执行按同一规则找已保存的选择器，名字写错就直接报错。 */
     private SelectorDefinition resolveSelector(Args args) {
         String selectorName =
             Checks.isNotBlank(args.selector_name(), "必须提供 selector_name（可先调用 list_selectors 查看或 save_selector 创建）");

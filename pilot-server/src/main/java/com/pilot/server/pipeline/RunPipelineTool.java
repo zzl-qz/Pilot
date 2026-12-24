@@ -19,7 +19,7 @@ import com.pilot.server.pipeline.PipelineRunner.PipelineReport;
 import com.pilot.server.pipeline.PipelineRunner.SubagentDispatcher;
 
 /**
- * {@code run_pipeline}：列出、执行或保存可复用的多 Agent 审查与先测后修流水线。
+ * 模型通过 {@code run_pipeline} 选用现成的流水线，也能把本次的步骤保存下来供下次复用。
  */
 @ToolMeta(name = ToolNames.RUN_PIPELINE)
 public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
@@ -72,6 +72,7 @@ public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         return this;
     }
 
+    /** 列表只读，保存会写文件，执行也可能运行命令或修改工作区。 */
     @Override
     public boolean readOnly(Map<String, Object> args) {
         if (args == null) {
@@ -82,6 +83,7 @@ public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         return "list".equals(norm);
     }
 
+    /** 没指定动作时先列出可选项，避免误跑流水线。 */
     @Override
     public String execute(Args args) {
         String action = args == null || args.action() == null ? "list" : args.action().strip().toLowerCase(Locale.ROOT);
@@ -97,6 +99,7 @@ public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         }
     }
 
+    /** 本次临时指定的文件、命令和重试次数随请求传入，原模板保持不变。 */
     private String runPipeline(Args args) {
         if (args.name() == null || args.name().isBlank()) {
             return "ERROR: 执行流水线必须提供 name（可先用 action=\"list\" 查看可用流水线）";
@@ -110,6 +113,7 @@ public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         return report.summary();
     }
 
+    /** 将模型提交的步骤按顺序保存，后续会话可以用名字复用。 */
     private String savePipeline(Args args) {
         if (args.name() == null || args.name().isBlank()) {
             return "ERROR: 保存流水线必须提供 name";
@@ -120,12 +124,14 @@ public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         List<PipelineDefinition.Step> parsedSteps = new ArrayList<>();
         int index = 1;
         for (Map<String, Object> raw : args.steps()) {
+            // 给省略编号和标题的步骤补上名字，执行时仍能看出走到了哪一步。
             String id = str(raw.get("id"), "step_" + index++);
             String kind = str(raw.get("kind"), "");
             String title = str(raw.get("title"), id);
             String command = str(raw.get("command"), "");
             String role = str(raw.get("role"), "");
             String prompt = str(raw.get("prompt"), "");
+            // 重试次数和审批字段既接受接口里的写法，也兼容带下划线的写法。
             int maxRetries =
                 PipelineStore.parseInt(raw.get("maxRetries"), PipelineStore.parseInt(raw.get("max_retries"), 3));
             boolean parallel = bool(raw.get("parallel")) || PipelineDefinition.KIND_PER_FILE_REVIEW.equals(kind);
@@ -146,6 +152,7 @@ public class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         return value != null && Boolean.parseBoolean(value.toString().strip());
     }
 
+    /** 把名字、来源和步骤数一起列出，方便模型选中真正生效的模板。 */
     private static String formatList(List<PipelineDefinition> list) {
         if (list.isEmpty()) {
             return "当前没有可用流水线。";

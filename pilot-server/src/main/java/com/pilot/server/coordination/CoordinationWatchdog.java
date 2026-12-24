@@ -32,10 +32,8 @@ import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 跨会话协调与多会话委派主动看门狗。
- *
- * <p>按周期联合执行协调清理与委派巡检，维护最近 50 条巡检环形记录，
- * 并仅在有实质动作或手动触发时发布 {@code watchdog.patrol} 事件避免刷屏。
+ * 定时查看有没有会话互相等待、占用过期或派出去的任务长时间没有动静。
+ * 最近 50 次检查留在这里供排查，具体怎样催办和重试看 {@link DelegationPatrolEngine}。
  */
 @Slf4j
 @Component
@@ -52,7 +50,7 @@ public class CoordinationWatchdog {
     }
 
     private final SessionCoordinationService coordination; // 跨会话协调服务
-    private final SessionDelegationOrchestrator orchestrator; // 可选多会话委派编排器
+    private final SessionDelegationOrchestrator orchestrator; // 可选和页面共用同一套委派规则
     private final SessionDelegationService delegations; // 可选委派状态服务
     private final WorkspaceEventPublisher events; // 可选工作区事件发布器
     private final long intervalMs; // 兜底巡检间隔（毫秒）
@@ -104,6 +102,7 @@ public class CoordinationWatchdog {
         return this;
     }
 
+    /** 定时器会频繁唤醒，是否真要检查由用户当前设定的间隔决定。 */
     @Scheduled(fixedDelayString = "${pilot.coordination.watchdog-tick-ms:5000}",
         initialDelayString = "${pilot.coordination.watchdog-tick-ms:5000}")
     public void patrol() {
@@ -112,10 +111,12 @@ public class CoordinationWatchdog {
         }
         Instant now = clock.instant();
         long effectiveIntervalMs = currentIntervalMs();
+        // 查询和记录本次开始时间放在一起，避免重复触发。
         synchronized (stateLock) {
             if (withinPatrolCooldown(now, effectiveIntervalMs)) return;
             lastScheduledPatrolAt = now;
         }
+        // 巡检期间可能要查会话或发消息，不能一直占着读状态的锁。
         try {
             runPatrol(false);
         } catch (RuntimeException e) {
@@ -123,6 +124,7 @@ public class CoordinationWatchdog {
         }
     }
 
+    /** 系统时间往回调过时允许立即再查，免得一直等到旧时间点。 */
     private boolean withinPatrolCooldown(Instant now, long effectiveIntervalMs) {
         if (lastScheduledPatrolAt == null) return false;
         Duration elapsed = Duration.between(lastScheduledPatrolAt, now);
@@ -134,10 +136,11 @@ public class CoordinationWatchdog {
         return runPatrol(true);
     }
 
-    /** 返回与前端 {@code WatchdogStatusPayload} 对齐的 11 字段健康快照。 */
+    /** 页面需要同时看到当前设置、仍在执行的委派数和最近几轮的巡检结果。 */
     public WatchdogStatus status() {
         int activeCount = 0;
         int stalledCount = 0;
+        // 当前有多少委派停滞要从最新列表里查，不能拿历史巡检的累计数代替。
         if (delegations != null) {
             List<SessionDelegation> active = delegations.listActive();
             activeCount = active.size();
@@ -146,6 +149,7 @@ public class CoordinationWatchdog {
         boolean enabled = isEnabled();
         long effectiveIntervalMs = currentIntervalMs();
         long effectiveStallTimeoutSeconds = currentStallTimeoutSeconds();
+        // 一次取出最近记录和累计次数，避免两者分属不同轮次。
         synchronized (stateLock) {
             return new WatchdogStatus(enabled, effectiveIntervalMs, effectiveStallTimeoutSeconds,
                 lastPatrolAt == null ? null : lastPatrolAt.toString(), totalPatrols, activeCount, stalledCount,
@@ -153,6 +157,7 @@ public class CoordinationWatchdog {
         }
     }
 
+    /** 系统属性显式关闭时优先，否则跟随界面里的开关。 */
     public boolean isEnabled() {
         if ("false".equalsIgnoreCase(System.getProperty("pilot.coordination.watchdog"))) {
             return false;
@@ -176,8 +181,10 @@ public class CoordinationWatchdog {
         return store == null || store.read().autoWakeMaster();
     }
 
+    /** 把跨会话占用和已派出任务一起检查，汇成一条巡检记录。 */
     private DelegationPatrolRecord runPatrol(boolean manualTrigger) {
         long startedNanos = System.nanoTime();
+        // 先清理过期占用并检查相互等待，再看执行中的委派是否需要催办或重试。
         SessionCoordinationService.WatchdogReport coordReport = coordination.patrol();
         PatrolSummary delReport = orchestrator == null ? PatrolSummary.empty()
             : orchestrator.patrolDelegations(Duration.ofSeconds(currentStallTimeoutSeconds()), currentAutoWakeMaster());
@@ -188,6 +195,7 @@ public class CoordinationWatchdog {
             coordReport.deadlockCount(), coordReport.stalledSessionCount(), delReport.delegationsChecked(),
             delReport.nudgesSent(), delReport.autoRetriesTriggered(), delReport.masterWakeupsTriggered(), summary);
 
+        // 每次都留记录用于排查，定时检查没发现变化就不反复推送。
         recordPatrol(record);
         boolean hasActivity = record.sweptClaimsAndRequests() > 0 || record.deadlocksDetected() > 0
             || record.stalledSessionsDetected() > 0 || record.nudgesSent() > 0 || record.autoRetriesTriggered() > 0
@@ -195,12 +203,14 @@ public class CoordinationWatchdog {
         if (hasActivity) {
             log.info("协调看门狗巡检：{}", summary);
         }
+        // 用户主动点了巡检，即便一切正常也要给出反馈。
         if (manualTrigger || hasActivity) {
             publishPatrolEvents(record, delReport.affectedWorkspaces());
         }
         return record;
     }
 
+    /** 累计次数一直保留，明细只留最近几次，新记录排在最前。 */
     private void recordPatrol(DelegationPatrolRecord record) {
         synchronized (stateLock) {
             lastPatrolAt = record.timestamp();
@@ -215,6 +225,7 @@ public class CoordinationWatchdog {
         }
     }
 
+    /** 把同一轮的统计发给有关工作区，方便页面及时更新。 */
     private void publishPatrolEvents(DelegationPatrolRecord record, List<String> affectedWorkspaces) {
         if (events == null) {
             return;
@@ -225,17 +236,20 @@ public class CoordinationWatchdog {
             Integer.toString(record.masterWakeupsTriggered()), "swept",
             Integer.toString(record.sweptClaimsAndRequests()));
         Set<ScopeTarget> targets = collectEventTargets(affectedWorkspaces);
+        // 没有关联目录时仍然留一条不绑定项目的巡检消息。
         if (targets.isEmpty()) {
             publishQuietly(new WorkspaceEventDraft(WorkspaceEventType.WATCHDOG_PATROL, null, "watchdog", null,
                 record.summary(), details));
             return;
         }
+        // 有明确归属时分别带上项目和目录，订阅方才能按范围筛选。
         for (ScopeTarget target : targets) {
             publishQuietly(new WorkspaceEventDraft(WorkspaceEventType.WATCHDOG_PATROL, target.getProjectId(),
                 target.getSessionId(), target.getDirectory(), record.summary(), details));
         }
     }
 
+    /** 先找当前仍在执行的委派，再补上本轮有变化却已不在活跃列表里的工作区。 */
     private Set<ScopeTarget> collectEventTargets(List<String> affectedWorkspaces) {
         Set<ScopeTarget> targets = new LinkedHashSet<>();
         Set<String> coveredDirs = new LinkedHashSet<>();
@@ -248,6 +262,7 @@ public class CoordinationWatchdog {
         return targets;
     }
 
+    /** 已知执行中的委派归属时，用主会话的项目和会话号通知它。 */
     private void collectActiveDelegationTargets(Set<ScopeTarget> targets, Set<String> coveredDirs) {
         if (delegations == null) return;
         for (SessionDelegation item : delegations.listActive()) {
@@ -265,6 +280,7 @@ public class CoordinationWatchdog {
         }
     }
 
+    /** 同一段统计会写进巡检历史和通知，开头标清是谁触发的。 */
     private static String formatSummary(SessionCoordinationService.WatchdogReport coord, PatrolSummary del,
         boolean manual) {
         String prefix = manual ? "手动巡检" : "定时巡检";

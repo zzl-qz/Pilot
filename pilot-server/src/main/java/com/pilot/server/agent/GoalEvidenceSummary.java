@@ -12,7 +12,7 @@ import com.pilot.core.util.Texts;
 import com.pilot.server.run.TaskControlService;
 
 /**
- * 目标执行证据的命令输出裁剪、关键验证摘要提取与核验预览压缩工具。
+ * 从命令输出中挑出退出码、测试统计和构建结论，避免关键结果淹没在长日志里。
  */
 final class GoalEvidenceSummary {
 
@@ -56,6 +56,7 @@ final class GoalEvidenceSummary {
         String perClassTests = "";
         String buildStatus = "";
         List<String> otherTests = new ArrayList<>();
+        // 同一次构建可能先报单个类的结果，再报全部结果，分开记以免混淆。
         for (String raw : commandResult.lines().toList()) {
             String line = raw.strip();
             if (isVerificationNoiseLine(line)) {
@@ -70,6 +71,7 @@ final class GoalEvidenceSummary {
             } else if (BUILD_STATUS_LINE.matcher(line).find()) {
                 buildStatus = line;
             } else if (OTHER_TEST_SUMMARY_LINE.matcher(line).find()) {
+                // 重复的统计行只保留最后一次出现的位置。
                 otherTests.remove(line);
                 otherTests.add(line);
             }
@@ -92,6 +94,7 @@ final class GoalEvidenceSummary {
         return Texts.oneLine(result, 360);
     }
 
+    /** 已经拆出检查记录的直接展示结果，普通命令尽量先提炼出命令和结论。 */
     private static String previewCommandOutput(TaskControlService.Evidence evidence, String result) {
         if (evidence.check() != null && !evidence.check().isBlank()) return Texts.oneLine(result, 480);
         String summary = compactCommandForReview(result);
@@ -103,12 +106,14 @@ final class GoalEvidenceSummary {
             || line.startsWith("工作目录:") || line.startsWith("日志:");
     }
 
+    /** 把检查、测试和构建结果压成一行，给验收时快速核对。 */
     private static String formatVerificationSummary(String checkstyle, String aggregateTests, String perClassTests,
         List<String> otherTests, String buildStatus) {
         List<String> summary = new ArrayList<>();
         if (!checkstyle.isEmpty()) {
             summary.add(checkstyle);
         }
+        // 优先展示全部测试的总数，只有找不到汇总时才退回局部结果。
         if (!aggregateTests.isEmpty()) {
             summary.add(aggregateTests);
         } else if (!otherTests.isEmpty()) {
@@ -123,6 +128,7 @@ final class GoalEvidenceSummary {
         return summary.isEmpty() ? "" : Texts.oneLine(String.join(" | ", summary), 300);
     }
 
+    /** 从命令记录里留下执行内容、退出码和最能说明结果的几行。 */
     private static String compactCommandForReview(String result) {
         String command = "";
         String exitCode = "";
@@ -131,6 +137,7 @@ final class GoalEvidenceSummary {
         for (String raw : result.lines().toList()) {
             String line = raw.strip();
             if (line.isEmpty()) continue;
+            // 进入输出区后，即便正文包含“命令”或“退出码”也不再当成表头。
             if (inOutput) {
                 bodyLines.add(line);
                 continue;
@@ -152,6 +159,7 @@ final class GoalEvidenceSummary {
         if (!exitCode.isEmpty()) {
             parts.add(exitCode);
         }
+        // 测试输出优先看统计，普通命令看最后几行。
         String verifySummary = verificationSummaryLine(result);
         if (!verifySummary.isEmpty()) {
             parts.add(verifySummary);
@@ -166,8 +174,10 @@ final class GoalEvidenceSummary {
         return COMMAND_BOILERPLATE_PREFIXES.stream().anyMatch(line::startsWith);
     }
 
+    /** 判断是不是一整行分隔符，免得把有限的预览位置浪费在横线上。 */
     private static boolean isDividerLine(String raw) {
         String stripped = raw.strip();
+        // 日志有时自带行号，先跳过这一段再判断。
         int pipe = stripped.indexOf(" | ");
         if (pipe > 0 && stripped.substring(0, pipe).chars().allMatch(Character::isDigit)) {
             stripped = stripped.substring(pipe + 3).strip();
@@ -179,6 +189,7 @@ final class GoalEvidenceSummary {
         if (first != '-' && first != '=' && first != '*') {
             return false;
         }
+        // 整行都得是同一个符号，以横线开头的真实内容要保留。
         for (int i = 1; i < stripped.length(); i++) {
             if (stripped.charAt(i) != first) {
                 return false;

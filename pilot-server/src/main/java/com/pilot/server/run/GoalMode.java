@@ -1,6 +1,8 @@
 package com.pilot.server.run;
 
-/** `/goal` 显式持续目标模式解析器，首轮即激活 GOAL 执行模式与独立核验门禁。 */
+/**
+ * 用户在消息开头写了 {@code /goal}，从第一轮起就要持续跟进目标并单独核验结果。
+ */
 public record GoalMode(boolean active, String prompt) {
 
     private static final String PREFIX = "/goal"; // 持续目标命令前缀

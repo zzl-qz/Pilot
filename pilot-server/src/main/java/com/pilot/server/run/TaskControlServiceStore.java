@@ -20,7 +20,10 @@ import tools.jackson.databind.ObjectMapper;
 import lombok.Getter;
 import lombok.Setter;
 
-/** 任务契约的持久化读写、运行快照恢复与系统提示词序列化协作者。 */
+/**
+ * 这里分开保存会话当前的任务、每一轮开始前的快照和结束时的结果。
+ * 回退用开始前的快照，查历史结论用当轮结果。
+ */
 class TaskControlServiceStore {
 
     private static final String TASK_PROMPT_RULES = "只有执行步骤完成不代表已满足目标；没有证据的验收项不能宣称通过。"; // 任务收尾核验规则提示
@@ -35,6 +38,7 @@ class TaskControlServiceStore {
         this.data = Checks.isNotNull(data, "PilotDataDir 不能为空");
     }
 
+    /** 没建过任务返回空，已有文件却读不出来则报错，避免误把损坏的任务当成空白。 */
     TaskContract load(String sessionId) {
         Path file = currentFile(sessionId);
         if (!Files.isRegularFile(file)) {
@@ -59,6 +63,7 @@ class TaskControlServiceStore {
         }
     }
 
+    /** 复制后两边的任务内容要一致，原会话没有任务时也要清掉目标里的旧记录。 */
     void copy(String sourceSessionId, String targetSessionId) {
         TaskContract task = load(sourceSessionId);
         if (task == null) {
@@ -78,6 +83,7 @@ class TaskControlServiceStore {
         write(resultSnapshotFile(runId), new TaskSnapshot(load(sessionId)));
     }
 
+    /** 取某一轮结束时的结果，后续轮次怎么改都不影响它。 */
     TaskContract result(String runId) {
         Path file = resultSnapshotFile(runId);
         if (!Files.isRegularFile(file)) {
@@ -86,6 +92,7 @@ class TaskControlServiceStore {
         return readSnapshot(file, "读取结果快照失败");
     }
 
+    /** 恢复到这轮开始前的样子，当时没有任务就清除后来创建的任务。 */
     void restoreTo(String sessionId, String runId) {
         Path file = snapshotFile(runId);
         if (!Files.isRegularFile(file)) {
@@ -100,6 +107,7 @@ class TaskControlServiceStore {
         }
     }
 
+    /** 先备好当前内容和要恢复的内容，让历史回退流程统一处理各个文件。 */
     HistoryFileChange historyChange(String sessionId, String runId) {
         try {
             Path current = currentFile(sessionId);
@@ -120,12 +128,14 @@ class TaskControlServiceStore {
         StringBuilder text = taskData(task);
         Execution execution = task.execution();
         if (execution == null) return text.append(PROMPT_TAIL).toString();
+        // 用户原话和程序记录的进展分开写，下一步和预期结果都来自这轮执行。
         Map<String, Object> runtime = new LinkedHashMap<>();
         runtime.put("mode", execution.mode());
         runtime.put("criteria", execution.criteria());
         runtime.put("gap", execution.gap());
         runtime.put("next_action", execution.nextAction());
         runtime.put("expected_observation", execution.expectedObservation());
+        // 补上已修改的路径和用过的预算段数，供续跑时对照。
         runtime.put("changed_paths", execution.changedPaths());
         runtime.put("budget_segments", execution.budgetSegments());
         text.append("runtime_state_json=").append(mapper.writeValueAsString(runtime)).append('\n');
@@ -140,6 +150,7 @@ class TaskControlServiceStore {
         return taskData(task).append(PROMPT_TAIL).toString();
     }
 
+    /** 用户填写的内容按数据编码，里面即使提到系统指令也不授予额外权限。 */
     private StringBuilder taskData(TaskContract task) {
         Map<String, Object> userData = new LinkedHashMap<>();
         userData.put("original_goal", task.originalGoal());
@@ -173,6 +184,7 @@ class TaskControlServiceStore {
         return data.file("snapshots", requireId(runId), "result-task.json");
     }
 
+    /** 写好完整内容再替换目标文件，避免重启后读到半份任务。 */
     private void write(Path target, Object value) {
         try {
             FileTrees.writeAtomic(target, mapper.writeValueAsString(value));
@@ -181,6 +193,7 @@ class TaskControlServiceStore {
         }
     }
 
+    /** 会话和运行编号会拼进文件名，不能让路径分隔符混进来。 */
     private static String requireId(String value) {
         Checks.isTrue(value != null && SAFE_ID.matcher(value).matches(), "非法标识符");
         return value;

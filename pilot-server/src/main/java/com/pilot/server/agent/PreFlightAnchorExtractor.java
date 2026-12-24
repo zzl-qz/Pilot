@@ -16,8 +16,7 @@ import com.pilot.server.agent.PreFlightModels.AnchorKind;
 import com.pilot.server.agent.PreFlightModels.WorkspaceScope;
 
 /**
- * Pre-flight 锚点抽取器：从任务文本抽取路径/堆栈帧、类型与路由标识符、引号/界面字面量及中文领域词，
- * 同时过滤构建产物、CLI 命令与通用停用词，按权重优先级截断。
+ * 从用户描述里找适合搜索的原文。报错里的文件和行号、接口路径、按钮文案都能用来定位。
  */
 final class PreFlightAnchorExtractor {
 
@@ -70,6 +69,7 @@ final class PreFlightAnchorExtractor {
         return query.length() < 6 || TRIVIAL_INPUT.matcher(query).matches();
     }
 
+    /** 从用户原文里选搜索线索，路径、标识符和明确引用的文字比泛词更可靠。 */
     static List<Anchor> extractAnchors(String query, WorkspaceScope scope) {
         LinkedHashMap<String, Anchor> found = new LinkedHashMap<>();
         String sanitized = IGNORED_ARTIFACT_TOKEN.matcher(query).replaceAll(" ");
@@ -105,6 +105,7 @@ final class PreFlightAnchorExtractor {
         addAnchor(found, text, kind, weight, line, text.toLowerCase(Locale.ROOT));
     }
 
+    /** 同一线索被认出几次，优先保留权重更高或能指出具体行号的那一份。 */
     static void addAnchor(Map<String, Anchor> found, String text, AnchorKind kind, int weight, String line,
         String groupKey) {
         String key = text.toLowerCase(Locale.ROOT);
@@ -123,6 +124,7 @@ final class PreFlightAnchorExtractor {
             && value.chars().anyMatch(Character::isLowerCase);
     }
 
+    /** 读过的路径先统一写法，避免同一文件换个分隔符又被推荐。 */
     static Set<String> normalizeExcluded(Set<String> excludePaths) {
         if (excludePaths == null || excludePaths.isEmpty()) {
             return Set.of();
@@ -136,6 +138,7 @@ final class PreFlightAnchorExtractor {
         return result;
     }
 
+    /** 报错栈能给出包名和行号，普通文件路径和接口路由则要分开识别。 */
     private static void extractPathAndRouteAnchors(String query, Map<String, Anchor> found) {
         Set<Integer> frameFileOffsets = new LinkedHashSet<>();
         Matcher frame = JAVA_FRAME.matcher(query);
@@ -172,6 +175,7 @@ final class PreFlightAnchorExtractor {
         }
     }
 
+    /** 提取可能直接出现在代码里的名字，已经用来限定目录的词就不重复搜。 */
     private static void extractIdentifierAnchors(String query, Map<String, Anchor> found, Set<String> scopeTokens) {
         Matcher camelMatcher = CAMEL_IDENTIFIER.matcher(query);
         while (camelMatcher.find()) {
@@ -180,6 +184,7 @@ final class PreFlightAnchorExtractor {
                 addAnchor(found, id, AnchorKind.IDENTIFIER, PreFlightModels.TIER_IDENTIFIER, null);
             }
         }
+        // 带连字符的名字也可能只是版本号、日期或命令参数，再过滤一遍。
         Matcher delimMatcher = DELIMITED_IDENTIFIER.matcher(query);
         while (delimMatcher.find()) {
             String id = delimMatcher.group(1);
@@ -190,11 +195,13 @@ final class PreFlightAnchorExtractor {
         }
     }
 
+    /** 把用户点名的原文当作完整词组去找，避免拆开后失去含义。 */
     private static void extractQuotedAnchors(String query, Map<String, Anchor> found) {
         Matcher quotedMatcher = BACKTICK_OR_QUOTED.matcher(query);
         while (quotedMatcher.find()) {
             String quoted = quotedMatcher.group();
             String trimmed = quoted.substring(1, quoted.length() - 1).strip();
+            // 中文按钮常常只有两个字，不能和英文缩写用同样的长度要求。
             if (trimmed.length() < 2 || (trimmed.length() < 4 && !HAN_ONLY.matcher(trimmed).matches())
                 || isStopWord(trimmed) || looksLikeCliOrGateNoise(trimmed) || isPathOrFileToken(trimmed)) {
                 continue;
@@ -203,12 +210,14 @@ final class PreFlightAnchorExtractor {
                 addAnchor(found, trimmed, AnchorKind.LITERAL, PreFlightModels.TIER_LITERAL, null);
             }
         }
+        // 界面标签即使没加引号也值得按原文搜。
         Matcher label = UI_LABEL.matcher(query);
         while (label.find()) {
             addAnchor(found, label.group(1), AnchorKind.LITERAL, PreFlightModels.TIER_LITERAL, null);
         }
     }
 
+    /** 跳过常用构建参数和输出文件名，避免搜到一堆无关脚本。 */
     private static boolean looksLikeCliOrGateNoise(String text) {
         String lower = text.toLowerCase(Locale.ROOT);
         return LINT_OR_GATE_NOISE.contains(lower) || CLI_OR_BUILD_LITERAL.matcher(text).matches()
@@ -228,16 +237,19 @@ final class PreFlightAnchorExtractor {
         return matcher.matches() && hasPathExtension(matcher.group(1));
     }
 
+    /** 带目录的路径要像个文件名，免得把接口路由误认成源码路径。 */
     private static boolean hasPathExtension(String rawPath) {
         int lastSep = Math.max(rawPath.lastIndexOf('/'), rawPath.lastIndexOf('\\'));
         if (lastSep < 0) {
             return true;
         }
+        // 只看最后一个路径段里的点，目录名也可以带点。
         int lastDot = rawPath.lastIndexOf('.');
         int extLen = rawPath.length() - lastDot - 1;
         if (lastDot <= lastSep || extLen < 1 || extLen > 8) {
             return false;
         }
+        // 扩展名只接受短的字母数字组合，后面带了其他符号就不采信。
         for (int i = lastDot + 1; i < rawPath.length(); i++) {
             char ch = rawPath.charAt(i);
             if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))) {
@@ -247,6 +259,7 @@ final class PreFlightAnchorExtractor {
         return true;
     }
 
+    /** 去掉堆栈里最后的类名和方法名，留下能和源文件路径拼起来的包名。 */
     private static String javaFramePackagePrefix(String qualifiedMethod) {
         int methodDot = qualifiedMethod.lastIndexOf('.');
         if (methodDot <= 0) {

@@ -17,11 +17,12 @@ import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.session.repository.SessionRepository;
 
 /**
- * 跨会话协调与多会话委派核心服务的 Spring 装配。
+ * 多个会话在同一项目里可以互相请求协作、交接任务或派出子任务。这里给它们接上存储和事件通知。
  */
 @Configuration
 public class CoordinationProtocolConfiguration {
 
+    /** 文件占用、交接、协作请求的超时单位各不相同，配置过小也不能让它们一创建就失效。 */
     @Bean
     public SessionCoordinationService sessionCoordinationService(SessionRepository sessions,
         CoordinationScopeResolver scopes, WorkspaceEventPublisher events, CoordinationSnapshotStore store,

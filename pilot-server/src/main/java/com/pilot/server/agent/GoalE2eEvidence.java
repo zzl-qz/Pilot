@@ -19,7 +19,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * Goal 模式 UI / Web / API 改动的真实浏览器运行时验证与 E2E 测试门禁判定工具。
+ * 页面或接口改过以后，判断这一版有没有真的运行过、检查过，以及先前观察到的错误是否已经修好。
  */
 final class GoalE2eEvidence {
 
@@ -80,12 +80,14 @@ final class GoalE2eEvidence {
             return false;
         }
         String normalized = normalizePath(path);
+        // 单改类型声明或测试代码，不代表用户实际看到的页面或接口发生了变化。
         if (normalized.isEmpty() || normalized.endsWith(".d.ts") || isTestPath(normalized)) {
             return false;
         }
         if (UI_WEB_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
             return true;
         }
+        // 后端文件还得看目录和文件名，避免普通业务类也触发页面验收。
         if (SERVER_CODE_SUFFIXES.stream().noneMatch(normalized::endsWith)) {
             return false;
         }
@@ -112,6 +114,7 @@ final class GoalE2eEvidence {
             && GoalEvidence.successfulEvidence(e) && isFrontendUiPath(e.target()));
     }
 
+    /** 单独判断前端页面改动，方便和只改服务端接口的情况区分。 */
     private static boolean isFrontendUiPath(String path) {
         if (path == null || path.isBlank() || !VerificationCheck.isVerifiableFile(path)) {
             return false;
@@ -127,6 +130,7 @@ final class GoalE2eEvidence {
         if (evidenceList == null || evidenceList.isEmpty() || currentVersion == null || currentVersion.isBlank()) {
             return false;
         }
+        // 同一条检查可能跑过多次，只看最后一次对应的版本。
         Map<String, TaskControlService.Evidence> latest = GoalEvidence.latestChecks(evidenceList);
         boolean hasPass = false;
         for (TaskControlService.Evidence check : latest.values()) {
@@ -135,11 +139,13 @@ final class GoalE2eEvidence {
             }
             String key = VerificationCheck.commandKey(check.check());
             String result = Objects.toString(check.result(), "");
+            // 有些命令没明说跑集成测试，实际输出里的测试类名也能说明跑了什么。
             boolean matchedResult =
                 result.contains(BACKEND_INTEGRATION_MARKER) || INTEGRATION_RESULT_CLASS.matcher(result).find();
             if (key.isBlank() || (!isIntegrationOrFullModuleTest(key) && !matchedResult)) {
                 continue;
             }
+            // 找到通过记录还要继续看，后面可能有另一项没通过。
             if (GoalEvidence.isQualifyingVerification(check)) {
                 hasPass = true;
             } else if (!EvidenceStatus.RUNNING.is(check.status()) && !GoalEvidence.recovered(check, latest.values())
@@ -163,6 +169,7 @@ final class GoalE2eEvidence {
         return rawOutput != null && INTEGRATION_RESULT_CLASS.matcher(rawOutput).find();
     }
 
+    /** 明确跑集成测试的命令直接认，普通测试命令还要检查它覆盖的范围。 */
     private static boolean isIntegrationOrFullModuleTest(String commandKey) {
         if (INTEGRATION_COMMAND_PATTERN.matcher(commandKey).find()) {
             return true;
@@ -195,10 +202,12 @@ final class GoalE2eEvidence {
         Map<String, TaskControlService.Evidence> latest = GoalEvidence.latestChecks(evidenceList);
         boolean hasPass = false;
         for (TaskControlService.Evidence check : latest.values()) {
+            // 只认当前改动版本上的端到端命令，旧版本通过不能替这次作证。
             if (!currentVersion.equals(check.endVersion()) || EvidenceStatus.STALE.is(check.status())
                 || !isE2eCommand(check.check())) {
                 continue;
             }
+            // 记住通过的检查，继续找有没有明确失败的另一项。
             if (GoalEvidence.isQualifyingVerification(check)) {
                 hasPass = true;
             } else if (!EvidenceStatus.RUNNING.is(check.status()) && !GoalEvidence.recovered(check, latest.values())) {
@@ -213,12 +222,14 @@ final class GoalE2eEvidence {
         if (evidence == null || !ToolNames.BROWSER.equals(evidence.tool())) {
             return false;
         }
+        // 只有观察和检查页面得到的状态能说明页面运行是否正常。
         if (!Set.of("observe", "inspect").contains(Objects.toString(evidence.target(), ""))) {
             return false;
         }
         if (isFailedEvidenceStatus(evidence.status())) {
             return true;
         }
+        // 工具本身可能执行成功，但返回内容里仍然记录着页面异常。
         String result = Objects.toString(evidence.result(), "");
         if (BROWSER_RUNTIME_FAILURE_TEXT.matcher(result).find()) {
             return true;
@@ -234,9 +245,11 @@ final class GoalE2eEvidence {
         }
         String action = Objects.toString(evidence.target(), "");
         String result = Objects.toString(evidence.result(), "");
+        // 被拦截的页面也可能返回成功，不能拿来证明功能正常。
         if (isBrowserBlockedOutput(result) || hasBrowserRuntimeFailure(mapper, evidence)) {
             return false;
         }
+        // 布局检查要看到明确通过的结果，普通观察至少要有实际内容。
         if ("inspect".equals(action)) {
             return LAYOUT_PASSED.matcher(result).find()
                 || (mapper != null && GoalEvidence.passedLayoutInspection(mapper, result));
@@ -251,6 +264,7 @@ final class GoalE2eEvidence {
             return "改动涉及 UI/Web/API 且已注册浏览器工具，需补充当前版本的真实浏览器运行时验证（observe 或 inspect(layout=true)）或通过 E2E 测试";
         }
         BrowserRuntimeState state = evaluateBrowserRuntimeState(mapper, evidenceList, currentVersion);
+        // 先指出尚未修复的具体失败，最后才提示还缺一次成功检查。
         if (state.unrecoveredLayoutFailure) {
             return "当前版本浏览器布局检查存在未修复失败，请修复后重新执行 browser inspect(layout=true) 验证";
         }
@@ -273,11 +287,13 @@ final class GoalE2eEvidence {
             if (!ToolNames.BROWSER.equals(evidence.tool()) && !ToolNames.BROWSER_AGENT.equals(evidence.tool())) {
                 continue;
             }
+            // 后一次调用能成功，说明前面浏览器不可用的情况已经解除。
             if (GoalEvidence.successfulEvidence(evidence)) {
                 unavailable = false;
                 continue;
             }
             String result = Objects.toString(evidence.result(), "");
+            // 只有报错内容也指向浏览器不可用，才把失败归到环境上。
             if (isFailedEvidenceStatus(evidence.status()) && BROWSER_UNAVAILABLE_PATTERN.matcher(result).find()) {
                 unavailable = true;
             }
@@ -292,6 +308,7 @@ final class GoalE2eEvidence {
         boolean unrecoveredRuntimeFailure; // 是否存在未修复的控制台/网络失败
     }
 
+    /** 按实际发生顺序看当前版本的检查，后续成功可能已经消除了之前的问题。 */
     private static BrowserRuntimeState evaluateBrowserRuntimeState(ObjectMapper mapper,
         List<TaskControlService.Evidence> evidenceList, String currentVersion) {
         BrowserRuntimeState state = new BrowserRuntimeState();
@@ -309,14 +326,17 @@ final class GoalE2eEvidence {
             && !EvidenceStatus.STALE.is(evidence.status());
     }
 
+    /** 根据这次浏览器操作，更新哪些问题仍要复查。 */
     private static void applyBrowserEvidence(ObjectMapper mapper, TaskControlService.Evidence evidence,
         BrowserRuntimeState state) {
         String action = Objects.toString(evidence.target(), "");
         String result = Objects.toString(evidence.result(), "");
+        // 交给用户接管或碰到拦截后，需要重新取证。
         if ("handoff".equals(action) || isBrowserBlockedOutput(result)) {
             state.hasPass = false;
             return;
         }
+        // 布局检查和普通观察能证明的事情不同，要分开更新。
         if ("inspect".equals(action)) {
             applyInspectEvidence(mapper, evidence, state);
             return;
@@ -326,6 +346,7 @@ final class GoalE2eEvidence {
         }
     }
 
+    /** 布局检查通过，同时说明页面可观察且布局正常。 */
     private static void applyInspectEvidence(ObjectMapper mapper, TaskControlService.Evidence evidence,
         BrowserRuntimeState state) {
         if (hasBrowserRuntimeFailure(mapper, evidence)) {
@@ -339,6 +360,7 @@ final class GoalE2eEvidence {
         state.unrecoveredRuntimeFailure = false;
     }
 
+    /** 普通观察成功只能消除运行异常，之前失败的布局仍要重新检查。 */
     private static void applyObserveEvidence(ObjectMapper mapper, TaskControlService.Evidence evidence,
         BrowserRuntimeState state) {
         if (hasBrowserRuntimeFailure(mapper, evidence)) {
@@ -359,6 +381,7 @@ final class GoalE2eEvidence {
             EvidenceStatus.SKIPPED, EvidenceStatus.STALE, EvidenceStatus.STOPPING);
     }
 
+    /** 结果里除了可读文字，还可能带着布局结论和运行错误的详细数据。 */
     private static boolean hasJsonRuntimeFailure(ObjectMapper mapper, String result) {
         if (mapper == null) {
             return false;
@@ -370,6 +393,7 @@ final class GoalE2eEvidence {
         try {
             JsonNode payload = mapper.readTree(jsonLine);
             JsonNode audit = payload.path("layoutAudit");
+            // 布局报告被截断也不能当作完整通过。
             boolean auditFailed =
                 audit.isObject() && ((!audit.path("pass").isMissingNode() && !audit.path("pass").asBoolean(true))
                     || audit.path("truncated").asBoolean(false));
@@ -387,6 +411,7 @@ final class GoalE2eEvidence {
         return result.lines().limit(4).map(String::strip).filter(line -> line.startsWith("{")).findFirst().orElse("");
     }
 
+    /** 浏览器可能给错误列表，也可能只给一个总数，两种写法都认。 */
     private static boolean hasNonEmptyErrorField(JsonNode payload, String... fields) {
         for (String field : fields) {
             JsonNode node = payload.path(field);
@@ -397,6 +422,7 @@ final class GoalE2eEvidence {
         return false;
     }
 
+    /** 统一斜杠、大小写和开头的相对路径写法，方便按目录判断。 */
     private static String normalizePath(String path) {
         String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
         while (normalized.startsWith("./")) {
@@ -405,6 +431,7 @@ final class GoalE2eEvidence {
         return normalized;
     }
 
+    /** 有的项目把测试放在专门的目录，有的和源码放一起、只用文件名区分。 */
     private static boolean isTestPath(String normalized) {
         int slash = normalized.lastIndexOf('/');
         String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
@@ -413,14 +440,17 @@ final class GoalE2eEvidence {
             || TEST_FILE_NAME.matcher(leaf).matches();
     }
 
+    /** 从文件名和所在目录判断这个后端文件是不是在处理网页或接口请求。 */
     private static boolean matchesServerWebApiPath(String normalized) {
         int slash = normalized.lastIndexOf('/');
         String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
         int dot = leaf.lastIndexOf('.');
         String stem = dot > 0 ? leaf.substring(0, dot) : leaf;
+        // 文件名已经说明用途时，不要求它一定放在约定的目录里。
         if (SERVER_WEB_API_STEM.matcher(stem).matches()) {
             return true;
         }
+        // 再按目录猜之前，先排除明显属于其他层的文件。
         if (slash <= 0 || NON_WEB_BACKEND_STEM_SUFFIXES.stream().anyMatch(stem::endsWith)) {
             return false;
         }

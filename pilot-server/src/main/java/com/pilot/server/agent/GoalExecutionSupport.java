@@ -36,6 +36,7 @@ final class GoalExecutionSupport {
     private GoalExecutionSupport() {
     }
 
+    /** 把用户列出的目标逐条拆成可核对的条件，并保留明确写出的验收要求。 */
     static List<TaskControlService.Criterion> explicitGoalCriteria(String explicitGoalText,
         TaskControlService.TaskContract current) {
         String target = !explicitGoalText.isBlank() ? explicitGoalText
@@ -51,6 +52,7 @@ final class GoalExecutionSupport {
             boolean optional = items.length > 1 && CRITERIA_OPTIONAL.matcher(outcome).matches();
             result.add(new TaskControlService.Criterion(outcome, "用与该目标直接相关的工具输出、当前版本验证或实查证据核验", !optional));
         }
+        // 如果拆完只剩可选项，至少还要按原目标核对一次。
         if (result.isEmpty() || result.stream().noneMatch(TaskControlService.Criterion::requiredValue)) {
             result = new ArrayList<>(List.of(new TaskControlService.Criterion(target, "核对项目实际状态", true)));
         }
@@ -58,6 +60,7 @@ final class GoalExecutionSupport {
         return List.copyOf(result);
     }
 
+    /** 用户在验收栏单独填的条件也必须满足，和目标重复的只记一次。 */
     private static void appendAcceptanceCriteria(TaskControlService.TaskContract current, String target,
         List<TaskControlService.Criterion> result) {
         if (current == null) return;
@@ -69,6 +72,7 @@ final class GoalExecutionSupport {
         }
     }
 
+    /** 一条输入可能串了好几个 Git 操作，按其中撤销范围最大的那个算。 */
     static GoalExecutionPolicy.GitRevertKind classifyGitRevert(String command) {
         if (command == null || command.isBlank()) {
             return GoalExecutionPolicy.GitRevertKind.NONE;
@@ -76,6 +80,7 @@ final class GoalExecutionSupport {
         GoalExecutionPolicy.GitRevertKind best = GoalExecutionPolicy.GitRevertKind.NONE;
         for (String segment : splitShellSegments(command)) {
             GoalExecutionPolicy.GitRevertKind kind = classifyGitSegment(segment);
+            // 整批撤销已是最大范围，局部撤销则还得继续往后看。
             if (kind == GoalExecutionPolicy.GitRevertKind.BULK) {
                 return GoalExecutionPolicy.GitRevertKind.BULK;
             }
@@ -86,6 +91,7 @@ final class GoalExecutionSupport {
         return best;
     }
 
+    /** 提交的调研来源必须实际读过，请求地址和跳转后的最终地址都认。 */
     static boolean matchesFetchedSource(TaskControlService.Evidence evidence, String source) {
         if (!ToolNames.WEB_FETCH.equals(evidence.tool()) || !EvidenceStatus.SUCCESS.is(evidence.status())) {
             return false;
@@ -98,6 +104,7 @@ final class GoalExecutionSupport {
         return !redirected.isEmpty() && normalizedSource.equals(stripTrailingSlash(redirected));
     }
 
+    /** 只比较任务要求本身，执行进度或验收勾选变化不算用户改口。 */
     static boolean sameRequirements(TaskControlService.TaskContract before, TaskControlService.TaskContract after) {
         return before != null && after != null && before.taskId().equals(after.taskId())
             && before.originalGoal().equals(after.originalGoal()) && before.constraints().equals(after.constraints())
@@ -117,6 +124,7 @@ final class GoalExecutionSupport {
             || coverageIssue.contains("工具未成功执行");
     }
 
+    /** 结束时要能给出覆盖情况，继续时还要说出下一步具体做什么。 */
     static boolean validDecisionShape(Map<String, Object> args) {
         String decision = string(args, "decision");
         if (WireEnum.parse(ReviewDecision.class, decision).isEmpty() || !(args.get("coverage") instanceof List<?>)) {
@@ -131,6 +139,7 @@ final class GoalExecutionSupport {
         return !ReviewDecision.CONTINUE.is(decision) || !string(args, "next_action").isBlank();
     }
 
+    /** 重试前逐次延长等待，中途收到停止信号就不再请求核验。 */
     static boolean sleepReviewBackoff(int retryAttempt) {
         long base = Long.getLong("pilot.review.retry-backoff-ms", DEFAULT_REVIEW_RETRY_BACKOFF_MS);
         long delayMs = Math.max(0L, base) * retryAttempt;
@@ -146,6 +155,7 @@ final class GoalExecutionSupport {
         }
     }
 
+    /** 约定核验回复中每条条件都要标出编号、是否满足和引用的证据。 */
     static Map<String, Object> reviewSchema() {
         return object(
             Map.of("decision", Map.of("type", "string", "enum", ReviewDecision.names()), "gap", str(), "next_action",
@@ -204,6 +214,7 @@ final class GoalExecutionSupport {
         return text;
     }
 
+    /** 按命令分隔符拆开输入，避免把引号里的说明文字误判成另一个操作。 */
     private static List<String> splitShellSegments(String command) {
         List<String> segments = new ArrayList<>();
         StringBuilder current = new StringBuilder();
@@ -215,6 +226,7 @@ final class GoalExecutionSupport {
                 quote = 0;
                 continue;
             }
+            // 引号还没闭合，里面的管道符和分号都只是参数内容。
             if (quote != 0) {
                 current.append(ch);
                 continue;
@@ -224,6 +236,7 @@ final class GoalExecutionSupport {
                 current.append(ch);
                 continue;
             }
+            // 连续分隔符也可能只隔开两条命令，空段不用留下。
             if (ch == ';' || ch == '\n' || ch == '\r' || ch == '|' || ch == '&') {
                 flushSegment(segments, current);
                 continue;
@@ -240,12 +253,15 @@ final class GoalExecutionSupport {
         current.setLength(0);
     }
 
+    /** 找到真正的 Git 子命令，再按各自的参数判断会不会撤销工作区改动。 */
     private static GoalExecutionPolicy.GitRevertKind classifyGitSegment(String segment) {
         List<String> tokens = Texts.splitQuotedWords(segment);
+        // 命令前面可能先临时设置了一组环境变量。
         int idx = skipEnvPrefix(tokens);
         if (idx >= tokens.size() || !isGitExecutable(tokens.get(idx))) {
             return GoalExecutionPolicy.GitRevertKind.NONE;
         }
+        // 跳过 -C 等选项连同它们的值，后面才是具体操作。
         idx = skipGitGlobalOptions(tokens, idx + 1);
         if (idx >= tokens.size()) {
             return GoalExecutionPolicy.GitRevertKind.NONE;
@@ -273,6 +289,7 @@ final class GoalExecutionSupport {
         return idx;
     }
 
+    /** -C 后面跟目录，-c 后面跟配置值，不能把它们误认成子命令。 */
     private static int skipGitGlobalOptions(List<String> tokens, int start) {
         int idx = start;
         while (idx < tokens.size()) {
@@ -288,16 +305,19 @@ final class GoalExecutionSupport {
         return idx;
     }
 
+    /** 同样是 checkout，切分支和把文件恢复到旧版本要分开判断。 */
     private static GoalExecutionPolicy.GitRevertKind classifyGitCheckout(List<String> args) {
         if (args.isEmpty()) {
             return GoalExecutionPolicy.GitRevertKind.NONE;
         }
+        // 强制切换可能丢掉整批改动，先单独处理。
         if (args.contains("-f") || args.contains("--force")) {
             return GoalExecutionPolicy.GitRevertKind.BULK;
         }
         boolean hasHead = false;
         for (int i = 0; i < args.size(); i++) {
             String arg = args.get(i);
+            // 双横线后面写的是路径，看它指向整个目录还是个别文件。
             if ("--".equals(arg)) {
                 return hasWholeTreeAfter(args, i + 1) ? GoalExecutionPolicy.GitRevertKind.BULK
                     : GoalExecutionPolicy.GitRevertKind.PARTIAL;
@@ -315,6 +335,7 @@ final class GoalExecutionSupport {
         return false;
     }
 
+    /** 指定单个文件的恢复和整个目录一起恢复分开计。 */
     private static GoalExecutionPolicy.GitRevertKind classifyGitRestore(List<String> args) {
         if (args.isEmpty()) {
             return GoalExecutionPolicy.GitRevertKind.NONE;
@@ -327,6 +348,7 @@ final class GoalExecutionSupport {
         return GoalExecutionPolicy.GitRevertKind.PARTIAL;
     }
 
+    /** stash 不带参数默认保存改动，列出或取回旧记录不算撤销。 */
     private static boolean isGitStashSave(List<String> args) {
         if (args.isEmpty()) {
             return true;
@@ -335,6 +357,7 @@ final class GoalExecutionSupport {
         return "push".equals(first) || "save".equals(first) || first.startsWith("-");
     }
 
+    /** 遇到 git clean 先区分实际删除和预演。 */
     private static boolean isGitCleanForce(List<String> args) {
         boolean force = false;
         boolean dryRun = false;
@@ -344,10 +367,12 @@ final class GoalExecutionSupport {
             } else if ("--dry-run".equals(arg)) {
                 dryRun = true;
             } else if (arg.startsWith("-") && !arg.startsWith("--")) {
+                // 短选项可以连写，强制和预演标志可能在同一个参数里。
                 force |= arg.indexOf('f') >= 0;
                 dryRun |= arg.indexOf('n') >= 0;
             }
         }
+        // 即使带了强制标志，只要是预演就不会真的删除文件。
         return force && !dryRun;
     }
 
@@ -355,6 +380,7 @@ final class GoalExecutionSupport {
         return ".".equals(arg) || "./".equals(arg) || ":/".equals(arg) || "*".equals(arg);
     }
 
+    /** 命令可能写成可执行文件的完整路径，Windows 上还可能带 .exe。 */
     private static boolean isGitExecutable(String token) {
         String normalized = token.replace('\\', '/');
         int slash = normalized.lastIndexOf('/');

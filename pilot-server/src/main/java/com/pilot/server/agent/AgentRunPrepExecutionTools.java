@@ -72,7 +72,8 @@ import com.pilot.server.tool.WorkspaceToolFactory;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 运行期执行工具装配协作者：负责 Goal 策略工具、子代理工具链、流水线/MapReduce、会话协调委派、E2E 与浏览器子代理工具装配。
+ * 有些工具得等本轮的模型、预算和审批方式确定后才能创建。
+ * 这里把子任务、流水线、跨会话委派和浏览器接到已经准备好的工具列表里。
  */
 class AgentRunPrepExecutionTools {
 
@@ -86,9 +87,9 @@ class AgentRunPrepExecutionTools {
     private final TaskControlService taskControls; // 任务契约服务
     private final CommandTaskManager commandTasks; // 后台命令管理器
     private final ObjectMapper objectMapper; // JSON 序列化器
-    private final AgentRunPrepPermissions permissions; // 权限与沙箱策略协作者
-    private final AgentRunPrepCoordination coordination; // 多会话协调与工作区边界协作者
-    private final AgentRunPrepSessionTools sessionTools; // 会话工具与受管服务协作者
+    private final AgentRunPrepPermissions permissions; // 执行时查当前权限和沙箱设置
+    private final AgentRunPrepCoordination coordination; // 写文件前确认是否已被其他会话占用
+    private final AgentRunPrepSessionTools sessionTools; // 子任务也要能查到会话启动的本地服务
 
     private SubagentService subagents; // 可选统一子代理服务
     private BrowserRuntime browserRuntime; // 可选浏览器运行时
@@ -148,6 +149,7 @@ class AgentRunPrepExecutionTools {
         }
     }
 
+    /** 按本轮模式决定哪些工具可以用，哪些要一开始就告诉模型。 */
     void configureExecutionTools(ExecutionToolsContext ctx) {
         PreparedRun prepared = ctx.prepared();
         String sessionId = ctx.sessionId();
@@ -164,6 +166,7 @@ class AgentRunPrepExecutionTools {
         if (!reviewActive) {
             registerSubagentAndRuntimeTools(ctx, tools, extraRoots);
         }
+        // 先注册再恢复上次打开的工具，否则刚补进来的工具会被漏掉。
         tools.enable(inheritedDeferred);
         if (prepared.browserMode() && !planMode && !reviewActive) {
             tools.enable(List.of(ToolNames.BROWSER_AGENT));
@@ -186,6 +189,7 @@ class AgentRunPrepExecutionTools {
             return;
         }
         ToolRegistry tools = prepared.tools();
+        // 压缩时只需要工具的定义，不需要真的去查上轮的输出。
         if (tools.find(ToolNames.READ_TOOL_OUTPUT).isEmpty()) {
             tools.register(new ReadToolOutputTool(ToolCallJournal.none()));
         }
@@ -202,6 +206,7 @@ class AgentRunPrepExecutionTools {
             : null;
         PermissionGate gate = permissions.sessionPermissionGate(sessionId, prepared.planMode(), false,
             new PolicyPermissionGate(permissions.effectivePermissionMode(sessionId)), goalWorkspace);
+        // 和正常执行走同一套注册逻辑，但这里不允许批准操作。
         AgentLoop.Config config = loopConfigFactory.apply(prepared, sessionId);
         configureExecutionTools(new ExecutionToolsContext(prepared, goalPolicy, sessionId, "compact", workspace, false,
             taskControls.load(sessionId), modelClient, null, gate, config, () -> false, SpawnAgentTool.UsageSink.none(),
@@ -210,12 +215,14 @@ class AgentRunPrepExecutionTools {
             () -> null));
     }
 
+    /** 给子任务分好预算，再决定它能用哪些目录和工具。 */
     private void registerSubagentAndRuntimeTools(ExecutionToolsContext ctx, ToolRegistry tools, List<Path> extraRoots) {
         String sessionId = ctx.sessionId();
         String workspace = ctx.workspace();
         boolean planMode = ctx.prepared().planMode();
         BooleanSupplier sandboxSupplier = permissions.sandboxEnabledSupplier(sessionId);
         boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
+        // 重启后用户可能没再输入 /goal，还得看上次保存的任务模式。
         boolean persistedGoal = ctx.executionTask() != null && ctx.executionTask().execution() != null
             && ExecutionMode.GOAL.is(ctx.executionTask().execution().mode());
         boolean goalBudgetActive = ctx.prepared().goalMode().active() || ctx.unattended() || persistedGoal;
@@ -229,6 +236,7 @@ class AgentRunPrepExecutionTools {
         if (ctx.routedChild() != null) {
             spawnAgent.withChildRoute(() -> childModelName(ctx.modelSettings()), ctx.routedChild());
         }
+        // 流水线派出的子任务另算预算，不挤占普通子任务的名额。
         SubagentService.RunContext pipelineSubagentCtx =
             wireSubagentRuntime(ctx, tools, extraRoots, spawnAgent, subagentBudget, swarmActive);
         registerOrchestrationTools(ctx, tools, pipelineSubagentCtx, spawnAgent);
@@ -237,12 +245,14 @@ class AgentRunPrepExecutionTools {
         }
     }
 
+    /** 把子任务挂到发起它的会话下，父会话才能收消息、等结果和合并改动。 */
     private SubagentService.RunContext wireSubagentRuntime(ExecutionToolsContext ctx, ToolRegistry tools,
         List<Path> extraRoots, SpawnAgentTool spawnAgent, SpawnAgentTool.Budget subagentBudget, boolean swarmActive) {
         String sessionId = ctx.sessionId();
         String runId = ctx.runId();
         String workspace = ctx.workspace();
         boolean planMode = ctx.prepared().planMode();
+        // 没有常驻的子任务服务时，仍能直接启动单个子任务。
         if (subagents == null) {
             if (ctx.worktrees() != null && !planMode) {
                 attachWorktreeCheckouts(ctx, spawnAgent, extraRoots);
@@ -251,6 +261,7 @@ class AgentRunPrepExecutionTools {
             return null;
         }
         Path resolvedWorkspace = toolFactory.resolve(workspace);
+        // 子任务和父会话写同一个目录，也要遵守文件占用规则。
         PathValidator.WriteGuard childGuard = coordination.collaborativeWriteGuard(sessionId, resolvedWorkspace);
         Consumer<String> parentNotifier =
             ctx.peerNotifier() == null ? null : notice -> ctx.peerNotifier().notifyPeer(sessionId, notice);
@@ -266,6 +277,7 @@ class AgentRunPrepExecutionTools {
             ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
             ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
             ctx.profiles(), subagentBudget, childGuard, rootNesting, null, ctx.activeLoop());
+        // 流水线用单独的运行编号和预算，权限、取消信号仍跟父会话走。
         SubagentService.RunContext pipelineCtx = new SubagentService.RunContext(sessionId, runId + ":pipeline",
             workspace, extraRoots, planMode, ctx.measuredChild(), Map.of(), childRoute,
             ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
@@ -276,12 +288,14 @@ class AgentRunPrepExecutionTools {
         tools.register(new SendAgentMessageTool(subagents, runContext));
         tools.register(new WaitAgentsTool(subagents, runContext));
         tools.register(new CloseAgentTool(subagents, sessionId));
+        // 合并会改工作区，计划阶段只允许查看和沟通。
         if (!planMode) {
             tools.register(new MergeAgentWorktreeTool(subagents, runContext));
         }
         return pipelineCtx;
     }
 
+    /** 工具依赖的服务都在时，才把对应入口交给模型。 */
     private void registerOrchestrationTools(ExecutionToolsContext ctx, ToolRegistry tools,
         SubagentService.RunContext pipelineSubagentCtx, SpawnAgentTool spawnAgent) {
         String sessionId = ctx.sessionId();
@@ -291,6 +305,7 @@ class AgentRunPrepExecutionTools {
             tools.register(new SwarmBoardTool(coordination.swarmBoard(), sessionId, "coordinator"));
         }
         registerPipelineTool(ctx, tools, pipelineSubagentCtx, spawnAgent);
+        // 批量任务既要能找出处理对象，也要能把它们分发出去。
         if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
             tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
                 toolFactory.resolve(workspace), ctx.measuredChild(), ctx.cancelled()).withUsageSink(ctx.childUsage()));
@@ -300,6 +315,7 @@ class AgentRunPrepExecutionTools {
                 sessions, toolFactory.resolve(workspace), sessionId, ctx.peerNotifier(),
                 coordination.negotiationGuard()));
         }
+        // 跨会话委派只向有写权限、能发起委派的主会话开放。
         SessionDelegationOrchestrator delegationOrchestrator = coordination.resolveDelegationOrchestrator();
         if (!planMode && delegationOrchestrator != null
             && permissions.executionPermissionMode(ctx) != PermissionMode.READ_ONLY
@@ -309,6 +325,7 @@ class AgentRunPrepExecutionTools {
         }
     }
 
+    /** 先装好端到端测试，再按这次选中的浏览器补上交互能力。 */
     private void registerE2eAndBrowserTools(ExecutionToolsContext ctx, ToolRegistry tools, List<Path> extraRoots) {
         String sessionId = ctx.sessionId();
         String runId = ctx.runId();
@@ -317,6 +334,7 @@ class AgentRunPrepExecutionTools {
         BrowserBackend runBrowserBackend = browserRuntime == null ? null
             : (ctx.prepared().egoBrowserMode() ? browserRuntime.forEgoSession() : browserRuntime);
         Consumer<BrowserTool.BrowserRuntimeHealth> healthListener = health -> forwardBrowserHealth(ctx, health);
+        // 没接浏览器也可以跑纯命令的测试。
         registerE2eSpecTool(ctx, tools, resolvedWorkspace, e2ePaths, runBrowserBackend, healthListener);
         if (runBrowserBackend == null) return;
         Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
@@ -329,6 +347,7 @@ class AgentRunPrepExecutionTools {
                 .withRuntimeHealthListener(healthListener)
                 .withSiteTrust((action, args) -> workspaceRules.get().allowsBrowserAction(action, args))
                 .withDomainAllowlist(host -> permissions.isBrowserDomainAllowed(sessionId, workspaceRules, host));
+        // 浏览器子任务可以单独选模型，实际观察到的结果要留给主任务验收。
         if (ctx.routedChild() != null) {
             browserTool.withChildRoute(() -> browserModelName(ctx.modelSettings()), ctx.routedChild());
         }
@@ -338,6 +357,7 @@ class AgentRunPrepExecutionTools {
         tools.register(browserTool);
     }
 
+    /** 就算设置里允许写，没有能改文件的工具时也要按只读任务验收。 */
     private void configureGoalPolicy(ExecutionToolsContext ctx, ToolRegistry tools, Set<String> availableTools,
         boolean planMode) {
         GoalExecutionPolicy goalPolicy = ctx.goalPolicy();
@@ -354,6 +374,7 @@ class AgentRunPrepExecutionTools {
         }
     }
 
+    /** 流水线优先走子任务服务，没接服务时用普通的启动工具执行同一条指令。 */
     private void registerPipelineTool(ExecutionToolsContext ctx, ToolRegistry tools,
         SubagentService.RunContext pipelineSubagentCtx, SpawnAgentTool spawnAgent) {
         if (ctx.prepared().planMode() || pipelineStore == null || pipelineRunner == null) return;
@@ -382,6 +403,7 @@ class AgentRunPrepExecutionTools {
         tools.register(new RunE2eSpecTool(resolvedWorkspace, sessionId, e2eRunner));
     }
 
+    /** 子任务跑测试时按自己的工作目录和沙箱设置检查路径。 */
     private SubagentE2eSupport subagentE2eSupport(ExecutionToolsContext ctx) {
         if (ctx.prepared().planMode()) {
             return SubagentE2eSupport.NONE;
@@ -407,10 +429,12 @@ class AgentRunPrepExecutionTools {
         }
     }
 
+    /** 让子任务在单独检出的目录里改文件，结束后再把改动交回来。 */
     private void attachWorktreeCheckouts(ExecutionToolsContext ctx, SpawnAgentTool spawnAgent, List<Path> extraRoots) {
         Path base = toolFactory.resolve(ctx.workspace());
         spawnAgent.withCheckouts(base, new SubagentCheckouts(ignored -> {
             try {
+                // 建好工作树就记下起始差异，后面才知道哪些是这次改的。
                 Created created = ctx.worktrees().create(base, "");
                 Path checkout = Path.of(created.path());
                 String diff = String.join("\n", ctx.worktrees().preview(checkout).files());
@@ -419,6 +443,7 @@ class AgentRunPrepExecutionTools {
                 return new Opened(null, "", failure.getMessage() == null ? "无法创建独立检出" : failure.getMessage());
             }
         }));
+        // 工具要按新目录重新创建，不能拿着父会话的工具写回原目录。
         spawnAgent.withWorkspaceTools(path -> toolFactory.uncachedRegistryFor(path.toString(), extraRoots), path -> {
             Handoff handed = ctx.worktrees().handoff(path, null, ctx.runId());
             return handed.note();

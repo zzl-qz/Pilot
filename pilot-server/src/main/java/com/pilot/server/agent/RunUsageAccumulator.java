@@ -29,6 +29,7 @@ class RunUsageAccumulator {
     private int latestContext; // 最近一次主上下文窗口 Token 数
     private RunUsageUpdated lastPublished; // 上一次对外发布的合并快照
 
+    /** 多个地方都可能更新用量，合计没有变化就不必重复通知界面。 */
     synchronized boolean shouldPublish(RunUsageUpdated candidate) {
         if (candidate == null || candidate.equals(lastPublished)) {
             return false;
@@ -37,6 +38,7 @@ class RunUsageAccumulator {
         return true;
     }
 
+    /** 一份请求报告可能被多处转发，带相同编号的只记一次。 */
     synchronized RunUsageUpdated request(RequestReport report) {
         RequestReport checked = Checks.isNotNull(report, "report 不能为空");
         if (checked.id() != null && !checked.id().isBlank() && !observedIds.add(checked.id())) {
@@ -54,6 +56,7 @@ class RunUsageAccumulator {
         return combined();
     }
 
+    /** 子任务逐次追加用量，有一次是估算值，最后的合计也不能标为精确。 */
     synchronized RunUsageUpdated child(ModelUsage usage) {
         ModelUsage value = usage == null ? ModelUsage.unknown() : usage;
         childRequests++;
@@ -64,6 +67,7 @@ class RunUsageAccumulator {
         return combined();
     }
 
+    /** 有逐次请求记录就以它为准，不能再加一遍主任务和子任务各自的合计。 */
     private RunUsageUpdated combined() {
         RequestTotals.Summary summary = observed.summary();
         if (summary.requests() > 0) {
@@ -76,6 +80,7 @@ class RunUsageAccumulator {
             main.contextTokens(), main.contextLimit(), main.exact() && childExact);
     }
 
+    /** 费用上限按美元计算，优先从逐次请求汇总里取，拿不到时再看主任务。 */
     synchronized double usdCost() {
         RequestTotals.Summary summary = observed.summary();
         RequestTotals.Summary effective = (summary != null && summary.requests() > 0) ? summary : main.details();

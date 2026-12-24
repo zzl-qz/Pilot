@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * 中文领域锚点词典、分词切段与结构化命中特征库：收敛停用短语、范围前缀、简称扩展与 Swagger/MyBatis/UI 特征。
+ * 哪些词适合用来拆句、哪些缩写值得展开、哪些位置的中文更可能是界面文案或接口说明，都在这里判断。
  */
 final class ChineseDomainLexicon {
 
@@ -85,6 +85,7 @@ final class ChineseDomainLexicon {
     /** 判定命中行或路径是否处于高信息密度结构化上下文（Swagger / Javadoc / MyBatis XML / i18n / UI / README）。 */
     static boolean isStructuralHit(String displayPath, String lineContent, boolean inDocComment) {
         String lowerPath = displayPath.toLowerCase(Locale.ROOT);
+        // 翻译文件和项目说明里的文字本身就有意义，不必再看这一行的写法。
         if (isI18nOrUiPath(lowerPath) || isReadmeOrModuleFile(lowerPath)) {
             return true;
         }
@@ -92,6 +93,7 @@ final class ChineseDomainLexicon {
         if (trimmed.isEmpty()) {
             return false;
         }
+        // 普通源码则看这行是不是文档、接口说明或页面展示的文字。
         if (inDocComment || trimmed.startsWith("/**") || trimmed.startsWith("* ")
             || containsAny(trimmed, SWAGGER_MARKERS)) {
             return true;
@@ -125,6 +127,7 @@ final class ChineseDomainLexicon {
         return Character.UnicodeScript.of(ch) == Character.UnicodeScript.HAN;
     }
 
+    /** 优先匹配长词，免得先截走第一个字，留下半个无用词。 */
     static int matchStopLengthAt(String span, int index) {
         int maxLen = Math.min(MAX_STOP_PHRASE_LEN, span.length() - index);
         for (int len = maxLen; len >= MIN_TERM_LEN; len--) {
@@ -135,6 +138,7 @@ final class ChineseDomainLexicon {
         return HARD_SPLIT_CHARS.indexOf(span.charAt(index)) >= 0 ? 1 : 0;
     }
 
+    /** 去掉范围描述后至少要留下一个能搜索的词。 */
     static String stripScopePrefix(String raw) {
         for (String prefix : SCOPE_PREFIXES) {
             if (raw.startsWith(prefix) && raw.length() - prefix.length() >= MIN_TERM_LEN) {
@@ -144,6 +148,7 @@ final class ChineseDomainLexicon {
         return raw;
     }
 
+    /** 只修剪两头的连接字，词里面的字保留原样。 */
     static String trimGlueChars(String text) {
         int start = 0;
         int end = text.length();
@@ -166,6 +171,7 @@ final class ChineseDomainLexicon {
 
     /** 定位分点列表或“开场白：具体需求”冒号之后的正文起点；平铺单句返回最大值。 */
     static int findBodyClauseStart(String text) {
+        // 先数整段的汉字，后面才能判断冒号两边的文字够不够长。
         int totalHan = 0;
         for (int i = 0; i < text.length(); i++) {
             if (isHan(text.charAt(i))) {
@@ -179,6 +185,7 @@ final class ChineseDomainLexicon {
                 seenHan++;
                 continue;
             }
+            // 编号可以直接提示正文开始，冒号还要排除过短的说明。
             if (isEnumerationMarkerAt(text, i)) {
                 return i;
             }
@@ -190,6 +197,7 @@ final class ChineseDomainLexicon {
         return Integer.MAX_VALUE;
     }
 
+    /** 用常见套话和连接词把句子分段，只留下够长的片段。 */
     static List<String> splitSpanByStopWords(String span) {
         List<String> fragments = new ArrayList<>();
         int start = 0;
@@ -200,21 +208,25 @@ final class ChineseDomainLexicon {
                 i++;
                 continue;
             }
+            // 一次跳过整个分隔词，下一段从它后面开始。
             if (i - start >= MIN_TERM_LEN) fragments.add(span.substring(start, i));
             i += stopLen;
             start = i;
         }
+        // 最后一段后面不一定还有分隔词。
         if (span.length() - start >= MIN_TERM_LEN) {
             fragments.add(span.substring(start));
         }
         return fragments;
     }
 
+    /** 识别正文前的列表编号，避免把夹在标识符里的数字也当成分段。 */
     private static boolean isEnumerationMarkerAt(String text, int index) {
         char ch = text.charAt(index);
         if (ch == '①' || ch == '②' || ch == '③') {
             return true;
         }
+        // 带圈序号可以直接识别，普通数字要看前面是否有明显的分隔。
         if (index > 0 && !isEnumerationBoundary(text.charAt(index - 1))) return false;
         if ((ch == '(' || ch == '（') && index + 2 < text.length() && text.charAt(index + 1) == '1'
             && (text.charAt(index + 2) == ')' || text.charAt(index + 2) == '）')) {

@@ -7,8 +7,8 @@ import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
- * 可持久化、可版本控制的确定性代码选择器定义（存于 {@code .pilot/selectors/<name>.yaml}），
- * 支持 {@code regex}、内置结构化 {@code symbol} 与外部 {@code ast_grep}（Tree-sitter）三种引擎。
+ * 一份选择器写清楚去哪些文件里、用什么方式找代码，以及每处命中带多少上下文。
+ * 项目规则可以保存到 {@code .pilot/selectors/} 跟着代码一起提交。
  */
 public record SelectorDefinition(String name, String version, String description, String kind, String language,
     List<String> includeGlobs, List<String> excludeGlobs, String pattern, String symbolKind, int contextLines,
@@ -21,6 +21,7 @@ public record SelectorDefinition(String name, String version, String description
     public static final int DEFAULT_CONTEXT_LINES = 3; // 默认正则命中前后上下文行数
     public static final int DEFAULT_MAX_CANDIDATES = 200; // 默认单次最大候选数量
 
+    /** 允许只看命中行，也给上下文行数和候选总量设上限，避免一份规则带回太多代码。 */
     public SelectorDefinition {
         name = Checks.isNotBlank(name, "选择器名称不能为空");
         version = version == null || version.isBlank() ? "1.0" : version.strip();
@@ -36,6 +37,7 @@ public record SelectorDefinition(String name, String version, String description
         source = source == null || source.isBlank() ? "project" : source.strip().toLowerCase(Locale.ROOT);
     }
 
+    /** 未指定时按正则处理，常见的语法树写法统一交给 ast-grep。 */
     private static String normalizeKind(String raw) {
         if (raw == null || raw.isBlank()) {
             return KIND_REGEX;

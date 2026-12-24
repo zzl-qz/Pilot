@@ -32,10 +32,8 @@ import com.pilot.server.session.events.SseStreamTransport;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 工作区协调事件流控制器（服务端到客户端单向 SSE 推送）。
- *
- * <p>按入口目录解析 {@link ProjectCoordinationScope} 过滤跨项目事件，支持 {@code Last-Event-ID}
- * 或 {@code after} 游标断线续传；连接背压、写超时与生命周期由 {@link AsyncEventStream} 统一管理。
+ * 页面用一条 SSE 连接接收项目里各会话的动态。
+ * 断线重连时按序号补发，旧消息已被清掉就通知页面重新拉取。
  */
 @RestController
 @RequestMapping("/api/workspace")
@@ -74,20 +72,24 @@ public class WorkspaceCoordinationStreamController {
         }
     }
 
+    /** 订阅当前工作区的消息，页面断线回来时从最后收到的序号继续。 */
     @GetMapping(value = "/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public void events(@RequestParam String workspace, @RequestParam(name = "after", required = false) Long after,
         @RequestParam(name = "session", required = false) String session,
         @RequestHeader(name = "Last-Event-ID", required = false) Long lastEventId, HttpServletRequest request,
         HttpServletResponse response) throws IOException {
+        // 先按入口目录找出整个项目的范围，后面只订阅这个范围内的变化。
         String key = new PathValidator(Path.of(workspace)).root().toString();
         ProjectCoordinationScope scope = scopes.scopeForWorkspace(key, sessions.list());
         String watcher = watcherOf(session, scope);
         presence.markOnline(watcher);
 
+        // 页面明确指定了起点就用它，否则沿用浏览器重连时带来的最后一个事件号。
         long cursor = Math.max(0, after != null ? after : lastEventId != null ? lastEventId : 0L);
         AtomicReference<WorkspaceEventSubscription> subscription = new AtomicReference<>();
         AsyncEventStream stream =
             new AsyncEventStream(streams, request, response, streamBytes, Duration.ofMillis(streamTimeout), () -> {
+                // 连接断开时同时取消订阅并清掉在线标记，避免后台还在给旧页面发消息。
                 WorkspaceEventSubscription current = subscription.get();
                 if (current != null) {
                     current.close();
@@ -97,7 +99,7 @@ public class WorkspaceCoordinationStreamController {
 
         long earliest = events.earliestRetainedSequence();
         long latest = events.latestSequence();
-        // 游标落出事件总线保留窗口时下发 reset 控制帧并关闭流，由前端全量重拉
+        // 页面想接着看的下一条已经被清掉了，通知它重新拉取，免得中间少一段。
         if (cursor > 0 && cursor + 1 < earliest) {
             sendControl(stream, "workspace.reset",
                 Map.of("earliestSequence", earliest, "latestSequence", latest, "reason", "cursor_expired"));
@@ -105,6 +107,7 @@ public class WorkspaceCoordinationStreamController {
             return;
         }
 
+        // 先告知页面订阅范围和可回放的序号，再开始补发事件。
         sendControl(stream, "workspace.ready", ready(scope, earliest, latest));
         try {
             WorkspaceEventSubscription handle = events.subscribe(scope, cursor, event -> {
@@ -114,10 +117,12 @@ public class WorkspaceCoordinationStreamController {
                 }
             });
             subscription.set(handle);
+            // 订阅建立期间客户端就可能断开，关闭回调当时还拿不到这个订阅，需要在此补关。
             if (stream.isClosed()) {
                 handle.close();
             }
         } catch (IllegalStateException failure) {
+            // 订阅失败也要撤回在线标记，并让页面知道为什么收不到后续消息。
             presence.markOffline(watcher);
             sendControl(stream, "workspace.error",
                 Map.of("message", failure.getMessage() == null ? "无法建立工作区事件订阅" : failure.getMessage()));
@@ -131,17 +136,19 @@ public class WorkspaceCoordinationStreamController {
         return Map.of("events", events.metrics(), "transport", streams.metrics());
     }
 
+    /** 只为能找到、且项目归属不冲突的会话刷新在线状态。 */
     private String watcherOf(String session, ProjectCoordinationScope scope) {
         if (session == null || session.isBlank()) {
             return null;
         }
-        // 仅在会话存在且归属同一项目作用域时登记在线，避免任意 sessionId 冒充在线
+        // 两边都能确定项目时才比较，入口没有项目编号也能用于目录订阅。
         return sessions.find(session).map(found -> scopes.scopeForWorkspace(found.workspace(), sessions.list()))
             .filter(candidate -> scope.projectId() == null || candidate.projectId() == null
                 || scope.projectId().equals(candidate.projectId()))
             .map(candidate -> session).orElse(null);
     }
 
+    /** 新连接先拿到项目、目录和保留的事件范围，便于核对自己正在看哪个工作区。 */
     private Map<String, Object> ready(ProjectCoordinationScope scope, long earliest, long latest) {
         Map<String, Object> ready = new LinkedHashMap<>();
         ready.put("projectId", scope.projectId() == null ? "" : scope.projectId());
