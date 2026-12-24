@@ -156,33 +156,38 @@ public class ProjectInstructionsController {
             return List.of();
         }
         List<RuleFileSummary> summaries = new ArrayList<>();
+        for (Path candidate : listRuleCandidates(workspaceRoot, rulesDir)) {
+            if (summaries.size() >= MAX_RULES_FILES) break;
+            RuleFileSummary summary = readRuleSummary(workspaceRoot, rulesDir, realRulesDir, candidate);
+            if (summary != null) summaries.add(summary);
+        }
+        return List.copyOf(summaries);
+    }
+
+    private static List<Path> listRuleCandidates(Path workspaceRoot, Path rulesDir) {
         try (Stream<Path> walk = Files.walk(rulesDir, MAX_RULES_DEPTH)) {
-            List<Path> candidates = walk
-                .filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
+            return walk.filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
                 .filter(p -> p.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".md"))
                 .sorted(Comparator.comparing(p -> workspaceRoot.relativize(p).toString().replace('\\', '/'))).toList();
-            for (Path candidate : candidates) {
-                if (summaries.size() >= MAX_RULES_FILES) {
-                    break;
-                }
-                try {
-                    if (!candidate.toRealPath().startsWith(realRulesDir)) {
-                        continue;
-                    }
-                    String relPath = workspaceRoot.relativize(candidate).toString().replace('\\', '/');
-                    String ruleName = rulesDir.relativize(candidate).toString().replace('\\', '/');
-                    long size = Files.size(candidate);
-                    String preview = Texts.oneLine(ProjectRulesFile.read(candidate, RULE_PREVIEW_READ_CHARS).text(),
-                        RULE_PREVIEW_CHARS);
-                    summaries.add(new RuleFileSummary(ruleName, relPath, size, preview));
-                } catch (IOException ignored) {
-                    // 单条规则文件不可读时不阻断面板加载
-                }
-            }
         } catch (IOException ignored) {
             return List.of();
         }
-        return List.copyOf(summaries);
+    }
+
+    private static RuleFileSummary readRuleSummary(Path workspaceRoot, Path rulesDir, Path realRulesDir,
+        Path candidate) {
+        try {
+            if (!candidate.toRealPath().startsWith(realRulesDir)) return null;
+            String relPath = workspaceRoot.relativize(candidate).toString().replace('\\', '/');
+            String ruleName = rulesDir.relativize(candidate).toString().replace('\\', '/');
+            long size = Files.size(candidate);
+            String preview =
+                Texts.oneLine(ProjectRulesFile.read(candidate, RULE_PREVIEW_READ_CHARS).text(), RULE_PREVIEW_CHARS);
+            return new RuleFileSummary(ruleName, relPath, size, preview);
+        } catch (IOException ignored) {
+            // 单条规则文件不可读时不阻断面板加载
+            return null;
+        }
     }
 
     private Path resolveSessionWorkspace(String id) {

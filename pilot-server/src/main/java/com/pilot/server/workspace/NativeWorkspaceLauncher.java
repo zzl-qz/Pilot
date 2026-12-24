@@ -61,25 +61,29 @@ final class NativeWorkspaceLauncher {
             Process process = builder.start();
             var stderrTask = new FutureTask<>(() -> ProcessSupport.readBoundedBytes(process.getErrorStream(), 2048));
             Thread.startVirtualThread(stderrTask);
-            if (process.waitFor(750, TimeUnit.MILLISECONDS) && process.exitValue() != 0) {
-                int code = process.exitValue();
-                String detail = "";
-                try {
-                    String decoded = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS));
-                    detail = WHITESPACE_RUN.matcher(decoded).replaceAll(" ").strip();
-                } catch (Exception ignored) {
-                    stderrTask.cancel(true);
-                }
-                String suffix = detail.isEmpty() ? "" : "：" + detail;
-                return new UniversalFilePreviewService.OpenResult(false, failurePrefix + "（退出码 " + code + suffix + "）",
-                    alternative);
+            if (!process.waitFor(750, TimeUnit.MILLISECONDS) || process.exitValue() == 0) {
+                return new UniversalFilePreviewService.OpenResult(true, successMessage, "");
             }
-            return new UniversalFilePreviewService.OpenResult(true, successMessage, "");
+            int code = process.exitValue();
+            String detail = readStderrDetail(stderrTask);
+            String suffix = detail.isEmpty() ? "" : "：" + detail;
+            return new UniversalFilePreviewService.OpenResult(false, failurePrefix + "（退出码 " + code + suffix + "）",
+                alternative);
         } catch (IOException e) {
             return new UniversalFilePreviewService.OpenResult(false, failurePrefix + "：" + e.getMessage(), alternative);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return new UniversalFilePreviewService.OpenResult(false, "等待外部应用启动时被中断", alternative);
+        }
+    }
+
+    private static String readStderrDetail(FutureTask<byte[]> stderrTask) {
+        try {
+            String decoded = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS));
+            return WHITESPACE_RUN.matcher(decoded).replaceAll(" ").strip();
+        } catch (Exception ignored) {
+            stderrTask.cancel(true);
+            return "";
         }
     }
 

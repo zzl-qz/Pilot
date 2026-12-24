@@ -117,18 +117,19 @@ public class ResultInboxService {
 
     public Detail detail(String id) {
         Item item = get(id);
-        TaskControlService.TaskContract task = item.runId() == null ? null : tasks.result(item.runId());
-        if (task == null && item.scheduleId() != null) {
-            ScheduledTask job = schedules.get(item.scheduleId());
-            TaskControlService.TaskContract current = tasks.load(item.sessionId());
-            if (current != null && Objects.equals(current.taskId(), job.taskId())) {
-                task = current;
-            }
-        }
+        TaskControlService.TaskContract task = resolveDetailTask(item);
         return new Detail(item, research(task),
             task == null || task.execution() == null ? UNKNOWN_VERIFICATION : task.execution().phase(),
             task == null ? List.of() : task.acceptance(),
             task == null || task.execution() == null ? "" : task.execution().gap());
+    }
+
+    private TaskControlService.TaskContract resolveDetailTask(Item item) {
+        TaskControlService.TaskContract task = item.runId() == null ? null : tasks.result(item.runId());
+        if (task != null || item.scheduleId() == null) return task;
+        ScheduledTask job = schedules.get(item.scheduleId());
+        TaskControlService.TaskContract current = tasks.load(item.sessionId());
+        return current != null && Objects.equals(current.taskId(), job.taskId()) ? current : null;
     }
 
     public List<Research> sessionResearch(String sessionId) {
@@ -225,34 +226,36 @@ public class ResultInboxService {
     }
 
     private List<Research> research(TaskControlService.TaskContract task) {
-        if (task == null || task.execution() == null) {
-            return List.of();
-        }
+        if (task == null || task.execution() == null) return List.of();
         List<Research> result = new ArrayList<>();
         for (TaskControlService.Evidence evidenceItem : task.execution().evidence()) {
             if (!ToolNames.RECORD_RESEARCH.equals(evidenceItem.tool())
                 || !EvidenceStatus.SUCCESS.is(evidenceItem.status())) {
                 continue;
             }
-            try {
-                JsonNode json = mapper.readTree(evidenceItem.result());
-                List<String> sources = new ArrayList<>();
-                List<String> evidence = new ArrayList<>();
-                if (json.has("sources")) {
-                    json.get("sources").forEach(value -> sources.add(value.asText()));
-                }
-                if (json.has("sourceEvidence")) {
-                    json.get("sourceEvidence").forEach(value -> evidence.add(value.asText()));
-                }
-                result.add(new Research(evidenceItem.id(), sources, json.path("decision").asText(""),
-                    json.path("license").asText(""), evidence, evidenceItem.observedAtEpochMillis(), true, ""));
-            } catch (RuntimeException ex) {
-                log.debug("调研证据 JSON 解析失败，回退原始文本展示：evidenceId={}", evidenceItem.id(), ex);
-                result.add(new Research(evidenceItem.id(), List.of(), "", "", List.of(),
-                    evidenceItem.observedAtEpochMillis(), false, evidenceItem.result()));
-            }
+            result.add(parseResearch(evidenceItem));
         }
         return List.copyOf(result);
+    }
+
+    private Research parseResearch(TaskControlService.Evidence evidenceItem) {
+        try {
+            JsonNode json = mapper.readTree(evidenceItem.result());
+            return new Research(evidenceItem.id(), readTextList(json, "sources"), json.path("decision").asText(""),
+                json.path("license").asText(""), readTextList(json, "sourceEvidence"),
+                evidenceItem.observedAtEpochMillis(), true, "");
+        } catch (RuntimeException ex) {
+            log.debug("调研证据 JSON 解析失败，回退原始文本展示：evidenceId={}", evidenceItem.id(), ex);
+            return new Research(evidenceItem.id(), List.of(), "", "", List.of(),
+                evidenceItem.observedAtEpochMillis(), false, evidenceItem.result());
+        }
+    }
+
+    private static List<String> readTextList(JsonNode json, String field) {
+        List<String> values = new ArrayList<>();
+        if (!json.has(field)) return values;
+        json.get(field).forEach(value -> values.add(value.asText()));
+        return values;
     }
 
     private static boolean verificationNeedsAttention(TaskControlService.TaskContract task, RunCompleted completed) {

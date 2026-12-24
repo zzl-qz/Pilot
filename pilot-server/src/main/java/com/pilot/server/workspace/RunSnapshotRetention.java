@@ -66,30 +66,17 @@ class RunSnapshotRetention {
     /** 删除最后修改时间早于 {@code cutoff} 且未受保护的运行快照，返回删掉的运行数。 */
     int purgeOlderThan(Instant cutoff, Set<String> protectedRunIds) {
         Path root = store.getRoot();
-        if (!Files.isDirectory(root)) {
+        if (!Files.isDirectory(root)) return 0;
+        List<Path> dirs;
+        try (Stream<Path> entries = Files.list(root)) {
+            dirs = entries.filter(Files::isDirectory).toList();
+        } catch (IOException e) {
+            log.warn("遍历快照目录失败: {}", root, e);
             return 0;
         }
         int removed = 0;
-        try (Stream<Path> entries = Files.list(root)) {
-            for (Path directory : entries.filter(Files::isDirectory).toList()) {
-                String dirName = directory.getFileName().toString();
-                if (isReservedDir(dirName)) {
-                    continue;
-                }
-                try {
-                    Path metaFile = directory.resolve(RunSnapshotStore.META_FILE);
-                    String runId = Files.isRegularFile(metaFile) ? store.readMeta(metaFile).runId() : dirName;
-                    if (!protectedRunIds.contains(runId)
-                        && Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) {
-                        FileTrees.delete(directory);
-                        removed++;
-                    }
-                } catch (IOException | RuntimeException e) {
-                    log.warn("清理快照 {} 失败", directory, e);
-                }
-            }
-        } catch (IOException e) {
-            log.warn("遍历快照目录失败: {}", root, e);
+        for (Path directory : dirs) {
+            if (purgeDirectoryIfOlder(directory, cutoff, protectedRunIds)) removed++;
         }
         return removed;
     }
@@ -98,38 +85,26 @@ class RunSnapshotRetention {
     QuotaPurgeResult purgeToMaxBytes(long maxBytes, Predicate<String> isProtectedRun,
         Supplier<AutoCloseable> deleteScope) {
         Path root = store.getRoot();
-        if (maxBytes <= 0 || !Files.isDirectory(root)) {
-            return new QuotaPurgeResult(0, 0L, 0L);
-        }
+        if (maxBytes <= 0 || !Files.isDirectory(root)) return new QuotaPurgeResult(0, 0L, 0L);
         Predicate<String> protectedCheck = isProtectedRun == null ? runId -> false : isProtectedRun;
         Supplier<AutoCloseable> scopeSupplier = deleteScope == null ? () -> () -> {
         } : deleteScope;
-        List<SnapshotDirEntry> candidates = new ArrayList<>();
-        long totalBytes = 0L;
+        List<Path> dirs;
         try (Stream<Path> entries = Files.list(root)) {
-            for (Path directory : entries.filter(Files::isDirectory).toList()) {
-                String dirName = directory.getFileName().toString();
-                if (isReservedDir(dirName)) {
-                    continue;
-                }
-                try {
-                    Path metaFile = directory.resolve(RunSnapshotStore.META_FILE);
-                    String runId = Files.isRegularFile(metaFile) ? store.readMeta(metaFile).runId() : dirName;
-                    Instant modified = Files.getLastModifiedTime(directory).toInstant();
-                    long bytes = RunSnapshotStore.directorySize(directory);
-                    totalBytes += bytes;
-                    candidates.add(new SnapshotDirEntry(directory, runId, modified, bytes));
-                } catch (IOException | RuntimeException e) {
-                    log.warn("统计快照 {} 占用失败", directory, e);
-                }
-            }
+            dirs = entries.filter(Files::isDirectory).toList();
         } catch (IOException e) {
             log.warn("遍历快照目录失败: {}", root, e);
             return new QuotaPurgeResult(0, 0L, 0L);
         }
-        if (totalBytes <= maxBytes || candidates.size() <= 1) {
-            return new QuotaPurgeResult(0, 0L, totalBytes);
+        List<SnapshotDirEntry> candidates = new ArrayList<>();
+        long totalBytes = 0L;
+        for (Path directory : dirs) {
+            SnapshotDirEntry inspected = inspectSnapshotDir(directory);
+            if (inspected == null) continue;
+            totalBytes += inspected.getBytes();
+            candidates.add(inspected);
         }
+        if (totalBytes <= maxBytes || candidates.size() <= 1) return new QuotaPurgeResult(0, 0L, totalBytes);
         candidates.sort(Comparator.comparing(SnapshotDirEntry::getModified)
             .thenComparing(entry -> entry.getDirectory().getFileName().toString()));
         // 至少保留最新一条已完成快照，确保用户刚跑完的一轮仍可撤销
@@ -137,27 +112,14 @@ class RunSnapshotRetention {
         int removed = 0;
         long reclaimed = 0L;
         for (SnapshotDirEntry entry : candidates) {
-            if (totalBytes <= maxBytes) {
-                break;
-            }
-            if (entry.getDirectory().equals(newestDirectory)) {
-                continue;
-            }
+            if (totalBytes <= maxBytes) break;
+            if (entry.getDirectory().equals(newestDirectory)) continue;
             AutoCloseable guard = scopeSupplier.get();
-            if (guard == null) {
-                break;
-            }
-            try (guard) {
-                if (protectedCheck.test(entry.getRunId())) {
-                    continue;
-                }
-                FileTrees.delete(entry.getDirectory());
-                totalBytes = Math.max(0L, totalBytes - entry.getBytes());
-                reclaimed += entry.getBytes();
-                removed++;
-            } catch (Exception e) {
-                log.warn("按容量配额清理快照 {} 失败", entry.getDirectory(), e);
-            }
+            if (guard == null) break;
+            if (!deleteCandidateIfUnprotected(entry, guard, protectedCheck)) continue;
+            totalBytes = Math.max(0L, totalBytes - entry.getBytes());
+            reclaimed += entry.getBytes();
+            removed++;
         }
         return new QuotaPurgeResult(removed, reclaimed, totalBytes);
     }
@@ -165,16 +127,11 @@ class RunSnapshotRetention {
     /** 统计当前快照目录的总占用字节数与运行目录数。 */
     SnapshotUsage snapshotUsage() {
         Path root = store.getRoot();
-        if (!Files.isDirectory(root)) {
-            return new SnapshotUsage(0L, 0);
-        }
+        if (!Files.isDirectory(root)) return new SnapshotUsage(0L, 0);
         long totalBytes = 0L;
         int runs = 0;
         try (Stream<Path> entries = Files.list(root)) {
-            for (Path dir : entries.toList()) {
-                if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
-                    continue;
-                }
+            for (Path dir : entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
                 runs++;
                 totalBytes += RunSnapshotStore.directorySize(dir);
             }
@@ -182,6 +139,50 @@ class RunSnapshotRetention {
             log.debug("统计快照占用失败: {}", root, e);
         }
         return new SnapshotUsage(totalBytes, runs);
+    }
+
+    private boolean purgeDirectoryIfOlder(Path directory, Instant cutoff, Set<String> protectedRunIds) {
+        String dirName = directory.getFileName().toString();
+        if (isReservedDir(dirName)) return false;
+        try {
+            Path metaFile = directory.resolve(RunSnapshotStore.META_FILE);
+            String runId = Files.isRegularFile(metaFile) ? store.readMeta(metaFile).runId() : dirName;
+            if (protectedRunIds.contains(runId)
+                || !Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) {
+                return false;
+            }
+            FileTrees.delete(directory);
+            return true;
+        } catch (IOException | RuntimeException e) {
+            log.warn("清理快照 {} 失败", directory, e);
+            return false;
+        }
+    }
+
+    private SnapshotDirEntry inspectSnapshotDir(Path directory) {
+        String dirName = directory.getFileName().toString();
+        if (isReservedDir(dirName)) return null;
+        try {
+            Path metaFile = directory.resolve(RunSnapshotStore.META_FILE);
+            String runId = Files.isRegularFile(metaFile) ? store.readMeta(metaFile).runId() : dirName;
+            Instant modified = Files.getLastModifiedTime(directory).toInstant();
+            return new SnapshotDirEntry(directory, runId, modified, RunSnapshotStore.directorySize(directory));
+        } catch (IOException | RuntimeException e) {
+            log.warn("统计快照 {} 占用失败", directory, e);
+            return null;
+        }
+    }
+
+    private static boolean deleteCandidateIfUnprotected(SnapshotDirEntry entry, AutoCloseable guard,
+        Predicate<String> protectedCheck) {
+        try (guard) {
+            if (protectedCheck.test(entry.getRunId())) return false;
+            FileTrees.delete(entry.getDirectory());
+            return true;
+        } catch (Exception e) {
+            log.warn("按容量配额清理快照 {} 失败", entry.getDirectory(), e);
+            return false;
+        }
     }
 
     private static boolean isReservedDir(String dirName) {

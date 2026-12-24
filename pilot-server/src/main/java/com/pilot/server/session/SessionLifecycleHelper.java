@@ -178,19 +178,20 @@ class SessionLifecycleHelper {
 
     PermissionModeResponse updatePermissionMode(String id, PermissionModeRequest request) {
         requireSession(id);
-        String raw = request == null ? null : request.mode();
-        PermissionMode mode = null;
-        if (raw != null && !raw.isBlank() && !"inherit".equalsIgnoreCase(raw.strip())) {
-            try {
-                mode = PermissionMode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException e) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "不支持的权限模式：" + raw.strip() + "（READ_ONLY / ASK / AUTO_EDIT / AUTO / inherit）");
-            }
-        }
+        PermissionMode mode = parsePermissionMode(request == null ? null : request.mode());
         var existing = permissions.sessionOverride(id);
         permissions.setSessionOverride(id, mode, existing.sandboxMode());
         return permissionMode(id);
+    }
+
+    private static PermissionMode parsePermissionMode(String raw) {
+        if (raw == null || raw.isBlank() || "inherit".equalsIgnoreCase(raw.strip())) return null;
+        try {
+            return PermissionMode.valueOf(raw.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "不支持的权限模式：" + raw.strip() + "（READ_ONLY / ASK / AUTO_EDIT / AUTO / inherit）");
+        }
     }
 
     PermissionModeResponse permissionMode(String id) {
@@ -258,18 +259,17 @@ class SessionLifecycleHelper {
             return agentProperties.workspace();
         }
         try {
-            Path dir = workspaces.requireDirectory(raw);
-            // 普通新建对话不应继承旧会话的私有 worktree，自动回到其基础仓库目录
-            if (worktrees != null) {
-                Optional<GitWorktrees.Meta> wt = worktrees.findByPath(dir);
-                if (wt.isPresent()) {
-                    return workspaces.requireDirectory(wt.get().base()).toString();
-                }
-            }
-            return dir.toString();
+            return unwrapWorktreeBase(workspaces.requireDirectory(raw)).toString();
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
+    }
+
+    /** 普通新建对话不应继承旧会话的私有 worktree，自动回到其基础仓库目录。 */
+    private Path unwrapWorktreeBase(Path dir) {
+        if (worktrees == null) return dir;
+        Optional<GitWorktrees.Meta> wt = worktrees.findByPath(dir);
+        return wt.isPresent() ? workspaces.requireDirectory(wt.get().base()) : dir;
     }
 
     private String insideProject(Project project, String raw) {

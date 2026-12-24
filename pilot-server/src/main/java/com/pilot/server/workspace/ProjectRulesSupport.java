@@ -66,16 +66,8 @@ final class ProjectRulesSupport {
             if (stripped.isEmpty() || stripped.startsWith("#")) {
                 continue;
             }
-            if (readingList) {
-                if (stripped.startsWith("-")) {
-                    addIfNonEmpty(patterns, stripQuotes(stripped.substring(1).strip()));
-                    continue;
-                }
-                if (rawLine.startsWith(" ") || rawLine.startsWith("\t")) {
-                    continue;
-                }
-                readingList = false;
-            }
+            if (readingList && consumeGlobListLine(rawLine, stripped, patterns)) continue;
+            readingList = false;
             String value = extractGlobFieldValue(stripped);
             if (value == null) {
                 continue;
@@ -158,17 +150,17 @@ final class ProjectRulesSupport {
             }
             Collections.reverse(dirsTopDown);
             for (Path subDir : dirsTopDown) {
-                Path primary = findPrimaryInstruction(subDir);
-                if (primary != null) {
-                    candidates.add(primary);
-                }
-                Path local = subDir.resolve(LOCAL_INSTRUCTION_NAME);
-                if (isRegularNonSymlink(local)) {
-                    candidates.add(local.toAbsolutePath().normalize());
-                }
+                collectSubdirAgentFiles(subDir, candidates);
             }
         }
         return List.copyOf(candidates);
+    }
+
+    private static void collectSubdirAgentFiles(Path subDir, Set<Path> candidates) {
+        Path primary = findPrimaryInstruction(subDir);
+        if (primary != null) candidates.add(primary);
+        Path local = subDir.resolve(LOCAL_INSTRUCTION_NAME);
+        if (isRegularNonSymlink(local)) candidates.add(local.toAbsolutePath().normalize());
     }
 
     static String expandBounded(Path boundaryRoot, Path file, String rawContent, int room) {
@@ -244,16 +236,22 @@ final class ProjectRulesSupport {
     }
 
     static boolean matches(List<String> globs, List<String> touched) {
-        for (String glob : touched == null || touched.isEmpty() ? List.<String>of() : globs) {
-            String pattern = normalizeRelPath(glob);
-            boolean basenameOnly = !pattern.contains("/");
-            for (String path : pattern.isEmpty() ? List.<String>of() : touched) {
-                String value = normalizeRelPath(path);
-                int slash = basenameOnly ? value.lastIndexOf('/') : -1;
-                if (!value.isEmpty() && (PermissionRules.globMatches(pattern, value) || (basenameOnly
-                    && PermissionRules.globMatches(pattern, slash >= 0 ? value.substring(slash + 1) : value)))) {
-                    return true;
-                }
+        if (touched == null || touched.isEmpty()) return false;
+        for (String glob : globs) {
+            if (matchesAnyPath(normalizeRelPath(glob), touched)) return true;
+        }
+        return false;
+    }
+
+    private static boolean matchesAnyPath(String pattern, List<String> touched) {
+        if (pattern.isEmpty()) return false;
+        boolean basenameOnly = !pattern.contains("/");
+        for (String path : touched) {
+            String value = normalizeRelPath(path);
+            int slash = basenameOnly ? value.lastIndexOf('/') : -1;
+            if (!value.isEmpty() && (PermissionRules.globMatches(pattern, value) || (basenameOnly
+                && PermissionRules.globMatches(pattern, slash >= 0 ? value.substring(slash + 1) : value)))) {
+                return true;
             }
         }
         return false;
@@ -292,16 +290,23 @@ final class ProjectRulesSupport {
         out.addAll(found);
     }
 
-    private static int[] frontmatterRange(String[] lines) {
-        if (lines.length >= 2 && "---".equals(lines[0].strip())) {
-            for (int i = 1; i < lines.length; i++) {
-                String s = lines[i].strip();
-                if ("---".equals(s) || "...".equals(s)) {
-                    return i > 1 ? new int[] {1, i} : new int[] {0, Math.min(lines.length, 6)};
-                }
-            }
+    private static boolean consumeGlobListLine(String rawLine, String stripped, List<String> patterns) {
+        if (stripped.startsWith("-")) {
+            addIfNonEmpty(patterns, stripQuotes(stripped.substring(1).strip()));
+            return true;
         }
-        return new int[] {0, Math.min(lines.length, 6)};
+        return rawLine.startsWith(" ") || rawLine.startsWith("\t");
+    }
+
+    private static int[] frontmatterRange(String[] lines) {
+        int[] fallback = new int[] {0, Math.min(lines.length, 6)};
+        if (lines.length < 2 || !"---".equals(lines[0].strip())) return fallback;
+        for (int i = 1; i < lines.length; i++) {
+            String s = lines[i].strip();
+            if (!"---".equals(s) && !"...".equals(s)) continue;
+            return i > 1 ? new int[] {1, i} : fallback;
+        }
+        return fallback;
     }
 
     private static String extractGlobFieldValue(String stripped) {

@@ -79,14 +79,7 @@ public class ShadowGitSnapshotStore {
                 return Optional.empty();
             }
             // 用户 Git 仓里可能存在被 .gitignore 命中但已强制跟踪的源码文件，显式补进索引
-            if (WorkspaceGit.insideGitRepo(normalized)) {
-                List<String> trackedIgnored = ShadowGitSupport.userTrackedIgnoredFiles(normalized);
-                if (!trackedIgnored.isEmpty()) {
-                    byte[] stdin = ShadowGitSupport.nullSeparatedBytes(trackedIgnored);
-                    ShadowGitSupport.execGit(repoDir, normalized, tempIndex,
-                        List.of("git", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"), stdin);
-                }
-            }
+            stageUserTrackedIgnoredFiles(repoDir, normalized, tempIndex);
             ExecResult tree = ShadowGitSupport.execGit(repoDir, normalized, tempIndex, List.of("git", "write-tree"),
                 null);
             if (tree.getExitCode() != 0) {
@@ -149,6 +142,15 @@ public class ShadowGitSnapshotStore {
 
     public static boolean isValidTree(String tree) {
         return tree != null && SHA_HEX.matcher(tree).matches();
+    }
+
+    private static void stageUserTrackedIgnoredFiles(Path repoDir, Path normalized, Path tempIndex) {
+        if (!WorkspaceGit.insideGitRepo(normalized)) return;
+        List<String> trackedIgnored = ShadowGitSupport.userTrackedIgnoredFiles(normalized);
+        if (trackedIgnored.isEmpty()) return;
+        byte[] stdin = ShadowGitSupport.nullSeparatedBytes(trackedIgnored);
+        ShadowGitSupport.execGit(repoDir, normalized, tempIndex,
+            List.of("git", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"), stdin);
     }
 
     private Optional<Path> existingRepo(Path workspace) {

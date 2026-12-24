@@ -57,30 +57,8 @@ class DocumentArtifactStore {
             Path realDirectory = directory.toRealPath();
             PathValidator paths = new PathValidator(realDirectory);
             for (String format : requested) {
-                Path temp = directory.resolve(".tmp-" + UUID.randomUUID() + "." + format);
-                temps.add(temp);
-                String verification = DocumentRenderer.render(temp, format, spec, paths);
-                JsonNode operations = body.path("pdf_operations");
-                if ("pdf".equals(format) && operations.isObject() && operations.size() > 0) {
-                    Path edited = directory.resolve(".tmp-" + UUID.randomUUID() + ".pdf");
-                    temps.add(edited);
-                    verification += "；" + DocumentRenderer.editPdf(temp, edited, operations, paths, realDirectory);
-                    Files.move(edited, temp, StandardCopyOption.REPLACE_EXISTING);
-                }
-                verification += "；读回：" + truncate(DocumentRenderer.inspect(temp));
-                byte[] bytes = Files.readAllBytes(temp);
-                String artifactId = DocumentService.newId("sta");
-                String filename = artifactId + "." + format;
-                Path target = directory.resolve(filename);
-                Files.move(temp, target);
-                DocumentService.Artifact artifact = new DocumentService.Artifact(artifactId, document.id(),
-                    document.version(), format, filename, bytes.length, Sha256.hex(bytes), verification,
-                    Instant.now().toString());
-                if (!store.put(ARTIFACT_KIND, artifactId, 0, json.writeValueAsString(artifact))) {
-                    deleteFileQuietly(target);
-                    throw new IllegalStateException("产物标识冲突，请重试");
-                }
-                artifacts.add(artifact);
+                artifacts.add(
+                    renderSingleFormat(document, spec, body, directory, realDirectory, paths, temps, format));
             }
             return new DocumentService.RenderResult(document, artifacts);
         } catch (Exception e) {
@@ -134,22 +112,59 @@ class DocumentArtifactStore {
         Checks.isTrue(DocumentRenderer.isRenderable(filename), "该成果不是可导入的 Office 文件");
         Path directory = dataDir.file("studio", "imports");
         Path temp = directory.resolve(".import-" + UUID.randomUUID() + FileNames.dotExtension(filename));
-        List<String> blocks = new ArrayList<>();
         try {
             Files.createDirectories(directory);
             Files.write(temp, bytes);
-            String text = DocumentRenderer.inspect(temp);
-            for (String line : text.split("\\R")) {
-                if (!line.isBlank() && blocks.size() < MAX_IMPORT_BLOCKS) {
-                    blocks.add(line.strip());
-                }
-            }
-            return blocks;
+            return extractTextBlocks(DocumentRenderer.inspect(temp));
         } catch (IOException e) {
             throw new IllegalStateException("读取成果失败：" + e.getMessage(), e);
         } finally {
             deleteFileQuietly(temp);
         }
+    }
+
+    private DocumentService.Artifact renderSingleFormat(DocumentService.Document document, JsonNode spec, JsonNode body,
+        Path directory, Path realDirectory, PathValidator paths, List<Path> temps, String format) throws Exception {
+        Path temp = directory.resolve(".tmp-" + UUID.randomUUID() + "." + format);
+        temps.add(temp);
+        String verification = DocumentRenderer.render(temp, format, spec, paths);
+        verification += applyPdfOperations(temp, format, body, directory, realDirectory, paths, temps);
+        verification += "；读回：" + truncate(DocumentRenderer.inspect(temp));
+        byte[] bytes = Files.readAllBytes(temp);
+        String artifactId = DocumentService.newId("sta");
+        String filename = artifactId + "." + format;
+        Path target = directory.resolve(filename);
+        Files.move(temp, target);
+        DocumentService.Artifact artifact = new DocumentService.Artifact(artifactId, document.id(),
+            document.version(), format, filename, bytes.length, Sha256.hex(bytes), verification,
+            Instant.now().toString());
+        if (!store.put(ARTIFACT_KIND, artifactId, 0, json.writeValueAsString(artifact))) {
+            deleteFileQuietly(target);
+            throw new IllegalStateException("产物标识冲突，请重试");
+        }
+        return artifact;
+    }
+
+    private String applyPdfOperations(Path temp, String format, JsonNode body, Path directory, Path realDirectory,
+        PathValidator paths, List<Path> temps) throws Exception {
+        if (!"pdf".equals(format)) return "";
+        JsonNode operations = body.path("pdf_operations");
+        if (!operations.isObject() || operations.size() == 0) return "";
+        Path edited = directory.resolve(".tmp-" + UUID.randomUUID() + ".pdf");
+        temps.add(edited);
+        String summary = "；" + DocumentRenderer.editPdf(temp, edited, operations, paths, realDirectory);
+        Files.move(edited, temp, StandardCopyOption.REPLACE_EXISTING);
+        return summary;
+    }
+
+    private static List<String> extractTextBlocks(String text) {
+        List<String> blocks = new ArrayList<>();
+        for (String line : text.split("\\R")) {
+            if (line.isBlank()) continue;
+            if (blocks.size() >= MAX_IMPORT_BLOCKS) break;
+            blocks.add(line.strip());
+        }
+        return blocks;
     }
 
     /** 删除指定文档下的全部派生产物记录及其磁盘导出目录。 */

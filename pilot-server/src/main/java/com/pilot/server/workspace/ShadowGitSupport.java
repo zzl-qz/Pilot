@@ -176,25 +176,13 @@ final class ShadowGitSupport {
         Process process = null;
         try {
             process = pb.start();
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            try (InputStream stdout = process.getInputStream()) {
-                byte[] buffer = new byte[8192];
-                int read;
-                long total = 0;
-                while ((read = stdout.read(buffer)) != -1) {
-                    total += read;
-                    if (total > MAX_SNAPSHOT_BYTES) {
-                        process.destroyForcibly();
-                        return Optional.empty();
-                    }
-                    out.write(buffer, 0, read);
-                }
-            }
+            byte[] bytes = readBoundedProcessStdout(process);
+            if (bytes == null) return Optional.empty();
             if (!process.waitFor(GIT_COMMAND_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
                 return Optional.empty();
             }
-            return process.exitValue() == 0 ? Optional.of(out.toByteArray()) : Optional.empty();
+            return process.exitValue() == 0 ? Optional.of(bytes) : Optional.empty();
         } catch (IOException e) {
             return Optional.empty();
         } catch (InterruptedException e) {
@@ -204,6 +192,28 @@ final class ShadowGitSupport {
             }
             return Optional.empty();
         }
+    }
+
+    private static byte[] readBoundedProcessStdout(Process process) throws IOException {
+        try (InputStream stdout = process.getInputStream()) {
+            return readBoundedStream(stdout, process);
+        }
+    }
+
+    private static byte[] readBoundedStream(InputStream stdout, Process process) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        long total = 0;
+        while ((read = stdout.read(buffer)) != -1) {
+            total += read;
+            if (total > MAX_SNAPSHOT_BYTES) {
+                process.destroyForcibly();
+                return null;
+            }
+            out.write(buffer, 0, read);
+        }
+        return out.toByteArray();
     }
 
     static boolean probeGit() {

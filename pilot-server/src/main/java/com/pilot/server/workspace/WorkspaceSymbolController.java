@@ -146,41 +146,40 @@ public class WorkspaceSymbolController {
             List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
             String excerpt = lines.stream().map(String::strip).filter(l -> !l.isEmpty()).findFirst().orElse("规则文件");
             out.add(new RuleEntry(rel, rel, fileName, "file", 1, clip(excerpt, 90)));
-            if (!extractHeadings) {
-                return;
-            }
-            for (int i = 0; i < lines.size(); i++) {
-                Matcher heading = MD_HEADING.matcher(lines.get(i));
-                if (heading.matches()) {
-                    String title = heading.group(2).strip();
-                    out.add(new RuleEntry(rel + "#" + title, rel, title, "heading", i + 1, "AGENTS.md 章节"));
-                }
-            }
+            if (!extractHeadings) return;
+            appendMarkdownHeadings(rel, lines, out);
         } catch (IOException e) {
             log.debug("读取规则文件 {} 跳过: {}", file, e.getMessage());
         }
     }
 
+    private static void appendMarkdownHeadings(String rel, List<String> lines, List<RuleEntry> out) {
+        for (int i = 0; i < lines.size(); i++) {
+            Matcher heading = MD_HEADING.matcher(lines.get(i));
+            if (!heading.matches()) continue;
+            String title = heading.group(2).strip();
+            out.add(new RuleEntry(rel + "#" + title, rel, title, "heading", i + 1, "AGENTS.md 章节"));
+        }
+    }
+
     private static void scanFileSymbols(Path file, String relPath, String needle, List<SymbolEntry> prefixHits,
         List<SymbolEntry> subHits, int cap) {
+        List<String> lines;
         try {
-            if (Files.size(file) > MAX_FILE_BYTES) {
-                return;
-            }
-            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-            for (int i = 0; i < lines.size() && prefixHits.size() + subHits.size() < cap; i++) {
-                SymbolEntry symbol = matchSymbol(lines.get(i), relPath, i + 1);
-                if (symbol == null) {
-                    continue;
-                }
-                if (needle.isEmpty() || symbol.name().toLowerCase(Locale.ROOT).startsWith(needle)) {
-                    prefixHits.add(symbol);
-                } else if (symbol.name().toLowerCase(Locale.ROOT).contains(needle)) {
-                    subHits.add(symbol);
-                }
-            }
+            if (Files.size(file) > MAX_FILE_BYTES) return;
+            lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
             log.debug("扫描文件符号 {} 跳过: {}", relPath, e.getMessage());
+            return;
+        }
+        for (int i = 0; i < lines.size() && prefixHits.size() + subHits.size() < cap; i++) {
+            SymbolEntry symbol = matchSymbol(lines.get(i), relPath, i + 1);
+            if (symbol == null) continue;
+            if (needle.isEmpty() || symbol.name().toLowerCase(Locale.ROOT).startsWith(needle)) {
+                prefixHits.add(symbol);
+            } else if (symbol.name().toLowerCase(Locale.ROOT).contains(needle)) {
+                subHits.add(symbol);
+            }
         }
     }
 

@@ -141,22 +141,8 @@ public class ScratchSessionService {
         int copiedFiles = sourceDir == null ? 0 : copyScratchTree(sourceDir, realTarget);
 
         // 1. 按需将随手会话升级为正式项目并绑定目标工作区
-        String projectId = null;
-        String resolvedName = null;
-        if (convertToProject) {
-            resolvedName = resolveProjectName(projectName, realTarget, session.title());
-            Project project = projects.create("prj_" + UUID.randomUUID(), resolvedName, List.of(realTarget.toString()),
-                null, clock.instant());
-            projectId = project.id();
-            sessions.moveToWorkspace(sessionId, realTarget.toString());
-            sessions.updateScratch(sessionId, false);
-            if (sqliteStore != null) {
-                sqliteStore.update("UPDATE sessions SET project_id = ? WHERE id = ?", stmt -> {
-                    stmt.setString(1, project.id());
-                    stmt.setString(2, sessionId);
-                }, "绑定随手会话到正式项目失败: " + sessionId);
-            }
-        }
+        String resolvedName = convertToProject ? resolveProjectName(projectName, realTarget, session.title()) : null;
+        String projectId = convertToProject ? convertScratchToProject(session, realTarget, resolvedName).id() : null;
 
         // 2. 按需安全清理原随手目录
         boolean deleted = false;
@@ -235,24 +221,43 @@ public class ScratchSessionService {
         }
     }
 
+    private Project convertScratchToProject(Session session, Path realTarget, String resolvedName) {
+        Project project = projects.create("prj_" + UUID.randomUUID(), resolvedName, List.of(realTarget.toString()),
+            null, clock.instant());
+        sessions.moveToWorkspace(session.id(), realTarget.toString());
+        sessions.updateScratch(session.id(), false);
+        bindSessionProject(session.id(), project.id());
+        return project;
+    }
+
+    private void bindSessionProject(String sessionId, String projectId) {
+        if (sqliteStore == null) return;
+        sqliteStore.update("UPDATE sessions SET project_id = ? WHERE id = ?", stmt -> {
+            stmt.setString(1, projectId);
+            stmt.setString(2, sessionId);
+        }, "绑定随手会话到正式项目失败: " + sessionId);
+    }
+
     private int copyScratchTree(Path realSourceDir, Path realTargetDir) {
         int[] copied = {0};
         walkScratchFiles(realSourceDir, (file, attrs) -> {
             Path destination = realTargetDir.resolve(realSourceDir.relativize(file)).normalize();
             Checks.isTrue(destination.startsWith(realTargetDir) && !Files.isSymbolicLink(destination),
                 () -> badRequest("导出目标路径越界或存在符号链接"));
-            Path parent = destination.getParent();
-            if (parent != null) {
-                Files.createDirectories(parent);
-                for (Path cur = parent; cur != null && !cur.equals(realTargetDir); cur = cur.getParent()) {
-                    Checks.isTrue(!Files.isSymbolicLink(cur), () -> badRequest("目标目录内存在符号链接子目录，已拒绝写入"));
-                }
-                Checks.isTrue(parent.toRealPath().startsWith(realTargetDir), () -> badRequest("导出目标子目录越界"));
-            }
+            prepareDestinationParent(destination.getParent(), realTargetDir);
             Files.copy(file, destination, StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
             copied[0]++;
         });
         return copied[0];
+    }
+
+    private static void prepareDestinationParent(Path parent, Path realTargetDir) throws IOException {
+        if (parent == null) return;
+        Files.createDirectories(parent);
+        for (Path cur = parent; cur != null && !cur.equals(realTargetDir); cur = cur.getParent()) {
+            Checks.isTrue(!Files.isSymbolicLink(cur), () -> badRequest("目标目录内存在符号链接子目录，已拒绝写入"));
+        }
+        Checks.isTrue(parent.toRealPath().startsWith(realTargetDir), () -> badRequest("导出目标子目录越界"));
     }
 
     private void walkScratchFiles(Path realDir, ScratchFileConsumer consumer) {

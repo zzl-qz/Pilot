@@ -92,12 +92,8 @@ final class ChangeServiceCommitOps {
             return new ChangeService.GitOperationResult(false, "当前工作区不是 Git 仓库");
         }
         List<String> command = new ArrayList<>(List.of("git", "stash", "push"));
-        if (message != null && !message.isBlank()) {
-            String cleaned = message.replace('\r', ' ').replace('\n', ' ').strip();
-            if (!cleaned.isEmpty()) {
-                command.addAll(List.of("-m", cleaned));
-            }
-        }
+        String cleaned = message == null ? "" : message.replace('\r', ' ').replace('\n', ' ').strip();
+        if (!cleaned.isEmpty()) command.addAll(List.of("-m", cleaned));
         ChangeServiceGitSupport.CommandResult result = ChangeServiceGitSupport.run(root, command);
         if (result.getExitCode() != 0) {
             return new ChangeService.GitOperationResult(false, ChangeServiceGitSupport.firstUsefulError(
@@ -165,15 +161,7 @@ final class ChangeServiceCommitOps {
         if (!report.gitRepository() || report.files().isEmpty()) {
             return new ChangeService.DraftMessageResult("", 0);
         }
-        Set<String> filter = new LinkedHashSet<>();
-        if (!all && rawPaths != null) {
-            for (String raw : rawPaths) {
-                String safe = ChangeServiceGitSupport.safeRelative(raw);
-                if (safe != null) {
-                    filter.add(safe);
-                }
-            }
-        }
+        Set<String> filter = safeFilterPaths(rawPaths, all);
         List<ChangeService.FileChange> selected = all || filter.isEmpty() ? report.files()
             : report.files().stream().filter(file -> filter.contains(file.path())).toList();
         if (selected.isEmpty()) {
@@ -192,16 +180,7 @@ final class ChangeServiceCommitOps {
                 : verb + " " + area + " 中的 " + selected.size() + " 个文件";
         }
         StringBuilder body = new StringBuilder(title);
-        if (selected.size() > 1) {
-            body.append("\n");
-            int shown = Math.min(6, selected.size());
-            for (int i = 0; i < shown; i++) {
-                body.append("\n- ").append(selected.get(i).path());
-            }
-            if (selected.size() > shown) {
-                body.append("\n- 其余 ").append(selected.size() - shown).append(" 个文件");
-            }
-        }
+        appendSelectedFileList(body, selected);
         return new ChangeService.DraftMessageResult(body.toString(), selected.size());
     }
 
@@ -220,21 +199,8 @@ final class ChangeServiceCommitOps {
         }
 
         List<String> targetPaths = new ArrayList<>();
-        if (!all) {
-            Set<String> seen = new LinkedHashSet<>();
-            for (String raw : rawPaths == null ? List.<String>of() : rawPaths) {
-                String safe = ChangeServiceGitSupport.safeRelative(raw);
-                if (safe == null) {
-                    return new ChangeService.CommitResult(false, "", "", "", List.of(), "路径不在工作区内：" + raw);
-                }
-                if (seen.add(safe)) {
-                    targetPaths.add(safe);
-                }
-            }
-            if (targetPaths.isEmpty()) {
-                return new ChangeService.CommitResult(false, "", "", "", List.of(), "请先选择至少一个要提交的文件");
-            }
-        }
+        String pathError = all ? null : collectCommitPaths(rawPaths, targetPaths);
+        if (pathError != null) return new ChangeService.CommitResult(false, "", "", "", List.of(), pathError);
 
         List<String> addCmd = all ? List.of("git", "add", "-A")
             : ChangeServiceGitSupport.withPathspec(List.of("git", "add", "-A"), targetPaths);
@@ -256,6 +222,37 @@ final class ChangeServiceCommitOps {
         String shortHash = ChangeServiceGitSupport.exec(root, List.of("git", "rev-parse", "--short", "HEAD")).strip();
         String subject = cleanMessage.lines().findFirst().orElse(cleanMessage);
         return new ChangeService.CommitResult(true, hash, shortHash, subject, List.copyOf(targetPaths), null);
+    }
+
+    private static Set<String> safeFilterPaths(List<String> rawPaths, boolean all) {
+        if (all || rawPaths == null) return Set.of();
+        Set<String> filter = new LinkedHashSet<>();
+        for (String raw : rawPaths) {
+            String safe = ChangeServiceGitSupport.safeRelative(raw);
+            if (safe == null) continue;
+            filter.add(safe);
+        }
+        return filter;
+    }
+
+    private static void appendSelectedFileList(StringBuilder body, List<ChangeService.FileChange> selected) {
+        if (selected.size() <= 1) return;
+        body.append("\n");
+        int shown = Math.min(6, selected.size());
+        for (int i = 0; i < shown; i++) {
+            body.append("\n- ").append(selected.get(i).path());
+        }
+        if (selected.size() > shown) body.append("\n- 其余 ").append(selected.size() - shown).append(" 个文件");
+    }
+
+    private static String collectCommitPaths(List<String> rawPaths, List<String> targetPaths) {
+        Set<String> seen = new LinkedHashSet<>();
+        for (String raw : rawPaths == null ? List.<String>of() : rawPaths) {
+            String safe = ChangeServiceGitSupport.safeRelative(raw);
+            if (safe == null) return "路径不在工作区内：" + raw;
+            if (seen.add(safe)) targetPaths.add(safe);
+        }
+        return targetPaths.isEmpty() ? "请先选择至少一个要提交的文件" : null;
     }
 
     private static ChangeService.GitOperationResult gitOperation(Path workspace, List<String> command) {

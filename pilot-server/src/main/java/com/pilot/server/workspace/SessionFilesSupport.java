@@ -57,24 +57,23 @@ final class SessionFilesSupport {
         Path directory = path == null || path.isBlank() ? root : paths.resolve(path);
         Checks.isTrue(Files.isDirectory(directory),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是目录: " + path));
-        List<SessionFilesController.Entry> entries = new ArrayList<>();
-        boolean truncated = false;
+        List<Path> children;
         try (Stream<Path> stream = Files.list(directory)) {
-            List<Path> children = stream.filter(child -> !isNoisyEntry(child, Files.isDirectory(child)))
+            children = stream.filter(child -> !isNoisyEntry(child, Files.isDirectory(child)))
                 .sorted(Comparator.comparing((Path child) -> !Files.isDirectory(child))
                     .thenComparing(child -> name(child).toLowerCase(Locale.ROOT)))
                 .toList();
-            for (Path child : children) {
-                if (entries.size() >= MAX_ENTRIES) {
-                    truncated = true;
-                    break;
-                }
-                boolean directoryEntry = Files.isDirectory(child);
-                entries.add(new SessionFilesController.Entry(name(child), relative(root, child), directoryEntry,
-                    directoryEntry ? null : sizeOrNull(child)));
-            }
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取目录: " + path, e);
+        }
+        boolean truncated = children.size() > MAX_ENTRIES;
+        int limit = Math.min(children.size(), MAX_ENTRIES);
+        List<SessionFilesController.Entry> entries = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            Path child = children.get(i);
+            boolean directoryEntry = Files.isDirectory(child);
+            entries.add(new SessionFilesController.Entry(name(child), relative(root, child), directoryEntry,
+                directoryEntry ? null : sizeOrNull(child)));
         }
         String parent = directory.equals(root) ? null : relative(root, directory.getParent());
         return new SessionFilesController.TreeResponse(relative(root, directory), parent, entries, truncated);
@@ -94,43 +93,12 @@ final class SessionFilesSupport {
             DirDepth current = queue.poll();
             List<Path> subdirs = new ArrayList<>();
             List<Path> regularFiles = new ArrayList<>();
-            try (Stream<Path> stream = Files.list(current.getDir())) {
-                stream.forEach(child -> {
-                    if (Files.isSymbolicLink(child)) {
-                        return;
-                    }
-                    if (Files.isDirectory(child)) {
-                        if (!isNoisyEntry(child, true)) {
-                            subdirs.add(child);
-                        }
-                    } else if (Files.isRegularFile(child) && !isNoisyEntry(child, false)) {
-                        regularFiles.add(child);
-                    }
-                });
-            } catch (IOException e) {
-                if (current.getDir().equals(root)) {
-                    Checks.isTrue(!files.isEmpty(),
-                        () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e));
-                    truncated = true;
-                    break;
-                }
-                // 个别子目录不可读不影响其余文件索引
+            if (!scanFlatDirectory(root, current.getDir(), !files.isEmpty(), subdirs, regularFiles)) {
+                truncated = current.getDir().equals(root);
                 continue;
             }
-            regularFiles.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
-            for (Path file : regularFiles) {
-                if (files.size() >= max) {
-                    truncated = true;
-                    break;
-                }
-                files.add(relative(root, file));
-            }
-            if (!truncated && current.getDepth() < MAX_FLAT_DEPTH) {
-                subdirs.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
-                for (Path dir : subdirs) {
-                    queue.add(new DirDepth(dir, current.getDepth() + 1));
-                }
-            }
+            truncated = appendRegularFiles(root, regularFiles, files, max);
+            if (!truncated) enqueueSubdirs(queue, subdirs, current.getDepth() + 1);
         }
         files.sort(String.CASE_INSENSITIVE_ORDER);
         return new SessionFilesController.FlatResponse(files, truncated);
@@ -143,51 +111,55 @@ final class SessionFilesSupport {
         Checks.isTrue(Files.isRegularFile(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + path));
         try {
-            long size = Files.size(file);
-            UniversalFilePreviewService.PreviewMeta meta = UniversalFilePreviewService.classify(file);
-            if ("docx".equals(meta.kind()) || "xlsx".equals(meta.kind()) || "pptx".equals(meta.kind())
-                || "archive".equals(meta.kind())) {
-                UniversalFilePreviewService.StructuredPreview structured =
-                    UniversalFilePreviewService.parseStructured(file, meta.kind(), size);
-                return new SessionFilesController.FileResponse(path, size, false,
-                    structured != null && structured.truncated(), null, meta.kind(), meta.mimeType(), structured, null);
-            }
-            if ("sqlite".equals(meta.kind())) {
-                UniversalFilePreviewService.StructuredPreview structured =
-                    UniversalFilePreviewService.parseStructured(file, meta.kind(), size);
-                if (structured != null) {
-                    return new SessionFilesController.FileResponse(path, size, false, structured.truncated(), null,
-                        meta.kind(), meta.mimeType(), structured, null);
-                }
-            }
-            if ("image".equals(meta.kind()) || "pdf".equals(meta.kind()) || "audio".equals(meta.kind())
-                || "video".equals(meta.kind()) || "font".equals(meta.kind())) {
-                return new SessionFilesController.FileResponse(path, size, false, false, null, meta.kind(),
-                    meta.mimeType(), null, null);
-            }
-            String textMime = "text".equals(meta.kind()) ? meta.mimeType() : "text/plain";
-            if (size > MAX_PREVIEW_BYTES) {
-                byte[] head;
-                try (InputStream in = Files.newInputStream(file)) {
-                    head = in.readNBytes(Texts.BINARY_SAMPLE_BYTES);
-                }
-                if (Texts.isBinary(head)) {
-                    return new SessionFilesController.FileResponse(path, size, true, false, null, "binary",
-                        "application/octet-stream", null, null);
-                }
-                return new SessionFilesController.FileResponse(path, size, false, true, null, "text", textMime, null,
-                    null);
-            }
-            byte[] bytes = Files.readAllBytes(file);
-            if (Texts.isBinary(bytes)) {
-                return new SessionFilesController.FileResponse(path, size, true, false, null, "binary",
-                    "application/octet-stream", null, null);
-            }
-            return new SessionFilesController.FileResponse(path, size, false, false,
-                new String(bytes, StandardCharsets.UTF_8), "text", textMime, null, sha256Hex(bytes));
+            return readFileWorkspace(file, path);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取文件: " + path, e);
         }
+    }
+
+    private static SessionFilesController.FileResponse readFileWorkspace(Path file, String path) throws IOException {
+        long size = Files.size(file);
+        UniversalFilePreviewService.PreviewMeta meta = UniversalFilePreviewService.classify(file);
+        if ("docx".equals(meta.kind()) || "xlsx".equals(meta.kind()) || "pptx".equals(meta.kind())
+            || "archive".equals(meta.kind())) {
+            UniversalFilePreviewService.StructuredPreview structured =
+                UniversalFilePreviewService.parseStructured(file, meta.kind(), size);
+            return new SessionFilesController.FileResponse(path, size, false,
+                structured != null && structured.truncated(), null, meta.kind(), meta.mimeType(), structured, null);
+        }
+        UniversalFilePreviewService.StructuredPreview sqlite = "sqlite".equals(meta.kind())
+            ? UniversalFilePreviewService.parseStructured(file, meta.kind(), size) : null;
+        if (sqlite != null) {
+            return new SessionFilesController.FileResponse(path, size, false, sqlite.truncated(), null, meta.kind(),
+                meta.mimeType(), sqlite, null);
+        }
+        if ("image".equals(meta.kind()) || "pdf".equals(meta.kind()) || "audio".equals(meta.kind())
+            || "video".equals(meta.kind()) || "font".equals(meta.kind())) {
+            return new SessionFilesController.FileResponse(path, size, false, false, null, meta.kind(),
+                meta.mimeType(), null, null);
+        }
+        String textMime = "text".equals(meta.kind()) ? meta.mimeType() : "text/plain";
+        if (size > MAX_PREVIEW_BYTES) return readOversizedPreview(file, path, size, textMime);
+        byte[] bytes = Files.readAllBytes(file);
+        if (Texts.isBinary(bytes)) {
+            return new SessionFilesController.FileResponse(path, size, true, false, null, "binary",
+                "application/octet-stream", null, null);
+        }
+        return new SessionFilesController.FileResponse(path, size, false, false,
+            new String(bytes, StandardCharsets.UTF_8), "text", textMime, null, sha256Hex(bytes));
+    }
+
+    private static SessionFilesController.FileResponse readOversizedPreview(Path file, String path, long size,
+        String textMime) throws IOException {
+        byte[] head;
+        try (InputStream in = Files.newInputStream(file)) {
+            head = in.readNBytes(Texts.BINARY_SAMPLE_BYTES);
+        }
+        if (Texts.isBinary(head)) {
+            return new SessionFilesController.FileResponse(path, size, true, false, null, "binary",
+                "application/octet-stream", null, null);
+        }
+        return new SessionFilesController.FileResponse(path, size, false, true, null, "text", textMime, null, null);
     }
 
     /** 原子落盘工作区文本文件，拒绝受保护目录与二进制文件并校验乐观锁 SHA-256。 */
@@ -210,12 +182,7 @@ final class SessionFilesSupport {
             byte[] existingBytes = Files.readAllBytes(file);
             Checks.isTrue(!Texts.isBinary(existingBytes),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "二进制文件不支持在线文本编辑"));
-            if (expectedHash != null && !expectedHash.isBlank()) {
-                String currentHash = sha256Hex(existingBytes);
-                if (!currentHash.equalsIgnoreCase(expectedHash.strip())) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "文件已被外部修改，请重新读取后再保存");
-                }
-            }
+            verifyExpectedHash(existingBytes, expectedHash);
             FileTrees.writeAtomic(file, nextBytes);
             return new SessionFilesController.SaveFileResponse(rel, nextBytes.length, sha256Hex(nextBytes));
         } catch (ResponseStatusException e) {
@@ -223,6 +190,51 @@ final class SessionFilesSupport {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法保存文件: " + path, e);
         }
+    }
+
+    private static boolean scanFlatDirectory(Path root, Path dir, boolean hasFiles, List<Path> subdirs,
+        List<Path> regularFiles) {
+        try (Stream<Path> stream = Files.list(dir)) {
+            stream.forEach(child -> classifyFlatEntry(child, subdirs, regularFiles));
+            return true;
+        } catch (IOException e) {
+            if (!dir.equals(root)) return false;
+            Checks.isTrue(hasFiles,
+                () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e));
+            return false;
+        }
+    }
+
+    private static void classifyFlatEntry(Path child, List<Path> subdirs, List<Path> regularFiles) {
+        if (Files.isSymbolicLink(child)) return;
+        if (Files.isDirectory(child)) {
+            if (!isNoisyEntry(child, true)) subdirs.add(child);
+        } else if (Files.isRegularFile(child) && !isNoisyEntry(child, false)) {
+            regularFiles.add(child);
+        }
+    }
+
+    private static boolean appendRegularFiles(Path root, List<Path> regularFiles, List<String> files, int max) {
+        regularFiles.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
+        for (Path file : regularFiles) {
+            if (files.size() >= max) return true;
+            files.add(relative(root, file));
+        }
+        return false;
+    }
+
+    private static void enqueueSubdirs(Deque<DirDepth> queue, List<Path> subdirs, int nextDepth) {
+        if (nextDepth > MAX_FLAT_DEPTH) return;
+        subdirs.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
+        for (Path dir : subdirs) {
+            queue.add(new DirDepth(dir, nextDepth));
+        }
+    }
+
+    private static void verifyExpectedHash(byte[] existingBytes, String expectedHash) {
+        if (expectedHash == null || expectedHash.isBlank()) return;
+        Checks.isTrue(sha256Hex(existingBytes).equalsIgnoreCase(expectedHash.strip()),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "文件已被外部修改，请重新读取后再保存"));
     }
 
     static ResponseEntity<Resource> rawWorkspace(Path workspace, String path, boolean download, Integer headBytes) {

@@ -60,16 +60,7 @@ class RunSnapshotCommandFallback {
     CommandChangeTracker.Result finishShadowCommand(CommandChangeTracker.Handle handle, Path workspace,
         CommandBaseline baseline, ExternalChangeSink externalChanges) {
         String beforeTree = baseline.getShadowTree();
-        Optional<String> afterTreeOpt = captureShadowPostTree(workspace);
-        if (afterTreeOpt.isEmpty()) {
-            // 进程刚退出时 Windows 或构建工具可能仍在短暂释放句柄，退避一次后重试，避免误判失败
-            try {
-                Thread.sleep(150L);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-            afterTreeOpt = captureShadowPostTree(workspace);
-        }
+        Optional<String> afterTreeOpt = captureShadowPostTreeWithRetry(workspace);
         if (afterTreeOpt.isEmpty()) {
             log.warn("Shadow Git 命令后置快照连续两次捕获失败，尝试降级核对变更 runId={} commandId={} workspace={} beforeTree={}",
                 handle.runId(), handle.id(), workspace, beforeTree);
@@ -126,12 +117,11 @@ class RunSnapshotCommandFallback {
             if (!path.isEmpty() && !path.endsWith("/")) {
                 paths.add(path);
             }
-            if ((statusX == 'R' || statusX == 'C' || statusY == 'R' || statusY == 'C') && i + 1 < tokens.length) {
-                String oldPath = tokens[++i].replace('\\', '/');
-                if (!oldPath.isEmpty() && !oldPath.endsWith("/")) {
-                    paths.add(oldPath);
-                }
+            if ((statusX != 'R' && statusX != 'C' && statusY != 'R' && statusY != 'C') || i + 1 >= tokens.length) {
+                continue;
             }
+            String oldPath = tokens[++i].replace('\\', '/');
+            if (!oldPath.isEmpty() && !oldPath.endsWith("/")) paths.add(oldPath);
         }
         return paths.stream().sorted().toList();
     }
@@ -172,6 +162,18 @@ class RunSnapshotCommandFallback {
             return paths;
         }
         return paths.stream().filter(name -> !ignoredOutputs.contains(name)).toList();
+    }
+
+    private Optional<String> captureShadowPostTreeWithRetry(Path workspace) {
+        Optional<String> afterTreeOpt = captureShadowPostTree(workspace);
+        if (afterTreeOpt.isPresent()) return afterTreeOpt;
+        // 进程刚退出时 Windows 或构建工具可能仍在短暂释放句柄，退避一次后重试，避免误判失败
+        try {
+            Thread.sleep(150L);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+        return captureShadowPostTree(workspace);
     }
 
     private Optional<String> captureShadowPostTree(Path workspace) {
@@ -278,25 +280,27 @@ class RunSnapshotCommandFallback {
         List<String> candidates, ExternalChangeSink externalChanges) {
         List<String> changed = new ArrayList<>();
         for (String name : candidates) {
-            Path resolved = workspace.resolve(name).normalize();
-            if (!resolved.startsWith(workspace)) {
-                continue;
-            }
-            Optional<byte[]> beforeBytesOpt = shadowGit.readBlob(workspace, beforeTree, name);
-            boolean existsNow = Files.isRegularFile(resolved);
-            if (beforeBytesOpt.isPresent()) {
-                byte[] beforeBytes = beforeBytesOpt.get();
-                if (!existsNow || isDiskFileDifferent(resolved, beforeBytes)) {
-                    changed.add(name);
-                    externalChanges.record(runId, resolved,
-                        new SnapshotSink.FileSnapshot(true, beforeBytes, RunSnapshotStore.hash(beforeBytes)));
-                }
-            } else if (existsNow) {
-                changed.add(name);
-                externalChanges.record(runId, resolved, new SnapshotSink.FileSnapshot(false, null, ""));
-            }
+            verifySingleCandidate(runId, workspace, beforeTree, name, changed, externalChanges);
         }
         return changed.stream().distinct().sorted().toList();
+    }
+
+    private void verifySingleCandidate(String runId, Path workspace, String beforeTree, String name,
+        List<String> changed, ExternalChangeSink externalChanges) {
+        Path resolved = workspace.resolve(name).normalize();
+        if (!resolved.startsWith(workspace)) return;
+        byte[] beforeBytes = shadowGit.readBlob(workspace, beforeTree, name).orElse(null);
+        boolean existsNow = Files.isRegularFile(resolved);
+        if (beforeBytes == null && !existsNow) return;
+        if (beforeBytes == null) {
+            changed.add(name);
+            externalChanges.record(runId, resolved, new SnapshotSink.FileSnapshot(false, null, ""));
+            return;
+        }
+        if (existsNow && !isDiskFileDifferent(resolved, beforeBytes)) return;
+        changed.add(name);
+        externalChanges.record(runId, resolved,
+            new SnapshotSink.FileSnapshot(true, beforeBytes, RunSnapshotStore.hash(beforeBytes)));
     }
 
     private void recordExternalChangesFromTree(String runId, Path workspace, String beforeTree, List<String> changed,

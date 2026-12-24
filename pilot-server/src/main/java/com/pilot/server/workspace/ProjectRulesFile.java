@@ -178,14 +178,11 @@ public final class ProjectRulesFile {
         for (Path subAgents : subAgentsList) {
             Path norm = subAgents.toAbsolutePath().normalize();
             ProjectRulesSupport.CachedRule rule = seen.add(norm) ? ProjectRulesSupport.loadScopedRule(norm) : null;
-            if (rule != null && !rule.getContent().isEmpty()) {
-                String rel = ws.relativize(norm).toString().replace('\\', '/');
-                total = appendRuleBody(out, ws, norm, "<!-- " + rel + " -->\n" + rule.getContent(), total,
-                    MAX_TOTAL_SCOPED_CHARS);
-                if (total >= MAX_TOTAL_SCOPED_CHARS) {
-                    break;
-                }
-            }
+            if (rule == null || rule.getContent().isEmpty()) continue;
+            String rel = ws.relativize(norm).toString().replace('\\', '/');
+            total = appendRuleBody(out, ws, norm, "<!-- " + rel + " -->\n" + rule.getContent(), total,
+                MAX_TOTAL_SCOPED_CHARS);
+            if (total >= MAX_TOTAL_SCOPED_CHARS) break;
         }
     }
 

@@ -166,23 +166,8 @@ final class ChangeServiceDiffInspector {
         boolean head = ChangeServiceGitSupport.hasHead(root);
         ChangeServiceGitSupport.StatusScan scan = ChangeServiceGitSupport.statuses(root);
         String status = scan.getCodes().get(relative);
-        if (head && status != null && status.indexOf('R') < 0 && !"??".equals(status)) {
-            var nativeSingle = PilotNativeGit.workingDiff(root, List.of(relative), "head", 3)
-                .filter(PilotNativeGit.WorkingDiffResult::gitRepo);
-            if (nativeSingle.isPresent()) {
-                for (PilotNativeGit.WorkingFileDiff file : nativeSingle.get().files()) {
-                    if (relative.equals(file.path())) {
-                        String rawDiff = file.binary() ? "" : file.diff();
-                        boolean truncated =
-                            nativeSingle.get().truncated() || rawDiff.length() > ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS;
-                        String body =
-                            ChangeServiceGitSupport.completeDiffLines(rawDiff, ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS);
-                        return new ChangeService.FilePatch(relative, status, file.added(), file.removed(), body,
-                            truncated);
-                    }
-                }
-            }
-        }
+        ChangeService.FilePatch nativePatch = nativeSingleFileDiff(root, relative, head, status);
+        if (nativePatch != null) return nativePatch;
         // 重命名的补丁头写的是旧路径 -> 新路径，只带新路径会被 git 过滤掉
         Set<String> wanted = new LinkedHashSet<>();
         wanted.add(relative);
@@ -198,6 +183,23 @@ final class ChangeServiceDiffInspector {
             ChangeServiceGitSupport.completeDiffLines(resolved.getDiff(), ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS);
         return new ChangeService.FilePatch(relative, status == null ? "M" : status, resolved.getAdded(),
             resolved.getRemoved(), body, truncated);
+    }
+
+    private static ChangeService.FilePatch nativeSingleFileDiff(Path root, String relative, boolean head,
+        String status) {
+        if (!head || status == null || status.indexOf('R') >= 0 || "??".equals(status)) return null;
+        PilotNativeGit.WorkingDiffResult res = PilotNativeGit.workingDiff(root, List.of(relative), "head", 3)
+            .filter(PilotNativeGit.WorkingDiffResult::gitRepo).orElse(null);
+        if (res == null) return null;
+        for (PilotNativeGit.WorkingFileDiff file : res.files()) {
+            if (!relative.equals(file.path())) continue;
+            String rawDiff = file.binary() ? "" : file.diff();
+            boolean truncated = res.truncated() || rawDiff.length() > ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS;
+            String body =
+                ChangeServiceGitSupport.completeDiffLines(rawDiff, ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS);
+            return new ChangeService.FilePatch(relative, status, file.added(), file.removed(), body, truncated);
+        }
+        return null;
     }
 
     private static ResolvedPatch resolveFilePatch(Path root, String path, String chunk, boolean allowSynthetic) {
@@ -228,23 +230,19 @@ final class ChangeServiceDiffInspector {
         StringBuilder buffer = new StringBuilder();
         for (String line : output.split("\n", -1)) {
             if (line.startsWith("diff --git ")) {
-                if (current != null) {
-                    chunks.put(current, buffer.toString());
-                }
+                flushChunk(chunks, current, buffer);
                 current = matchPath(line, paths);
-                buffer.setLength(0);
-                if (current == null) {
-                    continue;
-                }
             }
-            if (current != null) {
-                buffer.append(line).append('\n');
-            }
+            if (current == null) continue;
+            buffer.append(line).append('\n');
         }
-        if (current != null) {
-            chunks.put(current, buffer.toString());
-        }
+        flushChunk(chunks, current, buffer);
         return chunks;
+    }
+
+    private static void flushChunk(Map<String, String> chunks, String current, StringBuilder buffer) {
+        if (current != null) chunks.put(current, buffer.toString());
+        buffer.setLength(0);
     }
 
     private static String matchPath(String header, List<String> paths) {
@@ -308,13 +306,11 @@ final class ChangeServiceDiffInspector {
         }
         int open = path.indexOf('{');
         int close = path.lastIndexOf('}');
-        if (open >= 0 && close > arrow) {
-            String inner = path.substring(open + 1, close);
-            int innerArrow = inner.indexOf(" => ");
-            String dest = innerArrow < 0 ? inner : inner.substring(innerArrow + 4);
-            return path.substring(0, open) + dest + path.substring(close + 1);
-        }
-        return path.substring(arrow + 4);
+        if (open < 0 || close <= arrow) return path.substring(arrow + 4);
+        String inner = path.substring(open + 1, close);
+        int innerArrow = inner.indexOf(" => ");
+        String dest = innerArrow < 0 ? inner : inner.substring(innerArrow + 4);
+        return path.substring(0, open) + dest + path.substring(close + 1);
     }
 
     private static boolean countsAsWholeFile(String code) {

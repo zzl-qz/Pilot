@@ -87,22 +87,7 @@ class RunSnapshotRestorer {
         }
         List<RestoreAction> applied = new ArrayList<>();
         for (RestoreAction action : plan.getActions().values()) {
-            try {
-                // 每次实际写入前再次校验路径安全与哈希，避免覆盖预览期间的手工修改
-                if (!RunSnapshotStore.safePath(action.getWorkspace(), action.getTarget())
-                    || !Objects.equals(RunSnapshotStore.hashIfRegularFile(action.getTarget()),
-                        action.getCurrentHash())) {
-                    plan.getConflicts().add(action.getPath());
-                    break;
-                }
-                RunSnapshotStore.writeContent(action.getTarget(), action.getContent());
-                applied.add(action);
-                (action.getContent() == null ? deleted : restored).add(action.getPath());
-            } catch (IOException e) {
-                log.warn("回滚 {} 失败", action.getPath(), e);
-                failed.add(action.getPath());
-                break;
-            }
+            if (!applyRestoreAction(action, plan, applied, restored, deleted, failed)) break;
         }
         if (!plan.getConflicts().isEmpty() || !failed.isEmpty()) {
             compensateApplied(applied, failed);
@@ -111,6 +96,27 @@ class RunSnapshotRestorer {
         }
         return new RollbackReport(runId, plan.getWorkspace(), restored, deleted, failed,
             List.copyOf(plan.getConflicts()));
+    }
+
+    private static boolean applyRestoreAction(RestoreAction action, RestorePlan plan, List<RestoreAction> applied,
+        List<String> restored, List<String> deleted, List<String> failed) {
+        try {
+            // 每次实际写入前再次校验路径安全与哈希，避免覆盖预览期间的手工修改
+            if (!RunSnapshotStore.safePath(action.getWorkspace(), action.getTarget())
+                || !Objects.equals(RunSnapshotStore.hashIfRegularFile(action.getTarget()),
+                    action.getCurrentHash())) {
+                plan.getConflicts().add(action.getPath());
+                return false;
+            }
+            RunSnapshotStore.writeContent(action.getTarget(), action.getContent());
+            applied.add(action);
+            (action.getContent() == null ? deleted : restored).add(action.getPath());
+            return true;
+        } catch (IOException e) {
+            log.warn("回滚 {} 失败", action.getPath(), e);
+            failed.add(action.getPath());
+            return false;
+        }
     }
 
     String saveUndoPoint(String sessionId, List<HistoryFileChange> appliedChanges) {
@@ -224,58 +230,71 @@ class RunSnapshotRestorer {
         RestorePlan plan) {
         Path backupRoot = store.runDirectory(runId).resolve(RunSnapshotStore.FILES_DIR);
         for (SnapshotEntry entry : meta.files()) {
-            Path entryRoot = RunSnapshotStore.entryRoot(workspace, entry);
-            Path target = RunSnapshotStore.entryTarget(workspace, entry);
-            try {
-                if (!RunSnapshotStore.safePath(entryRoot, target)) {
-                    plan.getConflicts().add(entry.path());
-                    plan.getUnsafePaths().add(entry.path());
-                    continue;
-                }
-                if (lastHash.containsKey(entry.path())
-                    && !Objects.equals(lastHash.get(entry.path()), entry.originalHash())) {
-                    // 两轮之间有人改过同一文件，恢复首轮快照会覆盖这些修改
-                    plan.getConflicts().add(entry.path());
-                }
-                lastHash.put(entry.path(), entry.completedHash());
-                if (!plan.getActions().containsKey(entry.path())) {
-                    Path backup = RunSnapshotStore.storagePath(backupRoot, entry);
-                    byte[] content =
-                        entry.existed() && Files.isRegularFile(backup) ? Files.readAllBytes(backup) : null;
-                    if (entry.existed()
-                        && (content == null || !Objects.equals(RunSnapshotStore.hash(content), entry.originalHash()))) {
-                        plan.getUnavailable().add(entry.path());
-                        continue;
-                    }
-                    if (Files.exists(target) && Files.size(target) > RunSnapshotStore.MAX_SNAPSHOT_BYTES) {
-                        plan.getUnavailable().add(entry.path() + "（当前文件超过 8MB）");
-                        continue;
-                    }
-                    String currentHash = RunSnapshotStore.hashIfRegularFile(target);
-                    byte[] previous = currentHash == null ? null : Files.readAllBytes(target);
-                    plan.getActions().put(entry.path(),
-                        new RestoreAction(entry.path(), entryRoot, target, content, currentHash, previous));
-                }
-            } catch (IOException e) {
-                plan.getUnavailable().add(entry.path());
-            }
+            collectEntryRestoreAction(workspace, backupRoot, entry, lastHash, plan);
         }
+    }
+
+    private static void collectEntryRestoreAction(Path workspace, Path backupRoot, SnapshotEntry entry,
+        Map<String, String> lastHash, RestorePlan plan) {
+        Path entryRoot = RunSnapshotStore.entryRoot(workspace, entry);
+        Path target = RunSnapshotStore.entryTarget(workspace, entry);
+        try {
+            if (!RunSnapshotStore.safePath(entryRoot, target)) {
+                plan.getConflicts().add(entry.path());
+                plan.getUnsafePaths().add(entry.path());
+                return;
+            }
+            if (lastHash.containsKey(entry.path())
+                && !Objects.equals(lastHash.get(entry.path()), entry.originalHash())) {
+                // 两轮之间有人改过同一文件，恢复首轮快照会覆盖这些修改
+                plan.getConflicts().add(entry.path());
+            }
+            lastHash.put(entry.path(), entry.completedHash());
+            if (plan.getActions().containsKey(entry.path())) return;
+            registerRestoreAction(backupRoot, entryRoot, target, entry, plan);
+        } catch (IOException e) {
+            plan.getUnavailable().add(entry.path());
+        }
+    }
+
+    private static void registerRestoreAction(Path backupRoot, Path entryRoot, Path target, SnapshotEntry entry,
+        RestorePlan plan) throws IOException {
+        Path backup = RunSnapshotStore.storagePath(backupRoot, entry);
+        byte[] content = entry.existed() && Files.isRegularFile(backup) ? Files.readAllBytes(backup) : null;
+        if (entry.existed()
+            && (content == null || !Objects.equals(RunSnapshotStore.hash(content), entry.originalHash()))) {
+            plan.getUnavailable().add(entry.path());
+            return;
+        }
+        if (Files.exists(target) && Files.size(target) > RunSnapshotStore.MAX_SNAPSHOT_BYTES) {
+            plan.getUnavailable().add(entry.path() + "（当前文件超过 8MB）");
+            return;
+        }
+        String currentHash = RunSnapshotStore.hashIfRegularFile(target);
+        byte[] previous = currentHash == null ? null : Files.readAllBytes(target);
+        plan.getActions().put(entry.path(),
+            new RestoreAction(entry.path(), entryRoot, target, content, currentHash, previous));
     }
 
     /** 中途失败时反向补偿已写入文件，但绝不覆盖期间被其他编辑器改动的内容。 */
     private static void compensateApplied(List<RestoreAction> applied, List<String> failed) {
         for (RestoreAction action : applied.reversed()) {
-            try {
-                if (RunSnapshotStore.safePath(action.getWorkspace(), action.getTarget())
-                    && Objects.equals(RunSnapshotStore.hashIfRegularFile(action.getTarget()),
-                        RunSnapshotStore.hash(action.getContent()))) {
-                    RunSnapshotStore.writeContent(action.getTarget(), action.getPrevious());
-                } else {
-                    failed.add(action.getPath());
-                }
-            } catch (IOException e) {
+            compensateSingle(action, failed);
+        }
+    }
+
+    private static void compensateSingle(RestoreAction action, List<String> failed) {
+        try {
+            boolean unchanged = RunSnapshotStore.safePath(action.getWorkspace(), action.getTarget())
+                && Objects.equals(RunSnapshotStore.hashIfRegularFile(action.getTarget()),
+                    RunSnapshotStore.hash(action.getContent()));
+            if (!unchanged) {
                 failed.add(action.getPath());
+                return;
             }
+            RunSnapshotStore.writeContent(action.getTarget(), action.getPrevious());
+        } catch (IOException e) {
+            failed.add(action.getPath());
         }
     }
 
@@ -307,17 +326,15 @@ class RunSnapshotRestorer {
             }
             int[] stats = UnifiedDiff.countChanges(patch);
             String note = null;
-            if (patch.length() > remainingChars) {
-                if (remainingChars > 256) {
-                    patch = patch.substring(0, remainingChars) + "\n...（差异过长已截断）";
-                    remainingChars = 0;
-                    note = "预览差异已截断";
-                } else {
-                    patch = "";
-                    note = "预览总长度已达上限，省略逐行补丁";
-                }
-            } else {
+            if (patch.length() <= remainingChars) {
                 remainingChars -= patch.length();
+            } else if (remainingChars > 256) {
+                patch = patch.substring(0, remainingChars) + "\n...（差异过长已截断）";
+                remainingChars = 0;
+                note = "预览差异已截断";
+            } else {
+                patch = "";
+                note = "预览总长度已达上限，省略逐行补丁";
             }
             diffs.add(new FileDiff(action.getPath(), status, stats[0], stats[1], patch, note));
         }

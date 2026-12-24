@@ -52,13 +52,11 @@ final class FileWorkbenchScanner {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                 // 不跟随文件或目录链接；每次操作重新校验，旧列表不能授予文件读取权限
-                if (attrs.isRegularFile() && !isHidden(file) && format(file.toString()).isPresent() && attrs.size() > 0
-                    && attrs.size() <= MAX_FILE_BYTES) {
-                    try {
-                        files.add(validator.resolve(file.toString()));
-                    } catch (RuntimeException ignored) {
-                        // 扫描期间被移动或替换成工作区外链接的文件不可访问
-                    }
+                if (!isIndexableFile(file, attrs)) return FileVisitResult.CONTINUE;
+                try {
+                    files.add(validator.resolve(file.toString()));
+                } catch (RuntimeException ignored) {
+                    // 扫描期间被移动或替换成工作区外链接的文件不可访问
                 }
                 return files.size() >= MAX_FILES ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
             }
@@ -122,6 +120,11 @@ final class FileWorkbenchScanner {
             return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
         }
         return "application/octet-stream";
+    }
+
+    private static boolean isIndexableFile(Path file, BasicFileAttributes attrs) {
+        return attrs.isRegularFile() && !isHidden(file) && format(file.toString()).isPresent() && attrs.size() > 0
+            && attrs.size() <= MAX_FILE_BYTES;
     }
 
     private static boolean isHidden(Path file) {

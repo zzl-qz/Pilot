@@ -85,17 +85,8 @@ final class ChangeServiceGitSupport {
      * 不能把 pathspec 传给 git status，否则重命名检测会被关闭并退化成删除加新增。
      */
     static StatusScan statuses(Path root) {
-        var nativeStatus = PilotNativeGit.statusPorcelain(root, ChangeService.MAX_FILES * 2, true);
-        if (nativeStatus.isPresent()) {
-            PilotNativeGit.StatusResult res = nativeStatus.get();
-            if (res.gitRepo() && !res.truncated() && !res.possibleRename()) {
-                Map<String, String> mapped = new LinkedHashMap<>();
-                for (PilotNativeGit.StatusEntry entry : res.entries()) {
-                    mapped.put(entry.path(), statusCode(entry.porcelain().strip()));
-                }
-                return new StatusScan(mapped, List.of());
-            }
-        }
+        StatusScan nativeScan = nativeStatuses(root);
+        if (nativeScan != null) return nativeScan;
         String output =
             exec(root, List.of("git", "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "-uall"));
         Map<String, String> result = new LinkedHashMap<>();
@@ -103,19 +94,25 @@ final class ChangeServiceGitSupport {
         String[] tokens = output.split("\u0000", -1);
         for (int i = 0; i < tokens.length; i++) {
             String token = tokens[i];
-            if (token.length() < 4) {
-                continue;
-            }
+            if (token.length() < 4) continue;
             String raw = token.substring(0, 2).strip();
             result.put(token.substring(3), statusCode(raw));
-            if (raw.indexOf('R') >= 0 || raw.indexOf('C') >= 0) {
-                // 重命名或复制条目后面紧跟着原路径
-                if (i + 1 < tokens.length && !tokens[i + 1].isEmpty()) {
-                    renameSources.add(tokens[++i]);
-                }
-            }
+            if (raw.indexOf('R') < 0 && raw.indexOf('C') < 0) continue;
+            // 重命名或复制条目后面紧跟着原路径
+            if (i + 1 < tokens.length && !tokens[i + 1].isEmpty()) renameSources.add(tokens[++i]);
         }
         return new StatusScan(result, List.copyOf(renameSources));
+    }
+
+    private static StatusScan nativeStatuses(Path root) {
+        PilotNativeGit.StatusResult res =
+            PilotNativeGit.statusPorcelain(root, ChangeService.MAX_FILES * 2, true).orElse(null);
+        if (res == null || !res.gitRepo() || res.truncated() || res.possibleRename()) return null;
+        Map<String, String> mapped = new LinkedHashMap<>();
+        for (PilotNativeGit.StatusEntry entry : res.entries()) {
+            mapped.put(entry.path(), statusCode(entry.porcelain().strip()));
+        }
+        return new StatusScan(mapped, List.of());
     }
 
     /** 两列 porcelain 状态合并为单字符展示码：冲突 > 重命名 > 新增 > 删除 > 未跟踪 > 修改。 */

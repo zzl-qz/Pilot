@@ -89,19 +89,7 @@ public class ResultInboxRepository {
     }
 
     public List<EventEnvelope> endings(int limit, Instant since) {
-        if (store == null) {
-            Map<String, EventEnvelope> latest = new HashMap<>();
-            sessions.list().stream().filter(s -> !s.isSide())
-                .sorted(Comparator.comparing(Session::createdAt).thenComparing(Session::id)).forEach(s -> {
-                    Map<String, EventEnvelope> byRun = new HashMap<>();
-                    sessions.events(s.id()).stream().filter(e -> RUN_END_TYPES.contains(e.type()))
-                        .forEach(e -> byRun.put(e.runId(), e));
-                    byRun.forEach(latest::putIfAbsent);
-                });
-            return latest.values().stream().filter(e -> !e.timestamp().isBefore(since))
-                .filter(e -> !(e.payload() instanceof RunCancelled) && !stillPending(e.payload()))
-                .sorted(Comparator.comparing(EventEnvelope::timestamp).reversed()).limit(limit).toList();
-        }
+        if (store == null) return memoryEndings(limit, since);
         return store.query("""
             WITH candidates AS (
                 SELECT e.*, ROW_NUMBER() OVER (PARTITION BY e.run_id
@@ -128,23 +116,8 @@ public class ResultInboxRepository {
     public List<EventEnvelope> endingsForRuns(Collection<String> runIds) {
         List<String> ids = runIds == null ? List.of()
             : runIds.stream().filter(Objects::nonNull).filter(id -> !id.isBlank()).distinct().toList();
-        if (ids.isEmpty()) {
-            return List.of();
-        }
-        if (store == null) {
-            Map<String, EventEnvelope> latest = new LinkedHashMap<>();
-            for (Session session : sessions.list()) {
-                if (session.isSide()) {
-                    continue;
-                }
-                for (EventEnvelope event : sessions.events(session.id())) {
-                    if (ids.contains(event.runId()) && RUN_END_TYPES.contains(event.type())) {
-                        latest.put(event.runId(), event);
-                    }
-                }
-            }
-            return List.copyOf(latest.values());
-        }
+        if (ids.isEmpty()) return List.of();
+        if (store == null) return memoryEndingsForRuns(ids);
         List<EventEnvelope> result = new ArrayList<>();
         for (int from = 0; from < ids.size(); from += SQL_IN_CHUNK_SIZE) {
             List<String> chunk = ids.subList(from, Math.min(ids.size(), from + SQL_IN_CHUNK_SIZE));
@@ -166,16 +139,8 @@ public class ResultInboxRepository {
             return Map.of();
         }
         List<String> ids = requested.stream().filter(Objects::nonNull).distinct().toList();
+        if (store == null) return memoryReceipts(ids);
         Map<String, Receipt> result = new HashMap<>();
-        if (store == null) {
-            for (String id : ids) {
-                Receipt saved = memory.get(id);
-                if (saved != null) {
-                    result.put(id, saved);
-                }
-            }
-            return result;
-        }
         for (int from = 0; from < ids.size(); from += SQL_IN_CHUNK_SIZE) {
             List<String> chunk = ids.subList(from, Math.min(ids.size(), from + SQL_IN_CHUNK_SIZE));
             List<Map.Entry<String, Receipt>> rows = store.query(
@@ -219,6 +184,46 @@ public class ResultInboxRepository {
                 }, "保存收件状态失败");
         }
         return next;
+    }
+
+    private List<EventEnvelope> memoryEndings(int limit, Instant since) {
+        Map<String, EventEnvelope> latest = new HashMap<>();
+        sessions.list().stream().filter(s -> !s.isSide())
+            .sorted(Comparator.comparing(Session::createdAt).thenComparing(Session::id)).forEach(s -> {
+                Map<String, EventEnvelope> byRun = new HashMap<>();
+                sessions.events(s.id()).stream().filter(e -> RUN_END_TYPES.contains(e.type()))
+                    .forEach(e -> byRun.put(e.runId(), e));
+                byRun.forEach(latest::putIfAbsent);
+            });
+        return latest.values().stream().filter(e -> !e.timestamp().isBefore(since))
+            .filter(e -> !(e.payload() instanceof RunCancelled) && !stillPending(e.payload()))
+            .sorted(Comparator.comparing(EventEnvelope::timestamp).reversed()).limit(limit).toList();
+    }
+
+    private List<EventEnvelope> memoryEndingsForRuns(List<String> ids) {
+        Map<String, EventEnvelope> latest = new LinkedHashMap<>();
+        for (Session session : sessions.list()) {
+            if (session.isSide()) continue;
+            collectRunEndings(session.id(), ids, latest);
+        }
+        return List.copyOf(latest.values());
+    }
+
+    private void collectRunEndings(String sessionId, List<String> ids, Map<String, EventEnvelope> latest) {
+        for (EventEnvelope event : sessions.events(sessionId)) {
+            if (!ids.contains(event.runId()) || !RUN_END_TYPES.contains(event.type())) continue;
+            latest.put(event.runId(), event);
+        }
+    }
+
+    private Map<String, Receipt> memoryReceipts(List<String> ids) {
+        Map<String, Receipt> result = new HashMap<>();
+        for (String id : ids) {
+            Receipt saved = memory.get(id);
+            if (saved == null) continue;
+            result.put(id, saved);
+        }
+        return result;
     }
 
     private EventEnvelope mapEvent(ResultSet row) throws SQLException {

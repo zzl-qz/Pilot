@@ -131,19 +131,7 @@ public final class UniversalFilePreviewService {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + file.getFileName()));
         try {
             long size = Files.size(file);
-            if (headBytes != null && headBytes > 0) {
-                int limit = Math.min(headBytes, MAX_HEAD_BYTES);
-                byte[] slice;
-                try (InputStream in = Files.newInputStream(file)) {
-                    slice = in.readNBytes(limit);
-                }
-                return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
-                    .header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store")
-                    .header("Content-Security-Policy", "default-src 'none'; sandbox")
-                    .header("X-Pilot-Total-Size", Long.toString(size))
-                    .header("X-Pilot-Truncated", Boolean.toString(size > slice.length))
-                    .body(new ByteArrayResource(slice));
-            }
+            if (headBytes != null && headBytes > 0) return headSliceResponse(file, size, headBytes);
             Checks.isTrue(download || size <= MAX_RAW_BYTES,
                 () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "文件超过 200 MB，请改用下载或系统默认应用打开"));
             PreviewMeta meta = classify(file);
@@ -163,6 +151,20 @@ public final class UniversalFilePreviewService {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取文件", e);
         }
+    }
+
+    private static ResponseEntity<Resource> headSliceResponse(Path file, long size, int headBytes) throws IOException {
+        int limit = Math.min(headBytes, MAX_HEAD_BYTES);
+        byte[] slice;
+        try (InputStream in = Files.newInputStream(file)) {
+            slice = in.readNBytes(limit);
+        }
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_OCTET_STREAM)
+            .header("X-Content-Type-Options", "nosniff").header("Cache-Control", "no-store")
+            .header("Content-Security-Policy", "default-src 'none'; sandbox")
+            .header("X-Pilot-Total-Size", Long.toString(size))
+            .header("X-Pilot-Truncated", Boolean.toString(size > slice.length))
+            .body(new ByteArrayResource(slice));
     }
 
     static String contentDisposition(String filename) {
@@ -203,19 +205,26 @@ public final class UniversalFilePreviewService {
 
     private static OpenResult openSystemDefaultOrReveal(Path file, boolean reveal) {
         String label = NativeWorkspaceLauncher.displayLabel(file);
-        if (!reveal && Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
-            try {
-                Desktop.getDesktop().open(file.toFile());
-                return new OpenResult(true, "已在系统默认应用中打开 " + label, "");
-            } catch (IOException | UnsupportedOperationException ignored) {
-                // 回落至系统命令
-            }
-        }
+        OpenResult opened = tryDesktopOpen(file, label, reveal);
+        if (opened != null) return opened;
         List<String> command = nativeCommand(file, reveal, HostOs.name());
         if (command.isEmpty()) {
             return new OpenResult(false, "当前操作系统暂不支持该原生打开操作。", "请点击「下载」后手动打开。");
         }
         return runNativeLauncher(command, label, reveal);
+    }
+
+    private static OpenResult tryDesktopOpen(Path file, String label, boolean reveal) {
+        if (reveal || !Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+            return null;
+        }
+        try {
+            Desktop.getDesktop().open(file.toFile());
+            return new OpenResult(true, "已在系统默认应用中打开 " + label, "");
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // 回落至系统命令
+            return null;
+        }
     }
 
     static OpenResult runNativeLauncher(List<String> command, String displayName, boolean reveal) {
@@ -230,15 +239,13 @@ public final class UniversalFilePreviewService {
             return reveal ? List.of("open", "-R", "--", normalized.toString())
                 : List.of("open", "--", normalized.toString());
         }
-        if (HostOs.isWindows(osName)) {
-            if (!reveal) {
-                return List.of();
-            }
-            String text = normalized.toString();
-            return text.contains(",") ? List.of("explorer.exe", parent.toString())
-                : List.of("explorer.exe", "/select," + text);
+        if (!HostOs.isWindows(osName)) {
+            return List.of("xdg-open", reveal ? parent.toString() : normalized.toString());
         }
-        return List.of("xdg-open", reveal ? parent.toString() : normalized.toString());
+        if (!reveal) return List.of();
+        String text = normalized.toString();
+        return text.contains(",") ? List.of("explorer.exe", parent.toString())
+            : List.of("explorer.exe", "/select," + text);
     }
 
     private static boolean isSafeInline(String mime) {

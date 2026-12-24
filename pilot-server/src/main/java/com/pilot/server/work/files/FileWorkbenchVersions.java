@@ -132,17 +132,21 @@ class FileWorkbenchVersions {
     <T> Map<String, T> readMetadata(String kind, String prefix, Class<T> type) {
         Map<String, T> result = new LinkedHashMap<>();
         for (AutomationStore.Document document : store.list(kind, prefix)) {
-            try {
-                T value = mapper.readValue(document.payload(), type);
-                if (value != null) {
-                    result.put(document.id(), value);
-                }
-            } catch (RuntimeException ex) {
-                // 单条损坏的元数据不影响其他记录及工作区文件
-                log.debug("跳过无法解析的文件工作台元数据：kind={}, id={}", kind, document.id(), ex);
-            }
+            T value = parseMetadataOrNull(kind, document, type);
+            if (value == null) continue;
+            result.put(document.id(), value);
         }
         return result;
+    }
+
+    private <T> T parseMetadataOrNull(String kind, AutomationStore.Document document, Class<T> type) {
+        try {
+            return mapper.readValue(document.payload(), type);
+        } catch (RuntimeException ex) {
+            // 单条损坏的元数据不影响其他记录及工作区文件
+            log.debug("跳过无法解析的文件工作台元数据：kind={}, id={}", kind, document.id(), ex);
+            return null;
+        }
     }
 
     String write(Object value) {

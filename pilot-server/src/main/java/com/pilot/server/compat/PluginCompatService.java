@@ -197,20 +197,27 @@ public class PluginCompatService {
         }
 
         // 未声明契约的旧技能回退按 allowed-tools 宽松提示，仅降级不阻断
-        if (manifest.requires().isEmpty() && manifest.requiresOptional().isEmpty() && manifest.allowedTools() != null) {
-            List<String> missing =
-                manifest.allowedTools().stream().filter(tool -> !matchesTool(toolNames, tool)).toList();
-            if (!missing.isEmpty()) {
-                changed = true;
-                missing.forEach(tool -> details.add("声明的工具 " + tool + " 当前不可用"));
-            }
-        }
+        if (collectMissingAllowedTools(manifest, toolNames, details)) changed = true;
 
         String status = broken ? BROKEN : changed ? CHANGED : OK;
         String reason = broken ? "缺少必需契约，这个技能不会被加载" : changed ? "可加载，但部分依赖当前不满足" : "与当前核心一致";
         String source = manifest.source() == null ? "" : manifest.source().name().toLowerCase(Locale.ROOT);
         return new Item("skill", manifest.name(), source, status, reason, details,
             contractRefs(manifest.requires(), manifest.requiresOptional()));
+    }
+
+    private static boolean collectMissingAllowedTools(SkillManifest manifest, Set<String> toolNames,
+        List<String> details) {
+        if (!manifest.requires().isEmpty() || !manifest.requiresOptional().isEmpty() || manifest.allowedTools() == null) {
+            return false;
+        }
+        boolean missingAny = false;
+        for (String tool : manifest.allowedTools()) {
+            if (matchesTool(toolNames, tool)) continue;
+            details.add("声明的工具 " + tool + " 当前不可用");
+            missingAny = true;
+        }
+        return missingAny;
     }
 
     private static List<String> contractRefs(List<String> required, List<String> optional) {

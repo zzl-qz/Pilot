@@ -50,22 +50,22 @@ class RunSnapshotRunContext {
     static RunSnapshotRunContext create(String runId, Path workspace, Path directory, List<Path> extraRoots) {
         Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
         Path canonicalWorkspace = RunSnapshotStore.canonicalizeRoot(workspace);
+        return new RunSnapshotRunContext(runId, normalizedWorkspace, canonicalWorkspace, directory,
+            normalizeExtraRoots(canonicalWorkspace, extraRoots));
+    }
+
+    private static List<ExtraRoot> normalizeExtraRoots(Path canonicalWorkspace, List<Path> extraRoots) {
+        if (extraRoots == null || extraRoots.isEmpty()) return List.of();
         List<ExtraRoot> normalizedExtra = new ArrayList<>();
-        if (extraRoots != null) {
-            Set<Path> seen = new LinkedHashSet<>();
-            seen.add(canonicalWorkspace);
-            for (Path raw : extraRoots) {
-                if (raw == null) {
-                    continue;
-                }
-                Path normalized = raw.toAbsolutePath().normalize();
-                Path canonical = RunSnapshotStore.canonicalizeRoot(raw);
-                if (seen.add(canonical)) {
-                    normalizedExtra.add(new ExtraRoot(normalized, canonical));
-                }
-            }
+        Set<Path> seen = new LinkedHashSet<>();
+        seen.add(canonicalWorkspace);
+        for (Path raw : extraRoots) {
+            if (raw == null) continue;
+            Path normalized = raw.toAbsolutePath().normalize();
+            Path canonical = RunSnapshotStore.canonicalizeRoot(raw);
+            if (seen.add(canonical)) normalizedExtra.add(new ExtraRoot(normalized, canonical));
         }
-        return new RunSnapshotRunContext(runId, normalizedWorkspace, canonicalWorkspace, directory, normalizedExtra);
+        return normalizedExtra;
     }
 
     SnapshotEntry findEntry(String key) {

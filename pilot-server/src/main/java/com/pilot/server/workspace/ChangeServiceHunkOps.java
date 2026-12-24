@@ -122,34 +122,33 @@ final class ChangeServiceHunkOps {
         boolean stagedInIndex = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--cached", "--reverse", "--check", "--recount", "--whitespace=nowarn", "-"),
             target.getPatch()).getExitCode() == 0;
-        if (stagedInIndex) {
-            ChangeServiceGitSupport.CommandResult unstage = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
-                List.of("git", "apply", "--cached", "--reverse", "--recount", "--whitespace=nowarn", "-"),
-                target.getPatch());
-            if (unstage.getExitCode() != 0) {
-                return new ChangeService.GitOperationResult(false,
-                    ChangeServiceGitSupport.firstUsefulError(unstage.getOutput(), "撤销此已暂存改动块失败"));
-            }
-            if (ChangeServiceGitSupport.runWithStdin(target.getRoot(),
-                List.of("git", "apply", "--reverse", "--check", "--recount", "--whitespace=nowarn", "-"),
-                target.getPatch()).getExitCode() == 0) {
-                ChangeServiceGitSupport.CommandResult worktree = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
-                    List.of("git", "apply", "--reverse", "--recount", "--whitespace=nowarn", "-"), target.getPatch());
-                if (worktree.getExitCode() != 0) {
-                    ChangeServiceGitSupport.runWithStdin(target.getRoot(),
-                        List.of("git", "apply", "--cached", "--recount", "--whitespace=nowarn", "-"),
-                        target.getPatch());
-                    return new ChangeService.GitOperationResult(false,
-                        ChangeServiceGitSupport.firstUsefulError(worktree.getOutput(), "撤销工作区改动块失败"));
-                }
-            }
-            return new ChangeService.GitOperationResult(true, null);
-        }
+        if (stagedInIndex) return discardStagedHunk(target);
         ChangeServiceGitSupport.CommandResult result = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--reverse", "--recount", "--whitespace=nowarn", "-"), target.getPatch());
         return result.getExitCode() == 0 ? new ChangeService.GitOperationResult(true, null)
             : new ChangeService.GitOperationResult(false,
                 ChangeServiceGitSupport.firstUsefulError(result.getOutput(), "撤销此改动块失败"));
+    }
+
+    private static ChangeService.GitOperationResult discardStagedHunk(HunkContext target) {
+        ChangeServiceGitSupport.CommandResult unstage = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
+            List.of("git", "apply", "--cached", "--reverse", "--recount", "--whitespace=nowarn", "-"),
+            target.getPatch());
+        if (unstage.getExitCode() != 0) {
+            return new ChangeService.GitOperationResult(false,
+                ChangeServiceGitSupport.firstUsefulError(unstage.getOutput(), "撤销此已暂存改动块失败"));
+        }
+        boolean applicableToWorktree = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
+            List.of("git", "apply", "--reverse", "--check", "--recount", "--whitespace=nowarn", "-"),
+            target.getPatch()).getExitCode() == 0;
+        if (!applicableToWorktree) return new ChangeService.GitOperationResult(true, null);
+        ChangeServiceGitSupport.CommandResult worktree = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
+            List.of("git", "apply", "--reverse", "--recount", "--whitespace=nowarn", "-"), target.getPatch());
+        if (worktree.getExitCode() == 0) return new ChangeService.GitOperationResult(true, null);
+        ChangeServiceGitSupport.runWithStdin(target.getRoot(),
+            List.of("git", "apply", "--cached", "--recount", "--whitespace=nowarn", "-"), target.getPatch());
+        return new ChangeService.GitOperationResult(false,
+            ChangeServiceGitSupport.firstUsefulError(worktree.getOutput(), "撤销工作区改动块失败"));
     }
 
     private static List<String> resolveRestoreTargets(List<String> paths, boolean all, Map<String, String> codes,
@@ -181,18 +180,7 @@ final class ChangeServiceHunkOps {
             return;
         }
         if (code.indexOf('?') >= 0 || code.indexOf('A') >= 0) {
-            if (code.indexOf('A') >= 0) {
-                ChangeServiceGitSupport.run(root, List.of("git", "rm", "--cached", "--force", "--", ":(literal)" + path));
-            }
-            try {
-                if (Files.deleteIfExists(root.resolve(path))) {
-                    deleted.add(path);
-                } else {
-                    failed.add(new ChangeService.RestoreFailure(path, "文件已不存在"));
-                }
-            } catch (IOException e) {
-                failed.add(new ChangeService.RestoreFailure(path, "删除失败：" + e.getMessage()));
-            }
+            deleteUntrackedOrAdded(root, path, code, deleted, failed);
             return;
         }
         if (!head) {
@@ -210,6 +198,22 @@ final class ChangeServiceHunkOps {
         } else {
             failed.add(new ChangeService.RestoreFailure(path,
                 ChangeServiceGitSupport.firstUsefulError(result.getOutput(), "git 撤销失败")));
+        }
+    }
+
+    private static void deleteUntrackedOrAdded(Path root, String path, String code, List<String> deleted,
+        List<ChangeService.RestoreFailure> failed) {
+        if (code.indexOf('A') >= 0) {
+            ChangeServiceGitSupport.run(root, List.of("git", "rm", "--cached", "--force", "--", ":(literal)" + path));
+        }
+        try {
+            if (Files.deleteIfExists(root.resolve(path))) {
+                deleted.add(path);
+            } else {
+                failed.add(new ChangeService.RestoreFailure(path, "文件已不存在"));
+            }
+        } catch (IOException e) {
+            failed.add(new ChangeService.RestoreFailure(path, "删除失败：" + e.getMessage()));
         }
     }
 

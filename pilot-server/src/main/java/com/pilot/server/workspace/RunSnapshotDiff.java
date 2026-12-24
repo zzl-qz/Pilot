@@ -114,16 +114,18 @@ final class RunSnapshotDiff {
     /** 优先读轮末副本；超过备份上限未复制的大文件退回当前磁盘按哈希校验。 */
     private static String completedText(Path entryRoot, Path completed, SnapshotEntry entry) throws IOException {
         Path kept = RunSnapshotStore.storagePath(completed, entry);
-        if (Files.isRegularFile(kept, LinkOption.NOFOLLOW_LINKS)) {
-            try {
-                return readText(completed, kept, entry.completedHash(), COMPLETED_MISMATCH);
-            } catch (PreviewUnavailable e) {
-                // 副本损坏时退回磁盘，避免一份坏副本丢掉整条差异
-                log.debug("完成态副本不可用，改用当前磁盘 {}", entry.path(), e);
-            }
+        if (!Files.isRegularFile(kept, LinkOption.NOFOLLOW_LINKS)) {
+            return readText(entryRoot, RunSnapshotStore.entryTarget(entryRoot, entry), entry.completedHash(),
+                CHANGED_EXTERNALLY);
         }
-        return readText(entryRoot, RunSnapshotStore.entryTarget(entryRoot, entry), entry.completedHash(),
-            CHANGED_EXTERNALLY);
+        try {
+            return readText(completed, kept, entry.completedHash(), COMPLETED_MISMATCH);
+        } catch (PreviewUnavailable e) {
+            // 副本损坏时退回磁盘，避免一份坏副本丢掉整条差异
+            log.debug("完成态副本不可用，改用当前磁盘 {}", entry.path(), e);
+            return readText(entryRoot, RunSnapshotStore.entryTarget(entryRoot, entry), entry.completedHash(),
+                CHANGED_EXTERNALLY);
+        }
     }
 
     /** 行数算不出来时标记为未知，界面不能显示成 +0 -0。 */

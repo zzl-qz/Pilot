@@ -94,16 +94,18 @@ class RunSnapshotCheckpoints {
             log.warn("保存崩溃恢复快照失败 {}", runId, e);
             return false;
         }
-        Path commands = directory.resolve(RunSnapshotStore.COMMANDS_DIR);
-        if (Files.isDirectory(commands)) {
-            try {
-                FileTrees.delete(commands);
-            } catch (IOException e) {
-                log.warn("收敛崩溃恢复快照时清理命令目录失败 {}", commands, e);
-            }
-        }
+        deleteCommandsDirectory(directory.resolve(RunSnapshotStore.COMMANDS_DIR));
         log.info("已收敛崩溃中断运行的快照 {}（{} 个文件，ShadowGit={}）", runId, finalized.size(), hasBeforeTree);
         return true;
+    }
+
+    private static void deleteCommandsDirectory(Path commands) {
+        if (!Files.isDirectory(commands)) return;
+        try {
+            FileTrees.delete(commands);
+        } catch (IOException e) {
+            log.warn("收敛崩溃恢复快照时清理命令目录失败 {}", commands, e);
+        }
     }
 
     int recoverAllInterruptedRuns(Collection<String> runIds, Predicate<String> isActiveRun) {
@@ -126,12 +128,8 @@ class RunSnapshotCheckpoints {
         }
         Path normalized = workspace.toAbsolutePath().normalize();
         try {
-            if (shadowGit != null && shadowGit.isAvailable()) {
-                Optional<String> tree = shadowGit.captureTree(normalized);
-                if (tree.isPresent()) {
-                    return Optional.of(TREE_HANDLE_PREFIX + tree.get());
-                }
-            }
+            Optional<String> treeHandle = tryCaptureTreeCheckpoint(normalized);
+            if (treeHandle.isPresent()) return treeHandle;
             String id = "cp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             Path dir = store.getRoot().resolve(RunSnapshotStore.GREEN_CHECKPOINTS_DIR).resolve(id).normalize();
             Files.createDirectories(dir);
@@ -170,44 +168,49 @@ class RunSnapshotCheckpoints {
         }
     }
 
+    private Optional<String> tryCaptureTreeCheckpoint(Path normalized) {
+        if (shadowGit == null || !shadowGit.isAvailable()) return Optional.empty();
+        return shadowGit.captureTree(normalized).map(tree -> TREE_HANDLE_PREFIX + tree);
+    }
+
     private String recoverFromShadowTree(Path workspace, String beforeTree, Path filesDir, Path completedDir,
         Map<String, SnapshotEntry> entries, Set<String> unavailable) {
         String afterTree = shadowGit.captureTree(workspace).orElse(null);
-        if (afterTree == null) {
-            return null;
-        }
+        if (afterTree == null) return null;
         List<String> diffPaths = shadowGit.diffNames(workspace, beforeTree, afterTree).orElse(List.of());
         Set<String> ignored = RunSnapshotCommandFallback.gitIgnoredUntracked(workspace, diffPaths);
         for (String rel : diffPaths) {
-            if (ignored.contains(rel) || entries.containsKey(rel)) {
-                continue;
-            }
-            Path target = workspace.resolve(rel).normalize();
-            try {
-                if (!RunSnapshotStore.safePath(workspace, target)) {
-                    continue;
-                }
-                Optional<byte[]> beforeBytes = shadowGit.readBlob(workspace, beforeTree, rel);
-                boolean existed = beforeBytes.isPresent();
-                String originalHash = null;
-                if (existed) {
-                    Path backup = filesDir.resolve(rel).normalize();
-                    if (!backup.startsWith(filesDir)) {
-                        continue;
-                    }
-                    RunSnapshotStore.writeContent(backup, beforeBytes.get());
-                    originalHash = RunSnapshotStore.hash(beforeBytes.get());
-                }
-                String completedHash = RunSnapshotStore.hashIfRegularFile(target);
-                SnapshotEntry added = new SnapshotEntry(rel, existed, originalHash, completedHash);
-                entries.put(rel, added);
-                store.copyCompletedSnapshot(workspace, completedDir, added, completedHash, true);
-            } catch (IOException e) {
-                unavailable.add(rel);
-                log.warn("崩溃恢复补齐 {} 快照失败", rel, e);
-            }
+            if (ignored.contains(rel) || entries.containsKey(rel)) continue;
+            recoverSingleShadowEntry(workspace, beforeTree, filesDir, completedDir, rel, entries, unavailable);
         }
         return afterTree;
+    }
+
+    private void recoverSingleShadowEntry(Path workspace, String beforeTree, Path filesDir, Path completedDir,
+        String rel, Map<String, SnapshotEntry> entries, Set<String> unavailable) {
+        Path target = workspace.resolve(rel).normalize();
+        try {
+            if (!RunSnapshotStore.safePath(workspace, target)) return;
+            Optional<byte[]> beforeBytes = shadowGit.readBlob(workspace, beforeTree, rel);
+            boolean existed = beforeBytes.isPresent();
+            String originalHash = backupShadowBlob(filesDir, rel, beforeBytes.orElse(null));
+            if (existed && originalHash == null) return;
+            String completedHash = RunSnapshotStore.hashIfRegularFile(target);
+            SnapshotEntry added = new SnapshotEntry(rel, existed, originalHash, completedHash);
+            entries.put(rel, added);
+            store.copyCompletedSnapshot(workspace, completedDir, added, completedHash, true);
+        } catch (IOException e) {
+            unavailable.add(rel);
+            log.warn("崩溃恢复补齐 {} 快照失败", rel, e);
+        }
+    }
+
+    private static String backupShadowBlob(Path filesDir, String rel, byte[] content) throws IOException {
+        if (content == null) return null;
+        Path backup = filesDir.resolve(rel).normalize();
+        if (!backup.startsWith(filesDir)) return null;
+        RunSnapshotStore.writeContent(backup, content);
+        return RunSnapshotStore.hash(content);
     }
 
     private List<SnapshotEntry> finalizeRecoveredEntries(Path workspace, Path completedDir,
@@ -282,26 +285,34 @@ class RunSnapshotCheckpoints {
         allPaths.removeAll(skipped);
         Path filesDir = dir.resolve(RunSnapshotStore.FILES_DIR).normalize();
         for (String rel : allPaths) {
-            if (Objects.equals(saved.getFiles().get(rel), currentInv.getFiles().get(rel))) {
-                continue;
-            }
-            Path target = workspace.resolve(rel).normalize();
-            if (!RunSnapshotStore.safePath(workspace, target)) {
+            if (Objects.equals(saved.getFiles().get(rel), currentInv.getFiles().get(rel))) continue;
+            if (!restoreSingleDirectoryEntry(workspace, filesDir, rel, saved.getFiles().containsKey(rel), beforeWrite,
+                afterWrite)) {
                 return false;
             }
-            byte[] content = null;
-            if (saved.getFiles().containsKey(rel)) {
-                Path backup = filesDir.resolve(rel).normalize();
-                if (!backup.startsWith(filesDir) || !Files.isRegularFile(backup)) {
-                    return false;
-                }
-                content = Files.readAllBytes(backup);
-            }
-            beforeWrite.accept(target);
-            RunSnapshotStore.writeContent(target, content);
-            afterWrite.accept(target);
         }
         return true;
+    }
+
+    private static boolean restoreSingleDirectoryEntry(Path workspace, Path filesDir, String rel,
+        boolean existedInBackup, Consumer<Path> beforeWrite, Consumer<Path> afterWrite) throws IOException {
+        Path target = workspace.resolve(rel).normalize();
+        if (!RunSnapshotStore.safePath(workspace, target)) return false;
+        byte[] content = null;
+        if (existedInBackup) {
+            content = readDirectoryBackup(filesDir, rel);
+            if (content == null) return false;
+        }
+        beforeWrite.accept(target);
+        RunSnapshotStore.writeContent(target, content);
+        afterWrite.accept(target);
+        return true;
+    }
+
+    private static byte[] readDirectoryBackup(Path filesDir, String rel) throws IOException {
+        Path backup = filesDir.resolve(rel).normalize();
+        if (!backup.startsWith(filesDir) || !Files.isRegularFile(backup)) return null;
+        return Files.readAllBytes(backup);
     }
 
     private void pruneGreenCheckpoints() {

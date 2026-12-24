@@ -113,12 +113,11 @@ class RunSnapshotRunTracker {
             }
             context.setBaseline(null);
             context.setBeforeTree(tree);
-            if (tree != null) {
-                try {
-                    persist(context);
-                } catch (RuntimeException e) {
-                    log.debug("写入运行前 Shadow Git 基线失败 {}", context.getRunId(), e);
-                }
+            if (tree == null) return;
+            try {
+                persist(context);
+            } catch (RuntimeException e) {
+                log.debug("写入运行前 Shadow Git 基线失败 {}", context.getRunId(), e);
             }
         }
     }
@@ -154,14 +153,7 @@ class RunSnapshotRunTracker {
                 }
             }
             context.setCompleted(unavailable.isEmpty());
-            if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(context.getWorkspace())) {
-                if (context.getEntries().isEmpty() && !context.isTrackedCommand()) {
-                    // 只读轮次直接沿用运行前基线，省去收尾整仓 write-tree
-                    context.setAfterTree(context.getBeforeTree());
-                } else if (!Thread.currentThread().isInterrupted()) {
-                    context.setAfterTree(shadowGit.captureTree(context.getWorkspace()).orElse(null));
-                }
-            }
+            captureAfterTree(context);
             SnapshotMeta meta = persist(context);
             context.setFinished(true);
             activeContexts.remove(context.getRunId(), context);
@@ -205,43 +197,26 @@ class RunSnapshotRunTracker {
     void clear() {
         // 正常收尾时也让后台基线落盘，避免只读轮次丢失基线
         RunSnapshotRunContext context = current.get();
-        if (context != null) {
-            try {
-                settleBaseline(context);
-            } finally {
-                activeContexts.remove(context.getRunId(), context);
-            }
+        if (context == null) {
+            current.remove();
+            return;
         }
-        current.remove();
+        try {
+            settleBaseline(context);
+        } finally {
+            activeContexts.remove(context.getRunId(), context);
+            current.remove();
+        }
     }
 
     /** 仅返回写前快照与当前原始字节完全一致的文件；缺失或越界基线不能证明已还原。 */
     Set<String> restoredPaths() {
         RunSnapshotRunContext context = current.get();
-        if (context == null) {
-            return Set.of();
-        }
+        if (context == null) return Set.of();
         synchronized (context) {
             Set<String> restored = new LinkedHashSet<>();
             for (SnapshotEntry entry : context.getEntries()) {
-                try {
-                    Path rootDir = RunSnapshotStore.entryRoot(context.getWorkspace(), entry);
-                    Path file = RunSnapshotStore.entryTarget(context.getWorkspace(), entry);
-                    if (!file.startsWith(rootDir) || Files.isSymbolicLink(file)) {
-                        continue;
-                    }
-                    if (!entry.existed()) {
-                        if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
-                            restored.add(entry.path());
-                        }
-                    } else if (entry.originalHash() != null && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                        && file.toRealPath().startsWith(rootDir.toRealPath())
-                        && entry.originalHash().equals(RunSnapshotStore.hashIfRegularFile(file))) {
-                        restored.add(entry.path());
-                    }
-                } catch (IOException | RuntimeException ignored) {
-                    // 检查失败的路径保守视为仍已改动
-                }
+                if (isEntryRestored(context.getWorkspace(), entry)) restored.add(entry.path());
             }
             return Set.copyOf(restored);
         }
@@ -289,14 +264,7 @@ class RunSnapshotRunTracker {
                 () -> new IllegalStateException("拒绝快照工作区之外的路径: " + absolute));
             String key = resolved.getKey();
             if (!context.getRecorded().add(key)) {
-                try {
-                    if (context.getWrittenHashes().containsKey(key) && !Objects.equals(
-                        context.getWrittenHashes().get(key), RunSnapshotStore.hashIfRegularFile(absolute))) {
-                        context.getConflicts().add(key);
-                    }
-                } catch (IOException e) {
-                    throw new UncheckedIOException("检查外部修改失败: " + key, e);
-                }
+                checkExternalConflict(context, key, absolute);
                 return;
             }
 
@@ -445,13 +413,44 @@ class RunSnapshotRunTracker {
         }
     }
 
-    private RunSnapshotRunContext resolveContext(String runId) {
-        if (runId != null && !runId.isBlank()) {
-            RunSnapshotRunContext active = activeContexts.get(runId);
-            if (active != null) {
-                return active;
-            }
+    private void captureAfterTree(RunSnapshotRunContext context) {
+        if (shadowGit == null || !shadowGit.isAvailable() || !Files.isDirectory(context.getWorkspace())) return;
+        if (context.getEntries().isEmpty() && !context.isTrackedCommand()) {
+            // 只读轮次直接沿用运行前基线，省去收尾整仓 write-tree
+            context.setAfterTree(context.getBeforeTree());
+        } else if (!Thread.currentThread().isInterrupted()) {
+            context.setAfterTree(shadowGit.captureTree(context.getWorkspace()).orElse(null));
         }
-        return current.get();
+    }
+
+    private static boolean isEntryRestored(Path workspace, SnapshotEntry entry) {
+        try {
+            Path rootDir = RunSnapshotStore.entryRoot(workspace, entry);
+            Path file = RunSnapshotStore.entryTarget(workspace, entry);
+            if (!file.startsWith(rootDir) || Files.isSymbolicLink(file)) return false;
+            if (!entry.existed()) return Files.notExists(file, LinkOption.NOFOLLOW_LINKS);
+            return entry.originalHash() != null && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                && file.toRealPath().startsWith(rootDir.toRealPath())
+                && entry.originalHash().equals(RunSnapshotStore.hashIfRegularFile(file));
+        } catch (IOException | RuntimeException ignored) {
+            // 检查失败的路径保守视为仍已改动
+            return false;
+        }
+    }
+
+    private static void checkExternalConflict(RunSnapshotRunContext context, String key, Path absolute) {
+        if (!context.getWrittenHashes().containsKey(key)) return;
+        try {
+            if (!Objects.equals(context.getWrittenHashes().get(key), RunSnapshotStore.hashIfRegularFile(absolute))) {
+                context.getConflicts().add(key);
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("检查外部修改失败: " + key, e);
+        }
+    }
+
+    private RunSnapshotRunContext resolveContext(String runId) {
+        RunSnapshotRunContext active = runId == null || runId.isBlank() ? null : activeContexts.get(runId);
+        return active != null ? active : current.get();
     }
 }

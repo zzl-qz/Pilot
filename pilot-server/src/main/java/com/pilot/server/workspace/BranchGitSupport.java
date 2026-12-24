@@ -115,12 +115,8 @@ final class BranchGitSupport {
     }
 
     static String resolveRemote(Path root, String branch, String upstream) {
-        if (!branch.isBlank() && !"HEAD".equals(branch)) {
-            CommandResult cfg = git(root, "config", "--get", "branch." + branch + ".remote");
-            if (cfg.getExitCode() == 0 && !cfg.getOutput().isBlank()) {
-                return cfg.getOutput().strip();
-            }
-        }
+        String configured = configuredBranchRemote(root, branch);
+        if (!configured.isEmpty()) return configured;
         if (!upstream.isBlank() && upstream.contains("/")) {
             return upstream.substring(0, upstream.indexOf('/'));
         }
@@ -130,6 +126,12 @@ final class BranchGitSupport {
             return "origin";
         }
         return remotes.isEmpty() ? "" : remotes.getFirst();
+    }
+
+    private static String configuredBranchRemote(Path root, String branch) {
+        if (branch.isBlank() || "HEAD".equals(branch)) return "";
+        CommandResult cfg = git(root, "config", "--get", "branch." + branch + ".remote");
+        return cfg.getExitCode() == 0 && !cfg.getOutput().isBlank() ? cfg.getOutput().strip() : "";
     }
 
     /** 校验 Git 引用或远端名称，防止连字符选项注入与非法引用语法。 */
@@ -185,22 +187,26 @@ final class BranchGitSupport {
         StringBuilder buf = new StringBuilder();
         for (String line : (diffOutput == null ? "" : diffOutput).split("\n", -1)) {
             if (line.startsWith("diff --git ")) {
-                if (current != null) {
-                    chunks.put(current, buf.toString());
-                }
-                current =
-                    paths.stream().filter(p -> line.equals("diff --git a/" + p + " b/" + p) || line.endsWith(" b/" + p))
-                        .findFirst().orElse(null);
-                buf.setLength(0);
+                flushPatch(chunks, current, buf);
+                current = matchPatchPath(line, paths);
             }
-            if (current != null) {
-                buf.append(line).append('\n');
-            }
+            if (current == null) continue;
+            buf.append(line).append('\n');
         }
-        if (current != null) {
-            chunks.put(current, buf.toString());
-        }
+        flushPatch(chunks, current, buf);
         return chunks;
+    }
+
+    private static void flushPatch(Map<String, String> chunks, String current, StringBuilder buf) {
+        if (current != null) chunks.put(current, buf.toString());
+        buf.setLength(0);
+    }
+
+    private static String matchPatchPath(String line, List<String> paths) {
+        for (String p : paths) {
+            if (line.equals("diff --git a/" + p + " b/" + p) || line.endsWith(" b/" + p)) return p;
+        }
+        return null;
     }
 
     static RemoteWebInfo parseRemoteWeb(String rawUrl) {

@@ -69,45 +69,57 @@ public class LocalCapabilityService {
     }
 
     static List<Path> applicationCandidates(String id, String os, Map<String, String> environment, Path home) {
+        if (HostOs.isMac(os)) return macCandidates(id, home);
+        if (HostOs.isWindows(os)) return windowsCandidates(id, environment);
+        return List.of();
+    }
+
+    private static List<Path> macCandidates(String id, Path home) {
+        List<String> names = switch (id) {
+            case "browser" -> List.of("Google Chrome.app/Contents/MacOS/Google Chrome",
+                "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Firefox.app/Contents/MacOS/firefox");
+            case "office" -> List.of("LibreOffice.app/Contents/MacOS/soffice",
+                "Microsoft Excel.app/Contents/MacOS/Microsoft Excel",
+                "Microsoft PowerPoint.app/Contents/MacOS/Microsoft PowerPoint",
+                "Microsoft Word.app/Contents/MacOS/Microsoft Word");
+            default -> List.of();
+        };
+        if (names.isEmpty()) return List.of();
         List<Path> result = new ArrayList<>();
-        if (HostOs.isMac(os)) {
-            List<String> names = switch (id) {
-                case "browser" -> List.of("Google Chrome.app/Contents/MacOS/Google Chrome",
-                    "Microsoft Edge.app/Contents/MacOS/Microsoft Edge", "Firefox.app/Contents/MacOS/firefox");
-                case "office" -> List.of("LibreOffice.app/Contents/MacOS/soffice",
-                    "Microsoft Excel.app/Contents/MacOS/Microsoft Excel",
-                    "Microsoft PowerPoint.app/Contents/MacOS/Microsoft PowerPoint",
-                    "Microsoft Word.app/Contents/MacOS/Microsoft Word");
-                default -> List.of();
-            };
-            for (Path root : List.of(Path.of("/Applications"), home.resolve("Applications"))) {
-                for (String name : names) {
-                    result.add(root.resolve(name));
-                }
-            }
-        } else if (HostOs.isWindows(os)) {
-            List<String> names = switch (id) {
-                case "browser" -> List.of("Google/Chrome/Application/chrome.exe",
-                    "Microsoft/Edge/Application/msedge.exe", "Mozilla Firefox/firefox.exe");
-                case "office" -> List.of("LibreOffice/program/soffice.exe", "Microsoft Office/root/Office16/EXCEL.EXE",
-                    "Microsoft Office/root/Office16/WINWORD.EXE", "Microsoft Office/root/Office16/POWERPNT.EXE");
-                default -> List.of();
-            };
-            for (String variable : List.of("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) {
-                String base = environment.get(variable);
-                if (base == null || base.isBlank()) {
-                    continue;
-                }
-                try {
-                    for (String name : names) {
-                        result.add(Path.of(base).resolve(name));
-                    }
-                } catch (InvalidPathException ignored) {
-                    // 单个安装目录无效不影响其余候选
-                }
+        for (Path root : List.of(Path.of("/Applications"), home.resolve("Applications"))) {
+            for (String name : names) {
+                result.add(root.resolve(name));
             }
         }
         return result;
+    }
+
+    private static List<Path> windowsCandidates(String id, Map<String, String> environment) {
+        List<String> names = switch (id) {
+            case "browser" -> List.of("Google/Chrome/Application/chrome.exe",
+                "Microsoft/Edge/Application/msedge.exe", "Mozilla Firefox/firefox.exe");
+            case "office" -> List.of("LibreOffice/program/soffice.exe", "Microsoft Office/root/Office16/EXCEL.EXE",
+                "Microsoft Office/root/Office16/WINWORD.EXE", "Microsoft Office/root/Office16/POWERPNT.EXE");
+            default -> List.of();
+        };
+        if (names.isEmpty()) return List.of();
+        List<Path> result = new ArrayList<>();
+        for (String variable : List.of("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) {
+            appendCandidates(result, environment.get(variable), names);
+        }
+        return result;
+    }
+
+    private static void appendCandidates(List<Path> result, String base, List<String> names) {
+        if (base == null || base.isBlank()) return;
+        try {
+            Path root = Path.of(base);
+            for (String name : names) {
+                result.add(root.resolve(name));
+            }
+        } catch (InvalidPathException ignored) {
+            // 单个安装目录无效不影响其余候选
+        }
     }
 
     static LocalCapability discoverForTest(String id, String name, List<String> commands, List<Path> pathEntries,

@@ -144,16 +144,10 @@ public final class SessionExport {
         for (EventEnvelope event : ordered) {
             if (event.payload() instanceof RunStarted started) {
                 shown += flushAssistantRuns(out, pendingByRun);
-                if (started.input() != null && !started.input().isBlank()) {
-                    shown++;
-                    out.append("### 你\n\n").append(safeBody(started.input(), MAX_BODY_CHARS)).append("\n\n");
-                }
+                shown += appendUserInput(out, started.input());
             } else if (event.payload() instanceof RunSteered steered) {
                 shown += flushAssistantRuns(out, pendingByRun);
-                if (steered.input() != null && !steered.input().isBlank()) {
-                    shown++;
-                    out.append("### 你\n\n").append(safeBody(steered.input(), MAX_BODY_CHARS)).append("\n\n");
-                }
+                shown += appendUserInput(out, steered.input());
             } else {
                 String key = event.runId() == null ? "" : event.runId();
                 pendingByRun.computeIfAbsent(key, ignored -> new ArrayList<>()).add(event);
@@ -163,33 +157,43 @@ public final class SessionExport {
         return shown;
     }
 
+    private static int appendUserInput(StringBuilder out, String input) {
+        if (input == null || input.isBlank()) return 0;
+        out.append("### 你\n\n").append(safeBody(input, MAX_BODY_CHARS)).append("\n\n");
+        return 1;
+    }
+
     private static int flushAssistantRuns(StringBuilder out, Map<String, List<EventEnvelope>> pendingByRun) {
-        if (pendingByRun.isEmpty()) {
-            return 0;
-        }
+        if (pendingByRun.isEmpty()) return 0;
         int shown = 0;
         for (Map.Entry<String, List<EventEnvelope>> entry : pendingByRun.entrySet()) {
-            List<AssistantBlock> blocks = AssistantBlockReducer.reconstructFromEvents(entry.getKey(), entry.getValue());
-            List<String> toolSummaries = new ArrayList<>();
-            for (AssistantBlock block : blocks) {
-                if (block.kind() == AssistantBlockKind.TOOL && block.toolCall() != null) {
-                    String agentId = block.toolCall().agentId();
-                    if (agentId != null && !agentId.isBlank()) {
-                        continue;
-                    }
-                    String args = block.toolCall().args();
-                    toolSummaries
-                        .add(block.toolCall().name() + (args == null || args.isBlank() ? "" : " " + clip(args)));
-                } else if (block.kind() == AssistantBlockKind.TEXT && block.text() != null && !block.text().isBlank()) {
-                    shown += flushToolMarker(out, toolSummaries);
-                    shown++;
-                    out.append("### Pilot\n\n").append(safeBody(block.text(), MAX_BODY_CHARS)).append("\n\n");
-                }
-            }
-            shown += flushToolMarker(out, toolSummaries);
+            shown += appendRunBlocks(out, entry.getKey(), entry.getValue());
         }
         pendingByRun.clear();
         return shown;
+    }
+
+    private static int appendRunBlocks(StringBuilder out, String runId, List<EventEnvelope> runEvents) {
+        List<AssistantBlock> blocks = AssistantBlockReducer.reconstructFromEvents(runId, runEvents);
+        List<String> toolSummaries = new ArrayList<>();
+        int shown = 0;
+        for (AssistantBlock block : blocks) {
+            if (block.kind() == AssistantBlockKind.TOOL && block.toolCall() != null) {
+                recordToolSummary(block, toolSummaries);
+            } else if (block.kind() == AssistantBlockKind.TEXT && block.text() != null && !block.text().isBlank()) {
+                shown += flushToolMarker(out, toolSummaries);
+                shown++;
+                out.append("### Pilot\n\n").append(safeBody(block.text(), MAX_BODY_CHARS)).append("\n\n");
+            }
+        }
+        return shown + flushToolMarker(out, toolSummaries);
+    }
+
+    private static void recordToolSummary(AssistantBlock block, List<String> toolSummaries) {
+        String agentId = block.toolCall().agentId();
+        if (agentId != null && !agentId.isBlank()) return;
+        String args = block.toolCall().args();
+        toolSummaries.add(block.toolCall().name() + (args == null || args.isBlank() ? "" : " " + clip(args)));
     }
 
     private static int flushToolMarker(StringBuilder out, List<String> toolSummaries) {
@@ -230,26 +234,31 @@ public final class SessionExport {
         int fenceLength = 0;
         for (String line : LINE_BREAK.split(text, -1)) {
             String trimmed = line.stripLeading();
-            if (fence == 0) {
-                if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-                    char marker = trimmed.charAt(0);
-                    int length = countLeading(trimmed, marker);
-                    String info = trimmed.substring(length);
-                    if (marker == '`' && info.indexOf('`') >= 0) {
-                        continue;
-                    }
-                    fence = marker;
-                    fenceLength = length;
-                }
-            } else {
-                int closingLength = countLeading(trimmed, fence);
-                if (closingLength >= fenceLength && trimmed.substring(closingLength).isBlank()) {
-                    fence = 0;
-                    fenceLength = 0;
-                }
+            if (fence != 0 && isClosingFence(trimmed, fence, fenceLength)) {
+                fence = 0;
+                fenceLength = 0;
+                continue;
             }
+            int opening = fence == 0 ? openingFenceLength(trimmed) : 0;
+            if (opening == 0) continue;
+            fence = trimmed.charAt(0);
+            fenceLength = opening;
         }
         return fence == 0 ? text : text + "\n" + String.valueOf(fence).repeat(fenceLength);
+    }
+
+    private static int openingFenceLength(String trimmed) {
+        if (!trimmed.startsWith("```") && !trimmed.startsWith("~~~")) return 0;
+        char marker = trimmed.charAt(0);
+        int length = countLeading(trimmed, marker);
+        String info = trimmed.substring(length);
+        if (marker == '`' && info.indexOf('`') >= 0) return 0;
+        return length;
+    }
+
+    private static boolean isClosingFence(String trimmed, char fence, int fenceLength) {
+        int closingLength = countLeading(trimmed, fence);
+        return closingLength >= fenceLength && trimmed.substring(closingLength).isBlank();
     }
 
     private static int countLeading(String text, char target) {

@@ -14,7 +14,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -75,20 +74,9 @@ class RunSnapshotCommandTracker {
             Path directory = commandTrackingDirectory(context.getRunId(), id);
             try {
                 Files.createDirectories(directory);
-                if (shadowGit != null && shadowGit.isAvailable() && budgetNanos > 0 && allowShadowGit) {
-                    Optional<String> tree = shadowGit.captureTree(normalized);
-                    if (tree.isPresent()) {
-                        List<String> preGitStatus = WorkspaceGit.insideGitRepo(normalized)
-                            ? RunSnapshotCommandFallback.gitStatusPorcelainPaths(normalized,
-                                GIT_STATUS_PRE_TIMEOUT_MILLIS).orElse(List.of())
-                            : List.of();
-                        CommandBaseline baseline = new CommandBaseline(normalized.toString(), Map.of(), List.of(),
-                            tree.get(), preGitStatus, System.currentTimeMillis());
-                        Files.writeString(directory.resolve("baseline.json"),
-                            store.getMapper().writeValueAsString(baseline));
-                        return new CommandChangeTracker.Handle(context.getRunId(), id);
-                    }
-                }
+                CommandChangeTracker.Handle shadowHandle =
+                    tryBeginShadowBaseline(context, normalized, directory, id, budgetNanos, allowShadowGit);
+                if (shadowHandle != null) return shadowHandle;
                 long deadline = System.nanoTime() + budgetNanos;
                 CommandBaseline baseline = commandInventory(normalized, directory.resolve(RunSnapshotStore.FILES_DIR),
                     deadline, Map.of(), recorder);
@@ -117,15 +105,7 @@ class RunSnapshotCommandTracker {
         synchronized (finishLock) {
             Path directory = commandTrackingDirectory(handle.runId(), handle.id());
             Path resultFile = directory.resolve("result.json");
-            if (Files.isRegularFile(resultFile)) {
-                try {
-                    return store.getMapper().readValue(Files.readString(resultFile), CommandChangeTracker.Result.class);
-                } catch (IOException e) {
-                    return new CommandChangeTracker.Result(List.of(), false, "命令变更结果损坏");
-                } finally {
-                    pruneCommandBaseline(directory);
-                }
-            }
+            if (Files.isRegularFile(resultFile)) return readCachedResult(directory, resultFile);
             Path baselineFile = directory.resolve("baseline.json");
             if (!Files.isRegularFile(baselineFile)) {
                 pruneCommandBaseline(directory);
@@ -227,38 +207,66 @@ class RunSnapshotCommandTracker {
         long size = attributes.size();
         String hash = size <= MAX_COMMAND_HASH_BYTES ? RunSnapshotStore.hashIfRegularFile(file)
             : "large:" + size + ":" + attributes.lastModifiedTime().toMillis();
-        boolean copied = false;
-        if (backupTarget != null && size <= RunSnapshotStore.MAX_SNAPSHOT_BYTES
-            && backedUpBytes[0] + size <= MAX_COMMAND_BACKUP_BYTES) {
-            Files.createDirectories(backupTarget.getParent());
-            Files.copy(file, backupTarget, StandardCopyOption.REPLACE_EXISTING);
-            backedUpBytes[0] += size;
-            copied = true;
-        }
-        return new CommandFile(hash, copied);
+        boolean canBackup = backupTarget != null && size <= RunSnapshotStore.MAX_SNAPSHOT_BYTES
+            && backedUpBytes[0] + size <= MAX_COMMAND_BACKUP_BYTES;
+        if (!canBackup) return new CommandFile(hash, false);
+        Files.createDirectories(backupTarget.getParent());
+        Files.copy(file, backupTarget, StandardCopyOption.REPLACE_EXISTING);
+        backedUpBytes[0] += size;
+        return new CommandFile(hash, true);
     }
 
     void cleanupCommandSnapshots(String runId, Path runDirectory) {
         Path commands = runDirectory.resolve(RunSnapshotStore.COMMANDS_DIR);
-        if (!Files.isDirectory(commands)) {
-            return;
-        }
-        try (Stream<Path> entries = Files.list(commands)) {
+        if (!Files.isDirectory(commands)) return;
+        try {
             Instant staleBefore = Instant.now().minusSeconds(COMMAND_BASELINE_MAX_AGE_SECONDS);
-            for (Path entry : entries.toList()) {
-                Path baseline = entry.resolve("baseline.json");
-                if (!Files.exists(baseline) || Files.getLastModifiedTime(baseline).toInstant().isBefore(staleBefore)) {
-                    FileTrees.delete(entry);
-                }
+            for (Path entry : listEntries(commands)) {
+                deleteIfStaleCommandEntry(entry, staleBefore);
             }
-            try (Stream<Path> remaining = Files.list(commands)) {
-                if (remaining.findAny().isEmpty()) {
-                    Files.deleteIfExists(commands);
-                }
-            }
+            if (listEntries(commands).isEmpty()) Files.deleteIfExists(commands);
         } catch (IOException e) {
             log.warn("清理命令快照失败 {}", runId, e);
         }
+    }
+
+    private CommandChangeTracker.Handle tryBeginShadowBaseline(RunSnapshotRunContext context, Path normalized,
+        Path directory, String id, long budgetNanos, boolean allowShadowGit) throws IOException {
+        if (shadowGit == null || !shadowGit.isAvailable() || budgetNanos <= 0 || !allowShadowGit) return null;
+        String tree = shadowGit.captureTree(normalized).orElse(null);
+        if (tree == null) return null;
+        List<String> preGitStatus = WorkspaceGit.insideGitRepo(normalized)
+            ? RunSnapshotCommandFallback.gitStatusPorcelainPaths(normalized, GIT_STATUS_PRE_TIMEOUT_MILLIS)
+                .orElse(List.of())
+            : List.of();
+        CommandBaseline baseline = new CommandBaseline(normalized.toString(), Map.of(), List.of(), tree, preGitStatus,
+            System.currentTimeMillis());
+        Files.writeString(directory.resolve("baseline.json"), store.getMapper().writeValueAsString(baseline));
+        return new CommandChangeTracker.Handle(context.getRunId(), id);
+    }
+
+    private CommandChangeTracker.Result readCachedResult(Path directory, Path resultFile) {
+        try {
+            return store.getMapper().readValue(Files.readString(resultFile), CommandChangeTracker.Result.class);
+        } catch (IOException e) {
+            return new CommandChangeTracker.Result(List.of(), false, "命令变更结果损坏");
+        } finally {
+            pruneCommandBaseline(directory);
+        }
+    }
+
+    private static List<Path> listEntries(Path dir) throws IOException {
+        try (Stream<Path> entries = Files.list(dir)) {
+            return entries.toList();
+        }
+    }
+
+    private static void deleteIfStaleCommandEntry(Path entry, Instant staleBefore) throws IOException {
+        Path baseline = entry.resolve("baseline.json");
+        if (Files.exists(baseline) && !Files.getLastModifiedTime(baseline).toInstant().isBefore(staleBefore)) {
+            return;
+        }
+        FileTrees.delete(entry);
     }
 
     private CommandChangeTracker.Result finishInventoryCommand(CommandChangeTracker.Handle handle, Path directory,
@@ -279,25 +287,27 @@ class RunSnapshotCommandTracker {
         Path filesRoot = directory.resolve(RunSnapshotStore.FILES_DIR).normalize();
         for (String name : changed) {
             CommandFile before = baseline.getFiles().get(name);
-            byte[] content = null;
-            if (before != null && before.isBackedUp()) {
-                Path backup = filesRoot.resolve(name).normalize();
-                Checks.isTrue(backup.startsWith(filesRoot) && Files.isRegularFile(backup),
-                    () -> new IOException("命令基线备份缺失: " + name));
-                content = Files.readAllBytes(backup);
-            }
+            byte[] content = readInventoryBackup(filesRoot, name, before);
             externalChanges.record(handle.runId(), workspace.resolve(name),
                 new SnapshotSink.FileSnapshot(before != null, content, before == null ? "" : before.getHash()));
         }
-        String warning = skippedWarning(untracked);
         long metadataOnlyFiles = baseline.getFiles().values().stream().filter(CommandFile::metadataOnly).count();
-        if (metadataOnlyFiles > 0) {
-            if (!warning.isBlank()) {
-                warning += "；";
-            }
-            warning += metadataOnlyFiles + " 个文件仅按大小和修改时间检测变化，未保存原内容，可能漏报同大小、同修改时间的改动。";
-        }
+        String warning = appendMetadataOnlyWarning(skippedWarning(untracked), metadataOnlyFiles);
         return new CommandChangeTracker.Result(changed, true, warning);
+    }
+
+    private static byte[] readInventoryBackup(Path filesRoot, String name, CommandFile before) throws IOException {
+        if (before == null || !before.isBackedUp()) return null;
+        Path backup = filesRoot.resolve(name).normalize();
+        Checks.isTrue(backup.startsWith(filesRoot) && Files.isRegularFile(backup),
+            () -> new IOException("命令基线备份缺失: " + name));
+        return Files.readAllBytes(backup);
+    }
+
+    private static String appendMetadataOnlyWarning(String warning, long metadataOnlyFiles) {
+        if (metadataOnlyFiles <= 0) return warning;
+        String prefix = warning.isBlank() ? "" : warning + "；";
+        return prefix + metadataOnlyFiles + " 个文件仅按大小和修改时间检测变化，未保存原内容，可能漏报同大小、同修改时间的改动。";
     }
 
     /** 释放占磁盘的整仓 files/ 副本与 baseline.json，保留轻量 result.json 供同轮幂等查询。 */

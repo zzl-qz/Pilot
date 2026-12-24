@@ -89,20 +89,19 @@ public class WorkspaceService {
     /** 浏览本地目录；rawPath 为空时返回用户主目录。 */
     public BrowseResult browse(String rawPath) {
         Path directory = rawPath == null || rawPath.isBlank() ? home() : requireDirectory(rawPath);
-        List<DirectoryEntry> children = new ArrayList<>();
-        boolean truncated = false;
+        List<Path> dirs;
         try (Stream<Path> stream = Files.list(directory)) {
-            List<Path> dirs = stream.filter(Files::isDirectory).filter(path -> !isNoisy(path))
+            dirs = stream.filter(Files::isDirectory).filter(path -> !isNoisy(path))
                 .sorted(Comparator.comparing(path -> path.getFileName().toString().toLowerCase(Locale.ROOT))).toList();
-            for (Path child : dirs) {
-                if (children.size() >= MAX_DIRECTORIES) {
-                    truncated = true;
-                    break;
-                }
-                children.add(new DirectoryEntry(child.getFileName().toString(), child.toAbsolutePath().toString()));
-            }
         } catch (IOException e) {
             throw new UncheckedIOException("无法读取目录: " + directory, e);
+        }
+        boolean truncated = dirs.size() > MAX_DIRECTORIES;
+        int limit = Math.min(dirs.size(), MAX_DIRECTORIES);
+        List<DirectoryEntry> children = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            Path child = dirs.get(i);
+            children.add(new DirectoryEntry(child.getFileName().toString(), child.toAbsolutePath().toString()));
         }
 
         Path parent = directory.getParent();
@@ -166,16 +165,19 @@ public class WorkspaceService {
             return true;
         }
         for (Project project : projects == null ? List.<Project>of() : projects.list()) {
-            for (String folder : project.folders()) {
-                if (requested.startsWith(realPath(Path.of(folder)))) {
-                    return true;
-                }
-            }
+            if (projectContains(project, requested)) return true;
         }
         for (Session session : sessions == null ? List.<Session>of() : sessions.list()) {
             if (session.workspace() != null && requested.startsWith(realPath(Path.of(session.workspace())))) {
                 return true;
             }
+        }
+        return false;
+    }
+
+    private static boolean projectContains(Project project, Path requested) {
+        for (String folder : project.folders()) {
+            if (requested.startsWith(realPath(Path.of(folder)))) return true;
         }
         return false;
     }

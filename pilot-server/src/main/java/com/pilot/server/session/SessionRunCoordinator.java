@@ -210,12 +210,8 @@ class SessionRunCoordinator {
 
         // 2. 运行中的消息先进入本会话排队队列，等本轮结束后按序自动启动
         String activeRun = runStarter.activeRun(id).orElse(null);
-        if (activeRun != null) {
-            ResponseEntity<MessageResponse> queued = tryFollowup(id, activeRun, pending);
-            if (queued != null) {
-                return queued;
-            }
-        }
+        ResponseEntity<MessageResponse> activeQueued = activeRun == null ? null : tryFollowup(id, activeRun, pending);
+        if (activeQueued != null) return activeQueued;
 
         // 3. 抢占运行槽位；失败时退化为排队或按工作区写冲突策略处理
         String runId = runStarter.claimRun(id, mode).orElse(null);
