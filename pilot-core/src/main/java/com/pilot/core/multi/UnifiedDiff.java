@@ -3,6 +3,7 @@ package com.pilot.core.multi;
 import com.github.difflib.DiffUtils;
 import com.github.difflib.algorithm.DiffAlgorithmListener;
 import com.github.difflib.algorithm.myers.MyersDiff;
+import com.github.difflib.patch.AbstractDelta;
 import com.github.difflib.patch.DeltaType;
 import com.pilot.core.nativebridge.PilotNativeGit;
 import com.pilot.kit.util.Checks;
@@ -87,14 +88,13 @@ public final class UnifiedDiff {
         out.append("diff --git a/").append(target).append(" b/").append(target).append('\n');
         out.append("deleted file mode 100644\n");
         out.append("--- a/").append(target).append("\n+++ /dev/null\n");
-        if (!lines.isEmpty()) {
-            out.append("@@ -1,").append(lines.size()).append(" +0,0 @@\n");
-            for (String line : lines) {
-                out.append('-').append(line).append('\n');
-            }
-            if (!oldText.endsWith("\n") && !oldText.endsWith("\r")) {
-                out.append("\\ No newline at end of file\n");
-            }
+        if (lines.isEmpty()) return out.toString();
+        out.append("@@ -1,").append(lines.size()).append(" +0,0 @@\n");
+        for (String line : lines) {
+            out.append('-').append(line).append('\n');
+        }
+        if (!oldText.endsWith("\n") && !oldText.endsWith("\r")) {
+            out.append("\\ No newline at end of file\n");
         }
         return out.toString();
     }
@@ -138,16 +138,12 @@ public final class UnifiedDiff {
             if (mark == ' ') {
                 cursor++;
             } else if (mark == '-') {
-                if (first < 0) {
-                    first = cursor;
-                }
+                first = first < 0 ? cursor : first;
                 last = cursor;
                 cursor++;
             } else if (mark == '+') {
                 int point = Math.max(1, cursor - (first < 0 ? 1 : 0));
-                if (first < 0) {
-                    first = point;
-                }
+                first = first < 0 ? point : first;
                 last = Math.max(last, first);
             }
         }
@@ -306,23 +302,29 @@ public final class UnifiedDiff {
     private static void appendLargeDiff(List<Op> ops, List<String> left, List<String> right) {
         // Myers 的搜索成本随总行数和编辑距离增长，按输入规模动态收紧搜索深度
         int limit = (int) Math.min(MAX_EDIT_DISTANCE, MAX_CELLS / ((long) left.size() + right.size()));
-        if (limit >= 2 && Math.abs(left.size() - right.size()) <= limit) {
-            try {
-                var patch = DiffUtils.diff(left, right, new MyersDiff<>(), new EditDistanceLimit(limit), true);
-                for (var delta : patch.getDeltas()) {
-                    if (delta.getType() == DeltaType.EQUAL) {
-                        delta.getSource().getLines().forEach(line -> ops.add(new Op(' ', line)));
-                    } else {
-                        delta.getSource().getLines().forEach(line -> ops.add(new Op('-', line)));
-                        delta.getTarget().getLines().forEach(line -> ops.add(new Op('+', line)));
-                    }
-                }
-                return;
-            } catch (EditDistanceExceeded ignored) {
-                // 大面积改写超过搜索上限，回退为整段替换展示
-            }
+        if (limit < 2 || Math.abs(left.size() - right.size()) > limit || !tryAppendMyersDiff(ops, left, right, limit)) {
+            appendReplacement(ops, left, right);
         }
-        appendReplacement(ops, left, right);
+    }
+
+    private static boolean tryAppendMyersDiff(List<Op> ops, List<String> left, List<String> right, int limit) {
+        try {
+            var patch = DiffUtils.diff(left, right, new MyersDiff<>(), new EditDistanceLimit(limit), true);
+            patch.getDeltas().forEach(delta -> appendDelta(ops, delta));
+            return true;
+        } catch (EditDistanceExceeded ignored) {
+            // 大面积改写超过搜索上限，回退为整段替换展示
+            return false;
+        }
+    }
+
+    private static void appendDelta(List<Op> ops, AbstractDelta<String> delta) {
+        if (delta.getType() == DeltaType.EQUAL) {
+            delta.getSource().getLines().forEach(line -> ops.add(new Op(' ', line)));
+            return;
+        }
+        delta.getSource().getLines().forEach(line -> ops.add(new Op('-', line)));
+        delta.getTarget().getLines().forEach(line -> ops.add(new Op('+', line)));
     }
 
     private static void appendReplacement(List<Op> ops, List<String> left, List<String> right) {

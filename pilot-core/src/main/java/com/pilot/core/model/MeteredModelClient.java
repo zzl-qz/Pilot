@@ -144,16 +144,15 @@ public class MeteredModelClient extends DelegatingModelClient {
         if (model != null && !model.isBlank()) {
             previousModel = model;
         }
-        for (int attempt = 0;; attempt++) {
-            AtomicLong first = new AtomicLong(-1);
-            try {
-                return attempt(target, outbound, tools, text, reasoning, streaming, first);
-            } catch (RuntimeException failure) {
-                if (attempt != 0 || first.get() >= 0 || Thread.currentThread().isInterrupted()
-                        || !target.disableRejectedCache(failure)) {
-                    throw failure;
-                }
+        AtomicLong first = new AtomicLong(-1);
+        try {
+            return attempt(target, outbound, tools, text, reasoning, streaming, first);
+        } catch (RuntimeException failure) {
+            if (first.get() >= 0 || Thread.currentThread().isInterrupted()
+                    || !target.disableRejectedCache(failure)) {
+                throw failure;
             }
+            return attempt(target, outbound, tools, text, reasoning, streaming, new AtomicLong(-1));
         }
     }
 
@@ -261,24 +260,27 @@ public class MeteredModelClient extends DelegatingModelClient {
         String key = purpose + ":" + Thread.currentThread().threadId();
         String modelKey = profile.provider() + ":" + profile.model();
         Baseline old = previous.put(key, new Baseline(modelKey, toolHash, List.copyOf(stableHashes)));
-        String reason = "initial";
-        int common = 0;
-        if (old != null) {
-            if (!old.getModel().equals(modelKey)) {
-                reason = "model_changed";
-            } else if (!old.getTools().equals(toolHash)) {
-                reason = "tools_changed";
-            } else {
-                while (common < stableHashes.size() && common < old.getMessages().size()
-                        && stableHashes.get(common).equals(old.getMessages().get(common))) {
-                    common++;
-                }
-                reason = common == old.getMessages().size()
-                        ? "append_only"
-                        : common == 0 ? "instructions_changed" : "history_changed";
-            }
+        String digest = hash(toolHash + String.join("", hashes));
+        if (old == null) return new RequestReport.Prefix(profile.cacheMode(), digest, 0, "initial");
+        if (!old.getModel().equals(modelKey)) {
+            return new RequestReport.Prefix(profile.cacheMode(), digest, 0, "model_changed");
         }
-        return new RequestReport.Prefix(profile.cacheMode(), hash(toolHash + String.join("", hashes)), common, reason);
+        if (!old.getTools().equals(toolHash)) {
+            return new RequestReport.Prefix(profile.cacheMode(), digest, 0, "tools_changed");
+        }
+        int common = commonPrefixLength(stableHashes, old.getMessages());
+        String reason = common == old.getMessages().size()
+                ? "append_only"
+                : common == 0 ? "instructions_changed" : "history_changed";
+        return new RequestReport.Prefix(profile.cacheMode(), digest, common, reason);
+    }
+
+    private static int commonPrefixLength(List<String> current, List<String> prior) {
+        int common = 0;
+        while (common < current.size() && common < prior.size() && current.get(common).equals(prior.get(common))) {
+            common++;
+        }
+        return common;
     }
 
     private static boolean isTrailingEphemeral(Message message) {

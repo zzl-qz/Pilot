@@ -167,19 +167,16 @@ public class QuestionBroker {
         if (entry == null) {
             return false;
         }
-        if (checkSession) {
-            String owner = entry.getQuestion().sessionId();
-            String candidate = Copies.trimmed(sessionId);
-            if (!owner.isEmpty() && !owner.equals(candidate)) {
-                return false;
-            }
-        }
-        if (!waiting.remove(cleanCallId, entry)) {
-            return false;
-        }
+        if (checkSession && !matchesSession(entry, sessionId)) return false;
+        if (!waiting.remove(cleanCallId, entry)) return false;
         boolean completed = entry.getFuture().complete(choice.strip());
         notifyListeners();
         return completed;
+    }
+
+    private static boolean matchesSession(Entry entry, String sessionId) {
+        String owner = entry.getQuestion().sessionId();
+        return owner.isEmpty() || owner.equals(Copies.trimmed(sessionId));
     }
 
     private void notifyListeners() {

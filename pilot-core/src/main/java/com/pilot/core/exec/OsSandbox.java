@@ -113,12 +113,8 @@ public final class OsSandbox {
             return SandboxMode.DANGER_FULL_ACCESS;
         }
         Supplier<SandboxMode> supplier = runtimeModeSupplier;
-        if (supplier != null) {
-            SandboxMode mode = supplier.get();
-            if (mode != null) {
-                return mode;
-            }
-        }
+        SandboxMode mode = supplier == null ? null : supplier.get();
+        if (mode != null) return mode;
         return sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 

@@ -233,24 +233,29 @@ public class WireModelClient implements ModelClient {
 
         StringBuilder content = new StringBuilder(msg.content() == null ? "" : msg.content());
         List<WireAttachment> attachments = new ArrayList<>();
-        if (msg.attachments() != null) {
-            for (Attachment att : msg.attachments()) {
-                if (att == null || !att.image()) {
-                    continue;
-                }
-                ModelHttp.ContentPart part = ModelHttp.imagePart(att);
-                if (part instanceof ModelHttp.ImagePart img) {
-                    attachments.add(new WireAttachment(img.mimeType(), img.base64(), att.name()));
-                } else if (part instanceof ModelHttp.TextPart fallback && !fallback.text().isBlank()) {
-                    if (!content.isEmpty()) {
-                        content.append('\n');
-                    }
-                    content.append(fallback.text());
-                }
-            }
-        }
+        appendImageAttachments(msg.attachments(), content, attachments);
         return new WireMessage(msg.role(), content.toString(), calls, msg.toolCallId(),
                 ReasoningEnvelope.displayText(stored), attachments);
+    }
+
+    private static void appendImageAttachments(List<Attachment> sourceAttachments, StringBuilder content,
+            List<WireAttachment> attachments) {
+        if (sourceAttachments == null) return;
+        for (Attachment att : sourceAttachments) {
+            if (att == null || !att.image()) continue;
+            appendImageAttachment(att, content, attachments);
+        }
+    }
+
+    private static void appendImageAttachment(Attachment att, StringBuilder content, List<WireAttachment> attachments) {
+        ModelHttp.ContentPart part = ModelHttp.imagePart(att);
+        if (part instanceof ModelHttp.ImagePart img) {
+            attachments.add(new WireAttachment(img.mimeType(), img.base64(), att.name()));
+            return;
+        }
+        if (!(part instanceof ModelHttp.TextPart fallback) || fallback.text().isBlank()) return;
+        if (!content.isEmpty()) content.append('\n');
+        content.append(fallback.text());
     }
 
     private ModelResponse toModelResponse(WireResponse res) {

@@ -285,13 +285,11 @@ public class OpenAiCompatibleModelClient implements ModelClient {
                 streamTimeouts.interEventIdleTimeout(), streamTimeouts.heartbeatLimit(), BoundedHttp.STREAM_BYTES)) {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 response.enableByteProgress();
-                try (InputStream stream = response.body()) {
-                    String rawError = new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
-                    RetryAction retry = classifyHttpFailure(response.statusCode(), response.headers(), rawError,
-                            new AttemptState(messages, replay, outputParam, switchedOutputParam, startedAt), false);
-                    return chatStreamInternal(messages, tools, textDelta, reasoningDelta,
-                            retry == RetryAction.SWITCH_OUTPUT_PARAM || switchedOutputParam);
-                }
+                RetryAction retry = classifyHttpFailure(response.statusCode(), response.headers(),
+                        readErrorBody(response.body()),
+                        new AttemptState(messages, replay, outputParam, switchedOutputParam, startedAt), false);
+                return chatStreamInternal(messages, tools, textDelta, reasoningDelta,
+                        retry == RetryAction.SWITCH_OUTPUT_PARAM || switchedOutputParam);
             }
             if (SseReader.isHtmlContentType(response.headers())) {
                 response.enableByteProgress();
@@ -307,6 +305,12 @@ public class OpenAiCompatibleModelClient implements ModelClient {
         } catch (IOException e) {
             // 流式响应中途断连归为网络类，便于上层按预算退避重连
             throw ModelHttp.wrapIo(e, "流式模型请求失败（" + elapsedMs(startedAt) + " ms）：" + ModelHttp.ioDetail(e));
+        }
+    }
+
+    private static String readErrorBody(InputStream body) throws IOException {
+        try (InputStream stream = body) {
+            return new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
         }
     }
 

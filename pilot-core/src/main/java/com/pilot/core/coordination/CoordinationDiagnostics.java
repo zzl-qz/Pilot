@@ -28,20 +28,16 @@ final class CoordinationDiagnostics {
         // 汇总所有未关闭协作请求与任务交接构成的有向等待图
         Map<String, Set<String>> waitFor = new LinkedHashMap<>();
         for (CoordinationRequest request : requests) {
-            if (request.status().open()) {
-                waitFor.computeIfAbsent(request.fromSessionId(), ignored -> new LinkedHashSet<>())
-                    .add(request.toSessionId());
-            }
+            if (!request.status().open()) continue;
+            waitFor.computeIfAbsent(request.fromSessionId(), ignored -> new LinkedHashSet<>())
+                .add(request.toSessionId());
         }
         for (CoordinationHandoff handoff : handoffs) {
-            if (handoff.status().open()) {
-                waitFor.computeIfAbsent(handoff.fromSessionId(), ignored -> new LinkedHashSet<>())
-                    .add(handoff.toSessionId());
-            }
+            if (!handoff.status().open()) continue;
+            waitFor.computeIfAbsent(handoff.fromSessionId(), ignored -> new LinkedHashSet<>())
+                .add(handoff.toSessionId());
         }
-        if (waitFor.isEmpty()) {
-            return List.of();
-        }
+        if (waitFor.isEmpty()) return List.of();
 
         List<CoordinationAlert> alerts = new ArrayList<>();
         detectDeadlocks(waitFor, alerts);
@@ -64,12 +60,7 @@ final class CoordinationDiagnostics {
         Set<String> inPath, Set<String> seenSignatures, List<CoordinationAlert> alerts) {
         for (String next : waitFor.getOrDefault(current, Set.of())) {
             if (next.equals(origin) && path.size() >= 2) {
-                List<String> canonical = canonicalCycle(path);
-                String signature = String.join("->", canonical);
-                if (seenSignatures.add(signature)) {
-                    alerts.add(new CoordinationAlert(CoordinationAlert.DEADLOCK, canonical,
-                        "检测到会话互相等待（" + canonical.size() + " 个会话形成等待环路），请撤销或人工介入其中一项请求/交接"));
-                }
+                recordDeadlockCycle(path, seenSignatures, alerts);
             } else if (!inPath.contains(next) && waitFor.containsKey(next)) {
                 inPath.add(next);
                 path.add(next);
@@ -78,6 +69,14 @@ final class CoordinationDiagnostics {
                 inPath.remove(next);
             }
         }
+    }
+
+    private static void recordDeadlockCycle(List<String> path, Set<String> seenSignatures,
+        List<CoordinationAlert> alerts) {
+        List<String> canonical = canonicalCycle(path);
+        if (!seenSignatures.add(String.join("->", canonical))) return;
+        alerts.add(new CoordinationAlert(CoordinationAlert.DEADLOCK, canonical,
+            "检测到会话互相等待（" + canonical.size() + " 个会话形成等待环路），请撤销或人工介入其中一项请求/交接"));
     }
 
     /**
@@ -100,20 +99,22 @@ final class CoordinationDiagnostics {
     private static void detectStalledDependencies(Map<String, Set<String>> waitFor,
         Map<String, CoordinationSessionView> byId, List<CoordinationAlert> alerts) {
         for (Map.Entry<String, Set<String>> entry : waitFor.entrySet()) {
-            String waiter = entry.getKey();
             for (String target : entry.getValue()) {
-                CoordinationSessionView view = byId.get(target);
-                if (view == null) {
-                    continue;
-                }
-                if (view.stalled()) {
-                    alerts.add(new CoordinationAlert(CoordinationAlert.STALLED_DEPENDENCY, List.of(waiter, target),
-                        "等待中的目标会话长时间无新活动（疑似停滞），建议切换查看或撤销待处理请求"));
-                } else if (BROKEN_TARGET_STATUSES.contains(view.status())) {
-                    alerts.add(new CoordinationAlert(CoordinationAlert.STALLED_DEPENDENCY, List.of(waiter, target),
-                        "等待中的目标会话已异常停止（" + statusLabel(view.status()) + "），不会自动回应待处理请求"));
-                }
+                checkTargetDependency(entry.getKey(), target, byId, alerts);
             }
+        }
+    }
+
+    private static void checkTargetDependency(String waiter, String target,
+        Map<String, CoordinationSessionView> byId, List<CoordinationAlert> alerts) {
+        CoordinationSessionView view = byId.get(target);
+        if (view == null) return;
+        if (view.stalled()) {
+            alerts.add(new CoordinationAlert(CoordinationAlert.STALLED_DEPENDENCY, List.of(waiter, target),
+                "等待中的目标会话长时间无新活动（疑似停滞），建议切换查看或撤销待处理请求"));
+        } else if (BROKEN_TARGET_STATUSES.contains(view.status())) {
+            alerts.add(new CoordinationAlert(CoordinationAlert.STALLED_DEPENDENCY, List.of(waiter, target),
+                "等待中的目标会话已异常停止（" + statusLabel(view.status()) + "），不会自动回应待处理请求"));
         }
     }
 

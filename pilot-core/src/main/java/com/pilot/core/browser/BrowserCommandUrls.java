@@ -147,14 +147,12 @@ final class BrowserCommandUrls {
         if (BrowserHostPolicy.isLinkLocalOrMetadataHost(host)) {
             return "已拦截受保护的云元数据或链路本地地址: " + url;
         }
-        if (BrowserHostPolicy.isPrivateLanIpv4(host)) {
-            if (allowPrivateLanHost != null && allowPrivateLanHost.test(host)) {
-                return null;
-            }
-            return "私有局域网地址 " + host
-                    + " 未在白名单（PILOT_BROWSER_ALLOW_HOSTS）中；请加入白名单，或传 external=true 与 purpose 申请审批后访问: " + url;
+        if (!BrowserHostPolicy.isPrivateLanIpv4(host)) {
+            return "browser 只能打开本机地址（localhost / 127.0.0.1 / [::1]）: " + url + "；外部网页内容请用 web_fetch";
         }
-        return "browser 只能打开本机地址（localhost / 127.0.0.1 / [::1]）: " + url + "；外部网页内容请用 web_fetch";
+        if (allowPrivateLanHost != null && allowPrivateLanHost.test(host)) return null;
+        return "私有局域网地址 " + host
+                + " 未在白名单（PILOT_BROWSER_ALLOW_HOSTS）中；请加入白名单，或传 external=true 与 purpose 申请审批后访问: " + url;
     }
 
     static String checkExternalUrl(String value) {

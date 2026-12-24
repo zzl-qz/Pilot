@@ -149,26 +149,26 @@ final class ReasoningEnvelopeCodec {
             List<ToolCall> calls, String source) {
         List<Map<String, Object>> items = new ArrayList<>();
         for (Map<String, Object> block : orderedBlocks) {
-            switch (Objects.toString(block.get("type"), "")) {
-                case "text" -> {
-                    String part = Objects.toString(block.get("text"), "");
-                    if (!part.isEmpty()) {
-                        items.add(Map.of("type", "text", "size", part.length()));
-                    }
-                }
-                case "tool_use" -> items.add(Map.of("type", "tool_use", "id", Objects.toString(block.get("id"), "")));
-                case "thinking", "redacted_thinking" -> items.add(block);
-                default -> {
-                    // 原生服务端操作不映射成本地工具调用
-                }
-            }
+            appendEncodedAnthropicBlock(items, block);
         }
-        if (items.isEmpty() || (items.size() == 1 && "text".equals(items.getFirst().get("type")))) {
-            return "";
-        }
+        if (items.isEmpty() || (items.size() == 1 && "text".equals(items.getFirst().get("type")))) return "";
         Map<String, Object> payload = Map.of("items", items, "digest", outputDigest(mapper, text, calls));
         return ReasoningEnvelope.bind(ReasoningEnvelope.ANTHROPIC_BLOCKS_PREFIX + mapper.writeValueAsString(payload),
                 source);
+    }
+
+    private static void appendEncodedAnthropicBlock(List<Map<String, Object>> items, Map<String, Object> block) {
+        switch (Objects.toString(block.get("type"), "")) {
+            case "text" -> {
+                String part = Objects.toString(block.get("text"), "");
+                if (!part.isEmpty()) items.add(Map.of("type", "text", "size", part.length()));
+            }
+            case "tool_use" -> items.add(Map.of("type", "tool_use", "id", Objects.toString(block.get("id"), "")));
+            case "thinking", "redacted_thinking" -> items.add(block);
+            default -> {
+                // 原生服务端操作不映射成本地工具调用
+            }
+        }
     }
 
     /**
@@ -177,43 +177,48 @@ final class ReasoningEnvelopeCodec {
     static List<Map<String, Object>> decodeAnthropicOutput(ObjectMapper mapper, Message message, String source,
             boolean allowUnsigned) {
         JsonNode items = decodeOutput(mapper, message, source, ReasoningEnvelope.ANTHROPIC_BLOCKS_PREFIX);
-        if (items == null) {
-            return List.of();
-        }
+        if (items == null) return List.of();
         List<Map<String, Object>> blocks = new ArrayList<>();
-        int offset = 0;
-        int nextCall = 0;
+        int[] cursors = new int[2]; // [0]=正文偏移, [1]=下个工具调用下标
         for (JsonNode item : items) {
-            switch (ModelHttp.text(item.get("type"))) {
-                case "text" -> {
-                    int size = item.path("size").asInt(-1);
-                    if (size <= 0 || size > message.content().length() - offset) {
-                        return List.of();
-                    }
-                    blocks.add(Map.of("type", "text", "text", message.content().substring(offset, offset + size)));
-                    offset += size;
-                }
-                case "tool_use" -> {
-                    if (nextCall >= message.toolCalls().size()) {
-                        return List.of();
-                    }
-                    ToolCall call = message.toolCalls().get(nextCall++);
-                    if (!call.callId().equals(ModelHttp.text(item.get("id")))) {
-                        return List.of();
-                    }
-                    blocks.add(Map.of("type", "tool_use", "id", call.callId(), "name", call.name(), "input",
-                            call.args() == null ? Map.of() : call.args()));
-                }
-                default -> appendThinking(blocks, item, allowUnsigned);
-            }
+            if (!decodeAnthropicItem(blocks, item, message, allowUnsigned, cursors)) return List.of();
         }
-        if (nextCall != message.toolCalls().size()) {
-            return List.of();
-        }
-        if (offset < message.content().length()) {
-            blocks.add(Map.of("type", "text", "text", message.content().substring(offset)));
+        if (cursors[1] != message.toolCalls().size()) return List.of();
+        if (cursors[0] < message.content().length()) {
+            blocks.add(Map.of("type", "text", "text", message.content().substring(cursors[0])));
         }
         return List.copyOf(blocks);
+    }
+
+    private static boolean decodeAnthropicItem(List<Map<String, Object>> blocks, JsonNode item, Message message,
+            boolean allowUnsigned, int[] cursors) {
+        return switch (ModelHttp.text(item.get("type"))) {
+            case "text" -> decodeAnthropicTextItem(blocks, item, message, cursors);
+            case "tool_use" -> decodeAnthropicToolUseItem(blocks, item, message, cursors);
+            default -> {
+                appendThinking(blocks, item, allowUnsigned);
+                yield true;
+            }
+        };
+    }
+
+    private static boolean decodeAnthropicTextItem(List<Map<String, Object>> blocks, JsonNode item, Message message,
+            int[] cursors) {
+        int size = item.path("size").asInt(-1);
+        if (size <= 0 || size > message.content().length() - cursors[0]) return false;
+        blocks.add(Map.of("type", "text", "text", message.content().substring(cursors[0], cursors[0] + size)));
+        cursors[0] += size;
+        return true;
+    }
+
+    private static boolean decodeAnthropicToolUseItem(List<Map<String, Object>> blocks, JsonNode item, Message message,
+            int[] cursors) {
+        if (cursors[1] >= message.toolCalls().size()) return false;
+        ToolCall call = message.toolCalls().get(cursors[1]++);
+        if (!call.callId().equals(ModelHttp.text(item.get("id")))) return false;
+        blocks.add(Map.of("type", "tool_use", "id", call.callId(), "name", call.name(), "input",
+                call.args() == null ? Map.of() : call.args()));
+        return true;
     }
 
     /**
@@ -250,32 +255,26 @@ final class ReasoningEnvelopeCodec {
      * 只读提取 Responses 推理项；发送请求时应使用 decodeOpenAiOutput 核对来源及附属消息
      */
     static List<Map<String, Object>> decodeOpenAiReasoningItems(ObjectMapper mapper, String stored) {
-        if (ReasoningEnvelope.bound(stored)) {
-            stored = ReasoningEnvelope.unbound(stored);
-        }
-        if (stored == null || !stored.startsWith(ReasoningEnvelope.OPENAI_REASONING_PREFIX)) {
-            return List.of();
-        }
+        if (ReasoningEnvelope.bound(stored)) stored = ReasoningEnvelope.unbound(stored);
+        if (stored == null || !stored.startsWith(ReasoningEnvelope.OPENAI_REASONING_PREFIX)) return List.of();
         String raw = stored.substring(ReasoningEnvelope.OPENAI_REASONING_PREFIX.length());
         try {
-            JsonNode array = mapper.readTree(raw);
-            if (array != null && array.isObject()) {
-                array = array.path("items");
-            }
-            if (array == null || !array.isArray()) {
-                return List.of();
-            }
-            List<Map<String, Object>> out = new ArrayList<>();
-            for (JsonNode item : array) {
-                if (!item.isObject() || !"reasoning".equals(ModelHttp.text(item.get("type")))) {
-                    continue;
-                }
-                out.add(ModelHttp.toObjectMap(mapper, item));
-            }
-            return List.copyOf(out);
+            return collectOpenAiReasoningItems(mapper, raw);
         } catch (RuntimeException ignored) {
             return List.of();
         }
+    }
+
+    private static List<Map<String, Object>> collectOpenAiReasoningItems(ObjectMapper mapper, String raw) {
+        JsonNode array = mapper.readTree(raw);
+        if (array != null && array.isObject()) array = array.path("items");
+        if (array == null || !array.isArray()) return List.of();
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (JsonNode item : array) {
+            if (!item.isObject() || !"reasoning".equals(ModelHttp.text(item.get("type")))) continue;
+            out.add(ModelHttp.toObjectMap(mapper, item));
+        }
+        return List.copyOf(out);
     }
 
     /**
@@ -283,25 +282,25 @@ final class ReasoningEnvelopeCodec {
      */
     static String extractJsonText(String rawJson, boolean openAiFormat) {
         try {
-            JsonNode array = Jsons.mapper().readTree(rawJson);
-            if (array != null && array.isObject()) {
-                array = array.path("items");
-            }
-            if (array == null || !array.isArray()) {
-                return "";
-            }
-            StringBuilder out = new StringBuilder();
-            for (JsonNode item : array) {
-                if (openAiFormat) {
-                    appendOpenAiReadableText(out, item);
-                } else if ("thinking".equals(ModelHttp.text(item.get("type")))) {
-                    appendLine(out, ModelHttp.text(item.get("thinking")));
-                }
-            }
-            return out.toString();
+            return collectJsonReadableText(rawJson, openAiFormat);
         } catch (RuntimeException ignored) {
             return "";
         }
+    }
+
+    private static String collectJsonReadableText(String rawJson, boolean openAiFormat) {
+        JsonNode array = Jsons.mapper().readTree(rawJson);
+        if (array != null && array.isObject()) array = array.path("items");
+        if (array == null || !array.isArray()) return "";
+        StringBuilder out = new StringBuilder();
+        for (JsonNode item : array) {
+            if (openAiFormat) {
+                appendOpenAiReadableText(out, item);
+            } else if ("thinking".equals(ModelHttp.text(item.get("type")))) {
+                appendLine(out, ModelHttp.text(item.get("thinking")));
+            }
+        }
+        return out.toString();
     }
 
     /**
@@ -309,52 +308,54 @@ final class ReasoningEnvelopeCodec {
      */
     static int replayTokens(Message message, String source, boolean includeThinking) {
         String stored = message.reasoningContent();
-        if (stored == null || stored.isBlank()) {
-            return 0;
-        }
+        if (stored == null || stored.isBlank()) return 0;
         boolean tagged = ReasoningEnvelope.bound(stored);
         String raw = tagged
                 ? (source == null ? ReasoningEnvelope.unbound(stored) : ReasoningEnvelope.forSource(stored, source))
                 : stored;
         boolean responses = raw.startsWith(ReasoningEnvelope.OPENAI_REASONING_PREFIX);
-        if (!includeThinking && !(tagged && responses)) {
-            return 0;
-        }
+        if (!includeThinking && !(tagged && responses)) return 0;
         if (!responses && !raw.startsWith(ReasoningEnvelope.ANTHROPIC_BLOCKS_PREFIX)) {
             String geminiPrefix = ReasoningEnvelope.GEMINI_THOUGHT_PREFIX;
             return TokenEstimate.of(raw.startsWith(geminiPrefix) ? raw.substring(geminiPrefix.length()) : raw);
         }
         try {
-            String prefix = responses
-                    ? ReasoningEnvelope.OPENAI_REASONING_PREFIX
-                    : ReasoningEnvelope.ANTHROPIC_BLOCKS_PREFIX;
-            JsonNode items;
-            if (tagged) {
-                // 预算预检尚未选定路由时，按原来源核对正文与调用摘要；发送前再校验实际路由
-                String origin = source == null ? ReasoningEnvelope.extractBoundSource(stored) : source;
-                items = decodeOutput(Jsons.mapper(), message, origin, prefix);
-                if (items == null) {
-                    return 0;
-                }
-            } else {
-                JsonNode root = Jsons.mapper().readTree(raw.substring(prefix.length()));
-                items = root.isArray() ? root : root.path("items");
-            }
-            int tokens = 0;
-            for (JsonNode item : items) {
-                switch (ModelHttp.text(item.get("type"))) {
-                    case "reasoning", "deepseek_reasoning", "thinking", "redacted_thinking", "web_search_call" ->
-                        tokens += TokenEstimate.of(item.toString());
-                    default -> {
-                        // 正文和本地工具已由 ContextComposition 计入
-                    }
-                }
-            }
-            return tokens;
+            return countReplayableItemTokens(message, stored, raw, source, tagged, responses);
         } catch (RuntimeException ignored) {
             // 与协议解码保持一致，无法还原的信封不会下发
             return 0;
         }
+    }
+
+    private static int countReplayableItemTokens(Message message, String stored, String raw, String source,
+            boolean tagged, boolean responses) {
+        String prefix = responses ? ReasoningEnvelope.OPENAI_REASONING_PREFIX : ReasoningEnvelope.ANTHROPIC_BLOCKS_PREFIX;
+        JsonNode items = resolveReplayItems(message, stored, raw, source, tagged, prefix);
+        if (items == null) return 0;
+        int tokens = 0;
+        for (JsonNode item : items) {
+            tokens += replayableItemTokens(item);
+        }
+        return tokens;
+    }
+
+    private static JsonNode resolveReplayItems(Message message, String stored, String raw, String source,
+            boolean tagged, String prefix) {
+        if (tagged) {
+            // 预算预检尚未选定路由时，按原来源核对正文与调用摘要；发送前再校验实际路由
+            String origin = source == null ? ReasoningEnvelope.extractBoundSource(stored) : source;
+            return decodeOutput(Jsons.mapper(), message, origin, prefix);
+        }
+        JsonNode root = Jsons.mapper().readTree(raw.substring(prefix.length()));
+        return root.isArray() ? root : root.path("items");
+    }
+
+    private static int replayableItemTokens(JsonNode item) {
+        return switch (ModelHttp.text(item.get("type"))) {
+            case "reasoning", "deepseek_reasoning", "thinking", "redacted_thinking", "web_search_call" ->
+                TokenEstimate.of(item.toString());
+            default -> 0;
+        };
     }
 
     private static void appendThinking(List<Map<String, Object>> blocks, JsonNode item, boolean allowUnsigned) {

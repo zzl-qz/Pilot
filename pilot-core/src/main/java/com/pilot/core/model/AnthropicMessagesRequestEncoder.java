@@ -66,12 +66,7 @@ final class AnthropicMessagesRequestEncoder {
         appendTailGuidance(conversation, tailGuidance);
         body.put("messages", conversation);
 
-        if (sendTools) {
-            body.put("tools", requestTools);
-            if (toolsDisabled) {
-                body.put("tool_choice", Map.of("type", "none"));
-            }
-        }
+        applyRequestTools(body, requestTools, sendTools, toolsDisabled);
         if (stream) {
             body.put("stream", true);
         }
@@ -131,59 +126,83 @@ final class AnthropicMessagesRequestEncoder {
 
         for (int index = 0; index < messages.size(); index++) {
             Message message = messages.get(index);
-            if ("assistant".equals(message.role()) && index > lastUser
-                    && (!message.hasToolCalls() || allowToolBlocks)) {
-                var ordered = ReasoningEnvelope.decodeAnthropicOutput(mapper, message, source,
-                        adapter.providerThinking());
-                if (!ordered.isEmpty()) {
-                    appendOrMergeMessage(conversation, "assistant", ordered);
-                    continue;
-                }
+            if (tryAppendDecodedAnthropicOutput(mapper, adapter, source, conversation, message, index > lastUser,
+                    allowToolBlocks)) {
+                continue;
             }
-            if ("system".equals(message.role())) {
-                // 仅首条 system 进顶层字段，非首位 system 移至尾部 user 块防止击穿前缀缓存
-                if (index > 0 && !message.content().isBlank()) {
-                    tailGuidance.add(message.content());
-                }
-            } else if (index >= ephemeralTailStart) {
-                // 尾部瞬态运行上下文在缓存断点确定后再附着，绝不把 cache_control 标在瞬态文本上
-                if (!message.content().isBlank()) {
-                    tailGuidance.add(message.content());
-                }
-            } else if ("tool".equals(message.role())) {
-                List<Map<String, Object>> results = new ArrayList<>();
-                while (index < messages.size() && "tool".equals(messages.get(index).role())) {
-                    Message result = messages.get(index++);
-                    if (allowToolBlocks) {
-                        Map<String, Object> item = new LinkedHashMap<>();
-                        item.put("type", "tool_result");
-                        item.put("tool_use_id", result.toolCallId());
-                        item.put("content", result.content());
-                        if (result.content().startsWith("ERROR:")) {
-                            item.put("is_error", true);
-                        }
-                        results.add(item);
-                    } else {
-                        results.add(textBlock("[tool_result:" + result.toolCallId() + "]\n" + result.content()));
-                    }
-                }
-                index--;
-                appendOrMergeMessage(conversation, "user", results);
-            } else if (message.hasToolCalls()) {
-                if (allowToolBlocks) {
-                    appendOrMergeMessage(conversation, "assistant",
-                            assistantToolUseBlocks(mapper, adapter, message, index > lastUser));
-                } else {
-                    appendOrMergeMessage(conversation, "assistant",
-                            flattenToolUseBlocks(mapper, adapter, message, index > lastUser));
-                }
-            } else if ("assistant".equals(message.role())) {
-                appendAssistantTextMessage(mapper, adapter, conversation, message, index > lastUser);
-            } else {
-                appendOrMergeMessage(conversation, message.role(), userContent(message));
+            // 仅首条 system 进顶层字段，非首位 system 与尾部瞬态上下文在缓存断点落位后再追加到尾部 user 块
+            if ("system".equals(message.role()) && index == 0) continue;
+            if ("system".equals(message.role()) || index >= ephemeralTailStart) {
+                appendGuidanceIfPresent(tailGuidance, message);
+                continue;
             }
+            if ("tool".equals(message.role())) {
+                index = appendToolResults(conversation, messages, index, allowToolBlocks);
+                continue;
+            }
+            appendNonToolMessage(mapper, adapter, conversation, message, index > lastUser, allowToolBlocks);
         }
         return conversation;
+    }
+
+    private static void applyRequestTools(Map<String, Object> body, List<Map<String, Object>> requestTools,
+            boolean sendTools, boolean toolsDisabled) {
+        if (!sendTools) return;
+        body.put("tools", requestTools);
+        if (toolsDisabled) body.put("tool_choice", Map.of("type", "none"));
+    }
+
+    private static boolean tryAppendDecodedAnthropicOutput(ObjectMapper mapper, ModelAdapter adapter, String source,
+            List<Map<String, Object>> conversation, Message message, boolean replayThinking, boolean allowToolBlocks) {
+        if (!"assistant".equals(message.role()) || !replayThinking || (message.hasToolCalls() && !allowToolBlocks)) {
+            return false;
+        }
+        var ordered = ReasoningEnvelope.decodeAnthropicOutput(mapper, message, source, adapter.providerThinking());
+        if (ordered.isEmpty()) return false;
+        appendOrMergeMessage(conversation, "assistant", ordered);
+        return true;
+    }
+
+    private static void appendGuidanceIfPresent(List<String> tailGuidance, Message message) {
+        if (!message.content().isBlank()) tailGuidance.add(message.content());
+    }
+
+    private static int appendToolResults(List<Map<String, Object>> conversation, List<Message> messages,
+            int startIndex, boolean allowToolBlocks) {
+        List<Map<String, Object>> results = new ArrayList<>();
+        int index = startIndex;
+        while (index < messages.size() && "tool".equals(messages.get(index).role())) {
+            results.add(toolResultBlock(messages.get(index++), allowToolBlocks));
+        }
+        appendOrMergeMessage(conversation, "user", results);
+        return index - 1;
+    }
+
+    private static Map<String, Object> toolResultBlock(Message result, boolean allowToolBlocks) {
+        if (!allowToolBlocks) {
+            return textBlock("[tool_result:" + result.toolCallId() + "]\n" + result.content());
+        }
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "tool_result");
+        item.put("tool_use_id", result.toolCallId());
+        item.put("content", result.content());
+        if (result.content().startsWith("ERROR:")) item.put("is_error", true);
+        return item;
+    }
+
+    private static void appendNonToolMessage(ObjectMapper mapper, ModelAdapter adapter,
+            List<Map<String, Object>> conversation, Message message, boolean replayThinking, boolean allowToolBlocks) {
+        if (message.hasToolCalls()) {
+            var blocks = allowToolBlocks ? assistantToolUseBlocks(mapper, adapter, message, replayThinking)
+                    : flattenToolUseBlocks(mapper, adapter, message, replayThinking);
+            appendOrMergeMessage(conversation, "assistant", blocks);
+            return;
+        }
+        if ("assistant".equals(message.role())) {
+            appendAssistantTextMessage(mapper, adapter, conversation, message, replayThinking);
+            return;
+        }
+        appendOrMergeMessage(conversation, message.role(), userContent(message));
     }
 
     private static void appendAssistantTextMessage(ObjectMapper mapper, ModelAdapter adapter,
@@ -193,23 +212,24 @@ final class AnthropicMessagesRequestEncoder {
             blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
         }
         Object encoded = content(message);
-        if (encoded instanceof String text) {
-            if (!text.isBlank()) {
-                blocks.add(textBlock(text));
-            }
+        if (encoded instanceof String text && !text.isBlank()) {
+            blocks.add(textBlock(text));
         } else if (encoded instanceof List<?> list) {
-            for (Object part : list) {
-                if (part instanceof Map<?, ?> map) {
-                    Map<String, Object> copy = new LinkedHashMap<>();
-                    map.forEach((k, v) -> copy.put(String.valueOf(k), v));
-                    blocks.add(copy);
-                }
-            }
+            appendCopiedMapBlocks(blocks, list);
         }
         if (blocks.isEmpty()) {
             blocks.add(textBlock(" "));
         }
         appendOrMergeMessage(conversation, "assistant", blocks);
+    }
+
+    private static void appendCopiedMapBlocks(List<Map<String, Object>> blocks, List<?> list) {
+        for (Object part : list) {
+            if (!(part instanceof Map<?, ?> map)) continue;
+            Map<String, Object> copy = new LinkedHashMap<>();
+            map.forEach((k, v) -> copy.put(String.valueOf(k), v));
+            blocks.add(copy);
+        }
     }
 
     private static int trailingEphemeralStart(List<Message> messages) {
@@ -291,16 +311,7 @@ final class AnthropicMessagesRequestEncoder {
     private static List<Map<String, Object>> buildRequestTools(List<ToolDefinition> definitions, boolean includeNative,
             Set<NativeCapability> activeNative) {
         List<Map<String, Object>> requestTools = new ArrayList<>();
-        if (definitions != null) {
-            definitions.stream().filter(definition -> !NativeToolNames.isHidden(definition.name(), activeNative))
-                    .forEach(definition -> {
-                        Map<String, Object> item = new LinkedHashMap<>();
-                        item.put("name", definition.name());
-                        item.put("description", definition.description());
-                        item.put("input_schema", definition.parameters());
-                        requestTools.add(item);
-                    });
-        }
+        appendCustomTools(requestTools, definitions, activeNative);
         if (includeNative && activeNative.contains(NativeCapability.WEB_SEARCH)) {
             // 与后台实际验证使用同一基础工具版本，避免新版本依赖造成假阳性
             requestTools.add(Map.of("type", "web_search_20250305", "name", "web_search", "max_uses", 1));
@@ -309,6 +320,19 @@ final class AnthropicMessagesRequestEncoder {
             requestTools.add(Map.of("type", "web_fetch_20250910", "name", "web_fetch", "max_uses", 1));
         }
         return requestTools;
+    }
+
+    private static void appendCustomTools(List<Map<String, Object>> requestTools, List<ToolDefinition> definitions,
+            Set<NativeCapability> activeNative) {
+        if (definitions == null) return;
+        for (ToolDefinition definition : definitions) {
+            if (NativeToolNames.isHidden(definition.name(), activeNative)) continue;
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("name", definition.name());
+            item.put("description", definition.description());
+            item.put("input_schema", definition.parameters());
+            requestTools.add(item);
+        }
     }
 
     private static Map<String, Object> explicitCacheMarker(ModelParameterState parameters, ModelProfile profile) {
@@ -364,26 +388,24 @@ final class AnthropicMessagesRequestEncoder {
             message.put("content", List.of(cacheTextBlock(text, marker)));
             return true;
         }
-        if (content instanceof List<?> blocks) {
-            List<Object> changed = new ArrayList<>(blocks);
-            for (int i = changed.size() - 1; i >= 0; i--) {
-                if (!(changed.get(i) instanceof Map<?, ?> part)) {
-                    continue;
-                }
-                Object type = part.get("type");
-                boolean markable = "tool_result".equals(type)
-                        || ("text".equals(type) && part.get("text") instanceof String text && !text.isBlank());
-                if (markable) {
-                    Map<String, Object> copy = new LinkedHashMap<>();
-                    part.forEach((key, value) -> copy.put(String.valueOf(key), value));
-                    copy.put("cache_control", marker);
-                    changed.set(i, copy);
-                    message.put("content", changed);
-                    return true;
-                }
-            }
+        if (!(content instanceof List<?> blocks)) return false;
+        List<Object> changed = new ArrayList<>(blocks);
+        for (int i = changed.size() - 1; i >= 0; i--) {
+            if (!(changed.get(i) instanceof Map<?, ?> part) || !isMarkableBlock(part)) continue;
+            Map<String, Object> copy = new LinkedHashMap<>();
+            part.forEach((key, value) -> copy.put(String.valueOf(key), value));
+            copy.put("cache_control", marker);
+            changed.set(i, copy);
+            message.put("content", changed);
+            return true;
         }
         return false;
+    }
+
+    private static boolean isMarkableBlock(Map<?, ?> part) {
+        Object type = part.get("type");
+        return "tool_result".equals(type)
+                || ("text".equals(type) && part.get("text") instanceof String text && !text.isBlank());
     }
 
     private static Map<String, Object> cacheTextBlock(String text, Map<String, Object> marker) {

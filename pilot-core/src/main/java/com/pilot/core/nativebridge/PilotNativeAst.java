@@ -48,37 +48,40 @@ public final class PilotNativeAst {
         }
 
         String language = data.path("language").asString("text");
-        List<SymbolInfo> symbols = new ArrayList<>();
-        JsonNode symArray = data.path("symbols");
-        if (symArray.isArray()) {
-            for (JsonNode item : symArray) {
-                String name = item.path("name").asString("");
-                if (name.isBlank()) {
-                    continue;
-                }
-                int start = Math.max(1, item.path("start_line").asInt(1));
-                int end = Math.max(start, item.path("end_line").asInt(start));
-                symbols.add(new SymbolInfo(
-                        name,
-                        item.path("kind").asString("FUNCTION"),
-                        start,
-                        end,
-                        item.path("signature").asString(""),
-                        item.path("container_name").asString(""),
-                        item.path("nested").asBoolean(false)));
-            }
-        }
+        return Optional.of(new ExtractResult(
+                true,
+                language,
+                parseSymbols(data.path("symbols")),
+                parseIdentifiers(data.path("identifiers"))));
+    }
 
-        Set<String> identifiers = new LinkedHashSet<>();
-        JsonNode idArray = data.path("identifiers");
-        if (idArray.isArray()) {
-            for (JsonNode id : idArray) {
-                String text = id.asString("");
-                if (!text.isBlank()) {
-                    identifiers.add(text);
-                }
-            }
+    private static List<SymbolInfo> parseSymbols(JsonNode symArray) {
+        if (!symArray.isArray()) return List.of();
+        List<SymbolInfo> symbols = new ArrayList<>();
+        for (JsonNode item : symArray) {
+            String name = item.path("name").asString("");
+            if (name.isBlank()) continue;
+            int start = Math.max(1, item.path("start_line").asInt(1));
+            int end = Math.max(start, item.path("end_line").asInt(start));
+            symbols.add(new SymbolInfo(
+                    name,
+                    item.path("kind").asString("FUNCTION"),
+                    start,
+                    end,
+                    item.path("signature").asString(""),
+                    item.path("container_name").asString(""),
+                    item.path("nested").asBoolean(false)));
         }
-        return Optional.of(new ExtractResult(true, language, List.copyOf(symbols), Set.copyOf(identifiers)));
+        return List.copyOf(symbols);
+    }
+
+    private static Set<String> parseIdentifiers(JsonNode idArray) {
+        if (!idArray.isArray()) return Set.of();
+        Set<String> identifiers = new LinkedHashSet<>();
+        for (JsonNode id : idArray) {
+            String text = id.asString("");
+            if (!text.isBlank()) identifiers.add(text);
+        }
+        return Set.copyOf(identifiers);
     }
 }

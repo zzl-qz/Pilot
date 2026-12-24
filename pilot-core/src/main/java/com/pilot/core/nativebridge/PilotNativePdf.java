@@ -77,24 +77,23 @@ public final class PilotNativePdf {
         if (request.renderPngPages() != null && !request.renderPngPages().isEmpty()) {
             payload.put("render_png_pages", request.renderPngPages());
         }
-        if (request.blocks() != null && !request.blocks().isEmpty()) {
-            List<Map<String, Object>> blockMaps = new ArrayList<>(request.blocks().size());
-            for (BlockSpec block : request.blocks()) {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("type", block.type());
-                putIfNonBlank(item, "text", block.text());
-                if (block.level() != null) {
-                    item.put("level", block.level());
-                }
-                if (block.rows() != null && !block.rows().isEmpty()) {
-                    item.put("rows", block.rows());
-                }
-                putIfNonBlank(item, "language", block.language());
-                blockMaps.add(item);
-            }
-            payload.put("blocks", blockMaps);
+        if (request.blocks() == null || request.blocks().isEmpty()) return payload;
+        List<Map<String, Object>> blockMaps = new ArrayList<>(request.blocks().size());
+        for (BlockSpec block : request.blocks()) {
+            blockMaps.add(toBlockPayload(block));
         }
+        payload.put("blocks", blockMaps);
         return payload;
+    }
+
+    private static Map<String, Object> toBlockPayload(BlockSpec block) {
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", block.type());
+        putIfNonBlank(item, "text", block.text());
+        if (block.level() != null) item.put("level", block.level());
+        if (block.rows() != null && !block.rows().isEmpty()) item.put("rows", block.rows());
+        putIfNonBlank(item, "language", block.language());
+        return item;
     }
 
     private static Optional<RenderResult> parseResponse(JsonNode data) {
@@ -127,13 +126,12 @@ public final class PilotNativePdf {
         List<RenderedPngPage> out = new ArrayList<>(node.size());
         for (JsonNode item : node) {
             byte[] png = decodeBase64(item.path("base64").asString(""));
-            if (png != null && png.length > 0) {
-                out.add(new RenderedPngPage(
-                        item.path("page").asInt(0),
-                        png,
-                        item.path("width").asInt(0),
-                        item.path("height").asInt(0)));
-            }
+            if (png == null || png.length == 0) continue;
+            out.add(new RenderedPngPage(
+                    item.path("page").asInt(0),
+                    png,
+                    item.path("width").asInt(0),
+                    item.path("height").asInt(0)));
         }
         return List.copyOf(out);
     }

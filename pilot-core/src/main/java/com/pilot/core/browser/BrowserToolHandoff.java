@@ -71,14 +71,7 @@ class BrowserToolHandoff {
         String reason = defaultReason(kind, ToolSupport.stringArg(args, "reason"));
 
         // 1. 获取当前页面摘要并清除智能体覆盖层，交还浏览器控制权
-        String currentUrl = BrowserToolSchema.targetUrl(args);
-        BrowserBackend.Reply current = describeQuietly();
-        if (current != null) {
-            String describedUrl = BrowserToolSchema.str(current.metadata().get("url"));
-            if (!describedUrl.isEmpty()) {
-                currentUrl = describedUrl;
-            }
-        }
+        String currentUrl = resolveCurrentUrl(args);
         backend.clearOverlay(sessionId);
         BrowserToolEvidence.Source source = new BrowserToolEvidence.Source("handoff", currentUrl, "", Map.of(), kind);
         if (handoffBroker == null) {
@@ -97,14 +90,12 @@ class BrowserToolHandoff {
             CompletableFuture<BrowserHandoffBroker.Resolution> pendingFuture =
                     handoffBroker.request(pending, handoffTimeout);
             BrowserHandoffBroker.Resolution resolution = awaitResolution(pendingFuture, parentSessionId);
-            if (resolution == null) {
-                handoffBroker.cancel(sessionId, "无交互客户端连接");
-                String note = "当前会话未连接交互式浏览器控制面板，无法进行人工接管（" + kind + "：" + reason
-                        + "）。请勿继续等待接管；请改用自动化测试或接口验证，或在最终答复中如实说明受阻点。";
-                evidence.record(source, "blocked", note, null);
-                return ToolResult.text(note);
-            }
-            return finalizeResolution(source, resolution);
+            if (resolution != null) return finalizeResolution(source, resolution);
+            handoffBroker.cancel(sessionId, "无交互客户端连接");
+            String note = "当前会话未连接交互式浏览器控制面板，无法进行人工接管（" + kind + "：" + reason
+                    + "）。请勿继续等待接管；请改用自动化测试或接口验证，或在最终答复中如实说明受阻点。";
+            evidence.record(source, "blocked", note, null);
+            return ToolResult.text(note);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             handoffBroker.cancel(sessionId, "任务已中断");
@@ -167,6 +158,14 @@ class BrowserToolHandoff {
         return ToolResult.text(resumed);
     }
 
+    private String resolveCurrentUrl(Map<String, Object> args) {
+        String currentUrl = BrowserToolSchema.targetUrl(args);
+        BrowserBackend.Reply current = describeQuietly();
+        if (current == null) return currentUrl;
+        String describedUrl = BrowserToolSchema.str(current.metadata().get("url"));
+        return describedUrl.isEmpty() ? currentUrl : describedUrl;
+    }
+
     private BrowserBackend.Reply describeQuietly() {
         try {
             return backend.execute(sessionId, Map.of("op", "describe"), BrowserToolSchema.ACTION_TIMEOUT);
@@ -176,13 +175,9 @@ class BrowserToolHandoff {
     }
 
     private static String normalizeKind(String rawKind) {
-        if (rawKind != null) {
-            String lower = rawKind.toLowerCase(Locale.ROOT);
-            if (HANDOFF_KINDS.contains(lower)) {
-                return lower;
-            }
-        }
-        return "manual";
+        if (rawKind == null) return "manual";
+        String lower = rawKind.toLowerCase(Locale.ROOT);
+        return HANDOFF_KINDS.contains(lower) ? lower : "manual";
     }
 
     private static String defaultReason(String kind, String reason) {

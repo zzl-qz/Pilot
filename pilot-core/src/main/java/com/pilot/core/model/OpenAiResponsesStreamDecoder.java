@@ -107,19 +107,20 @@ class OpenAiResponsesStreamDecoder {
 
     private boolean duplicate(JsonNode root, String type, String payload) {
         long sequence = root.path("sequence_number").asLong(-1);
-        if (sequence >= 0) {
-            String digest = Sha256.hex(type + "\n" + payload);
-            String previous = sequences.putIfAbsent(sequence, digest);
-            if (previous != null) {
-                if (!previous.equals(digest)) {
-                    throw new ModelClientException(ModelFailureKind.INCOMPLETE, "同一序号收到多个不同的流式事件");
-                }
-                return true;
-            }
-        }
+        if (sequence >= 0 && isDuplicateSequence(sequence, type, payload)) return true;
         return completedResponse != null
                 && type.equals("response." + ModelHttp.text(completedResponse.get("status")))
                 && completedResponse.equals(root.get("response"));
+    }
+
+    private boolean isDuplicateSequence(long sequence, String type, String payload) {
+        String digest = Sha256.hex(type + "\n" + payload);
+        String previous = sequences.putIfAbsent(sequence, digest);
+        if (previous == null) return false;
+        if (!previous.equals(digest)) {
+            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "同一序号收到多个不同的流式事件");
+        }
+        return true;
     }
 
     private void terminal(String type, JsonNode response) {
@@ -173,19 +174,7 @@ class OpenAiResponsesStreamDecoder {
             int position = root.path(reasoning && !deepSeek ? "summary_index" : "content_index").asInt(0);
             part = item.parts.computeIfAbsent(position, ignored -> new StringBuilder());
         }
-        if (!delta) {
-            if (!piece.startsWith(part.toString())) {
-                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "流式文本分片与完成事件不一致");
-            }
-            piece = piece.substring(part.length());
-        }
-        if (part != visible) {
-            boolean separator = reasoning && !visible.isEmpty() && part.isEmpty();
-            part.append(piece);
-            if (separator) {
-                piece = "\n" + piece;
-            }
-        }
+        piece = resolveTextIncrement(piece, delta, reasoning, visible, part);
         if (reasoning) {
             String normalized = InlineThoughtSplitter.normalizeReasoningMarkdown(piece);
             summary.append(normalized);
@@ -199,6 +188,22 @@ class OpenAiResponsesStreamDecoder {
             summary.append(chunk);
             ModelHttp.emit(reasoningDelta, chunk);
         });
+    }
+
+    private String resolveTextIncrement(String piece, boolean delta, boolean reasoning, StringBuilder visible,
+            StringBuilder part) {
+        String increment = delta ? piece : diffCompletedPart(piece, part);
+        if (part == visible) return increment;
+        boolean separator = reasoning && !visible.isEmpty() && part.isEmpty();
+        part.append(increment);
+        return separator ? "\n" + increment : increment;
+    }
+
+    private static String diffCompletedPart(String piece, StringBuilder part) {
+        if (!piece.startsWith(part.toString())) {
+            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "流式文本分片与完成事件不一致");
+        }
+        return piece.substring(part.length());
     }
 
     /**
@@ -248,15 +253,7 @@ class OpenAiResponsesStreamDecoder {
         Checks.isTrue(completedResponse != null,
                 () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流提前结束且未收到完成事件，未提交本次输出或执行工具"));
         ModelResponse.FinishReason reason = OpenAiResponsesOutputAssembler.finishReasonOf(completedResponse);
-        if (completedResponse.has("output")) {
-            if (!completedResponse.path("output").isArray()) {
-                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "完成响应的输出项列表无效，未执行工具");
-            }
-            int index = 0;
-            for (JsonNode item : OpenAiResponsesOutputAssembler.distinctOutput(completedResponse.path("output"))) {
-                mergeItem(item, index++, true).inSnapshot = true;
-            }
-        }
+        mergeCompletedSnapshot();
 
         thoughts.finish(chunk -> {
             text.append(chunk);
@@ -284,6 +281,17 @@ class OpenAiResponsesStreamDecoder {
             ModelHttp.emit(reasoningDelta, display.substring(summary.length()));
         }
         return response;
+    }
+
+    private void mergeCompletedSnapshot() {
+        if (!completedResponse.has("output")) return;
+        if (!completedResponse.path("output").isArray()) {
+            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "完成响应的输出项列表无效，未执行工具");
+        }
+        int index = 0;
+        for (JsonNode item : OpenAiResponsesOutputAssembler.distinctOutput(completedResponse.path("output"))) {
+            mergeItem(item, index++, true).inSnapshot = true;
+        }
     }
 
     private class StreamCall {
@@ -374,35 +382,29 @@ class OpenAiResponsesStreamDecoder {
         }
 
         private void mergeOutput(JsonNode item) {
-            if ("reasoning".equals(type) && completed != null && item instanceof ObjectNode snapshot) {
-                if (item.hasNonNull("encrypted_content") && completed.hasNonNull("encrypted_content")
-                        && !item.get("encrypted_content").equals(completed.get("encrypted_content"))) {
-                    throw new ModelClientException(ModelFailureKind.INCOMPLETE, "同一输出项的推理密文不一致");
-                }
-                ObjectNode merged = snapshot.deepCopy();
-                for (String field : List.of("summary", "encrypted_content", "content")) {
-                    if (completed.hasNonNull(field)
-                            && (!item.hasNonNull(field) || (item.path(field).isArray() && item.path(field).isEmpty()))) {
-                        merged.set(field, completed.get(field));
-                    }
-                }
-                item = merged;
+            if (!"reasoning".equals(type) || completed == null || !(item instanceof ObjectNode snapshot)) {
+                completed = item;
+                return;
             }
-            completed = item;
+            if (item.hasNonNull("encrypted_content") && completed.hasNonNull("encrypted_content")
+                    && !item.get("encrypted_content").equals(completed.get("encrypted_content"))) {
+                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "同一输出项的推理密文不一致");
+            }
+            ObjectNode merged = snapshot.deepCopy();
+            for (String field : List.of("summary", "encrypted_content", "content")) {
+                if (shouldBackfillField(item, field)) merged.set(field, completed.get(field));
+            }
+            completed = merged;
+        }
+
+        private boolean shouldBackfillField(JsonNode item, String field) {
+            if (!completed.hasNonNull(field)) return false;
+            return !item.hasNonNull(field) || (item.path(field).isArray() && item.path(field).isEmpty());
         }
 
         private void apply(OpenAiResponsesOutputAssembler output, boolean hasSnapshot) {
             if (call != null) {
-                if (output.finishReason() == ModelResponse.FinishReason.STOP) {
-                    if (incompleteCall) {
-                        throw new ModelClientException(ModelFailureKind.INCOMPLETE, "工具项尚未完成，未执行本次调用");
-                    }
-                    ToolCall resolved = call.resolved();
-                    if (hasSnapshot && !inSnapshot) {
-                        throw new ModelClientException(ModelFailureKind.INCOMPLETE, "工具调用未出现在完成响应中，未执行工具");
-                    }
-                    output.call(resolved, itemId);
-                }
+                applyCall(output, hasSnapshot);
                 return;
             }
             boolean reasoning = "reasoning".equals(type);
@@ -411,9 +413,7 @@ class OpenAiResponsesStreamDecoder {
                 ObjectNode item = completed instanceof ObjectNode object
                         ? object.deepCopy() : mapper.createObjectNode();
                 item.put("type", type);
-                if (!phase.isBlank()) {
-                    item.put("phase", phase);
-                }
+                if (!phase.isBlank()) item.put("phase", phase);
                 String partType = reasoning ? (deepSeek ? "reasoning_text" : "summary_text") : "output_text";
                 item.set(field, mapper.valueToTree(
                         parts.values().stream().map(value -> Map.of("type", partType, "text", value.toString())).toList()));
@@ -421,6 +421,18 @@ class OpenAiResponsesStreamDecoder {
             } else if (completed != null) {
                 output.accept(completed);
             }
+        }
+
+        private void applyCall(OpenAiResponsesOutputAssembler output, boolean hasSnapshot) {
+            if (output.finishReason() != ModelResponse.FinishReason.STOP) return;
+            if (incompleteCall) {
+                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "工具项尚未完成，未执行本次调用");
+            }
+            ToolCall resolved = call.resolved();
+            if (hasSnapshot && !inSnapshot) {
+                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "工具调用未出现在完成响应中，未执行工具");
+            }
+            output.call(resolved, itemId);
         }
     }
 }

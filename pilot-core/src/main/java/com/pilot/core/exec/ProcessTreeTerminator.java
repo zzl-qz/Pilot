@@ -29,13 +29,7 @@ final class ProcessTreeTerminator {
         long pid = safePid(process);
         List<ProcessHandle> descendants = snapshotDescendants(process);
         forceKillDescendants(descendants, pid);
-        if (pid > 0) {
-            if (WINDOWS) {
-                runBestEffort(List.of("taskkill", "/PID", Long.toString(pid), "/T", "/F"));
-            } else {
-                signalPosixProcessGroupIfLeader(pid, "-KILL");
-            }
-        }
+        forceKillRootGroup(pid);
         try {
             process.toHandle().destroyForcibly();
         } catch (RuntimeException ignored) {
@@ -79,19 +73,29 @@ final class ProcessTreeTerminator {
             // 忽略已退出进程
         }
 
-        if (grace != null && !grace.isNegative() && !grace.isZero()) {
-            long deadline = System.nanoTime() + grace.toNanos();
-            try {
-                boolean rootExited = process.waitFor(grace);
-                if (rootExited && waitDescendantsExit(descendants, process, deadline)) {
-                    return;
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            }
-        }
+        if (awaitGracefulExit(process, descendants, grace)) return;
         terminate(process);
         forceKillDescendants(descendants, pid);
+    }
+
+    private static void forceKillRootGroup(long pid) {
+        if (pid <= 0) return;
+        if (WINDOWS) {
+            runBestEffort(List.of("taskkill", "/PID", Long.toString(pid), "/T", "/F"));
+        } else {
+            signalPosixProcessGroupIfLeader(pid, "-KILL");
+        }
+    }
+
+    private static boolean awaitGracefulExit(Process process, List<ProcessHandle> descendants, Duration grace) {
+        if (grace == null || grace.isNegative() || grace.isZero()) return false;
+        long deadline = System.nanoTime() + grace.toNanos();
+        try {
+            return process.waitFor(grace) && waitDescendantsExit(descendants, process, deadline);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     /**
@@ -186,18 +190,11 @@ final class ProcessTreeTerminator {
             boolean onlyIfGroupLeader) {
         String normalized = rawSignal.startsWith("-") ? rawSignal.substring(1) : rawSignal;
         var nativeRes = PilotNativeSystem.signalProcess(pid, normalized, groupIfLeader, onlyIfGroupLeader);
-        if (nativeRes.isPresent() && nativeRes.get().supported()) {
-            return nativeRes.get().delivered();
-        }
+        if (nativeRes.isPresent() && nativeRes.get().supported()) return nativeRes.get().delivered();
         String flag = "-" + normalized;
-        if (groupIfLeader) {
-            if (isIndependentPosixGroupLeader(pid)) {
-                return runBestEffort(List.of("kill", flag, "-" + pid));
-            }
-            if (onlyIfGroupLeader) {
-                return false;
-            }
-        }
+        if (!groupIfLeader) return runBestEffort(List.of("kill", flag, Long.toString(pid)));
+        if (isIndependentPosixGroupLeader(pid)) return runBestEffort(List.of("kill", flag, "-" + pid));
+        if (onlyIfGroupLeader) return false;
         return runBestEffort(List.of("kill", flag, Long.toString(pid)));
     }
 

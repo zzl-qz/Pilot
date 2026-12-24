@@ -178,16 +178,15 @@ public class FramedPtyProcess extends Process {
         @Override
         public void close() throws IOException {
             synchronized (writeLock) {
-                if (!closed) {
-                    closed = true;
-                    try {
-                        rawOut.write(FRAME_EOF);
-                        rawOut.flush();
-                    } catch (IOException ignored) {
-                        log.trace("关闭 PTY 帧输入流时忽略 EOF 写入失败：{}", ignored.getMessage());
-                    } finally {
-                        rawOut.close();
-                    }
+                if (closed) return;
+                closed = true;
+                try {
+                    rawOut.write(FRAME_EOF);
+                    rawOut.flush();
+                } catch (IOException ignored) {
+                    log.trace("关闭 PTY 帧输入流时忽略 EOF 写入失败：{}", ignored.getMessage());
+                } finally {
+                    rawOut.close();
                 }
             }
         }

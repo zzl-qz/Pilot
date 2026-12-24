@@ -60,20 +60,20 @@ public class PilotNativeWatcher implements AutoCloseable {
             return new DrainResult(false, true, List.of());
         }
         JsonNode data = raw.get();
-        List<String> paths = new ArrayList<>();
-        JsonNode arr = data.path("changed_paths");
-        if (arr.isArray()) {
-            for (JsonNode n : arr) {
-                String path = n.asString("");
-                if (!path.isBlank()) {
-                    paths.add(path);
-                }
-            }
-        }
         return new DrainResult(
                 data.path("active").asBoolean(false),
                 data.path("overflowed").asBoolean(false),
-                List.copyOf(paths));
+                parseChangedPaths(data.path("changed_paths")));
+    }
+
+    private static List<String> parseChangedPaths(JsonNode arr) {
+        if (!arr.isArray()) return List.of();
+        List<String> paths = new ArrayList<>();
+        for (JsonNode n : arr) {
+            String path = n.asString("");
+            if (!path.isBlank()) paths.add(path);
+        }
+        return List.copyOf(paths);
     }
 
     @Override

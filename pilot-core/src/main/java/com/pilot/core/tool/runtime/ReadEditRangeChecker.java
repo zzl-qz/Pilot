@@ -52,41 +52,42 @@ final class ReadEditRangeChecker {
      * 按本次精确替换带来的行数增减平移已有已读区间，保持未读区域仍受保护
      */
     static List<LineRange> shiftObserved(List<LineRange> before, List<LineChange> changes) {
-        if (changes == null || changes.isEmpty()) {
-            return List.copyOf(before);
-        }
+        if (changes == null || changes.isEmpty()) return List.copyOf(before);
         List<LineRange> shifted = new ArrayList<>(before.size());
         for (LineRange range : before) {
-            int start = range.start();
-            int end = range.end();
-            for (LineChange change : changes) {
-                if (change.start() > range.end()) {
-                    break;
-                }
-                if (change.end() < range.start()) {
-                    start += change.lineDelta();
-                }
-                end += change.lineDelta();
-            }
-            if (end >= start) {
-                shifted.add(new LineRange(start, end));
-            }
+            LineRange next = shiftRange(range, changes);
+            if (next != null) shifted.add(next);
         }
         return List.copyOf(shifted);
+    }
+
+    private static LineRange shiftRange(LineRange range, List<LineChange> changes) {
+        int start = range.start();
+        int end = range.end();
+        for (LineChange change : changes) {
+            if (change.start() > range.end()) break;
+            if (change.end() < range.start()) start += change.lineDelta();
+            end += change.lineDelta();
+        }
+        return end >= start ? new LineRange(start, end) : null;
     }
 
     private static List<LineRange> collectMissingSpans(List<LineRange> observed, List<LineChange> changes,
                                                        boolean allowBoundaryGrace) {
         List<LineRange> missing = new ArrayList<>();
         for (LineChange change : changes) {
-            for (LineRange uncovered : collectUncoveredSubSpans(observed, change)) {
-                if (!allowBoundaryGrace || !isWithinAdjacentBoundary(observed, change, uncovered)) {
-                    missing.add(uncovered);
-                }
-            }
+            collectMissingForChange(observed, change, allowBoundaryGrace, missing);
         }
         missing.sort(Comparator.comparingInt(LineRange::start));
         return missing;
+    }
+
+    private static void collectMissingForChange(List<LineRange> observed, LineChange change, boolean allowBoundaryGrace,
+                                                List<LineRange> missing) {
+        for (LineRange uncovered : collectUncoveredSubSpans(observed, change)) {
+            if (allowBoundaryGrace && isWithinAdjacentBoundary(observed, change, uncovered)) continue;
+            missing.add(uncovered);
+        }
     }
 
     private static List<LineRange> collectUncoveredSubSpans(List<LineRange> observed, LineChange change) {

@@ -130,12 +130,11 @@ public final class GlmParameters {
         body.put("thinking", chat && supportsPreservedThinking(series)
                 ? Map.of("type", "enabled", "clear_thinking", false)
                 : Map.of("type", "enabled"));
-        if (!"enabled".equals(level)) {
-            if (chat) {
-                body.put("reasoning_effort", level);
-            } else {
-                body.put("output_config", Map.of("effort", level));
-            }
+        if ("enabled".equals(level)) return;
+        if (chat) {
+            body.put("reasoning_effort", level);
+        } else {
+            body.put("output_config", Map.of("effort", level));
         }
     }
 }

@@ -49,15 +49,13 @@ public final class ProcessSupport {
      * Hook 协议包装：含 updatedInput 时 Windows 改走 PowerShell -EncodedCommand，避免 cmd 吞掉 JSON 双引号
      */
     public static List<String> hookShell(String command) {
-        if (WINDOWS && command != null && command.contains("updatedInput")) {
-            String shellExe = NativeShellResolver.resolveWindowsPowerShell()
-                    .map(Path::toString)
-                    .orElse("powershell.exe");
-            String utf8Command = NativeShellResolver.PWSH_UTF8_PREAMBLE + command;
-            String encoded = Base64.getEncoder().encodeToString(utf8Command.getBytes(StandardCharsets.UTF_16LE));
-            return List.of(shellExe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
-        }
-        return shell(command);
+        if (!WINDOWS || command == null || !command.contains("updatedInput")) return shell(command);
+        String shellExe = NativeShellResolver.resolveWindowsPowerShell()
+                .map(Path::toString)
+                .orElse("powershell.exe");
+        String utf8Command = NativeShellResolver.PWSH_UTF8_PREAMBLE + command;
+        String encoded = Base64.getEncoder().encodeToString(utf8Command.getBytes(StandardCharsets.UTF_16LE));
+        return List.of(shellExe, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
     }
 
     /**
@@ -145,17 +143,19 @@ public final class ProcessSupport {
     public static byte[] readBoundedBytes(InputStream input, int maxBytes) throws IOException {
         Checks.isTrue(maxBytes >= 0, "maxBytes 不能为负数");
         try (input) {
-            byte[] buffer = new byte[8192];
-            var output = new ByteArrayOutputStream(Math.min(maxBytes, buffer.length));
-            int count;
-            while ((count = input.read(buffer)) != -1) {
-                int remaining = maxBytes - output.size();
-                if (remaining > 0) {
-                    output.write(buffer, 0, Math.min(count, remaining));
-                }
-            }
-            return output.toByteArray();
+            return drainBoundedBytes(input, maxBytes);
         }
+    }
+
+    private static byte[] drainBoundedBytes(InputStream input, int maxBytes) throws IOException {
+        byte[] buffer = new byte[8192];
+        var output = new ByteArrayOutputStream(Math.min(maxBytes, buffer.length));
+        int count;
+        while ((count = input.read(buffer)) != -1) {
+            int remaining = maxBytes - output.size();
+            if (remaining > 0) output.write(buffer, 0, Math.min(count, remaining));
+        }
+        return output.toByteArray();
     }
 
     /**
@@ -217,19 +217,7 @@ public final class ProcessSupport {
         FutureTask<Void> writer = null;
         try {
             Thread.startVirtualThread(output);
-            if (stdin == null || stdin.length == 0) {
-                process.getOutputStream().close();
-            } else {
-                writer = new FutureTask<>(() -> {
-                    try (var out = process.getOutputStream()) {
-                        out.write(stdin);
-                    } catch (IOException ignored) {
-                        // 子进程提前退出或超时关闭 stdin 时停止写入
-                    }
-                    return null;
-                });
-                Thread.startVirtualThread(writer);
-            }
+            writer = startStdinWriter(process, stdin);
             boolean finished = process.waitFor(Duration.ofNanos(deadline - System.nanoTime()));
             Checks.isTrue(finished, TimeoutException::new);
             // 进程已退出，给读线程留出最小收尾余量完成 EOF 读取和解码，避免临近 deadline 误判超时
@@ -251,6 +239,25 @@ public final class ProcessSupport {
                 writer.cancel(true);
             }
         }
+    }
+
+    private static FutureTask<Void> startStdinWriter(Process process, byte[] stdin) throws IOException {
+        if (stdin == null || stdin.length == 0) {
+            process.getOutputStream().close();
+            return null;
+        }
+        FutureTask<Void> writer = new FutureTask<>(() -> writeStdinQuietly(process, stdin));
+        Thread.startVirtualThread(writer);
+        return writer;
+    }
+
+    private static Void writeStdinQuietly(Process process, byte[] stdin) {
+        try (var out = process.getOutputStream()) {
+            out.write(stdin);
+        } catch (IOException ignored) {
+            // 子进程提前退出或超时关闭 stdin 时停止写入
+        }
+        return null;
     }
 
     private static String utf8OrNull(byte[] bytes, int length) {

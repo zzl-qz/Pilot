@@ -63,21 +63,23 @@ public interface ReadGuard {
             for (LineRange range : existing) {
                 if (range.end() + 1 < start) {
                     result.add(range);
-                } else if (end + 1 < range.start()) {
-                    if (!inserted) {
-                        result.add(new LineRange(start, end));
-                        inserted = true;
-                    }
-                    result.add(range);
-                } else {
-                    start = Math.min(start, range.start());
-                    end = Math.max(end, range.end());
+                    continue;
                 }
+                if (end + 1 < range.start()) {
+                    inserted = flushPendingRange(result, start, end, inserted);
+                    result.add(range);
+                    continue;
+                }
+                start = Math.min(start, range.start());
+                end = Math.max(end, range.end());
             }
-            if (!inserted) {
-                result.add(new LineRange(start, end));
-            }
+            if (!inserted) result.add(new LineRange(start, end));
             return List.copyOf(result);
+        }
+
+        private static boolean flushPendingRange(List<LineRange> result, int start, int end, boolean inserted) {
+            if (!inserted) result.add(new LineRange(start, end));
+            return true;
         }
 
         /**
@@ -299,14 +301,15 @@ public interface ReadGuard {
         // 抽样探测前 1KB 是否包含 NUL 字节以识别未列举扩展名的二进制文件
         try (InputStream in = Files.newInputStream(file)) {
             byte[] buf = new byte[1024];
-            int n = in.read(buf);
-            for (int i = 0; i < n; i++) {
-                if (buf[i] == 0) {
-                    return true;
-                }
-            }
+            return containsNulByte(buf, in.read(buf));
         } catch (IOException ignored) {
             return false;
+        }
+    }
+
+    private static boolean containsNulByte(byte[] buf, int length) {
+        for (int i = 0; i < length; i++) {
+            if (buf[i] == 0) return true;
         }
         return false;
     }

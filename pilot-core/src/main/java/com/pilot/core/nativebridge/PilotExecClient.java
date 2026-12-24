@@ -122,18 +122,19 @@ public final class PilotExecClient {
                 return Optional.ofNullable(current.getInfo());
             }
             ProbeOutcome outcome = runProbeDetailed(path, timeoutSeconds);
-            if (!outcome.isInterrupted()) {
-                if (outcome.isTransientFailure()) {
-                    long backoff = Math.max(0L, transientBackoffNanos);
-                    if (backoff > 0L) {
-                        cachedProbe = new ProbeCache(path, null, true, System.nanoTime() + backoff);
-                    }
-                } else {
-                    cachedProbe = new ProbeCache(path, outcome.getInfo(), false, Long.MAX_VALUE);
-                }
-            }
+            cacheProbeOutcome(path, outcome);
             return Optional.ofNullable(outcome.getInfo());
         }
+    }
+
+    private static void cacheProbeOutcome(Path path, ProbeOutcome outcome) {
+        if (outcome.isInterrupted()) return;
+        if (!outcome.isTransientFailure()) {
+            cachedProbe = new ProbeCache(path, outcome.getInfo(), false, Long.MAX_VALUE);
+            return;
+        }
+        long backoff = Math.max(0L, transientBackoffNanos);
+        if (backoff > 0L) cachedProbe = new ProbeCache(path, null, true, System.nanoTime() + backoff);
     }
 
     static ProbeInfo runProbe(Path path, long timeoutSeconds, boolean[] interruptedOut) {
@@ -232,17 +233,19 @@ public final class PilotExecClient {
 
     private static byte[] readBounded(InputStream input, int maxBytes) throws IOException {
         try (input) {
-            byte[] buf = new byte[4096];
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            int read;
-            while ((read = input.read(buf)) != -1) {
-                int remaining = maxBytes - out.size();
-                if (remaining > 0) {
-                    out.write(buf, 0, Math.min(read, remaining));
-                }
-            }
-            return out.toByteArray();
+            return drainBounded(input, maxBytes);
         }
+    }
+
+    private static byte[] drainBounded(InputStream input, int maxBytes) throws IOException {
+        byte[] buf = new byte[4096];
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int read;
+        while ((read = input.read(buf)) != -1) {
+            int remaining = maxBytes - out.size();
+            if (remaining > 0) out.write(buf, 0, Math.min(read, remaining));
+        }
+        return out.toByteArray();
     }
 
     public static void resetForTests() {
@@ -331,17 +334,21 @@ public final class PilotExecClient {
         appendPathFlags(argv, "--deny-read", spec.denyRead());
         if (!spec.network()) {
             argv.add("--no-network");
-        } else if (spec.denyPorts() != null) {
-            for (Integer port : spec.denyPorts()) {
-                if (port != null && port > 0 && port <= 65_535) {
-                    argv.add("--deny-port");
-                    argv.add(Integer.toString(port));
-                }
-            }
+        } else {
+            appendDenyPorts(argv, spec.denyPorts());
         }
         argv.add("--");
         argv.addAll(spec.command());
         return Optional.of(List.copyOf(argv));
+    }
+
+    private static void appendDenyPorts(List<String> argv, Set<Integer> denyPorts) {
+        if (denyPorts == null) return;
+        for (Integer port : denyPorts) {
+            if (port == null || port <= 0 || port > 65_535) continue;
+            argv.add("--deny-port");
+            argv.add(Integer.toString(port));
+        }
     }
 
     private static void appendOptionalPath(List<String> argv, String flag, Path path) {

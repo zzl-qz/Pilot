@@ -175,18 +175,7 @@ class OpenAiResponsesOutputAssembler {
                     preserve = true;
                 }
             }
-            case "function_call" -> {
-                if (reason == ModelResponse.FinishReason.STOP) {
-                    requireCompletedCall(item);
-                    String id = ModelHttp.text(item.get("call_id"));
-                    String name = ModelHttp.text(item.get("name"));
-                    Checks.isTrue(!id.isBlank() && !name.isBlank(),
-                            () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
-                                    "模型返回的 function_call 缺少 call_id 或 name"));
-                    call(new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"), name)),
-                            ModelHttp.text(item.get("id")));
-                }
-            }
+            case "function_call" -> acceptFunctionCall(item);
             case "web_search_call" -> {
                 if (item.path("id").isString() && item.path("action").isObject()
                         && "completed".equals(ModelHttp.text(item.get("status")))) {
@@ -233,23 +222,9 @@ class OpenAiResponsesOutputAssembler {
     }
 
     ModelResponse result(JsonNode root) {
-        if (!inlineReasoning.isEmpty() && !hasReasoningSummary()) {
-            String normalized = InlineThoughtSplitter.normalizeReasoningMarkdown(inlineReasoning.toString());
-            items.addFirst(deepSeek
-                    ? Map.of("type", "deepseek_reasoning", "content",
-                            List.of(Map.of("type", "reasoning_text", "text", normalized)))
-                    : Map.of("type", "reasoning", "summary",
-                            List.of(Map.of("type", "summary_text", "text", normalized))));
-            preserve = true;
-        }
+        prependInlineReasoningIfMissing();
 
-        ModelResponse.FinishReason finish = reason;
-        if (text.isEmpty() && !refusal.isEmpty()) {
-            text.append(refusal);
-            if (calls.isEmpty() && reason == ModelResponse.FinishReason.STOP) {
-                finish = ModelResponse.FinishReason.CONTENT_FILTER;
-            }
-        }
+        ModelResponse.FinishReason finish = applyRefusalFallback();
         if (finish == ModelResponse.FinishReason.STOP && calls.isEmpty() && text.toString().isBlank()) {
             throw new ModelClientException(ModelFailureKind.INCOMPLETE, "完成响应缺少有效正文或工具调用，未提交本次输出");
         }
@@ -264,6 +239,36 @@ class OpenAiResponsesOutputAssembler {
         return new ModelResponse(content, calls, ModelUsageParser.parse(root.get("usage")), finish, envelope);
     }
 
+    private void acceptFunctionCall(JsonNode item) {
+        if (reason != ModelResponse.FinishReason.STOP) return;
+        requireCompletedCall(item);
+        String id = ModelHttp.text(item.get("call_id"));
+        String name = ModelHttp.text(item.get("name"));
+        Checks.isTrue(!id.isBlank() && !name.isBlank(),
+                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                        "模型返回的 function_call 缺少 call_id 或 name"));
+        call(new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"), name)),
+                ModelHttp.text(item.get("id")));
+    }
+
+    private void prependInlineReasoningIfMissing() {
+        if (inlineReasoning.isEmpty() || hasReasoningSummary()) return;
+        String normalized = InlineThoughtSplitter.normalizeReasoningMarkdown(inlineReasoning.toString());
+        items.addFirst(deepSeek
+                ? Map.of("type", "deepseek_reasoning", "content",
+                        List.of(Map.of("type", "reasoning_text", "text", normalized)))
+                : Map.of("type", "reasoning", "summary",
+                        List.of(Map.of("type", "summary_text", "text", normalized))));
+        preserve = true;
+    }
+
+    private ModelResponse.FinishReason applyRefusalFallback() {
+        if (!text.isEmpty() || refusal.isEmpty()) return reason;
+        text.append(refusal);
+        return calls.isEmpty() && reason == ModelResponse.FinishReason.STOP
+                ? ModelResponse.FinishReason.CONTENT_FILTER : reason;
+    }
+
     private boolean hasReasoningSummary() {
         return items.stream().anyMatch(item -> "deepseek_reasoning".equals(item.get("type"))
                 || (item.get("summary") instanceof List<?> parts && !parts.isEmpty()));
@@ -272,27 +277,33 @@ class OpenAiResponsesOutputAssembler {
     private void message(JsonNode item) {
         int start = text.length();
         for (JsonNode part : item.path("content")) {
-            String partType = ModelHttp.text(part.get("type"));
-            if ("output_text".equals(partType)) {
-                String raw = ModelHttp.text(part.get("text"));
-                if (InlineThoughtSplitter.containsOpeningTag(raw)) {
-                    InlineThoughtSplitter split = new InlineThoughtSplitter();
-                    split.accept(raw, text::append, inlineReasoning::append);
-                    split.finish(text::append, inlineReasoning::append);
-                } else {
-                    text.append(raw);
-                }
-                collectCitations(part.path("annotations"), citations);
-            } else if ("refusal".equals(partType)) {
-                refusal.append(ModelHttp.text(part.get("refusal")));
-            }
+            acceptMessagePart(part);
         }
-        if (text.length() > start) {
-            String phase = ModelHttp.text(item.get("phase"));
-            boolean known = "commentary".equals(phase) || "final_answer".equals(phase);
-            preserve |= known || !items.isEmpty();
-            items.add(Map.of("type", "message", "size", text.length() - start, "phase", known ? phase : ""));
+        if (text.length() <= start) return;
+        String phase = ModelHttp.text(item.get("phase"));
+        boolean known = "commentary".equals(phase) || "final_answer".equals(phase);
+        preserve |= known || !items.isEmpty();
+        items.add(Map.of("type", "message", "size", text.length() - start, "phase", known ? phase : ""));
+    }
+
+    private void acceptMessagePart(JsonNode part) {
+        String partType = ModelHttp.text(part.get("type"));
+        if ("output_text".equals(partType)) {
+            appendOutputText(ModelHttp.text(part.get("text")));
+            collectCitations(part.path("annotations"), citations);
+            return;
         }
+        if ("refusal".equals(partType)) refusal.append(ModelHttp.text(part.get("refusal")));
+    }
+
+    private void appendOutputText(String raw) {
+        if (!InlineThoughtSplitter.containsOpeningTag(raw)) {
+            text.append(raw);
+            return;
+        }
+        InlineThoughtSplitter split = new InlineThoughtSplitter();
+        split.accept(raw, text::append, inlineReasoning::append);
+        split.finish(text::append, inlineReasoning::append);
     }
 
     private static void collectCitations(JsonNode annotations, Map<String, String> citations) {

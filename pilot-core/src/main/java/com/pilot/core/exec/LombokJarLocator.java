@@ -41,54 +41,49 @@ final class LombokJarLocator {
 
     static Path findLombokJar(Path projectRoot, Path m2Repo, Path gradleCache) {
         String version = detectProjectLombokVersion(projectRoot);
-        if (version == null) {
-            return null;
-        }
-        if (m2Repo != null) {
-            Path base = m2Repo.resolve("org/projectlombok/lombok");
-            Path exact = version.isEmpty() ? null : base.resolve(version).resolve("lombok-" + version + ".jar");
-            if (exact != null && Files.isRegularFile(exact)) {
-                return exact;
-            }
-            Path latestM2 = findLatestLombokJarInDir(base, 2);
-            if (latestM2 != null) {
-                return latestM2;
-            }
-        }
-        if (gradleCache != null) {
-            Path base = gradleCache.resolve("modules-2/files-2.1/org.projectlombok/lombok");
-            Path exact = version.isEmpty() ? null : findLatestLombokJarInDir(base.resolve(version), 2);
-            return exact != null ? exact : findLatestLombokJarInDir(base, 3);
-        }
-        return null;
+        if (version == null) return null;
+        Path inM2 = findInM2Repo(m2Repo, version);
+        if (inM2 != null) return inM2;
+        return findInGradleCache(gradleCache, version);
+    }
+
+    private static Path findInM2Repo(Path m2Repo, String version) {
+        if (m2Repo == null) return null;
+        Path base = m2Repo.resolve("org/projectlombok/lombok");
+        Path exact = version.isEmpty() ? null : base.resolve(version).resolve("lombok-" + version + ".jar");
+        if (exact != null && Files.isRegularFile(exact)) return exact;
+        return findLatestLombokJarInDir(base, 2);
+    }
+
+    private static Path findInGradleCache(Path gradleCache, String version) {
+        if (gradleCache == null) return null;
+        Path base = gradleCache.resolve("modules-2/files-2.1/org.projectlombok/lombok");
+        Path exact = version.isEmpty() ? null : findLatestLombokJarInDir(base.resolve(version), 2);
+        return exact != null ? exact : findLatestLombokJarInDir(base, 3);
     }
 
     private static String detectProjectLombokVersion(Path projectRoot) {
-        if (projectRoot == null || !Files.isDirectory(projectRoot)) {
-            return null;
-        }
+        if (projectRoot == null || !Files.isDirectory(projectRoot)) return null;
         boolean found = false;
         for (String name : List.of("pom.xml", "build.gradle.kts", "build.gradle")) {
             String text = readManifestBounded(projectRoot.resolve(name));
-            if (text.isEmpty() || (!text.contains("org.projectlombok") && !text.contains("lombok"))) {
-                continue;
-            }
+            if (text.isEmpty() || (!text.contains("org.projectlombok") && !text.contains("lombok"))) continue;
             found = true;
-            Matcher matcher = (name.equals("pom.xml") ? POM_LOMBOK_VERSION : GRADLE_LOMBOK_VERSION).matcher(text);
-            if (matcher.find()) {
-                return matcher.group(1).strip();
-            }
-            int idx = text.indexOf("<artifactId>lombok</artifactId>");
-            int vStart = idx >= 0 ? text.indexOf("<version>", idx) : -1;
-            int vEnd = vStart >= 0 ? text.indexOf("</version>", vStart + 9) : -1;
-            if (vStart >= 0 && vEnd > vStart && vStart - idx < 200) {
-                String ver = text.substring(vStart + 9, vEnd).strip();
-                if (!ver.isEmpty() && !ver.startsWith("${")) {
-                    return ver;
-                }
-            }
+            String version = extractLombokVersion(name, text);
+            if (version != null) return version;
         }
         return found ? "" : null;
+    }
+
+    private static String extractLombokVersion(String manifestName, String text) {
+        Matcher matcher = ("pom.xml".equals(manifestName) ? POM_LOMBOK_VERSION : GRADLE_LOMBOK_VERSION).matcher(text);
+        if (matcher.find()) return matcher.group(1).strip();
+        int idx = text.indexOf("<artifactId>lombok</artifactId>");
+        int vStart = idx >= 0 ? text.indexOf("<version>", idx) : -1;
+        int vEnd = vStart >= 0 ? text.indexOf("</version>", vStart + 9) : -1;
+        if (vStart < 0 || vEnd <= vStart || vStart - idx >= 200) return null;
+        String ver = text.substring(vStart + 9, vEnd).strip();
+        return !ver.isEmpty() && !ver.startsWith("${") ? ver : null;
     }
 
     private static Path findLatestLombokJarInDir(Path dir, int maxDepth) {

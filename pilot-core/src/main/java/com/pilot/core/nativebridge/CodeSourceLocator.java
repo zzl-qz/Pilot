@@ -75,21 +75,13 @@ public final class CodeSourceLocator {
      */
     static String resolveDirectoryString(String rawUri, boolean windows) {
         String local = extractLocalPath(rawUri, windows);
-        if (local == null || local.isBlank()) {
-            return null;
-        }
+        if (local == null || local.isBlank()) return null;
         String normalized = windows ? local.replace('/', '\\') : local;
-        if (looksLikeArchive(local)) {
-            int sep = normalized.lastIndexOf(windows ? '\\' : '/');
-            if (sep <= 0) {
-                return sep == 0 ? normalized.substring(0, 1) : null;
-            }
-            if (windows && sep == 2 && normalized.charAt(1) == ':') {
-                return normalized.substring(0, 3);
-            }
-            return normalized.substring(0, sep);
-        }
-        return normalized;
+        if (!looksLikeArchive(local)) return normalized;
+        int sep = normalized.lastIndexOf(windows ? '\\' : '/');
+        if (sep <= 0) return sep == 0 ? normalized.substring(0, 1) : null;
+        if (windows && sep == 2 && normalized.charAt(1) == ':') return normalized.substring(0, 3);
+        return normalized.substring(0, sep);
     }
 
     /**
@@ -160,27 +152,26 @@ public final class CodeSourceLocator {
     }
 
     private static String percentDecodeUtf8(String input) {
-        int firstPct = input.indexOf('%');
-        if (firstPct < 0) {
-            return input;
-        }
+        if (input.indexOf('%') < 0) return input;
         ByteArrayOutputStream out = new ByteArrayOutputStream(input.length());
         int len = input.length();
         for (int i = 0; i < len; i++) {
-            char ch = input.charAt(i);
-            if (ch == '%' && i + 2 < len) {
-                int hi = Character.digit(input.charAt(i + 1), 16);
-                int lo = Character.digit(input.charAt(i + 2), 16);
-                if (hi >= 0 && lo >= 0) {
-                    out.write((hi << 4) | lo);
-                    i += 2;
-                    continue;
-                }
+            int decoded = decodePercentByte(input, i);
+            if (decoded >= 0) {
+                out.write(decoded);
+                i += 2;
+                continue;
             }
-            byte[] bytes = String.valueOf(ch).getBytes(StandardCharsets.UTF_8);
-            out.writeBytes(bytes);
+            out.writeBytes(String.valueOf(input.charAt(i)).getBytes(StandardCharsets.UTF_8));
         }
         return out.toString(StandardCharsets.UTF_8);
+    }
+
+    private static int decodePercentByte(String input, int index) {
+        if (input.charAt(index) != '%' || index + 2 >= input.length()) return -1;
+        int hi = Character.digit(input.charAt(index + 1), 16);
+        int lo = Character.digit(input.charAt(index + 2), 16);
+        return hi >= 0 && lo >= 0 ? (hi << 4) | lo : -1;
     }
 
     private static String trimTrailingSlash(String path, boolean windows) {

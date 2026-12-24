@@ -24,21 +24,19 @@ final class AnthropicMessagesResponseParser {
         JsonNode root = ModelHttp.parseJson(mapper, raw);
         ModelResponse parsed = parseJsonResponse(mapper, adapter, source, root);
         String displayReasoning = ReasoningEnvelope.displayText(parsed.reasoningContent());
-        if (!displayReasoning.isEmpty()) {
-            ModelHttp.emit(reasoningDelta, displayReasoning);
-        } else {
-            StringBuilder rawThinking = new StringBuilder();
-            for (JsonNode block : root.path("content")) {
-                if ("thinking".equals(ModelHttp.text(block.get("type")))) {
-                    rawThinking.append(ModelHttp.text(block.get("thinking")));
-                }
-            }
-            if (!rawThinking.isEmpty()) {
-                ModelHttp.emit(reasoningDelta, rawThinking.toString());
-            }
-        }
+        String reasoning = displayReasoning.isEmpty() ? extractRawThinking(root) : displayReasoning;
+        if (!reasoning.isEmpty()) ModelHttp.emit(reasoningDelta, reasoning);
         ModelHttp.emit(textDelta, parsed.content());
         return parsed;
+    }
+
+    private static String extractRawThinking(JsonNode root) {
+        StringBuilder rawThinking = new StringBuilder();
+        for (JsonNode block : root.path("content")) {
+            if (!"thinking".equals(ModelHttp.text(block.get("type")))) continue;
+            rawThinking.append(ModelHttp.text(block.get("thinking")));
+        }
+        return rawThinking.toString();
     }
 
     static ModelResponse parseJsonResponse(ObjectMapper mapper, ModelAdapter adapter, String source, JsonNode root) {
@@ -55,44 +53,7 @@ final class AnthropicMessagesResponseParser {
         LinkedHashMap<String, String> citations = new LinkedHashMap<>();
 
         for (JsonNode block : root.path("content")) {
-            String type = ModelHttp.text(block.get("type"));
-            if ("thinking".equals(type)) {
-                String sig = ModelHttp.text(block.get("signature"));
-                if (!sig.isBlank() || adapter.providerThinking()) {
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("type", "thinking");
-                    item.put("thinking", ModelHttp.text(block.get("thinking")));
-                    if (!sig.isBlank()) {
-                        item.put("signature", sig);
-                    }
-                    thinkingBlocks.add(item);
-                }
-            } else if ("redacted_thinking".equals(type)) {
-                String data = ModelHttp.text(block.get("data"));
-                if (!data.isBlank()) {
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("type", "redacted_thinking");
-                    item.put("data", data);
-                    thinkingBlocks.add(item);
-                }
-            } else if ("text".equals(type)) {
-                String blockText = ModelHttp.text(block.get("text"));
-                text.append(blockText);
-                thinkingBlocks.add(AnthropicMessagesRequestEncoder.textBlock(blockText));
-                collectCitations(block.get("citations"), citations);
-            } else if ("tool_use".equals(type)
-                    && (reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS)) {
-                String id = ModelHttp.text(block.get("id"));
-                String name = ModelHttp.text(block.get("name"));
-                Checks.isTrue(!id.isBlank() && !name.isBlank(),
-                        () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
-                                "模型返回的 tool_use 缺少 id 或 name"));
-                thinkingBlocks.add(Map.of("type", "tool_use", "id", id));
-                ModelHttp.addNativeToolCall(calls,
-                        new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"), name)));
-            } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
-                handleServerToolBlock(block, text, citations);
-            }
+            processContentBlock(mapper, adapter, reason, block, text, thinkingBlocks, calls, citations);
         }
 
         NativeModelCitations.append(text, citations, url -> url.replace("(", "%28").replace(")", "%29"));
@@ -100,6 +61,66 @@ final class AnthropicMessagesResponseParser {
                 source);
         return new ModelResponse(text.toString(), calls, ModelUsageParser.parse(root.get("usage")), reason, reasoning)
                 .requireOutput();
+    }
+
+    private static void processContentBlock(ObjectMapper mapper, ModelAdapter adapter,
+            ModelResponse.FinishReason reason, JsonNode block, StringBuilder text,
+            List<Map<String, Object>> thinkingBlocks, List<ToolCall> calls, Map<String, String> citations) {
+        String type = ModelHttp.text(block.get("type"));
+        if ("thinking".equals(type)) {
+            appendThinkingBlock(adapter, block, thinkingBlocks);
+            return;
+        }
+        if ("redacted_thinking".equals(type)) {
+            appendRedactedThinkingBlock(block, thinkingBlocks);
+            return;
+        }
+        if ("text".equals(type)) {
+            String blockText = ModelHttp.text(block.get("text"));
+            text.append(blockText);
+            thinkingBlocks.add(AnthropicMessagesRequestEncoder.textBlock(blockText));
+            collectCitations(block.get("citations"), citations);
+            return;
+        }
+        if ("tool_use".equals(type)
+                && (reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS)) {
+            appendToolUseBlock(mapper, block, thinkingBlocks, calls);
+            return;
+        }
+        if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
+            handleServerToolBlock(block, text, citations);
+        }
+    }
+
+    private static void appendThinkingBlock(ModelAdapter adapter, JsonNode block,
+            List<Map<String, Object>> thinkingBlocks) {
+        String sig = ModelHttp.text(block.get("signature"));
+        if (sig.isBlank() && !adapter.providerThinking()) return;
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "thinking");
+        item.put("thinking", ModelHttp.text(block.get("thinking")));
+        if (!sig.isBlank()) item.put("signature", sig);
+        thinkingBlocks.add(item);
+    }
+
+    private static void appendRedactedThinkingBlock(JsonNode block, List<Map<String, Object>> thinkingBlocks) {
+        String data = ModelHttp.text(block.get("data"));
+        if (data.isBlank()) return;
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "redacted_thinking");
+        item.put("data", data);
+        thinkingBlocks.add(item);
+    }
+
+    private static void appendToolUseBlock(ObjectMapper mapper, JsonNode block,
+            List<Map<String, Object>> thinkingBlocks, List<ToolCall> calls) {
+        String id = ModelHttp.text(block.get("id"));
+        String name = ModelHttp.text(block.get("name"));
+        Checks.isTrue(!id.isBlank() && !name.isBlank(),
+                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "模型返回的 tool_use 缺少 id 或 name"));
+        thinkingBlocks.add(Map.of("type", "tool_use", "id", id));
+        ModelHttp.addNativeToolCall(calls,
+                new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, block.get("input"), name)));
     }
 
     static ModelClientException classifyAnthropicError(JsonNode root) {

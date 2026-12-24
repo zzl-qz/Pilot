@@ -139,16 +139,7 @@ final class WindowsTokenSandbox {
             // 只读模式：不授权工作区写入，只保留私有临时目录
             argv.add("--read-only");
         } else {
-            for (Path root : writeRoots(writable, workspace)) {
-                argv.add("--write");
-                argv.add(root.toString());
-            }
-            for (Path deny : locked) {
-                if (Files.exists(deny)) {
-                    argv.add("--deny");
-                    argv.add(deny.toString());
-                }
-            }
+            appendWritableAndDenyArgs(argv, writable, workspace, locked);
         }
         argv.add("--");
         argv.addAll(command);
@@ -278,25 +269,33 @@ final class WindowsTokenSandbox {
         return property == null || !"false".equalsIgnoreCase(property.strip());
     }
 
+    private static void appendWritableAndDenyArgs(List<String> argv, List<Path> writable, Path workspace,
+            List<Path> locked) {
+        for (Path root : writeRoots(writable, workspace)) {
+            argv.add("--write");
+            argv.add(root.toString());
+        }
+        for (Path deny : locked) {
+            if (!Files.exists(deny)) continue;
+            argv.add("--deny");
+            argv.add(deny.toString());
+        }
+    }
+
     private static List<Path> runnerCandidates() {
         List<Path> candidates = new ArrayList<>();
         Path data = OsSandboxPolicy.dataDirectory();
-        if (data != null) {
-            candidates.add(data.resolve("bin").resolve(RUNNER_NAME));
-        }
+        if (data != null) candidates.add(data.resolve("bin").resolve(RUNNER_NAME));
         Path codeDir = CodeSourceLocator.resolveArchiveOrClassesDir(OsSandbox.class);
-        if (codeDir != null) {
-            candidates.add(codeDir.resolve("bin").resolve(RUNNER_NAME));
-            Path parent = codeDir.getParent();
-            if (parent != null) {
-                candidates.add(parent.resolve("bin").resolve(RUNNER_NAME));
-            }
-            // 源码态启动目录未必是仓库根，从 classes 向上探测仓库根 .pilot/bin
-            Path cursor = codeDir;
-            for (int depth = 0; depth < 4 && cursor != null; depth++) {
-                candidates.add(cursor.resolve(".pilot").resolve("bin").resolve(RUNNER_NAME));
-                cursor = cursor.getParent();
-            }
+        if (codeDir == null) return candidates;
+        candidates.add(codeDir.resolve("bin").resolve(RUNNER_NAME));
+        Path parent = codeDir.getParent();
+        if (parent != null) candidates.add(parent.resolve("bin").resolve(RUNNER_NAME));
+        // 源码态启动目录未必是仓库根，从 classes 向上探测仓库根 .pilot/bin
+        Path cursor = codeDir;
+        for (int depth = 0; depth < 4 && cursor != null; depth++) {
+            candidates.add(cursor.resolve(".pilot").resolve("bin").resolve(RUNNER_NAME));
+            cursor = cursor.getParent();
         }
         return candidates;
     }
@@ -304,16 +303,11 @@ final class WindowsTokenSandbox {
     private static int probe(Path runner) throws IOException {
         String key = runnerFingerprint(runner);
         Integer cached = PROBE_RESULTS.get(key);
-        if (cached != null) {
-            return cached;
-        }
+        if (cached != null) return cached;
         int status = runProbe(runner);
-        if (status >= 0) {
-            if (PROBE_RESULTS.size() >= MAX_CACHED_KEYS) {
-                PROBE_RESULTS.clear();
-            }
-            PROBE_RESULTS.put(key, status);
-        }
+        if (status < 0) return status;
+        if (PROBE_RESULTS.size() >= MAX_CACHED_KEYS) PROBE_RESULTS.clear();
+        PROBE_RESULTS.put(key, status);
         return status;
     }
 

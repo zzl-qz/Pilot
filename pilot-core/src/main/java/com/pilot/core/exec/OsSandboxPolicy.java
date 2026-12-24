@@ -122,13 +122,7 @@ final class OsSandboxPolicy {
      */
     static List<Path> protectedReads(List<Path> writable) {
         Set<Path> candidates = new LinkedHashSet<>();
-        String homeText = System.getProperty("user.home", "");
-        if (!homeText.isBlank()) {
-            Path home = real(Path.of(homeText));
-            for (String sub : SENSITIVE_HOME_SUBPATHS) {
-                candidates.add(real(home.resolve(sub)));
-            }
-        }
+        addSensitiveHomePaths(candidates);
         Path dataDir = configuredDataDirectory();
         if (dataDir != null) {
             candidates.add(real(dataDir.resolve("run")));
@@ -234,13 +228,7 @@ final class OsSandboxPolicy {
         for (String cache : CACHE_DIRS) {
             roots.add(real(realHome.resolve(cache)));
         }
-        Path m2Repo = realHome.resolve(".m2").resolve("repository");
-        if (Files.isSymbolicLink(m2Repo) || Files.exists(m2Repo)) {
-            Path realRepo = real(m2Repo);
-            if (!realRepo.startsWith(real(realHome.resolve(".m2")))) {
-                roots.add(realRepo);
-            }
-        }
+        addExternalM2Repository(roots, realHome);
         if (family == OsSandbox.Family.MAC) {
             for (String macCache : MAC_CACHE_DIRS) {
                 roots.add(real(realHome.resolve(macCache)));
@@ -293,32 +281,55 @@ final class OsSandboxPolicy {
         roots.add(candidate);
     }
 
+    private static void addSensitiveHomePaths(Set<Path> candidates) {
+        String homeText = System.getProperty("user.home", "");
+        if (homeText.isBlank()) return;
+        Path home = real(Path.of(homeText));
+        for (String sub : SENSITIVE_HOME_SUBPATHS) {
+            candidates.add(real(home.resolve(sub)));
+        }
+    }
+
+    private static void addExternalM2Repository(Set<Path> roots, Path realHome) {
+        Path m2Repo = realHome.resolve(".m2").resolve("repository");
+        if (!Files.isSymbolicLink(m2Repo) && !Files.exists(m2Repo)) return;
+        Path realRepo = real(m2Repo);
+        if (!realRepo.startsWith(real(realHome.resolve(".m2")))) roots.add(realRepo);
+    }
+
     private static void addRepositoryGitLocks(Set<Path> locked, Path root) {
         Path git = root.resolve(".git");
-        boolean handledGit = false;
-        if (Files.isRegularFile(git)) {
-            try {
-                String pointer = Files.readString(git, StandardCharsets.UTF_8).strip();
-                if (pointer.startsWith("gitdir:")) {
-                    Path gitDir = real(git.getParent()
-                            .resolve(pointer.substring("gitdir:".length()).strip())
-                            .normalize());
-                    addGitLocks(locked, gitDir);
-                    Path commonDirFile = gitDir.resolve("commondir");
-                    if (Files.isRegularFile(commonDirFile)) {
-                        String commonRel = Files.readString(commonDirFile, StandardCharsets.UTF_8).strip();
-                        if (!commonRel.isEmpty()) {
-                            addGitLocks(locked, real(gitDir.resolve(commonRel).normalize()));
-                        }
-                    }
-                    handledGit = true;
-                }
-            } catch (IOException ignored) {
-                // worktree 元数据不可读时退回常规 .git 路径锁定
-            }
-        }
-        if (!handledGit) {
+        Path worktreeGitDir = resolveWorktreeGitDir(git);
+        if (worktreeGitDir == null) {
             addGitLocks(locked, git);
+            return;
+        }
+        addGitLocks(locked, worktreeGitDir);
+        if (!addWorktreeCommonGitLocks(locked, worktreeGitDir)) addGitLocks(locked, git);
+    }
+
+    private static Path resolveWorktreeGitDir(Path gitFile) {
+        if (!Files.isRegularFile(gitFile)) return null;
+        try {
+            String pointer = Files.readString(gitFile, StandardCharsets.UTF_8).strip();
+            if (!pointer.startsWith("gitdir:")) return null;
+            return real(gitFile.getParent().resolve(pointer.substring("gitdir:".length()).strip()).normalize());
+        } catch (IOException ignored) {
+            // worktree 元数据不可读时退回常规 .git 路径锁定
+            return null;
+        }
+    }
+
+    private static boolean addWorktreeCommonGitLocks(Set<Path> locked, Path gitDir) {
+        Path commonDirFile = gitDir.resolve("commondir");
+        if (!Files.isRegularFile(commonDirFile)) return true;
+        try {
+            String commonRel = Files.readString(commonDirFile, StandardCharsets.UTF_8).strip();
+            if (!commonRel.isEmpty()) addGitLocks(locked, real(gitDir.resolve(commonRel).normalize()));
+            return true;
+        } catch (IOException ignored) {
+            // worktree commondir 不可读时退回常规 .git 路径锁定
+            return false;
         }
     }
 
@@ -351,31 +362,29 @@ final class OsSandboxPolicy {
         if (!home.isBlank()) {
             files.add(real(Path.of(home).resolve(".pilot").resolve("run").resolve("desktop-browser.json")));
         }
-        if (HostOs.isWindows()) {
-            String localAppData = System.getenv("LOCALAPPDATA");
-            if (localAppData != null && !localAppData.isBlank()) {
-                files.add(real(Path.of(localAppData).resolve(PilotBrand.DATA_DIR_NAME).resolve("run")
-                        .resolve("desktop-browser.json")));
-            }
+        if (!HostOs.isWindows()) return List.copyOf(files);
+        String localAppData = System.getenv("LOCALAPPDATA");
+        if (localAppData != null && !localAppData.isBlank()) {
+            files.add(real(Path.of(localAppData).resolve(PilotBrand.DATA_DIR_NAME).resolve("run")
+                    .resolve("desktop-browser.json")));
         }
         return List.copyOf(files);
     }
 
     private static void readDesktopPorts(Path endpoint, Set<Integer> out) {
-        if (endpoint == null || !Files.isRegularFile(endpoint)) {
-            return;
-        }
+        if (endpoint == null || !Files.isRegularFile(endpoint)) return;
         try {
-            String json = Files.readString(endpoint, StandardCharsets.UTF_8);
-            Matcher matcher = DESKTOP_PORT_JSON.matcher(json);
-            while (matcher.find()) {
-                int port = Integer.parseInt(matcher.group(1));
-                if (port > 0 && port <= 65535) {
-                    out.add(port);
-                }
-            }
+            collectDesktopPorts(Files.readString(endpoint, StandardCharsets.UTF_8), out);
         } catch (IOException | RuntimeException ignored) {
             // 端点文件不可读或正在写入时跳过
+        }
+    }
+
+    private static void collectDesktopPorts(String json, Set<Integer> out) {
+        Matcher matcher = DESKTOP_PORT_JSON.matcher(json);
+        while (matcher.find()) {
+            int port = Integer.parseInt(matcher.group(1));
+            if (port > 0 && port <= 65535) out.add(port);
         }
     }
 }

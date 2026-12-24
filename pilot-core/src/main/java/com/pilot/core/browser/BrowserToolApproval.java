@@ -40,23 +40,8 @@ final class BrowserToolApproval {
         if ("screenshot".equals(action) && outputPath != null) {
             sb.append("- 输出路径：").append(outputPath).append('\n');
         }
-        if ("batch".equals(action)) {
-            List<String> stepUrls = BrowserCommand.batchStepUrls(args);
-            if (!stepUrls.isEmpty()) {
-                sb.append("- 批量导航地址：").append(String.join("、", stepUrls)).append('\n');
-            }
-        }
-        if ("upload".equals(action)) {
-            List<String> files = BrowserCommand.uploadSummaries(args, paths);
-            if (!files.isEmpty()) {
-                sb.append("- 上传文件：").append(String.join("、", files)).append('\n');
-            }
-            if (BrowserCommand.hasSensitiveUploadFile(args, paths)) {
-                sb.append("- 风险提示：包含疑似敏感本地文件（如环境变量或密钥文件），确认是否允许上传。\n");
-            } else {
-                sb.append("- 风险提示：文件上传属于敏感操作，即使在自动模式下也需要人工确认。\n");
-            }
-        }
+        appendBatchSummary(sb, action, args);
+        appendUploadSummary(sb, action, args, paths);
         appendRiskGuidance(policy, sb, action, targetUrl, args);
         return sb.toString().stripTrailing();
     }
@@ -126,5 +111,23 @@ final class BrowserToolApproval {
             return "auth";
         }
         return isUnlistedDomain ? "unlisted_domain" : "";
+    }
+
+    private static void appendBatchSummary(StringBuilder sb, String action, Map<String, Object> args) {
+        if (!"batch".equals(action)) return;
+        List<String> stepUrls = BrowserCommand.batchStepUrls(args);
+        if (!stepUrls.isEmpty()) sb.append("- 批量导航地址：").append(String.join("、", stepUrls)).append('\n');
+    }
+
+    private static void appendUploadSummary(StringBuilder sb, String action, Map<String, Object> args,
+            PathValidator paths) {
+        if (!"upload".equals(action)) return;
+        List<String> files = BrowserCommand.uploadSummaries(args, paths);
+        if (!files.isEmpty()) sb.append("- 上传文件：").append(String.join("、", files)).append('\n');
+        if (BrowserCommand.hasSensitiveUploadFile(args, paths)) {
+            sb.append("- 风险提示：包含疑似敏感本地文件（如环境变量或密钥文件），确认是否允许上传。\n");
+        } else {
+            sb.append("- 风险提示：文件上传属于敏感操作，即使在自动模式下也需要人工确认。\n");
+        }
     }
 }

@@ -70,15 +70,9 @@ public final class BrowserCommand {
             Predicate<String> allowPrivateLanHost) {
         // 1. 外网作用域与公共元素目标前置校验
         String problem = externalScope(action, args, command);
-        if (problem != null) {
-            return problem;
-        }
-        if (BrowserCommandArgs.needsTarget(action, args)) {
-            problem = BrowserCommandArgs.target(args, command);
-            if (problem != null) {
-                return problem;
-            }
-        }
+        if (problem != null) return problem;
+        problem = BrowserCommandArgs.needsTarget(action, args) ? BrowserCommandArgs.target(args, command) : null;
+        if (problem != null) return problem;
 
         // 2. 分派到具体动作构造器并补充所有权与 observeAfter 标记
         String result = BrowserCommandControl.dispatch(action, args, command, paths, allowPrivateLanHost);
@@ -96,31 +90,13 @@ public final class BrowserCommand {
      * 校验并拷贝可选标签所有权与后台打开字段（background / openedBy / agentId / profileId / lane / busy）
      */
     public static String applyOwnership(Map<String, Object> args, Map<String, Object> command) {
-        if (args == null || command == null) {
-            return null;
-        }
-        Object rawBackground = args.get("background");
-        if (rawBackground != null) {
-            if (!(rawBackground instanceof Boolean background)) {
-                return "background 必须是布尔值 true/false";
-            }
-            command.put("background", background);
-        }
-        Object rawBusy = args.get("busy");
-        if (rawBusy != null) {
-            if (!(rawBusy instanceof Boolean busy)) {
-                return "busy 必须是布尔值 true/false";
-            }
-            command.put("busy", busy);
-        }
-        Object rawOpenedBy = args.get("openedBy");
-        if (rawOpenedBy != null) {
-            String normalized = BrowserCommandArgs.normalizeOption(rawOpenedBy);
-            if (!OPENED_BY_VALUES.contains(normalized)) {
-                return "openedBy 必须是 user、agent 或 subagent";
-            }
-            command.put("openedBy", normalized);
-        }
+        if (args == null || command == null) return null;
+        String problem = copyOptionalBoolean(args, command, "background");
+        if (problem != null) return problem;
+        problem = copyOptionalBoolean(args, command, "busy");
+        if (problem != null) return problem;
+        problem = copyOpenedBy(args, command);
+        if (problem != null) return problem;
         BrowserCommandArgs.copyBounded(args, command, "agentId", BrowserCommandArgs.MAX_OWNERSHIP_ID_CHARS);
         BrowserCommandArgs.copyBounded(args, command, "profileId", BrowserCommandArgs.MAX_OWNERSHIP_ID_CHARS);
         BrowserCommandArgs.copyBounded(args, command, "lane", BrowserCommandArgs.MAX_OWNERSHIP_ID_CHARS);
@@ -133,22 +109,9 @@ public final class BrowserCommand {
     public static Map<String, Object> withOwnership(Map<String, Object> base, Boolean background, String openedBy,
             String agentId, String profileId, String lane) {
         Map<String, Object> out = new LinkedHashMap<>();
-        if (base != null) {
-            base.forEach((k, v) -> {
-                if (k != null && v != null) {
-                    out.put(k, v);
-                }
-            });
-        }
-        if (background != null) {
-            out.put("background", background);
-        }
-        if (openedBy != null && !openedBy.isBlank()) {
-            String normalized = openedBy.strip().toLowerCase(Locale.ROOT);
-            if (OPENED_BY_VALUES.contains(normalized)) {
-                out.put("openedBy", normalized);
-            }
-        }
+        copyNonNullEntries(base, out);
+        if (background != null) out.put("background", background);
+        putOpenedByIfValid(out, openedBy);
         BrowserCommandArgs.putBounded(out, "agentId", agentId, BrowserCommandArgs.MAX_OWNERSHIP_ID_CHARS);
         BrowserCommandArgs.putBounded(out, "profileId", profileId, BrowserCommandArgs.MAX_OWNERSHIP_ID_CHARS);
         BrowserCommandArgs.putBounded(out, "lane", lane, BrowserCommandArgs.MAX_OWNERSHIP_ID_CHARS);
@@ -282,5 +245,37 @@ public final class BrowserCommand {
         command.put("approvedExternal", true);
         BrowserCommandArgs.copy(args, command, "expected_url");
         return null;
+    }
+
+    private static String copyOptionalBoolean(Map<String, Object> args, Map<String, Object> command, String key) {
+        Object raw = args.get(key);
+        if (raw == null) return null;
+        if (!(raw instanceof Boolean flag)) return key + " 必须是布尔值 true/false";
+        command.put(key, flag);
+        return null;
+    }
+
+    private static String copyOpenedBy(Map<String, Object> args, Map<String, Object> command) {
+        Object rawOpenedBy = args.get("openedBy");
+        if (rawOpenedBy == null) return null;
+        String normalized = BrowserCommandArgs.normalizeOption(rawOpenedBy);
+        if (!OPENED_BY_VALUES.contains(normalized)) return "openedBy 必须是 user、agent 或 subagent";
+        command.put("openedBy", normalized);
+        return null;
+    }
+
+    private static void copyNonNullEntries(Map<String, Object> base, Map<String, Object> out) {
+        if (base == null) return;
+        for (Map.Entry<String, Object> entry : base.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                out.put(entry.getKey(), entry.getValue());
+            }
+        }
+    }
+
+    private static void putOpenedByIfValid(Map<String, Object> out, String openedBy) {
+        if (openedBy == null || openedBy.isBlank()) return;
+        String normalized = openedBy.strip().toLowerCase(Locale.ROOT);
+        if (OPENED_BY_VALUES.contains(normalized)) out.put("openedBy", normalized);
     }
 }

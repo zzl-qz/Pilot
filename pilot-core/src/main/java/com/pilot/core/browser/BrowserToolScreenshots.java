@@ -44,47 +44,19 @@ final class BrowserToolScreenshots {
     static PreparedScreenshot prepareScreenshot(String rawScreenshotPath, Path workspaceOutput, PathValidator paths,
             Map<String, Object> metadata) {
         Path file = Path.of(rawScreenshotPath);
-        String invalidReason = null;
-        byte[] rawBytes = null;
-        ImageFiles.Normalization norm = null;
 
         // 1. 校验原始截图文件合法性并执行标准化编码
-        try {
-            if (!Files.isRegularFile(file)) {
-                invalidReason = "图片文件不存在";
-            } else {
-                long size = Files.size(file);
-                if (size <= 0) {
-                    invalidReason = "图片文件为空";
-                } else if (size > MAX_SCREENSHOT_BYTES) {
-                    invalidReason = "图片超过大小上限";
-                } else {
-                    rawBytes = Files.readAllBytes(file);
-                    norm = ImageFiles.normalize(rawBytes);
-                    if (!norm.ok()) {
-                        invalidReason = norm.reason();
-                    }
-                }
-            }
-        } catch (IOException | SecurityException e) {
-            invalidReason = "读取图片失败：" + e.getMessage();
-        }
-        if (norm == null || !norm.ok()) {
+        LoadedScreenshot loaded = loadNormalizedScreenshot(file);
+        if (loaded.getNorm() == null) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
-            return PreparedScreenshot.failure(
-                    "截图文件无效或已损坏（" + (invalidReason == null ? "图片数据无效" : invalidReason) + "）");
+            String reason = loaded.getInvalidReason() == null ? "图片数据无效" : loaded.getInvalidReason();
+            return PreparedScreenshot.failure("截图文件无效或已损坏（" + reason + "）");
         }
+        ImageFiles.Normalization norm = loaded.getNorm();
 
         // 2. 写回标准化后的内部证据截图并清理旧截图
         Path stored = file.resolveSibling(ImageFiles.replaceExtension(file.getFileName().toString(), norm.extension()));
-        try {
-            if (norm.reencoded() || !stored.equals(file)) {
-                Files.write(stored, norm.bytes());
-                if (!stored.equals(file)) {
-                    Files.deleteIfExists(file);
-                }
-            }
-        } catch (IOException e) {
+        if (!writeNormalizedScreenshot(file, stored, norm)) {
             prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
             return PreparedScreenshot.failure("截图标准化写入失败");
         }
@@ -93,10 +65,8 @@ final class BrowserToolScreenshots {
         // 3. 如显式指定工作区输出路径，按目标扩展名转码并原子落盘
         String outputPath;
         if (workspaceOutput != null) {
-            String saveError = saveWorkspaceScreenshot(workspaceOutput, rawBytes, norm);
-            if (saveError != null) {
-                return PreparedScreenshot.failure(saveError);
-            }
+            String saveError = saveWorkspaceScreenshot(workspaceOutput, loaded.getRawBytes(), norm);
+            if (saveError != null) return PreparedScreenshot.failure(saveError);
             outputPath = paths != null ? paths.display(workspaceOutput)
                     : workspaceOutput.toAbsolutePath().normalize().toString();
         } else {
@@ -220,29 +190,78 @@ final class BrowserToolScreenshots {
         return transcodeImage(rawBytes, "jpg", false);
     }
 
+    private static LoadedScreenshot loadNormalizedScreenshot(Path file) {
+        try {
+            if (!Files.isRegularFile(file)) return LoadedScreenshot.invalid("图片文件不存在");
+            long size = Files.size(file);
+            if (size <= 0) return LoadedScreenshot.invalid("图片文件为空");
+            if (size > MAX_SCREENSHOT_BYTES) return LoadedScreenshot.invalid("图片超过大小上限");
+            byte[] rawBytes = Files.readAllBytes(file);
+            ImageFiles.Normalization norm = ImageFiles.normalize(rawBytes);
+            if (!norm.ok()) return LoadedScreenshot.invalid(norm.reason());
+            return LoadedScreenshot.valid(rawBytes, norm);
+        } catch (IOException | SecurityException e) {
+            return LoadedScreenshot.invalid("读取图片失败：" + e.getMessage());
+        }
+    }
+
+    private static boolean writeNormalizedScreenshot(Path file, Path stored, ImageFiles.Normalization norm) {
+        if (!norm.reencoded() && stored.equals(file)) return true;
+        try {
+            Files.write(stored, norm.bytes());
+            if (!stored.equals(file)) Files.deleteIfExists(file);
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     private static byte[] transcodeImage(byte[] sourceBytes, String format, boolean keepAlpha) {
         try {
             BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(sourceBytes));
-            if (decoded == null) {
-                return null;
-            }
-            BufferedImage target = decoded;
-            if (!keepAlpha && decoded.getColorModel().hasAlpha()) {
-                target = new BufferedImage(decoded.getWidth(), decoded.getHeight(), BufferedImage.TYPE_INT_RGB);
-                Graphics2D g = target.createGraphics();
-                try {
-                    g.setColor(Color.WHITE);
-                    g.fillRect(0, 0, decoded.getWidth(), decoded.getHeight());
-                    g.drawImage(decoded, 0, 0, null);
-                } finally {
-                    g.dispose();
-                }
-            }
+            if (decoded == null) return null;
+            BufferedImage target = flattenAlphaToRgb(decoded, keepAlpha);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             return ImageIO.write(target, format, out) ? out.toByteArray() : null;
         } catch (IOException | RuntimeException e) {
             log.debug("截图转码为 {} 失败", format, e);
             return null;
+        }
+    }
+
+    private static BufferedImage flattenAlphaToRgb(BufferedImage decoded, boolean keepAlpha) {
+        if (keepAlpha || !decoded.getColorModel().hasAlpha()) return decoded;
+        BufferedImage target = new BufferedImage(decoded.getWidth(), decoded.getHeight(), BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = target.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, decoded.getWidth(), decoded.getHeight());
+            g.drawImage(decoded, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
+        return target;
+    }
+
+    @Getter
+    private static class LoadedScreenshot {
+
+        private final byte[] rawBytes; // 原始截图字节数组
+        private final ImageFiles.Normalization norm; // 标准化结果；null 表示无效
+        private final String invalidReason; // 校验失败原因
+
+        private LoadedScreenshot(byte[] rawBytes, ImageFiles.Normalization norm, String invalidReason) {
+            this.rawBytes = rawBytes;
+            this.norm = norm;
+            this.invalidReason = invalidReason;
+        }
+
+        private static LoadedScreenshot valid(byte[] rawBytes, ImageFiles.Normalization norm) {
+            return new LoadedScreenshot(rawBytes, norm, null);
+        }
+
+        private static LoadedScreenshot invalid(String reason) {
+            return new LoadedScreenshot(null, null, reason);
         }
     }
 

@@ -91,12 +91,9 @@ public final class ProjectToolchainResolver {
             boolean hasPython = windows
                     ? Files.isRegularFile(bin.resolve("python.exe"))
                     : (Files.isRegularFile(bin.resolve("python")) || Files.isRegularFile(bin.resolve("python3")));
-            if (Files.isDirectory(bin) && hasPython) {
-                Path realBin = toRealOrNull(bin);
-                if (realBin != null && realBin.startsWith(realRoot)) {
-                    return Optional.of(venv.toAbsolutePath().normalize());
-                }
-            }
+            if (!Files.isDirectory(bin) || !hasPython) continue;
+            Path realBin = toRealOrNull(bin);
+            if (realBin != null && realBin.startsWith(realRoot)) return Optional.of(venv.toAbsolutePath().normalize());
         }
         return Optional.empty();
     }
@@ -115,12 +112,9 @@ public final class ProjectToolchainResolver {
         Set<Path> found = new LinkedHashSet<>();
         for (Path base : List.of(workdir == null ? workspace : workdir, workspace)) {
             Path candidate = base.resolve("node_modules").resolve(".bin");
-            if (Files.isDirectory(candidate)) {
-                Path realCandidate = toRealOrNull(candidate);
-                if (realCandidate != null && realCandidate.startsWith(realRoot)) {
-                    found.add(realCandidate);
-                }
-            }
+            if (!Files.isDirectory(candidate)) continue;
+            Path realCandidate = toRealOrNull(candidate);
+            if (realCandidate != null && realCandidate.startsWith(realRoot)) found.add(realCandidate);
         }
         return List.copyOf(found);
     }
@@ -177,16 +171,16 @@ public final class ProjectToolchainResolver {
         if (first <= 0) {
             return OptionalInt.empty();
         }
-        if (first == 1 && j + 1 < clean.length() && clean.charAt(j) == '.') {
-            int k = j + 1;
-            int m = k;
-            while (m < clean.length() && Character.isDigit(clean.charAt(m))) {
-                m++;
-            }
-            int second = parsePositiveInt(clean.substring(k, m));
-            return second >= 6 && second <= 99 ? OptionalInt.of(second) : OptionalInt.empty();
+        if (first != 1 || j + 1 >= clean.length() || clean.charAt(j) != '.') {
+            return first >= 8 && first <= 99 ? OptionalInt.of(first) : OptionalInt.empty();
         }
-        return first >= 8 && first <= 99 ? OptionalInt.of(first) : OptionalInt.empty();
+        int k = j + 1;
+        int m = k;
+        while (m < clean.length() && Character.isDigit(clean.charAt(m))) {
+            m++;
+        }
+        int second = parsePositiveInt(clean.substring(k, m));
+        return second >= 6 && second <= 99 ? OptionalInt.of(second) : OptionalInt.empty();
     }
 
     static String unquote(String value) {
@@ -298,60 +292,48 @@ public final class ProjectToolchainResolver {
 
     private static OptionalInt parsePomJavaMajor(Path pom) {
         String xml = stripXmlComments(readBounded(pom));
-        if (xml.isEmpty()) {
-            return OptionalInt.empty();
-        }
+        if (xml.isEmpty()) return OptionalInt.empty();
         for (String tag : POM_JAVA_TAGS) {
-            String open = "<" + tag + ">";
-            String close = "</" + tag + ">";
-            int from = 0;
-            while (from < xml.length()) {
-                int s = xml.indexOf(open, from);
-                if (s < 0) {
-                    break;
-                }
-                int vStart = s + open.length();
-                int e = xml.indexOf(close, vStart);
-                if (e < 0) {
-                    break;
-                }
-                String raw = xml.substring(vStart, e).strip();
-                OptionalInt major = parseJavaMajorToken(raw);
-                if (major.isPresent()) {
-                    return major;
-                }
-                from = e + close.length();
-            }
+            OptionalInt major = findPomTagJavaMajor(xml, tag);
+            if (major.isPresent()) return major;
+        }
+        return OptionalInt.empty();
+    }
+
+    private static OptionalInt findPomTagJavaMajor(String xml, String tag) {
+        String open = "<" + tag + ">";
+        String close = "</" + tag + ">";
+        int from = 0;
+        while (from < xml.length()) {
+            int s = xml.indexOf(open, from);
+            if (s < 0) break;
+            int vStart = s + open.length();
+            int e = xml.indexOf(close, vStart);
+            if (e < 0) break;
+            OptionalInt major = parseJavaMajorToken(xml.substring(vStart, e).strip());
+            if (major.isPresent()) return major;
+            from = e + close.length();
         }
         return OptionalInt.empty();
     }
 
     private static OptionalInt parseGradleJavaMajor(Path gradle) {
         String text = readBounded(gradle);
-        if (text.isEmpty()) {
-            return OptionalInt.empty();
-        }
+        if (text.isEmpty()) return OptionalInt.empty();
         for (String marker : List.of("JavaLanguageVersion.of(", "jvmToolchain(", "VERSION_")) {
             int idx = text.indexOf(marker);
-            if (idx >= 0) {
-                String tail = text.substring(idx + marker.length(),
-                        Math.min(text.length(), idx + marker.length() + 16));
-                OptionalInt major = parseJavaMajorToken(tail.replace('_', '.'));
-                if (major.isPresent()) {
-                    return major;
-                }
-            }
+            if (idx < 0) continue;
+            String tail = text.substring(idx + marker.length(),
+                    Math.min(text.length(), idx + marker.length() + 16));
+            OptionalInt major = parseJavaMajorToken(tail.replace('_', '.'));
+            if (major.isPresent()) return major;
         }
         int scIdx = text.indexOf("sourceCompatibility");
-        if (scIdx >= 0) {
-            int lineEnd = text.indexOf('\n', scIdx);
-            String line = text.substring(scIdx, lineEnd < 0 ? text.length() : lineEnd);
-            int eq = line.indexOf('=');
-            if (eq >= 0) {
-                return parseJavaMajorToken(line.substring(eq + 1).strip());
-            }
-        }
-        return OptionalInt.empty();
+        if (scIdx < 0) return OptionalInt.empty();
+        int lineEnd = text.indexOf('\n', scIdx);
+        String line = text.substring(scIdx, lineEnd < 0 ? text.length() : lineEnd);
+        int eq = line.indexOf('=');
+        return eq >= 0 ? parseJavaMajorToken(line.substring(eq + 1).strip()) : OptionalInt.empty();
     }
 
     private static int parsePositiveInt(String digits) {

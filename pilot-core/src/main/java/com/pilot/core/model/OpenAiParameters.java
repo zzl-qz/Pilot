@@ -55,15 +55,16 @@ final class OpenAiParameters {
     }
 
     static void applyChat(Map<String, Object> body, String model, String requested) {
+        String level = resolveChatEffort(body, model, requested);
+        if (!level.isBlank()) body.put("reasoning_effort", "off".equals(level) ? "none" : level);
+    }
+
+    private static String resolveChatEffort(Map<String, Object> body, String model, String requested) {
         String level = effectiveEffort(model, requested);
-        if (chatToolsRequireOff(model) && body.containsKey("tools")) {
-            if (!level.isBlank() && !"off".equals(level)) {
-                throw new IllegalArgumentException("GPT-6 Sol 在 Chat 中使用工具需要关闭思考。请在模型设置中切换到 Responses 或选关闭。");
-            }
-            level = "off";
+        if (!chatToolsRequireOff(model) || !body.containsKey("tools")) return level;
+        if (!level.isBlank() && !"off".equals(level)) {
+            throw new IllegalArgumentException("GPT-6 Sol 在 Chat 中使用工具需要关闭思考。请在模型设置中切换到 Responses 或选关闭。");
         }
-        if (!level.isBlank()) {
-            body.put("reasoning_effort", "off".equals(level) ? "none" : level);
-        }
+        return "off";
     }
 }

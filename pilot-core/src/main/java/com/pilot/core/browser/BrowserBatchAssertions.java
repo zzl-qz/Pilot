@@ -25,14 +25,7 @@ final class BrowserBatchAssertions {
         boolean exact = Boolean.TRUE.equals(step.get("exact"));
         boolean absent = Boolean.TRUE.equals(step.get("absent"));
         long waitMs = step.get("ms") instanceof Number n ? Math.clamp(n.longValue(), 0L, 15_000L) : 0L;
-        if (waitMs > 0L && !absent) {
-            try {
-                ctx.getBackend().execute(ctx.getSessionId(), Map.of("op", "wait", "url", expected, "ms", waitMs),
-                        Duration.ofSeconds(20));
-            } catch (BrowserBackend.BrowserException waitError) {
-                log.debug("assert_url 前置等待未达成，转入当前 URL 断言校验: {}", waitError.getMessage());
-            }
-        }
+        waitForAssertUrl(ctx, expected, waitMs, absent);
         String liveUrl = Copies.firstNonBlank(ctx.getBackend().currentUrl(ctx.getSessionId()), state.getLastUrl());
         boolean matched = exact ? liveUrl.equals(expected) : liveUrl.contains(expected);
         if (!absent && !matched) {
@@ -81,22 +74,7 @@ final class BrowserBatchAssertions {
         boolean absent = Boolean.TRUE.equals(step.get("absent"));
         boolean caseSensitive = Boolean.TRUE.equals(step.get("caseSensitive"));
         long waitMs = step.get("ms") instanceof Number n ? Math.clamp(n.longValue(), 0L, 15_000L) : 0L;
-        if (waitMs > 0L) {
-            Map<String, Object> waitCmd = new LinkedHashMap<>();
-            waitCmd.put("op", "wait");
-            waitCmd.put("text", expected);
-            waitCmd.put("state", absent ? "hidden" : "visible");
-            waitCmd.put("ms", waitMs);
-            String frame = BrowserBatchReport.str(step.get("frame"));
-            if (!frame.isEmpty()) {
-                waitCmd.put("frame", frame);
-            }
-            try {
-                ctx.getBackend().execute(ctx.getSessionId(), waitCmd, Duration.ofSeconds(20));
-            } catch (BrowserBackend.BrowserException waitError) {
-                log.debug("assert_text 前置等待未达成，转入即时文本断言校验: {}", waitError.getMessage());
-            }
-        }
+        waitForAssertText(ctx, step, expected, absent, waitMs);
         BrowserBackend.Reply textReply = ctx.getBackend().execute(ctx.getSessionId(), Map.of("op", "text"),
                 BrowserTool.timeout("text", Map.of()));
         String pageText = textReply.text() == null ? "" : textReply.text();
@@ -116,5 +94,33 @@ final class BrowserBatchAssertions {
         String verdict = absent ? "assert_text 通过：页面不含 \"" + expected + "\""
                 : "assert_text 通过：页面包含 \"" + expected + "\"";
         return new BrowserBackend.Reply(verdict, null, textReply.metadata());
+    }
+
+    private static void waitForAssertUrl(BrowserBatchExecutor.Context ctx, String expected, long waitMs,
+            boolean absent) {
+        if (waitMs <= 0L || absent) return;
+        try {
+            ctx.getBackend().execute(ctx.getSessionId(), Map.of("op", "wait", "url", expected, "ms", waitMs),
+                    Duration.ofSeconds(20));
+        } catch (BrowserBackend.BrowserException waitError) {
+            log.debug("assert_url 前置等待未达成，转入当前 URL 断言校验: {}", waitError.getMessage());
+        }
+    }
+
+    private static void waitForAssertText(BrowserBatchExecutor.Context ctx, Map<String, Object> step, String expected,
+            boolean absent, long waitMs) {
+        if (waitMs <= 0L) return;
+        Map<String, Object> waitCmd = new LinkedHashMap<>();
+        waitCmd.put("op", "wait");
+        waitCmd.put("text", expected);
+        waitCmd.put("state", absent ? "hidden" : "visible");
+        waitCmd.put("ms", waitMs);
+        String frame = BrowserBatchReport.str(step.get("frame"));
+        if (!frame.isEmpty()) waitCmd.put("frame", frame);
+        try {
+            ctx.getBackend().execute(ctx.getSessionId(), waitCmd, Duration.ofSeconds(20));
+        } catch (BrowserBackend.BrowserException waitError) {
+            log.debug("assert_text 前置等待未达成，转入即时文本断言校验: {}", waitError.getMessage());
+        }
     }
 }

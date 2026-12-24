@@ -67,26 +67,16 @@ final class ToolJsonRepair {
     }
 
     private static JsonNode tryRepairAndParse(ObjectReader reader, String raw, boolean allowUnwrap) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
+        if (raw == null || raw.isBlank()) return null;
         String stripped = stripCodeFence(raw);
         JsonNode fromStripped = parseCandidate(reader, stripped, allowUnwrap);
-        if (fromStripped != null) {
-            return fromStripped;
-        }
+        if (fromStripped != null) return fromStripped;
         String sanitized = sanitizeJsonStringLiterals(stripped);
-        if (!sanitized.equals(stripped)) {
-            JsonNode fromSanitized = parseCandidate(reader, sanitized, allowUnwrap);
-            if (fromSanitized != null) {
-                return fromSanitized;
-            }
-        }
+        JsonNode fromSanitized = sanitized.equals(stripped) ? null : parseCandidate(reader, sanitized, allowUnwrap);
+        if (fromSanitized != null) return fromSanitized;
         String balanced = extractBalancedJsonObject(sanitized);
-        if (balanced != null && !balanced.equals(sanitized)) {
-            return parseCandidate(reader, balanced, allowUnwrap);
-        }
-        return null;
+        if (balanced == null || balanced.equals(sanitized)) return null;
+        return parseCandidate(reader, balanced, allowUnwrap);
     }
 
     private static JsonNode parseCandidate(ObjectReader reader, String candidate, boolean allowUnwrap) {
@@ -134,9 +124,7 @@ final class ToolJsonRepair {
         while (i < text.length()) {
             char c = text.charAt(i);
             if (!inString) {
-                if (c == '"') {
-                    inString = true;
-                }
+                inString = c == '"';
                 out.append(c);
                 i++;
                 continue;
@@ -204,41 +192,38 @@ final class ToolJsonRepair {
     }
 
     private static String extractBalancedJsonObject(String text) {
-        if (!text.startsWith("{")) {
-            return null;
-        }
+        if (!text.startsWith("{")) return null;
         int depth = 0;
         boolean inString = false;
         boolean escaped = false;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (inString) {
-                if (escaped) {
-                    escaped = false;
-                } else if (c == '\\') {
-                    escaped = true;
-                } else if (c == '"') {
-                    inString = false;
-                }
+            if (inString && escaped) {
+                escaped = false;
+            } else if (inString && c == '\\') {
+                escaped = true;
+            } else if (inString && c == '"') {
+                inString = false;
+            } else if (inString) {
                 continue;
-            }
-            if (c == '"') {
+            } else if (c == '"') {
                 inString = true;
             } else if (c == '{') {
                 depth++;
-            } else if (c == '}') {
-                depth--;
-                if (depth == 0) {
-                    String tail = text.substring(i + 1).stripLeading();
-                    if (tail.contains("{") || tail.contains("}") || tail.contains("[") || tail.contains("]")
-                            || tail.startsWith(",") || tail.startsWith("\"")) {
-                        return null;
-                    }
-                    return text.substring(0, i + 1);
-                }
+            } else if (c == '}' && --depth == 0) {
+                return validBalancedPrefix(text, i + 1);
             }
         }
         return null;
+    }
+
+    private static String validBalancedPrefix(String text, int end) {
+        String tail = text.substring(end).stripLeading();
+        if (tail.contains("{") || tail.contains("}") || tail.contains("[") || tail.contains("]")
+                || tail.startsWith(",") || tail.startsWith("\"")) {
+            return null;
+        }
+        return text.substring(0, end);
     }
 
     private static String formatMessage(String toolName, String reason, RuntimeException cause, String raw) {

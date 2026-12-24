@@ -59,13 +59,10 @@ public class EnvironmentSanitizer {
      */
     public Map<String, String> merge(Map<String, String> host, Map<String, String> extra) {
         Map<String, String> result = new LinkedHashMap<>(inherit(host));
-        if (extra != null) {
-            for (Map.Entry<String, String> entry : extra.entrySet()) {
-                if (entry.getKey() == null || entry.getValue() == null || !allowed(entry.getKey())) {
-                    continue;
-                }
-                result.put(entry.getKey(), entry.getValue());
-            }
+        if (extra == null) return result;
+        for (Map.Entry<String, String> entry : extra.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null || !allowed(entry.getKey())) continue;
+            result.put(entry.getKey(), entry.getValue());
         }
         return result;
     }

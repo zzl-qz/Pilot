@@ -59,28 +59,30 @@ public final class TokenEstimate {
         int structuralTokens = 0;
         int imageTokens = ModelCapacity.active().imageTokens();
         for (Message message : messages) {
-            addIfNonEmpty(texts, message.content());
-            addIfNonEmpty(texts, message.reasoningContent());
-            for (ToolCall call : message.toolCalls()) {
-                addIfNonEmpty(texts, call.name());
-                structuralTokens += collectValueTexts(call.args(), texts);
-            }
-            for (Attachment attachment : message.attachments()) {
-                if (attachment.image()) {
-                    structuralTokens += imageTokens;
-                } else {
-                    addIfNonEmpty(texts, attachment.name());
-                }
-            }
+            structuralTokens += collectMessageTexts(message, texts, imageTokens);
         }
-        if (texts.isEmpty()) {
-            return structuralTokens;
-        }
+        if (texts.isEmpty()) return structuralTokens;
         OptionalInt nativeTotal = PilotNativeNlp.countTokensBatch(texts, encoding);
-        if (nativeTotal.isPresent()) {
-            return structuralTokens + nativeTotal.getAsInt();
-        }
+        if (nativeTotal.isPresent()) return structuralTokens + nativeTotal.getAsInt();
         return of(messages);
+    }
+
+    private static int collectMessageTexts(Message message, List<String> texts, int imageTokens) {
+        int structural = 0;
+        addIfNonEmpty(texts, message.content());
+        addIfNonEmpty(texts, message.reasoningContent());
+        for (ToolCall call : message.toolCalls()) {
+            addIfNonEmpty(texts, call.name());
+            structural += collectValueTexts(call.args(), texts);
+        }
+        for (Attachment attachment : message.attachments()) {
+            if (attachment.image()) {
+                structural += imageTokens;
+            } else {
+                addIfNonEmpty(texts, attachment.name());
+            }
+        }
+        return structural;
     }
 
     /**
@@ -119,17 +121,13 @@ public final class TokenEstimate {
 
         for (int i = 0; i < len; i++) {
             char ch = content.charAt(i);
-            if (ch < 0x80) {
-                if (isAsciiWordOrSpace(ch)) {
-                    asciiWord++;
-                    if (prevClass == CLASS_WIDE && ch > ' ') {
-                        scriptTransitions++;
-                    }
-                    prevClass = ch > ' ' ? CLASS_ASCII_WORD : CLASS_OTHER;
-                } else {
-                    asciiSymbol++;
-                    prevClass = CLASS_OTHER;
-                }
+            if (ch < 0x80 && isAsciiWordOrSpace(ch)) {
+                asciiWord++;
+                scriptTransitions += (prevClass == CLASS_WIDE && ch > ' ') ? 1 : 0;
+                prevClass = ch > ' ' ? CLASS_ASCII_WORD : CLASS_OTHER;
+            } else if (ch < 0x80) {
+                asciiSymbol++;
+                prevClass = CLASS_OTHER;
             } else if (Character.isHighSurrogate(ch) && i + 1 < len
                     && Character.isLowSurrogate(content.charAt(i + 1))) {
                 supplementary++;
@@ -137,9 +135,7 @@ public final class TokenEstimate {
                 i++;
             } else {
                 wide++;
-                if (prevClass == CLASS_ASCII_WORD) {
-                    scriptTransitions++;
-                }
+                scriptTransitions += prevClass == CLASS_ASCII_WORD ? 1 : 0;
                 prevClass = CLASS_WIDE;
             }
         }
@@ -162,14 +158,12 @@ public final class TokenEstimate {
             }
             return sum;
         }
-        if (value instanceof Iterable<?> items) {
-            int sum = 0;
-            for (Object item : items) {
-                sum += ofValue(item) + 1;
-            }
-            return sum;
+        if (!(value instanceof Iterable<?> items)) return of(value.toString());
+        int sum = 0;
+        for (Object item : items) {
+            sum += ofValue(item) + 1;
         }
-        return of(value.toString());
+        return sum;
     }
 
     private static int collectValueTexts(Object value, List<String> texts) {

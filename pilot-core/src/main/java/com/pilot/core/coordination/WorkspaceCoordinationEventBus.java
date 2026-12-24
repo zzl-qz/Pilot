@@ -203,12 +203,7 @@ public class WorkspaceCoordinationEventBus
         private void run() {
             try {
                 replayHistory();
-                while (!closed.get()) {
-                    WorkspaceCoordinationEvent event = queue.poll(1, TimeUnit.SECONDS);
-                    if (event != null) {
-                        deliver(event);
-                    }
-                }
+                drainLiveEvents();
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
             } catch (RuntimeException failure) {
@@ -218,19 +213,26 @@ public class WorkspaceCoordinationEventBus
             close(REASON_CLOSED);
         }
 
+        private void drainLiveEvents() throws InterruptedException {
+            while (!closed.get()) {
+                WorkspaceCoordinationEvent event = queue.poll(1, TimeUnit.SECONDS);
+                if (event != null) deliver(event);
+            }
+        }
+
         private void replayHistory() {
             while (!closed.get()) {
                 List<WorkspaceCoordinationEvent> page = replay(cursor.get(), scope, limits.replayPageSize());
-                for (WorkspaceCoordinationEvent event : page) {
-                    if (closed.get()) {
-                        return;
-                    }
-                    deliver(event);
-                }
-                if (page.size() < limits.replayPageSize()) {
-                    return;
-                }
+                if (!deliverReplayPage(page) || page.size() < limits.replayPageSize()) return;
             }
+        }
+
+        private boolean deliverReplayPage(List<WorkspaceCoordinationEvent> page) {
+            for (WorkspaceCoordinationEvent event : page) {
+                if (closed.get()) return false;
+                deliver(event);
+            }
+            return true;
         }
 
         private void deliver(WorkspaceCoordinationEvent event) {

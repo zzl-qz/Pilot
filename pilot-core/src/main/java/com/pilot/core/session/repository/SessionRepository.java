@@ -157,15 +157,18 @@ public interface SessionRepository {
      */
     default List<EventEnvelope> eventsPage(String sessionId, Long before, int limit) {
         List<EventEnvelope> all = events(sessionId);
-        int end = all.size();
-        if (before != null) {
-            end = 0;
-            while (end < all.size() && all.get(end).sequence() < before) {
-                end++;
-            }
-        }
+        int end = findEndExclusive(all, before);
         int start = Math.max(0, end - Math.max(1, limit));
         return List.copyOf(all.subList(start, end));
+    }
+
+    private static int findEndExclusive(List<EventEnvelope> all, Long before) {
+        if (before == null) return all.size();
+        int end = 0;
+        while (end < all.size() && all.get(end).sequence() < before) {
+            end++;
+        }
+        return end;
     }
 
     /**

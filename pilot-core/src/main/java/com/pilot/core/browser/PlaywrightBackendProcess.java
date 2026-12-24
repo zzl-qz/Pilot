@@ -215,19 +215,24 @@ class PlaywrightBackendProcess {
     }
 
     private void mergeEnvironment(ProcessBuilder builder) {
-        if (environment.isEmpty()) {
+        if (environment.isEmpty()) return;
+        Map<String, String> target = builder.environment();
+        for (Map.Entry<String, String> entry : environment.entrySet()) {
+            putEnvironmentEntry(target, entry.getKey(), entry.getValue());
+        }
+    }
+
+    private static void putEnvironmentEntry(Map<String, String> target, String key, String value) {
+        if (!"NODE_PATH".equals(key)) {
+            target.put(key, value);
             return;
         }
-        environment.forEach((key, value) -> {
-            if ("NODE_PATH".equals(key)) {
-                String existing = builder.environment().get("NODE_PATH");
-                if (existing != null && !existing.isBlank() && value != null && !value.isBlank()) {
-                    builder.environment().put("NODE_PATH", value + File.pathSeparator + existing);
-                    return;
-                }
-            }
-            builder.environment().put(key, value);
-        });
+        String existing = target.get("NODE_PATH");
+        if (existing != null && !existing.isBlank() && value != null && !value.isBlank()) {
+            target.put("NODE_PATH", value + File.pathSeparator + existing);
+            return;
+        }
+        target.put(key, value);
     }
 
     private void readLoop(Process owner, CompletableFuture<JsonNode> handshake) {
@@ -235,75 +240,85 @@ class PlaywrightBackendProcess {
                 new InputStreamReader(owner.getInputStream(), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                if (line.isBlank()) {
-                    continue;
-                }
-                JsonNode node;
-                try {
-                    node = mapper.readTree(line);
-                } catch (RuntimeException e) {
-                    continue;
-                }
-                // 主动事件（无 id）走事件通道，其余为请求-响应配对
-                if (node.has("event")) {
-                    eventHandler.accept(node);
-                    continue;
-                }
-                long id = node.path("id").asLong(-1);
-                if (id == 0) {
-                    handshake.complete(node);
-                    continue;
-                }
-                CompletableFuture<JsonNode> future = pending.get(id);
-                if (future != null) {
-                    future.complete(node);
-                }
+                handleSidecarLine(line, handshake);
             }
         } catch (IOException ignored) {
             // 进程退出会关闭管道
         } finally {
-            BrowserException gone = new BrowserException("浏览器进程已退出");
-            handshake.completeExceptionally(gone);
-            synchronized (lifecycle) {
-                if (process == owner) {
-                    process = null;
-                    pending.values().forEach(future -> future.completeExceptionally(gone));
-                }
+            failSidecarReadLoop(owner, handshake);
+        }
+    }
+
+    private void handleSidecarLine(String line, CompletableFuture<JsonNode> handshake) {
+        if (line.isBlank()) return;
+        JsonNode node;
+        try {
+            node = mapper.readTree(line);
+        } catch (RuntimeException e) {
+            return;
+        }
+        // 主动事件（无 id）走事件通道，其余为请求-响应配对
+        if (node.has("event")) {
+            eventHandler.accept(node);
+            return;
+        }
+        long id = node.path("id").asLong(-1);
+        if (id == 0) {
+            handshake.complete(node);
+            return;
+        }
+        CompletableFuture<JsonNode> future = pending.get(id);
+        if (future != null) future.complete(node);
+    }
+
+    private void failSidecarReadLoop(Process owner, CompletableFuture<JsonNode> handshake) {
+        BrowserException gone = new BrowserException("浏览器进程已退出");
+        handshake.completeExceptionally(gone);
+        synchronized (lifecycle) {
+            if (process == owner) {
+                process = null;
+                pending.values().forEach(future -> future.completeExceptionally(gone));
             }
         }
     }
 
     private void startReaper() {
-        if (reaper != null || idleShutdownMs <= 0) {
-            return;
-        }
-        Thread thread = new Thread(() -> {
-            long interval = Math.max(50, Math.min(30_000, idleShutdownMs / 2));
-            while (!closed) {
-                try {
-                    Thread.sleep(interval);
-                } catch (InterruptedException e) {
-                    return;
-                }
-                // 面板正在镜像订阅中就不算空闲，避免把用户正在看的浏览器回收掉
-                if (hasActiveMirrors.getAsBoolean()) {
-                    lastUsed = System.currentTimeMillis();
-                    continue;
-                }
-                boolean idle = System.currentTimeMillis() - lastUsed > idleShutdownMs;
-                if (idle && pending.isEmpty()) {
-                    synchronized (lifecycle) {
-                        if (process != null && System.currentTimeMillis() - lastUsed > idleShutdownMs) {
-                            log.info("浏览器空闲超过 {} 秒，关闭 sidecar 释放内存", idleShutdownMs / 1000);
-                            destroyLocked();
-                        }
-                    }
-                }
-            }
-        }, "pilot-browser-reaper");
+        if (reaper != null || idleShutdownMs <= 0) return;
+        Thread thread = new Thread(this::reaperLoop, "pilot-browser-reaper");
         thread.setDaemon(true);
         reaper = thread;
         thread.start();
+    }
+
+    private void reaperLoop() {
+        long interval = Math.max(50, Math.min(30_000, idleShutdownMs / 2));
+        while (!closed) {
+            if (!sleepReaperInterval(interval)) return;
+            // 面板正在镜像订阅中就不算空闲，避免把用户正在看的浏览器回收掉
+            if (hasActiveMirrors.getAsBoolean()) {
+                lastUsed = System.currentTimeMillis();
+                continue;
+            }
+            if (System.currentTimeMillis() - lastUsed <= idleShutdownMs || !pending.isEmpty()) continue;
+            shutdownIfIdle();
+        }
+    }
+
+    private static boolean sleepReaperInterval(long interval) {
+        try {
+            Thread.sleep(interval);
+            return true;
+        } catch (InterruptedException e) {
+            return false;
+        }
+    }
+
+    private void shutdownIfIdle() {
+        synchronized (lifecycle) {
+            if (process == null || System.currentTimeMillis() - lastUsed <= idleShutdownMs) return;
+            log.info("浏览器空闲超过 {} 秒，关闭 sidecar 释放内存", idleShutdownMs / 1000);
+            destroyLocked();
+        }
     }
 
     private void destroyLocked() {

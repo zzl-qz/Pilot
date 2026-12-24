@@ -125,15 +125,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
             cliResult = cli.run(cliRequest);
         } finally {
             // 终止 docker 客户端不等于停止容器；仅清理本次创建的命名容器，不触碰用户容器
-            boolean interrupted = Thread.interrupted();
-            try {
-                cli.run(new ExecutionRequest(List.of(runtime, "rm", "-f", name), "", root, root, Map.of(), false,
-                        new ExecutionLimits(10, 10_000, 256, 0.5, 64)));
-            } finally {
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
-                }
-            }
+            cleanupContainer(name, root);
         }
 
         if (!cliResult.error().isEmpty()) {
@@ -177,19 +169,7 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         argv.add("type=bind,\"source=" + root.toString().replace("\"", "\"\"") + "\",\"target="
                 + containerWorkspace.replace("\"", "\"\"") + "\"");
 
-        if (request.dependencyCache() != null) {
-            argv.add("--mount");
-            argv.add("type=bind,\"source="
-                    + request.dependencyCache().toAbsolutePath().normalize().toString().replace("\"", "\"\"")
-                    + "\",target=/pilot-cache");
-            // 只注入固定容器缓存路径，不继承宿主包管理器配置或凭据
-            for (String value : List.of("NPM_CONFIG_CACHE=/pilot-cache/npm", "GRADLE_USER_HOME=/pilot-cache/gradle",
-                    "MAVEN_OPTS=-Dmaven.repo.local=/pilot-cache/maven -Duser.home=/tmp/pilot-home",
-                    "MAVEN_USER_HOME=/pilot-cache/maven-wrapper")) {
-                argv.add("-e");
-                argv.add(value);
-            }
-        }
+        appendDependencyCache(argv, request.dependencyCache());
         argv.add("-w");
         argv.add(workingDir);
         for (Map.Entry<String, String> entry : sanitizedEnv(request.env()).entrySet()) {
@@ -281,26 +261,57 @@ public class ContainerExecutionBackend implements ExecutionBackend {
         return "";
     }
 
+    private void cleanupContainer(String name, Path root) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            cli.run(new ExecutionRequest(List.of(runtime, "rm", "-f", name), "", root, root, Map.of(), false,
+                    new ExecutionLimits(10, 10_000, 256, 0.5, 64)));
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void appendDependencyCache(List<String> argv, Path dependencyCache) {
+        if (dependencyCache == null) return;
+        argv.add("--mount");
+        argv.add("type=bind,\"source="
+                + dependencyCache.toAbsolutePath().normalize().toString().replace("\"", "\"\"")
+                + "\",target=/pilot-cache");
+        // 只注入固定容器缓存路径，不继承宿主包管理器配置或凭据
+        for (String value : List.of("NPM_CONFIG_CACHE=/pilot-cache/npm", "GRADLE_USER_HOME=/pilot-cache/gradle",
+                "MAVEN_OPTS=-Dmaven.repo.local=/pilot-cache/maven -Duser.home=/tmp/pilot-home",
+                "MAVEN_USER_HOME=/pilot-cache/maven-wrapper")) {
+            argv.add("-e");
+            argv.add(value);
+        }
+    }
+
     private static boolean onPath(String executable) {
         String path = System.getenv("PATH");
-        if (path == null || path.isBlank()) {
-            return false;
-        }
+        if (path == null || path.isBlank()) return false;
         List<String> names = HostOs.isWindows()
                 ? List.of(executable + ".exe", executable + ".cmd", executable)
                 : List.of(executable);
         for (String directory : path.split(File.pathSeparator)) {
-            for (String name : names) {
-                try {
-                    if (Files.isRegularFile(Path.of(directory, name))) {
-                        return true;
-                    }
-                } catch (RuntimeException ignored) {
-                    // 非法 PATH 片段直接跳过
-                }
-            }
+            if (containsExecutable(directory, names)) return true;
         }
         return false;
+    }
+
+    private static boolean containsExecutable(String directory, List<String> names) {
+        for (String name : names) {
+            if (isRegularFileSafe(directory, name)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isRegularFileSafe(String directory, String name) {
+        try {
+            return Files.isRegularFile(Path.of(directory, name));
+        } catch (RuntimeException ignored) {
+            // 非法 PATH 片段直接跳过
+            return false;
+        }
     }
 
     private static String firstLine(String text) {

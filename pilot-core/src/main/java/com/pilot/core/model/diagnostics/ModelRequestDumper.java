@@ -145,11 +145,7 @@ public final class ModelRequestDumper {
             Map<String, Object> clean = new LinkedHashMap<>();
             for (Map.Entry<?, ?> entry : map.entrySet()) {
                 String name = String.valueOf(entry.getKey());
-                if (isSensitiveKey(name, map)) {
-                    clean.put(name, "[REDACTED]");
-                } else {
-                    clean.put(name, sanitizeValue(entry.getValue(), mapper));
-                }
+                clean.put(name, isSensitiveKey(name, map) ? "[REDACTED]" : sanitizeValue(entry.getValue(), mapper));
             }
             return clean;
         }

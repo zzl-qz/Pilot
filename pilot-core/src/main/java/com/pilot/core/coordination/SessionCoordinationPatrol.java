@@ -106,11 +106,10 @@ class SessionCoordinationPatrol {
         for (Iterator<CoordinationClaim> iterator = state.getClaims().iterator(); iterator.hasNext();) {
             CoordinationClaim claim = iterator.next();
             String reason = expireReason(claim, now);
-            if (reason != null) {
-                iterator.remove();
-                out.add(state.releaseEvent(claim, reason));
-                changed = true;
-            }
+            if (reason == null) continue;
+            iterator.remove();
+            out.add(state.releaseEvent(claim, reason));
+            changed = true;
         }
         return changed;
     }
@@ -134,13 +133,12 @@ class SessionCoordinationPatrol {
         List<CoordinationRequest> requests = state.getRequests();
         for (int i = 0; i < requests.size(); i++) {
             CoordinationRequest request = requests.get(i);
-            if (request.expiredAt(now)) {
-                CoordinationRequest expired = request.withStatus(CoordinationRequestStatus.EXPIRED, now);
-                requests.set(i, expired);
-                out.add(state.requestUpdatedEvent(expired.toSessionId(), expired, "协作请求 expired",
-                    SessionCoordinationService.REQUEST_EXPIRED));
-                changed = true;
-            }
+            if (!request.expiredAt(now)) continue;
+            CoordinationRequest expired = request.withStatus(CoordinationRequestStatus.EXPIRED, now);
+            requests.set(i, expired);
+            out.add(state.requestUpdatedEvent(expired.toSessionId(), expired, "协作请求 expired",
+                SessionCoordinationService.REQUEST_EXPIRED));
+            changed = true;
         }
         return changed;
     }
@@ -150,12 +148,11 @@ class SessionCoordinationPatrol {
         List<CoordinationHandoff> handoffs = state.getHandoffs();
         for (int i = 0; i < handoffs.size(); i++) {
             CoordinationHandoff handoff = handoffs.get(i);
-            if (handoff.expiredAt(now)) {
-                CoordinationHandoff expired = handoff.withStatus(CoordinationHandoffStatus.EXPIRED, now);
-                handoffs.set(i, expired);
-                out.add(state.handoffEvent(expired, SessionCoordinationService.HANDOFF_EXPIRED, null));
-                changed = true;
-            }
+            if (!handoff.expiredAt(now)) continue;
+            CoordinationHandoff expired = handoff.withStatus(CoordinationHandoffStatus.EXPIRED, now);
+            handoffs.set(i, expired);
+            out.add(state.handoffEvent(expired, SessionCoordinationService.HANDOFF_EXPIRED, null));
+            changed = true;
         }
         return changed;
     }

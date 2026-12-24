@@ -117,27 +117,26 @@ final class InstalledJdkLocator {
     }
 
     private static void collectJdkCandidates(Path parent, boolean macBundleLayout, List<Path> out) {
-        if (parent == null || !Files.isDirectory(parent)) {
-            return;
+        if (parent == null || !Files.isDirectory(parent)) return;
+        if (Files.isRegularFile(parent.resolve("release"))) out.add(parent);
+        for (Path child : listChildDirectories(parent)) {
+            out.add(resolveCandidateHome(child, macBundleLayout));
         }
-        if (Files.isRegularFile(parent.resolve("release"))) {
-            out.add(parent);
-        }
+    }
+
+    private static List<Path> listChildDirectories(Path parent) {
         try (Stream<Path> stream = Files.list(parent)) {
-            List<Path> children = stream.filter(Files::isDirectory).sorted().limit(MAX_JDK_DIR_ENTRIES).toList();
-            for (Path child : children) {
-                if (macBundleLayout) {
-                    Path macHome = child.resolve("Contents").resolve("Home");
-                    if (Files.isDirectory(macHome)) {
-                        out.add(macHome);
-                        continue;
-                    }
-                }
-                out.add(child);
-            }
+            return stream.filter(Files::isDirectory).sorted().limit(MAX_JDK_DIR_ENTRIES).toList();
         } catch (IOException | RuntimeException e) {
             log.debug("跳过不可读取的 JDK 目录 {}: {}", parent, e.getMessage());
+            return List.of();
         }
+    }
+
+    private static Path resolveCandidateHome(Path child, boolean macBundleLayout) {
+        if (!macBundleLayout) return child;
+        Path macHome = child.resolve("Contents").resolve("Home");
+        return Files.isDirectory(macHome) ? macHome : child;
     }
 
     private static boolean hasCompiler(Path home, boolean windows) {

@@ -148,20 +148,19 @@ public class LocalExecutionBackend implements ExecutionBackend {
             byte[] chunk = new byte[8_192];
             int read;
             while ((read = input.read(chunk)) >= 0) {
-                int remaining = limit - buffer.size();
-                if (remaining <= 0) {
-                    truncated = true;
-                    continue;
-                }
-                buffer.write(chunk, 0, Math.min(read, remaining));
-                if (read > remaining) {
-                    truncated = true;
-                }
+                truncated |= appendBounded(buffer, chunk, read, limit);
             }
         } catch (IOException ignored) {
             // 超时或流提前关闭时保留已读输出
         }
         return new Captured(ProcessSupport.decode(buffer.toByteArray()), truncated);
+    }
+
+    private static boolean appendBounded(ByteArrayOutputStream buffer, byte[] chunk, int read, int limit) {
+        int remaining = limit - buffer.size();
+        if (remaining <= 0) return true;
+        buffer.write(chunk, 0, Math.min(read, remaining));
+        return read > remaining;
     }
 
     @Getter

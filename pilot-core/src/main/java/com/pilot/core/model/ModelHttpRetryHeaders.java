@@ -51,13 +51,9 @@ final class ModelHttpRetryHeaders {
             return Math.max(millis, retryAfter);
         }
 
-        Optional<String> resetAfter = headers.firstValue("x-ratelimit-reset-after");
-        if (resetAfter.isPresent()) {
-            long parsed = parseDurationMillis(resetAfter.get());
-            if (parsed >= 0) {
-                return parsed;
-            }
-        }
+        long resetAfter = headers.firstValue("x-ratelimit-reset-after")
+                .map(ModelHttpRetryHeaders::parseDurationMillis).orElse(-1L);
+        if (resetAfter >= 0) return resetAfter;
 
         long openAiReset = parsePairedRateLimitHeaders(headers, OPENAI_RATE_LIMIT_PAIRS,
                 ModelHttpRetryHeaders::parseDurationMillis);

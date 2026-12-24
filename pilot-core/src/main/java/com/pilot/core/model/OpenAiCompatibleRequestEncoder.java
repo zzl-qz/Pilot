@@ -26,24 +26,12 @@ final class OpenAiCompatibleRequestEncoder {
             String source, List<Message> messages, List<ToolDefinition> definitions, boolean streaming,
             OpenAiCompatibleModelClient.ReasoningReplay replay, String outputParameter) {
         boolean preserve = adapter.preservesThinking(definitions != null && !definitions.isEmpty());
-        boolean disableThinking = false;
-
         // 严格推理回放模式下处理历史缺失推理的助手消息，避免服务端直接 400
-        if (adapter.requiresStrictReasoningReplay() && hasAssistantWithoutReasoning(messages, source)) {
-            int lastUser = Message.lastRealUserTurnIndex(messages);
-            boolean missingAfterUser = false;
-            for (int i = lastUser + 1; i < messages.size(); i++) {
-                Message message = messages.get(i);
-                if ("assistant".equals(message.role()) && !hasReplayableReasoning(message, source)) {
-                    missingAfterUser = true;
-                    break;
-                }
-            }
-            if (missingAfterUser) {
-                disableThinking = true;
-            } else {
-                messages = withoutUnreplayableReasoning(messages, source);
-            }
+        boolean strictMismatch = adapter.requiresStrictReasoningReplay()
+                && hasAssistantWithoutReasoning(messages, source);
+        boolean disableThinking = strictMismatch && hasMissingReasoningAfterLastUser(messages, source);
+        if (strictMismatch && !disableThinking) {
+            messages = withoutUnreplayableReasoning(messages, source);
         }
 
         // 执行上下文预算裁剪与协议轮次净化
@@ -70,20 +58,8 @@ final class OpenAiCompatibleRequestEncoder {
         }
         body.put("messages", items);
 
-        if (streaming) {
-            body.put("stream", true);
-            if (activeProfile.streamUsage()) {
-                body.put("stream_options", Map.of("include_usage", true));
-            }
-        }
-        if (!tools.isEmpty()) {
-            body.put("tools", tools);
-            if (ModelRequestScope.current().toolsDisabled()) {
-                body.put("tool_choice", "none");
-            } else if (streaming) {
-                body.put("tool_choice", "auto");
-            }
-        }
+        applyStreamingOptions(body, streaming, activeProfile);
+        applyToolsOptions(body, tools, streaming);
 
         // 写入提示词缓存键与厂商思考参数
         if (!ModelProfile.CACHE_NONE.equals(activeProfile.cacheMode()) && !parameters.disabled("prompt_cache_key")
@@ -95,14 +71,7 @@ final class OpenAiCompatibleRequestEncoder {
 
         boolean disabled = ModelRequestScope.current().toolsDisabled();
         adapter.applyChat(body, streaming, disabled);
-        if (disableThinking) {
-            body.put("thinking", Map.of("type", "disabled"));
-            body.remove("reasoning_effort");
-            body.remove("output_config");
-            for (Map<String, Object> item : items) {
-                item.remove("reasoning_content");
-            }
-        }
+        disableThinkingInBody(body, items, disableThinking);
 
         applyCacheMarkers(parameters, profile, tools, items, messages);
         parameters.project(body, disabled, ModelProfile.CACHE_EXPLICIT.equals(profile.cacheMode()),
@@ -168,16 +137,52 @@ final class OpenAiCompatibleRequestEncoder {
         if (message.toolCallId() != null && !message.toolCallId().isBlank()) {
             payload.put("tool_call_id", message.toolCallId());
         }
-        if (includeReasoning) {
-            String reasoning = storedReasoning(message, source);
-            if (!reasoning.isBlank()) {
-                payload.put("reasoning_content", reasoning);
-            } else if ("assistant".equals(message.role()) && adapter.requiresStrictReasoningReplay()
-                    && ReasoningEnvelope.sameSource(message.reasoningContent(), source)) {
-                payload.put("reasoning_content", "");
-            }
+        if (!includeReasoning) return payload;
+        String reasoning = storedReasoning(message, source);
+        if (!reasoning.isBlank()) {
+            payload.put("reasoning_content", reasoning);
+        } else if ("assistant".equals(message.role()) && adapter.requiresStrictReasoningReplay()
+                && ReasoningEnvelope.sameSource(message.reasoningContent(), source)) {
+            payload.put("reasoning_content", "");
         }
         return payload;
+    }
+
+    private static void applyStreamingOptions(Map<String, Object> body, boolean streaming, ModelProfile activeProfile) {
+        if (!streaming) return;
+        body.put("stream", true);
+        if (activeProfile.streamUsage()) body.put("stream_options", Map.of("include_usage", true));
+    }
+
+    private static void applyToolsOptions(Map<String, Object> body, List<Map<String, Object>> tools,
+            boolean streaming) {
+        if (tools.isEmpty()) return;
+        body.put("tools", tools);
+        if (ModelRequestScope.current().toolsDisabled()) {
+            body.put("tool_choice", "none");
+        } else if (streaming) {
+            body.put("tool_choice", "auto");
+        }
+    }
+
+    private static void disableThinkingInBody(Map<String, Object> body, List<Map<String, Object>> items,
+            boolean disableThinking) {
+        if (!disableThinking) return;
+        body.put("thinking", Map.of("type", "disabled"));
+        body.remove("reasoning_effort");
+        body.remove("output_config");
+        for (Map<String, Object> item : items) {
+            item.remove("reasoning_content");
+        }
+    }
+
+    private static boolean hasMissingReasoningAfterLastUser(List<Message> messages, String source) {
+        int lastUser = Message.lastRealUserTurnIndex(messages);
+        for (int i = lastUser + 1; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            if ("assistant".equals(message.role()) && !hasReplayableReasoning(message, source)) return true;
+        }
+        return false;
     }
 
     private static Map<String, Object> toolPayload(ToolDefinition tool) {
@@ -202,9 +207,7 @@ final class OpenAiCompatibleRequestEncoder {
         Set<String> droppedCalls = new HashSet<>();
         for (Message message : messages) {
             if ("assistant".equals(message.role()) && !hasReplayableReasoning(message, source)) {
-                for (ToolCall call : message.toolCalls()) {
-                    droppedCalls.add(call.callId());
-                }
+                collectDroppedCallIds(message, droppedCalls);
                 continue;
             }
             if ("tool".equals(message.role()) && message.toolCallId() != null
@@ -214,6 +217,12 @@ final class OpenAiCompatibleRequestEncoder {
             kept.add(message);
         }
         return kept;
+    }
+
+    private static void collectDroppedCallIds(Message message, Set<String> droppedCalls) {
+        for (ToolCall call : message.toolCalls()) {
+            droppedCalls.add(call.callId());
+        }
     }
 
     private static String storedReasoning(Message message, String source) {
@@ -290,20 +299,21 @@ final class OpenAiCompatibleRequestEncoder {
             }
             return true;
         }
-        if (content instanceof List<?> blocks) {
-            List<Object> changed = new ArrayList<>(blocks);
-            for (int i = changed.size() - 1; i >= 0; i--) {
-                if (changed.get(i) instanceof Map<?, ?> part && "text".equals(part.get("type"))
-                        && part.get("text") instanceof String text && !text.isBlank()) {
-                    Map<String, Object> copy = new LinkedHashMap<>();
-                    part.forEach((key, value) -> copy.put(String.valueOf(key), value));
-                    copy.put("cache_control", marker);
-                    changed.set(i, copy);
-                    payload.put("content", changed);
-                    return true;
-                }
-            }
+        if (!(content instanceof List<?> blocks)) return false;
+        List<Object> changed = new ArrayList<>(blocks);
+        for (int i = changed.size() - 1; i >= 0; i--) {
+            if (!(changed.get(i) instanceof Map<?, ?> part) || !isNonBlankTextBlock(part)) continue;
+            Map<String, Object> copy = new LinkedHashMap<>();
+            part.forEach((key, value) -> copy.put(String.valueOf(key), value));
+            copy.put("cache_control", marker);
+            changed.set(i, copy);
+            payload.put("content", changed);
+            return true;
         }
         return false;
+    }
+
+    private static boolean isNonBlankTextBlock(Map<?, ?> part) {
+        return "text".equals(part.get("type")) && part.get("text") instanceof String text && !text.isBlank();
     }
 }

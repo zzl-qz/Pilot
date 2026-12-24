@@ -94,18 +94,17 @@ class SessionCoordinationWorkflows {
         frontier.add(toSessionId);
         while (!frontier.isEmpty()) {
             String current = frontier.removeLast();
-            if (!visited.add(current)) {
-                continue;
-            }
-            for (CoordinationRequest request : state.getRequests()) {
-                if (!request.status().open() || !request.fromSessionId().equals(current)) {
-                    continue;
-                }
-                if (request.toSessionId().equals(fromSessionId)) {
-                    return true;
-                }
-                frontier.add(request.toSessionId());
-            }
+            if (!visited.add(current)) continue;
+            if (expandWaitFrontier(current, fromSessionId, frontier)) return true;
+        }
+        return false;
+    }
+
+    private boolean expandWaitFrontier(String current, String targetSessionId, List<String> frontier) {
+        for (CoordinationRequest request : state.getRequests()) {
+            if (!request.status().open() || !request.fromSessionId().equals(current)) continue;
+            if (request.toSessionId().equals(targetSessionId)) return true;
+            frontier.add(request.toSessionId());
         }
         return false;
     }

@@ -86,28 +86,29 @@ public final class TextToolCallProtocol {
         List<ToolCall> calls = new ArrayList<>();
         List<int[]> stripRanges = new ArrayList<>();
         for (int[] span : parseableSpans(content)) {
-            Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
-            matcher.region(span[0], span[1]);
-            int cursor = span[0];
-            while (matcher.find()) {
-                cursor = matcher.end();
-                ToolCall parsed = parseSingleCall(matcher.group(1), allowed);
-                if (parsed == null) {
-                    continue;
-                }
-                calls.add(parsed);
-                stripRanges.add(new int[] {matcher.start(), matcher.end()});
-            }
-            if (OPEN_CALL.matcher(content).region(cursor, span[1]).find()) {
-                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "文本工具调用未闭合，整批调用均未执行");
-            }
+            collectCallsInSpan(content, span, allowed, calls, stripRanges);
         }
-        if (calls.isEmpty()) {
-            return response;
-        }
+        if (calls.isEmpty()) return response;
         String cleaned = stripRanges(content, stripRanges);
         return new ModelResponse(cleaned, List.copyOf(calls), response.usage(), ModelResponse.FinishReason.TOOL_CALLS,
                 response.reasoningContent());
+    }
+
+    private static void collectCallsInSpan(String content, int[] span, Set<String> allowed, List<ToolCall> calls,
+            List<int[]> stripRanges) {
+        Matcher matcher = TOOL_CALL_BLOCK.matcher(content);
+        matcher.region(span[0], span[1]);
+        int cursor = span[0];
+        while (matcher.find()) {
+            cursor = matcher.end();
+            ToolCall parsed = parseSingleCall(matcher.group(1), allowed);
+            if (parsed == null) continue;
+            calls.add(parsed);
+            stripRanges.add(new int[] {matcher.start(), matcher.end()});
+        }
+        if (OPEN_CALL.matcher(content).region(cursor, span[1]).find()) {
+            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "文本工具调用未闭合，整批调用均未执行");
+        }
     }
 
     private static Message rewriteAssistantWithTextCalls(Message msg) {
@@ -170,12 +171,9 @@ public final class TextToolCallProtocol {
     private static String firstText(JsonNode node, String... keys) {
         for (String key : keys) {
             JsonNode child = node.get(key);
-            if (child != null && child.isString()) {
-                String value = child.asString().strip();
-                if (!value.isEmpty()) {
-                    return value;
-                }
-            }
+            if (child == null || !child.isString()) continue;
+            String value = child.asString().strip();
+            if (!value.isEmpty()) return value;
         }
         return "";
     }
@@ -257,28 +255,32 @@ public final class TextToolCallProtocol {
             int trimmedEnd = lineEnd >= 0 && lineEnd > idx && text.charAt(lineEnd - 1) == '\r'
                     ? lineEnd - 1
                     : (lineEnd >= 0 ? lineEnd : len);
-            int fenceRun = leadingFenceRun(text, idx, trimmedEnd);
-            if (!inFence) {
-                if (fenceRun >= 3) {
-                    if (spanStart >= 0) {
-                        spans.add(new int[] {spanStart, idx});
-                        spanStart = -1;
-                    }
-                    inFence = true;
-                    fenceChar = text.charAt(skipIndent(text, idx, trimmedEnd));
-                    fenceLen = fenceRun;
-                } else if (spanStart < 0) {
-                    spanStart = idx;
-                }
-            } else if (isClosingFence(text, idx, trimmedEnd, fenceChar, fenceLen)) {
-                inFence = false;
+            if (inFence) {
+                inFence = !isClosingFence(text, idx, trimmedEnd, fenceChar, fenceLen);
+                idx = nextIdx;
+                continue;
             }
+            int fenceRun = leadingFenceRun(text, idx, trimmedEnd);
+            if (fenceRun < 3) {
+                spanStart = spanStart < 0 ? idx : spanStart;
+                idx = nextIdx;
+                continue;
+            }
+            flushSpan(spans, spanStart, idx);
+            spanStart = -1;
+            inFence = true;
+            fenceChar = text.charAt(skipIndent(text, idx, trimmedEnd));
+            fenceLen = fenceRun;
             idx = nextIdx;
         }
         if (!inFence && spanStart >= 0 && spanStart < len) {
             spans.add(new int[] {spanStart, len});
         }
         return spans;
+    }
+
+    private static void flushSpan(List<int[]> spans, int spanStart, int end) {
+        if (spanStart >= 0) spans.add(new int[] {spanStart, end});
     }
 
     private static int skipIndent(String text, int start, int end) {

@@ -70,18 +70,20 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     @Override
     public Availability availability() {
         Availability current = state;
-        if (!current.available() && !closed && System.currentTimeMillis() - lastProbeAt > REPROBE_INTERVAL_MS
-                && lastProbeAt != 0 && probing.compareAndSet(false, true)) {
-            Thread thread = new Thread(() -> {
-                try {
-                    probe();
-                } finally {
-                    probing.set(false);
-                }
-            }, "pilot-browser-reprobe");
-            thread.setDaemon(true);
-            thread.start();
+        if (current.available() || closed || lastProbeAt == 0
+                || System.currentTimeMillis() - lastProbeAt <= REPROBE_INTERVAL_MS
+                || !probing.compareAndSet(false, true)) {
+            return current;
         }
+        Thread thread = new Thread(() -> {
+            try {
+                probe();
+            } finally {
+                probing.set(false);
+            }
+        }, "pilot-browser-reprobe");
+        thread.setDaemon(true);
+        thread.start();
         return current;
     }
 
@@ -180,13 +182,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
      * 控制会话页面镜像；{@code capture=false} 时不推截图帧但仍保留防空闲回收登记
      */
     public void mirrorControl(String sessionId, boolean start, int maxWidth, int quality, boolean capture) {
-        if (sessionId != null) {
-            if (start) {
-                mirroredSessions.put(sessionId, new MirrorConfig(maxWidth, quality, capture));
-            } else {
-                mirroredSessions.remove(sessionId);
-            }
-        }
+        updateMirrorRegistration(sessionId, start, maxWidth, quality, capture);
         sendMirrorCommand(sessionId, start, maxWidth, quality, capture);
     }
 
@@ -212,13 +208,7 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
 
     @Override
     public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
-        if (sessionId != null) {
-            if (active) {
-                controlledSessions.add(sessionId);
-            } else {
-                controlledSessions.remove(sessionId);
-            }
-        }
+        updateAgentControlState(sessionId, active);
         Map<String, Object> args = new LinkedHashMap<>();
         args.put("agentControlled", active);
         args.put("status", status == null ? "" : status);
@@ -242,6 +232,24 @@ public class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     @Override
     public void invalidateRefs(String sessionId) {
         signalIfAlive(sessionId, "invalidate-refs", Map.of());
+    }
+
+    private void updateMirrorRegistration(String sessionId, boolean start, int maxWidth, int quality, boolean capture) {
+        if (sessionId == null) return;
+        if (start) {
+            mirroredSessions.put(sessionId, new MirrorConfig(maxWidth, quality, capture));
+        } else {
+            mirroredSessions.remove(sessionId);
+        }
+    }
+
+    private void updateAgentControlState(String sessionId, boolean active) {
+        if (sessionId == null) return;
+        if (active) {
+            controlledSessions.add(sessionId);
+        } else {
+            controlledSessions.remove(sessionId);
+        }
     }
 
     private void sendMirrorCommand(String sessionId, boolean start, int maxWidth, int quality, boolean capture) {

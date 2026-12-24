@@ -131,17 +131,18 @@ public class ProjectCoordinationScope {
      * 判断两个范围是否存在目录重叠（含父子目录覆盖关系）
      */
     public boolean intersects(ProjectCoordinationScope other) {
-        if (other == null) {
-            return false;
-        }
+        if (other == null) return false;
         for (Directory mine : directories) {
-            for (Directory theirs : other.directories) {
-                String theirKey = caseInsensitive == other.caseInsensitive ? theirs.key()
-                    : directoryKey(theirs.path(), caseInsensitive);
-                if (covers(mine.key(), theirKey) || covers(theirKey, mine.key())) {
-                    return true;
-                }
-            }
+            if (intersectsDirectory(mine, other)) return true;
+        }
+        return false;
+    }
+
+    private boolean intersectsDirectory(Directory mine, ProjectCoordinationScope other) {
+        for (Directory theirs : other.directories) {
+            String theirKey = caseInsensitive == other.caseInsensitive ? theirs.key()
+                : directoryKey(theirs.path(), caseInsensitive);
+            if (covers(mine.key(), theirKey) || covers(theirKey, mine.key())) return true;
         }
         return false;
     }

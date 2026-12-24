@@ -81,15 +81,14 @@ public final class DeepSeekParameters {
         if (thinking ? PRO.equals(name) : FLASH.contains(name)) {
             body.remove("top_p");
         }
-        if (thinking) {
-            body.remove("temperature");
-            body.remove("presence_penalty");
-            body.remove("frequency_penalty");
-            if (messages) {
-                body.put("output_config", Map.of("effort", actual));
-            } else {
-                body.put("reasoning_effort", actual);
-            }
+        if (!thinking) return;
+        body.remove("temperature");
+        body.remove("presence_penalty");
+        body.remove("frequency_penalty");
+        if (messages) {
+            body.put("output_config", Map.of("effort", actual));
+        } else {
+            body.put("reasoning_effort", actual);
         }
     }
 }

@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * 进程内 Rust Git 引擎与 Histogram Diff（imara-diff + 二进制 .git/index / 对象库 / worktree 解析）桥接
@@ -101,19 +102,10 @@ public final class PilotNativeGit {
         Map<String, Object> req = new LinkedHashMap<>();
         req.put("workspace", workspace.toAbsolutePath().normalize().toString());
         req.put("limit", Math.max(1, limit));
-        return PilotNativeLibrary.call("git.ls_files", req).map(data -> {
-            List<String> files = new ArrayList<>();
-            JsonNode arr = data.path("files");
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    files.add(n.asString(""));
-                }
-            }
-            return new LsFilesResult(
-                    data.path("is_git_repo").asBoolean(false),
-                    List.copyOf(files),
-                    data.path("truncated").asBoolean(false));
-        });
+        return PilotNativeLibrary.call("git.ls_files", req).map(data -> new LsFilesResult(
+                data.path("is_git_repo").asBoolean(false),
+                parseArray(data.path("files"), n -> n.asString("")),
+                data.path("truncated").asBoolean(false)));
     }
 
     /**
@@ -182,18 +174,12 @@ public final class PilotNativeGit {
     }
 
     private static StatusResult parseStatusResult(JsonNode data) {
-        List<StatusEntry> entries = new ArrayList<>();
-        JsonNode arr = data.path("entries");
-        if (arr.isArray()) {
-            for (JsonNode n : arr) {
-                entries.add(new StatusEntry(
-                        n.path("path").asString(""),
-                        n.path("status").asString(""),
-                        n.path("porcelain").asString(""),
-                        n.path("index_status").asString(" "),
-                        n.path("worktree_status").asString(" ")));
-            }
-        }
+        List<StatusEntry> entries = parseArray(data.path("entries"), n -> new StatusEntry(
+                n.path("path").asString(""),
+                n.path("status").asString(""),
+                n.path("porcelain").asString(""),
+                n.path("index_status").asString(" "),
+                n.path("worktree_status").asString(" ")));
         return new StatusResult(
                 data.path("is_git_repo").asBoolean(false),
                 data.path("has_head").asBoolean(false),
@@ -201,75 +187,66 @@ public final class PilotNativeGit {
                 data.path("head_sha").asString(""),
                 data.path("possible_rename").asBoolean(false),
                 data.path("truncated").asBoolean(false),
-                List.copyOf(entries));
+                entries);
     }
 
     private static LogResult parseLogResult(JsonNode data) {
-        List<CommitItem> commits = new ArrayList<>();
-        JsonNode arr = data.path("commits");
-        if (arr.isArray()) {
-            for (JsonNode n : arr) {
-                commits.add(new CommitItem(
-                        n.path("sha").asString(""),
-                        n.path("short_sha").asString(""),
-                        n.path("author").asString(""),
-                        n.path("author_email").asString(""),
-                        n.path("timestamp").asLong(0L),
-                        n.path("iso_date").asString(""),
-                        n.path("subject").asString("")));
-            }
-        }
+        List<CommitItem> commits = parseArray(data.path("commits"), n -> new CommitItem(
+                n.path("sha").asString(""),
+                n.path("short_sha").asString(""),
+                n.path("author").asString(""),
+                n.path("author_email").asString(""),
+                n.path("timestamp").asLong(0L),
+                n.path("iso_date").asString(""),
+                n.path("subject").asString("")));
         return new LogResult(
                 data.path("is_git_repo").asBoolean(false),
                 data.path("branch").asString(""),
                 data.path("head_sha").asString(""),
-                List.copyOf(commits));
+                commits);
     }
 
     private static WorktreesResult parseWorktreesResult(JsonNode data) {
-        List<WorktreeInfo> list = new ArrayList<>();
-        JsonNode arr = data.path("worktrees");
-        if (arr.isArray()) {
-            for (JsonNode n : arr) {
-                list.add(new WorktreeInfo(
-                        n.path("name").asString(""),
-                        n.path("path").asString(""),
-                        n.path("git_dir").asString(""),
-                        n.path("branch").asString(""),
-                        n.path("head_sha").asString(""),
-                        n.path("detached").asBoolean(false),
-                        n.path("is_main").asBoolean(false),
-                        n.path("locked").asBoolean(false),
-                        n.path("lock_reason").asString(""),
-                        n.path("prunable").asBoolean(false)));
-            }
-        }
+        List<WorktreeInfo> list = parseArray(data.path("worktrees"), n -> new WorktreeInfo(
+                n.path("name").asString(""),
+                n.path("path").asString(""),
+                n.path("git_dir").asString(""),
+                n.path("branch").asString(""),
+                n.path("head_sha").asString(""),
+                n.path("detached").asBoolean(false),
+                n.path("is_main").asBoolean(false),
+                n.path("locked").asBoolean(false),
+                n.path("lock_reason").asString(""),
+                n.path("prunable").asBoolean(false)));
         return new WorktreesResult(
                 data.path("is_git_repo").asBoolean(false),
                 data.path("main_worktree").asString(""),
-                List.copyOf(list));
+                list);
     }
 
     private static WorkingDiffResult parseWorkingDiffResult(JsonNode data) {
-        List<WorkingFileDiff> files = new ArrayList<>();
-        JsonNode arr = data.path("files");
-        if (arr.isArray()) {
-            for (JsonNode n : arr) {
-                files.add(new WorkingFileDiff(
-                        n.path("path").asString(""),
-                        n.path("status").asString(""),
-                        n.path("added").asInt(0),
-                        n.path("removed").asInt(0),
-                        n.path("binary").asBoolean(false),
-                        n.path("diff").asString("")));
-            }
-        }
+        List<WorkingFileDiff> files = parseArray(data.path("files"), n -> new WorkingFileDiff(
+                n.path("path").asString(""),
+                n.path("status").asString(""),
+                n.path("added").asInt(0),
+                n.path("removed").asInt(0),
+                n.path("binary").asBoolean(false),
+                n.path("diff").asString("")));
         return new WorkingDiffResult(
                 data.path("is_git_repo").asBoolean(false),
-                List.copyOf(files),
+                files,
                 data.path("diff").asString(""),
                 data.path("total_added").asInt(0),
                 data.path("total_removed").asInt(0),
                 data.path("truncated").asBoolean(false));
+    }
+
+    private static <T> List<T> parseArray(JsonNode arr, Function<JsonNode, T> mapper) {
+        if (!arr.isArray()) return List.of();
+        List<T> items = new ArrayList<>();
+        for (JsonNode node : arr) {
+            items.add(mapper.apply(node));
+        }
+        return List.copyOf(items);
     }
 }

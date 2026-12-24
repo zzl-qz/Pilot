@@ -29,15 +29,13 @@ final class LinuxBwrapSandbox {
     static OsSandbox.Launch wrap(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
             List<Path> sensitiveReads, boolean network, boolean readOnly, boolean strictMode) {
         Path bwrap = findBwrap(workspace);
-        if (bwrap == null) {
-            if (strictMode) {
-                return OsSandbox.refused("隔离：命令未启动（严格沙箱模式下找不到 bwrap，请先安装 bubblewrap）");
-            }
-            return new OsSandbox.Launch(List.copyOf(command),
-                    "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
+        if (bwrap != null) {
+            return new OsSandbox.Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
+                    OsSandbox.label("Linux bubblewrap", network, readOnly), true);
         }
-        return new OsSandbox.Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
-                OsSandbox.label("Linux bubblewrap", network, readOnly), true);
+        if (strictMode) return OsSandbox.refused("隔离：命令未启动（严格沙箱模式下找不到 bwrap，请先安装 bubblewrap）");
+        return new OsSandbox.Launch(List.copyOf(command),
+                "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
     }
 
     /**
@@ -104,20 +102,18 @@ final class LinuxBwrapSandbox {
     private static void appendSensitiveMasks(List<String> argv, List<Path> sensitiveReads) {
         List<Path> maskedDirs = new ArrayList<>();
         for (Path secret : sensitiveReads) {
-            if (Files.isDirectory(secret) && maskedDirs.stream().noneMatch(secret::startsWith)) {
-                argv.add("--tmpfs");
-                argv.add(secret.toString());
-                argv.add("--remount-ro");
-                argv.add(secret.toString());
-                maskedDirs.add(secret);
-            }
+            if (!Files.isDirectory(secret) || maskedDirs.stream().anyMatch(secret::startsWith)) continue;
+            argv.add("--tmpfs");
+            argv.add(secret.toString());
+            argv.add("--remount-ro");
+            argv.add(secret.toString());
+            maskedDirs.add(secret);
         }
         for (Path secret : sensitiveReads) {
-            if (Files.isRegularFile(secret) && maskedDirs.stream().noneMatch(secret::startsWith)) {
-                argv.add("--ro-bind");
-                argv.add("/dev/null");
-                argv.add(secret.toString());
-            }
+            if (!Files.isRegularFile(secret) || maskedDirs.stream().anyMatch(secret::startsWith)) continue;
+            argv.add("--ro-bind");
+            argv.add("/dev/null");
+            argv.add(secret.toString());
         }
     }
 

@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 
 /**
  * 基于 Rust ripgrep 核心（grep-searcher + ignore + globset）的进程内搜索与 Glob 桥接
@@ -70,21 +71,14 @@ public final class PilotNativeSearch {
         req.put("context_lines", Math.max(0, spec.contextLines()));
         req.put("limit", Math.max(1, spec.limit()));
 
-        return PilotNativeLibrary.call("search.content", req).map(data -> {
-            List<ContentLine> lines = new ArrayList<>();
-            JsonNode arr = data.path("lines");
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    lines.add(new ContentLine(
-                            n.path("path").asString(""),
-                            n.path("line_number").asInt(0),
-                            n.path("content").asString(""),
-                            n.path("is_context").asBoolean(false),
-                            n.path("separator_before").asBoolean(false)));
-                }
-            }
-            return new ContentResult(List.copyOf(lines), data.path("truncated").asBoolean(false));
-        });
+        return PilotNativeLibrary.call("search.content", req).map(data -> new ContentResult(
+                parseArray(data.path("lines"), n -> new ContentLine(
+                        n.path("path").asString(""),
+                        n.path("line_number").asInt(0),
+                        n.path("content").asString(""),
+                        n.path("is_context").asBoolean(false),
+                        n.path("separator_before").asBoolean(false))),
+                data.path("truncated").asBoolean(false)));
     }
 
     /**
@@ -97,16 +91,9 @@ public final class PilotNativeSearch {
         Map<String, Object> req = buildPatternRequest(
                 spec.root(), spec.workspaceRoot(), spec.pattern(), spec.glob(), spec.skippedDirs());
 
-        return PilotNativeLibrary.call("search.files", req).map(data -> {
-            List<FileCount> out = new ArrayList<>();
-            JsonNode arr = data.path("files");
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    out.add(new FileCount(n.path("path").asString(""), n.path("count").asInt(0)));
-                }
-            }
-            return List.copyOf(out);
-        });
+        return PilotNativeLibrary.call("search.files", req).map(data -> parseArray(
+                data.path("files"),
+                n -> new FileCount(n.path("path").asString(""), n.path("count").asInt(0))));
     }
 
     /**
@@ -134,25 +121,19 @@ public final class PilotNativeSearch {
         req.put("respect_git_ignore", spec.respectGitIgnore());
 
         return PilotNativeLibrary.call("search.ide", req).map(data -> {
-            List<IdeMatch> items = new ArrayList<>();
-            JsonNode arr = data.path("items");
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    items.add(new IdeMatch(
-                            n.path("path").asString(""),
-                            n.path("line").asInt(1),
-                            n.path("column").asInt(1),
-                            n.path("match_length").asInt(1),
-                            n.path("line_text").asString(""),
-                            readStringList(n.path("before_lines")),
-                            readStringList(n.path("after_lines"))));
-                }
-            }
+            List<IdeMatch> items = parseArray(data.path("items"), n -> new IdeMatch(
+                    n.path("path").asString(""),
+                    n.path("line").asInt(1),
+                    n.path("column").asInt(1),
+                    n.path("match_length").asInt(1),
+                    n.path("line_text").asString(""),
+                    readStringList(n.path("before_lines")),
+                    readStringList(n.path("after_lines"))));
             return new IdeResult(
                     data.path("total_matches").asInt(items.size()),
                     data.path("file_count").asInt(0),
                     data.path("truncated").asBoolean(false),
-                    List.copyOf(items));
+                    items);
         });
     }
 
@@ -172,16 +153,10 @@ public final class PilotNativeSearch {
         req.put("limit", Math.max(1, spec.limit()));
         req.put("skipped_dirs", spec.skippedDirs() == null ? List.of() : List.copyOf(spec.skippedDirs()));
 
-        return PilotNativeLibrary.call("glob.files", req).map(data -> {
-            List<GlobEntry> files = new ArrayList<>();
-            JsonNode arr = data.path("files");
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    files.add(new GlobEntry(n.path("path").asString(""), n.path("modified_millis").asLong(0L)));
-                }
-            }
-            return new GlobResult(List.copyOf(files), data.path("truncated").asBoolean(false));
-        });
+        return PilotNativeLibrary.call("glob.files", req).map(data -> new GlobResult(
+                parseArray(data.path("files"),
+                        n -> new GlobEntry(n.path("path").asString(""), n.path("modified_millis").asLong(0L))),
+                data.path("truncated").asBoolean(false)));
     }
 
     private static Map<String, Object> buildPatternRequest(Path root, Path workspaceRoot, String pattern, String glob,
@@ -204,13 +179,15 @@ public final class PilotNativeSearch {
     }
 
     private static List<String> readStringList(JsonNode node) {
-        if (node == null || !node.isArray()) {
-            return List.of();
+        return parseArray(node, item -> item.asString(""));
+    }
+
+    private static <T> List<T> parseArray(JsonNode arr, Function<JsonNode, T> mapper) {
+        if (arr == null || !arr.isArray()) return List.of();
+        List<T> items = new ArrayList<>(arr.size());
+        for (JsonNode node : arr) {
+            items.add(mapper.apply(node));
         }
-        List<String> out = new ArrayList<>(node.size());
-        for (JsonNode item : node) {
-            out.add(item.asString(""));
-        }
-        return List.copyOf(out);
+        return List.copyOf(items);
     }
 }

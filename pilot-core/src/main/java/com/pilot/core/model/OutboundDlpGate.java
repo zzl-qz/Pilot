@@ -198,30 +198,24 @@ public final class OutboundDlpGate {
     }
 
     private static boolean isIpv4Loopback(String host) {
-        if (!host.startsWith("127.")) {
-            return false;
-        }
+        if (!host.startsWith("127.")) return false;
         String[] parts = host.split("\\.", -1);
-        if (parts.length != 4) {
-            return false;
-        }
+        if (parts.length != 4) return false;
         for (String part : parts) {
-            if (part.isEmpty() || part.length() > 3) {
-                return false;
-            }
-            int value = 0;
-            for (int i = 0; i < part.length(); i++) {
-                char c = part.charAt(i);
-                if (c < '0' || c > '9') {
-                    return false;
-                }
-                value = value * 10 + (c - '0');
-            }
-            if (value > 255) {
-                return false;
-            }
+            if (!isIpv4Octet(part)) return false;
         }
         return true;
+    }
+
+    private static boolean isIpv4Octet(String part) {
+        if (part.isEmpty() || part.length() > 3) return false;
+        int value = 0;
+        for (int i = 0; i < part.length(); i++) {
+            char c = part.charAt(i);
+            if (c < '0' || c > '9') return false;
+            value = value * 10 + (c - '0');
+        }
+        return value <= 255;
     }
 
     private static String sanitizeEndpoint(URI endpoint) {

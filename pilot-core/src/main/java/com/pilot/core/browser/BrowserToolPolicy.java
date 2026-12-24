@@ -132,10 +132,7 @@ class BrowserToolPolicy {
             return !trustedFor("evaluate", args);
         }
         if ("script".equals(action) && scriptUsesUnsafeApi(args)) {
-            if (autonomousLocalActionExempt(action, args, targetUrl)) {
-                return false;
-            }
-            return !trustedFor("evaluate", args);
+            return !autonomousLocalActionExempt(action, args, targetUrl) && !trustedFor("evaluate", args);
         }
         return "download".equals(action) && isExternalCall(args);
     }
@@ -168,30 +165,21 @@ class BrowserToolPolicy {
                 && BrowserCommand.isPaymentUrl(targetUrl)) {
             return targetUrl;
         }
-        if ("batch".equals(action)) {
-            for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
-                if (BrowserCommand.isPaymentUrl(stepUrl)) {
-                    return stepUrl;
-                }
-            }
+        if (!"batch".equals(action)) return "";
+        for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
+            if (BrowserCommand.isPaymentUrl(stepUrl)) return stepUrl;
         }
         return "";
     }
 
     String checkDeniedHostError(String action, Map<String, Object> args, String targetUrl) {
         if (("navigate".equals(action) || "new_tab".equals(action) || "open".equals(action)) && !targetUrl.isBlank()) {
-            String host = BrowserCommand.hostOf(targetUrl);
-            if (!host.isEmpty() && isHostDenied(host)) {
-                return "ERROR: 主机 " + host + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开";
-            }
+            return deniedHostError(targetUrl);
         }
-        if ("batch".equals(action)) {
-            for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
-                String host = BrowserCommand.hostOf(stepUrl);
-                if (!host.isEmpty() && isHostDenied(host)) {
-                    return "ERROR: 主机 " + host + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开";
-                }
-            }
+        if (!"batch".equals(action)) return null;
+        for (String stepUrl : BrowserCommand.batchStepUrls(args)) {
+            String error = deniedHostError(stepUrl);
+            if (error != null) return error;
         }
         return null;
     }
@@ -208,28 +196,29 @@ class BrowserToolPolicy {
      * 对已打开的外网页面执行后续非导航动作时，由宿主补齐外网确认与页面绑定，避免省略重复 external=true 时被 sidecar 误拒
      */
     void bindActiveExternalScope(String action, Map<String, Object> args, Map<String, Object> command) {
-        if (!Boolean.TRUE.equals(command.get("approvedExternal")) && !"navigate".equals(action)
-                && !"new_tab".equals(action)) {
-            String declaredExpected = ToolSupport.stringArg(args, "expected_url");
-            String liveUrl = backend.currentUrl(sessionId);
-            if (BrowserCommand.isExternalUrl(declaredExpected) || BrowserCommand.isExternalUrl(liveUrl)) {
-                command.put("approvedExternal", true);
-                String boundUrl = declaredExpected != null ? declaredExpected : Copies.trimmed(liveUrl);
-                if (!boundUrl.isBlank()) {
-                    command.put("expected_url", boundUrl);
-                }
-            }
-        }
-        if (Boolean.TRUE.equals(command.get("approvedExternal"))) {
-            String approvedUrl = effectiveTargetUrl(args);
-            if (approvedUrl.isBlank()) {
-                approvedUrl = BrowserToolSchema.str(command.get("expected_url"));
-            }
-            String approvedHost = BrowserCommand.hostOf(approvedUrl);
-            if (!approvedHost.isEmpty()) {
-                command.put("approvedHost", approvedHost);
-            }
-        }
+        inheritActiveExternalApproval(action, args, command);
+        if (!Boolean.TRUE.equals(command.get("approvedExternal"))) return;
+        String approvedUrl = effectiveTargetUrl(args);
+        if (approvedUrl.isBlank()) approvedUrl = BrowserToolSchema.str(command.get("expected_url"));
+        String approvedHost = BrowserCommand.hostOf(approvedUrl);
+        if (!approvedHost.isEmpty()) command.put("approvedHost", approvedHost);
+    }
+
+    private String deniedHostError(String url) {
+        String host = BrowserCommand.hostOf(url);
+        if (host.isEmpty() || !isHostDenied(host)) return null;
+        return "ERROR: 主机 " + host + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开";
+    }
+
+    private void inheritActiveExternalApproval(String action, Map<String, Object> args, Map<String, Object> command) {
+        if (Boolean.TRUE.equals(command.get("approvedExternal"))) return;
+        if ("navigate".equals(action) || "new_tab".equals(action)) return;
+        String declaredExpected = ToolSupport.stringArg(args, "expected_url");
+        String liveUrl = backend.currentUrl(sessionId);
+        if (!BrowserCommand.isExternalUrl(declaredExpected) && !BrowserCommand.isExternalUrl(liveUrl)) return;
+        command.put("approvedExternal", true);
+        String boundUrl = declaredExpected != null ? declaredExpected : Copies.trimmed(liveUrl);
+        if (!boundUrl.isBlank()) command.put("expected_url", boundUrl);
     }
 
     private boolean isAutonomousLocalFenceTarget(Map<String, Object> args, String targetUrl) {

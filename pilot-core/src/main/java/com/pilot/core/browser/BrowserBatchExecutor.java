@@ -99,22 +99,10 @@ final class BrowserBatchExecutor {
                 return guardBlocked;
             }
             boolean fastStep = i + 1 < steps.size() && INTERACTIVE_OPS.contains(op);
-            try {
-                BrowserBackend.Reply reply = runScopedStep(ctx, state, step, op,
-                        new StepScope(approvedExternal, approvedHost, expectedUrl, fastStep));
-                BrowserBatchReport.recordStepSuccess(state, stepNo, op, reply);
-            } catch (BrowserBackend.BrowserException failure) {
-                state.setFailedSteps(state.getFailedSteps() + 1);
-                String reason = BrowserBatchReport.maskSecrets(
-                        BrowserBatchReport.firstLine(failure.getMessage(), "步骤执行失败"), state.getSecrets());
-                state.getTrace().add(stepNo + ". [FAIL] " + op + ": " + reason);
-                if (stopOnError) {
-                    return failFastResult(ctx, state, stepNo, steps.size(), op, reason);
-                }
-            }
-            if (delayMs > 0 && i + 1 < steps.size()) {
-                sleepDelay(delayMs);
-            }
+            ToolResult failed = executeSingleStep(ctx, state, step, stepNo, steps.size(), op,
+                    new StepScope(approvedExternal, approvedHost, expectedUrl, fastStep), stopOnError);
+            if (failed != null) return failed;
+            if (delayMs > 0 && i + 1 < steps.size()) sleepDelay(delayMs);
         }
         String freshObservation = "";
         if (observeAfter && !"observe".equals(state.getLastExecutedOp())
@@ -157,15 +145,31 @@ final class BrowserBatchExecutor {
             return ctx.getFinalizer().finish("blocked", text, state.getLastScreenshot(),
                     BrowserBatchReport.buildMergedMetadata(state), "");
         }
-        if (approvedExternal && !approvedHost.isEmpty() && !liveUrl.isBlank()
-                && !BrowserCommand.sameBatchExternalHost(BrowserCommand.hostOf(liveUrl), approvedHost)) {
-            state.getTrace().add(stepNo + ". [BLOCKED] " + op + ": 越过已审批站点边界 " + liveUrl);
-            String text = "ERROR: 批量操作第 " + stepNo + "/" + total + " 步越过已审批外网站点边界（当前：" + liveUrl + "，预期域名："
-                    + approvedHost + "），已中止。\n已完成轨迹：\n" + String.join("\n", state.getTrace());
-            return ctx.getFinalizer().finish("blocked", text, state.getLastScreenshot(),
-                    BrowserBatchReport.buildMergedMetadata(state), "");
+        if (!approvedExternal || approvedHost.isEmpty() || liveUrl.isBlank()
+                || BrowserCommand.sameBatchExternalHost(BrowserCommand.hostOf(liveUrl), approvedHost)) {
+            return null;
         }
-        return null;
+        state.getTrace().add(stepNo + ". [BLOCKED] " + op + ": 越过已审批站点边界 " + liveUrl);
+        String text = "ERROR: 批量操作第 " + stepNo + "/" + total + " 步越过已审批外网站点边界（当前：" + liveUrl + "，预期域名："
+                + approvedHost + "），已中止。\n已完成轨迹：\n" + String.join("\n", state.getTrace());
+        return ctx.getFinalizer().finish("blocked", text, state.getLastScreenshot(),
+                BrowserBatchReport.buildMergedMetadata(state), "");
+    }
+
+    private static ToolResult executeSingleStep(Context ctx, RunState state, Map<String, Object> step, int stepNo,
+            int total, String op, StepScope scope, boolean stopOnError) {
+        try {
+            BrowserBackend.Reply reply = runScopedStep(ctx, state, step, op, scope);
+            BrowserBatchReport.recordStepSuccess(state, stepNo, op, reply);
+            return null;
+        } catch (BrowserBackend.BrowserException failure) {
+            state.setFailedSteps(state.getFailedSteps() + 1);
+            String reason = BrowserBatchReport.maskSecrets(
+                    BrowserBatchReport.firstLine(failure.getMessage(), "步骤执行失败"), state.getSecrets());
+            state.getTrace().add(stepNo + ". [FAIL] " + op + ": " + reason);
+            if (stopOnError) return failFastResult(ctx, state, stepNo, total, op, reason);
+            return null;
+        }
     }
 
     private static BrowserBackend.Reply runScopedStep(Context ctx, RunState state, Map<String, Object> step, String op,
@@ -180,36 +184,32 @@ final class BrowserBatchExecutor {
             return BrowserBatchAssertions.executeAssertNoErrors(ctx, state, step);
         }
         Map<String, Object> stepCmd = new LinkedHashMap<>(step);
-        if (scope.isFastStep()) {
-            stepCmd.put("_fastBatch", true);
-        }
-        Path workspaceOutput = null;
-        if ("screenshot".equals(op)) {
-            stepCmd.remove("outputPath");
-            BrowserCommand.OutputPathResolution res = BrowserCommand.resolveScreenshotOutputPath(step, ctx.getPaths());
-            if (res.error() != null) {
-                throw new BrowserBackend.BrowserException(res.error());
-            }
-            workspaceOutput = res.target();
-        }
+        if (scope.isFastStep()) stepCmd.put("_fastBatch", true);
+        Path workspaceOutput = resolveStepScreenshotOutput(ctx, op, step, stepCmd);
         if ("observe".equals(op) || "screenshot".equals(op)) {
             stepCmd.put("path", ctx.getNextScreenshot().get().toString());
         }
-        if (scope.isApprovedExternal()) {
-            stepCmd.put("approvedExternal", true);
-            if (!scope.getApprovedHost().isEmpty()) {
-                stepCmd.put("approvedHost", scope.getApprovedHost());
-            }
-            if (!scope.getExpectedUrl().isEmpty()) {
-                stepCmd.put("expected_url", scope.getExpectedUrl());
-            }
-        }
+        applyApprovedExternalScope(stepCmd, scope);
         Duration stepTimeout = BrowserTool.timeout(op, step);
         BrowserBackend.Reply reply = ctx.getBackend().execute(ctx.getSessionId(), stepCmd, stepTimeout);
-        if (workspaceOutput != null) {
-            return finalizeWorkspaceScreenshot(ctx, reply, workspaceOutput);
-        }
+        if (workspaceOutput != null) return finalizeWorkspaceScreenshot(ctx, reply, workspaceOutput);
         return reply;
+    }
+
+    private static Path resolveStepScreenshotOutput(Context ctx, String op, Map<String, Object> step,
+            Map<String, Object> stepCmd) {
+        if (!"screenshot".equals(op)) return null;
+        stepCmd.remove("outputPath");
+        BrowserCommand.OutputPathResolution res = BrowserCommand.resolveScreenshotOutputPath(step, ctx.getPaths());
+        if (res.error() != null) throw new BrowserBackend.BrowserException(res.error());
+        return res.target();
+    }
+
+    private static void applyApprovedExternalScope(Map<String, Object> stepCmd, StepScope scope) {
+        if (!scope.isApprovedExternal()) return;
+        stepCmd.put("approvedExternal", true);
+        if (!scope.getApprovedHost().isEmpty()) stepCmd.put("approvedHost", scope.getApprovedHost());
+        if (!scope.getExpectedUrl().isEmpty()) stepCmd.put("expected_url", scope.getExpectedUrl());
     }
 
     private static BrowserBackend.Reply finalizeWorkspaceScreenshot(Context ctx, BrowserBackend.Reply reply,

@@ -27,13 +27,12 @@ final class NativeModelCitations {
     }
 
     static void append(StringBuilder text, Map<String, String> citations, UnaryOperator<String> formatUrl) {
-        if (!citations.isEmpty()) {
-            text.append("\n\n来源：\n");
-            citations.forEach((url, title) -> text.append("- [")
-                    .append(title.replace("[", "\\[").replace("]", "\\]").replace("\n", " "))
-                    .append("](")
-                    .append(formatUrl.apply(url))
-                    .append(")\n"));
-        }
+        if (citations.isEmpty()) return;
+        text.append("\n\n来源：\n");
+        citations.forEach((url, title) -> text.append("- [")
+                .append(title.replace("[", "\\[").replace("]", "\\]").replace("\n", " "))
+                .append("](")
+                .append(formatUrl.apply(url))
+                .append(")\n"));
     }
 }

@@ -98,20 +98,16 @@ public class BrowserHandoffBroker {
 
     public int cancelBySession(String sessionId, String reason) {
         String key = Copies.trimmed(sessionId);
-        if (key.isEmpty()) {
-            return 0;
-        }
+        if (key.isEmpty()) return 0;
         int cancelled = 0;
         for (Entry entry : List.copyOf(waiting.values())) {
             PendingHandoff handoff = entry.getHandoff();
-            if (key.equals(handoff.sessionId()) || key.equals(handoff.browserSessionId())) {
-                if (waiting.remove(handoff.browserSessionId(), entry)) {
-                    String text = Copies.trimmed(reason);
-                    entry.getFuture().complete(new Resolution(false, text));
-                    notifyListeners(new PendingHandoffEvent(EventKind.CANCELLED, handoff, text));
-                    cancelled++;
-                }
-            }
+            if (!key.equals(handoff.sessionId()) && !key.equals(handoff.browserSessionId())) continue;
+            if (!waiting.remove(handoff.browserSessionId(), entry)) continue;
+            String text = Copies.trimmed(reason);
+            entry.getFuture().complete(new Resolution(false, text));
+            notifyListeners(new PendingHandoffEvent(EventKind.CANCELLED, handoff, text));
+            cancelled++;
         }
         return cancelled;
     }

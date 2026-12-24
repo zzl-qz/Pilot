@@ -93,14 +93,12 @@ final class BrowserCommandControl {
             return problem;
         }
         command.put("url", url);
-        if (!external) {
-            String host = BrowserCommandUrls.hostOf(url);
-            if (BrowserHostPolicy.isPrivateLanIpv4(host)) {
-                command.put("approvedExternal", true);
-                command.put("approvedPrivateLan", true);
-                command.put("approvedHost", host);
-            }
-        }
+        if (external) return null;
+        String host = BrowserCommandUrls.hostOf(url);
+        if (!BrowserHostPolicy.isPrivateLanIpv4(host)) return null;
+        command.put("approvedExternal", true);
+        command.put("approvedPrivateLan", true);
+        command.put("approvedHost", host);
         return null;
     }
 
@@ -146,15 +144,18 @@ final class BrowserCommandControl {
             BrowserCommandArgs.copyFlag(args, command, "fullPage");
         }
         BrowserCommandArgs.copyFlag(args, command, "diff");
-        String scope = ToolSupport.stringArg(args, "scope");
-        if (scope != null) {
-            String normalized = scope.toLowerCase(Locale.ROOT);
-            if (!SNAPSHOT_SCOPES.contains(normalized)) {
-                return "scope 必须是 viewport、subtree 或 full_page";
-            }
-            command.put("scope", normalized);
-        }
+        String problem = copySnapshotScope(args, command);
+        if (problem != null) return problem;
         BrowserCommandArgs.copy(args, command, "root");
+        return null;
+    }
+
+    private static String copySnapshotScope(Map<String, Object> args, Map<String, Object> command) {
+        String scope = ToolSupport.stringArg(args, "scope");
+        if (scope == null) return null;
+        String normalized = scope.toLowerCase(Locale.ROOT);
+        if (!SNAPSHOT_SCOPES.contains(normalized)) return "scope 必须是 viewport、subtree 或 full_page";
+        command.put("scope", normalized);
         return null;
     }
 
@@ -164,51 +165,56 @@ final class BrowserCommandControl {
             return "cdp 需要合法 method（形如 Domain.method 或 pilotStealth.status）";
         }
         command.put("method", method);
-        if (args.get("params") instanceof Map<?, ?> rawParams) {
-            Map<String, Object> clean = new LinkedHashMap<>();
-            rawParams.forEach((k, v) -> {
-                if (k != null) {
-                    clean.put(String.valueOf(k), v);
-                }
-            });
-            command.put("params", Map.copyOf(clean));
-        }
+        copyCdpParams(args, command);
         BrowserCommandArgs.copyFlag(args, command, "allowProfileClear");
         return null;
     }
 
+    private static void copyCdpParams(Map<String, Object> args, Map<String, Object> command) {
+        if (!(args.get("params") instanceof Map<?, ?> rawParams)) return;
+        Map<String, Object> clean = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawParams.entrySet()) {
+            if (entry.getKey() != null) clean.put(String.valueOf(entry.getKey()), entry.getValue());
+        }
+        command.put("params", Map.copyOf(clean));
+    }
+
     private static String pageFetch(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
         String url = ToolSupport.stringArg(args, "url");
-        if (url == null) {
-            return "fetch 需要 url（相对路径或当前站点可访问地址）";
-        }
+        if (url == null) return "fetch 需要 url（相对路径或当前站点可访问地址）";
         command.put("url", url);
         BrowserCommandArgs.copy(args, command, "method");
-        if (args.get("headers") instanceof Map<?, ?> rawHeaders) {
-            Map<String, String> headers = new LinkedHashMap<>();
-            rawHeaders.forEach((k, v) -> {
-                if (k != null && v != null) {
-                    headers.put(String.valueOf(k), String.valueOf(v));
-                }
-            });
-            command.put("headers", Map.copyOf(headers));
-        }
-        if (args.get("body") instanceof String body) {
-            command.put("body", body);
-        }
+        copyFetchHeaders(args, command);
+        if (args.get("body") instanceof String body) command.put("body", body);
         if (args.get("timeoutMs") instanceof Number ms) {
             command.put("timeoutMs", Math.clamp(ms.intValue(), 500, 30_000));
         }
-        String saveAs = ToolSupport.stringArg(args, "saveAs");
-        if (saveAs != null) {
-            try {
-                command.put("saveAs", paths.resolve(saveAs).toString());
-            } catch (RuntimeException e) {
-                return "fetch 的 saveAs 必须在工作区内：" + saveAs;
-            }
-        }
+        String saveError = copyFetchSaveAs(args, command, paths);
+        if (saveError != null) return saveError;
         command.put("workspaceRoot", paths.resolve(".").toString());
         return null;
+    }
+
+    private static void copyFetchHeaders(Map<String, Object> args, Map<String, Object> command) {
+        if (!(args.get("headers") instanceof Map<?, ?> rawHeaders)) return;
+        Map<String, String> headers = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : rawHeaders.entrySet()) {
+            if (entry.getKey() != null && entry.getValue() != null) {
+                headers.put(String.valueOf(entry.getKey()), String.valueOf(entry.getValue()));
+            }
+        }
+        command.put("headers", Map.copyOf(headers));
+    }
+
+    private static String copyFetchSaveAs(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+        String saveAs = ToolSupport.stringArg(args, "saveAs");
+        if (saveAs == null) return null;
+        try {
+            command.put("saveAs", paths.resolve(saveAs).toString());
+            return null;
+        } catch (RuntimeException e) {
+            return "fetch 的 saveAs 必须在工作区内：" + saveAs;
+        }
     }
 
     private static String script(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
@@ -280,41 +286,30 @@ final class BrowserCommandControl {
         }
         command.put("mode", lower);
         String name = ToolSupport.stringArg(args, "name");
-        if (name != null) {
-            if (!name.matches("[A-Za-z0-9_-]{1,64}")) {
-                return "storage_state 的 name 只允许 1-64 位字母、数字、下划线或连字符";
-            }
-            command.put("name", name);
+        if (name == null) return null;
+        if (!name.matches("[A-Za-z0-9_-]{1,64}")) {
+            return "storage_state 的 name 只允许 1-64 位字母、数字、下划线或连字符";
         }
+        command.put("name", name);
         return null;
     }
 
     private static String mockRoute(Map<String, Object> args, Map<String, Object> command) {
         String mode = ToolSupport.stringArg(args, "mode");
         String lower = mode == null ? "list" : mode.toLowerCase(Locale.ROOT);
-        if (!MOCK_ROUTE_MODES.contains(lower)) {
-            return "mock_route 的 mode 必须是 add、clear 或 list";
-        }
+        if (!MOCK_ROUTE_MODES.contains(lower)) return "mock_route 的 mode 必须是 add、clear 或 list";
         command.put("mode", lower);
-        if ("add".equals(lower)) {
-            String pattern = ToolSupport.stringArg(args, "urlPattern");
-            if (pattern == null) {
-                return "mock_route(add) 需要 urlPattern";
-            }
-            command.put("urlPattern", pattern);
-            BrowserCommandArgs.copy(args, command, "method");
-            BrowserCommandArgs.copy(args, command, "contentType");
-            if (args.get("body") instanceof String body) {
-                command.put("body", body);
-            }
-            if (args.get("status") != null) {
-                Integer status = BrowserCommandArgs.intInRange(args.get("status"), 100, 599);
-                if (status == null) {
-                    return "mock_route 的 status 必须是 100–599 的整数";
-                }
-                command.put("status", status);
-            }
-        }
+        if (!"add".equals(lower)) return null;
+        String pattern = ToolSupport.stringArg(args, "urlPattern");
+        if (pattern == null) return "mock_route(add) 需要 urlPattern";
+        command.put("urlPattern", pattern);
+        BrowserCommandArgs.copy(args, command, "method");
+        BrowserCommandArgs.copy(args, command, "contentType");
+        if (args.get("body") instanceof String body) command.put("body", body);
+        if (args.get("status") == null) return null;
+        Integer status = BrowserCommandArgs.intInRange(args.get("status"), 100, 599);
+        if (status == null) return "mock_route 的 status 必须是 100–599 的整数";
+        command.put("status", status);
         return null;
     }
 
@@ -324,45 +319,37 @@ final class BrowserCommandControl {
     }
 
     private static String emulate(Map<String, Object> args, Map<String, Object> command) {
-        boolean provided = false;
-        Object rawColorScheme = args.get("colorScheme");
-        if (rawColorScheme != null) {
-            String normalized = BrowserCommandArgs.normalizeOption(rawColorScheme);
-            if (!EMULATE_COLOR_SCHEMES.contains(normalized)) {
-                return "emulate 的 colorScheme 必须是 dark、light 或 no-preference";
-            }
-            command.put("colorScheme", normalized);
-            provided = true;
-        }
-        Object rawReducedMotion = args.get("reducedMotion");
-        if (rawReducedMotion != null) {
-            String normalized = BrowserCommandArgs.normalizeOption(rawReducedMotion);
-            if (!EMULATE_REDUCED_MOTIONS.contains(normalized)) {
-                return "emulate 的 reducedMotion 必须是 reduce 或 no-preference";
-            }
-            command.put("reducedMotion", normalized);
-            provided = true;
-        }
-        Object rawOffline = args.get("offline");
-        if (rawOffline != null) {
-            if (!(rawOffline instanceof Boolean offline)) {
-                return "emulate 的 offline 必须是布尔值 true/false";
-            }
-            command.put("offline", offline);
-            provided = true;
-        }
-        Object rawDevice = args.get("device");
-        if (rawDevice != null) {
-            String normalized = BrowserCommandArgs.normalizeOption(rawDevice);
-            if (!EMULATE_DEVICES.contains(normalized)) {
-                return "emulate 的 device 必须是 desktop、tablet 或 mobile";
-            }
-            command.put("device", normalized);
-            provided = true;
-        }
-        if (!provided) {
+        if (args.get("colorScheme") == null && args.get("reducedMotion") == null
+                && args.get("offline") == null && args.get("device") == null) {
             return "emulate 至少需要提供 colorScheme、reducedMotion、offline 或 device 之一";
         }
+        String problem = copyEmulateOption(args, command, "colorScheme", EMULATE_COLOR_SCHEMES,
+                "emulate 的 colorScheme 必须是 dark、light 或 no-preference");
+        if (problem != null) return problem;
+        problem = copyEmulateOption(args, command, "reducedMotion", EMULATE_REDUCED_MOTIONS,
+                "emulate 的 reducedMotion 必须是 reduce 或 no-preference");
+        if (problem != null) return problem;
+        problem = copyEmulateOffline(args, command);
+        if (problem != null) return problem;
+        return copyEmulateOption(args, command, "device", EMULATE_DEVICES,
+                "emulate 的 device 必须是 desktop、tablet 或 mobile");
+    }
+
+    private static String copyEmulateOption(Map<String, Object> args, Map<String, Object> command, String key,
+            Set<String> allowed, String error) {
+        Object raw = args.get(key);
+        if (raw == null) return null;
+        String normalized = BrowserCommandArgs.normalizeOption(raw);
+        if (!allowed.contains(normalized)) return error;
+        command.put(key, normalized);
+        return null;
+    }
+
+    private static String copyEmulateOffline(Map<String, Object> args, Map<String, Object> command) {
+        Object rawOffline = args.get("offline");
+        if (rawOffline == null) return null;
+        if (!(rawOffline instanceof Boolean offline)) return "emulate 的 offline 必须是布尔值 true/false";
+        command.put("offline", offline);
         return null;
     }
 
@@ -372,24 +359,28 @@ final class BrowserCommandControl {
     private static String logs(String action, Map<String, Object> args, Map<String, Object> command) {
         if ("console".equals(action)) {
             BrowserCommandArgs.copy(args, command, "level");
-        } else {
-            if (args.get("requestId") != null) {
-                String requestId = ToolSupport.stringArg(args, "requestId");
-                if (requestId == null || !BrowserCommandArgs.REQUEST_ID_PATTERN.matcher(requestId).matches()) {
-                    return "network 的 requestId 格式无效（应形如 req-1，来自 network 列表）";
-                }
-                command.put("requestId", requestId);
-            }
-            String maxErr = BrowserCommandArgs.copyMaxBodyChars(args, command);
-            if (maxErr != null) {
-                return maxErr;
-            }
-            BrowserCommandArgs.copy(args, command, "filter");
-            BrowserCommandArgs.copy(args, command, "method");
-            BrowserCommandArgs.copyFlag(args, command, "failedOnly");
-            BrowserCommandArgs.copyFlag(args, command, "includeBody");
+            BrowserCommandArgs.copyFlag(args, command, "clear");
+            return null;
         }
+        String reqErr = copyNetworkRequestId(args, command);
+        if (reqErr != null) return reqErr;
+        String maxErr = BrowserCommandArgs.copyMaxBodyChars(args, command);
+        if (maxErr != null) return maxErr;
+        BrowserCommandArgs.copy(args, command, "filter");
+        BrowserCommandArgs.copy(args, command, "method");
+        BrowserCommandArgs.copyFlag(args, command, "failedOnly");
+        BrowserCommandArgs.copyFlag(args, command, "includeBody");
         BrowserCommandArgs.copyFlag(args, command, "clear");
+        return null;
+    }
+
+    private static String copyNetworkRequestId(Map<String, Object> args, Map<String, Object> command) {
+        if (args.get("requestId") == null) return null;
+        String requestId = ToolSupport.stringArg(args, "requestId");
+        if (requestId == null || !BrowserCommandArgs.REQUEST_ID_PATTERN.matcher(requestId).matches()) {
+            return "network 的 requestId 格式无效（应形如 req-1，来自 network 列表）";
+        }
+        command.put("requestId", requestId);
         return null;
     }
 }

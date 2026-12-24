@@ -141,14 +141,15 @@ final class BrowserCommandArgs {
 
     static List<String> strings(Object value) {
         List<String> out = new ArrayList<>();
-        if (value instanceof List<?> list) {
-            for (Object item : list) {
-                if (item != null && !String.valueOf(item).isBlank()) {
-                    out.add(String.valueOf(item).strip());
-                }
-            }
-        } else if (value instanceof String single && !single.isBlank()) {
-            out.add(single.strip());
+        if (value instanceof String single) {
+            if (!single.isBlank()) out.add(single.strip());
+            return out;
+        }
+        if (!(value instanceof List<?> list)) return out;
+        for (Object item : list) {
+            if (item == null) continue;
+            String text = String.valueOf(item);
+            if (!text.isBlank()) out.add(text.strip());
         }
         return out;
     }

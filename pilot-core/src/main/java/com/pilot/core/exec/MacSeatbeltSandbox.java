@@ -66,15 +66,9 @@ final class MacSeatbeltSandbox {
         Path readOnlyTemp = readOnly ? OsSandboxPolicy.ensureSandboxTempDirectory(workspace) : null;
 
         // 1. 优先使用原生 pilot-exec Seatbelt 能力
-        if (hasNativeExecSandbox()) {
-            var spec = new PilotExecClient.SandboxSpec(readOnly ? null : workspace, null, readOnlyTemp, writable,
-                    locked, sensitiveReads, blockedPorts, network, readOnly, command);
-            var nativeCmd = PilotExecClient.buildSandboxCommand(spec);
-            if (nativeCmd.isPresent()) {
-                return new OsSandbox.Launch(nativeCmd.get(),
-                        OsSandbox.label("macOS Seatbelt (pilot-exec)", network, readOnly), true, null, readOnlyTemp);
-            }
-        }
+        OsSandbox.Launch nativeLaunch = tryWrapNative(command, workspace, readOnlyTemp, writable, locked,
+                sensitiveReads, blockedPorts, network, readOnly);
+        if (nativeLaunch != null) return nativeLaunch;
 
         // 2. 回退系统 /usr/bin/sandbox-exec 并写出本次调用专属的 SBPL 规则文件
         if (!Files.isExecutable(SANDBOX_EXEC)) {
@@ -201,28 +195,45 @@ final class MacSeatbeltSandbox {
     }
 
     static int pruneStaleProfiles(Path dir, Instant cutoff) {
-        if (dir == null || cutoff == null || !Files.isDirectory(dir)) {
-            return 0;
-        }
+        if (dir == null || cutoff == null || !Files.isDirectory(dir)) return 0;
         int removed = 0;
-        try (Stream<Path> stream = Files.list(dir)) {
-            List<Path> candidates = stream.filter(Files::isRegularFile)
-                    .filter(p -> p.getFileName() != null && p.getFileName().toString().endsWith(".sb"))
-                    .toList();
-            for (Path candidate : candidates) {
-                try {
-                    if (Files.getLastModifiedTime(candidate).toInstant().isBefore(cutoff)
-                            && Files.deleteIfExists(candidate)) {
-                        removed++;
-                    }
-                } catch (IOException e) {
-                    log.debug("删除陈旧 Seatbelt 配置文件失败 ({}): {}", candidate, e.getMessage());
-                }
-            }
-        } catch (IOException e) {
-            log.debug("扫描 Seatbelt 配置目录失败 ({}): {}", dir, e.getMessage());
+        for (Path candidate : listProfileFiles(dir)) {
+            if (deleteIfStale(candidate, cutoff)) removed++;
         }
         return removed;
+    }
+
+    private static OsSandbox.Launch tryWrapNative(List<String> command, Path workspace, Path readOnlyTemp,
+            List<Path> writable, List<Path> locked, List<Path> sensitiveReads, Set<Integer> blockedPorts,
+            boolean network, boolean readOnly) {
+        if (!hasNativeExecSandbox()) return null;
+        var spec = new PilotExecClient.SandboxSpec(readOnly ? null : workspace, null, readOnlyTemp, writable,
+                locked, sensitiveReads, blockedPorts, network, readOnly, command);
+        var nativeCmd = PilotExecClient.buildSandboxCommand(spec);
+        if (nativeCmd.isEmpty()) return null;
+        return new OsSandbox.Launch(nativeCmd.get(),
+                OsSandbox.label("macOS Seatbelt (pilot-exec)", network, readOnly), true, null, readOnlyTemp);
+    }
+
+    private static List<Path> listProfileFiles(Path dir) {
+        try (Stream<Path> stream = Files.list(dir)) {
+            return stream.filter(Files::isRegularFile)
+                    .filter(p -> p.getFileName() != null && p.getFileName().toString().endsWith(".sb"))
+                    .toList();
+        } catch (IOException e) {
+            log.debug("扫描 Seatbelt 配置目录失败 ({}): {}", dir, e.getMessage());
+            return List.of();
+        }
+    }
+
+    private static boolean deleteIfStale(Path candidate, Instant cutoff) {
+        try {
+            return Files.getLastModifiedTime(candidate).toInstant().isBefore(cutoff)
+                    && Files.deleteIfExists(candidate);
+        } catch (IOException e) {
+            log.debug("删除陈旧 Seatbelt 配置文件失败 ({}): {}", candidate, e.getMessage());
+            return false;
+        }
     }
 
     static String escapeRawPath(String raw) {

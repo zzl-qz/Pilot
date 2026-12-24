@@ -47,13 +47,10 @@ class SessionCoordinationClaims {
         }
 
         // 若自身已有更大或相等的占用覆盖该路径，直接原地续租，不缩窄原有目录占用范围
-        if (renewExisting) {
-            CoordinationClaim renewed = tryRenewCoveringClaim(caller.id(), canonicalPath, scope.caseInsensitive(),
-                expiresAt);
-            if (renewed != null) {
-                return renewed;
-            }
-        }
+        CoordinationClaim renewed = renewExisting
+            ? tryRenewCoveringClaim(caller.id(), canonicalPath, scope.caseInsensitive(), expiresAt)
+            : null;
+        if (renewed != null) return renewed;
 
         // 替换自身旧的重叠占用并落盘新占用
         claims.removeIf(
@@ -72,16 +69,13 @@ class SessionCoordinationClaims {
         boolean changed = false;
         for (Iterator<CoordinationClaim> iterator = state.getClaims().iterator(); iterator.hasNext();) {
             CoordinationClaim claim = iterator.next();
-            if (claim.ownedBy(sessionId)) {
-                iterator.remove();
-                releasedPaths.add(claim.path());
-                out.add(state.releaseEvent(claim, SessionCoordinationService.RELEASED));
-                changed = true;
-            }
+            if (!claim.ownedBy(sessionId)) continue;
+            iterator.remove();
+            releasedPaths.add(claim.path());
+            out.add(state.releaseEvent(claim, SessionCoordinationService.RELEASED));
+            changed = true;
         }
-        if (changed) {
-            state.persist();
-        }
+        if (changed) state.persist();
         return List.copyOf(releasedPaths);
     }
 
@@ -121,13 +115,12 @@ class SessionCoordinationClaims {
         List<CoordinationClaim> claims = state.getClaims();
         for (int i = 0; i < claims.size(); i++) {
             CoordinationClaim existing = claims.get(i);
-            if (existing.ownedBy(callerId) && existing.covers(canonicalPath, caseInsensitive)) {
-                CoordinationClaim renewed = new CoordinationClaim(existing.id(), existing.projectId(),
-                    existing.sessionId(), existing.path(), existing.kind(), existing.claimedAt(), expiresAt);
-                claims.set(i, renewed);
-                state.persist();
-                return renewed;
-            }
+            if (!existing.ownedBy(callerId) || !existing.covers(canonicalPath, caseInsensitive)) continue;
+            CoordinationClaim renewed = new CoordinationClaim(existing.id(), existing.projectId(),
+                existing.sessionId(), existing.path(), existing.kind(), existing.claimedAt(), expiresAt);
+            claims.set(i, renewed);
+            state.persist();
+            return renewed;
         }
         return null;
     }

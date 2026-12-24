@@ -246,23 +246,19 @@ public class PhaseRoutingModelClient implements ModelClient {
 
     private void afterModelTurn(ModelResponse response) {
         Phase current = phase.get();
-        if (current != Phase.REPLAN && current != Phase.VERIFY) {
-            return;
-        }
+        if (current != Phase.REPLAN && current != Phase.VERIFY) return;
         int used = replanTurnsUsed.incrementAndGet();
         if (isReadOnlyDiagnosticTurn(response) && used < MAX_REPLAN_DIAGNOSTIC_TURNS) {
             // 规划模型仅在只读排查根因时保留 REPLAN/VERIFY，避免读完一个文件就被踢回执行模型
             plannerTurnsRemaining.set(1);
             return;
         }
-        if (plannerTurnsRemaining.decrementAndGet() <= 0) {
-            if (phase.compareAndSet(current, Phase.EXECUTION)) {
-                String msg = current == Phase.VERIFY
-                        ? "规划模型完成交付前复核，交回执行模型"
-                        : "规划模型完成重规划，交回执行模型继续执行";
-                recordTransition(current, Phase.EXECUTION, msg);
-            }
-        }
+        if (plannerTurnsRemaining.decrementAndGet() > 0) return;
+        if (!phase.compareAndSet(current, Phase.EXECUTION)) return;
+        String msg = current == Phase.VERIFY
+                ? "规划模型完成交付前复核，交回执行模型"
+                : "规划模型完成重规划，交回执行模型继续执行";
+        recordTransition(current, Phase.EXECUTION, msg);
     }
 
     private static boolean isReadOnlyDiagnosticTurn(ModelResponse response) {

@@ -42,6 +42,14 @@ final class BrowserCommandFiles {
     private static final Map<String, String> SCREENSHOT_OUTPUT_FORMATS =
             Map.of(".png", "png", ".jpg", "jpg", ".jpeg", "jpg");
 
+    private enum DownloadHintRisk {
+        SENSITIVE, SAFE, UNKNOWN
+    }
+
+    private enum PrefixMatch {
+        MATCHED, NOT_MATCHED, FAILED
+    }
+
     private BrowserCommandFiles() {
     }
 
@@ -111,60 +119,25 @@ final class BrowserCommandFiles {
      */
     static String upload(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
         List<String> files = BrowserCommandArgs.strings(args.get("files"));
-        if (files.isEmpty()) {
-            return "upload 需要 files";
-        }
-        if (files.size() > MAX_UPLOAD_FILES) {
-            return "upload 一次最多 " + MAX_UPLOAD_FILES + " 个文件";
-        }
+        if (files.isEmpty()) return "upload 需要 files";
+        if (files.size() > MAX_UPLOAD_FILES) return "upload 一次最多 " + MAX_UPLOAD_FILES + " 个文件";
         List<String> resolved = new ArrayList<>();
-        long totalBytes = 0L;
+        long[] totalBytes = {0L};
         for (String file : files) {
-            try {
-                Path path = uploadable(paths, file);
-                if (!Files.isRegularFile(path)) {
-                    return "文件不存在或不是普通文件: " + file;
-                }
-                long size = Files.size(path);
-                if (size > BrowserCommand.MAX_UPLOAD_FILE_BYTES) {
-                    return "文件超过单文件上传上限（25 MiB）: " + file;
-                }
-                totalBytes += size;
-                if (totalBytes > BrowserCommand.MAX_UPLOAD_TOTAL_BYTES) {
-                    return "上传文件总大小超过上限（50 MiB）";
-                }
-                resolved.add(path.toString());
-            } catch (IOException e) {
-                return "无法读取文件大小: " + file;
-            } catch (RuntimeException e) {
-                return "文件不在工作区内或不可读: " + file;
-            }
+            String error = appendUploadFile(paths, file, resolved, totalBytes);
+            if (error != null) return error;
         }
         command.put("files", resolved);
         return null;
     }
 
     static boolean hasSensitiveUploadFile(Map<String, Object> args, PathValidator paths) {
-        if (args == null) {
-            return false;
-        }
+        if (args == null) return false;
         SensitiveFileGuard.WorkspaceGuard guard =
                 paths == null ? null : SensitiveFileGuard.forWorkspace(paths.root());
         for (String raw : BrowserCommandArgs.strings(args.get("files"))) {
-            if (isSensitiveUploadPath(raw)) {
-                return true;
-            }
-            if (paths != null) {
-                try {
-                    Path resolved = paths.resolve(raw);
-                    if (isSensitiveUploadPath(resolved.toString())
-                            || (guard != null && guard.checkFile(raw, resolved).blocked())) {
-                        return true;
-                    }
-                } catch (RuntimeException e) {
-                    log.debug("跳过无法在工作区内解析的上传敏感性检查路径：{}", raw, e);
-                }
-            }
+            if (isSensitiveUploadPath(raw)) return true;
+            if (isSensitiveResolvedUpload(paths, guard, raw)) return true;
         }
         return false;
     }
@@ -173,50 +146,21 @@ final class BrowserCommandFiles {
      * 校验 upload 的全部文件均严格位于工作区内且不属于敏感文件，供本地回环自治围栏判定使用
      */
     static boolean areAllWorkspaceNonSensitiveUploadFiles(Map<String, Object> args, PathValidator paths) {
-        if (args == null || paths == null) {
-            return false;
-        }
+        if (args == null || paths == null) return false;
         List<String> files = BrowserCommandArgs.strings(args.get("files"));
-        if (files.isEmpty() || files.size() > MAX_UPLOAD_FILES) {
-            return false;
-        }
+        if (files.isEmpty() || files.size() > MAX_UPLOAD_FILES) return false;
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
         for (String raw : files) {
-            if (isSensitiveUploadPath(raw)) {
-                return false;
-            }
-            try {
-                Path resolved = paths.resolve(raw);
-                if (isSensitiveUploadPath(resolved.toString()) || guard.checkFile(raw, resolved).blocked()) {
-                    return false;
-                }
-            } catch (RuntimeException e) {
-                return false;
-            }
+            if (!isWorkspaceNonSensitiveUploadFile(paths, guard, raw)) return false;
         }
         return true;
     }
 
     static List<String> uploadSummaries(Map<String, Object> args, PathValidator paths) {
-        if (args == null || paths == null) {
-            return List.of();
-        }
+        if (args == null || paths == null) return List.of();
         List<String> summaries = new ArrayList<>();
         for (String raw : BrowserCommandArgs.strings(args.get("files"))) {
-            try {
-                Path resolved = uploadable(paths, raw);
-                if (Files.isRegularFile(resolved)) {
-                    long bytes = Files.size(resolved);
-                    String sizeText = bytes >= 1024 * 1024
-                            ? String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
-                            : Math.max(1L, Math.round(bytes / 1024.0)) + " KiB";
-                    summaries.add(raw + " (" + sizeText + ")");
-                    continue;
-                }
-            } catch (IOException | RuntimeException ignored) {
-                // 展示原始路径，避免 approvalDescription 抛异常
-            }
-            summaries.add(raw);
+            summaries.add(formatUploadSummary(paths, raw));
         }
         return List.copyOf(summaries);
     }
@@ -225,35 +169,97 @@ final class BrowserCommandFiles {
      * 判断下载目标是否属于需要人工审批的高风险类型；仅当本机页面明确下载纯文本/图片/结构化数据时返回 false
      */
     static boolean isSensitiveDownloadTarget(Map<String, Object> args, String targetUrl) {
-        List<String> hints = new ArrayList<>();
-        if (args != null) {
-            for (String key : List.of("filename", "targetText", "selector", "url", "expected_url")) {
-                String value = ToolSupport.stringArg(args, key);
-                if (value != null) {
-                    hints.add(value);
-                }
-            }
-        }
-        if (targetUrl != null && !targetUrl.isBlank()) {
-            hints.add(targetUrl.strip());
-        }
         boolean foundSafe = false;
-        for (String hint : hints) {
-            Matcher matcher = EXTENSION_TOKEN_PATTERN.matcher(hint);
-            while (matcher.find()) {
-                String ext = matcher.group(1).toLowerCase(Locale.ROOT);
-                if (SENSITIVE_DOWNLOAD_EXTENSIONS.contains(ext)) {
-                    return true;
-                }
-                if (SAFE_DOWNLOAD_EXTENSIONS.contains(ext)) {
-                    foundSafe = true;
-                }
-            }
+        for (String hint : collectDownloadHints(args, targetUrl)) {
+            DownloadHintRisk risk = classifyDownloadHint(hint);
+            if (risk == DownloadHintRisk.SENSITIVE) return true;
+            if (risk == DownloadHintRisk.SAFE) foundSafe = true;
         }
         if (BrowserCommandUrls.isExternalUrl(targetUrl) || (args != null && Boolean.TRUE.equals(args.get("external")))) {
             return true;
         }
         return !foundSafe;
+    }
+
+    private static String appendUploadFile(PathValidator paths, String file, List<String> resolved, long[] totalBytes) {
+        try {
+            Path path = uploadable(paths, file);
+            if (!Files.isRegularFile(path)) return "文件不存在或不是普通文件: " + file;
+            long size = Files.size(path);
+            if (size > BrowserCommand.MAX_UPLOAD_FILE_BYTES) return "文件超过单文件上传上限（25 MiB）: " + file;
+            totalBytes[0] += size;
+            if (totalBytes[0] > BrowserCommand.MAX_UPLOAD_TOTAL_BYTES) return "上传文件总大小超过上限（50 MiB）";
+            resolved.add(path.toString());
+            return null;
+        } catch (IOException e) {
+            return "无法读取文件大小: " + file;
+        } catch (RuntimeException e) {
+            return "文件不在工作区内或不可读: " + file;
+        }
+    }
+
+    private static boolean isSensitiveResolvedUpload(PathValidator paths, SensitiveFileGuard.WorkspaceGuard guard,
+            String raw) {
+        if (paths == null) return false;
+        try {
+            Path resolved = paths.resolve(raw);
+            return isSensitiveUploadPath(resolved.toString())
+                    || (guard != null && guard.checkFile(raw, resolved).blocked());
+        } catch (RuntimeException e) {
+            log.debug("跳过无法在工作区内解析的上传敏感性检查路径：{}", raw, e);
+            return false;
+        }
+    }
+
+    private static boolean isWorkspaceNonSensitiveUploadFile(PathValidator paths,
+            SensitiveFileGuard.WorkspaceGuard guard, String raw) {
+        if (isSensitiveUploadPath(raw)) return false;
+        try {
+            Path resolved = paths.resolve(raw);
+            return !isSensitiveUploadPath(resolved.toString()) && !guard.checkFile(raw, resolved).blocked();
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private static String formatUploadSummary(PathValidator paths, String raw) {
+        try {
+            Path resolved = uploadable(paths, raw);
+            if (!Files.isRegularFile(resolved)) return raw;
+            long bytes = Files.size(resolved);
+            String sizeText = bytes >= 1024 * 1024
+                    ? String.format(Locale.ROOT, "%.1f MiB", bytes / (1024.0 * 1024.0))
+                    : Math.max(1L, Math.round(bytes / 1024.0)) + " KiB";
+            return raw + " (" + sizeText + ")";
+        } catch (IOException | RuntimeException ignored) {
+            // 展示原始路径，避免 approvalDescription 抛异常
+            return raw;
+        }
+    }
+
+    private static List<String> collectDownloadHints(Map<String, Object> args, String targetUrl) {
+        List<String> hints = new ArrayList<>();
+        if (args != null) appendArgDownloadHints(args, hints);
+        if (targetUrl != null && !targetUrl.isBlank()) hints.add(targetUrl.strip());
+        return hints;
+    }
+
+    private static void appendArgDownloadHints(Map<String, Object> args, List<String> hints) {
+        for (String key : List.of("filename", "targetText", "selector", "url", "expected_url")) {
+            String value = ToolSupport.stringArg(args, key);
+            if (value != null) hints.add(value);
+        }
+    }
+
+    private static DownloadHintRisk classifyDownloadHint(String hint) {
+        DownloadHintRisk risk = DownloadHintRisk.UNKNOWN;
+        Matcher matcher = EXTENSION_TOKEN_PATTERN.matcher(hint);
+        while (matcher.find()) {
+            String ext = matcher.group(1).toLowerCase(Locale.ROOT);
+            if (SENSITIVE_DOWNLOAD_EXTENSIONS.contains(ext)) return DownloadHintRisk.SENSITIVE;
+            if (SAFE_DOWNLOAD_EXTENSIONS.contains(ext)) risk = DownloadHintRisk.SAFE;
+        }
+        return risk;
     }
 
     private static boolean containsSymlinkUnderWorkspace(PathValidator paths, String raw, Path resolved) {
@@ -278,26 +284,24 @@ final class BrowserCommandFiles {
 
     private static Path findOwningPrefix(Path normalized, List<Path> roots) {
         for (Path root : roots) {
-            if (normalized.startsWith(root)) {
-                return root;
-            }
+            if (normalized.startsWith(root)) return root;
         }
-        Path ancestor = normalized.getParent();
-        while (ancestor != null) {
-            if (Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
-                try {
-                    Path real = ancestor.toRealPath();
-                    if (roots.contains(real)) {
-                        return ancestor;
-                    }
-                } catch (IOException e) {
-                    log.debug("解析工作区前缀真实路径失败：{}", ancestor, e);
-                    return null;
-                }
-            }
-            ancestor = ancestor.getParent();
+        for (Path ancestor = normalized.getParent(); ancestor != null; ancestor = ancestor.getParent()) {
+            PrefixMatch match = matchAncestorRoot(ancestor, roots);
+            if (match == PrefixMatch.MATCHED) return ancestor;
+            if (match == PrefixMatch.FAILED) return null;
         }
         return null;
+    }
+
+    private static PrefixMatch matchAncestorRoot(Path ancestor, List<Path> roots) {
+        if (!Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) return PrefixMatch.NOT_MATCHED;
+        try {
+            return roots.contains(ancestor.toRealPath()) ? PrefixMatch.MATCHED : PrefixMatch.NOT_MATCHED;
+        } catch (IOException e) {
+            log.debug("解析工作区前缀真实路径失败：{}", ancestor, e);
+            return PrefixMatch.FAILED;
+        }
     }
 
     private static boolean isSensitiveUploadPath(String raw) {

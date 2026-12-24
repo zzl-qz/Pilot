@@ -187,22 +187,13 @@ public final class ModelCatalog {
     private static List<String> extractModelIds(JsonNode items) {
         SortedSet<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (JsonNode item : items) {
-            if (!supportsGenerateContent(item)) {
-                continue;
-            }
+            if (!supportsGenerateContent(item)) continue;
             JsonNode id = item.get("id");
-            if (id == null || !id.isTextual() || id.asString().isBlank()) {
-                id = item.get("name");
-            }
-            if (id != null && id.isTextual() && !id.asString().isBlank()) {
-                String modelId = id.asString().strip();
-                if (modelId.startsWith("models/")) {
-                    modelId = modelId.substring("models/".length());
-                }
-                if (!modelId.isBlank()) {
-                    ids.add(modelId);
-                }
-            }
+            if (id == null || !id.isTextual() || id.asString().isBlank()) id = item.get("name");
+            if (id == null || !id.isTextual() || id.asString().isBlank()) continue;
+            String modelId = id.asString().strip();
+            if (modelId.startsWith("models/")) modelId = modelId.substring("models/".length());
+            if (!modelId.isBlank()) ids.add(modelId);
         }
         return List.copyOf(ids);
     }

@@ -100,12 +100,7 @@ public final class BuildToolEnvironment {
             return;
         }
         boolean selfBuild = workdir != null && writesIntoRunningClasspath(workdir, classpath);
-        if (workdir != null && !selfBuild) {
-            JdkAlignment alignment = alignProjectJdk(environment, workdir, jdkFinder);
-            if (alignment.aligned()) {
-                return;
-            }
-        }
+        if (workdir != null && !selfBuild && alignProjectJdk(environment, workdir, jdkFinder).aligned()) return;
         if (!hasCompiler(pilotJavaHome)) {
             return;
         }
@@ -159,14 +154,10 @@ public final class BuildToolEnvironment {
      * 读取当前环境将使用的 JDK 主版本号（优先 JAVA_HOME，缺失时回退当前 JVM）
      */
     public static int effectiveJavaMajor(Map<String, String> environment) {
-        if (environment != null) {
-            String existing = environment.get(findKey(environment, "JAVA_HOME"));
-            int detected = feature(existing);
-            if (detected > 0) {
-                return detected;
-            }
-        }
-        return Runtime.version().feature();
+        if (environment == null) return Runtime.version().feature();
+        String existing = environment.get(findKey(environment, "JAVA_HOME"));
+        int detected = feature(existing);
+        return detected > 0 ? detected : Runtime.version().feature();
     }
 
     /**
@@ -269,35 +260,34 @@ public final class BuildToolEnvironment {
     private static boolean writesIntoRunningClasspath(Path workdir, String classpath) {
         Path root = workdir.toAbsolutePath().normalize();
         for (String entry : classpath.split(File.pathSeparator)) {
-            if (entry == null || entry.isBlank()) {
-                continue;
-            }
-            try {
-                Path dir = Path.of(entry).toAbsolutePath().normalize();
-                if (Files.isDirectory(dir) && dir.startsWith(root)) {
-                    return true;
-                }
-            } catch (InvalidPathException ignored) {
-                // 非文件系统路径不参与判断
-            }
+            if (entry == null || entry.isBlank()) continue;
+            if (isSubdirectoryOf(entry, root)) return true;
         }
         return false;
     }
 
+    private static boolean isSubdirectoryOf(String entry, Path root) {
+        try {
+            Path dir = Path.of(entry).toAbsolutePath().normalize();
+            return Files.isDirectory(dir) && dir.startsWith(root);
+        } catch (InvalidPathException ignored) {
+            // 非文件系统路径不参与判断
+            return false;
+        }
+    }
+
     private static boolean containsTool(List<String> command, Set<String> tools) {
         for (String token : command) {
-            if (token == null) {
-                continue;
-            }
-            for (String part : token.split("[^A-Za-z0-9._-]+")) {
-                String name = part.toLowerCase(Locale.ROOT);
-                if (name.endsWith(".cmd") || name.endsWith(".bat")) {
-                    name = name.substring(0, name.length() - 4);
-                }
-                if (tools.contains(name)) {
-                    return true;
-                }
-            }
+            if (token != null && tokenContainsTool(token, tools)) return true;
+        }
+        return false;
+    }
+
+    private static boolean tokenContainsTool(String token, Set<String> tools) {
+        for (String part : token.split("[^A-Za-z0-9._-]+")) {
+            String name = part.toLowerCase(Locale.ROOT);
+            if (name.endsWith(".cmd") || name.endsWith(".bat")) name = name.substring(0, name.length() - 4);
+            if (tools.contains(name)) return true;
         }
         return false;
     }
@@ -330,24 +320,21 @@ public final class BuildToolEnvironment {
     }
 
     private static int feature(String javaHome) {
-        if (javaHome == null || javaHome.isBlank()) {
-            return 0;
+        if (javaHome == null || javaHome.isBlank()) return 0;
+        for (String line : readReleaseLines(javaHome)) {
+            String text = line.strip();
+            if (!text.startsWith(VERSION_KEY)) continue;
+            return parseFeature(text.substring(VERSION_KEY.length()).replace("\"", "").strip());
         }
+        return 0;
+    }
+
+    private static List<String> readReleaseLines(String javaHome) {
         try {
             Path release = Path.of(javaHome.strip(), "release");
-            if (!Files.isRegularFile(release)) {
-                return 0;
-            }
-            for (String line : Files.readAllLines(release, StandardCharsets.UTF_8)) {
-                String text = line.strip();
-                if (!text.startsWith(VERSION_KEY)) {
-                    continue;
-                }
-                return parseFeature(text.substring(VERSION_KEY.length()).replace("\"", "").strip());
-            }
-            return 0;
+            return Files.isRegularFile(release) ? Files.readAllLines(release, StandardCharsets.UTF_8) : List.of();
         } catch (IOException | InvalidPathException e) {
-            return 0;
+            return List.of();
         }
     }
 

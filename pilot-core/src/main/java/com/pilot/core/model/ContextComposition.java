@@ -55,41 +55,9 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
         for (int i = 0; i < messages.size(); i++) {
             Message message = messages.get(i);
             attachments += (int) message.attachments().stream().filter(Attachment::image).count();
-            String remaining = message.content();
-            if (message.role().equals("system") || message.role().equals("developer")) {
-                for (Source source : sources == null ? List.<Source>of() : sources) {
-                    if (source.text() == null || source.text().isEmpty()) {
-                        continue;
-                    }
-                    int at = remaining.indexOf(source.text());
-                    if (at >= 0) {
-                        add(totals, source.category(), source.text());
-                        remaining = remaining.substring(0, at) + remaining.substring(at + source.text().length());
-                    }
-                }
-                add(totals, remaining.stripLeading().startsWith("[Runtime") ? "runtime" : "system", remaining);
-            } else {
-                String category = message.isEphemeralRuntimeContext()
-                        ? "runtime"
-                        : remaining.startsWith("[上下文交接摘要")
-                                ? "summary"
-                                : remaining.startsWith("[已激活技能")
-                                        || remaining.startsWith("（用户为本任务指定了技能 ")
-                                        || ToolNames.USE_SKILL.equals(calledTools.get(message.toolCallId()))
-                                                ? "skills"
-                                                : "conversation";
-                add(totals, category, remaining);
-            }
-            if (i > lastRealUser) {
-                String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
-                if (!reasoning.isBlank()) {
-                    add(totals, "conversation", reasoning);
-                }
-            }
-            for (ToolCall call : message.toolCalls()) {
-                calledTools.put(call.callId(), call.name());
-                add(totals, "conversation", call.name() + JSON.writeValueAsString(CanonicalJson.ordered(call.args())));
-            }
+            accountMessageContent(totals, calledTools, sources, message);
+            accountRecentReasoning(totals, message, i > lastRealUser);
+            accountToolCalls(totals, calledTools, message);
         }
         for (ToolDefinition tool : tools == null ? List.<ToolDefinition>of() : tools) {
             String category = tool.name().startsWith("mcp")
@@ -109,6 +77,52 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
         });
         long total = result.stream().mapToLong(Part::tokens).sum();
         return new ContextComposition(total, true, attachments, List.copyOf(result));
+    }
+
+    private static void accountMessageContent(Map<String, Long> totals, Map<String, String> calledTools,
+            List<Source> sources, Message message) {
+        String remaining = message.content();
+        if ("system".equals(message.role()) || "developer".equals(message.role())) {
+            remaining = accountMatchedSources(totals, sources, remaining);
+            add(totals, remaining.stripLeading().startsWith("[Runtime") ? "runtime" : "system", remaining);
+            return;
+        }
+        String category = message.isEphemeralRuntimeContext()
+                ? "runtime"
+                : remaining.startsWith("[上下文交接摘要")
+                        ? "summary"
+                        : remaining.startsWith("[已激活技能")
+                                || remaining.startsWith("（用户为本任务指定了技能 ")
+                                || ToolNames.USE_SKILL.equals(calledTools.get(message.toolCallId()))
+                                        ? "skills"
+                                        : "conversation";
+        add(totals, category, remaining);
+    }
+
+    private static String accountMatchedSources(Map<String, Long> totals, List<Source> sources, String content) {
+        if (sources == null || sources.isEmpty()) return content;
+        String remaining = content;
+        for (Source source : sources) {
+            if (source.text() == null || source.text().isEmpty()) continue;
+            int at = remaining.indexOf(source.text());
+            if (at < 0) continue;
+            add(totals, source.category(), source.text());
+            remaining = remaining.substring(0, at) + remaining.substring(at + source.text().length());
+        }
+        return remaining;
+    }
+
+    private static void accountRecentReasoning(Map<String, Long> totals, Message message, boolean afterLastUser) {
+        if (!afterLastUser) return;
+        String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
+        if (!reasoning.isBlank()) add(totals, "conversation", reasoning);
+    }
+
+    private static void accountToolCalls(Map<String, Long> totals, Map<String, String> calledTools, Message message) {
+        for (ToolCall call : message.toolCalls()) {
+            calledTools.put(call.callId(), call.name());
+            add(totals, "conversation", call.name() + JSON.writeValueAsString(CanonicalJson.ordered(call.args())));
+        }
     }
 
     /**

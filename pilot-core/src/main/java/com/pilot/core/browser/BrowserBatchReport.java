@@ -85,13 +85,7 @@ final class BrowserBatchReport {
         if (!tabId.isEmpty()) {
             state.setLastTabId(tabId);
         }
-        String outputPath = str(meta.get("outputPath"));
-        if (!outputPath.isEmpty()) {
-            state.setLastOutputPath(outputPath);
-            if (!state.getOutputPaths().contains(outputPath)) {
-                state.getOutputPaths().add(outputPath);
-            }
-        }
+        recordOutputPath(state, str(meta.get("outputPath")));
         BrowserTool.BrowserRuntimeHealth health =
                 BrowserTool.BrowserRuntimeHealth.fromMetadata("batch", state.getLastUrl(), meta, "ok", "", false);
         state.setPeakConsoleErrors(Math.max(state.getPeakConsoleErrors(), health.consoleErrors()));
@@ -186,11 +180,7 @@ final class BrowserBatchReport {
             if (("fill".equals(op) || "type".equals(op)) && isSensitiveTarget(step)) {
                 addSecret(step.get("text"), seen, out);
             } else if ("fill_form".equals(op) && step.get("fields") instanceof List<?> fields) {
-                for (Object item : fields) {
-                    if (item instanceof Map<?, ?> field && isSensitiveTarget(field)) {
-                        addSecret(field.get("value"), seen, out);
-                    }
-                }
+                collectFormFieldSecrets(fields, seen, out);
             }
         }
     }
@@ -235,18 +225,32 @@ final class BrowserBatchReport {
         }
     }
 
+    private static void recordOutputPath(RunState state, String outputPath) {
+        if (outputPath.isEmpty()) return;
+        state.setLastOutputPath(outputPath);
+        if (!state.getOutputPaths().contains(outputPath)) state.getOutputPaths().add(outputPath);
+    }
+
+    private static void collectFormFieldSecrets(List<?> fields, Set<String> seen, List<String> out) {
+        for (Object item : fields) {
+            if (item instanceof Map<?, ?> field && isSensitiveTarget(field)) {
+                addSecret(field.get("value"), seen, out);
+            }
+        }
+    }
+
     private static boolean isSensitiveTarget(Map<?, ?> target) {
         for (String key : SENSITIVE_TARGET_KEYS) {
             Object raw = target.get(key);
-            if (raw == null) {
-                continue;
-            }
-            String lower = String.valueOf(raw).toLowerCase(Locale.ROOT);
-            for (String keyword : SENSITIVE_FIELD_KEYWORDS) {
-                if (lower.contains(keyword)) {
-                    return true;
-                }
-            }
+            if (raw == null) continue;
+            if (containsSensitiveKeyword(String.valueOf(raw).toLowerCase(Locale.ROOT))) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsSensitiveKeyword(String lower) {
+        for (String keyword : SENSITIVE_FIELD_KEYWORDS) {
+            if (lower.contains(keyword)) return true;
         }
         return false;
     }

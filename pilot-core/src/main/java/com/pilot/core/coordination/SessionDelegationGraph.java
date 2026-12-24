@@ -30,18 +30,18 @@ final class SessionDelegationGraph {
         frontier.addLast(workerId);
         while (!frontier.isEmpty()) {
             String current = frontier.removeFirst();
-            if (!visited.add(current)) {
-                continue;
-            }
-            for (SessionDelegation item : delegations) {
-                if (!item.status().active() || !item.masterSessionId().equals(current)) {
-                    continue;
-                }
-                if (item.workerSessionId().equals(masterId)) {
-                    return true;
-                }
-                frontier.addLast(item.workerSessionId());
-            }
+            if (!visited.add(current)) continue;
+            if (expandDelegationFrontier(delegations, current, masterId, frontier)) return true;
+        }
+        return false;
+    }
+
+    private static boolean expandDelegationFrontier(List<SessionDelegation> delegations, String current, String masterId,
+        Deque<String> frontier) {
+        for (SessionDelegation item : delegations) {
+            if (!item.status().active() || !item.masterSessionId().equals(current)) continue;
+            if (item.workerSessionId().equals(masterId)) return true;
+            frontier.addLast(item.workerSessionId());
         }
         return false;
     }
@@ -107,25 +107,24 @@ final class SessionDelegationGraph {
         try {
             Path workerDir = Path.of(workerWorkspace.strip()).toAbsolutePath().normalize();
             Path dotGit = workerDir.resolve(".git");
-            if (!Files.isRegularFile(dotGit)) {
-                return false;
-            }
-            for (String line : Files.readAllLines(dotGit, StandardCharsets.UTF_8)) {
-                String trimmed = line.strip();
-                if (trimmed.regionMatches(true, 0, "gitdir:", 0, "gitdir:".length())) {
-                    String rawTarget = trimmed.substring("gitdir:".length()).strip();
-                    if (rawTarget.isEmpty()) {
-                        return false;
-                    }
-                    Path gitDir = Path.of(rawTarget);
-                    Path resolved = (gitDir.isAbsolute() ? gitDir : workerDir.resolve(gitDir)).normalize();
-                    return masterScope.includes(resolved);
-                }
-            }
-            return false;
+            if (!Files.isRegularFile(dotGit)) return false;
+            return matchesGitDir(workerDir, Files.readAllLines(dotGit, StandardCharsets.UTF_8), masterScope);
         } catch (IOException | InvalidPathException failure) {
             return false;
         }
+    }
+
+    private static boolean matchesGitDir(Path workerDir, List<String> lines, ProjectCoordinationScope masterScope) {
+        for (String line : lines) {
+            String trimmed = line.strip();
+            if (!trimmed.regionMatches(true, 0, "gitdir:", 0, "gitdir:".length())) continue;
+            String rawTarget = trimmed.substring("gitdir:".length()).strip();
+            if (rawTarget.isEmpty()) return false;
+            Path gitDir = Path.of(rawTarget);
+            Path resolved = (gitDir.isAbsolute() ? gitDir : workerDir.resolve(gitDir)).normalize();
+            return masterScope.includes(resolved);
+        }
+        return false;
     }
 
     private static boolean withinDepthLimit(List<SessionDelegation> delegations, String masterId, String workerId) {

@@ -181,13 +181,12 @@ public class EditOscillationTracker {
 
     private static Path normalize(Path file) {
         Path abs = file.toAbsolutePath().normalize();
-        if (Files.exists(abs)) {
-            try {
-                return abs.toRealPath();
-            } catch (IOException error) {
-                log.debug("解析编辑振荡路径失败，回退规范路径: {}", file, error);
-            }
+        if (!Files.exists(abs)) return abs;
+        try {
+            return abs.toRealPath();
+        } catch (IOException error) {
+            log.debug("解析编辑振荡路径失败，回退规范路径: {}", file, error);
+            return abs;
         }
-        return abs;
     }
 }

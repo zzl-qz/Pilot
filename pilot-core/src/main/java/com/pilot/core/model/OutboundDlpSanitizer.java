@@ -84,55 +84,36 @@ final class OutboundDlpSanitizer {
         List<WireMessage> updated = null;
         for (int i = 0; i < messages.size(); i++) {
             WireMessage msg = messages.get(i);
-            if (i == 0 && isSystemRole(msg.getRole())) {
-                if (updated != null) {
-                    updated.add(msg);
-                }
-                continue;
-            }
-            WireMessage cleanMsg = sanitizeWireMessage(msg, ctx);
-            if (cleanMsg != msg && updated == null) {
-                updated = new ArrayList<>(messages.size());
-                for (int j = 0; j < i; j++) {
-                    updated.add(messages.get(j));
-                }
-            }
-            if (updated != null) {
-                updated.add(cleanMsg);
-            }
+            WireMessage cleanMsg = i == 0 && isSystemRole(msg.getRole()) ? msg : sanitizeWireMessage(msg, ctx);
+            if (cleanMsg != msg && updated == null) updated = copyPrefixList(messages, i);
+            if (updated != null) updated.add(cleanMsg);
         }
         return updated == null ? messages : List.copyOf(updated);
     }
 
-    @SuppressWarnings("unchecked")
     private static WireMessage sanitizeWireMessage(WireMessage msg, ScanContext ctx) {
         String cleanContent = sanitizeString(msg.getContent(), ctx);
         boolean changed = !cleanContent.equals(msg.getContent());
         List<WireToolCall> calls = msg.getToolCalls();
-        List<WireToolCall> updatedCalls = null;
+        List<WireToolCall> updatedCalls = sanitizeWireToolCalls(calls, ctx);
+        if (!changed && updatedCalls == calls) return msg;
+        return new WireMessage(msg.getRole(), cleanContent, updatedCalls, msg.getToolCallId(), msg.getReasoning(),
+                msg.getAttachments());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<WireToolCall> sanitizeWireToolCalls(List<WireToolCall> calls, ScanContext ctx) {
+        List<WireToolCall> updated = null;
         for (int i = 0; i < calls.size(); i++) {
             WireToolCall call = calls.get(i);
             Object cleanArgsObj = sanitizeValue(call.getArgs(), ctx);
-            if (cleanArgsObj != call.getArgs()) {
-                if (updatedCalls == null) {
-                    updatedCalls = new ArrayList<>(calls.size());
-                    for (int j = 0; j < i; j++) {
-                        updatedCalls.add(calls.get(j));
-                    }
-                }
-                updatedCalls.add(new WireToolCall(call.getCallId(), call.getName(),
-                        (Map<String, Object>) cleanArgsObj, call.getThoughtSignature()));
-                changed = true;
-            } else if (updatedCalls != null) {
-                updatedCalls.add(call);
-            }
+            WireToolCall cleanCall = cleanArgsObj == call.getArgs() ? call
+                    : new WireToolCall(call.getCallId(), call.getName(),
+                            (Map<String, Object>) cleanArgsObj, call.getThoughtSignature());
+            if (cleanCall != call && updated == null) updated = copyPrefixList(calls, i);
+            if (updated != null) updated.add(cleanCall);
         }
-        if (!changed) {
-            return msg;
-        }
-        return new WireMessage(msg.getRole(), cleanContent,
-                updatedCalls == null ? calls : List.copyOf(updatedCalls), msg.getToolCallId(), msg.getReasoning(),
-                msg.getAttachments());
+        return updated == null ? calls : List.copyOf(updated);
     }
 
     private static List<?> sanitizeMessageList(List<?> messages, ScanContext ctx) {
@@ -140,15 +121,8 @@ final class OutboundDlpSanitizer {
         for (int i = 0; i < messages.size(); i++) {
             Object item = messages.get(i);
             Object sanitized = i == 0 && isFrozenSystemMessage(item) ? item : sanitizeValue(item, ctx);
-            if (sanitized != item && copy == null) {
-                copy = new ArrayList<>(messages.size());
-                for (int j = 0; j < i; j++) {
-                    copy.add(messages.get(j));
-                }
-            }
-            if (copy != null) {
-                copy.add(sanitized);
-            }
+            if (sanitized != item && copy == null) copy = copyPrefixList(messages, i);
+            if (copy != null) copy.add(sanitized);
         }
         return copy == null ? messages : copy;
     }
@@ -215,15 +189,8 @@ final class OutboundDlpSanitizer {
         for (int i = 0; i < list.size(); i++) {
             Object original = list.get(i);
             Object sanitized = sanitizeValue(original, ctx);
-            if (sanitized != original && copy == null) {
-                copy = new ArrayList<>(list.size());
-                for (int j = 0; j < i; j++) {
-                    copy.add(list.get(j));
-                }
-            }
-            if (copy != null) {
-                copy.add(sanitized);
-            }
+            if (sanitized != original && copy == null) copy = copyPrefixList(list, i);
+            if (copy != null) copy.add(sanitized);
         }
         return copy == null ? list : copy;
     }
@@ -234,80 +201,57 @@ final class OutboundDlpSanitizer {
             String clean = sanitizeString(original, ctx);
             return clean.equals(original) ? node : JsonNodeFactory.instance.stringNode(clean);
         }
-        if (node.isObject()) {
-            ObjectNode obj = (ObjectNode) node;
-            ObjectNode copy = null;
-            for (String field : obj.propertyNames()) {
-                JsonNode child = obj.get(field);
-                JsonNode clean = shouldSkipJsonField(field, child, obj) ? child : sanitizeJsonNode(child, ctx);
-                if (clean != child) {
-                    if (copy == null) {
-                        copy = obj.deepCopy();
-                    }
-                    copy.set(field, clean);
-                }
-            }
-            return copy == null ? node : copy;
-        }
-        if (node.isArray()) {
-            ArrayNode arr = (ArrayNode) node;
-            ArrayNode copy = null;
-            for (int i = 0; i < arr.size(); i++) {
-                JsonNode child = arr.get(i);
-                JsonNode clean = sanitizeJsonNode(child, ctx);
-                if (clean != child) {
-                    if (copy == null) {
-                        copy = arr.deepCopy();
-                    }
-                    copy.set(i, clean);
-                }
-            }
-            return copy == null ? node : copy;
-        }
+        if (node.isObject()) return sanitizeObjectNode((ObjectNode) node, ctx);
+        if (node.isArray()) return sanitizeArrayNode((ArrayNode) node, ctx);
         return node;
+    }
+
+    private static JsonNode sanitizeObjectNode(ObjectNode obj, ScanContext ctx) {
+        ObjectNode copy = null;
+        for (String field : obj.propertyNames()) {
+            JsonNode child = obj.get(field);
+            JsonNode clean = shouldSkipJsonField(field, child, obj) ? child : sanitizeJsonNode(child, ctx);
+            if (clean == child) continue;
+            if (copy == null) copy = obj.deepCopy();
+            copy.set(field, clean);
+        }
+        return copy == null ? obj : copy;
+    }
+
+    private static JsonNode sanitizeArrayNode(ArrayNode arr, ScanContext ctx) {
+        ArrayNode copy = null;
+        for (int i = 0; i < arr.size(); i++) {
+            JsonNode child = arr.get(i);
+            JsonNode clean = sanitizeJsonNode(child, ctx);
+            if (clean == child) continue;
+            if (copy == null) copy = arr.deepCopy();
+            copy.set(i, clean);
+        }
+        return copy == null ? arr : copy;
     }
 
     private static boolean shouldSkipMapField(String key, Object value, Map<?, ?> parent) {
         String lower = key.toLowerCase(Locale.ROOT);
-        if (OPAQUE_REPLAY_KEYS.contains(lower)) {
-            return true;
-        }
-        if ("thinking".equals(lower) && isAnthropicThinkingBlock(parent)) {
-            return true;
-        }
-        if ("url".equals(lower) && value instanceof String text && text.startsWith("data:image/")) {
-            return true;
-        }
-        if ("data".equals(lower)) {
-            Object type = parent.get("type");
-            if ("base64".equals(type) || "redacted_thinking".equals(type)) {
-                return true;
-            }
-            return parent.containsKey("mimeType") || parent.containsKey("mime_type")
-                    || parent.containsKey("media_type");
-        }
-        return false;
+        if (OPAQUE_REPLAY_KEYS.contains(lower)) return true;
+        if ("thinking".equals(lower) && isAnthropicThinkingBlock(parent)) return true;
+        if ("url".equals(lower) && value instanceof String text && text.startsWith("data:image/")) return true;
+        if (!"data".equals(lower)) return false;
+        Object type = parent.get("type");
+        if ("base64".equals(type) || "redacted_thinking".equals(type)) return true;
+        return parent.containsKey("mimeType") || parent.containsKey("mime_type") || parent.containsKey("media_type");
     }
 
     private static boolean shouldSkipJsonField(String key, JsonNode value, ObjectNode parent) {
         String lower = key.toLowerCase(Locale.ROOT);
-        if (OPAQUE_REPLAY_KEYS.contains(lower)) {
-            return true;
-        }
-        if ("thinking".equals(lower) && isAnthropicThinkingJsonBlock(parent)) {
-            return true;
-        }
+        if (OPAQUE_REPLAY_KEYS.contains(lower)) return true;
+        if ("thinking".equals(lower) && isAnthropicThinkingJsonBlock(parent)) return true;
         if ("url".equals(lower) && value != null && value.isString() && value.asString().startsWith("data:image/")) {
             return true;
         }
-        if ("data".equals(lower)) {
-            String type = parent.path("type").asString("");
-            if ("base64".equals(type) || "redacted_thinking".equals(type)) {
-                return true;
-            }
-            return parent.has("mimeType") || parent.has("mime_type") || parent.has("media_type");
-        }
-        return false;
+        if (!"data".equals(lower)) return false;
+        String type = parent.path("type").asString("");
+        if ("base64".equals(type) || "redacted_thinking".equals(type)) return true;
+        return parent.has("mimeType") || parent.has("mime_type") || parent.has("media_type");
     }
 
     private static boolean isAnthropicThinkingBlock(Map<?, ?> parent) {
@@ -335,6 +279,14 @@ final class OutboundDlpSanitizer {
         }
         ctx.record(scan.hitCount(), scan.categories());
         return scan.text();
+    }
+
+    private static <T> List<T> copyPrefixList(List<? extends T> source, int count) {
+        List<T> copy = new ArrayList<>(source.size());
+        for (int j = 0; j < count; j++) {
+            copy.add(source.get(j));
+        }
+        return copy;
     }
 
     private static Map<Object, Object> copyPrefixEntries(Map<?, ?> source, int count) {

@@ -121,22 +121,10 @@ final class BrowserCommandInteraction {
     }
 
     static String scroll(Map<String, Object> args, Map<String, Object> command) {
-        String direction = ToolSupport.stringArg(args, "direction");
-        if (direction != null) {
-            String normalized = direction.toLowerCase(Locale.ROOT);
-            if (!SCROLL_DIRECTIONS.contains(normalized)) {
-                return "scroll 的 direction 必须是 up、down、left 或 right";
-            }
-            command.put("direction", normalized);
-        }
-        Object rawAmount = args.get("amount");
-        if (rawAmount != null) {
-            Integer amount = BrowserCommandArgs.intInRange(rawAmount, 1, 5000);
-            if (amount == null) {
-                return "scroll 的 amount 必须是 1–5000 的整数";
-            }
-            command.put("amount", amount);
-        }
+        String problem = copyScrollDirection(args, command);
+        if (problem != null) return problem;
+        problem = copyScrollAmount(args, command);
+        if (problem != null) return problem;
         if (args.get("x") != null || args.get("y") != null) {
             return BrowserCommandArgs.coords(args, command, "x", "y", "scroll");
         }
@@ -166,27 +154,19 @@ final class BrowserCommandInteraction {
             return "drag 终点需要 targetRef / targetSelector 或坐标 (targetX, targetY)";
         }
         Object rawSteps = args.get("dragSteps");
-        if (rawSteps != null) {
-            Integer steps = BrowserCommandArgs.intInRange(rawSteps, 2, 40);
-            if (steps == null) {
-                return "drag 的 dragSteps 必须是 2–40 的整数";
-            }
-            command.put("steps", steps);
-        }
+        if (rawSteps == null) return null;
+        Integer steps = BrowserCommandArgs.intInRange(rawSteps, 2, 40);
+        if (steps == null) return "drag 的 dragSteps 必须是 2–40 的整数";
+        command.put("steps", steps);
         return null;
     }
 
     static String dialog(Map<String, Object> args, Map<String, Object> command) {
         Object accept = args.get("accept");
-        if (accept != null) {
-            if (!(accept instanceof Boolean value)) {
-                return "dialog 的 accept 必须是布尔值 true/false";
-            }
-            command.put("accept", value);
-            if (args.get("promptText") instanceof String promptText) {
-                command.put("promptText", promptText);
-            }
-        }
+        if (accept == null) return null;
+        if (!(accept instanceof Boolean value)) return "dialog 的 accept 必须是布尔值 true/false";
+        command.put("accept", value);
+        if (args.get("promptText") instanceof String promptText) command.put("promptText", promptText);
         return null;
     }
 
@@ -198,31 +178,62 @@ final class BrowserCommandInteraction {
         BrowserCommandArgs.copy(args, command, "selector");
         BrowserCommandArgs.copy(args, command, "url");
         BrowserCommandArgs.copy(args, command, "frame");
-        Object rawResponseUrl = args.get("responseUrl");
-        if (rawResponseUrl != null) {
-            if (!(rawResponseUrl instanceof String raw) || raw.isBlank()) {
-                return "wait 的 responseUrl 必须是非空字符串";
-            }
-            command.put("responseUrl", raw.strip());
-            BrowserCommandArgs.copy(args, command, "method");
-        }
-        String state = ToolSupport.stringArg(args, "state");
-        if (state != null) {
-            String normalized = state.toLowerCase(Locale.ROOT);
-            if (!WAIT_STATES.contains(normalized)) {
-                return "wait 的 state 必须是 visible、hidden、attached 或 detached";
-            }
-            command.put("state", normalized);
-        }
-        Object rawLoadState = args.get("loadState");
-        if (rawLoadState != null) {
-            String normalized = BrowserCommandArgs.normalizeOption(rawLoadState);
-            if (!WAIT_LOAD_STATES.contains(normalized)) {
-                return "wait 的 loadState 必须是 domcontentloaded、load 或 networkidle";
-            }
-            command.put("loadState", normalized);
-        }
+        String problem = copyWaitResponseUrl(args, command);
+        if (problem != null) return problem;
+        problem = copyWaitState(args, command);
+        if (problem != null) return problem;
+        problem = copyWaitLoadState(args, command);
+        if (problem != null) return problem;
         BrowserCommandArgs.copyWaitMs(args, command);
+        return null;
+    }
+
+    private static String copyScrollDirection(Map<String, Object> args, Map<String, Object> command) {
+        String direction = ToolSupport.stringArg(args, "direction");
+        if (direction == null) return null;
+        String normalized = direction.toLowerCase(Locale.ROOT);
+        if (!SCROLL_DIRECTIONS.contains(normalized)) return "scroll 的 direction 必须是 up、down、left 或 right";
+        command.put("direction", normalized);
+        return null;
+    }
+
+    private static String copyScrollAmount(Map<String, Object> args, Map<String, Object> command) {
+        Object rawAmount = args.get("amount");
+        if (rawAmount == null) return null;
+        Integer amount = BrowserCommandArgs.intInRange(rawAmount, 1, 5000);
+        if (amount == null) return "scroll 的 amount 必须是 1–5000 的整数";
+        command.put("amount", amount);
+        return null;
+    }
+
+    private static String copyWaitResponseUrl(Map<String, Object> args, Map<String, Object> command) {
+        Object rawResponseUrl = args.get("responseUrl");
+        if (rawResponseUrl == null) return null;
+        if (!(rawResponseUrl instanceof String raw) || raw.isBlank()) {
+            return "wait 的 responseUrl 必须是非空字符串";
+        }
+        command.put("responseUrl", raw.strip());
+        BrowserCommandArgs.copy(args, command, "method");
+        return null;
+    }
+
+    private static String copyWaitState(Map<String, Object> args, Map<String, Object> command) {
+        String state = ToolSupport.stringArg(args, "state");
+        if (state == null) return null;
+        String normalized = state.toLowerCase(Locale.ROOT);
+        if (!WAIT_STATES.contains(normalized)) return "wait 的 state 必须是 visible、hidden、attached 或 detached";
+        command.put("state", normalized);
+        return null;
+    }
+
+    private static String copyWaitLoadState(Map<String, Object> args, Map<String, Object> command) {
+        Object rawLoadState = args.get("loadState");
+        if (rawLoadState == null) return null;
+        String normalized = BrowserCommandArgs.normalizeOption(rawLoadState);
+        if (!WAIT_LOAD_STATES.contains(normalized)) {
+            return "wait 的 loadState 必须是 domcontentloaded、load 或 networkidle";
+        }
+        command.put("loadState", normalized);
         return null;
     }
 

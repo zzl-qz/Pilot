@@ -1,6 +1,7 @@
 package com.pilot.core.browser;
 
 import com.pilot.core.browser.BrowserBackend.BrowserException;
+import lombok.Getter;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -153,28 +154,28 @@ final class PlaywrightBackendProtocol {
         BrowserException lastError = null;
         for (int attempt = 0; attempt <= MAX_SCREENSHOT_RETRIES; attempt++) {
             long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            if (attempt > 0 && remainingMs < 250L) {
-                break;
-            }
-            Duration attemptTimeout = Duration.ofMillis(Math.max(250L, remainingMs));
-            try {
-                JsonNode reply = sender.send(sessionId, op, arguments, attemptTimeout);
-                lastReply = reply;
-                if (hasNonEmptyScreenshot(reply) || attempt >= MAX_SCREENSHOT_RETRIES) {
-                    return reply;
-                }
-            } catch (BrowserException e) {
-                lastError = e;
-                if (attempt >= MAX_SCREENSHOT_RETRIES || !isTransientScreenshotError(e.getMessage())) {
-                    throw e;
-                }
-            }
+            if (attempt > 0 && remainingMs < 250L) break;
+            ScreenshotAttempt result = attemptScreenshot(sender, sessionId, op, arguments, attempt,
+                    Duration.ofMillis(Math.max(250L, remainingMs)));
+            if (result.isTerminal()) return result.getReply();
+            if (result.getReply() != null) lastReply = result.getReply();
+            if (result.getError() != null) lastError = result.getError();
             sleepRetryPause(deadlineNanos);
         }
-        if (lastReply != null) {
-            return lastReply;
-        }
+        if (lastReply != null) return lastReply;
         throw lastError != null ? lastError : new BrowserException("未取得截图");
+    }
+
+    private static ScreenshotAttempt attemptScreenshot(RequestSender sender, String sessionId, String op,
+            Map<String, Object> arguments, int attempt, Duration attemptTimeout) {
+        try {
+            JsonNode reply = sender.send(sessionId, op, arguments, attemptTimeout);
+            boolean done = hasNonEmptyScreenshot(reply) || attempt >= MAX_SCREENSHOT_RETRIES;
+            return new ScreenshotAttempt(reply, null, done);
+        } catch (BrowserException e) {
+            if (attempt >= MAX_SCREENSHOT_RETRIES || !isTransientScreenshotError(e.getMessage())) throw e;
+            return new ScreenshotAttempt(null, e, false);
+        }
     }
 
     private static void sleepRetryPause(long deadlineNanos) {
@@ -262,22 +263,18 @@ final class PlaywrightBackendProtocol {
     }
 
     private static void extractTabs(Map<String, Object> metadata, JsonNode tabsNode) {
-        if (tabsNode == null || !tabsNode.isArray()) {
-            return;
-        }
+        if (tabsNode == null || !tabsNode.isArray()) return;
         List<Map<String, Object>> tabList = new ArrayList<>();
         for (JsonNode item : tabsNode) {
-            if (item != null && item.isObject()) {
-                String id = item.path("id").asString("");
-                if (!id.isBlank()) {
-                    Map<String, Object> tab = new LinkedHashMap<>();
-                    tab.put("id", id);
-                    tab.put("title", item.path("title").asString(""));
-                    tab.put("url", item.path("url").asString(""));
-                    tab.put("active", item.path("active").asBoolean(false));
-                    tabList.add(Map.copyOf(tab));
-                }
-            }
+            if (item == null || !item.isObject()) continue;
+            String id = item.path("id").asString("");
+            if (id.isBlank()) continue;
+            Map<String, Object> tab = new LinkedHashMap<>();
+            tab.put("id", id);
+            tab.put("title", item.path("title").asString(""));
+            tab.put("url", item.path("url").asString(""));
+            tab.put("active", item.path("active").asBoolean(false));
+            tabList.add(Map.copyOf(tab));
         }
         metadata.put("tabs", List.copyOf(tabList));
     }
@@ -331,5 +328,19 @@ final class PlaywrightBackendProtocol {
         rec.put("actions", recording.path("actions").asInt(0));
         rec.put("durationMs", recording.path("durationMs").asLong(0L));
         metadata.put("recording", Map.copyOf(rec));
+    }
+
+    @Getter
+    private static class ScreenshotAttempt {
+
+        private final JsonNode reply; // 本次尝试的响应体
+        private final BrowserException error; // 本次尝试捕获的可重试异常
+        private final boolean terminal; // 是否已达成终止条件直接返回
+
+        private ScreenshotAttempt(JsonNode reply, BrowserException error, boolean terminal) {
+            this.reply = reply;
+            this.error = error;
+            this.terminal = terminal;
+        }
     }
 }

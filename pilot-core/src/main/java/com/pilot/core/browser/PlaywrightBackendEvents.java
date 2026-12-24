@@ -38,24 +38,25 @@ class PlaywrightBackendEvents {
      * 派发单条 sidecar 主动事件
      */
     void dispatch(String sessionId, String kind, JsonNode node) {
-        if (listener == null) {
-            return;
-        }
+        if (listener == null) return;
         if ("mirror-frame".equals(kind)) {
-            latestMirrorFrames.put(sessionId, node);
-            if (mirrorDrainScheduled.add(sessionId)) {
-                try {
-                    executor.execute(() -> drainMirrorFrames(sessionId));
-                } catch (RejectedExecutionException ignored) {
-                    mirrorDrainScheduled.remove(sessionId);
-                }
-            }
+            enqueueMirrorFrame(sessionId, node);
             return;
         }
         try {
             executor.execute(() -> deliver(sessionId, kind, node));
         } catch (RejectedExecutionException ignored) {
             // close 之后进程退出前的尾随事件随运行时一起丢弃
+        }
+    }
+
+    private void enqueueMirrorFrame(String sessionId, JsonNode node) {
+        latestMirrorFrames.put(sessionId, node);
+        if (!mirrorDrainScheduled.add(sessionId)) return;
+        try {
+            executor.execute(() -> drainMirrorFrames(sessionId));
+        } catch (RejectedExecutionException ignored) {
+            mirrorDrainScheduled.remove(sessionId);
         }
     }
 
@@ -75,16 +76,18 @@ class PlaywrightBackendEvents {
     private void drainMirrorFrames(String sessionId) {
         while (!closed) {
             JsonNode frame = latestMirrorFrames.remove(sessionId);
-            if (frame == null) {
-                mirrorDrainScheduled.remove(sessionId);
-                if (!latestMirrorFrames.containsKey(sessionId) || !mirrorDrainScheduled.add(sessionId)) {
-                    return;
-                }
+            if (frame != null) {
+                deliver(sessionId, "mirror-frame", frame);
                 continue;
             }
-            deliver(sessionId, "mirror-frame", frame);
+            if (tryReleaseMirrorDrain(sessionId)) return;
         }
         mirrorDrainScheduled.remove(sessionId);
+    }
+
+    private boolean tryReleaseMirrorDrain(String sessionId) {
+        mirrorDrainScheduled.remove(sessionId);
+        return !latestMirrorFrames.containsKey(sessionId) || !mirrorDrainScheduled.add(sessionId);
     }
 
     private void deliver(String sessionId, String kind, JsonNode node) {

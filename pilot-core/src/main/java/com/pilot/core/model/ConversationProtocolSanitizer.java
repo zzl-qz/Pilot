@@ -48,15 +48,7 @@ public final class ConversationProtocolSanitizer {
 
         for (Message msg : messages) {
             if ("tool".equals(msg.role())) {
-                Message matched = matchPendingToolResult(msg, openTurnIdMap, pendingCallIds);
-                if (matched == null) {
-                    changed = true;
-                    continue;
-                }
-                if (matched != msg) {
-                    changed = true;
-                }
-                rebuilt.add(matched);
+                changed |= appendMatchedToolResult(rebuilt, msg, openTurnIdMap, pendingCallIds);
                 continue;
             }
             if (!pendingCallIds.isEmpty()) {
@@ -64,15 +56,7 @@ public final class ConversationProtocolSanitizer {
                 openTurnIdMap.clear();
                 changed = true;
             }
-            if ("assistant".equals(msg.role()) && msg.hasToolCalls()) {
-                Message normalized = normalizeAssistantTurn(msg, kind, usedIdOwners, openTurnIdMap, pendingCallIds);
-                if (normalized != msg) {
-                    changed = true;
-                }
-                rebuilt.add(normalized);
-            } else {
-                rebuilt.add(msg);
-            }
+            changed |= appendNonToolMessage(rebuilt, msg, kind, usedIdOwners, openTurnIdMap, pendingCallIds);
         }
         if (!pendingCallIds.isEmpty()) {
             flushInterruptedErrors(rebuilt, pendingCallIds);
@@ -90,19 +74,8 @@ public final class ConversationProtocolSanitizer {
             cleaned = sanitizeAnthropicChars(candidate);
             needsHash = cleaned.length() > maxLen;
         } else {
-            StringBuilder sb = new StringBuilder(candidate.length());
-            boolean hadUnsafe = false;
-            for (int i = 0; i < candidate.length(); i++) {
-                char c = candidate.charAt(i);
-                if (Character.isWhitespace(c) || Character.isISOControl(c) || c == '|') {
-                    sb.append('_');
-                    hadUnsafe = true;
-                } else {
-                    sb.append(c);
-                }
-            }
-            cleaned = sb.toString();
-            needsHash = hadUnsafe || cleaned.length() > maxLen;
+            cleaned = sanitizeGenericChars(candidate);
+            needsHash = !cleaned.equals(candidate) || cleaned.length() > maxLen;
         }
         if (cleaned.isEmpty()) {
             cleaned = "call";
@@ -110,6 +83,25 @@ public final class ConversationProtocolSanitizer {
         }
         String base = needsHash ? withHash(cleaned, rawId, maxLen) : cleaned;
         return reserveUniqueId(base, rawId, maxLen, usedIdOwners);
+    }
+
+    private static boolean appendMatchedToolResult(List<Message> rebuilt, Message msg,
+            Map<String, String> openTurnIdMap, Set<String> pendingCallIds) {
+        Message matched = matchPendingToolResult(msg, openTurnIdMap, pendingCallIds);
+        if (matched == null) return true;
+        rebuilt.add(matched);
+        return matched != msg;
+    }
+
+    private static boolean appendNonToolMessage(List<Message> rebuilt, Message msg, ProviderKind kind,
+            Map<String, String> usedIdOwners, Map<String, String> openTurnIdMap, Set<String> pendingCallIds) {
+        if (!"assistant".equals(msg.role()) || !msg.hasToolCalls()) {
+            rebuilt.add(msg);
+            return false;
+        }
+        Message normalized = normalizeAssistantTurn(msg, kind, usedIdOwners, openTurnIdMap, pendingCallIds);
+        rebuilt.add(normalized);
+        return normalized != msg;
     }
 
     private static void flushInterruptedErrors(List<Message> rebuilt, Set<String> pendingCallIds) {
@@ -188,21 +180,27 @@ public final class ConversationProtocolSanitizer {
         return rawId;
     }
 
+    private static String sanitizeGenericChars(String candidate) {
+        StringBuilder sb = null;
+        for (int i = 0; i < candidate.length(); i++) {
+            char c = candidate.charAt(i);
+            boolean unsafe = Character.isWhitespace(c) || Character.isISOControl(c) || c == '|';
+            if (!unsafe && sb == null) continue;
+            if (sb == null) sb = new StringBuilder(candidate.length()).append(candidate, 0, i);
+            sb.append(unsafe ? '_' : c);
+        }
+        return sb == null ? candidate : sb.toString();
+    }
+
     private static String sanitizeAnthropicChars(String candidate) {
         StringBuilder sb = null;
         for (int i = 0; i < candidate.length(); i++) {
             char c = candidate.charAt(i);
             boolean valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
                     || c == '_' || c == '-';
-            if (!valid) {
-                if (sb == null) {
-                    sb = new StringBuilder(candidate.length());
-                    sb.append(candidate, 0, i);
-                }
-                sb.append('_');
-            } else if (sb != null) {
-                sb.append(c);
-            }
+            if (valid && sb == null) continue;
+            if (sb == null) sb = new StringBuilder(candidate.length()).append(candidate, 0, i);
+            sb.append(valid ? c : '_');
         }
         return sb == null ? candidate : sb.toString();
     }

@@ -164,33 +164,23 @@ public final class PilotNativeLocator {
      * 发现本机 pilot-exec 可执行文件（按配置缓存命中路径并在返回前校验文件仍可执行）；未启用或不存在时返回空
      */
     public static Optional<Path> findExecBinary() {
-        if (!isExecEnabled()) {
-            return Optional.empty();
-        }
+        if (!isExecEnabled()) return Optional.empty();
         String key = execConfigKey();
-        ExecCache cached = cachedExec;
-        if (cached != null && key.equals(cached.getConfigKey())) {
-            if (cached.getPath() == null) {
-                return Optional.empty();
-            }
-            if (isUsableExecutable(cached.getPath())) {
-                return Optional.of(cached.getPath());
-            }
-        }
+        Optional<Path> hit = resolveCachedExec(cachedExec, key);
+        if (hit != null) return hit;
         synchronized (EXEC_CACHE_LOCK) {
-            ExecCache current = cachedExec;
-            if (current != null && key.equals(current.getConfigKey())) {
-                if (current.getPath() == null) {
-                    return Optional.empty();
-                }
-                if (isUsableExecutable(current.getPath())) {
-                    return Optional.of(current.getPath());
-                }
-            }
+            Optional<Path> lockedHit = resolveCachedExec(cachedExec, key);
+            if (lockedHit != null) return lockedHit;
             Path resolved = resolveExecBinaryUncached();
             cachedExec = new ExecCache(key, resolved);
             return Optional.ofNullable(resolved);
         }
+    }
+
+    private static Optional<Path> resolveCachedExec(ExecCache cache, String key) {
+        if (cache == null || !key.equals(cache.getConfigKey())) return null;
+        if (cache.getPath() == null) return Optional.empty();
+        return isUsableExecutable(cache.getPath()) ? Optional.of(cache.getPath()) : null;
     }
 
     private static Path resolveExecBinaryUncached() {
@@ -251,12 +241,8 @@ public final class PilotNativeLocator {
         Path targetFile = targetDir.resolve(fileName);
 
         synchronized (EXTRACT_LOCK) {
-            if (Files.isRegularFile(targetFile) && Files.size(targetFile) == bytes.length) {
-                ensurePosixExecutable(targetFile);
-                boolean ok = requireExecutable ? isUsableExecutable(targetFile) : Files.isRegularFile(targetFile);
-                if (ok) {
-                    return Optional.of(targetFile.toAbsolutePath().normalize());
-                }
+            if (isCachedTargetReady(targetFile, bytes.length, requireExecutable)) {
+                return Optional.of(targetFile.toAbsolutePath().normalize());
             }
             Files.createDirectories(targetDir);
             Path tmp = Files.createTempFile(targetDir, fileName + ".", ".tmp");
@@ -271,6 +257,13 @@ public final class PilotNativeLocator {
         }
         boolean ok = requireExecutable ? isUsableExecutable(targetFile) : Files.isRegularFile(targetFile);
         return ok ? Optional.of(targetFile.toAbsolutePath().normalize()) : Optional.empty();
+    }
+
+    private static boolean isCachedTargetReady(Path targetFile, int expectedSize, boolean requireExecutable)
+            throws IOException {
+        if (!Files.isRegularFile(targetFile) || Files.size(targetFile) != expectedSize) return false;
+        ensurePosixExecutable(targetFile);
+        return requireExecutable ? isUsableExecutable(targetFile) : Files.isRegularFile(targetFile);
     }
 
     private static void ensurePosixExecutable(Path path) {
@@ -289,55 +282,49 @@ public final class PilotNativeLocator {
     }
 
     private static Path nativeCacheRoot() {
-        String dataDir = Copies.firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR"));
-        if (!dataDir.isEmpty()) {
-            Path data = parsePathSafe(dataDir);
-            if (data != null) {
-                return data.resolve("native-cache");
-            }
-        }
-        return PilotTemp.root().resolve("native-cache");
+        Path data = parseConfiguredPath("pilot.data.dir", "PILOT_DATA_DIR");
+        return (data != null ? data : PilotTemp.root()).resolve("native-cache");
     }
 
     private static List<Path> candidateDirectories() {
         List<Path> dirs = new ArrayList<>();
         String triple = platformTriple();
-
-        // 1. 显式指定的原生目录优先级最高
-        String explicitDir = Copies.firstNonBlank(System.getProperty(PROP_NATIVE_DIR), System.getenv(ENV_NATIVE_DIR));
-        if (!explicitDir.isEmpty()) {
-            Path base = parsePathSafe(explicitDir);
-            if (base != null) {
-                dirs.add(base);
-                dirs.add(base.resolve(triple));
-            }
-        }
-
-        // 2. 安装包或开发构建所在代码源目录及其同源仓库 target 目录
-        Path codeDir = codeSourceDirectory();
-        if (codeDir != null) {
-            dirs.add(codeDir.resolve("native").resolve(triple));
-            dirs.add(codeDir.resolve("native"));
-            Path parent = codeDir.getParent();
-            if (parent != null) {
-                dirs.add(parent.resolve("native").resolve(triple));
-                dirs.add(parent.resolve("native"));
-            }
-            if (isDevBuildClassesDirectory(codeDir)) {
-                addDevTargetDirs(dirs, codeDir);
-            }
-        }
-
-        // 3. 数据目录下的原生缓存与 bin 目录
-        String dataDir = Copies.firstNonBlank(System.getProperty("pilot.data.dir"), System.getenv("PILOT_DATA_DIR"));
-        if (!dataDir.isEmpty()) {
-            Path data = parsePathSafe(dataDir);
-            if (data != null) {
-                dirs.add(data.resolve("native").resolve(triple));
-                dirs.add(data.resolve("bin"));
-            }
-        }
+        addExplicitNativeDirs(dirs, triple);
+        addCodeSourceDirs(dirs, triple);
+        addDataDirs(dirs, triple);
         return dirs;
+    }
+
+    private static void addExplicitNativeDirs(List<Path> dirs, String triple) {
+        Path base = parseConfiguredPath(PROP_NATIVE_DIR, ENV_NATIVE_DIR);
+        if (base == null) return;
+        dirs.add(base);
+        dirs.add(base.resolve(triple));
+    }
+
+    private static void addCodeSourceDirs(List<Path> dirs, String triple) {
+        Path codeDir = codeSourceDirectory();
+        if (codeDir == null) return;
+        dirs.add(codeDir.resolve("native").resolve(triple));
+        dirs.add(codeDir.resolve("native"));
+        Path parent = codeDir.getParent();
+        if (parent != null) {
+            dirs.add(parent.resolve("native").resolve(triple));
+            dirs.add(parent.resolve("native"));
+        }
+        if (isDevBuildClassesDirectory(codeDir)) addDevTargetDirs(dirs, codeDir);
+    }
+
+    private static void addDataDirs(List<Path> dirs, String triple) {
+        Path data = parseConfiguredPath("pilot.data.dir", "PILOT_DATA_DIR");
+        if (data == null) return;
+        dirs.add(data.resolve("native").resolve(triple));
+        dirs.add(data.resolve("bin"));
+    }
+
+    private static Path parseConfiguredPath(String prop, String env) {
+        String raw = Copies.firstNonBlank(System.getProperty(prop), System.getenv(env));
+        return raw.isEmpty() ? null : parsePathSafe(raw);
     }
 
     /**

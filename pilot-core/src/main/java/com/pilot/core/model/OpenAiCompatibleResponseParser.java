@@ -74,19 +74,17 @@ final class OpenAiCompatibleResponseParser {
                     ? ModelFailureKind.TRANSIENT : ModelFailureKind.INCOMPLETE;
             throw new ModelClientException(kind, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw), e);
         }
-        if (root != null) {
-            JsonNode error = root.get("error");
-            Checks.isTrue(error == null || error.isNull(), () -> streamError(error, raw));
-            JsonNode choices = root.path("choices");
-            if (choices.isArray() && !choices.isEmpty()) {
-                ModelResponse parsed = parseChatCompletion(objectMapper, adapter, source, root, messages, raw);
-                ModelHttp.emit(reasoningDelta, ReasoningEnvelope.displayText(parsed.reasoningContent()));
-                ModelHttp.emit(textDelta, parsed.content());
-                return parsed;
-            }
-        }
-        throw new ModelClientException(ModelFailureKind.INCOMPLETE,
-                "流式模型端点返回了空 choices 或非 SSE 响应：" + ModelHttp.snippet(raw));
+        Checks.isTrue(root != null, () -> new ModelClientException(ModelFailureKind.INCOMPLETE,
+                "流式模型端点返回了空 choices 或非 SSE 响应：" + ModelHttp.snippet(raw)));
+        JsonNode error = root.get("error");
+        Checks.isTrue(error == null || error.isNull(), () -> streamError(error, raw));
+        JsonNode choices = root.path("choices");
+        Checks.isTrue(choices.isArray() && !choices.isEmpty(), () -> new ModelClientException(
+                ModelFailureKind.INCOMPLETE, "流式模型端点返回了空 choices 或非 SSE 响应：" + ModelHttp.snippet(raw)));
+        ModelResponse parsed = parseChatCompletion(objectMapper, adapter, source, root, messages, raw);
+        ModelHttp.emit(reasoningDelta, ReasoningEnvelope.displayText(parsed.reasoningContent()));
+        ModelHttp.emit(textDelta, parsed.content());
+        return parsed;
     }
 
     static boolean usable(ModelResponse.FinishReason reason) {
@@ -214,17 +212,8 @@ final class OpenAiCompatibleResponseParser {
         if (!direct.isEmpty()) {
             return direct;
         }
-        if (delta.path("content").isArray()) {
-            StringBuilder thoughts = new StringBuilder();
-            for (JsonNode part : delta.path("content")) {
-                if ("thinking".equals(ModelHttp.text(part.get("type")))) {
-                    thoughts.append(answerText(part.get("thinking")));
-                }
-            }
-            if (!thoughts.isEmpty()) {
-                return thoughts.toString();
-            }
-        }
+        String contentThoughts = contentThinkingText(delta.path("content"));
+        if (!contentThoughts.isEmpty()) return contentThoughts;
         JsonNode reasoning = delta.get("reasoning");
         if (reasoning == null || reasoning.isNull()) {
             return "";
@@ -234,5 +223,15 @@ final class OpenAiCompatibleResponseParser {
         }
         String nested = ModelHttp.text(reasoning.get("content"));
         return nested.isEmpty() ? ModelHttp.text(reasoning.get("text")) : nested;
+    }
+
+    private static String contentThinkingText(JsonNode content) {
+        if (!content.isArray()) return "";
+        StringBuilder thoughts = new StringBuilder();
+        for (JsonNode part : content) {
+            if (!"thinking".equals(ModelHttp.text(part.get("type")))) continue;
+            thoughts.append(answerText(part.get("thinking")));
+        }
+        return thoughts.toString();
     }
 }

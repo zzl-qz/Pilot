@@ -50,52 +50,59 @@ class OpenAiCompatibleStreamDecoder {
      * 消费整条 SSE 响应流并组装最终 ModelResponse；若服务端直接返回完整 JSON 则回退非流式解析
      */
     ModelResponse readStream(BoundedHttp.Exchange response, List<Message> messages) throws IOException {
-        StringBuilder sseData = new StringBuilder();
-        boolean sawEvent = false;
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = SseReader.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                if (!sawEvent) {
-                    String trimmed = line.stripLeading();
-                    Checks.isTrue(!ModelHttp.looksLikeHtml(trimmed),
-                            () -> new ModelClientException(ModelFailureKind.TRANSIENT,
-                                    "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed)));
-                    if (trimmed.startsWith("{")) {
-                        response.enableByteProgress();
-                        String rest = SseReader.readLimitedRemaining(reader, BoundedHttp.SSE_LINE_CHARS,
-                                BoundedHttp.JSON_BYTES - trimmed.length() - 1);
-                        String rawJson = rest.isEmpty() ? trimmed : trimmed + "\n" + rest;
-                        return OpenAiCompatibleResponseParser.handleNonSseJsonResponse(objectMapper, adapter, source,
-                                rawJson, messages, textDelta, reasoningDelta);
-                    }
-                }
-                if (line.isBlank()) {
-                    flushPendingFrame(sseData);
-                    continue;
-                }
-                if (line.startsWith(":")) {
-                    response.recordHeartbeat();
-                    continue;
-                }
-                if (!line.startsWith("data:")) {
-                    continue;
-                }
-                sawEvent = true;
-                String data = line.substring(5).strip();
-                if (data.isEmpty()) {
-                    continue;
-                }
-                response.recordProgress();
-                if ("[DONE]".equals(data)) {
-                    flushPendingFrame(sseData);
-                    break;
-                }
-                consumeDataLine(sseData, data);
-            }
-            flushPendingFrame(sseData);
+            ModelResponse nonSse = readLines(reader, response, messages);
+            if (nonSse != null) return nonSse;
         }
         return finish(messages);
+    }
+
+    private ModelResponse readLines(BufferedReader reader, BoundedHttp.Exchange response, List<Message> messages)
+            throws IOException {
+        StringBuilder sseData = new StringBuilder();
+        boolean sawEvent = false;
+        String line;
+        while ((line = SseReader.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+            ModelResponse nonSse = tryHandleNonSseFirstLine(sawEvent, line, reader, response, messages);
+            if (nonSse != null) return nonSse;
+            if (line.isBlank()) {
+                flushPendingFrame(sseData);
+                continue;
+            }
+            if (line.startsWith(":")) {
+                response.recordHeartbeat();
+                continue;
+            }
+            if (!line.startsWith("data:")) continue;
+            sawEvent = true;
+            String data = line.substring(5).strip();
+            if (data.isEmpty()) continue;
+            response.recordProgress();
+            if ("[DONE]".equals(data)) {
+                flushPendingFrame(sseData);
+                break;
+            }
+            consumeDataLine(sseData, data);
+        }
+        flushPendingFrame(sseData);
+        return null;
+    }
+
+    private ModelResponse tryHandleNonSseFirstLine(boolean sawEvent, String line, BufferedReader reader,
+            BoundedHttp.Exchange response, List<Message> messages) throws IOException {
+        if (sawEvent) return null;
+        String trimmed = line.stripLeading();
+        Checks.isTrue(!ModelHttp.looksLikeHtml(trimmed),
+                () -> new ModelClientException(ModelFailureKind.TRANSIENT,
+                        "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed)));
+        if (!trimmed.startsWith("{")) return null;
+        response.enableByteProgress();
+        String rest = SseReader.readLimitedRemaining(reader, BoundedHttp.SSE_LINE_CHARS,
+                BoundedHttp.JSON_BYTES - trimmed.length() - 1);
+        String rawJson = rest.isEmpty() ? trimmed : trimmed + "\n" + rest;
+        return OpenAiCompatibleResponseParser.handleNonSseJsonResponse(objectMapper, adapter, source,
+                rawJson, messages, textDelta, reasoningDelta);
     }
 
     private void consumeDataLine(StringBuilder sseData, String data) {
@@ -172,23 +179,24 @@ class OpenAiCompatibleStreamDecoder {
             ModelHttp.emit(reasoningDelta, thought);
         }
 
-        JsonNode textNode = delta.get("content");
-        if (textNode != null && !textNode.isNull()) {
-            thoughts.accept(OpenAiCompatibleResponseParser.answerText(textNode), piece -> {
-                content.append(piece);
-                ModelHttp.emit(textDelta, piece);
-            }, piece -> {
-                reasoning.append(piece);
-                ModelHttp.emit(reasoningDelta, piece);
-            });
-        }
+        acceptContentDelta(delta.get("content"));
 
         JsonNode calls = delta.path("tool_calls");
-        if (calls.isArray()) {
-            for (JsonNode call : calls) {
-                accumulateToolCall(call);
-            }
+        if (!calls.isArray()) return;
+        for (JsonNode call : calls) {
+            accumulateToolCall(call);
         }
+    }
+
+    private void acceptContentDelta(JsonNode textNode) {
+        if (textNode == null || textNode.isNull()) return;
+        thoughts.accept(OpenAiCompatibleResponseParser.answerText(textNode), piece -> {
+            content.append(piece);
+            ModelHttp.emit(textDelta, piece);
+        }, piece -> {
+            reasoning.append(piece);
+            ModelHttp.emit(reasoningDelta, piece);
+        });
     }
 
     private void accumulateToolCall(JsonNode call) {
@@ -208,32 +216,22 @@ class OpenAiCompatibleStreamDecoder {
 
     private int resolveToolCallIndex(JsonNode call, String idPiece, String namePiece) {
         int explicit = toolCallIndex(call, -1);
-        if (explicit >= 0) {
-            return explicit;
-        }
-        if (toolParts.isEmpty()) {
-            return nextToolIndex;
-        }
+        if (explicit >= 0) return explicit;
+        if (toolParts.isEmpty()) return nextToolIndex;
         int lastIndex = Math.max(0, nextToolIndex - 1);
         StreamToolPart last = toolParts.get(lastIndex);
-        if (!idPiece.isEmpty()) {
-            if (last != null && !last.id.isEmpty() && last.id.equals(idPiece)) {
-                return lastIndex;
-            }
-            for (Map.Entry<Integer, StreamToolPart> entry : toolParts.entrySet()) {
-                if (idPiece.equals(entry.getValue().id)) {
-                    return entry.getKey();
-                }
-            }
-            return nextToolIndex;
+        if (!idPiece.isEmpty()) return findToolCallIndexById(idPiece, lastIndex, last);
+        if (namePiece.isEmpty()) return lastIndex;
+        if (last != null && (last.name.isEmpty() || last.name.equals(namePiece))) return lastIndex;
+        return nextToolIndex;
+    }
+
+    private int findToolCallIndexById(String idPiece, int lastIndex, StreamToolPart last) {
+        if (last != null && !last.id.isEmpty() && last.id.equals(idPiece)) return lastIndex;
+        for (Map.Entry<Integer, StreamToolPart> entry : toolParts.entrySet()) {
+            if (idPiece.equals(entry.getValue().id)) return entry.getKey();
         }
-        if (!namePiece.isEmpty()) {
-            if (last != null && (last.name.isEmpty() || last.name.equals(namePiece))) {
-                return lastIndex;
-            }
-            return nextToolIndex;
-        }
-        return lastIndex;
+        return nextToolIndex;
     }
 
     private ModelResponse finish(List<Message> messages) {
@@ -272,20 +270,14 @@ class OpenAiCompatibleStreamDecoder {
 
     private static int toolCallIndex(JsonNode call, int fallback) {
         JsonNode node = call.get("index");
-        if (node == null || node.isNull()) {
+        if (node == null || node.isNull()) return fallback;
+        if (node.isIntegralNumber()) return node.intValue();
+        if (!node.isString()) return fallback;
+        try {
+            return Integer.parseInt(node.asString().strip());
+        } catch (NumberFormatException ignored) {
             return fallback;
         }
-        if (node.isIntegralNumber()) {
-            return node.intValue();
-        }
-        if (node.isString()) {
-            try {
-                return Integer.parseInt(node.asString().strip());
-            } catch (NumberFormatException ignored) {
-                return fallback;
-            }
-        }
-        return fallback;
     }
 
     private static class StreamToolPart {

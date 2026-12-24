@@ -82,58 +82,71 @@ class InlineThoughtSplitter {
 
     void accept(String chunk, Consumer<String> answer, Consumer<String> reasoning) {
         held += chunk == null ? "" : chunk;
-        while (!held.isEmpty()) {
-            if (activeTag != null) {
-                int at = indexOfIgnoreCase(held, activeTag.getClose());
-                if (at < 0) {
-                    int keep = unfinishedIgnoreCase(held, activeTag.getClose());
-                    emitReasoning(reasoning, held.substring(0, held.length() - keep));
-                    held = held.substring(held.length() - keep);
-                    return;
-                }
-                emitReasoning(reasoning, held.substring(0, at));
-                held = held.substring(at + activeTag.getClose().length());
-                activeTag = null;
-                continue;
-            }
-            if (inFence) {
-                int fenceAt = held.indexOf(FENCE);
-                if (fenceAt < 0) {
-                    int keep = unfinishedExact(held, FENCE);
-                    ModelHttp.emit(answer, held.substring(0, held.length() - keep));
-                    held = held.substring(held.length() - keep);
-                    return;
-                }
-                ModelHttp.emit(answer, held.substring(0, fenceAt + FENCE.length()));
-                held = held.substring(fenceAt + FENCE.length());
-                inFence = false;
-                continue;
-            }
-            int fenceAt = held.indexOf(FENCE);
-            TagMatch openMatch = findEarliestOpen(held);
-            if (fenceAt < 0 && openMatch == null) {
-                int keep = maxUnfinishedOpenOrFence(held);
-                ModelHttp.emit(answer, held.substring(0, held.length() - keep));
-                held = held.substring(held.length() - keep);
-                return;
-            }
-            if (fenceAt >= 0 && (openMatch == null || fenceAt < openMatch.getIndex())) {
-                ModelHttp.emit(answer, held.substring(0, fenceAt + FENCE.length()));
-                held = held.substring(fenceAt + FENCE.length());
-                inFence = true;
-                continue;
-            }
-            int openAt = openMatch.getIndex();
-            TagPair tag = openMatch.getTag();
-            if (openAt > 0 && held.charAt(openAt - 1) == '`') {
-                ModelHttp.emit(answer, held.substring(0, openAt + tag.getOpen().length()));
-                held = held.substring(openAt + tag.getOpen().length());
-                continue;
-            }
-            ModelHttp.emit(answer, held.substring(0, openAt));
-            held = held.substring(openAt + tag.getOpen().length());
-            activeTag = tag;
+        while (!held.isEmpty() && advance(answer, reasoning)) {
+            // 按当前状态逐步消费缓冲，直到需要等待下一个分片或缓冲清空
         }
+    }
+
+    private boolean advance(Consumer<String> answer, Consumer<String> reasoning) {
+        if (activeTag != null) return consumeActiveTag(reasoning);
+        if (inFence) return consumeFence(answer);
+        return consumePlainText(answer);
+    }
+
+    private boolean consumeActiveTag(Consumer<String> reasoning) {
+        int at = indexOfIgnoreCase(held, activeTag.getClose());
+        if (at < 0) {
+            int keep = unfinishedIgnoreCase(held, activeTag.getClose());
+            emitReasoning(reasoning, held.substring(0, held.length() - keep));
+            held = held.substring(held.length() - keep);
+            return false;
+        }
+        emitReasoning(reasoning, held.substring(0, at));
+        held = held.substring(at + activeTag.getClose().length());
+        activeTag = null;
+        return true;
+    }
+
+    private boolean consumeFence(Consumer<String> answer) {
+        int fenceAt = held.indexOf(FENCE);
+        if (fenceAt < 0) {
+            int keep = unfinishedExact(held, FENCE);
+            ModelHttp.emit(answer, held.substring(0, held.length() - keep));
+            held = held.substring(held.length() - keep);
+            return false;
+        }
+        ModelHttp.emit(answer, held.substring(0, fenceAt + FENCE.length()));
+        held = held.substring(fenceAt + FENCE.length());
+        inFence = false;
+        return true;
+    }
+
+    private boolean consumePlainText(Consumer<String> answer) {
+        int fenceAt = held.indexOf(FENCE);
+        TagMatch openMatch = findEarliestOpen(held);
+        if (fenceAt < 0 && openMatch == null) {
+            int keep = maxUnfinishedOpenOrFence(held);
+            ModelHttp.emit(answer, held.substring(0, held.length() - keep));
+            held = held.substring(held.length() - keep);
+            return false;
+        }
+        if (fenceAt >= 0 && (openMatch == null || fenceAt < openMatch.getIndex())) {
+            ModelHttp.emit(answer, held.substring(0, fenceAt + FENCE.length()));
+            held = held.substring(fenceAt + FENCE.length());
+            inFence = true;
+            return true;
+        }
+        int openAt = openMatch.getIndex();
+        TagPair tag = openMatch.getTag();
+        if (openAt > 0 && held.charAt(openAt - 1) == '`') {
+            ModelHttp.emit(answer, held.substring(0, openAt + tag.getOpen().length()));
+            held = held.substring(openAt + tag.getOpen().length());
+            return true;
+        }
+        ModelHttp.emit(answer, held.substring(0, openAt));
+        held = held.substring(openAt + tag.getOpen().length());
+        activeTag = tag;
+        return true;
     }
 
     void finish(Consumer<String> answer, Consumer<String> reasoning) {

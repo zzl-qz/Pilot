@@ -43,19 +43,19 @@ public final class NativeShellResolver {
     }
 
     static String resolvePosixBash(String pathEnv, List<String> fixedCandidates) {
-        if (fixedCandidates != null) {
-            for (String candidate : fixedCandidates) {
-                Path p = safePath(candidate);
-                if (isExecutable(p, false)) {
-                    return p.toString();
-                }
-            }
-        }
+        String fixed = firstExecutable(fixedCandidates);
+        if (fixed != null) return fixed;
         Path onPath = findOnPath("bash", pathEnv, false);
-        if (onPath != null) {
-            return onPath.toString();
+        return onPath != null ? onPath.toString() : "/bin/sh";
+    }
+
+    private static String firstExecutable(List<String> candidates) {
+        if (candidates == null) return null;
+        for (String candidate : candidates) {
+            Path p = safePath(candidate);
+            if (isExecutable(p, false)) return p.toString();
         }
-        return "/bin/sh";
+        return null;
     }
 
     /**
@@ -118,39 +118,23 @@ public final class NativeShellResolver {
      */
     public static String resolveWindowsCmd(String pathEnv, Map<String, String> env) {
         Path onPath = findOnPath("cmd.exe", pathEnv, true);
-        if (onPath != null) {
-            return onPath.toString();
-        }
-        String root = envIgnoreCase(env, "SystemRoot");
-        if (!root.isBlank()) {
-            Path fixed = safePath(root);
-            if (fixed != null) {
-                Path cmd = fixed.resolve("System32").resolve("cmd.exe");
-                if (isExecutable(cmd, true)) {
-                    return cmd.toAbsolutePath().normalize().toString();
-                }
-            }
-        }
-        return "cmd.exe";
+        if (onPath != null) return onPath.toString();
+        Path fixed = safePath(envIgnoreCase(env, "SystemRoot"));
+        if (fixed == null) return "cmd.exe";
+        Path cmd = fixed.resolve("System32").resolve("cmd.exe");
+        return isExecutable(cmd, true) ? cmd.toAbsolutePath().normalize().toString() : "cmd.exe";
     }
 
     private static List<Path> windowsPwshFixedCandidates(Map<String, String> env) {
         List<Path> out = new ArrayList<>();
-        String programFiles = envIgnoreCase(env, "ProgramFiles");
-        if (!programFiles.isBlank()) {
-            Path pf = safePath(programFiles);
-            if (pf != null) {
-                out.add(pf.resolve("PowerShell").resolve("7").resolve("pwsh.exe"));
-                out.add(pf.resolve("PowerShell").resolve("7-preview").resolve("pwsh.exe"));
-            }
+        Path pf = safePath(envIgnoreCase(env, "ProgramFiles"));
+        if (pf != null) {
+            out.add(pf.resolve("PowerShell").resolve("7").resolve("pwsh.exe"));
+            out.add(pf.resolve("PowerShell").resolve("7-preview").resolve("pwsh.exe"));
         }
-        String localApp = envIgnoreCase(env, "LOCALAPPDATA");
-        if (!localApp.isBlank()) {
-            Path local = safePath(localApp);
-            if (local != null) {
-                out.add(local.resolve("Microsoft").resolve("WindowsApps").resolve("pwsh.exe"));
-            }
-        }
+        Path local = safePath(envIgnoreCase(env, "LOCALAPPDATA"));
+        if (local == null) return out;
+        out.add(local.resolve("Microsoft").resolve("WindowsApps").resolve("pwsh.exe"));
         return out;
     }
 
@@ -171,22 +155,14 @@ public final class NativeShellResolver {
     private static List<Path> windowsGitBashCandidates(Map<String, String> env) {
         List<Path> out = new ArrayList<>();
         for (String key : List.of("ProgramFiles", "ProgramFiles(x86)")) {
-            String dir = envIgnoreCase(env, key);
-            if (!dir.isBlank()) {
-                Path pf = safePath(dir);
-                if (pf != null) {
-                    out.add(pf.resolve("Git").resolve("bin").resolve("bash.exe"));
-                    out.add(pf.resolve("Git").resolve("usr").resolve("bin").resolve("bash.exe"));
-                }
-            }
+            Path pf = safePath(envIgnoreCase(env, key));
+            if (pf == null) continue;
+            out.add(pf.resolve("Git").resolve("bin").resolve("bash.exe"));
+            out.add(pf.resolve("Git").resolve("usr").resolve("bin").resolve("bash.exe"));
         }
-        String localApp = envIgnoreCase(env, "LOCALAPPDATA");
-        if (!localApp.isBlank()) {
-            Path local = safePath(localApp);
-            if (local != null) {
-                out.add(local.resolve("Programs").resolve("Git").resolve("bin").resolve("bash.exe"));
-            }
-        }
+        Path local = safePath(envIgnoreCase(env, "LOCALAPPDATA"));
+        if (local == null) return out;
+        out.add(local.resolve("Programs").resolve("Git").resolve("bin").resolve("bash.exe"));
         return out;
     }
 

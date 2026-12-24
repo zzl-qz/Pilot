@@ -173,32 +173,42 @@ class AnthropicMessagesStreamDecoder {
         ModelUsage usage = mergedUsage.isEmpty() ? null : ModelUsageParser.parse(mapper.valueToTree(mergedUsage));
         List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
         for (StreamBlock block : blocks.values()) {
-            if ("thinking".equals(block.type)) {
-                String sig = block.signature.toString();
-                if (!sig.isBlank() || adapter.providerThinking()) {
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("type", "thinking");
-                    item.put("thinking", block.thinking.toString());
-                    if (!sig.isBlank()) {
-                        item.put("signature", sig);
-                    }
-                    thinkingBlocks.add(item);
-                }
-            } else if ("text".equals(block.type)) {
-                thinkingBlocks.add(AnthropicMessagesRequestEncoder.textBlock(block.blockText.toString()));
-            } else if ("tool_use".equals(block.type)) {
-                thinkingBlocks.add(Map.of("type", "tool_use", "id", block.id));
-            } else if ("redacted_thinking".equals(block.type) && !block.redactedData.isBlank()) {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("type", "redacted_thinking");
-                item.put("data", block.redactedData);
-                thinkingBlocks.add(item);
-            }
+            collectReplayBlock(block, thinkingBlocks);
         }
 
         String reasoning = ReasoningEnvelope.encodeAnthropicOutput(mapper, thinkingBlocks, text.toString(), calls,
                 source);
         return new ModelResponse(text.toString(), calls, usage, reason, reasoning).requireOutput();
+    }
+
+    private void collectReplayBlock(StreamBlock block, List<Map<String, Object>> thinkingBlocks) {
+        if ("thinking".equals(block.type)) {
+            appendThinkingReplayBlock(block, thinkingBlocks);
+            return;
+        }
+        if ("text".equals(block.type)) {
+            thinkingBlocks.add(AnthropicMessagesRequestEncoder.textBlock(block.blockText.toString()));
+            return;
+        }
+        if ("tool_use".equals(block.type)) {
+            thinkingBlocks.add(Map.of("type", "tool_use", "id", block.id));
+            return;
+        }
+        if (!"redacted_thinking".equals(block.type) || block.redactedData.isBlank()) return;
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "redacted_thinking");
+        item.put("data", block.redactedData);
+        thinkingBlocks.add(item);
+    }
+
+    private void appendThinkingReplayBlock(StreamBlock block, List<Map<String, Object>> thinkingBlocks) {
+        String sig = block.signature.toString();
+        if (sig.isBlank() && !adapter.providerThinking()) return;
+        Map<String, Object> item = new LinkedHashMap<>();
+        item.put("type", "thinking");
+        item.put("thinking", block.thinking.toString());
+        if (!sig.isBlank()) item.put("signature", sig);
+        thinkingBlocks.add(item);
     }
 
     private List<ToolCall> parseStreamToolCalls(ModelResponse.FinishReason reason) {

@@ -103,13 +103,11 @@ public class ReadTracker implements ReadGuard {
         }
         Path key = normalize(file);
         List<LineRange> ranges = observedLines.get(key);
-        if (ranges == null) {
-            if (!observed.containsKey(key) && !snippetObserved.containsKey(key)) {
-                return ReadEditRangeChecker.formatUnreadFileMessage(file);
-            }
-            return "";
+        if (ranges != null) return ReadEditRangeChecker.checkRanges(file, ranges, changes, isUnmodifiedOnDisk(key));
+        if (!observed.containsKey(key) && !snippetObserved.containsKey(key)) {
+            return ReadEditRangeChecker.formatUnreadFileMessage(file);
         }
-        return ReadEditRangeChecker.checkRanges(file, ranges, changes, isUnmodifiedOnDisk(key));
+        return "";
     }
 
     @Override
@@ -293,32 +291,29 @@ public class ReadTracker implements ReadGuard {
     private static Path normalize(Path file) {
         Path abs = file.toAbsolutePath().normalize();
         try {
-            if (!Files.isSymbolicLink(abs) && Files.exists(abs)) {
-                return abs.toRealPath();
-            }
-            // 目标尚未创建或为符号链接时，回溯到最近存在的祖先目录解析真实路径
-            Path cursor = abs.getParent();
-            Deque<Path> tail = new ArrayDeque<>();
-            if (abs.getFileName() != null) {
-                tail.addFirst(abs.getFileName());
-            }
-            while (cursor != null && !Files.exists(cursor)) {
-                if (cursor.getFileName() != null) {
-                    tail.addFirst(cursor.getFileName());
-                }
-                cursor = cursor.getParent();
-            }
-            if (cursor != null) {
-                Path resolved = cursor.toRealPath();
-                for (Path segment : tail) {
-                    resolved = resolved.resolve(segment);
-                }
-                return resolved.normalize();
-            }
+            if (!Files.isSymbolicLink(abs) && Files.exists(abs)) return abs.toRealPath();
+            return resolveThroughExistingAncestor(abs);
         } catch (IOException error) {
             log.debug("解析真实目录失败，回退规范路径: {}", file, error);
+            return abs;
         }
-        return abs;
+    }
+
+    private static Path resolveThroughExistingAncestor(Path abs) throws IOException {
+        // 目标尚未创建或为符号链接时，回溯到最近存在的祖先目录解析真实路径
+        Path cursor = abs.getParent();
+        Deque<Path> tail = new ArrayDeque<>();
+        if (abs.getFileName() != null) tail.addFirst(abs.getFileName());
+        while (cursor != null && !Files.exists(cursor)) {
+            if (cursor.getFileName() != null) tail.addFirst(cursor.getFileName());
+            cursor = cursor.getParent();
+        }
+        if (cursor == null) return abs;
+        Path resolved = cursor.toRealPath();
+        for (Path segment : tail) {
+            resolved = resolved.resolve(segment);
+        }
+        return resolved.normalize();
     }
 
     private static FileStamp stamp(Path file) {

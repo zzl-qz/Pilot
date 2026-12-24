@@ -112,14 +112,14 @@ public final class RequestBudget {
             if ("tool".equals(message.role())) {
                 boolean matched = pending.remove(message.toolCallId());
                 Checks.isTrue(matched, "INVALID_TOOL_PROTOCOL: 孤立或重复工具结果 " + message.toolCallId());
-            } else {
-                Checks.isTrue(pending.isEmpty(), "INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending);
-                for (ToolCall call : message.toolCalls()) {
-                    Checks.isNotBlank(call.callId(), "INVALID_TOOL_PROTOCOL: 重复或空调用 ID");
-                    boolean fresh = seen.add(call.callId());
-                    Checks.isTrue(fresh, "INVALID_TOOL_PROTOCOL: 重复或空调用 ID");
-                    pending.add(call.callId());
-                }
+                continue;
+            }
+            Checks.isTrue(pending.isEmpty(), "INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending);
+            for (ToolCall call : message.toolCalls()) {
+                Checks.isNotBlank(call.callId(), "INVALID_TOOL_PROTOCOL: 重复或空调用 ID");
+                boolean fresh = seen.add(call.callId());
+                Checks.isTrue(fresh, "INVALID_TOOL_PROTOCOL: 重复或空调用 ID");
+                pending.add(call.callId());
             }
         }
         Checks.isTrue(pending.isEmpty(), "INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending);
@@ -136,22 +136,25 @@ public final class RequestBudget {
             for (ToolCall call : message.toolCalls()) {
                 overhead += TokenEstimate.of(call.callId());
             }
-            if (!message.reasoningContent().isBlank()) {
-                // ContextComposition 只计最后用户轮之后的可见推理，此处按实际回放替换该部分
-                String stored = message.reasoningContent();
-                if (i > lastUser) {
-                    String visible = ReasoningEnvelope.displayText(stored);
-                    if (!visible.isBlank()) {
-                        overhead -= TokenEstimate.of(visible);
-                    }
-                }
-                overhead += ReasoningEnvelope.replayTokens(message, source, preserveHistory || i > lastUser);
-            }
+            overhead += reasoningOverheadDelta(message, i > lastUser, source, preserveHistory);
         }
         long input = composition.totalTokens() + overhead
                 + composition.attachments() * (long) Math.max(0, capacity.imageTokens() - 1024);
         return new Assessment(input, capacity.inputBudget(), composition.attachments(),
                 input <= capacity.inputBudget());
+    }
+
+    private static long reasoningOverheadDelta(Message message, boolean afterLastUser, String source,
+            boolean preserveHistory) {
+        String stored = message.reasoningContent();
+        if (stored.isBlank()) return 0L;
+        long delta = 0L;
+        // ContextComposition 只计最后用户轮之后的可见推理，此处按实际回放替换该部分
+        if (afterLastUser) {
+            String visible = ReasoningEnvelope.displayText(stored);
+            if (!visible.isBlank()) delta -= TokenEstimate.of(visible);
+        }
+        return delta + ReasoningEnvelope.replayTokens(message, source, preserveHistory || afterLastUser);
     }
 
     private static List<Message> repairedDanglingToolCalls(List<Message> messages) {

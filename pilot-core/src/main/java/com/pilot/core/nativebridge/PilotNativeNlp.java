@@ -211,21 +211,22 @@ public final class PilotNativeNlp {
         if (filterTag != null && !filterTag.isBlank()) {
             req.put("filter_tag", filterTag);
         }
-        return PilotNativeLibrary.call("nlp.hybrid_search", req).map(data -> {
-            List<HybridHit> hits = new ArrayList<>();
-            JsonNode arr = data.path("hits");
-            if (arr.isArray()) {
-                for (JsonNode n : arr) {
-                    hits.add(new HybridHit(
-                            n.path("id").asString(""),
-                            n.path("score").asDouble(0.0),
-                            n.path("bm25_score").asDouble(0.0),
-                            n.path("semantic_score").asDouble(0.0),
-                            n.path("title").asString(""),
-                            n.path("tags").asString("")));
-                }
-            }
-            return List.copyOf(hits);
-        });
+        return PilotNativeLibrary.call("nlp.hybrid_search", req).map(PilotNativeNlp::parseHybridHits);
+    }
+
+    private static List<HybridHit> parseHybridHits(JsonNode data) {
+        JsonNode arr = data.path("hits");
+        if (!arr.isArray()) return List.of();
+        List<HybridHit> hits = new ArrayList<>();
+        for (JsonNode n : arr) {
+            hits.add(new HybridHit(
+                    n.path("id").asString(""),
+                    n.path("score").asDouble(0.0),
+                    n.path("bm25_score").asDouble(0.0),
+                    n.path("semantic_score").asDouble(0.0),
+                    n.path("title").asString(""),
+                    n.path("tags").asString("")));
+        }
+        return List.copyOf(hits);
     }
 }

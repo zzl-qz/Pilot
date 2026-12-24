@@ -89,21 +89,13 @@ final class BrowserCommandBatch {
      * 提取 batch 中所有 navigate 子步骤的目标 URL，供审批与支付/外网边界校验使用
      */
     static List<String> batchStepUrls(Map<String, Object> args) {
-        if (args == null || !(args.get("steps") instanceof List<?> list)) {
-            return List.of();
-        }
+        if (args == null || !(args.get("steps") instanceof List<?> list)) return List.of();
         List<String> urls = new ArrayList<>();
         for (Object item : list) {
             Map<String, Object> step = BrowserCommandArgs.toStringKeyMap(item);
-            if (step == null) {
-                continue;
-            }
-            if ("navigate".equals(batchSubAction(step))) {
-                String url = ToolSupport.stringArg(step, "url");
-                if (url != null) {
-                    urls.add(url);
-                }
-            }
+            if (step == null || !"navigate".equals(batchSubAction(step))) continue;
+            String url = ToolSupport.stringArg(step, "url");
+            if (url != null) urls.add(url);
         }
         return List.copyOf(urls);
     }
@@ -187,11 +179,10 @@ final class BrowserCommandBatch {
         if (stepProblem != null) {
             return "batch 第 " + stepNumber + " 步参数错误：" + stepProblem;
         }
-        if ("navigate".equals(lower) && batchExternal && !pinnedExternalHost.isEmpty()) {
-            String navHost = BrowserCommandUrls.hostOf(String.valueOf(subCmd.get("url")));
-            if (!BrowserCommandUrls.sameBatchExternalHost(navHost, pinnedExternalHost)) {
-                return "batch 第 " + stepNumber + " 步越过已审批外网站点边界：" + navHost + "（预期：" + pinnedExternalHost + "）";
-            }
+        if (!"navigate".equals(lower) || !batchExternal || pinnedExternalHost.isEmpty()) return null;
+        String navHost = BrowserCommandUrls.hostOf(String.valueOf(subCmd.get("url")));
+        if (!BrowserCommandUrls.sameBatchExternalHost(navHost, pinnedExternalHost)) {
+            return "batch 第 " + stepNumber + " 步越过已审批外网站点边界：" + navHost + "（预期：" + pinnedExternalHost + "）";
         }
         return null;
     }
@@ -282,34 +273,35 @@ final class BrowserCommandBatch {
 
     private static String assertSelector(Map<String, Object> args, Map<String, Object> command) {
         String selector = ToolSupport.stringArg(args, "selector");
-        if (selector == null) {
-            return "assert_selector 需要非空 selector";
-        }
+        if (selector == null) return "assert_selector 需要非空 selector";
         command.put("selector", selector);
         BrowserCommandArgs.copy(args, command, "frame");
-        String state = ToolSupport.stringArg(args, "state");
-        if (state != null) {
-            String normalized = state.toLowerCase(Locale.ROOT);
-            if (!ASSERT_SELECTOR_STATES.contains(normalized)) {
-                return "assert_selector 的 state 必须是 visible、hidden、attached 或 detached";
-            }
-            command.put("state", normalized);
-        }
-        if (args.get("count") != null) {
-            Integer count = BrowserCommandArgs.intInRange(args.get("count"), 0, 10_000);
-            if (count == null) {
-                return "assert_selector 的 count 必须是 0–10000 的整数";
-            }
-            command.put("count", count);
-        }
-        if (args.get("minCount") != null) {
-            Integer minCount = BrowserCommandArgs.intInRange(args.get("minCount"), 0, 10_000);
-            if (minCount == null) {
-                return "assert_selector 的 minCount 必须是 0–10000 的整数";
-            }
-            command.put("minCount", minCount);
-        }
+        String problem = copyAssertSelectorState(args, command);
+        if (problem != null) return problem;
+        problem = copyAssertSelectorCount(args, command, "count");
+        if (problem != null) return problem;
+        problem = copyAssertSelectorCount(args, command, "minCount");
+        if (problem != null) return problem;
         BrowserCommandArgs.copyWaitMs(args, command);
+        return null;
+    }
+
+    private static String copyAssertSelectorState(Map<String, Object> args, Map<String, Object> command) {
+        String state = ToolSupport.stringArg(args, "state");
+        if (state == null) return null;
+        String normalized = state.toLowerCase(Locale.ROOT);
+        if (!ASSERT_SELECTOR_STATES.contains(normalized)) {
+            return "assert_selector 的 state 必须是 visible、hidden、attached 或 detached";
+        }
+        command.put("state", normalized);
+        return null;
+    }
+
+    private static String copyAssertSelectorCount(Map<String, Object> args, Map<String, Object> command, String key) {
+        if (args.get(key) == null) return null;
+        Integer value = BrowserCommandArgs.intInRange(args.get(key), 0, 10_000);
+        if (value == null) return "assert_selector 的 " + key + " 必须是 0–10000 的整数";
+        command.put(key, value);
         return null;
     }
 

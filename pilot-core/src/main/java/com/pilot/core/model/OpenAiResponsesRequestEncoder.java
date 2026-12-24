@@ -115,49 +115,60 @@ final class OpenAiResponsesRequestEncoder {
     private static boolean replay(ObjectMapper mapper, boolean deepSeek, Set<String> rejectedCiphertexts,
             List<Map<String, Object>> input, JsonNode items, Message message) {
         List<Map<String, Object>> restored = new ArrayList<>();
-        int offset = 0;
-        int nextCall = 0;
+        int[] cursors = new int[2]; // [0]=正文偏移, [1]=下个工具调用下标
         for (JsonNode item : items) {
-            switch (ModelHttp.text(item.get("type"))) {
-                case "reasoning", "deepseek_reasoning" -> replayReasoning(deepSeek, rejectedCiphertexts, restored, item);
-                case "message" -> {
-                    int size = item.path("size").asInt(-1);
-                    if (size <= 0 || size > message.content().length() - offset) {
-                        return false;
-                    }
-                    String text = message.content().substring(offset, offset + size);
-                    String phase = ModelHttp.text(item.get("phase"));
-                    restored.add(phase.isBlank() ? Map.of("role", "assistant", "content", text)
-                            : Map.of("role", "assistant", "content", text, "phase", phase));
-                    offset += size;
-                }
-                case "function_call" -> {
-                    if (nextCall >= message.toolCalls().size()) {
-                        return false;
-                    }
-                    ToolCall call = message.toolCalls().get(nextCall++);
-                    if (!call.callId().equals(ModelHttp.text(item.get("call_id")))) {
-                        return false;
-                    }
-                    restored.add(functionCall(mapper, call, ModelHttp.text(item.get("id"))));
-                }
-                case "web_search_call" -> restored.add(ModelHttp.toObjectMap(mapper, item));
-                default -> {
-                    return false;
-                }
-            }
+            if (!replayItem(mapper, deepSeek, rejectedCiphertexts, restored, item, message, cursors)) return false;
         }
+        int offset = cursors[0];
+        int nextCall = cursors[1];
         if (nextCall == 0 && offset == 0) {
             input.addAll(restored);
             return false;
         }
-        if (nextCall != message.toolCalls().size()) {
-            return false;
-        }
+        if (nextCall != message.toolCalls().size()) return false;
         if (offset < message.content().length()) {
             restored.add(Map.of("role", "assistant", "content", message.content().substring(offset)));
         }
         input.addAll(restored);
+        return true;
+    }
+
+    private static boolean replayItem(ObjectMapper mapper, boolean deepSeek, Set<String> rejectedCiphertexts,
+            List<Map<String, Object>> restored, JsonNode item, Message message, int[] cursors) {
+        return switch (ModelHttp.text(item.get("type"))) {
+            case "reasoning", "deepseek_reasoning" -> {
+                replayReasoning(deepSeek, rejectedCiphertexts, restored, item);
+                yield true;
+            }
+            case "message" -> replayMessageItem(restored, item, message, cursors);
+            case "function_call" -> replayFunctionCallItem(mapper, restored, item, message, cursors);
+            case "web_search_call" -> {
+                restored.add(ModelHttp.toObjectMap(mapper, item));
+                yield true;
+            }
+            default -> false;
+        };
+    }
+
+    private static boolean replayMessageItem(List<Map<String, Object>> restored, JsonNode item, Message message,
+            int[] cursors) {
+        int offset = cursors[0];
+        int size = item.path("size").asInt(-1);
+        if (size <= 0 || size > message.content().length() - offset) return false;
+        String text = message.content().substring(offset, offset + size);
+        String phase = ModelHttp.text(item.get("phase"));
+        restored.add(phase.isBlank() ? Map.of("role", "assistant", "content", text)
+                : Map.of("role", "assistant", "content", text, "phase", phase));
+        cursors[0] = offset + size;
+        return true;
+    }
+
+    private static boolean replayFunctionCallItem(ObjectMapper mapper, List<Map<String, Object>> restored,
+            JsonNode item, Message message, int[] cursors) {
+        if (cursors[1] >= message.toolCalls().size()) return false;
+        ToolCall call = message.toolCalls().get(cursors[1]++);
+        if (!call.callId().equals(ModelHttp.text(item.get("call_id")))) return false;
+        restored.add(functionCall(mapper, call, ModelHttp.text(item.get("id"))));
         return true;
     }
 
