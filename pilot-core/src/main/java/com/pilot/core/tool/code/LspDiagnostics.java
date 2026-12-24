@@ -137,7 +137,9 @@ class LspDiagnostics {
         return Optional.of(snapshotItems);
     }
 
+    /** 在预算时间内等待服务端推送比同步基线更新的 publishDiagnostics；预算耗尽或断连返回 empty */
     private Optional<List<JsonNode>> awaitPush(LspDocumentSync.SyncState sync, Duration waitBudget) {
+        // 先快检一次，如果推送已经抢在等待前到达直接返回
         Snapshot existing = byUri.get(sync.getUriKey());
         if (isFresh(existing, sync)) {
             return Optional.of(existing.getItems());
@@ -146,6 +148,8 @@ class LspDiagnostics {
         if (budgetMillis == 0L) {
             return Optional.empty();
         }
+
+        // 在截止时间前循环 wait，每次被 publishDiagnostics 或断连 wakeAll 唤醒后重检新鲜度
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMillis);
         synchronized (this) {
             while (client.isAlive()) {
@@ -166,6 +170,8 @@ class LspDiagnostics {
                 }
             }
         }
+
+        // 退出循环后再兜底检查一次最新快照，避免刚好在超时边界写入的诊断漏掉
         Snapshot latest = byUri.get(sync.getUriKey());
         return isFresh(latest, sync) ? Optional.of(latest.getItems()) : Optional.empty();
     }
@@ -192,6 +198,7 @@ class LspDiagnostics {
         return value != null && value.isTextual() ? value.asText() : null;
     }
 
+    /** 判定诊断快照是否新鲜：序号必须晚于本次同步前，且服务端回传了版本号时不能低于本次版本 */
     private static boolean isFresh(Snapshot snapshot, LspDocumentSync.SyncState sync) {
         if (snapshot == null) {
             return false;

@@ -39,11 +39,14 @@ final class RepoArchitectureModuleDiscovery {
         return modules;
     }
 
+    /** 从根 pom.xml 扫出所有 <module>...</module> 子模块相对路径 */
     private static void discoverMavenModules(Path root, Set<String> modules) {
         String pom = readSmallFile(root.resolve("pom.xml"));
         if (pom.isEmpty()) {
             return;
         }
+
+        // 线性扫 <module> 标签，跳过空白和含 .. 的非法路径
         int pos = 0;
         while ((pos = pom.indexOf("<module>", pos)) >= 0) {
             int end = pom.indexOf("</module>", pos + 8);
@@ -58,6 +61,7 @@ final class RepoArchitectureModuleDiscovery {
         }
     }
 
+    /** 从 settings.gradle(.kts) 的 include 语句里提取 Gradle 子模块 */
     private static void discoverGradleModules(Path root, Set<String> modules) {
         String settings = readSmallFile(root.resolve("settings.gradle.kts"));
         if (settings.isEmpty()) settings = readSmallFile(root.resolve("settings.gradle"));
@@ -123,10 +127,13 @@ final class RepoArchitectureModuleDiscovery {
         }
     }
 
+    /** 解析 pnpm-workspace.yaml 的 packages 列表，把 ! 开头条目分流到排除集合 */
     private static void collectPnpmWorkspacePatterns(String yaml, List<String> includes, List<String> excludes) {
         if (yaml.isEmpty()) {
             return;
         }
+
+        // 遇到顶格非缩进行切换区块：只收集 packages: 下方的缩进 "- ..." 列表项
         boolean inPackages = false;
         for (String raw : yaml.split("\\R")) {
             String stripped = raw.strip();
@@ -143,6 +150,7 @@ final class RepoArchitectureModuleDiscovery {
         }
     }
 
+    /** 按是否以 '!' 开头把 workspace 模式归类到 includes 或 excludes */
     private static void classifyWorkspacePattern(String raw, List<String> includes, List<String> excludes) {
         String s = raw == null ? "" : raw.strip();
         if (s.isEmpty()) {
@@ -184,7 +192,9 @@ final class RepoArchitectureModuleDiscovery {
         return matchesGlob(relPath, pattern);
     }
 
+    /** 把简单的 workspace glob（支持 /**、** /、*、?）翻译成锚定正则并匹配相对路径 */
     private static boolean matchesGlob(String path, String glob) {
+        // 逐字符转义正则元字符，专门区分 /**、**/、单层 * 与单字符 ?
         StringBuilder rx = new StringBuilder("^");
         for (int i = 0; i < glob.length(); i++) {
             char c = glob.charAt(i);
@@ -208,6 +218,7 @@ final class RepoArchitectureModuleDiscovery {
         return Pattern.compile(rx.append("$").toString()).matcher(path).matches();
     }
 
+    /** 解析 Cargo.toml [workspace] 的 members 列表并展开通配成员 crate */
     private static void discoverCargoModules(Path root, Set<String> modules) {
         String toml = readSmallFile(root.resolve("Cargo.toml"));
         if (toml.isEmpty() || !toml.contains("[workspace]")) return;
@@ -246,11 +257,14 @@ final class RepoArchitectureModuleDiscovery {
         }
     }
 
+    /** 识别根目录下含 __init__.py 或子 pyproject.toml 的顶层 Python 包，排除 tests/docs 等非业务目录 */
     private static void discoverPythonModules(Path root, Set<String> modules) {
         if (!Files.isRegularFile(root.resolve("pyproject.toml"))
                 && !Files.isRegularFile(root.resolve("requirements.txt"))) {
             return;
         }
+
+        // 只扫根下一层，跳过隐藏目录、构建缓存和测试/文档目录
         for (Path child : RepoArchitectureScanner.listSortedChildren(root)) {
             String name = child.getFileName().toString();
             if (!Files.isDirectory(child) || name.startsWith(".") || SearchTool.SKIPPED_DIRECTORIES.contains(name)
@@ -264,11 +278,14 @@ final class RepoArchitectureModuleDiscovery {
         }
     }
 
+    /** 展开单层 /*、双层 /** 或字面路径的 workspace 声明，防越出 root 目录 */
     private static void expandWorkspaceGlob(Path root, String pattern, boolean requirePkgJson, Set<String> modules) {
         String clean = normalizeModulePath(pattern);
         if (clean.isEmpty()) {
             return;
         }
+
+        // 以 /* 或 /** 结尾时按 1 层或 2 层枚举真实子目录；否则直接校验字面路径
         if (clean.endsWith("/**") || clean.endsWith("/*")) {
             boolean deep = clean.endsWith("/**");
             String parentRel = clean.substring(0, clean.length() - (deep ? 3 : 2));
@@ -314,10 +331,13 @@ final class RepoArchitectureModuleDiscovery {
         return Files.isDirectory(dir) && !name.startsWith(".") && !SearchTool.SKIPPED_DIRECTORIES.contains(name);
     }
 
+    /** 统一模块路径为无前导 ./、无首尾斜杠的相对斜杠路径，包含 .. 直接拒收防越界 */
     private static String normalizeModulePath(String raw) {
         if (raw == null) {
             return "";
         }
+
+        // 剥掉 ./ 和首尾多余斜杠，含上级跳转 .. 视为非法路径直接丢弃
         String s = raw.strip().replace('\\', '/');
         while (s.startsWith("./")) {
             s = s.substring(2);
@@ -334,6 +354,7 @@ final class RepoArchitectureModuleDiscovery {
         return s;
     }
 
+    /** 提取文本中所有单引号或双引号字面量 */
     private static List<String> extractAllQuotedLiterals(String text) {
         List<String> out = new ArrayList<>();
         int i = 0;
@@ -349,7 +370,9 @@ final class RepoArchitectureModuleDiscovery {
         return out;
     }
 
+    /** 从引号后读取到配对闭合引号（处理反斜杠转义），把内容写入 out 并返回下一个扫描下标 */
     private static int readQuotedLiteral(String text, int from, char quote, List<String> out) {
+        // 遇到 \x 跳过转义字符，遇到同类引号收束并返回闭合后的位置
         StringBuilder sb = new StringBuilder();
         int j = from;
         int len = text.length();

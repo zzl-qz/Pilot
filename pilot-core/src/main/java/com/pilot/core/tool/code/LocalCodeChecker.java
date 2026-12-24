@@ -19,7 +19,7 @@ import com.pilot.kit.util.Checks;
 import lombok.Getter;
 
 /**
- * 本机已安装的跨语言代码检查器门面（Maven/Gradle/TypeScript/JavaScript/Go/Python/Rust）
+ * 本机已安装的跨语言代码检查入口（Maven/Gradle/TypeScript/JavaScript/Go/Python/Rust）
  */
 public class LocalCodeChecker {
 
@@ -37,12 +37,16 @@ public class LocalCodeChecker {
     private final LocalCodeCheckerPlanResolver planResolver; // 跨语言检查计划路由器
     private final LocalCodeCheckerParser parser; // 诊断输出解析与路径规范化器
 
+    /** 构造本地检查器：解析工作区真实路径（兼容软链），组装子进程执行器、TS 熔断、计划路由与输出解析 */
     public LocalCodeChecker(Path workspace, Predicate<String> installed,
             BiFunction<Path, List<String>, String> runner) {
+        // 先算好原始工作区和展开软链后的真实路径，后面做诊断路径归属比对要同时认这两套前缀
         Checks.isNotNull(workspace, "工作区目录不能为空");
         this.workspace = workspace.toAbsolutePath().normalize();
         Path real = RealPaths.directory(this.workspace);
         this.realWorkspace = real == null ? this.workspace : real;
+
+        // 外部没传 runner 时走默认子进程执行；传入自定义 runner 时保留原样方便单测桩校验
         Predicate<String> effectiveInstalled = installed == null ? name -> false : installed;
         this.customRunner = runner != null;
         this.runner = runner == null
@@ -109,7 +113,9 @@ public class LocalCodeChecker {
         return buildParsedStructuredResult(target, plan, outcome, durationMs, parsed, output);
     }
 
+    /** 极简正则提取单文件前 50 个顶层符号行，仅在有本地检查器时作为轻量兜底大纲使用 */
     public String outline(String relative) {
+        // 校验检查器可用且目标文件落在工作区内
         if (!available() || relative == null || relative.isBlank()) {
             return "";
         }
@@ -117,6 +123,8 @@ public class LocalCodeChecker {
         if (file == null || !Files.isRegularFile(file)) {
             return "";
         }
+
+        // 逐行匹配常见类型/函数关键字，最多攒 MAX_LINES 条
         List<String> source = readLinesOrEmpty(file);
         if (source.isEmpty()) return "";
         List<String> lines = new ArrayList<>();
@@ -179,6 +187,8 @@ public class LocalCodeChecker {
         if (plan == null) {
             return new StructuredOutcome(List.of(), false, 0);
         }
+
+        // 跑完后若发现真实 TypeScript 工程超时，立刻给该工程挂上内联熔断标记，后续写盘不再反复超时
         ProcessOutcome outcome = executePlanMillis(plan, timeoutMillis);
         if (outcome.isTimedOut()) {
             if (!customRunner && plan.getKind() == Kind.TYPESCRIPT && plan.getWorkingDir() != null) {
@@ -186,6 +196,8 @@ public class LocalCodeChecker {
             }
             return new StructuredOutcome(List.of(), true, outcome.getExitCode());
         }
+
+        // 空输出直接返回，否则把 stdout/stderr 解析成统一结构化诊断条目
         String output = outcome.getOutput();
         if (output == null || output.isBlank()) {
             return new StructuredOutcome(List.of(), false, outcome.getExitCode());
@@ -235,9 +247,13 @@ public class LocalCodeChecker {
         return LocalCodeCheckerJvmSupport.prepareProcessEnvironmentAndCommand(directory, command, environment);
     }
 
+    /** 按“指定单文件 vs 整个项目”组装最终结构化结果，并区分测试文件被主源码编译失败拦住的特殊场景 */
     private StructuredResult buildParsedStructuredResult(Path target, CheckPlan plan, ProcessOutcome outcome,
             long durationMs, List<DiagnosticEntry> parsed, String output) {
+        // 先检测是不是 JDK 23+ + 老版 Lombok 导致的误报，有的话把提示顶在摘要最前面
         String envNote = LocalCodeCheckerJvmSupport.detectLombokJdkMismatchNotice(plan, parsed, output);
+
+        // 传入了具体单文件时，优先只回报该文件的报错；该文件本身没错时，还要区分“主源码挂了导致测试根本没编译”
         if (target != null && Files.isRegularFile(target)) {
             String targetRel = parser.toRelativeSlash(target);
             List<DiagnosticEntry> matched = parsed.stream().filter(entry -> samePath(entry.path(), targetRel))
@@ -263,12 +279,15 @@ public class LocalCodeChecker {
             return new StructuredResult(List.of(), plan.getLabel(), true, false, outcome.getExitCode(), durationMs,
                     summary);
         }
+
+        // 未指定单文件时返回整个模块/项目的截断诊断列表
         List<DiagnosticEntry> capped = parsed.stream().limit(MAX_STRUCTURED_ENTRIES).toList();
         String summary = prependNotice(envNote,
                 LocalCodeCheckerParser.formatEntries(capped.stream().limit(MAX_LINES).toList()));
         return new StructuredResult(capped, plan.getLabel(), true, false, outcome.getExitCode(), durationMs, summary);
     }
 
+    /** 没解析出任何文件:行号条目时的兜底摘要：优先抽 Maven [ERROR] 行，再按退出码决定是否摘取失败前几行 */
     private String emptyParsedSummary(CheckPlan plan, ProcessOutcome outcome, String output) {
         String mavenFallback = plan.getKind() == Kind.MAVEN && output.contains("[ERROR]")
                 ? parser.extractMavenSummaryError(output) : "";
@@ -283,6 +302,7 @@ public class LocalCodeChecker {
         return executePlanMillis(plan, TimeUnit.SECONDS.toMillis(plan.getTimeoutSeconds()));
     }
 
+    /** 执行检查命令：生产环境走带毫秒超时的真实子进程，单测自定义 runner 时把哨兵文本还原为 ProcessOutcome */
     private ProcessOutcome executePlanMillis(CheckPlan plan, long timeoutMillis) {
         if (!customRunner) {
             return LocalCodeCheckerProcess.runProcessOutcomeMillis(

@@ -35,6 +35,7 @@ final class SearchToolRipgrepEngine {
      */
     static Optional<Map<String, Integer>> runNativeCounts(PathValidator paths, SearchToolQuery.Request req,
                                                           SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        // 启用子 Agent 作用域隔离时退回 Java 过滤；单文件不符合 glob 直接返回空结果
         if (paths.scope() != null) {
             return Optional.empty();
         }
@@ -44,6 +45,7 @@ final class SearchToolRipgrepEngine {
             return Optional.of(Map.of());
         }
 
+        // 调用原生检索并在 Java 侧二次校验路径白名单与敏感文件守卫
         PilotNativeSearch.FilesSearchSpec spec = new PilotNativeSearch.FilesSearchSpec(
                 base, paths.root(), req.nativeRegex(), req.getGlob(), SearchTool.SKIPPED_DIRECTORIES);
         Optional<List<PilotNativeSearch.FileCount>> raw = PilotNativeSearch.searchFiles(spec);
@@ -79,6 +81,7 @@ final class SearchToolRipgrepEngine {
             return Optional.of(List.of());
         }
 
+        // 多要 1 条（limit + 1）用来准确判断是否发生截断，原生库不可用时返回 empty 走后续兜底
         PilotNativeSearch.ContentSearchSpec spec = new PilotNativeSearch.ContentSearchSpec(
                 base, paths.root(), req.nativeRegex(), req.getGlob(),
                 contextLines, limit + 1, SearchTool.SKIPPED_DIRECTORIES);
@@ -94,6 +97,7 @@ final class SearchToolRipgrepEngine {
      */
     static Optional<Map<String, Integer>> runRipgrepCounts(PathValidator paths, SearchToolQuery.Request req,
                                                            SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        // 启动 rg --count 获取“文件路径:命中数”原始行
         List<String> command = new ArrayList<>(
                 List.of("rg", "--count", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
         appendRipgrepFilters(command, req);
@@ -103,6 +107,7 @@ final class SearchToolRipgrepEngine {
             return Optional.empty();
         }
 
+        // 从右侧最后一个冒号切分（避开 Windows 盘符冒号），逐条复核权限、.git 与敏感守卫
         Map<String, Integer> counts = new LinkedHashMap<>();
         boolean isDir = Files.isDirectory(base);
         for (String line : text.lines().toList()) {
@@ -222,11 +227,14 @@ final class SearchToolRipgrepEngine {
         return fallbackCandidate;
     }
 
+    /** 过滤原生库返回的正文行，补齐敏感校验并按需延迟插入块间 "--" 分隔线。 */
     private static List<String> collectNativeContentLines(PathValidator paths, Path base, boolean isDir,
                                                           List<PilotNativeSearch.ContentLine> lines, int contextLines,
                                                           int limit, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         List<String> matches = new ArrayList<>();
         boolean pendingSeparator = false;
+
+        // 被过滤掉的敏感文件若带了段前分隔标记，把分隔状态延后到下一条真实输出行前再补
         for (PilotNativeSearch.ContentLine line : lines) {
             Path matched = isDir ? base.resolve(line.path()) : base;
             if (!paths.allows(matched) || isSensitiveFile(paths, sensitiveGuard, matched)) {
@@ -302,7 +310,9 @@ final class SearchToolRipgrepEngine {
         }
     }
 
+    /** 按已知单文件名切分 rg -C 输出行（形如 name:12:正文 或 name-12-正文），避开文件名自带连字符的歧义。 */
     private static SearchTool.ParsedRgLine parseSingleFileContextLine(String line, String targetName) {
+        // 先精确定位目标文件名结尾，再按紧随其后的 ':'（命中）或 '-'（上下文）提取行号
         int namePos = findTargetNameEnd(line, targetName);
         if (namePos <= 0 || line.length() <= namePos + 2) {
             return null;
@@ -345,7 +355,9 @@ final class SearchToolRipgrepEngine {
         return 0;
     }
 
+    /** 解析无 -C 上下文的普通 rg 输出行（file:line:content），跳过 Windows 盘符冒号和路径里的非数字段。 */
     private static SearchTool.ParsedRgLine parsePlainRipgrepLine(String line, int searchFrom) {
+        // 寻找第一对夹着纯数字行号的冒号，把前面当路径、后面当正文
         int first = line.indexOf(':', searchFrom);
         while (first >= 0) {
             int second = line.indexOf(':', first + 1);

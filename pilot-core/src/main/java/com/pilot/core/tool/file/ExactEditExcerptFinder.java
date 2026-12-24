@@ -9,9 +9,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
-/**
- * 失配诊断最接近片段检索器：基于 3-gram Dice 相似度与大文件特征词漏斗预筛定位最相近片段并指出首次字符差异
- */
+/** 失配诊断最接近片段检索器：用 3-gram Dice 相似度与大文件特征词预筛定位相近片段并指出首次字符差异。 */
 final class ExactEditExcerptFinder {
 
     static final double MIN_EXCERPT_SIMILARITY = 0.35; // 最低片段相似度门槛，防止无关查询胡乱回显
@@ -33,9 +31,7 @@ final class ExactEditExcerptFinder {
         return closestExcerpt(List.of(content.split("\\R", -1)), List.of(search.split("\\R", -1)));
     }
 
-    /**
-     * 多行滑动窗口打分：支持基于 3-gram Dice 的抗首词变化模糊锚点定位，低于阈值返回空串防止胡乱推荐
-     */
+    /** 多行滑动窗口打分，在文件里找出与 old_string 最接近的片段；低于阈值返回空串防乱推荐。 */
     static String closestExcerpt(List<String> sourceLines, List<String> searchLines) {
         if (sourceLines == null || sourceLines.isEmpty() || searchLines == null || searchLines.isEmpty()) {
             return "";
@@ -102,8 +98,10 @@ final class ExactEditExcerptFinder {
         return out.toString();
     }
 
+    /** 计算单个候选窗口的加权顺序相似度，并给首行对齐更好的窗口一点小加分用于平手决胜。 */
     private static double[] scoreWindow(List<String> sourceLines, int start, int end, List<Anchor> anchors,
             int totalWeight, String[] strippedCache, String[] lowerCache, long[][] trigramCache) {
+        // 按锚点顺序在窗口内推进搜索游标，命中高相似行就把游标往后移以保持行序
         double weightedSum = 0.0;
         int searchCursor = start;
         for (Anchor anchor : anchors) {
@@ -115,6 +113,8 @@ final class ExactEditExcerptFinder {
             int matchedAt = (int) match[1];
             if (matchedAt >= 0 && lineBest >= 0.45) searchCursor = Math.min(end, matchedAt + 1);
         }
+
+        // 原始分过门槛后叠加首行微调分，避免窗口起点往前多漂几行也拿到同分
         double rawScore = weightedSum / totalWeight;
         if (rawScore < MIN_EXCERPT_SIMILARITY) return new double[] {rawScore, rawScore};
         String startCandidate = strippedAt(sourceLines, strippedCache, start);
@@ -123,6 +123,7 @@ final class ExactEditExcerptFinder {
         return new double[] {rawScore, rawScore + 0.03 * firstSim};
     }
 
+    /** 在窗口指定范围内为单条锚点找最相似的一行，遇到几乎完全一致的行提前结束。 */
     private static double[] matchAnchorInWindow(List<String> sourceLines, int from, int end, Anchor anchor,
             String[] strippedCache, String[] lowerCache, long[][] trigramCache) {
         double lineBest = 0.0;
@@ -139,6 +140,7 @@ final class ExactEditExcerptFinder {
         return new double[] {lineBest, matchedAt};
     }
 
+    /** 从 old_string 里抽取最多 12 条非空行作为打分锚点，预先算好小写和 3-gram 指纹。 */
     private static List<Anchor> buildAnchors(List<String> searchLines) {
         List<Anchor> anchors = new ArrayList<>();
         for (String line : searchLines) {
@@ -151,9 +153,7 @@ final class ExactEditExcerptFinder {
         return anchors;
     }
 
-    /**
-     * 小文件全量评估；超过 2000 行的大文件先单趟 O(N) 特征词预筛候选窗口，确保毫秒级返回
-     */
+    /** 小文件全量扫；超过 2000 行的大文件先按特征词预筛候选起点，避免全量滑动窗口拖慢报错。 */
     private static int[] selectCandidateStarts(List<String> sourceLines, List<Anchor> anchors, int windowSpan) {
         int n = sourceLines.size();
         if (n <= LARGE_FILE_LINE_THRESHOLD) {
@@ -163,6 +163,8 @@ final class ExactEditExcerptFinder {
             }
             return all;
         }
+
+        // 大文件先提关键词；实在提不出（如全是符号）就按步长均匀抽样兜底
         List<String> tokens = extractFunnelTokens(anchors);
         if (tokens.isEmpty()) {
             int step = Math.max(1, n / MAX_FUNNEL_CANDIDATES);
@@ -172,6 +174,8 @@ final class ExactEditExcerptFinder {
             }
             return sampled.stream().mapToInt(Integer::intValue).toArray();
         }
+
+        // 单趟统计每行命中了几个特征词，取命中最多的一批行并往前展开成候选窗口起点
         List<ScoredCandidate> hits = new ArrayList<>();
         for (int i = 0; i < n; i++) {
             String raw = sourceLines.get(i);
@@ -192,6 +196,8 @@ final class ExactEditExcerptFinder {
             int line = hits.get(i).getLine();
             selectedCount = markRange(mark, Math.max(0, line - lookback), Math.min(n - 1, line + 1), selectedCount);
         }
+
+        // 把布尔标记压缩成有序的起点行号数组返回
         int[] starts = new int[selectedCount];
         int idx = 0;
         for (int i = 0; i < n && idx < selectedCount; i++) {
@@ -218,6 +224,7 @@ final class ExactEditExcerptFinder {
         return count;
     }
 
+    /** 从最长的几条锚点里提取高区分度特征词，用于大文件粗筛。 */
     private static List<String> extractFunnelTokens(List<Anchor> anchors) {
         List<Anchor> longestFirst = new ArrayList<>(anchors);
         longestFirst.sort(Comparator.comparingInt((Anchor a) -> a.getText().length()).reversed());
@@ -279,11 +286,10 @@ final class ExactEditExcerptFinder {
         return cached;
     }
 
-    /**
-     * 归一到 [0.0, 1.0] 的混合行相似度：3-gram Dice + 按长度比例门控的子串包含 + 轻量前缀加成
-     */
+    /** 计算候选行与锚点行的综合相似度（0.0~1.0）：融合 3-gram Dice、子串包含和公共前缀。 */
     private static double lineSimilarity(String candidate, String[] lowerCache, long[][] trigramCache, int lineIndex,
             Anchor anchor) {
+        // 完全相等或仅大小写不同直接给高分；长度相差超 3 倍直接判 0 防短词误匹配
         String needle = anchor.getText();
         if (candidate.isEmpty() || needle.isEmpty()) {
             return 0.0;
@@ -301,6 +307,8 @@ final class ExactEditExcerptFinder {
         if (minLen < 3 || minLen * 3 < maxLen) {
             return 0.0;
         }
+
+        // 综合子串包含分与懒缓存的 3-gram Dice 分，再叠加轻微前缀加权
         double containsScore = containsSimilarity(candidate, needle, candLen, needleLen, minLen, maxLen, lowerCache,
                 lineIndex, anchor);
         long[] candGrams = trigramCache[lineIndex];
@@ -321,11 +329,13 @@ final class ExactEditExcerptFinder {
         return contained ? 0.25 + 0.70 * ((double) minLen / maxLen) : 0.0;
     }
 
+    /** 把单行文本压成排序后的 3-gram 整型指纹，便于后续用双指针快速求交集。 */
     private static long[] sortedTrigrams(String text) {
         int len = Math.min(text.length(), MAX_TRIGRAM_CHARS);
         if (len < 3) {
             return new long[0];
         }
+        // 每 3 个小写字符拼进一个 long（各占 16 位），避免分配大量短 String
         long[] grams = new long[len - 2];
         for (int i = 0; i < grams.length; i++) {
             long c0 = Character.toLowerCase(text.charAt(i));
@@ -337,10 +347,12 @@ final class ExactEditExcerptFinder {
         return grams;
     }
 
+    /** 双指针统计两个有序 3-gram 指纹数组的交集数，计算 Dice 系数。 */
     private static double sortedTrigramDice(long[] left, long[] right) {
         if (left.length == 0 || right.length == 0) {
             return 0.0;
         }
+        // 归并式线性扫描，同时正确计入重复出现的 3-gram 多重集交集
         int i = 0;
         int j = 0;
         int common = 0;
@@ -358,11 +370,10 @@ final class ExactEditExcerptFinder {
         return (2.0 * common) / (left.length + right.length);
     }
 
-    /**
-     * 对比最接近片段与传入 old_string，对齐首行后指出首次字符级不一致的精确行列与局部片段
-     */
+    /** 对齐最接近片段和 old_string 的首行后逐行比对，标出第一次出现差异的精确行列与前后字符。 */
     private static String firstMismatchHint(List<String> sourceLines, int bestLine, List<String> searchLines,
             Anchor firstAnchor, String[] strippedCache, String[] lowerCache, long[][] trigramCache) {
+        // 跳过 old_string 开头空行，并在 bestLine 附近微调对齐真正对应的首行
         int startOffset = 0;
         while (startOffset < searchLines.size() && searchLines.get(startOffset).isBlank()) {
             startOffset++;
@@ -380,6 +391,8 @@ final class ExactEditExcerptFinder {
                 alignedStart = pos;
             }
         }
+
+        // 逐行找到第一处原文与传入不一致的位置，截出差异列附近片段方便肉眼对照
         int limit = Math.min(searchLines.size() - startOffset, sourceLines.size() - alignedStart);
         for (int k = 0; k < limit; k++) {
             String actual = sourceLines.get(alignedStart + k);

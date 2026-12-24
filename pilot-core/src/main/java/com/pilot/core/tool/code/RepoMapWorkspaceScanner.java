@@ -108,6 +108,7 @@ final class RepoMapWorkspaceScanner {
     private RepoMapWorkspaceScanner() {
     }
 
+    /** 扫描工作区源码文件并汇总架构快照：多模块全仓走分桶均衡配额，单模块或指定范围走顺序遍历 */
     static ScanOutcome scanWorkspace(PathValidator paths, RepoMapCache cache, int maxScanFiles,
                                      String scopePath, String glob) {
         List<Path> rootsToScan = new ArrayList<>();
@@ -161,10 +162,12 @@ final class RepoMapWorkspaceScanner {
         return new ScanOutcome(null, scanned, arch, capped.get());
     }
 
+    /** 顺序扫描全部根目录（受最大文件数和 16 层深度限制） */
     private static void scanSequentially(PathValidator paths, RepoMapCache cache, int maxScanFiles,
                                          List<Path> rootsToScan, FileOutline.GlobFilter globFilter,
                                          SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<ScannedFile> scanned,
                                          AtomicInteger scannedCount, AtomicBoolean capped) {
+        // 逐个根目录按字典序走完，单文件直接解析、目录跳过被屏蔽路径后递归
         RepoArchitectureScanner.WalkOptions walkOpts = new RepoArchitectureScanner.WalkOptions(
                 paths, sensitiveGuard, maxScanFiles, MAX_WALK_DEPTH, 0L, scannedCount, capped);
         for (Path base : rootsToScan) {
@@ -194,14 +197,13 @@ final class RepoMapWorkspaceScanner {
         }
     }
 
-    /**
-     * 多模块均衡配额遍历：每模块先分保底配额，剩余名额按轮询补齐，避免单个超大子应用饿死兄弟应用
-     */
+    /** 多模块均衡配额遍历：每模块先分保底配额，剩余名额按轮询补齐，避免单个超大子应用饿死兄弟应用 */
     private static void scanBalancedByModules(PathValidator paths, RepoMapCache cache, int maxScanFiles, Path root,
                                               List<String> modules, FileOutline.GlobFilter globFilter,
                                               SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
                                               List<ScannedFile> scanned, AtomicInteger scannedCount,
                                               AtomicBoolean capped) {
+        // 1. 先按根目录 + 每个子模块分别收集候选文件桶（通过 allModulePaths 防止父桶重复扫进子模块）
         Map<String, Path> moduleDirs = new LinkedHashMap<>();
         for (String mod : modules) {
             Path dir = root.resolve(mod).normalize();
@@ -226,6 +228,8 @@ final class RepoMapWorkspaceScanner {
         if (buckets.isEmpty()) {
             return;
         }
+
+        // 2. 按均衡配额从各桶挑出最终文件列表后再统一走缓存解析
         List<EligibleFile> chosen = selectBalancedQuota(buckets, maxScanFiles, capped);
         for (EligibleFile item : chosen) {
             parseEligibleFile(cache, item, scanned, scannedCount);
@@ -242,6 +246,7 @@ final class RepoMapWorkspaceScanner {
         return collected;
     }
 
+    /** 字典序递归收集单个桶内的候选源码文件，跳过软链、嵌套子模块目录及超限部分 */
     private static void walkEligibleDir(PathValidator paths, int maxScanFiles, Path dir, int depth,
                                         EligibleWalkSpec spec) {
         if (depth > MAX_WALK_DEPTH || spec.getCollected().size() >= maxScanFiles) {
@@ -250,6 +255,8 @@ final class RepoMapWorkspaceScanner {
             }
             return;
         }
+
+        // 逐项读取 NOFOLLOW 属性：子目录交给 visitEligibleSubdir 过滤归属其他桶的模块，普通文件校验后入桶
         for (Path child : RepoArchitectureScanner.listSortedChildren(dir)) {
             if (spec.getCollected().size() >= maxScanFiles) {
                 spec.getCapped().set(true);
@@ -284,8 +291,10 @@ final class RepoMapWorkspaceScanner {
         walkEligibleDir(paths, maxScanFiles, child, depth + 1, spec);
     }
 
+    /** 两阶段配额分配：先给每个桶拨保底名额，再逐轮轮询补齐剩余预算，任何桶未取完即标记 capped */
     private static List<EligibleFile> selectBalancedQuota(List<List<EligibleFile>> buckets, int budget,
                                                           AtomicBoolean capped) {
+        // 1. 第一阶段：每个模块桶先拿 guaranteed 保底配额
         int count = buckets.size();
         int guaranteed = Math.max(1, Math.min(budget / count, Math.max(MIN_MODULE_QUOTA, budget / count)));
         int[] cursors = new int[count];
@@ -298,6 +307,8 @@ final class RepoMapWorkspaceScanner {
             }
             cursors[b] = take;
         }
+
+        // 2. 第二阶段：把小模块用剩的预算轮询分给大模块，最后检查是否有桶被截断
         boolean progressed = true;
         while (chosen.size() < budget && progressed) {
             progressed = takeRoundRobinStep(buckets, cursors, chosen, budget);
@@ -323,10 +334,12 @@ final class RepoMapWorkspaceScanner {
         return progressed;
     }
 
+    /** 从全部已扫描的非测试源码里汇总应用入口、HTTP 路由和前端入口（HTML + 前端脚本） */
     private static ArchSnapshot buildArchitectureSnapshot(PathValidator paths, List<Path> rootsToScan,
                                                           List<ScannedFile> scanned, List<String> modules,
                                                           FileOutline.GlobFilter globFilter,
                                                           SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        // 先填 index.html 前端入口，再遍历非测试源码收集 ENTRYPOINT、路由与前端脚本核心符号
         TreeSet<String> entrypoints = new TreeSet<>();
         List<RouteRecord> routes = new ArrayList<>();
         TreeMap<String, List<String>> frontend = new TreeMap<>();
@@ -373,9 +386,11 @@ final class RepoMapWorkspaceScanner {
         }
     }
 
+    /** 校验单个候选文件：拦截软链、超 256KB 文件、隐藏/压缩产物、敏感凭据及非代码扩展名 */
     private static EligibleFile toEligibleFile(PathValidator paths, Path file, BasicFileAttributes attrs,
                                                FileOutline.GlobFilter globFilter,
                                                SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        // 先过基础属性、路径权限、压缩产物与敏感文件守卫
         if (!attrs.isRegularFile() || attrs.isSymbolicLink() || attrs.isOther() || attrs.size() > MAX_FILE_BYTES
                 || !paths.allows(file)) {
             return null;
@@ -388,6 +403,8 @@ final class RepoMapWorkspaceScanner {
         if (sensitiveGuard.checkFile(display, file).blocked() || isSensitivePath(display)) {
             return null;
         }
+
+        // 有 glob 就按 glob 筛，否则只收源码扩展名（排除 Markdown 文档）
         String ext = FileNames.extension(fileName);
         if (globFilter != null) {
             if (!globFilter.matches(display, fileName)) {

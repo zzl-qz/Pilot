@@ -9,20 +9,16 @@ import lombok.Getter;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * 精确替换的多档定位引擎：依次执行精确匹配、行尾空白容错、相对缩进对齐、首尾空白/Unicode 归一化、
- * 非空行序列漂移及单处唯一折叠空白匹配
- */
+/** 精确替换多档定位引擎：由严到宽依次尝试精确匹配、行尾空白、相对缩进、去空白、Unicode 标点、非空行和折叠空白。 */
 final class ExactEditMatcher {
 
     private ExactEditMatcher() {
     }
 
-    /**
-     * 档位 1：精确逐字符匹配
-     */
+    /** 档位 1：精确逐字符匹配；唯一命中直接返回，多处命中交给消歧器裁决。 */
     static List<Match> locateExact(String normalized, String search, String replacement, ExactEditBatch.Edit edit,
             int editIndex) {
+        // 先找第一处与第二处，唯一命中时不必切分整文件行数组
         int start = normalized.indexOf(search);
         if (start < 0) {
             return List.of();
@@ -34,6 +30,7 @@ final class ExactEditMatcher {
             return List.of(new Match(start, start + search.length(), lineNo, lineNo + matchLines - 1, replacement,
                     false));
         }
+        // 存在多处命中时一次扫完所有位置并顺带累加行号，交给消歧器处理
         List<Match> candidates = new ArrayList<>();
         int pos = start;
         int prevPos = 0;
@@ -49,11 +46,10 @@ final class ExactEditMatcher {
                 new MatchContext(sourceLines, editIndex, matchLines, "", edit));
     }
 
-    /**
-     * 档位 2–7：按由严到宽顺序尝试整行容错与单处唯一归一化匹配
-     */
+    /** 档位 2–7：精确失配后由严到宽依次放宽空白、缩进与标点条件，先命中先返回。 */
     static List<Match> locateTolerant(String normalized, List<LineSpan> spans, String search, String replacement,
             ExactEditBatch.Edit edit, int editIndex, String displayPath) {
+        // 剥离末尾换行拆出搜索行；若搜索行数本身多于文件总行数，只能直接试折叠空白档
         boolean endsWithNewline = search.endsWith("\n");
         String core = endsWithNewline ? search.substring(0, search.length() - 1) : search;
         if (core.isEmpty()) {
@@ -63,6 +59,7 @@ final class ExactEditMatcher {
         CollapsedQuery collapsedQuery = new CollapsedQuery(normalized, spans, search, needleLines,
                 endsWithNewline, replacement, edit, editIndex, displayPath);
         if (needleLines.length > spans.size()) return locateByCollapsedWhitespaceAndUnicode(collapsedQuery);
+        // 严格按风险从低到高的顺序逐档试探，哪一档先找到就立刻返回
         List<Match> trailing =
                 locateByTrailingWhitespace(spans, needleLines, endsWithNewline, replacement, edit, editIndex);
         if (!trailing.isEmpty()) return trailing;
@@ -90,9 +87,7 @@ final class ExactEditMatcher {
         return true;
     }
 
-    /**
-     * 档位 2：逐行忽略行尾空白
-     */
+    /** 档位 2：逐行忽略行尾空白，适合尾随空格不同但正文完全一致的情况。 */
     private static List<Match> locateByTrailingWhitespace(List<LineSpan> spans, String[] needleLines,
             boolean endsWithNewline, String replacement, ExactEditBatch.Edit edit, int editIndex) {
         int windowSize = needleLines.length;
@@ -109,11 +104,10 @@ final class ExactEditMatcher {
                 new MatchContext(ExactEditTextSupport.spanTexts(spans), editIndex, windowSize, "忽略行尾空白后", edit));
     }
 
-    /**
-     * 档位 3：整体缩进偏移（至少包含一行非空内容，相对缩进必须完全一致）
-     */
+    /** 档位 3：允许整体缩进平移（各行相对缩进必须严丝合缝），命中后自动把新代码对齐到文件缩进。 */
     private static List<Match> locateByRelativeIndent(List<LineSpan> spans, String[] needleLines,
             boolean endsWithNewline, String replacement, ExactEditBatch.Edit edit, int editIndex) {
+        // 先剥掉 old_string 的公共最浅缩进，得到相对缩进模板
         String searchBaseIndent = ExactEditTextSupport.commonMinIndent(needleLines);
         if (searchBaseIndent == null) {
             return List.of();
@@ -122,6 +116,7 @@ final class ExactEditMatcher {
         if (dedentedNeedle == null) {
             return List.of();
         }
+        // 滑动窗口先用首行去空白快筛，再核对整段相对缩进，命中后重算替换文本缩进
         int windowSize = needleLines.length;
         String firstNeedleStripped = dedentedNeedle[0].strip();
         List<Match> candidates = new ArrayList<>();
@@ -142,14 +137,13 @@ final class ExactEditMatcher {
                 new MatchContext(ExactEditTextSupport.spanTexts(spans), editIndex, windowSize, "忽略整体缩进差异后", edit));
     }
 
-    /**
-     * 档位 4：逐行忽略首尾空白（对 Python/YAML 等缩进敏感文件禁用）
-     */
+    /** 档位 4：逐行忽略首尾空白（对 Python/YAML 禁用，防破坏靠缩进决定层级的代码）。 */
     private static List<Match> locateByTrimmedLines(List<LineSpan> spans, String[] needleLines, boolean endsWithNewline,
             String replacement, ExactEditBatch.Edit edit, int editIndex, String displayPath) {
         if (ExactEditTextSupport.isIndentSensitivePath(displayPath) || !ExactEditTextSupport.hasNonBlankLine(needleLines)) {
             return List.of();
         }
+        // 逐窗口按去首尾空白比对，命中后以首条非空行的缩进差把替换文本贴齐原文
         int windowSize = needleLines.length;
         String searchIndent = ExactEditTextSupport.firstNonBlankIndent(needleLines);
         List<Match> candidates = new ArrayList<>();
@@ -167,14 +161,13 @@ final class ExactEditMatcher {
                 new MatchContext(ExactEditTextSupport.spanTexts(spans), editIndex, windowSize, "忽略首尾空白后", edit));
     }
 
-    /**
-     * 档位 5：Unicode 弯引号/破折号/不间断空格归一化与空白容错（与 Codex V4A 对齐）
-     */
+    /** 档位 5：把弯引号、破折号、不间断空格归一化成 ASCII 后再逐行比对，缩进敏感文件保留前导缩进。 */
     private static List<Match> locateByUnicodePunctuation(List<LineSpan> spans, String[] needleLines,
             boolean endsWithNewline, String replacement, ExactEditBatch.Edit edit, int editIndex, String displayPath) {
         if (!ExactEditTextSupport.hasNonBlankLine(needleLines)) {
             return List.of();
         }
+        // 先分别把搜索行和文件行做一次标点归一化，避免内层循环重复转换
         boolean indentSensitive = ExactEditTextSupport.isIndentSensitivePath(displayPath);
         int windowSize = needleLines.length;
         String[] normNeedle = new String[windowSize];
@@ -187,6 +180,7 @@ final class ExactEditMatcher {
             String normalizedLine = ExactEditTextSupport.normalizeUnicodePunctuation(spans.get(i).getText());
             normSpans[i] = indentSensitive ? normalizedLine.stripTrailing() : normalizedLine.strip();
         }
+        // 滑窗匹配归一化数组，缩进敏感文件原样写入 replacement，其余按文件首行缩进对齐
         String searchIndent = ExactEditTextSupport.firstNonBlankIndent(needleLines);
         List<Match> candidates = new ArrayList<>();
         for (int i = 0; i <= spans.size() - windowSize; i++) {
@@ -201,14 +195,13 @@ final class ExactEditMatcher {
                 ExactEditTextSupport.spanTexts(spans), editIndex, windowSize, "归一化 Unicode 标点与空白后", edit));
     }
 
-    /**
-     * 档位 6：多行非空行序列唯一匹配（容忍空行增删漂移，对 Python/YAML 等缩进敏感文件禁用，至少 3 个非空行才启用）
-     */
+    /** 档位 6：忽略中间空行增删的非空行序列匹配（仅对非缩进敏感文件且至少 3 条非空行才启用）。 */
     private static List<Match> locateByNonBlankLines(List<LineSpan> spans, String[] needleLines,
             boolean endsWithNewline, String replacement, ExactEditBatch.Edit edit, int editIndex, String displayPath) {
         if (ExactEditTextSupport.isIndentSensitivePath(displayPath)) {
             return List.of();
         }
+        // 提取搜索块和文件各自的非空行序列，至少 3 行才敢放宽空行，防短片段误匹配
         List<String> needleNonBlank = new ArrayList<>();
         for (String line : needleLines) {
             String trimmed = line.strip();
@@ -232,6 +225,7 @@ final class ExactEditMatcher {
         if (need > fileNonBlankText.size()) {
             return List.of();
         }
+        // 在非空行序列里滑窗比对，并把命中反映射回包含中间空行的原始起止行跨度
         String searchIndent = ExactEditTextSupport.firstNonBlankIndent(needleLines);
         List<Match> candidates = new ArrayList<>();
         for (int i = 0; i <= fileNonBlankText.size() - need; i++) {
@@ -252,10 +246,9 @@ final class ExactEditMatcher {
                 ExactEditTextSupport.spanTexts(spans), editIndex, needleLines.length, "忽略空行差异后", edit));
     }
 
-    /**
-     * 档位 7：单处唯一空白/换行/Unicode 智能引号归一化匹配；多处命中一律按歧义拒绝，绝不猜测
-     */
+    /** 档位 7：折叠连续空白/换行并归一化标点的兜底匹配；仅单处唯一命中放行，多处一律报错不瞎猜。 */
     private static List<Match> locateByCollapsedWhitespaceAndUnicode(CollapsedQuery query) {
+        // 缩进敏感文件禁止跨行折叠，避免把多行结构扁平化后错改层级
         boolean indentSensitive = ExactEditTextSupport.isIndentSensitivePath(query.getDisplayPath());
         if (indentSensitive && query.getNeedleLines().length > 1) {
             return List.of();
@@ -264,6 +257,7 @@ final class ExactEditMatcher {
         if (collapsedNeedle.getText().isEmpty()) {
             return List.of();
         }
+        // 在折叠后的全文里找所有命中，唯一命中才允许放行
         CollapsedText collapsedSource = ExactEditTextSupport.collapseWhitespaceAndUnicode(query.getNormalized());
         List<Match> candidates =
                 collectCollapsedCandidates(query, collapsedSource, collapsedNeedle.getText(), indentSensitive);
@@ -278,11 +272,13 @@ final class ExactEditMatcher {
                 Math.max(1, query.getNeedleLines().length), "归一化空白/换行/Unicode 标点后", query.getEdit()), null, false);
     }
 
+    /** 在折叠文本上依次扫描命中，并借助偏移映射表反查回原始文件的字符区间。 */
     private static List<Match> collectCollapsedCandidates(CollapsedQuery query, CollapsedText source, String needle,
             boolean indentSensitive) {
         List<Match> candidates = new ArrayList<>();
         String haystack = source.getText();
         int needleLen = needle.length();
+        // 每次命中后直接跳过整段 needleLen，超过最大歧义上限即停止收集
         int cursor = haystack.indexOf(needle);
         while (cursor >= 0) {
             int rawStart = source.getStartOffsets()[cursor];
@@ -296,6 +292,7 @@ final class ExactEditMatcher {
         return candidates;
     }
 
+    /** 把折叠命中还原成原始 Match：覆盖整行正文时按整行对齐缩进，否则按行内切片精准替换。 */
     private static Match buildCollapsedMatch(CollapsedQuery query, int rawStart, int rawEnd, boolean indentSensitive) {
         List<LineSpan> spans = query.getSpans();
         int startLineIdx = ExactEditTextSupport.findSpanIndex(spans, rawStart);
@@ -303,6 +300,7 @@ final class ExactEditMatcher {
         if (indentSensitive && startLineIdx != endLineIdx) {
             return null;
         }
+        // 若命中的起止前后只剩空白，升级成整行替换并同步缩进与末尾换行
         if (!indentSensitive
                 && isWholeLineContentMatch(query.getNormalized(), spans, startLineIdx, endLineIdx, rawStart, rawEnd)) {
             int windowSize = endLineIdx - startLineIdx + 1;
@@ -317,6 +315,7 @@ final class ExactEditMatcher {
             return new Match(spans.get(startLineIdx).getStart(), last.getEnd() + (includeNewline ? 1 : 0),
                     startLineIdx + 1, endLineIdx + 1, aligned, true);
         }
+        // 行内片段替换时，去掉 replacement 里重复带上的前导空白
         String inlineReplacement = trimInlineReplacementEdge(query.getSearch(), query.getReplacement());
         return new Match(rawStart, rawEnd, startLineIdx + 1, endLineIdx + 1, inlineReplacement, true);
     }
@@ -329,14 +328,17 @@ final class ExactEditMatcher {
         return replacement;
     }
 
+    /** 判断折叠命中区间的左右两侧是否只剩空白，用来决定能不能按整行替换。 */
     private static boolean isWholeLineContentMatch(String normalized, List<LineSpan> spans, int startLineIdx,
             int endLineIdx, int rawStart, int rawEnd) {
+        // 检查首行命中起点之前是否全是可折叠空白
         int lineStart = spans.get(startLineIdx).getStart();
         for (int i = lineStart; i < rawStart; i++) {
             if (!ExactEditTextSupport.isCollapsibleWhitespace(ExactEditTextSupport.mapUnicodeChar(normalized.charAt(i)))) {
                 return false;
             }
         }
+        // 再检查末行命中终点之后是否全是可折叠空白
         int lineEnd = spans.get(endLineIdx).getEnd();
         for (int i = rawEnd; i < lineEnd; i++) {
             if (!ExactEditTextSupport.isCollapsibleWhitespace(ExactEditTextSupport.mapUnicodeChar(normalized.charAt(i)))) {

@@ -43,8 +43,10 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         super(Args.class, paths, snapshots, reads);
     }
 
+    /** 执行普通文件移动或重命名：校验路径、目标冲突和读守卫，记录写前写后快照后落盘。 */
     @Override
     protected ToolResult executeResult(Args args) {
+        // 解析源/目标可写叶子路径，只允许移动普通文件，拒绝目录、符号链接与原地不动
         String rawSource = args.source();
         String rawDest = args.destination();
         boolean overwrite = args.overwrite();
@@ -74,12 +76,14 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
             return ToolResult.text("ERROR: 非法目标路径: " + rawDest);
         }
 
+        // 检查先读后改与新鲜度守卫，防止盲覆盖未读过的目标或过期的源文件
         boolean overwritingExisting = !caseOnlyRename && overwrite && Files.exists(dest, LinkOption.NOFOLLOW_LINKS);
         String guardError = checkReadGuard(source, dest, rawSource, rawDest, overwritingExisting);
         if (guardError != null) {
             return ToolResult.text(guardError);
         }
 
+        // 建父目录、记写前快照、执行移动（仅大小写改名走两步中转），再补写后快照与读标记
         String srcShown = paths.display(source);
         String destShown = paths.display(dest);
         try {
@@ -103,11 +107,14 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         }
     }
 
+    /** 校验读守卫：覆盖已有目标时要求源（非二进制）和目标都已读且未过期，普通移动只核对已读源的新鲜度。 */
     private String checkReadGuard(Path source, Path dest, String rawSource, String rawDest,
                                   boolean overwritingExisting) {
         if (reads == null) {
             return null;
         }
+
+        // 覆盖已有文件风险高：源文本与被覆盖目标都必须先读过且没被外部改过
         if (overwritingExisting) {
             if (!reads.isObserved(source) && !isLikelyBinary(source)) {
                 return "ERROR: 移动前请先读取源文件: " + rawSource;
@@ -123,12 +130,15 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
             }
             return null;
         }
+
+        // 非覆盖移动：如果之前读过源文件，确认它期间没被外部改过
         if (reads.isObserved(source) && !reads.isFresh(source)) {
             return "ERROR: 源文件已发生外部变更，请重新读取后再移动: " + rawSource;
         }
         return null;
     }
 
+    /** 大小写不敏感文件系统上的同文件改名：先移到同目录临时名再改目标名，第二步失败时尽力回滚。 */
     private static void moveCaseOnly(Path source, Path dest) throws IOException {
         Path temporary = source.resolveSibling(".pilot-move-" + UUID.randomUUID());
         Files.move(source, temporary);
@@ -164,8 +174,11 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
         return written;
     }
 
+    /** 检查目标路径是否已存在：区分同文件仅大小写改名、未授权覆盖以及非普通文件目标。 */
     private static DestinationCheck inspectDestination(Path source, Path dest, String rawDest, boolean overwrite) {
         if (!Files.exists(dest, LinkOption.NOFOLLOW_LINKS)) return new DestinationCheck(false, null);
+
+        // 在 macOS/Windows 上同目录仅改大小写时 Files.exists 会返回 true，用 isSameFile 识别真身
         boolean caseOnly;
         try {
             caseOnly = !Files.isSymbolicLink(dest)
@@ -178,6 +191,8 @@ public class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
             return new DestinationCheck(false, "ERROR: 移动失败: " + failure.getMessage());
         }
         if (caseOnly) return new DestinationCheck(true, null);
+
+        // 非同文件改名时，必须显式传 overwrite=true 且目标不能是目录或符号链接
         if (!overwrite) {
             return new DestinationCheck(false, "ERROR: 目标文件已存在（如需覆盖请显式传 overwrite=true）: " + rawDest);
         }

@@ -16,6 +16,7 @@ final class LspServerReplies {
     private LspServerReplies() {
     }
 
+    /** 按服务端主动请求的方法构造协议应答，避免语言服务器干等客户端响应而卡死 */
     static Map<String, Object> reply(JsonNode message, String method, Path workspace) {
         Map<String, Object> reply = new LinkedHashMap<>();
         reply.put("jsonrpc", "2.0");

@@ -42,8 +42,10 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
 
+    /** 执行整文件新建或覆盖：先做路径与读守卫校验，保留原编码和换行符原子落盘，最后追加写后语法诊断。 */
     @Override
     protected ToolResult executeResult(Args args) {
+        // 解析可写路径，已存在文件必须通过“普通文件 + 先读后写 + 未被外部改动”检查
         String rawPath = args.path();
         String content = args.content() == null ? "" : args.content();
         Path file;
@@ -72,6 +74,7 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
                 ? existingDecoded.encode(contentToWrite)
                 : contentToWrite.getBytes(StandardCharsets.UTF_8);
 
+        // 写前抓诊断基线与快照，原子写盘后更新读守卫并追加净新增语法报错
         Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
         String baseResult;
         try {
@@ -94,6 +97,7 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         return new ToolResult(finalText, List.of(shown), List.of());
     }
 
+    /** 覆盖已有文件前的三重校验：拒绝目录和软链、要求先读过且期间未被外部修改。 */
     private String validateExistingTarget(Path file, String rawPath) {
         if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return "ERROR: 仅支持写入普通文件，不支持目录或符号链接: " + rawPath;
@@ -107,6 +111,7 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         return null;
     }
 
+    /** 覆盖前按编码嗅探读回原文件；若原文件是二进制或过大则拒绝覆盖。 */
     private static ExistingLoad loadExistingFile(Path file, String shown, boolean existed) {
         if (!existed) return new ExistingLoad(null, null);
         try {
@@ -129,6 +134,7 @@ public class WriteFileTool extends FileWriteTool<WriteFileTool.Args> {
         }
     }
 
+    /** 如果原文件主要使用 CRLF 或 CR 换行，把待写入内容转换成同样的换行符避免整文件 git diff 变红。 */
     private static String preserveExistingEol(String content, String beforeText) {
         if (beforeText == null || (beforeText.indexOf('\n') < 0 && beforeText.indexOf('\r') < 0)) {
             return content;

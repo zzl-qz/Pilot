@@ -68,6 +68,7 @@ class SearchToolIgnoreRules {
         return new SearchToolIgnoreRules(root.toAbsolutePath().normalize());
     }
 
+    /** 判断指定文件或目录是否被从根到父目录的任意层级 .gitignore/.ignore 规则忽略。 */
     boolean isIgnored(Path candidate, boolean directory) {
         if (root == null || candidate == null) {
             return false;
@@ -105,6 +106,7 @@ class SearchToolIgnoreRules {
         return rulesByDir.computeIfAbsent(dir, SearchToolIgnoreRules::loadDirectoryRules);
     }
 
+    /** 懒加载单个目录下的 .gitignore 和 .ignore 文件（跳过符号链接与超大文件）。 */
     private static List<Rule> loadDirectoryRules(Path dir) {
         List<Rule> parsed = new ArrayList<>();
         for (String fileName : IGNORE_FILE_NAMES) {
@@ -132,6 +134,7 @@ class SearchToolIgnoreRules {
         }
     }
 
+    /** 解析单行 ignore 规则，拆出 ! 取反、末尾 / 仅目录、含 / 路径锚定标记并编译成正则。 */
     private static Rule parseLine(String rawLine) {
         if (rawLine == null) {
             return null;
@@ -140,6 +143,8 @@ class SearchToolIgnoreRules {
         if (line.isEmpty() || line.startsWith("#")) {
             return null;
         }
+
+        // 提取前导 !（取反放行）与末尾 /（只匹配目录）修饰符
         boolean negated = false;
         if (line.startsWith("!")) {
             negated = true;
@@ -155,6 +160,8 @@ class SearchToolIgnoreRules {
         if (line.isEmpty()) {
             return null;
         }
+
+        // 含斜杠的规则锚定到当前 ignore 文件所在目录的相对路径，编译失败则静默忽略该行
         boolean anchored = line.startsWith("/") || line.contains("/");
         if (line.startsWith("/")) {
             line = line.substring(1);
@@ -176,6 +183,7 @@ class SearchToolIgnoreRules {
         return ignored;
     }
 
+    /** 依次叠加从工作区根目录到当前目录的规则，后者（含 ! 取反规则）覆盖前者结果。 */
     private boolean evaluateRules(List<Path> ancestors, Path target, boolean directory) {
         String basename = target.getFileName().toString();
         boolean ignored = false;

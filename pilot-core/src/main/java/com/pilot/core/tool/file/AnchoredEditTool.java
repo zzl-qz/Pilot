@@ -84,6 +84,7 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
         return executeResult(args).text();
     }
 
+    /** 校验非空文件列表并执行跨文件原子事务，任何异常转成可读错误文本返回给模型 */
     @Override
     protected ToolResult executeResult(Args args) {
         if (args.files() == null || args.files().isEmpty()) {
@@ -97,6 +98,7 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
         }
     }
 
+    /** 拼接主异常和挂在 suppressed 里的回滚异常，避免回滚失败信息被吞掉 */
     private static String formatFailureMessage(Throwable failure) {
         String base = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
         Throwable[] suppressed = failure.getSuppressed();
@@ -125,6 +127,7 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
         return targets.isEmpty() ? Map.of() : Map.of("targets", String.join(",", targets));
     }
 
+    /** 事务主流程：先全量暂存校验 -> 采诊断基线和写前快照 -> 落盘前二次复核新鲜度 -> 原子提交并追加诊断 */
     private ToolResult commitTransaction(List<FilePatch> patches) throws IOException {
         EditTransaction transaction = new EditTransaction();
         Map<Path, List<LineChange>> changes = stageAllPatches(transaction, patches);
@@ -148,6 +151,7 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
         return new ToolResult(finalMessage, changedPaths, List.of());
     }
 
+    /** 逐个校验目标路径不重复且已读新鲜，并在内存中暂存所有文件的新内容 */
     private Map<Path, List<LineChange>> stageAllPatches(EditTransaction transaction, List<FilePatch> patches)
             throws IOException {
         Map<Path, List<LineChange>> changes = new LinkedHashMap<>();
@@ -161,9 +165,11 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
         return changes;
     }
 
+    /** 解析单个文件的锚点操作、核对涉及行已被读取过并在内存中生成编码后的新字节 */
     private List<LineChange> stageSingleFile(EditTransaction transaction, Path resolved, FilePatch patch)
             throws IOException {
         try {
+            // 1. 解析锚点步骤并按行号排好序，交由 ReadGuard 确认要改的区间都读过
             List<AnchoredEditOperation> operations = parseOperations(patch.operations());
             List<LineChange> changes = operations.stream()
                     .map(AnchoredEditTool::lineChange)
@@ -171,16 +177,20 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
                     .toList();
             String unseen = readGuard.checkEdit(resolved, changes);
             Checks.isTrue(unseen.isEmpty(), () -> new IllegalStateException(unseen));
+
+            // 2. 按原编码解码、应用行指纹补丁，再按原编码编回字节暂存到事务中
             EditableText.DecodedText decoded = EditableText.readDecodedForReplacement(resolved, patch.path());
             String updatedText = AnchoredPatch.applyToContent(patch.path(), decoded.text(), operations);
             transaction.stageEncodedContent(resolved, updatedText, decoded.encode(updatedText));
             return changes;
         } catch (RuntimeException failure) {
+            // 锚点失配时立即作废该文件的已交付视图，确保后续重读能拿到最新行指纹
             readGuard.invalidateDeliveredView(resolved);
             throw failure;
         }
     }
 
+    /** 把单条锚点编辑换算成 ReadGuard 追踪用的行区间与行数净增减量 */
     private static LineChange lineChange(AnchoredEditOperation operation) {
         int start = operation.startAnchor().lineNumber();
         int end = operation.endAnchor().lineNumber();
@@ -191,6 +201,7 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
         return new LineChange(start, end, added - removed);
     }
 
+    /** 校验文件在本轮已经读过且磁盘上没有被外部悄悄改动 */
     private void ensureFileObservedAndFresh(Path resolved, String rawPath) {
         Checks.isTrue(readGuard.isObserved(resolved), () -> new IllegalStateException(
                 "File \"" + rawPath + "\" was not read in this run: expected read_file or read_symbol before editing"));
@@ -198,6 +209,7 @@ public class AnchoredEditTool extends BoundTool<AnchoredEditTool.Args> implement
                 "File \"" + rawPath + "\" changed on disk after last read: expected fresh read_file or read_symbol before editing"));
     }
 
+    /** 事务落盘成功后同步写后快照与 ReadGuard 偏移，返回变更文件路径清单 */
     private List<String> recordCommitEffects(List<Path> modifiedFiles, Map<Path, List<LineChange>> changes) {
         List<String> displayPaths = new ArrayList<>(modifiedFiles.size());
         for (Path file : modifiedFiles) {

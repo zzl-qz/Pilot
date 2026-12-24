@@ -44,6 +44,7 @@ public class CreateFileTool extends CreateFileOperation implements WritesFiles {
         this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
 
+    /** 排他新建文件（CREATE_NEW 防竞态覆写），落盘后登记已读并拼接写后语法与内联诊断 */
     @Override
     String create(Path file, String rawPath, String content) {
         if (file.getParent() == null) {
@@ -78,6 +79,7 @@ public class CreateFileTool extends CreateFileOperation implements WritesFiles {
                 diagBaseline);
     }
 
+    /** 创建中途写盘失败时尽力删掉残缺文件，不掩盖主 IOException */
     private static void deleteCreatedFileBestEffort(Path file, boolean created) {
         if (!created) return;
         try {

@@ -73,13 +73,17 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         this.lspManager = lspManager;
     }
 
+    /** 工具执行入口：只传 path 时走文件级影响汇总，传了 symbol 时按单个符号查定义、调用点和关联测试 */
     @Override
     public String execute(Args args) {
+        // 先核对参数，symbol 和 path 至少要给一个
         String rawSymbol = args == null || args.symbol() == null ? "" : args.symbol().strip();
         String rawPath = args == null || args.path() == null ? "" : args.path().strip();
         if (rawSymbol.isEmpty() && rawPath.isEmpty()) {
             return "ERROR: impact_radius 需要提供 symbol 或 path 参数";
         }
+
+        // 按文件或按符号刷新索引、算调用影响图，并补齐调用点行号后输出报告
         try {
             if (!rawPath.isEmpty() && rawSymbol.isEmpty()) {
                 return analyzeByPath(rawPath);
@@ -96,10 +100,13 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         }
     }
 
+    /** 检查代码行里是否作为独立标识符出现（左右不能紧贴字母、数字、下划线或 $，避免子串误命中） */
     static boolean containsIdentifier(String line, String identifier) {
         if (Texts.isBlank(line) || Texts.isBlank(identifier)) {
             return false;
         }
+
+        // 逐个出现位置核对左右边界字符，撞到更长标识符的一部分就继续往后找
         int len = identifier.length();
         int idx = line.indexOf(identifier);
         while (idx >= 0) {
@@ -114,15 +121,20 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         return false;
     }
 
+    /** 按整个文件维度分析影响半径：先强刷该文件索引，再聚合文件内所有长度 > 2 的符号调用面 */
     private String analyzeByPath(String rawPath) throws IOException {
         Path resolved = pathValidator.resolve(rawPath);
         if (!Files.isRegularFile(resolved)) {
             return "ERROR: 文件不存在或不是普通文件: " + rawPath;
         }
+
+        // 必须先刷新当前文件再刷新工作区，确保刚改完的符号定义马上生效
         codeIndex.refreshFile(resolved);
         codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
         String relPath = pathValidator.display(resolved).replace('\\', '/');
         ImpactReport report = codeGraph.analyzeFileImpactRadius(relPath, this::isVisible);
+
+        // 跳过 1~2 字符短符号（如 id、fn）防止扫调用行号时噪音爆炸
         Set<String> targetNames = new LinkedHashSet<>();
         for (SymbolEntry def : report.definitions()) {
             if (def.name().length() > 2) {
@@ -132,6 +144,7 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         return formatReport(report, collectCallSites(report, targetNames), List.of(relPath));
     }
 
+    /** 汇总各引用文件的调用行号：先吃热 LSP 的精确结果，没覆盖到的文件再走本地源码扫描补齐 */
     private Map<String, Set<Integer>> collectCallSites(ImpactReport report, Set<String> targetNames) {
         Map<String, Set<Integer>> linesByFile = new LinkedHashMap<>();
         mergeWarmLspCallSites(report, linesByFile);
@@ -144,10 +157,13 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         return linesByFile;
     }
 
+    /** 利用已热启动的 LSP 补精确调用行号；未就绪或出错时静默跳过，交由本地扫描兜底 */
     private void mergeWarmLspCallSites(ImpactReport report, Map<String, Set<Integer>> linesByFile) {
         if (lspManager == null || report.definitions().isEmpty()) {
             return;
         }
+
+        // 取主定义文件并确认对应 LSP 已运行且支持 referencesProvider
         SymbolEntry primary = report.definitions().getFirst();
         Path defFile;
         try {
@@ -164,6 +180,8 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         if (langId.isEmpty()) {
             return;
         }
+
+        // includeDeclaration 传 false，只收真正的调用点行号
         int col = findSymbolColumnZeroBased(defFile, primary.startLine(), primary.name());
         try {
             JsonNode refs = client.references(defFile, langId, Math.max(0, primary.startLine() - 1), col, false);
@@ -180,11 +198,14 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         }
     }
 
+    /** 把单条 LSP Location 转成“工作区相对路径 -> 1-based 行号”记入结果表 */
     private void recordLspLocation(JsonNode ref, Map<String, Set<Integer>> linesByFile) {
         String uri = ref.path("uri").asText("");
         if (uri.isEmpty()) {
             return;
         }
+
+        // 校验路径不能越出工作区边界，LSP 0-based 行号转 1-based 后去重记录
         try {
             Path p = Path.of(URI.create(uri));
             if (!pathValidator.allows(p)) {
@@ -200,6 +221,7 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         }
     }
 
+    /** 定位定义行里符号名的 0-based 列号，给 LSP references 请求做光标定位 */
     private int findSymbolColumnZeroBased(Path file, int oneBasedLine, String symbolName) {
         try {
             List<String> lines = readDecodedLines(file);
@@ -212,6 +234,7 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         return 0;
     }
 
+    /** 本地扫描单个引用文件：剥离注释和字符串后找出命中的调用行号（最多收 6 行） */
     private Set<Integer> findCodeLinesInFile(String relativePath, Set<String> targetNames) {
         try {
             Path file = pathValidator.resolve(relativePath);
@@ -225,6 +248,7 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         }
     }
 
+    /** 从掩码后的代码行中收集最多 MAX_CALL_SITES_PER_FILE 个命中行号 */
     private static Set<Integer> collectMatchedLineNumbers(List<String> masked, Set<String> targetNames) {
         Set<Integer> matched = new TreeSet<>();
         for (int i = 0; i < masked.size() && matched.size() < MAX_CALL_SITES_PER_FILE; i++) {
@@ -240,6 +264,7 @@ public class ImpactRadiusTool extends BoundTool.ParallelReadOnly<ImpactRadiusToo
         return false;
     }
 
+    /** 组装影响半径报告：依次列出定义、带行号引用文件、受影响测试文件与推荐增量测试命令 */
     private String formatReport(ImpactReport report, Map<String, Set<Integer>> callSites, List<String> changedScope) {
         StringBuilder output = new StringBuilder();
         output.append("Impact radius for ").append(report.symbolName()).append('\n');

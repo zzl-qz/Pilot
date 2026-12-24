@@ -44,20 +44,26 @@ final class FileOutlineParser {
     private FileOutlineParser() {
     }
 
+    /** 判断符号类型是否属于类/接口/结构体等容器型定义 */
     static boolean isTypeKind(String kind) {
         return "class".equals(kind) || "interface".equals(kind) || "record".equals(kind) || "enum".equals(kind)
                 || "struct".equals(kind) || "trait".equals(kind) || "type".equals(kind);
     }
 
+    /** 符号提取总入口：Vue 先剥出 script 块，优先走原生 Tree-sitter AST，不可用时回退正则解析 */
     static List<Symbol> extract(String ext, String[] lines) {
         if (ext == null || ext.isBlank() || lines == null || lines.length == 0) {
             return List.of();
         }
+
+        // Vue 单文件把非 script 区域清空但保留行号，后续按 ts 语法直接解析
         String parseExt = "vue".equals(ext) ? "ts" : ext;
         String[] parseLines = "vue".equals(ext) ? extractVueScriptLines(lines) : lines;
         if ("vue".equals(ext) && isAllBlank(parseLines)) {
             return List.of();
         }
+
+        // 原生 AST 精度最高；原生库未加载或不支持该扩展名时走纯 Java 兜底解析
         var nativeAst = PilotNativeAst.extract(parseExt, String.join("\n", parseLines), false);
         if (nativeAst.isPresent()) {
             return mapNativeSymbols(nativeAst.get().symbols());
@@ -65,6 +71,7 @@ final class FileOutlineParser {
         return extractFallback(parseExt, parseLines);
     }
 
+    /** 把原生 AST 返回的符号列表转成统一 Symbol 结构，并截断过长签名 */
     static List<Symbol> mapNativeSymbols(List<PilotNativeAst.SymbolInfo> infos) {
         List<Symbol> mapped = new ArrayList<>(infos.size());
         for (PilotNativeAst.SymbolInfo info : infos) {
@@ -75,10 +82,13 @@ final class FileOutlineParser {
         return mapped;
     }
 
+    /** 纯 Java 兜底分发：按文件扩展名路由到各语言的轻量正则提取器 */
     static List<Symbol> extractFallback(String ext, String[] lines) {
         if (ext == null || lines == null || lines.length == 0) {
             return List.of();
         }
+
+        // 主流语言各自精确匹配，未列举的扩展名交给通用关键词兜底
         return switch (ext) {
             case "java" -> extractJava(lines);
             case "kt", "kts" -> extractKotlin(lines);
@@ -105,7 +115,9 @@ final class FileOutlineParser {
         return masked;
     }
 
+    /** 逐行推进 Vue script 状态机：块内遇到闭合标签截断后退出，块外遇到开始标签截去前缀进入 */
     private static boolean stepVueScriptLine(String line, boolean inScript, String[] masked, int index) {
+        // 已在 <script> 块内：检查本行是否提前闭合，闭合则只保留 </script> 前半段
         if (inScript) {
             Matcher close = VUE_SCRIPT_CLOSE.matcher(line);
             if (close.find()) {
@@ -115,11 +127,15 @@ final class FileOutlineParser {
             masked[index] = line;
             return true;
         }
+
+        // 块外寻找 <script ...> 开始标签，自闭合标签（<script .../>）不含代码体直接置空
         Matcher open = VUE_SCRIPT_OPEN.matcher(line);
         if (!open.find() || open.group().endsWith("/>")) {
             masked[index] = "";
             return false;
         }
+
+        // 处理单行写完 <script>...</script> 的情况，避免误把后续模板行吃进脚本块
         String tail = line.substring(open.end());
         Matcher close = VUE_SCRIPT_CLOSE.matcher(tail);
         if (close.find()) {
@@ -137,11 +153,15 @@ final class FileOutlineParser {
         boolean inBlockComment = false;
         for (int i = 0; i < lines.length; i++) {
             String raw = lines[i];
+
+            // 超长压缩行不做正则扫描防卡顿，但仍要检查有没有把未结束的块注释关掉
             if (raw.length() > MAX_REGEX_LINE_LENGTH) {
                 inBlockComment = inBlockComment && !raw.contains("*/");
                 continue;
             }
             String trimmed = raw.strip();
+
+            // 维护 /* ... */ 块注释跨行状态，并过滤单行注释和 Javadoc 星号行
             if (inBlockComment) {
                 inBlockComment = !trimmed.contains("*/");
                 continue;
@@ -155,6 +175,7 @@ final class FileOutlineParser {
         }
     }
 
+    /** 计算行首视觉缩进（Tab 按 4 空格折算），用来粗判嵌套成员 */
     static int leadingSpaces(String line) {
         int count = 0;
         while (count < line.length()) {
@@ -170,6 +191,7 @@ final class FileOutlineParser {
         return count;
     }
 
+    /** 去掉签名末尾多余的 '{'，让大纲展示更清爽 */
     static String trimTrailingBrace(String text) {
         if (text.endsWith("{")) {
             return text.substring(0, text.length() - 1).stripTrailing();
@@ -181,6 +203,7 @@ final class FileOutlineParser {
         return Texts.oneLine(text, MAX_SIGNATURE_CHARS);
     }
 
+    /** 判断整个行数组是否全是空白行 */
     private static boolean isAllBlank(String[] lines) {
         for (String line : lines) {
             if (line != null && !line.isBlank()) {
@@ -190,10 +213,13 @@ final class FileOutlineParser {
         return true;
     }
 
+    /** 把原生 AST 的大写枚举名统一映射成小写展示类型 */
     private static String mapNativeKind(String raw) {
         if (raw == null) {
             return "function";
         }
+
+        // 构造器与测试函数统一归到 method，方便上层按 kind=method 筛选
         return switch (raw.toUpperCase(Locale.ROOT)) {
             case "CLASS" -> "class";
             case "STRUCT" -> "struct";
@@ -208,6 +234,7 @@ final class FileOutlineParser {
         };
     }
 
+    /** Java 兜底提取：先剥掉行首内联注解，再按“先类型、后方法”顺序识别 */
     private static List<Symbol> extractJava(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
         scanCStyleLines(lines, (i, raw) -> {
@@ -215,11 +242,15 @@ final class FileOutlineParser {
             if (trimmed.startsWith("import ") || trimmed.startsWith("package ")) {
                 return;
             }
+
+            // 剥掉行首内联注解（如 @Override）后还原缩进，避免干扰正则匹配
             String effective = stripLeadingAnnotations(trimmed);
             if (effective.isEmpty()) {
                 return;
             }
             String effectiveLine = effective.equals(trimmed) ? raw : " ".repeat(leadingSpaces(raw)) + effective;
+
+            // 先匹配 class/interface/record/enum，没命中再尝试按方法或构造器识别
             Matcher typeMatch = JAVA_TYPE.matcher(effectiveLine);
             if (typeMatch.find()) {
                 String kind = typeMatch.group(1).replace("@", "");
@@ -250,6 +281,7 @@ final class FileOutlineParser {
         return current;
     }
 
+    /** 识别单行或跨行 Java 方法/构造器声明，过滤掉控制语句和普通函数调用 */
     private static Symbol matchJavaMethod(String[] lines, int index, String raw, String trimmed, String displayLine) {
         // 方法签名里不会在 '(' 前出现 '='，排除字段初始化与 lambda 赋值
         int paren = trimmed.indexOf('(');
@@ -277,6 +309,7 @@ final class FileOutlineParser {
         return new Symbol(index + 1, name, "method", clipSignature(trimTrailingBrace(shown)), true);
     }
 
+    /** 把折成多行的 Java 方法头拼接起来（最多向下看 2 行），直到遇到 '{' 或 ';' */
     private static String joinJavaSignature(String[] lines, int index, String raw, String trimmed) {
         if (trimmed.endsWith("{") || trimmed.endsWith(";")) {
             return raw;
@@ -292,6 +325,7 @@ final class FileOutlineParser {
         return joined.toString();
     }
 
+    /** Kotlin 兜底提取：识别类、接口、object、顶层或成员 fun 及 typealias */
     private static List<Symbol> extractKotlin(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
         scanCStyleLines(lines, (i, raw) -> {
@@ -306,16 +340,21 @@ final class FileOutlineParser {
         return symbols;
     }
 
+    /** TS/JS 兜底提取：依次匹配类型声明、具名函数、const 箭头/CJS 导出函数以及类内方法 */
     private static List<Symbol> extractTypeScript(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
         scanCStyleLines(lines, (i, raw) -> {
             String trimmed = raw.strip();
+
+            // 1. 先匹配 class / interface / enum / type / namespace
             Matcher typeMatch = TS_TYPE.matcher(raw);
             if (typeMatch.find()) {
                 symbols.add(new Symbol(i + 1, typeMatch.group(2), typeMatch.group(1),
                         clipSignature(trimTrailingBrace(trimmed)), false));
                 return;
             }
+
+            // 2. 再匹配标准 function 声明和 const fn = (...) => / module.exports 风格导出函数
             Matcher fnMatch = TS_FUNCTION.matcher(raw);
             if (fnMatch.find()) {
                 symbols.add(new Symbol(i + 1, fnMatch.group(1), "function", clipSignature(trimTrailingBrace(trimmed)),
@@ -328,6 +367,8 @@ final class FileOutlineParser {
                         leadingSpaces(raw) >= 2));
                 return;
             }
+
+            // 3. 最后识别缩进的类方法，过滤掉 if/for/switch 等控制关键字误判
             Matcher method = TS_METHOD.matcher(raw);
             if (!method.find()) return;
             String name = method.group(1);

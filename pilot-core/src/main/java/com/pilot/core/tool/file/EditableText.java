@@ -32,8 +32,11 @@ final class EditableText {
 
     record DecodedText(String text, Charset charset, boolean bom) {
 
+        /** 按原字符集与原 BOM 写回字节；原为 ISO-8859-1 但新内容写入了中文等不可编码字符时自动升级 UTF-8 */
         byte[] encode(String updated) {
             String value = updated == null ? "" : updated;
+
+            // 防止老 ISO-8859-1 文件改入非 Latin1 字符后被静默编码成 '?'
             Charset effectiveCharset = StandardCharsets.ISO_8859_1.equals(charset)
                     && !charset.newEncoder().canEncode(value)
                     ? StandardCharsets.UTF_8
@@ -41,6 +44,8 @@ final class EditableText {
             if (!bom) {
                 return value.getBytes(effectiveCharset);
             }
+
+            // 原文件带 BOM 时按 UTF-8 / UTF-16LE / UTF-16BE 原样补回对应 BOM 字节头
             if (StandardCharsets.UTF_8.equals(effectiveCharset)) {
                 byte[] payload = value.getBytes(StandardCharsets.UTF_8);
                 return value.startsWith("\uFEFF")
@@ -87,7 +92,9 @@ final class EditableText {
         private boolean prevCr; // 上一字符是否为 CR（用于合并 CRLF）
         private boolean hasPending; // 当前行是否有未以换行符结束的残留字符
 
+        /** 逐字符推进换行状态机：把 CR+LF 合并算 1 行，单独 CR 或 LF 各算 1 行 */
         private void accept(int ch) {
+            // 紧跟在 \r 后的 \n 只清掉 prevCr 不再重复加行
             if (ch == '\n') {
                 if (prevCr) {
                     prevCr = false;
@@ -155,12 +162,15 @@ final class EditableText {
         return StandardCharsets.ISO_8859_1.equals(failed) ? List.of() : List.of(StandardCharsets.ISO_8859_1);
     }
 
+    /** 采样探测文件字符集：先认 UTF-16 BOM，再判非 ASCII 样本（UTF-8/GB18030/ISO-8859-1），纯 ASCII 前缀则向后深探 */
     static Charset detectCharset(Path file) throws IOException {
         try (SeekableByteChannel channel = Files.newByteChannel(file)) {
             long fileSize = channel.size();
             if (fileSize == 0) {
                 return StandardCharsets.UTF_8;
             }
+
+            // 先读头部 64KB：有 UTF-16 BOM 直接定型，有非 ASCII 字节时裁掉尾部半截多字节再严格解码判定
             byte[] sample = readChunk(channel, 0, CHARSET_SAMPLE_BYTES);
             Charset bomCharset = detectUtf16Bom(sample);
             if (bomCharset != null) {
@@ -197,6 +207,7 @@ final class EditableText {
      */
     private static Charset detectBeyondAsciiPrefix(SeekableByteChannel channel, long fileSize, long startOffset)
             throws IOException {
+        // 1. 顺序向前扫最多 1MB，一旦遇到首个非 ASCII 字节就从该位置采 64KB 窗口定编码
         long scanLimit = Math.min(fileSize, MAX_ASCII_SCAN_BYTES);
         long pos = startOffset;
         byte[] buf = new byte[CHARSET_SAMPLE_BYTES];
@@ -214,6 +225,8 @@ final class EditableText {
             }
             pos += read;
         }
+
+        // 2. 前 1MB 全是 ASCII 且文件更大时，跳读末尾 64KB 并对齐多字节边界再判一次
         if (fileSize <= pos) return StandardCharsets.UTF_8;
         long tailStart = Math.max(pos, fileSize - CHARSET_SAMPLE_BYTES);
         byte[] tail = readChunk(channel, tailStart, (int) (fileSize - tailStart));
@@ -222,6 +235,7 @@ final class EditableText {
         return classifyBytes(tail, alignedStart, tail.length - alignedStart);
     }
 
+    /** 按严格 UTF-8 -> 严格 GB18030 -> ISO-8859-1 顺序判定字节段编码 */
     private static Charset classifyBytes(byte[] bytes, int offset, int length) {
         if (tryStrictDecode(bytes, offset, length, StandardCharsets.UTF_8) != null) {
             return StandardCharsets.UTF_8;
@@ -232,10 +246,13 @@ final class EditableText {
         return StandardCharsets.ISO_8859_1;
     }
 
+    /** 随机 seek 到文件中间后可能正好劈开一个多字节字符，往后找到首个安全字符边界再解码 */
     private static int alignSeekedStart(byte[] tail) {
         if (tail.length == 0 || (tail[0] & 0x80) == 0) {
             return 0;
         }
+
+        // 优先跳到前 64 字节内第一个 ASCII 字节（对 UTF-8 和 GB18030 都绝对安全），找不到再跳过 UTF-8 续字节
         for (int i = 1; i < Math.min(tail.length, 64); i++) {
             if ((tail[i] & 0x80) == 0) {
                 return i;
@@ -391,7 +408,9 @@ final class EditableText {
         return counter.finish();
     }
 
+    /** 按双字节步进消费 UTF-16 块并跳过首字符 BOM；块尾落单的奇数字节暂存到 state[0] 等下一块拼齐 */
     private static void acceptUtf16Chunk(LineCounter counter, byte[] buf, int read, boolean littleEndian, int[] state) {
+        // 每次凑齐高/低 2 字节还原成 16 位码元，首码元为 0xFEFF（BOM）时不计入有效内容
         int i = 0;
         while (i < read) {
             if (state[0] < 0 && i + 1 >= read) {

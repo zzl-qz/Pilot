@@ -62,8 +62,11 @@ final class LocalCodeCheckerProcess {
                 .filter(Files::isRegularFile).findFirst().orElse(null);
     }
 
+    /** 构造 mvnw/gradlew 包装脚本命令：Windows 走 cmd /c，类 Unix 缺可执行位时自动用 sh 兜底 */
     static List<String> buildWrapperCommand(Path wrapper, List<String> args) {
         List<String> cmd = new ArrayList<>();
+
+        // Windows 必须套 cmd /c 才能可靠执行 .cmd/.bat 包装脚本
         if (WINDOWS) {
             cmd.add("cmd");
             cmd.add("/c");
@@ -71,6 +74,8 @@ final class LocalCodeCheckerProcess {
             cmd.addAll(args);
             return List.copyOf(cmd);
         }
+
+        // macOS/Linux 上如果仓库检出丢了 +x 权限，自动加 sh 启动避免 Permission denied
         if (Files.isExecutable(wrapper)) {
             cmd.add(wrapper.toAbsolutePath().toString());
         } else {
@@ -81,6 +86,7 @@ final class LocalCodeCheckerProcess {
         return List.copyOf(cmd);
     }
 
+    /** 构造绝对路径可执行命令，Windows 下对 .cmd/.bat 自动补 cmd /c */
     static List<String> buildExecutableCommand(Path executable, List<String> args) {
         String name = executable.getFileName().toString().toLowerCase(Locale.ROOT);
         List<String> cmd = new ArrayList<>();
@@ -107,6 +113,7 @@ final class LocalCodeCheckerProcess {
         return outcome.isTimedOut() ? TIMEOUT_SENTINEL : outcome.getOutput();
     }
 
+    /** 在指定毫秒超时内启动并等待检查子进程，捕获有界合并输出，超时或中断时安全清理整棵进程树 */
     static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis) {
         Process process = null;
         try {
@@ -152,6 +159,7 @@ final class LocalCodeCheckerProcess {
      * 清理子进程树前临时清除中断位，避免 Windows taskkill 或 POSIX ps 清理命令被自身中断导致孤儿进程残留
      */
     private static void terminateProcessSafely(Process process) {
+        // 先暂存并清掉当前线程的中断状态，防止清理进程树本身抛 InterruptedException 提前夭折
         boolean interrupted = Thread.interrupted();
         try {
             ProcessSupport.terminate(process);
@@ -161,6 +169,7 @@ final class LocalCodeCheckerProcess {
                 interrupted = true;
             }
         } finally {
+            // 清理完务必恢复中断位，不破坏上层取消语义
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }

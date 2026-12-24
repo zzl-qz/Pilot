@@ -42,12 +42,16 @@ abstract class FileWriteTool<T> extends BoundTool<T> implements WritesFiles {
         if (rawPath == null || rawPath.isBlank()) {
             return false;
         }
+
+        // 先用路径名模式快速判定（如 .env、id_rsa），命中直接拦截
         if (SensitiveFileGuard.isSensitivePath(rawPath)) {
             return true;
         }
         if (validator == null) {
             return false;
         }
+
+        // 再结合工作区忽略规则与规范化后的真实路径复核；解析越界时退回原始路径判定
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(validator.root());
         try {
             Path resolved = validator.resolve(rawPath);
@@ -62,12 +66,15 @@ abstract class FileWriteTool<T> extends BoundTool<T> implements WritesFiles {
      */
     @Override
     public boolean confirm(Map<String, Object> args) {
+        // 先检查子类声明的写入路径列表
         if (writtenPaths(args).stream().anyMatch(path -> isSensitiveTarget(paths, path))) {
             return true;
         }
         if (args == null) {
             return false;
         }
+
+        // 再兜底扫描常见路径字段名，防止有子类漏报或用了别的参数名
         for (String key : PATH_ARG_KEYS) {
             Object raw = args.get(key);
             if (raw instanceof String value && isSensitiveTarget(paths, value)) {

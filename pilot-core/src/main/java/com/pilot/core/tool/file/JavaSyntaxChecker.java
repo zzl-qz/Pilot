@@ -49,10 +49,13 @@ public final class JavaSyntaxChecker {
      * 进程内解析 Java 内存文本，返回语法级错误（Fail-Open）
      */
     public static List<FastSyntaxDiagnostics.SyntaxError> check(Path file, String displayPath, String content) {
+        // 运行在纯 JRE 下没有系统 javac 时直接放行
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null || file == null || content == null) {
             return List.of();
         }
+
+        // 去 BOM、包装内存源码并按项目 Java 版本只跑词法语法 parse，过滤级联伪错后返回
         try {
             String text = content.startsWith("\uFEFF") ? content.substring(1) : content;
             DiagnosticCollector<JavaFileObject> collector = new DiagnosticCollector<>();
@@ -67,6 +70,7 @@ public final class JavaSyntaxChecker {
         }
     }
 
+    /** 用标准 FileManager 启动 javac 并仅执行 parse()，不触发类型解析与编译输出。 */
     private static boolean parseJavaSource(JavaCompiler compiler, DiagnosticCollector<JavaFileObject> collector,
                                            JavaFileObject source, int projectRelease) throws IOException {
         try (StandardJavaFileManager fm = compiler.getStandardFileManager(
@@ -78,6 +82,7 @@ public final class JavaSyntaxChecker {
         }
     }
 
+    /** 从 javac 诊断收集器里只抽取 ERROR 级别的语法问题，忽略告警。 */
     private static List<FastSyntaxDiagnostics.SyntaxError> collectSyntaxErrors(
             DiagnosticCollector<JavaFileObject> collector, String displayPath) {
         List<FastSyntaxDiagnostics.SyntaxError> errors = new ArrayList<>();
@@ -110,6 +115,7 @@ public final class JavaSyntaxChecker {
         return 0;
     }
 
+    /** 老版本项目若因语法残缺触发 JDK 25 的紧凑源文件 package 级联报错，把它滤掉保留真正根因。 */
     private static List<FastSyntaxDiagnostics.SyntaxError> filterJavaSyntaxDiagnostics(
             List<FastSyntaxDiagnostics.SyntaxError> errors, int projectRelease) {
         if (errors.isEmpty()) return List.of();
@@ -123,6 +129,7 @@ public final class JavaSyntaxChecker {
         return filtered.isEmpty() ? List.copyOf(errors) : filtered;
     }
 
+    /** 组装 javac 任务：带 -proc:none 禁注解处理器，按需附带 --release 并在 JDK 不支持时自动降级。 */
     private static JavaCompiler.CompilationTask createJavaSyntaxTask(JavaCompiler compiler, StandardJavaFileManager fm,
                                                                      DiagnosticCollector<JavaFileObject> collector,
                                                                      JavaFileObject source, int projectRelease) {
@@ -174,10 +181,13 @@ public final class JavaSyntaxChecker {
         return 0;
     }
 
+    /** 在去注释后的 pom.xml 文本中查找指定标签里的 Java 版本号，跳过属性占位符等非数字值。 */
     private static int findMavenTagVersion(String xml, String tag) {
         String open = "<" + tag + ">";
         String close = "</" + tag + ">";
         int pos = 0;
+
+        // 逐个匹配同名标签，遇到 ${java.version} 这类占位符就继续往后找下一个
         while (pos < xml.length()) {
             int start = xml.indexOf(open, pos);
             if (start < 0) {
@@ -197,11 +207,14 @@ public final class JavaSyntaxChecker {
         return 0;
     }
 
+    /** 线性剥离 XML 中的 <!-- ... --> 注释，避免把被注释掉的旧版本配置误当生效配置。 */
     public static String stripXmlComments(String xml) {
         int start = xml.indexOf("<!--");
         if (start < 0) {
             return xml;
         }
+
+        // 逐段拷贝注释之外的正文，遇到未闭合的注释直接截断到注释起点
         StringBuilder out = new StringBuilder(xml.length());
         int pos = 0;
         while (start >= 0) {
@@ -217,7 +230,9 @@ public final class JavaSyntaxChecker {
         return out.toString();
     }
 
+    /** 从 build.gradle / build.gradle.kts 中去掉单行注释后按常见 toolchain/release 写法提取 Java 版本。 */
     private static int extractGradleJavaRelease(String gradle) {
+        // 先剔除 // 开头的整行注释，防止注释里的示例版本号干扰匹配
         StringBuilder uncommented = new StringBuilder(gradle.length());
         for (String line : gradle.lines().toList()) {
             String trimmed = line.stripLeading();
@@ -225,6 +240,8 @@ public final class JavaSyntaxChecker {
                 uncommented.append(line).append('\n');
             }
         }
+
+        // 按优先级逐个尝试常见 Gradle Java 版本配置正则
         String text = uncommented.toString();
         for (Pattern pattern : GRADLE_JAVA_VERSION_PATTERNS) {
             int parsed = findMatchingGradleRelease(pattern, text);
@@ -242,10 +259,13 @@ public final class JavaSyntaxChecker {
         return 0;
     }
 
+    /** 把 "1.8"、"1_8"、"17"、"21" 等文本解析为合法 Java 主版本号，超出宿主机 JDK 版本返回 0。 */
     private static int parseJavaReleaseVersion(String raw) {
         if (raw == null) {
             return 0;
         }
+
+        // 剥掉 Java 8 时代的 "1." / "1_" 前缀，校验全为数字且在 [8, 当前宿主 JDK] 范围内
         String cleaned = raw.strip();
         if (cleaned.startsWith("1.") || cleaned.startsWith("1_")) {
             cleaned = cleaned.substring(2);

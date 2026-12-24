@@ -90,8 +90,10 @@ final class FileOutlineReferenceAnalyzer {
     private FileOutlineReferenceAnalyzer() {
     }
 
+    /** 分析指定符号在工作区内的定义和引用分布，支持复用 CodeIndex 候选集跳过全盘扫描 */
     static String references(PathValidator paths, RepoMapCache cache, String symbolName, String scopePath, String glob,
                              Collection<String> indexedCandidates) {
+        // 先校验符号名合法性，拦住单字符或带标点的输入防止全仓误匹配爆炸
         if (symbolName == null || symbolName.isBlank()) {
             return "ERROR: 缺少参数 query（请提供要分析引用影响面的符号名）";
         }
@@ -139,6 +141,7 @@ final class FileOutlineReferenceAnalyzer {
      * 读取文件指定 (1-based line, 1-based char) 处光标所在的标识符，用于 LSP 预热期即时降级定位
      */
     static String identifierAt(Path file, int oneBasedLine, int oneBasedChar) {
+        // 读取目标行并把 1-based 列号转成 0-based，越界时直接返回空串
         String content = readUtf8TextFile(file);
         if (content == null || oneBasedLine < 1 || oneBasedChar < 1) {
             return "";
@@ -151,6 +154,8 @@ final class FileOutlineReferenceAnalyzer {
         if (line.isEmpty()) {
             return "";
         }
+
+        // 光标刚好停在标识符末尾后一格时（例如紧挨 '('），向左退一格兜底拾取
         int col = Math.min(oneBasedChar - 1, line.length() - 1);
         if (!isSymbolIdentChar(line.charAt(col)) && col > 0 && isSymbolIdentChar(line.charAt(col - 1))) {
             col--;
@@ -158,6 +163,8 @@ final class FileOutlineReferenceAnalyzer {
         if (!isSymbolIdentChar(line.charAt(col))) {
             return "";
         }
+
+        // 从光标位置向左右两侧扩展出完整标识符，并确认符合合法符号名格式
         int start = col;
         while (start > 0 && isSymbolIdentChar(line.charAt(start - 1))) {
             start--;
@@ -170,10 +177,12 @@ final class FileOutlineReferenceAnalyzer {
         return VALID_SYMBOL_NAME.matcher(token).matches() ? token : "";
     }
 
+    /** 只扫倒排索引命中的候选文件，仍严格复核路径边界、敏感文件保护和文件体积上限 */
     private static void scanIndexedCandidates(PathValidator paths, RepoMapCache cache,
                                               Collection<String> indexedCandidates, List<Path> rootsToScan,
                                               String symbol, Pattern wordPattern, List<DefinitionHit> definitions,
                                               List<FileReferences> refFiles, AtomicInteger scannedFiles) {
+        // 先排序去重保证输出顺序稳定，再逐个校验是否在本次目录范围和允许读取的普通文件内
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
         List<String> sorted = indexedCandidates.stream().filter(Objects::nonNull).distinct().sorted().toList();
         for (String rel : sorted) {
@@ -191,6 +200,7 @@ final class FileOutlineReferenceAnalyzer {
         }
     }
 
+    /** 不跟随软链检查是否为普通文件且未超体积上限 */
     private static boolean isScannableRegularFile(Path file) {
         try {
             BasicFileAttributes attrs = Files.readAttributes(file, BasicFileAttributes.class,
@@ -201,6 +211,7 @@ final class FileOutlineReferenceAnalyzer {
         }
     }
 
+    /** 扫描单个文件里的定义与引用：先用缓存符号表和标识符集合快速跳过，命中的才读全文做词边界匹配 */
     private static void scanReferencesInFile(PathValidator paths, RepoMapCache cache, Path file, String symbol,
                                              Pattern wordPattern, GlobFilter globFilter,
                                              List<DefinitionHit> definitions, List<FileReferences> refFiles,
@@ -250,11 +261,15 @@ final class FileOutlineReferenceAnalyzer {
         }
     }
 
+    /** 剥掉注释和字符串字面量后逐行做整词匹配，并跳过已经记成定义的那几行 */
     private static List<ReferenceLine> collectReferenceLines(String ext, String[] lines, Pattern wordPattern,
                                                              Set<Integer> defLines) {
+        // 先用词法掩码把注释和字符串抹空，避免把注释里的提及当成代码引用
         List<ReferenceLine> hits = new ArrayList<>();
         String lang = "pyi".equals(ext) ? "py" : ext;
         List<String> masked = CodeIndex.stripCommentsAndStrings(Arrays.asList(lines), lang);
+
+        // 逐行按词边界匹配，排除定义行本身，命中时保留原行截断文本方便展示
         for (int i = 0; i < lines.length; i++) {
             int lineNumber = i + 1;
             if (defLines.contains(lineNumber)) {
@@ -268,8 +283,10 @@ final class FileOutlineReferenceAnalyzer {
         return hits;
     }
 
+    /** 汇总定义数、引用数和受影响文件数，按引用热度排序后拼出影响面报告 */
     private static String formatReferences(String symbol, List<DefinitionHit> definitions,
                                            List<FileReferences> refFiles, int scannedFiles, boolean capped) {
+        // 定义按路径+行号排，引用文件按命中次数倒序排，高频受影响文件排在最前
         definitions.sort(Comparator.comparing(DefinitionHit::getPath).thenComparingInt(DefinitionHit::getLine));
         refFiles.sort(Comparator.comparingInt((FileReferences f) -> f.getLines().size()).reversed()
                 .thenComparing(FileReferences::getPath));
@@ -280,6 +297,7 @@ final class FileOutlineReferenceAnalyzer {
         }
         int refFileCount = refFiles.size();
 
+        // 先写总览头；一条定义和引用都没有时直接收尾，省去空分段
         StringBuilder out = new StringBuilder();
         out.append("符号 ").append(symbol).append(" 影响面：发现 ").append(totalDefs).append(" 处定义，").append(totalRefs)
                 .append(" 处引用（跨 ").append(refFileCount).append(" 个文件），已扫描 ").append(scannedFiles).append(" 个文件");
@@ -296,12 +314,15 @@ final class FileOutlineReferenceAnalyzer {
         return out.toString();
     }
 
+    /** 拼接“定义”分段，超过 MAX_REF_DEFINITIONS 时截断并说明省略条数 */
     private static void appendDefinitionsSection(StringBuilder out, List<DefinitionHit> definitions, int totalDefs) {
         out.append("\n\n定义（").append(totalDefs).append(" 处）：");
         if (definitions.isEmpty()) {
             out.append("\n（未在扫描范围内提取到同名类型或函数定义）");
             return;
         }
+
+        // 逐条输出相对路径、行号、符号类型与签名
         int defLimit = Math.min(totalDefs, MAX_REF_DEFINITIONS);
         for (int i = 0; i < defLimit; i++) {
             DefinitionHit def = definitions.get(i);
@@ -314,6 +335,7 @@ final class FileOutlineReferenceAnalyzer {
         }
     }
 
+    /** 拼接“引用分布”分段，同时受单文件行数上限和全局总行数上限约束 */
     private static void appendReferencesSection(StringBuilder out, List<FileReferences> refFiles, int totalRefs,
                                                 int refFileCount) {
         out.append("\n\n引用分布（").append(totalRefs).append(" 处，跨 ").append(refFileCount).append(" 个文件）：");
@@ -321,6 +343,8 @@ final class FileOutlineReferenceAnalyzer {
             out.append("\n（未在扫描范围内发现其他引用）");
             return;
         }
+
+        // 按文件逐个展开引用行，全局配额耗尽后只统计被跳过的文件数和总引用数
         int shownLines = 0;
         int omittedFiles = 0;
         int omittedLinesFromSkippedFiles = 0;
@@ -349,6 +373,7 @@ final class FileOutlineReferenceAnalyzer {
         }
     }
 
+    /** 判断候选文件是否落在允许扫描的任意根目录之下 */
     private static boolean isUnderAnyRoot(Path file, List<Path> roots) {
         Path normalized = file.toAbsolutePath().normalize();
         for (Path root : roots) {
@@ -363,7 +388,9 @@ final class FileOutlineReferenceAnalyzer {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '$';
     }
 
+    /** 按体积上限读取 UTF-8 文本文件，超限、IO 失败或二进制文件返回 null 跳过 */
     private static String readUtf8TextFile(Path file) {
+        // 先检查体积再读盘，防止把超大文件拉进内存
         byte[] bytes;
         try {
             if (Files.size(file) > FileOutline.MAX_SCAN_FILE_BYTES) {
@@ -373,12 +400,15 @@ final class FileOutlineReferenceAnalyzer {
         } catch (IOException e) {
             return null;
         }
+
+        // 二进制文件直接跳过，不按 UTF-8 硬解
         if (Texts.isBinary(bytes)) {
             return null;
         }
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
+    /** 精确比对声明名与目标符号：剥掉泛型参数，并兼容 C++/Rust（::）和嵌套类（.）后缀 */
     private static boolean matchesExactSymbolName(String declName, String target) {
         if (declName == null || declName.isEmpty()) {
             return false;

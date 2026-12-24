@@ -49,6 +49,7 @@ class InlineCodeCliRunner {
      * 单文件 node --check 写前基线：仅在未缓存且未退避时以短预算执行，保证首次编辑即可精准做前后差集
      */
     Optional<List<BlockingError>> fastJavaScriptBaseline(Path file, String fileKey) {
+        // 先确认文件走的是 JS 检查计划且项目当前没在超时冷却期内
         if (checker == null) {
             return Optional.empty();
         }
@@ -60,6 +61,8 @@ class InlineCodeCliRunner {
         if (state.isCoolingDown(cooldownKey)) {
             return Optional.empty();
         }
+
+        // 用不超过 600ms 的短预算跑一次语法检查；超时立即记冷却，非零退出但没解析出报错时视为命令异常不入基线
         long budget = Math.min(JS_BASELINE_BUDGET_MILLIS, budgetMillis);
         StructuredOutcome outcome = checker.executeStructured(plan, budget);
         if (outcome.isTimedOut()) {
@@ -82,6 +85,8 @@ class InlineCodeCliRunner {
                 || remainingMillis(deadlineNanos) < MIN_CLI_BUDGET_MILLIS) {
             return;
         }
+
+        // 同一次写入改了同项目的多个文件时，按相同命令去重合并成一批，只跑一次 CLI
         Map<PlanKey, PlanBatch> batches = groupByFastPlan(remainingForCli);
         for (PlanBatch batch : batches.values()) {
             if (Thread.currentThread().isInterrupted()) {
@@ -91,6 +96,8 @@ class InlineCodeCliRunner {
             if (remainingMs < MIN_CLI_BUDGET_MILLIS) {
                 break;
             }
+
+            // 冷却期内或同项目已有并发检查在跑就直接跳过，避免把工具线程拖死
             String projectKey = projectCooldownKey(batch.getPlan().getKind(), batch.getPlan().getWorkingDir());
             if (state.isCoolingDown(projectKey) || !state.tryEnter(projectKey)) {
                 continue;
@@ -104,6 +111,8 @@ class InlineCodeCliRunner {
             if (Thread.currentThread().isInterrupted()) {
                 break;
             }
+
+            // 超时标记冷却；进程异常退出且没有结构化错误条目时不误报给模型，正常结果按文件分拣入库
             if (outcome.isTimedOut()) {
                 state.markTimedOut(projectKey, cooldownMillis);
                 continue;
@@ -121,6 +130,7 @@ class InlineCodeCliRunner {
         return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
     }
 
+    /** 把支持快速内联检查的目标文件按“语言+工作目录+命令”合并成去重批次 */
     private Map<PlanKey, PlanBatch> groupByFastPlan(List<TargetFile> files) {
         Map<PlanKey, PlanBatch> batches = new LinkedHashMap<>();
         for (TargetFile target : files) {
@@ -135,10 +145,13 @@ class InlineCodeCliRunner {
         return batches;
     }
 
+    /** 从整批 CLI 诊断里只挑出归属当前目标文件的 ERROR 级错误，屏蔽同项目其他文件的存量噪音 */
     private List<BlockingError> filterCheckerErrors(List<DiagnosticEntry> entries, TargetFile target) {
         if (entries == null || entries.isEmpty()) {
             return List.of();
         }
+
+        // 同时兼容相对路径和展示路径两种写法，防止 Windows/子目录路径格式不一致漏判
         String checkerRel = checker.toRelativeSlash(target.path());
         List<BlockingError> matched = new ArrayList<>();
         for (DiagnosticEntry entry : entries) {

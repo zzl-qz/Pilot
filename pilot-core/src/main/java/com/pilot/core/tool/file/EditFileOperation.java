@@ -53,8 +53,10 @@ abstract class EditFileOperation extends PromptedTool {
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
+    /** 声明 edit_file 的 JSON Schema：同时支持单文件单处、单文件多处 edits 与跨文件原子 files 数组 */
     @Override
     public Map<String, Object> parameters() {
+        // 先定义单条替换项和 edits 数组，再复用到 files 子项与顶层参数
         Map<String, Object> editItem = ToolSchemas.object(Map.of(
                 "old_string", ToolSchemas.string("唯一匹配的原文（空文件初始化时可为空字符串）"),
                 "new_string", ToolSchemas.string("替换后的内容，可为空"),
@@ -66,6 +68,8 @@ abstract class EditFileOperation extends PromptedTool {
                 "type", "array",
                 "description", "同一文件内多处互不重叠的替换；均匹配原文件，整体成功或整体失败",
                 "items", editItem);
+
+        // 组装跨文件 files 子项与顶层参数（required 留空，因为 path 和 files 二选一）
         Map<String, Object> fileItem = ToolSchemas.object(Map.ofEntries(
                 Map.entry("path", ToolSchemas.string("工作区内的相对文件路径")),
                 Map.entry("edits", editsArray),
@@ -97,11 +101,15 @@ abstract class EditFileOperation extends PromptedTool {
         return executeResult(args).text();
     }
 
+    /** 统一执行分发：优先识别 files 批量编辑，否则按单文件或兼容多文件 edits 自动路由 */
     @Override
     public final ToolResult executeResult(Map<String, Object> args) {
+        // 1. 显式传了 files 数组直接走跨文件原子批量分支
         if (args != null && args.get("files") != null) {
             return executeFilesBatch(args);
         }
+
+        // 2. 尝试解析单文件路径；缺顶层 path 但 edits 里各条目自带不同 path 时，自动兼容转成批量编辑
         String rawPath = resolveSinglePath(args);
         if (rawPath == null) {
             List<FileSpec> inferredBatch = tryParseMultiFileEdits(args);
@@ -111,6 +119,7 @@ abstract class EditFileOperation extends PromptedTool {
             return ToolResult.text(formatMissingPathError(args));
         }
 
+        // 3. 解析替换项和工作区目标路径后交给子类执行单文件编辑
         List<ExactEditBatch.Edit> edits;
         try {
             edits = ExactEditBatch.parse(args);
@@ -126,7 +135,9 @@ abstract class EditFileOperation extends PromptedTool {
         return ToolResult.text(edit(file, rawPath, edits));
     }
 
+    /** 解析并执行 files 批量编辑；若调用方同时错传了冲突的顶层 path，给出二选一纠错提示 */
     private ToolResult executeFilesBatch(Map<String, Object> args) {
+        // 解析 files 并拦截“同时传了顶层 path 且与 files 指向不一致”的参数冲突
         List<FileSpec> specs;
         String topPath = extractPathAlias(args);
         try {
@@ -143,7 +154,9 @@ abstract class EditFileOperation extends PromptedTool {
         return editFiles(specs);
     }
 
+    /** 兼容模型把多个不同文件的修改平铺在 edits 数组里的常见误用：按 path 自动分组转成 FileSpec 批次 */
     private static List<FileSpec> tryParseMultiFileEdits(Map<String, Object> args) {
+        // 仅当 edits 至少含 2 项且覆盖 >= 2 个不同文件（每项都带有效 path）时才自动折算成跨文件批次
         Object rawEdits = args == null ? null : args.get("edits");
         if (!(rawEdits instanceof List<?> entries) || entries.size() < 2 || entries.size() > MAX_BATCH_FILES) {
             return null;
@@ -163,6 +176,7 @@ abstract class EditFileOperation extends PromptedTool {
             return null;
         }
 
+        // 逐个文件解析对应 edits 列表，任一子项格式不对时退回 null 交给常规报错
         List<FileSpec> specs = new ArrayList<>(grouped.size());
         for (Map.Entry<String, List<Map<String, Object>>> entry : grouped.entrySet()) {
             try {
@@ -236,11 +250,14 @@ abstract class EditFileOperation extends PromptedTool {
         return List.copyOf(specs);
     }
 
+    /** 解析单文件路径：先查顶层 path 别名，若没传但 edits 内所有项都指向同一个 path 则自动复用 */
     private static String resolveSinglePath(Map<String, Object> args) {
         String direct = extractPathAlias(args);
         if (direct != null) {
             return direct;
         }
+
+        // 兜底：模型把 path 写进 edits[] 每项且全指向同一文件时，视作单文件编辑
         Object rawEdits = args == null ? null : args.get("edits");
         if (!(rawEdits instanceof List<?> entries) || entries.isEmpty()) {
             return null;
@@ -263,6 +280,7 @@ abstract class EditFileOperation extends PromptedTool {
         return shared;
     }
 
+    /** 按常用别名顺序提取非空路径参数（兼容 file_path / target_file 等模型习惯写法） */
     private static String extractPathAlias(Map<?, ?> map) {
         if (map == null) {
             return null;
@@ -276,10 +294,13 @@ abstract class EditFileOperation extends PromptedTool {
         return null;
     }
 
+    /** 解析 files 数组中的单个文件条目：支持 create=true 原子新建（带占位符检查）和已有文件替换两种形态 */
     private static FileSpec parseFileEntry(Map<?, ?> entry, int index) {
         String rawPath = extractPathAlias(entry);
         Checks.isTrue(rawPath != null && !rawPath.isBlank(),
                 "files[" + index + "] 缺少非空 path（files 数组每项代表一个文件且必须包含 path；同文件多处替换请放入该文件项的 edits 数组）");
+
+        // 新建分支：互斥校验 edits/old_string，拦住省略占位注释后封装 FileSpec
         boolean create = parseOptionalCreateFlag(entry.get("create"), index);
         if (create) {
             Checks.isTrue(!entry.containsKey("edits") && !entry.containsKey("old_string") && !entry.containsKey("old_text"),
@@ -295,6 +316,7 @@ abstract class EditFileOperation extends PromptedTool {
             return new FileSpec(rawPath, List.of(), true, content);
         }
 
+        // 修改分支：禁止误传 content 而不开 create，其余交给 ExactEditBatch 解析替换项
         Checks.isTrue(!entry.containsKey("content"), "files[" + index + "] 提供 content 新建文件时请同时设置 create: true");
         Map<String, Object> editArgs = copyStringKeyMap(entry);
         try {
@@ -346,11 +368,14 @@ abstract class EditFileOperation extends PromptedTool {
         return ApprovalDiffPreview.forEdit(args);
     }
 
+    /** 提取本次 edit_file 涉及的全部写入路径（供审批门禁与敏感文件检查复用） */
     @Override
     public List<String> writtenPaths(Map<String, Object> args) {
         if (args == null) {
             return List.of();
         }
+
+        // 按 files 数组 -> 单文件路径 -> 兼容多文件 edits 的顺序提取目标路径
         if (args.get("files") instanceof List<?> rawFiles) return extractBatchPaths(rawFiles);
         String single = resolveSinglePath(args);
         if (single != null) {

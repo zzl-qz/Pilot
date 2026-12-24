@@ -78,8 +78,10 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         this.allowAcceleratedSearch = allowAcceleratedSearch;
     }
 
+    /** 按 glob 扫描工作区文件，优先走原生库或 ripgrep 加速，兜底用纯 Java 遍历并按修改时间倒序返回。 */
     @Override
     public String execute(Args args) {
+        // 统一斜杠并拦掉绝对路径或含 .. 的越界 pattern
         String pattern = args.pattern();
         String normalized = pattern.replace('\\', '/');
         while (normalized.startsWith("./")) {
@@ -90,6 +92,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         }
         int limit = Math.min(args.limit() == null ? DEFAULT_LIMIT : args.limit(), MAX_LIMIT);
 
+        // 校验起始目录存在且可访问，找不到目录时附带相近路径建议
         String rawPath = args.path();
         Path base;
         try {
@@ -103,6 +106,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
             return "ERROR: 不是目录: " + target + hint;
         }
 
+        // 编译 glob 规则，再检查起始目录有没有落进 .git 或敏感目录
         Pattern compiled;
         try {
             compiled = SearchTool.compileGlob(normalized);
@@ -140,6 +144,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         return formatResult(pattern, rawPath, normalized, includeIgnored, limit, hits, visited[0], nativeTruncated[0]);
     }
 
+    /** 纯 Java 目录遍历兜底：跳过符号链接、忽略目录与敏感文件，最多扫 8000 个文件防止大仓库卡死。 */
     private String walkWithJava(Path base, Pattern compiled, Set<String> skippedDirs,
                                 SearchToolIgnoreRules ignoreRules, SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
                                 List<Hit> hits, int[] visited) {
@@ -147,6 +152,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
             Files.walkFileTree(base, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
+                    // 跳过符号链接、默认屏蔽目录、越界目录与 .gitignore 命中的子树
                     if (!dir.equals(base) && (attributes.isSymbolicLink()
                             || skippedDirs.contains(dir.getFileName().toString())
                             || !paths.allowsDirectory(dir)
@@ -159,6 +165,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
+                    // 超过访问上限立刻终止遍历，其余文件按 glob、路径权限与敏感守卫过滤
                     if (++visited[0] > MAX_VISITED) {
                         return FileVisitResult.TERMINATE;
                     }
@@ -185,8 +192,10 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         }
     }
 
+    /** 按最后修改时间降序输出匹配列表；为空且命中默认跳过目录时给出 include_ignored 提示。 */
     private static String formatResult(String pattern, String rawPath, String normalized, boolean includeIgnored,
                                        int limit, List<Hit> hits, int visitedCount, boolean nativeTruncated) {
+        // 无命中时检查路径或 pattern 里是否提到 target/node_modules 等默认跳过目录
         if (hits.isEmpty()) {
             String skippedSegment = !includeIgnored ? findSkippedDirectorySegment(rawPath, normalized) : null;
             if (skippedSegment != null) {
@@ -196,6 +205,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
             return "没有匹配的文件: " + pattern;
         }
 
+        // 最近改过的文件排前面，同时间戳按路径字典序稳定排齐，再按 limit 截断并附统计尾注
         hits.sort(Comparator.comparingLong(Hit::getModified).reversed().thenComparing(Hit::getPath));
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < Math.min(limit, hits.size()); i++) {
@@ -218,6 +228,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         return out.toString();
     }
 
+    /** 检查传入路径或 glob 中是否包含被默认跳过的目录段（如 node_modules、target）。 */
     private static String findSkippedDirectorySegment(String rawPath, String normalizedPattern) {
         String combined = (rawPath == null || rawPath.isBlank() ? "" : rawPath.replace('\\', '/') + "/")
                 + normalizedPattern;
@@ -229,6 +240,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         return null;
     }
 
+    /** 尝试用 Rust 原生检索加速列文件，并对原生结果补做一遍 Java 侧白名单、忽略规则与敏感过滤。 */
     private boolean tryNativeGlobFiles(Path base, String globPattern, Pattern compiled,
                                        SearchToolIgnoreRules ignoreRules,
                                        SensitiveFileGuard.WorkspaceGuard sensitiveGuard,
@@ -264,9 +276,11 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         return true;
     }
 
+    /** 调用本机 rg --files 加速枚举候选文件；找不到 rg、超时或异常退出时静默返回 false 交由 Java 兜底。 */
     private boolean tryRipgrepFiles(Path base, String globPattern, Pattern compiled, boolean includeIgnored,
                                     SearchToolIgnoreRules ignoreRules,
                                     SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
+        // 先在系统 PATH 里找 rg 可执行文件，并拼装排除目录与目标 glob 参数
         String envPath = ExecutablePath.inherited(System.getenv());
         Path rgBinary = envPath == null || envPath.isBlank()
                 ? null
@@ -295,6 +309,7 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         command.add("--glob");
         command.add(globPattern);
 
+        // 执行 rg 并在返回码 0/1（有或无命中）时逐行回收并做二次权限与敏感校验
         try {
             ProcessSupport.CapturedOutput captured = ProcessSupport.captureStdoutUtf8(
                     new ProcessBuilder(command).directory(base.toFile()), RG_FILES_TIMEOUT, MAX_RG_FILES_BYTES);
@@ -313,12 +328,15 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
         }
     }
 
+    /** 校验单条 rg 输出路径，过滤符号链接、.git、忽略规则与敏感文件后读取修改时间入列。 */
     private void collectRipgrepFileHit(Path base, String rawRelative, Pattern compiled,
                                        SearchToolIgnoreRules ignoreRules,
                                        SensitiveFileGuard.WorkspaceGuard sensitiveGuard, List<Hit> hits) {
         if (rawRelative == null || rawRelative.isBlank()) {
             return;
         }
+
+        // 统一分隔符与 ./ 前缀，用 Java 侧编译的 glob 和路径守卫复核一遍
         String normalized = rawRelative.replace('\\', '/');
         if (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
@@ -329,6 +347,8 @@ public class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args
                 || ignoreRules.isIgnored(file, false)) {
             return;
         }
+
+        // 通过敏感文件检查后取 mtime；取时间戳失败时记 0 兜底而不丢掉该文件
         String display = paths.display(file);
         if (sensitiveGuard.checkFile(display, file).blocked()) {
             return;

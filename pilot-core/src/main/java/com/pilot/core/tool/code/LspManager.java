@@ -123,6 +123,7 @@ public class LspManager implements AutoCloseable {
      * 汇总内置支持语言的当前运行、预热或本机可用状态
      */
     public Map<String, String> statusSummary() {
+        // 逐个语言按“已运行 -> 后台预热中 -> 本机有可执行命令 -> 未安装”优先级汇报
         Map<String, String> status = new LinkedHashMap<>();
         for (String lang : LspServerDiscovery.SUPPORTED_LANGUAGES) {
             if (hasAliveClientForLanguage(lang)) {
@@ -150,6 +151,8 @@ public class LspManager implements AutoCloseable {
         if (langKey.isEmpty()) {
             return null;
         }
+
+        // 先精确命中子工程根对应的客户端，没有时再回退匹配挂在工作区根上的客户端
         Path projectRoot = resolveProjectRoot(langKey, file);
         LspClient existing = clients.get(instanceKey(langKey, projectRoot));
         if (existing != null && existing.isAlive()) {
@@ -180,6 +183,8 @@ public class LspManager implements AutoCloseable {
         if (client == null) {
             return;
         }
+
+        // 文件已被删走 didClose + FILE_DELETED；文件还在且已打开则先同步内容+didSave，最后都补发文件变更事件
         try {
             if (Files.notExists(file)) {
                 notifyFileDeleted(client, file);
@@ -211,6 +216,8 @@ public class LspManager implements AutoCloseable {
         if (langKey.isEmpty()) {
             return false;
         }
+
+        // 已存活、冷却中或已在预热队列里直接去重；启动前再复检一次 closed 防止关闭竞态漏掉虚拟线程
         Path target = file.toAbsolutePath().normalize();
         String key = instanceKey(langKey, resolveProjectRoot(langKey, target));
         if (isInstanceWarm(key) || isInstanceCoolingDown(key) || !warmingInstances.add(key)) {
@@ -312,6 +319,7 @@ public class LspManager implements AutoCloseable {
         return LspServerDiscovery.findLombokJar(projectRoot, m2Repo, gradleCache);
     }
 
+    /** 关闭管理器：先标 closed、打断所有预热虚拟线程，再逐个关闭存活的语言服务器 */
     @Override
     public void close() {
         closed.set(true);
@@ -322,6 +330,7 @@ public class LspManager implements AutoCloseable {
         toClose.forEach(LspClient::close);
     }
 
+    /** 判断实例是否仍在冷却窗口内，冷却到期后顺手重置崩溃计数 */
     private boolean isInstanceCoolingDown(String key) {
         Long until = warmUpBlockedUntilMs.get(key);
         if (until == null) {
@@ -345,11 +354,13 @@ public class LspManager implements AutoCloseable {
             .anyMatch(e -> e.getKey().startsWith(langKey + "|") && e.getValue().isAlive());
     }
 
+    /** 后台预热线程体：探测命令、拉起 LSP 并顺带拉一次初始诊断；缺二进制或启动失败自动挂熔断冷却 */
     private void runWarmUp(String key, Path file) {
         try {
             if (closed.get() || isInstanceWarm(key)) {
                 return;
             }
+            // 本机没装对应语言服务器时挂 10 分钟长冷却，避免每次编辑都重复探测
             ServerSpec spec = detectForFile(file);
             if (spec.command().isEmpty()) {
                 warmUpBlockedUntilMs.put(key, clockMillis.getAsLong() + missingBinaryCooldownMs);
@@ -366,12 +377,14 @@ public class LspManager implements AutoCloseable {
                 log.debug("LSP 后台预热失败 [{}]: {}", key, failure.getMessage());
             }
         } finally {
+            // 无论成功或失败都要摘除预热占位，并在管理器刚好关闭时清理可能刚启动的残留实例
             warmUpThreads.remove(key, Thread.currentThread());
             warmingInstances.remove(key);
             cleanupLeakedClientIfClosed(key);
         }
     }
 
+    /** 预热成功后趁热打开触发文件并同步一次诊断，让后续写盘能直接命中暖缓存 */
     private void syncWarmUpDiagnostics(LspClient started, Path file, String languageId) {
         if (started == null || !started.isAlive() || closed.get() || !Files.isRegularFile(file)
             || languageId.isEmpty()) {
@@ -390,6 +403,7 @@ public class LspManager implements AutoCloseable {
         if (leaked != null) leaked.close();
     }
 
+    /** 记录实例崩溃并在 30 秒内连续秒崩达到阈值时触发指数退避熔断 */
     private void recordCrash(String key, boolean requireRapidWindow) {
         long now = clockMillis.getAsLong();
         CrashState prev = crashStates.get(key);

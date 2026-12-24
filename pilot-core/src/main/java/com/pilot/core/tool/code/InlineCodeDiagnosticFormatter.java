@@ -91,7 +91,9 @@ final class InlineCodeDiagnosticFormatter {
         return added;
     }
 
+    /** 对阻塞错误按文本去重并按条数（Top 5）和总字符预算（900 字符）双保险截断 */
     static String formatReport(List<BlockingError> rawErrors, boolean allFromDelta) {
+        // 先按格式化后的完整文案去重，保序取前 MAX_REPORTED_ERRORS 条
         Map<String, BlockingError> unique = new LinkedHashMap<>();
         for (BlockingError error : rawErrors) {
             unique.putIfAbsent(error.format(), error);
@@ -102,6 +104,7 @@ final class InlineCodeDiagnosticFormatter {
         String prefix = allFromDelta ? "[内联诊断] 本次新增 " : "[内联诊断] 本文件存在 ";
         int reservedHeaderLen = (prefix + total + " 处错误（显示前 " + limit + " 条）：").length();
 
+        // 逐条拼接正文，至少保留第 1 条，之后超出字符上限立即截断，防止刷爆工具返回
         StringBuilder body = new StringBuilder();
         int shown = 0;
         for (int i = 0; i < limit; i++) {
@@ -117,6 +120,7 @@ final class InlineCodeDiagnosticFormatter {
         return header + body;
     }
 
+    /** 把多重集计数减 1，防负值 */
     private static void decrement(Map<String, Integer> counts, String key) {
         Integer current = counts.get(key);
         if (current != null && current > 0) {
@@ -137,6 +141,7 @@ final class InlineCodeDiagnosticFormatter {
         private boolean allFromDelta = true; // 上报错误是否全部来自有基线的净新增对比
         private boolean hasAnyError; // 是否存在至少一条待上报错误
 
+        /** 更新最新错误基线，并与写前基线做差集；没有写前基线时全量上报并把标题降级为“本文件存在” */
         void record(TargetFile target, List<BlockingError> errors, Map<String, List<BlockingError>> baselines,
                 SharedState state) {
             state.putBaseline(target.fileKey(), errors);

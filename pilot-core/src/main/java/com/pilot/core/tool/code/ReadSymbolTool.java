@@ -69,12 +69,16 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         this.readGuard = readGuard == null ? ReadGuard.allowAll() : readGuard;
     }
 
+    /** 执行符号读取：合并去重 symbol 与 symbols 参数，按单查或批量模式返回带行指纹锚点的源码片段 */
     @Override
     public String execute(Args args) {
+        // 先汇总去重后的待查符号列表，最多收 8 个
         List<String> requested = collectRequestedSymbols(args);
         if (requested.isEmpty()) {
             return "ERROR: read_symbol 需要提供 symbol 或 symbols 参数";
         }
+
+        // 单个走快路径（优先只刷目标文件），多个统一刷一次工作区索引后逐个输出
         try {
             if (requested.size() == 1) {
                 return readSingle(requested.getFirst(), args.path(), args.contextLines());
@@ -87,6 +91,7 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         }
     }
 
+    /** 合并单个 symbol 与批量 symbols，去重保序并封顶 MAX_BATCH_SYMBOLS */
     private List<String> collectRequestedSymbols(Args args) {
         if (args == null) return List.of();
         Set<String> names = new LinkedHashSet<>();
@@ -100,6 +105,7 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         return List.copyOf(names);
     }
 
+    /** 读取单个符号定义；同名存在多个候选且没传精确 path 时，把其余候选位置附在末尾提醒消歧 */
     private String readSingle(String symbol, String preferredPath, Integer contextLines) throws IOException {
         List<SymbolEntry> matches = locateAll(symbol, preferredPath);
         if (matches.isEmpty()) {
@@ -112,12 +118,16 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         return rendered;
     }
 
+    /** 批量读取多个符号：整批只刷新一次索引，单个符号缺失时不中断整批其余结果 */
     private String readBatch(List<String> symbols, String preferredPath, Integer contextLines) throws IOException {
+        // 先按需刷新提示文件和工作区索引，整批共用同一份索引状态避免重复扫盘
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(pathValidator.root());
         if (!Texts.isBlank(preferredPath)) {
             refreshSingleFile(preferredPath);
         }
         codeIndex.refreshWorkspace(REFRESH_COOLDOWN);
+
+        // 逐个定位并渲染源码段，同名多定义且未精确命中 path 时附带其他候选列表
         List<String> sections = new ArrayList<>(symbols.size());
         for (String symbol : symbols) {
             List<SymbolEntry> matches = codeGraph.locateDefinitions(
@@ -135,6 +145,7 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         return String.join("\n---\n", sections);
     }
 
+    /** 定位符号定义：传了具体 path 时先只刷该文件秒级命中，查不到再做工作区冷却刷新 */
     private List<SymbolEntry> locateAll(String symbol, String preferredPath) throws IOException {
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(pathValidator.root());
         List<SymbolEntry> fast = tryFastLocate(symbol, preferredPath, sensitiveGuard);
@@ -149,6 +160,7 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         return codeGraph.locateDefinitions(symbol, preferredPath, rel -> isVisible(rel, sensitiveGuard));
     }
 
+    /** 尝试按路径提示只刷新单个文件的符号索引，路径模糊或不存在时返回 false 交给全仓刷新 */
     private boolean refreshSingleFile(String preferredPath) {
         try {
             Path resolved = pathValidator.resolve(preferredPath);
@@ -166,6 +178,7 @@ public class ReadSymbolTool extends BoundTool.ParallelReadOnly<ReadSymbolTool.Ar
         return pathValidator.allows(candidate) && !sensitiveGuard.checkFile(relativePath, candidate).blocked();
     }
 
+    /** 渲染命中的符号源码窗口并附带行指纹锚点，同时向 ReadGuard 登记读取新鲜度防并发脏读 */
     private String renderMatchedSymbol(SymbolEntry entry, Integer rawContextLines) throws IOException {
         Path resolvedFile = pathValidator.resolve(entry.relativePath());
         String stamp = readGuard.observationStamp(resolvedFile);

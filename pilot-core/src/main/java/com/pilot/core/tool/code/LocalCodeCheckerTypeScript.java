@@ -37,6 +37,7 @@ class LocalCodeCheckerTypeScript {
         this.customRunner = customRunner;
     }
 
+    /** 构造 tsc 类型检查计划：优先用项目 node_modules/.bin/tsc，找不到再回退全局 PATH 里的 tsc */
     CheckPlan buildPlan(Path projectDir, Path target) {
         List<String> args = typeScriptArgs(projectDir, target);
         Path localBin = NodeBinaries.find(projectDir, workspace, "tsc");
@@ -51,6 +52,7 @@ class LocalCodeCheckerTypeScript {
         return null;
     }
 
+    /** 判断这个 TS 工程是否太重不适合在 3 秒写盘内联路径里跑 tsc（曾经超时、带 references 或文件超过 60 个） */
     boolean isTooHeavyForInline(Path tsDir) {
         Path key = tsDir.toAbsolutePath().normalize();
         if (timedOutInlineProjects.contains(key)) {
@@ -74,11 +76,14 @@ class LocalCodeCheckerTypeScript {
         return lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts");
     }
 
+    /** 检查工程根 tsconfig.json 是否声明了非空 references 数组（典型 Vite/Monorepo solution 写法） */
     static boolean hasProjectReferences(Path projectDir) {
         Path tsconfig = projectDir.resolve("tsconfig.json");
         if (!Files.isRegularFile(tsconfig)) {
             return false;
         }
+
+        // 用宽松 JSONC 解析 tsconfig，防止注释或尾逗号导致误判
         try {
             if (Files.size(tsconfig) > LocalCodeCheckerSyntax.MAX_JSON_CHECK_BYTES) {
                 return false;
@@ -95,6 +100,7 @@ class LocalCodeCheckerTypeScript {
      * 含非空 references 的 solution tsconfig 优先定位覆盖目标文件的子配置走 -p；未命中具体子配置时回退 -b --noEmit
      */
     private static List<String> typeScriptArgs(Path projectDir, Path target) {
+        // solution 工程优先挑只包含当前修改文件的子 tsconfig 跑 -p，比整仓 tsc -b 快得多
         List<Path> refs = resolveExistingTsReferences(projectDir);
         if (!refs.isEmpty()) {
             Path matched = selectReferencedTsConfig(projectDir, refs, target);
@@ -110,11 +116,14 @@ class LocalCodeCheckerTypeScript {
         return List.of("--noEmit", "--pretty", "false");
     }
 
+    /** 解析根 tsconfig.json 中实际存在且仍在工程目录内的全部子 tsconfig 路径 */
     private static List<Path> resolveExistingTsReferences(Path projectDir) {
         Path tsconfig = projectDir.resolve("tsconfig.json");
         if (!Files.isRegularFile(tsconfig)) {
             return List.of();
         }
+
+        // 读取 references 数组并逐条解析到磁盘上真实存在的配置文件
         try {
             if (Files.size(tsconfig) > LocalCodeCheckerSyntax.MAX_JSON_CHECK_BYTES) {
                 return List.of();
@@ -128,6 +137,7 @@ class LocalCodeCheckerTypeScript {
         }
     }
 
+    /** 把 references 里的目录或文件路径转成真实存在的子 tsconfig 文件，拦截跳出 projectDir 的路径 */
     private static List<Path> collectExistingReferences(Path projectDir, JsonNode references) {
         List<Path> existing = new ArrayList<>();
         for (JsonNode ref : references) {
@@ -140,6 +150,7 @@ class LocalCodeCheckerTypeScript {
         return existing;
     }
 
+    /** 从多个子 tsconfig 中选出覆盖目标文件的那个；都没精确命中时优先回退 tsconfig.app.json */
     private static Path selectReferencedTsConfig(Path projectDir, List<Path> refs, Path target) {
         if (refs.size() == 1) {
             return refs.getFirst();
@@ -147,12 +158,16 @@ class LocalCodeCheckerTypeScript {
         if (target == null || !target.startsWith(projectDir)) {
             return null;
         }
+
+        // 先按各子配置的 exclude/files/include 精确匹配目标文件
         String relTarget = projectDir.relativize(target).toString().replace('\\', '/');
         for (Path refConfig : refs) {
             if (tsConfigIncludesTarget(projectDir, refConfig, relTarget)) {
                 return refConfig;
             }
         }
+
+        // 兜底优先选名字里带 app 的业务代码配置（如 tsconfig.app.json），避开只管配置文件的 tsconfig.node.json
         for (Path refConfig : refs) {
             String name = refConfig.getFileName().toString().toLowerCase(Locale.ROOT);
             if (name.contains("app")) {
@@ -162,6 +177,7 @@ class LocalCodeCheckerTypeScript {
         return null;
     }
 
+    /** 判断某个子 tsconfig 的 exclude/files/include 规则是否覆盖目标文件 */
     private static boolean tsConfigIncludesTarget(Path projectDir, Path refConfig, String relTarget) {
         try {
             if (Files.size(refConfig) > LocalCodeCheckerSyntax.MAX_JSON_CHECK_BYTES) {
@@ -171,6 +187,8 @@ class LocalCodeCheckerTypeScript {
             if (root == null || !root.isObject()) {
                 return false;
             }
+
+            // 规则相对子配置文件所在目录生效：命中 exclude 立即排除，再依次核对 files 和 include
             Path baseDir = refConfig.getParent() == null ? projectDir : refConfig.getParent();
             String relFromConfig = baseDir.relativize(projectDir.resolve(relTarget)).toString().replace('\\', '/');
             if (matchesTsPatternList(root.path("exclude"), relFromConfig)) {
@@ -190,10 +208,13 @@ class LocalCodeCheckerTypeScript {
         }
     }
 
+    /** 轻量匹配 tsconfig 的 include/exclude/files 路径数组（支持目录前缀与通配符前缀） */
     private static boolean matchesTsPatternList(JsonNode array, String relTarget) {
         if (array == null || !array.isArray()) {
             return false;
         }
+
+        // 统一去掉 ./ 前缀和反斜杠，按精确路径、目录前缀或 '*' 之前的前缀做快速判定
         String cleanTarget = relTarget.startsWith("./") ? relTarget.substring(2) : relTarget;
         for (JsonNode item : array) {
             String raw = item.asString("").strip().replace('\\', '/');
@@ -214,7 +235,9 @@ class LocalCodeCheckerTypeScript {
         return false;
     }
 
+    /** 有界统计 TS 源码文件数，一超过 60 个立刻 TERMINATE 提前退出遍历，避免扫描大仓库卡顿 */
     private static boolean exceedsInlineFileLimit(Path projectDir) {
+        // 跳过 node_modules/dist/隐藏目录，深度封顶 10 层，凑够 61 个 TS 文件马上停
         int[] count = {0};
         try {
             Files.walkFileTree(projectDir, Set.of(), INLINE_TS_MAX_SCAN_DEPTH, new SimpleFileVisitor<Path>() {

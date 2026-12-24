@@ -16,6 +16,7 @@ final class ReadOnlyAttachmentPathResolver {
     private ReadOnlyAttachmentPathResolver() {
     }
 
+    /** 校验并解析会话只读附件的真实路径，确保路径落在当前会话附件目录下且全程不含符号链接。 */
     static Path resolve(String rawPath, Path attachmentRoot, WorkspaceViolationException fallbackError) {
         String trimmed = rawPath == null ? "" : rawPath.strip();
         Path given = parseAbsoluteAttachmentPath(trimmed, attachmentRoot, fallbackError);
@@ -41,11 +42,14 @@ final class ReadOnlyAttachmentPathResolver {
         }
     }
 
+    /** 解析附件绝对路径并在规范化前先拦住任意 ".." 段，防止靠目录穿越绕过前缀判断。 */
     private static Path parseAbsoluteAttachmentPath(String trimmed, Path attachmentRoot,
                                                     WorkspaceViolationException fallbackError) {
         if (trimmed.isEmpty()) {
             throw fallbackError;
         }
+
+        // 用附件根目录所属 FileSystem 构造 Path（兼容自定义文件系统单测），只放行绝对路径
         Path given;
         try {
             given = attachmentRoot.getFileSystem().getPath(trimmed);
@@ -55,6 +59,8 @@ final class ReadOnlyAttachmentPathResolver {
         if (!given.isAbsolute()) {
             throw fallbackError;
         }
+
+        // 在 normalize() 消解之前逐段检查原始路径，禁止出现任何父目录穿越段
         for (int i = 0; i < given.getNameCount(); i++) {
             if ("..".equals(given.getName(i).toString())) {
                 throw new WorkspaceViolationException("路径超出工作区或包含禁止的父目录穿越: " + trimmed);
@@ -85,6 +91,7 @@ final class ReadOnlyAttachmentPathResolver {
         throw fallbackError;
     }
 
+    /** 从真实附件根目录起逐段向下拼接，任意一级碰到符号链接就立刻拒绝，防软链逃逸。 */
     private static Path walkWithoutSymlinks(Path realRoot, Path relative, String trimmed) {
         Path cursor = realRoot;
         for (int i = 0; i < relative.getNameCount(); i++) {

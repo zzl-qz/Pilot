@@ -35,8 +35,10 @@ abstract class CreateFileOperation extends PromptedTool {
                 List.of("path", "content"));
     }
 
+    /** 校验必填参数、写路径合法性与目标不存在后，交给子类落盘或写入沙箱 */
     @Override
     public final String execute(Map<String, Object> args) {
+        // 1. 校验 path 和 content 必填（允许空字符串，不允许缺参）
         String rawPath = ToolSupport.stringArg(args, "path");
         if (rawPath == null) {
             return "ERROR: 缺少参数 path";
@@ -47,6 +49,7 @@ abstract class CreateFileOperation extends PromptedTool {
         }
         String content = contentValue.toString();
 
+        // 2. 解析可写路径并拒绝覆盖已存在文件（含沙箱内新建但未落盘的文件）
         Path file;
         try {
             file = paths.resolveWritable(rawPath);

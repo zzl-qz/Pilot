@@ -52,6 +52,7 @@ final class LspServerDiscovery {
      * 将文件扩展名映射为 LSP 协议规定的 languageId
      */
     static String languageIdForExtension(String ext) {
+        // tsx/jsx 必须映射为 *react，否则 typescript-language-server 无法正确解析 JSX 语法
         String lower = ext == null ? "" : ext.toLowerCase(Locale.ROOT);
         return switch (lower) {
             case "ts", "mts", "cts" -> "typescript";
@@ -85,6 +86,7 @@ final class LspServerDiscovery {
      */
     static LspManager.ServerSpec detectForFile(Path workspace, Function<String, List<String>> customCommandResolver,
         Path file) {
+        // 先按后缀确定语言和协议 languageId，不支持的后缀直接带提示返回
         String ext = FileNames.extension(file.getFileName().toString());
         String langKey = languageKeyForExtension(ext);
         String langId = languageIdForExtension(ext);
@@ -92,6 +94,8 @@ final class LspServerDiscovery {
             return new LspManager.ServerSpec("", "", List.of(),
                 "暂不支持 ." + ext + " 的 LSP 协议，请使用 code_symbol / search_text");
         }
+
+        // 再定位所属子工程根目录，并组装启动命令（单测注入了 customCommandResolver 时优先走它）
         Path projectRoot = resolveProjectRoot(workspace, langKey, file);
         if (customCommandResolver != null) {
             return new LspManager.ServerSpec(langKey, langId, Copies.list(customCommandResolver.apply(langKey)),
@@ -122,6 +126,8 @@ final class LspServerDiscovery {
         if (startDir == null || !startDir.startsWith(workspace)) {
             return workspace;
         }
+
+        // 按语言往上找对应的工程标识文件，找不到时兜底退回整个工作区根目录
         Path resolved = switch (langKey) {
             case "rust" -> findRustRoot(workspace, startDir);
             case "go" -> findAncestorManifest(workspace, startDir, List.of("go.mod"));
@@ -143,6 +149,7 @@ final class LspServerDiscovery {
      * 按语言解析本机 LSP 启动命令（跨平台兼容 node_modules/.bin、Python 虚拟环境与系统 PATH）
      */
     static List<String> resolveServerCommand(Path workspace, String langKey, Path nearDir, Path projectRoot) {
+        // 前端优先用项目 node_modules/.bin，Python 优先用 .venv，其余语言按系统 PATH 探测
         Path root = projectRoot == null ? workspace : projectRoot;
         return switch (langKey) {
             case "typescript" -> {
@@ -163,10 +170,13 @@ final class LspServerDiscovery {
         return buildJdtlsCommand(projectRoot, jdtlsBinary, BuildToolEnvironment.findLombokJar(projectRoot));
     }
 
+    /** 组装 jdtls 启动参数：按工程哈希隔离 -data 索引目录，检测到 Lombok 时自动挂 -javaagent 防 getter/log 假报错 */
     static List<String> buildJdtlsCommand(Path projectRoot, Path jdtlsBinary, Path lombokJar) {
         if (jdtlsBinary == null) {
             return List.of();
         }
+
+        // 每个工程独立一个 -data 目录避免多个 jdtls 实例互抢索引锁，带 Lombok 时透传给底层 JVM
         List<String> args = new ArrayList<>();
         Path dataDir = jdtlsDataDir(projectRoot);
         if (dataDir != null) {
@@ -197,6 +207,7 @@ final class LspServerDiscovery {
         };
     }
 
+    /** 按 basedpyright -> pyright -> pylsp 优先级探测可用的 Python 语言服务器 */
     private static List<String> resolvePythonServerCommand(Path workspace, Path root) {
         for (String bin : List.of("basedpyright-langserver", "pyright-langserver")) {
             Path resolved = resolvePythonServer(workspace, bin, root);
@@ -206,6 +217,7 @@ final class LspServerDiscovery {
         return pylsp != null ? wrapExecutable(pylsp, List.of()) : List.of();
     }
 
+    /** 查找 Rust 工程根：遇到带 [workspace] 的 Cargo.toml 优先返回整个 workspace 根，否则回退最近的 crate 根 */
     private static Path findRustRoot(Path workspace, Path startDir) {
         Path nearest = null;
         for (Path cur = startDir; cur != null && cur.startsWith(workspace); cur = parentInWorkspace(workspace, cur)) {
@@ -217,6 +229,7 @@ final class LspServerDiscovery {
         return nearest;
     }
 
+    /** 查找 Java 工程根：Maven 向上爬到最顶层含 <modules> 的聚合 POM，无 pom.xml 再退回 Gradle 根 */
     private static Path findJavaRoot(Path workspace, Path startDir) {
         Path pomDir = findAncestorManifest(workspace, startDir, List.of("pom.xml"));
         if (pomDir == null) {
@@ -231,6 +244,7 @@ final class LspServerDiscovery {
         return root;
     }
 
+    /** 在 workspace 范围内逐级向上寻找第一个包含任一清单文件的目录 */
     private static Path findAncestorManifest(Path workspace, Path startDir, List<String> manifests) {
         for (Path cur = startDir; cur != null && cur.startsWith(workspace); cur = parentInWorkspace(workspace, cur)) {
             if (hasAnyManifest(cur, manifests)) return cur;
@@ -249,7 +263,9 @@ final class LspServerDiscovery {
         return cur == null || cur.equals(workspace) ? null : cur.getParent();
     }
 
+    /** 按“子工程虚拟环境 -> 工作区根虚拟环境 -> 系统 PATH”顺序查找 Python LSP 二进制 */
     private static Path resolvePythonServer(Path workspace, String binary, Path projectRoot) {
+        // 先拼好待查的虚拟环境 bin/Scripts 目录列表（子工程优先于工作区根）
         String binDir = WINDOWS ? "Scripts" : "bin";
         List<Path> venvDirs = new ArrayList<>();
         if (projectRoot != null && !projectRoot.equals(workspace)) {
@@ -258,6 +274,8 @@ final class LspServerDiscovery {
         }
         venvDirs.add(workspace.resolve(".venv").resolve(binDir));
         venvDirs.add(workspace.resolve("venv").resolve(binDir));
+
+        // 本地虚拟环境找不到再回退全局 PATH
         Path local = ExecutablePath.executableCandidates(venvDirs.stream(), binary, WINDOWS)
             .filter(Files::isRegularFile)
             .findFirst()
@@ -265,6 +283,7 @@ final class LspServerDiscovery {
         return local != null ? local : resolveOnPath(binary);
     }
 
+    /** 有界读取清单文本（超过 256KB 跳过），失败返回空串 */
     private static String readBounded(Path file) {
         try {
             return Files.isRegularFile(file) && Files.size(file) <= MAX_MANIFEST_BYTES
@@ -274,6 +293,7 @@ final class LspServerDiscovery {
         }
     }
 
+    /** 为每个 Java 工程根分配哈希隔离的 jdtls 临时工作目录 */
     private static Path jdtlsDataDir(Path projectRoot) {
         String hash = Sha256.hex(projectRoot.toString().getBytes(StandardCharsets.UTF_8)).substring(0, 16);
         try {
@@ -283,6 +303,7 @@ final class LspServerDiscovery {
         }
     }
 
+    /** 沿继承 PATH 环境变量解析本机可执行文件，跨平台自动补齐 Windows 后缀 */
     private static Path resolveOnPath(String binary) {
         String path = ExecutablePath.inherited(System.getenv());
         if (path == null || path.isBlank()) {
@@ -298,6 +319,7 @@ final class LspServerDiscovery {
         return executable == null ? List.of() : wrapExecutable(executable, args);
     }
 
+    /** 组装启动命令：Windows 下 .cmd/.bat 脚本必须套 cmd.exe /c 才能由 ProcessBuilder 拉起 */
     private static List<String> wrapExecutable(Path executable, List<String> args) {
         List<String> cmd = new ArrayList<>();
         String lower = executable.getFileName().toString().toLowerCase(Locale.ROOT);

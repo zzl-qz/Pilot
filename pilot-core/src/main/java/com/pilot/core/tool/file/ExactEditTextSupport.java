@@ -19,6 +19,7 @@ final class ExactEditTextSupport {
      * 统计正文中占主导地位的换行符（CRLF / CR / LF），保留目标文件原有跨平台换行约定
      */
     static String dominantEol(String body) {
+        // 单趟计数三种换行符，遇到 CRLF 时跳两格以免把 \n 重复算进 LF
         int crlf = 0;
         int lf = 0;
         int cr = 0;
@@ -33,6 +34,8 @@ final class ExactEditTextSupport {
                 lf++;
             }
         }
+
+        // 平手时优先保留 CRLF，其次 LF，无换行时默认返回 LF
         if (crlf > 0 && crlf >= lf && crlf >= cr) {
             return "\r\n";
         }
@@ -66,10 +69,13 @@ final class ExactEditTextSupport {
         return count;
     }
 
+    /** 把归一化后的 LF 正文切成带字符偏移的行跨度列表，空文件补一条空跨度方便统一处理。 */
     static List<LineSpan> splitLineSpans(String text) {
         List<LineSpan> spans = new ArrayList<>();
         int start = 0;
         int len = text.length();
+
+        // 逐个换行符切出每行的起止偏移与正文，记录末尾是否紧跟 '\n'
         while (start < len) {
             int nl = text.indexOf('\n', start);
             if (nl < 0) {
@@ -98,10 +104,12 @@ final class ExactEditTextSupport {
         return splitNormalizedLines(normalizeEol(body));
     }
 
+    /** 把 LF 正文拆成行列表；若末尾以换行结束则丢掉最后一个虚拟空元素，和编辑器行号一致。 */
     static List<String> splitNormalizedLines(String normalized) {
         if (normalized == null || normalized.isEmpty()) {
             return List.of();
         }
+        // split(-1) 会给末尾换行多产出一个空串，这里裁掉避免行总数多算一行
         String[] parts = normalized.split("\n", -1);
         int len = normalized.endsWith("\n") ? parts.length - 1 : parts.length;
         if (len <= 0) {
@@ -114,9 +122,11 @@ final class ExactEditTextSupport {
         return result;
     }
 
+    /** 二分查找字符偏移量落在哪一行（0-based），用于把折叠匹配反映射回行号。 */
     static int findSpanIndex(List<LineSpan> spans, int offset) {
         int low = 0;
         int high = spans.size() - 1;
+        // 每行覆盖区间含末尾换行符 1 个字符，落在区间内即命中
         while (low <= high) {
             int mid = (low + high) >>> 1;
             LineSpan span = spans.get(mid);
@@ -186,6 +196,7 @@ final class ExactEditTextSupport {
      * 校验窗口各行与去缩进模板的相对缩进是否完全一致；一致时返回目标窗口的基础缩进，否则返回 null
      */
     static String matchRelativeIndentWindow(String[] window, String[] dedentedNeedle) {
+        // 先求候选窗口自身的公共最浅缩进并剥离，再逐行核对去缩进后的内容
         String fileBaseIndent = commonMinIndent(window);
         if (fileBaseIndent == null) {
             return null;
@@ -206,6 +217,7 @@ final class ExactEditTextSupport {
      * 计算多行中所有非空行的最短公共前导空白；全为空白行或缩进混用不兼容时返回 null
      */
     static String commonMinIndent(String[] lines) {
+        // 先找出非空行里最短的前导空白串
         String min = null;
         for (String line : lines) {
             if (line.isBlank()) {
@@ -219,6 +231,8 @@ final class ExactEditTextSupport {
         if (min == null) {
             return null;
         }
+
+        // 再确认所有非空行都以这个最短缩进开头（防 Tab 与空格混用）
         for (String line : lines) {
             if (!line.isBlank() && !line.startsWith(min)) {
                 return null;
@@ -227,6 +241,7 @@ final class ExactEditTextSupport {
         return min;
     }
 
+    /** 按给定的公共缩进前缀逐行去缩进并删行尾空白；有任一行不以该前缀开头则返回 null。 */
     static String[] dedentLines(String[] lines, String baseIndent) {
         String[] result = new String[lines.length];
         int stripLen = baseIndent.length();
@@ -241,10 +256,12 @@ final class ExactEditTextSupport {
         return result;
     }
 
+    /** 按原文件与搜索片段的缩进差，把替换文本整体平移到目标缩进，保留原有的末尾换行。 */
     static String reindentReplacement(String replacement, String searchBaseIndent, String fileBaseIndent) {
         if (replacement.isEmpty() || searchBaseIndent.equals(fileBaseIndent)) {
             return replacement;
         }
+        // 先摘下末尾换行再逐行改缩进，最后原样补回，避免末行多出一截空缩进
         boolean trailingNewline = replacement.endsWith("\n");
         String core = trailingNewline ? replacement.substring(0, replacement.length() - 1) : replacement;
         String[] lines = core.split("\n", -1);
@@ -261,6 +278,7 @@ final class ExactEditTextSupport {
         return out.toString();
     }
 
+    /** 把单行文本的前导缩进从 searchBaseIndent 平移成 fileBaseIndent，空行保持原样。 */
     static String reindentLine(String line, String searchBaseIndent, String fileBaseIndent) {
         if (line.isBlank() || searchBaseIndent.equals(fileBaseIndent)) {
             return line;
@@ -284,6 +302,7 @@ final class ExactEditTextSupport {
         return collapseWhitespaceAndUnicode(line).getText();
     }
 
+    /** 把文本里的连续空白/换行压成单个空格、标点转为 ASCII，并同步记录每个输出字符对应的原始起止偏移。 */
     static CollapsedText collapseWhitespaceAndUnicode(String raw) {
         if (raw == null || raw.isEmpty()) {
             return new CollapsedText("", new int[0], new int[0]);
@@ -294,6 +313,8 @@ final class ExactEditTextSupport {
         int[] endOffsets = new int[length];
         int outLen = 0;
         int spaceRunStart = -1;
+
+        // 遇到空白只记起点，等碰到下一个非空白字符时再刷出一个空格，顺带自动去掉首尾空白
         for (int i = 0; i < length; i++) {
             char mapped = mapUnicodeChar(raw.charAt(i));
             if (isCollapsibleWhitespace(mapped)) {
@@ -327,6 +348,7 @@ final class ExactEditTextSupport {
         if (text == null || text.isEmpty()) {
             return "";
         }
+        // 懒分配 StringBuilder：整串全是普通 ASCII 时零拷贝直接返回原串
         StringBuilder out = null;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);

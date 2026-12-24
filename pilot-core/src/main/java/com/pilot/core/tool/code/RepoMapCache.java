@@ -193,11 +193,13 @@ class RepoMapCache {
         }
     }
 
+    /** 跨平台规范化缓存键（Windows 大小写不敏感统一转小写） */
     private static String cacheKey(Path file) {
         String raw = file.toAbsolutePath().normalize().toString().replace('\\', '/');
         return WINDOWS ? raw.toLowerCase(Locale.ROOT) : raw;
     }
 
+    /** 计算 64 位 FNV-1a 内容指纹，用于 racy 窗口内复核文件是否真被覆写 */
     private static long fnv1a64(byte[] bytes) {
         long hash = 0xcbf29ce484222325L;
         for (byte b : bytes) {

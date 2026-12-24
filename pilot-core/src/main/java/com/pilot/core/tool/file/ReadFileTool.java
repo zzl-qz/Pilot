@@ -129,6 +129,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         return "";
     }
 
+    /** 优先拦截图片、PDF、Office 等多媒体文件直接交付；普通文本交回 execute 按行分页读取。 */
     @Override
     protected ToolResult executeResult(Args args) {
         String rawPath = args == null ? null : args.path();
@@ -137,6 +138,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         return direct != null ? direct : ToolResult.text(execute(args));
     }
 
+    /** 尝试按图片/PDF/Office 走直出通道，路径非法时静默返回 null 留给文本分支统一报错。 */
     private ToolResult tryReadDirectResult(String rawPath, String pages) {
         try {
             ResolvedTarget target = resolveForRead(rawPath);
@@ -159,6 +161,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         return null;
     }
 
+    /** 校验分页参数与路径权限，识别二进制文件后按行读取文本并同步更新读守卫记录。 */
     @Override
     public String execute(Args args) {
         String rawPath = args == null ? null : args.path();
@@ -213,9 +216,11 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         }
     }
 
+    /** 结合同轮已读覆盖记录决定直接复用、只补读缺失段还是完整读取，并在读完后原子登记观察态。 */
     private String readTextWithCoverage(Path file, String rawPath, String displayPath, boolean attachment,
                                         Integer requestedStart, Integer requestedCount, int startLine,
                                         int lineCount, boolean showAnchors) throws IOException {
+        // show_anchors=true 时需要实时行指纹，跳过历史复用去重；针对性窄范围复读同样放行
         String seen = attachment ? "" : reads.observationStamp(file);
         ReadGuard.ReadCoverage coverage = seen.isEmpty() || showAnchors
                 ? ReadGuard.ReadCoverage.NONE
@@ -247,11 +252,15 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         return reuse + slice.getText() + tinyReadHint(slice, coverage);
     }
 
+    /** 根据历史覆盖比例计算本次实际读取窗口：100% 覆盖直接提示复用，部分覆盖则裁掉头尾重叠段。 */
     private CoverageWindow resolveCoverageWindow(String displayPath, String seen, boolean targetedNarrowReread,
                                                  ReadGuard.ReadCoverage coverage, int startLine, int lineCount) {
+        // 首次读取、明确窄范围复读或重叠比例不够高时，按原请求直接读
         if (seen.isEmpty() || targetedNarrowReread || coverage.overlapRatio() < ReadTracker.OVERLAP_DEDUP_RATIO) {
             return new CoverageWindow(null, "", startLine, lineCount);
         }
+
+        // 全部已读过就直接让模型复用上文，省掉重复吐出几百行原文的 token
         int pct = (int) (coverage.overlapRatio() * 100);
         String requested = coverage.resolvedStart() == coverage.resolvedEnd()
                 ? "第 " + coverage.resolvedStart() + " 行"
@@ -263,6 +272,8 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
                     reuse + "原文已在上文历史消息中完整返回，请直接基于上文推进修改或验证，勿重复调用 read_file；如需查看其他部分，请指定未覆盖的 start_line。",
                     reuse, startLine, lineCount);
         }
+
+        // 部分重叠时收缩起止边界，只补读尚未交付的那一截
         int effectiveStart = coverage.resolvedStart();
         int end = coverage.resolvedEnd();
         for (ReadGuard.LineRange range : coverage.delivered()) {
@@ -272,6 +283,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         return new CoverageWindow(null, reuse + "以下补充缺失区间。\n", effectiveStart, end - effectiveStart + 1);
     }
 
+    /** 连续多次几十行碎读同一大文件时，附一句建议放大 line_count 的提醒。 */
     private static String tinyReadHint(ReadFileSlicer.ReadResult slice, ReadGuard.ReadCoverage coverage) {
         if (!slice.isHasLines() || slice.isCharCapped()) return "";
         int deliveredLines = slice.getEndLine() - slice.getStartLine() + 1;
@@ -282,6 +294,7 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         return "\n（提示：已多次小窗口读取此文件，建议增大 line_count（如 400–800）一次读全相关类或函数，避免逐段碎读；同轮可并行读取多个文件并合并修改）";
     }
 
+    /** 先按工作区规则解析路径；越界但开启了会话只读附件目录时，尝试按附件路径解析。 */
     private ResolvedTarget resolveForRead(String rawPath) {
         try {
             return new ResolvedTarget(paths.resolve(rawPath), false);
@@ -294,7 +307,9 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
         }
     }
 
+    /** 校验目标是否命中敏感文件守卫或工作区忽略规则，被拒时返回中文错误，否则返回 null。 */
     private String deniedReadMessage(String rawPath, ResolvedTarget target) {
+        // 会话只读附件只做文件名敏感模式检查，不套用工作区 .pilotignore
         if (target.isAttachment()) {
             Path name = target.getFile().getFileName();
             if (name != null && SensitiveFileGuard.isSensitivePath(name.toString())) {
@@ -302,6 +317,8 @@ public class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> 
             }
             return null;
         }
+
+        // 工作区普通文件同时检查敏感凭据守卫与忽略规则，按命中的具体原因给出对应提示
         Path file = target.getFile();
         SensitiveFileGuard.Decision decision = SensitiveFileGuard.forWorkspace(paths.root()).checkFile(rawPath, file);
         if (!decision.blocked()) {

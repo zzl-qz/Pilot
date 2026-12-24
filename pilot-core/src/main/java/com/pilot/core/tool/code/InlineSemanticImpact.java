@@ -78,10 +78,13 @@ class InlineSemanticImpact {
         this.budgetMillis = Math.max(0L, budgetMillis);
     }
 
+    /** 写盘前采集受编辑文件的符号快照与关联引用文件的暖 LSP 错误基线（严格控制在 50ms 以内） */
     BaselineData captureBaseline(List<Path> files) {
         if (budgetMillis <= 0L || files == null || files.isEmpty()) {
             return BaselineData.EMPTY;
         }
+
+        // 用不超过 50ms 的硬截止时间逐个文件采基线，超时立即停手不拖慢写盘
         Map<String, List<SymbolEntry>> symbolBaselines = new LinkedHashMap<>();
         Map<String, List<BlockingError>> refErrorBaselines = new LinkedHashMap<>();
         long deadlineNanos = System.nanoTime()
@@ -95,6 +98,7 @@ class InlineSemanticImpact {
         return new BaselineData(symbolBaselines, refErrorBaselines);
     }
 
+    /** 写盘后在独立小预算内对比符号变更、查受影响引用，并顺手拉取关联文件的新增 LSP 诊断 */
     String collectReport(List<TargetFile> targets, BaselineData baseline, long outerDeadlineNanos) {
         long sliceMillis = resolveBudgetSlice(outerDeadlineNanos);
         if (sliceMillis <= 0L || targets.isEmpty()) {
@@ -139,8 +143,10 @@ class InlineSemanticImpact {
                 || Thread.currentThread().isInterrupted();
     }
 
+    /** 采集单个文件的写前符号表，并顺便给它的引用方缓存一份暖 LSP 错误基线 */
     private void captureFileBaseline(Path file, Map<String, List<SymbolEntry>> symbolBaselines,
             Map<String, List<BlockingError>> refErrorBaselines) {
+        // 先校验文件存在、在权限内且有可用的符号索引
         if (file == null || !Files.isRegularFile(file) || !paths.allows(file)) {
             return;
         }
@@ -152,12 +158,15 @@ class InlineSemanticImpact {
         if (symbols.isEmpty()) {
             return;
         }
+
+        // 把当前符号列表同时写进本次快照和跨 run 共享状态，再去缓存关联引用文件的 LSP 诊断基线
         String fileKey = InlineCodeDiagnostics.canonicalFileKey(file);
         symbolBaselines.put(fileKey, symbols);
         state.semanticState().putSymbolBaseline(fileKey, symbols);
         captureReferencingLspBaselines(paths.display(file).replace('\\', '/'), symbols, refErrorBaselines);
     }
 
+    /** 读取文件当前符号列表；索引里还没有时主动刷新该单文件一次 */
     private List<SymbolEntry> loadSymbols(CodeIndex activeIndex, Path file) {
         String relativePath = paths.display(file).replace('\\', '/');
         List<SymbolEntry> existing = activeIndex.findSymbolsInFile(relativePath);
@@ -173,6 +182,7 @@ class InlineSemanticImpact {
         }
     }
 
+    /** 预先给最多 3 个引用文件拍下暖 LSP 错误基线 */
     private void captureReferencingLspBaselines(String editedPath, List<SymbolEntry> symbols,
             Map<String, List<BlockingError>> refErrorBaselines) {
         if (lspManager == null || codeIndex == null || codeIndex.countIndexedFiles() == 0) {
@@ -183,6 +193,7 @@ class InlineSemanticImpact {
         }
     }
 
+    /** 按符号查倒排引用表，最多攒够 MAX_REF_DIAG_FILES 个跨文件引用路径 */
     private Set<String> collectInitialRefPaths(String editedPath, List<SymbolEntry> symbols) {
         Set<String> refPaths = new LinkedHashSet<>();
         for (SymbolEntry symbol : symbols) {
@@ -199,6 +210,7 @@ class InlineSemanticImpact {
         }
     }
 
+    /** 刷新单个已编辑文件的符号表，算出与写前基线的变更（移除/签名变化）并追查影响面 */
     private void collectForTarget(TargetFile target, ImpactCollector collector) {
         CodeIndex activeIndex = resolveSymbolIndex(target.path());
         if (activeIndex == null) {
@@ -218,6 +230,7 @@ class InlineSemanticImpact {
         return fromSnapshot != null ? fromSnapshot : state.semanticState().symbolBaseline(fileKey);
     }
 
+    /** 逐条处理符号变更：找到受影响文件后记入摘要行，并排入后续跨文件 LSP 诊断候选集 */
     private void recordTargetDeltas(TargetFile target, List<SymbolChange> deltas, ImpactCollector collector) {
         for (SymbolChange delta : deltas) {
             if (isBudgetExhausted(collector.getLines(), collector.getDeadlineNanos())) {
@@ -231,6 +244,7 @@ class InlineSemanticImpact {
         }
     }
 
+    /** 刷新单个文件的符号索引并返回最新符号列表 */
     private List<SymbolEntry> refreshSymbols(CodeIndex activeIndex, TargetFile target) {
         try {
             activeIndex.refreshFile(target.path());
@@ -241,6 +255,7 @@ class InlineSemanticImpact {
         }
     }
 
+    /** 查找变更符号的跨文件引用：有已构建的全局 CodeIndex 优先查内存索引，否则回退暖 LSP */
     private Set<String> findReferencesForDelta(TargetFile target, SymbolChange delta, long deadlineNanos) {
         String editedPath = target.displayPath().replace('\\', '/');
         if (codeIndex != null && codeIndex.countIndexedFiles() > 0) {
@@ -249,6 +264,7 @@ class InlineSemanticImpact {
         return lspBridge.findReferences(target, delta.afterSymbol(), deadlineNanos);
     }
 
+    /** 从全局 CodeIndex 筛出除当前文件外且在工作区权限内的引用文件路径 */
     private Set<String> findCodeGraphReferences(String symbolName, String editedPath) {
         Set<String> visibleRefs = new LinkedHashSet<>();
         for (String candidate : codeIndex.findFilesReferencing(symbolName)) {
@@ -259,6 +275,7 @@ class InlineSemanticImpact {
         return visibleRefs;
     }
 
+    /** 优先复用全局 CodeIndex；没有全局索引但 LSP 已热启动时，启用轻量单文件索引来算符号差集 */
     private CodeIndex resolveSymbolIndex(Path file) {
         if (codeIndex != null) {
             return codeIndex;
@@ -267,6 +284,7 @@ class InlineSemanticImpact {
                 ? state.semanticState().singleFileIndex(paths.root()) : null;
     }
 
+    /** 把受影响引用路径解析后塞进候选集，最多收 MAX_REF_DIAG_FILES 个 */
     private void addCandidateFiles(Set<String> refPaths, Set<Path> candidateFiles) {
         for (String relativePath : refPaths) {
             if (candidateFiles.size() >= MAX_REF_DIAG_FILES) {

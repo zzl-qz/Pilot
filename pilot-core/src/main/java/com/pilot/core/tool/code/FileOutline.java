@@ -25,7 +25,7 @@ import java.util.Set;
 import java.util.function.BiConsumer;
 
 /**
- * 纯本地、跨平台的文件结构大纲与跨文件符号导航门面：不依赖外部编译器/LSP，
+ * 纯本地、跨平台的文件结构大纲与跨文件符号查找入口：不依赖外部编译器/LSP，
  * 提供单文件大纲（含 HTTP 路由标签）、跨文件定义定位/搜索与引用影响面分析
  */
 public class FileOutline {
@@ -72,6 +72,7 @@ public class FileOutline {
             this.fileNameMatcher = fileNameMatcher;
         }
 
+        /** 编译 glob 表达式；如果不含斜杠（如 *.ts），额外保留纯文件名匹配器方便跨目录命中 */
         static GlobFilter compile(String rawGlob) {
             if (rawGlob == null || rawGlob.isBlank()) {
                 return null;
@@ -81,6 +82,7 @@ public class FileOutline {
             return new GlobFilter(full, normalized.contains("/") ? null : full);
         }
 
+        /** 先尝试匹配纯文件名，再匹配完整相对路径 */
         boolean matches(String relativePath, String fileName) {
             String slashPath = relativePath.replace('\\', '/');
             if (fileNameMatcher != null && fileNameMatcher.matches(Path.of(fileName))) {
@@ -133,6 +135,7 @@ public class FileOutline {
             return "ERROR: 不是普通文件: " + rawPath;
         }
 
+        // 读取文件字节，拦住超过 1 MB 的大文件和二进制文件，避免大纲提取拖慢或吐乱码
         try {
             if (Files.size(file) > MAX_FILE_BYTES) {
                 return "ERROR: 文件超过 1 MB，无法提取大纲，请改用 search_text 或 read_file: " + rawPath;
@@ -206,7 +209,9 @@ public class FileOutline {
         FileOutlineParser.scanCStyleLines(lines, visitor);
     }
 
+    /** 提取文件符号并叠加 HTTP 路由标签，最后拼成带行号的大纲文本（超上限截断） */
     private static String formatFileOutline(String display, byte[] bytes) {
+        // 先抽代码符号，再把同文件里的 HTTP 路由贴到对应行上
         String ext = FileNames.extension(display);
         String[] lines = new String(bytes, StandardCharsets.UTF_8).split("\\R", -1);
         List<Symbol> symbols = extract(ext, lines);
@@ -215,6 +220,8 @@ public class FileOutline {
         if (merged.isEmpty()) {
             return "未在 " + display + " 中提取到结构符号（文件共 " + lines.length + " 行），可直接用 read_file 或 search_text。";
         }
+
+        // 按上限截取要展示的符号，按行号和缩进层级拼接输出
         boolean truncated = merged.size() > MAX_SYMBOLS;
         List<Symbol> shown = truncated ? merged.subList(0, MAX_SYMBOLS) : merged;
         StringBuilder out = new StringBuilder();
@@ -234,14 +241,19 @@ public class FileOutline {
         return out.toString();
     }
 
+    /** 把提取到的 HTTP 路由合并进符号表：和方法在同一行就贴标签，独立声明的路由单起一行并按行号排好 */
     private static List<Symbol> mergeRouteAnnotations(List<Symbol> symbols, List<RouteExtractor.RouteEndpoint> routes) {
         if (routes.isEmpty()) {
             return symbols;
         }
+
+        // 先按行号建路由前缀索引，同一行有多条路由时保留第一条避免标签过长
         Map<Integer, String> routeTagByLine = new HashMap<>();
         for (RouteExtractor.RouteEndpoint route : routes) {
             routeTagByLine.putIfAbsent(route.getLine(), "[" + route.getHttpMethod() + " " + route.getPath() + "] ");
         }
+
+        // 给同行的非类型符号（如 Controller 方法）贴上 [GET /xxx] 前缀，类/接口声明不贴避免混淆
         Set<Integer> symbolLines = new HashSet<>();
         List<Symbol> merged = new ArrayList<>(symbols.size() + routes.size());
         for (Symbol sym : symbols) {
@@ -253,6 +265,8 @@ public class FileOutline {
                 merged.add(sym);
             }
         }
+
+        // 没有对应方法符号的路由（例如 Express app.get(...)）单独补成 route 条目，最后按行号升序
         for (RouteExtractor.RouteEndpoint route : routes) {
             if (!symbolLines.contains(route.getLine())) {
                 merged.add(new Symbol(route.getLine(), route.getPath(), "route", route.displayLabel(), false));

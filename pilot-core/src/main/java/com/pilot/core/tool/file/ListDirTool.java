@@ -33,8 +33,10 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
         this.paths = paths;
     }
 
+    /** 列出指定目录的一级子项，自动过滤无权访问、敏感和被忽略的条目并按名称排序。 */
     @Override
     public String execute(Args args) {
+        // 解析路径并确认目标确实是存在的目录
         String target = args.path() == null ? "." : args.path();
         Path dir;
         try {
@@ -46,6 +48,7 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
             return "ERROR: 不是目录: " + target;
         }
 
+        // 先拦住敏感目录和被工作区忽略规则排除的目录
         SensitiveFileGuard.WorkspaceGuard sensitiveGuard = SensitiveFileGuard.forWorkspace(paths.root());
         String blockedError = checkDirectoryBlocked(target, dir, sensitiveGuard);
         if (blockedError != null) return blockedError;
@@ -59,6 +62,7 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
                     .sorted(Comparator.comparing(path -> path.getFileName().toString()))
                     .toList();
 
+            // 最多展示前 MAX_ENTRIES 项，超出时给出截断提示
             int limit = Math.min(entries.size(), MAX_ENTRIES);
             StringBuilder out = new StringBuilder()
                     .append("目录: ").append(paths.display(dir)).append("（").append(entries.size()).append(" 项）");
@@ -74,6 +78,7 @@ public class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
         }
     }
 
+    /** 检查非根目录是否命中敏感目录或忽略规则，命中时返回对应中文拒绝提示。 */
     private String checkDirectoryBlocked(String target, Path dir, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         if (dir.equals(paths.root())) return null;
         SensitiveFileGuard.Decision dirDecision = sensitiveGuard.checkDirectory(target, dir);

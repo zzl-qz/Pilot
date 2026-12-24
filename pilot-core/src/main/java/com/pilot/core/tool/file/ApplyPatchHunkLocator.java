@@ -84,12 +84,15 @@ final class ApplyPatchHunkLocator {
                 hintLine);
     }
 
+    /** 在 limitExclusive 之前忽略行尾空白找最早匹配点，用来判断是不是 hunk 顺序写颠倒了 */
     static int findEarlierMatch(List<String> lines, List<String> wanted, int limitExclusive) {
         int wantedSize = wanted.size();
         int maxStart = Math.min(limitExclusive - 1, lines.size() - wantedSize);
         if (maxStart < 0) {
             return -1;
         }
+
+        // 先对目标行预裁行尾空白，再从文件头扫描到 limitExclusive 前
         String[] strippedWanted = new String[wantedSize];
         for (int i = 0; i < wantedSize; i++) {
             strippedWanted[i] = wanted.get(i).stripTrailing();
@@ -112,6 +115,7 @@ final class ApplyPatchHunkLocator {
      */
     private static LocatedHunk locateByNonBlankLines(List<String> lines, List<String> wanted, boolean endOfFile,
             HeaderScope scope, String shown, int number) {
+        // 1. 缩进敏感语言（Python/YAML）禁用空行漂移；非空行不足 3 行时也跳过防误配
         if (ExactEditTextSupport.isIndentSensitivePath(shown)) {
             return null;
         }
@@ -121,6 +125,8 @@ final class ApplyPatchHunkLocator {
         if (wantedNonBlank.size() < NON_BLANK_DRIFT_MIN_LINES) {
             return null;
         }
+
+        // 2. 把文件从 scope 起点往后的非空行压缩出来并记下原行下标，方便回算真实覆盖跨度
         List<Integer> fileNonBlankIdx = new ArrayList<>();
         List<String> fileNonBlankText = new ArrayList<>();
         for (int i = scope.getStart(); i < lines.size(); i++) {
@@ -134,6 +140,8 @@ final class ApplyPatchHunkLocator {
         if (need > fileNonBlankText.size()) {
             return null;
         }
+
+        // 3. 在非空序列里收集所有连续命中区间，并按 @@ 作用域/行号消歧确认唯一命中
         List<Integer> hits = new ArrayList<>();
         Map<Integer, Integer> spanCounts = new HashMap<>();
         int startIdx = endOfFile ? fileNonBlankText.size() - need : 0;
@@ -159,6 +167,7 @@ final class ApplyPatchHunkLocator {
                 ExactEditTextSupport.firstNonBlankIndent(lines.subList(pos, pos + spanCount)), true);
     }
 
+    /** 依次尝试一组归一化函数，返回首个唯一命中的定位结果 */
     private static LocatedHunk locateByNormalizedModes(ModeQuery query, List<UnaryOperator<String>> modes) {
         for (UnaryOperator<String> mode : modes) {
             LocatedHunk found = locateSingleNormalizedMode(query, mode);
@@ -169,7 +178,9 @@ final class ApplyPatchHunkLocator {
         return null;
     }
 
+    /** 按单一归一化模式扫描全文：带 End of File 标记时只校验文件末尾，否则找全部命中并消歧 */
     private static LocatedHunk locateSingleNormalizedMode(ModeQuery q, UnaryOperator<String> mode) {
+        // 先预计算目标旧行的归一化数组；带 End of File 标记时直接锚定文件末尾校验
         int wantedSize = q.getWanted().size();
         int from = q.getScope().getStart();
         String[] normWanted = new String[wantedSize];
@@ -183,6 +194,8 @@ final class ApplyPatchHunkLocator {
             }
             return null;
         }
+
+        // 预归一化文件扫描区并收集全部候选起点，经 @@ 作用域与行号消歧后必须唯一
         String[] normLines = new String[q.getLines().size()];
         for (int i = from; i < q.getLines().size(); i++) {
             normLines[i] = mode.apply(q.getLines().get(i));
@@ -210,8 +223,10 @@ final class ApplyPatchHunkLocator {
                 ExactEditTextSupport.firstNonBlankIndent(lines.subList(at, at + wanted.size())), false);
     }
 
+    /** 档位 3：允许整块代码整体多缩进或少缩进若干空格，但块内相对缩进必须严丝合缝 */
     private static LocatedHunk locateByRelativeIndent(List<String> lines, List<String> wanted, boolean endOfFile,
             HeaderScope scope, String shown, int number) {
+        // 1. 提取 hunk 旧行的公共最小缩进并统一去缩进，作为相对缩进模板
         int from = scope.getStart();
         int wantedSize = wanted.size();
         if (wantedSize > lines.size() - from) {
@@ -231,6 +246,8 @@ final class ApplyPatchHunkLocator {
             String fileIndent = at >= from ? matchRelativeIndentAt(lines, at, dedentedNeedle) : null;
             return fileIndent == null ? null : new LocatedHunk(at, wantedSize, searchBaseIndent, fileIndent, false);
         }
+
+        // 2. 用首行去空白文本做快筛，再逐窗口核对整块相对缩进一致，记录各候选的真实文件缩进
         String firstNeedleStripped = dedentedNeedle[0].strip();
         List<Integer> hits = new ArrayList<>();
         Map<Integer, String> indents = new HashMap<>();
@@ -244,6 +261,8 @@ final class ApplyPatchHunkLocator {
                 indents.put(at, fileIndent);
             }
         }
+
+        // 3. 经 @@ 作用域消歧确认唯一命中，并把基准缩进带回去供新增行自动对齐
         List<Integer> resolved = ApplyPatchHeaderScope.disambiguateHunkHits(hits, scope);
         if (resolved.size() > 1) {
             throw ApplyPatchHeaderScope.ambiguousHunk(lines, resolved, wantedSize, shown, number);

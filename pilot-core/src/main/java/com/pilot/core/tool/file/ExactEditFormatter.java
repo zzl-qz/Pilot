@@ -27,6 +27,7 @@ final class ExactEditFormatter {
     private ExactEditFormatter() {
     }
 
+    /** 生成“新旧文本完全一致”的空操作报错，附带首末行摘要方便排查是不是重复改了。 */
     static String formatNoOpSameError(String subject, String normalizedText) {
         String prefix = subject == null ? "" : subject + " 的 ";
         String snippet = summarizeNoOpSnippet(normalizedText);
@@ -35,6 +36,7 @@ final class ExactEditFormatter {
                 + "。若该改动此前已生效，请用 git_diff 核对后直接继续；否则请只提供实际变化附近的最短唯一片段并确认 new_string 已包含真实修改。";
     }
 
+    /** 对非空文件传空 old_string 时给出引导文案，大文件提示先查锚点，小文件可建议改用 write_file。 */
     static String formatEmptyOldStringError(int index, String fileTag, String normalized) {
         long lineCount = normalized.lines().count();
         if (lineCount > EditFileTool.SMALL_FILE_WRITE_HINT_MAX_LINES) {
@@ -45,6 +47,7 @@ final class ExactEditFormatter {
                 + " 的 old_string 不能为空（目标文件非空）。要在非空文件中插入内容，请在 old_string 中包含插入点相邻的 1–3 行上下文作为锚点，并在 new_string 中保留这些锚点行及新增内容；如需整文件重写，请改用 write_file。";
     }
 
+    /** 组装未找到 old_string 的诊断报错，同时附带提示行号附近原文与最相似片段。 */
     static String formatNotFoundError(List<String> sourceLines, String search, ExactEditBatch.Edit edit, int index) {
         String hintExcerpt = formatLinesAroundHint(sourceLines, edit.startLine(), edit.endLine());
         String excerpt = ExactEditExcerptFinder.closestExcerpt(sourceLines, List.of(search.split("\n", -1)));
@@ -59,6 +62,7 @@ final class ExactEditFormatter {
                 + "\n请基于该片段提供更精确的旧内容。";
     }
 
+    /** 把可选的起止行号格式化为 L10-L20 / L10 / L1-L20 标签。 */
     static String formatHintRange(Integer startLine, Integer endLine) {
         if (startLine != null && endLine != null) {
             return "L" + startLine + "-L" + endLine;
@@ -69,10 +73,13 @@ final class ExactEditFormatter {
         return "L1-L" + endLine;
     }
 
+    /** 回显 start_line/end_line 附近最多 15 行真实内容，并标出请求行越界时的文件末尾。 */
     static String formatLinesAroundHint(List<String> sourceLines, Integer startLine, Integer endLine) {
         if (sourceLines == null || sourceLines.isEmpty() || (startLine == null && endLine == null)) {
             return "";
         }
+
+        // 把请求行号夹进合法范围，以它为中心向前后各扩 7 行并确保窗口贴边时不缩水
         int total = sourceLines.size();
         int requested = startLine != null ? startLine : endLine;
         String label = startLine != null ? "start_line=" + startLine : "end_line=" + endLine;
@@ -82,6 +89,7 @@ final class ExactEditFormatter {
         int to = Math.min(total, from + maxLines - 1);
         from = Math.max(1, to - maxLines + 1);
 
+        // 输出窗口头部说明与带行号代码，目标行用 ">" 高亮标出
         StringBuilder out = new StringBuilder();
         out.append("当前文件第 ").append(from).append('-').append(to).append(" 行（").append(label);
         if (requested > total) {
@@ -96,6 +104,7 @@ final class ExactEditFormatter {
         return out.toString();
     }
 
+    /** 生成单文件修改后的带行号预览片段，超出行数上限时追加省略提示。 */
     static String formatPostEditPreview(String content, List<LineRange> editedRanges) {
         PreviewChunk chunk = renderFilePreview(content, editedRanges, MAX_POST_EDIT_LINES_PER_FILE);
         if (chunk.getLinesRendered() == 0) {
@@ -105,10 +114,13 @@ final class ExactEditFormatter {
         return "修改后片段：\n" + chunk.getText() + suffix;
     }
 
+    /** 在总行数预算内依次渲染多文件修改后的预览片段，防止批量 patch 返回刷屏。 */
     static String formatMultiFilePostEditPreview(List<ExactEditBatch.PreviewTarget> targets) {
         if (targets == null || targets.isEmpty()) {
             return "";
         }
+
+        // 逐个文件消耗剩余行预算，预算用完后仅标记省略不再继续拼接
         int remaining = MAX_POST_EDIT_LINES_TOTAL;
         boolean omitted = false;
         StringBuilder out = new StringBuilder();
@@ -134,6 +146,8 @@ final class ExactEditFormatter {
                 omitted = true;
             }
         }
+
+        // 全部为空返回空串，有截断则在末尾补一句查看提示
         if (out.isEmpty()) {
             return "";
         }
@@ -151,6 +165,7 @@ final class ExactEditFormatter {
                 AMBIGUOUS_CONTEXT_LINES);
     }
 
+    /** 展示前若干处歧义命中的首末行及其前后上下文，方便调用方快速挑出能区分位置的锚点。 */
     static String formatAmbiguousMatches(List<String> sourceLines, List<Integer> zeroBasedStarts, int matchLineCount,
             int maxPreview, int contextLines) {
         if (sourceLines == null || sourceLines.isEmpty() || zeroBasedStarts == null || zeroBasedStarts.isEmpty()) {
@@ -161,6 +176,7 @@ final class ExactEditFormatter {
         int ctx = Math.max(0, contextLines);
         int shown = Math.min(zeroBasedStarts.size(), previewLimit);
 
+        // 逐处拼出“前文 -> > 命中首行 -> 命中末行 -> 后文”，中间长段落折叠显示总行数
         StringBuilder out = new StringBuilder();
         for (int idx = 0; idx < shown; idx++) {
             int start = zeroBasedStarts.get(idx);
@@ -189,6 +205,7 @@ final class ExactEditFormatter {
         return out.toString();
     }
 
+    /** 把 1-based 行号列表拼成中文顿号串，超过上限时截断并附上总命中数。 */
     static String formatLineNumbers(List<Integer> oneBasedLines) {
         if (oneBasedLines.size() <= MAX_AMBIGUOUS_HITS) {
             return oneBasedLines.stream().map(String::valueOf).collect(Collectors.joining("、"));
@@ -201,10 +218,12 @@ final class ExactEditFormatter {
         return formatLineNumbers(zeroBasedLines.stream().map(i -> i + 1).toList());
     }
 
+    /** 提取空操作片段的首末非空行做简短回显，避免把大段原文全塞进报错里。 */
     private static String summarizeNoOpSnippet(String normalizedText) {
         if (normalizedText == null || normalizedText.isBlank()) {
             return "";
         }
+        // 去掉纯空行，单行直接展示，多行只展示首行和末行并标明总行数
         List<String> nonBlank = normalizedText.lines().map(String::strip).filter(line -> !line.isEmpty()).toList();
         if (nonBlank.isEmpty()) {
             return "";
@@ -224,6 +243,7 @@ final class ExactEditFormatter {
         out.append("\n  ").append(endIdx + 1).append(": ").append(clipPreviewLine(sourceLines.get(endIdx)));
     }
 
+    /** 在行数预算内把各处修改区间扩成上下文窗口并合并，按顺序渲染带行号预览。 */
     private static PreviewChunk renderFilePreview(String content, List<LineRange> editedRanges, int lineBudget) {
         if (content == null || content.isEmpty() || editedRanges == null || editedRanges.isEmpty() || lineBudget <= 0) {
             return new PreviewChunk("", 0, false);
@@ -232,6 +252,8 @@ final class ExactEditFormatter {
         if (lines.isEmpty()) {
             return new PreviewChunk("", 0, false);
         }
+
+        // 先把相邻修改区间的上下文窗口合并去重，再按剩余行预算逐段输出
         List<LineRange> windows = expandAndMergePreviewWindows(editedRanges, lines.size());
         StringBuilder out = new StringBuilder();
         int rendered = 0;
@@ -262,6 +284,7 @@ final class ExactEditFormatter {
         }
     }
 
+    /** 把每个修改区间前后各扩 2 行并合并重叠窗口，保证相邻改动不会重复打印同一行。 */
     private static List<LineRange> expandAndMergePreviewWindows(List<LineRange> editedRanges, int totalLines) {
         List<LineRange> merged = List.of();
         for (LineRange range : editedRanges) {

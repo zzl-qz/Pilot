@@ -18,10 +18,13 @@ final class ApprovalDiffPreview {
     private ApprovalDiffPreview() {
     }
 
+    /** 为单文件或批量 edit_file 构造紧凑的审批差异预览 */
     static Map<String, Object> forEdit(Map<String, Object> args) {
         if (args != null && args.get("files") != null) {
             return forEditBatch(args);
         }
+
+        // 先写标准 diff 文件头，再把每条替换项拼成 -/+ 预览（参数不合法时降级为空预览不抛异常）
         String path = ToolSupport.stringArg(args, "path");
         StringBuilder out = new StringBuilder();
         if (path != null) {
@@ -37,7 +40,9 @@ final class ApprovalDiffPreview {
         return result(path, out.toString());
     }
 
+    /** 展开批量 files 数组的差异预览，解析失败时清空预览避免审批弹窗抛错 */
     private static Map<String, Object> forEditBatch(Map<String, Object> args) {
+        // 逐个文件项拼接差异；仅当整批只有 1 个文件时把 path 透传到审批元数据
         StringBuilder out = new StringBuilder();
         List<String> paths = new ArrayList<>();
         try {
@@ -72,6 +77,7 @@ final class ApprovalDiffPreview {
         }
     }
 
+    /** 为新建文件生成“/dev/null -> b/path”审批预览 */
     static Map<String, Object> forCreate(Map<String, Object> args) {
         String path = ToolSupport.stringArg(args, "path");
         Object rawContent = args == null ? null : args.get("content");
@@ -86,6 +92,7 @@ final class ApprovalDiffPreview {
         return result(path, out.toString());
     }
 
+    /** 为整文件重写生成审批预览 */
     static Map<String, Object> forWrite(Map<String, Object> args) {
         String path = ToolSupport.stringArg(args, "path");
         Object rawContent = args == null ? null : args.get("content");
@@ -130,10 +137,13 @@ final class ApprovalDiffPreview {
         return Map.copyOf(map);
     }
 
+    /** 按行数（36 行）和字符数（1800 字符）双重截断预览文本，防止审批卡片被大文件撑爆 */
     static String cap(String text) {
         if (text == null || text.isBlank()) {
             return "";
         }
+
+        // 逐行累加，任一阈值先触达就截断并在末尾补提示语
         List<String> lines = text.lines().toList();
         StringBuilder sb = new StringBuilder();
         boolean truncated = false;

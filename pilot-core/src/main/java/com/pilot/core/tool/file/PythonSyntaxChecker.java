@@ -52,6 +52,7 @@ final class PythonSyntaxChecker {
     private PythonSyntaxChecker() {
     }
 
+    /** 用自动探测到的 Python 解释器检查内存源码语法，找不到解释器时直接放行返回空列表。 */
     static List<FastSyntaxDiagnostics.SyntaxError> check(Path file, String displayPath, String content) {
         if (file == null || content == null || content.isBlank()) {
             return List.of();
@@ -63,6 +64,7 @@ final class PythonSyntaxChecker {
         return runAstParse(executable, displayPath, content, DEFAULT_TIMEOUT_MS);
     }
 
+    /** 使用显式指定的 Python 可执行文件与超时检查语法（供单测注入自定义解释器）。 */
     static List<FastSyntaxDiagnostics.SyntaxError> checkWithExecutable(String executable, String displayPath,
                                                                        String content, long timeoutMs) {
         if (executable == null || executable.isBlank() || content == null || content.isBlank()) {
@@ -71,6 +73,7 @@ final class PythonSyntaxChecker {
         return runAstParse(executable, displayPath, content, Math.max(100L, timeoutMs));
     }
 
+    /** 优先找源码祖先目录里的虚拟环境解释器，找不到再回落到本机 PATH 上的 python。 */
     static String resolveExecutable(Path file) {
         String venvPython = findWorkspaceVenvPython(file, isWindows());
         if (venvPython != null) {
@@ -79,6 +82,7 @@ final class PythonSyntaxChecker {
         return findSystemPython();
     }
 
+    /** 沿源码目录向上最多查 12 层，寻找 .venv 或 venv 中的可用 Python 解释器。 */
     static String findWorkspaceVenvPython(Path file, boolean windows) {
         if (file == null) {
             return null;
@@ -126,6 +130,7 @@ final class PythonSyntaxChecker {
         return resolved;
     }
 
+    /** 扫描 PATH 查找 Python 解释器，Windows 下避开会弹商店窗口的 WindowsApps 占位别名。 */
     static String findPythonOnPath(String pathEnv, boolean windows) {
         if (pathEnv == null || pathEnv.isBlank()) {
             return null;
@@ -186,14 +191,17 @@ final class PythonSyntaxChecker {
         return os.toLowerCase(Locale.ROOT).contains("win");
     }
 
+    /** 起短时 Python 子进程经 stdin 跑 ast.parse，超时或退出异常时静默跳过并在 finally 强杀残留进程。 */
     private static List<FastSyntaxDiagnostics.SyntaxError> runAstParse(String executable, String displayPath,
                                                                        String content, long timeoutMs) {
+        // 强制子进程启用 UTF-8 编码并丢弃 stderr，避免 Windows 默认 GBK 乱码或管道阻塞
         String label = displayPath == null || displayPath.isBlank() ? "<string>" : displayPath;
         ProcessBuilder pb = new ProcessBuilder(executable, "-c", INLINE_AST_PARSE_SCRIPT, label);
         pb.environment().put("PYTHONIOENCODING", "utf-8");
         pb.environment().put("PYTHONUTF8", "1");
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
 
+        // 把源码写进 stdin 后立刻关流通知 EOF，限时等待进程结束再读有界 stdout
         Process process = null;
         try {
             process = pb.start();
@@ -221,6 +229,7 @@ final class PythonSyntaxChecker {
             log.debug("Python fast syntax check skipped for {}: {}", label, failure.getMessage());
             return List.of();
         } finally {
+            // 超时或中断时必须强杀子进程，防止孤儿 Python 进程堆积
             if (process != null && process.isAlive()) {
                 process.destroyForcibly();
             }
@@ -234,10 +243,13 @@ final class PythonSyntaxChecker {
         }
     }
 
+    /** 解析内联 Python 脚本打印的 JSON 语法错误对象；无输出或输出异常时返回空列表。 */
     static List<FastSyntaxDiagnostics.SyntaxError> parseDiagnosticJson(String displayPath, String stdout) {
         if (stdout == null || stdout.isBlank()) {
             return List.of();
         }
+
+        // 校验必需字段并把异常类名与报错信息拼成统一格式
         try {
             JsonNode node = JSON.readTree(stdout);
             if (node == null || !node.isObject() || !node.has("msg")) {

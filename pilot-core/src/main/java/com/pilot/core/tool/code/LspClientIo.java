@@ -21,6 +21,7 @@ final class LspClientIo {
     private LspClientIo() {
     }
 
+    /** 在后台安静读完并丢弃子进程 stderr，防止管道缓冲区写满导致语言服务器死锁 */
     static void drainQuietly(InputStream stream) {
         if (stream == null) {
             return;
@@ -67,6 +68,7 @@ final class LspClientIo {
         }
     }
 
+    /** 静默关闭输入/输出流，异常仅记 debug 不打断清理链路 */
     static void closeQuietly(Closeable closeable) {
         if (closeable == null) {
             return;

@@ -36,7 +36,9 @@ class ApplyPatchPlanner {
         this.reads = reads;
     }
 
+    /** 把解析好的补丁操作列表在内存中全部规划完成：合并同文件更新、去重路径并预计算每步落盘字节 */
     List<PlannedStep> plan(List<Operation> rawOperations) throws IOException {
+        // 先把同一文件的多个 Update File 段落合并，再逐个校验目标路径唯一性并生成执行步骤
         List<Operation> operations = mergeDuplicateUpdates(rawOperations);
         Set<Path> seen = new HashSet<>();
         List<PlannedStep> plan = new ArrayList<>();
@@ -54,6 +56,7 @@ class ApplyPatchPlanner {
         return plan;
     }
 
+    /** 规划更新步骤；若带有 Move to 重命名目标，一并把新路径登记到 seen 防止同批撞名 */
     private PlannedStep planAndTrackUpdate(Operation op, Path file, String shown, Set<Path> seen) throws IOException {
         PlannedStep update = planUpdate(op, file, shown);
         if (update.getTarget() == null) return update;
@@ -63,6 +66,7 @@ class ApplyPatchPlanner {
         return update;
     }
 
+    /** 规划新增文件：禁止覆写已存在文件，并拦截“// 省略其余代码”类懒惰占位符 */
     private PlannedStep planAdd(Operation op, Path file, String shown) {
         Checks.isTrue(!Files.exists(file), () -> new PatchException("文件已存在: " + shown + "，修改请用 Update File"));
         String placeholder = OmissionPlaceholderGuard.findPlaceholderLine(op.addLines(), List.of());
@@ -76,6 +80,7 @@ class ApplyPatchPlanner {
                 List.of(shown), payload);
     }
 
+    /** 规划删除文件：确认存在、已读且未改，同时备份原始字节供失败回滚恢复 */
     private PlannedStep planDelete(Path file, String shown) throws IOException {
         requireExistingFile(file, shown);
         requireObservedForDelete(file, shown);
@@ -87,6 +92,7 @@ class ApplyPatchPlanner {
      * 合并同一补丁中针对同一文件的多个 Update File 段落，避免因模型分段写补丁而整批拒绝
      */
     private List<Operation> mergeDuplicateUpdates(List<Operation> rawOperations) {
+        // 用 updateIndexByFile 记录同文件首次出现的位置；非 UPDATE（ADD/DELETE）不允许和任何同文件操作混用
         List<Operation> merged = new ArrayList<>(rawOperations.size());
         Map<Path, Integer> updateIndexByFile = new HashMap<>();
         Set<Path> nonUpdateFiles = new HashSet<>();
@@ -106,6 +112,8 @@ class ApplyPatchPlanner {
                 merged.add(op);
                 continue;
             }
+
+            // 同文件再次出现 Update File 时，拼接 hunk 列表并核对 Move to 目标不冲突
             Operation prev = merged.get(existingIdx);
             String moveTo = mergeMoveTo(prev.moveTo(), op.moveTo(), shown);
             List<Hunk> combinedHunks = new ArrayList<>(prev.hunks().size() + op.hunks().size());
@@ -117,7 +125,9 @@ class ApplyPatchPlanner {
         return merged;
     }
 
+    /** 合并同文件多次 Update 的重命名目标：只给了一个就沿用它，两个都给了则必须解析到同一路径 */
     private String mergeMoveTo(String first, String second, String shown) {
+        // 有一侧为空直接取另一侧，两侧都非空时按真实可写路径比对防目标冲突
         boolean hasFirst = first != null && !first.isBlank();
         boolean hasSecond = second != null && !second.isBlank();
         if (!hasFirst) {
@@ -198,6 +208,7 @@ class ApplyPatchPlanner {
         Checks.isTrue(Files.isRegularFile(file), () -> new PatchException("不是普通文件: " + shown));
     }
 
+    /** 校验更新前的读观察约束：已读过必须核对新鲜度，没读过时只放行自带上下文锚点或纯重命名，禁止盲追加 */
     private void checkObservedForUpdate(Operation op, Path file, String shown) {
         if (reads.isObservedForTargetedEdit(file)) {
             Checks.isTrue(reads.isFresh(file),

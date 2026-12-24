@@ -59,16 +59,19 @@ public class LspClient implements AutoCloseable {
         return startProcess(workspace, command, timeout, timeout);
     }
 
+    /** 启动语言服务器子进程、后台排空 stderr 并完成 initialize/initialized 握手，握手失败立即关进程防泄漏 */
     public static LspClient startProcess(Path workspace, List<String> command, Duration handshakeTimeout,
         Duration requestTimeout) throws IOException {
         Checks.isNotNull(workspace, "工作区路径不能为空");
         Checks.isTrue(command != null && !command.isEmpty(), "LSP 启动命令不能为空");
 
+        // 启动子进程并对齐项目 JDK；必须开虚拟线程把 stderr 排空，否则语言服务器打日志写满缓冲区会直接卡死
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
         BuildToolEnvironment.alignProjectJdk(builder.environment(), workspace);
         Process started = builder.start();
         Thread.ofVirtual().name("lsp-stderr-drain").start(() -> LspClientIo.drainQuietly(started.getErrorStream()));
 
+        // 建立传输层并完成初始化握手；任何失败都要立刻 close 回收子进程与读线程
         Duration reqTimeout = requestTimeout == null ? DEFAULT_TIMEOUT : requestTimeout;
         Duration initTimeout = handshakeTimeout == null ? reqTimeout : handshakeTimeout;
         LspClient client =
@@ -243,6 +246,7 @@ public class LspClient implements AutoCloseable {
         return request("textDocument/codeAction", params);
     }
 
+    /** 从已缓存诊断里挑出与当前选区相交（上下各放宽 1 行）的条目，传给 codeAction 生成精准 quickfix */
     private static List<JsonNode> collectMatchingDiagnostics(List<JsonNode> cached, int startZeroLine,
         int endZeroLine) {
         if (cached == null) return List.of();
@@ -326,6 +330,7 @@ public class LspClient implements AutoCloseable {
         transport.close(process);
     }
 
+    /** 发送 LSP initialize 握手并声明客户端支持的能力，拿到服务端 capabilities 后再发 initialized 通知 */
     private void initialize(Duration initTimeout) throws IOException {
         String rootUri = workspace.toUri().toString();
         Map<String, Object> textDocument = new LinkedHashMap<>();

@@ -37,7 +37,9 @@ class PatchParser {
     private final int end; // *** End Patch 行索引（不含）
     private int index; // 当前解析行游标
 
+    /** 校验补丁首尾必须分别由 *** Begin Patch 与 *** End Patch 包裹，并把游标停在正文首行。 */
     PatchParser(String patch) {
+        // 跳过首尾纯空行，再验证起止定界头完整存在
         lines = patch.lines().toList();
         int begin = 0;
         while (begin < lines.size() && lines.get(begin).isBlank()) {
@@ -47,6 +49,8 @@ class PatchParser {
         while (last >= 0 && lines.get(last).isBlank()) {
             last--;
         }
+
+        // 严格校验头尾标记，避免截断或半成品补丁被静默部分应用
         Checks.isTrue(begin < lines.size() && lines.get(begin).strip().equals("*** Begin Patch"),
                 "第一行必须是 *** Begin Patch");
         Checks.isTrue(last > begin && lines.get(last).strip().equals("*** End Patch"),
@@ -55,8 +59,11 @@ class PatchParser {
         end = last;
     }
 
+    /** 逐段解析补丁里的全部文件操作（新增/删除/修改），并拦截空补丁和超上限批次。 */
     List<Operation> parse() {
         List<Operation> operations = new ArrayList<>();
+
+        // 按操作头关键字分发到对应子解析器，遇到未知行直接报出行号
         while (index < end) {
             String line = lines.get(index++);
             if (line.isBlank()) {
@@ -73,13 +80,18 @@ class PatchParser {
                 throw new IllegalArgumentException("无法识别的行（第 " + index + " 行）：" + Texts.oneLine(line, 80));
             }
         }
+
+        // 限制单次补丁至少 1 项且不超过 64 个文件操作
         Checks.isTrue(!operations.isEmpty(), "补丁没有任何文件操作");
         Checks.isTrue(operations.size() <= MAX_OPERATIONS, "单个补丁最多 " + MAX_OPERATIONS + " 个文件操作");
         return operations;
     }
 
+    /** 读取 *** Add File 块的正文行，要求所有非空内容行都以 '+' 开头，直到下一个 *** 指令。 */
     private Operation readAdd(String path) {
         List<String> content = new ArrayList<>();
+
+        // 逐行收集新增文件内容，空行直接按空字符串保留，其余行剥掉前导 '+'
         while (index < end && !lines.get(index).startsWith("*** ")) {
             String added = lines.get(index++);
             if (added.isEmpty()) {
@@ -94,11 +106,15 @@ class PatchParser {
         return new Operation(Kind.ADD, path, null, content, List.of());
     }
 
+    /** 读取 *** Update File 块的可选 *** Move to 目标与全部 hunk；既无重命名也无 hunk 时报错。 */
     private Operation readUpdate(String path) {
+        // 如果紧跟 *** Move to: 行，记录重命名目标路径
         String moveTo = null;
         if (index < end && lines.get(index).startsWith(MOVE_TO)) {
             moveTo = lines.get(index++).substring(MOVE_TO.length()).strip();
         }
+
+        // 连续解析该文件下的所有 hunk，直到遇到下一个文件操作指令或补丁结束
         List<Hunk> hunks = new ArrayList<>();
         while (hasUpdateLine()) {
             Hunk hunk = readHunk(path);
@@ -110,6 +126,7 @@ class PatchParser {
         return new Operation(Kind.UPDATE, path, moveTo, List.of(), hunks);
     }
 
+    /** 读取单个 @@ hunk，按行首 ' '/'-'/'+' 区分上下文、删除和新增行并检查非法空 hunk。 */
     private Hunk readHunk(String path) {
         String header = null;
         if (lines.get(index).startsWith("@@")) {

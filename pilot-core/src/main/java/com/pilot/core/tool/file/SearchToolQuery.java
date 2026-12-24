@@ -106,6 +106,7 @@ final class SearchToolQuery {
     private SearchToolQuery() {
     }
 
+    /** 提取单行精简的正则语法错误说明，供降级为字面量搜索时在前置提示里回显。 */
     static String formatInvalidRegexReason(PatternSyntaxException error) {
         String description = error.getDescription();
         if (description != null && !description.isBlank()) {
@@ -127,6 +128,7 @@ final class SearchToolQuery {
         if (target == null) {
             return false;
         }
+        // 优先在工作区相对路径上逐段检查，避免工作区外层的父目录碰巧叫 .git 导致误判
         Path normalizedTarget = target.toAbsolutePath().normalize();
         Path normalizedRoot = root == null ? null : root.toAbsolutePath().normalize();
         Path relative = normalizedRoot != null && normalizedTarget.startsWith(normalizedRoot)
@@ -181,10 +183,13 @@ final class SearchToolQuery {
      * 跨平台 glob 编译：支持零层或多层递归通配符（双星号斜杠）、单层星号、问号、花括号分组与字符类
      */
     static Pattern compileGlob(String glob) {
+        // 统一为 POSIX 斜杠并剥掉多余的 ./ 前缀
         String normalized = glob == null ? "" : glob.replace('\\', '/');
         while (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
         }
+
+        // 逐字符翻译为等价 Java 正则，同时校验花括号与字符类必须成对闭合
         StringBuilder regex = new StringBuilder("^");
         int braceDepth = 0;
         for (int i = 0; i < normalized.length(); i++) {
@@ -244,12 +249,15 @@ final class SearchToolQuery {
         return close;
     }
 
+    /** 格式化 files_only 结果：按命中次数降序、路径字典序排列，超出 200 个文件时截断。 */
     static String formatFilesOnly(String displayPattern, Map<String, Integer> counts, WalkStatus status) {
         if (counts.isEmpty()) {
             return status.isIncomplete()
                     ? "未找到匹配项: " + displayPattern + "\n… " + status.getNotice()
                     : "未找到匹配项: " + displayPattern;
         }
+
+        // 命中次数多的文件排在最前，方便先看主战场
         List<Map.Entry<String, Integer>> sorted = counts.entrySet().stream()
                 .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue)
                         .reversed()
@@ -258,6 +266,7 @@ final class SearchToolQuery {
         boolean truncated = sorted.size() > MAX_MATCHES;
         List<Map.Entry<String, Integer>> shown = truncated ? sorted.subList(0, MAX_MATCHES) : sorted;
 
+        // 拼装每行“路径 (N 处匹配)”并在末尾补截断及遍历不完整提示
         StringBuilder out = new StringBuilder();
         for (int i = 0; i < shown.size(); i++) {
             if (i > 0) {
@@ -282,6 +291,7 @@ final class SearchToolQuery {
         return matches;
     }
 
+    /** 在字符预算内渲染正文命中结果，回调登记已展示文件的观察态，并在末尾附加截断与省略分布。 */
     static String renderContentMatches(List<String> matches, boolean truncated, int limit, WalkStatus status,
                                        Consumer<List<String>> onShownMatches) {
         StringBuilder body = new StringBuilder();
@@ -313,9 +323,11 @@ final class SearchToolQuery {
         return body.toString();
     }
 
+    /** 追加字符上限截断、行数上限截断以及兜底遍历不完整的尾部说明。 */
     private static void appendContentFooter(StringBuilder body, int shownCount, int omittedLines,
                                             Map<String, Integer> omittedByFile, boolean charCapped,
                                             boolean truncated, int limit, WalkStatus status) {
+        // 字符截断优先展示省略行数与被省略命中的文件分布，方便直接二次收窄
         if (charCapped) {
             body.append("\n… 结果已按 ").append(SearchTool.MAX_CONTENT_CHARS).append(" 字符上限截断（已展示 ")
                     .append(shownCount).append(" 行，省略后 ").append(omittedLines).append(" 行");
@@ -345,10 +357,13 @@ final class SearchToolQuery {
         }
     }
 
+    /** 把因字符截断被省掉的命中按文件聚合，列出命中数排前 8 的文件分布。 */
     private static String formatOmittedDistribution(Map<String, Integer> omittedByFile) {
         if (omittedByFile.isEmpty()) {
             return "";
         }
+
+        // 按省略行数倒序取 Top N，让模型一眼知道还有哪些文件命中最密集
         List<Map.Entry<String, Integer>> top = omittedByFile.entrySet().stream()
                 .sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue)
                         .reversed()

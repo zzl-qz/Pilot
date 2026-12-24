@@ -78,9 +78,7 @@ public final class FastSyntaxDiagnostics {
     private FastSyntaxDiagnostics() {
     }
 
-    /**
-     * 先执行注入的 PostEditDiagnostics，再对未覆盖文件追加进程内快速语法增量诊断（零重复报告）
-     */
+    /** 先跑外部注入的编辑后诊断，再给还没被报过错的文件补跑进程内快速语法增量检查。 */
     static String appendWithPostEdit(String baseResult, PostEditDiagnostics diagnostics, List<Path> files,
                                      List<FileDelta> deltas, Object baseline) {
         String withInjected = PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, files, baseline);
@@ -92,6 +90,7 @@ public final class FastSyntaxDiagnostics {
         return fastDiag.isEmpty() ? withInjected : withInjected + "\n" + fastDiag;
     }
 
+    /** 找出外部诊断输出里已经提到过的文件路径，避免同一文件被报两次。 */
     private static Set<String> findAlreadyReportedPaths(String injectedPortion, List<FileDelta> deltas) {
         if (injectedPortion.isBlank() || deltas == null) return Set.of();
         Set<String> alreadyReported = new HashSet<>();
@@ -103,9 +102,7 @@ public final class FastSyntaxDiagnostics {
         return alreadyReported;
     }
 
-    /**
-     * 检查一批改动文件，仅返回本次净新增的语法错误摘要；无新增错误返回空串
-     */
+    /** 对比一批改动文件改前与改后的语法检查结果，只返回本次新冒出来的错误摘要与首处代码片段。 */
     static String diagnoseNewErrors(List<FileDelta> deltas, Set<String> skipDisplayPaths) {
         if (deltas == null || deltas.isEmpty()) {
             return "";
@@ -113,6 +110,7 @@ public final class FastSyntaxDiagnostics {
         List<SyntaxError> newlyIntroduced = new ArrayList<>();
         Map<String, String> afterByPath = new LinkedHashMap<>();
 
+        // 逐个文件算改后与改前的差集，跳过超大文件以及已被外部诊断覆盖的路径
         for (FileDelta delta : deltas) {
             if (delta == null || delta.afterText() == null || delta.afterText().length() > MAX_CHECK_CHARS) {
                 continue;
@@ -134,6 +132,7 @@ public final class FastSyntaxDiagnostics {
             }
         }
 
+        // 把净新增错误压缩成摘要，并在下方附上第一处报错附近的带行号代码
         String summary = formatSummary(newlyIntroduced);
         if (summary.isEmpty()) {
             return "";
@@ -142,9 +141,7 @@ public final class FastSyntaxDiagnostics {
         return snippet.isEmpty() ? summary : summary + "\n" + snippet;
     }
 
-    /**
-     * 围绕首处新增语法错误附带前后各 3 行带行号上下文，方便一轮内直接修复
-     */
+    /** 截出首处新增报错前后各 3 行的带行号代码，方便一轮内直接定位修复。 */
     private static String formatErrorContextSnippet(SyntaxError first, Map<String, String> afterByPath) {
         if (first == null || first.line() < 1) {
             return "";
@@ -153,6 +150,8 @@ public final class FastSyntaxDiagnostics {
         if (source == null || source.isEmpty()) {
             return "";
         }
+
+        // 统一换行并按报错行前后各扩 3 行，报错行用 ">" 标出，单行过长做截断
         String[] lines = stripBom(source).replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         if (lines.length == 0) {
             return "";
@@ -173,20 +172,17 @@ public final class FastSyntaxDiagnostics {
         return out.toString();
     }
 
-    /**
-     * 供跨包代码索引与符号读取工具复用 {@link EditableText#decode(byte[])}，保持非 UTF-8 编码兼容
-     */
+    /** 供跨包工具复用带编码嗅探的文本解码，保持 GBK/UTF-16 等非 UTF-8 文件兼容。 */
     public static String decodeText(byte[] bytes) {
         return EditableText.decode(bytes == null ? new byte[0] : bytes).text();
     }
 
-    /**
-     * 读取磁盘文件并执行快速语法检查（供交付门禁复检已记录的语法报错文件是否已修复；Fail-Open）
-     */
+    /** 读取磁盘文件执行快速语法检查（供交付前复检历史报错是否修好），读取或解析异常直接降级放行。 */
     public static List<SyntaxError> checkFile(Path file, String displayPath) {
         if (file == null || !Files.isRegularFile(file)) {
             return List.of();
         }
+        // 超大文件跳过以防卡顿，IO/运行时异常静默记 debug 后返回空列表（Fail-Open）
         try {
             if (Files.size(file) > MAX_CHECK_CHARS) {
                 return List.of();
@@ -199,10 +195,12 @@ public final class FastSyntaxDiagnostics {
         }
     }
 
+    /** 按文件扩展名分发到对应的轻量语法解析器，遇到不支持的类型或解析器异常返回空列表。 */
     static List<SyntaxError> checkContent(Path file, String displayPath, String content) {
         if (file == null || content == null) {
             return List.of();
         }
+        // 根据扩展名走 Java / Python / JSON(C) / YAML / XML / JS-TS 检查分支
         String ext = FileNames.extension(file).toLowerCase(Locale.ROOT);
         try {
             if ("java".equals(ext)) {
@@ -232,11 +230,13 @@ public final class FastSyntaxDiagnostics {
         return List.of();
     }
 
+    /** 校验 JSON / JSONC 语法，tsconfig、jsconfig 与 .vscode 配置放宽注释和尾逗号。 */
     private static List<SyntaxError> checkJson(String displayPath, String content, boolean lenient) {
         String body = stripBom(content);
         if (body.isBlank()) {
             return List.of(new SyntaxError(displayPath, 1, 1, "JSON syntax error: empty JSON document"));
         }
+        // 解析树失败时从 Jackson 异常里提取行列号和精简报错
         try {
             (lenient ? LENIENT_JSONC : STRICT_JSON).readTree(body);
             return List.of();
@@ -250,11 +250,13 @@ public final class FastSyntaxDiagnostics {
         }
     }
 
+    /** 用 SafeConstructor 遍历全部 YAML 文档节点检查语法，空 YAML 视为合法。 */
     private static List<SyntaxError> checkYaml(String displayPath, String content) {
         String body = stripBom(content);
         if (body.isBlank()) {
             return List.of();
         }
+        // composeAll 逐段拉完多文档 YAML，允许重复键以免业务配置里已有写法误报
         try {
             LoaderOptions options = new LoaderOptions();
             options.setAllowDuplicateKeys(true);
@@ -275,11 +277,13 @@ public final class FastSyntaxDiagnostics {
         }
     }
 
+    /** 用关闭外部实体与 DTD 加载的安全 DOM 解析器校验 XML 格式，防 XXE 风险。 */
     private static List<SyntaxError> checkXml(String displayPath, String content) {
         String body = stripBom(content);
         if (body.isBlank()) {
             return List.of(new SyntaxError(displayPath, 1, 1, "XML syntax error: empty XML document"));
         }
+        // 显式关闭外部实体、外部 DTD 和 XInclude，再挂载静默 ErrorHandler 避免打脏 stderr
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
@@ -302,6 +306,7 @@ public final class FastSyntaxDiagnostics {
         }
     }
 
+    /** 计算改后相对改前净新增的语法错误，按多重集抵消掉原本就存在的旧错。 */
     private static List<SyntaxError> computeDelta(List<SyntaxError> before, List<SyntaxError> after) {
         if (after.isEmpty()) {
             return List.of();
@@ -345,10 +350,12 @@ public final class FastSyntaxDiagnostics {
         return added;
     }
 
+    /** 对新增错误去重并按条数与字符预算拼装摘要，避免一次报错占满模型上下文。 */
     private static String formatSummary(List<SyntaxError> rawErrors) {
         if (rawErrors.isEmpty()) {
             return "";
         }
+        // 按格式化文本保序去重，并提前预留标题长度以免超出字符上限
         Map<String, SyntaxError> unique = new LinkedHashMap<>();
         for (SyntaxError err : rawErrors) {
             unique.putIfAbsent(err.format(), err);
@@ -359,6 +366,7 @@ public final class FastSyntaxDiagnostics {
         String prefix = SYNTAX_DIAG_MARKER + " 本次新增 ";
         int reservedHeaderLen = (prefix + total + " 处语法错误（显示前 " + limit + " 条）：").length();
 
+        // 至少保留第一条错误，后续条数在 MAX_OUTPUT_CHARS 预算内逐条追加
         StringBuilder body = new StringBuilder();
         int shown = 0;
         for (int i = 0; i < limit; i++) {

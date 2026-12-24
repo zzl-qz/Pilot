@@ -12,7 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 精确批量替换门面：解析单文件或多处替换参数、全量校验唯一性与无重叠约束并一次性生成替换结果
+ * 负责单文件的一处或多处精确替换：解析参数、逐项校验唯一性与无重叠，再一次性拼出新文本。
  */
 final class ExactEditBatch {
 
@@ -45,8 +45,11 @@ final class ExactEditBatch {
     private ExactEditBatch() {
     }
 
+    /** 把工具入参解析成统一的编辑项列表，兼容单处 old_string/new_string 和多处 edits 数组两种写法。 */
     static List<Edit> parse(Map<String, Object> args) {
         Checks.isNotNull(args, "缺少编辑参数");
+
+        // 两种传参方式互斥：没传 edits 就走单处编辑，传了就校验列表条数上限
         boolean legacy = hasOldOrNew(args);
         Object batch = args.get("edits");
         Checks.isTrue(batch == null || !legacy, "edits 与 old_string/new_string 不能同时提供");
@@ -55,6 +58,8 @@ final class ExactEditBatch {
         }
         Checks.isTrue(batch instanceof List<?> list && !list.isEmpty() && list.size() <= MAX_EDITS_PER_FILE,
                 "edits 必须包含 1 到 64 个替换项");
+
+        // edits 只有一项时，允许把顶层 start_line/end_line 当作兜底行号提示传进去
         List<?> entries = (List<?>) batch;
         Integer topStart = entries.size() == 1 ? parseOptionalLine(args.get("start_line"), "start_line") : null;
         Integer topEnd = entries.size() == 1 ? parseOptionalLine(args.get("end_line"), "end_line") : null;
@@ -62,6 +67,7 @@ final class ExactEditBatch {
             Checks.isTrue(topEnd >= topStart, "end_line(" + topEnd + ") 不能小于 start_line(" + topStart + ")");
         }
 
+        // 逐项解析并校验每条替换规则
         List<Edit> edits = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
             int index = i;
@@ -130,6 +136,7 @@ final class ExactEditBatch {
         return renderApplied(normalized, bom, eol, matches, stats[0], stats[1], stats[2]);
     }
 
+    /** 空文件允许用 old_string="" 初始化写入；非空文件必须给上下文锚点，防止误把插入写成整文件覆盖。 */
     private static Match buildEmptyFileMatch(String normalized, String replacement, int totalEdits, int index,
             String fileTag) {
         if (!normalized.isEmpty()) {
@@ -141,6 +148,7 @@ final class ExactEditBatch {
         return new Match(0, 0, 1, 1, replacement, false);
     }
 
+    /** 汇总本项命中的替换区间与行数统计，并拦截替换后与原文一字不差的空操作。 */
     private static void appendLocatedMatches(String normalized, List<Match> located, int searchLineCount,
             List<Match> matches, int[] stats, int index, String fileTag) {
         boolean anyEffectiveChange = false;
@@ -240,7 +248,9 @@ final class ExactEditBatch {
                 || map.containsKey("new_text");
     }
 
+    /** 解析单条编辑项，顺带拦掉新旧内容完全相同的空改和非法行号范围。 */
     private static Edit parseSingleEdit(Map<?, ?> item, String label, Integer fallbackStart, Integer fallbackEnd) {
+        // 兼容历史字段名 old_text/new_text，统一校验类型并拦截换行归一化后完全相同的空操作
         Object old = item.containsKey("old_string") ? item.get("old_string") : item.get("old_text");
         Object replacement = item.containsKey("new_string") ? item.get("new_string") : item.get("new_text");
         if (label == null) {
@@ -256,6 +266,7 @@ final class ExactEditBatch {
         Checks.isTrue(!normalizedOld.equals(ExactEditTextSupport.normalizeEol(newStr)),
                 () -> new IllegalArgumentException(ExactEditFormatter.formatNoOpSameError(label, normalizedOld)));
 
+        // 解析可选行号提示和 replace_all 开关；项内没填行号时回落到顶层兜底值
         String prefix = label == null ? "" : label + " 的 ";
         Integer startLine = parseOptionalLine(item.get("start_line"), prefix + "start_line");
         Integer endLine = parseOptionalLine(item.get("end_line"), prefix + "end_line");
@@ -273,8 +284,11 @@ final class ExactEditBatch {
         return new Edit(oldStr, newStr, startLine, endLine, replaceAll, label != null);
     }
 
+    /** 解析可选的 1-based 行号参数，同时接受整数和数字字符串，拒绝小数、负数或 0。 */
     private static Integer parseOptionalLine(Object raw, String field) {
         if (raw == null) return null;
+
+        // 数字类型要求是精确整数（防 JSON 传 1.5 被静默截断）
         if (raw instanceof Number number) {
             double val = number.doubleValue();
             int intVal = number.intValue();
@@ -282,6 +296,8 @@ final class ExactEditBatch {
                     () -> new IllegalArgumentException(field + " 必须是大于等于 1 的整数"));
             return intVal;
         }
+
+        // 字符串类型去空白后按十进制整数解析
         if (!(raw instanceof String text) || text.strip().isEmpty()) {
             throw new IllegalArgumentException(field + " 必须是大于等于 1 的整数");
         }
@@ -294,6 +310,7 @@ final class ExactEditBatch {
         }
     }
 
+    /** 解析可选布尔参数，容忍工具调用把布尔值传成 "true"/"false" 字符串。 */
     private static boolean parseOptionalBoolean(Object raw, String field) {
         if (raw == null) return false;
         if (raw instanceof Boolean value) return value;
@@ -304,6 +321,7 @@ final class ExactEditBatch {
         throw new IllegalArgumentException(field + " 必须是布尔值");
     }
 
+    /** 按顺序一次性拼接所有非重叠替换段，同步计算每处的新行号范围与旧行号偏移变化。 */
     private static Applied renderApplied(String normalized, String bom, String eol, List<Match> matches, int oldLines,
             int newLines, int tolerantMatches) {
         StringBuilder updated = new StringBuilder(normalized.length());
@@ -312,6 +330,8 @@ final class ExactEditBatch {
         int cursor = 0;
         int lineNumber = 1;
         int lineDelta = 0;
+
+        // 依次拷入未改间隔与替换内容，累计 lineDelta 以便把新行号换算回原文件旧行号
         for (Match match : matches) {
             String gap = normalized.substring(cursor, match.getStart());
             updated.append(gap);
@@ -319,6 +339,8 @@ final class ExactEditBatch {
             int startLine = lineNumber;
             String repl = match.getReplacement();
             updated.append(repl);
+
+            // 记录本次替换带来的行数增减（用于后续更新读守卫里的已读区间）
             int addedNewlines = ExactEditTextSupport.countNewlines(repl);
             int removedNewlines = ExactEditTextSupport.countNewlines(
                     normalized.substring(match.getStart(), match.getEnd()));
@@ -327,12 +349,16 @@ final class ExactEditBatch {
             int oldEnd = oldStart + removedNewlines - (endsAtBreak ? 1 : 0);
             changes.add(new LineChange(oldStart, oldEnd, addedNewlines - removedNewlines));
             lineDelta += addedNewlines - removedNewlines;
+
+            // 记下替换后在结果文件中的起止行，供返回预览片段定位
             int endLine = repl.isEmpty() ? startLine
                     : startLine + Math.max(0, repl.endsWith("\n") ? addedNewlines - 1 : addedNewlines);
             postEditRanges.add(new LineRange(startLine, endLine));
             lineNumber += addedNewlines;
             cursor = match.getEnd();
         }
+
+        // 补齐最后一段原文，并把统一后的 LF 还原回原文件的主导换行符与 BOM
         updated.append(normalized, cursor, normalized.length());
         String result = bom + updated.toString().replace("\n", eol);
         return new Applied(result, matches.size(), oldLines, newLines, tolerantMatches, List.copyOf(postEditRanges),

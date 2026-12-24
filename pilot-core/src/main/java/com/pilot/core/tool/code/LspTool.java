@@ -60,6 +60,7 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
             + "call_hierarchy（调用层次）、diagnostics（实时诊断）及 status（查看本机可用语言服务器）。行号与列号均为 1-based。";
     }
 
+    /** 工具主入口：按 action 校验文件与语言服务器，预热中或查询失败时尽量回退本地结构索引 */
     @Override
     public String execute(Args args) {
         String action = args == null ? null : args.action();
@@ -126,8 +127,11 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         return LspToolFormatter.formatDiagnostics(displayPath, diagnosticsOpt);
     }
 
+    /** 把各个 LSP 语义动作路由到对应客户端调用，对可选扩展能力（implementation/typeDefinition/callHierarchy）先查能力声明 */
     private String dispatchAction(String normalized, String rawAction, Args args, LspClient client, Path file,
         LspManager.ServerSpec spec) throws IOException {
+        // 常规动作（definition/references/hover/document_symbols/diagnostics）直接发请求；
+        // 可选能力先核对 serverCapabilities，明确不支持时直接告诉模型改用其他工具
         return switch (normalized) {
             case "definition" -> {
                 int[] pos = requirePosition(args);
@@ -173,7 +177,9 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         };
     }
 
+    /** LSP 预热中或调用失败时的即时降级：把光标处的标识符交给本地 FileOutline 查大纲/定义/引用 */
     private String structuralFallback(String action, String rawPath, Path file, Args args) {
+        // 只对本地结构索引能等价回答的 3 种动作降级；hover/diagnostics 等强语义动作返回 null
         return switch (action) {
             case "document_symbols" -> {
                 String out = structural.outline(rawPath);
@@ -205,6 +211,7 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         };
     }
 
+    /** 渲染各内置语言的 LSP 运行/预热/安装状态清单 */
     private String formatStatus() {
         StringBuilder out = new StringBuilder("本机 LSP 语言服务器状态：");
         for (Map.Entry<String, String> entry : manager.statusSummary().entrySet()) {
@@ -213,6 +220,7 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         return out.toString();
     }
 
+    /** 当目标语言 LSP 还没热起来但正在后台预热时，先给本地结构结果免得调用方白等冷启动 */
     private String tryWarmingFallback(String normalized, String rawPath, Path file, Args args) {
         if (manager.runningClientFor(file) != null || !manager.isWarming(file)) return null;
         String fallback = structuralFallback(normalized, rawPath, file, args);
@@ -229,7 +237,9 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         return queryWorkspaceSymbols(manager.anyRunningClient(), "当前已运行的语言服务器", query);
     }
 
+    /** 指定了 path 的工作区符号搜索：按路径探测语言服务器，预热或启动失败时若有 query 自动回退本地搜索 */
     private String workspaceSymbolsForPath(String rawPath, String query) {
+        // 先解析文件路径并确认本机装了对应语言服务器
         Path file;
         try {
             file = paths.resolve(rawPath);
@@ -238,6 +248,8 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         }
         LspManager.ServerSpec spec = manager.detectForFile(file);
         if (spec.command().isEmpty()) return "ERROR: " + spec.installHint();
+
+        // 后台预热中或冷启动失败时，只要传了非空 query 就立刻回退本地符号搜索
         if (manager.runningClientFor(file) == null && manager.isWarming(file) && !query.isEmpty()) {
             return "（LSP 正在后台预热，已返回即时结构索引结果）\n" + structural.search(query, "", "", "");
         }
@@ -253,13 +265,17 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         return queryWorkspaceSymbols(client, spec.languageKey(), query);
     }
 
+    /** 在已就绪的客户端上执行 workspace/symbol 请求，超时或断连时按需降级到本地搜索 */
     private String queryWorkspaceSymbols(LspClient client, String languageKey, String query) {
+        // 先检查客户端是否存在且支持 workspaceSymbolProvider
         if (client == null) {
             return "ERROR: workspace_symbols 需要 path 指定语言，或先对其他文件执行一次 LSP 查询以启动服务器；"
                 + "也可改用 code_symbol / search_text。";
         }
         String missing = unsupported(client, languageKey, "workspaceSymbolProvider", "workspace/symbol");
         if (missing != null) return missing;
+
+        // 发起查询并格式化；IO 失败且有 query 时用本地索引兜底，减少无效重试
         try {
             return formatWorkspaceSymbols(paths, query, client.workspaceSymbols(query));
         } catch (IOException e) {
@@ -270,6 +286,7 @@ public class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
         }
     }
 
+    /** 校验 1-based 的 line/character 并换算成 LSP 协议要求的 0-based 坐标 */
     private static int[] requirePosition(Args args) {
         int line = args == null || args.line() == null ? -1 : args.line();
         int character = args == null || args.character() == null ? -1 : args.character();

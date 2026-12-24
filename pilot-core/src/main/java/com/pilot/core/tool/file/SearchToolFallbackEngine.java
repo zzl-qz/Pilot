@@ -31,6 +31,7 @@ final class SearchToolFallbackEngine {
     private SearchToolFallbackEngine() {
     }
 
+    /** 纯 Java 兜底按文件统计匹配行数，遍历受 8 秒 / 4000 文件双预算约束。 */
     static SearchToolQuery.CountsResult fallbackCounts(PathValidator paths, SearchToolQuery.Request req,
                                                        SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Map<String, Integer> counts = new LinkedHashMap<>();
@@ -45,6 +46,7 @@ final class SearchToolFallbackEngine {
         return new SearchToolQuery.CountsResult(counts, status);
     }
 
+    /** 纯 Java 兜底收集匹配正文行与上下文，收满 limit+1 条即提前终止遍历。 */
     static SearchToolQuery.MatchesResult fallbackMatches(PathValidator paths, SearchToolQuery.Request req,
                                                          int contextLines, int limit,
                                                          SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
@@ -65,6 +67,7 @@ final class SearchToolFallbackEngine {
         Pattern compiledGlob = glob == null ? null : SearchToolQuery.compileGlobSafe(glob);
         boolean basenameOnly = glob != null && !glob.replace('\\', '/').contains("/");
 
+        // 起点本身是单文件时直接做一次过滤和回调，不必起目录遍历
         if (Files.isRegularFile(base)) {
             if (!SearchToolQuery.isInsideGitDir(paths.root(), base)
                     && !SearchToolRipgrepEngine.isSensitiveFile(paths, sensitiveGuard, base)
@@ -74,6 +77,7 @@ final class SearchToolFallbackEngine {
             return SearchToolQuery.WalkStatus.COMPLETE;
         }
 
+        // 目录遍历同时设 8 秒时间上限和 4000 文件上限，防止大仓库无 rg 时把整轮拖死
         Set<String> skippedDirs = includeIgnored ? SearchTool.ALWAYS_SKIPPED_DIRECTORIES : SearchTool.SKIPPED_DIRECTORIES;
         SearchToolIgnoreRules ignoreRules = includeIgnored ? SearchToolIgnoreRules.EMPTY : SearchToolIgnoreRules.load(paths.root());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(FALLBACK_BUDGET_SECONDS);
@@ -136,6 +140,7 @@ final class SearchToolFallbackEngine {
             // 保留已扫描到的匹配结果
         }
 
+        // 触发预算上限时返回不完整提示，提醒调用方收窄搜索范围
         if (timedOut[0]) {
             return new SearchToolQuery.WalkStatus(true,
                     "兜底扫描已超时（" + FALLBACK_BUDGET_SECONDS + " 秒），结果可能不完整，请缩小 path 或 glob");
@@ -155,6 +160,7 @@ final class SearchToolFallbackEngine {
         return compiledGlob.matcher(candidate).matches();
     }
 
+    /** 读取单文件并按行切分；超过 1 MB、二进制文件或读取出错时返回 null 跳过。 */
     private static String[] readTextLines(Path file) {
         try {
             if (Files.size(file) > MAX_FILE_BYTES) {
@@ -170,6 +176,7 @@ final class SearchToolFallbackEngine {
         }
     }
 
+    /** 统计单个文本文件中命中正则的行数。 */
     private static int countFileMatches(Path file, Pattern pattern) {
         String[] lines = readTextLines(file);
         if (lines == null) {

@@ -32,12 +32,16 @@ final class LocalCodeCheckerJvmSupport {
     private LocalCodeCheckerJvmSupport() {
     }
 
+    /** 构造 Maven 编译检查计划：优先找多模块聚合根 + mvnw，子模块加 -pl <mod> -am 避免全仓重编 */
     static CheckPlan buildMavenPlan(Path workspace, Path moduleDir, Predicate<String> installed, boolean customRunner) {
+        // 先往上找真正聚合该模块的父 POM，并优先用项目自带 mvnw
         Path rootPomDir = findMavenAggregatorRoot(workspace, moduleDir);
         Path wrapper = findWrapper(rootPomDir, WINDOWS ? "mvnw.cmd" : "mvnw");
         if (wrapper == null && !installed.test("mvn")) {
             return null;
         }
+
+        // 用 test-compile 一次覆盖主源码和测试源码；落到子模块时补 -pl/-am 缩小编译范围
         List<String> args = new ArrayList<>();
         args.add("test-compile");
         args.add("-B");
@@ -52,14 +56,18 @@ final class LocalCodeCheckerJvmSupport {
         return new CheckPlan(Kind.MAVEN, "maven", rootPomDir, cmd, LocalCodeCheckerProcess.BUILD_TIMEOUT_SECONDS);
     }
 
+    /** 构造 Gradle 编译检查计划：按 settings.gradle 定位根工程，按后缀区分 compileTestKotlin / compileTestJava */
     static CheckPlan buildGradlePlan(Path workspace, Path moduleDir, Path target, Predicate<String> installed,
             boolean customRunner) {
+        // 找含 settings.gradle 的工程根和 gradlew，避免在子模块里跑丢了根配置
         Path settingsDir = findAncestorWithAny(workspace, moduleDir, List.of("settings.gradle.kts", "settings.gradle"));
         Path rootDir = settingsDir != null ? settingsDir : moduleDir;
         Path wrapper = findWrapper(rootDir, WINDOWS ? "gradlew.bat" : "gradlew");
         if (wrapper == null && !installed.test("gradle")) {
             return null;
         }
+
+        // Kotlin 文件走 compileTestKotlin，其余走 compileTestJava，子模块拼出 :sub:task 路径
         boolean kotlinTarget = target != null && target.getFileName() != null
                 && (target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".kt")
                         || target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".kts"));
@@ -82,11 +90,14 @@ final class LocalCodeCheckerJvmSupport {
      */
     static List<String> prepareProcessEnvironmentAndCommand(Path directory, List<String> command,
             Map<String, String> environment) {
+        // 1. 先对齐项目声明的 JDK 环境变量并注入 Maven 增量保护参数
         BuildToolEnvironment.applyTo(environment, command, directory);
         BuildToolEnvironment.applyMavenIncrementalGuard(environment, command, directory);
         if (directory == null || command == null || command.isEmpty() || !isMavenCommand(command)) {
             return command;
         }
+
+        // 2. JDK 23 起默认关闭隐式注解处理器；若项目用了 Lombok 且没配 annotationProcessorPaths，自动补 -Dmaven.compiler.proc=full
         int effectiveMajor = BuildToolEnvironment.effectiveJavaMajor(environment);
         if (effectiveMajor < JDK_IMPLICIT_PROC_OFF_MAJOR) {
             return command;
@@ -107,7 +118,9 @@ final class LocalCodeCheckerJvmSupport {
         return lower.startsWith("src/test/") || lower.contains("/src/test/");
     }
 
+    /** 判断 Maven/Gradle 是否在主源码阶段就编译失败并中止，导致测试源码根本没机会被编译 */
     static boolean mainCompileAbortedBeforeTestCompile(Kind kind, String output, List<DiagnosticEntry> parsed) {
+        // 只有 Maven/Gradle 且主源码确实报错时才可能拦住后续 testCompile
         if (kind != Kind.MAVEN && kind != Kind.GRADLE) {
             return false;
         }
@@ -115,6 +128,8 @@ final class LocalCodeCheckerJvmSupport {
         if (!hasMainError) {
             return false;
         }
+
+        // 检查构建日志里有没有走到 testCompile 阶段；没走到说明测试文件压根没被校验过
         String text = output == null ? "" : output;
         if (kind == Kind.MAVEN) {
             boolean ranTestCompile = text.contains("testCompile") || text.contains("default-testCompile")
@@ -125,7 +140,9 @@ final class LocalCodeCheckerJvmSupport {
         return !ranTestCompile || text.contains(":compileJava FAILED") || text.contains(":compileKotlin FAILED");
     }
 
+    /** 识别“项目要老 JDK + 用了 Lombok，但本机只有 JDK 23+”的经典环境错配，给出明确排障提示 */
     static String detectLombokJdkMismatchNotice(CheckPlan plan, List<DiagnosticEntry> parsed, String output) {
+        // 先确认是声明了老版本 JDK 且依赖 Lombok 的 Maven 工程
         if (plan.getKind() != Kind.MAVEN || plan.getWorkingDir() == null) {
             return "";
         }
@@ -136,6 +153,8 @@ final class LocalCodeCheckerJvmSupport {
         if (!hasLombokDependency(plan.getWorkingDir(), plan.getCommand())) {
             return "";
         }
+
+        // 再看输出里有没有典型 Lombok 失效症状（找不到 getter/log 符号或 TypeTag :: UNKNOWN）
         boolean lombokSymptom = parsed.stream()
                 .anyMatch(e -> e.message().contains("cannot find symbol") || e.message().contains("找不到符号")
                         || e.message().contains("TypeTag"))
@@ -143,6 +162,8 @@ final class LocalCodeCheckerJvmSupport {
         if (!lombokSymptom) {
             return "";
         }
+
+        // 仅当实际跑在 JDK 23+ 且本机确实装不到目标 JDK 时才弹环境警告
         int effective = BuildToolEnvironment.effectiveJavaMajor(System.getenv());
         if (effective < JDK_IMPLICIT_PROC_OFF_MAJOR) {
             return "";
@@ -158,6 +179,7 @@ final class LocalCodeCheckerJvmSupport {
         return findAncestorWithAny(workspace, startDir, List.of(fileName));
     }
 
+    /** 从 startDir 逐级向上找到第一个包含指定任意文件名的目录，绝不越出 workspace */
     static Path findAncestorWithAny(Path workspace, Path startDir, List<String> fileNames) {
         Path cursor = startDir;
         while (cursor != null && cursor.startsWith(workspace)) {
@@ -179,6 +201,7 @@ final class LocalCodeCheckerJvmSupport {
      * 向上查找真正通过 modules 声明聚合当前模块的顶层父 POM，避免把无关祖先 POM 误当聚合根
      */
     private static Path findMavenAggregatorRoot(Path workspace, Path moduleDir) {
+        // 逐级检查上层 pom.xml 的 <modules> 是否真包含当前目录，直到工作区顶层
         Path root = moduleDir;
         Path cursor = moduleDir.getParent();
         while (cursor != null && cursor.startsWith(workspace)) {
@@ -194,10 +217,14 @@ final class LocalCodeCheckerJvmSupport {
         return root;
     }
 
+    /** 解析 pom.xml 的 <modules> 节点，判断 childDir 是否归属于其中一个声明的子模块 */
     private static boolean pomDeclaresModule(Path pomFile, Path pomDir, Path childDir) {
+        // 先去掉 XML 注释，防止被注释掉的 <module> 造成误认
         String xml = readXmlWithoutComments(pomFile);
         int modulesStart = xml.indexOf("<modules>");
         if (modulesStart < 0) return false;
+
+        // 逐个解析 <module>...</module> 路径，比对是否与目标子模块重合或其父目录
         Path normalizedChild = childDir.toAbsolutePath().normalize();
         int pos = modulesStart;
         while (pos < xml.length()) {
@@ -220,6 +247,7 @@ final class LocalCodeCheckerJvmSupport {
         return Files.isRegularFile(candidate) ? candidate : null;
     }
 
+    /** 判断命令行里是否包含 mvn / mvnw 可执行名 */
     private static boolean isMavenCommand(List<String> command) {
         for (String token : command) {
             if (token == null) {
@@ -254,7 +282,9 @@ final class LocalCodeCheckerJvmSupport {
         return false;
     }
 
+    /** 收集本次 Maven 命令涉及的根目录 pom.xml 以及 -pl/--projects 指定的子模块 pom.xml */
     private static List<Path> candidateMavenPoms(Path directory, List<String> command) {
+        // 先加入当前工作目录的根 pom.xml
         List<Path> poms = new ArrayList<>();
         if (directory == null) {
             return poms;
@@ -266,6 +296,8 @@ final class LocalCodeCheckerJvmSupport {
         if (command == null) {
             return poms;
         }
+
+        // 再把命令行 -pl / --projects 选中的子模块 pom.xml 一并纳入检查
         for (int i = 0; i < command.size(); i++) {
             String modArg = extractProjectListArg(command, i);
             if (modArg != null) addSubmodulePoms(directory, modArg, poms);

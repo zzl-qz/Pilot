@@ -101,6 +101,7 @@ final class RepoMapIdentifierScanner {
         return ids;
     }
 
+    /** 单步推进词法扫描：优先跳过注释与各类字符串字面量，遇到标识符首字符再提取完整词 */
     private static int advanceScanner(String content, int i, boolean hashComment, boolean rust, boolean go,
                                       boolean backtickLiteral, Set<String> ids) {
         char c = content.charAt(i);
@@ -154,10 +155,13 @@ final class RepoMapIdentifierScanner {
         return i;
     }
 
+    /** 过滤原生 AST 返回的标识符集合：剔除过短/过长词、通用停用词，并封顶 MAX_IDENTIFIERS_PER_FILE */
     private static Set<String> filterNativeIdentifiers(Set<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return Set.of();
         }
+
+        // 限制长度 3~64 且排除关键字与高频泛词，防止单个大文件撑爆引用热度索引
         Set<String> filtered = new HashSet<>(Math.min(raw.size(), MAX_IDENTIFIERS_PER_FILE));
         for (String token : raw) {
             if (filtered.size() >= MAX_IDENTIFIERS_PER_FILE) {
@@ -171,7 +175,9 @@ final class RepoMapIdentifierScanner {
         return filtered;
     }
 
+    /** 跳过单行引号字面量：处理反斜杠转义，遇到闭合引号或换行即停止（防止未闭合引号吞掉整份文件） */
     private static int skipQuotedLine(String content, int from, char quote) {
+        // 遇到换行也强行结束，兜底处理不规范源码里的残缺引号
         int len = content.length();
         int i = from;
         while (i < len) {
@@ -188,7 +194,9 @@ final class RepoMapIdentifierScanner {
         return len;
     }
 
+    /** 跳过多行三引号字面量（Python docstring / Java 文本块），处理内部反斜杠转义 */
     private static int skipTripleQuoted(String content, int from, String delimiter) {
+        // 扫描到下一个未转义的同类三引号闭合符为止
         int len = content.length();
         int i = from;
         while (i < len) {
@@ -205,7 +213,9 @@ final class RepoMapIdentifierScanner {
         return len;
     }
 
+    /** 跳过反引号字面量：JS/TS 模板字符串允许反斜杠转义，Go raw string 不认反斜杠转义 */
     private static int skipBacktickLiteral(String content, int from, boolean allowEscape) {
+        // Go 原始字符串里 \` 就是反斜杠加结束符，所以通过 allowEscape=false 区分
         int len = content.length();
         int i = from;
         while (i < len) {
@@ -222,6 +232,7 @@ final class RepoMapIdentifierScanner {
         return len;
     }
 
+    /** 区分 Rust 字符字面量（'a' / '\n'）与生命周期标注（'a / 'static），避免把生命周期当未闭合字符串 */
     private static boolean isRustCharLiteral(String content, int quoteIdx) {
         int len = content.length();
         if (quoteIdx + 2 < len && content.charAt(quoteIdx + 1) != '\\' && content.charAt(quoteIdx + 2) == '\'') {

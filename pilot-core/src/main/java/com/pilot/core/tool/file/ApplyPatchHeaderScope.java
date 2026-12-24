@@ -72,6 +72,7 @@ final class ApplyPatchHeaderScope {
         return inScope.isEmpty() ? hits : inScope;
     }
 
+    /** 构造多处命中歧义报错，顺带给出带行号的 @@ 定位示例和各候选处上下文预览 */
     static PatchException ambiguousHunk(List<String> lines, List<Integer> hits, int wantedSize, String shown,
             int number) {
         int firstLine = hits.getFirst() + 1;
@@ -92,6 +93,8 @@ final class ApplyPatchHeaderScope {
         if (lines == null || lines.isEmpty() || scope == null) {
             return "";
         }
+
+        // 优先用 unified 行号头当锚点；没有行号头但命中了 @@ 符号头时用符号所在行当锚点
         int anchorLine;
         String label;
         if (scope.getPreferredLine() > 0) {
@@ -103,6 +106,8 @@ final class ApplyPatchHeaderScope {
         } else {
             return "";
         }
+
+        // 把锚点夹紧到文件合法行范围内，渲染前后 ±8 行并高亮锚点行本身
         int total = lines.size();
         int clamped = Math.max(1, Math.min(total, anchorLine));
         int windowFrom = Math.max(1, clamped - ANCHOR_WINDOW_RADIUS);
@@ -122,7 +127,9 @@ final class ApplyPatchHeaderScope {
         return out.toString();
     }
 
+    /** 按 unified 行号头做严格保守消歧：只有最近候选明显领先次近候选时才唯一选中，否则保留歧义报错 */
     private static List<Integer> disambiguateByPreferredLine(List<Integer> candidates, int targetLine) {
+        // 先扫一遍算出距离 targetLine 最近与次近的两个候选距离
         int bestAt = -1;
         int bestDist = Integer.MAX_VALUE;
         int secondDist = Integer.MAX_VALUE;
@@ -139,6 +146,8 @@ final class ApplyPatchHeaderScope {
         if (bestAt < 0) {
             return candidates;
         }
+
+        // 三档安全消歧：精确命中该行 / 唯一落在 8 行半径内 / 落在 50 行内且比第二名近至少 15 行且达到 2 倍优势
         if (bestDist == 0 && secondDist > 0) {
             return List.of(bestAt);
         }
@@ -152,7 +161,9 @@ final class ApplyPatchHeaderScope {
         return candidates;
     }
 
+    /** 按缩进估算 @@ 符号锚点对应函数/代码块的大致结束行，用来在多处同名命中时框定作用域 */
     private static int findSymbolScopeEnd(List<String> lines, int anchorIdx) {
+        // 向下跳过空行、注释行和缩进更深的块体行；回到同级或更浅缩进（非 else/catch/finally 续接）即认为作用域结束
         int anchorIndent = leadingIndentWidth(lines.get(anchorIdx));
         for (int i = anchorIdx + 1; i < lines.size(); i++) {
             String line = lines.get(i);
@@ -196,6 +207,7 @@ final class ApplyPatchHeaderScope {
         return indexOfLineNearest(lines, header, from, -1);
     }
 
+    /** 按精确相等 -> 前缀匹配 -> 子串包含 3 档逐级查找 @@ 符号定位行，有 preferredLine 时挑离它最近的 */
     private static int indexOfLineNearest(List<String> lines, String header, int from, int preferredLine) {
         String needle = header.strip();
         int targetIdx = preferredLine > 0 ? preferredLine - 1 : -1;

@@ -127,8 +127,10 @@ final class RepoMapRanker {
         return ranked;
     }
 
+    /** 把单个文件的所有符号注册进全局定义倒排表；同文件重名符号只留权重最高的（类型 > 顶层函数 > 嵌套方法） */
     private static void indexFileDefinitions(int fileIdx, List<FileOutline.Symbol> symbols, int[] typeCounts,
                                              Map<String, List<DefRef>> defIndex) {
+        // 先按文件内去重并挑最高权重（防止重载方法把同一文件的引用计数刷爆）
         Map<String, DefRef> perFileDefs = new HashMap<>();
         for (int symIdx = 0; symIdx < symbols.size(); symIdx++) {
             FileOutline.Symbol sym = symbols.get(symIdx);
@@ -145,11 +147,14 @@ final class RepoMapRanker {
                 perFileDefs.put(name, new DefRef(fileIdx, symIdx, weight));
             }
         }
+
+        // 合入全仓倒排表，供第二趟遍历标识符做 O(1) 反查
         for (Map.Entry<String, DefRef> entry : perFileDefs.entrySet()) {
             defIndex.computeIfAbsent(entry.getKey(), ignored -> new ArrayList<>(2)).add(entry.getValue());
         }
     }
 
+    /** 把单个引用词的热度分加到对应定义文件上：跳过自引用和定义超过 5 个文件的泛滥词 */
     private static void applyTokenReferences(int callerIdx, double callerWeight, List<DefRef> defs,
                                              double[] rawRefScores, int[][] symbolRefCounts,
                                              int[] distinctReferrers, int[] lastReferrer) {
@@ -172,6 +177,8 @@ final class RepoMapRanker {
         if (symbols.size() <= limit) {
             return symbols;
         }
+
+        // 1. 按“顶层类型 -> 跨文件被引用次数 -> 非嵌套优先 -> 行号”排优先级
         List<Integer> indices = new ArrayList<>(symbols.size());
         for (int i = 0; i < symbols.size(); i++) {
             indices.add(i);
@@ -193,6 +200,8 @@ final class RepoMapRanker {
             }
             return Integer.compare(sa.getLine(), sb.getLine());
         });
+
+        // 2. 截出前 limit 个后按原文件行号重新排回自然阅读顺序
         List<Integer> chosen = new ArrayList<>(indices.subList(0, limit));
         chosen.sort(Integer::compareTo);
         List<FileOutline.Symbol> result = new ArrayList<>(chosen.size());
@@ -202,6 +211,7 @@ final class RepoMapRanker {
         return result;
     }
 
+    /** 计算相对路径的斜杠层级深度，用于给过深的边角文件轻微降权 */
     static int directoryDepth(String displayPath) {
         int depth = 0;
         for (int i = 0; i < displayPath.length(); i++) {
@@ -212,6 +222,7 @@ final class RepoMapRanker {
         return depth;
     }
 
+    /** 判断路径是不是测试代码（覆盖 Java/Kotlin/TS/JS/Go/Python 主流命名惯例） */
     static boolean isTestPath(String displayPath) {
         String lower = displayPath.toLowerCase(Locale.ROOT);
         int slash = lower.lastIndexOf('/');
@@ -224,10 +235,13 @@ final class RepoMapRanker {
                 || name.startsWith("test_");
     }
 
+    /** 给 Controller、应用入口和 Service 文件额外加分，测试文件不享受架构加分 */
     private static double architectureBonus(ScannedFile file) {
         if (isTestPath(file.getDisplayPath())) {
             return 0.0;
         }
+
+        // 控制器和启动入口最能代表系统主干，权重略高于普通 Service
         double bonus = 0.0;
         if (file.getRoles().contains(RouteExtractor.ArchRole.CONTROLLER)) {
             bonus += 1.4;
@@ -241,7 +255,9 @@ final class RepoMapRanker {
         return bonus;
     }
 
+    /** 按目录角色给最终得分乘倍率：主源码目录 1.15x，测试 0.35x，示例/脚本/夹具 0.20x */
     private static double pathRoleMultiplier(String displayPath) {
+        // 先压低测试和示例/脚本权重，再抬升 src/core/pkg 等核心生产代码目录
         if (isTestPath(displayPath)) {
             return 0.35;
         }
@@ -259,10 +275,13 @@ final class RepoMapRanker {
         return 1.0;
     }
 
+    /** 剥掉 C++/Rust 命名空间前缀（::）、限定名点号前缀与泛型参数（<T>），只留裸符号名用于引用匹配 */
     private static String normalizeSymbolName(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
         }
+
+        // 依次截去 :: 前缀、. 前缀和 <...> 泛型后缀，对齐代码调用侧实际书写的标识符
         String name = raw.strip();
         int sep = name.lastIndexOf("::");
         if (sep >= 0 && sep + 2 < name.length()) {

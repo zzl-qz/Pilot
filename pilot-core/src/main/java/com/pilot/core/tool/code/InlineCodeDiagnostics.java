@@ -103,11 +103,14 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
                 effective.getSemanticImpactBudgetMillis());
     }
 
+    /** 写盘前拍一张错误与符号基线快照，供写后做差集，避免把文件原本就有的错算在本次编辑头上 */
     @Override
     public Object captureBaseline(List<Path> files) {
         if (files == null || files.isEmpty()) {
             return null;
         }
+
+        // 逐个文件采集写前错误基线（最多取 MAX_BATCH_FILES 个、按规范路径去重）
         Map<String, List<BlockingError>> baselines = new LinkedHashMap<>();
         int count = 0;
         for (Path file : files) {
@@ -121,6 +124,8 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
             count++;
             captureSingleFileBaseline(file, key, baselines);
         }
+
+        // 同时采集符号与关联引用基线，两者都空时返回 null 省掉无用快照
         InlineSemanticImpact.BaselineData semanticBaseline = semanticImpact.captureBaseline(files);
         return baselines.isEmpty() && semanticBaseline.isEmpty() ? null
                 : new BaselineSnapshot(baselines, semanticBaseline);
@@ -131,6 +136,7 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         return diagnoseAfterWrite(writtenFiles, null);
     }
 
+    /** 写盘后在固定预算内分层做快速诊断：进程内 JSON -> 暖 LSP -> 快速 CLI -> 增量语义影响 */
     @Override
     public String diagnoseAfterWrite(List<Path> writtenFiles, Object baseline) {
         if (writtenFiles == null || writtenFiles.isEmpty()) {
@@ -183,7 +189,9 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         return InlineCodeDiagnosticFormatter.canonicalPathKey(file);
     }
 
+    /** 采集单个文件的写前错误基线：新建文件视为空基线，否则按 JSON -> 暖 LSP -> Java 语法 -> 缓存 -> JS 快速基线依次获取 */
     private void captureSingleFileBaseline(Path file, String key, Map<String, List<BlockingError>> baselines) {
+        // 新建文件写前不存在，基线直接记空列表，这样写后出现的所有错误都会算成净新增
         if (!Files.exists(file)) {
             baselines.put(key, List.of());
             return;
@@ -192,6 +200,8 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
             baselines.put(key, InlineCodeDiagnosticFormatter.checkJsonBlockingErrors(file, paths.display(file)));
             return;
         }
+
+        // 优先复读已热启动 LSP 的诊断；没有 LSP 时 Java 走进程内语法检查，其余语言尝试复用上次缓存或短预算 JS 检查
         Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
         if (lspBaseline.isPresent()) {
             baselines.put(key, lspBaseline.get());
@@ -209,6 +219,7 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         cliRunner.fastJavaScriptBaseline(file, key).ifPresent(errors -> baselines.put(key, errors));
     }
 
+    /** 逐个非 JSON 文件查暖 LSP 诊断：未热启动则异步预热并降级，剩余预算不足时只补发文件变更通知后退出 */
     private void runWarmLspPass(List<TargetFile> nonJsonTargets, List<TargetFile> remainingForCli,
             Map<String, List<BlockingError>> baselines, ErrorAccumulator accumulator, long deadlineNanos) {
         for (int i = 0; i < nonJsonTargets.size(); i++) {
@@ -221,12 +232,16 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
                 warmUpAndFallback(target, remainingForCli, baselines, accumulator);
                 continue;
             }
+
+            // 必须先通知 LSP 文件已改再拉诊断；预算不够拉诊断时也要把后续文件的变更通知发完，防止 LSP 文档状态漂移
             lspManager.notifyFileChanged(target.path());
             long remainingMs = InlineCodeCliRunner.remainingMillis(deadlineNanos);
             if (remainingMs < MIN_LSP_BUDGET_MILLIS) {
                 notifyRemainingChanges(nonJsonTargets, i + 1);
                 break;
             }
+
+            // 剩余时间按未处理文件数均分（保底 150ms），避免单个慢文件把整批预算吃光
             int filesLeft = nonJsonTargets.size() - i;
             long shareMs = Math.min(remainingMs, Math.max(150L, remainingMs / Math.max(1, filesLeft)));
             Optional<List<BlockingError>> lspResult = queryWarmLsp(client, target, shareMs);
@@ -241,12 +256,14 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
     }
 
+    /** LSP 未启动时异步拉起预热（不阻塞本次写盘），同时回退到本地快速检查 */
     private void warmUpAndFallback(TargetFile target, List<TargetFile> remainingForCli,
             Map<String, List<BlockingError>> baselines, ErrorAccumulator accumulator) {
         if (lspManager != null) lspManager.warmUpAsync(target.path());
         fallbackAfterLspMiss(target, remainingForCli, baselines, accumulator);
     }
 
+    /** LSP 未命中时的降级分支：Java 直接走进程内语法校验，其他语言排进快速 CLI 批次 */
     private void fallbackAfterLspMiss(TargetFile target, List<TargetFile> remainingForCli,
             Map<String, List<BlockingError>> baselines, ErrorAccumulator accumulator) {
         if (LocalCodeChecker.isJavaFile(target.path())) {
@@ -258,7 +275,9 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         remainingForCli.add(target);
     }
 
+    /** 过滤出工作区内存在且去重的普通目标文件，最多取 MAX_BATCH_FILES 个避免批量写盘拖垮响应 */
     private List<TargetFile> collectTargets(List<Path> writtenFiles) {
+        // 按规范路径去重并拦住目录、已删除文件和越权路径
         List<TargetFile> targets = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (Path raw : writtenFiles) {
@@ -287,10 +306,14 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         if (client == null) {
             return Optional.empty();
         }
+
+        // 先直接读 LSP 内存里已推送的缓存，命中即零耗时返回
         List<JsonNode> cached = client.cachedDiagnostics(file);
         if (cached != null) {
             return Optional.of(InlineCodeDiagnosticFormatter.extractLspErrors(paths.display(file), cached));
         }
+
+        // 文件还没打开过时用 150ms 短预算主动拉一次，已打开却无缓存说明 LSP 还没推完，直接跳过不硬等
         String langId = LspManager.languageIdForExtension(FileNames.extension(file));
         if (langId.isEmpty() || client.isDocumentOpen(file)) {
             return Optional.empty();
@@ -303,6 +326,7 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
         }
     }
 
+    /** 在指定超时预算内向暖 LSP 拉取目标文件的阻塞级错误 */
     private Optional<List<BlockingError>> queryWarmLsp(LspClient client, TargetFile target, long budgetMs) {
         String langId = LspManager.languageIdForExtension(FileNames.extension(target.path()));
         if (langId.isEmpty()) {
@@ -395,6 +419,7 @@ public class InlineCodeDiagnostics implements PostEditDiagnostics {
             baselines.put(fileKey, errors == null ? List.of() : List.copyOf(errors));
         }
 
+        /** 判断指定检查计划是否仍在超时冷却窗口内，已过期则顺手清理条目 */
         boolean isCoolingDown(String planKey) {
             Long until = cooldownUntil.get(planKey);
             if (until == null) {

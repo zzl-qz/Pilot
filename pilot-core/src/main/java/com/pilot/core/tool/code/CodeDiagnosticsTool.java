@@ -50,8 +50,10 @@ public class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnost
         return text == null || text.isBlank() ? Availability.unavailable("没有可用的代码检查器") : Availability.ready();
     }
 
+    /** 执行代码诊断：先确认检查器可用，再按路径跑检查并把输出收束成前 50 条关键报错 */
     @Override
     public String execute(Args args) {
+        // 先探活检查器，没有本地检查器就直接提示，避免空跑
         String ready = checker.get();
         if (ready == null || ready.isBlank()) {
             return "ERROR: 没有可用的代码检查器";
@@ -61,6 +63,8 @@ public class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnost
         if (text == null || text.isBlank()) {
             return NO_DIAGNOSTICS;
         }
+
+        // 工具本身已经返回明确错误或“无诊断错误”时，原样透传不再二次过滤
         String trimmed = text.strip();
         if (trimmed.startsWith("ERROR:") || trimmed.startsWith("无诊断错误")) {
             return trimmed;
@@ -76,7 +80,9 @@ public class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnost
         return more ? body + "\n… 还有更多诊断，已截断到 " + MAX_LINES + " 条" : body;
     }
 
+    /** 从原始输出中挑出像诊断信息的行；一条都没命中时回退末尾几行，防止把真正报错吞掉 */
     private List<String> collectDiagnosticLines(String text) {
+        // 逐行过滤出带定位或报错关键词的行，攒够上限+1就停（多留 1 条用来判断是否触发截断）
         List<String> nonEmpty = new ArrayList<>();
         List<String> collected = new ArrayList<>();
         for (String raw : text.lines().toList()) {
@@ -90,10 +96,13 @@ public class CodeDiagnosticsTool extends BoundTool.ParallelReadOnly<CodeDiagnost
         if (!collected.isEmpty()) {
             return collected;
         }
+
+        // 编译器/构建器输出格式非标准时，截取末尾几行兜底展示给模型
         int start = Math.max(0, nonEmpty.size() - FALLBACK_TAIL_LINES);
         return nonEmpty.subList(start, nonEmpty.size());
     }
 
+    /** 判断这一行像不像编译或类型报错（带文件行号冒号、日志级别前缀或常见失败关键词） */
     private static boolean isRelevantDiagnosticLine(String line) {
         if (line.contains(":") || line.contains("：")) {
             return true;

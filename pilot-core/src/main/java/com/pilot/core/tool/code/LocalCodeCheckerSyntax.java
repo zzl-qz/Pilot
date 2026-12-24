@@ -82,6 +82,7 @@ final class LocalCodeCheckerSyntax {
      */
     static List<DiagnosticEntry> checkJsonSyntax(Path file, String displayPath) {
         try {
+            // 跳过非普通文件与超过 2MB 的超大 JSON，空白文档直接报空文档错误
             if (!Files.isRegularFile(file) || Files.size(file) > MAX_JSON_CHECK_BYTES) {
                 return List.of();
             }
@@ -90,9 +91,12 @@ final class LocalCodeCheckerSyntax {
                 return List.of(
                         new DiagnosticEntry(displayPath, 1, 1, Severity.ERROR, "JSON syntax error: empty JSON document"));
             }
+
+            // tsconfig/jsconfig/.vscode 按宽松 JSONC 解析，其余按严格 JSON 解析
             (isJsoncFile(file) ? LENIENT_JSONC : STRICT_JSON).readTree(text);
             return List.of();
         } catch (JacksonException e) {
+            // 从 Jackson 异常里提取 1-based 行列和原始错因，兜底落到 1:1
             TokenStreamLocation loc = e.getLocation();
             int line = loc != null && loc.getLineNr() > 0 ? loc.getLineNr() : 1;
             int col = loc != null && loc.getColumnNr() > 0 ? loc.getColumnNr() : 1;
@@ -105,6 +109,7 @@ final class LocalCodeCheckerSyntax {
         }
     }
 
+    /** 判断文件是否属于允许注释和尾逗号的 JSONC 配置文件 */
     private static boolean isJsoncFile(Path file) {
         String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
         if ((name.startsWith("tsconfig") || name.startsWith("jsconfig")) && name.endsWith(".json")) {

@@ -29,7 +29,7 @@ class LocalCodeCheckerPlanResolver {
     private final Path workspace; // 工作区根目录
     private final Predicate<String> installed; // 全局命令可用性探测函数
     private final boolean customRunner; // 是否使用自定义测试 runner
-    private final LocalCodeCheckerTypeScript typeScript; // TypeScript 检查计划与熔断协作者
+    private final LocalCodeCheckerTypeScript typeScript; // TypeScript 检查计划与熔断工具
 
     LocalCodeCheckerPlanResolver(Path workspace, Predicate<String> installed, boolean customRunner,
             LocalCodeCheckerTypeScript typeScript) {
@@ -39,6 +39,7 @@ class LocalCodeCheckerPlanResolver {
         this.typeScript = typeScript;
     }
 
+    /** 按目标路径决定检查计划：具体代码文件按后缀路由，目录或空路径则向上/根/两层子目录依次探测 */
     CheckPlan resolvePlan(Path target) {
         if (target != null && isKnownLanguageFile(target)) {
             // 明确后缀的源码文件只路由到同语言检查器，缺检查器时直接返回 null，避免误路由到无关构建工具
@@ -123,11 +124,14 @@ class LocalCodeCheckerPlanResolver {
         return kind == Kind.PYTHON || kind == Kind.GO || kind == Kind.TYPESCRIPT || kind == Kind.JAVASCRIPT;
     }
 
+    /** 根据文件扩展名精确匹配对应语言的工程根与检查计划，避免跨语言误触发无关构建工具 */
     private CheckPlan resolveByFileHint(Path target, Path startDir) {
         if (!Files.isRegularFile(target)) {
             return null;
         }
         String lower = target.getFileName().toString().toLowerCase(Locale.ROOT);
+
+        // 前端 TS/JS：TS 必须向上找到 tsconfig.json，纯 JS 直接跑 node --check
         if (lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")
                 || lower.endsWith(".jsx")) {
             Path tsDir = LocalCodeCheckerJvmSupport.findAncestorWith(workspace, startDir, "tsconfig.json");
@@ -137,6 +141,8 @@ class LocalCodeCheckerPlanResolver {
             Path jsDir = LocalCodeCheckerJvmSupport.findAncestorWith(workspace, startDir, "package.json");
             return buildJavaScriptPlan(jsDir == null ? workspace : jsDir, target);
         }
+
+        // JVM 语言：Java 先认 Maven 再认 Gradle，Kotlin 走 Gradle
         if (lower.endsWith(".java")) {
             return findUpwardJavaPlan(startDir, target);
         }
@@ -147,6 +153,8 @@ class LocalCodeCheckerPlanResolver {
                     ? LocalCodeCheckerJvmSupport.buildGradlePlan(workspace, gradleDir, target, installed, customRunner)
                     : null;
         }
+
+        // Go / Python / Rust 各自查找对应工程配置文件构造检查计划
         if (lower.endsWith(".go")) {
             Path goDir = LocalCodeCheckerJvmSupport.findAncestorWith(workspace, startDir, "go.mod");
             return goDir != null ? buildGoPlan(goDir, target) : null;
@@ -163,6 +171,7 @@ class LocalCodeCheckerPlanResolver {
         return null;
     }
 
+    /** 从起始目录逐级向上在工作区内查找任意受支持的工程配置 */
     private CheckPlan findUpwardPlan(Path startDir, Path target) {
         Path cursor = startDir;
         while (cursor != null && cursor.startsWith(workspace)) {
@@ -178,6 +187,7 @@ class LocalCodeCheckerPlanResolver {
         return null;
     }
 
+    /** Java 文件优先向上匹配 Maven pom.xml，找不到再回退 Gradle */
     private CheckPlan findUpwardJavaPlan(Path startDir, Path target) {
         Path pomDir = LocalCodeCheckerJvmSupport.findAncestorWith(workspace, startDir, "pom.xml");
         if (pomDir != null) {
@@ -191,7 +201,9 @@ class LocalCodeCheckerPlanResolver {
         return null;
     }
 
+    /** 检查单个目录里有哪些工程标识文件，按轻量快检查优先（Go/TS/Python）再到重构建（Rust/Maven/Gradle）的顺序命中 */
     private CheckPlan detectInDirectory(Path dir, Path target) {
+        // 先试响应快的轻量检查器，再兜底 Cargo/Maven/Gradle 等重型构建器
         CheckPlan plan = Files.exists(dir.resolve("go.mod")) ? buildGoPlan(dir, target) : null;
         if (plan != null) return plan;
         plan = Files.exists(dir.resolve("tsconfig.json")) ? typeScript.buildPlan(dir, target) : null;
@@ -312,8 +324,10 @@ class LocalCodeCheckerPlanResolver {
         return resolvePythonCompileFallback(projectDir, targetArg);
     }
 
+    /** 按 basedpyright -> pyright -> ruff -> mypy 顺序在项目本地虚拟环境里挑第一个装好的检查器 */
     private CheckPlan resolveLocalPythonChecker(Path projectDir, List<String> pyrightArgs, List<String> ruffArgs,
             List<String> mypyArgs) {
+        // 优先类型检查器（basedpyright/pyright），其次快速 linter（ruff），最后 mypy
         Path localBased = findLocalPythonBinary(projectDir, "basedpyright", WINDOWS);
         if (localBased != null) {
             return new CheckPlan(Kind.PYTHON, "basedpyright", projectDir,
@@ -341,10 +355,13 @@ class LocalCodeCheckerPlanResolver {
         return null;
     }
 
+    /** 没装任何第三方 Python 检查器时，退回用 python -m py_compile 做单文件语法检查 */
     private CheckPlan resolvePythonCompileFallback(Path projectDir, String targetArg) {
         if (targetArg == null) {
             return null;
         }
+
+        // 先试项目 .venv 里的解释器，再用系统 PATH 上的 python3/python（Windows 优先 python）
         List<String> compileArgs = List.of("-m", "py_compile", targetArg);
         List<String> candidates = WINDOWS ? List.of("python", "python3") : List.of("python3", "python");
         for (String bin : candidates) {

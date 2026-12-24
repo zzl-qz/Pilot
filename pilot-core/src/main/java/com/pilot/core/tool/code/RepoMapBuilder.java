@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * 轻量本地 Repo Map 构建器门面：串联工作区多模块均衡扫描、跨文件符号引用热度排序与预算渲染，
+ * 轻量本地 Repo Map 构建入口：串联工作区多模块均衡扫描、跨文件符号引用热度排序与预算渲染，
  * 在显式字符预算内输出 100% 确定性、缓存稳定的仓库代码骨架图
  */
 public class RepoMapBuilder {
@@ -67,6 +67,7 @@ public class RepoMapBuilder {
      * 生成标准模式（mode=map）仓库代码骨架，支持子目录与 glob 过滤
      */
     public String build(String scopePath, String glob, int maxChars) {
+        // 1. 夹紧字符预算并扫描目标范围内的源码文件与架构快照
         int budget = maxChars <= 0 ? DEFAULT_MAX_CHARS : Math.max(MIN_MAX_CHARS, Math.min(MAX_MAX_CHARS, maxChars));
         ScanOutcome outcome = RepoMapWorkspaceScanner.scanWorkspace(paths, cache, maxScanFiles, scopePath, glob);
         if (outcome.getError() != null) {
@@ -77,6 +78,7 @@ public class RepoMapBuilder {
                     + (outcome.isCapped() ? "（已达扫描上限，请传 path 或 glob 缩小范围）" : "。");
         }
 
+        // 2. 按跨文件引用热度排序并在字符预算内渲染代码骨架
         List<RankedFile> ranked = RepoMapRanker.rankFiles(outcome.getScanned());
         if (ranked.isEmpty()) {
             return "已扫描 " + outcome.getScanned().size() + " 个源码文件，但未提取到结构符号，请直接用 search_text 或 read_file。";

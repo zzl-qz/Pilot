@@ -69,6 +69,7 @@ final class OmissionPlaceholderGuard {
         return allowed;
     }
 
+    /** 判断单行去空白文本是不是懒惰省略占位注释：支持纯省略号注释或含“其余代码/rest of...”的注释行。 */
     static boolean isOmissionPlaceholder(String trimmedLine) {
         if (trimmedLine == null || trimmedLine.isEmpty()) {
             return false;
@@ -84,6 +85,7 @@ final class OmissionPlaceholderGuard {
         return ELLIPSIS.matcher(body).find() && OMISSION_PHRASE.matcher(body.toLowerCase(Locale.ROOT)).find();
     }
 
+    /** 拼装拦截懒惰省略占位符时的报错文案，引导模型写出完整代码或缩小编辑范围。 */
     static String formatError(String location, String matchedLine) {
         String prefix = location == null || location.isBlank() ? "" : location + " ";
         return prefix + "检测到懒惰省略占位注释（" + Texts.oneLine(matchedLine, 80)

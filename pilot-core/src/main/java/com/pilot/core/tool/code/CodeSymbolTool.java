@@ -111,6 +111,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         return Boolean.TRUE.equals(ready.get()) ? Availability.ready() : Availability.unavailable("没有可用的符号大纲提取器");
     }
 
+    /** 统一入口：根据 mode 或参数组合分发到骨架、引用、定义查找、搜索或单文件大纲 */
     @Override
     public String execute(Args args) {
         if (!Boolean.TRUE.equals(ready.get())) {
@@ -155,6 +156,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         return text == null || text.isBlank() ? "ERROR: 没有找到符号：" + path : text;
     }
 
+    /** 跨文件定义/符号查询：先尝试热启动的 LSP，没结果或不支持再回退本地结构索引 */
     private String executeQuery(String query, String path, String glob, String kind, boolean exactFirst) {
         if (extractor == null) {
             return "ERROR: 当前符号提取器不支持跨文件 query 搜索，请传入 path";
@@ -167,6 +169,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
                 : extractor.search(query, path, glob, kind);
     }
 
+    /** 跨文件引用分析：先刷新倒排索引并优先走 LSP，不可用时靠索引候选集缩小扫描范围 */
     private String executeReferences(String query, String pathScope, String glob) {
         if (extractor == null || paths == null) {
             return "ERROR: 当前符号提取器不支持跨文件引用影响面分析，请传入 path";
@@ -182,6 +185,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
                 : extractor.references(query, pathScope, glob, candidates);
     }
 
+    /** 合并引用文件和定义文件作为候选集，避免漏掉定义所在文件里的同文件调用 */
     private static Set<String> collectIndexedCandidates(CodeIndex index, String query) {
         Set<String> candidates = new LinkedHashSet<>(index.findFilesReferencing(query));
         for (SymbolEntry def : index.findDefinitions(query)) {
@@ -190,6 +194,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         return candidates;
     }
 
+    /** 按冷却窗口增量刷新本地 CodeIndex，失败时直接降级返回 null */
     private CodeIndex getRefreshedIndex() {
         if (paths == null) return null;
         try {
@@ -202,6 +207,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         }
     }
 
+    /** 双重检查懒初始化 CodeIndex，避免工具启动阶段就全盘建索引 */
     private CodeIndex ensureCodeIndex() {
         CodeIndex local = codeIndex;
         if (local != null) return local;
@@ -211,7 +217,9 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         }
     }
 
+    /** 优先借用已热启动的 LSP 查精确引用；需先从索引拿到定义行和列号才能发 references 请求 */
     private String tryLspReferences(CodeIndex index, String query, String pathScope, String glob) {
+        // 先查出符号定义文件和已就绪的 LSP 客户端，任一缺失就回退本地扫描
         if (lspManager == null) {
             return null;
         }
@@ -234,6 +242,8 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         if (langId.isEmpty()) {
             return null;
         }
+
+        // LSP 位置坐标是 0-based，把定义行转成 0-based 并算出符号列号再发请求
         int col = locateColumnZeroBased(defFile, def.startLine(), query);
         try {
             JsonNode result = client.references(defFile, langId, Math.max(0, def.startLine() - 1), col, true);
@@ -244,10 +254,13 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         }
     }
 
+    /** 把 LSP 返回的引用列表按 path/glob 过滤并截断成可读文本，过滤后为空返回 null 以便回退 */
     private String formatFilteredLspReferences(String query, JsonNode result, String pathScope, String glob) {
         if (result == null || !result.isArray() || result.isEmpty()) {
             return null;
         }
+
+        // 逐条转成工作区相对路径并套用目录与 glob 过滤，超过展示上限立即截断
         PathMatcher matcher = compileGlob(glob);
         List<String> lines = new ArrayList<>();
         Set<String> refFiles = new LinkedHashSet<>();
@@ -267,6 +280,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
                 + String.join("\n", lines);
     }
 
+    /** 在定义行文本中定位符号名出现的 0-based 列号，找不到时兜底返回 0 */
     private int locateColumnZeroBased(Path file, int oneBasedLine, String symbol) {
         try {
             String content = FastSyntaxDiagnostics.decodeText(Files.readAllBytes(file));
@@ -280,7 +294,9 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         return 0;
     }
 
+    /** 尝试通过已运行的 LSP 拉取单文件文档符号大纲，未就绪或出错返回 null 走本地提取 */
     private String tryLspOutline(String rawPath) {
+        // 先校验路径有效且对应语言的 LSP 已在运行并支持 documentSymbol
         if (lspManager == null || paths == null) {
             return null;
         }
@@ -301,6 +317,8 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         if (langId.isEmpty()) {
             return null;
         }
+
+        // 请求 LSP 返回符号树并转成大纲文本，异常时静默降级
         try {
             JsonNode result = client.documentSymbols(file, langId);
             if (result != null && result.isArray() && !result.isEmpty()) {
@@ -312,7 +330,9 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         return null;
     }
 
+    /** 尝试走 LSP 工作区符号搜索；查 HTTP 路由（/ 开头或 kind=route）直接跳过交给本地路由提取器 */
     private String tryLspWorkspaceSearch(String query, String path, String glob, String kind) {
+        // 路由查询不是标准语言符号，LSP 查不到，直接放行给本地路由索引
         if (lspManager == null || paths == null || query.isEmpty() || query.startsWith("/")
                 || "route".equalsIgnoreCase(kind)) {
             return null;
@@ -321,6 +341,8 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         if (client == null || !client.supportsCapability("workspaceSymbolProvider")) {
             return null;
         }
+
+        // 没有任何过滤条件时直接走全量格式化，有过滤条件时再二次筛选
         try {
             JsonNode result = client.workspaceSymbols(query);
             if (result == null || !result.isArray() || result.isEmpty()) {
@@ -336,11 +358,14 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         }
     }
 
+    /** 按目录范围、glob 和符号类型二次过滤 LSP 工作区符号结果 */
     private String formatFilteredLspWorkspaceSymbols(String query, JsonNode result, String pathScope, String glob,
                                                      String kind) {
         PathMatcher matcher = compileGlob(glob);
         String wantKind = kind.toLowerCase(Locale.ROOT);
         List<String> lines = new ArrayList<>();
+
+        // 过滤掉工作区外、目录/glob 不匹配或类型不符的条目，超出上限即停止
         for (JsonNode sym : result) {
             String uri = sym.path("location").path("uri").asText("");
             String rel = displayUriOrNull(uri);
@@ -365,6 +390,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
                 : "工作区符号（query=\"" + query + "\"，共 " + lines.size() + " 项）：\n" + String.join("\n", lines);
     }
 
+    /** 把 file:// URI 转成工作区相对路径，越出工作区边界或格式非法时返回 null */
     private String displayUriOrNull(String rawUri) {
         if (rawUri == null || rawUri.isBlank()) {
             return null;
@@ -377,6 +403,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         }
     }
 
+    /** 把 LSP 协议里的数字 SymbolKind 映射成统一的简短类型名 */
     private static String mapLspSymbolKind(int kind) {
         return switch (kind) {
             case 5 -> "class";
@@ -396,6 +423,7 @@ public class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Ar
         return globMatcher.matches(p) || (p.getFileName() != null && globMatcher.matches(p.getFileName()));
     }
 
+    /** 统一去掉前缀 ./ 和末尾 / 后，判断文件是否落在指定目录或单文件范围内 */
     private static boolean matchesPathScope(String relPath, String pathScope) {
         if (Texts.isBlank(pathScope)) return true;
         String scope = pathScope.strip().replace('\\', '/');

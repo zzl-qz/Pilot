@@ -25,6 +25,8 @@ public final class DocumentIntake {
         if (file == null) {
             return null;
         }
+
+        // PDF 同时返回正文和页图，Office 文档只抽正文并在报错时静默回退 null
         try {
             if (MediaFileReader.isPdf(file)) {
                 ToolResult result = MediaFileReader.readPdf(file, file.getFileName().toString(), null);

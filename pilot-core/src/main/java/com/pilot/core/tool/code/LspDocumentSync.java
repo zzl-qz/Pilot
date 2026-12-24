@@ -86,10 +86,13 @@ class LspDocumentSync {
         String uri = normalized.toUri().toString();
         String uriKey = LspClientIo.canonicalUriKey(uri);
         synchronized (lock) {
+            // 优先使用未保存草稿内容，否则读盘并算 SHA-256 用来判断文本是否真的变了
             String text =
                 contentOverride != null ? contentOverride : Files.readString(normalized, StandardCharsets.UTF_8);
             String hash = Sha256.hex(text.getBytes(StandardCharsets.UTF_8));
             DocumentState previous = openedDocuments.get(uriKey);
+
+            // 1. 首次打开该文档：必须先记下当前诊断序号，再发 didOpen（version=1），顺序不能反，否则早到的推送会被当旧快照
             if (previous == null) {
                 long baselineSeq = diagnosticSequence.getAsLong();
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -102,9 +105,13 @@ class LspDocumentSync {
                 openedLexicalUris.add(LspClientIo.lexicalUriKey(uri));
                 return new SyncState(1, baselineSeq, uriKey);
             }
+
+            // 2. 内容哈希没变说明无需再推 didChange，直接沿用上次版本与基线
             if (previous.getContentHash().equals(hash)) {
                 return new SyncState(previous.getVersion(), previous.getSyncedSeq(), uriKey);
             }
+
+            // 3. 内容已变：先锁基线序号、版本号 +1，再发全量 didChange 更新服务端内存缓冲
             long baselineSeq = diagnosticSequence.getAsLong();
             int nextVersion = previous.getVersion() + 1;
             Map<String, Object> docId = Map.of("uri", uri, "version", nextVersion);
@@ -115,6 +122,7 @@ class LspDocumentSync {
         }
     }
 
+    /** 发送 textDocument/didSave 通知，触发依赖保存事件才重算诊断的语言服务器 */
     void didSave(Path file, String text) throws IOException {
         String uri = file.toAbsolutePath().normalize().toUri().toString();
         Map<String, Object> doc = Map.of("uri", uri);
@@ -122,6 +130,7 @@ class LspDocumentSync {
             text == null ? Map.of("textDocument", doc) : Map.of("textDocument", doc, "text", text));
     }
 
+    /** 发送 workspace/didChangeWatchedFiles 通知外部磁盘改动（新建/修改/删除） */
     void didChangeWatchedFiles(Path file, int changeType) throws IOException {
         String uri = file.toAbsolutePath().normalize().toUri().toString();
         notifier.notify("workspace/didChangeWatchedFiles",
@@ -132,6 +141,7 @@ class LspDocumentSync {
         didChangeWatchedFiles(file, FILE_CHANGED);
     }
 
+    /** 判断文件是否已 didOpen（查词法 URI 集合，文件刚被删掉也能正确认出） */
     boolean isDocumentOpen(Path file) {
         if (file == null) {
             return false;
@@ -140,6 +150,7 @@ class LspDocumentSync {
             .contains(LspClientIo.lexicalUriKey(file.toAbsolutePath().normalize().toUri().toString()));
     }
 
+    /** 先从本地打开记录里摘除，再通知服务端 textDocument/didClose 释放文档缓存 */
     void didClose(Path file) throws IOException {
         String uri = file.toAbsolutePath().normalize().toUri().toString();
         synchronized (lock) {

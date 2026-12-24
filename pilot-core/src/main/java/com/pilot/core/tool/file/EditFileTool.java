@@ -81,6 +81,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         this.oscillationTracker = oscillationTracker == null ? EditOscillationTracker.forGuard(reads) : oscillationTracker;
     }
 
+    /** 单文件精确替换主流程：读盘解码并匹配替换 -> 采诊断基线和快照 -> 二次验新鲜度后原子落盘 */
     @Override
     String edit(Path file, String rawPath, List<ExactEditBatch.Edit> edits) {
         if (!Files.exists(file)) {
@@ -137,6 +138,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         return oscillating ? withDiagnostics + "\n" + EditOscillationTracker.formatWarning(display) : withDiagnostics;
     }
 
+    /** 跨文件原子批量编辑：合并同文件项 -> 全量内存暂存 -> 采基线与写前快照 -> 统一事务提交 */
     @Override
     ToolResult editFiles(List<FileSpec> specs) {
         // 合并同一目标文件的连续替换项（create=true 禁止重复出现）
@@ -198,7 +200,9 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         return finalizeCommittedBatch(items, targetFiles, diagBaseline);
     }
 
+    /** 批量事务落盘成功后统一收尾：拍写后快照、同步 ReadGuard 偏移、生成预览与诊断并追加振荡提示 */
     private ToolResult finalizeCommittedBatch(List<StagedFile> items, List<Path> targetFiles, Object diagBaseline) {
+        // 1. 逐个文件补齐写后快照、读守卫更新和振荡/预览采集
         List<String> changedPaths = new ArrayList<>(items.size());
         List<String> summaries = new ArrayList<>(items.size());
         List<FastSyntaxDiagnostics.FileDelta> deltas = new ArrayList<>(items.size());
@@ -218,6 +222,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         }
         reads.noteWrite();
 
+        // 2. 拼出原子提交摘要、修改后行号预览、增量语法/LSP 诊断和振荡警告
         String preview = ExactEditBatch.formatMultiFilePostEditPreview(previewTargets);
         String baseResult = "已原子提交 " + items.size() + " 个文件：\n" + String.join("\n", summaries)
                 + (preview.isEmpty() ? "" : "\n" + preview);
@@ -237,7 +242,9 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
                 item.getDisplayPath(), item.getApplied().content(), item.getApplied().postEditRanges()));
     }
 
+    /** 校验单个 FileSpec 的路径合法性与不重复性，再分发给新建或编辑暂存 */
     private String stageFileSpec(EditTransaction transaction, Map<Path, StagedFile> staged, FileSpec spec) {
+        // 解析并规范化路径，拦住同批内重复文件后按 create/edit 分派
         Path file;
         try {
             file = resolveTarget(spec.getRawPath());
@@ -255,6 +262,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         return stageEditedFile(transaction, staged, normalized, file, spec, display);
     }
 
+    /** 暂存批量中的原子新建文件（目标已存在时拒绝覆盖） */
     private String stageNewFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized, Path file,
                                 FileSpec spec, String display) {
         if (file.getParent() == null) {
@@ -271,8 +279,10 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         return null;
     }
 
+    /** 暂存批量中的已有文件修改：验存在与新鲜度 -> 解码并应用 edits -> 按原编码暂存原始与新字节 */
     private String stageEditedFile(EditTransaction transaction, Map<Path, StagedFile> staged, Path normalized,
                                    Path file, FileSpec spec, String display) {
+        // 1. 先检查文件存在、是普通文件且没有被外部修改
         if (!Files.exists(file)) {
             return "ERROR: 文件不存在: " + spec.getRawPath() + WorkspacePathSuggester.formatHint(paths, spec.getRawPath(), true);
         }
@@ -284,6 +294,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
             return guardError;
         }
 
+        // 2. 在内存里完成解码、匹配替换和重新编码，并连同原始字节暂存给事务做乐观并发校验与回滚
         EditableText.RawDecoded rawDecoded = null;
         try {
             rawDecoded = EditableText.readRawAndDecodeForReplacement(file, spec.getRawPath());
@@ -297,6 +308,7 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
             staged.put(normalized, new StagedFile(file, spec.getRawPath(), display, false, summary, applied, delta));
             return null;
         } catch (IllegalArgumentException e) {
+            // 匹配失败立即作废缓存视图，引导模型重新 read_file 核对最新原文
             reads.invalidateDeliveredView(file);
             int lineCount = rawDecoded == null ? -1 : countLines(rawDecoded.getDecoded().text());
             return formatMatchFailure(spec.getRawPath(), e.getMessage(), lineCount);
@@ -345,8 +357,11 @@ public class EditFileTool extends EditFileOperation implements WritesFiles {
         return "ERROR: " + prefix + message + hint;
     }
 
+    /** 精确统计文本行数（兼容 LF / CRLF / CR），用来决定匹配失败时提示重读还是提示改用 write_file */
     private static int countLines(String text) {
         if (text == null || text.isEmpty()) return 0;
+
+        // 把 \r\n 合算作 1 个换行，末行没有换行符时补计 1 行
         int lines = 0;
         int len = text.length();
         for (int i = 0; i < len; i++) {

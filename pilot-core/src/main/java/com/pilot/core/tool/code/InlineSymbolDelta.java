@@ -45,6 +45,7 @@ final class InlineSymbolDelta {
             symbolBaselines.put(fileKey, symbols == null ? List.of() : List.copyOf(symbols));
         }
 
+        /** 双重检查按需初始化轻量单文件索引，仅在没有全局索引且工作区目录有效时创建 */
         CodeIndex singleFileIndex(Path workspaceRoot) {
             CodeIndex existing = lazySingleFileIndex;
             if (existing != null || workspaceRoot == null || !Files.isDirectory(workspaceRoot)) {
@@ -62,13 +63,18 @@ final class InlineSymbolDelta {
     private InlineSymbolDelta() {
     }
 
+    /** 对比编辑前后的符号列表，挑出被删除或签名发生变化的符号（跳过长度 <= 2 的短名防噪音） */
     static List<SymbolChange> compute(List<SymbolEntry> before, List<SymbolEntry> after) {
         if (before == null || before.isEmpty()) {
             return List.of();
         }
+
+        // 按“类型+所属容器+符号名”给写后符号分组，支持同名重载方法并存
         Map<String, List<SymbolEntry>> afterByIdentity = groupByIdentity(after);
         List<SymbolChange> deltas = new ArrayList<>();
         Set<String> seenKeys = new LinkedHashSet<>();
+
+        // 逐个旧符号核对是否还在或签名是否变化，同一身份键只报一次避免重载重复刷屏
         for (SymbolEntry previous : before) {
             String key = symbolIdentityKey(previous);
             if (previous.name().length() > 2 && seenKeys.add(key)) {
@@ -78,6 +84,7 @@ final class InlineSymbolDelta {
         return List.copyOf(deltas);
     }
 
+    /** 把符号按“kind|container|name”归组，保留同类同名重载列表 */
     private static Map<String, List<SymbolEntry>> groupByIdentity(List<SymbolEntry> entries) {
         Map<String, List<SymbolEntry>> grouped = new LinkedHashMap<>();
         if (entries == null) {
@@ -89,6 +96,7 @@ final class InlineSymbolDelta {
         return grouped;
     }
 
+    /** 检查单个旧符号在写后是否已彻底消失，或所有同名候选的规范化签名都变了 */
     private static void detectSingleSymbolDelta(SymbolEntry previous, List<SymbolEntry> matches,
             List<SymbolChange> deltas) {
         if (matches == null || matches.isEmpty()) {

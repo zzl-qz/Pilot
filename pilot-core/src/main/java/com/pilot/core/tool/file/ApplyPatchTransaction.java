@@ -38,10 +38,13 @@ class ApplyPatchTransaction {
         this.reads = reads;
     }
 
+    /** 顺序落盘全部规划步骤；任一步抛异常时立刻逆序回滚已写步骤，并如实报告回滚成败 */
     CommitOutcome commit(List<PlannedStep> plan) {
         List<String> applied = new ArrayList<>();
         List<PlannedStep> committed = new ArrayList<>();
         Set<String> changed = new LinkedHashSet<>();
+
+        // 依次落盘每一步，同时记下已提交列表以便出错时逆序撤销
         try {
             for (PlannedStep step : plan) {
                 write(step);
@@ -50,6 +53,7 @@ class ApplyPatchTransaction {
                 changed.addAll(step.getChanged());
             }
         } catch (IOException | RuntimeException e) {
+            // 落盘中断立即逆序回滚；全部回滚成功则清零 changedPaths，部分失败时把残留状态明确交代给调用方
             List<String> rollbackErrors = rollback(committed);
             if (rollbackErrors.isEmpty()) {
                 return CommitOutcome.failed(new ToolResult(
@@ -63,6 +67,7 @@ class ApplyPatchTransaction {
         return CommitOutcome.succeeded(committed, applied, List.copyOf(changed));
     }
 
+    /** 落盘/回滚前的乐观并发检查：核对路径仍指向原目标（防软链替换）且磁盘字节与预期完全一致 */
     private void requireUnchanged(Path file, byte[] expected) throws IOException {
         String shown = paths.display(file);
         boolean samePath = paths.resolveWritable(shown).equals(file);
@@ -72,8 +77,11 @@ class ApplyPatchTransaction {
         Checks.isTrue(same, () -> new PatchException(shown + " 已被外部修改，请先 read_file 核对最新内容"));
     }
 
+    /** 执行单步落盘：写前拍照 -> 复核未并发篡改 -> 实际写入/删除 -> 写后拍照并同步 ReadGuard */
     private void write(PlannedStep step) throws IOException {
         PatchPayload payload = step.getPayload();
+
+        // ADD 用 CREATE_NEW 防竞态覆盖，DELETE 复核原字节后再删，UPDATE 交给 writeUpdate 区分原地改与重命名
         switch (step.getKind()) {
             case ADD -> {
                 Files.createDirectories(step.getFile().getParent());
@@ -96,7 +104,9 @@ class ApplyPatchTransaction {
         }
     }
 
+    /** 执行 UPDATE 落盘：原地更新走原子替换；带 Move to 重命名时先 CREATE_NEW 新文件再删旧文件，删旧失败回撤新文件 */
     private void writeUpdate(PlannedStep step, PatchPayload payload) throws IOException {
+        // 1. 不涉及重命名：验证原文件没被改过，原子写回新内容并更新 ReadGuard 行偏移
         if (step.getTarget() == null) {
             snapshots.beforeWrite(step.getFile());
             requireUnchanged(step.getFile(), payload.getOriginalBytes());
@@ -106,6 +116,8 @@ class ApplyPatchTransaction {
             reads.noteWrite();
             return;
         }
+
+        // 2. 带 Move to 重命名：顺序不能反——必须先建好新文件再删源文件，删源文件若发现被外部改动则立刻清理新文件
         Files.createDirectories(step.getTarget().getParent());
         snapshots.beforeWrite(step.getFile());
         snapshots.beforeWrite(step.getTarget());
@@ -125,6 +137,7 @@ class ApplyPatchTransaction {
         reads.noteWrite();
     }
 
+    /** 以 CREATE_NEW 排他创建新文件；写出中途失败时删掉半成品，避免留下空壳文件 */
     private void createNewFile(Path target, byte[] encodedBytes) throws IOException {
         boolean created = false;
         try (OutputStream out = Files.newOutputStream(target, StandardOpenOption.CREATE_NEW,
@@ -139,6 +152,7 @@ class ApplyPatchTransaction {
         }
     }
 
+    /** 逆序回滚所有已提交步骤，单步回滚失败记录下来继续尝试其余步骤，尽量减少脏状态 */
     private List<String> rollback(List<PlannedStep> committed) {
         List<String> errors = new ArrayList<>();
         for (int i = committed.size() - 1; i >= 0; i--) {
@@ -152,7 +166,9 @@ class ApplyPatchTransaction {
         return errors;
     }
 
+    /** 回滚单步：先核对磁盘仍是我们刚写的内容（防误盖外部新改动），再按 ADD/DELETE/UPDATE 反向还原 */
     private void rollbackStep(PlannedStep step) throws IOException {
+        // 先校验落盘结果没被外部再次改写，确认安全才允许回滚覆写或删除
         PatchPayload payload = step.getPayload();
         if (step.getTarget() != null) {
             requireUnchanged(step.getFile(), null);
@@ -160,6 +176,8 @@ class ApplyPatchTransaction {
         } else {
             requireUnchanged(step.getFile(), payload.getEncodedBytes());
         }
+
+        // ADD 回滚删新文件，DELETE 回滚写回原字节，UPDATE 回滚恢复原文件并清理重命名新文件
         switch (step.getKind()) {
             case ADD -> {
                 Files.deleteIfExists(step.getFile());

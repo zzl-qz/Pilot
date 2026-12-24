@@ -35,8 +35,10 @@ public class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
         super(Args.class, paths, snapshots, reads);
     }
 
+    /** 删除单个普通文件：先拦住目录、软链及未读/被外改文件，再拍写前快照并执行删除 */
     @Override
     protected ToolResult executeResult(Args args) {
+        // 1. 解析末段可写路径（不跟随软链），核验目标是真实存在的普通文件
         String rawPath = args.path();
         Path file;
         try {
@@ -50,6 +52,8 @@ public class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
         if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return ToolResult.text("ERROR: 仅支持删除普通文件，不支持删除目录或符号链接: " + rawPath);
         }
+
+        // 2. 强制先读后删与新鲜度校验（临时产物等豁免名单除外），防止盲删或误删用户刚改过的文件
         if (!reads.isObserved(file) && !ReadGuard.isExemptFromReadBeforeDelete(file)) {
             return ToolResult.text("ERROR: 本次运行尚未读取过 " + rawPath + "，请先 read_file 确认内容后再删除。");
         }
@@ -57,6 +61,7 @@ public class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
             return ToolResult.text("ERROR: 文件 " + rawPath + " 自上次读取后已被外部修改，请先 read_file 确认最新内容后再删除。");
         }
 
+        // 3. 删除前留运行快照以便一键回滚，删除后同步写后状态
         String shown = paths.display(file);
         try {
             snapshots.beforeWrite(file);

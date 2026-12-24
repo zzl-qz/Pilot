@@ -57,7 +57,9 @@ class JsTsSyntaxScanner {
         return new JsTsSyntaxScanner(displayPath, text, jsx).run();
     }
 
+    /** 线性扫描整段 JS/TS 源码，检查注释、字符串、模板字面量和括号配对。 */
     private List<FastSyntaxDiagnostics.SyntaxError> run() {
+        // 按词法类别逐字符推进，收满 MAX_ERRORS 条就提前停，避免一个漏括号带出满屏假错
         while (pos < length && errors.size() < MAX_ERRORS) {
             char c = text.charAt(pos);
             if (Character.isWhitespace(c)) {
@@ -72,6 +74,7 @@ class JsTsSyntaxScanner {
                 skipBlockComment();
                 continue;
             }
+            // JSX 里经常出现闭合标签 </Foo>，所以 JSX 模式不把 '/' 当正则字面量起点
             if (c == '/' && regexAllowed && !jsx) {
                 skipRegexLiteral();
                 continue;
@@ -94,6 +97,8 @@ class JsTsSyntaxScanner {
             regexAllowed = isRegexPrefixChar(c);
             advance();
         }
+
+        // 扫描结束还没报错但栈里仍有未闭合的左括号时，报最内层那一处
         if (errors.isEmpty() && !stack.isEmpty()) {
             OpenDelim unclosed = stack.peek();
             addError(unclosed.getLine(), unclosed.getCol(), "SyntaxError: unclosed '" + unclosed.getSymbol() + "'");
@@ -101,6 +106,7 @@ class JsTsSyntaxScanner {
         return errors;
     }
 
+    /** 处理 ()、[]、{} 入栈与出栈；遇到模板插值 ${...} 对应的 '}' 时切回模板正文扫描。 */
     private boolean handleDelimiter(char c) {
         if (c == '(' || c == '[' || c == '{') {
             stack.push(new OpenDelim(c, line, col, false));
@@ -109,6 +115,8 @@ class JsTsSyntaxScanner {
             return true;
         }
         if (c != ')' && c != ']' && c != '}') return false;
+
+        // 消费闭合符后先看是不是模板字符串插值的收尾花括号，是的话继续扫后面的模板片段
         int closeLine = line;
         int closeCol = col;
         advance();
@@ -117,6 +125,8 @@ class JsTsSyntaxScanner {
             scanTemplateChunk(expr.getLine(), expr.getCol());
             return true;
         }
+
+        // 普通闭合符必须和栈顶左括号成对，否则记失配错误
         if (stack.isEmpty() || !matches(stack.peek().getSymbol(), c)) {
             addError(closeLine, closeCol, "SyntaxError: unexpected closing '" + c + "'");
         } else {
@@ -126,10 +136,13 @@ class JsTsSyntaxScanner {
         return true;
     }
 
+    /** 扫描单引号或双引号字符串，遇到未转义换行或文件末尾未闭合时报错（JSX 文本中的撇号跳过）。 */
     private void scanQuotedString(char quote) {
         int startLine = line;
         int startCol = col;
         advance();
+
+        // 逐字符跳过转义序列，碰到匹配引号正常结束，碰到裸换行直接判未闭合
         while (pos < length) {
             char c = text.charAt(pos);
             if (c == '\\') {
@@ -155,10 +168,14 @@ class JsTsSyntaxScanner {
         if (!jsx) addError(startLine, startCol, "SyntaxError: unterminated string literal");
     }
 
+    /** 扫描反引号模板字符串正文；遇到 ${ 把标记帧压栈后交回主循环解析插值表达式。 */
     private void scanTemplateChunk(int startLine, int startCol) {
+        // 首次进入跳过开头反引号；从插值 '}' 回到这里时当前位置已经是正文首字符
         if (pos < length && text.charAt(pos) == '`') {
             advance();
         }
+
+        // 遇到结束反引号正常闭合，遇到 ${ 压入模板插值帧，直到文件结束都没闭合就报错
         while (pos < length) {
             char c = text.charAt(pos);
             if (c == '\\') {
@@ -195,11 +212,14 @@ class JsTsSyntaxScanner {
         }
     }
 
+    /** 跳过 /* ... *&#47; 块注释；扫到文件尾仍未闭合时在起点位置报错。 */
     private void skipBlockComment() {
         int startLine = line;
         int startCol = col;
         advance();
         advance();
+
+        // 逐字符寻找成对的结束标记，找到即返回
         while (pos < length) {
             if (text.charAt(pos) == '*' && peek(1) == '/') {
                 advance();
@@ -211,9 +231,12 @@ class JsTsSyntaxScanner {
         addError(startLine, startCol, "SyntaxError: unclosed block comment");
     }
 
+    /** 跳过正则字面量 /pattern/flags，跟踪字符类 [...] 防止把方括号里的 '/' 误认成正则结尾。 */
     private void skipRegexLiteral() {
         advance();
         boolean inClass = false;
+
+        // 遇到反斜杠跳过转义，只有不在 [...] 字符类内的 '/' 才算闭合，遇换行视为非正则安全退回
         while (pos < length) {
             char c = text.charAt(pos);
             if (c == '\\') {

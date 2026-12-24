@@ -54,6 +54,7 @@ final class MediaFileReader {
         return OfficeSupport.isOoxml(file);
     }
 
+    /** 抽取 Office（docx/xlsx/pptx）纯文本内容，失败时引导改用专门的 office inspect 工具。 */
     static ToolResult readOfficeText(Path file, String display) {
         try {
             String text = OfficeSupport.extractText(file);
@@ -64,7 +65,9 @@ final class MediaFileReader {
         }
     }
 
+    /** 校验图片体积与真实文件头，通过后把图片作为附件随工具结果一起交给多模态模型查看。 */
     static ToolResult readImage(Path file, String display) throws IOException {
+        // 先拦住超大图片和 0 字节空文件，避免把无效字节读进内存
         long size = Files.size(file);
         if (size > MAX_IMAGE_BYTES) {
             return ToolResult.text("ERROR: 图片 " + display + " 有 " + size / 1024 + " KB，超过 "
@@ -74,6 +77,7 @@ final class MediaFileReader {
             return ToolResult.text("ERROR: 图片文件为空: " + display);
         }
 
+        // 用真实魔数检测图片格式与完整性，防止伪装后缀或损坏图片把上游接口打挂
         byte[] bytes = Files.readAllBytes(file);
         ImageFiles.Inspection info = ImageFiles.inspect(bytes);
         if (!info.valid()) {
@@ -87,6 +91,7 @@ final class MediaFileReader {
                 List.of(new Attachment(file.getFileName().toString(), mime, file.toAbsolutePath().toString())));
     }
 
+    /** 按页范围读取 PDF：优先抽文本，抽不出文本（常见于扫描件）时退回按页渲染图片。 */
     static ToolResult readPdf(Path file, String display, Object pagesArg) throws IOException {
         long size = Files.size(file);
         if (size > MAX_PDF_BYTES) {

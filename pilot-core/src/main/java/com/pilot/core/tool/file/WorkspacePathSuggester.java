@@ -51,6 +51,8 @@ final class WorkspacePathSuggester {
         if (paths == null || dir == null || !Files.isDirectory(dir)) {
             return "";
         }
+
+        // 列出并过滤一级子项，跳过构建目录、越界项和敏感文件
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(paths.root());
         List<String> entries;
         try (Stream<Path> stream = Files.list(dir)) {
@@ -62,6 +64,8 @@ final class WorkspacePathSuggester {
         if (entries.isEmpty()) {
             return "\n该路径是空目录。";
         }
+
+        // 子目录排前面、文件排后面，最多展示 25 项免得报错太长
         entries.sort(Comparator.<String, Boolean>comparing(name -> !name.endsWith("/")).thenComparing(String::compareTo));
         int shown = Math.min(MAX_DIR_PREVIEW_ENTRIES, entries.size());
         StringBuilder out = new StringBuilder("\n该路径是目录（直接展示前 ").append(shown).append(" 项，共 ")
@@ -72,10 +76,13 @@ final class WorkspacePathSuggester {
         return out.toString();
     }
 
+    /** 过滤目录流中的允许项并给子目录补上末尾斜杠。 */
     private static List<String> collectPreviewEntries(PathValidator paths,
                                                       SensitiveFileGuard.WorkspaceGuard guard,
                                                       Stream<Path> stream) {
         List<String> entries = new ArrayList<>();
+
+        // 逐项过默认屏蔽目录、路径白名单和敏感守卫，放行项统一按“目录名/”或文件名入列
         for (Path child : stream.toList()) {
             Path fn = child.getFileName();
             if (fn == null) continue;
@@ -92,6 +99,7 @@ final class WorkspacePathSuggester {
         return entries;
     }
 
+    /** 生成“路径不存在”报错末尾的候选相似路径列表；无相似项时返回空串。 */
     static String formatHint(PathValidator paths, String rawPath, boolean filesOnly) {
         List<String> suggestions = suggest(paths, rawPath, filesOnly);
         if (suggestions.isEmpty()) {
@@ -101,6 +109,7 @@ final class WorkspacePathSuggester {
         return label + String.join("\n- ", suggestions);
     }
 
+    /** 拆解目标文件名与父目录词元，在工作区内按相似度打分挑出最多 5 条最像的候选路径。 */
     static List<String> suggest(PathValidator paths, String rawPath, boolean filesOnly) {
         if (paths == null || rawPath == null || rawPath.isBlank()) {
             return List.of();
@@ -109,6 +118,8 @@ final class WorkspacePathSuggester {
         if (root == null || !Files.isDirectory(root)) {
             return List.of();
         }
+
+        // 归一化斜杠并提取末尾目标名、去后缀词干以及父路径词元（用于给同目录层级的候选加分）
         String normalized = rawPath.strip().replace('\\', '/');
         while (normalized.endsWith("/") && normalized.length() > 1) {
             normalized = normalized.substring(0, normalized.length() - 1);
@@ -128,6 +139,7 @@ final class WorkspacePathSuggester {
             }
         }
 
+        // 有界遍历工作区收集打分候选，按分高、路径短、字典序稳定排序后取前 5 条
         SensitiveFileGuard.WorkspaceGuard guard = SensitiveFileGuard.forWorkspace(root);
         List<Candidate> matches = walkWorkspace(paths, root, guard, filesOnly, targetName, targetStem, parentTokens);
         matches.sort(Comparator.comparingInt(Candidate::getScore).reversed()
@@ -142,11 +154,14 @@ final class WorkspacePathSuggester {
         return out;
     }
 
+    /** 有界遍历工作区（最多 6000 个节点），跳过忽略目录和敏感路径并给每个可见条目打分。 */
     private static List<Candidate> walkWorkspace(PathValidator paths, Path root,
                                                  SensitiveFileGuard.WorkspaceGuard guard, boolean filesOnly,
                                                  String targetName, String targetStem, Set<String> parentTokens) {
         List<Candidate> matches = new ArrayList<>();
         int[] visited = {0};
+
+        // 遇到构建/依赖目录或敏感目录直接剪枝整棵子树，访问到上限立刻停手
         try {
             Files.walkFileTree(root, new SimpleFileVisitor<>() {
                 @Override
@@ -196,11 +211,14 @@ final class WorkspacePathSuggester {
         return matches;
     }
 
+    /** 给单个候选文件或目录打相似度分：同名 100、同词干 70、包含匹配 30–40，再叠加父目录重合加分。 */
     private static void scoreEntry(String display, String entryName, String targetName, String targetStem,
                                    Set<String> parentTokens, List<Candidate> out) {
         if (entryName.isEmpty()) {
             return;
         }
+
+        // 先按文件名精确度算基础分，完全无关（0 分）直接丢弃不计父目录加分
         String lowerName = entryName.toLowerCase(Locale.ROOT);
         int baseScore = 0;
         if (lowerName.equals(targetName)) {
@@ -216,6 +234,7 @@ final class WorkspacePathSuggester {
             }
         }
         if (baseScore == 0) return;
+
         int parentBonus = computeParentBonus(display, parentTokens);
         out.add(new Candidate(display, baseScore + parentBonus));
     }

@@ -69,6 +69,7 @@ public class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements Wr
         return executeResult(args).text();
     }
 
+    /** 工具主入口：归一化补丁 -> 全量内存规划校验 -> 采基线并原子落盘 -> 拼修改后预览、语法诊断与振荡警告 */
     @Override
     protected ToolResult executeResult(Args args) {
         String patch = args == null ? null : args.patch();
@@ -176,8 +177,10 @@ public class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements Wr
                 + EditOscillationTracker.formatPatchFailureWarning(e.getDisplayPath(), failures, e.getHintLine());
     }
 
+    /** 汇总已落盘步骤的修改后代码预览、增量语法/LSP 诊断，以及反复来回改动的振荡告警 */
     private String finalizeCommitted(List<PlannedStep> committed, List<String> applied, List<Path> writtenTargets,
             List<FastSyntaxDiagnostics.FileDelta> syntaxDeltas, Object diagBaseline) {
+        // 1. 维护每个文件的振荡追踪状态，并收集所有 UPDATE 文件的修改后预览目标
         List<ExactEditBatch.PreviewTarget> previewTargets = new ArrayList<>(committed.size());
         List<String> oscillatingPaths = new ArrayList<>();
         for (PlannedStep step : committed) {
@@ -202,6 +205,8 @@ public class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements Wr
             previewTargets.add(new ExactEditBatch.PreviewTarget(delta.displayPath(), delta.afterText(),
                     step.getPayload().getPostEditRanges()));
         }
+
+        // 2. 拼接修改后行号预览、快速语法与内联诊断，最后追加振荡提醒
         String preview = ExactEditFormatter.formatMultiFilePostEditPreview(previewTargets);
         String baseText = "已应用补丁（" + committed.size() + " 个文件）：\n" + String.join("\n", applied)
                 + (preview.isEmpty() ? "" : "\n" + preview);

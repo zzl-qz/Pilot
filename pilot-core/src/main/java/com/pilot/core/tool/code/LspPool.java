@@ -42,6 +42,7 @@ public class LspPool implements AutoCloseable {
      * 获取或创建指定工作区的缓存 LSP 管理器；超出上限时自动淘汰并关闭最久未使用的实例
      */
     public LspManager acquireCachedManager(Path workspaceRoot) {
+        // 先算好跨平台规范化工作区键，锁内只做查表、新建和 LRU 淘汰，不带锁执行耗时 close
         Path normalized = requireWorkspaceRoot(workspaceRoot);
         String workspaceKey = buildWorkspaceKey(normalized);
         LspManager evicted = null;
@@ -55,6 +56,8 @@ public class LspPool implements AutoCloseable {
                 evicted = evictEldestLocked();
             }
         }
+
+        // 放到锁外关闭被淘汰实例，防止关闭子进程阻塞其他工作区获取管理器
         closeManagerQuietly(evicted, "evicted");
         return selected;
     }
@@ -140,6 +143,7 @@ public class LspPool implements AutoCloseable {
         Checks.isTrue(!isClosed, () -> new IllegalStateException("LspPool 已关闭，无法继续获取管理器"));
     }
 
+    /** 在持有 poolLock 下淘汰访问序最老的缓存项，返回给调用方在锁外安全关闭 */
     private LspManager evictEldestLocked() {
         if (cachedManagers.size() <= maxCached) {
             return null;

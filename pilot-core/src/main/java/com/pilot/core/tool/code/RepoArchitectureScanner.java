@@ -143,6 +143,8 @@ final class RepoArchitectureScanner {
         if (root == null || !Files.isDirectory(root)) {
             return List.of();
         }
+
+        // 先收集所有构建清单声明的候选模块，再过滤掉不存在、越权或被敏感规则屏蔽的目录
         TreeSet<String> candidates = RepoArchitectureModuleDiscovery.discoverRawModules(root);
         List<String> valid = new ArrayList<>();
         for (String mod : candidates) {
@@ -152,6 +154,8 @@ final class RepoArchitectureScanner {
                 valid.add(mod);
             }
         }
+
+        // 模块超过 20 个时优先保留 apps/services/web 等核心业务目录，其余按字典序截断
         if (valid.size() > MAX_MODULES) {
             valid.sort(Comparator.comparingInt(RepoArchitectureScanner::modulePriority)
                     .thenComparing(String::compareTo));
@@ -208,6 +212,8 @@ final class RepoArchitectureScanner {
     static void walkSortedDirectory(Path base, Path dir, int depth, WalkOptions opts,
                                     BiConsumer<Path, BasicFileAttributes> fileVisitor) {
         if (depth > opts.getMaxDepth() || opts.getCapped().get() || opts.reachedLimit()) return;
+
+        // 逐个子项不跟随软链读取属性：普通文件直接回调，子目录通过跳过规则与权限校验后再递归
         for (Path child : listSortedChildren(dir)) {
             if (opts.reachedLimit()) return;
             BasicFileAttributes attrs = readNoFollowAttributes(child);
@@ -222,6 +228,7 @@ final class RepoArchitectureScanner {
         }
     }
 
+    /** 判断路径是不是前端入口脚本（排除测试文件，匹配典型前端目录或 App/main/router 等入口文件名） */
     static boolean isFrontendScriptPath(String displayPath) {
         if (displayPath == null || displayPath.isBlank() || RepoMapBuilder.isTestPath(displayPath)) {
             return false;
@@ -270,9 +277,12 @@ final class RepoArchitectureScanner {
         return false;
     }
 
+    /** 递归查找不超过 6 层的 index.html 入口页面，跳过软链、隐藏项和构建/依赖目录 */
     private static void walkHtmlEntries(Path dir, int depth, PathValidator paths,
                                         SensitiveFileGuard.WorkspaceGuard guard, Set<String> found, int maxEntries) {
         if (depth > MAX_HTML_SCAN_DEPTH || found.size() >= maxEntries) return;
+
+        // 按字典序遍历子项，目录向下递归，命中允许读取的 index.html 即登记相对路径
         for (Path child : listSortedChildren(dir)) {
             if (found.size() >= maxEntries) return;
             String name = child.getFileName().toString();

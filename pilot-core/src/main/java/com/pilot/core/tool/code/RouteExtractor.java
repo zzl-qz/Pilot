@@ -71,10 +71,12 @@ final class RouteExtractor {
     private RouteExtractor() {
     }
 
+    /** 按语言后缀分发路由与架构角色提取，只要文件里抽到了 HTTP 路由就顺带标为 CONTROLLER */
     static FileArchitecture analyze(String ext, String[] lines, List<FileOutline.Symbol> symbols) {
         if (ext == null || lines == null || lines.length == 0) {
             return FileArchitecture.EMPTY;
         }
+        // 分语言抽取路由与入口/服务角色；凡含路由端点的文件自动归类 CONTROLLER
         EnumSet<ArchRole> roles = EnumSet.noneOf(ArchRole.class);
         List<RouteEndpoint> routes = switch (ext) {
             case "java", "kt", "kts" -> JvmRouteExtractor.extract(lines, symbols, roles);
@@ -91,7 +93,9 @@ final class RouteExtractor {
                 roles.isEmpty() ? Set.of() : Collections.unmodifiableSet(roles));
     }
 
+    /** 扫描 JS/TS 文件：识别服务/前端启动入口、Next.js App Router 导出及 Express/Fastify/Hono 路由调用 */
     private static List<RouteEndpoint> extractJsTs(String[] lines, EnumSet<ArchRole> roles) {
+        // 跳过注释逐行识别启动点、Next.js 动词导出和 router.get(...) 调用
         List<RouteEndpoint> routes = new ArrayList<>();
         FileOutline.scanCStyleLines(lines, (i, raw) -> {
             String trimmed = raw.strip();
@@ -124,7 +128,9 @@ final class RouteExtractor {
         return null;
     }
 
+    /** 扫描 Python 文件：识别 __main__/FastAPI/Flask 入口与 @app.get/@router.route 装饰器路由 */
     private static List<RouteEndpoint> extractPython(String[] lines, EnumSet<ArchRole> roles) {
+        // 跳过超长压缩行和 # 注释，只对 @ 开头的装饰器行做路由解析
         List<RouteEndpoint> routes = new ArrayList<>();
         for (int i = 0; i < lines.length; i++) {
             String raw = lines[i];
@@ -146,7 +152,9 @@ final class RouteExtractor {
         return routes;
     }
 
+    /** 解析 FastAPI/Flask 路由装饰器，并向后最多看 6 行绑定紧随的 def/async def 处理函数 */
     private static RouteEndpoint parsePythonDecoratorRoute(String[] lines, int lineIndex, String trimmed) {
+        // 解析装饰器点号后的动词（get/post/route/api_route），再取首个以 / 开头的字符串路径
         int dot = trimmed.indexOf('.');
         int open = trimmed.indexOf('(');
         if (dot < 0 || open < 0 || dot > open) {
@@ -246,7 +254,9 @@ final class RouteExtractor {
         return new RouteEndpoint(lineIndex + 1, detectRustAxumVerb(args), path, "");
     }
 
+    /** 解析 Actix/Rocket 的 #[get("/path")] 属性宏路由并向后关联处理 fn */
     private static RouteEndpoint parseRustRouteAttribute(String[] lines, int lineIndex, String trimmed) {
+        // 支持带路径前缀的属性（如 #[actix_web::get("/...")]），剥出末段动词再提首个 '/' 路径
         int open = trimmed.indexOf('(');
         if (open <= 2) {
             return null;
@@ -286,10 +296,9 @@ final class RouteExtractor {
         return "";
     }
 
-    /**
-     * 线性识别 Express/Fastify/Hono/Gin/Chi/net/http 风格的路由注册调用
-     */
+    /** 线性识别 Express/Fastify/Hono/Gin/Chi/net/http 风格的路由注册调用 */
     private static RouteEndpoint matchMethodCallRoute(int lineNumber, String trimmed, boolean goMode) {
+        // 顺着每个 receiver.method(...) 逐个检查：接收者像路由器、首参是以 '/' 开头的路径字面量即命中
         int dot = 0;
         while ((dot = trimmed.indexOf('.', dot)) >= 0) {
             int open = trimmed.indexOf('(', dot + 1);
@@ -338,7 +347,9 @@ final class RouteExtractor {
         return ident;
     }
 
+    /** 拼接类前缀与方法子路径，自动去重多余斜杠或补斜杠（保留 ${CONST} 占位符原样连接） */
     static String joinPaths(String base, String sub) {
+        // 避免出现 "//" 或漏掉中间 "/"，同时不破坏常量占位符拼接
         String a = base == null ? "" : base.strip();
         String b = sub == null ? "" : sub.strip();
         if (a.isEmpty()) {
@@ -372,6 +383,7 @@ final class RouteExtractor {
     }
 
     private static String readUntilClosingQuote(String text, int from, char quote) {
+        // 按对应引号读到闭合位置（处理反斜杠转义），未闭合时返回空串防吞尾
         StringBuilder literal = new StringBuilder();
         int len = text.length();
         for (int j = from; j < len; j++) {
@@ -389,6 +401,7 @@ final class RouteExtractor {
     }
 
     static int findTopLevelComma(String text) {
+        // 跳过引号内容与嵌套 ()/{}/[]，只定位最外层参数分隔逗号
         int depth = 0;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);

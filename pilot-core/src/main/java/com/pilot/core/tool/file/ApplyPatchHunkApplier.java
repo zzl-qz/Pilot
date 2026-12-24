@@ -21,6 +21,7 @@ final class ApplyPatchHunkApplier {
     private ApplyPatchHunkApplier() {
     }
 
+    /** 把一个文件的所有 hunk 应用到原文本，保留原 BOM 与主导换行符，并产出 ReadGuard 偏移与修改后预览行段 */
     static PatchedText applyHunks(String original, List<Hunk> hunks, String shown) {
         // 1. 提取 BOM 与主导换行符，拆分为纯行表供内存编辑
         String bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
@@ -119,6 +120,7 @@ final class ApplyPatchHunkApplier {
      */
     private static LocatedHunk locateHunkOrFallback(List<String> lines, List<String> originalLines, Hunk hunk,
             HeaderScope scope, boolean allowOutOfOrder, String shown, int number) {
+        // 纯新增 hunk（无旧行）直接算插入点，否则走 5 档定位器
         boolean headerAnchored = isHeaderAnchored(hunk);
         if (hunk.oldLines().isEmpty()) {
             return LocatedHunk.exact(insertionPosition(lines, scope, headerAnchored), 0);
@@ -126,6 +128,7 @@ final class ApplyPatchHunkApplier {
         try {
             return ApplyPatchHunkLocator.locate(lines, hunk, scope, shown, number);
         } catch (PatchException failure) {
+            // 多 hunk 且模型写颠倒顺序时，在原文件更靠前的位置能找到就返回 null 触发乱序重排
             if (allowOutOfOrder
                     && (ApplyPatchHunkLocator.findEarlierMatch(originalLines, hunk.oldLines(), originalLines.size()) >= 0
                             || (headerAnchored
@@ -141,6 +144,7 @@ final class ApplyPatchHunkApplier {
      */
     private static PatchedText applyHunksOutOfOrder(List<String> originalLines, List<Hunk> hunks, String shown,
             TextFormat format) {
+        // 1. 每个 hunk 都以未修改的原始行表为基准独立定位，避免相互干扰行号
         List<ResolvedHunk> resolved = new ArrayList<>(hunks.size());
         for (int i = 0; i < hunks.size(); i++) {
             Hunk hunk = hunks.get(i);
@@ -153,6 +157,8 @@ final class ApplyPatchHunkApplier {
             int origEnd = origStart + located.getMatchedOldCount();
             resolved.add(new ResolvedHunk(i, hunk, located, origStart, origEnd));
         }
+
+        // 2. 按原文件起始行升序排列，并硬性校验相邻 hunk 区间不能重叠
         resolved.sort((a, b) -> a.getOrigStart() != b.getOrigStart()
                 ? Integer.compare(a.getOrigStart(), b.getOrigStart())
                 : Integer.compare(a.getIndex(), b.getIndex()));
@@ -163,6 +169,7 @@ final class ApplyPatchHunkApplier {
                     + (prev.getIndex() + 1) + " 与 hunk " + (curr.getIndex() + 1) + " 存在重叠修改区间，请合并为一个 hunk 后重试"));
         }
 
+        // 3. 从上到下依次替换并累加行号偏移，保证后续 hunk 落在正确的新位置
         List<String> lines = new ArrayList<>(originalLines);
         int added = 0;
         int removed = 0;
@@ -183,10 +190,13 @@ final class ApplyPatchHunkApplier {
         return finishPatchedText(lines, format, added, removed, postEditRanges, changes);
     }
 
+    /** 构造替换后的新行列表：上下文行保留文件原样（不丢原缩进），新增行按命中档位按需重算缩进 */
     private static List<String> buildReplacement(List<String> lines, int position, Hunk hunk, LocatedHunk located) {
         if (located.isNonBlankDrift()) {
             return buildNonBlankDriftReplacement(lines, position, hunk, located);
         }
+
+        // 逐条处理 ' '/'-'/'+'：上下文直接抄原文件，'-' 消费旧行，'+' 按需要对齐到原文件基准缩进
         List<String> replacement = new ArrayList<>();
         int oldIndex = 0;
         for (Line line : hunk.ordered()) {
@@ -211,6 +221,8 @@ final class ApplyPatchHunkApplier {
         int spanLimit = located.getMatchedOldCount();
         int fileIdx = 0;
         char prevMark = ' ';
+
+        // 沿着原文件命中窗口同步推进：'+' 直接写入，空行按匹配消费，非空行先决定是否保留中间漂移的空行再消费对齐行
         for (Line line : hunk.ordered()) {
             char mark = line.mark();
             if (mark == '+') {
@@ -283,6 +295,7 @@ final class ApplyPatchHunkApplier {
      * 计算 hunk 真正删改的原文件 1-based 行区间，避免把未改动的上下文行误算为未读区
      */
     private static int[] changedOldSpan(Hunk hunk, int originalPosition, int oldCount) {
+        // 扫描 ordered 记录所有 '-' 删行和独立纯 '+' 插入锚点的最小/最大原文件行号
         List<Line> ordered = hunk.ordered();
         int oldOffset = 0;
         int first = Integer.MAX_VALUE;
@@ -300,6 +313,7 @@ final class ApplyPatchHunkApplier {
                 oldOffset++;
                 continue;
             }
+            // 紧贴 '-' 的 '+' 属于同行替换，不必重复把锚点算进去；纯新增行才需要挂靠附近原行
             boolean pairedWithDelete = (i > 0 && ordered.get(i - 1).mark() == '-')
                     || (i + 1 < ordered.size() && ordered.get(i + 1).mark() == '-');
             if (pairedWithDelete) continue;
@@ -311,6 +325,8 @@ final class ApplyPatchHunkApplier {
         if (first <= last) {
             return new int[] {first, last};
         }
+
+        // 兜底：若整个 hunk 只有上下文行，回退成整段旧行范围
         int fallbackStart = oldCount == 0 ? Math.max(1, originalPosition) : originalPosition + 1;
         int fallbackEnd = Math.max(fallbackStart, originalPosition + oldCount);
         return new int[] {fallbackStart, fallbackEnd};

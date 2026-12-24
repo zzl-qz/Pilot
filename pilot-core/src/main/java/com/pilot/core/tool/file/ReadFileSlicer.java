@@ -89,10 +89,13 @@ final class ReadFileSlicer {
             this.reader = reader;
         }
 
+        /** 逐字符读完一行，超长行只留前 2000 字符以免压缩后的单行 JS/JSON 撑爆内存。 */
         private LineChunk readLine() throws IOException {
             StringBuilder text = new StringBuilder();
             boolean any = false;
             boolean truncated = false;
+
+            // 兼容 LF / CRLF / CR 三种换行，超过单行上限后继续把剩余字符读完丢弃
             while (true) {
                 int ch = reader.read();
                 if (ch < 0) {
@@ -157,12 +160,14 @@ final class ReadFileSlicer {
     private ReadFileSlicer() {
     }
 
+    /** 抽样检查文件头部字节，判断是否像二进制文件。 */
     static boolean looksBinary(Path file) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
             return EditableText.isBinary(in.readNBytes(Texts.BINARY_SAMPLE_BYTES));
         }
     }
 
+    /** 自动探测文件编码并读取指定行区间；主编码解码出错时自动轮询备选编码重试。 */
     static ReadResult readSlice(Path file, int startLine, int lineCount, boolean showAnchors) throws IOException {
         Charset detected = EditableText.detectCharset(file);
         try {
@@ -172,6 +177,7 @@ final class ReadFileSlicer {
         }
     }
 
+    /** 依次尝试备选字符集重新解码切片，全都失败则把最后一次编码异常抛回上层。 */
     private static ReadResult readSliceWithFallbacks(Path file, Charset detected,
                                                      CharacterCodingException initialFailure,
                                                      int startLine, int lineCount, boolean showAnchors)
@@ -187,6 +193,7 @@ final class ReadFileSlicer {
         throw lastFailure;
     }
 
+    /** 按确定字符集读取文本切片：负向起点走尾部读取，正向起点扫描目标窗口并拼装渲染结果。 */
     private static ReadResult readSliceWithCharset(Path file, Charset charset, int startLine, int lineCount,
                                                    boolean showAnchors) throws IOException {
         int lineOverhead = showAnchors ? 18 : 12;
@@ -194,6 +201,7 @@ final class ReadFileSlicer {
             return readTailSlice(file, charset, startLine, lineCount, lineOverhead, showAnchors);
         }
 
+        // 正向扫描并处理空文件、起点越界与正常窗口三种情况
         Slice slice = scanSlice(file, charset, startLine, lineCount, lineOverhead);
         if (slice.getTotal() == 0) {
             return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0, false);
@@ -208,13 +216,17 @@ final class ReadFileSlicer {
                 true, startLine, end, slice.getTotal(), slice.isCharCapped());
     }
 
+    /** 处理负向起始行（如 -50）：倒数行数不大时单趟环形队列完成，过大则先快数总行数再二次定位。 */
     private static ReadResult readTailSlice(Path file, Charset charset, int startLine, int lineCount,
                                             int lineOverhead, boolean showAnchors) throws IOException {
+        // 倒数行数在 10000 以内直接单趟环形缓冲扫完，省去两次读盘
         long tailKeep = -(long) startLine;
         if (tailKeep <= MAX_TAIL_BUFFER) {
             Slice tailSlice = scanTailSlice(file, charset, (int) tailKeep, lineCount, lineOverhead);
             return buildTailReadResult(tailSlice, startLine, showAnchors);
         }
+
+        // 倒数跨度过大时先按字节流快速统计总行数，算出正向起点再精准采集目标窗口
         int total = EditableText.countLinesFast(file, charset);
         if (total == 0) {
             return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0, false);
@@ -225,6 +237,7 @@ final class ReadFileSlicer {
         return buildTailReadResult(collected, startLine, showAnchors);
     }
 
+    /** 换算负向起点对应的真实起始行，越界回到第 1 行时补一句友好提示。 */
     private static ReadResult buildTailReadResult(Slice slice, int startLine, boolean showAnchors) {
         if (slice.getTotal() == 0) {
             return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0, false);
@@ -239,6 +252,7 @@ final class ReadFileSlicer {
                 !slice.getLines().isEmpty(), start, end, slice.getTotal(), slice.isCharCapped());
     }
 
+    /** 用固定容量双端队列单趟扫完文件留住末尾 tailKeep 行，再在字符预算内取出前 lineCount 行。 */
     private static Slice scanTailSlice(Path file, Charset charset, int tailKeep, int lineCount, int lineOverhead)
             throws IOException {
         ArrayDeque<String> ring = new ArrayDeque<>(Math.min(tailKeep, 256));
@@ -247,6 +261,7 @@ final class ReadFileSlicer {
             seen = readTailRing(reader, tailKeep, ring);
         }
 
+        // 从环形队列头部依次取行，确保至少返回一行并在达到字符上限时及时截断
         int take = Math.min(lineCount, ring.size());
         List<String> window = new ArrayList<>(take);
         int chars = 0;
@@ -276,6 +291,7 @@ final class ReadFileSlicer {
         return seen;
     }
 
+    /** 正向读取切片；超过 1 MB 的大文件采满窗口后提前停读，改由字节流快速统计剩余总行数。 */
     private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount, int lineOverhead)
             throws IOException {
         long fileSize = Files.size(file);
@@ -325,8 +341,10 @@ final class ReadFileSlicer {
         return line.startsWith("\uFEFF") ? line.substring(1) : line;
     }
 
+    /** 把切出的行格式化成右对齐行号（或 line:hash| 行指纹），末尾附总行数与续读起点提示。 */
     private static String render(int startLine, List<String> lines, int total, String blockNote, String afterTotal,
                                  boolean showAnchors) {
+        // 逐行输出带行号或行指纹锚点的源码正文
         int endLine = startLine + lines.size() - 1;
         int width = String.valueOf(endLine).length();
         StringBuilder out = new StringBuilder();
@@ -340,6 +358,8 @@ final class ReadFileSlicer {
                     ? LineFingerprint.formatLine(lineNumber, text)
                     : String.format(Locale.ROOT, "%" + width + "d | %s", lineNumber, text));
         }
+
+        // 末尾拼接本次展示区间、截断说明以及下一次续读的 start_line 建议
         out.append("\n… 显示第 ").append(startLine).append(" 到第 ").append(endLine).append(" 行");
         out.append(blockNote);
         out.append("，文件共 ").append(total).append(" 行");

@@ -106,6 +106,7 @@ public class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
         this.reads = reads;
     }
 
+    /** 执行文本检索：先编正则（非法时自动退回字面量搜索），再校验目录与敏感边界并分发给文件计数或正文模式。 */
     @Override
     public String execute(Args args) {
         String patternText = args == null ? null : args.pattern();
@@ -164,6 +165,7 @@ public class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
         return result;
     }
 
+    /** 检查检索起点是否落在 .git 内部或命中敏感文件/目录规则。 */
     private boolean isBlockedBasePath(Path base, String rawPath, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         if (SearchToolQuery.isInsideGitDir(paths.root(), base)) {
             return true;
@@ -175,6 +177,7 @@ public class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
                 && sensitiveGuard.checkDirectory(rawPath, base).blocked();
     }
 
+    /** files_only 模式：按“原生库 -> 外部 rg -> Java 兜底”顺序统计各文件命中次数并格式化输出。 */
     private String executeFilesOnly(SearchToolQuery.Request req, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Optional<Map<String, Integer>> nativeCounts = allowRipgrep && !req.isIncludeIgnored()
                 ? SearchToolRipgrepEngine.runNativeCounts(paths, req, sensitiveGuard)
@@ -190,13 +193,16 @@ public class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
         return SearchToolQuery.formatFilesOnly(req.getDisplayPattern(), fallback.getCounts(), fallback.getStatus());
     }
 
+    /** 正文检索模式：拉取命中行、按行数与字符预算裁切，并把实际展示的文件登记为片段已观察。 */
     private String executeContent(SearchToolQuery.Request req, int contextLines,
                                   SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
+        // 带上下文模式放大行数上限，避免几处带 -C 的命中就把条数吃光
         int limit = contextLines > 0 ? SearchToolQuery.MAX_CONTEXT_OUTPUT_LINES : SearchToolQuery.MAX_MATCHES;
         SearchToolQuery.MatchesResult collected = resolveContentMatches(req, contextLines, limit, sensitiveGuard);
         List<String> matches = collected.getMatches();
         SearchToolQuery.WalkStatus status = collected.getStatus();
 
+        // 超过行数上限时截断并剥掉末尾悬空的 "--" 分隔线，最后按字符预算渲染输出
         boolean truncated = matches.size() > limit;
         if (truncated) {
             matches = SearchToolQuery.trimTrailingSeparators(new ArrayList<>(matches.subList(0, limit)));
@@ -209,6 +215,7 @@ public class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
         return SearchToolQuery.renderContentMatches(matches, truncated, limit, status, this::observeMatchedFiles);
     }
 
+    /** 按“进程内原生库 -> 外部 rg -> 纯 Java 遍历”三级回退拉取正文命中列表。 */
     private SearchToolQuery.MatchesResult resolveContentMatches(SearchToolQuery.Request req, int contextLines,
                                                                 int limit, SensitiveFileGuard.WorkspaceGuard sensitiveGuard) {
         Optional<List<String>> nativeMatches = allowRipgrep && !req.isIncludeIgnored()

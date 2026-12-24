@@ -87,6 +87,7 @@ class LspJsonRpcTransport {
      * 发送带显式超时的 JSON-RPC 请求；超时后主动发送 $/cancelRequest 并移除等待表
      */
     JsonNode request(String method, Object params, Duration requestTimeout) throws IOException {
+        // 必须先往 pending 表登记 Future 再写请求帧，防止极快响应在登记前到达导致永久等不到
         Checks.isTrue(isAlive(), () -> new IOException("LSP 服务器已退出"));
         int id = idSeq.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
@@ -100,6 +101,7 @@ class LspJsonRpcTransport {
             message.put("params", params);
         }
 
+        // 写帧并限时等待响应；任何超时、中断或协议错误都必须摘除 pending 项，超时补发取消通知
         try {
             writeMessage(message);
             JsonNode response = future.get(Math.max(1L, requestTimeout.toMillis()), TimeUnit.MILLISECONDS);
@@ -128,6 +130,7 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 发送无需响应的 JSON-RPC 通知帧（不含 id 字段） */
     void notify(String method, Object params) throws IOException {
         Checks.isTrue(isAlive(), () -> new IOException("LSP 服务器已退出"));
         Map<String, Object> message = new LinkedHashMap<>();
@@ -146,6 +149,8 @@ class LspJsonRpcTransport {
         if (!closing.compareAndSet(false, true)) {
             return;
         }
+
+        // 1. 若连接仍存活，先尽量礼貌发完 shutdown -> exit，再标 closed 阻止后续新请求
         try {
             if (isAlive()) {
                 sendShutdownQuietly();
@@ -156,6 +161,8 @@ class LspJsonRpcTransport {
         } finally {
             closed.set(true);
         }
+
+        // 2. 关流、强杀进程树、打断读线程并立刻让所有在途请求快速失败，杜绝挂死或泄漏
         LspClientIo.closeQuietly(output);
         LspClientIo.closeQuietly(input);
         if (process != null) {
@@ -174,6 +181,7 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 加锁写出“Content-Length 头 + UTF-8 JSON 正文”，防止多线程并发写帧时字节交错 */
     private void writeMessage(Map<String, Object> payload) throws IOException {
         byte[] body = mapper.writeValueAsBytes(payload);
         byte[] header = ("Content-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
@@ -184,6 +192,7 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 后台读循环：持续解帧直到 EOF 或出错，退出时唤醒等待者并让全部在途请求快速失败 */
     private void readLoop() {
         try {
             readFramesUntilEof();
@@ -196,6 +205,7 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 逐帧读取 Content-Length 并严格校验 16 MiB 上限，读满字节后反序列化分发 */
     private void readFramesUntilEof() throws IOException {
         while (!closed.get()) {
             int contentLength = readContentLength();
@@ -207,6 +217,7 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 逐行读取 HTTP 风格的 LSP 帧头，提取 Content-Length 并在遇到空行时返回 */
     private int readContentLength() throws IOException {
         int contentLength = -1;
         while (true) {
@@ -277,10 +288,13 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 拆解服务端推送的 publishDiagnostics 参数，把规范化 URI、文档版本和诊断列表转交给诊断表 */
     private void dispatchPublishDiagnostics(JsonNode params) {
         if (params == null || !params.has("uri")) {
             return;
         }
+
+        // 取出诊断数组和可选的文档版本号，按规范 URI 写入缓存
         String uri = params.get("uri").asText("");
         List<JsonNode> items = new ArrayList<>();
         JsonNode diags = params.get("diagnostics");
@@ -294,6 +308,7 @@ class LspJsonRpcTransport {
         diagnosticsHandler.onPublished(LspClientIo.canonicalUriKey(uri), docVersion, items);
     }
 
+    /** 断连或关闭时批量让所有挂起的请求立即失败，避免调用方一直干等超时 */
     private void failAllPending(IOException cause) {
         for (Map.Entry<Integer, CompletableFuture<JsonNode>> entry : pending.entrySet()) {
             CompletableFuture<JsonNode> removed = pending.remove(entry.getKey());
@@ -303,7 +318,9 @@ class LspJsonRpcTransport {
         }
     }
 
+    /** 限时 250ms 发送 shutdown 请求；超时或出错不抛异常，确保后续能接着发 exit 正常收尾 */
     private void sendShutdownQuietly() {
+        // 先注册等待 Future 再发 shutdown，finally 必清理防止表项残留
         int id = idSeq.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         pending.put(id, future);
