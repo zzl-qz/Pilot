@@ -33,6 +33,7 @@ public class WebSearchSettings implements SearchPreference {
         String apiEndpoint, Map<WebSearchProvider, String> providerEndpoints, String searxngEndpoint,
         boolean fallbackEnabled, boolean preferPilotSearch, String proxy, Duration timeout) {
 
+        // 把设置页保存的地址和各服务商的单独配置换成搜索工具实际使用的参数。
         public WebSearchConfig toConfig(WebSearchConfig.PublicSources publicSources) {
             URI apiUri = apiEndpoint == null || apiEndpoint.isBlank() ? null : URI.create(apiEndpoint);
             Map<WebSearchProvider, URI> endpoints = new EnumMap<>(WebSearchProvider.class);
@@ -49,6 +50,7 @@ public class WebSearchSettings implements SearchPreference {
             return toConfig(WebSearchConfig.PublicSources.DEFAULT);
         }
 
+        // 自动选择搜索源时，按最终选中的服务商找密钥。
         public String activeApiKey() {
             WebSearchConfig cfg = toConfig();
             if (provider.requiresApiKey()) {
@@ -58,6 +60,7 @@ public class WebSearchSettings implements SearchPreference {
             return auto == null ? apiKey : cfg.resolveApiKey(auto);
         }
 
+        // 独立配置了密钥的搜索源，接口地址也按服务商分开取。
         public String activeApiEndpoint() {
             if (provider.requiresApiKey()) {
                 return providerEndpoints.getOrDefault(provider, "");
@@ -65,6 +68,7 @@ public class WebSearchSettings implements SearchPreference {
             return apiEndpoint;
         }
 
+        // 设置页即使选了“自动”，也要告诉用户这次实际会使用谁。
         public String effectiveProviderId() {
             if (provider != WebSearchProvider.AUTO) {
                 return provider.id();
@@ -73,6 +77,7 @@ public class WebSearchSettings implements SearchPreference {
             return auto != null ? auto.id() : WebSearchProvider.SEARXNG.id();
         }
 
+        /** 设置快照会写入日志，其中的密钥和代理凭据不能原样输出。 */
         @Override
         public String toString() {
             return "Snapshot[provider=" + provider + ", apiKey=" + WebSearchConfig.maskSecret(apiKey)
@@ -150,6 +155,7 @@ public class WebSearchSettings implements SearchPreference {
         return WebSearchSettingsResolver.buildClient(() -> addr);
     }
 
+    /** 这次没填的项保留原值，所有改动保存成功后再切换正在使用的设置。 */
     public synchronized Snapshot update(UpdateCommand command) {
         Checks.isNotNull(command, "请求体不能为空");
         Snapshot before = current;
@@ -233,6 +239,7 @@ public class WebSearchSettings implements SearchPreference {
         return next;
     }
 
+    /** 只清掉目标搜索源的密钥，保留其他服务商已经填写的值。 */
     public synchronized Snapshot clearApiKey(String providerId) {
         Snapshot before = current;
         Map<String, String> writes = new LinkedHashMap<>();
@@ -240,11 +247,13 @@ public class WebSearchSettings implements SearchPreference {
         nextProviderKeys.putAll(before.providerKeys());
         String nextGenericKey = before.apiKey();
 
+        // 没有点名时按当前选择清理，指定了服务商就只处理它。
         WebSearchProvider target =
             providerId == null || providerId.isBlank() ? before.provider() : WebSearchProvider.parse(providerId);
         if (target.requiresApiKey()) {
             nextProviderKeys.remove(target);
             writes.put(WebSearchSettingsResolver.providerKeySlot(target), "");
+            // 还在用这个服务商或允许自动选择时，通用密钥也清掉，避免又用回旧值。
             if (before.provider() == target || before.provider() == WebSearchProvider.AUTO) {
                 nextGenericKey = "";
                 writes.put(WebSearchSettingsResolver.KEY_API_KEY, "");
@@ -254,6 +263,7 @@ public class WebSearchSettings implements SearchPreference {
             writes.put(WebSearchSettingsResolver.KEY_API_KEY, "");
         }
 
+        // 先一次性保存改动，再让后续请求看到新配置。
         store.saveAll(writes);
         Snapshot next = new Snapshot(before.provider(), nextGenericKey, Map.copyOf(nextProviderKeys),
             before.apiEndpoint(), before.providerEndpoints(), before.searxngEndpoint(), before.fallbackEnabled(),
@@ -276,6 +286,7 @@ public class WebSearchSettings implements SearchPreference {
         return WebSearchSettingsResolver.buildView(current, defaults, runtimeStatus, nativeSearch);
     }
 
+    /** 独立配置的 API 地址按服务商分别保存，留空表示恢复默认。 */
     private String applyEndpointUpdate(String rawEndpoint, WebSearchProvider nextProvider,
         String currentGenericEndpoint, Map<WebSearchProvider, String> nextProviderEndpoints,
         Map<String, String> writes) {
@@ -292,6 +303,7 @@ public class WebSearchSettings implements SearchPreference {
         return currentGenericEndpoint;
     }
 
+    /** 换了请求去向又没给新密钥时，检查是否还可以沿用原来的密钥。 */
     private boolean shouldResetKeysOnRedirect(Snapshot before, UpdateCommand command, WebSearchProvider nextProvider,
         String nextGenericEndpoint, Map<WebSearchProvider, String> nextProviderEndpoints, String nextSearxngEndpoint,
         String nextProxy) {
@@ -304,6 +316,7 @@ public class WebSearchSettings implements SearchPreference {
             before.searxngEndpoint(), nextSearxngEndpoint, before.proxy(), nextProxy);
     }
 
+    /** 清理时同时处理通用和服务商专属的密钥，避免后续又选回旧值。 */
     private String clearProviderKeys(WebSearchProvider nextProvider, Map<WebSearchProvider, String> nextProviderKeys,
         Map<String, String> writes) {
         nextProviderKeys.remove(nextProvider);

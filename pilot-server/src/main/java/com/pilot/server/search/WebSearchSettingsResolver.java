@@ -160,6 +160,7 @@ final class WebSearchSettingsResolver {
         WebSearchConfig cfg = snap.toConfig();
         String activeKey = snap.activeApiKey();
         List<ProviderView> providers = new ArrayList<>();
+        // 给每个搜索源分别显示是否填了密钥，原始值不能交给页面。
         for (WebSearchProvider provider : WebSearchProvider.values()) {
             String key = provider.requiresApiKey() ? cfg.resolveApiKey(provider) : "";
             String customEndpoint = provider.requiresApiKey() ? snap.providerEndpoints().getOrDefault(provider, "") : "";
@@ -168,6 +169,7 @@ final class WebSearchSettingsResolver {
                 WebSearchConfig.maskSecret(key)));
         }
 
+        // 有运行中的服务就看实际状态，没有时只显示默认配置，别推断成已启动。
         boolean localEnabled = runtimeStatus != null ? runtimeStatus.localEnabled() : defaults.local();
         boolean localManaged = runtimeStatus != null ? runtimeStatus.managed() : defaults.managedHost() != null;
         boolean localRunning = runtimeStatus != null && runtimeStatus.running();
@@ -177,6 +179,7 @@ final class WebSearchSettingsResolver {
         String settingsPath = runtimeStatus == null ? "" : runtimeStatus.settingsPath();
         String logPath = runtimeStatus == null ? "" : runtimeStatus.logPath();
         String localMessage = runtimeStatus == null ? "本机搜索运行时未启用" : runtimeStatus.message();
+        // 本地服务可用不代表模型一定会用它，模型自带搜索另行说明。
         boolean nativeActive = nativeSearch != null && nativeSearch.active();
         String nativeSummary = nativeSearch == null ? "" : nativeSearch.summary();
 
@@ -192,6 +195,7 @@ final class WebSearchSettingsResolver {
         return effectiveEndpointFor(provider, snapshot.apiEndpoint(), snapshot.providerEndpoints());
     }
 
+    /** 优先用服务商单独配置的地址，再看通用地址，最后用它自己的默认值。 */
     static String effectiveEndpointFor(WebSearchProvider provider, String genericEndpoint,
         Map<WebSearchProvider, String> providerEndpoints) {
         if (!provider.requiresApiKey()) {
@@ -226,6 +230,7 @@ final class WebSearchSettingsResolver {
         return WebSearchProperties.normalizeProxy(requestedProxy);
     }
 
+    /** 代理地址可能带用户名和密码，返回设置页前先遮住凭据。 */
     static String maskProxy(String proxy) {
         if (proxy == null || proxy.isBlank()) {
             return "";
@@ -236,15 +241,18 @@ final class WebSearchSettingsResolver {
             if (userInfo == null || userInfo.isEmpty()) {
                 return proxy;
             }
+            // 能分清用户名就只隐藏密码，分不清就把整段登录信息藏起来。
             int colon = userInfo.indexOf(':');
             String safe = colon >= 0 ? userInfo.substring(0, colon) + ":***" : "***";
             return new URI(uri.getScheme(), safe, uri.getHost(), uri.getPort(), uri.getPath(), uri.getQuery(),
                 uri.getFragment()).toString();
         } catch (Exception e) {
+            // 解析失败也不能把带密码的原文直接传回去。
             return "[REDACTED]";
         }
     }
 
+    /** 有些代理只能覆盖部分搜索源，要说清哪些请求仍会直连。 */
     static String proxyNoticeFor(String proxy) {
         if (proxy == null || proxy.isBlank()) {
             return "";
@@ -271,6 +279,7 @@ final class WebSearchSettingsResolver {
             if (host == null || host.isBlank()) {
                 return null;
             }
+            // 端口没写时按协议取默认值，等真正请求时再解析主机名。
             int port = uri.getPort();
             if (port < 0) {
                 port = "https".equals(scheme) ? 443 : 80;
@@ -286,6 +295,7 @@ final class WebSearchSettingsResolver {
         ProxySelector selector = new ProxySelector() {
             @Override
             public List<Proxy> select(URI uri) {
+                // 每次建立请求都看最新配置，访问本机搜索服务时绕过外部代理。
                 InetSocketAddress proxy = proxySupplier.get();
                 if (proxy == null || uri == null || isLoopbackHost(uri.getHost())) {
                     return List.of(Proxy.NO_PROXY);
@@ -302,6 +312,7 @@ final class WebSearchSettingsResolver {
             .proxy(selector).build();
     }
 
+    /** 把常见的本机域名、IPv4 和 IPv6 写法都认作本机。 */
     static boolean isLoopbackHost(String host) {
         if (host == null || host.isBlank()) {
             return false;
@@ -310,6 +321,7 @@ final class WebSearchSettingsResolver {
         return "localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower) || "[::1]".equals(lower);
     }
 
+    /** 曾经保存的服务商可能已经不再支持，恢复失败时使用默认配置。 */
     private static WebSearchProvider restoreProvider(SettingsStore store, WebSearchProvider fallback) {
         String stored = store.find(KEY_PROVIDER).orElse("");
         if (stored.isBlank()) return fallback;
@@ -321,6 +333,7 @@ final class WebSearchSettingsResolver {
         }
     }
 
+    /** 测试用的地址只写进本次配置，不能覆盖已经保存的接口地址。 */
     private static String applyProbeEndpointOverride(String rawEndpoint, WebSearchProvider provider,
         String currentGenericEndpoint, Map<WebSearchProvider, URI> endpoints) {
         if (rawEndpoint == null) return currentGenericEndpoint;
@@ -332,6 +345,7 @@ final class WebSearchSettingsResolver {
         return currentGenericEndpoint;
     }
 
+    /** 可选地址允许用户主动清空，填写了无效地址才用备用值。 */
     private static String restoreOptionalEndpoint(String raw, String fallback) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -343,6 +357,7 @@ final class WebSearchSettingsResolver {
         }
     }
 
+    /** 必填地址为空或无效时，仍要保留一个能用的默认地址。 */
     private static String restoreRequiredEndpoint(String raw, String fallback) {
         if (raw == null || raw.isBlank()) {
             return fallback;
@@ -354,6 +369,7 @@ final class WebSearchSettingsResolver {
         }
     }
 
+    /** 空值表示不使用代理，已有地址格式不对时才退回默认配置。 */
     private static String restoreOptionalProxy(String raw, String fallback) {
         if (raw == null || raw.isBlank()) {
             return "";

@@ -28,6 +28,7 @@ final class BrowserCdpPlatformLocator {
     static List<Path> devToolsActivePortFiles(String osName, Path userHome, Map<String, String> environment,
         Path browserHomeDir) {
         Set<Path> files = new LinkedHashSet<>();
+        // 优先查 Pilot 自己启动的调试窗口，再去各浏览器默认目录找。
         if (browserHomeDir != null) {
             files.add(browserHomeDir.resolve("chrome-debug-profile").resolve("DevToolsActivePort"));
         }
@@ -40,6 +41,7 @@ final class BrowserCdpPlatformLocator {
             files.add(appSupport.resolve("BraveSoftware").resolve("Brave-Browser").resolve("DevToolsActivePort"));
             files.add(appSupport.resolve("Chromium").resolve("DevToolsActivePort"));
         } else if (HostOs.isWindows(osName)) {
+            // Windows 的本地应用目录可以改位置，优先用系统给的路径。
             String localAppData = envIgnoreCase(environment, "LOCALAPPDATA");
             Path base = nonBlank(localAppData) ? Path.of(localAppData) : home.resolve("AppData").resolve("Local");
             files.add(base.resolve("Google").resolve("Chrome").resolve("User Data").resolve("DevToolsActivePort"));
@@ -48,6 +50,7 @@ final class BrowserCdpPlatformLocator {
                 .resolve("DevToolsActivePort"));
             files.add(base.resolve("Chromium").resolve("User Data").resolve("DevToolsActivePort"));
         } else {
+            // Linux 下既要看用户改过的配置目录，也要看 Snap 单独存放的数据。
             String xdgConfig = envIgnoreCase(environment, "XDG_CONFIG_HOME");
             Path configBase = nonBlank(xdgConfig) ? Path.of(xdgConfig) : home.resolve(".config");
             files.add(configBase.resolve("google-chrome").resolve("DevToolsActivePort"));
@@ -66,6 +69,7 @@ final class BrowserCdpPlatformLocator {
             return -1;
         }
         try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            // 第一行才是端口，后面的调试地址不参与解析。
             String firstLine = reader.readLine();
             if (firstLine == null || firstLine.isBlank()) {
                 return -1;
@@ -117,6 +121,7 @@ final class BrowserCdpPlatformLocator {
         }
     }
 
+    /** 浏览器可能装给整台机器，也可能只装给当前用户。 */
     private static void addWindowsBrowserCandidates(Set<Path> candidates, Map<String, String> environment) {
         List<String> roots = new ArrayList<>();
         for (String key : List.of("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) {
@@ -125,6 +130,7 @@ final class BrowserCdpPlatformLocator {
                 roots.add(value.strip());
             }
         }
+        // 先按浏览器顺序挑，再逐个试它可能在的安装目录。
         String[][] relativePaths =
             {{"Google", "Chrome", "Application", "chrome.exe"}, {"Microsoft", "Edge", "Application", "msedge.exe"},
                 {"BraveSoftware", "Brave-Browser", "Application", "brave.exe"}};
@@ -135,6 +141,7 @@ final class BrowserCdpPlatformLocator {
         }
     }
 
+    /** 先找 PATH 里的可执行文件，再补上常见的系统安装目录。 */
     private static void addLinuxBrowserCandidates(Set<Path> candidates, Map<String, String> environment) {
         Set<Path> dirs = new LinkedHashSet<>();
         addPathDirs(dirs, envIgnoreCase(environment, "PATH"));
@@ -162,6 +169,7 @@ final class BrowserCdpPlatformLocator {
         return value != null && !value.isBlank();
     }
 
+    /** 环境变量名字的大小写可能和代码里写的不一样。 */
     private static String envIgnoreCase(Map<String, String> env, String key) {
         if (env == null || env.isEmpty()) {
             return null;
@@ -170,6 +178,7 @@ final class BrowserCdpPlatformLocator {
         if (direct != null) {
             return direct;
         }
+        // 存在同名不同大小写的键时，优先采用前面精确匹配的值。
         for (Map.Entry<String, String> entry : env.entrySet()) {
             if (key.equalsIgnoreCase(entry.getKey())) {
                 return entry.getValue();

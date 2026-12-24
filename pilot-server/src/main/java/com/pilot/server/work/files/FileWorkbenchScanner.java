@@ -96,6 +96,7 @@ final class FileWorkbenchScanner {
         return root.relativize(file).toString().replace('\\', '/');
     }
 
+    /** 按相对路径认文件，原地编辑后还能找到之前的批注和版本。 */
     static String assetId(String relative) {
         return "fil_" + Sha256.hex(relative).substring(0, 32);
     }
@@ -105,6 +106,7 @@ final class FileWorkbenchScanner {
         return FORMATS.contains(extension) ? Optional.of(extension.substring(1)) : Optional.empty();
     }
 
+    /** 按文件名给浏览器提供下载类型，扩展名大小写都认。 */
     static String contentType(String filename) {
         String lower = filename.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".pdf")) {
@@ -119,6 +121,7 @@ final class FileWorkbenchScanner {
         if (lower.endsWith(".pptx")) {
             return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
         }
+        // 遇到不认识的格式，按普通二进制文件下载。
         return "application/octet-stream";
     }
 

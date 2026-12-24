@@ -71,6 +71,7 @@ class LegacySearxngCleanup {
                 child.destroy();
             }
         }
+        // 进程退出后端口还可能被占用，确认这两项都没问题再让新服务接手。
         boolean stopped = waitUntilStopped(address, targets, Duration.ofSeconds(4));
         if (!stopped) {
             List<ProcessHandle> remaining = targets.stream().filter(ProcessHandle::isAlive).toList();
@@ -88,10 +89,12 @@ class LegacySearxngCleanup {
         return stopped;
     }
 
+    /** 只找 Pilot 以前拉起的搜索服务，不能单凭进程名决定关掉谁。 */
     private List<ProcessHandle> findManagedProcesses() {
         List<ProcessHandle> targets = new ArrayList<>();
         Set<Long> seen = new HashSet<>();
         long currentPid = ProcessHandle.current().pid();
+        // 先从 Java 能读到的启动命令中查找，排除 Pilot 当前进程。
         for (ProcessHandle handle : ProcessHandle.allProcesses().toList()) {
             if (handle.pid() == currentPid) {
                 continue;
@@ -116,6 +119,7 @@ class LegacySearxngCleanup {
         return targets;
     }
 
+    /** 不同平台能提供的进程信息不同，把能读到的命令和参数拼起来再认。 */
     private boolean matchesManagedProcess(ProcessHandle handle) {
         if (handle == null) {
             return false;
@@ -135,6 +139,7 @@ class LegacySearxngCleanup {
         return !commandLine.isBlank() && sourceDirs.stream().anyMatch(source -> matchesCommand(commandLine, source));
     }
 
+    /** Java 读不到完整命令行时，从系统进程列表补查进程号和启动参数。 */
     private static String captureOperatingSystemProcesses() {
         try {
             ProcessBuilder builder;
@@ -142,10 +147,12 @@ class LegacySearxngCleanup {
                 String script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
                     + "Get-CimInstance Win32_Process | ForEach-Object { "
                     + "if ($_.CommandLine) { \"$($_.ProcessId)`t$($_.CommandLine)\" } }";
+                // PowerShell 的编码命令需要 UTF-16LE，输出则统一交给 Java 按 UTF-8 读取。
                 String encoded = Base64.getEncoder().encodeToString(script.getBytes(StandardCharsets.UTF_16LE));
                 builder =
                     new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded);
             } else {
+                // 让 ps 打印完整命令，路径被截短就没法确认是不是我们的进程。
                 builder = new ProcessBuilder("ps", "-axww", "-o", "pid=,command=");
             }
             ProcessSupport.CapturedOutput captured =
@@ -172,6 +179,7 @@ class LegacySearxngCleanup {
         return processes;
     }
 
+    /** 一行里只有开头的数字是进程号，后面的命令可能包含空格。 */
     private static ProcessRecord parseProcessRecord(String line) {
         String trimmed = line.replace("\uFEFF", "").stripLeading();
         int end = 0;
@@ -200,6 +208,7 @@ class LegacySearxngCleanup {
             && (command.contains(LAUNCH_MARKER) || command.contains(MODULE_MARKER));
     }
 
+    /** 判断命令里出现的路径是不是要找的目录，不能把相似前缀也认进来。 */
     private static boolean containsPath(String command, String normalizedSource) {
         int from = 0;
         while (from <= command.length() - normalizedSource.length()) {
@@ -211,6 +220,7 @@ class LegacySearxngCleanup {
             if (end == command.length()) {
                 return true;
             }
+            // 目录名后面应该是路径分隔符、引号或空白，不能接着其他名字。
             char next = command.charAt(end);
             if (next == '/' || next == '"' || next == '\'' || Character.isWhitespace(next)) {
                 return true;
@@ -224,6 +234,7 @@ class LegacySearxngCleanup {
         return value.replace('\\', '/').toLowerCase(Locale.ROOT);
     }
 
+    /** 从源码启动和安装后启动使用的数据目录可能不同，两处都要找。 */
     private static Set<Path> discoverManagedRoots(PilotDataDir dataDir) {
         Set<Path> roots = new LinkedHashSet<>();
         Path repo = SourceLayout.serverRoot(SourceLayout.workingDirectory());
@@ -234,6 +245,7 @@ class LegacySearxngCleanup {
         return roots;
     }
 
+    /** 旧服务既可能来自内置安装，也可能从配置指定的源码位置运行。 */
     private static Set<Path> discoverSourceDirs(WebSearchProperties properties, PilotDataDir dataDir) {
         Set<Path> sources = new LinkedHashSet<>();
         for (Path root : discoverManagedRoots(dataDir)) {
@@ -249,6 +261,7 @@ class LegacySearxngCleanup {
         return sources;
     }
 
+    /** 父进程退出后子进程可能还在监听端口，提前找出它们。 */
     private static List<ProcessHandle> descendants(List<ProcessHandle> targets) {
         List<ProcessHandle> children = new ArrayList<>();
         for (ProcessHandle target : targets) {
@@ -261,6 +274,7 @@ class LegacySearxngCleanup {
         return children;
     }
 
+    /** 进程退出和端口释放都确认过了，才能认定旧服务已经停好。 */
     private static boolean waitUntilStopped(InetSocketAddress address, List<ProcessHandle> targets, Duration timeout) {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
@@ -274,6 +288,7 @@ class LegacySearxngCleanup {
                 return false;
             }
         }
+        // 进程有可能在最后一次休眠期间退出，超时前再看一眼。
         return !LocalSearchRuntime.portOpen(address) && targets.stream().noneMatch(ProcessHandle::isAlive);
     }
 

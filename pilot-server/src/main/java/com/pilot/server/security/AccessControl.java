@@ -80,6 +80,7 @@ public class AccessControl {
         if (!properties.localOnly()) {
             return Decision.permit();
         }
+        // 浏览器访问本机服务时连接也来自本机，还要看它访问的主机名和请求来源。
         if (!isLoopback(request.remoteAddress())) {
             return Decision.reject(403, "当前只允许本机访问；如需远程访问请启用 pilot.security.mode=token 并配置令牌");
         }
@@ -112,6 +113,7 @@ public class AccessControl {
             return false;
         }
         String value = address.strip();
+        // 先去掉方括号和网卡标识，同一个 IPv6 地址可能有多种写法。
         if (value.startsWith("[") && value.endsWith("]")) {
             value = value.substring(1, value.length() - 1);
         }
@@ -122,6 +124,7 @@ public class AccessControl {
         if (value.equals("::1") || value.equals("0:0:0:0:0:0:0:1") || value.equalsIgnoreCase("localhost")) {
             return true;
         }
+        // 形状像 127 开头的地址还不够，后面每段也都必须在有效范围内。
         if (!IPV4_LOOPBACK.matcher(value).matches()) {
             return false;
         }
@@ -155,6 +158,7 @@ public class AccessControl {
         return request.origin() == null || request.origin().isBlank() || originMatches(request, request.origin());
     }
 
+    /** 把客户端提交的令牌按相同编码转换成字节后再比较。 */
     private boolean matchesToken(Request request) {
         String value = presentedToken(request);
         if (value == null) {
@@ -165,6 +169,7 @@ public class AccessControl {
         return MessageDigest.isEqual(expected, actual);
     }
 
+    /** 明确允许的来源可以跨站访问，其他来源必须和这次请求同源。 */
     private boolean originMatches(Request request, String value) {
         URI origin = url(value, true);
         if (origin == null) {
@@ -180,6 +185,7 @@ public class AccessControl {
         return sameOrigin(origin, target);
     }
 
+    /** Host 只应包含主机和端口，不能混入路径或首尾空白。 */
     private static URI authority(String host) {
         if (host == null || host.isBlank() || !host.equals(host.strip())) {
             return null;
@@ -187,6 +193,7 @@ public class AccessControl {
         return url("http://" + host, true);
     }
 
+    /** 来源地址只能有协议、主机和端口，检查完整页面地址时才允许路径和参数。 */
     private static URI url(String value, boolean originOnly) {
         try {
             URI uri = URI.create(value);
@@ -210,6 +217,7 @@ public class AccessControl {
         return sameAuthority(a, b) && a.getScheme().equalsIgnoreCase(b.getScheme());
     }
 
+    /** 比端口时把没写出的默认端口补上，避免把同一个服务误当成两个。 */
     private static boolean sameAuthority(URI a, URI b) {
         return a != null && b != null && a.getHost().equalsIgnoreCase(b.getHost())
             && effectivePort(a) == effectivePort(b);

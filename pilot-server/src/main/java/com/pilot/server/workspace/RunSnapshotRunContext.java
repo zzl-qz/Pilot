@@ -47,6 +47,7 @@ class RunSnapshotRunContext {
         this.extraRoots = List.copyOf(extraRoots);
     }
 
+    /** 同时记住用户给的路径和实际目录，遇到路径别名时也能认出同一个工作区。 */
     static RunSnapshotRunContext create(String runId, Path workspace, Path directory, List<Path> extraRoots) {
         Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
         Path canonicalWorkspace = RunSnapshotStore.canonicalizeRoot(workspace);
@@ -54,6 +55,7 @@ class RunSnapshotRunContext {
             normalizeExtraRoots(canonicalWorkspace, extraRoots));
     }
 
+    /** 按实际目录去重，避免主工作区换了个写法又被当成额外目录。 */
     private static List<ExtraRoot> normalizeExtraRoots(Path canonicalWorkspace, List<Path> extraRoots) {
         if (extraRoots == null || extraRoots.isEmpty()) return List.of();
         List<ExtraRoot> normalizedExtra = new ArrayList<>();
@@ -77,7 +79,9 @@ class RunSnapshotRunContext {
         return null;
     }
 
+    /** 判断文件归哪个工作区管，给快照找一个稳定的记录名。 */
     ResolvedTarget resolveTarget(Path absolute) {
+        // 主工作区沿用相对路径，方便整个目录一起移动。
         Path relative = relativeWithinWorkspace(absolute);
         if (relative != null && !relative.toString().isEmpty()) {
             return new ResolvedTarget(relative.toString().replace('\\', '/'), null);
@@ -85,6 +89,7 @@ class RunSnapshotRunContext {
         if (extraRoots.isEmpty()) {
             return null;
         }
+        // 用原路径没匹配上时，再看实际位置有没有落在允许的其他目录里。
         Path canonical = RunSnapshotStore.canonicalizeFile(absolute);
         for (ExtraRoot extra : extraRoots) {
             Path extraRel = null;
@@ -94,6 +99,7 @@ class RunSnapshotRunContext {
                 extraRel = extra.getCanonical().relativize(canonical);
             }
             if (extraRel != null && !extraRel.toString().isEmpty()) {
+                // 额外目录中可能也有同名文件，存下完整路径和归属目录来区分。
                 Path target = extra.getRoot().resolve(extraRel).normalize();
                 return new ResolvedTarget(target.toString().replace('\\', '/'), extra.getRoot().toString());
             }
@@ -101,6 +107,7 @@ class RunSnapshotRunContext {
         return null;
     }
 
+    /** 同一目录可能有不同入口，先直接比较路径，不行再认实际位置。 */
     private Path relativeWithinWorkspace(Path absolute) {
         if (absolute.startsWith(workspace)) {
             return workspace.relativize(absolute);

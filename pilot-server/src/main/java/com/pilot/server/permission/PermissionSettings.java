@@ -30,6 +30,7 @@ public class PermissionSettings {
     private final AtomicReference<SandboxMode> sandboxMode; // 当前生效命令沙箱模式
     private final AtomicReference<PermissionMode> lastReported = new AtomicReference<>(); // 上次打印日志的档位
 
+    /** 服务启动时恢复上次权限选择，命令沙箱也要跟着当前开关变化。 */
     public PermissionSettings(AgentProperties properties, SettingsStore store) {
         Checks.isNotNull(properties, "properties 不能为空");
         this.store = Checks.isNotNull(store, "store 不能为空");
@@ -84,6 +85,7 @@ public class PermissionSettings {
         return previous;
     }
 
+    /** 先读新版沙箱档位，没有记录再兼容旧开关和本机能力。 */
     private SandboxMode restoreSandboxMode() {
         String saved = store.find(SANDBOX_MODE_KEY).orElse(null);
         if (saved != null && !saved.isBlank()) {
@@ -100,6 +102,7 @@ public class PermissionSettings {
         return OsSandbox.sandboxAvailable() ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 
+    /** 用户保存过的权限档位优先，首次使用时按默认配置。 */
     private PermissionMode restore(PermissionMode fallback) {
         return store.find(KEY).map(saved -> parse(saved, fallback)).orElseGet(() -> {
             log.info("权限档位使用配置文件默认值: {}", fallback);
@@ -107,6 +110,7 @@ public class PermissionSettings {
         });
     }
 
+    /** 升级后遇到无法识别的旧档位，记录原因并改用配置里的默认值。 */
     private static PermissionMode parse(String saved, PermissionMode fallback) {
         try {
             PermissionMode restored = PermissionMode.valueOf(saved.strip().toUpperCase(Locale.ROOT));

@@ -67,6 +67,7 @@ class LocalSearchGateway {
         this.active = true;
     }
 
+    /** 把本机搜索引擎接到兼容 SearXNG 的接口上，让旧客户端也能用。 */
     static LocalSearchGateway start(InetSocketAddress address, SearchBackend backend, Supplier<String> proxySupplier)
         throws IOException {
         Checks.isNotNull(address, "监听地址不能为空");
@@ -95,6 +96,7 @@ class LocalSearchGateway {
         executor.shutdownNow();
     }
 
+    /** 网关能响应请求和搜索引擎真的可用要分开判断。 */
     private void handleHealth(HttpExchange exchange) throws IOException {
         try (exchange) {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
@@ -106,18 +108,21 @@ class LocalSearchGateway {
         }
     }
 
+    /** 接收原来的搜索参数，交给本机引擎查询，再按旧接口的格式返回。 */
     private void handleSearch(HttpExchange exchange) throws IOException {
         try (exchange) {
             if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
                 writeJson(exchange, 405, Map.of("error", "Method Not Allowed"));
                 return;
             }
+            // 先检查搜索词，空的和过长的都不交给搜索引擎。
             Map<String, String> params = parseQueryParams(exchange.getRequestURI().getRawQuery());
             String query = params.getOrDefault("q", "").strip();
             if (query.isEmpty() || query.length() > MAX_QUERY_CHARS) {
                 writeJson(exchange, 400, Map.of("error", "Invalid or empty query parameter 'q'"));
                 return;
             }
+            // 把分类、语言和条数换成本机引擎能接受的值，代理用本次请求时的设置。
             String category = mapCategory(params.getOrDefault("categories", ""));
             String language = mapLanguage(params.getOrDefault("language", ""));
             int maxResults = parseCount(params.get("count"));
@@ -126,6 +131,7 @@ class LocalSearchGateway {
             PilotNativeWebSearch.QueryRequest req = new PilotNativeWebSearch.QueryRequest(query, List.of(), category,
                 language, maxResults, null, null, proxy);
             Optional<PilotNativeWebSearch.QueryResult> outcome = backend.query(req);
+            // 引擎没回应要报服务不可用，不能让用户误以为只是没搜到。
             if (outcome.isEmpty()) {
                 writeJson(exchange, 503, Map.of("error", "Native Rust websearch engine returned no result"));
                 return;
@@ -137,6 +143,7 @@ class LocalSearchGateway {
         }
     }
 
+    /** 保留旧接口的字段名称和结构，方便调用方直接读取。 */
     private static Map<String, Object> toSearxngPayload(PilotNativeWebSearch.QueryResult res) {
         List<Map<String, Object>> results = new ArrayList<>(res.results().size());
         for (PilotNativeWebSearch.SearchHit hit : res.results()) {
@@ -144,6 +151,7 @@ class LocalSearchGateway {
             item.put("title", hit.title());
             item.put("url", hit.url());
             item.put("content", hit.snippet());
+            // 搜索源不一定给出发布时间，没拿到就省略。
             if (hit.publishedDate() != null && !hit.publishedDate().isBlank()) {
                 item.put("publishedDate", hit.publishedDate());
             }
@@ -151,6 +159,7 @@ class LocalSearchGateway {
             item.put("score", hit.score());
             results.add(item);
         }
+        // 个别搜索源失败时把名字和原因单独列出，其他来源的结果还能用。
         List<List<String>> unresponsive = new ArrayList<>(res.unresponsiveEngines().size());
         for (PilotNativeWebSearch.EngineError err : res.unresponsiveEngines()) {
             unresponsive.add(List.of(err.engine(), err.reason()));
@@ -165,6 +174,7 @@ class LocalSearchGateway {
         return body;
     }
 
+    /** 先转为实际发送的 UTF-8 字节，再填写响应长度，避免算错中文字符。 */
     private static void writeJson(HttpExchange exchange, int status, Object payload) throws IOException {
         byte[] bytes = Jsons.toJson(payload).getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
@@ -175,6 +185,7 @@ class LocalSearchGateway {
         }
     }
 
+    /** 先按原始分隔符拆开参数，再分别解码，避免把搜索词里的符号当分隔符。 */
     static Map<String, String> parseQueryParams(String rawQuery) {
         Map<String, String> params = new LinkedHashMap<>();
         if (rawQuery == null || rawQuery.isEmpty()) {
@@ -184,6 +195,7 @@ class LocalSearchGateway {
             if (pair.isEmpty()) {
                 continue;
             }
+            // 只从第一个等号切开，后面的等号也属于参数值。
             int eq = pair.indexOf('=');
             String rawKey = eq >= 0 ? pair.substring(0, eq) : pair;
             String rawVal = eq >= 0 ? pair.substring(eq + 1) : "";
@@ -195,6 +207,7 @@ class LocalSearchGateway {
         return params;
     }
 
+    /** 遇到不完整的百分号编码就保留输入，不影响其他条件。 */
     private static String decodePart(String raw) {
         try {
             return URLDecoder.decode(raw, StandardCharsets.UTF_8);
@@ -204,6 +217,7 @@ class LocalSearchGateway {
         }
     }
 
+    /** 请求可以带多个分类，本机引擎从中选一个支持的分类。 */
     private static String mapCategory(String raw) {
         String lower = raw.strip().toLowerCase(Locale.ROOT);
         if (lower.contains("science")) {
@@ -218,6 +232,7 @@ class LocalSearchGateway {
         return "general";
     }
 
+    /** 带地区的语言也归到中文或英文，其他值不限定语言。 */
     private static String mapLanguage(String raw) {
         String lower = raw.strip().toLowerCase(Locale.ROOT);
         if (lower.startsWith("zh")) {
@@ -229,6 +244,7 @@ class LocalSearchGateway {
         return "all";
     }
 
+    /** 没填条数或格式错误就用默认值，合法数字也要限制范围。 */
     private static int parseCount(String raw) {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_MAX_RESULTS;

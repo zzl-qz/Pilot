@@ -52,6 +52,7 @@ final class ProjectRulesSupport {
         if (content == null || content.isBlank()) {
             return List.of();
         }
+        // 先去掉不同编辑器带来的换行差异和文件头标记，再找规则范围。
         String normalized = content.replace("\r\n", "\n").replace('\r', '\n');
         if (normalized.startsWith("\uFEFF")) {
             normalized = normalized.substring(1);
@@ -66,12 +67,14 @@ final class ProjectRulesSupport {
             if (stripped.isEmpty() || stripped.startsWith("#")) {
                 continue;
             }
+            // 多行列表读到下一项配置就结束，这一行仍要按新字段继续看。
             if (readingList && consumeGlobListLine(rawLine, stripped, patterns)) continue;
             readingList = false;
             String value = extractGlobFieldValue(stripped);
             if (value == null) {
                 continue;
             }
+            // 冒号后面没写内容时往下读列表，否则直接拆这一行。
             if (value.isEmpty()) {
                 readingList = true;
             } else {
@@ -85,6 +88,7 @@ final class ProjectRulesSupport {
         return Path.of(System.getProperty("user.home", "."), ".pilot").toAbsolutePath().normalize();
     }
 
+    /** 同一目录放了多种约定文件时，按约定好的优先顺序选第一个。 */
     static Path findPrimaryInstruction(Path dir) {
         if (dir == null || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
             return null;
@@ -110,12 +114,14 @@ final class ProjectRulesSupport {
         return List.of();
     }
 
+    /** 把规则目录、已启用的插件和额外指定的文件合成一份有顺序的清单。 */
     static List<Path> collectRuleFiles(Path userDir, Path ws, String scope, List<Path> extraRuleFiles) {
         LinkedHashSet<Path> candidates = new LinkedHashSet<>();
         Path rulesDir = PluginBundle.SCOPE_USER.equals(scope) ? userDir.resolve("rules") : ws.resolve(".pilot/rules");
         collectMarkdownRecursively(rulesDir, candidates);
         PluginBundleRegistry registry =
             new PluginBundleRegistry(userDir == null ? null : userDir.resolve("plugins"), ws.resolve(".pilot/plugins"));
+        // 用户插件和项目插件分开读，不能在两层重复加入同一批规则。
         for (PluginBundle bundle : registry.activeBundles()) {
             if (scope.equals(bundle.scope())) {
                 bundle.components().ruleFiles().stream().map(p -> p.toAbsolutePath().normalize())
@@ -123,6 +129,7 @@ final class ProjectRulesSupport {
             }
         }
         if (extraRuleFiles != null) {
+            // 外部传进来的路径也要先筛选，只把 Markdown 文件列为候选。
             extraRuleFiles.stream()
                 .filter(p -> p != null && p.getFileName() != null && p.getFileName().toString().endsWith(".md"))
                 .map(p -> p.toAbsolutePath().normalize()).forEach(candidates::add);
@@ -142,12 +149,14 @@ final class ProjectRulesSupport {
             if (!resolved.startsWith(workspace) || resolved.equals(workspace)) {
                 continue;
             }
+            // 从实际涉及的文件往上找，工作区根目录已有的约定不再重复加。
             Path dir = Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS) ? resolved : resolved.getParent();
             List<Path> dirsTopDown = new ArrayList<>();
             while (dir != null && dir.startsWith(workspace) && !dir.equals(workspace)) {
                 dirsTopDown.add(dir);
                 dir = dir.getParent();
             }
+            // 查找时由近到远，交给模型时反过来，先讲上层约定再讲局部约定。
             Collections.reverse(dirsTopDown);
             for (Path subDir : dirsTopDown) {
                 collectSubdirAgentFiles(subDir, candidates);
@@ -156,6 +165,7 @@ final class ProjectRulesSupport {
         return List.copyOf(candidates);
     }
 
+    /** 子目录里的主约定和本地补充可以同时存在。 */
     private static void collectSubdirAgentFiles(Path subDir, Set<Path> candidates) {
         Path primary = findPrimaryInstruction(subDir);
         if (primary != null) candidates.add(primary);
@@ -163,6 +173,7 @@ final class ProjectRulesSupport {
         if (isRegularNonSymlink(local)) candidates.add(local.toAbsolutePath().normalize());
     }
 
+    /** 展开引用也要算在这份规则剩余的字数里。 */
     static String expandBounded(Path boundaryRoot, Path file, String rawContent, int room) {
         Set<Path> visited = new LinkedHashSet<>();
         visited.add(file.toAbsolutePath().normalize());
@@ -186,15 +197,18 @@ final class ProjectRulesSupport {
                 out.append('\n');
             }
             String line = lines[i];
+            // 普通正文照原样保留，只有单独的引用行才尝试读别的文件。
             String ref = extractImportRef(line);
             if (ref == null) {
                 out.append(line);
                 continue;
             }
+            // 逐层检查引用有没有越界或重复，防止几个文件互相引用。
             Path realTarget = resolveImportedFile(normalizedBoundary, realBoundary, baseDir, ref, visited);
             if (realTarget == null) {
                 continue;
             }
+            // 剩余篇幅太少时留一句省略提示，不再展开下一份文件。
             int remaining = maxChars - out.length();
             if (remaining <= 64) {
                 out.append("…（引用约定超出长度上限，已省略）");
@@ -202,6 +216,7 @@ final class ProjectRulesSupport {
             }
             String imported = readLimited(realTarget, Math.min(remaining, MAX_SCOPED_RULE_CHARS));
             if (!imported.isEmpty()) {
+                // 下一级相对路径从被引用文件所在的目录算起。
                 out.append(
                     expandImports(normalizedBoundary, realTarget.getParent(), imported, remaining, depth + 1, visited));
             }
@@ -209,6 +224,7 @@ final class ProjectRulesSupport {
         return out.toString();
     }
 
+    /** 规则没变化就复用上次读到的正文和匹配条件。 */
     static CachedRule loadScopedRule(Path file) {
         Path normalized = file.toAbsolutePath().normalize();
         try {
@@ -217,6 +233,7 @@ final class ProjectRulesSupport {
             if (!attrs.isRegularFile()) {
                 return null;
             }
+            // 修改时间和大小都没变才复用，路径相同不代表内容还一样。
             CachedRule cached = RULE_CACHE.get(normalized);
             if (cached != null && cached.getSize() == attrs.size()
                 && cached.getModified().equals(attrs.lastModifiedTime())) {
@@ -224,17 +241,20 @@ final class ProjectRulesSupport {
             }
             String content = readLimited(normalized, MAX_SCOPED_RULE_CHARS);
             CachedRule fresh = new CachedRule(attrs.lastModifiedTime(), attrs.size(), content, parseGlobs(content));
+            // 规则太多时清一遍缓存，后续遇到的文件可以再读回来。
             if (RULE_CACHE.size() >= MAX_CACHED_RULES) {
                 RULE_CACHE.clear();
             }
             RULE_CACHE.put(normalized, fresh);
             return fresh;
         } catch (IOException ignored) {
+            // 文件可能被删除，再访问时不能拿旧内容当成仍然有效的规则。
             RULE_CACHE.remove(normalized);
             return null;
         }
     }
 
+    /** 这次改到的任意一个文件命中，就需要带上这条规则。 */
     static boolean matches(List<String> globs, List<String> touched) {
         if (touched == null || touched.isEmpty()) return false;
         for (String glob : globs) {
@@ -243,6 +263,7 @@ final class ProjectRulesSupport {
         return false;
     }
 
+    /** 没有目录的模式也可以只拿文件名来比，比如各层目录里的 Java 文件。 */
     private static boolean matchesAnyPath(String pattern, List<String> touched) {
         if (pattern.isEmpty()) return false;
         boolean basenameOnly = !pattern.contains("/");
@@ -257,6 +278,7 @@ final class ProjectRulesSupport {
         return false;
     }
 
+    /** 在限定深度内收集规则文件，不能沿着软链接翻到其他目录。 */
     private static void collectMarkdownRecursively(Path dir, Set<Path> out) {
         if (dir == null || Files.isSymbolicLink(dir) || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
             return;
@@ -271,6 +293,7 @@ final class ProjectRulesSupport {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                    // 只收真正的 Markdown 文件，个别路径读不到就跳过。
                     if (attrs.isRegularFile() && !attrs.isSymbolicLink() && file.getFileName() != null
                         && file.getFileName().toString().endsWith(".md")) {
                         found.add(file.toAbsolutePath().normalize());
@@ -286,6 +309,7 @@ final class ProjectRulesSupport {
         } catch (IOException e) {
             log.debug("递归扫描规则目录 {} 失败：{}", dir, e.getMessage());
         }
+        // 各系统遍历目录的顺序可能不同，统一斜杠后再排一次。
         found.sort(Comparator.comparing(path -> path.toString().replace('\\', '/')));
         out.addAll(found);
     }
@@ -298,6 +322,7 @@ final class ProjectRulesSupport {
         return rawLine.startsWith(" ") || rawLine.startsWith("\t");
     }
 
+    /** 没找到完整的文件头时只看开头几行，避免把正文里的示例当成条件。 */
     private static int[] frontmatterRange(String[] lines) {
         int[] fallback = new int[] {0, Math.min(lines.length, 6)};
         if (lines.length < 2 || !"---".equals(lines[0].strip())) return fallback;
@@ -309,6 +334,7 @@ final class ProjectRulesSupport {
         return fallback;
     }
 
+    /** 兼容 globs 和 paths 两种写法。 */
     private static String extractGlobFieldValue(String stripped) {
         String lower = stripped.toLowerCase(Locale.ROOT);
         if (lower.startsWith("globs:")) {
@@ -317,6 +343,7 @@ final class ProjectRulesSupport {
         return lower.startsWith("paths:") ? stripped.substring("paths:".length()).strip() : null;
     }
 
+    /** 一行里可以写多个模式，方括号和每项外面的引号都不参与匹配。 */
     private static void addInlineGlobPatterns(List<String> patterns, String rawValue) {
         String value = rawValue.startsWith("[") && rawValue.endsWith("]")
             ? rawValue.substring(1, rawValue.length() - 1).strip() : rawValue;
@@ -339,6 +366,7 @@ final class ProjectRulesSupport {
         }
     }
 
+    /** 只认单独一行的相对文件引用，不把绝对路径或网址当作规则文件。 */
     private static String extractImportRef(String line) {
         Matcher matcher = IMPORT_DIRECTIVE.matcher(line.strip());
         if (!matcher.matches()) {
@@ -349,6 +377,7 @@ final class ProjectRulesSupport {
         return ref.isEmpty() || ref.startsWith("/") || ref.contains(":") ? null : ref;
     }
 
+    /** 拼接路径和找到实际文件后各查一次范围，再用真实路径排除重复。 */
     private static Path resolveImportedFile(Path normalizedBoundary, Path realBoundary, Path baseDir, String ref,
         Set<Path> visited) {
         Path target = baseDir.resolve(ref).normalize();
@@ -373,6 +402,7 @@ final class ProjectRulesSupport {
             ? value.substring(1, value.length() - 1).strip() : value;
     }
 
+    /** 只去掉首尾成对的引号，保留路径中间的引号。 */
     private static String normalizeRelPath(String raw) {
         String value = raw == null ? "" : raw.strip().replace('\\', '/');
         while (value.startsWith("./")) {
@@ -381,6 +411,7 @@ final class ProjectRulesSupport {
         return value;
     }
 
+    /** 读取失败时略过该规则，超长时保留前半段并标明已截断。 */
     private static String readLimited(Path file, int limit) {
         try {
             ProjectRulesFile.Preview preview = ProjectRulesFile.read(file, limit);

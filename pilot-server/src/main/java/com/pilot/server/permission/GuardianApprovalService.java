@@ -61,15 +61,18 @@ public class GuardianApprovalService {
     /** 按配置决定是否用 Guardian 装饰会话级审批代理；关闭时直接原样透传零开销。 */
     public ApprovalBroker wrap(ApprovalBroker delegate, WrapContext context) {
         Checks.isNotNull(delegate, "delegate 不能为空");
+        // 未启用自动审查时，直接走原来的审批流程。
         if (!isActive()) {
             return delegate;
         }
         WrapContext safe = context == null ? new WrapContext("", null, List::of, null) : context;
         ModelClient reviewClient = resolveReviewClient();
+        // 先把工具本身禁止的操作告诉审查方，模型的判断不能取代这道检查。
         Function<GuardianApprovalReviewer.ReviewRequest, String> hardRedlineChecker =
             buildHardRedlineChecker(safe.tools());
         GuardianApprovalReviewer reviewer = new GuardianApprovalReviewer(reviewClient, properties.effectiveTimeout(),
             properties.maxAllowRiskScore(), hardRedlineChecker);
+        // 等真正发生审批再取最近几步，不能只看刚开始运行时的对话。
         GuardianApprovalBroker.Options options = new GuardianApprovalBroker.Options(safe.sessionId(),
             ignored -> summarizeRecentSteps(safe.historySupplier() == null ? List.of() : safe.historySupplier().get()),
             event -> recordAndEmitAudit(event, safe.eventSink()), null);
@@ -81,6 +84,7 @@ public class GuardianApprovalService {
         return List.copyOf(auditHistory);
     }
 
+    /** 先用专门指定的审查模型，没配时依次看子任务模型和当前运行模型。 */
     private ModelClient resolveReviewClient() {
         if (!(modelClient instanceof ModelClientProvider provider)) {
             return modelClient;
@@ -94,6 +98,7 @@ public class GuardianApprovalService {
         return provider.forRun();
     }
 
+    /** 按这次调用的具体参数询问工具，有些操作连自动批准都不允许。 */
     private static Function<GuardianApprovalReviewer.ReviewRequest, String>
         buildHardRedlineChecker(ToolRegistry tools) {
         if (tools == null) {
@@ -108,6 +113,7 @@ public class GuardianApprovalService {
         };
     }
 
+    /** 每次判断都留记录，转给用户确认的请求不用再发一遍自动处理通知。 */
     private synchronized void recordAndEmitAudit(GuardianAuditEvent event, Consumer<SessionEvent> eventSink) {
         auditHistory.addLast(event);
         while (auditHistory.size() > MAX_AUDIT_HISTORY) {
@@ -122,6 +128,7 @@ public class GuardianApprovalService {
         eventSink.accept(new RunContinued(1, 1, notice));
     }
 
+    /** 从最新消息往前取够最近几步，再按原来的时间顺序交给审查模型。 */
     static List<String> summarizeRecentSteps(List<Message> history) {
         if (history == null || history.isEmpty()) {
             return List.of();
@@ -137,6 +144,7 @@ public class GuardianApprovalService {
         return steps;
     }
 
+    /** 系统提示不当作操作记录，其他消息先去掉敏感信息再限制长度。 */
     private static String formatStep(Message message) {
         if (message == null || "system".equals(message.role())) {
             return "";

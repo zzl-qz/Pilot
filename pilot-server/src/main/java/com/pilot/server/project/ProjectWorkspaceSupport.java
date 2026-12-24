@@ -63,10 +63,10 @@ class ProjectWorkspaceSupport {
         }
     }
 
+    /** 项目可能只绑定了仓库里的一个子目录，需要往上找 Git 记录。 */
     private static Path findGitDir(Path start) {
         Path root = start;
         Path dotGit = root.resolve(".git");
-        // 绑定目录可能在仓库子目录内：向上逐层探测仓库根
         for (int depth = 0; depth < GIT_SEARCH_MAX_DEPTH && !Files.isDirectory(dotGit); depth++) {
             root = root.getParent();
             if (root == null) return null;
@@ -93,6 +93,7 @@ class ProjectWorkspaceSupport {
         Checks.isTrue(!Files.isSymbolicLink(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库里直接改"));
         String body = text == null ? "" : text.replace("\r\n", "\n");
+        // 提交空白内容表示移除约定，不是保留一个空文件。
         if (body.strip().isEmpty()) {
             try {
                 Files.deleteIfExists(file);
@@ -101,6 +102,7 @@ class ProjectWorkspaceSupport {
             }
             return;
         }
+        // 页面保存的上限和模型读取的上限一致，不能让用户写了却不生效。
         Checks.isTrue(body.length() <= ProjectRulesFile.MAX_CHARS,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "AGENTS.md 最多 " + ProjectRulesFile.MAX_CHARS + " 字，这和模型读到的上限一致"));
@@ -127,6 +129,7 @@ class ProjectWorkspaceSupport {
         }
     }
 
+    /** 先确认项目绑定目录可访问，再在这个目录下定位主约定文件。 */
     private Path agentsFile(String folder) {
         try {
             return ProjectRulesFile.path(workspaces.requireDirectory(folder));

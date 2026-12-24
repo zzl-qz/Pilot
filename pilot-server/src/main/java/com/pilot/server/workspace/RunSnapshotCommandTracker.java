@@ -58,6 +58,7 @@ class RunSnapshotCommandTracker {
         this.fallback = Checks.isNotNull(fallback, "fallback 不能为空");
     }
 
+    /** 命令还没执行时先留一份对照，后面才分得清哪些是命令改的。 */
     CommandChangeTracker.Handle beginTracked(RunSnapshotRunContext context, Path workspace, long budgetNanos,
         boolean allowShadowGit, CommandFileRecorder recorder) {
         if (context == null) {
@@ -74,6 +75,7 @@ class RunSnapshotCommandTracker {
             Path directory = commandTrackingDirectory(context.getRunId(), id);
             try {
                 Files.createDirectories(directory);
+                // 优先记下整棵树，拿不到才逐个文件建立清单。
                 CommandChangeTracker.Handle shadowHandle =
                     tryBeginShadowBaseline(context, normalized, directory, id, budgetNanos, allowShadowGit);
                 if (shadowHandle != null) return shadowHandle;
@@ -83,6 +85,7 @@ class RunSnapshotCommandTracker {
                 Files.writeString(directory.resolve("baseline.json"), store.getMapper().writeValueAsString(baseline));
                 return new CommandChangeTracker.Handle(context.getRunId(), id);
             } catch (IOException | RuntimeException e) {
+                // 没建完的目录不能留给后续恢复流程当成有效快照。
                 try {
                     FileTrees.delete(directory);
                 } catch (IOException cleanupFailure) {
@@ -96,15 +99,18 @@ class RunSnapshotCommandTracker {
         }
     }
 
+    /** 同一条命令可能被多次查询，只做一次对比，把结果留给后来的请求。 */
     CommandChangeTracker.Result finish(CommandChangeTracker.Handle handle, RunSnapshotRunContext active,
         ExternalChangeSink externalChanges, CommandFileRecorder recorder) {
         if (handle == null || !handle.active()) {
             return CommandChangeTracker.Result.empty();
         }
+        // 运行结束后上下文可能已经移除，仍要让同一命令的请求排队处理。
         Object finishLock = active != null ? active : finishLock(handle.runId(), handle.id());
         synchronized (finishLock) {
             Path directory = commandTrackingDirectory(handle.runId(), handle.id());
             Path resultFile = directory.resolve("result.json");
+            // 先找已经算好的结果，前一次结束时可能已经清掉临时备份。
             if (Files.isRegularFile(resultFile)) return readCachedResult(directory, resultFile);
             Path baselineFile = directory.resolve("baseline.json");
             if (!Files.isRegularFile(baselineFile)) {
@@ -115,6 +121,7 @@ class RunSnapshotCommandTracker {
                 CommandBaseline baseline =
                     store.getMapper().readValue(Files.readString(baselineFile), CommandBaseline.class);
                 Path workspace = Path.of(baseline.getWorkspace()).toAbsolutePath().normalize();
+                // 按命令执行前实际保存的格式决定如何比较，不能只看现在有没有 Git。
                 if (ShadowGitSnapshotStore.isValidTree(baseline.getShadowTree()) && shadowGit != null) {
                     CommandChangeTracker.Result shadowResult =
                         fallback.finishShadowCommand(handle, workspace, baseline, externalChanges);
@@ -128,6 +135,7 @@ class RunSnapshotCommandTracker {
             } catch (IOException | RuntimeException e) {
                 CommandChangeTracker.Result result = new CommandChangeTracker.Result(List.of(), false,
                     e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+                // 失败也尽量记下来，避免下次只能看到一条“基线不存在”。
                 try {
                     Files.writeString(resultFile, store.getMapper().writeValueAsString(result));
                 } catch (IOException writeFailure) {
@@ -135,11 +143,13 @@ class RunSnapshotCommandTracker {
                 }
                 return result;
             } finally {
+                // 对比完只留结果，命令开始前的大份文件备份就可以释放了。
                 pruneCommandBaseline(directory);
             }
         }
     }
 
+    /** 列出工作区内能跟踪的文件，不能读取的路径另记，不能混同于已删除。 */
     CommandBaseline commandInventory(Path workspace, Path backupRoot, long deadlineNanos,
         Map<String, CommandFile> beforeFiles, CommandFileRecorder recorder) throws IOException {
         LinkedHashMap<String, CommandFile> files = new LinkedHashMap<>();
@@ -173,6 +183,7 @@ class RunSnapshotCommandTracker {
                     degraded[0] = true;
                 }
                 CommandFile before = beforeFiles.get(relative);
+                // 开始时只记了大小和时间的文件，结束时也得用同一套方式比较。
                 if (degraded[0] || (before != null && before.metadataOnly())) {
                     files.put(relative, new CommandFile(
                         "stat:" + attributes.size() + ":" + attributes.lastModifiedTime().toMillis(), false));
@@ -202,6 +213,7 @@ class RunSnapshotCommandTracker {
         return new CommandBaseline(workspace.toString(), Map.copyOf(files), List.copyOf(skipped));
     }
 
+    /** 能判断文件变没变和有足够空间保存原件是两回事。 */
     CommandFile defaultRecordCommandFile(Path file, BasicFileAttributes attributes, Path backupTarget,
         long[] backedUpBytes) throws IOException {
         long size = attributes.size();
@@ -216,6 +228,7 @@ class RunSnapshotCommandTracker {
         return new CommandFile(hash, true);
     }
 
+    /** 命令可能还在后台跑，只清理已经过期的记录。 */
     void cleanupCommandSnapshots(String runId, Path runDirectory) {
         Path commands = runDirectory.resolve(RunSnapshotStore.COMMANDS_DIR);
         if (!Files.isDirectory(commands)) return;
@@ -230,6 +243,7 @@ class RunSnapshotCommandTracker {
         }
     }
 
+    /** 有影子仓库时记录开始前的树，也保留一份 Git 状态以防结束时拿不到树。 */
     private CommandChangeTracker.Handle tryBeginShadowBaseline(RunSnapshotRunContext context, Path normalized,
         Path directory, String id, long budgetNanos, boolean allowShadowGit) throws IOException {
         if (shadowGit == null || !shadowGit.isAvailable() || budgetNanos <= 0 || !allowShadowGit) return null;
@@ -245,6 +259,7 @@ class RunSnapshotCommandTracker {
         return new CommandChangeTracker.Handle(context.getRunId(), id);
     }
 
+    /** 复用之前算出的结果，即使结果损坏也要收掉遗留的临时备份。 */
     private CommandChangeTracker.Result readCachedResult(Path directory, Path resultFile) {
         try {
             return store.getMapper().readValue(Files.readString(resultFile), CommandChangeTracker.Result.class);
@@ -261,6 +276,7 @@ class RunSnapshotCommandTracker {
         }
     }
 
+    /** 有新鲜的命令前快照说明可能还在用，暂时不要碰。 */
     private static void deleteIfStaleCommandEntry(Path entry, Instant staleBefore) throws IOException {
         Path baseline = entry.resolve("baseline.json");
         if (Files.exists(baseline) && !Files.getLastModifiedTime(baseline).toInstant().isBefore(staleBefore)) {
@@ -269,15 +285,18 @@ class RunSnapshotCommandTracker {
         FileTrees.delete(entry);
     }
 
+    /** 拿执行前后的文件清单对比，记下改动和没法可靠检查的部分。 */
     private CommandChangeTracker.Result finishInventoryCommand(CommandChangeTracker.Handle handle, Path directory,
         Path workspace, CommandBaseline baseline, ExternalChangeSink externalChanges, CommandFileRecorder recorder)
         throws IOException {
         CommandBaseline after = commandInventory(workspace, null, 0, baseline.getFiles(), recorder);
+        // 任意一次读不到的文件都单独提示，不能误判成新建或删除。
         Set<String> untracked = new LinkedHashSet<>(baseline.getSkipped());
         untracked.addAll(after.getSkipped());
         Set<String> names = new LinkedHashSet<>(baseline.getFiles().keySet());
         names.addAll(after.getFiles().keySet());
         names.removeAll(untracked);
+        // 比较文件指纹，备份是否成功不参与判断文件有没有变化。
         List<String> changed = names.stream()
             .filter(name -> !Objects.equals(
                 baseline.getFiles().get(name) == null ? null : baseline.getFiles().get(name).getHash(),
@@ -285,6 +304,7 @@ class RunSnapshotCommandTracker {
             .sorted().toList();
         changed = RunSnapshotCommandFallback.filterGitIgnored(workspace, changed);
         Path filesRoot = directory.resolve(RunSnapshotStore.FILES_DIR).normalize();
+        // 撤销时需要的是命令前的内容，不能再从当前工作区取。
         for (String name : changed) {
             CommandFile before = baseline.getFiles().get(name);
             byte[] content = readInventoryBackup(filesRoot, name, before);
@@ -296,6 +316,7 @@ class RunSnapshotCommandTracker {
         return new CommandChangeTracker.Result(changed, true, warning);
     }
 
+    /** 本来就没备份和备份意外丢失要区别处理，后者必须报错。 */
     private static byte[] readInventoryBackup(Path filesRoot, String name, CommandFile before) throws IOException {
         if (before == null || !before.isBackedUp()) return null;
         Path backup = filesRoot.resolve(name).normalize();
@@ -304,6 +325,7 @@ class RunSnapshotCommandTracker {
         return Files.readAllBytes(backup);
     }
 
+    /** 只看大小和时间可能漏掉等长改写，结果里要说清这个限制。 */
     private static String appendMetadataOnlyWarning(String warning, long metadataOnlyFiles) {
         if (metadataOnlyFiles <= 0) return warning;
         String prefix = warning.isBlank() ? "" : warning + "；";
@@ -329,6 +351,7 @@ class RunSnapshotCommandTracker {
         return store.runDirectory(runId).resolve(RunSnapshotStore.COMMANDS_DIR).resolve(id).normalize();
     }
 
+    /** 同一条命令每次都能找到同一把锁，也不用一直保存已经结束的命令编号。 */
     private Object finishLock(String runId, String commandId) {
         int slot = Math.floorMod(Objects.hash(runId, commandId), finishLocks.length);
         return finishLocks[slot];
@@ -342,6 +365,7 @@ class RunSnapshotCommandTracker {
         return locks;
     }
 
+    /** 列几个没查到的文件给用户核对，不让警告本身占满输出。 */
     private static String skippedWarning(Set<String> untracked) {
         if (untracked.isEmpty()) {
             return "";

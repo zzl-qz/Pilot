@@ -78,6 +78,7 @@ public class DocumentService {
         return require(sessionId, id);
     }
 
+    /** 新文档从第 1 版开始，写入时传 0 表示只允许新增。 */
     public Document create(String sessionId, String title, String kind, String spec, String createdBy) {
         validateSessionId(sessionId);
         String normalized = validateSpec(spec);
@@ -89,6 +90,7 @@ public class DocumentService {
         return document;
     }
 
+    /** 把原稿留在历史里再保存新稿。写入时还要核对版本，防止两人同时保存互相覆盖。 */
     public Document update(String sessionId, String id, long version, String title, String spec, String createdBy) {
         Document current = require(sessionId, id);
         Checks.isTrue(current.version() == version,
@@ -104,6 +106,7 @@ public class DocumentService {
         return next;
     }
 
+    /** 当前稿单独存在文档主记录里，得补进历史列表，用户才能看到最新一版。 */
     public List<Version> versions(String sessionId, String id) {
         Document current = require(sessionId, id);
         List<Version> result = new ArrayList<>();
@@ -143,11 +146,13 @@ public class DocumentService {
     public Document importProduct(String sessionId, String productId, String title) {
         WorkProductService productService =
             Checks.isNotNull(products, () -> new IllegalStateException("成果服务未启用"));
+        // 只从本次对话已发布的成果里找，读取发布时保存的那份文件。
         WorkProductService.Product product = productService.list(sessionId).stream()
             .filter(item -> item.id().equals(productId)).findFirst()
             .orElseThrow(() -> new IllegalArgumentException("成果不存在：" + productId));
         byte[] bytes = productService.content(product);
         List<String> blocks = artifactStore.importTextBlocks(bytes, product.filename());
+        // 按段落新建文档，记下只导入了文字，原成果仍可单独下载。
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("title", normalizeTitle(title));
         payload.put("blocks",
@@ -183,18 +188,21 @@ public class DocumentService {
         artifactStore.deleteRow(KIND, document.id());
     }
 
+    /** 先核对文档所属的对话，只知道文档编号还不能访问它。 */
     private Document require(String sessionId, String id) {
         Checks.isTrue(isSafeId(id), "文档标识非法");
         return store.get(KIND, id).map(this::parse).filter(doc -> doc.sessionId().equals(sessionId))
             .orElseThrow(() -> new IllegalArgumentException("文档不存在：" + id));
     }
 
+    /** 下次保存用的是存储层维护的版本号，读出来时就以它为准。 */
     private Document parse(AutomationStore.Document row) {
         Document document = JSON.readValue(row.payload(), Document.class);
         return new Document(document.id(), document.sessionId(), document.title(), document.kind(), document.spec(),
             document.specHash(), row.version(), document.createdBy(), document.createdAt(), document.updatedAt());
     }
 
+    /** 先按实际字节数限制大小，再把 JSON 解析后写回，避免缩进和换行影响内容摘要。 */
     private static String validateSpec(String spec) {
         Checks.isNotBlank(spec, "spec 不能为空");
         Checks.isTrue(spec.getBytes(StandardCharsets.UTF_8).length <= MAX_SPEC_BYTES, "spec 超过 2 MB 上限");

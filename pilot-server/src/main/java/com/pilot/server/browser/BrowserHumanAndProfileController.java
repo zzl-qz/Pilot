@@ -111,6 +111,7 @@ public class BrowserHumanAndProfileController {
         return Map.of("ok", true, "downloads", items, "count", items.size());
     }
 
+    /** 浏览器没启动或没拿到最新下载列表时，仍然能查到之前的记录。 */
     private List<BrowserProfileService.DownloadRecord> mergeLiveDownloads(String id,
         List<BrowserProfileService.DownloadRecord> items) {
         if (!Boolean.TRUE.equals(browser.status(id).get("available"))) return items;
@@ -128,10 +129,12 @@ public class BrowserHumanAndProfileController {
         if (BrowserProfileService.normalizeHttpOrigin(imageUrl).isEmpty()) {
             return Map.of("ok", false, "error", "仅支持保存有效的 http(s) 图片地址");
         }
+        // 让浏览器把图片存到当前会话的下载目录，避免不同会话串文件。
         Map<String,
             Object> res = unwrapReply(browser.userAction(id, "", "save_image",
                 Map.of("imageUrl", imageUrl, "browserHome", profiles.browserHomeDirectory().toString(), "downloadsDir",
                     profiles.sessionDownloadsDir(id).toString())));
+        // 浏览器确认保存成功后，再把这张图片列为已完成的下载。
         if (!Boolean.TRUE.equals(res.get("ok"))) return res;
         long bytes = res.get("bytes") instanceof Number n ? n.longValue() : 0L;
         profiles.recordDownload(id,
@@ -148,15 +151,18 @@ public class BrowserHumanAndProfileController {
         SessionLookup.require(sessions, id);
         String rawProfile = body == null ? "" : str(body.get("profileId"));
         List<BrowserHandoffBroker.PendingHandoff> pending = handoffs == null ? List.of() : handoffs.pending(id);
+        // 前端可能传接管请求号，也可能传浏览器会话号，没匹配上就取第一个待处理项。
         BrowserHandoffBroker.PendingHandoff matched = pending.stream()
             .filter(item -> handoffId.equals(item.handoffId()) || handoffId.equals(item.browserSessionId())).findFirst()
             .orElse(pending.isEmpty() ? null : pending.getFirst());
         String target = matched != null ? matched.browserSessionId() : id;
 
+        // 趁自动操作还没恢复，先把用户刚登录好的状态保存下来。
         ProfileResumeOutcome outcome = applyProfileOnResume(id, target, rawProfile, body, matched);
 
         String userNote = body == null ? "" : str(body.get("note"));
         String note = userNote;
+        // 切换到某个账号和成功保存登录状态是两件事，提示里要分开。
         if (!outcome.profileId.isEmpty()) {
             String suffix = (outcome.stateSaved ? "已保存账号档案 " : "使用账号档案 ") + outcome.profileId + " 并继续当前标签";
             note = userNote.isEmpty() ? suffix : userNote + "（" + suffix + "）";
@@ -170,17 +176,20 @@ public class BrowserHumanAndProfileController {
             "handoffs", handoffs == null ? List.of() : handoffs.pending(id));
     }
 
+    /** 恢复时只处理用户选中的账号，绑定站点还得另外勾选。 */
     private ProfileResumeOutcome applyProfileOnResume(String id, String target, String rawProfile,
         Map<String, Object> body, BrowserHandoffBroker.PendingHandoff matched) {
         ProfileResumeOutcome outcome = new ProfileResumeOutcome();
         if (rawProfile.isEmpty()) return outcome;
         outcome.profileId = withProfileErrors(() -> profiles.requireExistingProfileId(rawProfile));
+        // 导出失败也可能已经选中了账号，所以单独记下是否保存成功。
         outcome.stateSaved = Boolean.TRUE.equals(browser
             .userAction(id, target, "export_profile_state",
                 Map.of("profileId", outcome.profileId, "browserHome", profiles.browserHomeDirectory().toString()))
             .get("ok"));
         profiles.setActiveProfile(outcome.profileId);
         if (body == null || !Boolean.TRUE.equals(body.get("bindSite"))) return outcome;
+        // 优先用用户给的站点，再看接管时的网址，最后才看当前页。
         String boundHost = List
             .of(str(body.get("host")), matched == null ? "" : matched.url(), str(browser.status(id).get("url")))
             .stream().map(BrowserProfileService::normalizeHost).filter(s -> !s.isEmpty()).findFirst()
@@ -199,6 +208,7 @@ public class BrowserHumanAndProfileController {
         String boundHost = "";
     }
 
+    /** 账号参数有误和找不到账号分别返回 400 和 404。 */
     private static <T> T withProfileErrors(Supplier<T> action) {
         try {
             return action.get();
@@ -209,6 +219,7 @@ public class BrowserHumanAndProfileController {
         }
     }
 
+    /** 浏览器有时把结果放在文本里，拆不出来就保留原回复。 */
     private Map<String, Object> unwrapReply(Map<String, Object> reply) {
         Map<String, Object> parsed =
             Boolean.TRUE.equals(reply.get("ok")) ? profiles.parseJsonObject(str(reply.get("text"))) : Map.of();
@@ -219,6 +230,7 @@ public class BrowserHumanAndProfileController {
         return parsed;
     }
 
+    /** 修改账号后一起返回最新列表、当前选择和站点绑定，省得界面再查一遍。 */
     private Map<String, Object> catalogResponse(Map<String, Object> extra) {
         BrowserProfileService.ProfileCatalog c = profiles.catalog();
         Map<String, Object> out = new LinkedHashMap<>(extra);
@@ -227,6 +239,7 @@ public class BrowserHumanAndProfileController {
         return out;
     }
 
+    /** 浏览器没激活时明确标为无法查询，别让人误以为网站证书有问题。 */
     private static Map<String, Object> unavailableCert(String url) {
         Map<String,
             Object> out = new LinkedHashMap<>(Map.of("ok", true, "available", false, "origin",

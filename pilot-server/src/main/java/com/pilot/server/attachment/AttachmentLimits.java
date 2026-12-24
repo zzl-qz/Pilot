@@ -77,6 +77,7 @@ public class AttachmentLimits {
         return new Budget(maxFiles, maxFileBytes, maxTotalBytes, maxRequestBytes());
     }
 
+    /** 手机端另有限制，服务端已经设得更严的项不能反过来放宽。 */
     public AttachmentLimits mobile() {
         return new AttachmentLimits(Math.min(maxFiles, MOBILE_MAX_FILES), Math.min(maxFileBytes, MOBILE_MAX_FILE_BYTES),
             Math.min(maxTotalBytes, MOBILE_MAX_TOTAL_BYTES), inlineMaxChars);

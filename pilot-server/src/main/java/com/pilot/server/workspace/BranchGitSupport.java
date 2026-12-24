@@ -41,6 +41,7 @@ final class BranchGitSupport {
     private BranchGitSupport() {
     }
 
+    /** 按文件状态清单组装分支差异，补丁放不下时尽量留下文件名和行数。 */
     static BranchGitOperationsService.BranchDiffReport assembleBranchReport(String branch, String baseRef,
         String mergeBase, int commitCount, Map<String, String> statusMap, Map<String, int[]> stats,
         Map<String, String> patches) {
@@ -55,11 +56,13 @@ final class BranchGitSupport {
             String path = entry.getKey();
             int[] stat = stats.getOrDefault(path, new int[] {0, 0});
             String chunk = patches.getOrDefault(path, "");
+            // 二进制文件没有能按行展示的内容。
             chunk = chunk.startsWith("Binary files ") || chunk.contains("\nBinary files ") ? "" : chunk;
             if (chunk.length() > MAX_FILE_PATCH_CHARS) {
                 chunk = completeLines(chunk, MAX_FILE_PATCH_CHARS) + "… 该文件 diff 已截断 …\n";
                 truncated = true;
             }
+            // 单文件没超限，所有文件加起来也可能超限。
             if (chunk.length() > remaining) {
                 chunk = remaining > 0 ? completeLines(chunk, remaining) + "… diff 已截断 …\n" : "";
                 remaining = 0;
@@ -73,6 +76,7 @@ final class BranchGitSupport {
             List.copyOf(files), truncated, null);
     }
 
+    /** 手动指定的基线必须能用，没指定时才自动找。 */
     static String resolveBaseRef(Path root, String requestedBase) {
         if (requestedBase != null && !requestedBase.isBlank()) {
             String clean = requestedBase.strip();
@@ -80,6 +84,7 @@ final class BranchGitSupport {
             Checks.isTrue(verifyCommitRef(root, clean), "找不到指定的基线引用：" + clean);
             return clean;
         }
+        // 先尊重远端自己的默认分支，查不到再试常用名字。
         CommandResult originHead = git(root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD");
         if (originHead.getExitCode() == 0 && !originHead.getOutput().isBlank()
             && verifyCommitRef(root, originHead.getOutput().strip())) {
@@ -93,6 +98,7 @@ final class BranchGitSupport {
         return "";
     }
 
+    /** 发起合并请求需要的是分支名，要去掉本地跟踪引用里的远端前缀。 */
     static String resolvePrBaseBranch(Path root, String requestedBase) {
         String ref = requestedBase.isBlank() ? resolveBaseRef(root, null) : requestedBase;
         if (ref.isBlank()) {
@@ -101,6 +107,7 @@ final class BranchGitSupport {
         return ref.startsWith("origin/") ? ref.substring("origin/".length()) : ref;
     }
 
+    /** 最多列出最近 20 条待推提交，新分支按所有远端都没有的提交计算。 */
     static List<BranchGitOperationsService.CommitSummary> loadPendingCommits(Path root, boolean hasUpstream,
         String upstream) {
         CommandResult res = hasUpstream ? git(root, "log", "-n", "20", "--pretty=format:%h%x1f%s", upstream + "..HEAD")
@@ -114,6 +121,7 @@ final class BranchGitSupport {
         }).toList();
     }
 
+    /** 优先用分支配置的远端，没配置再从上游和已有远端里找。 */
     static String resolveRemote(Path root, String branch, String upstream) {
         String configured = configuredBranchRemote(root, branch);
         if (!configured.isEmpty()) return configured;
@@ -148,6 +156,7 @@ final class BranchGitSupport {
         }
     }
 
+    /** 按空字符分隔 Git 的输出，文件名里的空格和换行都要保留。 */
     static Map<String, String> parseNameStatusZ(String output) {
         Map<String, String> result = new LinkedHashMap<>();
         String[] tokens = output == null ? new String[0] : output.split("\u0000", -1);
@@ -156,6 +165,7 @@ final class BranchGitSupport {
                 continue;
             }
             String code = tokens[i].substring(0, 1);
+            // 重命名和复制会带上两个路径，用新路径和后面的补丁对应。
             if (("R".equals(code) || "C".equals(code)) && i + 2 < tokens.length) {
                 result.put(tokens[i + 2], code);
                 i += 2;
@@ -167,6 +177,7 @@ final class BranchGitSupport {
         return result;
     }
 
+    /** 按最终路径汇总增删行数，重命名时要把缩写的路径还原。 */
     static Map<String, int[]> parseNumstat(String output) {
         Map<String, int[]> result = new LinkedHashMap<>();
         if (output == null || output.isBlank()) {
@@ -181,18 +192,21 @@ final class BranchGitSupport {
         return result;
     }
 
+    /** 把整份 diff 按文件拆开，路径只从前面拿到的文件清单里认。 */
     static Map<String, String> splitPatches(String diffOutput, List<String> paths) {
         Map<String, String> chunks = new LinkedHashMap<>();
         String current = null;
         StringBuilder buf = new StringBuilder();
         for (String line : (diffOutput == null ? "" : diffOutput).split("\n", -1)) {
             if (line.startsWith("diff --git ")) {
+                // 遇到下一个文件头时，先保存上一个文件积累的内容。
                 flushPatch(chunks, current, buf);
                 current = matchPatchPath(line, paths);
             }
             if (current == null) continue;
             buf.append(line).append('\n');
         }
+        // 最后一个文件后面不会再有文件头，要单独收一次。
         flushPatch(chunks, current, buf);
         return chunks;
     }
@@ -202,6 +216,7 @@ final class BranchGitSupport {
         buf.setLength(0);
     }
 
+    /** 文件名本身可能带空格，按已知路径匹配，不能直接按空格拆。 */
     private static String matchPatchPath(String line, List<String> paths) {
         for (String p : paths) {
             if (line.equals("diff --git a/" + p + " b/" + p) || line.endsWith(" b/" + p)) return p;
@@ -209,6 +224,7 @@ final class BranchGitSupport {
         return null;
     }
 
+    /** 把克隆地址换成仓库网页地址，供不同平台生成合并请求链接。 */
     static RemoteWebInfo parseRemoteWeb(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return new RemoteWebInfo("", "", "none");
@@ -225,6 +241,7 @@ final class BranchGitSupport {
                 return new RemoteWebInfo("", "", "unknown");
             }
         } else {
+            // 形如 git@主机:仓库 的写法没有协议头，不能按普通网址解析。
             Matcher scp = SCP_REMOTE.matcher(trimmed);
             if (scp.matches()) {
                 host = scp.group(1);
@@ -234,6 +251,7 @@ final class BranchGitSupport {
         if (host.isBlank() || path.isBlank()) {
             return new RemoteWebInfo("", "", "local");
         }
+        // 网页地址不带末尾的 .git，也不用带登录信息。
         String cleanPath = TRAILING_DOT_GIT.matcher(TRAILING_SLASHES.matcher(path).replaceAll("")).replaceAll("");
         String lowerHost = host.toLowerCase(Locale.ROOT);
         String provider = "other";
@@ -247,10 +265,12 @@ final class BranchGitSupport {
         return new RemoteWebInfo(host, "https://" + host + cleanPath, provider);
     }
 
+    /** 不同平台在对比链接里放源分支和目标分支的顺序不同。 */
     static String buildCompareUrl(RemoteWebInfo web, String base, String branch, String title, String body) {
         if (web.getWebBaseUrl().isBlank()) {
             return "";
         }
+        // 分支名可能带斜杠，要分别编码后再拼到网址里。
         String encBase = URLEncoder.encode(base == null ? "" : base, StandardCharsets.UTF_8);
         String encBranch = URLEncoder.encode(branch == null ? "" : branch, StandardCharsets.UTF_8);
         return switch (web.getProvider()) {
@@ -264,6 +284,7 @@ final class BranchGitSupport {
         };
     }
 
+    /** 先直接读 HEAD 指向的分支，这样刚初始化还没提交的仓库也能取到名字。 */
     static String currentBranch(Path root) {
         CommandResult sym = git(root, "symbolic-ref", "--quiet", "--short", "HEAD");
         if (sym.getExitCode() == 0 && !sym.getOutput().isBlank()) {
@@ -291,6 +312,7 @@ final class BranchGitSupport {
         return runProcess(root, cmd, GIT_ENV, null, READ_TIMEOUT);
     }
 
+    /** Git 给二进制文件标的增删行数是横杠，展示时按零处理。 */
     static int parseInt(String raw) {
         if (raw == null || raw.isBlank() || "-".equals(raw.strip())) {
             return 0;
@@ -302,6 +324,7 @@ final class BranchGitSupport {
         }
     }
 
+    /** 命令输出里可能混进 Git 的警告，别把它们拼进补丁。 */
     static String stripNoise(String text) {
         return text == null || text.isEmpty() ? ""
             : String.join("\n", text.lines().filter(line -> !line.startsWith("warning: ")).toList());
@@ -316,11 +339,13 @@ final class BranchGitSupport {
         return lines.isEmpty() ? fallback : String.join("；", lines);
     }
 
+    /** 在指定仓库内执行命令，把超时、启动失败和用户中断分开返回。 */
     static CommandResult runProcess(Path root, List<String> command, Map<String, String> env, String stdin,
         Duration timeout) {
         ProcessBuilder builder = new ProcessBuilder(command).directory(root.toFile());
         builder.environment().putAll(env);
         try {
+            // 只有确实要给命令传正文时才写入标准输入，输出大小两种情况都要限制。
             ProcessSupport.CapturedOutput captured =
                 stdin == null ? ProcessSupport.captureUtf8(builder, timeout, MAX_OUTPUT_BYTES) : ProcessSupport
                     .captureUtf8WithStdin(builder, stdin.getBytes(StandardCharsets.UTF_8), timeout, MAX_OUTPUT_BYTES);
@@ -339,6 +364,7 @@ final class BranchGitSupport {
         return git(root, "rev-parse", "--verify", "--quiet", ref + "^{commit}").getExitCode() == 0;
     }
 
+    /** 重命名路径可能只在大括号里写出变化的部分，前后公共路径也要拼回来。 */
     private static String renameDestination(String path) {
         int arrow = path.indexOf(" => ");
         if (arrow < 0) {
@@ -354,6 +380,7 @@ final class BranchGitSupport {
         return path.substring(arrow + 4);
     }
 
+    /** 尽量在行尾截断，整行都放不下才按字符截。 */
     private static String completeLines(String text, int limit) {
         int cut = text.length() <= limit ? text.length() : text.lastIndexOf('\n', Math.max(0, limit - 1)) + 1;
         return cut > 0 ? text.substring(0, cut) : text.substring(0, Math.min(text.length(), limit));

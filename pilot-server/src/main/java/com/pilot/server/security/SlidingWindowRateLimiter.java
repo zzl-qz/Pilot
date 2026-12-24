@@ -40,6 +40,7 @@ public class SlidingWindowRateLimiter {
         long now = clock.getAsLong();
         synchronized (this) {
             callsSincePrune++;
+            // 按时间或请求次数清掉过期来源，长期没人访问的地址不用一直占着位置。
             if (now - lastPrune >= windowMillis || callsSincePrune >= PRUNE_CALL_THRESHOLD) {
                 pruneExpired(now);
                 lastPrune = now;
@@ -50,6 +51,7 @@ public class SlidingWindowRateLimiter {
         Deque<Long> window = obtainWindow(source);
         if (window == null) return false;
         synchronized (window) {
+            // 先扣掉已过期的记录，再判断这次能否通过，拒绝的请求不延长等待时间。
             evictExpired(window, now);
             if (window.size() >= limit) return false;
             window.addLast(now);
@@ -57,6 +59,7 @@ public class SlidingWindowRateLimiter {
         }
     }
 
+    /** 来源数量达到上限就不再给新来源分配队列，已知来源仍按原窗口判断。 */
     private synchronized Deque<Long> obtainWindow(String source) {
         Deque<Long> window = hits.get(source);
         if (window != null) return window;
@@ -84,12 +87,14 @@ public class SlidingWindowRateLimiter {
         pruneExpired(clock.getAsLong());
     }
 
+    /** 请求按发生时间排队，从最早那条开始移除已经过期的记录。 */
     private void evictExpired(Deque<Long> window, long now) {
         while (!window.isEmpty() && now - window.peekFirst() >= windowMillis) {
             window.pollFirst();
         }
     }
 
+    /** 最后一条访问也已过期时，这个来源的整条队列就可以释放了。 */
     private void pruneExpired(long now) {
         hits.entrySet().removeIf(entry -> {
             Deque<Long> window = entry.getValue();

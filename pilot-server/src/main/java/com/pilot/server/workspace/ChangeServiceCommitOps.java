@@ -29,6 +29,7 @@ final class ChangeServiceCommitOps {
         if (!ChangeServiceGitSupport.hasGitMetadata(root)) {
             return new ChangeService.GitBranchReport(false, "", List.of(), null);
         }
+        // 当前分支和可选列表分开查，游离 HEAD 时仍能显示其他本地分支。
         ChangeServiceGitSupport.CommandResult currentResult =
             ChangeServiceGitSupport.run(root, List.of("git", "branch", "--show-current"));
         ChangeServiceGitSupport.CommandResult branchResult =
@@ -48,6 +49,7 @@ final class ChangeServiceCommitOps {
             return new ChangeService.GitOperationResult(false, "分支名无效");
         }
         String target = branch.strip();
+        // 先排除可能被当成命令选项的名字。
         if (target.isEmpty() || target.startsWith("-") || target.indexOf('\n') >= 0 || target.indexOf('\r') >= 0
             || target.indexOf('\0') >= 0) {
             return new ChangeService.GitOperationResult(false, "分支名无效");
@@ -59,6 +61,7 @@ final class ChangeServiceCommitOps {
         if (report.error() != null) {
             return new ChangeService.GitOperationResult(false, report.error());
         }
+        // 只切本地已有的分支，别让 Git 按同名远端分支自动创建。
         if (!report.branches().contains(target)) {
             return new ChangeService.GitOperationResult(false, "本地分支不存在：" + target);
         }
@@ -79,6 +82,7 @@ final class ChangeServiceCommitOps {
         }
         List<ChangeService.GitStashEntry> entries = result.getOutput().lines().filter(line -> !line.isBlank())
             .map(line -> {
+                // 只从第一个制表符切开，保留说明文字里原有的分隔符。
                 String[] parts = line.split("\t", 2);
                 return new ChangeService.GitStashEntry(parts[0], parts.length > 1 ? parts[1] : "");
             }).toList();
@@ -92,6 +96,7 @@ final class ChangeServiceCommitOps {
             return new ChangeService.GitOperationResult(false, "当前工作区不是 Git 仓库");
         }
         List<String> command = new ArrayList<>(List.of("git", "stash", "push"));
+        // 列表按行展示，用户写的多行说明先合成一行。
         String cleaned = message == null ? "" : message.replace('\r', ' ').replace('\n', ' ').strip();
         if (!cleaned.isEmpty()) command.addAll(List.of("-m", cleaned));
         ChangeServiceGitSupport.CommandResult result = ChangeServiceGitSupport.run(root, command);
@@ -99,6 +104,7 @@ final class ChangeServiceCommitOps {
             return new ChangeService.GitOperationResult(false, ChangeServiceGitSupport.firstUsefulError(
                 result.getOutput(), "保存 stash 失败（退出码 " + result.getExitCode() + "）"));
         }
+        // 没有改动时 Git 也可能以成功状态退出，但实际上没新增任何记录。
         if (result.getOutput() != null
             && result.getOutput().toLowerCase(Locale.ROOT).contains("no local changes to save")) {
             return new ChangeService.GitOperationResult(false, "当前没有可暂存的本地改动");
@@ -121,6 +127,7 @@ final class ChangeServiceCommitOps {
             return new ChangeService.CommitLogReport(false, "", List.of(), null);
         }
         int clamped = Math.max(1, Math.min(MAX_LOG_LIMIT, limit <= 0 ? DEFAULT_LOG_LIMIT : limit));
+        // 原生库能返回仓库历史就直接用，游离状态统一显示 HEAD。
         var nativeLog = PilotNativeGit.logRecent(root, clamped).filter(PilotNativeGit.LogResult::gitRepo);
         if (nativeLog.isPresent()) {
             PilotNativeGit.LogResult res = nativeLog.get();
@@ -132,6 +139,7 @@ final class ChangeServiceCommitOps {
         }
 
         String branch = resolveBranchLabel(root);
+        // 刚建好的仓库可能连第一条提交都没有，这时返回空历史。
         if (!ChangeServiceGitSupport.hasHead(root)) {
             return new ChangeService.CommitLogReport(true, branch, List.of(), null);
         }
@@ -147,6 +155,7 @@ final class ChangeServiceCommitOps {
             if (line.isBlank()) {
                 continue;
             }
+            // 用命令里指定的分隔符拆字段，作者名和标题里的空格都保留。
             String[] parts = line.split("\u001f", -1);
             if (parts.length >= 5) {
                 entries.add(new ChangeService.CommitEntry(parts[0], parts[1], parts[2], parts[3], parts[4]));
@@ -161,6 +170,7 @@ final class ChangeServiceCommitOps {
         if (!report.gitRepository() || report.files().isEmpty()) {
             return new ChangeService.DraftMessageResult("", 0);
         }
+        // 先圈定这次要提交的文件，后面的数量和标题都按这份清单算。
         Set<String> filter = safeFilterPaths(rawPaths, all);
         List<ChangeService.FileChange> selected = all || filter.isEmpty() ? report.files()
             : report.files().stream().filter(file -> filter.contains(file.path())).toList();
@@ -168,6 +178,7 @@ final class ChangeServiceCommitOps {
             return new ChangeService.DraftMessageResult("", 0);
         }
 
+        // 只有全部新增或全部删除时才用对应的动词，混合改动统称更新。
         long added = selected.stream().filter(f -> f.status().contains("?") || f.status().contains("A")).count();
         long deleted = selected.stream().filter(f -> f.status().contains("D")).count();
         String verb = added == selected.size() ? "新增" : (deleted == selected.size() ? "移除" : "更新");
@@ -175,6 +186,7 @@ final class ChangeServiceCommitOps {
         if (selected.size() == 1) {
             title = verb + " " + fileNameOf(selected.getFirst().path());
         } else {
+            // 多个文件都在同一目录下时，把这个目录写进标题方便辨认。
             String area = commonArea(selected);
             title = area.isEmpty() ? verb + " " + selected.size() + " 个文件改动"
                 : verb + " " + area + " 中的 " + selected.size() + " 个文件";
@@ -198,10 +210,12 @@ final class ChangeServiceCommitOps {
             return new ChangeService.CommitResult(false, "", "", "", List.of(), "提交说明不能超过 4000 个字符");
         }
 
+        // 部分提交必须拿到明确的文件列表，不能把空选择当成提交全部。
         List<String> targetPaths = new ArrayList<>();
         String pathError = all ? null : collectCommitPaths(rawPaths, targetPaths);
         if (pathError != null) return new ChangeService.CommitResult(false, "", "", "", List.of(), pathError);
 
+        // 先暂存这次选中的改动，包括已经删除的文件。
         List<String> addCmd = all ? List.of("git", "add", "-A")
             : ChangeServiceGitSupport.withPathspec(List.of("git", "add", "-A"), targetPaths);
         ChangeServiceGitSupport.CommandResult addRes = ChangeServiceGitSupport.run(root, addCmd);
@@ -209,6 +223,7 @@ final class ChangeServiceCommitOps {
             return new ChangeService.CommitResult(false, "", "", "", List.of(), "暂存文件失败："
                 + ChangeServiceGitSupport.firstUsefulError(addRes.getOutput(), "git add 退出码 " + addRes.getExitCode()));
         }
+        // 指定文件时加 --only，别把用户先前暂存的其他文件顺带提交了。
         List<String> commitCmd = all ? List.of("git", "commit", "-F", "-")
             : ChangeServiceGitSupport.withPathspec(List.of("git", "commit", "--only", "-F", "-"), targetPaths);
         ChangeServiceGitSupport.CommandResult commitRes =
@@ -218,12 +233,14 @@ final class ChangeServiceCommitOps {
                 "git commit 退出码 " + commitRes.getExitCode());
             return new ChangeService.CommitResult(false, "", "", "", List.of(), "提交失败：" + reason);
         }
+        // 提交成功后从仓库取回新编号，供界面确认本次结果。
         String hash = ChangeServiceGitSupport.exec(root, List.of("git", "rev-parse", "HEAD")).strip();
         String shortHash = ChangeServiceGitSupport.exec(root, List.of("git", "rev-parse", "--short", "HEAD")).strip();
         String subject = cleanMessage.lines().findFirst().orElse(cleanMessage);
         return new ChangeService.CommitResult(true, hash, shortHash, subject, List.copyOf(targetPaths), null);
     }
 
+    /** 生成草稿时只保留合法的相对路径，同一路径算一次。 */
     private static Set<String> safeFilterPaths(List<String> rawPaths, boolean all) {
         if (all || rawPaths == null) return Set.of();
         Set<String> filter = new LinkedHashSet<>();
@@ -235,6 +252,7 @@ final class ChangeServiceCommitOps {
         return filter;
     }
 
+    /** 单文件标题已带文件名，多文件才展开列表，太多时只列前六个。 */
     private static void appendSelectedFileList(StringBuilder body, List<ChangeService.FileChange> selected) {
         if (selected.size() <= 1) return;
         body.append("\n");
@@ -245,6 +263,7 @@ final class ChangeServiceCommitOps {
         if (selected.size() > shown) body.append("\n- 其余 ").append(selected.size() - shown).append(" 个文件");
     }
 
+    /** 真正提交时不能静默跳过错误路径，否则用户看到的选择会和提交内容不一致。 */
     private static String collectCommitPaths(List<String> rawPaths, List<String> targetPaths) {
         Set<String> seen = new LinkedHashSet<>();
         for (String raw : rawPaths == null ? List.<String>of() : rawPaths) {
@@ -266,6 +285,7 @@ final class ChangeServiceCommitOps {
                 "Git 操作失败（退出码 " + result.getExitCode() + "）"));
     }
 
+    /** 兼顾首次提交前的分支名和游离 HEAD 的显示。 */
     private static String resolveBranchLabel(Path root) {
         ChangeServiceGitSupport.CommandResult branchRes =
             ChangeServiceGitSupport.run(root, List.of("git", "symbolic-ref", "--short", "HEAD"));
@@ -277,11 +297,13 @@ final class ChangeServiceCommitOps {
         return headRef.getExitCode() == 0 && !headRef.getOutput().isBlank() ? headRef.getOutput().strip() : "";
     }
 
+    /** 文件名可能来自不同系统，两种路径分隔符都要认。 */
     private static String fileNameOf(String path) {
         int slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
         return slash >= 0 ? path.substring(slash + 1) : path;
     }
 
+    /** 只有所有文件的第一层目录都相同时，才用它概括这次改动。 */
     private static String commonArea(List<ChangeService.FileChange> files) {
         String first = topSegment(files.getFirst().path());
         if (first.isEmpty()) {

@@ -99,6 +99,7 @@ public class BrowserProfileService {
         String id = validateProfileId(rawId);
         String raw = Copies.trimmedOr(rawLabel, id);
         synchronized (lock) {
+            // 检查重名和创建档案放在同一把锁里，避免两个请求同时占用一个名字。
             ensureDefault();
             Checks.isTrue(!profiles.containsKey(id), "账号档案已存在：" + id);
             Checks.isTrue(profiles.size() < MAX_PROFILES, "账号档案数量已达上限（最多 " + MAX_PROFILES + " 个）");
@@ -111,6 +112,7 @@ public class BrowserProfileService {
             BrowserProfile created = new BrowserProfile(id, raw.substring(0, Math.min(48, raw.length())), now, now,
                 Files.isRegularFile(storageStatePath(id)));
             profiles.put(id, created);
+            // 站点绑定跟新档案一起保存，重启后才能按站点选回账号。
             Copies.list(sites).stream().map(BrowserProfileService::normalizeHost).filter(h -> !h.isEmpty())
                 .forEach(h -> siteBindings.put(h, id));
             persistCatalog();
@@ -170,10 +172,12 @@ public class BrowserProfileService {
             }
             dir = profileDirectory(id);
             profiles.remove(id);
+            // 删掉账号后，站点和当前选择都不能再指向这个账号。
             siteBindings.entrySet().removeIf(entry -> id.equals(entry.getValue()));
             activeProfileId = id.equals(activeProfileId) ? DEFAULT_PROFILE_ID : activeProfileId;
             persistCatalog();
         }
+        // 先让清单生效，再在锁外清磁盘，清理失败单独留日志。
         try {
             FileTrees.deleteIfExists(dir);
         } catch (IOException e) {
@@ -200,6 +204,7 @@ public class BrowserProfileService {
         return profileDirectory(rawProfileId).resolve("storage-state.json").normalize();
     }
 
+    /** 会话号先处理成单个目录名，下载文件要留在浏览器的下载目录里。 */
     public Path sessionDownloadsDir(String sessionId) {
         String collapsed = NON_SEGMENT.matcher(Copies.trimmed(sessionId).toLowerCase(Locale.ROOT)).replaceAll("-");
         String safe = stripEdgeChar(collapsed, '-');
@@ -215,6 +220,7 @@ public class BrowserProfileService {
         mergeDownloads(sessionId, record == null ? List.of() : List.of(record));
     }
 
+    /** 浏览器没返回新的下载项时，页面还要能看到以前的记录。 */
     public List<DownloadRecord> mergeSidecarDownloadsJson(String sessionId, String rawJson) {
         JsonNode arr = readJson(rawJson).path("downloads");
         List<DownloadRecord> parsed = new ArrayList<>();
@@ -224,6 +230,7 @@ public class BrowserProfileService {
         return parsed.isEmpty() ? listDownloads(sessionId) : mergeDownloads(sessionId, parsed);
     }
 
+    /** 按下载编号合并，同一项没编号时改用文件名和时间区分。 */
     public List<DownloadRecord> mergeDownloads(String sessionId, List<DownloadRecord> incoming) {
         String key = Copies.trimmed(sessionId);
         return key.isEmpty() ? List.of() : downloads.compute(key, (ignored, existing) -> {
@@ -242,12 +249,14 @@ public class BrowserProfileService {
         return node.isObject() ? mapper.convertValue(node, LinkedHashMap.class) : new LinkedHashMap<>();
     }
 
+    /** 档案 ID 同时用作目录名，和用户看到的显示名称分开限制。 */
     public static String validateProfileId(String rawId) {
         String candidate = Copies.trimmed(rawId);
         Checks.isTrue(SAFE_ID.matcher(candidate).matches(), "无效的档案 ID（仅允许小写字母、数字、下划线或连字符，长度 1-32）");
         return candidate;
     }
 
+    /** 绑定账号只看主机名，用户粘贴一整个网址也可以。 */
     public static String normalizeHost(String raw) {
         String text = Copies.trimmed(raw);
         if (text.isEmpty()) {
@@ -262,6 +271,7 @@ public class BrowserProfileService {
         }
     }
 
+    /** 保留协议和非默认端口，去掉路径和参数，让同一站点得到同一个来源地址。 */
     public static String normalizeHttpOrigin(String raw) {
         try {
             URI uri = URI.create(Copies.trimmed(raw));
@@ -277,6 +287,7 @@ public class BrowserProfileService {
         }
     }
 
+    /** 目录名不能指回根目录本身，也不能走到根目录外。 */
     private static Path containedChild(Path root, String leaf, String message) {
         Path resolved = root.resolve(leaf).normalize();
         Checks.isTrue(resolved.startsWith(root) && !resolved.equals(root), message);
@@ -303,6 +314,7 @@ public class BrowserProfileService {
         return text.substring(0, end);
     }
 
+    /** 浏览器可能只回了一句说明，读不成对象时让调用方按空结果处理。 */
     private JsonNode readJson(String raw) {
         try {
             return raw != null && raw.startsWith("{") ? mapper.readTree(raw) : mapper.createObjectNode();
@@ -311,6 +323,7 @@ public class BrowserProfileService {
         }
     }
 
+    /** 第一次运行或清单损坏时也要有可选的默认档案。 */
     private void loadCatalog() {
         synchronized (lock) {
             readCatalogLocked();
@@ -329,9 +342,11 @@ public class BrowserProfileService {
         }
     }
 
+    /** 还原清单时先把有效账号找齐，再恢复它们的站点绑定。 */
     private void applyLoadedCatalogLocked(ProfileCatalog s) {
         for (BrowserProfile p : Copies.list(s.profiles())) {
             String id = Copies.trimmed(p.id());
+            // 磁盘里的编号同样要检查，不能把任意字符串拿来拼路径。
             if (!SAFE_ID.matcher(id).matches()) continue;
             profiles.put(id, new BrowserProfile(id, Copies.trimmedOr(p.label(), p.id()),
                 p.createdAt() == null ? Instant.now() : p.createdAt(),
@@ -340,6 +355,7 @@ public class BrowserProfileService {
         for (Map.Entry<String, String> entry : Copies.map(s.siteBindings()).entrySet()) {
             String normalizedHost = normalizeHost(entry.getKey());
             String targetProfile = Copies.trimmed(entry.getValue());
+            // 清单里可能还留着已经删除的账号，这种绑定不要带回来。
             if (normalizedHost.isEmpty() || !profiles.containsKey(targetProfile)) continue;
             siteBindings.put(normalizedHost, targetProfile);
         }
@@ -352,6 +368,7 @@ public class BrowserProfileService {
         profiles.put(id, new BrowserProfile(cur.id(), cur.label(), cur.createdAt(), Instant.now(), false));
     }
 
+    /** 旧账号已不存在时，把当前选择切回默认档案。 */
     private void ensureDefault() {
         if (!profiles.containsKey(DEFAULT_PROFILE_ID)) {
             Instant now = Instant.now();
@@ -360,6 +377,7 @@ public class BrowserProfileService {
         activeProfileId = profiles.containsKey(activeProfileId) ? activeProfileId : DEFAULT_PROFILE_ID;
     }
 
+    /** 账号列表、当前选择和站点绑定一起写，避免重启后对不上。 */
     private void persistCatalog() {
         try {
             FileTrees.writeAtomic(catalogFile,

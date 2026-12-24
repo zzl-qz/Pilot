@@ -98,11 +98,13 @@ class BrowserRuntimeConfig {
         this.domainTrust = domainTrust;
     }
 
+    /** 配置可能晚于用户操作到达，已经改过的项不能又被初始值覆盖。 */
     void setBrowserSettings(BrowserSettings browserSettings) {
         this.browserSettings = browserSettings;
         if (browserSettings == null) {
             return;
         }
+        // 四项设置分别看是否有过更新，改了地址不代表也改了账号选项。
         if (!endpointUpdated) {
             this.cdpEndpoint = safeNormalizeCdpEndpoint(browserSettings.cdpEndpoint());
         }
@@ -123,6 +125,7 @@ class BrowserRuntimeConfig {
         this.maxDownloadBytes = Math.max(0L, maxDownloadBytes);
     }
 
+    /** 允许用户清空原先的地址，所以要区分还没设置和设置成空。 */
     String activeCdpEndpoint() {
         String current = !endpointUpdated && browserSettings != null ? browserSettings.cdpEndpoint() : this.cdpEndpoint;
         return current == null ? "" : current;
@@ -139,6 +142,7 @@ class BrowserRuntimeConfig {
         return current == null ? "" : current;
     }
 
+    /** 旧配置没写引擎类型时，用调试地址判断是否连接外部浏览器。 */
     String activeEngineMode() {
         if (!engineModeUpdated && browserSettings != null) {
             return browserSettings.engineMode();
@@ -163,11 +167,13 @@ class BrowserRuntimeConfig {
     SettingsSnapshot captureForStart() {
         String effectiveMode = activeEngineMode();
         String rawEndpoint = activeCdpEndpoint();
+        // 界面可以记住上次填的地址，但只有选了外部浏览器才用它连接。
         String effectiveCdp = BrowserSettings.MODE_CDP.equals(effectiveMode) ? rawEndpoint : "";
         boolean effectivePersistent = activePersistentProfile();
         String effectiveAllowHosts = activeCdpAllowHosts();
         String trusted = currentTrustedDomains();
 
+        // 保留用户填写的值，另外记一份本次启动实际用到的值。
         this.cdpEndpoint = rawEndpoint;
         this.persistentProfile = effectivePersistent;
         this.cdpAllowHosts = effectiveAllowHosts;
@@ -183,10 +189,12 @@ class BrowserRuntimeConfig {
         String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
         String nextAllowHosts = BrowserSettings.normalizeAllowHosts(normalizedAllowHosts);
         String explicitMode = BrowserSettings.normalizeEngineMode(rawEngineMode);
+        // 明确选了引擎就按选择走，不能因为还存着旧地址就自动切回去。
         String nextMode = explicitMode != null ? explicitMode
             : (nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
         String effectiveEndpoint = BrowserSettings.MODE_CDP.equals(nextMode) ? nextEndpoint : "";
         String currentTrusted = currentTrustedDomains();
+        // 比较的是当前浏览器实际用的值，信任站点变化也要算进去。
         boolean changed = !appliedCdpEndpoint.equals(effectiveEndpoint)
             || appliedPersistentProfile != nextPersistentProfile
             || !appliedCdpAllowHosts.equals(nextAllowHosts)
@@ -194,6 +202,7 @@ class BrowserRuntimeConfig {
             || !appliedTrustedDomains.equals(currentTrusted);
         String previousMode = appliedEngineMode;
 
+        // 先记住这次选择，等启动方真正接手新设置后再标记已应用。
         this.cdpEndpoint = nextEndpoint;
         this.endpointUpdated = true;
         this.persistentProfile = nextPersistentProfile;
@@ -212,6 +221,7 @@ class BrowserRuntimeConfig {
             snapshot.getNextMode(), snapshot.getTrustedDomains());
     }
 
+    /** 已有站点限制时才补充本次授权，免得凭空把可访问范围缩到几个站点。 */
     EgoBrowserBackend.HostPolicy currentEgoHostPolicy() {
         String effectiveAllow = allowHosts;
         if (!effectiveAllow.isEmpty()) {
@@ -238,6 +248,7 @@ class BrowserRuntimeConfig {
         return headless ? 10 * 60_000L : 0L;
     }
 
+    /** 把这次启动要用的目录、登录状态和站点限制传给浏览器进程。 */
     Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers,
         String targetCdpEndpoint, boolean targetPersistentProfile, String targetCdpAllowHosts) {
         Map<String, String> env = new LinkedHashMap<>();
@@ -252,6 +263,7 @@ class BrowserRuntimeConfig {
             env.put("PILOT_BROWSER_PREFER_BUNDLED", "false");
         }
         String effectiveCdp = targetCdpEndpoint == null ? "" : targetCdpEndpoint;
+        // 外部浏览器沿用自己的用户目录，不要给它套用内置浏览器的登录状态。
         if (targetPersistentProfile && effectiveCdp.isEmpty()) {
             env.put("PILOT_BROWSER_PERSISTENT_PROFILE", "true");
             env.put("PILOT_BROWSER_PROFILE_DIR", home.resolve("profile").toAbsolutePath().normalize().toString());
@@ -276,6 +288,7 @@ class BrowserRuntimeConfig {
         return env;
     }
 
+    /** 把配置文件和运行期间新增的站点合在一起。 */
     static String mergeAllowHosts(String configured, String dynamic) {
         String base = configured == null ? "" : configured.strip();
         String extra = BrowserSettings.normalizeAllowHosts(dynamic);
@@ -285,6 +298,7 @@ class BrowserRuntimeConfig {
         if (base.isEmpty()) {
             return extra;
         }
+        // 同一个站点只保留第一次出现的位置，免得每次拼接顺序都变。
         Set<String> merged = new LinkedHashSet<>();
         for (String raw : new String[] {base, extra}) {
             addNormalizedHosts(merged, raw);
@@ -300,6 +314,7 @@ class BrowserRuntimeConfig {
         }
     }
 
+    /** 记下浏览器真正用上的那份配置，供下次判断是否需要重启。 */
     private void applySnapshot(String endpoint, boolean persistent, String allow, String mode, String trusted) {
         this.appliedCdpEndpoint = endpoint;
         this.appliedPersistentProfile = persistent;
@@ -312,6 +327,7 @@ class BrowserRuntimeConfig {
         return domainTrust == null ? "" : String.join(",", domainTrust.trustedDomains());
     }
 
+    /** 启动时读到无效地址先忽略，用户仍能进设置页改正。 */
     private static String safeNormalizeCdpEndpoint(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";

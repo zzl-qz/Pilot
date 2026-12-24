@@ -75,6 +75,7 @@ final class BrowserControlHelper {
                 return;
             }
             try {
+                // 心跳和浏览器画面共用同一条连接，发送时得共用一把锁。
                 synchronized (sendLock) {
                     if (!closed.get()) {
                         emitter.send(SseEmitter.event().comment("ping"));
@@ -85,6 +86,7 @@ final class BrowserControlHelper {
             }
         }, HEARTBEAT_SECONDS, HEARTBEAT_SECONDS, TimeUnit.SECONDS);
         heartbeat.set(scheduled);
+        // 如果页面在登记心跳前就关了，前面的清理拿不到任务，这里再取消。
         if (closed.get()) {
             scheduled.cancel(false);
         }
@@ -102,6 +104,7 @@ final class BrowserControlHelper {
         }
         args.put("x", clamp(coord(body.get("x")), 0, 4096));
         args.put("y", clamp(coord(body.get("y")), 0, 4096));
+        // 只有拖动才有终点，滚轮的增量和位置坐标用的范围也不同。
         if ("drag".equals(action)) {
             args.put("targetX", clamp(coord(body.get("targetX")), 0, 4096));
             args.put("targetY", clamp(coord(body.get("targetY")), 0, 4096));
@@ -150,6 +153,7 @@ final class BrowserControlHelper {
     /** 校验并填充媒体偏好、离线网络与设备模拟参数；返回 null 表示通过，否则返回中文错误原因 */
     static String fillEmulateArgs(Map<String, Object> body, Map<String, Object> args) {
         if (body == null) return "缺少模拟参数";
+        // 每一项都可以不填，但填错了要指出具体是哪一项。
         String error = fillEnumEmulateArg(body, "colorScheme", VALID_COLOR_SCHEMES,
             "colorScheme 仅支持 light、dark 或 no-preference", args);
         if (error != null) return error;
@@ -160,10 +164,12 @@ final class BrowserControlHelper {
         if (error != null) return error;
         error = fillDeviceEmulateArg(body, args);
         if (error != null) return error;
+        // 空字符串也会被略过，所以得在解析后再看有没有实际设置。
         if (args.isEmpty()) return "请至少指定一项模拟参数（colorScheme、reducedMotion、offline 或 device）";
         return null;
     }
 
+    /** 没填就沿用当前设置，填了就只能用允许的选项。 */
     private static String fillEnumEmulateArg(Map<String, Object> body, String key, Set<String> allowed, String errorMsg,
         Map<String, Object> args) {
         Object raw = body.get(key);
@@ -175,6 +181,7 @@ final class BrowserControlHelper {
         return null;
     }
 
+    /** 离线开关只收布尔值，不能把字符串 false 当成开启。 */
     private static String fillOfflineEmulateArg(Map<String, Object> body, Map<String, Object> args) {
         Object raw = body.get("offline");
         if (raw == null) return null;
@@ -183,6 +190,7 @@ final class BrowserControlHelper {
         return null;
     }
 
+    /** 设备名先去掉首尾空白，再按允许的格式检查。 */
     private static String fillDeviceEmulateArg(Map<String, Object> body, Map<String, Object> args) {
         Object raw = body.get("device");
         if (raw == null) return null;
@@ -261,6 +269,7 @@ final class BrowserControlHelper {
         return result.length() > max ? result.substring(0, max) : result;
     }
 
+    /** 给没写协议的地址补个前缀，方便单独取出主机名。 */
     private static String extractHostLower(String raw) {
         try {
             String parsed = URI.create("http://" + raw).getHost();
@@ -270,6 +279,7 @@ final class BrowserControlHelper {
         } catch (IllegalArgumentException ignored) {
             int cut = raw.indexOf('/');
             String authority = cut >= 0 ? raw.substring(0, cut) : raw;
+            // IPv6 里也有冒号，要先看方括号，不能直接在冒号处切开。
             if (authority.startsWith("[")) {
                 int end = authority.indexOf(']');
                 return end > 1 ? authority.substring(1, end).toLowerCase(Locale.ROOT) : "";
@@ -291,6 +301,7 @@ final class BrowserControlHelper {
         }
     }
 
+    /** 不是有限数时直接取下限，避免把无效坐标传给浏览器。 */
     private static double clamp(double value, double min, double max) {
         if (!Double.isFinite(value)) {
             return min;

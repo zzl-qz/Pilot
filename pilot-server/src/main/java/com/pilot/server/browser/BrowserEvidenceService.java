@@ -70,12 +70,14 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         listeners.remove(listener);
     }
 
+    /** 把这次操作追加到对话记录里，超过上限就从最早的一条开始丢。 */
     @Override
     public void record(BrowserEvidenceRecord record) {
         if (record == null || record.sessionId().isBlank()) {
             return;
         }
         String sessionId = record.sessionId();
+        // 同一个对话共用一份文件，读旧记录和写回新记录要一起加锁，免得两次操作互相覆盖。
         synchronized (lockFor(sessionId)) {
             List<BrowserEvidenceRecord> entries = new ArrayList<>(readAll(sessionId));
             entries.add(record);
@@ -84,6 +86,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
             }
             writeAll(sessionId, entries);
         }
+        // 先放开锁再通知页面，免得某个订阅者响应慢，连下一次保存也得等。
         listeners.broadcast(listener -> listener.accept(record));
     }
 
@@ -96,6 +99,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         synchronized (lockFor(sessionId)) {
             all = readAll(sessionId);
         }
+        // 先筛出这次任务的记录，再取最新几条，否则别的任务会挤掉结果。
         String runFilter = runId == null ? "" : runId.strip();
         List<BrowserEvidenceRecord> filtered =
             all.stream().filter(item -> runFilter.isEmpty() || runFilter.equals(item.runId()))
@@ -134,6 +138,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         int handoffs = 0;
         Set<String> blockedOrigins = new LinkedHashSet<>();
         for (BrowserEvidenceRecord item : entries) {
+            // 截图可能已清理，只有现在还能打开的才算数。
             if (availableArtifact(item.screenshotPath()).isPresent()) {
                 screenshots++;
             }
@@ -143,6 +148,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
             if (!item.downloadName().isBlank() || !item.downloadPath().isBlank()) {
                 downloads++;
             }
+            // 一条记录可能同时有页面报错和请求失败，出错次数按记录算一次。
             if ("error".equals(item.status()) || "blocked".equals(item.status()) || item.consoleErrors() > 0
                 || item.pageErrors() > 0 || item.failedRequests() > 0) {
                 errors++;
@@ -150,6 +156,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
             if ("handoff".equals(item.action()) || !item.gateKind().isBlank()) {
                 handoffs++;
             }
+            // 同一个来源即使被拦多次，列表里也只显示一次。
             blockedOrigins.addAll(item.blockedOrigins());
         }
         Map<String, Object> result = new LinkedHashMap<>();
@@ -182,17 +189,20 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         return find(sessionId, evidenceId).map(extractor).flatMap(this::availableArtifact);
     }
 
+    /** 历史记录里的路径只作线索，下载前还要确认文件现在在哪儿。 */
     private Optional<Path> availableArtifact(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return Optional.empty();
         }
         try {
             Path candidate = Path.of(rawPath).toAbsolutePath().normalize();
+            // 截图可能存在会话记录目录，也可能存在浏览器工具的产物目录。
             Path root = candidate.startsWith(directory) ? directory
                 : ToolArtifacts.directory("browser").toAbsolutePath().normalize();
             if (!candidate.startsWith(root) || !Files.isRegularFile(candidate)) {
                 return Optional.empty();
             }
+            // 跟着软链接走到实际文件后再查一次，不能跳到允许的目录以外。
             Path actual = candidate.toRealPath();
             return actual.startsWith(root.toRealPath()) ? Optional.of(candidate) : Optional.empty();
         } catch (IOException | IllegalArgumentException | SecurityException ignored) {
@@ -200,6 +210,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         }
     }
 
+    /** 列表丢失或损坏时先让页面显示空记录，读取异常留在日志里。 */
     private List<BrowserEvidenceRecord> readAll(String sessionId) {
         Path file = fileFor(sessionId);
         if (!Files.isRegularFile(file)) {
@@ -214,6 +225,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         }
     }
 
+    /** 整份记录写完再替换旧文件，避免读到半份 JSON。 */
     private void writeAll(String sessionId, List<BrowserEvidenceRecord> records) {
         try {
             Files.createDirectories(directory);
@@ -226,6 +238,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
         }
     }
 
+    /** 会话编号只能用来拼文件名，不能决定存放目录。 */
     private Path fileFor(String sessionId) {
         String safe = UNSAFE_SESSION_CHAR.matcher(sessionId).replaceAll("_");
         Path file = directory.resolve(safe + ".json").toAbsolutePath().normalize();

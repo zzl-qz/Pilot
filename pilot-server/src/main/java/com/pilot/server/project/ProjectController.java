@@ -76,6 +76,7 @@ public class ProjectController {
         return response(require(id));
     }
 
+    /** 项目可以绑定多个目录，初始分支和项目约定从第一个目录读取或写入。 */
     @PostMapping
     public ProjectResponse create(@RequestBody(required = false) CreateProjectRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
@@ -206,6 +207,7 @@ public class ProjectController {
         return enabled == null ? null : enabled ? SandboxMode.WORKSPACE_WRITE : SandboxMode.DANGER_FULL_ACCESS;
     }
 
+    /** 留空表示沿用全局权限，明确填写但不认识的值则要报错。 */
     private static String normalizePermissionMode(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -218,8 +220,8 @@ public class ProjectController {
         }
     }
 
+    /** 侧边对话是从主对话临时分出来的，统计对话数和最近活跃时间时只看主对话。 */
     private ProjectResponse response(Project project) {
-        // 侧边对话是主对话的临时分叉：不计入项目对话总数，也不顶替最近活跃时间
         List<Session> owned =
             sessions.listByProject(project.id()).stream().filter(session -> !session.isSide()).toList();
         Instant lastActive = owned.isEmpty() ? project.updatedAt() : owned.get(0).createdAt();

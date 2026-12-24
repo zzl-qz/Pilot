@@ -88,6 +88,7 @@ public class ProjectInstructionsController {
         return writePayload(resolveExplicitWorkspace(workspace), request == null ? "" : request.content());
     }
 
+    /** 单独告诉页面文件是否存在，别把空文件和还没创建混为一谈。 */
     private InstructionsPayload readPayload(Path workspaceRoot) {
         Path agentsPath = ProjectRulesFile.path(workspaceRoot);
         boolean exists = Files.isRegularFile(agentsPath, LinkOption.NOFOLLOW_LINKS);
@@ -102,9 +103,11 @@ public class ProjectInstructionsController {
             preview.truncated(), ProjectRulesFile.MAX_CHARS, rules);
     }
 
+    /** 保存工作区根目录的 AGENTS.md，清空内容表示删除这份约定。 */
     private InstructionsPayload writePayload(Path workspaceRoot, String content) {
         return withWorkspaceLock(workspaceRoot, () -> {
             Path agentsPath = ProjectRulesFile.path(workspaceRoot);
+            // 不要沿着软链接写到用户没选中的文件里。
             Checks.isTrue(!Files.isSymbolicLink(agentsPath),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库中直接修改"));
             try {
@@ -117,6 +120,7 @@ public class ProjectInstructionsController {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "校验 AGENTS.md 路径失败：" + e.getMessage());
             }
 
+            // 不同系统传来的换行先统一，只有空白的内容按清空处理。
             String body = content == null ? "" : content.replace("\r\n", "\n").replace('\r', '\n');
             if (body.strip().isEmpty()) {
                 try {
@@ -126,6 +130,7 @@ public class ProjectInstructionsController {
                 }
                 return readPayload(workspaceRoot);
             }
+            // 保存上限和模型能读到的长度保持一致，免得用户以为后半段也生效了。
             Checks.isTrue(body.length() <= ProjectRulesFile.MAX_CHARS,
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "AGENTS.md 最多 " + ProjectRulesFile.MAX_CHARS + " 字，这和模型读到的上限一致"));
@@ -135,10 +140,12 @@ public class ProjectInstructionsController {
             } catch (IOException e) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "写入 AGENTS.md 失败：" + e.getMessage());
             }
+            // 写完重新读取，把磁盘上实际生效的内容返回给编辑器。
             return readPayload(workspaceRoot);
         });
     }
 
+    /** 列出工作区的附加规则，规则目录不可用时仍能编辑主文件。 */
     private List<RuleFileSummary> collectRuleSummaries(Path workspaceRoot) {
         Path rulesDir = workspaceRoot.resolve(".pilot").resolve("rules");
         if (!Files.isDirectory(rulesDir, LinkOption.NOFOLLOW_LINKS)) {
@@ -147,6 +154,7 @@ public class ProjectInstructionsController {
         Path realRoot;
         Path realRulesDir;
         try {
+            // 即使规则目录本身不是链接，上层目录也可能把它带到项目外。
             realRoot = workspaceRoot.toRealPath();
             realRulesDir = rulesDir.toRealPath();
         } catch (IOException ignored) {
@@ -157,6 +165,7 @@ public class ProjectInstructionsController {
         }
         List<RuleFileSummary> summaries = new ArrayList<>();
         for (Path candidate : listRuleCandidates(workspaceRoot, rulesDir)) {
+            // 限制的是成功读出的规则数，读不了的文件不占名额。
             if (summaries.size() >= MAX_RULES_FILES) break;
             RuleFileSummary summary = readRuleSummary(workspaceRoot, rulesDir, realRulesDir, candidate);
             if (summary != null) summaries.add(summary);
@@ -164,6 +173,7 @@ public class ProjectInstructionsController {
         return List.copyOf(summaries);
     }
 
+    /** 按固定顺序列出规定深度内的候选文件，避免面板刷新后顺序变化。 */
     private static List<Path> listRuleCandidates(Path workspaceRoot, Path rulesDir) {
         try (Stream<Path> walk = Files.walk(rulesDir, MAX_RULES_DEPTH)) {
             return walk.filter(p -> !Files.isSymbolicLink(p) && Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS))
@@ -174,6 +184,7 @@ public class ProjectInstructionsController {
         }
     }
 
+    /** 逐个确认实际路径还在规则目录里，单个文件异常不影响其他规则。 */
     private static RuleFileSummary readRuleSummary(Path workspaceRoot, Path rulesDir, Path realRulesDir,
         Path candidate) {
         try {
@@ -190,6 +201,7 @@ public class ProjectInstructionsController {
         }
     }
 
+    /** 从会话里找要编辑的工作区，没绑目录时再用默认设置。 */
     private Path resolveSessionWorkspace(String id) {
         Session session = SessionLookup.require(sessions, id);
         String raw =
@@ -205,6 +217,7 @@ public class ProjectInstructionsController {
         }
     }
 
+    /** 把检查、保存和重新读取放在同一次工作区占用里，失败也要放开。 */
     private <T> T withWorkspaceLock(Path root, Supplier<T> action) {
         if (runs == null) {
             return action.get();

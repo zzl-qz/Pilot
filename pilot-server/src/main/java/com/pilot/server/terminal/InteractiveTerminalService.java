@@ -99,6 +99,7 @@ public class InteractiveTerminalService {
         Path resolved =
             (workspace != null ? workspace : Path.of(System.getProperty("user.dir", "."))).toAbsolutePath().normalize();
 
+        // 检查名额和登记新终端得放在同一把锁里，免得两个窗口同时抢到最后一个名额。
         synchronized (lifecycleLock) {
             if (terminals.size() >= MAX_GLOBAL) {
                 throw new IllegalStateException("全局交互式终端数量已达上限（" + MAX_GLOBAL + " 个），请先关闭闲置终端");
@@ -118,7 +119,7 @@ public class InteractiveTerminalService {
             terminals.put(id, session);
             Thread.ofVirtual().name("pilot-pty-read-" + id).start(() -> readLoop(session));
 
-            // 部分降级管道模式需要发送首条初始化指令（例如 PowerShell UTF-8 编码设置）
+            // 通过管道启动 PowerShell 时，先把编码设成 UTF-8，再接收用户输入。
             writeInitInputQuietly(id, launched.initInput());
             return session.snapshot();
         }
@@ -142,10 +143,12 @@ public class InteractiveTerminalService {
         if (data == null || data.isEmpty()) {
             return;
         }
+        // 普通管道不会替我们把 Ctrl+C 变成中断信号，先试着直接通知进程。
         if ("\u0003".equals(data) && TerminalPtyLauncher.MODE_PIPE.equals(session.getLaunched().ptyMode())
             && ProcessSupport.sendInterrupt(session.getLaunched().process())) {
             return;
         }
+        // 一次写完这批按键，避免其他窗口的输入插进来。
         synchronized (session.getWriteLock()) {
             OutputStream out = session.getLaunched().process().getOutputStream();
             out.write(data.getBytes(StandardCharsets.UTF_8));
@@ -178,6 +181,7 @@ public class InteractiveTerminalService {
         AtomicBoolean closed = new AtomicBoolean(false);
         AtomicReference<ScheduledFuture<?>> pingRef = new AtomicReference<>();
 
+        // 断网时出错和关闭可能接连触发，只清理一次。
         Runnable cleanup = () -> {
             if (!closed.compareAndSet(false, true)) {
                 return;
@@ -196,6 +200,7 @@ public class InteractiveTerminalService {
             if (closed.get() || !client.send(SseEmitter.event().comment("ping"))) cleanup.run();
         }, SSE_HEARTBEAT_SECONDS, SSE_HEARTBEAT_SECONDS, TimeUnit.SECONDS);
         pingRef.set(scheduled);
+        // 安排心跳到记下任务之间也可能断开，这时前面的清理还拿不到任务。
         if (closed.get()) scheduled.cancel(false);
         return emitter;
     }
@@ -223,6 +228,7 @@ public class InteractiveTerminalService {
         return TerminalOutputParser.extractOscTitles(chunk, carry);
     }
 
+    /** 标题指令可能分几次读到，等整条读完再改窗口标题。 */
     private void readLoop(TerminalSession session) {
         StringBuilder oscCarry = new StringBuilder();
         try (InputStream in = session.getLaunched().process().getInputStream()) {
@@ -234,6 +240,7 @@ public class InteractiveTerminalService {
         }
     }
 
+    /** 一个汉字可能刚好被分成两次读到，把末尾不完整的字节留到下次一起解码。 */
     private void pumpOutputStream(TerminalSession session, InputStream in, StringBuilder oscCarry) throws IOException {
         byte[] buf = new byte[READ_CHUNK_SIZE];
         byte[] carry = new byte[0];
@@ -249,6 +256,7 @@ public class InteractiveTerminalService {
         if (carry.length > 0) onOutput(session, ProcessSupport.decode(carry), oscCarry);
     }
 
+    /** 同一段输出里改了几次标题，只通知最后一次。 */
     private void onOutput(TerminalSession session, String text, StringBuilder oscCarry) {
         if (text == null || text.isEmpty()) {
             return;
@@ -261,6 +269,7 @@ public class InteractiveTerminalService {
         session.broadcastOutput(chunk);
     }
 
+    /** 主动关闭和读完输出都会走到这里，先处理进程，再断开页面连接。 */
     private void finishProcess(TerminalSession session, boolean terminated) {
         Integer code;
         if (terminated) {
@@ -269,6 +278,7 @@ public class InteractiveTerminalService {
         } else {
             code = waitForExitCode(session.getLaunched().process());
         }
+        // 两边可能同时结束，只有先读到自然退出的一方需要通知页面。
         boolean firstExit = session.markExited(code);
         launcher.cleanup(session.getLaunched().resizeFile());
         if (!terminated && firstExit) {
@@ -285,6 +295,7 @@ public class InteractiveTerminalService {
         return session;
     }
 
+    /** 输出读完时进程可能还没退出，稍等片刻再终止它，拿不到退出码就记为 -1。 */
     private static Integer waitForExitCode(Process process) {
         try {
             if (process.waitFor(2, TimeUnit.SECONDS)) {

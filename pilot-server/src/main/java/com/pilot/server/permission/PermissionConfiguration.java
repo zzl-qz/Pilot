@@ -13,6 +13,7 @@ import com.pilot.kit.util.Checks;
 @Configuration(proxyBeanMethods = false)
 public class PermissionConfiguration {
 
+    /** 检查权限时再读取当前设置，用户切换权限后不用重建整个服务。 */
     @Bean
     PermissionGate permissionGate(PermissionSettings settings) {
         Checks.isNotNull(settings, "settings 不能为空");

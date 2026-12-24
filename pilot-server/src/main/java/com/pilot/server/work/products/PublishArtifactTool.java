@@ -54,6 +54,7 @@ public class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
         return content != null && !String.valueOf(content).isBlank();
     }
 
+    /** 路径和正文同时传入时，以工作区实际文件为准。 */
     @Override
     public String execute(Args args) {
         try {
@@ -65,7 +66,7 @@ public class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
                 : products.publish(sessionId, runId, args.path(), args.title(), args.summary(), args.sources(),
                     args.kind());
 
-            // 保持短标识字段靠前，兼容 ToolCompleted 摘要截断
+            // 编号和文件名放前面，即使页面只展示摘要也能认出是哪份成果。
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("id", product.id());
             payload.put("kind", product.kind());
@@ -76,6 +77,7 @@ public class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
             payload.put("status", "saved");
             payload.put("title", product.title());
             payload.put("summary", product.summary());
+            // 保存成功和验证通过是两件事，验证结果要单独告诉模型。
             payload.put("verification", verdict(product));
             return mapper.writeValueAsString(payload);
         } catch (RuntimeException e) {
@@ -93,6 +95,7 @@ public class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
         if (!verification.evidenceId().isBlank()) {
             result.put("evidenceId", verification.evidenceId());
         }
+        // 还没做过验证时记录时间是占位值，返回给页面会被显示成 1970 年。
         if (!Instant.EPOCH.equals(verification.recordedAt())) {
             result.put("recordedAt", verification.recordedAt().toString());
         }

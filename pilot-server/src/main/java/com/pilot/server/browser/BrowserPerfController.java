@@ -94,18 +94,21 @@ public class BrowserPerfController {
         if (!perfService.isSafeExportFilename(filename)) {
             return ResponseEntity.badRequest().build();
         }
+        // 文件名不合规和这个会话里没有文件要区分开，后者才返回 404。
         Optional<Path> resolved = perfService.resolveExportFile(id, filename);
         if (resolved.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         Path file = resolved.get();
         String name = file.getFileName().toString();
+        // 按实际文件名确定下载类型，只允许客户端短暂缓存。
         MediaType type = mediaTypeFor(name.toLowerCase(Locale.ROOT));
         String disposition = ContentDisposition.attachment().filename(name).build().toString();
         return ResponseEntity.ok().contentType(type).header(HttpHeaders.CONTENT_DISPOSITION, disposition)
             .header(HttpHeaders.CACHE_CONTROL, "private, max-age=60").body(new FileSystemResource(file));
     }
 
+    /** 没识别出的扩展名按普通二进制文件下载。 */
     private static MediaType mediaTypeFor(String lowerName) {
         if (lowerName.endsWith(".mp4")) {
             return VIDEO_MP4;
@@ -124,6 +127,7 @@ public class BrowserPerfController {
             : String.valueOf(body.get("browserSessionId")).strip();
     }
 
+    /** 兼容数字和字符串两种传法，无法解析时按没填处理。 */
     private static Double toNumber(Object raw) {
         if (raw instanceof Number n) {
             return n.doubleValue();

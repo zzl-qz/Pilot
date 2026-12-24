@@ -88,10 +88,12 @@ public class SshHostStore {
     /** 新增或更新 SSH 主机配置（空 ID 自动生成短 UUID），原子落盘 */
     public SshHostConfig save(SshHostConfig config) {
         Checks.isNotNull(config, "SSH 主机配置不能为空");
+        // 只有新主机才分配编号，编辑时沿用原编号。
         SshHostConfig target =
             config.id().isEmpty() ? config.withId("ssh-" + UUID.randomUUID().toString().substring(0, 8)) : config;
         synchronized (lock) {
             StoredHosts current = readStrict();
+            // 按编号替换已有记录并保留顺序，新增的主机放在最后。
             Map<String, SshHostConfig> ordered = new LinkedHashMap<>();
             for (SshHostConfig existing : current.getHosts()) {
                 ordered.put(existing.id(), existing);
@@ -110,6 +112,7 @@ public class SshHostStore {
             return false;
         }
         synchronized (lock) {
+            // 读取、删除和写回必须一起做，免得盖掉另一个请求刚保存的主机。
             StoredHosts current = readStrict();
             List<SshHostConfig> remaining = current.getHosts().stream().filter(h -> !cleanId.equals(h.id())).toList();
             if (remaining.size() == current.getHosts().size()) {
@@ -121,6 +124,7 @@ public class SshHostStore {
         return true;
     }
 
+    /** 修改前必须读到完整清单，读取失败不能拿空列表覆盖旧配置。 */
     private StoredHosts readStrict() {
         if (!Files.exists(storageFile)) {
             return StoredHosts.EMPTY;
@@ -132,6 +136,7 @@ public class SshHostStore {
         }
     }
 
+    /** 只读取普通配置文件，不能顺着链接去读别的内容。 */
     private StoredHosts readFile() throws IOException {
         Checks.isTrue(!Files.isSymbolicLink(storageFile) && Files.isRegularFile(storageFile),
             () -> new IOException("SSH 主机配置文件不是常规文件"));
@@ -144,6 +149,7 @@ public class SshHostStore {
         return parsed == null ? StoredHosts.EMPTY : parsed;
     }
 
+    /** 先把新清单写完整，再替换当前文件，避免写到一半破坏原有配置。 */
     private void writeAtomically(StoredHosts state) {
         try {
             Path parent = Checks.isNotNull(storageFile.getParent(), () -> new IOException("缺少存储父目录"));

@@ -73,10 +73,12 @@ public class BrowserPerfAndExportService {
         if (trace) {
             args.put("trace", true);
         }
+        // 把单次跟踪时间限制在 5 秒内，免得一次检查留下过大的文件。
         if (traceDurationMs != null && traceDurationMs > 0) {
             args.put("traceDurationMs", Math.min(5000, traceDurationMs));
         }
         Map<String, Object> res = invokeSidecarJson(sessionId, browserSessionId, "perf_audit", args);
+        // 有些检查只返回指标，拿到合法文件名才给页面补下载地址。
         if (!(res.get("trace") instanceof Map<?, ?> map) || !(map.get("filename") instanceof String name)
             || !isSafeExportFilename(name)) {
             return res;
@@ -128,6 +130,7 @@ public class BrowserPerfAndExportService {
         if (!VIDEO_FORMATS.contains(format)) {
             return Map.of("ok", false, "error", "仅支持导出 mp4 或 webm 视频格式");
         }
+        // 先把 latest 换成具体录像编号，再查本会话能读的文件。
         String effectiveId = resolveRecordingId(sessionId, recordingId);
         Optional<Path> replayPath =
             effectiveId.isEmpty() ? Optional.empty() : evidence.resolveRecording(sessionId, effectiveId);
@@ -135,6 +138,7 @@ public class BrowserPerfAndExportService {
             return Map.of("ok", false, "format", format, "error", "找不到对应的过程录像文件，请先完成一次浏览器录屏。");
         }
         String replayUrl = sessionPath(sessionId, "evidence", effectiveId) + "/recording";
+        // 转不了视频也能看原始回放，把可用链接一起返回。
         if (!ffmpegRunner.isAvailable()) {
             return Map.of("ok", false, "format", format, "fallbackReason",
                 "本机未检测到 ffmpeg，无法转码为视频；已保留逐帧 .replay.json 录像供回放。", "installHint", ffmpegInstallHint(), "replayUrl",
@@ -177,6 +181,7 @@ public class BrowserPerfAndExportService {
         return BrowserPerfVideoExporter.systemFfmpeg(binary);
     }
 
+    /** 按录像里的时间间隔拼出视频，失败时仍保留原始回放。 */
     private Map<String, Object> transcodeReplay(String sessionId, String effectiveId, Path replayFile, String format,
         String replayUrl) {
         Path tempDir = null;
@@ -186,6 +191,7 @@ public class BrowserPerfAndExportService {
             if (replay.getFrames().isEmpty()) {
                 return Map.of("ok", false, "format", format, "error", "录像中不包含可导出的页面画面帧。", "replayUrl", replayUrl);
             }
+            // 逐帧图片只在转码过程中用，和最终给用户下载的视频分开放。
             tempDir = Files.createTempDirectory("pilot-video-export-");
             Path concatList = BrowserPerfVideoExporter.writeConcatFrames(tempDir, replay.getFrames());
             Path sessionDir = sessionExportDir(sessionId, true);
@@ -195,6 +201,7 @@ public class BrowserPerfAndExportService {
 
             String error =
                 ffmpegRunner.transcode(concatList, outFile, format, replay.getWidth(), replay.getHeight());
+            // 命令成功退出也可能只留下空文件，确认有内容才给下载地址。
             if (error != null || !Files.isRegularFile(outFile) || Files.size(outFile) == 0L) {
                 Files.deleteIfExists(outFile);
                 return Map.of("ok", false, "format", format, "error", "视频转码失败：" + (error == null ? "空输出" : error),
@@ -210,12 +217,14 @@ public class BrowserPerfAndExportService {
             log.warn("导出录像失败 session={} recording={}: {}", sessionId, effectiveId, e.getMessage());
             return Map.of("ok", false, "format", format, "error", "导出录像失败：" + e.getMessage(), "replayUrl", replayUrl);
         } finally {
+            // 不管转码有没有成功，都清掉临时图片和播放清单。
             if (tempDir != null) {
                 FileTrees.deleteBestEffort(tempDir);
             }
         }
     }
 
+    /** 只有明确要求 latest 才去找最近的录像，指定编号找不到不能悄悄换一份。 */
     private String resolveRecordingId(String sessionId, String recordingId) {
         if (evidence == null || sessionId == null || sessionId.isBlank() || recordingId == null
             || recordingId.isBlank()) {
@@ -228,6 +237,7 @@ public class BrowserPerfAndExportService {
         if (!"latest".equalsIgnoreCase(id)) {
             return "";
         }
+        // 记录按时间倒序排列，跳过只有记录但文件已经清掉的项。
         for (BrowserEvidenceRecord item : evidence.list(sessionId, "",
             BrowserEvidenceService.MAX_RECORDS_PER_SESSION)) {
             if (!item.recordingPath().isBlank() && evidence.resolveRecording(sessionId, item.id()).isPresent()) {
@@ -237,6 +247,7 @@ public class BrowserPerfAndExportService {
         return "";
     }
 
+    /** 把浏览器的文本回复拆成页面可直接使用的字段。 */
     private Map<String, Object> invokeSidecarJson(String sessionId, String browserSessionId, String op,
         Map<String, Object> args) {
         Map<String, Object> raw = browserControl.userAction(sessionId, browserSessionId, op, args);
@@ -246,6 +257,7 @@ public class BrowserPerfAndExportService {
         if (!Boolean.TRUE.equals(raw.get("ok"))) {
             return raw;
         }
+        // 先保留操作本身给出的数据，再从外层回复补上缺失的页面信息。
         Map<String, Object> merged = new LinkedHashMap<>();
         merged.put("ok", true);
         mergeSidecarTextJson(op, raw.get("text"), merged);
@@ -255,8 +267,10 @@ public class BrowserPerfAndExportService {
         return merged;
     }
 
+    /** 有些回复在 JSON 前还写了一行说明，解析不了就原样交给页面。 */
     private void mergeSidecarTextJson(String op, Object rawText, Map<String, Object> merged) {
         if (!(rawText instanceof String text) || text.isBlank()) return;
+        // 从第一个左花括号开始尝试，纯文本不用交给 JSON 解析器。
         int brace = text.indexOf('{');
         if (brace < 0) {
             merged.put("text", text);
@@ -271,6 +285,7 @@ public class BrowserPerfAndExportService {
         }
     }
 
+    /** 查询和写入共用会话目录，只有写入时才需要创建。 */
     private Path sessionExportDir(String sessionId, boolean create) {
         Path dir = exportsRoot.resolve(sanitizeSegment(sessionId)).toAbsolutePath().normalize();
         Checks.isTrue(dir.startsWith(exportsRoot), "非法会话编号: " + sessionId);
@@ -282,11 +297,13 @@ public class BrowserPerfAndExportService {
         }
     }
 
+    /** 会话号要当成一个目录名用，不能让点号把路径带到上一级。 */
     private static String sanitizeSegment(String value) {
         String cleaned = value == null ? "" : UNSAFE_SEGMENT.matcher(value).replaceAll("_");
         return cleaned.isBlank() || ".".equals(cleaned) || "..".equals(cleaned) ? "default" : cleaned;
     }
 
+    /** 会话号和文件名分别编码，路径中的空格用 %20 表示。 */
     private static String sessionPath(String sessionId, String kind, String tail) {
         String sid = URLEncoder.encode(sessionId == null ? "" : sessionId, StandardCharsets.UTF_8).replace("+", "%20");
         String leaf = URLEncoder.encode(tail == null ? "" : tail, StandardCharsets.UTF_8).replace("+", "%20");

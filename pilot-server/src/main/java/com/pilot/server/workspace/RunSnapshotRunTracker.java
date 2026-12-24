@@ -57,6 +57,7 @@ class RunSnapshotRunTracker {
         this.shadowGit = shadowGit;
     }
 
+    /** 在当前线程和运行编号下都登记一份，后台命令换线程后还能找回这次任务。 */
     void bind(String runId, Path workspace, List<Path> extraRoots) {
         RunSnapshotRunContext context =
             RunSnapshotRunContext.create(runId, workspace, store.runDirectory(runId), extraRoots);
@@ -97,6 +98,7 @@ class RunSnapshotRunTracker {
         }
         String tree = null;
         try {
+            // 等太久就先让命令继续，下次写入或收尾还有机会取回结果。
             tree = pending.get(5, TimeUnit.SECONDS).orElse(null);
         } catch (TimeoutException e) {
             log.warn("等待运行前 Shadow Git 基线超时，先继续执行，避免命令入口被快照卡死 {}", context.getRunId());
@@ -108,6 +110,7 @@ class RunSnapshotRunTracker {
             log.debug("捕获运行前 Shadow Git 基线失败 {}", context.getRunId(), e);
         }
         synchronized (context) {
+            // 等待期间其他线程可能已经处理了同一个结果，不能重复覆盖。
             if (context.getBaseline() != pending) {
                 return;
             }
@@ -122,6 +125,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 任务结束时把本轮实际写出的内容固定下来，方便以后查看或回退。 */
     void finish(Consumer<RunSnapshotRunContext> commandCleanup) {
         settleBaseline(current.get());
         RunSnapshotRunContext context = current.get();
@@ -138,6 +142,7 @@ class RunSnapshotRunTracker {
                 try {
                     Path rootDir = RunSnapshotStore.entryRoot(context.getWorkspace(), entry);
                     Path file = RunSnapshotStore.entryTarget(context.getWorkspace(), entry);
+                    // 优先用工具写完那一刻的指纹，不能把后来用户的编辑也算成本轮写入。
                     String completedHash =
                         context.getWrittenHashes().containsKey(entry.path())
                             ? context.getWrittenHashes().get(entry.path())
@@ -152,9 +157,11 @@ class RunSnapshotRunTracker {
                     log.warn("读取 {} 的完成态指纹失败", entry.path(), e);
                 }
             }
+            // 某个文件无法确认状态时，任务可以结束，但整份快照不能标为完整。
             context.setCompleted(unavailable.isEmpty());
             captureAfterTree(context);
             SnapshotMeta meta = persist(context);
+            // 到这里快照才算保存完，后面生成的差异只用于查看。
             context.setFinished(true);
             activeContexts.remove(context.getRunId(), context);
             try {
@@ -172,6 +179,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 后台线程临时借用指定任务的快照，处理完再恢复它原来的关联。 */
     AutoCloseable attachToRun(String runId) {
         if (runId == null || runId.isBlank()) {
             return () -> {
@@ -183,6 +191,7 @@ class RunSnapshotRunTracker {
             return () -> {
             };
         }
+        // 线程可能本来就在替另一轮任务工作，退出时不能一律清空。
         RunSnapshotRunContext previous = current.get();
         current.set(target);
         return () -> {
@@ -194,6 +203,7 @@ class RunSnapshotRunTracker {
         };
     }
 
+    /** 收尾后同时移除按编号和按线程保存的记录，避免后台任务继续写旧快照。 */
     void clear() {
         // 正常收尾时也让后台基线落盘，避免只读轮次丢失基线
         RunSnapshotRunContext context = current.get();
@@ -222,6 +232,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 读取本轮第一次写入前的文本，后面又编辑过几次都不影响这份内容。 */
     String originalText(String relativePath) {
         RunSnapshotRunContext context = current.get();
         Checks.isTrue(context != null && relativePath != null && !relativePath.isBlank(),
@@ -230,6 +241,7 @@ class RunSnapshotRunTracker {
             String key = relativePath.replace('\\', '/');
             SnapshotEntry entry =
                 Checks.isNotNull(context.findEntry(key), () -> new IllegalStateException("缺少写前快照: " + key));
+            // 确认是本轮新建的文件才返回空值，缺少记录本身是错误。
             if (!entry.existed()) {
                 return null;
             }
@@ -238,6 +250,7 @@ class RunSnapshotRunTracker {
             Checks.isTrue(!backup.equals(filesDir) && backup.startsWith(filesDir) && Files.isRegularFile(backup),
                 () -> new IllegalStateException("写前快照不可读: " + key));
             try {
+                // 超大文件和二进制内容不适合拿来做文本检查。
                 Checks.isTrue(Files.size(backup) <= RunSnapshotStore.MAX_SNAPSHOT_BYTES,
                     () -> new IllegalStateException("写前快照超过文本检查上限: " + key));
                 byte[] bytes = Files.readAllBytes(backup);
@@ -249,6 +262,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 每个文件一轮只存一份原件，后续写入都以第一次修改前为准。 */
     void beforeWrite(Path file) {
         settleBaseline(current.get());
         RunSnapshotRunContext context = current.get();
@@ -263,6 +277,7 @@ class RunSnapshotRunTracker {
             ResolvedTarget resolved = Checks.isNotNull(context.resolveTarget(absolute),
                 () -> new IllegalStateException("拒绝快照工作区之外的路径: " + absolute));
             String key = resolved.getKey();
+            // 同一路径再次写入时别覆盖旧备份，先看是否有人在两次写入之间改过。
             if (!context.getRecorded().add(key)) {
                 checkExternalConflict(context, key, absolute);
                 return;
@@ -273,6 +288,7 @@ class RunSnapshotRunTracker {
             try {
                 originalHash = RunSnapshotStore.hashIfRegularFile(absolute);
             } catch (IOException e) {
+                // 指纹没读到，撤掉刚登记的标记，让下次写入还能重新备份。
                 context.getRecorded().remove(key);
                 throw new UncheckedIOException("读取文件指纹失败: " + key, e);
             }
@@ -280,11 +296,13 @@ class RunSnapshotRunTracker {
             if (existed) {
                 backupOriginalFile(context, absolute, entry, key);
             }
+            // 先把原件存好，再把可恢复的条目写到清单里。
             context.getEntries().add(entry);
             persist(context);
         }
     }
 
+    /** 工具写完就记住这一版，别等任务结束时再把别人的修改一起收进来。 */
     void afterWrite(Path file) {
         RunSnapshotRunContext context = current.get();
         if (context == null) {
@@ -300,6 +318,7 @@ class RunSnapshotRunTracker {
                 return;
             }
             String key = resolved.getKey();
+            // 没有做过写前登记的文件，不能只凭写后通知就生成撤销记录。
             if (!context.getRecorded().contains(key)) {
                 return;
             }
@@ -310,15 +329,18 @@ class RunSnapshotRunTracker {
             try {
                 context.getWrittenHashes().put(key, RunSnapshotStore.hashIfRegularFile(file));
             } catch (IOException e) {
+                // 无法确认工具最后写了什么，后续回退就不能直接覆盖。
                 context.getConflicts().add(key);
                 throw new UncheckedIOException("记录工具写入指纹失败: " + key, e);
             }
+            // 把文件内容和刚记下的指纹一起留好，方便之后展示这轮改动。
             store.copyCompletedSnapshot(context.getWorkspace(),
                 context.getDirectory().resolve(RunSnapshotStore.COMPLETED_DIR), entry,
                 context.getWrittenHashes().get(key), true);
         }
     }
 
+    /** 外部命令已经写完文件，原件只能用执行前留下的那一份。 */
     void externalChangeForRun(String runId, Path file, SnapshotSink.FileSnapshot original) {
         settleBaseline(resolveContext(runId));
         RunSnapshotRunContext context = resolveContext(runId);
@@ -335,6 +357,7 @@ class RunSnapshotRunTracker {
             String key = resolved.getKey();
             try {
                 String currentHash = RunSnapshotStore.hashIfRegularFile(absolute);
+                // 这轮已经改过的文件要保留最早的原件，只更新最后的结果。
                 if (!context.getRecorded().add(key)) {
                     updateExistingExternalChange(context, key, original, currentHash);
                     return;
@@ -342,10 +365,12 @@ class RunSnapshotRunTracker {
                 boolean existed = original != null && original.existed();
                 byte[] content = original == null ? null : original.content();
                 String originalHash = original == null ? null : original.hash();
+                // 有内容却没附指纹时，就从命令开始前的那份内容计算。
                 if (existed && content != null && (originalHash == null || originalHash.isBlank())) {
                     originalHash = RunSnapshotStore.hash(content);
                 }
                 SnapshotEntry entry = new SnapshotEntry(key, existed, originalHash, currentHash, resolved.getRoot());
+                // 并非每个文件都有原件可写，命令新建的文件只记录它原来不存在。
                 if (existed && content != null) {
                     Path filesDir =
                         context.getDirectory().resolve(RunSnapshotStore.FILES_DIR).toAbsolutePath().normalize();
@@ -355,6 +380,7 @@ class RunSnapshotRunTracker {
                     Files.createDirectories(target.getParent());
                     Files.write(target, content);
                 }
+                // 先保存原件，再登记命令执行结果，最后更新快照清单。
                 context.getEntries().add(entry);
                 context.getWrittenHashes().put(key, currentHash);
                 store.copyCompletedSnapshot(context.getWorkspace(),
@@ -366,6 +392,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 给第一次写入前的文件留副本，超过大小限制时仍保留前面算好的指纹。 */
     private void backupOriginalFile(RunSnapshotRunContext context, Path absolute, SnapshotEntry entry, String key) {
         try {
             long size = Files.size(absolute);
@@ -380,11 +407,13 @@ class RunSnapshotRunTracker {
             Files.createDirectories(target.getParent());
             Files.copy(absolute, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
+            // 备份没完成就撤销登记，避免后续写入以为已有原件。
             context.getRecorded().remove(key);
             throw new UncheckedIOException("备份 " + key + " 失败", e);
         }
     }
 
+    /** 上一次工具写完和这条命令开始前的内容不同，说明中间还有别的修改。 */
     private void updateExistingExternalChange(RunSnapshotRunContext context, String key,
         SnapshotSink.FileSnapshot original, String currentHash) {
         String expected = context.getWrittenHashes().get(key);
@@ -401,6 +430,7 @@ class RunSnapshotRunTracker {
         persist(context);
     }
 
+    /** 每次把已有文件和冲突一起记到磁盘，任务中断时能从这里接着查。 */
     private SnapshotMeta persist(RunSnapshotRunContext context) {
         try {
             SnapshotMeta meta = new SnapshotMeta(context.getRunId(), context.getWorkspace().toString(),
@@ -413,6 +443,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 没有文件写入也没有运行命令时，开始和结束可以共用同一棵树。 */
     private void captureAfterTree(RunSnapshotRunContext context) {
         if (shadowGit == null || !shadowGit.isAvailable() || !Files.isDirectory(context.getWorkspace())) return;
         if (context.getEntries().isEmpty() && !context.isTrackedCommand()) {
@@ -423,6 +454,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 判断改动是否已被撤回，新建文件要已消失，旧文件要和原件内容一致。 */
     private static boolean isEntryRestored(Path workspace, SnapshotEntry entry) {
         try {
             Path rootDir = RunSnapshotStore.entryRoot(workspace, entry);
@@ -438,6 +470,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 把磁盘现状和上次写完的指纹比对，发现中间的外部编辑就记为冲突。 */
     private static void checkExternalConflict(RunSnapshotRunContext context, String key, Path absolute) {
         if (!context.getWrittenHashes().containsKey(key)) return;
         try {
@@ -449,6 +482,7 @@ class RunSnapshotRunTracker {
         }
     }
 
+    /** 后台命令优先按运行编号找所属任务，找不到再看当前线程。 */
     private RunSnapshotRunContext resolveContext(String runId) {
         RunSnapshotRunContext active = runId == null || runId.isBlank() ? null : activeContexts.get(runId);
         return active != null ? active : current.get();

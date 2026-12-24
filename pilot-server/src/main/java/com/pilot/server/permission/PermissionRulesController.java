@@ -61,6 +61,7 @@ public class PermissionRulesController {
     public RulesResponse update(@RequestBody(required = false) RulesRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         Path workspace = requireWorkspaceDir(request.workspace());
+        // 先把所有长期放行项检查完，别写到一半才发现有一条不能保存。
         if (request.allow() != null) {
             for (String rule : request.allow()) {
                 validatePersistentAllowRule(rule);
@@ -68,6 +69,7 @@ public class PermissionRulesController {
         }
         Path userDir = userConfigDir.get();
         try {
+            // 拒绝和询问规则跟项目走，允许规则放到用户目录，防止项目自己给自己授权。
             PermissionRuleStore.saveWorkspaceDenyAsk(workspace, request.deny(), request.ask());
             PermissionRuleStore.saveTrustedWorkspaceAllow(userDir, workspace, request.allow());
         } catch (IOException e) {
@@ -116,6 +118,7 @@ public class PermissionRulesController {
         }
     }
 
+    /** 有些操作每次都要单独确认，不能因为写入规则就永远放行。 */
     private static void validatePersistentAllowRule(String rawRule) {
         if (rawRule == null || rawRule.isBlank()) {
             return;
@@ -125,6 +128,7 @@ public class PermissionRulesController {
             "沙箱外不可逆操作（" + tier.label() + "）禁止写入永久放行规则：" + rawRule.strip()));
     }
 
+    /** 把当前工作区的规则和继承自用户的只读规则分开返回，方便页面区分哪些能改。 */
     private RulesResponse current(Path workspace) {
         Path userDir = userConfigDir.get();
         PermissionRules rules = PermissionRuleStore.loadEffectiveWorkspaceView(userDir, workspace);

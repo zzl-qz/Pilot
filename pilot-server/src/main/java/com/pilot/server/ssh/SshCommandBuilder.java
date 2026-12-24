@@ -48,6 +48,7 @@ public class SshCommandBuilder {
         Predicate<Path> executableCheck) {
         String binaryName = windows ? "ssh.exe" : "ssh";
         String pathSeparator = windows ? ";" : ":";
+        // 先从用户自己的 PATH 找，找不到再检查各系统的常见安装位置。
         Path onPath = findOnPath(binaryName, pathEnv, pathSeparator, executableCheck);
         if (onPath != null) {
             return Optional.of(formatResolvedPath(onPath, windows));
@@ -177,6 +178,7 @@ public class SshCommandBuilder {
         return base.endsWith("/") ? base + req : base + "/" + req;
     }
 
+    /** 连接测试和命令执行不能停下来等人输密码，交互式会话则要分配终端。 */
     private List<String> buildBaseArgv(SshHostConfig config, String sshBinary, String userHome, boolean batchMode,
         String remoteCommand) {
         String binary = Checks.isNotBlank(sshBinary, "SSH 可执行路径不能为空");
@@ -207,6 +209,7 @@ public class SshCommandBuilder {
             argv.add("-o");
             argv.add("IdentitiesOnly=yes");
         }
+        // 到这里本机 SSH 的选项就结束了，后面的目标和命令不能再当选项解析。
         argv.add("--");
         argv.add(config.target());
         if (remoteCommand != null && !remoteCommand.isEmpty()) {
@@ -215,11 +218,13 @@ public class SshCommandBuilder {
         return List.copyOf(argv);
     }
 
+    /** PowerShell 单引号里的字面引号要写两次。 */
     private static String powerShellQuote(String value) {
         String text = value == null ? "" : value;
         return "'" + text.replace("'", "''") + "'";
     }
 
+    /** 空参数也要保留一对引号，否则传给命令时会少一个参数。 */
     private static String cmdQuote(String value) {
         String text = value == null ? "" : value;
         if (text.isEmpty()) {
@@ -229,6 +234,7 @@ public class SshCommandBuilder {
         return "\"" + escaped + "\"";
     }
 
+    /** 逐个检查 PATH 里的目录，只有确实能执行的文件才能作为启动命令。 */
     private static Path findOnPath(String executable, String pathEnv, String pathSeparator,
         Predicate<Path> executableCheck) {
         if (pathEnv == null || pathEnv.isBlank()) {
@@ -242,6 +248,7 @@ public class SshCommandBuilder {
         return null;
     }
 
+    /** Windows 没配 PATH 时，按实际系统目录查找随系统安装的 OpenSSH。 */
     private static Optional<String> resolveWindowsFallback(String systemRoot, Predicate<Path> executableCheck) {
         if (systemRoot == null || systemRoot.isBlank()) return Optional.empty();
         String root = systemRoot.strip();
@@ -250,6 +257,7 @@ public class SshCommandBuilder {
         return executableCheck.test(Path.of(joined)) ? Optional.of(joined) : Optional.empty();
     }
 
+    /** 返回给终端的路径按目标系统的分隔符书写。 */
     private static String formatResolvedPath(Path path, boolean windows) {
         String raw = path.toString();
         return windows ? raw.replace('/', '\\') : raw.replace(File.separatorChar, '/');

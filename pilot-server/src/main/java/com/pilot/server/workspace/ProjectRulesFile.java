@@ -49,10 +49,12 @@ public final class ProjectRulesFile {
         }
         try (var reader = new BufferedReader(new InputStreamReader(Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS),
             StandardCharsets.UTF_8.newDecoder()))) {
+            // 有些编辑器会在文件开头写入 BOM，没读到它就退回去保留首字。
             reader.mark(1);
             if (reader.read() != '\uFEFF') {
                 reader.reset();
             }
+            // 多读一个字符，区分恰好读完和后面还有内容。
             char[] buffer = new char[maxChars + 1];
             int length = 0;
             int count;
@@ -60,6 +62,7 @@ public final class ProjectRulesFile {
                 length += count;
             }
             int end = Math.min(length, maxChars);
+            // 截断点落在同一个字符的两半之间时，宁可少取一个。
             if (length > end && Character.isSurrogatePair(buffer[end - 1], buffer[end])) {
                 end--;
             }
@@ -87,6 +90,7 @@ public final class ProjectRulesFile {
         List<LoadedSection> sections = new ArrayList<>();
         int[] totalChars = {0};
 
+        // 先放用户自己的通用约定，再从上层目录一路读到当前工作区。
         if (userDir != null) {
             appendInstructionFile(sections, seen, userDir, ProjectRulesSupport.findPrimaryInstruction(userDir),
                 totalChars);
@@ -97,6 +101,7 @@ public final class ProjectRulesFile {
             appendInstructionFile(sections, seen, ancestor, ProjectRulesSupport.findPrimaryInstruction(ancestor),
                 totalChars);
         }
+        // 工作区的主文件、本地补充和规则文件共用前面的总字数限制。
         appendInstructionFile(sections, seen, ws, ProjectRulesSupport.findPrimaryInstruction(ws), totalChars);
         appendInstructionFile(sections, seen, ws, ws.resolve(ProjectRulesSupport.LOCAL_INSTRUCTION_NAME), totalChars);
         appendRuleList(sections, seen, ws,
@@ -106,11 +111,13 @@ public final class ProjectRulesFile {
             return "";
         }
         List<LoadedSection> primaries = sections.stream().filter(LoadedSection::isPrimaryInstruction).toList();
+        // 只找到附加规则时直接拼正文，不给它们套上主约定的来源说明。
         if (primaries.isEmpty()) {
             return sections.stream().map(LoadedSection::getContent).reduce((a, b) -> a + "\n\n" + b).orElse("").strip();
         }
         String source = primaries.stream().map(s -> s.getSource().toString()).reduce((a, b) -> a + ", " + b).orElse("");
         boolean multi = sections.size() > 1;
+        // 多份约定拼在一起时标出各自来自哪个文件，方便看出哪一层在起作用。
         String merged = sections.stream()
             .map(s -> (multi && s.isPrimaryInstruction() ? "<!-- " + s.getSource() + " -->\n" : "") + s.getContent())
             .reduce((a, b) -> a + "\n\n" + b).orElse("");
@@ -127,6 +134,7 @@ public final class ProjectRulesFile {
         return scoped(workspace, ProjectRulesSupport.defaultUserPilotDir(), touched, prompts, extraRuleFiles);
     }
 
+    /** 只在知道这次碰了哪些路径后，才补上匹配的规则和子目录约定。 */
     public static String scoped(Path workspace, Path userPilotDir, List<String> touched, PromptLibrary prompts,
         List<Path> extraRuleFiles) {
         if (workspace == null || touched == null || touched.isEmpty()) {
@@ -146,6 +154,7 @@ public final class ProjectRulesFile {
         return ProjectRulesSupport.parseGlobs(content);
     }
 
+    /** 从用户和项目两处找规则，只追加本次涉及文件能命中的内容。 */
     private static int appendScopedRules(StringBuilder out, Set<Path> seen, Path ws, Path userDir, List<String> touched,
         List<Path> extraRuleFiles) {
         List<Path> candidates = new ArrayList<>();
@@ -156,11 +165,13 @@ public final class ProjectRulesFile {
         int total = 0;
         for (Path file : candidates) {
             Path norm = file.toAbsolutePath().normalize();
+            // 同一文件可能由多个地方列出，读过一次就够了。
             ProjectRulesSupport.CachedRule rule = seen.add(norm) ? ProjectRulesSupport.loadScopedRule(norm) : null;
             if (rule == null || rule.getContent().isEmpty() || rule.getGlobs().isEmpty()
                 || !ProjectRulesSupport.matches(rule.getGlobs(), touched)) {
                 continue;
             }
+            // 引用其他文件时不能越过这份规则所属的目录。
             Path boundary = userDir != null && norm.startsWith(userDir) ? userDir : ws;
             total = appendRuleBody(out, boundary, norm, rule.getContent(), total, MAX_TOTAL_SCOPED_CHARS);
             if (total >= MAX_TOTAL_SCOPED_CHARS) {
@@ -170,6 +181,7 @@ public final class ProjectRulesFile {
         return total;
     }
 
+    /** 子目录约定和按路径匹配的规则共用一份字数上限。 */
     private static void appendSubdirAgents(StringBuilder out, Set<Path> seen, Path ws, List<String> touched,
         int startTotal) {
         int total = startTotal;
@@ -186,8 +198,10 @@ public final class ProjectRulesFile {
         }
     }
 
+    /** 把当前层的约定放入提示，后续文件只能用剩下的篇幅。 */
     private static void appendInstructionFile(List<LoadedSection> sections, Set<Path> seenFiles, Path boundaryRoot,
         Path file, int[] totalChars) {
+        // 同时看单文件上限和前面几层已经用掉的字数。
         int allowed = Math.min(MAX_CHARS, MAX_BASE_COMBINED_CHARS - totalChars[0]);
         Path norm = file == null || allowed <= 0 ? null : file.toAbsolutePath().normalize();
         if (norm == null || !ProjectRulesSupport.isRegularNonSymlink(norm) || !seenFiles.add(norm)) {
@@ -199,6 +213,7 @@ public final class ProjectRulesFile {
             if (text.isEmpty()) {
                 return;
             }
+            // 先登记自己，避免引用的文件又把这份约定引回来。
             Set<Path> visited = new LinkedHashSet<>();
             visited.add(norm);
             text = ProjectRulesSupport.expandImports(boundaryRoot, norm.getParent(), text, allowed, 0, visited)
@@ -210,6 +225,7 @@ public final class ProjectRulesFile {
         }
     }
 
+    /** 启动时只带上对所有路径都生效的规则。 */
     private static void appendRuleList(List<LoadedSection> sections, Set<Path> seenFiles, Path boundaryRoot,
         List<Path> files, int[] totalChars) {
         for (Path file : files) {
@@ -219,6 +235,7 @@ public final class ProjectRulesFile {
             }
             Path norm = file.toAbsolutePath().normalize();
             ProjectRulesSupport.CachedRule rule = seenFiles.add(norm) ? ProjectRulesSupport.loadScopedRule(norm) : null;
+            // 带匹配条件的规则要等任务涉及对应路径时再加。
             if (rule == null || rule.getContent().isEmpty() || !rule.getGlobs().isEmpty()) {
                 continue;
             }
@@ -228,6 +245,7 @@ public final class ProjectRulesFile {
         }
     }
 
+    /** 引用展开后再计入总字数，免得一行引用带进来整篇长文。 */
     private static int appendRuleBody(StringBuilder out, Path boundaryRoot, Path file, String rawContent, int total,
         int maxTotal) {
         if (total >= maxTotal) {

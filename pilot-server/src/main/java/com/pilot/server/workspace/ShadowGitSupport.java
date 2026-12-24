@@ -63,11 +63,13 @@ final class ShadowGitSupport {
                     }
                     Path norm = dir.toAbsolutePath().normalize();
                     String name = dir.getFileName().toString();
+                    // 快照目录可能就在工作区里，不能把之前的备份又装进新的备份。
                     if (EXCLUDED_DIRS.contains(name) || norm.startsWith(shadowRoot)
                         || (snapshotRoot != null && norm.startsWith(snapshotRoot))) {
                         excludes.add("/" + toPosix(workspace.relativize(dir)) + "/");
                         return FileVisitResult.SKIP_SUBTREE;
                     }
+                    // 浅层发现独立的 Git 仓库就跳过，避免把另一个项目的内容收进来。
                     int depth = dir.getNameCount() - workspace.getNameCount();
                     if (Files.isSymbolicLink(dir) || (depth <= NESTED_GIT_PROBE_MAX_DEPTH
                         && Files.exists(dir.resolve(".git"), LinkOption.NOFOLLOW_LINKS))) {
@@ -80,6 +82,7 @@ final class ShadowGitSupport {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
                     count[0]++;
+                    // 文件太多或检查超时都要标记为未完成，不能直接使用半份排除清单。
                     if (count[0] > MAX_SCAN_FILES || ((count[0] & 0xFF) == 0 && System.nanoTime() - deadline >= 0)) {
                         aborted[0] = true;
                         return FileVisitResult.TERMINATE;
@@ -92,6 +95,7 @@ final class ShadowGitSupport {
 
                 @Override
                 public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                    // 某个文件读不到就把它排除，其他文件仍能继续检查。
                     if (!file.equals(workspace)) {
                         excludes.add("/" + toPosix(workspace.relativize(file)));
                     }
@@ -104,6 +108,7 @@ final class ShadowGitSupport {
         return aborted[0] ? Optional.empty() : Optional.of(excludes);
     }
 
+    /** 固定忽略的目录和这次扫描发现的路径一起写入影子仓库的排除文件。 */
     static void writeExcludeFile(Path target, List<String> dynamicExcludes) throws IOException {
         Files.createDirectories(target.getParent());
         StringBuilder sb = new StringBuilder();
@@ -119,6 +124,7 @@ final class ShadowGitSupport {
 
     /** 列出用户 Git 仓里命中 .gitignore 但已强制跟踪的文件。 */
     static List<String> userTrackedIgnoredFiles(Path workspace) {
+        // 这里查的是用户自己的 Git 索引，找出现在被忽略但早已纳入版本管理的文件。
         ProcessBuilder pb = new ProcessBuilder("git", "ls-files", "-z", "--ignored", "--exclude-standard", "--cached")
             .directory(workspace.toFile());
         try {
@@ -135,6 +141,7 @@ final class ShadowGitSupport {
         }
     }
 
+    /** 读写影子仓库时指定独立的 Git 目录和工作区，需要时再换用临时索引。 */
     static ExecResult execGit(Path repoDir, Path workspace, Path tempIndex, List<String> command, byte[] stdin) {
         ProcessBuilder pb = new ProcessBuilder(command).directory(workspace.toFile());
         configureEnv(pb, repoDir, workspace, tempIndex);
@@ -150,9 +157,11 @@ final class ShadowGitSupport {
         }
     }
 
+    /** 创建仓库前还没有可切换的 Git 目录，单独准备初始化命令。 */
     static ExecResult execRaw(Path workDir, Path emptyConfig, List<String> command) {
         ProcessBuilder pb = new ProcessBuilder(command).directory(workDir.toFile());
         Map<String, String> env = pb.environment();
+        // 不读系统和用户的 Git 配置，也别让后台进程停下来等终端输入。
         env.put("GIT_CONFIG_NOSYSTEM", "1");
         env.put("GIT_CONFIG_GLOBAL", emptyConfig.toString());
         env.put("GIT_TERMINAL_PROMPT", "0");
@@ -172,12 +181,14 @@ final class ShadowGitSupport {
         ProcessBuilder pb = new ProcessBuilder("git", "cat-file", "blob", spec);
         configureEnv(pb, repoDir, workspace, null);
         pb.directory(workspace.toFile());
+        // 标准输出就是文件原件，不能混入错误信息。
         pb.redirectError(ProcessBuilder.Redirect.DISCARD);
         Process process = null;
         try {
             process = pb.start();
             byte[] bytes = readBoundedProcessStdout(process);
             if (bytes == null) return Optional.empty();
+            // 读完数据还要等 Git 正常退出，失败时不能把部分输出当成完整备份。
             if (!process.waitFor(GIT_COMMAND_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
                 process.destroyForcibly();
                 return Optional.empty();
@@ -200,6 +211,7 @@ final class ShadowGitSupport {
         }
     }
 
+    /** 从 Git 读回文件原件，连同二进制内容一起按字节计数。 */
     private static byte[] readBoundedStream(InputStream stdout, Process process) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
@@ -207,6 +219,7 @@ final class ShadowGitSupport {
         long total = 0;
         while ((read = stdout.read(buffer)) != -1) {
             total += read;
+            // 超出容量就停止进程，不能把截短的文件留作回滚原件。
             if (total > MAX_SNAPSHOT_BYTES) {
                 process.destroyForcibly();
                 return null;
@@ -216,6 +229,7 @@ final class ShadowGitSupport {
         return out.toByteArray();
     }
 
+    /** 先确认命令能实际运行，找不到 Git 时由上层改用文件清单。 */
     static boolean probeGit() {
         ProcessBuilder pb = new ProcessBuilder("git", "--version");
         try {
@@ -229,6 +243,7 @@ final class ShadowGitSupport {
         }
     }
 
+    /** 仓库和索引指向快照自己的位置，工作目录仍用用户当前的项目。 */
     static void configureEnv(ProcessBuilder pb, Path repoDir, Path workspace, Path tempIndex) {
         Map<String, String> env = pb.environment();
         env.put("GIT_DIR", repoDir.toString());
@@ -241,6 +256,7 @@ final class ShadowGitSupport {
         }
     }
 
+    /** 用工作区完整路径区分同名项目，Windows 还要消除大小写差异。 */
     static String workspaceKey(Path workspace) {
         String key = workspace.toAbsolutePath().normalize().toString();
         if (HostOs.isWindows()) {
@@ -253,6 +269,7 @@ final class ShadowGitSupport {
         return relative.toString().replace('\\', '/');
     }
 
+    /** 路径里可以包含空格和换行，按 Git 的约定用空字节分开。 */
     static byte[] nullSeparatedBytes(List<String> paths) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         for (String path : paths) {
@@ -262,6 +279,7 @@ final class ShadowGitSupport {
         return out.toByteArray();
     }
 
+    /** 读回文件清单时统一路径分隔符并去重，保留第一次出现的顺序。 */
     static List<String> parseNullSeparated(String raw) {
         if (raw == null || raw.isEmpty()) {
             return List.of();

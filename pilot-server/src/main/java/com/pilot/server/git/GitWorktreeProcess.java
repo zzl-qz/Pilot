@@ -46,6 +46,7 @@ final class GitWorktreeProcess {
         return commit.getExit() == 0 ? "detached @ " + commit.getOutput().strip() : "";
     }
 
+    /** 游离 HEAD 没有分支名，能取到提交编号时就显示它的前几位。 */
     private static String resolveNativeBranch(PilotNativeGit.RepoInfo info) {
         if (!info.gitRepo()) return "";
         if (!info.branch().isBlank()) return info.branch();
@@ -75,6 +76,7 @@ final class GitWorktreeProcess {
         return PilotNativeGit.worktrees(workspace).filter(PilotNativeGit.WorktreesResult::gitRepo);
     }
 
+    /** 传进来的可能是仓库子目录，后续路径都要从 Git 认定的仓库根目录算起。 */
     static Path toplevel(Path workspace) {
         Checks.isNotNull(workspace, "workspace 不能为空");
         CommandResult exec = git(workspace.toAbsolutePath().normalize(), "rev-parse", "--show-toplevel");
@@ -96,12 +98,14 @@ final class GitWorktreeProcess {
         Path output = null;
         Process process = null;
         try {
+            // 大补丁先写入临时文件，避免进程的输出管道写满后卡住。
             output = Files.createTempFile("pilot-git-", ".out");
             ProcessBuilder builder = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true)
                 .redirectOutput(output.toFile());
             builder.environment().putAll(env);
             process = builder.start();
             Process child = process;
+            // 输入也可能很大，另起线程写，让等待进程的线程仍能控制超时。
             Thread writer = Thread.ofVirtual().start(() -> writeProcessInput(child, input));
             if (!process.waitFor(GIT_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
@@ -109,6 +113,7 @@ final class GitWorktreeProcess {
                 return new CommandResult(-1, "git 超时");
             }
             writer.join(1000);
+            // 先看输出大小再读进内存，不能只截半份补丁去交回。
             if (Files.size(output) > MAX_OUTPUT_BYTES) {
                 return new CommandResult(-1, "改动超过 20 MB，请拆分或手动交回");
             }
@@ -119,6 +124,7 @@ final class GitWorktreeProcess {
             Thread.currentThread().interrupt();
             return new CommandResult(-1, "git 被中断");
         } finally {
+            // 等待时被中断也要把仍在运行的子进程和临时文件收掉。
             if (process != null && process.isAlive()) {
                 process.descendants().forEach(ProcessHandle::destroyForcibly);
                 process.destroyForcibly();
@@ -127,6 +133,7 @@ final class GitWorktreeProcess {
         }
     }
 
+    /** 即使没有补丁要传，也得关掉输入流，免得 Git 一直等下文。 */
     private static void writeProcessInput(Process child, String input) {
         try (var stream = child.getOutputStream()) {
             if (input != null) stream.write(input.getBytes(StandardCharsets.UTF_8));
@@ -154,10 +161,12 @@ final class GitWorktreeProcess {
      */
     static void commitAsRepoUser(Path directory, String message) {
         List<String> args = new ArrayList<>();
+        // 只给这次命令补缺少的身份信息，不修改用户的 Git 配置。
         if (git(directory, "config", "--get", "user.name").getOutput().isBlank()) {
             String fallbackName = resolveFallbackIdentity(directory, "%an", System.getProperty("user.name", "local"));
             args.addAll(List.of("-c", "user.name=" + fallbackName));
         }
+        // 姓名和邮箱可能只配了一个，另一个单独找。
         if (git(directory, "config", "--get", "user.email").getOutput().isBlank()) {
             String osUser = WHITESPACE.matcher(System.getProperty("user.name", "local")).replaceAll("");
             String fallbackEmail =
@@ -168,6 +177,7 @@ final class GitWorktreeProcess {
         checked(git(directory, args.toArray(String[]::new)));
     }
 
+    /** 仓库没配置提交人时先查最近一条提交，还没有提交才用本机信息。 */
     private static String resolveFallbackIdentity(Path directory, String format, String defaultValue) {
         CommandResult head = git(directory, "log", "-1", "--format=" + format);
         if (head.getExit() == 0 && !head.getOutput().isBlank()) {
@@ -176,6 +186,7 @@ final class GitWorktreeProcess {
         return defaultValue.isBlank() ? "local" : defaultValue.strip();
     }
 
+    /** 一次传太多文件名可能超过系统命令行长度限制，按批次交给 Git。 */
     static void runBatchedPathCommand(Path root, Map<String, String> env, List<String> prefix, List<String> paths) {
         for (int i = 0; i < paths.size(); i += PATHSPEC_BATCH_SIZE) {
             List<String> batch = paths.subList(i, Math.min(paths.size(), i + PATHSPEC_BATCH_SIZE));
@@ -197,6 +208,7 @@ final class GitWorktreeProcess {
         return Map.of("GIT_INDEX_FILE", index.toAbsolutePath().toString());
     }
 
+    /** 清理临时索引时把 Git 可能留下的同名锁文件也删掉。 */
     static void deleteTempIndex(Path index) {
         if (index == null) {
             return;
@@ -208,6 +220,7 @@ final class GitWorktreeProcess {
         }
     }
 
+    /** 目录还在时用真实路径匹配，已经移除时仍能用绝对路径查登记。 */
     static String normalizePath(Path path) {
         try {
             return path.toRealPath().toString();
@@ -216,6 +229,7 @@ final class GitWorktreeProcess {
         }
     }
 
+    /** 除了文件本身，中间目录也可能是通往仓库外的链接。 */
     static boolean hasSymlinkComponent(Path root, String relativePath) {
         Path current = root.toAbsolutePath().normalize();
         for (String part : relativePath.split("/")) {
@@ -230,6 +244,7 @@ final class GitWorktreeProcess {
         return false;
     }
 
+    /** 目录条目和自带 Git 记录的仓库都不能按普通文件搬运。 */
     static boolean isSubmoduleOrNestedRepo(Path root, String relativePath) {
         if (relativePath.endsWith("/")) {
             return true;
@@ -239,6 +254,7 @@ final class GitWorktreeProcess {
             && Files.exists(target.resolve(".git"), LinkOption.NOFOLLOW_LINKS);
     }
 
+    /** 进程刚退出时系统可能还占着文件，等一会儿再试几次。 */
     static void deleteWithRetry(Path path) throws IOException {
         IOException failure = null;
         for (int attempt = 0; attempt < 4; attempt++) {
@@ -260,6 +276,7 @@ final class GitWorktreeProcess {
         }
     }
 
+    /** 重试间隔逐次加长，如果等待被打断，仍保留最初的删除错误。 */
     private static void sleepBeforeRetry(int attempt, IOException cause) throws IOException {
         try {
             Thread.sleep(50L << attempt);

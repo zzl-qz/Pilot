@@ -42,6 +42,7 @@ public class WorkspaceController {
         return SessionFilesController.flatWorkspace(safeWorkspace(path, "."), limit);
     }
 
+    /** 没传子目录就从已登记的工作区根目录开始浏览。 */
     @GetMapping("/files")
     public SessionFilesController.TreeResponse tree(@RequestParam("root") String root,
         @RequestParam(name = "path", defaultValue = "") String path) {
@@ -62,6 +63,7 @@ public class WorkspaceController {
         return SessionFilesController.rawWorkspace(safeWorkspace(root, path), path, download, headBytes);
     }
 
+    /** 打开本机程序前，先确认文件仍属于请求里的工作区。 */
     @PostMapping("/file/open")
     public UniversalFilePreviewService.OpenResult open(@RequestBody WorkspaceOpenRequest request) {
         Checks.isTrue(request != null && request.root() != null && !request.root().isBlank() && request.path() != null
@@ -70,6 +72,7 @@ public class WorkspaceController {
             request.mode(), request.line());
     }
 
+    /** 空字符串可以用来清空文件，没传内容则不能覆盖原文件。 */
     @PostMapping("/file/save")
     public SessionFilesController.SaveFileResponse save(@RequestBody WorkspaceSaveRequest request) {
         Checks.isTrue(request != null && request.root() != null && !request.root().isBlank() && request.path() != null
@@ -88,6 +91,7 @@ public class WorkspaceController {
         }
     }
 
+    /** 根目录要登记过，里面的具体文件还要单独确认能否访问。 */
     private Path safeWorkspace(String root, String path) {
         Path workspace = workspaces.requireRegisteredWorkspace(root);
         workspaces.requireSafeWorkspaceFile(workspace, path);

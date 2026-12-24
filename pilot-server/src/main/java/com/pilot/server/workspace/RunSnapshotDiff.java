@@ -48,6 +48,7 @@ final class RunSnapshotDiff {
         int removed = 0;
         boolean omitted = false;
         for (SnapshotEntry entry : meta.files()) {
+            // 没读到结束状态时不能断言文件没变，要留一条说明给用户。
             boolean missing = unavailable.contains(entry.path());
             if (!missing && unchanged(entry)) {
                 continue;
@@ -57,6 +58,7 @@ final class RunSnapshotDiff {
                 break;
             }
             RunFileChange change = captureFile(workspace, backups, completed, entry, missing);
+            // 先按完整差异统计增删行数，再限制页面实际展示的长度。
             added += change.added();
             removed += change.removed();
             files.add(new RunFileChange(change.path(), change.status(), change.added(), change.removed(),
@@ -66,6 +68,7 @@ final class RunSnapshotDiff {
             List.copyOf(files), added, removed, omitted || budget.truncated(), null, true);
     }
 
+    /** 原本没有、结束时也不存在的临时文件不算本轮留下的改动。 */
     private static boolean unchanged(SnapshotEntry entry) {
         if (!entry.existed()) {
             return entry.completedHash() == null;
@@ -73,10 +76,12 @@ final class RunSnapshotDiff {
         return entry.originalHash() != null && entry.originalHash().equals(entry.completedHash());
     }
 
+    /** 用任务前后的两份内容生成文件差异，无法预览时也保留文件状态。 */
     private static RunFileChange captureFile(Path workspace, Path backups, Path completed, SnapshotEntry entry,
         boolean missing) {
         String path = entry.path();
         boolean present = entry.completedHash() != null;
+        // 读不到完成时的内容和确认文件已删除是两回事。
         String status = !entry.existed() ? "A" : present || missing ? "M" : "D";
         if (missing) {
             return unavailable(path, status, "无法读取本轮完成时的文件内容。");
@@ -91,6 +96,7 @@ final class RunSnapshotDiff {
             String before =
                 entry.existed() ? readText(backups, backupPath, entry.originalHash(), MISSING_BACKUP) : null;
             String after = present ? completedText(entryRoot, completed, entry) : null;
+            // 空文件没有可展示的文本行，但新增和删除仍是有效改动。
             if (before == null && "".equals(after)) {
                 return empty(path, status, "已新建空文件。");
             }
@@ -99,6 +105,7 @@ final class RunSnapshotDiff {
             }
             String diff = present ? UnifiedDiff.create(path, before, after) : UnifiedDiff.deleteFile(path, before);
             if (diff.isEmpty()) {
+                // 只换了换行符时，字节确实不同，却没有哪一行文字改变。
                 return empty(path, status, "文件内容有字节变化，标准化换行后的文本行相同。");
             }
             int[] stats = UnifiedDiff.countChanges(diff);
@@ -138,16 +145,19 @@ final class RunSnapshotDiff {
         return new RunFileChange(path, status, 0, 0, "", note);
     }
 
+    /** 预览必须是当时那一版文本，不能用后来改过的同名文件代替。 */
     private static String readText(Path root, Path path, String expectedHash, String changedMessage)
         throws IOException {
         Checks.isTrue(RunSnapshotStore.safePath(root, path) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS),
             () -> new PreviewUnavailable(changedMessage));
         byte[] content;
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            // 多读一个字节辨别超限，不把整个大文件读入内存。
             content = input.readNBytes(ChangeService.MAX_TEXT_PREVIEW_BYTES + 1);
         }
         Checks.isTrue(content.length <= ChangeService.MAX_TEXT_PREVIEW_BYTES,
             () -> new PreviewUnavailable("文件超过 " + ChangeService.MAX_TEXT_PREVIEW_BYTES / 1024 + " KiB 的文本预览上限。"));
+        // 先对照记录的指纹，再尝试解码；乱码和二进制内容不强行展示。
         Checks.isTrue(Objects.equals(RunSnapshotStore.hash(content), expectedHash),
             () -> new PreviewUnavailable(changedMessage));
         try {

@@ -48,6 +48,7 @@ public class LocalControlGuard {
     private final boolean strict; // 严格模式下仅允许显式令牌引导，不向普通 GET / 自动种 Cookie
     private volatile int boundPort; // 已登记到 OsSandbox 的本机服务端口
 
+    /** 每次启动都重新生成本机控制令牌，之前进程发出的令牌不会沿用。 */
     @Autowired
     public LocalControlGuard(@Value("${pilot.security.local-control-guard:true}") boolean enabled,
         @Value("${pilot.security.local-control-strict:false}") boolean strict) {

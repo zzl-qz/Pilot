@@ -59,6 +59,7 @@ final class SessionFilesSupport {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是目录: " + path));
         List<Path> children;
         try (Stream<Path> stream = Files.list(directory)) {
+            // 先滤掉不展示的目录和文件，按目录在前、文件在后排列。
             children = stream.filter(child -> !isNoisyEntry(child, Files.isDirectory(child)))
                 .sorted(Comparator.comparing((Path child) -> !Files.isDirectory(child))
                     .thenComparing(child -> name(child).toLowerCase(Locale.ROOT)))
@@ -66,6 +67,7 @@ final class SessionFilesSupport {
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取目录: " + path, e);
         }
+        // 总数超过展示上限时要告诉页面，不能让人以为目录里只有这些文件。
         boolean truncated = children.size() > MAX_ENTRIES;
         int limit = Math.min(children.size(), MAX_ENTRIES);
         List<SessionFilesController.Entry> entries = new ArrayList<>(limit);
@@ -75,6 +77,7 @@ final class SessionFilesSupport {
             entries.add(new SessionFilesController.Entry(name(child), relative(root, child), directoryEntry,
                 directoryEntry ? null : sizeOrNull(child)));
         }
+        // 到了工作区根目录，就不再给出向上一级的入口。
         String parent = directory.equals(root) ? null : relative(root, directory.getParent());
         return new SessionFilesController.TreeResponse(relative(root, directory), parent, entries, truncated);
     }
@@ -87,6 +90,7 @@ final class SessionFilesSupport {
         int max = limit == null || limit < 1 ? MAX_FLAT_ENTRIES : Math.min(limit, MAX_FLAT_LIMIT);
         List<String> files = new ArrayList<>();
         boolean truncated = false;
+        // 从浅到深逐层找文件，免得一个很深的子目录先用完名额。
         Deque<DirDepth> queue = new ArrayDeque<>();
         queue.add(new DirDepth(root, 0));
         while (!queue.isEmpty() && !truncated) {
@@ -97,6 +101,7 @@ final class SessionFilesSupport {
                 truncated = current.getDir().equals(root);
                 continue;
             }
+            // 这一层的文件先加入结果，还有空间才继续排入子目录。
             truncated = appendRegularFiles(root, regularFiles, files, max);
             if (!truncated) enqueueSubdirs(queue, subdirs, current.getDepth() + 1);
         }
@@ -117,9 +122,11 @@ final class SessionFilesSupport {
         }
     }
 
+    /** 不同预览方式用的数据不一样，文本、文档和媒体要分开返回。 */
     private static SessionFilesController.FileResponse readFileWorkspace(Path file, String path) throws IOException {
         long size = Files.size(file);
         UniversalFilePreviewService.PreviewMeta meta = UniversalFilePreviewService.classify(file);
+        // 文档和压缩包交给专门的读取器，只把提取出的内容送到前端。
         if ("docx".equals(meta.kind()) || "xlsx".equals(meta.kind()) || "pptx".equals(meta.kind())
             || "archive".equals(meta.kind())) {
             UniversalFilePreviewService.StructuredPreview structured =
@@ -127,28 +134,33 @@ final class SessionFilesSupport {
             return new SessionFilesController.FileResponse(path, size, false,
                 structured != null && structured.truncated(), null, meta.kind(), meta.mimeType(), structured, null);
         }
+        // 扩展名像数据库也可能是普通文本，确实能解析时才用表格预览。
         UniversalFilePreviewService.StructuredPreview sqlite = "sqlite".equals(meta.kind())
             ? UniversalFilePreviewService.parseStructured(file, meta.kind(), size) : null;
         if (sqlite != null) {
             return new SessionFilesController.FileResponse(path, size, false, sqlite.truncated(), null, meta.kind(),
                 meta.mimeType(), sqlite, null);
         }
+        // 媒体由页面另取原文件，这里只告诉它用哪种方式打开。
         if ("image".equals(meta.kind()) || "pdf".equals(meta.kind()) || "audio".equals(meta.kind())
             || "video".equals(meta.kind()) || "font".equals(meta.kind())) {
             return new SessionFilesController.FileResponse(path, size, false, false, null, meta.kind(),
                 meta.mimeType(), null, null);
         }
         String textMime = "text".equals(meta.kind()) ? meta.mimeType() : "text/plain";
+        // 超过在线预览上限就只看文件头，不把整个大文件读进来。
         if (size > MAX_PREVIEW_BYTES) return readOversizedPreview(file, path, size, textMime);
         byte[] bytes = Files.readAllBytes(file);
         if (Texts.isBinary(bytes)) {
             return new SessionFilesController.FileResponse(path, size, true, false, null, "binary",
                 "application/octet-stream", null, null);
         }
+        // 保留打开时的内容指纹，保存时用来检查是否有其他人也改过。
         return new SessionFilesController.FileResponse(path, size, false, false,
             new String(bytes, StandardCharsets.UTF_8), "text", textMime, null, sha256Hex(bytes));
     }
 
+    /** 大文件只抽取开头判断类型，不能把不完整的内容交给编辑器保存。 */
     private static SessionFilesController.FileResponse readOversizedPreview(Path file, String path, long size,
         String textMime) throws IOException {
         byte[] head;
@@ -168,10 +180,12 @@ final class SessionFilesSupport {
         PathValidator paths = new PathValidator(workspace);
         Path file = paths.resolve(path);
         String rel = relative(paths.root(), file);
+        // 在线编辑只准修改已有普通文件，创建和改受保护目录都不在这里做。
         Checks.isTrue(!isProtectedPath(rel),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不允许编辑受保护目录中的文件"));
         Checks.isTrue(Files.exists(file) && Files.isRegularFile(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅支持保存已存在的普通文件: " + path));
+        // 新旧内容都得检查大小，中文等多字节字符按编码后的实际长度计算。
         byte[] nextBytes = content.getBytes(StandardCharsets.UTF_8);
         Checks.isTrue(nextBytes.length <= MAX_PREVIEW_BYTES,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "文件内容超过在线编辑大小上限（512 KB）"));
@@ -182,6 +196,7 @@ final class SessionFilesSupport {
             byte[] existingBytes = Files.readAllBytes(file);
             Checks.isTrue(!Texts.isBinary(existingBytes),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "二进制文件不支持在线文本编辑"));
+            // 覆盖前和打开时的指纹比一次，保存成功再返回新指纹。
             verifyExpectedHash(existingBytes, expectedHash);
             FileTrees.writeAtomic(file, nextBytes);
             return new SessionFilesController.SaveFileResponse(rel, nextBytes.length, sha256Hex(nextBytes));
@@ -192,6 +207,7 @@ final class SessionFilesSupport {
         }
     }
 
+    /** 读不到某个子目录就跳过，连根目录都读不到且手头没有结果时才报错。 */
     private static boolean scanFlatDirectory(Path root, Path dir, boolean hasFiles, List<Path> subdirs,
         List<Path> regularFiles) {
         try (Stream<Path> stream = Files.list(dir)) {
@@ -205,6 +221,7 @@ final class SessionFilesSupport {
         }
     }
 
+    /** 目录和文件分别收集，链接不进队列，免得绕到项目之外。 */
     private static void classifyFlatEntry(Path child, List<Path> subdirs, List<Path> regularFiles) {
         if (Files.isSymbolicLink(child)) return;
         if (Files.isDirectory(child)) {
@@ -214,6 +231,7 @@ final class SessionFilesSupport {
         }
     }
 
+    /** 同一目录按名称顺序取文件，达到上限后告诉上层还有未展示的内容。 */
     private static boolean appendRegularFiles(Path root, List<Path> regularFiles, List<String> files, int max) {
         regularFiles.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
         for (Path file : regularFiles) {
@@ -223,6 +241,7 @@ final class SessionFilesSupport {
         return false;
     }
 
+    /** 限制继续往下找的层数，同一层的目录按名称排队。 */
     private static void enqueueSubdirs(Deque<DirDepth> queue, List<Path> subdirs, int nextDepth) {
         if (nextDepth > MAX_FLAT_DEPTH) return;
         subdirs.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
@@ -231,6 +250,7 @@ final class SessionFilesSupport {
         }
     }
 
+    /** 编辑器带回旧指纹时才能发现外部修改，这时返回冲突让用户重新读取。 */
     private static void verifyExpectedHash(byte[] existingBytes, String expectedHash) {
         if (expectedHash == null || expectedHash.isBlank()) return;
         Checks.isTrue(sha256Hex(existingBytes).equalsIgnoreCase(expectedHash.strip()),
@@ -253,6 +273,7 @@ final class SessionFilesSupport {
         return directory ? NOISY.contains(lower) : NOISY_FILES.contains(lower);
     }
 
+    /** 逐段检查路径，避免受保护目录藏在子目录里。 */
     private static boolean isProtectedPath(String relativePath) {
         String normalized = relativePath == null ? "" : relativePath.replace('\\', '/');
         for (String segment : normalized.split("/")) {
@@ -280,6 +301,7 @@ final class SessionFilesSupport {
         return fileName == null ? path.toString() : fileName.toString();
     }
 
+    /** 拿不到文件大小就留空，不要显示成空文件。 */
     private static Long sizeOrNull(Path path) {
         try {
             return Files.size(path);

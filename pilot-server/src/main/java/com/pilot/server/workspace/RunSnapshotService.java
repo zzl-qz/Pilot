@@ -59,6 +59,7 @@ public class RunSnapshotService implements SnapshotSink, CommandChangeTracker, A
             Checks.isNotNull(root, "root 不能为空").resolve(RunSnapshotStore.INTERNAL_SHADOW_DIR), root));
     }
 
+    /** 文件写入、命令执行和历史回退需要读写同一份快照记录。 */
     RunSnapshotService(ObjectMapper mapper, Path root, ShadowGitSnapshotStore shadowGit) {
         this.store = new RunSnapshotStore(mapper, root);
         this.runTracker = new RunSnapshotRunTracker(store, shadowGit);
@@ -226,6 +227,7 @@ public class RunSnapshotService implements SnapshotSink, CommandChangeTracker, A
         return store.conversation(runId);
     }
 
+    /** 附件清理也要查到检查点里保留的消息，免得续跑时找不到附件。 */
     @Override
     public AttachmentReferences.RunCheckpoint load(String runId) {
         ConversationCheckpoint checkpoint = conversation(runId);
@@ -271,12 +273,14 @@ public class RunSnapshotService implements SnapshotSink, CommandChangeTracker, A
         return begin(workspace, RunSnapshotCommandTracker.COMMAND_BASELINE_BUDGET_NANOS);
     }
 
+    /** 命令可能直接改文件，先等这一轮的起始快照，再给命令单独留一份对照。 */
     CommandChangeTracker.Handle begin(Path workspace, long budgetNanos) {
         runTracker.settleCurrentBaseline();
         return commandTracker.beginTracked(runTracker.currentContext(), workspace, budgetNanos,
             getClass() == RunSnapshotService.class, this::recordCommandFile);
     }
 
+    /** 后台命令可能在另一个线程结束，要按执行时记下的任务号归还变更。 */
     @Override
     public CommandChangeTracker.Result finish(CommandChangeTracker.Handle handle) {
         RunSnapshotRunContext active = handle == null ? null : runTracker.activeContext(handle.runId());
@@ -364,11 +368,13 @@ public class RunSnapshotService implements SnapshotSink, CommandChangeTracker, A
         return checkpoints.captureCheckpoint(workspace, this::recordCommandFile);
     }
 
+    /** 恢复检查点也是一次写入，前后都要通知本轮的快照记录。 */
     public synchronized boolean restoreCheckpoint(Path workspace, String handle) {
         return checkpoints.restoreCheckpoint(workspace, handle, this::recordCommandFile, this::beforeWrite,
             this::afterWrite);
     }
 
+    /** 单次回退先确认快照还在，再走与多轮回退相同的冲突检查。 */
     public synchronized RollbackReport rollback(String runId) {
         Checks.isTrue(meta(runId) != null, () -> new IllegalArgumentException("没有该运行的回滚快照: " + runId));
         return rollback(List.of(runId));

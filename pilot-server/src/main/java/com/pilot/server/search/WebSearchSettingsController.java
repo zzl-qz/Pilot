@@ -74,9 +74,11 @@ public class WebSearchSettingsController {
         String query = request == null || request.query() == null || request.query().isBlank() ? "Spring Boot 3"
             : request.query().strip();
         WebSearchSettings.UpdateCommand overrides = request == null ? null : request.toOverrides();
+        // 本次测试可以用页面上尚未保存的值，不动正在生效的设置。
         WebSearchConfig config = settings.probeConfig(overrides, WebSearchConfig.PublicSources.DEFAULT);
         ensureLocalRuntimeStartedIfNeeded(config);
 
+        // 临时改了代理就为这次测试单独建连接，结束后只关闭临时客户端。
         HttpClient tempClient =
             request != null && request.proxy() != null ? settings.createTemporaryClientIfNeeded(request.proxy()) : null;
         try {
@@ -88,6 +90,7 @@ public class WebSearchSettingsController {
             if (request != null && request.category() != null && !request.category().isBlank()) {
                 args.put("category", request.category().strip());
             }
+            // 把试过哪些来源、哪里失败也一起回给用户，便于判断哪个设置起了作用。
             WebSearchTool.SearchReport report = tool.executeDetailed(args, true);
             return new TestResponse(report.ok(), report.sourceId(), report.sourceLabel(), report.triedSources(),
                 report.hits(), report.answers(), report.warnings(), report.error(), report.elapsedMs());
@@ -107,6 +110,7 @@ public class WebSearchSettingsController {
         return settings.view(status, nativeSearchState());
     }
 
+    /** 选了 SearXNG，或自动模式下还没配 API 时，才需要检查是否启动本机搜索服务。 */
     private void ensureLocalRuntimeStartedIfNeeded(WebSearchConfig config) {
         boolean needsLocal = config.provider() == WebSearchProvider.SEARXNG
             || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty());
@@ -121,6 +125,7 @@ public class WebSearchSettingsController {
         return settings.view(status, nativeSearchState());
     }
 
+    /** 告诉设置页这次联网会用模型自带搜索还是 Pilot 里配置的搜索源。 */
     private WebSearchSettings.NativeSearchState nativeSearchState() {
         ModelRuntimeSettings modelRuntime = modelRuntimeProvider.getIfAvailable();
         if (modelRuntime == null) {
@@ -129,6 +134,7 @@ public class WebSearchSettingsController {
         try {
             ModelRuntimeSettings.View view = modelRuntime.current();
             boolean nativeWeb = view.nativeCapabilities() != null && view.nativeCapabilities().contains("WEB_SEARCH");
+            // 用户明确要求优先用 Pilot 时，即使模型支持搜索也要按用户选择显示。
             if (settings.preferPilotSearch()) {
                 return new WebSearchSettings.NativeSearchState(false,
                     "已开启「优先使用 Pilot 自配置搜索」：当前模型（" + view.model() + "）将统一调用下方配置的搜索源。");
@@ -140,6 +146,7 @@ public class WebSearchSettingsController {
             return new WebSearchSettings.NativeSearchState(false,
                 "当前模型（" + view.model() + "）未启用原生搜索，所有联网搜索均走下方 Pilot 配置。");
         } catch (RuntimeException ignored) {
+            // 模型当前不可查询时保留搜索设置页面，只略过这条提示。
             return new WebSearchSettings.NativeSearchState(false, "");
         }
     }

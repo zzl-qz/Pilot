@@ -57,6 +57,7 @@ class RunSnapshotCommandFallback {
         this.gitStatusOverride = gitStatus;
     }
 
+    /** 命令执行完后对比前后两棵树，任一环节失败都要换个办法核对。 */
     CommandChangeTracker.Result finishShadowCommand(CommandChangeTracker.Handle handle, Path workspace,
         CommandBaseline baseline, ExternalChangeSink externalChanges) {
         String beforeTree = baseline.getShadowTree();
@@ -66,12 +67,14 @@ class RunSnapshotCommandFallback {
                 handle.runId(), handle.id(), workspace, beforeTree);
             return fallbackAfterShadowCaptureFailure(handle, workspace, baseline, externalChanges);
         }
+        // 两次都拿到了快照，也要区分“没有差异”和“没能算出差异”。
         Optional<List<String>> diffOpt = shadowGit.diffNames(workspace, beforeTree, afterTreeOpt.get());
         if (diffOpt.isEmpty()) {
             log.warn("Shadow Git diff-tree 失败，尝试降级核对变更 runId={} commandId={} workspace={} beforeTree={}",
                 handle.runId(), handle.id(), workspace, beforeTree);
             return fallbackAfterShadowCaptureFailure(handle, workspace, baseline, externalChanges);
         }
+        // 先过滤 Git 忽略的临时文件，再把原件交给撤销记录。
         List<String> changed = filterGitIgnored(workspace, diffOpt.get());
         recordExternalChangesFromTree(handle.runId(), workspace, beforeTree, changed, externalChanges);
         return new CommandChangeTracker.Result(changed, true, "");
@@ -82,11 +85,13 @@ class RunSnapshotCommandFallback {
         if (workspace == null || !Files.isDirectory(workspace)) {
             return Optional.empty();
         }
+        // 未跟踪目录也要展开到每个文件，否则稍后没法逐个比对内容。
         var builder = new ProcessBuilder("git", "status", "--porcelain=v1", "-z", "--untracked-files=all")
             .directory(workspace.toFile());
         try {
             var captured = ProcessSupport.captureStdoutUtf8WithStdin(builder, new byte[0],
                 Duration.ofMillis(timeoutMillis), 4 * 1024 * 1024);
+            // 命令失败和成功读到空列表意义不同，前者不能证明没有改动。
             if (captured.exitCode() != 0) {
                 return Optional.empty();
             }
@@ -100,6 +105,7 @@ class RunSnapshotCommandFallback {
         }
     }
 
+    /** 同时收集工作区和暂存区里出现过的路径。 */
     static List<String> parseGitStatusPorcelainZ(String raw) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
@@ -111,12 +117,14 @@ class RunSnapshotCommandFallback {
             if (entry.length() < 4) {
                 continue;
             }
+            // 前两列是状态，第三列是分隔空格，后面的空格可能属于文件名。
             char statusX = entry.charAt(0);
             char statusY = entry.charAt(1);
             String path = entry.substring(3).replace('\\', '/');
             if (!path.isEmpty() && !path.endsWith("/")) {
                 paths.add(path);
             }
+            // 带 -z 时重命名和复制先给新名，后一个字段才是旧路径，两个都要核对。
             if ((statusX != 'R' && statusX != 'C' && statusY != 'R' && statusY != 'C') || i + 1 >= tokens.length) {
                 continue;
             }
@@ -132,6 +140,7 @@ class RunSnapshotCommandFallback {
             || !WorkspaceGit.insideGitRepo(workspace)) {
             return Set.of();
         }
+        // 路径可能带空格或换行，用空字符分开后一次交给 Git。
         ByteArrayOutputStream stdin = new ByteArrayOutputStream();
         for (String path : relativePaths) {
             stdin.writeBytes(path.getBytes(StandardCharsets.UTF_8));
@@ -141,6 +150,7 @@ class RunSnapshotCommandFallback {
         try {
             var captured = ProcessSupport.captureStdoutUtf8WithStdin(builder, stdin.toByteArray(),
                 Duration.ofMillis(GIT_IGNORE_TIMEOUT_MILLIS), 4 * 1024 * 1024);
+            // 只排除 Git 确实说要忽略的文件，查询失败时不擅自过滤。
             if (captured.exitCode() != 0 || captured.output().isEmpty()) {
                 return Set.of();
             }
@@ -153,6 +163,7 @@ class RunSnapshotCommandFallback {
         }
     }
 
+    /** 忽略规则只排除未跟踪的产物，已经纳入版本管理的文件仍要保留。 */
     static List<String> filterGitIgnored(Path workspace, List<String> paths) {
         if (paths.isEmpty()) {
             return List.of();
@@ -164,6 +175,7 @@ class RunSnapshotCommandFallback {
         return paths.stream().filter(name -> !ignoredOutputs.contains(name)).toList();
     }
 
+    /** 命令刚结束时文件可能还在变，稍等一下再尝试抓一次。 */
     private Optional<String> captureShadowPostTreeWithRetry(Path workspace) {
         Optional<String> afterTreeOpt = captureShadowPostTree(workspace);
         if (afterTreeOpt.isPresent()) return afterTreeOpt;
@@ -181,6 +193,7 @@ class RunSnapshotCommandFallback {
         return override != null ? override.apply(workspace) : shadowGit.captureTree(workspace);
     }
 
+    /** 工作区有 Git 就用状态清单缩小范围，否则只能按文件修改时间找线索。 */
     private CommandChangeTracker.Result fallbackAfterShadowCaptureFailure(CommandChangeTracker.Handle handle,
         Path workspace, CommandBaseline baseline, ExternalChangeSink externalChanges) {
         if (workspace == null || !Files.isDirectory(workspace)) {
@@ -193,6 +206,7 @@ class RunSnapshotCommandFallback {
         return fallbackViaLightweightScan(handle, workspace, baseline, externalChanges);
     }
 
+    /** 拿 Git 状态找候选文件，再用命令前的快照判断它们到底变没变。 */
     private CommandChangeTracker.Result fallbackViaGitStatus(CommandChangeTracker.Handle handle, Path workspace,
         CommandBaseline baseline, ExternalChangeSink externalChanges) {
         Function<Path, Optional<List<String>>> override = this.gitStatusOverride;
@@ -203,6 +217,7 @@ class RunSnapshotCommandFallback {
             return new CommandChangeTracker.Result(List.of(), false,
                 "命令执行后捕获 Shadow Git 快照失败，且工作区 git status --porcelain 降级核对失败");
         }
+        // 之前有改动、现在恢复干净的文件也发生了变化，所以两次清单都得看。
         Set<String> candidates = new LinkedHashSet<>(baseline.getBeforeGitStatusPaths());
         candidates.addAll(afterStatusOpt.get());
         List<String> visible = filterGitIgnored(workspace, new ArrayList<>(candidates));
@@ -213,8 +228,10 @@ class RunSnapshotCommandFallback {
         return new CommandChangeTracker.Result(changed, true, "Shadow Git 后置快照捕获失败，已降级通过工作区 git status 完成变更核对");
     }
 
+    /** 没有 Git 状态可查时，限时扫描磁盘上最近动过的文件。 */
     private CommandChangeTracker.Result fallbackViaLightweightScan(CommandChangeTracker.Handle handle, Path workspace,
         CommandBaseline baseline, ExternalChangeSink externalChanges) {
+        // 给文件时间戳留点误差，避免漏掉命令刚开始时写入的文件。
         long minMtime = baseline.getStartedAtMillis() > 0L
             ? Math.max(0L, baseline.getStartedAtMillis() - FALLBACK_MTIME_SKEW_MILLIS) : 0L;
         long deadline = System.nanoTime() + FALLBACK_LIGHTWEIGHT_TIMEOUT_NANOS;
@@ -230,6 +247,7 @@ class RunSnapshotCommandFallback {
                         abortReason[0] = "扫描超时";
                         return FileVisitResult.TERMINATE;
                     }
+                    // 跳过快照目录，否则可能把自己的备份当成命令产物。
                     if (!directory.equals(workspace)
                         && (directory.toAbsolutePath().normalize().startsWith(snapshotRoot)
                             || RunSnapshotStore.COMMAND_IGNORED_DIRECTORIES.contains(directory.getFileName().toString()))) {
@@ -243,6 +261,7 @@ class RunSnapshotCommandFallback {
                     if (!attributes.isRegularFile() || Files.isSymbolicLink(file)) {
                         return FileVisitResult.CONTINUE;
                     }
+                    // 即使没有符合时间条件的文件，遍历数量和用时也不能无限增长。
                     visited[0]++;
                     if (visited[0] > FALLBACK_LIGHTWEIGHT_MAX_FILES) {
                         abortReason[0] = "文件数超过轻量核对上限 " + FALLBACK_LIGHTWEIGHT_MAX_FILES;
@@ -263,12 +282,14 @@ class RunSnapshotCommandFallback {
             return new CommandChangeTracker.Result(List.of(), false,
                 "命令执行后捕获 Shadow Git 快照失败，且轻量文件核对失败：" + RunSnapshotStore.describe(failure));
         }
+        // 中途停下说明清单不完整，不能拿部分结果当成已核对完。
         if (abortReason[0] != null) {
             log.warn("Shadow Git 后置快照轻量降级中止 runId={} workspace={} reason={}", handle.runId(), workspace,
                 abortReason[0]);
             return new CommandChangeTracker.Result(List.of(), false,
                 "命令执行后捕获 Shadow Git 快照失败，且轻量文件核对中止（" + abortReason[0] + "）");
         }
+        // 改过时间不一定改过内容，最后还要回头和原件比。
         List<String> changed = verifyChangedCandidatesAgainstTree(handle.runId(), workspace, baseline.getShadowTree(),
             recentlyTouched, externalChanges);
         log.warn("Shadow Git 后置快照已降级完成变更核对 mode=lightweight-scan runId={} commandId={} changedCount={}",
@@ -276,6 +297,7 @@ class RunSnapshotCommandFallback {
         return new CommandChangeTracker.Result(changed, true, "Shadow Git 后置快照捕获失败，已降级通过轻量文件变更核对");
     }
 
+    /** 逐个核对候选项，只把内容确实不同或无法排除变化的路径报给上层。 */
     private List<String> verifyChangedCandidatesAgainstTree(String runId, Path workspace, String beforeTree,
         List<String> candidates, ExternalChangeSink externalChanges) {
         List<String> changed = new ArrayList<>();
@@ -285,24 +307,28 @@ class RunSnapshotCommandFallback {
         return changed.stream().distinct().sorted().toList();
     }
 
+    /** 区分新建、删除和修改，把命令执行前的文件状态记下来供撤销。 */
     private void verifySingleCandidate(String runId, Path workspace, String beforeTree, String name,
         List<String> changed, ExternalChangeSink externalChanges) {
         Path resolved = workspace.resolve(name).normalize();
         if (!resolved.startsWith(workspace)) return;
         byte[] beforeBytes = shadowGit.readBlob(workspace, beforeTree, name).orElse(null);
         boolean existsNow = Files.isRegularFile(resolved);
+        // 前后都没这个文件就略过，只有现在才有的文件不需要备份原件。
         if (beforeBytes == null && !existsNow) return;
         if (beforeBytes == null) {
             changed.add(name);
             externalChanges.record(runId, resolved, new SnapshotSink.FileSnapshot(false, null, ""));
             return;
         }
+        // 原来有文件时，删除和内容变更都需要留下原来的字节。
         if (existsNow && !isDiskFileDifferent(resolved, beforeBytes)) return;
         changed.add(name);
         externalChanges.record(runId, resolved,
             new SnapshotSink.FileSnapshot(true, beforeBytes, RunSnapshotStore.hash(beforeBytes)));
     }
 
+    /** 差异清单只有路径，还得回到旧树中取出能用于恢复的内容。 */
     private void recordExternalChangesFromTree(String runId, Path workspace, String beforeTree, List<String> changed,
         ExternalChangeSink externalChanges) {
         for (String name : changed) {
@@ -315,6 +341,7 @@ class RunSnapshotCommandFallback {
         }
     }
 
+    /** 大小不同直接算变化，太大或读不了的文件也不能轻易认定没变。 */
     private static boolean isDiskFileDifferent(Path file, byte[] beforeBytes) {
         try {
             long size = Files.size(file);

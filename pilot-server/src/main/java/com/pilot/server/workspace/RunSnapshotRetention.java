@@ -42,10 +42,12 @@ class RunSnapshotRetention {
         }
         int removed = 0;
         for (String runId : runIds) {
+            // 还在运行的任务可能正在写快照，不能跟着历史记录一起删。
             if (runId == null || runId.isBlank() || isActiveRun.test(runId)) {
                 continue;
             }
             String safeName = RunSnapshotStore.sanitize(runId);
+            // 清理的是指定任务的目录，撤销记录和影子仓库都不在范围内。
             if (isReservedDir(safeName)) {
                 continue;
             }
@@ -68,6 +70,7 @@ class RunSnapshotRetention {
         Path root = store.getRoot();
         if (!Files.isDirectory(root)) return 0;
         List<Path> dirs;
+        // 先列完目录再逐个删除，别一边遍历目录流一边改里面的内容。
         try (Stream<Path> entries = Files.list(root)) {
             dirs = entries.filter(Files::isDirectory).toList();
         } catch (IOException e) {
@@ -98,6 +101,7 @@ class RunSnapshotRetention {
         }
         List<SnapshotDirEntry> candidates = new ArrayList<>();
         long totalBytes = 0L;
+        // 先把能识别的快照占用量加起来，没超出容量就不用删。
         for (Path directory : dirs) {
             SnapshotDirEntry inspected = inspectSnapshotDir(directory);
             if (inspected == null) continue;
@@ -114,6 +118,7 @@ class RunSnapshotRetention {
         for (SnapshotDirEntry entry : candidates) {
             if (totalBytes <= maxBytes) break;
             if (entry.getDirectory().equals(newestDirectory)) continue;
+            // 每删一份都要重新确认这轮任务仍能清理，拿不到保护锁就停。
             AutoCloseable guard = scopeSupplier.get();
             if (guard == null) break;
             if (!deleteCandidateIfUnprotected(entry, guard, protectedCheck)) continue;
@@ -131,6 +136,7 @@ class RunSnapshotRetention {
         long totalBytes = 0L;
         int runs = 0;
         try (Stream<Path> entries = Files.list(root)) {
+            // 只统计实际目录，不能顺着链接把外面的文件也算进来。
             for (Path dir : entries.filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).toList()) {
                 runs++;
                 totalBytes += RunSnapshotStore.directorySize(dir);
@@ -141,11 +147,13 @@ class RunSnapshotRetention {
         return new SnapshotUsage(totalBytes, runs);
     }
 
+    /** 只有过期且不受保护的任务目录可以清理。 */
     private boolean purgeDirectoryIfOlder(Path directory, Instant cutoff, Set<String> protectedRunIds) {
         String dirName = directory.getFileName().toString();
         if (isReservedDir(dirName)) return false;
         try {
             Path metaFile = directory.resolve(RunSnapshotStore.META_FILE);
+            // 目录名可能经过替换，优先用清单里的原始任务号核对保护列表。
             String runId = Files.isRegularFile(metaFile) ? store.readMeta(metaFile).runId() : dirName;
             if (protectedRunIds.contains(runId)
                 || !Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) {
@@ -159,6 +167,7 @@ class RunSnapshotRetention {
         }
     }
 
+    /** 先收集时间和占用量，挑出值得清理的目录，暂不删除。 */
     private SnapshotDirEntry inspectSnapshotDir(Path directory) {
         String dirName = directory.getFileName().toString();
         if (isReservedDir(dirName)) return null;
@@ -173,6 +182,7 @@ class RunSnapshotRetention {
         }
     }
 
+    /** 从选中到真正删除之间任务状态可能改变，拿到锁再核对一次。 */
     private static boolean deleteCandidateIfUnprotected(SnapshotDirEntry entry, AutoCloseable guard,
         Predicate<String> protectedCheck) {
         try (guard) {

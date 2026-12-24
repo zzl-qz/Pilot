@@ -55,6 +55,7 @@ public class ArtifactCommentService {
         this.products = Checks.isNotNull(products, "WorkProductService 不能为空");
     }
 
+    /** 先核对成果属于当前对话，再按发表顺序列出评论。 */
     public List<ArtifactComment> list(String sessionId, String productId) {
         products.get(sessionId, productId);
         return store.list(KIND).stream().map(row -> mapper.readValue(row.payload(), ArtifactComment.class))
@@ -62,6 +63,7 @@ public class ArtifactCommentService {
             .sorted(Comparator.comparing(ArtifactComment::createdAt)).toList();
     }
 
+    /** 新评论先留在成果下，等用户点提交时再合并成修改要求。 */
     public synchronized ArtifactComment add(String sessionId, String productId, String rawAnchor, String rawQuote,
         String rawBody) {
         products.get(sessionId, productId);
@@ -69,6 +71,7 @@ public class ArtifactCommentService {
         Checks.isTrue(body.length() <= MAX_BODY_CHARS, "评论内容不能超过 " + MAX_BODY_CHARS + " 字符");
         String anchor = Copies.trimmed(rawAnchor);
         Checks.isTrue(anchor.length() <= MAX_ANCHOR_CHARS, "评论位置标注不能超过 " + MAX_ANCHOR_CHARS + " 字符");
+        // 评论正文和位置要完整保留，只有用作提示的原文摘录可以截短。
         String quote = Copies.trimmed(rawQuote);
         if (quote.length() > MAX_QUOTE_CHARS) {
             quote = quote.substring(0, MAX_QUOTE_CHARS) + "…";
@@ -81,6 +84,7 @@ public class ArtifactCommentService {
         return created;
     }
 
+    /** 评论编号是单独生成的，删除前还要核对它对应的对话和成果。 */
     public synchronized void delete(String sessionId, String productId, String commentId) {
         products.get(sessionId, productId);
         AutomationStore.Document row =
@@ -94,6 +98,7 @@ public class ArtifactCommentService {
     /** 将指定产物上所有未提交评论整合成结构化修改反馈，并标记为已提交。 */
     public synchronized SubmitResult submitOpenComments(String sessionId, String productId) {
         WorkProductService.Product product = products.get(sessionId, productId);
+        // 保留每条待提交评论的原记录，稍后改状态还要用到各自的版本号。
         List<StoredComment> openEntries = new ArrayList<>();
         for (AutomationStore.Document row : store.list(KIND)) {
             ArtifactComment comment = mapper.readValue(row.payload(), ArtifactComment.class);
@@ -120,6 +125,7 @@ public class ArtifactCommentService {
                 prompt.append("【位置：").append(item.anchor()).append("】");
             }
             prompt.append(item.body()).append('\n');
+            // 摘录可能横跨几行，合到一行后就不会和下一条意见混在一起。
             if (!item.quote().isEmpty()) {
                 prompt.append("   > 原文摘录：").append(item.quote().replace('\n', ' ')).append('\n');
             }
@@ -134,6 +140,7 @@ public class ArtifactCommentService {
         return new SubmitResult(updatedList.size(), prompt.toString().strip(), List.copyOf(updatedList));
     }
 
+    /** 删除对话时，待提交和已经提交的评论都一起清掉。 */
     public synchronized void deleteBySession(String sessionId) {
         for (AutomationStore.Document row : store.list(KIND)) {
             ArtifactComment comment = mapper.readValue(row.payload(), ArtifactComment.class);

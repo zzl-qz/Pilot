@@ -44,6 +44,7 @@ public class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAttachmen
             + "只能读当前会话的附件，其它路径会被拒绝。";
     }
 
+    /** 先确认当前会话能读这个附件，再把确定下来的文件交给普通读文件工具。 */
     @Override
     protected ToolResult executeResult(Args args) {
         try {
@@ -54,6 +55,7 @@ public class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAttachmen
         }
     }
 
+    /** 读取范围听调用方的，文件路径只能用已经核对过的那个。 */
     private static Map<String, Object> buildReadArgs(Path file, Args args) {
         Map<String, Object> resolved = new HashMap<>();
         resolved.put("path", file.toString());

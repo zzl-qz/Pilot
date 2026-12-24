@@ -64,6 +64,7 @@ public class ShadowGitSnapshotStore {
         Path tempExclude = tmpDir.resolve("exc-" + token);
         try {
             Files.createDirectories(tmpDir);
+            // 先排除存放快照的目录，免得把上次的备份也算进这次快照。
             Optional<List<String>> extraExcludes =
                 ShadowGitSupport.collectDynamicExcludes(normalized, shadowRoot, snapshotRoot);
             if (extraExcludes.isEmpty()) {
@@ -80,6 +81,7 @@ public class ShadowGitSnapshotStore {
             }
             // 用户 Git 仓里可能存在被 .gitignore 命中但已强制跟踪的源码文件，显式补进索引
             stageUserTrackedIgnoredFiles(repoDir, normalized, tempIndex);
+            // 这里只写出目录树，不需要在用户的仓库里生成一次提交。
             ExecResult tree = ShadowGitSupport.execGit(repoDir, normalized, tempIndex, List.of("git", "write-tree"),
                 null);
             if (tree.getExitCode() != 0) {
@@ -103,6 +105,7 @@ public class ShadowGitSnapshotStore {
         if (workspace == null || !isValidTree(fromTree) || !isValidTree(toTree) || !isAvailable()) {
             return Optional.empty();
         }
+        // 树编号相同才可以直接说没有改动，这和取不到对比结果不同。
         if (fromTree.equals(toTree)) {
             return Optional.of(List.of());
         }
@@ -111,6 +114,7 @@ public class ShadowGitSnapshotStore {
         if (repoOpt.isEmpty()) {
             return Optional.empty();
         }
+        // 递归列出变化的文件名，用空字符分隔，保留路径里的换行。
         ExecResult result = ShadowGitSupport.execGit(repoOpt.get(), normalized, null,
             List.of("git", "diff-tree", "-r", "--no-commit-id", "--name-only", "-z", fromTree, toTree), null);
         if (result.getExitCode() != 0) {
@@ -128,6 +132,7 @@ public class ShadowGitSnapshotStore {
             || !isAvailable()) {
             return Optional.empty();
         }
+        // 路径要作为树中的文件名使用，先排除绝对路径和非法片段。
         String normalizedPath = relativePath.replace('\\', '/');
         if (normalizedPath.startsWith("/") || normalizedPath.contains("..") || normalizedPath.indexOf('\0') >= 0) {
             return Optional.empty();
@@ -137,6 +142,7 @@ public class ShadowGitSnapshotStore {
         if (repoOpt.isEmpty()) {
             return Optional.empty();
         }
+        // 从指定的历史版本读原始字节，不看当前磁盘上的文件。
         return ShadowGitSupport.readBlobBytes(repoOpt.get(), normalized, tree + ":" + normalizedPath);
     }
 
@@ -144,6 +150,7 @@ public class ShadowGitSnapshotStore {
         return tree != null && SHA_HEX.matcher(tree).matches();
     }
 
+    /** 用户仓库已经跟踪的文件，即使后来被忽略也得补进影子仓库。 */
     private static void stageUserTrackedIgnoredFiles(Path repoDir, Path normalized, Path tempIndex) {
         if (!WorkspaceGit.insideGitRepo(normalized)) return;
         List<String> trackedIgnored = ShadowGitSupport.userTrackedIgnoredFiles(normalized);
@@ -153,13 +160,16 @@ public class ShadowGitSnapshotStore {
             List.of("git", "add", "-f", "--pathspec-from-file=-", "--pathspec-file-nul"), stdin);
     }
 
+    /** 查历史时只找已有仓库，不能临时建一个空仓库冒充旧记录。 */
     private Optional<Path> existingRepo(Path workspace) {
         Path repoDir = shadowRoot.resolve(ShadowGitSupport.workspaceKey(workspace));
         return Files.isRegularFile(repoDir.resolve("HEAD")) ? Optional.of(repoDir) : Optional.empty();
     }
 
+    /** 每个工作区用自己的影子仓库存快照，不占用用户正在操作的 Git 仓库。 */
     private Optional<Path> ensureRepo(Path workspace) {
         String key = ShadowGitSupport.workspaceKey(workspace);
+        // 同一个工作区第一次可能有几个请求同时进来，只允许初始化一次。
         Object lock = repoLocks.computeIfAbsent(key, ignored -> new Object());
         synchronized (lock) {
             Path repoDir = shadowRoot.resolve(key);
@@ -168,6 +178,7 @@ public class ShadowGitSnapshotStore {
             }
             try {
                 Files.createDirectories(repoDir);
+                // 准备独立的空配置，不让用户全局 Git 设置影响快照。
                 Path emptyConfig = repoDir.resolve("empty.gitconfig");
                 if (!Files.exists(emptyConfig)) {
                     Files.writeString(emptyConfig, "", StandardCharsets.UTF_8);
@@ -178,6 +189,7 @@ public class ShadowGitSnapshotStore {
                     log.debug("初始化 Shadow Git 失败 repo={} out={}", repoDir, init.getOutput());
                     return Optional.empty();
                 }
+                // 快照要保留原来的换行符，也要能处理长路径和非英文文件名。
                 ShadowGitSupport.execGit(repoDir, workspace, null, List.of("git", "config", "core.autocrlf", "false"),
                     null);
                 ShadowGitSupport.execGit(repoDir, workspace, null, List.of("git", "config", "core.safecrlf", "false"),

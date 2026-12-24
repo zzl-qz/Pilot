@@ -172,6 +172,7 @@ public class RemoteDeviceTokenService {
         }
     }
 
+    /** 先移除已过期的配对码，还没腾出名额就移除最先到期的那一个。 */
     private void prunePendingInvites(Instant now) {
         pendingInvites.entrySet().removeIf(entry -> !entry.getValue().getExpiresAt().isAfter(now));
         while (pendingInvites.size() >= MAX_PENDING_INVITES) {
@@ -184,6 +185,7 @@ public class RemoteDeviceTokenService {
         }
     }
 
+    /** 兼容带 Bearer 前缀和直接提交的令牌，只有设备令牌才交给设备列表验证。 */
     private static String extractDeviceToken(String raw) {
         if (raw == null || raw.isBlank()) {
             return null;
@@ -192,6 +194,7 @@ public class RemoteDeviceTokenService {
         return stripped.startsWith(TOKEN_PREFIX) && stripped.length() > TOKEN_PREFIX.length() ? stripped : null;
     }
 
+    /** 先用用户自己取的名字，其次看配对时的备注，最后从浏览器信息里猜。 */
     private static String resolveDeviceName(String explicitName, String hint, String userAgent) {
         String cleaned = clip(explicitName, MAX_NAME_LENGTH);
         if (!cleaned.isEmpty()) {
@@ -204,6 +207,7 @@ public class RemoteDeviceTokenService {
         return inferNameFromUserAgent(userAgent);
     }
 
+    /** 用户没填设备名时，让设备列表尽量能看出是哪台机器、哪个浏览器。 */
     private static String inferNameFromUserAgent(String userAgent) {
         if (userAgent == null || userAgent.isBlank()) {
             return "远程浏览器";
@@ -211,6 +215,7 @@ public class RemoteDeviceTokenService {
         String lower = userAgent.toLowerCase(Locale.ROOT);
         String os = detectOs(lower);
         String browser = detectBrowser(lower);
+        // 只认出系统或浏览器时就只显示那一项，都认不出才用通用名称。
         if (os.isEmpty() && browser.isEmpty()) {
             return "远程浏览器";
         }
@@ -220,13 +225,16 @@ public class RemoteDeviceTokenService {
         return browser.isEmpty() ? os : os + " · " + browser;
     }
 
+    /** 同一段浏览器信息里可能同时出现手机系统和桌面系统的名字。 */
     private static String detectOs(String lower) {
+        // 先认 iPhone 和 iPad，它们的浏览器信息里也会提到 Mac OS。
         if (lower.contains("iphone")) {
             return "iPhone";
         }
         if (lower.contains("ipad")) {
             return "iPad";
         }
+        // Android 的浏览器信息通常也带 Linux，要先识别 Android。
         if (lower.contains("android")) {
             return "Android";
         }
@@ -239,6 +247,7 @@ public class RemoteDeviceTokenService {
         return lower.contains("linux") ? "Linux" : "";
     }
 
+    /** Edge 可能也写着 Chrome，Chrome 又可能带 Safari，先看更具体的标识。 */
     private static String detectBrowser(String lower) {
         if (lower.contains("edg/")) {
             return "Edge";
@@ -252,6 +261,7 @@ public class RemoteDeviceTokenService {
         return lower.contains("safari/") ? "Safari" : "";
     }
 
+    /** 配对链接还要在后面拼路径，先去掉末尾多余的斜杠。 */
     private static String normalizeBaseUrl(String baseUrl) {
         if (baseUrl == null || baseUrl.isBlank()) {
             return "";

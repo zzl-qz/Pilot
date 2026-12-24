@@ -7,6 +7,7 @@ import java.nio.file.Path;
  */
 public record HistoryFileChange(Path root, Path target, byte[] before, byte[] after) {
 
+    /** 前后两份内容都得自己留一份，避免调用方复用字节数组时连撤销记录也跟着变。 */
     public HistoryFileChange {
         root = root.toAbsolutePath().normalize();
         target = target.toAbsolutePath().normalize();

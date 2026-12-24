@@ -40,6 +40,7 @@ class GitWorktreeRegistry {
         this.dataDir = Checks.isNotNull(dataDir, "dataDir 不能为空");
     }
 
+    /** 默认存放位置落在当前仓库里时，改去用户目录，避免把新工作区嵌回原仓库。 */
     Path location(Path root, String id) {
         Path inside = dataDir.file("worktrees", id);
         if (!inside.startsWith(root)) {
@@ -59,6 +60,7 @@ class GitWorktreeRegistry {
         return dir;
     }
 
+    /** 记住工作区从哪个仓库、哪次提交分出来，交回时按这里的起点算差异。 */
     void store(GitWorktrees.Meta meta) {
         Properties properties = new Properties();
         properties.setProperty("id", meta.id());
@@ -66,6 +68,7 @@ class GitWorktreeRegistry {
         properties.setProperty("base", meta.base());
         properties.setProperty("branch", meta.branch());
         properties.setProperty("commit", meta.commit());
+        // 来源分支和新工作区自己的分支可能不一样，要分开保存。
         if (meta.worktreeBranch() != null && !meta.worktreeBranch().isBlank()) {
             properties.setProperty("worktreeBranch", meta.worktreeBranch());
         }
@@ -77,6 +80,7 @@ class GitWorktreeRegistry {
         }
     }
 
+    /** 读取独立工作区登记，同时兼容早期未写独立分支名的记录。 */
     GitWorktrees.Meta load(Path file) {
         Properties properties = new Properties();
         try (InputStreamReader reader = new InputStreamReader(Files.newInputStream(file), StandardCharsets.UTF_8)) {
@@ -87,6 +91,7 @@ class GitWorktreeRegistry {
         String id = properties.getProperty("id");
         String path = properties.getProperty("path");
         String base = properties.getProperty("base");
+        // 编号、实际位置和原仓库缺一个就找不回工作区，不能当作有效登记。
         if (id == null || path == null || base == null) {
             return null;
         }
@@ -94,6 +99,7 @@ class GitWorktreeRegistry {
             properties.getProperty("commit", ""), properties.getProperty("worktreeBranch", ""));
     }
 
+    /** 目录已经删除时也可能留下登记，两步失败的处理方式不同。 */
     void deleteRegistration(String id) {
         try {
             Files.deleteIfExists(registryDir().resolve(id + ".properties"));
@@ -102,6 +108,7 @@ class GitWorktreeRegistry {
         }
     }
 
+    /** 创建中途失败时，清理错误附在最初的异常后面。 */
     void deleteRegistrationQuietly(String id, RuntimeException failure) {
         try {
             Files.deleteIfExists(registryDir().resolve(id + ".properties"));
@@ -110,6 +117,7 @@ class GitWorktreeRegistry {
         }
     }
 
+    /** 路径可能有别名或已经被删，真实路径和原来的绝对路径都试一次。 */
     Optional<GitWorktrees.Meta> findByPath(Path path) {
         if (path == null) return Optional.empty();
         String wantedReal = GitWorktreeProcess.normalizePath(path);
@@ -147,6 +155,7 @@ class GitWorktreeRegistry {
             for (Path file : files
                 .filter(item -> REGISTRATION_FILE_PATTERN.matcher(item.getFileName().toString()).matches()).sorted()
                 .toList()) {
+                // 登记文件不能是链接，文件名还必须和里面的编号一致。
                 Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS),
                     () -> new IOException("worktree 登记不可读取：" + file));
                 GitWorktrees.Meta meta = load(file);
@@ -158,6 +167,7 @@ class GitWorktreeRegistry {
         }
     }
 
+    /** 从备份恢复登记也要检查编号，不能把任意路径拼到登记目录下。 */
     void restoreRegistration(GitWorktrees.Meta meta) {
         Checks.isNotNull(meta, "meta 不能为空");
         Checks.isTrue(meta.id() != null && WORKTREE_ID_PATTERN.matcher(meta.id()).matches(), "worktree 登记标识无效");
@@ -182,6 +192,7 @@ class GitWorktreeRegistry {
         return removed;
     }
 
+    /** 移除读不出有效记录或目录已经消失的登记，实际工作区文件不在这里删。 */
     private int deleteMissingRegistrations(List<Path> propFiles) throws IOException {
         int removed = 0;
         for (Path file : propFiles) {
@@ -202,6 +213,7 @@ class GitWorktreeRegistry {
             return List.of();
         }
         List<GitWorktrees.Entry> entries = new ArrayList<>();
+        // 同一仓库可能开了多个独立工作区，分支列表按仓库保存一份。
         Map<String, Map<String, String>> nativeBranchCache = new LinkedHashMap<>();
         for (GitWorktrees.Meta meta : metas) {
             Path base = Path.of(meta.base());
@@ -209,6 +221,7 @@ class GitWorktreeRegistry {
                 continue;
             }
             Path path = Path.of(meta.path());
+            // 目录被手动删掉时也保留这条登记供页面识别。
             boolean exists = Files.isDirectory(path);
             List<String> changed = exists ? changedFiles(meta) : List.of();
             String branchLabel = resolveEntryBranchLabel(meta, base, path, exists, nativeBranchCache);
@@ -218,6 +231,7 @@ class GitWorktreeRegistry {
         return List.copyOf(entries);
     }
 
+    /** 优先展示登记时保存的分支名，旧记录再从 Git 查。 */
     private String resolveEntryBranchLabel(GitWorktrees.Meta meta, Path base, Path path, boolean exists,
         Map<String, Map<String, String>> nativeBranchCache) {
         if (meta.worktreeBranch() != null && !meta.worktreeBranch().isBlank()) {
@@ -232,6 +246,7 @@ class GitWorktreeRegistry {
         return cached != null ? cached : GitWorktreeProcess.currentBranch(path);
     }
 
+    /** 一次查出同一仓库各工作区的分支。直接检出某次提交时，显示它的短编号。 */
     private static Map<String, String> loadNativeBranches(Path base) {
         Map<String, String> map = new LinkedHashMap<>();
         GitWorktreeProcess.inspectWorktreesNative(base).ifPresent(res -> {
@@ -245,10 +260,12 @@ class GitWorktreeRegistry {
         return map;
     }
 
+    /** 以创建时保存的提交为起点，列出现在比当时多了哪些改动。 */
     private static List<String> changedFiles(GitWorktrees.Meta meta) {
         Path copy = Path.of(meta.path());
         Path index = null;
         try {
+            // 只在临时索引中把所有改动放到一起，不能动用户实际暂存的文件。
             index = GitWorktreeProcess.createTempIndex("pilot-status-");
             Map<String, String> env = GitWorktreeProcess.indexEnv(index);
             if (GitWorktreeProcess.command(copy, env, null, "read-tree", meta.commit()).getExit() != 0) {
@@ -257,6 +274,7 @@ class GitWorktreeRegistry {
             if (GitWorktreeProcess.command(copy, env, null, "add", "--all", "--", ".").getExit() != 0) {
                 return List.of();
             }
+            // 只要文件名，按空字符分隔才能保留名称里的空格和换行。
             CommandResult names =
                 GitWorktreeProcess.command(copy, env, null, "diff", "--cached", "--name-only", "-z", meta.commit(),
                     "--");

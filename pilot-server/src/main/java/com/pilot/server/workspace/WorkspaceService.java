@@ -75,6 +75,7 @@ public class WorkspaceService {
         return roots(home, startup, roots);
     }
 
+    /** 把用户目录、工作区等常用位置放在一起，相同路径只显示一次。 */
     static List<RootEntry> roots(Path home, Path startup, List<Path> roots) {
         Map<Path, RootEntry> entries = new LinkedHashMap<>();
         entries.put(key(home), new RootEntry(home.toString(), "主目录"));
@@ -91,6 +92,7 @@ public class WorkspaceService {
         Path directory = rawPath == null || rawPath.isBlank() ? home() : requireDirectory(rawPath);
         List<Path> dirs;
         try (Stream<Path> stream = Files.list(directory)) {
+            // 选择工作区时只列目录，先过滤再排序，最后才限制显示数量。
             dirs = stream.filter(Files::isDirectory).filter(path -> !isNoisy(path))
                 .sorted(Comparator.comparing(path -> path.getFileName().toString().toLowerCase(Locale.ROOT))).toList();
         } catch (IOException e) {
@@ -104,6 +106,7 @@ public class WorkspaceService {
             children.add(new DirectoryEntry(child.getFileName().toString(), child.toAbsolutePath().toString()));
         }
 
+        // 文件系统根目录没有上一级，页面要据此关掉返回上层的入口。
         Path parent = directory.getParent();
         return new BrowseResult(directory.toString(), displayName(directory),
             parent == null ? null : parent.toAbsolutePath().toString(), Files.isDirectory(directory.resolve(".git")),
@@ -116,6 +119,7 @@ public class WorkspaceService {
         Path path;
         try {
             Path given = Path.of(cleanPath);
+            // 相对路径按服务启动时的目录解释，再检查结果能不能当工作区用。
             path = (given.isAbsolute() ? given : Path.of("").toAbsolutePath().resolve(given)).normalize();
         } catch (InvalidPathException e) {
             throw new IllegalArgumentException("非法路径: " + rawPath);
@@ -124,6 +128,7 @@ public class WorkspaceService {
         Checks.isTrue(Files.isDirectory(path), "不是目录: " + path);
         Checks.isTrue(Files.isReadable(path), "目录不可读: " + path);
         try {
+            // 尽量返回同一个实际目录，遇到不同路径别名时也能认出来。
             return path.toRealPath();
         } catch (IOException e) {
             return path;
@@ -145,6 +150,7 @@ public class WorkspaceService {
         if (trimmed.isEmpty() || ".".equals(trimmed)) {
             return root;
         }
+        // 先按工作区边界解析，再检查文件最后指向的真实位置。
         Path file = new PathValidator(root).resolve(trimmed);
         Path real;
         try {
@@ -152,18 +158,21 @@ public class WorkspaceService {
         } catch (IOException e) {
             throw new IllegalArgumentException("文件不存在或无法访问");
         }
+        // 服务数据目录可能改过位置，不能只靠查找名为 .pilot 的目录来挡。
         Path privateRoot = dataDir == null ? null : realPath(dataDir.root());
         Checks.isTrue(!(privateRoot != null && real.startsWith(privateRoot) && !root.startsWith(privateRoot))
             && !hasPilotDirectory(root, real), "禁止访问 .pilot 数据目录");
         return real;
     }
 
+    /** 允许直接访问哪些目录，要看默认配置、已登记项目和会话绑定。 */
     private boolean isRegistered(Path requested) {
         String configuredWorkspace = agentProperties.workspace();
         if (configuredWorkspace != null && !configuredWorkspace.isBlank()
             && requested.startsWith(realPath(Path.of(configuredWorkspace)))) {
             return true;
         }
+        // 项目可能包含多个文件夹，选中其中一个的子目录也算。
         for (Project project : projects == null ? List.<Project>of() : projects.list()) {
             if (projectContains(project, requested)) return true;
         }
@@ -175,6 +184,7 @@ public class WorkspaceService {
         return false;
     }
 
+    /** 一个项目可以有多个根目录，请求路径落在任意一个下面即可。 */
     private static boolean projectContains(Project project, Path requested) {
         for (String folder : project.folders()) {
             if (requested.startsWith(realPath(Path.of(folder)))) return true;
@@ -190,6 +200,7 @@ public class WorkspaceService {
         }
     }
 
+    /** 从目标文件逐级往上找，防止漏掉藏在子目录里的 .pilot。 */
     private static boolean hasPilotDirectory(Path root, Path file) {
         Path current = file;
         while (current != null && !current.equals(root) && current.startsWith(root)) {
@@ -211,6 +222,7 @@ public class WorkspaceService {
         return NOISY_DIRECTORIES.contains(name);
     }
 
+    /** 盘符或文件系统根目录没有文件名，直接用完整路径显示。 */
     private static String displayName(Path path) {
         Path fileName = path.getFileName();
         return fileName == null ? path.toString() : fileName.toString();

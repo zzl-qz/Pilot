@@ -56,6 +56,7 @@ public class BrowserControlService implements BrowserEventListener {
         runtime.setLaneListener(this::onLaneChanged);
     }
 
+    /** 接管请求到来前，要能判断会话里有没有人正在看浏览器。 */
     @Autowired(required = false)
     public void setHandoffs(BrowserHandoffBroker handoffs) {
         this.handoffs = handoffs;
@@ -156,6 +157,7 @@ public class BrowserControlService implements BrowserEventListener {
         return actions.cancelHandoff(sessionId, browserSessionId, reason);
     }
 
+    /** 没启用操作记录时也给页面一份能直接展示的空列表。 */
     public Map<String, Object> evidence(String sessionId, String runId, int limit) {
         if (evidence == null) {
             return Map.of("items", List.of(), "summary", Map.of("total", 0));
@@ -207,6 +209,7 @@ public class BrowserControlService implements BrowserEventListener {
         return actions.stopTab(sessionId, tabId, targetBrowserSessionId);
     }
 
+    /** 同一对话可能开了多个浏览器，先找回对应的对话再分发事件。 */
     @Override
     public void onEvent(String sessionId, String kind, JsonNode payload) {
         String parentId = "browser-closed".equals(kind) ? "" : runtime.parentSessionOf(sessionId);
@@ -240,6 +243,7 @@ public class BrowserControlService implements BrowserEventListener {
         streamHub.shutdown();
     }
 
+    /** 镜像帧只留最新一张，免得看画面的人一直在追旧帧。 */
     private void handleMirrorFrame(String parentId, String sessionId, JsonNode payload) {
         navState.recordBackendMode(parentId, sessionId, payload);
         BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(parentId);
@@ -253,6 +257,7 @@ public class BrowserControlService implements BrowserEventListener {
         }
     }
 
+    /** 给动作标上来自哪个浏览器，切换画面时还能看到各自的上一步。 */
     private void handleAgentAction(String parentId, String sessionId, JsonNode payload) {
         navState.recordBackendMode(parentId, sessionId, payload);
         JsonNode enriched = BrowserControlServiceNavState.withBrowserSessionId(payload, sessionId);
@@ -266,10 +271,12 @@ public class BrowserControlService implements BrowserEventListener {
         }
     }
 
+    /** 浏览器开始自动操作后，跟随它切画面并通知前端。 */
     private void handleControlState(String parentId, String sessionId, JsonNode payload) {
         navState.recordBackendMode(parentId, sessionId, payload);
         boolean active = payload.path("agentControlled").asBoolean(false);
         String controlStatus = payload.path("controlStatus").asString("");
+        // 先记下谁在操作，再决定是否切换，免得界面读到旧状态。
         runtime.recordControlState(sessionId, active, controlStatus);
         if (active) {
             actions.autoFollowActiveLane(parentId, sessionId);
@@ -277,11 +284,13 @@ public class BrowserControlService implements BrowserEventListener {
         JsonNode enriched = BrowserControlServiceNavState.withBrowserSessionId(payload, sessionId);
         BrowserControlServiceStreamHub.SessionState state = streamHub.stateOf(parentId);
         if (state != null) {
+            // 既要更新这一条控制状态，也要刷新整个对话的浏览器列表。
             streamHub.broadcast(state, "control-state", enriched.toString());
             streamHub.broadcast(state, "state", actions.statePayload(parentId));
         }
     }
 
+    /** 停止控制还要暂停后续交互，不能只把界面上的操作标志关掉。 */
     private void handleControlStopped(String parentId, String sessionId, JsonNode payload) {
         runtime.recordControlState(sessionId, false, "");
         runtime.setInteractionsPaused(sessionId, true);
@@ -293,8 +302,10 @@ public class BrowserControlService implements BrowserEventListener {
         }
     }
 
+    /** 每个浏览器都记住最新地址，只有正在看的那个能更新当前地址栏。 */
     private void handleNavigation(String parentId, String sessionId, JsonNode payload) {
         navState.recordBackendMode(parentId, sessionId, payload);
+        // 即使暂时没人订阅，也得为下次打开面板记住这次跳转。
         BrowserControlServiceNavState.NavSnapshot updated = navState.cacheNavEvent(parentId, sessionId, payload);
         JsonNode enriched = updated.getPayload() == null
             ? BrowserControlServiceNavState.withBrowserSessionId(payload, sessionId) : updated.getPayload();
@@ -302,6 +313,7 @@ public class BrowserControlService implements BrowserEventListener {
         if (state == null) {
             return;
         }
+        // 切换画面和写入地址要用同一把锁，避免显示另一个页面的地址。
         synchronized (state) {
             state.laneNavs.put(sessionId, enriched);
             if (sessionId.equals(state.activeLane)) {
@@ -311,6 +323,7 @@ public class BrowserControlService implements BrowserEventListener {
         }
     }
 
+    /** 后台浏览器的标签列表先存着，等用户切过去再显示。 */
     private void handleTabs(String parentId, String sessionId, JsonNode payload) {
         navState.recordBackendMode(parentId, sessionId, payload);
         JsonNode enriched = BrowserControlServiceNavState.withBrowserSessionId(payload, sessionId);

@@ -43,6 +43,7 @@ final class EgoBrowserProcessSupport {
         if (explicit != null && isRunnableFile(explicit)) {
             return explicit.toAbsolutePath().normalize();
         }
+        // 显式指定的命令用不了时，先查 PATH，再查常见安装目录。
         List<String> names = HostOs.isWindows(osName) ? List.of("ego-browser.exe", "ego-browser.cmd", "ego-browser")
             : List.of("ego-browser");
         String pathVar = envIgnoreCase(env, "PATH");
@@ -55,6 +56,7 @@ final class EgoBrowserProcessSupport {
         return null;
     }
 
+    /** Windows 盘符本身带冒号，拆分 PATH 要用分号。 */
     private static Path locateInPathEnv(String pathVar, String osName, List<String> names) {
         if (pathVar.isBlank()) return null;
         String sep = HostOs.isWindows(osName) ? ";" : ":";
@@ -79,6 +81,7 @@ final class EgoBrowserProcessSupport {
     static List<Path> standardInstallCandidates(String osName, Path home, Map<String, String> env) {
         List<Path> list = new ArrayList<>();
         if (HostOs.isWindows(osName)) {
+            // Windows 用户可能改过本地应用目录，只有找不到环境变量才按默认位置拼。
             String localAppData = envIgnoreCase(env, "LOCALAPPDATA");
             Path base = localAppData.isBlank() ? home.resolve("AppData").resolve("Local") : Path.of(localAppData);
             list.add(base.resolve("ego").resolve("bin").resolve("ego-browser.exe"));
@@ -137,6 +140,7 @@ final class EgoBrowserProcessSupport {
             writeStdinAndClose(process, stdin);
             StringBuilder stdout = new StringBuilder();
             StringBuilder stderr = new StringBuilder();
+            // 两个输出流一起读，免得其中一个管道写满后进程卡住。
             Thread outReader = readStreamAsync(process.getInputStream(), stdout);
             Thread errReader = readStreamAsync(process.getErrorStream(), stderr);
             boolean finished = process.waitFor(Math.max(1000L, timeout.toMillis()), TimeUnit.MILLISECONDS);
@@ -144,10 +148,12 @@ final class EgoBrowserProcessSupport {
                 ProcessSupport.terminate(process);
                 throw new IOException("执行超时（" + timeout.toSeconds() + "s）");
             }
+            // 进程退出时读线程可能还没拿到最后一行，给它们一点时间收尾。
             outReader.join(1000L);
             errReader.join(1000L);
             return new CommandOutput(process.exitValue(), stdout.toString(), stderr.toString());
         } finally {
+            // 等待途中抛错或被中断，也不能把子进程留在后台。
             if (process.isAlive()) {
                 ProcessSupport.terminate(process);
             }
@@ -158,6 +164,7 @@ final class EgoBrowserProcessSupport {
     static JsonNode parseResultPayload(ObjectMapper mapper, CommandOutput out) {
         String stdout = Copies.text(out.getStdout());
         String stderr = Copies.text(out.getStderr());
+        // 结果标记通常在标准输出里，也可能被工具写到错误流。
         JsonNode found = scanMarker(mapper, stdout);
         if (found != null) {
             return found;
@@ -166,6 +173,7 @@ final class EgoBrowserProcessSupport {
         if (found != null) {
             return found;
         }
+        // 两边都没找到结果，只取一小段错误信息方便排查。
         String detail = Copies.firstNonBlank(stderr, stdout, "exitCode=" + out.getExitCode());
         if (detail.length() > 400) {
             detail = detail.substring(0, 400) + "…";
@@ -181,6 +189,7 @@ final class EgoBrowserProcessSupport {
         List<String> lines = new ArrayList<>();
         for (String line : LINE_BREAK.split(stdout)) {
             String trimmed = line.strip();
+            // 过滤升级通知和空行，免得界面把提示当成版本号。
             if (!trimmed.isEmpty() && !trimmed.startsWith("[ego-browser:notice]")) {
                 lines.add(trimmed);
             }
@@ -208,6 +217,7 @@ final class EgoBrowserProcessSupport {
         String title = payload.path("title").asString("");
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("engine", "ego");
+        // 只有确实拿到的字段才放进回复，缺少网址时别覆盖已知的页面信息。
         if (!url.isEmpty()) {
             meta.put("url", url);
         }
@@ -240,6 +250,7 @@ final class EgoBrowserProcessSupport {
         return compact.length() > 24 ? compact.substring(0, 24) : compact;
     }
 
+    /** 脚本写完就关闭输入流，哪怕脚本为空也得让对端知道输入结束。 */
     private static void writeStdinAndClose(Process process, String stdin) throws IOException {
         if (stdin == null || stdin.isEmpty()) {
             process.getOutputStream().close();
@@ -251,9 +262,11 @@ final class EgoBrowserProcessSupport {
         }
     }
 
+    /** 从末尾找这次执行的结果，跳过普通日志。 */
     private static JsonNode scanMarker(ObjectMapper mapper, String stream) {
         if (stream == null || stream.isEmpty()) return null;
         String[] lines = LINE_BREAK.split(stream);
+        // 同一次输出里可能有多行带标记，只取最后一行。
         for (int i = lines.length - 1; i >= 0; i--) {
             String line = lines[i].strip();
             if (!line.startsWith(EgoBrowserBackend.RESULT_MARKER)) continue;
@@ -267,6 +280,7 @@ final class EgoBrowserProcessSupport {
         return null;
     }
 
+    /** 把读进程输出的工作放到单独的线程，主线程还能控制超时。 */
     private static Thread readStreamAsync(InputStream stream, StringBuilder target) {
         Thread thread = new Thread(() -> {
             try (InputStream in = stream) {
@@ -284,6 +298,7 @@ final class EgoBrowserProcessSupport {
         return path != null && Files.isRegularFile(path) && Files.isExecutable(path);
     }
 
+    /** 不同的启动方式可能把 PATH 写成 Path。 */
     private static String envIgnoreCase(Map<String, String> env, String key) {
         if (env == null || key == null) {
             return "";
@@ -292,6 +307,7 @@ final class EgoBrowserProcessSupport {
         if (exact != null) {
             return exact;
         }
+        // 先用完全同名的键，没找到再忽略大小写。
         for (Map.Entry<String, String> entry : env.entrySet()) {
             if (key.equalsIgnoreCase(entry.getKey()) && entry.getValue() != null) {
                 return entry.getValue();
@@ -300,6 +316,7 @@ final class EgoBrowserProcessSupport {
         return "";
     }
 
+    /** 给任务空间名加上由会话号算出的短后缀，减少同名冲突。 */
     private static String shortHash(String input) {
         int hash = 0x811c9dc5;
         for (int i = 0; i < input.length(); i++) {

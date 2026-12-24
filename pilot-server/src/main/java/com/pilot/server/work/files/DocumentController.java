@@ -55,6 +55,7 @@ public class DocumentController {
         return respond(() -> documents.get(sessionId, id));
     }
 
+    /** 提交编辑时带上打开文档时的版本号，别人先保存了就提示刷新。 */
     @PutMapping("/documents/{id}")
     public ResponseEntity<?> update(@PathVariable String sessionId, @PathVariable String id,
         @RequestBody(required = false) JsonNode body) {
@@ -67,6 +68,7 @@ public class DocumentController {
         return respond(() -> documents.versions(sessionId, id));
     }
 
+    /** version 用来检查期间有没有人改过文档，target_version 指定要恢复哪一版。 */
     @PostMapping("/documents/{id}/rollback")
     public ResponseEntity<?> rollback(@PathVariable String sessionId, @PathVariable String id,
         @RequestBody(required = false) JsonNode body) {
@@ -85,6 +87,7 @@ public class DocumentController {
         return respond(() -> documents.artifacts(sessionId, id));
     }
 
+    /** 按导出时的文件名和格式提供下载，即使源文档后来又改过。 */
     @GetMapping("/documents/{id}/artifacts/{artifactId}/download")
     public ResponseEntity<?> download(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String artifactId) {
@@ -107,6 +110,7 @@ public class DocumentController {
         return value != null && value.isTextual() ? value.asText() : null;
     }
 
+    /** 版本号从 1 开始。缺少版本号或类型不对时传 -1，让版本检查明确报错。 */
     private static long number(JsonNode body, String field) {
         JsonNode value = body == null ? null : body.path(field);
         return value != null && value.isNumber() ? value.asLong() : -1;

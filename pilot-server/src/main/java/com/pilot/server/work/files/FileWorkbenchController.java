@@ -56,6 +56,7 @@ public class FileWorkbenchController {
         return ResponseEntity.ok(files.preview(sessionId, id));
     }
 
+    /** 预览按页返回图片，浏览器不用安装能打开原文件的应用。 */
     @GetMapping("/{id}/preview/{page}")
     public ResponseEntity<byte[]> previewPage(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable int page) throws IOException {
@@ -63,6 +64,7 @@ public class FileWorkbenchController {
         return ResponseEntity.ok().contentType(MediaType.IMAGE_PNG).body(image.content());
     }
 
+    /** 把原文件名按 UTF-8 编码到下载响应里，保留中文等非 ASCII 字符。 */
     @GetMapping("/{id}/download")
     public ResponseEntity<byte[]> download(@PathVariable String sessionId, @PathVariable String id) throws IOException {
         FileWorkbenchService.Download file = files.download(sessionId, id);
@@ -78,6 +80,7 @@ public class FileWorkbenchController {
         return ResponseEntity.ok(files.open(sessionId, id));
     }
 
+    /** 没填标题或摘要也能发布，服务会根据文件名补上。 */
     @PostMapping("/{id}/publish")
     public ResponseEntity<?> publish(@PathVariable String sessionId, @PathVariable String id,
         @RequestBody(required = false) JsonNode body) throws IOException {
@@ -98,6 +101,7 @@ public class FileWorkbenchController {
         return ResponseEntity.ok(files.snapshot(sessionId, id, label));
     }
 
+    /** 回退会改动工作区里的原文件，服务会先为当前内容保留一份快照。 */
     @PostMapping("/{id}/revert")
     public ResponseEntity<?> revert(@PathVariable String sessionId, @PathVariable String id, @RequestBody JsonNode body)
         throws IOException {

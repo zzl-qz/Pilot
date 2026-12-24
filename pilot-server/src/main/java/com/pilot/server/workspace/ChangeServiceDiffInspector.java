@@ -76,6 +76,7 @@ final class ChangeServiceDiffInspector {
             String path = entry.getKey();
             String code = entry.getValue();
             int[] stat = stats.get(path);
+            // 新文件还没进 Git 时查不到行数，按整个文件新增来算。
             if (stat == null && countsAsWholeFile(code)) {
                 stat = new int[] {countTextLines(workspace.resolve(path)), 0};
             }
@@ -101,6 +102,7 @@ final class ChangeServiceDiffInspector {
         boolean gitRepository = ChangeServiceGitSupport.hasGitMetadata(root);
         List<String> wanted = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
+        // 一次任务可能反复改同一个文件，保留首次出现的顺序，每个路径只统计一次。
         for (String raw : paths == null ? List.<String>of() : paths) {
             String path = ChangeServiceGitSupport.safeRelative(raw);
             if (path != null && seen.add(path)) {
@@ -146,6 +148,7 @@ final class ChangeServiceDiffInspector {
             ResolvedPatch resolved =
                 resolveFilePatch(root, path, chunk, "??".equals(status) || (!head && "A".equals(status)));
             truncated = truncated || resolved.isTruncated();
+            // 先累加行数，再按整轮的显示上限截短补丁，避免把没显示的改动漏算。
             addedTotal += resolved.getAdded();
             removedTotal += resolved.getRemoved();
             files.add(new ChangeService.RunFileChange(path, status == null ? "M" : status, resolved.getAdded(),
@@ -175,6 +178,7 @@ final class ChangeServiceDiffInspector {
             wanted.addAll(scan.getRenameSources());
         }
         String chunk = diffChunks(root, List.copyOf(wanted), head).get(relative);
+        // Git 可能没有给出新文件的补丁，这时要从磁盘内容补出新增的行。
         ResolvedPatch resolved = resolveFilePatch(root, relative, chunk,
             "??".equals(status) || "A".equals(status) || (!head && status == null));
         boolean truncated =
@@ -185,14 +189,17 @@ final class ChangeServiceDiffInspector {
             resolved.getRemoved(), body, truncated);
     }
 
+    /** 单文件优先用原生库查，返回空值时交给调用方换一种方式取。 */
     private static ChangeService.FilePatch nativeSingleFileDiff(Path root, String relative, boolean head,
         String status) {
+        // 重命名要对照两个路径，新文件还没有可供比较的旧内容。
         if (!head || status == null || status.indexOf('R') >= 0 || "??".equals(status)) return null;
         PilotNativeGit.WorkingDiffResult res = PilotNativeGit.workingDiff(root, List.of(relative), "head", 3)
             .filter(PilotNativeGit.WorkingDiffResult::gitRepo).orElse(null);
         if (res == null) return null;
         for (PilotNativeGit.WorkingFileDiff file : res.files()) {
             if (!relative.equals(file.path())) continue;
+            // 二进制文件只列统计数据，不把原始内容塞进文本预览。
             String rawDiff = file.binary() ? "" : file.diff();
             boolean truncated = res.truncated() || rawDiff.length() > ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS;
             String body =
@@ -202,6 +209,7 @@ final class ChangeServiceDiffInspector {
         return null;
     }
 
+    /** 优先用 Git 给出的补丁，还未跟踪的新文件才需要自己拼。 */
     private static ResolvedPatch resolveFilePatch(Path root, String path, String chunk, boolean allowSynthetic) {
         if (chunk != null) {
             // 二进制补丁只有一行「Binary files … differ」，没有可读内容
@@ -221,6 +229,7 @@ final class ChangeServiceDiffInspector {
     private static Map<String, String> diffChunks(Path root, List<String> paths, boolean head) {
         List<String> command = new ArrayList<>(
             List.of("git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--unified=3"));
+        // 有提交历史就和最近一次提交比，暂存与未暂存的改动都能看到。
         if (head) {
             command.add("HEAD");
         }
@@ -230,6 +239,7 @@ final class ChangeServiceDiffInspector {
         StringBuilder buffer = new StringBuilder();
         for (String line : output.split("\n", -1)) {
             if (line.startsWith("diff --git ")) {
+                // 读到下一个文件头才知道上一份补丁结束，最后一份在循环外另存。
                 flushChunk(chunks, current, buffer);
                 current = matchPath(line, paths);
             }
@@ -245,12 +255,14 @@ final class ChangeServiceDiffInspector {
         buffer.setLength(0);
     }
 
+    /** 从补丁头找对应文件，先完整匹配，再考虑重命名。 */
     private static String matchPath(String header, List<String> paths) {
         for (String path : paths) {
             if (header.equals("diff --git a/" + path + " b/" + path)) {
                 return path;
             }
         }
+        // 旧名和新名不同时，按目标路径归到新文件下面。
         int marker = header.lastIndexOf(" b/");
         if (marker < 0) {
             return null;
@@ -264,6 +276,7 @@ final class ChangeServiceDiffInspector {
         return null;
     }
 
+    /** 按相同的文件范围查行数，避免预览截短后少算改动。 */
     private static Map<String, int[]> numstat(Path root, boolean head) {
         List<String> command = new ArrayList<>(
             List.of("git", "-c", "core.quotePath=false", "diff", "--numstat", "--no-color", "--no-ext-diff"));
@@ -273,6 +286,7 @@ final class ChangeServiceDiffInspector {
         return parseNumstat(ChangeServiceGitSupport.exec(root, command));
     }
 
+    /** 每行依次是新增行数、删除行数和路径，以最后使用的路径为准。 */
     private static Map<String, int[]> parseNumstat(String output) {
         Map<String, int[]> result = new LinkedHashMap<>();
         if (output == null || output.isBlank()) {
@@ -288,6 +302,7 @@ final class ChangeServiceDiffInspector {
         return result;
     }
 
+    /** 二进制文件用横杠表示没有行数，不能直接转数字。 */
     private static int parseStat(String raw) {
         if (raw == null || raw.isBlank() || "-".equals(raw)) {
             return 0;
@@ -299,6 +314,7 @@ final class ChangeServiceDiffInspector {
         }
     }
 
+    /** Git 可能只写出重命名时变化的那一段，公共目录和后缀要保留。 */
     private static String renameDestination(String path) {
         int arrow = path.indexOf(" => ");
         if (arrow < 0) {
@@ -317,6 +333,7 @@ final class ChangeServiceDiffInspector {
         return code.indexOf('?') >= 0 || code.indexOf('A') >= 0;
     }
 
+    /** 只为可预览的小文本统计行数，别为了一个数字读完整个大文件。 */
     private static int countTextLines(Path absolute) {
         try {
             if (!Files.isRegularFile(absolute) || Files.size(absolute) > ChangeService.MAX_TEXT_PREVIEW_BYTES
@@ -335,6 +352,7 @@ final class ChangeServiceDiffInspector {
         return chunk.startsWith("Binary files ") || chunk.contains("\nBinary files ");
     }
 
+    /** 先取一小段判断，读不到时也不冒险按文本展示。 */
     private static boolean isBinary(Path path) {
         try (InputStream input = Files.newInputStream(path)) {
             return Texts.isBinary(input.readNBytes(Texts.BINARY_SAMPLE_BYTES));
@@ -350,6 +368,7 @@ final class ChangeServiceDiffInspector {
         }
         String text;
         try {
+            // 文件太大就先判断是不是文本，只给可读文本提示已截断。
             if (Files.size(absolute) > ChangeService.MAX_TEXT_PREVIEW_BYTES) {
                 return isBinary(absolute) ? new SyntheticDiff("", 0, false)
                     : new SyntheticDiff(ChangeServiceGitSupport.FILE_DIFF_TRUNCATED, 0, true);
@@ -362,6 +381,7 @@ final class ChangeServiceDiffInspector {
         } catch (IOException e) {
             return new SyntheticDiff("", 0, false);
         }
+        // 新文件没有旧内容，按从空文件开始逐行新增的格式展示。
         List<String> lines = text.lines().toList();
         List<String> shown = lines.subList(0, Math.min(lines.size(), MAX_UNTRACKED_LINES));
         StringBuilder out = new StringBuilder();
@@ -373,6 +393,7 @@ final class ChangeServiceDiffInspector {
         for (String line : shown) {
             out.append('+').append(line).append('\n');
         }
+        // 展示时可以省略后面的行，行数统计仍按整个文件算。
         boolean truncated = lines.size() > shown.size();
         if (truncated) {
             out.append("… 已省略 ").append(lines.size() - shown.size()).append(" 行 …\n");

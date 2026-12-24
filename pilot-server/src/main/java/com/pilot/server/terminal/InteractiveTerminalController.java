@@ -122,6 +122,7 @@ public class InteractiveTerminalController {
         return ApiErrors.message(HttpStatus.INTERNAL_SERVER_ERROR, error.getMessage());
     }
 
+    /** 优先用打开终端时指定的目录，再找对话的工作区。都没有就让终端服务选默认目录。 */
     private Path resolveWorkspace(String sessionId, String requestedWorkspace) {
         if (requestedWorkspace != null && !requestedWorkspace.isBlank()) {
             return Path.of(requestedWorkspace.strip());

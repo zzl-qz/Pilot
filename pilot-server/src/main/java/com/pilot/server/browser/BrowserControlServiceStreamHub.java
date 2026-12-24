@@ -86,6 +86,7 @@ class BrowserControlServiceStreamHub {
         controls.execute(task);
     }
 
+    /** 订阅成功就补发当前画面和待接管请求，不用等浏览器再操作一次。 */
     SseEmitter subscribe(String sessionId, SseEmitter emitter, boolean capture,
         Function<String, String> statePayloadSupplier, Function<String, String> pendingHandoffSupplier) {
         while (true) {
@@ -110,6 +111,7 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 断开的连接不能再占着待发画面和发送锁。 */
     void unsubscribe(String sessionId, SseEmitter emitter) {
         emitterLocks.remove(emitter);
         clearEmitterQueue(emitter);
@@ -122,6 +124,7 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 真正需要采集画面的状态发生变化时，才通知浏览器切换。 */
     void setCapture(String sessionId, boolean capture) {
         SessionState state = states.get(sessionId);
         if (state == null) {
@@ -136,6 +139,7 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 先停掉原来的画面采集，再打开目标浏览器的采集。 */
     void switchMirrorLane(SessionState state, String previous, String target) {
         if (previous.equals(target) || !state.capturing()) return;
         controls.execute(() -> {
@@ -144,6 +148,7 @@ class BrowserControlServiceStreamHub {
         });
     }
 
+    /** 浏览器关了就清掉各页缓存，免得重连时看见上次的画面。 */
     void clearAllOnBrowserClosed(JsonNode payload) {
         String encoded = payload.toString();
         for (SessionState state : states.values()) {
@@ -159,6 +164,7 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 只给订了画面的连接发图，其他状态通知所有订阅者。 */
     void broadcast(SessionState state, String name, String data) {
         List<SseEmitter> targets;
         synchronized (state) {
@@ -171,10 +177,12 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 停机时先断开订阅，再丢掉来不及发出去的事件。 */
     void onContextClosed() {
         for (SessionState state : List.copyOf(states.values())) {
             List<SseEmitter> emitters;
             synchronized (state) {
+                // 锁内只取走连接，关闭时可能触发注销回调，放到锁外做。
                 emitters = List.copyOf(state.subscribers.keySet());
                 state.subscribers.clear();
             }
@@ -203,10 +211,12 @@ class BrowserControlServiceStreamHub {
         broadcastExecutor.shutdownNow();
     }
 
+    /** 新连接先拿当前状态，再补齐它正在看的那一页。 */
     private void replayInitialSnapshot(SessionState state, String sessionId, SseEmitter emitter, boolean capture,
         Function<String, String> statePayloadSupplier, Function<String, String> pendingHandoffSupplier) {
         push(state, emitter, "state", statePayloadSupplier.apply(sessionId));
         JsonNode activeNav = state.laneNavs.getOrDefault(state.activeLane, state.navigation);
+        // 每次发送都可能发现对端已经断线，后续就不用再发了。
         if (state.subscribers.containsKey(emitter) && activeNav != null) {
             push(state, emitter, "nav", activeNav.toString());
         }
@@ -219,6 +229,7 @@ class BrowserControlServiceStreamHub {
             push(state, emitter, "tabs", activeTabs.toString());
         }
         if (!state.subscribers.containsKey(emitter)) return;
+        // 即使不看实时画面，也要能收到等待人工接管的提示。
         String handoffJson = pendingHandoffSupplier.apply(sessionId);
         if (handoffJson != null) push(state, emitter, "handoff", handoffJson);
         JsonNode activeFrame = state.laneFrames.getOrDefault(state.activeLane, state.frame);
@@ -227,6 +238,7 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 每个连接独立排队，慢连接只保留最新画面，尽量给操作事件留位置。 */
     private void enqueueDelivery(SseEmitter emitter, QueuedEvent event) {
         if (broadcastExecutor.isShutdown()) {
             return;
@@ -236,15 +248,18 @@ class BrowserControlServiceStreamHub {
         synchronized (queue) {
             boolean isFrame = "frame".equals(event.getName());
             if (isFrame) {
+                // 画面可以跳帧，队里已经排满其他消息时这帧就不发了。
                 queue.pending.removeIf(existing -> "frame".equals(existing.getName()));
                 if (queue.pending.size() >= MAX_QUEUED_EVENTS) {
                     return;
                 }
             } else if (queue.pending.size() >= MAX_QUEUED_EVENTS
                 && !queue.pending.removeIf(existing -> "frame".equals(existing.getName()))) {
+                // 没有旧画面可以让位，才丢掉最早的事件。
                 queue.pending.pollFirst();
             }
             queue.pending.addLast(event);
+            // 同一个队列只派一个人顺序发送，避免后来的消息先到。
             shouldSchedule = !queue.draining;
             if (shouldSchedule) {
                 queue.draining = true;
@@ -255,17 +270,20 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 从同一条连接的队列里依次取消息，在锁外发送。 */
     private void drainEmitterQueue(SseEmitter emitter, EmitterQueue queue) {
         while (true) {
             QueuedEvent next;
             synchronized (queue) {
                 next = queue.pending.pollFirst();
+                // 队列见空和释放发送标记必须一起做，避免漏掉刚排进来的消息。
                 if (next == null) {
                     queue.draining = false;
                     return;
                 }
             }
             if (pushAsync(next.getState(), emitter, next.getName(), next.getData())) continue;
+            // 发送失败后不再重试，剩下的都是给这条旧连接的。
             synchronized (queue) {
                 queue.pending.clear();
                 queue.draining = false;
@@ -287,6 +305,7 @@ class BrowserControlServiceStreamHub {
         }
     }
 
+    /** 先结束这次发送再清理断开的连接，避免和取消订阅互相等锁。 */
     private boolean pushAsync(SessionState state, SseEmitter emitter, String name, String data) {
         boolean disconnected = false;
         synchronized (sendLock(emitter)) {
@@ -347,6 +366,7 @@ class BrowserControlServiceStreamHub {
     private void controlCapture(SessionState state) {
         boolean capture = state.capturing();
         String target = state.activeLane;
+        // 停采后不能再给新连接推送上一次留下的画面。
         if (!capture) {
             state.frame = null;
             state.laneFrames.remove(target);

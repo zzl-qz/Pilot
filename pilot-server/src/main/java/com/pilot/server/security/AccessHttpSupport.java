@@ -114,6 +114,7 @@ class AccessHttpSupport {
         return false;
     }
 
+    /** 经过多层代理时，取最开始那一段协议判断用户访问的是否为 HTTPS。 */
     private static boolean forwardedHttps(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-Proto");
         return forwarded != null && "https".equalsIgnoreCase(forwarded.split(",", 2)[0].strip());

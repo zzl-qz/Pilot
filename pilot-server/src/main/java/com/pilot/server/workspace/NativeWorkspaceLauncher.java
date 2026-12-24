@@ -25,6 +25,7 @@ final class NativeWorkspaceLauncher {
     private NativeWorkspaceLauncher() {
     }
 
+    /** 选中的是文件时，从文件所在目录打开终端。 */
     static UniversalFilePreviewService.OpenResult openTerminal(Path target) {
         Path targetDir =
             Files.isDirectory(target) ? target : (target.getParent() == null ? target : target.getParent());
@@ -37,6 +38,7 @@ final class NativeWorkspaceLauncher {
             "请确认本机终端程序可用，或改用工作台内「命令」面板执行命令。");
     }
 
+    /** 把文件和行号交给本机能找到的编辑器，找不到时告诉用户还能怎么打开。 */
     static UniversalFilePreviewService.OpenResult openIde(Path target, Integer line) {
         LaunchPlan plan = ideLaunchPlan(target, line, HostOs.name(), System.getenv());
         if (plan == null) {
@@ -50,6 +52,7 @@ final class NativeWorkspaceLauncher {
             "调用 " + plan.getLabel() + " 失败", "请确认编辑器已安装且命令行入口正常。");
     }
 
+    /** 只等启动命令报出明显错误，不一直等到用户关掉窗口。 */
     static UniversalFilePreviewService.OpenResult runLauncher(List<String> command, Path workdir, String successMessage,
         String failurePrefix, String alternative) {
         try {
@@ -59,8 +62,10 @@ final class NativeWorkspaceLauncher {
                 builder.directory(workdir.toFile());
             }
             Process process = builder.start();
+            // 另开线程读错误信息，避免主线程一直卡在读取上。
             var stderrTask = new FutureTask<>(() -> ProcessSupport.readBoundedBytes(process.getErrorStream(), 2048));
             Thread.startVirtualThread(stderrTask);
+            // 有的命令交给现有窗口就退出，有的进程会跟着窗口一直运行。
             if (!process.waitFor(750, TimeUnit.MILLISECONDS) || process.exitValue() == 0) {
                 return new UniversalFilePreviewService.OpenResult(true, successMessage, "");
             }
@@ -77,6 +82,7 @@ final class NativeWorkspaceLauncher {
         }
     }
 
+    /** 启动失败时只短暂等一下错误信息，没拿到也要及时返回。 */
     private static String readStderrDetail(FutureTask<byte[]> stderrTask) {
         try {
             String decoded = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS));
@@ -94,6 +100,7 @@ final class NativeWorkspaceLauncher {
             return new LaunchPlan("Terminal", List.of("open", "-a", "Terminal", normalized.toString()), normalized);
         }
         if (HostOs.isWindows(osName)) {
+            // Windows 优先打开 Windows Terminal，没装时用系统命令提示符。
             Path wt = resolveExecutable("wt", environment, true);
             if (wt != null) {
                 return new LaunchPlan("Windows Terminal", List.of(wt.toString(), "-d", normalized.toString()),
@@ -103,6 +110,7 @@ final class NativeWorkspaceLauncher {
                 List.of("cmd.exe", "/c", "start", "Pilot Terminal", "/D", normalized.toString(), "cmd.exe"),
                 normalized);
         }
+        // Linux 桌面没有统一的终端程序，按顺序找本机有的那个。
         for (String term : List.of("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "kitty",
             "alacritty", "wezterm", "xterm")) {
             Path exe = resolveExecutable(term, environment, false);
@@ -116,6 +124,7 @@ final class NativeWorkspaceLauncher {
     /** 跨平台 IDE 启动方案：按常见编辑器顺序探测 CLI（支持 file:line 跳转），macOS 额外兜底标准 /Applications 应用包。 */
     static LaunchPlan ideLaunchPlan(Path target, Integer line, String osName, Map<String, String> environment) {
         Path normalized = target.toAbsolutePath().normalize();
+        // 打开目录时不传行号，文件也只有正数行号才需要定位。
         boolean hasLine = Files.isRegularFile(normalized) && line != null && line > 0;
         boolean windows = HostOs.isWindows(osName);
         Path workdir = Files.isDirectory(normalized) ? normalized : normalized.getParent();
@@ -129,6 +138,7 @@ final class NativeWorkspaceLauncher {
                     workdir);
             }
         }
+        // macOS 装了应用不一定把命令加进 PATH，再去应用包里找。
         if (HostOs.isMac(osName)) {
             return macBundleIdePlan(normalized, hasLine ? line : null, workdir, Path.of("/Applications"));
         }
@@ -147,6 +157,7 @@ final class NativeWorkspaceLauncher {
             if (!Files.exists(bundle)) {
                 continue;
             }
+            // 优先用应用自带的命令定位到行，找不到至少能把文件打开。
             Path bundledCli = bundle.resolve(app[2]);
             if (Files.isRegularFile(bundledCli)) {
                 return new LaunchPlan(app[1], ideArgs(bundledCli.toString(), normalized, line, app[3]), workdir);
@@ -157,6 +168,7 @@ final class NativeWorkspaceLauncher {
         return null;
     }
 
+    /** 几个编辑器跳到指定行的参数各不相同，没给行号就直接打开文件。 */
     private static List<String> ideArgs(String exe, Path target, Integer line, String style) {
         String text = target.toString();
         if (line == null || line <= 0) {

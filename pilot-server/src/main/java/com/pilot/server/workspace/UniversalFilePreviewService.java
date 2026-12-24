@@ -62,6 +62,7 @@ public final class UniversalFilePreviewService {
             case "ico", "cur" -> new PreviewMeta("image", "image/x-icon");
             case "avif" -> new PreviewMeta("image", "image/avif");
             case "tif", "tiff" -> new PreviewMeta("image", "image/tiff");
+            // HTML 和 SVG 按可读源码处理，别把它们当作普通图片直接渲染。
             case "html", "htm", "xhtml" -> new PreviewMeta("text", "text/html");
             case "svg" -> new PreviewMeta("text", "image/svg+xml");
             case "md", "markdown", "mdx" -> new PreviewMeta("text", "text/markdown");
@@ -93,10 +94,12 @@ public final class UniversalFilePreviewService {
             case "otf" -> new PreviewMeta("font", "font/otf");
             case "docx" ->
                 new PreviewMeta("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+            // 新旧 Excel 文件用同一种表格预览，但下载时仍要区分原始格式。
             case "xlsx" -> new PreviewMeta("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
             case "xls" -> new PreviewMeta("xlsx", "application/vnd.ms-excel");
             case "pptx" ->
                 new PreviewMeta("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+            // 这些扩展名底下都是 ZIP 容器，预览时可以共用文件列表。
             case "zip", "jar", "war", "ear", "epub", "apk", "aar", "whl", "vsix", "crx", "nupkg", "xpi" ->
                 new PreviewMeta("archive", "application/zip");
             case "sqlite", "sqlite3", "db" -> new PreviewMeta("sqlite", "application/vnd.sqlite3");
@@ -116,6 +119,7 @@ public final class UniversalFilePreviewService {
                 default -> null;
             };
         } catch (Exception e) {
+            // 格式已识别但文件损坏时，把原因交给预览页，别只给一块空白。
             return StructuredPreview.error(kind,
                 "解析文件内容失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
         }
@@ -131,11 +135,13 @@ public final class UniversalFilePreviewService {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + file.getFileName()));
         try {
             long size = Files.size(file);
+            // 只查看文件头时不必读取整份文件，大文件也可以先看开头。
             if (headBytes != null && headBytes > 0) return headSliceResponse(file, size, headBytes);
             Checks.isTrue(download || size <= MAX_RAW_BYTES,
                 () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "文件超过 200 MB，请改用下载或系统默认应用打开"));
             PreviewMeta meta = classify(file);
             String contentType = download ? MediaType.APPLICATION_OCTET_STREAM_VALUE : meta.mimeType();
+            // 不能直接展示的类型按附件下载，避免浏览器把文件内容当页面执行。
             boolean inline = !download && isSafeInline(meta.mimeType());
             if (!download && !inline) {
                 contentType = MediaType.APPLICATION_OCTET_STREAM_VALUE;
@@ -153,6 +159,7 @@ public final class UniversalFilePreviewService {
         }
     }
 
+    /** 只返回开头这段字节，同时保留完整文件大小和是否截断的信息。 */
     private static ResponseEntity<Resource> headSliceResponse(Path file, long size, int headBytes) throws IOException {
         int limit = Math.min(headBytes, MAX_HEAD_BYTES);
         byte[] slice;
@@ -167,6 +174,7 @@ public final class UniversalFilePreviewService {
             .body(new ByteArrayResource(slice));
     }
 
+    /** 给支持中文的浏览器传原文件名，老客户端还能读到纯英文备用名。 */
     static String contentDisposition(String filename) {
         String safe = CONTROL_OR_QUOTE.matcher(filename == null ? "download" : filename).replaceAll("_");
         String ascii = NON_ASCII_PRINTABLE.matcher(safe).replaceAll("_").strip();
@@ -188,9 +196,11 @@ public final class UniversalFilePreviewService {
         if (!Files.exists(file)) {
             return new OpenResult(false, "路径不存在：" + file.getFileName(), "请先刷新文件树。");
         }
+        // 交给系统默认程序可能直接运行脚本，打开前先排除这些类型。
         if ("open".equals(normalizedMode) && isDangerousOpenFile(file)) {
             return new OpenResult(false, "出于安全原因，禁止直接通过系统应用运行可执行或脚本文件：" + file.getFileName(), "请仅在确认文件安全后使用其他方式处理。");
         }
+        // 实际拉起程序的是服务所在机器，客户端有桌面还不够。
         if (!BrowserRuntime.desktopAvailable()) {
             return new OpenResult(false, "当前服务端运行在无图形桌面环境，无法直接拉起本机应用。", "可在命令面板直接执行命令，或复制路径后在本地终端/编辑器中打开。");
         }
@@ -203,6 +213,7 @@ public final class UniversalFilePreviewService {
         return openSystemDefaultOrReveal(file, "reveal".equals(normalizedMode));
     }
 
+    /** 能用系统桌面接口就直接打开，否则再找当前平台支持的命令。 */
     private static OpenResult openSystemDefaultOrReveal(Path file, boolean reveal) {
         String label = NativeWorkspaceLauncher.displayLabel(file);
         OpenResult opened = tryDesktopOpen(file, label, reveal);
@@ -214,6 +225,7 @@ public final class UniversalFilePreviewService {
         return runNativeLauncher(command, label, reveal);
     }
 
+    /** 定位文件要交给文件管理器，普通打开文件才走 Java 的桌面接口。 */
     private static OpenResult tryDesktopOpen(Path file, String label, boolean reveal) {
         if (reveal || !Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
             return null;
@@ -232,6 +244,7 @@ public final class UniversalFilePreviewService {
         return NativeWorkspaceLauncher.runLauncher(command, null, success, "系统默认应用打开失败", "请点击「下载」保存到本机后打开。");
     }
 
+    /** 区分打开文件和在文件管理器中找到它，后者不能执行文件。 */
     static List<String> nativeCommand(Path file, boolean reveal, String osName) {
         Path normalized = file.toAbsolutePath().normalize();
         Path parent = normalized.getParent() == null ? normalized : normalized.getParent();
@@ -240,19 +253,23 @@ public final class UniversalFilePreviewService {
                 : List.of("open", "--", normalized.toString());
         }
         if (!HostOs.isWindows(osName)) {
+            // 没有通用的选中文件参数时，就先打开文件所在目录。
             return List.of("xdg-open", reveal ? parent.toString() : normalized.toString());
         }
         if (!reveal) return List.of();
         String text = normalized.toString();
+        // Windows 资源管理器用逗号分隔选中参数，路径也有逗号时只打开上层目录。
         return text.contains(",") ? List.of("explorer.exe", parent.toString())
             : List.of("explorer.exe", "/select," + text);
     }
 
+    /** 页面只直接展示允许的媒体和文档，其他内容交给下载处理。 */
     private static boolean isSafeInline(String mime) {
         return INLINE_IMAGE_TYPES.contains(mime) || mime.startsWith("audio/") || mime.startsWith("video/")
             || mime.startsWith("font/") || "application/pdf".equals(mime);
     }
 
+    /** 取扩展名前先处理末尾的点和空格，避免在 Windows 上误判文件类型。 */
     private static boolean isDangerousOpenFile(Path file) {
         String name = TRAILING_DOT_OR_SPACE.matcher(file.getFileName().toString()).replaceAll("");
         String ext = FileNames.extension(name);

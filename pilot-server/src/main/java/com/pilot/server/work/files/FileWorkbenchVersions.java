@@ -28,7 +28,7 @@ import tools.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 文件工作台版本快照与原子回退协作者：按分段锁管理 copy-on-write 快照与回退事务。
+ * 为工作区文件保存历史版本，用户回退时把指定版本的内容恢复到原路径。
  */
 @Slf4j
 class FileWorkbenchVersions {
@@ -53,6 +53,7 @@ class FileWorkbenchVersions {
         this.dataDir = Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
     }
 
+    /** 按版本号从小到大排，调用方会用最后一条来分配下一个版本号。 */
     List<FileWorkbenchService.Version> list(String sessionId, String id) {
         return readMetadata(VERSION_KIND, key(sessionId, id, ""), FileWorkbenchService.Version.class).values().stream()
             .sorted(Comparator.comparingLong(FileWorkbenchService.Version::version)).toList();
@@ -72,7 +73,7 @@ class FileWorkbenchVersions {
         return latest;
     }
 
-    /** 以 copy-on-write 方式创建新快照；工作区文件始终原地可编辑。 */
+    /** 同一文件的快照和回退要排队执行，免得同时分到相同的版本号。 */
     FileWorkbenchService.Version snapshot(String sessionId, String id, String label, FileResolver resolver)
         throws IOException {
         synchronized (versionLock(sessionId, id)) {
@@ -83,8 +84,8 @@ class FileWorkbenchVersions {
     }
 
     /**
-     * 先另存当前现场、再登记目标版本快照，最后原子替换工作区文件；
-     * 任一步失败均撤销本次新增记录，保证工作区与版本索引一致。
+     * 回退会留下两条新记录，一条保留现在的文件，另一条保存要恢复的内容。
+     * 两份快照都准备好才替换工作区文件，替换失败时再撤销这两条记录。
      */
     FileWorkbenchService.Version revert(String sessionId, String id, long version, FileResolver resolver)
         throws IOException {
@@ -129,6 +130,7 @@ class FileWorkbenchVersions {
         }
     }
 
+    /** 用同一套编号前缀筛出对话或文件下的记录，保留完整编号方便按文件归类。 */
     <T> Map<String, T> readMetadata(String kind, String prefix, Class<T> type) {
         Map<String, T> result = new LinkedHashMap<>();
         for (AutomationStore.Document document : store.list(kind, prefix)) {
@@ -157,6 +159,7 @@ class FileWorkbenchVersions {
         return sessionId + ":" + id + ":" + suffix;
     }
 
+    /** 先把内容复制出来，再根据副本计算摘要。版本没能登记成功就删掉这次的副本。 */
     private FileWorkbenchService.Version writeSnapshot(String sessionId, String id, Path file, String label, long next)
         throws IOException {
         Path saved = snapshotPath(sessionId, id, next, file);
@@ -210,7 +213,7 @@ class FileWorkbenchVersions {
         return versions.isEmpty() ? 1L : versions.getLast().version() + 1;
     }
 
-    /** 同目录临时文件写完后再原子替换，避免覆盖到一半留下半截文件。 */
+    /** 先把快照完整复制到同目录的临时文件，避免复制中断时只剩半份原稿。 */
     private static void replaceFile(Path source, Path target) throws IOException {
         Path temp = Files.createTempFile(target.getParent(), ".revert-", ".tmp");
         try {

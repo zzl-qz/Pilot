@@ -110,6 +110,7 @@ public class RemoteAccessController {
         return ResponseEntity.ok().header("Cache-Control", "no-store").body(body);
     }
 
+    /** 根据浏览器实际访问的地址生成配对链接的开头。 */
     private static String resolveBaseUrl(HttpServletRequest request) {
         if (request == null) return "";
         String host = resolveHost(request);
@@ -117,6 +118,7 @@ public class RemoteAccessController {
         String scheme = resolveScheme(request);
         try {
             URI uri = URI.create(scheme + "://" + host.strip());
+            // 只保留协议、主机和端口，混有登录信息或路径时不用这个地址。
             if (uri.getHost() == null || uri.getRawUserInfo() != null
                 || uri.getRawPath() != null && !uri.getRawPath().isEmpty()) {
                 return "";
@@ -127,6 +129,7 @@ public class RemoteAccessController {
         }
     }
 
+    /** 优先保留请求里的 Host，取不到时再用服务名和端口拼出地址。 */
     private static String resolveHost(HttpServletRequest request) {
         String host = request.getHeader("Host");
         if (host != null && !host.isBlank()) return host;
@@ -136,6 +139,7 @@ public class RemoteAccessController {
         return port > 0 && port != 80 && port != 443 ? serverName + ":" + port : serverName;
     }
 
+    /** 代理可能在前面一层处理了 HTTPS，读取原协议时只接受 HTTP 或 HTTPS。 */
     private static String resolveScheme(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-Proto");
         if (forwarded == null || forwarded.isBlank()) return request.isSecure() ? "https" : "http";

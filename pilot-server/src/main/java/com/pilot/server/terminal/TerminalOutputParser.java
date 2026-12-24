@@ -20,9 +20,10 @@ final class TerminalOutputParser {
     private TerminalOutputParser() {
     }
 
-    /** 解析输出中的 OSC 0/2 标题序列（兼容 BEL 与 ST 终止符），跨块未闭合片段存入 carry */
+    /** 从终端输出中找出设置窗口标题的指令，按出现顺序返回标题。 */
     static List<String> extractOscTitles(String chunk, StringBuilder carry) {
         List<String> titles = new ArrayList<>();
+        // 先拼回上次没收完的标题指令，再从这一段里找出所有完整标题。
         String input = (carry.isEmpty() ? "" : carry.toString()) + (chunk == null ? "" : chunk);
         carry.setLength(0);
         if (input.isEmpty()) {
@@ -39,7 +40,7 @@ final class TerminalOutputParser {
             lastEnd = matcher.end();
         }
 
-        // 保留末尾尚未接收完整的 OSC 标题前缀，待下一块数据到达后拼接匹配
+        // 只留有可能组成标题的短片段，避免一直收不到结束符时越攒越多。
         if (lastEnd >= input.length()) return titles;
         Matcher partial = OSC_PARTIAL.matcher(input.substring(lastEnd));
         if (partial.find() && !partial.group().isEmpty() && partial.group().length() <= MAX_OSC_CARRY) {
@@ -70,6 +71,7 @@ final class TerminalOutputParser {
         if (len == 0 || (data[len - 1] & 0x80) == 0) {
             return 0;
         }
+        // 一个 UTF-8 字符最多占四个字节，从末尾往前跳过续字节，找到首字节就知道还缺不缺。
         for (int back = 1, limit = Math.min(len, 4); back <= limit; back++) {
             int b = data[len - back] & 0xFF;
             if ((b & 0xC0) == 0x80) {

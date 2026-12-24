@@ -52,6 +52,7 @@ public class WalkthroughService {
         return publishFromBundle(sessionId, runId, bundle);
     }
 
+    /** 把对话里的计划和本轮实际改动放到同一份走查文档，直接作为 Markdown 成果发布。 */
     private WorkProductService.Product publishFromBundle(String sessionId, String runId,
         CompletionBundleService.CompletionBundle bundle) {
         List<PlanItem> taskList = plans.load(sessionId);
@@ -84,6 +85,7 @@ public class WalkthroughService {
             .append(bundle.removed()).append("）\n\n");
     }
 
+    /** 有计划才展示清单，沿用用户看到的任务顺序。 */
     private static void appendTaskList(StringBuilder md, List<PlanItem> taskList) {
         if (taskList == null || taskList.isEmpty()) {
             return;
@@ -92,6 +94,7 @@ public class WalkthroughService {
         for (PlanItem item : taskList) {
             boolean completed = "completed".equalsIgnoreCase(item.status());
             md.append("- [").append(completed ? "x" : " ").append("] ").append(item.step());
+            // 进行中和未开始在清单里都没打勾，补上状态才能分清。
             if (!completed) {
                 md.append("（").append(item.status()).append("）");
             }
@@ -100,6 +103,7 @@ public class WalkthroughService {
         md.append('\n');
     }
 
+    /** 没有改文件也明确写出来，免得读者以为漏了清单。 */
     private static void appendChanges(StringBuilder md, CompletionBundleService.CompletionBundle bundle) {
         md.append("## 改动文件清单\n\n");
         if (bundle.changes().isEmpty()) {
@@ -114,6 +118,7 @@ public class WalkthroughService {
         md.append('\n');
     }
 
+    /** 先列出有记录的检查，再单列待补跑的检查和人工复核建议。 */
     private static void appendVerification(StringBuilder md, CompletionBundleService.CompletionBundle bundle) {
         md.append("## 如何测试与验证记录\n\n");
         if (bundle.evidence().isEmpty()) {
@@ -124,6 +129,7 @@ public class WalkthroughService {
                 md.append(ev.checks().isEmpty() ? "未关联命令" : String.join("；", ev.checks())).append('\n');
             }
         }
+        // 有验证记录也可能漏掉项目要求的命令。
         appendMissingPolicyChecks(md, bundle);
         if (bundle.nextSteps().isEmpty()) return;
         md.append("\n### 人工复核建议\n\n");
@@ -140,6 +146,7 @@ public class WalkthroughService {
         }
     }
 
+    /** 从任务目标截一行作标题，全文留在正文里。 */
     private static String buildTitle(CompletionBundleService.CompletionBundle bundle) {
         String goal = bundle.goal();
         if (goal.isBlank()) {
@@ -152,6 +159,7 @@ public class WalkthroughService {
         return "走查文档：" + compact;
     }
 
+    /** 摘要里列出改动和验证状态，有计划时再带上完成进度。 */
     private static String buildSummary(CompletionBundleService.CompletionBundle bundle, List<PlanItem> taskList) {
         int done = taskList == null ? 0
             : (int)taskList.stream().filter(item -> "completed".equalsIgnoreCase(item.status())).count();

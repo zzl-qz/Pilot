@@ -34,11 +34,13 @@ final class ChangeServiceHunkOps {
         List<String> restored = new ArrayList<>();
         List<String> deleted = new ArrayList<>();
         List<ChangeService.RestoreFailure> failed = new ArrayList<>();
+        // 先确定要撤销哪些文件，用户指定的非法路径也要列在失败清单里。
         List<String> wanted = resolveRestoreTargets(paths, all, codes, failed);
         if (wanted.isEmpty()) {
             return new ChangeService.RestoreReport(List.of(), List.of(), List.copyOf(failed), null);
         }
 
+        // 逐个处理并分别记录恢复和删除，便于界面准确说明发生了什么。
         boolean head = ChangeServiceGitSupport.hasHead(root);
         for (String path : wanted) {
             restoreSingle(root, path, codes.get(path), head, restored, deleted, failed);
@@ -66,6 +68,7 @@ final class ChangeServiceHunkOps {
         if ("??".equals(code)) {
             return new ChangeService.GitOperationResult(false, "未跟踪的新文件不支持放弃未暂存改动");
         }
+        // 文件有改动也可能全都暂存了，单独比较工作区和暂存区再决定要不要还原。
         if (ChangeServiceGitSupport.run(root, List.of("git", "diff", "--quiet", "--", ":(literal)" + path))
             .getExitCode() == 0) {
             return new ChangeService.GitOperationResult(false, "该文件没有未暂存改动");
@@ -87,6 +90,7 @@ final class ChangeServiceHunkOps {
         if (target.getError() != null) {
             return target.getError();
         }
+        // 先试一下能否从暂存区反向应用，能撤下来说明这段已经暂存过了。
         if (ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--cached", "--reverse", "--check", "--recount", "--whitespace=nowarn", "-"),
             target.getPatch()).getExitCode() == 0) {
@@ -119,6 +123,7 @@ final class ChangeServiceHunkOps {
         if (target.getError() != null) {
             return target.getError();
         }
+        // 已暂存的改动要同时考虑两处，未暂存的只需从工作区撤掉。
         boolean stagedInIndex = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--cached", "--reverse", "--check", "--recount", "--whitespace=nowarn", "-"),
             target.getPatch()).getExitCode() == 0;
@@ -130,6 +135,7 @@ final class ChangeServiceHunkOps {
                 ChangeServiceGitSupport.firstUsefulError(result.getOutput(), "撤销此改动块失败"));
     }
 
+    /** 撤销已暂存的改动时，尽量保留后来在工作区做的编辑。 */
     private static ChangeService.GitOperationResult discardStagedHunk(HunkContext target) {
         ChangeServiceGitSupport.CommandResult unstage = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--cached", "--reverse", "--recount", "--whitespace=nowarn", "-"),
@@ -138,6 +144,7 @@ final class ChangeServiceHunkOps {
             return new ChangeService.GitOperationResult(false,
                 ChangeServiceGitSupport.firstUsefulError(unstage.getOutput(), "撤销此已暂存改动块失败"));
         }
+        // 先试能否从工作区撤掉同一块，内容已经对不上就不强行修改。
         boolean applicableToWorktree = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--reverse", "--check", "--recount", "--whitespace=nowarn", "-"),
             target.getPatch()).getExitCode() == 0;
@@ -145,12 +152,14 @@ final class ChangeServiceHunkOps {
         ChangeServiceGitSupport.CommandResult worktree = ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--reverse", "--recount", "--whitespace=nowarn", "-"), target.getPatch());
         if (worktree.getExitCode() == 0) return new ChangeService.GitOperationResult(true, null);
+        // 检查通过但实际撤销失败，尝试把这段重新放回暂存区。
         ChangeServiceGitSupport.runWithStdin(target.getRoot(),
             List.of("git", "apply", "--cached", "--recount", "--whitespace=nowarn", "-"), target.getPatch());
         return new ChangeService.GitOperationResult(false,
             ChangeServiceGitSupport.firstUsefulError(worktree.getOutput(), "撤销工作区改动块失败"));
     }
 
+    /** 全部撤销以 Git 当前看到的文件为准，部分撤销以用户勾选的为准。 */
     private static List<String> resolveRestoreTargets(List<String> paths, boolean all, Map<String, String> codes,
         List<ChangeService.RestoreFailure> failed) {
         if (all) {
@@ -159,6 +168,7 @@ final class ChangeServiceHunkOps {
         List<String> filtered = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         for (String raw : paths == null ? List.<String>of() : paths) {
+            // 把不同写法的同一路径归在一起，避免同一文件被撤两次。
             String path = ChangeServiceGitSupport.safeRelative(raw);
             if (path == null) {
                 failed.add(new ChangeService.RestoreFailure(String.valueOf(raw), "路径不在工作区内，已拒绝"));
@@ -169,6 +179,7 @@ final class ChangeServiceHunkOps {
         return List.copyOf(filtered);
     }
 
+    /** 新文件没有可恢复的旧版本，和已跟踪文件分开处理。 */
     private static void restoreSingle(Path root, String path, String code, boolean head, List<String> restored,
         List<String> deleted, List<ChangeService.RestoreFailure> failed) {
         if (code == null) {
@@ -179,6 +190,7 @@ final class ChangeServiceHunkOps {
             failed.add(new ChangeService.RestoreFailure(path, "文件处于合并冲突状态，请先手动解决冲突，拒绝自动删除"));
             return;
         }
+        // 新文件在上次提交里没有旧版，放弃时得按新增文件处理。
         if (code.indexOf('?') >= 0 || code.indexOf('A') >= 0) {
             deleteUntrackedOrAdded(root, path, code, deleted, failed);
             return;
@@ -201,6 +213,7 @@ final class ChangeServiceHunkOps {
         }
     }
 
+    /** 已暂存的新文件先从索引移除，再清理磁盘文件。 */
     private static void deleteUntrackedOrAdded(Path root, String path, String code, List<String> deleted,
         List<ChangeService.RestoreFailure> failed) {
         if (code.indexOf('A') >= 0) {
@@ -217,6 +230,7 @@ final class ChangeServiceHunkOps {
         }
     }
 
+    /** 单块操作只接收选中的改动内容，补丁里的目标文件由服务端重新填写。 */
     private static HunkContext prepareHunk(Path workspace, String rawPath, String rawHunkPatch, String untrackedError) {
         Path root = workspace.toAbsolutePath().normalize();
         if (!ChangeServiceGitSupport.hasGitMetadata(root)) {
@@ -229,6 +243,7 @@ final class ChangeServiceHunkOps {
         if (rawHunkPatch == null || rawHunkPatch.isBlank() || rawHunkPatch.length() > MAX_HUNK_PATCH_CHARS) {
             return HunkContext.fail(new ChangeService.GitOperationResult(false, "差异块内容无效"));
         }
+        // 统一不同平台的换行，去掉最后多出来的空行，保留有前缀的空白内容。
         String normalizedHunk = rawHunkPatch.replace("\r\n", "\n").replace('\r', '\n');
         String[] hunkLines = normalizedHunk.split("\n", -1);
         int effectiveLen = hunkLines.length;
@@ -238,6 +253,7 @@ final class ChangeServiceHunkOps {
         if (effectiveLen < 2 || !HUNK_HEADER.matcher(hunkLines[0]).matches()) {
             return HunkContext.fail(new ChangeService.GitOperationResult(false, "仅支持标准的单个差异块操作"));
         }
+        // 只接受这一块的上下文、增删行和末行无换行标记，不能夹带第二块。
         for (int i = 1; i < effectiveLen; i++) {
             String line = hunkLines[i];
             if (line.isEmpty()) {
@@ -252,6 +268,7 @@ final class ChangeServiceHunkOps {
         for (int i = 0; i < effectiveLen; i++) {
             cleanHunk.append(hunkLines[i]).append('\n');
         }
+        // 预览之后文件状态可能变了，执行前再查一次能否按块操作。
         String code = ChangeServiceGitSupport.statuses(root).getCodes().get(path);
         if (code == null) {
             return HunkContext.fail(new ChangeService.GitOperationResult(false, "该文件没有未提交改动"));
@@ -262,6 +279,7 @@ final class ChangeServiceHunkOps {
         if ("??".equals(code)) {
             return HunkContext.fail(new ChangeService.GitOperationResult(false, untrackedError));
         }
+        // 用核对过的路径重建补丁头，带空格或引号的路径要额外转义。
         boolean needsQuote = path.contains(" ") || path.contains("\t") || path.contains("\"") || path.contains("\\");
         String escaped = path.replace("\\", "\\\\").replace("\"", "\\\"");
         String aPath = needsQuote ? "\"a/" + escaped + "\"" : "a/" + path;

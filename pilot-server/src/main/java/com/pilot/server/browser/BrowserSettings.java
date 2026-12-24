@@ -118,10 +118,12 @@ public class BrowserSettings {
         String normalizedEndpoint = rawEndpoint != null ? normalizeCdpEndpoint(rawEndpoint) : null;
         String normalizedAllowHosts = rawAllowHosts != null ? normalizeAllowHosts(rawAllowHosts) : null;
         String explicitMode = normalizeEngineMode(rawEngineMode);
+        // 先看新旧值合起来能不能用，别把其他项都保存了才发现没有调试地址。
         String nextEndpoint = normalizedEndpoint != null ? normalizedEndpoint : cdpEndpoint.get();
         Checks.isTrue(!(MODE_CDP.equals(explicitMode) && nextEndpoint.isEmpty()),
             "切换至本机 Chrome (CDP) 模式前请先填写有效的本机回环 CDP 端点");
 
+        // 没传就沿用原值，传空字符串则表示用户要清掉旧值。
         if (normalizedEndpoint != null) {
             applyCdpEndpoint(normalizedEndpoint);
         }
@@ -131,6 +133,7 @@ public class BrowserSettings {
         if (normalizedAllowHosts != null) {
             applyCdpAllowHosts(normalizedAllowHosts);
         }
+        // 用户明确选的引擎优先，旧版界面只传地址时才靠地址判断。
         if (explicitMode != null) {
             applyEngineMode(explicitMode);
         } else if (normalizedEndpoint != null) {
@@ -143,6 +146,7 @@ public class BrowserSettings {
         if (raw == null || raw.isBlank()) {
             return "";
         }
+        // 按用户输入顺序保留不重复的有效主机，重复项不占名额。
         Set<String> hosts = new LinkedHashSet<>();
         for (String token : ALLOW_HOST_SPLIT.split(raw)) {
             if (hosts.size() >= MAX_ALLOW_HOSTS) {
@@ -169,6 +173,7 @@ public class BrowserSettings {
             throw new IllegalArgumentException("CDP 端点格式无效，请填写如 http://127.0.0.1:9222 的本机地址", e);
         }
 
+        // 这里只接调试服务的 HTTP 地址，不能在地址里夹带用户凭据。
         String scheme = Checks.isNotNull(uri.getScheme(), "CDP 端点必须包含 http:// 或 https:// 协议");
         String normalizedScheme = scheme.toLowerCase(Locale.ROOT);
         Checks.isTrue("http".equals(normalizedScheme) || "https".equals(normalizedScheme),
@@ -181,6 +186,7 @@ public class BrowserSettings {
         int port = uri.getPort();
         Checks.isTrue(port == -1 || (port >= 1 && port <= 65535), "CDP 端点端口必须在 1 到 65535 之间");
 
+        // 确认指向本机后再拼出连接地址，路径和查询参数不带过去。
         String normalizedHost = Checks.isNotNull(normalizeLoopbackHost(rawHost),
             "出于安全限制，外部 CDP 端点仅允许本机回环地址（127.0.0.1、localhost、[::1]），已拒绝：" + rawHost);
         boolean defaultPort = port == -1 || ("http".equals(normalizedScheme) && port == 80)
@@ -189,6 +195,7 @@ public class BrowserSettings {
             : normalizedScheme + "://" + normalizedHost + ":" + port;
     }
 
+    /** 保存成功后才替换当前值，避免重启前后用的地址不一致。 */
     private void applyCdpEndpoint(String normalized) {
         store.save(KEY_CDP_ENDPOINT, normalized);
         String previous = cdpEndpoint.getAndSet(normalized);
@@ -215,9 +222,11 @@ public class BrowserSettings {
         }
     }
 
+    /** 恢复上次选择时，用户主动清空地址和从没设置过要区别对待。 */
     private String restore(String fallbackRaw) {
         String fallback = safeNormalize(fallbackRaw, "配置文件默认值");
         return store.find(KEY_CDP_ENDPOINT).map(saved -> {
+            // 保存过空值表示用户已切回内置浏览器，这时不能再套用默认地址。
             if (saved == null || saved.isBlank()) {
                 log.info("外部 Chrome CDP 端点使用库中保存的值: <builtin>");
                 return "";
@@ -227,6 +236,7 @@ public class BrowserSettings {
                 log.info("外部 Chrome CDP 端点使用库中保存的值: {}", normalized);
                 return normalized;
             } catch (IllegalArgumentException e) {
+                // 地址格式有误才退回配置文件里的值。
                 log.warn("库中保存的外部 CDP 端点无效（{}），回退到配置默认值：{}", saved, e.getMessage());
                 return fallback;
             }
@@ -238,6 +248,7 @@ public class BrowserSettings {
         });
     }
 
+    /** 默认地址配置有误时也要让服务能正常启动。 */
     private static String safeNormalize(String raw, String source) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -250,6 +261,7 @@ public class BrowserSettings {
         }
     }
 
+    /** 统一处理带方括号、缩写和完整写法的本机 IPv6 地址。 */
     private static String normalizeLoopbackHost(String rawHost) {
         String lower = rawHost.toLowerCase(Locale.ROOT);
         String stripped = lower.startsWith("[") && lower.endsWith("]") ? lower.substring(1, lower.length() - 1) : lower;
@@ -262,11 +274,13 @@ public class BrowserSettings {
         return isLoopbackIpv4(stripped) ? stripped : null;
     }
 
+    /** 读回是否保留登录状态的开关，没法识别时尊重配置文件的选择。 */
     private boolean restorePersistentProfile(boolean fallback) {
         return store.find(KEY_PERSISTENT_PROFILE).map(saved -> {
             if (saved == null || saved.isBlank()) {
                 return fallback;
             }
+            // 兼容之前存成数字和存成布尔文本的两种写法。
             String text = saved.strip().toLowerCase(Locale.ROOT);
             if ("true".equals(text) || "1".equals(text)) {
                 return true;
@@ -283,6 +297,7 @@ public class BrowserSettings {
         return store.find(KEY_CDP_ALLOW_HOSTS).map(BrowserSettings::normalizeAllowHosts).orElse("");
     }
 
+    /** 旧设置只存了调试地址，升级后也得选回当时用的浏览器。 */
     private String restoreEngineMode(String restoredEndpoint) {
         String inferred = restoredEndpoint == null || restoredEndpoint.isEmpty() ? MODE_BUILTIN : MODE_CDP;
         return store.find(KEY_ENGINE_MODE).map(saved -> {
@@ -291,6 +306,7 @@ public class BrowserSettings {
                 if (mode == null) {
                     return inferred;
                 }
+                // 清过地址后即便还记着外部模式，也只能先用内置浏览器。
                 if (MODE_CDP.equals(mode) && (restoredEndpoint == null || restoredEndpoint.isEmpty())) {
                     return MODE_BUILTIN;
                 }
@@ -302,6 +318,7 @@ public class BrowserSettings {
         }).orElse(inferred);
     }
 
+    /** 只有四段都合法的 127 开头地址才按本机处理。 */
     private static boolean isLoopbackIpv4(String host) {
         String[] parts = DOT_SPLIT.split(host, -1);
         if (parts.length != 4 || !"127".equals(parts[0])) return false;

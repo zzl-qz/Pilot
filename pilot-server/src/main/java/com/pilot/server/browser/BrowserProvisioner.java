@@ -62,6 +62,7 @@ final class BrowserProvisioner {
         }
         log.info("第一次使用浏览器验证，正在安装 playwright-core@{}", PLAYWRIGHT_VERSION);
         List<String> command = NpmInstall.command(npm, List.of("--omit=dev"));
+        // 先用默认源，安装命令返回成功还得确认依赖目录真的存在。
         for (Map<String, String> environment : mirrors.npmAttempts(Map.of())) {
             if (runner.run(home, node, NPM_INSTALL_TIMEOUT, command, environment) == 0
                 && Files.isDirectory(home.resolve("node_modules").resolve("playwright-core"))) {
@@ -83,6 +84,7 @@ final class BrowserProvisioner {
         log.info("本机没有可用的浏览器，正在下载内置 Chromium（完整版约 400MB，仅此一次，落盘 {}）", browsers);
         List<String> command = List.of(node.toString(), cli.toString(), "install", "chromium", "--no-shell");
         Map<String, String> base = new LinkedHashMap<>();
+        // 下载和检查都指向同一个浏览器目录，重试换镜像也不换位置。
         base.put("PLAYWRIGHT_BROWSERS_PATH", browsers.toString());
         if (runner.run(home, node, CHROMIUM_INSTALL_TIMEOUT, command, base) == 0 && hasChromium(browsers)) {
             return true;
@@ -108,6 +110,7 @@ final class BrowserProvisioner {
 
     /** 未显式配置 browserHome 且处于源码仓库内时，尝试只读复用主仓库的 .pilot/browser 依赖 */
     static Path sharedRepositoryRuntime(BrowserHome browserHome, Path home, Path workingDirectory) {
+        // 用户指定过目录就尊重这个选择，别再去复用仓库里的安装。
         if (browserHome.explicitlyConfigured() || workingDirectory == null) {
             return null;
         }
@@ -120,6 +123,7 @@ final class BrowserProvisioner {
         if (candidate.equals(normalizedHome)) {
             return null;
         }
+        // 只有已经装好依赖的目录才值得复用。
         return Files.isDirectory(candidate.resolve("node_modules").resolve("playwright-core")) ? candidate : null;
     }
 
@@ -157,6 +161,7 @@ final class BrowserProvisioner {
         Files.copy(new ByteArrayInputStream(bundled), script, StandardCopyOption.REPLACE_EXISTING);
     }
 
+    /** 包里的辅助脚本有变化才重写，内容没变就保留已有文件。 */
     private static void writeSupportScript(Path script, String name) throws IOException {
         Path target = script.resolveSibling(name);
         try (InputStream input = new ClassPathResource("browser/" + name).getInputStream()) {
@@ -178,6 +183,7 @@ final class BrowserProvisioner {
               }
             }
             """.formatted(PLAYWRIGHT_VERSION);
+        // 固定运行时依赖版本，内容一致时别反复改写配置文件。
         Path file = home.resolve("package.json");
         if (Files.isRegularFile(file) && Files.readString(file).equals(json)) {
             return;
@@ -205,11 +211,13 @@ final class BrowserProvisioner {
         return findNode(RuntimeEnvironment.bundledBinPath(), System.getenv(), userHome, HostOs.isWindows());
     }
 
+    /** 找 Node 时先用随应用带来的版本，再看 PATH，最后查常见安装位置。 */
     static Path findNode(String bundledBinPath, Map<String, String> environment, Path userHome, boolean windows) {
         Map<String, String> env = environment == null ? Map.of() : environment;
         var bundled = ExecutablePath.directories(bundledBinPath);
         var inherited = ExecutablePath.directories(env.get("PATH"));
         List<Path> platformFallback = new ArrayList<>();
+        // 从桌面图标启动时可能没读到终端里的 PATH，补查版本管理器的目录。
         addVersionManagerCandidates(platformFallback, env, userHome, windows);
         if (windows) {
             addIfNonBlank(platformFallback, env.get("ProgramFiles"), "nodejs");
@@ -223,10 +231,12 @@ final class BrowserProvisioner {
         return executable(Stream.concat(Stream.concat(bundled, inherited), platformFallback.stream()), "node", windows);
     }
 
+    /** 不同版本管理器放默认版本和可执行文件的地方不一样。 */
     private static void addVersionManagerCandidates(List<Path> target, Map<String, String> env, Path userHome,
         boolean windows) {
         addIfNonBlank(target, env.get("VOLTA_HOME"), "bin");
         addIfNonBlank(target, env.get("MISE_DATA_DIR"), "shims");
+        // Windows 的安装目录和切换版本用的链接要单独找。
         if (windows) {
             addIfNonBlank(target, env.get("LOCALAPPDATA"), "Volta", "bin");
             addIfNonBlank(target, env.get("NVM_SYMLINK"));
@@ -242,6 +252,7 @@ final class BrowserProvisioner {
             }
             return;
         }
+        // 先看用户选中的版本，再找机器上装过的其他版本。
         if (nonBlank(env.get("FNM_DIR"))) {
             Path fnmDir = Path.of(env.get("FNM_DIR"));
             target.add(fnmDir.resolve("current").resolve("bin"));
@@ -253,6 +264,7 @@ final class BrowserProvisioner {
             target.add(nvmDir.resolve("current").resolve("bin"));
             addNewestVersionDirs(target, nvmDir.resolve("versions").resolve("node"), "bin");
         }
+        // 环境变量没配全时，还可以按用户主目录下的默认布局找。
         if (userHome == null) return;
         target.add(userHome.resolve(".volta").resolve("bin"));
         target.add(userHome.resolve(".local").resolve("share").resolve("mise").resolve("shims"));
@@ -270,6 +282,7 @@ final class BrowserProvisioner {
         target.add(userHome.resolve(".asdf").resolve("shims"));
     }
 
+    /** 版本管理器可能同时装了多个 Node，把较新的版本排在前面。 */
     private static void addNewestVersionDirs(List<Path> target, Path versionsRoot, String relativeBin) {
         if (versionsRoot == null || !Files.isDirectory(versionsRoot)) return;
         List<Path> dirs;
@@ -280,12 +293,14 @@ final class BrowserProvisioner {
             log.debug("扫描 Node 版本管理器目录失败 {}: {}", versionsRoot, e.getMessage());
             return;
         }
+        // 有的目录本身就放着命令，有的还要再往下找一层。
         for (Path dir : dirs) {
             Path candidate = relativeBin.isEmpty() ? dir : dir.resolve(relativeBin);
             if (Files.isDirectory(candidate)) target.add(candidate);
         }
     }
 
+    /** 按数字逐段比，不能按文件名把 v9 排到 v20 前面。 */
     private static int compareVersionNames(String left, String right) {
         int[] a = parseSemver(left);
         int[] b = parseSemver(right);
@@ -297,6 +312,7 @@ final class BrowserProvisioner {
         return left.compareTo(right);
     }
 
+    /** 有些目录名带 v 前缀，缺少或读不出的版本段按零比较。 */
     private static int[] parseSemver(String raw) {
         String cleaned = raw.startsWith("v") || raw.startsWith("V") ? raw.substring(1) : raw;
         String[] parts = SEMVER_SPLIT.split(cleaned);
@@ -317,11 +333,13 @@ final class BrowserProvisioner {
         }
     }
 
+    /** 优先用和 Node 放在一起的 npm，找不到才查 PATH。 */
     private static Path sibling(Path node, String name) {
         return executable(Stream.concat(Stream.of(node.getParent()), ExecutablePath.directories(System.getenv("PATH"))),
             name, HostOs.isWindows());
     }
 
+    /** Windows 还要找命令脚本，其他系统则要确认文件有执行权限。 */
     private static Path executable(Stream<Path> directories, String name, boolean windows) {
         String[] names = windows ? new String[] {name + ".exe", name + ".cmd"} : new String[] {name};
         return ExecutablePath.candidates(directories, names).filter(Files::isRegularFile)

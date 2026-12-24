@@ -148,6 +148,7 @@ public class EffectivePermissionResolver {
         }
     }
 
+    /** 没有单独设置的会话继续继承项目或全局配置。 */
     public SessionOverride sessionOverride(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return SessionOverride.NONE;
@@ -241,6 +242,7 @@ public class EffectivePermissionResolver {
         }
     }
 
+    /** 顺着会话上保存的项目编号找权限设置，未关联项目时跳过这一层。 */
     private Optional<Project> projectOfSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return Optional.empty();
@@ -275,6 +277,7 @@ public class EffectivePermissionResolver {
         return sessionMemoryProvider == null ? null : sessionMemoryProvider.getIfAvailable();
     }
 
+    /** 启动时读回用户给各个会话单独指定的权限。 */
     private void loadPersistedOverrides() {
         if (storageFile == null || !Files.isRegularFile(storageFile)) {
             return;
@@ -284,12 +287,14 @@ public class EffectivePermissionResolver {
             if (root == null || !root.isObject()) {
                 return;
             }
+            // 每个会话单独检查，缺少编号或结构不对的记录直接忽略。
             root.properties().forEach(entry -> {
                 String sessionId = entry.getKey() == null ? "" : entry.getKey().strip();
                 JsonNode node = entry.getValue();
                 if (sessionId.isEmpty() || node == null || !node.isObject()) {
                     return;
                 }
+                // 权限和沙箱可以只指定其中一项，另一项继续继承上层配置。
                 PermissionMode mode = parsePermissionMode(node.path("permissionMode").asString(null));
                 SandboxMode sandbox = SandboxMode.parse(node.path("sandboxMode").asString(null), null);
                 SessionOverride override = new SessionOverride(mode, sandbox);
@@ -302,16 +307,19 @@ public class EffectivePermissionResolver {
         }
     }
 
+    /** 只保存用户明确改过的项，不能把继承来的值也固定下来。 */
     private void persistOverrides() {
         if (storageFile == null) {
             return;
         }
+        // 在写入锁内重新取值，避免较早生成的那份内容最后才落盘。
         synchronized (persistenceLock) {
             Map<String, Map<String, String>> snapshot = new LinkedHashMap<>();
             sessionOverrides.forEach((sessionId, override) -> {
                 if (override == null || override.isEmpty()) {
                     return;
                 }
+                // 没单独设置的字段不写入文件，方便下次加载时继续继承。
                 Map<String, String> entry = new LinkedHashMap<>();
                 if (override.permissionMode() != null) {
                     entry.put("permissionMode", override.permissionMode().name());
@@ -329,6 +337,7 @@ public class EffectivePermissionResolver {
         }
     }
 
+    /** 兼容以前的沙箱开关，没传开关仍表示沿用上层选择。 */
     private static SandboxMode toSandboxMode(Boolean enabled) {
         if (enabled == null) {
             return null;

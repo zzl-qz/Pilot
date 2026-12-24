@@ -321,12 +321,14 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return dispatcher.egoBackend();
     }
 
+    /** 只改调试地址时保留账号和站点设置，清空地址就切回内置浏览器。 */
     public synchronized void updateCdpEndpoint(String normalizedEndpoint) {
         String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
         updateSettings(nextEndpoint, activePersistentProfile(), activeCdpAllowHosts(),
             nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
     }
 
+    /** 旧调用方没传引擎类型，沿用是否填写调试地址来判断。 */
     public synchronized void updateSettings(String normalizedEndpoint, boolean persistentProfile,
         String normalizedAllowHosts) {
         String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
@@ -334,6 +336,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
     }
 
+    /** 准备新配置和切换浏览器放在一起，避免并发更新把前后两份设置混用。 */
     public synchronized void updateSettings(String normalizedEndpoint, boolean persistentProfile,
         String normalizedAllowHosts, String rawEngineMode) {
         launcher.applyHotSwitchLocked(

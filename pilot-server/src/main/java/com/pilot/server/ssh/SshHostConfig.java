@@ -34,15 +34,18 @@ public record SshHostConfig(String id, String name, String host, int port, Strin
     private static final Pattern WHITESPACE = Pattern.compile("\\s"); // 空白字符
     private static final Pattern SHELL_META = Pattern.compile("[;&|$`<>(){}\\[\\]*?!~#'\"\\\\=/@]"); // 禁止出现的 shell 元字符
 
+    /** 创建和编辑主机共用这套检查，省略的可选项在这里补默认值。 */
     public SshHostConfig {
         id = normalizeId(id);
         host = validateHost(host);
         username = validateUsername(username);
         Checks.isTrue(port >= MIN_PORT && port <= MAX_PORT,
             "SSH 端口必须在 " + MIN_PORT + ".." + MAX_PORT + " 之间：" + port);
+        // 私钥在本机，工作目录在远端，不能都按本机路径解析。
         identityFile = validateOptionalPath(identityFile, "私钥路径");
         remoteWorkspace = validateOptionalPath(remoteWorkspace, "远程工作目录");
         strictHostKeyChecking = validateHostKeyPolicy(strictHostKeyChecking);
+        // 零表示没有指定超时，其他值必须在允许范围内。
         int normalizedTimeout = connectTimeoutSec == 0 ? DEFAULT_CONNECT_TIMEOUT_SEC : connectTimeoutSec;
         Checks.isTrue(normalizedTimeout >= MIN_CONNECT_TIMEOUT_SEC && normalizedTimeout <= MAX_CONNECT_TIMEOUT_SEC,
             "连接超时必须在 " + MIN_CONNECT_TIMEOUT_SEC + ".." + MAX_CONNECT_TIMEOUT_SEC + " 秒之间");
@@ -86,6 +89,7 @@ public record SshHostConfig(String id, String name, String host, int port, Strin
         if ("~".equals(trimmed)) {
             return requireHome(userHome);
         }
+        // 根据用户主目录的写法选分隔符，粘贴过来的另一种斜杠也一并换掉。
         if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
             String home = requireHome(userHome);
             boolean windowsStyle = home.contains("\\") && !home.contains("/");
@@ -103,6 +107,7 @@ public record SshHostConfig(String id, String name, String host, int port, Strin
         return validateOptionalPath(rawPath, fieldLabel);
     }
 
+    /** 新主机还没有编号，编辑已有主机时则需要核对编号格式。 */
     private static String normalizeId(String rawId) {
         if (rawId == null || rawId.isBlank()) {
             return "";
@@ -131,6 +136,7 @@ public record SshHostConfig(String id, String name, String host, int port, Strin
         return clean;
     }
 
+    /** 可选路径允许不填，填了就要检查长度和非法字符。 */
     private static String validateOptionalPath(String rawPath, String fieldLabel) {
         if (rawPath == null || rawPath.isBlank()) {
             return "";
@@ -142,6 +148,7 @@ public record SshHostConfig(String id, String name, String host, int port, Strin
         return clean;
     }
 
+    /** 没有指定策略时只自动接受首次见到的主机，不忽略已有指纹变化。 */
     private static String validateHostKeyPolicy(String rawPolicy) {
         if (rawPolicy == null || rawPolicy.isBlank()) {
             return STRICT_ACCEPT_NEW;
@@ -152,6 +159,7 @@ public record SshHostConfig(String id, String name, String host, int port, Strin
         return clean;
     }
 
+    /** 没起名字就展示用户名和主机名，方便区分同一台机器上的不同账号。 */
     private static String normalizeDisplayName(String rawName, String username, String host) {
         if (rawName == null || rawName.isBlank()) {
             return username + "@" + host;

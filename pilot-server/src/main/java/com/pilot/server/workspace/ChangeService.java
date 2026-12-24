@@ -176,13 +176,16 @@ public class ChangeService {
         private int remaining = ChangeServiceGitSupport.MAX_DIFF_CHARS; // 剩余可用字符预算
         private boolean truncated; // 是否已发生截断
 
+        // 多份文件共用一份可展示的总长度。
         String limit(String text) {
             String bounded = text;
+            // 先限制单个大文件，防止它独占整页的展示空间。
             if (bounded.length() > ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS) {
                 bounded = ChangeServiceGitSupport.completeDiffLines(bounded, ChangeServiceGitSupport.MAX_FILE_DIFF_CHARS)
                     + ChangeServiceGitSupport.FILE_DIFF_TRUNCATED;
                 truncated = true;
             }
+            // 再按剩余空间截一次，标明截断的是整份差异。
             if (bounded.length() > remaining) {
                 String diff = ChangeServiceGitSupport.completeDiffLines(bounded, remaining)
                     + ChangeServiceGitSupport.DIFF_TRUNCATED;

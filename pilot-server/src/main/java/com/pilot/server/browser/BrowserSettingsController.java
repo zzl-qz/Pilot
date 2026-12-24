@@ -53,9 +53,11 @@ public class BrowserSettingsController {
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         }
+        // 切换前先存好信任站点，新启动的浏览器马上就要读取它。
         if (domainTrust != null && request.trustedDomains() != null) {
             domainTrust.updateTrustedDomains(request.trustedDomains());
         }
+        // 请求里可能只改了一项，通知浏览器时要带上合并后的整份设置。
         runtime.updateSettings(settings.cdpEndpoint(), settings.persistentProfile(), settings.cdpAllowHosts(),
             settings.engineMode());
         return current();
@@ -102,6 +104,7 @@ public class BrowserSettingsController {
         return current();
     }
 
+    /** 设置页既要知道用户选了什么，也要知道本机当前能用什么。 */
     private BrowserSettingsResponse current() {
         String endpoint = settings.cdpEndpoint();
         String activeEndpoint = endpoint == null ? "" : endpoint;

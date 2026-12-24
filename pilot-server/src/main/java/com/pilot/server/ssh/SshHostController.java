@@ -41,6 +41,7 @@ public class SshHostController {
     public record SaveSshHostRequest(String id, String name, String host, Integer port, String username,
         String identityFile, String remoteWorkspace, String strictHostKeyChecking, Integer connectTimeoutSec,
         String notes) {
+        // 页面可以省略端口和连接超时，传了具体值则交给主机配置统一校验。
         SshHostConfig toConfig() {
             int resolvedPort = port == null ? SshHostConfig.DEFAULT_PORT : port;
             int resolvedTimeout =

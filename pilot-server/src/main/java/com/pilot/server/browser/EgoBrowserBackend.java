@@ -144,11 +144,13 @@ public class EgoBrowserBackend implements BrowserBackend {
                 "未检测到本机 ego-browser 可执行程序，请安装 Ego Lite 或继续使用 Pilot 内置 Stealth 引擎"));
         }
         try {
+            // 执行一次版本查询，把找不到命令和命令本身启动失败分开提示。
             CommandOutput out = runner.run(List.of(bin.toString(), "--version"), "", PROBE_TIMEOUT);
             if (out.getExitCode() != 0) {
                 String msg = Copies.firstNonBlank(out.getStderr(), out.getStdout(), "exitCode=" + out.getExitCode());
                 return cacheProbe(new EgoProbeResult(false, bin.toString(), "", "ego-browser 探测失败：" + msg));
             }
+            // 有的版本把版本号写到标准错误，两个输出都要看。
             String version =
                 EgoBrowserProcessSupport.extractVersionSummary(Copies.firstNonBlank(out.getStdout(), out.getStderr()));
             return cacheProbe(new EgoProbeResult(true, bin.toString(), version, ""));
@@ -199,10 +201,12 @@ public class EgoBrowserBackend implements BrowserBackend {
         return List.copyOf(matched);
     }
 
+    /** 沿用上次的浏览器空间，必要时先取回控制权再执行本次操作。 */
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         String sid = sessionId == null || sessionId.isBlank() ? "default" : sessionId.strip();
         Map<String, Object> safeCommand = command == null ? Map.of() : command;
+        // 命令和目标站点都核对过，才允许调用外部工具。
         EgoBrowserGuardrails.enforceSecurityGuardrails(safeCommand);
         EgoBrowserGuardrails.enforceHostPolicy(safeCommand, hostPolicySupplier.get());
 
@@ -212,6 +216,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         EgoSessionState state = sessions.computeIfAbsent(sid,
             k -> new EgoSessionState(EgoBrowserProcessSupport.buildSpaceName(k, sessionLabels.get(k)), null, "p1", "",
                 SpacePhase.ACTIVE, false));
+        // 上轮主动释放过控制权，下一次操作要先接回原页面。
         boolean reclaim = state.getSpaceId() != null
             && (state.getPhase() == SpacePhase.RELEASED || state.isReclaimNext());
         String script = buildRunnerScript(state, safeCommand, reclaim);
@@ -219,6 +224,7 @@ public class EgoBrowserBackend implements BrowserBackend {
 
         try {
             CommandOutput out = runner.run(List.of(bin.toString(), "nodejs"), script, effectiveTimeout);
+            // 工具进程有输出不代表页面操作成功，还得看回复里的结果。
             JsonNode payload = EgoBrowserProcessSupport.parseResultPayload(mapper, out);
             if (payload.path("ok").asBoolean(false)) return toReply(sid, state, safeCommand, payload);
             throw buildExecutionFailure(sid, state, payload);
@@ -230,6 +236,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
     }
 
+    /** 用户接手导致本次操作失败时，记住接管状态，别当作普通执行失败。 */
     private BrowserException buildExecutionFailure(String sid, EgoSessionState state, JsonNode payload) {
         if (payload.path("userTookOver").asBoolean(false)) {
             sessions.put(sid, new EgoSessionState(state.getSpaceName(), state.getSpaceId(),
@@ -253,6 +260,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         handOffSession(sessionId);
     }
 
+    /** 用户点恢复时先记下来，等下一条操作再接手页面。 */
     @Override
     public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
         if (resume) {
@@ -265,11 +273,13 @@ public class EgoBrowserBackend implements BrowserBackend {
         markReclaimNext(sessionId);
     }
 
+    /** 只把已经存在的浏览器窗口带到前面。 */
     @Override
     public void focusPage(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
         }
+        // 还没创建任务空间时直接返回，不能为了置前再开新窗口。
         EgoSessionState state = sessions.get(sessionId.strip());
         if (state == null || state.getSpaceId() == null) {
             return;
@@ -288,6 +298,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
     }
 
+    /** 关闭浏览器空间前，先把这个会话的本地记录摘掉。 */
     @Override
     public void closeSession(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
@@ -296,6 +307,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         String sid = sessionId.strip();
         sessionLabels.remove(sid);
         EgoSessionState removed = sessions.remove(sid);
+        // 尚未拿到空间 ID 的会话没有外部窗口需要关闭。
         if (removed == null || removed.getSpaceId() == null) {
             return;
         }
@@ -304,6 +316,7 @@ public class EgoBrowserBackend implements BrowserBackend {
             return;
         }
         try {
+            // 即使上轮已交还控制权，也要能重新接手并关闭这个空间。
             String script = buildRunnerScript(removed, Map.of("op", "close"), true);
             runner.run(List.of(bin.toString(), "nodejs"), script, Duration.ofSeconds(5));
         } catch (InterruptedException e) {
@@ -313,6 +326,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
     }
 
+    /** 查询地址只返回上次操作记下的网址，不会重新接管页面。 */
     @Override
     public String currentUrl(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
@@ -346,6 +360,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         transitionActiveSession(sessionId, "handoff", SpacePhase.HANDED_OFF, false, "移交 Ego Lite 控制权失败");
     }
 
+    /** 交还页面时只处理仍由自动操作占用的空间。 */
     private void transitionActiveSession(String sessionId, String op, SpacePhase nextPhase, boolean reclaimNext,
         String failLog) {
         if (sessionId == null || sessionId.isBlank()) {
@@ -353,6 +368,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
         String sid = sessionId.strip();
         EgoSessionState state = sessions.get(sid);
+        // 已经释放或交给用户的空间不重复处理。
         if (state == null || state.getSpaceId() == null || state.getPhase() != SpacePhase.ACTIVE) {
             return;
         }
@@ -363,6 +379,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         try {
             String script = buildRunnerScript(state, Map.of("op", op), false);
             runner.run(List.of(bin.toString(), "nodejs"), script, Duration.ofSeconds(6));
+            // 保留原页面和网址，下次接手时还能继续用。
             sessions.put(sid, new EgoSessionState(state.getSpaceName(), state.getSpaceId(), state.getActivePageLabel(),
                 state.getLastUrl(), nextPhase, reclaimNext));
         } catch (InterruptedException e) {
@@ -372,6 +389,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         }
     }
 
+    /** 只标记已经存在的会话，下次执行命令时再真正取回控制权。 */
     private void markReclaimNext(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
@@ -381,6 +399,7 @@ public class EgoBrowserBackend implements BrowserBackend {
                 state.getLastUrl(), state.getPhase(), true));
     }
 
+    /** 用本次操作返回的页面标识和网址更新会话，下一条命令接着操作。 */
     private Reply toReply(String sid, EgoSessionState previous, Map<String, Object> command, JsonNode payload) {
         String url = payload.path("url").asString("");
         String activeLabel = payload.path("activePageLabel").asString(previous.getActivePageLabel());

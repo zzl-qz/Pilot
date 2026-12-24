@@ -36,6 +36,7 @@ class BrowserRuntimeDispatcher {
         this.launcher = Checks.isNotNull(launcher, "launcher 不能为空");
     }
 
+    /** 区分功能没开启、还在准备和浏览器自身不可用。 */
     Availability availability() {
         if (!config.isEnabled()) {
             return Availability.unavailable(BrowserRuntime.DISABLED_REASON);
@@ -47,6 +48,7 @@ class BrowserRuntimeDispatcher {
         return current == null ? Availability.unavailable(launcher.pendingReason()) : current.availability();
     }
 
+    /** 外部工具可以直接接命令，内置浏览器首次使用时可能还得准备依赖。 */
     BrowserBackend.Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         if (config.usingEgoEngine()) {
             return egoBackend().execute(sessionId, command, timeout);
@@ -57,6 +59,7 @@ class BrowserRuntimeDispatcher {
         return current.execute(sessionId, command, timeout);
     }
 
+    /** 先撤掉会话的控制状态，再通知已经启动的浏览器释放资源。 */
     void closeSession(String sessionId) {
         sessions.clearSession(sessionId);
         forEachActiveBackend(target -> target.closeSession(sessionId));
@@ -70,6 +73,7 @@ class BrowserRuntimeDispatcher {
         return current == null ? null : current.currentUrl(sessionId);
     }
 
+    /** 先关子任务开的浏览器，最后才清理主会话。 */
     void closeSessionTree(String parentSessionId) {
         String parent = parentSessionId == null ? "" : parentSessionId.strip();
         if (parent.isEmpty()) {
@@ -90,11 +94,13 @@ class BrowserRuntimeDispatcher {
         forEachActiveBackend(target -> target.clearOverlay(sessionId));
     }
 
+    /** 界面查询和浏览器页面上的操作提示要一起更新。 */
     void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
         sessions.recordControlState(sessionId, active, status);
         forEachActiveBackend(target -> target.setAgentControl(sessionId, active, status, resume));
     }
 
+    /** 一轮任务结束时，子任务占着的浏览器也得交还给用户。 */
     void releaseSessionControls(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
@@ -109,6 +115,7 @@ class BrowserRuntimeDispatcher {
         forEachActiveBackend(target -> target.releaseTurnControl(sessionId));
     }
 
+    /** 用户主动停止后还要设为暂停，避免下一条自动操作马上又接手。 */
     void stopControl(String sessionId) {
         if (sessionId != null && !sessionId.isBlank()) {
             sessions.recordControlState(sessionId, false, "");
@@ -121,18 +128,21 @@ class BrowserRuntimeDispatcher {
         forEachActiveBackend(target -> target.invalidateRefs(sessionId));
     }
 
+    /** 先记下画面订阅，浏览器还没启动好时也能在就绪后补上。 */
     void mirrorControl(String sessionId, boolean start, int maxWidth, int quality) {
         updateMirrorSubscription(sessionId, start, maxWidth, quality);
         PlaywrightBackend current = launcher.backend();
         if (current != null) current.mirrorControl(sessionId, start, maxWidth, quality);
     }
 
+    /** 暂停采集不等于取消订阅，恢复画面时还能用原来的连接。 */
     void mirrorCapture(String sessionId, boolean capture, int maxWidth, int quality) {
         recordMirrorCapture(sessionId, capture, maxWidth, quality);
         PlaywrightBackend current = launcher.backend();
         if (current != null) current.mirrorControl(sessionId, true, maxWidth, quality, capture);
     }
 
+    /** 只有开始看画面才需要唤起浏览器，关闭时别反过来把进程启动了。 */
     private void updateMirrorSubscription(String sessionId, boolean start, int maxWidth, int quality) {
         if (sessionId == null || sessionId.isBlank()) return;
         if (start) {
@@ -161,6 +171,7 @@ class BrowserRuntimeDispatcher {
         }
     }
 
+    /** 第一次用到 Ego 时再创建，同时补上此前已经登记的子任务名称。 */
     EgoBrowserBackend egoBackend() {
         EgoBrowserBackend current = egoBackend;
         if (current != null) {
@@ -195,6 +206,7 @@ class BrowserRuntimeDispatcher {
         return cdpDiscovery().launchLocalDebugChrome(requestedPort, browserHome.directory(), hooks);
     }
 
+    /** 清理时只通知已经启动的浏览器，别为了一次关闭再启动一个。 */
     private void forEachActiveBackend(Consumer<BrowserBackend> action) {
         EgoBrowserBackend ego = egoBackend;
         if (ego != null) {
@@ -206,6 +218,7 @@ class BrowserRuntimeDispatcher {
         }
     }
 
+    /** 第一次探测浏览器才需要创建实例。拿到锁后再看一眼，其他请求可能已经建好了。 */
     private BrowserCdpDiscovery cdpDiscovery() {
         BrowserCdpDiscovery current = cdpDiscovery;
         if (current != null) {

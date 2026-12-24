@@ -23,12 +23,14 @@ import com.pilot.server.store.PilotDataDir;
 @EnableConfigurationProperties(GuardianApprovalProperties.class)
 public class ApprovalConfiguration {
 
+    /** 审批不能一直占着任务，等待时长以服务配置为准。 */
     @Bean
     ApprovalBroker approvalBroker(AgentProperties properties) {
         Checks.isNotNull(properties, "properties 不能为空");
         return new InMemoryApprovalBroker(Duration.ofSeconds(properties.approvalTimeoutSeconds()));
     }
 
+    /** 没有接入模型的环境也能启动，是否使用自动审查由审批服务判断。 */
     @Bean
     GuardianApprovalService guardianApprovalService(GuardianApprovalProperties guardianProperties,
         ObjectProvider<ModelClient> modelClient, ObjectProvider<ModelSettings> modelSettings) {

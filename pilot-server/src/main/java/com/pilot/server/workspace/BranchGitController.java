@@ -45,6 +45,7 @@ public class BranchGitController {
         this.runs = runs;
     }
 
+    /** 按用户指定的基线查看当前分支，基线写错时把具体原因返回给界面。 */
     @GetMapping("/branch")
     public BranchGitOperationsService.BranchDiffReport branchDiff(@PathVariable String id,
         @RequestParam(required = false) String base) {
@@ -60,6 +61,7 @@ public class BranchGitController {
         return branchGit.pushPreview(workspace(id));
     }
 
+    /** 改上一次提交会换掉提交编号，先确认，再独占工作区执行。 */
     @PostMapping("/amend")
     public BranchGitOperationsService.AmendResult amend(@PathVariable String id,
         @RequestBody(required = false) AmendRequest request) {
@@ -77,18 +79,21 @@ public class BranchGitController {
         });
     }
 
+    /** 普通推送和改写远端历史的确认不能混用。 */
     @PostMapping("/push")
     public BranchGitOperationsService.PushResult push(@PathVariable String id,
         @RequestBody(required = false) PushRequest request) {
         Checks.isTrue(request != null && Boolean.TRUE.equals(request.confirmed()),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "推送到远端必须显式确认（confirmed=true）"));
         boolean force = Boolean.TRUE.equals(request.force());
+        // 勾选了推送还不够，强推得再确认一次。
         if (force) {
             Checks.isTrue(Boolean.TRUE.equals(request.forceConfirmed()),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "强制推送（--force-with-lease）必须二次确认（forceConfirmed=true）"));
         }
         Path root = workspace(id);
+        // 从确定目标到推送完成，别让另一个操作中途切走当前分支。
         return withWorkspaceLock(root, () -> {
             try {
                 return branchGit.push(root, request.remote(), request.branch(), force, true,
@@ -99,6 +104,7 @@ public class BranchGitController {
         });
     }
 
+    /** 创建合并请求会写入远端，预览页面不能直接触发。 */
     @PostMapping("/pr")
     public BranchGitOperationsService.CreatePrResult createPr(@PathVariable String id,
         @RequestBody(required = false) CreatePrRequest request) {
@@ -113,6 +119,7 @@ public class BranchGitController {
         }
     }
 
+    /** 和正在运行的任务共用工作区锁，命令失败时也要还回去。 */
     private <T> T withWorkspaceLock(Path root, Supplier<T> action) {
         if (runs == null) {
             return action.get();
@@ -128,6 +135,7 @@ public class BranchGitController {
         }
     }
 
+    /** 优先使用会话绑定的目录，没绑定时才用默认工作区。 */
     private Path workspace(String id) {
         Session session = SessionLookup.require(sessions, id);
         String workspace =

@@ -62,12 +62,14 @@ public class SessionPermissionMemory {
     public String remember(String sessionId, String tool, String pattern, PermissionTier explicitTier) {
         String cleanSessionId = Checks.isNotBlank(sessionId, "sessionId 不能为空");
         NormalizedSpec spec = normalize(tool, pattern);
+        // 调用方给的风险等级和规则本身的风险都要检查，任一不允许就不能记住。
         Checks.isTrue(explicitTier == null || explicitTier.allowsBatchOrAutoAllow(),
             "沙箱外不可逆操作（" + (explicitTier == null ? "" : explicitTier.label()) + "）禁止写入会话级临时允许记忆：" + spec.getRule());
         PermissionTier classified = PermissionTier.classifyRule(spec.getTool(), spec.getPattern());
         Checks.isTrue(classified.allowsBatchOrAutoAllow(),
             "沙箱外不可逆操作（" + classified.label() + "）禁止写入会话级临时允许记忆：" + spec.getRule());
 
+        // 同一会话可能同时批准多项，合并后把规则文本和可执行的判断一起换掉。
         sessions.compute(cleanSessionId, (ignored, existing) -> {
             List<String> next = existing == null ? new ArrayList<>() : new ArrayList<>(existing.getRules());
             if (!next.contains(spec.getRule())) {
@@ -88,6 +90,7 @@ public class SessionPermissionMemory {
         if (entry == null) {
             return false;
         }
+        // 先看这次实际参数的风险，之前记住的宽泛规则不能跳过逐次确认。
         PermissionTier callTier = PermissionTier.classify(call.name(), call.args(), true, false, false, false);
         if (!callTier.allowsBatchOrAutoAllow()) {
             return false;
@@ -106,6 +109,7 @@ public class SessionPermissionMemory {
         return new PermissionGate() {
             @Override
             public PermissionResult check(ToolCall call, Tool tool) {
+                // 只有本来要询问的操作才查临时授权，明确拒绝的不能在这里改成允许。
                 PermissionResult baseline = base.check(call, tool);
                 if (baseline.decision() != PermissionDecision.ASK) {
                     return baseline;
@@ -113,6 +117,7 @@ public class SessionPermissionMemory {
                 if (!baseline.tier().allowsBatchOrAutoAllow()) {
                     return baseline;
                 }
+                // 工具自己要求确认时，仍然得让用户做决定。
                 if (tool != null && tool.confirm(call == null ? null : call.args())) {
                     return baseline;
                 }
@@ -153,6 +158,7 @@ public class SessionPermissionMemory {
         sessions.clear();
     }
 
+    /** 把分开填写和写成一行的授权条件整理成同一种规则。 */
     private static NormalizedSpec normalize(String rawTool, String rawPattern) {
         String tool = Checks.isNotBlank(rawTool, "tool 不能为空");
         String pattern = rawPattern == null ? "" : rawPattern.strip();
@@ -164,6 +170,7 @@ public class SessionPermissionMemory {
         }
         Checks.isTrue(!tool.isEmpty(), "tool 不能为空");
         String lowerTool = tool.toLowerCase(Locale.ROOT);
+        // 命令前缀和文件目录的匹配方式不同，不能一律在末尾加同一个通配符。
         if (ToolNames.RUN_COMMAND.equals(lowerTool) && !pattern.isEmpty()) {
             Checks.isTrue(!hasCompoundShellControl(pattern), "命令前缀不能包含复合 Shell 控制符：" + pattern);
             if (!pattern.contains("*")) {
@@ -180,6 +187,7 @@ public class SessionPermissionMemory {
         return ToolNames.FILE_EDITS.contains(lowerTool);
     }
 
+    /** 命令授权只记单条前缀，拒绝把串联命令和重定向也一起记住。 */
     private static boolean hasCompoundShellControl(String pattern) {
         return pattern.contains("&&") || pattern.contains("||") || pattern.contains(";") || pattern.contains("|")
             || pattern.contains("\n") || pattern.contains("\r") || pattern.contains("`") || pattern.contains("$(")

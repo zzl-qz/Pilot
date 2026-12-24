@@ -74,6 +74,7 @@ class RunSnapshotStore {
         return root.resolve(UNDO_DIR).resolve(sanitize(sessionId) + ".json").normalize();
     }
 
+    /** 把消息、计划和这次选用的模式一起保存，续跑时才能接回原来的任务。 */
     void saveConversation(String runId, List<Message> messages, List<PlanItem> plan, String mode, String skill,
         RunSelection selection) {
         Path directory = runDirectory(runId);
@@ -89,6 +90,7 @@ class RunSnapshotStore {
         }
     }
 
+    /** 没有消息检查点可以从头开始，已有记录读坏了则要让调用方知道。 */
     ConversationCheckpoint conversation(String runId) {
         Path file = runDirectory(runId).resolve(CONVERSATION_FILE);
         if (!Files.isRegularFile(file)) {
@@ -101,6 +103,7 @@ class RunSnapshotStore {
         }
     }
 
+    /** 区分从未留过快照和快照清单读取失败。 */
     SnapshotMeta meta(String runId) {
         Path metaFile = runDirectory(runId).resolve(META_FILE);
         if (!Files.isRegularFile(metaFile)) {
@@ -123,6 +126,7 @@ class RunSnapshotStore {
         writeContent(directory.resolve(META_FILE), mapper.writeValueAsBytes(meta));
     }
 
+    /** 差异报告里的任务编号也得对得上，不能只看文件放在哪个目录。 */
     RunChangeReport changes(String runId) {
         Path file = runDirectory(runId).resolve(CHANGES_FILE);
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
@@ -153,13 +157,16 @@ class RunSnapshotStore {
             return;
         }
         try {
+            // 文件已经删除时，旧副本也要清掉，免得预览显示上次的内容。
             if (completedHash == null) {
                 Files.deleteIfExists(target);
                 return;
             }
+            // 收尾补副本时不能盖掉工具刚写完就存下的版本。
             if (!replace && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
                 return;
             }
+            // 只从这条记录所属的根目录取普通文件，大文件留给后续按指纹核对。
             Path rootDir = entryRoot(workspace, entry);
             Path source = entryTarget(workspace, entry);
             if (!source.startsWith(rootDir) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
@@ -177,11 +184,13 @@ class RunSnapshotStore {
         return entry.root() == null ? primaryWorkspace : Path.of(entry.root()).toAbsolutePath().normalize();
     }
 
+    /** 主工作区的文件记相对路径，额外目录中的文件记绝对路径。 */
     static Path entryTarget(Path primaryWorkspace, SnapshotEntry entry) {
         return entry.root() == null ? primaryWorkspace.resolve(entry.path()).normalize()
             : Path.of(entry.path()).toAbsolutePath().normalize();
     }
 
+    /** 不同工作区可能都有同名文件，额外目录的备份要按各自的根目录分开存。 */
     static Path storagePath(Path baseDir, SnapshotEntry entry) {
         Path normalizedBase = baseDir.toAbsolutePath().normalize();
         if (entry.root() == null) {
@@ -197,6 +206,7 @@ class RunSnapshotStore {
         return normalizedBase.resolve("_extra").resolve(bucket).resolve(rel).normalize();
     }
 
+    /** 能找到实际目录时消除路径别名，取不到时先保留规范化的绝对路径。 */
     static Path canonicalizeRoot(Path path) {
         Path normalized = path.toAbsolutePath().normalize();
         try {
@@ -206,6 +216,7 @@ class RunSnapshotStore {
         }
     }
 
+    /** 新文件还没创建时读不到真实路径，可以先查父目录，再接上文件名。 */
     static Path canonicalizeFile(Path path) {
         Path normalized = path.toAbsolutePath().normalize();
         try {
@@ -232,7 +243,7 @@ class RunSnapshotStore {
         }
     }
 
-    /** 校验目标路径未越界、全程无符号链接且不命中硬链接文件。 */
+    /** 恢复前先排除工作区外的路径和符号链接，系统支持时还会检查硬链接。 */
     static boolean safePath(Path workspace, Path target) throws IOException {
         if (!target.startsWith(workspace) || target.equals(workspace)) {
             return false;
@@ -241,6 +252,7 @@ class RunSnapshotStore {
         if (Files.isSymbolicLink(part)) {
             return false;
         }
+        // 中间任意一级目录都可能把路径引到工作区外，不能只看最后的文件。
         for (Path segment : workspace.relativize(target)) {
             part = part.resolve(segment);
             if (Files.isSymbolicLink(part)) {
@@ -253,6 +265,7 @@ class RunSnapshotStore {
         if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
             return false;
         }
+        // 有多个硬链接时，同一份内容还能从别处访问，这里不自动覆盖。
         try {
             if (((Number)Files.getAttribute(target, "unix:nlink", LinkOption.NOFOLLOW_LINKS)).intValue() > 1) {
                 return false;
@@ -296,11 +309,13 @@ class RunSnapshotStore {
         return error.getClass().getSimpleName() + (message == null || message.isBlank() ? "" : ": " + message);
     }
 
+    /** 统计这份快照占了多少磁盘空间，部分文件读不到时继续计算其他文件。 */
     static long directorySize(Path directory) throws IOException {
         long[] total = {0L};
         Files.walkFileTree(directory, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                // 只加普通文件的大小，不能把链接指向的外部内容也算进来。
                 if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
                     total[0] += Math.max(0L, attrs.size());
                 }

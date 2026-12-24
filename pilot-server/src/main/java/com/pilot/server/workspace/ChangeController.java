@@ -94,6 +94,7 @@ public class ChangeController {
             () -> changes.commit(root, request.paths(), Boolean.TRUE.equals(request.all()), request.message()));
     }
 
+    /** 只丢弃还没暂存的改动，已选好准备提交的内容要留着。 */
     @PostMapping("/diff/discard-unstaged")
     public ChangeService.GitOperationResult discardUnstaged(@PathVariable String id,
         @RequestBody(required = false) PathRequest request) {
@@ -101,6 +102,7 @@ public class ChangeController {
         return withWorkspaceLock(root, () -> changes.discardUnstaged(root, request == null ? null : request.path()));
     }
 
+    /** 只把用户选中的这段改动放进暂存区。 */
     @PostMapping("/diff/stage-hunk")
     public ChangeService.GitOperationResult stageHunk(@PathVariable String id,
         @RequestBody(required = false) HunkRequest request) {
@@ -109,6 +111,7 @@ public class ChangeController {
             request == null ? null : request.hunkPatch()));
     }
 
+    /** 从暂存区撤回这一段，工作区里的编辑仍保留。 */
     @PostMapping("/diff/unstage-hunk")
     public ChangeService.GitOperationResult unstageHunk(@PathVariable String id,
         @RequestBody(required = false) HunkRequest request) {
@@ -117,6 +120,7 @@ public class ChangeController {
             request == null ? null : request.hunkPatch()));
     }
 
+    /** 这是丢弃实际改动，和只撤销暂存是两个操作。 */
     @PostMapping("/diff/discard-hunk")
     public ChangeService.GitOperationResult discardHunk(@PathVariable String id,
         @RequestBody(required = false) HunkRequest request) {
@@ -156,6 +160,7 @@ public class ChangeController {
         return withWorkspaceLock(root, () -> changes.stashPop(root, request == null ? null : request.reference()));
     }
 
+    /** 会改文件或暂存区的操作与正在运行的任务共用工作区锁。 */
     private <T> T withWorkspaceLock(Path root, Supplier<T> action) {
         if (runs == null) {
             return action.get();
@@ -171,6 +176,7 @@ public class ChangeController {
         }
     }
 
+    /** 以会话对应的仓库为准，没单独选择目录才用默认配置。 */
     private Path workspace(String id) {
         Session session = SessionLookup.require(sessions, id);
         String workspace =

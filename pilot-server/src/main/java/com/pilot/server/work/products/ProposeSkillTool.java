@@ -33,6 +33,7 @@ public class ProposeSkillTool extends BoundTool<ProposeSkillTool.Args> {
         this.runId = runId;
     }
 
+    /** 模型只能提议并拿到草稿编号，写入项目要等用户接受。 */
     @Override
     public String execute(Args args) {
         try {

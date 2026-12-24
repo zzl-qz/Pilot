@@ -74,6 +74,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         return lazy;
     }
 
+    /** 服务启动时先判断搜索地址归谁管理，再决定要不要立即启动。 */
     @Override
     public void start() {
         synchronized (lifecycleLock) {
@@ -82,9 +83,11 @@ public class LocalSearchRuntime implements SmartLifecycle {
                 return;
             }
             InetSocketAddress address = managedAddress(host);
+            // 本机端口已有可复用的服务时，就不再启动第二个。
             if (reuseRunningExternalLocked(address)) {
                 return;
             }
+            // 按需模式把首次启动留到用户真的发起搜索时。
             if (lazy) {
                 log.info("本机原生 Rust 搜索处于按需待命模式，首次联网搜索时毫秒级启动（零 Python 依赖）");
                 return;
@@ -103,6 +106,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         if (isRunning() && portOpen(address)) {
             return true;
         }
+        // 两个请求可能同时触发第一次搜索，拿到锁后再看一次服务是否已经启动。
         synchronized (lifecycleLock) {
             if (isRunning() && portOpen(address)) {
                 return true;
@@ -111,6 +115,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         }
     }
 
+    /** 旧版由 Pilot 启动的服务尝试清理，其他正在监听的服务可以直接复用。 */
     private boolean reuseRunningExternalLocked(InetSocketAddress address) {
         if (!portOpen(address)) {
             return false;
@@ -123,6 +128,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         return true;
     }
 
+    /** 已经持有启动锁，先看是否有现成服务，再决定要不要绑定本机端口。 */
     private boolean startManagedLocked() {
         String host = properties.managedHost();
         if (host == null) {
@@ -133,6 +139,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
             running = true;
             return true;
         }
+        // 外部服务也能满足搜索请求，只有准备自己启动时才需要本机原生库。
         if (reuseRunningExternalLocked(address)) {
             return true;
         }
@@ -144,6 +151,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
 
         long startNanos = System.nanoTime();
         try {
+            // 启动时传入获取代理的方法，之后用户改设置不必重启服务。
             gateway = LocalSearchGateway.start(address, backend, this::effectiveProxy);
             running = true;
             long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
@@ -156,6 +164,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         }
     }
 
+    /** 停止自己创建的网关，外部监听的服务只检查是否是旧版遗留进程。 */
     @Override
     public void stop() {
         LocalSearchGateway active = gateway;
@@ -167,6 +176,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         stopLegacySearxngIfPresent();
     }
 
+    /** 只检查应用自己管理的地址，由清理程序再核对占着端口的是否为旧版搜索服务。 */
     private void stopLegacySearxngIfPresent() {
         String host = properties.managedHost();
         if (host == null) {
@@ -178,17 +188,20 @@ public class LocalSearchRuntime implements SmartLifecycle {
         }
     }
 
+    /** 复用外部服务时没有本地网关对象，也可以处于运行状态。 */
     @Override
     public boolean isRunning() {
         LocalSearchGateway active = gateway;
         return running && (active == null || active.isRunning());
     }
 
+    /** 给设置页说明搜索是本机启动的、复用外部服务，还是还没用到。 */
     public RuntimeStatus status() {
         String host = properties.managedHost();
         Path dataRoot = dataDir.file("websearch");
         String settingsPath = dataRoot.resolve("native-websearch").toString();
         String logPath = dataRoot.resolve("native-websearch.log").toString();
+        // 用户自己配置的外部服务不归这里启停，不能按本机进程判断它是否正常。
         if (host == null) {
             String message = properties.local() ? "当前搜索地址不是本机回环 HTTP 根地址，由外部 SearXNG 服务自行管理"
                 : "本机搜索自动拉起已关闭（pilot.web-search.local=false）";
@@ -202,6 +215,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         boolean ownedAlive = active != null && active.isRunning();
         boolean standby = false;
         String message;
+        // 端口能连通不一定就是 Pilot 刚刚启动的那一个服务。
         if (ownedAlive && open) {
             message = "本机原生 Rust 元搜索引擎运行中（零 Python · 进程内托管）";
         } else if (open) {
@@ -227,6 +241,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
             }
             InetSocketAddress address = managedAddress(host);
             LocalSearchGateway active = gateway;
+            // 有自己的网关就停止它，端口被其他服务占用时不能直接替用户重启。
             if (active != null) {
                 gateway = null;
                 active.stop();
@@ -238,6 +253,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
                     current.endpoint(), current.settingsPath(), current.logPath(), msg, false);
             }
             boolean started = startManagedLocked();
+            // 重新读取实际监听状态，避免只凭启动方法的返回值提示成功。
             RuntimeStatus after = status();
             String msg = started && after.portOpen() ? "已重启本机原生 Rust 元搜索网关（零 Python）" : after.message();
             return new RuntimeStatus(after.localEnabled(), after.managed(), after.running(), after.portOpen(), true,
@@ -258,6 +274,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
         return webSearchSettings != null ? webSearchSettings.effectiveProxy() : properties.proxy();
     }
 
+    /** 只短暂尝试连接端口，用来判断是否有人监听。 */
     static boolean portOpen(InetSocketAddress address) {
         try (SocketChannel channel = SocketChannel.open()) {
             channel.socket().connect(address, 400);

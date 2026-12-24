@@ -22,6 +22,7 @@ class BrowserRuntimeEgoSession implements BrowserBackend {
         return owner;
     }
 
+    /** 即使能找到外部工具，也要先检查用户是否开启了浏览器功能。 */
     @Override
     public Availability availability() {
         if (!owner.isEnabled()) {
@@ -30,6 +31,7 @@ class BrowserRuntimeEgoSession implements BrowserBackend {
         return owner.egoBackend().availability();
     }
 
+    /** 不能只在页面上隐藏入口，实际执行命令时也得看总开关。 */
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         if (!owner.isEnabled()) {
@@ -64,6 +66,7 @@ class BrowserRuntimeEgoSession implements BrowserBackend {
         return owner.agentControlled(sessionId);
     }
 
+    /** 先让主会话能查到控制状态，再把提示同步到浏览器。 */
     @Override
     public void setAgentControl(String sessionId, boolean active, String status, boolean resume) {
         owner.recordControlState(sessionId, active, status);
@@ -76,6 +79,7 @@ class BrowserRuntimeEgoSession implements BrowserBackend {
         owner.egoBackend().releaseTurnControl(sessionId);
     }
 
+    /** 停止后保持暂停，等用户明确恢复再继续操作。 */
     @Override
     public void stopControl(String sessionId) {
         if (sessionId != null && !sessionId.isBlank()) {

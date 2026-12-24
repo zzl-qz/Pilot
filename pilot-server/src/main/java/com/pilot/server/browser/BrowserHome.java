@@ -33,16 +33,19 @@ public class BrowserHome {
         OsSandbox.registerSensitivePath(desktopEndpoint);
     }
 
+    /** 确定浏览器数据目录，以及桌面端和服务端用来相互找到对方的文件位置。 */
     BrowserHome(PilotDataDir dataDir, String configured, String envEndpoint, String envBrowserHome, String osName,
         String localAppData, String userHome) {
         Checks.isNotNull(dataDir, "PilotDataDir 不能为空");
         boolean configuredHome = configured != null && !configured.isBlank();
         boolean envHome = envBrowserHome != null && !envBrowserHome.isBlank();
         this.explicitlyConfigured = configuredHome || envHome;
+        // 配置项和环境变量都指定了目录时，用配置项。
         String effectiveConfigured = configuredHome ? configured : envHome ? envBrowserHome : "";
         this.directory = resolve(SourceLayout.workingDirectory(), dataDir.file("browser"), effectiveConfigured,
             dataDir.explicitlyConfigured());
 
+        // 单独指定的连接文件优先，否则跟随自定义目录，默认放在用户自己的运行目录。
         if (envEndpoint != null && !envEndpoint.isBlank()) {
             this.desktopEndpoint = Paths.get(envEndpoint).toAbsolutePath().normalize();
         } else if (configuredHome || envHome || dataDir.explicitlyConfigured()) {
@@ -52,6 +55,7 @@ public class BrowserHome {
         }
     }
 
+    /** Windows 优先使用当前用户的本地应用目录，取不到再回到用户主目录。 */
     static Path privateRunDir(String osName, String localAppData, String userHome) {
         boolean windows = HostOs.isWindows(osName);
         Path base = windows && localAppData != null && !localAppData.isBlank()
@@ -60,6 +64,7 @@ public class BrowserHome {
         return base.toAbsolutePath().normalize().resolve("run");
     }
 
+    /** 明确给出的目录优先，只有走默认路径时才需要找源码根目录。 */
     static Path resolve(Path workingDir, Path fallback, String configured, boolean dataDirConfigured) {
         Path start = workingDir.toAbsolutePath().normalize();
         if (configured != null && !configured.isBlank()) {

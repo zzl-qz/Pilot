@@ -90,6 +90,7 @@ final class WorkProductPreviewer {
     /** 按成果文件扩展名将快照字节流渲染为受限长度的预览对象。 */
     static WorkProductService.Preview render(WorkProductService.Product product, byte[] bytes) {
         String extension = FileNames.extension(product.filename());
+        // 文档走下载，图片让页面单独取原图，这两类都不用把文件当文字读。
         if (OFFICE_DOWNLOAD_EXTENSIONS.contains(extension)) {
             return new WorkProductService.Preview("download", "", false, "此格式请下载后查看；下载内容与保存时的快照一致。");
         }
@@ -99,6 +100,7 @@ final class WorkProductPreviewer {
         if ("pdf".equals(extension)) {
             return renderPdf(product.filename(), bytes);
         }
+        // HTML 和 SVG 可能带脚本，单独标明格式，让页面在受限环境里打开。
         if ("html".equals(extension) || "htm".equals(extension)) {
             return textPreview("html", new String(bytes, StandardCharsets.UTF_8), false,
                 "交互 HTML 成果在受限沙箱内预览，预览内容与保存时的快照一致。", INTERACTIVE_PREVIEW_CHARS);
@@ -111,6 +113,7 @@ final class WorkProductPreviewer {
             false, "预览保存时的内容；引用已读取不代表结论已验证。", PREVIEW_CHARS);
     }
 
+    /** 只提取前几页的文字，解析失败仍能下载原文件。 */
     private static WorkProductService.Preview renderPdf(String filename, byte[] bytes) {
         try (var document = Loader.loadPDF(bytes)) {
             PDFTextStripper reader = new PDFTextStripper();
@@ -127,7 +130,7 @@ final class WorkProductPreviewer {
     private static WorkProductService.Preview textPreview(String format, String text, boolean truncated, String notice,
         int maxChars) {
         int end = Math.min(text.length(), maxChars);
-        // 避免把 UTF-16 代理对从中间截断导致末尾出现孤立高代理码元
+        // 表情等字符可能占两个位置，切到中间时往回退一格，免得末尾出现乱码。
         if (end < text.length() && end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
             end--;
         }

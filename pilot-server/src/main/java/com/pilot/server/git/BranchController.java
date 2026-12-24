@@ -42,10 +42,12 @@ public class BranchController {
         this.runs = Checks.isNotNull(runs, "runs 不能为空");
     }
 
+    /** 在会话对应的仓库里新建分支，并把当前工作区切过去。 */
     @PostMapping
     public BranchResponse create(@PathVariable String id, @RequestBody BranchRequest request) {
         Session session = SessionLookup.require(sessions, id);
         String name = request == null ? null : request.name();
+        // 分支名作为单独的命令参数传入，不能让它被 Git 解释成选项。
         Checks.isTrue(
             name != null && !name.isBlank() && name.length() <= 200 && !name.startsWith("-")
                 && name.chars().noneMatch(Character::isISOControl),
@@ -54,15 +56,18 @@ public class BranchController {
             session.workspace() == null || session.workspace().isBlank() ? properties.workspace() : session.workspace();
         Path root = Path.of(workspace).toAbsolutePath().normalize();
         List<String> command = List.of("git", "-C", root.toString(), "switch", "-c", name);
+        // 先占住当前会话，避免用户同时发起另一个任务。
         String slot =
             runs.claimRun(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "请先等待当前运行结束再创建分支"));
         try {
+            // 其他对话也可能在改同一目录，不能在它们写文件时切分支。
             for (Session other : sessions.list()) {
                 Checks.isTrue(
                     other.id().equals(id) || !root.toString().equals(other.workspace())
                         || runs.activeRun(other.id()).isEmpty(),
                     () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有其他对话正在运行"));
             }
+            // 遍历会话和真正执行之间仍可能有新任务进来，最后要锁住工作区。
             Checks.isTrue(runs.lockWorkspace(slot, root),
                 () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
             var result = ProcessSupport.captureUtf8(new ProcessBuilder(command), GIT_TIMEOUT, MAX_GIT_OUTPUT_BYTES);
@@ -78,6 +83,7 @@ public class BranchController {
             Thread.currentThread().interrupt();
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "git branch creation interrupted", e);
         } finally {
+            // 命令超时或被中断也要腾出位置，否则这个对话就无法再运行了。
             runs.abandon(slot);
         }
     }

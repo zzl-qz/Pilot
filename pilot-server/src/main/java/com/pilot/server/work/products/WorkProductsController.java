@@ -59,6 +59,7 @@ public class WorkProductsController {
         return products.preview(products.get(sessionId, id));
     }
 
+    /** 用户手动生成走查文档时，按对话当前的改动和验证记录整理。 */
     @PostMapping("/products/walkthrough")
     public WorkProductService.Product generateWalkthrough(@PathVariable String sessionId) {
         WalkthroughService service = Checks.isNotNull(walkthroughs,
@@ -89,11 +90,13 @@ public class WorkProductsController {
         return ResponseEntity.noContent().build();
     }
 
+    /** 把还没提交的评论合成一条修改要求，交给页面发到对话里。 */
     @PostMapping("/products/{id}/comments/submit")
     public ArtifactCommentService.SubmitResult submitComments(@PathVariable String sessionId, @PathVariable String id) {
         return requireComments().submitOpenComments(sessionId, id);
     }
 
+    /** 下载始终返回附件，即便浏览器能直接打开也让用户保存原文件。 */
     @GetMapping("/products/{id}/download")
     public ResponseEntity<byte[]> download(@PathVariable String sessionId, @PathVariable String id) {
         WorkProductService.Product product = products.get(sessionId, id);
@@ -127,6 +130,7 @@ public class WorkProductsController {
     public record Decision(Long version) {
     }
 
+    /** 审核时带上页面显示的草稿版本，防止重复点击或从旧页面提交。 */
     @PostMapping("/skill-drafts/{id}/{action}")
     public SkillDraftService.Draft decide(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String action, @RequestBody Decision request) {
@@ -139,6 +143,7 @@ public class WorkProductsController {
             () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
     }
 
+    /** 文本和 JSON 明确按 UTF-8 读取，图片等二进制内容保留原来的类型。 */
     private static MediaType rawContentType(String mediaType) {
         MediaType parsed = MediaType.parseMediaType(mediaType);
         if ("text".equalsIgnoreCase(parsed.getType()) || MediaType.APPLICATION_JSON.isCompatibleWith(parsed)) {

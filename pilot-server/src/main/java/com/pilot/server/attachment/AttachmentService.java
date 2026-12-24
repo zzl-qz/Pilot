@@ -106,6 +106,7 @@ public class AttachmentService {
         return prepareWithLimits(sessionId, content, inbound, positions, limits);
     }
 
+    /** 把用户的正文和附件拼成一条消息，只发了文件也能开始对话。 */
     private Prepared prepareWithLimits(String sessionId, String content, List<Inbound> inbound,
         List<Integer> positions, AttachmentLimits activeLimits) {
         String body = Copies.text(content);
@@ -119,7 +120,7 @@ public class AttachmentService {
         long imageCount = AttachmentDecoder.countImages(inbound);
         Checks.isTrue(imagePositions.isEmpty() || imagePositions.size() == imageCount, "图片位置数量必须与图片附件数量一致");
 
-        // 先完成整批预检、解码与图片归一化，再统一落盘，保证任一失败均零落盘残留
+        // 整批附件都能解码后再开始写文件，免得最后一份损坏还得清理前面的。
         List<AttachmentDecoder.PendingAttachment> pending = AttachmentDecoder.decodeBatch(inbound, activeLimits);
         StringBuilder text = new StringBuilder(body);
         Checks.isTrue(!text.toString().isBlank() || !pending.isEmpty(), "消息正文和附件不能同时为空");
@@ -130,6 +131,7 @@ public class AttachmentService {
             for (AttachmentDecoder.PendingAttachment item : pending) {
                 Attachment saved =
                     save(sessionId, item.getDisplayName(), item.getStoredName(), item.getMime(), item.getBytes());
+                // 先记下保存位置，后面拼消息失败时连刚写好的这份也要清理。
                 savedPaths.add(Path.of(saved.path()));
                 appendSavedAttachment(item, saved, text, attachments, imagePositions, activeLimits);
             }
@@ -150,6 +152,7 @@ public class AttachmentService {
         return new Prepared(text.toString(), List.copyOf(attachments), imagePositions);
     }
 
+    /** 界面取图走会话下的下载地址，不把磁盘路径当成图片网址。 */
     public List<DisplayAttachment> displayAttachments(String sessionId, List<Attachment> attachments) {
         if (attachments == null) {
             return List.of();
@@ -160,6 +163,7 @@ public class AttachmentService {
             .toList();
     }
 
+    /** 只在指定会话目录里找普通文件，目录和文件都不跟随软链接。 */
     public Path resolveAttachment(String sessionId, String fileName) {
         Checks.isTrue(sessionId != null && fileName != null && STORED_FILENAME.matcher(fileName).matches(),
             "invalid attachment reference");
@@ -199,7 +203,9 @@ public class AttachmentService {
         return purge(Instant.MAX, liveSessionIds);
     }
 
+    /** 按会话目录清理旧附件，还在使用的会话即使很久没写文件也保留。 */
     public PurgeStats purge(Instant cutoff, Collection<String> liveSessionIds) {
+        // 先按保存时的规则把会话 ID 换成目录名，否则可能把活跃目录也删掉。
         Set<String> live = liveSessionIds == null ? Set.of()
             : liveSessionIds.stream().map(id -> safeName(id, MAX_DIR_NAME_CHARS)).collect(Collectors.toSet());
         if (!Files.isDirectory(root)) {
@@ -207,6 +213,7 @@ public class AttachmentService {
         }
         int[] totals = new int[2];
         try (Stream<Path> entries = Files.list(root)) {
+            // 只看直属目录，别沿着软链接清到别处。
             List<Path> sessionDirs =
                 entries.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList();
             purgeExpiredSessionDirs(sessionDirs, cutoff, live, totals);
@@ -217,18 +224,21 @@ public class AttachmentService {
         return new PurgeStats(totals[0], totals[1]);
     }
 
+    /** 同样是存好的附件，图片单独传，文本直接拼到消息里。 */
     private void appendSavedAttachment(AttachmentDecoder.PendingAttachment item, Attachment saved, StringBuilder text,
         List<Attachment> attachments, List<Integer> imagePositions, AttachmentLimits activeLimits) {
         if (AttachmentDecoder.isImageMime(item.getMime())) {
             attachments.add(saved);
             return;
         }
+        // 即便正文里已经有了文本，也留下原文件地址，截断后还能接着读。
         if (item.isInlineText()) {
             text.append("\n\n").append(inline(item.getDisplayName(), item.getMime(), item.getBytes(), saved.path(),
                 activeLimits.inlineMaxChars()));
             appendSavedNote(text, item, saved);
             return;
         }
+        // 文档没法展开时，至少告诉模型去哪里取原件。
         if (!inlineDocument(text, attachments, imagePositions, item, saved, activeLimits.inlineMaxChars())) {
             appendSavedNote(text, item, saved);
         }
@@ -252,6 +262,7 @@ public class AttachmentService {
         return FileTrees.deleteBestEffort(dir, (path, error) -> log.warn("清理附件 {} 失败", path, error));
     }
 
+    /** 保存到一半失败，把已写的文件一起撤掉，清理错误附在原异常后面。 */
     private static void cleanupSavedFiles(List<Path> savedPaths, RuntimeException failure) {
         for (Path path : savedPaths) {
             try {
@@ -262,6 +273,7 @@ public class AttachmentService {
         }
     }
 
+    /** 磁盘名加随机前缀，同一会话多次发同名文件也能各自保留。 */
     private Attachment save(String sessionId, String displayName, String storedName, String mime, byte[] bytes) {
         try {
             Path dir = root.resolve(safeName(sessionId, MAX_DIR_NAME_CHARS));
@@ -323,6 +335,7 @@ public class AttachmentService {
         if (sanitized.codePointCount(0, sanitized.length()) <= limit) {
             return sanitized;
         }
+        // 截长文件名时给短后缀留位置，按完整字符截，别把表情拆成两半。
         String extension = "";
         int dot = sanitized.lastIndexOf('.');
         if (dot > 0 && sanitized.length() - dot <= 12) {

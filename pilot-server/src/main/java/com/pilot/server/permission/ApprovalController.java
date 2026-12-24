@@ -77,6 +77,7 @@ public class ApprovalController {
         return approvals.pending();
     }
 
+    /** 只在用户明确选择长期信任时，记住这一个工作区里的这份钩子。 */
     private void applyHookTrust(PendingApproval pending, String rawScope) {
         if (hookTrustStore == null || rawScope == null || rawScope.isBlank() || pending.args() == null) {
             return;
@@ -85,6 +86,7 @@ public class ApprovalController {
         if (!SCOPE_ALWAYS_HOOK.equals(scope) && !"trust_hook".equals(scope) && !"always".equals(scope)) {
             return;
         }
+        // 工作区和指纹都从原审批单取，不能把一次确认借给其他脚本。
         Object rawFingerprint = pending.args().get("hookFingerprint");
         Object rawWorkspace = pending.args().get("hookWorkspace");
         if (rawFingerprint instanceof String fp && !fp.isBlank() && rawWorkspace instanceof String ws
@@ -93,6 +95,7 @@ public class ApprovalController {
         }
     }
 
+    /** 同样是允许访问网站，要分清这次会话可用还是以后也能用。 */
     private void applyBrowserDomainTrust(PendingApproval pending, String rawScope) {
         if (browserDomainTrust == null || rawScope == null || rawScope.isBlank()) {
             return;
@@ -101,10 +104,12 @@ public class ApprovalController {
         if (!SCOPE_SESSION_DOMAIN.equals(scope) && !SCOPE_ALWAYS_DOMAIN.equals(scope)) {
             return;
         }
+        // 回到待审批请求中找真正要打开的域名，找不到就不记授权。
         String domain = extractBrowserDomain(pending.args());
         if (domain.isEmpty()) {
             return;
         }
+        // 临时授权跟会话走，不能写到其他会话也会用的信任列表。
         if (SCOPE_SESSION_DOMAIN.equals(scope)) {
             browserDomainTrust.allowForSession(pending.sessionId(), domain);
         } else {
@@ -112,10 +117,12 @@ public class ApprovalController {
         }
     }
 
+    /** 从不同版本的浏览器审批参数中取出要授权的主机名。 */
     private static String extractBrowserDomain(Map<String, Object> args) {
         if (args == null || args.isEmpty()) {
             return "";
         }
+        // 有明确域名就用它，旧请求只带来源或网址时再从地址里取。
         if (args.get("browserDomain") instanceof String domain && !domain.isBlank()) {
             return domain.strip().toLowerCase(Locale.ROOT);
         }

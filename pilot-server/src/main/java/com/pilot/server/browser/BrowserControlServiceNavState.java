@@ -40,6 +40,7 @@ class BrowserControlServiceNavState {
         activeLanes.put(sessionId, lane);
     }
 
+    /** 没有人订阅时也可能切过画面，没选过才用主会话。 */
     String activeLaneOf(String sessionId, BrowserControlServiceStreamHub.SessionState state) {
         if (state == null) {
             return activeLanes.getOrDefault(sessionId, sessionId);
@@ -57,6 +58,7 @@ class BrowserControlServiceNavState {
         return lanes.getOrDefault(laneId, NavSnapshot.EMPTY);
     }
 
+    /** 每个浏览器可能用不同的运行方式，缺字段的事件不覆盖旧记录。 */
     void recordBackendMode(String parentId, String laneId, JsonNode payload) {
         if (parentId == null || parentId.isBlank() || laneId == null || laneId.isBlank() || payload == null) {
             return;
@@ -84,12 +86,15 @@ class BrowserControlServiceNavState {
         state.navigation = state.laneNavs.get(state.activeLane);
     }
 
+    /** 把这次跳转和上次知道的信息合成一份完整的页面状态。 */
     NavSnapshot cacheNavEvent(String parentId, String browserSessionId, JsonNode raw) {
         ConcurrentMap<String, NavSnapshot> lanes =
             navCaches.computeIfAbsent(parentId, ignored -> new ConcurrentHashMap<>());
+        // 同一个浏览器可能同时收到操作回复和跳转事件，读旧值和写回要放在一起。
         return lanes.compute(browserSessionId, (ignored, prev) -> {
             NavSnapshot previous = prev == null ? NavSnapshot.EMPTY : prev;
             NavSnapshot next = snapshotFromNode(raw, previous);
+            // 在副本上补字段，别改到原始事件。
             ObjectNode object =
                 raw != null && raw.isObject() ? ((ObjectNode)raw).deepCopy() : mapper.createObjectNode();
             object.put("browserSessionId", browserSessionId);
@@ -103,12 +108,14 @@ class BrowserControlServiceNavState {
         });
     }
 
+    /** 用户操作的回复有时比跳转事件先到，先拿它更新地址栏。 */
     void recordReplyNavigation(String parentId, String browserSessionId, Map<String, Object> meta,
         BrowserControlServiceStreamHub.SessionState state) {
         if (meta == null || (!meta.containsKey("url") && !meta.containsKey("title") && !meta.containsKey("canGoBack")
             && !meta.containsKey("canGoForward"))) {
             return;
         }
+        // 只带上回复里确实有的字段，没给和明确传了 false 是两回事。
         ObjectNode node = mapper.createObjectNode();
         if (meta.get("url") instanceof String url) {
             node.put("url", url);
@@ -125,6 +132,7 @@ class BrowserControlServiceNavState {
         if (meta.get("canGoForward") instanceof Boolean canGoForward) {
             node.put("canGoForward", canGoForward);
         }
+        // 先保留这次结果，再决定当前画面要不要跟着改。
         NavSnapshot updated = cacheNavEvent(parentId, browserSessionId, node);
         if (state == null || updated.getPayload() == null) return;
         synchronized (state) {
@@ -138,6 +146,7 @@ class BrowserControlServiceNavState {
         backendModeCaches.clear();
     }
 
+    /** 查询当前状态时也告诉面板有多少条操作记录可看。 */
     Map<String, Object> statusMap(String sessionId, boolean enabled, BrowserControlServiceStreamHub.SessionState state,
         BrowserHandoffBroker handoffs, BrowserEvidenceService evidence) {
         Availability availability = runtime.availability();
@@ -154,6 +163,7 @@ class BrowserControlServiceNavState {
         return status;
     }
 
+    /** 给已连接的面板推送最新状态，没启用操作记录时省略条数。 */
     String statePayload(String sessionId, BrowserControlServiceStreamHub.SessionState state,
         BrowserHandoffBroker handoffs, BrowserEvidenceService evidence) {
         Map<String, Object> body = new LinkedHashMap<>();
@@ -166,6 +176,7 @@ class BrowserControlServiceNavState {
         return mapper.writeValueAsString(body);
     }
 
+    /** 旧版事件可能没有浏览器会话号，只在副本上补齐。 */
     static JsonNode withBrowserSessionId(JsonNode payload, String browserSessionId) {
         if (payload instanceof ObjectNode object && !object.has("browserSessionId")) {
             ObjectNode copy = object.deepCopy();
@@ -175,6 +186,7 @@ class BrowserControlServiceNavState {
         return payload;
     }
 
+    /** 判断某个标签页是不是开在这个浏览器里。 */
     static boolean containsTabId(JsonNode tabsPayload, String tabId) {
         if (tabsPayload == null) {
             return false;
@@ -183,6 +195,7 @@ class BrowserControlServiceNavState {
         if (!tabs.isArray()) {
             return false;
         }
+        // 只看标签页自己的 ID，同一个网址可能同时开在好几个页里。
         for (JsonNode item : tabs) {
             if (tabId.equals(item.path("id").asString(""))) {
                 return true;
@@ -191,6 +204,7 @@ class BrowserControlServiceNavState {
         return false;
     }
 
+    /** 返回给用户的操作结果只带约定好的导航字段。 */
     static void putNavMetadata(Map<String, Object> target, Map<String, Object> meta) {
         if (meta == null || meta.isEmpty()) {
             return;
@@ -202,9 +216,11 @@ class BrowserControlServiceNavState {
         }
     }
 
+    /** 控制状态要兼顾主会话，地址和前进后退按钮只看当前页面。 */
     private Map<String, Object> baseStateMap(String sessionId, Availability availability,
         BrowserControlServiceStreamHub.SessionState state, BrowserHandoffBroker handoffs) {
         String activeLane = activeLaneOf(sessionId, state);
+        // 当前画面是子任务时，别漏掉主会话仍在操作的情况。
         boolean controlled = runtime.agentControlled(activeLane)
             || (!activeLane.equals(sessionId) && runtime.agentControlled(sessionId));
         List<BrowserHandoffBroker.PendingHandoff> pending = handoffs == null ? List.of() : handoffs.pending(sessionId);
@@ -221,6 +237,7 @@ class BrowserControlServiceNavState {
         map.put("externalCdp", runtime.usingExternalCdp());
         map.put("cdpEndpoint", cdpEndpoint == null ? "" : cdpEndpoint);
         map.put("engineMode", runtime.activeEngineMode());
+        // 候选浏览器和当前选择一起发，面板才能标出正在看的那一个。
         map.put("activeLane", activeLane);
         map.put("lanes", runtime.activeLanes(sessionId));
         map.put("handoffs", pending);
@@ -232,6 +249,7 @@ class BrowserControlServiceNavState {
         return map;
     }
 
+    /** 有实时页面信息就先用它，面板没连接时再读缓存。 */
     private NavSnapshot currentNavSnapshot(String parentId, String laneId,
         BrowserControlServiceStreamHub.SessionState state) {
         if (state == null) return cachedNav(parentId, laneId);
@@ -243,6 +261,7 @@ class BrowserControlServiceNavState {
         return cachedNav(parentId, laneId);
     }
 
+    /** 子任务没给出控制提示时，看看主会话有没有说明。 */
     private String currentControlStatus(String sessionId, String activeLane) {
         String activeStatus = runtime.agentControlStatus(activeLane);
         if (activeStatus != null && !activeStatus.isEmpty()) {
@@ -252,13 +271,16 @@ class BrowserControlServiceNavState {
         return parentStatus == null ? "" : parentStatus;
     }
 
+    /** 收到的是局部更新，缺少的字段不能一概清空。 */
     private static NavSnapshot snapshotFromNode(JsonNode node, NavSnapshot previous) {
         if (node == null || !node.isObject()) {
             return previous;
         }
         String url = node.has("url") ? node.path("url").asString("") : previous.getUrl();
+        // 换了网址就不能沿用原来的标题和前进后退状态。
         boolean sameUrl = url.equals(previous.getUrl());
         String title = node.has("title") ? node.path("title").asString("") : (sameUrl ? previous.getTitle() : "");
+        // 加载中是临时状态，这次没明说就不再显示。
         boolean loading =
             node.has("loading") && node.get("loading").isBoolean() && node.get("loading").asBoolean();
         boolean canGoBack = node.has("canGoBack") && node.get("canGoBack").isBoolean()

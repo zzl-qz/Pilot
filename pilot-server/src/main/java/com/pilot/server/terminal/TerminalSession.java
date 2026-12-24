@@ -148,7 +148,7 @@ class TerminalSession {
         }
 
         synchronized void sendInitial(TerminalSession session, long afterSeq, Runnable cleanup) {
-            // 先入订阅表再拍快照，依托 client 监视器锁确保并发到达的实时输出严格排在 init 之后
+            // 先订阅再读历史，防止漏掉中间的输出。新输出等这次发送结束后才能拿到锁。
             session.addClient(this);
             InitEvent init = session.initSnapshot(afterSeq);
             if (!send(SseEmitter.event().name("init").data(Jsons.toJson(init)))) {
@@ -163,6 +163,7 @@ class TerminalSession {
             }
         }
 
+        // 刚订阅时，一段输出可能同时在历史记录和实时推送里，按序号只发一次。
         synchronized boolean sendOutput(long seq, String json) {
             if (seq <= lastSentSeq) {
                 return true;

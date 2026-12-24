@@ -31,6 +31,7 @@ class BrowserRuntimeSessionRegistry {
         this.laneListener = listener;
     }
 
+    /** 把子任务的浏览器挂到主会话下，面板才能按任务切换画面。 */
     void registerChildSession(String parentSessionId, String childBrowserSessionId, String agentId, String label,
         EgoBrowserBackend egoBackend) {
         if (parentSessionId == null || parentSessionId.isBlank() || childBrowserSessionId == null
@@ -42,6 +43,7 @@ class BrowserRuntimeSessionRegistry {
         String cleanAgent = agentId == null ? "" : agentId.strip();
         String cleanLabel = label == null || label.isBlank() ? "子代理浏览器" : label.strip();
         BrowserRuntime.LaneInfo lane = new BrowserRuntime.LaneInfo(child, parent, cleanAgent, cleanLabel, Instant.now());
+        // 先记下归属再发通知，监听器收到事件后马上就可能反查主会话。
         childLanes.put(child, lane);
         if (egoBackend != null) {
             egoBackend.registerSessionLabel(child, cleanLabel);
@@ -52,6 +54,7 @@ class BrowserRuntimeSessionRegistry {
         }
     }
 
+    /** 只有确实移除了浏览器才通知面板，重复关闭不会再触发切换。 */
     void unregisterChildSession(String childBrowserSessionId) {
         if (childBrowserSessionId == null || childBrowserSessionId.isBlank()) {
             return;
@@ -63,6 +66,7 @@ class BrowserRuntimeSessionRegistry {
         }
     }
 
+    /** 找不到登记记录时，仍可从子浏览器会话号里取出主会话号。 */
     String parentSessionOf(String browserSessionId) {
         if (browserSessionId == null || browserSessionId.isBlank()) {
             return "";
@@ -76,6 +80,7 @@ class BrowserRuntimeSessionRegistry {
         return marker > 0 ? key.substring(0, marker) : key;
     }
 
+    /** 按创建顺序列出子浏览器，让面板里的顺序保持稳定。 */
     List<BrowserRuntime.LaneInfo> activeLanes(String parentSessionId) {
         String parent = parentSessionId == null ? "" : parentSessionId.strip();
         if (parent.isEmpty()) {
@@ -98,6 +103,7 @@ class BrowserRuntimeSessionRegistry {
         return children;
     }
 
+    /** 外部工具可能比子任务启动得晚，接入时把已有的任务名补齐。 */
     void syncLabelsTo(EgoBrowserBackend target) {
         if (target == null) {
             return;
@@ -113,6 +119,7 @@ class BrowserRuntimeSessionRegistry {
         }
     }
 
+    /** 主会话暂停时，名下的子任务也不能继续操作页面。 */
     boolean interactionsPaused(String sessionId) {
         if (interactionsPaused.containsKey(sessionId)) {
             return true;
@@ -137,6 +144,7 @@ class BrowserRuntimeSessionRegistry {
         return state == null ? "" : state.getStatus();
     }
 
+    /** 只有正在操作时才保留提示，结束后连同旧状态一起移除。 */
     void recordControlState(String sessionId, boolean active, String status) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
@@ -148,6 +156,7 @@ class BrowserRuntimeSessionRegistry {
         }
     }
 
+    /** 要释放哪些浏览器，既要看本地登记，也要看外部工具还在操作哪些会话。 */
     Set<String> collectControlTargets(String sessionId, EgoBrowserBackend egoBackend) {
         Set<String> targets = new LinkedHashSet<>();
         for (String key : agentControls.keySet()) {
@@ -162,6 +171,7 @@ class BrowserRuntimeSessionRegistry {
         return targets;
     }
 
+    /** 记住每条连接需要的画面尺寸和质量，切换浏览器后按原设置恢复。 */
     void recordMirrorSubscription(String sessionId, int maxWidth, int quality, boolean capture) {
         if (sessionId == null || sessionId.isBlank()) {
             return;
@@ -196,6 +206,7 @@ class BrowserRuntimeSessionRegistry {
         agentControls.remove(sessionId);
     }
 
+    /** 切换浏览器时清掉旧控制状态，面板订阅先留着给新浏览器用。 */
     void clearTransientState() {
         interactionsPaused.clear();
         childLanes.clear();

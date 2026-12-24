@@ -15,6 +15,7 @@ public record GuardianApprovalProperties(Boolean enabled, String model, Long tim
     private static final long MIN_TIMEOUT_MILLIS = 100L; // 单次审查超时下限（毫秒）
     private static final long MAX_TIMEOUT_MILLIS = 30_000L; // 单次审查超时上限（毫秒）
 
+    /** 用户没明确开启时不做自动审查，等待时间和允许的风险分数也都有上下限。 */
     public GuardianApprovalProperties {
         enabled = Boolean.TRUE.equals(enabled);
         model = model == null ? "" : model.strip();

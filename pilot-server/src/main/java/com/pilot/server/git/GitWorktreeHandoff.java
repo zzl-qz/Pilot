@@ -53,14 +53,17 @@ final class GitWorktreeHandoff {
         return GitWorktreeProcess.checked(GitWorktreeProcess.git(destination, "rev-parse", "HEAD")).strip();
     }
 
+    /** 把当前未提交的改动带到新工作区，原仓库的暂存区保持原样。 */
     private static String captureDirtyDiff(Path root, String baseCommit) {
         Path index = null;
         try {
+            // 从选定提交建一份临时索引，先收集已跟踪文件的修改和删除。
             index = GitWorktreeProcess.createTempIndex("pilot-baseline-");
             Map<String, String> env = GitWorktreeProcess.indexEnv(index);
             GitWorktreeProcess.checked(GitWorktreeProcess.command(root, env, null, "read-tree", baseCommit));
             GitWorktreeProcess.checked(GitWorktreeProcess.command(root, env, null, "add", "-u", "--", "."));
             skipTrackedSpecialEntries(root, env, baseCommit);
+            // 新文件另查，不能把被忽略的文件或嵌套仓库也带过去。
             List<String> untracked = collectSafeUntracked(root, env);
             GitWorktreeProcess.runBatchedPathCommand(root, env, List.of("--literal-pathspecs", "add", "--"), untracked);
             return GitWorktreeProcess.checked(GitWorktreeProcess.command(root, env, null, "diff", "--cached",
@@ -68,10 +71,12 @@ final class GitWorktreeHandoff {
         } catch (IOException e) {
             throw new IllegalArgumentException("无法读取当前未提交改动：" + e.getMessage(), e);
         } finally {
+            // 临时索引不属于用户的仓库状态，用完就清掉。
             GitWorktreeProcess.deleteTempIndex(index);
         }
     }
 
+    /** 排除子模块和链接，避免把它们当成普通文件复制到新工作区。 */
     private static void skipTrackedSpecialEntries(Path root, Map<String, String> env, String baseCommit) {
         String raw = GitWorktreeProcess.checked(
             GitWorktreeProcess.command(root, env, null, "diff", "--cached", "--raw", "--no-renames", "-z", baseCommit,
@@ -79,6 +84,7 @@ final class GitWorktreeHandoff {
         if (raw.isEmpty()) {
             return;
         }
+        // 关闭重命名识别后，每条记录由文件信息和一个路径组成。
         String[] tokens = raw.split("\\u0000");
         List<String> skipped = new ArrayList<>();
         for (int i = 0; i + 1 < tokens.length; i++) {
@@ -93,6 +99,7 @@ final class GitWorktreeHandoff {
             String[] parts = meta.substring(1).split(" ");
             String srcMode = parts.length > 0 ? parts[0] : "";
             String dstMode = parts.length > 1 ? parts[1] : "";
+            // 改动前后任一端是子模块或链接都得跳过，不能只看现在的文件。
             boolean specialMode = "160000".equals(srcMode) || "160000".equals(dstMode) || "120000".equals(srcMode)
                 || "120000".equals(dstMode);
             if (specialMode || GitWorktreeProcess.hasSymlinkComponent(root, path)
@@ -100,10 +107,12 @@ final class GitWorktreeHandoff {
                 skipped.add(path);
             }
         }
+        // 只撤回临时索引中的这些条目，不改用户磁盘上的内容。
         GitWorktreeProcess.runBatchedPathCommand(root, env,
             List.of("--literal-pathspecs", "reset", "-q", baseCommit, "--"), skipped);
     }
 
+    /** 从未跟踪的文件里挑出可以安全带走的普通文件。 */
     private static List<String> collectSafeUntracked(Path root, Map<String, String> env) {
         String raw = GitWorktreeProcess.checked(
             GitWorktreeProcess.command(root, env, null, "ls-files", "--others", "--exclude-standard", "-z", "--", "."));
@@ -116,6 +125,7 @@ final class GitWorktreeHandoff {
             if (path.isEmpty() || path.endsWith("/")) {
                 continue;
             }
+            // 不仅文件本身不能是链接，通往文件的各级目录也得检查。
             Path resolved = normalizedRoot.resolve(path).normalize();
             if (!resolved.startsWith(normalizedRoot) || GitWorktreeProcess.hasSymlinkComponent(normalizedRoot, path)
                 || GitWorktreeProcess.isSubmoduleOrNestedRepo(normalizedRoot, path)
@@ -127,12 +137,13 @@ final class GitWorktreeHandoff {
         return safe;
     }
 
-    /** 临时 Git index 捕获相对创建基线的全部提交、工作区改动与新增文件，并计算目标一致性摘要。 */
+    /** 算出这次要交回的文件和补丁，同时检查原目录里有没有冲突。 */
     static Patch buildPatch(GitWorktrees.Meta meta) {
         Path copy = Path.of(meta.path());
         Path base = Path.of(meta.base());
         Path index = null;
         try {
+            // 从分出工作区时的提交建一份临时暂存区，把后来的提交和还没提交的改动一起算进去。
             index = GitWorktreeProcess.createTempIndex("pilot-handoff-");
             Map<String, String> env = GitWorktreeProcess.indexEnv(index);
             GitWorktreeProcess.checked(GitWorktreeProcess.command(copy, env, null, "read-tree", meta.commit()));
@@ -147,6 +158,7 @@ final class GitWorktreeHandoff {
                 "--no-renames", "--name-only", "-z", meta.commit(), "--"));
             List<String> files = Arrays.stream(names.split("\\u0000")).filter(n -> !n.isEmpty()).toList();
             String revision = computeRevision(meta, copy, base, diff, files);
+            // 先在原目录试一下能不能直接应用补丁，预览阶段不改用户的文件。
             CommandResult check = diff.isBlank() ? new CommandResult(0, "")
                 : GitWorktreeProcess.command(base, Map.of(), diff, "apply", "--check", "--binary",
                     "--whitespace=nowarn");
@@ -159,12 +171,14 @@ final class GitWorktreeHandoff {
         }
     }
 
+    /** 把本次改动和接收方的现状一起记成版本号，提交交回请求时再核对。 */
     private static String computeRevision(GitWorktrees.Meta meta, Path copy, Path base, String diff,
         List<String> files) throws IOException {
         var digest = Sha256.newDigest();
         digest.update(meta.id().getBytes(StandardCharsets.UTF_8));
         digest.update(meta.commit().getBytes(StandardCharsets.UTF_8));
         digest.update(diff.getBytes(StandardCharsets.UTF_8));
+        // 即使补丁没变，原目录切了分支或者多了提交也要重新确认。
         digest.update(GitWorktreeProcess
             .checked(GitWorktreeProcess.git(base, "rev-parse", "HEAD", "--symbolic-full-name", "HEAD"))
             .getBytes(StandardCharsets.UTF_8));
@@ -172,6 +186,7 @@ final class GitWorktreeHandoff {
         for (String name : files) {
             Path destination = base.resolve(name).normalize();
             Checks.isTrue(destination.startsWith(normalizedBase), () -> new IllegalArgumentException("拒绝越界路径：" + name));
+            // 沿目标文件往上查，防止中间某个目录通过链接跳到仓库外。
             Path parent = destination;
             while (parent != null && parent.startsWith(base)) {
                 Checks.isTrue(!Files.isSymbolicLink(parent),
@@ -182,6 +197,7 @@ final class GitWorktreeHandoff {
                 () -> new IllegalArgumentException("交回涉及符号链接，请手动处理：" + name));
             digest.update(name.getBytes(StandardCharsets.UTF_8));
             digest.update((byte)0);
+            // 文件不存在、是目录和存在但内容为空，要算成三种不同状态。
             if (Files.isRegularFile(destination)) {
                 digest.update((byte)1);
                 Sha256.update(digest, destination);
@@ -192,6 +208,7 @@ final class GitWorktreeHandoff {
         return Sha256.finishHex(digest);
     }
 
+    /** 仅截短给人看的补丁，版本核对仍按完整内容进行。 */
     static GitWorktrees.Preview toPreview(Patch patch) {
         GitWorktrees.Meta meta = patch.getMeta();
         String diff = patch.getDiff();
@@ -200,6 +217,7 @@ final class GitWorktreeHandoff {
             patch.getRevision(), patch.getConflict());
     }
 
+    /** 能直接套用时只往原目录写入补丁，无需走三方合并。 */
     static void applyDirect(Path basePath, String diff) {
         CommandResult applied =
             GitWorktreeProcess.command(basePath, Map.of(), diff, "apply", "--binary", "--whitespace=nowarn");
@@ -230,6 +248,7 @@ final class GitWorktreeHandoff {
             }
             CommandResult merged =
                 GitWorktreeProcess.command(basePath, env, diff, "apply", "--3way", "--binary", "--whitespace=nowarn");
+            // 命令失败也可能是补丁本身有问题，只有临时暂存区里没合并完的路径才算冲突。
             List<String> conflicted = merged.getExit() == 0 ? List.of() : unmergedFiles(basePath, env);
             return new ThreeWayOutcome(merged.getExit(), merged.getOutput().strip(), conflicted);
         } catch (IOException e) {
@@ -239,6 +258,7 @@ final class GitWorktreeHandoff {
         }
     }
 
+    /** 既查 Git 登记的未合并文件，也要查目标文件里有没有没清干净的冲突标记。 */
     static List<String> existingConflicts(Path basePath, List<String> targetFiles) {
         LinkedHashSet<String> conflicts = new LinkedHashSet<>(unmergedFiles(basePath, Map.of()));
         Path normalizedBase = basePath.toAbsolutePath().normalize();
@@ -260,6 +280,7 @@ final class GitWorktreeHandoff {
         return Arrays.stream(exec.getOutput().split("\\u0000")).filter(s -> !s.isEmpty()).toList();
     }
 
+    /** 冲突标记只在大小合适的普通文件里查找。 */
     private static boolean hasConflictMarkers(Path file) {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return false;
@@ -272,6 +293,7 @@ final class GitWorktreeHandoff {
             log.debug("读取文件大小跳过冲突标记检查: {}", file, e);
             return false;
         }
+        // 标记本身都是 ASCII 字符，用单字节编码读，不要求整个文件都是 UTF-8。
         try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.ISO_8859_1)) {
             return containsConflictMarkers(reader);
         } catch (IOException e) {
@@ -280,11 +302,13 @@ final class GitWorktreeHandoff {
         }
     }
 
+    /** 只有开始、分隔和结束标记按顺序出现，才认作一段未解决的冲突。 */
     private static boolean containsConflictMarkers(BufferedReader reader) throws IOException {
         boolean sawStart = false;
         boolean sawMid = false;
         String line;
         while ((line = reader.readLine()) != null) {
+            // 单独一行分隔线也可能只是文档里的标题，不能看到就算冲突。
             if (!sawStart && (line.equals("<<<<<<<") || line.startsWith("<<<<<<< "))) {
                 sawStart = true;
             } else if (sawStart && !sawMid && "=======".equals(line)) {
@@ -296,6 +320,7 @@ final class GitWorktreeHandoff {
         return false;
     }
 
+    /** 尝试三方合并前先记下目标文件原样，失败时尽量恢复。 */
     static Map<Path, byte[]> snapshotTargets(Path basePath, List<String> files) {
         Map<Path, byte[]> backup = new LinkedHashMap<>();
         Path normalizedBase = basePath.normalize();
@@ -305,6 +330,7 @@ final class GitWorktreeHandoff {
                 continue;
             }
             try {
+                // 原来没有普通文件时记空值，便于撤掉刚创建的文件。
                 backup.put(target, Files.isRegularFile(target) ? Files.readAllBytes(target) : null);
             } catch (IOException ignored) {
             }
@@ -318,6 +344,7 @@ final class GitWorktreeHandoff {
         }
     }
 
+    /** 有备份就写回原内容，没有原件就移除这次新建的文件。 */
     private static void restoreSingleTarget(Path target, byte[] content) {
         try {
             if (content == null) {
@@ -331,6 +358,7 @@ final class GitWorktreeHandoff {
         }
     }
 
+    /** 告知用户改动是否交回、哪些冲突还需解决，以及独立工作区是否仍在。 */
     static String buildHandoffNote(List<String> files, List<String> conflictedFiles, boolean mergedThreeWay,
         boolean cleaned) {
         if (files.isEmpty()) {

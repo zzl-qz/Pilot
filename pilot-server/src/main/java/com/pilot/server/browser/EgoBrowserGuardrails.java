@@ -32,6 +32,7 @@ final class EgoBrowserGuardrails {
         }
         String method = String.valueOf(command.getOrDefault("method", "")).strip();
         boolean allowClear = Boolean.TRUE.equals(command.get("allowProfileClear"));
+        // 明确禁用的方法始终拒绝，允许清理账号数据也不能放行它们。
         if (FORBIDDEN_CDP_METHODS.contains(method)) {
             throw new BrowserException("安全守卫已禁止通过 CDP 调用：" + method);
         }
@@ -40,6 +41,7 @@ final class EgoBrowserGuardrails {
         }
         Object rawParams = command.get("params");
         if (rawParams instanceof Map<?, ?> params) {
+            // 调用方不能在参数里另选会话，也不能借清理单个站点的名义清掉所有登录状态。
             if (params.containsKey("sessionId")) {
                 throw new BrowserException("不允许在 CDP params 中注入 sessionId。");
             }
@@ -60,6 +62,7 @@ final class EgoBrowserGuardrails {
         if (!HOST_CHECKED_OPS.contains(op)) {
             return;
         }
+        // 这里只检查带目标地址的操作，以斜杠开头的路径交给后续处理。
         Object rawUrl = command.get("url");
         if (rawUrl == null) {
             return;
@@ -75,6 +78,7 @@ final class EgoBrowserGuardrails {
         } catch (IllegalArgumentException e) {
             throw new BrowserException("目标 URL 格式无效：" + urlText);
         }
+        // 先核对协议和用户信息，再拿解析出的主机名查授权。
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
         if (!"http".equals(scheme) && !"https".equals(scheme)) {
             throw new BrowserException("仅允许访问 http/https 地址，已拒绝：" + urlText);
@@ -90,11 +94,13 @@ final class EgoBrowserGuardrails {
         enforceResolvedHostPolicy(command, normalizedHost, effectivePolicy);
     }
 
+    /** 先排除绝不能访问的地址，再看本机、内网和普通站点各自的规则。 */
     private static void enforceResolvedHostPolicy(Map<String, Object> command, String normalizedHost,
         HostPolicy policy) {
         if (BrowserHostPolicy.isLinkLocalOrMetadataHost(normalizedHost)) {
             throw new BrowserException("安全守卫已拦截受保护的云元数据或链路本地地址：" + normalizedHost);
         }
+        // 本机服务默认可以用，但明确列入拒绝名单的仍要拦住。
         if (BrowserCommand.isLoopbackHost(normalizedHost)) {
             if (BrowserHostPolicy.matchesAnyPattern(policy.denyHosts(), normalizedHost, true)) {
                 throw new BrowserException("主机 " + normalizedHost + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
@@ -104,6 +110,7 @@ final class EgoBrowserGuardrails {
         if (BrowserHostPolicy.matchesAnyPattern(policy.denyHosts(), normalizedHost, true)) {
             throw new BrowserException("主机 " + normalizedHost + " 在拒绝清单（PILOT_BROWSER_DENY_HOSTS）里，不能打开");
         }
+        // 局域网地址需要明确放行，或者用户已经批准本次访问。
         if (BrowserHostPolicy.isPrivateLanIpv4(normalizedHost)) {
             boolean explicitAllow = BrowserHostPolicy.isPrivateLanHostAllowedByRules(normalizedHost,
                 policy.allowHosts(), policy.denyHosts());
@@ -114,6 +121,7 @@ final class EgoBrowserGuardrails {
             }
             return;
         }
+        // 剩下的纯 IP 地址直接拒绝，不套用后面的域名规则。
         if (BrowserHostPolicy.isBareIpAddress(normalizedHost)) {
             throw new BrowserException("安全守卫已拒绝未授权的公网或非 RFC1918 裸 IP 地址：" + normalizedHost);
         }
@@ -123,6 +131,7 @@ final class EgoBrowserGuardrails {
         }
     }
 
+    /** 如果审批时指定了主机，这次访问也必须是同一台。 */
     private static boolean isApprovedHost(Map<String, Object> command, String normalizedHost) {
         if (!Boolean.TRUE.equals(command.get("approvedExternal"))) {
             return false;

@@ -70,6 +70,7 @@ class DocumentArtifactStore {
             }
             throw new IllegalStateException("导出失败：" + e.getMessage(), e);
         } finally {
+            // 有的格式还没来得及登记就失败了，临时文件得另外清理。
             for (Path temp : temps) {
                 deleteFileQuietly(temp);
             }
@@ -89,6 +90,7 @@ class DocumentArtifactStore {
             .map(row -> json.readValue(row.payload(), DocumentService.Artifact.class))
             .filter(item -> item.documentId().equals(document.id()))
             .orElseThrow(() -> new IllegalArgumentException("产物不存在"));
+        // 只认导出时按编号和格式拼出的文件名，记录里夹了路径也不能照着读。
         Checks.isTrue(
             DocumentRenderer.isRenderable(artifact.filename())
                 && artifact.filename().equals(artifactId + "." + artifact.format()),
@@ -97,6 +99,7 @@ class DocumentArtifactStore {
             Path directory = validateDocumentDirectory(document, false);
             Path realDirectory = directory.toRealPath();
             Path file = directory.resolve(artifact.filename()).normalize();
+            // 文件导出后可能被替换成链接，下载时再看一次它实际指向哪里。
             Checks.isTrue(
                 file.startsWith(directory) && !Files.isSymbolicLink(file) && Files.isRegularFile(file)
                     && file.toRealPath().startsWith(realDirectory),
@@ -123,11 +126,13 @@ class DocumentArtifactStore {
         }
     }
 
+    /** 每种格式都从同一份文档生成，检查通过后才放到下载目录的正式文件名下。 */
     private DocumentService.Artifact renderSingleFormat(DocumentService.Document document, JsonNode spec, JsonNode body,
         Path directory, Path realDirectory, PathValidator paths, List<Path> temps, String format) throws Exception {
         Path temp = directory.resolve(".tmp-" + UUID.randomUUID() + "." + format);
         temps.add(temp);
         String verification = DocumentRenderer.render(temp, format, spec, paths);
+        // 先做完 PDF 的页面调整，再读回核对、计算大小和摘要。
         verification += applyPdfOperations(temp, format, body, directory, realDirectory, paths, temps);
         verification += "；读回：" + truncate(DocumentRenderer.inspect(temp));
         byte[] bytes = Files.readAllBytes(temp);
@@ -138,6 +143,7 @@ class DocumentArtifactStore {
         DocumentService.Artifact artifact = new DocumentService.Artifact(artifactId, document.id(),
             document.version(), format, filename, bytes.length, Sha256.hex(bytes), verification,
             Instant.now().toString());
+        // 文件已经改了名，登记冲突时得单独删，外层只知道临时文件名。
         if (!store.put(ARTIFACT_KIND, artifactId, 0, json.writeValueAsString(artifact))) {
             deleteFileQuietly(target);
             throw new IllegalStateException("产物标识冲突，请重试");
@@ -145,6 +151,7 @@ class DocumentArtifactStore {
         return artifact;
     }
 
+    /** 先把修改结果写到另一个文件，成功后再替换刚导出的 PDF。 */
     private String applyPdfOperations(Path temp, String format, JsonNode body, Path directory, Path realDirectory,
         PathValidator paths, List<Path> temps) throws Exception {
         if (!"pdf".equals(format)) return "";
@@ -157,6 +164,7 @@ class DocumentArtifactStore {
         return summary;
     }
 
+    /** 按非空行拆成可编辑的段落，达到导入上限就停。 */
     private static List<String> extractTextBlocks(String text) {
         List<String> blocks = new ArrayList<>();
         for (String line : text.split("\\R")) {
@@ -178,6 +186,7 @@ class DocumentArtifactStore {
         deleteDirectory(documentDir(document));
     }
 
+    /** 清理可以重试，已删掉的记录跳过，版本变了则报错。 */
     void deleteRow(String kind, String id) {
         store.get(kind, id).ifPresent(row -> Checks.isTrue(store.delete(kind, id, row.version()),
             () -> new IllegalStateException("清理文档记录失败：" + kind + "/" + id)));
@@ -212,6 +221,7 @@ class DocumentArtifactStore {
         return studio.resolve(document.id()).normalize();
     }
 
+    /** 导出时可以建目录，下载时目录丢了要报错。 */
     private Path validateDocumentDirectory(DocumentService.Document document, boolean create) throws IOException {
         Path studio = dataDir.file("studio").toAbsolutePath().normalize();
         if (create) {
@@ -222,6 +232,7 @@ class DocumentArtifactStore {
             Files.createDirectories(directory);
         }
         try {
+            // 目录可能已经存在，拼出来的路径看着没问题，实际却可能是指向外面的链接。
             assertStudioDirectory(studio.toRealPath(), directory);
         } catch (IOException e) {
             throw new IllegalArgumentException("文档目录不可用", e);
@@ -229,6 +240,7 @@ class DocumentArtifactStore {
         return directory;
     }
 
+    /** 先核实要删的目录属于工作台，再尽量逐个删除，最后一起报告没删掉的路径。 */
     private void deleteDirectory(Path directory) {
         if (!Files.exists(directory)) {
             return;

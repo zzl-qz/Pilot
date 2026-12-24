@@ -41,6 +41,7 @@ public class WorktreeController {
         this.workspaces = Checks.isNotNull(workspaces, "workspaces 不能为空");
     }
 
+    /** 先建好独立工作区，新会话直接绑定新目录，原会话的路径保持不变。 */
     @PostMapping
     public Opened create(@RequestBody CreateRequest request) {
         Checks.isTrue(request != null && request.workspace() != null && !request.workspace().isBlank(),
@@ -57,6 +58,7 @@ public class WorktreeController {
             created.commit(), created.worktreeBranch(), created.carriedUncommitted());
     }
 
+    /** 普通仓库也能查询当前分支，只有登记过的独立工作区才有来源信息。 */
     @GetMapping
     public Info info(@RequestParam("path") String path) {
         Path target = Path.of(path);
@@ -70,6 +72,7 @@ public class WorktreeController {
     @GetMapping("/list")
     public List<Listed> list(@RequestParam(value = "workspace", required = false) String workspace) {
         List<Path> filter = workspace == null || workspace.isBlank() ? List.of() : List.of(Path.of(workspace));
+        // 按实际目录找关联会话，别因为路径写法不同就误判成无人使用。
         Map<String, Session> byPath = new LinkedHashMap<>();
         for (Session session : sessions.list()) {
             if (session.workspace() != null && !session.workspace().isBlank()) {
@@ -84,6 +87,7 @@ public class WorktreeController {
         }).toList();
     }
 
+    /** 先把改动交回原目录，成功返回后再让会话跟着切回去。 */
     @PostMapping("/handoff")
     public Handed handoff(@RequestParam("sessionId") String sessionId,
         @RequestParam(value = "threeWay", defaultValue = "true") boolean threeWay,

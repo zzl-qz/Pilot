@@ -89,9 +89,11 @@ class RemoteDeviceStore {
                 return Optional.empty();
             }
             StoredDevice current = devices.get(matchedIndex);
+            // 凭据能对上也要再看撤销状态，已退出的设备不能靠旧令牌重新登录。
             if (current.isRevoked()) {
                 return Optional.empty();
             }
+            // 这次请求没带地址或浏览器信息时，保留上次记录的值。
             String nextIp = cleanIp.isEmpty() ? current.getRemoteIp() : cleanIp;
             String nextAgent = cleanAgent.isEmpty() ? current.getUserAgent() : cleanAgent;
             if (!shouldUpdateMetadata(current, now, nextIp, nextAgent)) return Optional.of(toView(current));
@@ -138,6 +140,7 @@ class RemoteDeviceStore {
                     updated.add(device);
                     continue;
                 }
+                // 已经撤销过也算找到了设备，但不必把原记录再写一次。
                 found = true;
                 if (device.isRevoked()) {
                     updated.add(device);
@@ -156,11 +159,13 @@ class RemoteDeviceStore {
             device.getRemoteIp(), device.getCreatedAt(), device.getLastSeenAt(), true);
     }
 
+    /** 从设置里取回设备列表，只有原始记录没变时才使用上次的解析结果。 */
     private List<StoredDevice> loadDevicesLocked() {
         String raw = settingsStore.find(RemoteDeviceTokenService.SETTINGS_KEY).orElse("");
         if (raw.equals(cachedRaw)) {
             return cachedDevices;
         }
+        // 设置已被清空时，内存里也不能继续认可原来的设备。
         if (raw.isBlank()) {
             cachedRaw = raw;
             cachedDevices = List.of();
@@ -174,6 +179,7 @@ class RemoteDeviceStore {
             cachedDevices = loaded;
             return loaded;
         } catch (RuntimeException e) {
+            // 损坏的数据不能用来授权，也不能退回加载之前的旧令牌。
             log.warn("读取远程设备列表失败，回退为空列表: {}", e.getMessage());
             cachedRaw = raw;
             cachedDevices = List.of();
@@ -181,6 +187,7 @@ class RemoteDeviceStore {
         }
     }
 
+    /** 先保存设备记录，再同步更新内存里的原文和解析结果。 */
     private void saveDevicesLocked(List<StoredDevice> devices) {
         String json = mapper.writeValueAsString(devices);
         settingsStore.save(RemoteDeviceTokenService.SETTINGS_KEY, json);
@@ -188,9 +195,9 @@ class RemoteDeviceStore {
         cachedDevices = List.copyOf(devices);
     }
 
+    /** 找到对应设备后也继续比较，避免因提前返回暴露它在列表中的位置。 */
     private static int findMatchedIndex(List<StoredDevice> devices, byte[] candidateHashBytes) {
         int matched = -1;
-        // 遍历全表做常量时间比对，避免提前返回暴露设备索引位置
         for (int i = 0; i < devices.size(); i++) {
             String storedHash = devices.get(i).getTokenHash();
             if (storedHash == null || storedHash.isEmpty()) {
@@ -203,6 +210,7 @@ class RemoteDeviceStore {
         return matched;
     }
 
+    /** 时间没往前走时，设备地址或浏览器信息变化也值得记下来。 */
     private static boolean shouldUpdateMetadata(StoredDevice current, Instant now, String nextIp, String nextAgent) {
         if (current.getLastSeenAt() == null || now.isAfter(current.getLastSeenAt())) {
             return true;
@@ -210,6 +218,7 @@ class RemoteDeviceStore {
         return !Objects.equals(current.getRemoteIp(), nextIp) || !Objects.equals(current.getUserAgent(), nextAgent);
     }
 
+    /** 超过设备数量限制时，按撤销状态和最近使用时间逐个腾出位置。 */
     private static void trimDevices(List<StoredDevice> devices) {
         while (devices.size() > MAX_DEVICES) {
             int drop = findDropCandidate(devices);
@@ -234,11 +243,13 @@ class RemoteDeviceStore {
         return candidate;
     }
 
+    /** 先移除已经撤销的设备，状态相同再看哪台更久没用。 */
     private static boolean shouldDropBefore(StoredDevice current, StoredDevice best) {
         if (current.isRevoked() != best.isRevoked()) return current.isRevoked();
         return compareInstant(current.getLastSeenAt(), best.getLastSeenAt()) < 0;
     }
 
+    /** 没有访问记录的设备排在已有记录的设备前面。 */
     private static int compareInstant(Instant a, Instant b) {
         if (a == null && b == null) {
             return 0;
@@ -252,6 +263,7 @@ class RemoteDeviceStore {
         return a.compareTo(b);
     }
 
+    /** 给页面看的设备信息不包含令牌及其摘要。 */
     private static RemoteDeviceTokenService.DeviceView toView(StoredDevice stored) {
         return new RemoteDeviceTokenService.DeviceView(stored.getDeviceId(), stored.getName(), stored.getUserAgent(),
             stored.getRemoteIp(), stored.getCreatedAt(), stored.getLastSeenAt(), stored.isRevoked());

@@ -83,6 +83,7 @@ final class AttachmentDecoder {
         return IMAGE_TYPES.contains(mime);
     }
 
+    /** 没报具体类型的文件也按文件名推断，和后面解码用同一套规则。 */
     static long countImages(List<AttachmentService.Inbound> inbound) {
         return inbound.stream()
             .filter(item -> item != null && IMAGE_TYPES.contains(resolveMime(item.mimeType(), item.name()))).count();
@@ -98,6 +99,7 @@ final class AttachmentDecoder {
         return pending;
     }
 
+    /** 图片可能会转格式，保存时用新后缀，界面仍显示原名。 */
     private static PendingAttachment decodeSingle(EncodedAttachment encodedItem, AttachmentLimits limits) {
         AttachmentService.Inbound item = encodedItem.getItem();
         byte[] bytes = Base64.getDecoder().decode(encodedItem.getRaw());
@@ -105,6 +107,7 @@ final class AttachmentDecoder {
         if (!IMAGE_TYPES.contains(mime)) {
             return new PendingAttachment(item.name(), item.name(), mime, bytes, isInlineText(bytes, mime, item.name()));
         }
+        // 先确认图片能完整解开，再用处理后的大小和类型保存。
         ImageFiles.Normalization norm = ImageFiles.normalize(bytes, ImageFiles.DEFAULT_MAX_DIMENSION,
             ImageFiles.DEFAULT_TARGET_BYTES, limits.maxFileBytes());
         Checks.isTrue(norm.ok(), () -> new IllegalArgumentException(
@@ -156,6 +159,7 @@ final class AttachmentDecoder {
         return encoded;
     }
 
+    /** 只有 data URL 才跳过逗号前的声明，普通 Base64 从原位置开始读。 */
     private static int stripDataUrlPrefix(String raw, int start, int end, String name) {
         if (!raw.regionMatches(start, "data:", 0, 5)) return start;
         int comma = raw.indexOf(',', start);
@@ -164,6 +168,7 @@ final class AttachmentDecoder {
         return comma + 1;
     }
 
+    /** 解码前先算清有多少个有效字符，换行和末尾的等号要分开算。 */
     private static Base64Scan scanBase64Payload(String raw, int start, int end, String name) {
         String invalidMessage = "附件「" + name + "」不是合法的 base64";
         int nonWhitespace = 0;
@@ -175,23 +180,27 @@ final class AttachmentDecoder {
                 hasWhitespace = true;
                 continue;
             }
+            // 等号只用来补齐最后一组，最多两个。
             if (ch == '=') {
                 padding++;
                 Checks.isTrue(padding <= 2, invalidMessage);
                 nonWhitespace++;
                 continue;
             }
+            // 已经读到等号，后面就不该再有数据。
             Checks.isTrue(padding == 0, invalidMessage);
             Checks.isTrue(
                 ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '+' || ch == '/',
                 invalidMessage);
             nonWhitespace++;
         }
+        // 最后一组可以省掉等号，但只剩一个字符拼不出一个字节。
         int symbols = nonWhitespace - padding;
         Checks.isTrue(symbols % 4 != 1 && (padding == 0 || nonWhitespace % 4 == 0), invalidMessage);
         return new Base64Scan(nonWhitespace, symbols, hasWhitespace);
     }
 
+    /** 没有换行和空格时，直接取出原文里的数据段。 */
     private static String extractCleanBase64(String raw, int start, int end, Base64Scan scan) {
         if (!scan.isHasWhitespace()) {
             return start == 0 && end == raw.length() ? raw : raw.substring(start, end);
@@ -206,6 +215,7 @@ final class AttachmentDecoder {
         return compact.toString();
     }
 
+    /** 先看上传方有没有给出具体类型，通用的二进制类型还得看文件名。 */
     static String resolveMime(String mime, String name) {
         if (mime != null && !mime.isBlank() && !"application/octet-stream".equalsIgnoreCase(mime.strip())) {
             String declared = mime.strip().toLowerCase(Locale.ROOT);
@@ -218,6 +228,7 @@ final class AttachmentDecoder {
                 default -> declared;
             };
         }
+        // 只有上传时没说具体类型，才看扩展名猜文件内容。
         String lower = name == null ? "" : name.toLowerCase(Locale.ROOT);
         if (lower.endsWith(".png")) {
             return "image/png";
@@ -259,12 +270,14 @@ final class AttachmentDecoder {
         return looksLikeText(bytes);
     }
 
+    /** 不确定是不是文本时，宁可留作附件，也别把乱码拼进消息。 */
     private static boolean looksLikeText(byte[] bytes) {
         for (byte b : bytes) {
             if (b == 0) {
                 return false;
             }
         }
+        // 解码失败就放弃，能解码还要看控制字符是不是太多。
         try {
             String text = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();

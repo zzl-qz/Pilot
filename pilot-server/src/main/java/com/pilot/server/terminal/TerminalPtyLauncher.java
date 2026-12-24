@@ -169,7 +169,7 @@ public class TerminalPtyLauncher {
         }
     }
 
-    /** 同步终端尺寸：原生 PTY 直接下发窗口变更，降级模式通过临时控制文件异步同步 */
+    /** 用户拖动窗口后，按终端启动时选用的方式通知进程。 */
     public void resize(LaunchResult launched, int cols, int rows) {
         if (launched == null) {
             return;
@@ -190,6 +190,7 @@ public class TerminalPtyLauncher {
             }
             return;
         }
+        // 只有 Python 方式才有记录尺寸的文件。普通管道没有窗口可调。
         resize(launched.resizeFile(), cols, rows);
     }
 
@@ -218,6 +219,7 @@ public class TerminalPtyLauncher {
         }
     }
 
+    /** 在 macOS 和 Linux 上显式传 -i，让 shell 按交互方式启动。 */
     static String[] nativePtyCommand(boolean windows, String shell) {
         if (windows) {
             String lower = shell.toLowerCase(Locale.ROOT);
@@ -229,8 +231,10 @@ public class TerminalPtyLauncher {
         return new String[] {shell, "-i"};
     }
 
+    /** 原生终端起不来时，按系统选一条还能输入命令的启动方式。 */
     CommandSpec resolveCommandSpec(boolean windows, String shell, String python3, int cols, int rows, Path resizeFile) {
         if (windows) {
+            // Windows 下用管道收发 UTF-8，PowerShell 启动后再设编码，cmd 启动时就设好。
             String lower = shell.toLowerCase(Locale.ROOT);
             if (lower.endsWith("pwsh.exe") || lower.endsWith("powershell.exe")) {
                 return new CommandSpec(List.of(shell, "-NoLogo", "-Command", "-"), shell, MODE_WINDOWS_PIPE,
@@ -238,6 +242,7 @@ public class TerminalPtyLauncher {
             }
             return new CommandSpec(List.of(shell, "/K", "chcp 65001>nul"), shell, MODE_WINDOWS_PIPE, null);
         }
+        // Python 还得靠临时文件接收窗口大小，缺了它就只能走普通管道。
         if (python3 != null && !python3.isEmpty() && resizeFile != null) {
             List<String> cmd = List.of(python3, "-u", "-c", PYTHON_PTY_BRIDGE, shell, Integer.toString(cols),
                 Integer.toString(rows), resizeFile.toAbsolutePath().toString());
@@ -246,6 +251,7 @@ public class TerminalPtyLauncher {
         return new CommandSpec(List.of(shell, "-i"), shell, MODE_PIPE, null);
     }
 
+    /** 告诉命令行程序窗口有多大、能显示哪些颜色。主机已选好的语言环境照旧保留。 */
     Map<String, String> sanitizeEnvironment(Map<String, String> hostEnv, int cols, int rows) {
         Map<String, String> extra = Map.of("TERM", "xterm-256color", "COLORTERM", "truecolor", "CLICOLOR", "1",
             "COLUMNS", Integer.toString(cols), "LINES", Integer.toString(rows), "PYTHONIOENCODING", "utf-8");
@@ -256,6 +262,7 @@ public class TerminalPtyLauncher {
         return merged;
     }
 
+    /** 优先用用户自己的 shell，路径已经失效时再找系统里可用的。 */
     String resolvePosixShell(String envShell) {
         if (envShell != null && !envShell.isBlank() && isExecutableFile(Path.of(envShell.strip()))) {
             return envShell.strip();
@@ -283,6 +290,7 @@ public class TerminalPtyLauncher {
         return null;
     }
 
+    /** 本机缺少 pty4j 依赖的动态库也能继续启动，交给上层换一种方式。 */
     private LaunchResult tryLaunchNativePty(Path workdir, boolean windows, String shell, Map<String, String> env,
         int cols, int rows) {
         try {
@@ -297,6 +305,7 @@ public class TerminalPtyLauncher {
         }
     }
 
+    /** 空串表示已检查过但不能用，只有 null 才需要重新查找。 */
     private String resolvePython3() {
         String cached = cachedPython3.get();
         if (cached != null) return cached;
@@ -306,9 +315,11 @@ public class TerminalPtyLauncher {
         return cachedPython3.get();
     }
 
+    /** 判断这台机器能不能用 Python 启动交互式终端。 */
     private static String probePython3Pty(Path found) {
         if (found == null) return "";
         try {
+            // 有些 Python 安装缺少终端模块，试着导入一次比只检查路径更稳妥。
             int exit = ProcessSupport.runDiscarded(
                 new ProcessBuilder(found.toString(), "-c", "import pty,fcntl,termios,select,struct"),
                 PYTHON_PROBE_TIMEOUT);

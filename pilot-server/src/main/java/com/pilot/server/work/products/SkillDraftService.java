@@ -67,16 +67,19 @@ public class SkillDraftService {
     public record Draft(String id, String sessionId, String runId, String workspace, String name, String description,
         String body, String evidence, String previousContent, String baseHash, String installedHash, String status,
         long version, Instant createdAt, Instant updatedAt) {
+        // 每次审核状态变化都换一个版本号，旧页面上的操作就不会重复生效。
         Draft transition(SkillDraftStatus next) {
             return new Draft(id, sessionId, runId, workspace, name, description, body, evidence, previousContent,
                 baseHash, installedHash, next.name(), version + 1, createdAt, Instant.now());
         }
     }
 
+    /** 提议时只存草稿和原文件内容，用户日后撤回时能原样恢复。 */
     public synchronized Draft propose(String sessionId, String runId, String name, String description, String body,
         String evidence) {
         requireEnabled();
         Path workspace = workspace(sessionId);
+        // 技能名会用作目录名，在其他系统上生成的草稿也要避开 Windows 保留名。
         Checks.isTrue(name != null && SKILL_NAME_PATTERN.matcher(name).matches()
             && !RESERVED_WINDOWS_NAME_PATTERN.matcher(name).matches(),
             "技能名称须为 1–64 位小写字母、数字或连字符，并以字母开头");
@@ -85,7 +88,7 @@ public class SkillDraftService {
         String steps = WorkProductService.required(body, "技能步骤", MAX_BODY_CHARS);
         String proof = WorkProductService.required(evidence, "经验依据", MAX_EVIDENCE_CHARS);
 
-        // 基于内容与基线哈希生成幂等主键，避免重复提案产生多条草稿
+        // 同一轮里原文件、建议内容和依据都一样时，重复提交沿用同一份草稿。
         String content = content(name, detail, steps);
         Path target = target(workspace, name);
         String previous = read(target);
@@ -108,6 +111,7 @@ public class SkillDraftService {
         return draft;
     }
 
+    /** 上次审核可能中途退出，列出草稿时先核对文件，再把结果给页面。 */
     public synchronized List<Draft> list(String sessionId) {
         requireSession(sessionId);
         return store.list(KIND).stream().map(row -> mapper.readValue(row.payload(), Draft.class))
@@ -134,6 +138,7 @@ public class SkillDraftService {
         }
     }
 
+    /** 拒绝只改草稿状态，接受和撤回还得核实磁盘上的文件没有被人改过。 */
     public synchronized Draft decide(String sessionId, String id, long version, String action) {
         requireEnabled();
         Draft draft = get(sessionId, id);
@@ -149,17 +154,19 @@ public class SkillDraftService {
         Checks.isTrue((approve ? SkillDraftStatus.PENDING : SkillDraftStatus.APPROVED).is(draft.status()),
             () -> new IllegalStateException(approve ? "只能接受待审核草稿" : "只能撤回已接受的版本"));
         Path target = checkedTarget(draft);
+        // 接受时对照最初读到的内容，撤回时则对照上次安装的内容。
         String expected = approve ? draft.baseHash() : draft.installedHash();
         Checks.isTrue(hash(read(target)).equals(expected),
             () -> new IllegalStateException("技能文件已被其他操作修改，未覆盖；请重新生成草稿或核对当前文件"));
 
-        // 先落盘过渡意图再修改磁盘文件，确保崩溃后能依据文件指纹幂等收敛
+        // 先记下正在接受还是撤回。中途退出后，才能根据文件内容判断上次有没有写完。
         Draft intent = save(draft, approve ? SkillDraftStatus.APPROVING : SkillDraftStatus.REVERTING);
         replace(Path.of(draft.workspace()), target,
             approve ? content(draft.name(), draft.description(), draft.body()) : draft.previousContent(), expected);
         return save(intent, approve ? SkillDraftStatus.APPROVED : SkillDraftStatus.REVERTED);
     }
 
+    /** 审核被中断时，只比对磁盘内容来判断做到了哪一步，无法判断就标记冲突。 */
     private Draft recover(Draft draft) {
         if (!WireEnum.in(draft.status(), SkillDraftStatus.APPROVING, SkillDraftStatus.REVERTING)) {
             return draft;
@@ -173,17 +180,19 @@ public class SkillDraftService {
         }
 
         boolean approving = SkillDraftStatus.APPROVING.is(draft.status());
+        // 文件已是操作后的样子，补记结果即可。
         if (current.equals(approving ? draft.installedHash() : draft.baseHash())) {
             return save(draft, approving ? SkillDraftStatus.APPROVED : SkillDraftStatus.REVERTED);
         }
         if (current.equals(approving ? draft.baseHash() : draft.installedHash())) {
-            // 文件操作尚未发生，回到可由用户重试的状态，不静默重放写操作
+            // 文件还没动过，恢复到用户可以再试一次的状态。
             return save(draft, approving ? SkillDraftStatus.PENDING : SkillDraftStatus.APPROVED);
         }
         log.warn("技能草稿恢复检测到外部修改冲突：draftId={}, name={}", draft.id(), draft.name());
         return save(draft, SkillDraftStatus.CONFLICT);
     }
 
+    /** 写入时再对一次版本，避免另一个窗口刚做的决定被覆盖。 */
     private Draft save(Draft draft, SkillDraftStatus status) {
         Draft next = draft.transition(status);
         Checks.isTrue(store.put(KIND, draft.id(), draft.version(), mapper.writeValueAsString(next)),
@@ -191,6 +200,7 @@ public class SkillDraftService {
         return next;
     }
 
+    /** 草稿与提出时的工作区绑定，切换目录后不能在新项目里套用旧草稿。 */
     private Path checkedTarget(Draft draft) {
         Path current = workspace(draft.sessionId());
         Checks.isTrue(current.toString().equals(draft.workspace()),
@@ -198,6 +208,7 @@ public class SkillDraftService {
         return target(current, draft.name());
     }
 
+    /** 从项目目录逐层检查，父目录是链接也能把写入引到项目外。 */
     private Path target(Path workspace, String name) {
         Path cursor = workspace;
         for (String part : List.of(".pilot", "skills", name, "SKILL.md")) {
@@ -207,6 +218,7 @@ public class SkillDraftService {
         return cursor;
     }
 
+    /** 用 null 区分从未装过和已有空文件，撤回时前者要删文件，后者要恢复成空文件。 */
     private String read(Path file) {
         if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             return null;
@@ -215,6 +227,7 @@ public class SkillDraftService {
             Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_SKILL_BYTES,
                 () -> new IllegalStateException("现有技能不是普通文件或超过 128 KiB，不能覆盖"));
             try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                // 查完大小到真正读取之间文件还可能变大，多读一个字节就能发现超限。
                 byte[] bytes = input.readNBytes(MAX_SKILL_BYTES + 1);
                 Checks.isTrue(bytes.length <= MAX_SKILL_BYTES, () -> new IllegalStateException("技能文件过大，不能覆盖"));
                 return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
@@ -224,6 +237,7 @@ public class SkillDraftService {
         }
     }
 
+    /** 撤回新装的技能时删除文件，撤回对已有技能的修改时写回旧内容。 */
     private void replace(Path workspace, Path file, String content, String expected) {
         try {
             Files.createDirectories(file.getParent());
@@ -266,11 +280,13 @@ public class SkillDraftService {
         Checks.isTrue(skills.enabled(), () -> new IllegalStateException("技能功能已关闭"));
     }
 
+    /** 提议和安装时按同一格式拼出全文，保证实际写入的内容能和草稿里的摘要对上。 */
     static String content(String name, String description, String body) {
         return "---\nname: " + yamlScalar(name) + "\ndescription: " + yamlScalar(description) + "\n---\n\n" + body
             + "\n";
     }
 
+    /** 普通名称直接写，可能改变 YAML 含义的文字加引号并转义。 */
     static String yamlScalar(String value) {
         String text = Copies.text(value);
         if (isSafePlainYamlScalar(text)) {
@@ -280,14 +296,17 @@ public class SkillDraftService {
         return "\"" + escaped + "\"";
     }
 
+    /** 判断技能名或说明能否原样放进文档开头的 YAML。 */
     private static boolean isSafePlainYamlScalar(String text) {
         if (text.isEmpty() || text.startsWith(" ") || text.endsWith(" ") || text.startsWith("-")
             || text.startsWith("?")) {
             return false;
         }
+        // 像 on 和 false 这样的词不加引号，读回来可能就成了布尔值。
         if (YAML_RESERVED_WORDS.contains(text.toLowerCase(Locale.ROOT))) {
             return false;
         }
+        // 冒号、井号等符号可能把说明拆成键值对或注释。
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
             if (ch < 0x20 || ch == ':' || ch == '#' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == ','

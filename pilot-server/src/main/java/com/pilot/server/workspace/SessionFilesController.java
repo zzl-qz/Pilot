@@ -112,12 +112,14 @@ public class SessionFilesController {
     @GetMapping("/{id}/file/image")
     public ResponseEntity<byte[]> image(@PathVariable String id, @RequestParam("path") String path) throws IOException {
         PathValidator validator = paths(id);
+        // 请求来自图片预览也要检查工作区边界，读入内存前先判断文件大小。
         workspaceService.requireSafeWorkspaceFile(validator.root(), path);
         Path file = validator.resolve(path);
         Checks.isTrue(Files.isRegularFile(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + path));
         Checks.isTrue(Files.size(file) <= MAX_INLINE_IMAGE_BYTES,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "图片超过 5 MB，无法预览"));
+        // 只把明确支持的图片类型交给浏览器，禁止浏览器自行猜测内容类型。
         MediaType type = switch (FileNames.extension(file)) {
             case "png" -> MediaType.IMAGE_PNG;
             case "jpg", "jpeg" -> MediaType.IMAGE_JPEG;
@@ -168,6 +170,7 @@ public class SessionFilesController {
         return SessionFilesSupport.openWorkspace(workspace, path, mode, line);
     }
 
+    /** 文件请求跟着会话走，没绑定项目时不能默认去读服务所在目录。 */
     private PathValidator paths(String sessionId) {
         Session session = SessionLookup.require(sessions, sessionId);
         String workspace = Checks.isNotNull(session.workspace(),

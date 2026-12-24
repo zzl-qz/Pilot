@@ -63,6 +63,7 @@ class RunSnapshotRestorer {
             List.copyOf(plan.getUnavailable()), ready, canForce, diffs);
     }
 
+    /** 给历史回退准备每个文件的现状和目标内容，实际写入留给调用方。 */
     List<HistoryFileChange> historyChanges(List<String> runIds, boolean force) {
         RestorePlan plan = prepare(runIds);
         Checks.isTrue(plan.getUnavailable().isEmpty() && plan.getUnsafePaths().isEmpty(),
@@ -75,12 +76,14 @@ class RunSnapshotRestorer {
             .toList();
     }
 
+    /** 一次回退可能跨多轮修改，先把所有文件检查一遍再动手。 */
     RollbackReport rollback(List<String> runIds) {
         RestorePlan plan = prepare(runIds);
         String runId = runIds.isEmpty() ? null : runIds.getFirst();
         List<String> restored = new ArrayList<>();
         List<String> deleted = new ArrayList<>();
         List<String> failed = new ArrayList<>(plan.getUnavailable());
+        // 事先发现冲突或备份缺失，整批都不写。
         if (!plan.getConflicts().isEmpty() || !failed.isEmpty()) {
             return new RollbackReport(runId, plan.getWorkspace(), restored, deleted, failed,
                 List.copyOf(plan.getConflicts()));
@@ -90,6 +93,7 @@ class RunSnapshotRestorer {
             if (!applyRestoreAction(action, plan, applied, restored, deleted, failed)) break;
         }
         if (!plan.getConflicts().isEmpty() || !failed.isEmpty()) {
+            // 中途遇到问题，按相反顺序尽量还原已经写过的文件。
             compensateApplied(applied, failed);
             restored.clear();
             deleted.clear();
@@ -98,10 +102,11 @@ class RunSnapshotRestorer {
             List.copyOf(plan.getConflicts()));
     }
 
+    /** 成功写入或删除的文件要单独记下，下一步出错时才能逐个还原。 */
     private static boolean applyRestoreAction(RestoreAction action, RestorePlan plan, List<RestoreAction> applied,
         List<String> restored, List<String> deleted, List<String> failed) {
         try {
-            // 每次实际写入前再次校验路径安全与哈希，避免覆盖预览期间的手工修改
+            // 从预览到点击确认之间文件可能又改了，动手前再对一次路径和内容。
             if (!RunSnapshotStore.safePath(action.getWorkspace(), action.getTarget())
                 || !Objects.equals(RunSnapshotStore.hashIfRegularFile(action.getTarget()),
                     action.getCurrentHash())) {
@@ -119,6 +124,7 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 给这次回退存一份反向操作，用户后悔时还能找回回退前的内容。 */
     String saveUndoPoint(String sessionId, List<HistoryFileChange> appliedChanges) {
         if (sessionId == null || sessionId.isBlank() || appliedChanges == null || appliedChanges.isEmpty()) {
             return null;
@@ -129,6 +135,7 @@ class RunSnapshotRestorer {
         String token = "undo_" + UUID.randomUUID().toString().substring(0, 12);
         List<UndoFile> files = new ArrayList<>(appliedChanges.size());
         for (HistoryFileChange change : appliedChanges) {
+            // 各文件可能来自不同工作目录，主目录以外的文件要额外记下根路径。
             Path entryRoot = change.root().toAbsolutePath().normalize();
             String rel = entryRoot.relativize(change.target()).toString().replace('\\', '/');
             String rootValue = entryRoot.equals(workspace) ? null : entryRoot.toString();
@@ -138,6 +145,7 @@ class RunSnapshotRestorer {
         UndoRecord record =
             new UndoRecord(token, sessionId, workspace.toString(), preRestoreTree, Instant.now().toString(), files);
         try {
+            // 只有撤销记录写入成功，才能把本次编号交给界面使用。
             RunSnapshotStore.writeContent(store.undoFile(sessionId), store.getMapper().writeValueAsBytes(record));
             return token;
         } catch (IOException e) {
@@ -146,11 +154,13 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 取当前会话最后一次回退留下的撤销记录。 */
     Optional<UndoRecord> undoPoint(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return Optional.empty();
         }
         Path file = store.undoFile(sessionId);
+        // 不跟随链接，找不到可用记录就按没有撤销点处理。
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return Optional.empty();
         }
@@ -162,8 +172,10 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 撤销回退时，目标是恢复到用户点击回退之前。 */
     List<HistoryFileChange> undoHistoryChanges(String sessionId, String expectedToken, boolean force) {
         UndoRecord record = undoPoint(sessionId).orElseThrow(() -> new IllegalStateException("没有可撤销的代码回退记录"));
+        // 用户可能在另一个窗口又回退了一次，旧按钮不能误撤新操作。
         Checks.isTrue(expectedToken == null || expectedToken.isBlank() || expectedToken.equals(record.token()),
             () -> new IllegalStateException("撤销点已过期，请刷新后重试"));
         Path workspace = Path.of(record.workspace()).toAbsolutePath().normalize();
@@ -174,9 +186,11 @@ class RunSnapshotRestorer {
             try {
                 Checks.isTrue(RunSnapshotStore.safePath(entryRoot, target),
                     () -> new IllegalStateException("撤销目标路径不安全：" + file.path()));
+                // 除非明确强制覆盖，回退之后又编辑过的文件要先让用户确认。
                 String currentHash = RunSnapshotStore.hashIfRegularFile(target);
                 Checks.isTrue(force || Objects.equals(currentHash, file.afterHash()),
                     () -> new IllegalStateException("文件 " + file.path() + " 在回退后已被再次修改，拒绝自动覆盖"));
+                // 把现在的内容也传出去，后续写到一半失败时还可以还原。
                 byte[] currentBytes = currentHash == null ? null : Files.readAllBytes(target);
                 changes.add(new HistoryFileChange(entryRoot, target, currentBytes, file.beforeRestore()));
             } catch (IOException e) {
@@ -197,11 +211,13 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 把多轮快照合成一次回退，先记录要写什么，暂不改文件。 */
     private RestorePlan prepare(List<String> runIds) {
         RestorePlan plan = new RestorePlan();
         Map<String, String> lastHash = new LinkedHashMap<>();
         Path workspace = null;
         for (String runId : runIds) {
+            // 快照缺失、还没写完或中途换过工作区，都不能放心地一起还原。
             SnapshotMeta meta = store.meta(runId);
             if (meta == null || !meta.completed()) {
                 plan.getUnavailable().add("检查点不完整或已过期: " + runId);
@@ -218,6 +234,7 @@ class RunSnapshotRestorer {
             }
             collectRunRestoreActions(runId, workspace, meta, lastHash, plan);
         }
+        // 文件要能和最后一轮结束时对上，否则之后可能又有人动过。
         for (RestoreAction action : plan.getActions().values()) {
             if (!Objects.equals(action.getCurrentHash(), lastHash.get(action.getPath()))) {
                 plan.getConflicts().add(action.getPath());
@@ -234,6 +251,7 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 同一个文件只恢复到第一轮之前，但每一轮的前后内容都要接得上。 */
     private static void collectEntryRestoreAction(Path workspace, Path backupRoot, SnapshotEntry entry,
         Map<String, String> lastHash, RestorePlan plan) {
         Path entryRoot = RunSnapshotStore.entryRoot(workspace, entry);
@@ -257,10 +275,12 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 先验证旧备份，再留一份当前内容，以便写入失败时撤回。 */
     private static void registerRestoreAction(Path backupRoot, Path entryRoot, Path target, SnapshotEntry entry,
         RestorePlan plan) throws IOException {
         Path backup = RunSnapshotStore.storagePath(backupRoot, entry);
         byte[] content = entry.existed() && Files.isRegularFile(backup) ? Files.readAllBytes(backup) : null;
+        // 原来存在的文件必须能取回对应版本，备份缺失不能当成要删除。
         if (entry.existed()
             && (content == null || !Objects.equals(RunSnapshotStore.hash(content), entry.originalHash()))) {
             plan.getUnavailable().add(entry.path());
@@ -270,6 +290,7 @@ class RunSnapshotRestorer {
             plan.getUnavailable().add(entry.path() + "（当前文件超过 8MB）");
             return;
         }
+        // 保留当前指纹供写前复查，同时保存原始字节供失败时还原。
         String currentHash = RunSnapshotStore.hashIfRegularFile(target);
         byte[] previous = currentHash == null ? null : Files.readAllBytes(target);
         plan.getActions().put(entry.path(),
@@ -283,6 +304,7 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 只有文件仍是刚才写入的版本时，才可以覆盖回旧内容。 */
     private static void compensateSingle(RestoreAction action, List<String> failed) {
         try {
             boolean unchanged = RunSnapshotStore.safePath(action.getWorkspace(), action.getTarget())
@@ -298,6 +320,7 @@ class RunSnapshotRestorer {
         }
     }
 
+    /** 预览按“当前内容变成目标内容”的方向生成，和原始改动方向相反。 */
     private static List<FileDiff> buildPreviewDiffs(Collection<RestoreAction> actions) {
         if (actions == null || actions.isEmpty()) {
             return List.of();
@@ -308,12 +331,14 @@ class RunSnapshotRestorer {
             if (diffs.size() >= MAX_PREVIEW_DIFF_FILES) {
                 break;
             }
+            // 旧版不存在就要删除，当前不存在则要重建。
             String status = action.getContent() == null ? "delete"
                 : action.getPrevious() == null ? "recreate" : "restore";
             String currentText = decodePreviewText(action.getPrevious());
             String targetText = decodePreviewText(action.getContent());
             boolean currentBinary = action.getPrevious() != null && currentText == null;
             boolean targetBinary = action.getContent() != null && targetText == null;
+            // 任一侧无法按文本读取都只显示说明，别把它误画成整份新增或删除。
             if (currentBinary || targetBinary) {
                 diffs.add(new FileDiff(action.getPath(), status, 0, 0, "", "二进制或超出预览上限文件"));
                 continue;
@@ -324,6 +349,7 @@ class RunSnapshotRestorer {
                 diffs.add(new FileDiff(action.getPath(), status, 0, 0, "", "内容与检查点一致"));
                 continue;
             }
+            // 先算真实增删行数，剩余的展示空间只影响能看到多少补丁。
             int[] stats = UnifiedDiff.countChanges(patch);
             String note = null;
             if (patch.length() <= remainingChars) {
@@ -333,6 +359,7 @@ class RunSnapshotRestorer {
                 remainingChars = 0;
                 note = "预览差异已截断";
             } else {
+                // 只剩一点空间时不再截出零碎的补丁，仍保留文件名和统计。
                 patch = "";
                 note = "预览总长度已达上限，省略逐行补丁";
             }
@@ -341,6 +368,7 @@ class RunSnapshotRestorer {
         return List.copyOf(diffs);
     }
 
+    /** 太大、不是文本或不能完整解码的文件都改用说明代替逐行预览。 */
     private static String decodePreviewText(byte[] bytes) {
         if (bytes == null || bytes.length > ChangeService.MAX_TEXT_PREVIEW_BYTES || Texts.isBinary(bytes)) {
             return null;

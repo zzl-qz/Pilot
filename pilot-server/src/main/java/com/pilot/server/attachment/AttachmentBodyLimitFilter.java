@@ -56,6 +56,7 @@ public class AttachmentBodyLimitFilter extends OncePerRequestFilter {
         return "POST".equalsIgnoreCase(request.getMethod()) && MESSAGE_PATH.matcher(path).matches();
     }
 
+    /** 先看报上来的长度，再按实际读到的字节数把关。 */
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws ServletException, IOException {
@@ -64,6 +65,7 @@ public class AttachmentBodyLimitFilter extends OncePerRequestFilter {
             reject(response);
             return;
         }
+        // 分块上传时可能没有 Content-Length，读字符和读字节都得走同一个计数器。
         LimitedInput input = new LimitedInput(request.getInputStream(), budget);
         HttpServletRequest bounded = new HttpServletRequestWrapper(request) {
             @Override
@@ -81,10 +83,12 @@ public class AttachmentBodyLimitFilter extends OncePerRequestFilter {
         try {
             chain.doFilter(bounded, response);
         } catch (IOException | ServletException | RuntimeException e) {
+            // 只接手超限引起的异常，别把业务报错也回成附件过大。
             if (!input.exceeded) {
                 throw e;
             }
         }
+        // 下游可能已经写了半截响应，没发出去才来得及换成 413。
         if (input.exceeded && !response.isCommitted()) {
             response.resetBuffer();
             reject(response);
@@ -108,6 +112,7 @@ public class AttachmentBodyLimitFilter extends OncePerRequestFilter {
             this.remaining = budget;
         }
 
+        // 读到流末尾不扣额度，刚好用完额度也允许读到末尾。
         private int count(int bytes) {
             if (bytes > 0) {
                 remaining -= bytes;
@@ -126,6 +131,7 @@ public class AttachmentBodyLimitFilter extends OncePerRequestFilter {
             return value;
         }
 
+        /** 多读一个字节，才能区分刚好读完和后面还有数据。 */
         @Override
         public int read(byte[] buffer, int offset, int length) throws IOException {
             Objects.checkFromIndexSize(offset, length, buffer.length);

@@ -77,10 +77,12 @@ public class GitWorktrees {
         return create(workspace, branch, CreateOptions.DEFAULT);
     }
 
+    /** 从选定的提交开一个独立工作区，每次都用单独的本地分支。 */
     public Created create(Path workspace, String branch, CreateOptions options) {
         CreateOptions opts = options == null ? CreateOptions.DEFAULT : options;
         Path root = GitWorktreeProcess.toplevel(workspace);
         String selected = Copies.trimmed(branch);
+        // 记录用户是否从当前版本开始，后面据此判断能不能带走未提交改动。
         boolean fromCurrentHead = selected.isEmpty() || "HEAD".equals(selected);
         String selectedForMessage = selected;
         Checks.isTrue(
@@ -93,6 +95,7 @@ public class GitWorktrees {
                 () -> new IllegalArgumentException("读不到当前分支（仓库可能尚无提交）：" + current.getOutput().strip()));
             selected = current.getOutput().strip();
         }
+        // 把分支名解析成固定提交号，之后即使分支往前走也能找到同一起点。
         CommandResult commit = GitWorktreeProcess.git(root, "rev-parse", "--verify", selected + "^{commit}");
         Checks.isTrue(commit.getExit() == 0, () -> new IllegalArgumentException("分支或提交不存在：" + selectedForMessage));
         String baseCommit = commit.getOutput().strip();
@@ -114,6 +117,7 @@ public class GitWorktrees {
             throw new IllegalArgumentException("创建 worktree 失败：" + added.getOutput().strip());
         }
         try {
+            // 带过来的本地修改要算在起点里，交回时不能把它们再算作新改动。
             String applied = applyOptionalUncommittedBaseline(root, destination, baseCommit, opts, fromCurrentHead);
             String baselineCommit = applied != null ? applied : baseCommit;
             boolean carriedUncommitted = applied != null;
@@ -122,17 +126,20 @@ public class GitWorktrees {
             return new Created(meta.id(), meta.path(), meta.base(), meta.branch(), meta.commit(), meta.worktreeBranch(),
                 carriedUncommitted);
         } catch (RuntimeException failure) {
+            // 目录已经创建，后续登记失败时连同这次建的分支一起清理。
             cleanupFailedCreate(root, destination, id, worktreeBranch, failure);
             throw failure;
         }
     }
 
+    /** 只有从当前 HEAD 开始时，当前工作区的未提交改动才和选定版本对应。 */
     private static String applyOptionalUncommittedBaseline(Path root, Path destination, String baseCommit,
         CreateOptions opts, boolean fromCurrentHead) {
         if (!opts.includeUncommitted() || !fromCurrentHead) return null;
         return GitWorktreeHandoff.applyUncommittedBaseline(root, destination, baseCommit);
     }
 
+    /** 创建中途出错时，撤掉新目录、临时分支和本次登记。 */
     private void cleanupFailedCreate(Path root, Path destination, String id, String worktreeBranch,
         RuntimeException failure) {
         CommandResult removed = GitWorktreeProcess.git(root, "worktree", "remove", "--force", destination.toString());
@@ -167,6 +174,7 @@ public class GitWorktrees {
         return store.pruneMissingRegistrations();
     }
 
+    /** 预览只生成补丁和版本号，真正交回时仍要根据最新状态重算。 */
     public Preview preview(Path worktree) {
         Meta meta = requireMeta(worktree);
         return GitWorktreeHandoff.toPreview(GitWorktreeHandoff.buildPatch(meta));
@@ -184,11 +192,11 @@ public class GitWorktrees {
         return handoff(worktree, new HandoffOptions(expectedRevision, parentRunId, false, false, false, false));
     }
 
+    /** 把独立工作区的改动交回原目录，由调用方决定合并后是否清理。 */
     public synchronized Handoff handoff(Path worktree, HandoffOptions options) {
         HandoffOptions opts = options == null ? HandoffOptions.STRICT : options;
         Meta meta = requireMeta(worktree);
-        // 一次原子锁住「执行目录 + 原目录」：默认布局下 worktree 落在 <repo>/.pilot/worktrees 里，
-        // 父子目录互相重叠，分两次加锁会被 overlaps 判成自我冲突，必须用同一个 operation 一次锁双目录。
+        // 一次锁住原目录和独立工作区。两条路径有父子关系时，分开加锁会把自己当成另一个任务。
         String operation = "handoff_" + UUID.randomUUID();
         boolean cleaned = false;
         boolean mergedThreeWay = false;
@@ -204,13 +212,14 @@ public class GitWorktrees {
                 commands == null || (!commands.hasRunningInWorkspace(Path.of(meta.path()))
                     && !commands.hasRunningInWorkspace(Path.of(meta.base()))),
                 () -> new IllegalStateException("执行目录或原目录仍有后台命令运行，请结束后交回"));
+            // 拿到两边工作区的锁后再算一次，确认用户看到预览后没有人改过文件。
             patch = GitWorktreeHandoff.buildPatch(meta);
             Checks.isTrue(opts.expectedRevision() == null || opts.expectedRevision().equals(patch.getRevision()),
                 () -> new IllegalStateException("预览后目标分支或文件已变化，请重新预览再交回"));
             HandoffApplyResult applyResult = applyHandoffDiff(Path.of(meta.base()), patch, opts);
             mergedThreeWay = applyResult.isMergedThreeWay();
             conflictedFiles = applyResult.getConflictedFiles();
-            // diff 与合并都在两把工作区锁内完成；worktree 目录清理同样必须持锁，因此在释放锁之前收口。
+            // 清理也要在解锁前完成。有冲突时保留独立工作区，方便用户继续处理。
             if (opts.cleanupAfterHandoff() && conflictedFiles.isEmpty()) {
                 remove(worktree, opts.deleteBranch(), registry == null ? null : operation);
                 cleaned = true;
@@ -224,6 +233,7 @@ public class GitWorktrees {
             meta.worktreeBranch(), cleaned);
     }
 
+    /** 原目录的冲突先由用户处理，避免和这次交回产生的冲突混在一起。 */
     private static HandoffApplyResult applyHandoffDiff(Path basePath, Patch patch, HandoffOptions opts) {
         if (patch.getDiff().isBlank()) return new HandoffApplyResult(false, List.of());
         List<String> existingConflicts = GitWorktreeHandoff.existingConflicts(basePath, patch.getFiles());
@@ -236,6 +246,7 @@ public class GitWorktrees {
         return applyThreeWayHandoff(basePath, patch, opts);
     }
 
+    /** 三方合并可能写出冲突标记，只有用户允许保留冲突时才把它们留在原目录。 */
     private static HandoffApplyResult applyThreeWayHandoff(Path basePath, Patch patch, HandoffOptions opts) {
         Checks.isTrue(opts.threeWay(), () -> new IllegalArgumentException(patch.getConflict()));
         Map<Path, byte[]> backup = GitWorktreeHandoff.snapshotTargets(basePath, patch.getFiles());
@@ -265,10 +276,12 @@ public class GitWorktrees {
         Path target = Path.of(meta.path());
         String operation = heldOperation == null ? "remove_wt_" + UUID.randomUUID() : heldOperation;
         try {
+            // 交回后顺带清理时沿用已经拿到的锁，单独删除时则要先抢占工作区。
             Checks.isTrue(heldOperation != null || registry == null || registry.lockWorkspace(operation, target),
                 () -> new IllegalStateException("worktree 目录仍有任务运行，请先停止后再删除"));
             Checks.isTrue(commands == null || !commands.hasRunningInWorkspace(target),
                 () -> new IllegalStateException("worktree 目录仍有后台命令运行，请先停止后再删除"));
+            // 先确认目录能移除，最后才删登记，避免失败后再也找不到它。
             removeWorktreeDirectory(base, target, meta.path());
             deleteWorktreeBranchIfUnused(base, meta.worktreeBranch(), deleteBranch);
             store.deleteRegistration(meta.id());
@@ -277,6 +290,7 @@ public class GitWorktrees {
         }
     }
 
+    /** 优先让 Git 移除工作区，用户已经手动删掉目录时只清理失效记录。 */
     private static void removeWorktreeDirectory(Path base, Path target, String targetPath) {
         if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
             if (Files.isDirectory(base)) GitWorktreeProcess.git(base, "worktree", "prune");
@@ -299,6 +313,7 @@ public class GitWorktrees {
         }
     }
 
+    /** 只有明确要求清理分支且原仓库没有切到该分支时才尝试删除。 */
     private void deleteWorktreeBranchIfUnused(Path base, String worktreeBranch, boolean deleteBranch) {
         if (!deleteBranch || worktreeBranch == null || worktreeBranch.isBlank() || !Files.isDirectory(base)) return;
         if (worktreeBranch.equals(currentBranch(base))) return;
@@ -322,12 +337,14 @@ public class GitWorktrees {
             return new PruneResult(List.of(), List.of("无法读取 worktree 登记：" + e.getMessage()));
         }
         for (Meta meta : metas) {
+            // 仍有关联会话的目录不能清理，比较时也要认出指向同一目录的路径别名。
             String key = GitWorktreeProcess.normalizePath(Path.of(meta.path()));
             if (normalizedActive.contains(key)) continue;
             try {
                 remove(Path.of(meta.path()), deleteBranch);
                 removed.add(meta.id());
             } catch (RuntimeException e) {
+                // 一个工作区仍被占用不影响其他目录，单独返回跳过的原因。
                 skipped.add(meta.id() + ": " + e.getMessage());
             }
         }

@@ -87,6 +87,7 @@ public class WorkProductService {
     public record Preview(String format, String text, boolean truncated, String notice) {
     }
 
+    /** 调用方可能用连字符或下划线，统一后仍不认识的就按普通成果展示。 */
     public static String normalizeKind(String raw) {
         if (raw == null || raw.isBlank()) {
             return ARTIFACT_GENERAL;
@@ -95,6 +96,7 @@ public class WorkProductService {
         return ARTIFACT_KINDS.contains(normalized) ? normalized : ARTIFACT_GENERAL;
     }
 
+    /** 列表显示的是当前工作区的验证结果，下载的内容仍是发布时保存的那一份。 */
     public List<Product> list(String sessionId) {
         Session session = requireSession(sessionId);
         Path workspace = workspaceOf(session);
@@ -103,6 +105,7 @@ public class WorkProductService {
             .sorted(Comparator.comparing(Product::createdAt).reversed()).toList();
     }
 
+    /** 核对成果确实属于当前对话，再查这个工作区的验证记录。 */
     public Product get(String sessionId, String id) {
         Session session = requireSession(sessionId);
         Checks.isTrue(id != null && ARTIFACT_ID_PATTERN.matcher(id).matches(), () -> new NoSuchElementException("成果不存在"));
@@ -134,6 +137,7 @@ public class WorkProductService {
         return publish(sessionId, runId, path, title, summary, urls, ARTIFACT_GENERAL);
     }
 
+    /** 发布时保存文件副本和引用来源，之后原文件改名或被删除也能下载。 */
     public synchronized Product publish(String sessionId, String runId, String path, String title, String summary,
         List<String> urls, String kind) {
         Session session = requireSession(sessionId);
@@ -142,6 +146,7 @@ public class WorkProductService {
         Checks.isTrue(description.length() <= MAX_SUMMARY_CHARS, "成果说明最多 " + MAX_SUMMARY_CHARS + " 字符");
         String artifactKind = normalizeKind(kind);
 
+        // 先把提交的路径限定在本次对话的工作区里，再检查文件名和格式。
         PathValidator paths = new PathValidator(workspaces.resolve(session.workspace()));
         Path source = paths.resolve(path);
         String filename = source.getFileName().toString();
@@ -156,11 +161,13 @@ public class WorkProductService {
             String hash = Sha256.hex(bytes);
             String relative = paths.display(source);
             String normalizedRunId = Copies.text(runId);
+            // 同一轮重复发布时沿用原编号。即使文件没变，改了标题、说明或引用来源也算一次新发布。
             String identity = mapper.writeValueAsString(List.of(sessionId, normalizedRunId, relative, label,
                 description, hash, artifactKind, sources.stream().map(Source::url).toList()));
             String id = "art_" + Sha256.hex(identity).substring(0, 32);
             if (store.get(KIND, id).isPresent()) {
                 Product existing = get(sessionId, id);
+                // 登记记录还在，磁盘上的副本却可能已丢失，返回前要试读核对。
                 content(existing);
                 return existing;
             }
@@ -191,6 +198,7 @@ public class WorkProductService {
         try {
             String hash = Sha256.hex(bytes);
             String normalizedRunId = Copies.text(runId);
+            // 正文没有工作区路径，给文件名加上前缀，避免和实际文件混用编号。
             String identity = mapper.writeValueAsString(
                 List.of(sessionId, normalizedRunId, "inline:" + filename, label, description, hash, artifactKind));
             String id = "art_" + Sha256.hex(identity).substring(0, 32);
@@ -199,6 +207,7 @@ public class WorkProductService {
                 content(existing);
                 return existing;
             }
+            // 没有对应的源文件，只查这次对话的验证情况。
             ValidationSnapshot verification = validations.snapshot(sessionId, workspaceOf(session), null);
             Product product = new Product(id, sessionId, normalizedRunId, label, description, filename, "", mediaType,
                 bytes.length, hash, List.of(), Instant.now(), verification, artifactKind);
@@ -208,6 +217,7 @@ public class WorkProductService {
         }
     }
 
+    /** 预览和下载都从发布时的副本读取，内容对不上时不能拿工作区里的现稿替代。 */
     public byte[] content(Product product) {
         try {
             Path file = snapshot(product.id());
@@ -259,6 +269,7 @@ public class WorkProductService {
         return workspaces.resolve(base.toString());
     }
 
+    /** 先保存副本，再登记成果，免得页面上出现刚发布就无法下载的文件。 */
     private Product storeSnapshot(String sessionId, String id, byte[] bytes, String hash, Product product)
         throws IOException {
         Files.createDirectories(root);
@@ -276,6 +287,7 @@ public class WorkProductService {
         return product;
     }
 
+    /** 文件可能在检查大小后继续增长，读取时也要限制字节数。 */
     private byte[] readBounded(Path file) throws IOException {
         Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_BYTES,
             "成果必须是普通文件且不超过 8 MiB");
@@ -286,6 +298,7 @@ public class WorkProductService {
         }
     }
 
+    /** 只按成果编号定位副本，存放目录和文件本身都不能是链接。 */
     private Path snapshot(String id) {
         Path path = root.resolve(id + ".bin");
         Checks.isTrue(ARTIFACT_ID_PATTERN.matcher(id).matches() && !Files.isSymbolicLink(root)

@@ -72,6 +72,7 @@ class BrowserCdpDiscovery {
         return probe(rawEndpoint, CDP_PROBE_TIMEOUT);
     }
 
+    /** 先核对调试地址，地址写错和浏览器没开是两种问题。 */
     CdpProbeResult probe(String rawEndpoint, Duration timeout) {
         String normalized;
         try {
@@ -101,6 +102,7 @@ class BrowserCdpDiscovery {
         return discover(candidates);
     }
 
+    /** 候选端口可能早就失效了，只列出现在能问到版本的浏览器。 */
     List<CdpDiscoveryCandidate> discover(Map<String, String> candidates) {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
@@ -109,6 +111,7 @@ class BrowserCdpDiscovery {
         for (Map.Entry<String, String> entry : candidates.entrySet()) {
             CdpProbeResult probe = probe(entry.getKey(), CDP_DISCOVER_TIMEOUT);
             if (probe.ok()) {
+                // 确认是调试服务后再数标签页，省得向其他服务要页面列表。
                 int tabCount = countCdpPageTabs(probe.endpoint());
                 found.add(new CdpDiscoveryCandidate(probe.endpoint(), probe.browser(), probe.protocolVersion(),
                     tabCount, entry.getValue()));
@@ -127,6 +130,7 @@ class BrowserCdpDiscovery {
         if (!hooks.desktopAvailable().getAsBoolean()) {
             return new LaunchCdpResult(false, endpoint, "", "", false, "当前运行环境没有交互式桌面会话，无法直接拉起本机 Chrome 窗口。");
         }
+        // 用户已经在这个端口开了调试窗口，就直接复用。
         CdpProbeResult existing = probe(endpoint, CDP_DISCOVER_TIMEOUT);
         if (existing.ok()) {
             return new LaunchCdpResult(true, endpoint, existing.browser(), existing.protocolVersion(), true, "");
@@ -136,6 +140,7 @@ class BrowserCdpDiscovery {
             return new LaunchCdpResult(false, endpoint, "", "", false,
                 "未在本机找到 Chrome、Edge、Brave 或 Chromium 可执行文件。请先安装浏览器，或使用下方命令手动启动调试端口。");
         }
+        // 另建一个用户目录，和日常浏览器的登录状态分开。
         Path profileDir = browserHomeDir.resolve("chrome-debug-profile").toAbsolutePath().normalize();
         try {
             Files.createDirectories(profileDir);
@@ -149,6 +154,7 @@ class BrowserCdpDiscovery {
             return new LaunchCdpResult(false, endpoint, "", "", false,
                 "启动本机调试浏览器失败：" + detail + "。请检查权限或使用下方命令手动启动。");
         }
+        // 进程启动了不等于调试端口已经能连。
         return awaitLaunchedEndpoint(endpoint, executable, hooks);
     }
 
@@ -173,6 +179,7 @@ class BrowserCdpDiscovery {
         BrowserCdpPlatformLocator.startDetachedProcess(command);
     }
 
+    /** 先问浏览器版本，把连不上、超时和响应格式不对分开提示。 */
     private CdpProbeResult sendVersionProbe(String normalized, Duration timeout) {
         HttpRequest request = HttpRequest.newBuilder(URI.create(normalized + "/json/version")).timeout(timeout)
             .header("Accept", "application/json").GET().build();
@@ -184,6 +191,7 @@ class BrowserCdpDiscovery {
             return new CdpProbeResult(false, normalized, "", "",
                 "连接 " + normalized + " 超时，请确认本机 Chrome/Edge 已使用 --remote-debugging-port=9222 启动且端口畅通");
         } catch (InterruptedException e) {
+            // 把中断标记还给调用方，方便外层也停止等待。
             Thread.currentThread().interrupt();
             return new CdpProbeResult(false, normalized, "", "", "探测本机 CDP 端点被中断");
         } catch (IOException e) {
@@ -193,6 +201,7 @@ class BrowserCdpDiscovery {
         }
     }
 
+    /** 端口能返回 JSON 还不够，要能认出调试服务的版本信息。 */
     private CdpProbeResult parseVersionResponse(String normalized, HttpResponse<String> response) {
         if (response.statusCode() != 200) {
             return new CdpProbeResult(false, normalized, "", "",
@@ -202,6 +211,7 @@ class BrowserCdpDiscovery {
         if (root == null || !root.isObject()) {
             return new CdpProbeResult(false, normalized, "", "", "端点响应不是有效的 CDP JSON，请确认该端口为 Chrome/Edge 调试服务");
         }
+        // 有些浏览器只给其中一个版本字段。
         String browser = root.path("Browser").asString("").strip();
         String protocolVersion = root.path("Protocol-Version").asString("").strip();
         if (browser.isEmpty() && protocolVersion.isEmpty()) {
@@ -211,6 +221,7 @@ class BrowserCdpDiscovery {
         return new CdpProbeResult(true, normalized, browser, protocolVersion, "");
     }
 
+    /** 连接被拒绝时给出启动提示，其他错误保留具体原因。 */
     private static CdpProbeResult probeIoFailure(String normalized, IOException e) {
         if (hasCause(e, ConnectException.class)) {
             return new CdpProbeResult(false, normalized, "", "",
@@ -222,6 +233,7 @@ class BrowserCdpDiscovery {
             "探测 " + normalized + " 失败：" + detail + "。请确认已用 --remote-debugging-port=9222 启动 Chrome/Edge");
     }
 
+    /** 标签页数仅供选择浏览器时参考，读不到也保留这个候选项。 */
     private int countCdpPageTabs(String endpoint) {
         HttpRequest request = HttpRequest.newBuilder(URI.create(endpoint + "/json/list")).timeout(CDP_DISCOVER_TIMEOUT)
             .header("Accept", "application/json").GET().build();
@@ -229,6 +241,7 @@ class BrowserCdpDiscovery {
             HttpResponse<String> response =
                 CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() != 200) return 0;
+            // 调试列表还会列出后台进程，只把网页算作标签页。
             return countPageItems(mapper.readTree(response.body()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -248,6 +261,7 @@ class BrowserCdpDiscovery {
         return count;
     }
 
+    /** 浏览器刚启动时端口可能还没开，给它一点时间再判断。 */
     private LaunchCdpResult awaitLaunchedEndpoint(String endpoint, Path executable, LaunchHooks hooks) {
         long pollIntervalMs = Math.max(10L, hooks.pollIntervalMs().getAsLong());
         long deadline = System.currentTimeMillis() + Math.max(pollIntervalMs, hooks.timeoutMs().getAsLong());
@@ -256,6 +270,7 @@ class BrowserCdpDiscovery {
             if (probe.ok()) {
                 return new LaunchCdpResult(true, endpoint, probe.browser(), probe.protocolVersion(), false, "");
             }
+            // 最后一次等待只用剩下的时间，别再多等一整轮。
             long remaining = deadline - System.currentTimeMillis();
             if (remaining <= 0) {
                 break;
@@ -271,6 +286,7 @@ class BrowserCdpDiscovery {
             "已启动本机浏览器（" + executable.getFileName() + "），但未能连接到 " + endpoint + "。请确认端口未被占用或尝试使用下方命令手动启动。");
     }
 
+    /** 连接失败可能包在其他异常里，沿着原因往里找，才能给出对应提示。 */
     private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
         Throwable current = error;
         while (current != null) {

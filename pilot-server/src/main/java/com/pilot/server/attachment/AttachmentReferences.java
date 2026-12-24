@@ -69,6 +69,7 @@ public class AttachmentReferences {
         this.attachments = Checks.isNotNull(attachments, "attachments 不能为空");
     }
 
+    /** 消息和任务开始事件都可能单独留着附件，清理前两处都要查。 */
     public static Set<Reference> read(Connection connection, String attachmentRoot, ObjectMapper mapper, String session)
         throws SQLException {
         Set<Reference> result = new HashSet<>();
@@ -79,6 +80,7 @@ public class AttachmentReferences {
             SELECT attachments
               FROM conversation_messages WHERE (? IS NULL OR session_id = ?)
             """)) {
+            // 两个查询用同一个会话条件，传空值时统计所有会话。
             for (int parameter = 1; parameter <= 4; parameter++) {
                 statement.setString(parameter, session);
             }
@@ -113,6 +115,7 @@ public class AttachmentReferences {
         return owners;
     }
 
+    /** 可续跑的任务还可能从检查点读回附件，别提前把这些文件清掉。 */
     private void collectCheckpointReferences(Set<Reference> references) {
         if (checkpoints == null) return;
         for (String run : collectActiveRunIds()) {
@@ -122,6 +125,7 @@ public class AttachmentReferences {
         }
     }
 
+    /** 有数据库时也算上仍在执行的任务，不能只找历史事件。 */
     private Set<String> collectActiveRunIds() {
         Set<String> runs = new HashSet<>();
         if (sqlite != null) {
@@ -135,6 +139,7 @@ public class AttachmentReferences {
         return runs;
     }
 
+    /** 先找当前会话自己的文件，找不到才查它实际引用过的其他目录。 */
     public Path resolve(String session, String filename) {
         try {
             return attachments.resolveAttachment(session, filename);
@@ -171,6 +176,7 @@ public class AttachmentReferences {
         return found.isEmpty() ? List.of() : new ArrayList<>(found.values());
     }
 
+    /** 查自家目录不用翻历史，第一次碰到继承的附件才去读引用表。 */
     private boolean isAccessibleReference(String sourceSessionId, String ownDir, Reference ref,
         AtomicReference<Set<Reference>> inheritedCache) {
         if (ref.owner().equals(ownDir)) return true;
@@ -190,6 +196,7 @@ public class AttachmentReferences {
         return attachments.resolveAttachment(reference.owner(), reference.filename());
     }
 
+    /** 没有 SQLite 时，从事件和对话逐条还原同一份引用清单。 */
     private Set<Reference> retained(String sessionId) {
         if (sqlite != null) return readFromSqlite(sessionId);
         Set<Reference> result = new HashSet<>();
@@ -227,15 +234,18 @@ public class AttachmentReferences {
         reference(path, root).ifPresent(references::add);
     }
 
+    /** 只认附件根目录下的“所属目录/文件名”，不能凭一个同名文件认领附件。 */
     static Optional<Reference> reference(String path, String root) {
         if (path == null || root.isBlank()) {
             return Optional.empty();
         }
+        // 先统一两种路径分隔符，根目录末尾补斜杠，免得相同前缀也匹配。
         String value = path.replace('\\', '/');
         String prefix = root.replace('\\', '/') + "/";
         if (!value.startsWith(prefix)) {
             return Optional.empty();
         }
+        // 多一层目录、空文件名和往上跳的路径一律不认。
         String[] parts = value.substring(prefix.length()).split("/", -1);
         if (parts.length == 2 && OWNER.matcher(parts[0]).matches() && !Set.of(".", "..").contains(parts[0])
             && FILENAME.matcher(parts[1]).matches()) {

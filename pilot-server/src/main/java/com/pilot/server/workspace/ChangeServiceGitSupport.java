@@ -65,6 +65,7 @@ final class ChangeServiceGitSupport {
         if (raw == null) {
             return null;
         }
+        // 先统一斜杠，再检查绝对路径和盘符，不能只认当前系统的写法。
         String path = raw.replace('\\', '/').strip();
         while (path.startsWith("./")) {
             path = path.substring(2);
@@ -72,6 +73,7 @@ final class ChangeServiceGitSupport {
         if (path.isEmpty() || path.startsWith("/") || WINDOWS_DRIVE_PREFIX.matcher(path).matches()) {
             return null;
         }
+        // 只拦截单独的上级目录段，文件名中间有两个点没关系。
         for (String part : path.split("/")) {
             if ("..".equals(part)) {
                 return null;
@@ -104,6 +106,7 @@ final class ChangeServiceGitSupport {
         return new StatusScan(result, List.copyOf(renameSources));
     }
 
+    /** 原生结果没列全或可能有改名时，交给 Git 命令再查，免得丢掉旧路径。 */
     private static StatusScan nativeStatuses(Path root) {
         PilotNativeGit.StatusResult res =
             PilotNativeGit.statusPorcelain(root, ChangeService.MAX_FILES * 2, true).orElse(null);
@@ -120,6 +123,7 @@ final class ChangeServiceGitSupport {
         if (raw.isEmpty()) {
             return "?";
         }
+        // 两列分别表示暂存区和工作区，冲突要优先于单独的新增、删除。
         if (raw.indexOf('U') >= 0 || "AA".equals(raw) || "DD".equals(raw) || "AU".equals(raw) || "UA".equals(raw)
             || "DU".equals(raw) || "UD".equals(raw)) {
             return "U";
@@ -161,6 +165,7 @@ final class ChangeServiceGitSupport {
         }
         StringBuilder out = new StringBuilder(text.length());
         for (String line : text.split("\n", -1)) {
+            // Git 的换行符警告可能和补丁一起出来，不能当成文件内容。
             if (line.startsWith("warning: ")) {
                 continue;
             }
@@ -186,6 +191,7 @@ final class ChangeServiceGitSupport {
         return run(workspace, command).getOutput();
     }
 
+    /** 限定 Git 命令能跑多久、最多能返回多少内容。 */
     static CommandResult run(Path workspace, List<String> command) {
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
         try {
@@ -200,9 +206,11 @@ final class ChangeServiceGitSupport {
         }
     }
 
+    /** 通过标准输入交给 Git 整段提交说明或补丁，不把正文拼进命令参数。 */
     static CommandResult runWithStdin(Path workspace, List<String> command, String stdinText) {
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
         try {
+            // 统一按 UTF-8 写入，避免中文跟着本机默认编码变化。
             ProcessSupport.CapturedOutput result = ProcessSupport.captureUtf8WithStdin(builder,
                 stdinText.getBytes(StandardCharsets.UTF_8), Duration.ofSeconds(TIMEOUT_SECONDS), MAX_OUTPUT_BYTES);
             return new CommandResult(result.exitCode(), result.output());

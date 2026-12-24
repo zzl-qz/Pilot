@@ -49,11 +49,13 @@ final class BrowserPerfVideoExporter {
             ExtractedFrame parsed =
                 frame != null && frame.isObject() ? parseFrame(frame, parentDir, artifactsRoot) : null;
             if (parsed != null) {
+                // 老录像可能没有窗口尺寸，缺哪一项就从能读出的画面里补哪一项。
                 width = width <= 0 ? frame.path("w").asInt(0) : width;
                 height = height <= 0 ? frame.path("h").asInt(0) : height;
                 raw.add(parsed);
             }
         }
+        // 找到真正打开网页的那一帧再开始，实在找不到就保留全部画面。
         int firstReal = 0;
         for (int i = 0; i < raw.size(); i++) {
             String url = raw.get(i).getUrl();
@@ -73,12 +75,14 @@ final class BrowserPerfVideoExporter {
             ExtractedFrame cur = frames.get(i);
             String name = String.format(Locale.ROOT, "frame-%05d.%s", i, cur.getExt());
             Files.write(tempDir.resolve(name), cur.getBytes());
+            // 用相邻截图的时间差还原停留时间，最后一张没有下一帧，固定留半秒。
             long ms = i + 1 < frames.size()
                 ? Math.clamp(frames.get(i + 1).getOffsetMs() - cur.getOffsetMs(), 40L, 2000L) : 500L;
             concat.append("file '").append(name).append("'\nduration ")
                 .append(String.format(Locale.ROOT, "%.3f\n", ms / 1000.0));
             lastFile = name;
         }
+        // 把末帧再列一次，ffmpeg 才能按上面指定的时长展示它。
         if (!lastFile.isEmpty()) {
             concat.append("file '").append(lastFile).append("'\n");
         }
@@ -107,6 +111,7 @@ final class BrowserPerfVideoExporter {
             @Override
             public boolean isAvailable() {
                 try {
+                    // 实际跑一次版本查询，光找到文件还不能说明命令可用。
                     return ProcessSupport.captureUtf8(new ProcessBuilder(binary, "-version"), PROBE_TIMEOUT, 4096)
                         .exitCode() == 0;
                 } catch (InterruptedException e) {
@@ -122,11 +127,13 @@ final class BrowserPerfVideoExporter {
             public String transcode(Path concatList, Path outputFile, String format, int width, int height) {
                 List<String> cmd = buildTranscodeCommand(binary, concatList, outputFile, format, width, height);
                 try {
+                    // 清单里是相对文件名，让转码进程从图片所在目录启动。
                     ProcessSupport.CapturedOutput out = ProcessSupport.captureUtf8(
                         new ProcessBuilder(cmd).directory(concatList.getParent().toFile()), TRANSCODE_TIMEOUT, 8192);
                     if (out.exitCode() == 0) {
                         return null;
                     }
+                    // 失败时只取最后一行给用户看，免得整段转码日志淹没错误原因。
                     String[] lines = LINE_SPLIT.split(out.output() == null ? "" : out.output().strip());
                     String tail = lines.length == 0 || lines[lines.length - 1].isBlank() ? "退出码 " + out.exitCode()
                         : lines[lines.length - 1].strip();
@@ -141,6 +148,7 @@ final class BrowserPerfVideoExporter {
         };
     }
 
+    /** 画面宽高向下取偶数，避免编码器因尺寸不支持而退出。 */
     private static List<String> buildTranscodeCommand(String binary, Path concatList, Path outputFile, String format,
         int width, int height) {
         int w = Math.max(2, (width / 2) * 2);
@@ -157,10 +165,12 @@ final class BrowserPerfVideoExporter {
         return cmd;
     }
 
+    /** 回放既可能直接带着截图，也可能只记录了图片路径。 */
     private static ExtractedFrame parseFrame(JsonNode frame, Path parentDir, Path artifactsRoot) {
         long offsetMs = frame.has("offsetMs") ? frame.path("offsetMs").asLong(0L) : frame.path("ts").asLong(0L);
         String url = frame.path("url").asString("");
         String data = frame.path("data").asString("").strip();
+        // 有图片数据就直接用，不依赖录制时的临时文件。
         if (!data.isBlank()) {
             return decodeBase64Frame(offsetMs, url, data);
         }
@@ -169,6 +179,7 @@ final class BrowserPerfVideoExporter {
             return null;
         }
         Path file = Path.of(rawPath).toAbsolutePath().normalize();
+        // 只读录像旁边或浏览器产物目录中的普通图片文件，跳过软链接。
         boolean allowed = (parentDir != null && file.startsWith(parentDir)) || file.startsWith(artifactsRoot);
         if (!allowed || Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
             return null;
@@ -183,6 +194,7 @@ final class BrowserPerfVideoExporter {
         }
     }
 
+    /** 同一份录像里可能混着原始 Base64 和带类型前缀的图片。 */
     private static ExtractedFrame decodeBase64Frame(long offsetMs, String url, String rawData) {
         String data = rawData;
         String ext = "jpg";
@@ -193,6 +205,7 @@ final class BrowserPerfVideoExporter {
         }
         try {
             byte[] bytes = Base64.getDecoder().decode(data);
+            // 有些截图没写格式，解码后再看看开头是不是 PNG 的标记。
             if (bytes.length >= 2 && bytes[0] == (byte)0x89 && bytes[1] == 0x50) {
                 ext = "png";
             }

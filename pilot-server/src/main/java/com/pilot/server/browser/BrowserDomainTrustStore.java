@@ -60,9 +60,11 @@ public class BrowserDomainTrustStore {
         if (BrowserCommand.isLoopbackHost(host)) {
             return true;
         }
+        // 先排除明确禁止的地址，临时授权和长期信任都不能绕过这个判断。
         if (BrowserHostPolicy.isHardBlockedHost(host)) {
             return false;
         }
+        // 子浏览器沿用主会话的临时授权，不能借用别的对话里的授权。
         String parent = normalizeSessionKey(sessionId);
         Set<String> allowed = parent.isEmpty() ? null : sessionDomains.get(parent);
         if (allowed != null && matchesAny(allowed, host)) return true;
@@ -153,6 +155,7 @@ public class BrowserDomainTrustStore {
         return BrowserHostPolicy.isAllowedByPatterns(patterns, host);
     }
 
+    /** 同一对话里开的子浏览器共用主会话那份许可。 */
     private static String normalizeSessionKey(String sessionId) {
         if (sessionId == null || sessionId.isBlank()) {
             return "";
@@ -162,6 +165,7 @@ public class BrowserDomainTrustStore {
         return marker > 0 ? trimmed.substring(0, marker) : trimmed;
     }
 
+    /** 无论传进来的是完整网址还是域名，最终都只拿主机名做比较。 */
     private static String normalizeHost(String raw) {
         if (raw == null || raw.isBlank()) {
             return "";
@@ -171,6 +175,7 @@ public class BrowserDomainTrustStore {
             return BrowserCommand.hostOf(text);
         }
         String lower = text.toLowerCase(Locale.ROOT);
+        // 单独传入的 IPv6 地址可能带方括号，域名末尾也可能多一个点。
         if (lower.startsWith("[") && lower.endsWith("]")) {
             lower = lower.substring(1, lower.length() - 1);
         }

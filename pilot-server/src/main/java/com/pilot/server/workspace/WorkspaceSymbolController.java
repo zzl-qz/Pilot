@@ -67,6 +67,7 @@ public class WorkspaceSymbolController {
     public record RuleEntry(String id, String path, String label, String kind, int line, String excerpt) {
     }
 
+    /** 给输入框提供代码名称候选，优先列出开头就匹配的名称。 */
     @GetMapping("/files/symbols")
     public List<SymbolEntry> symbols(@PathVariable String id, @RequestParam(defaultValue = "") String q,
         @RequestParam(defaultValue = "20") int limit) {
@@ -81,10 +82,12 @@ public class WorkspaceSymbolController {
         List<String> flatFiles = SessionFilesController.flatWorkspace(root, MAX_FILES_SCANNED).files();
         for (String rel : flatFiles) {
             Path file = root.resolve(rel);
+            // 目录里不只有源文件，跳过不支持的文件和软链接。
             if (!SOURCE_EXTENSIONS.contains(FileNames.extension(file)) || Files.isSymbolicLink(file)) {
                 continue;
             }
             scanFileSymbols(file, rel, needle, prefixHits, subHits, max * 2);
+            // 开头匹配的已经够用就不用继续找，最后再用部分匹配的结果补空位。
             if (prefixHits.size() >= max) {
                 break;
             }
@@ -94,6 +97,7 @@ public class WorkspaceSymbolController {
         return List.copyOf(merged.subList(0, Math.min(max, merged.size())));
     }
 
+    /** 规则可以按路径、标题或摘录查找，没输入关键词时返回整个候选列表。 */
     @GetMapping("/rules/list")
     public List<RuleEntry> rules(@PathVariable String id, @RequestParam(defaultValue = "") String q) {
         Path root = resolveWorkspace(id);
@@ -102,9 +106,11 @@ public class WorkspaceSymbolController {
         }
         String needle = q == null ? "" : q.strip().toLowerCase(Locale.ROOT);
         List<RuleEntry> entries = new ArrayList<>();
+        // 先看项目根目录的约定，再列两个规则目录下的文件。
         for (String name : List.of("AGENTS.md", "CLAUDE.md")) {
             Path file = root.resolve(name);
             if (Files.isRegularFile(file) && !Files.isSymbolicLink(file)) {
+                // 主约定还可以按章节引用，其他文件只列文件名。
                 addRuleFile(root, file, "AGENTS.md".equals(name), entries);
             }
         }
@@ -120,6 +126,7 @@ public class WorkspaceSymbolController {
             .toList();
     }
 
+    /** 单个规则目录不可读时仍允许查看其他来源的规则。 */
     private static void collectRuleDirectory(Path root, Path dir, List<RuleEntry> out) {
         if (!Files.isDirectory(dir) || Files.isSymbolicLink(dir)) {
             return;
@@ -135,10 +142,12 @@ public class WorkspaceSymbolController {
         }
     }
 
+    /** 把文件名和第一行有效文字放进候选列表，方便辨认要引用哪条规则。 */
     private static void addRuleFile(Path root, Path file, boolean extractHeadings, List<RuleEntry> out) {
         String rel = root.relativize(file).toString().replace('\\', '/');
         String fileName = file.getFileName().toString();
         try {
+            // 大文件也保留入口，但不为生成一段摘录读完整个文件。
             if (Files.size(file) > MAX_FILE_BYTES) {
                 out.add(new RuleEntry(rel, rel, fileName, "file", 1, "规则文件"));
                 return;
@@ -153,6 +162,7 @@ public class WorkspaceSymbolController {
         }
     }
 
+    /** 把标题和实际行号一起记下，选中章节时能直接跳到对应位置。 */
     private static void appendMarkdownHeadings(String rel, List<String> lines, List<RuleEntry> out) {
         for (int i = 0; i < lines.size(); i++) {
             Matcher heading = MD_HEADING.matcher(lines.get(i));
@@ -162,10 +172,12 @@ public class WorkspaceSymbolController {
         }
     }
 
+    /** 逐行找代码声明，区分名称开头匹配和中间包含关键词。 */
     private static void scanFileSymbols(Path file, String relPath, String needle, List<SymbolEntry> prefixHits,
         List<SymbolEntry> subHits, int cap) {
         List<String> lines;
         try {
+            // 大文件或临时读不到的文件直接略过，继续找下一个文件。
             if (Files.size(file) > MAX_FILE_BYTES) return;
             lines = Files.readAllLines(file, StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -173,6 +185,7 @@ public class WorkspaceSymbolController {
             return;
         }
         for (int i = 0; i < lines.size() && prefixHits.size() + subHits.size() < cap; i++) {
+            // 编辑器显示的行号从 1 开始，不能直接用列表下标。
             SymbolEntry symbol = matchSymbol(lines.get(i), relPath, i + 1);
             if (symbol == null) continue;
             if (needle.isEmpty() || symbol.name().toLowerCase(Locale.ROOT).startsWith(needle)) {
@@ -183,6 +196,7 @@ public class WorkspaceSymbolController {
         }
     }
 
+    /** 每行只取第一个识别出的声明，保留对应的源码位置。 */
     private static SymbolEntry matchSymbol(String line, String relPath, int lineNo) {
         Matcher type = TYPE_DECL.matcher(line);
         if (type.find()) {
@@ -192,6 +206,7 @@ public class WorkspaceSymbolController {
         if (func.find()) {
             return new SymbolEntry(func.group(2), func.group(1), relPath, lineNo);
         }
+        // 箭头函数的名称在赋值号前面，得和普通函数声明分开找。
         Matcher arrow = ARROW_DECL.matcher(line);
         if (arrow.find()) {
             return new SymbolEntry(arrow.group(1), "const", relPath, lineNo);

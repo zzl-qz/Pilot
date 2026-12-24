@@ -88,6 +88,7 @@ class BrowserRuntimeLauncher {
         return current != null && current.supportsProcessRecording();
     }
 
+    /** 浏览器还没准备好时先存下监听器，已经启动的则要立即换上。 */
     void setEventListener(BrowserEventListener listener) {
         synchronized (runtime) {
             this.eventListener = listener;
@@ -105,12 +106,14 @@ class BrowserRuntimeLauncher {
             return;
         }
         BrowserRuntimeConfig.SettingsSnapshot snapshot = config.captureForStart();
+        // 外部工具自己管理进程，这里不用准备内置浏览器。
         if (BrowserSettings.MODE_EGO.equals(snapshot.getNextMode())) {
             lazyDeferred = false;
             pendingReason = "";
             log.info("浏览器运行时以 Ego Lite 外部桥接模式启动");
             return;
         }
+        // 需要下载且用户没用到浏览器时，先把下载推迟到第一次操作。
         if (lazy && !runtime.isLocallyReadyWithoutDownload(snapshot.getEffectiveEndpoint())) {
             lazyDeferred = true;
             pendingReason = "内置浏览器处于按需待命状态（点击「立即启用」或首次发起 /browser 任务时自动下载并启动）";
@@ -142,11 +145,13 @@ class BrowserRuntimeLauncher {
         config.markApplied(snapshot);
         this.lazyDeferred = false;
 
+        // 先撤下旧浏览器，不能让后续命令继续用已经过期的配置。
         PlaywrightBackend previous = backend;
         backend = null;
         sessions.clearTransientState();
         closeBackendQuietly(previous);
 
+        // 切到 Ego 只用确认工具能不能连上，其他模式还要异步准备。
         if (BrowserSettings.MODE_EGO.equals(snapshot.getNextMode())) {
             EgoBrowserBackend.EgoProbeResult probe = runtime.egoBackend().probe();
             pendingReason = probe.ok() ? "" : probe.error();
@@ -164,12 +169,14 @@ class BrowserRuntimeLauncher {
             snapshot.isPersistentProfile());
     }
 
+    /** 停机时先让正在进行的启动失效，再中断线程并关掉浏览器。 */
     void stop() {
         PlaywrightBackend current;
         Thread currentWorker;
         synchronized (runtime) {
             running = false;
             lazyDeferred = false;
+            // 即使准备线程来不及响应中断，完成后也不能再把浏览器挂回来。
             prepareGeneration++;
             current = backend;
             backend = null;
@@ -177,13 +184,16 @@ class BrowserRuntimeLauncher {
             worker = null;
             sessions.clearTransientState();
         }
+        // 中断和关闭都放到锁外，避免等着旧线程时又挡住它退出。
         if (currentWorker != null && currentWorker != Thread.currentThread()) {
             currentWorker.interrupt();
         }
         closeBackendQuietly(current);
     }
 
+    /** 判断启动是否还需要下载，决定能不能现在就开始。 */
     boolean isLocallyReadyWithoutDownload(String effectiveCdp) {
+        // 连接外部浏览器时，本机不必另装 Chromium。
         if (effectiveCdp != null && !effectiveCdp.isBlank()) {
             return true;
         }
@@ -194,6 +204,7 @@ class BrowserRuntimeLauncher {
         if (!hasPlaywright) {
             return false;
         }
+        // 依次查指定位置、当前目录和可复用的仓库目录。
         String browsersDir = config.browsersDir();
         if (!browsersDir.isEmpty() && BrowserProvisioner.hasChromium(Path.of(browsersDir))) {
             return true;
@@ -204,6 +215,7 @@ class BrowserRuntimeLauncher {
         return sharedRuntime != null && BrowserProvisioner.hasChromium(sharedRuntime.resolve("browsers"));
     }
 
+    /** 每次准备都有自己的编号，旧线程即便晚结束也不能覆盖这次启动。 */
     private long launchPrepareLocked(String targetCdp, boolean targetPersistentProfile, String targetCdpAllowHosts,
         boolean switched) {
         long generation = ++prepareGeneration;
@@ -220,6 +232,7 @@ class BrowserRuntimeLauncher {
         return generation;
     }
 
+    /** 准备过程要串行，同一时间只能有一份安装任务写入运行目录。 */
     private void prepare(long targetGeneration, String targetCdp, boolean targetPersistentProfile,
         String targetCdpAllowHosts, boolean switched) {
         if (switched) {
@@ -274,6 +287,7 @@ class BrowserRuntimeLauncher {
         }
     }
 
+    /** 先找现成的 Node，没找到且允许自动准备时再安装。 */
     private Path ensureNodeExecutable(long targetGeneration) {
         Path node = runtime.resolveNodeExecutable();
         if (node == null && bundledRuntime != null && config.isProvision()) {
@@ -289,6 +303,7 @@ class BrowserRuntimeLauncher {
         return node;
     }
 
+    /** 优先用当前目录的依赖，能复用仓库里的安装就不重复下载。 */
     private ResolvedRuntime resolvePlaywrightRuntime(long targetGeneration, Path home, Path node) {
         Path playwright = home.resolve("node_modules").resolve("playwright-core");
         if (Files.isDirectory(playwright)) {
@@ -298,6 +313,7 @@ class BrowserRuntimeLauncher {
         if (sharedRuntime != null) {
             Path sharedNodeModules = sharedRuntime.resolve("node_modules");
             Path sharedBrowsers = null;
+            // 可以只借用依赖，只有本地也没浏览器时才借用仓库里的 Chromium。
             if (config.browsersDir().isEmpty() && !BrowserProvisioner.hasChromium(home.resolve("browsers"))
                 && BrowserProvisioner.hasChromium(sharedRuntime.resolve("browsers"))) {
                 sharedBrowsers = sharedRuntime.resolve("browsers");
@@ -305,6 +321,7 @@ class BrowserRuntimeLauncher {
             log.info("隔离目录 {} 未安装 playwright-core，只读复用主仓库共享运行时 {}（日志与会话端点仍保持隔离）", home, sharedRuntime);
             return new ResolvedRuntime(sharedNodeModules, sharedBrowsers);
         }
+        // 找过所有可复用位置后，再根据用户设置决定是否安装。
         if (!config.isProvision()) {
             updatePendingReason(targetGeneration, "浏览器依赖 playwright-core 尚未安装（目录：" + home
                 + "），且自动安装已关闭（pilot.browser.provision=false）。可开启自动安装，或通过 --pilot.browser.home 指向已准备的浏览器运行时目录。");
@@ -318,9 +335,11 @@ class BrowserRuntimeLauncher {
         return new ResolvedRuntime(null, null);
     }
 
+    /** 浏览器准备期间用户可能已改过配置，过期的结果不能接管后续操作。 */
     private void commitCandidateBackend(long targetGeneration, boolean headless, PlaywrightBackend candidate) {
         boolean accepted;
         synchronized (runtime) {
+            // 检查启动编号和换上新浏览器必须在同一把锁下完成。
             accepted = running && targetGeneration == prepareGeneration;
             if (accepted) {
                 config.setLastHeadless(headless);
@@ -328,6 +347,7 @@ class BrowserRuntimeLauncher {
                 backend = candidate;
             }
         }
+        // 锁外关掉过期进程，只有真正接手的浏览器才需要恢复画面订阅。
         if (!accepted) {
             closeBackendQuietly(candidate);
         } else {
@@ -341,6 +361,7 @@ class BrowserRuntimeLauncher {
         }
     }
 
+    /** 旧线程迟到的报错不能盖掉新一轮的准备进度。 */
     private void updatePendingReason(long targetGeneration, String reason) {
         synchronized (runtime) {
             if (targetGeneration == prepareGeneration) {
@@ -349,6 +370,7 @@ class BrowserRuntimeLauncher {
         }
     }
 
+    /** 切换时让前端按浏览器关闭处理，清掉旧页面的画面和地址。 */
     private void notifyBrowserSwitched() {
         BrowserEventListener listener = eventListener;
         if (listener == null) {

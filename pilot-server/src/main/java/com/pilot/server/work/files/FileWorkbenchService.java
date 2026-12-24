@@ -88,6 +88,7 @@ public class FileWorkbenchService {
             return List.of();
         }
         List<FileAsset> assets = new ArrayList<>();
+        // 先拿到每个文件最近一次快照，扫描时就能逐个比对本机有没有改动。
         Map<String, Version> latest = versionStore.latestByFile(sessionId);
         for (Path file : FileWorkbenchScanner.scan(root)) {
             String relative = FileWorkbenchScanner.relativePath(root, file);
@@ -121,6 +122,7 @@ public class FileWorkbenchService {
         return new PreviewInfo(id, result.pages(), result.notice());
     }
 
+    /** 用户翻页时文件可能刚被替换，按当前内容生成的预览检查页码。 */
     public Download previewPage(String sessionId, String id, int page) throws IOException {
         Path file = resolve(sessionId, id);
         Path directory = previewDirectory(sessionId, id, file);
@@ -164,12 +166,12 @@ public class FileWorkbenchService {
         return versionStore.list(sessionId, id);
     }
 
-    /** 创建 copy-on-write 快照；工作区文件始终原地可编辑。 */
+    /** 把当前内容另存为快照，工作区原文件可以继续编辑。 */
     public Version snapshot(String sessionId, String id, String label) throws IOException {
         return versionStore.snapshot(sessionId, id, label, this::resolve);
     }
 
-    /** 回退至指定快照版本：先保存当前现场再原子替换，不丢失任何历史。 */
+    /** 回退前先保留当前版本，之后还能找回原先的内容。 */
     public Version revert(String sessionId, String id, long version) throws IOException {
         return versionStore.revert(sessionId, id, version, this::resolve);
     }
@@ -179,6 +181,7 @@ public class FileWorkbenchService {
             .values().stream().sorted(Comparator.comparing(Annotation::createdAt)).toList();
     }
 
+    /** 批注单独存，页码超出范围就放在最接近的那一页。 */
     public Annotation annotate(String sessionId, String id, int page, String anchor, String text) throws IOException {
         String trimmedText = Checks.isNotBlank(text, "批注内容不能为空");
         PreviewInfo preview = preview(sessionId, id);
@@ -188,7 +191,7 @@ public class FileWorkbenchService {
             Instant.now().toString(), "OPEN");
         store.put(ANNOTATION_KIND, FileWorkbenchVersions.key(sessionId, id, annotation.id()), 0,
             versionStore.write(annotation));
-        // 首次批注前自动留存快照，便于本机应用改完后感知外部修改
+        // 还没有快照就把当前文件留一份，以后能看出用户是否用本机应用改过。
         if (versions(sessionId, id).isEmpty()) {
             snapshot(sessionId, id, "批注前自动快照");
         }
@@ -198,6 +201,7 @@ public class FileWorkbenchService {
     /** 把审阅批注翻译成可直接发送给模型的最小改动修订指令。 */
     public String changeRequest(String sessionId, String id, String annotationId) throws IOException {
         FileAsset asset = asset(sessionId, id);
+        // 只在这个文件的批注中找，避免把另一份文档的修改要求发给模型。
         Annotation annotation = annotations(sessionId, id).stream().filter(item -> item.id().equals(annotationId))
             .findFirst().orElseThrow(() -> new IllegalArgumentException("找不到批注：" + annotationId));
         StringBuilder prompt = new StringBuilder();
@@ -209,6 +213,7 @@ public class FileWorkbenchService {
             prompt.append("，锚点 ").append(annotation.anchor());
         }
         prompt.append('\n').append("批注：").append(annotation.text()).append('\n');
+        // 要求另存修订版，这样用户还可以拿原文件对照。
         prompt.append("要求：以该文件为 source_path，用 office 的 edit_").append(asset.format());
         prompt.append("（PDF 用页面级操作）生成修订版，只改批注指向的部分，其它内容保持原样；");
         prompt.append("按工具约定另存到同一目录的新文件名，并用 publish_artifact 交付；");
@@ -245,6 +250,7 @@ public class FileWorkbenchService {
         versionStore.deleteBySession(sessionId);
     }
 
+    /** 按内容分开存预览，同名文件在本机改过后就不会再读到旧页面。 */
     private Path previewDirectory(String sessionId, String id, Path file) throws IOException {
         return dataDir.file("file-workbench", sessionId, id, Sha256.hex(file, LinkOption.NOFOLLOW_LINKS), "pages");
     }

@@ -90,6 +90,7 @@ public class BranchGitOperationsService {
         if (baseRef.isEmpty()) {
             return new BranchDiffReport(true, branch, "", "", 0, List.of(), false, "未检测到基线分支（可显式指定 base 参数）");
         }
+        // 从双方最后一个共同提交开始比，别把基线分支后来加的改动算到这里。
         BranchGitSupport.CommandResult mbRes = BranchGitSupport.git(root, "merge-base", baseRef, "HEAD");
         if (mbRes.getExitCode() != 0 || mbRes.getOutput().isBlank()) {
             return new BranchDiffReport(true, branch, baseRef, "", 0, List.of(), false,
@@ -98,6 +99,7 @@ public class BranchGitOperationsService {
         String mergeBase = mbRes.getOutput().strip();
         int commits = BranchGitSupport.parseInt(BranchGitSupport.git(root, "rev-list", "--count", mergeBase + "..HEAD")
             .getOutput());
+        // 先取文件清单，没改文件就不用再读整份补丁。
         BranchGitSupport.CommandResult statusRes = BranchGitSupport.gitDiff(root, mergeBase, "--name-status", "-z");
         if (statusRes.getExitCode() != 0) {
             return new BranchDiffReport(true, branch, baseRef, mergeBase, commits, List.of(), false,
@@ -107,6 +109,7 @@ public class BranchGitOperationsService {
         if (statusMap.isEmpty()) {
             return new BranchDiffReport(true, branch, baseRef, mergeBase, commits, List.of(), false, null);
         }
+        // 统计行数和展示具体改动需要两份输出，最后按文件名对齐。
         Map<String, int[]> stats =
             BranchGitSupport.parseNumstat(BranchGitSupport.gitDiff(root, mergeBase, "--numstat", "--no-color").getOutput());
         String rawDiff =
@@ -126,6 +129,7 @@ public class BranchGitOperationsService {
         String headSha = head ? BranchGitSupport.git(root, "rev-parse", "HEAD").getOutput().strip() : "";
         String headSubject =
             head ? BranchGitSupport.git(root, "log", "-1", "--pretty=format:%s", "HEAD").getOutput().strip() : "";
+        // 先看当前分支实际跟踪谁，远端和本地分支名不一定一样。
         BranchGitSupport.CommandResult upRes =
             BranchGitSupport.git(root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}");
         boolean hasUpstream = upRes.getExitCode() == 0 && !upRes.getOutput().isBlank();
@@ -135,6 +139,7 @@ public class BranchGitOperationsService {
         int ahead = 0;
         int behind = 0;
         if (head && hasUpstream) {
+            // 左边是上游独有的提交，右边才是本地还没推的。
             String[] parts = BranchGitSupport.git(root, "rev-list", "--left-right", "--count", upstream + "...HEAD")
                 .getOutput().strip().split("\\s+");
             if (parts.length >= 2) {
@@ -142,6 +147,7 @@ public class BranchGitOperationsService {
                 ahead = BranchGitSupport.parseInt(parts[1]);
             }
         } else if (head) {
+            // 新分支未设置上游，改数所有已知远端都没有的提交。
             ahead = BranchGitSupport.parseInt(
                 BranchGitSupport.git(root, "rev-list", "--count", "HEAD", "--not", "--remotes").getOutput());
         }
@@ -161,10 +167,12 @@ public class BranchGitOperationsService {
         String cleanMessage = message == null ? "" : message.strip();
         Checks.isTrue(cleanMessage.length() <= MAX_MESSAGE_CHARS, "提交说明不能超过 " + MAX_MESSAGE_CHARS + " 个字符");
 
+        // 本地没有领先上游时，修改最近一次提交可能会改写别人已经拉到的历史。
         PushPreview preview = pushPreview(root);
         if (preview.hasUpstream() && preview.ahead() == 0 && !allowPushed) {
             throw new AlreadyPushedException("当前 HEAD 提交已推送至远端分支，直接 Amend 会改写共享历史；如确需改写请勾选允许改写已推送提交");
         }
+        // 没填新说明就保留原文，填了则从标准输入读，保留换行。
         BranchGitSupport.CommandResult res = cleanMessage.isEmpty()
             ? BranchGitSupport.git(root, "commit", "--amend", "--no-edit")
             : BranchGitSupport.runProcess(root, List.of("git", "commit", "--amend", "-F", "-"),
@@ -187,6 +195,7 @@ public class BranchGitOperationsService {
         Checks.isTrue(ChangeService.hasGitMetadata(root), "当前工作区不是 Git 仓库");
         Checks.isTrue(BranchGitSupport.hasHead(root), "当前仓库尚无提交，无法推送");
 
+        // 只补用户没指定的目标，明确填了远端和分支时按填写的值推。
         PushPreview preview = pushPreview(root);
         String defaultRemote = preview.remote().isBlank() ? "origin" : preview.remote();
         String targetRemote = remote != null && !remote.isBlank() ? remote.strip() : defaultRemote;
@@ -196,9 +205,11 @@ public class BranchGitOperationsService {
         BranchGitSupport.validateGitRefToken(targetBranch, "分支名称");
 
         List<String> cmd = new ArrayList<>(List.of("git", "push"));
+        // 即使允许强推，也要让 Git 核对远端是否又有新提交。
         if (force) {
             cmd.add("--force-with-lease");
         }
+        // 第一次推送顺便记住上游，之后就能直接算出领先和落后的数量。
         if (!preview.hasUpstream()) {
             cmd.add("-u");
         }
@@ -223,12 +234,14 @@ public class BranchGitOperationsService {
         String branch = BranchGitSupport.currentBranch(root);
         Checks.isTrue(!branch.isBlank() && !"HEAD".equals(branch), "当前处于游离 HEAD，无法创建 PR");
 
+        // 先从实际远端地址判断代码托管在哪个平台。
         PushPreview preview = pushPreview(root);
         String targetBase = BranchGitSupport.resolvePrBaseBranch(root, requestedBase);
         String remoteUrl = BranchGitSupport
             .git(root, "remote", "get-url", preview.remote().isBlank() ? "origin" : preview.remote()).getOutput()
             .strip();
         BranchGitSupport.RemoteWebInfo web = BranchGitSupport.parseRemoteWeb(remoteUrl);
+        // 先备好网页对比链接，平台不支持或没装 gh 时，用户还能接着手动创建。
         String compareUrl = BranchGitSupport.buildCompareUrl(web, targetBase, branch, cleanTitle, cleanBody);
         if (!"github".equals(web.getProvider())) {
             String target = web.getHost().isEmpty() ? remoteUrl : web.getHost();
@@ -240,6 +253,7 @@ public class BranchGitOperationsService {
             return new CreatePrResult(false, null, "", compareUrl, "未检测到 GitHub CLI (gh)，请点击下方浏览器对比链接创建 Pull Request",
                 cleanTitle, cleanBody);
         }
+        // 命令行创建只走 GitHub，标题和正文分别作为独立参数传入。
         List<String> cmd = new ArrayList<>(List.of("gh", "pr", "create", "--title", cleanTitle, "--body", cleanBody));
         if (!targetBase.isBlank()) {
             cmd.addAll(List.of("--base", targetBase));
@@ -251,6 +265,7 @@ public class BranchGitOperationsService {
             BranchGitSupport.runProcess(root, cmd, BranchGitSupport.GH_ENV, null, BranchGitSupport.NETWORK_TIMEOUT);
         String out = res.getOutput().strip();
         if (res.getExitCode() == 0) {
+            // 优先给出新建请求的地址，输出里没找到链接时仍可打开对比页。
             Matcher matcher = PR_URL.matcher(out);
             return new CreatePrResult(true, matcher.find() ? matcher.group() : compareUrl, out, compareUrl, null,
                 cleanTitle, cleanBody);
