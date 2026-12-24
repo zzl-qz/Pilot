@@ -2,10 +2,12 @@ package com.pilot.server.ide;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.Message;
@@ -14,6 +16,7 @@ import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.multi.UnifiedDiff;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.kit.util.Checks;
 
 import lombok.Getter;
@@ -33,20 +36,19 @@ public class IdeInlineEditService {
     private static final Pattern HUNK_HEADER = Pattern.compile("(?m)^@@ -(\\d+)(,\\d+)? \\+(\\d+)(,\\d+)? @@"); // Unified Diff 块头
     private static final Pattern LEADING_PATH_PREFIX = Pattern.compile("^(?:\\./|/)++"); // 路径前导斜杠与 ./
 
-    private static final String SYSTEM_PROMPT = """
-        You are Pilot's inline code editing engine.
-        Rewrite ONLY the target selection (or insert code at the cursor when empty) per the user instruction.
-        Rules:
-        1. Output ONLY the replacement code text. Never wrap in markdown code fences (no ```).
-        2. Never add explanations, commentary, or unchanged surrounding context.
-        3. Preserve exact indentation style (spaces/tabs) and base indent level of the target selection.
-        4. Keep edits minimal, safe, idiomatic, and consistent with surrounding code.
-        """;
+    private static final String INLINE_EDIT_PROMPT = "ide/inline-edit"; // 行内改写系统提示词模板名
 
     private final ModelClient modelClient; // 行内改写使用的模型客户端
+    private final PromptLibrary prompts; // 提示词模板库
 
+    @Autowired
     public IdeInlineEditService(ModelClient modelClient) {
+        this(modelClient, PromptLibrary.standard());
+    }
+
+    IdeInlineEditService(ModelClient modelClient, PromptLibrary prompts) {
         this.modelClient = Checks.isNotNull(modelClient, "modelClient 不能为空");
+        this.prompts = prompts == null ? PromptLibrary.standard() : prompts;
     }
 
     /** 校验入参：拒绝空请求体与空白改写指令 */
@@ -70,7 +72,7 @@ public class IdeInlineEditService {
         String safeSessionId = sessionId == null ? "" : sessionId.strip();
         String selection = valid.selection() == null ? "" : valid.selection();
         int startLine = valid.startLine() == null || valid.startLine() < 1 ? 1 : valid.startLine();
-        List<Message> messages = buildMessages(valid, safePath, startLine);
+        List<Message> messages = buildMessages(valid, safePath, startLine, prompts);
 
         // 2. 在只读请求作用域内调用模型（支持增量流式回调）
         InvocationOutcome outcome = ModelRequestScope.within(SCOPE_PURPOSE, CACHE_GROUP_PREFIX + safePath, true,
@@ -105,6 +107,12 @@ public class IdeInlineEditService {
 
     /** 把用户要改的选区和只供参考的前后文分开标明。 */
     static List<Message> buildMessages(InlineEditRequest request, String safePath, int startLine) {
+        return buildMessages(request, safePath, startLine, PromptLibrary.standard());
+    }
+
+    static List<Message> buildMessages(InlineEditRequest request, String safePath, int startLine,
+        PromptLibrary prompts) {
+        PromptLibrary activePrompts = prompts == null ? PromptLibrary.standard() : prompts;
         String language =
             request.language() == null || request.language().isBlank() ? "plain text" : request.language().strip();
         String selection = request.selection() == null ? "" : request.selection();
@@ -133,7 +141,8 @@ public class IdeInlineEditService {
         if (!after.isEmpty()) {
             prompt.append("\n<after_context>\n").append(after).append("\n</after_context>\n");
         }
-        return List.of(Message.system(SYSTEM_PROMPT), Message.user(prompt.toString()));
+        String systemPrompt = activePrompts.render(INLINE_EDIT_PROMPT, Map.of()).strip();
+        return List.of(Message.system(systemPrompt), Message.user(prompt.toString()));
     }
 
     /** 选区前面的内容保留离光标最近的末尾，尽量从完整的一行开始。 */

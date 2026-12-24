@@ -271,17 +271,16 @@ public final class HeadlessCli {
     private static String buildSystemPrompt(Path workspace, String jsonSchema, Set<String> toolNames) {
         Map<String, String> vars = new LinkedHashMap<>(PromptLibrary.environment(workspace.toString()));
         vars.put("skills", "");
-        String basePrompt = PromptLibrary.standard().system(vars, toolNames);
-        StringBuilder out = new StringBuilder(basePrompt);
-        out.append("\n\n[Headless CLI 模式]\n").append("当前运行在无界面的单次批处理模式（工作区：").append(workspace).append("）。\n")
-            .append("不要向用户追问或等待交互审批（无需调用 classify_request / request_plan_approval）；直接基于工作区证据完成任务并给出简洁准确的结果。");
+        PromptLibrary prompts = PromptLibrary.standard();
+        StringBuilder out = new StringBuilder(prompts.system(vars, toolNames));
+        out.append("\n\n").append(prompts.render("surface/headless-cli", Map.of("workspace", workspace.toString())).strip());
         String rulesSection = readProjectRulesSection(workspace);
         if (!rulesSection.isEmpty()) {
             out.append(rulesSection);
         }
         // 用户要求结构化结果时，额外的解释文字会让下游无法直接解析。
         if (jsonSchema != null && !jsonSchema.isBlank()) {
-            out.append("\n\n[结构化 JSON 输出]\n最终回复只输出合法 JSON，不要包含 Markdown 解释文本。");
+            out.append("\n\n").append(prompts.render("surface/headless-json-output", Map.of()).strip());
         }
         return out.toString();
     }

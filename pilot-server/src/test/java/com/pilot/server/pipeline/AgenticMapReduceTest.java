@@ -24,6 +24,7 @@ import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.store.PilotDataDir;
 
@@ -301,5 +302,38 @@ class AgenticMapReduceTest {
         assertEquals(3, afterCount.get());
         assertEquals(45L, inputTokens.get());
         assertEquals(21L, outputTokens.get());
+    }
+
+    @Test
+    void mapReduceRunnerSupportsCustomPromptLibraryOverride() throws Exception {
+        Path workspace = Files.createDirectories(root.resolve("ws-prompt"));
+        Path src = Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(src.resolve("Sample.java"), "class Sample { void f() { Runtime.getRuntime(); } }\n");
+        Path promptDir = Files.createDirectories(root.resolve("custom-prompts"));
+        Path mrDir = Files.createDirectories(promptDir.resolve("mapreduce"));
+        Files.writeString(mrDir.resolve("mapper.md"), "CUSTOM_MAPPER_PROMPT\n");
+        Files.writeString(mrDir.resolve("reducer.md"), "CUSTOM_REDUCER_PROMPT\n");
+
+        List<String> observedSystems = new ArrayList<>();
+        ModelClient model = (msgs, defs) -> {
+            String system = msgs.getFirst().content();
+            observedSystems.add(system);
+            if ("CUSTOM_MAPPER_PROMPT".equals(system)) {
+                return new ModelResponse(
+                    "[{\"file\":\"src/Sample.java\",\"line\":1,\"severity\":\"HIGH\",\"category\":\"rt\",\"summary\":\"hit\",\"fix\":\"fix\"}]",
+                    List.of());
+            }
+            return new ModelResponse("### Custom Reduced", List.of());
+        };
+        SelectorDefinition sel = new SelectorDefinition("rt-custom", "1.0", "scan", SelectorDefinition.KIND_REGEX,
+            "java", List.of("**/*.java"), List.of(), "Runtime\\.getRuntime", "", 1, 50, "project");
+        AgenticMapReduceRunner runner = new AgenticMapReduceRunner(new DeterministicSelectorEngine(),
+            new PromptLibrary(promptDir));
+
+        var report = runner.execute(
+            new AgenticMapReduceRunner.MapReduceRequest(workspace, sel, "audit", "reduce", 2, model, () -> false));
+        assertTrue(observedSystems.contains("CUSTOM_MAPPER_PROMPT"));
+        assertTrue(observedSystems.contains("CUSTOM_REDUCER_PROMPT"));
+        assertTrue(report.reducedReport().contains("Custom Reduced"));
     }
 }

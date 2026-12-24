@@ -215,9 +215,10 @@ public final class InteractiveCliRepl {
     private static String buildInteractiveSystemPrompt(Path workspace, Set<String> toolNames) {
         Map<String, String> vars = new LinkedHashMap<>(PromptLibrary.environment(workspace.toString()));
         vars.put("skills", "");
-        StringBuilder out = new StringBuilder(PromptLibrary.standard().system(vars, toolNames));
-        out.append("\n\n[交互式 CLI 会话模式]\n").append("当前运行在可恢复的多轮终端会话（工作区：").append(workspace)
-            .append("）。\n请结合历史上下文持续协作，输出保持清晰简洁。");
+        PromptLibrary prompts = PromptLibrary.standard();
+        StringBuilder out = new StringBuilder(prompts.system(vars, toolNames));
+        out.append("\n\n")
+            .append(prompts.render("surface/interactive-cli", Map.of("workspace", workspace.toString())).strip());
         String rules = HeadlessCli.readProjectRulesSection(workspace);
         if (!rules.isEmpty()) {
             out.append(rules);

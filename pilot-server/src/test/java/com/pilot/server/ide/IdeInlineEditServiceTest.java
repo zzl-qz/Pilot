@@ -13,6 +13,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +22,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -31,6 +34,7 @@ import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.server.ide.IdeInlineEditService.InlineEditRequest;
 import com.pilot.server.ide.IdeInlineEditService.InlineEditResponse;
 
@@ -237,6 +241,26 @@ class IdeInlineEditServiceTest {
         assertTrue(sseText.contains("event:error"));
         assertTrue(sseText.contains("模型端点不可达"));
         controller.shutdown();
+    }
+
+    @Test
+    void supportsExternalPromptLibraryOverrideAndNullFallback(@TempDir Path promptDir) throws Exception {
+        Path ideDir = Files.createDirectories(promptDir.resolve("ide"));
+        Files.writeString(ideDir.resolve("inline-edit.md"), "CUSTOM_INLINE_EDIT_PROMPT\n");
+        AtomicReference<String> seenSystem = new AtomicReference<>();
+        ModelClient stub = new StubModelClient(TEST_PROFILE, (messages, tools, delta) -> {
+            seenSystem.set(messages.getFirst().content());
+            return new ModelResponse("int y = 2;", List.of());
+        });
+
+        IdeInlineEditService custom = new IdeInlineEditService(stub, new PromptLibrary(promptDir));
+        InlineEditRequest req = new InlineEditRequest("src/A.java", "java", "改名", "", "int x = 1;", "", 1, 1);
+        custom.edit("s1", req);
+        assertEquals("CUSTOM_INLINE_EDIT_PROMPT", seenSystem.get());
+
+        IdeInlineEditService fallback = new IdeInlineEditService(stub, null);
+        fallback.edit("s1", req);
+        assertTrue(seenSystem.get().contains("inline code editing engine"));
     }
 
     @Test

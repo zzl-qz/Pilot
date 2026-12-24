@@ -4,11 +4,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.store.AutomationStore;
@@ -110,24 +112,20 @@ public class ArtifactCommentService {
         Checks.isTrue(!openEntries.isEmpty(), "当前产物没有待提交的评论");
         openEntries.sort(Comparator.comparing(entry -> entry.getComment().createdAt()));
 
-        // 按时间顺序拼装评审提示词，并逐条更新评论状态为已提交
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("请根据我对产物《").append(product.title()).append("》（类型：").append(kindLabel(product.kind()))
-            .append("，文件：").append(product.filename()).append("）的以下 ").append(openEntries.size())
-            .append(" 条评审评论吸收修改并继续推进：\n\n");
-
+        // 按时间顺序拼装评论列表，并逐条更新评论状态为已提交
+        StringBuilder commentsText = new StringBuilder();
         List<ArtifactComment> updatedList = new ArrayList<>(openEntries.size());
         for (int i = 0; i < openEntries.size(); i++) {
             StoredComment entry = openEntries.get(i);
             ArtifactComment item = entry.getComment();
-            prompt.append(i + 1).append(". ");
+            commentsText.append(i + 1).append(". ");
             if (!item.anchor().isEmpty()) {
-                prompt.append("【位置：").append(item.anchor()).append("】");
+                commentsText.append("【位置：").append(item.anchor()).append("】");
             }
-            prompt.append(item.body()).append('\n');
+            commentsText.append(item.body()).append('\n');
             // 摘录可能横跨几行，合到一行后就不会和下一条意见混在一起。
             if (!item.quote().isEmpty()) {
-                prompt.append("   > 原文摘录：").append(item.quote().replace('\n', ' ')).append('\n');
+                commentsText.append("   > 原文摘录：").append(item.quote().replace('\n', ' ')).append('\n');
             }
             ArtifactComment submitted = new ArtifactComment(item.id(), item.sessionId(), item.productId(),
                 item.anchor(), item.quote(), item.body(), STATUS_SUBMITTED, item.createdAt());
@@ -135,9 +133,13 @@ public class ArtifactCommentService {
             AutomationStore.Document row = entry.getRow();
             store.put(KIND, row.id(), row.version(), mapper.writeValueAsString(submitted));
         }
-        prompt.append("\n请在修改并验证完成后，同步更新对应计划或走查产物并说明改动要点。");
 
-        return new SubmitResult(updatedList.size(), prompt.toString().strip(), List.copyOf(updatedList));
+        // 用统一模板拼装提交给 Agent 的结构化评审指令
+        Map<String, String> vars = Map.of("title", Copies.text(product.title()), "kindLabel", kindLabel(product.kind()),
+            "filename", Copies.text(product.filename()), "count", String.valueOf(openEntries.size()), "comments",
+            commentsText.toString().stripTrailing());
+        String prompt = PromptLibrary.standard().render("workbench/artifact-comment-submit", vars).strip();
+        return new SubmitResult(updatedList.size(), prompt, List.copyOf(updatedList));
     }
 
     /** 删除对话时，待提交和已经提交的评论都一起清掉。 */

@@ -1,11 +1,13 @@
 package com.pilot.server.pipeline;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.BooleanSupplier;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.kit.wire.Jsons;
 import com.pilot.server.pipeline.AgenticMapReduceRunner.Finding;
 import com.pilot.server.pipeline.DeterministicSelectorEngine.SelectionResult;
@@ -19,13 +21,7 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 final class MapReduceReducer {
 
-    private static final String REDUCER_SYSTEM_PROMPT = """
-        你是 Agentic MapReduce 的汇总去重 Reducer Agent。
-        你会收到来自多个并行 Map 分片的结构化发现列表。请：
-        1. 合并相同根因或重复文件的发现（保留最完整的一条并标注影响范围）；
-        2. 按 HIGH -> MEDIUM -> LOW 严重度排序；
-        3. 输出精炼、可直接执行的 Markdown 报告（总览统计 + 分级清单 + 统一迁移/修复建议），禁止倾倒原始源码。
-        """;
+    private static final String REDUCER_PROMPT = "mapreduce/reducer"; // 汇总去重系统提示词模板名
 
     @Getter
     static class ReduceContext {
@@ -57,6 +53,11 @@ final class MapReduceReducer {
 
     /** 把已去重的问题交给模型写总结，模型不可用时直接列出原始问题。 */
     static String reduce(ReduceContext ctx, String reducePrompt, ModelClient model, BooleanSupplier cancelled) {
+        return reduce(ctx, reducePrompt, model, cancelled, PromptLibrary.standard());
+    }
+
+    static String reduce(ReduceContext ctx, String reducePrompt, ModelClient model, BooleanSupplier cancelled,
+        PromptLibrary prompts) {
         SelectionResult selection = ctx.getSelection();
         String warnings = buildCoverageWarnings(ctx);
         // 没有条目可汇总也要交代哪些批次没查完。
@@ -85,8 +86,10 @@ final class MapReduceReducer {
             .append(Jsons.mapper().writeValueAsString(ctx.getDeduplicated()));
 
         try {
-            ModelResponse reduced = model
-                .chat(List.of(Message.system(REDUCER_SYSTEM_PROMPT), Message.user(reducerInput.toString())), List.of());
+            PromptLibrary activePrompts = prompts == null ? PromptLibrary.standard() : prompts;
+            String systemPrompt = activePrompts.render(REDUCER_PROMPT, Map.of()).strip();
+            ModelResponse reduced =
+                model.chat(List.of(Message.system(systemPrompt), Message.user(reducerInput.toString())), List.of());
             if (reduced != null && reduced.content() != null && !reduced.content().isBlank()) {
                 return formatReducedReport(ctx, warnings, reduced.content().strip());
             }

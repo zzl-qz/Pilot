@@ -15,6 +15,7 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.office.DocumentRenderer;
 import com.pilot.core.tool.office.FilePreviews;
@@ -204,22 +205,13 @@ public class FileWorkbenchService {
         // 只在这个文件的批注中找，避免把另一份文档的修改要求发给模型。
         Annotation annotation = annotations(sessionId, id).stream().filter(item -> item.id().equals(annotationId))
             .findFirst().orElseThrow(() -> new IllegalArgumentException("找不到批注：" + annotationId));
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("请按下面的审阅批注修改工作区里的真实文件，保持最小改动范围。\n");
-        prompt.append("文件：").append(asset.path()).append('\n');
-        prompt.append("格式：").append(asset.format()).append('\n');
-        prompt.append("位置：第 ").append(annotation.page()).append(" 页");
-        if (!annotation.anchor().isBlank()) {
-            prompt.append("，锚点 ").append(annotation.anchor());
-        }
-        prompt.append('\n').append("批注：").append(annotation.text()).append('\n');
         // 要求另存修订版，这样用户还可以拿原文件对照。
-        prompt.append("要求：以该文件为 source_path，用 office 的 edit_").append(asset.format());
-        prompt.append("（PDF 用页面级操作）生成修订版，只改批注指向的部分，其它内容保持原样；");
-        prompt.append("按工具约定另存到同一目录的新文件名，并用 publish_artifact 交付；");
-        prompt.append("完成后用 office inspect 读回核对，报告输出路径与检查结果。");
-        prompt.append("文件工作台会自动索引新产物。不要把纯文本改扩展名冒充 Office 文件。\n");
-        return prompt.toString();
+        String anchor = Copies.trimmed(annotation.anchor());
+        String anchorSuffix = anchor.isEmpty() ? "" : "，锚点 " + anchor;
+        Map<String, String> vars = Map.of("path", Copies.text(asset.path()), "format", Copies.text(asset.format()),
+            "page", String.valueOf(annotation.page()), "anchorSuffix", anchorSuffix, "annotation",
+            Copies.text(annotation.text()));
+        return PromptLibrary.standard().render("workbench/file-annotation-change", vars).strip() + "\n";
     }
 
     /** PDF 页面级确定性操作：输出另存为新文件，绝不覆盖源文件。 */

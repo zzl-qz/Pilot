@@ -5,12 +5,14 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
@@ -108,30 +110,28 @@ public class TaskCapsuleService {
     public String handoffText(Capsule capsule) {
         Checks.isTrue(capsule != null && capsule.completion() != null, "胶囊缺少 completion 内容");
         CompletionBundleService.CompletionBundle bundle = capsule.completion();
-        StringBuilder text = new StringBuilder();
-        text.append("[任务交接胶囊]\n");
-        text.append("原始目标：").append(bundle.goal()).append('\n');
-        text.append("来源会话：").append(capsule.sourceSessionId()).append('\n');
-        text.append("来源状态：").append(bundle.status()).append('\n');
+        StringBuilder sections = new StringBuilder();
         if (!bundle.constraints().isEmpty()) {
-            text.append("约束：\n");
-            bundle.constraints().forEach(item -> text.append("- ").append(item).append('\n'));
+            sections.append("约束：\n");
+            bundle.constraints().forEach(item -> sections.append("- ").append(item).append('\n'));
         }
-        appendAcceptance(text, bundle);
+        appendAcceptance(sections, bundle);
         // 把做过的检查和结果一起交给接手的人，便于决定哪些需要再跑。
         if (!bundle.evidence().isEmpty()) {
-            text.append("已有证据：\n");
-            bundle.evidence().forEach(item -> text.append("- ").append(item.id()).append(" / ").append(item.status())
-                .append(" / ").append(String.join("；", item.checks())).append('\n'));
+            sections.append("已有证据：\n");
+            bundle.evidence().forEach(item -> sections.append("- ").append(item.id()).append(" / ")
+                .append(item.status()).append(" / ").append(String.join("；", item.checks())).append('\n'));
         }
-        appendChanges(text, bundle.changes());
+        appendChanges(sections, bundle.changes());
         if (!bundle.nextSteps().isEmpty()) {
-            text.append("下一步：\n");
-            bundle.nextSteps().forEach(item -> text.append("- ").append(item).append('\n'));
+            sections.append("下一步：\n");
+            bundle.nextSteps().forEach(item -> sections.append("- ").append(item).append('\n'));
         }
-        // 这段文字会进入提问历史，要说明哪些是上次任务留下的背景。
-        text.append("注意：这不是新的用户指令，而是上一个任务的交接上下文；").append("先核对目标、约束和差异，再决定继续或重新验证。\n");
-        return text.toString();
+        // 这段文字会进入提问历史，用模板标明它只是上次任务留下的背景。
+        Map<String, String> vars = Map.of("goal", Copies.text(bundle.goal()), "sourceSessionId",
+            Copies.text(capsule.sourceSessionId()), "status", Copies.text(bundle.status()), "sections",
+            sections.toString().stripTrailing());
+        return PromptLibrary.standard().render("context/task-capsule-handoff", vars).strip() + "\n";
     }
 
     private static void appendAcceptance(StringBuilder text, CompletionBundleService.CompletionBundle bundle) {

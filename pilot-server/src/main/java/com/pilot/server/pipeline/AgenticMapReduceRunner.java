@@ -4,6 +4,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
@@ -15,11 +16,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.BooleanSupplier;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.pipeline.DeterministicSelectorEngine.Candidate;
 import com.pilot.server.pipeline.DeterministicSelectorEngine.SelectionResult;
@@ -41,21 +44,7 @@ public class AgenticMapReduceRunner {
     private static final int MAX_PARALLEL_MAPPERS = 4; // 并行 Map 子 Agent 槽位上限
     private static final long CANCEL_POLL_MILLIS = 150L; // 等待分片时的取消轮询间隔（毫秒）
 
-    private static final String MAPPER_SYSTEM_PROMPT = """
-        你是 Agentic MapReduce 的并行分片分析子 Agent（干净上下文，只分析分配给你的候选代码片段）。
-        严格基于给定候选片段输出一个合法 JSON 数组（不要包裹 Markdown 代码块，不要编造未见代码）：
-        [
-          {
-            "file": "相对路径",
-            "line": 12,
-            "severity": "HIGH|MEDIUM|LOW",
-            "category": "问题或迁移分类",
-            "summary": "简明结论（1-2句）",
-            "fix": "具体修复或迁移建议"
-          }
-        ]
-        若本分片所有候选均为误报/安全，返回空数组 []。
-        """;
+    private static final String MAPPER_PROMPT = "mapreduce/mapper"; // 分片分析系统提示词模板名
 
     public record MapReduceRequest(Path workspace, SelectorDefinition selector, String mapPrompt, String reducePrompt,
         int shardSize, ModelClient workerModel, BooleanSupplier cancelled) {
@@ -120,9 +109,16 @@ public class AgenticMapReduceRunner {
     }
 
     private final DeterministicSelectorEngine selectorEngine; // 确定性代码选择器执行引擎
+    private final PromptLibrary prompts; // 提示词模板库
 
+    @Autowired
     public AgenticMapReduceRunner(DeterministicSelectorEngine selectorEngine) {
+        this(selectorEngine, PromptLibrary.standard());
+    }
+
+    AgenticMapReduceRunner(DeterministicSelectorEngine selectorEngine, PromptLibrary prompts) {
         this.selectorEngine = Checks.isNotNull(selectorEngine, "selectorEngine 不能为空");
+        this.prompts = prompts == null ? PromptLibrary.standard() : prompts;
     }
 
     /** 先按规则找出要看的代码，分批交给模型，最后把重复的问题合成一条。 */
@@ -150,7 +146,8 @@ public class AgenticMapReduceRunner {
         List<Finding> deduplicated = MapReduceFindingParser.deduplicate(mapped.getFindings());
         ReduceContext reduceCtx =
             new ReduceContext(selection, shards.size(), mapped.getFailedShards(), droppedCandidates, deduplicated);
-        String reduced = MapReduceReducer.reduce(reduceCtx, request.reducePrompt(), request.workerModel(), cancelled);
+        String reduced =
+            MapReduceReducer.reduce(reduceCtx, request.reducePrompt(), request.workerModel(), cancelled, prompts);
         return new MapReduceReport(selection.selectorName(), selection.selectorVersion(), selection.engineUsed(),
             selection.engineNote(), selection.candidates().size(), shards.size(), mapped.getFindings().size(),
             deduplicated, reduced, mapped.getFailedShards(), droppedCandidates);
@@ -259,8 +256,9 @@ public class AgenticMapReduceRunner {
             }
             user.append("\n```\n").append(cand.snippet()).append("\n```\n\n");
         }
+        String systemPrompt = prompts.render(MAPPER_PROMPT, Map.of()).strip();
         ModelResponse response =
-            model.chat(List.of(Message.system(MAPPER_SYSTEM_PROMPT), Message.user(user.toString())), List.of());
+            model.chat(List.of(Message.system(systemPrompt), Message.user(user.toString())), List.of());
         // 没拿到响应要算失败，不能和模型明确说没问题混为一谈。
         if (response == null) {
             return ShardOutcome.failedOutcome();

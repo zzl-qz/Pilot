@@ -222,9 +222,10 @@ public class AcpAgentPromptExecutor implements AcpSessionBridge.PromptExecutor, 
     private static String buildSystemPrompt(Path workspace, Set<String> toolNames) {
         Map<String, String> vars = new LinkedHashMap<>(PromptLibrary.environment(workspace.toString()));
         vars.put("skills", "");
-        StringBuilder out = new StringBuilder(PromptLibrary.standard().system(vars, toolNames));
-        out.append("\n\n[ACP 协议模式]\n").append("当前正通过 ACP（Agent Client Protocol）向编辑器客户端提供智能体服务（工作区：").append(workspace)
-            .append("）。\n").append("请优先利用工作区工具查阅代码、修改文件与执行验证，并给出清晰准确的结果。");
+        PromptLibrary prompts = PromptLibrary.standard();
+        StringBuilder out = new StringBuilder(prompts.system(vars, toolNames));
+        out.append("\n\n")
+            .append(prompts.render("surface/acp-protocol", Map.of("workspace", workspace.toString())).strip());
         String rules = readProjectRules(workspace);
         if (!rules.isEmpty()) {
             out.append(rules);
